@@ -57,6 +57,7 @@ import type { Candidate } from '../../../packages/knowledge/src/ingest.ts';
 import { legacyWorkspace, prepareBiWorkspace } from './runs/agent-ledger.ts';
 import { agentManagement } from './http/agents.ts';
 import { capabilityManagement } from './http/capabilities.ts';
+import { WorkflowService } from './runs/workflow-service.ts';
 import { DocumentExtraction } from './bi/document-extraction.ts';
 import { receiveBiDocument } from './http/bi-documents.ts';
 import { servePlugins } from './plugins/http.ts';
@@ -184,8 +185,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }, pluginOptions?.biScheduleClock); }
     catch (error) { void events.close(); store.close(); throw error; }
   })();
+  const workflows = new WorkflowService(store, root, pluginOptions?.dataRoot ?? root, runtime);
   const chat = new ChatService(store, runtime, root, join(runtime.root, 'web-turns.jsonl'), (id) => events.notify(id), store, dispatcher,
-    delegations, referencePicker);
+    delegations, referencePicker, workflows);
   const uploadAudit = join(runtime.root, 'web-uploads.jsonl');
   delegations.registerWorker(store, chat, telegram.delegationBi);
   const knowledgeStore = runtime.knowledge?.reviewStore;
@@ -205,7 +207,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   delegations.registerExternal(external);
   const management = agentManagement(root, store, runtime, telegram, external);
   const loginExchanges = new Map<string, { owner: string; relay: LoginExchange }>();
-  const capabilities = capabilityManagement(store, runtime.knowledge, referencePicker ?? pickLocalReference);
+  const capabilities = capabilityManagement(store, runtime.knowledge, referencePicker ?? pickLocalReference, workflows, () => runtime.alias);
   const sessionOwner = (session: Parameters<typeof publicSession>[0], agentID: string, workspaceID: string) => {
     const owner = store.sessionOwner(session);
     return owner?.origin === 'web' && owner.agentID === agentID && owner.workspaceID === workspaceID;
@@ -1402,7 +1404,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       });
     });
   } catch (error) {
-    await pluginRuntime.close();
+    await Promise.all([pluginRuntime.close(), workflows.close()]);
     await dispatcher.close();
     await telegram.close();
     await events.close();
@@ -1421,11 +1423,12 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const closed = new Promise<void>((resolve) => server.close(() => resolve()));
       const stopped = chat.close();
       const pluginStopped = pluginRuntime.close();
+      const workflowStopped = workflows.close();
       await events.close();
       server.closeAllConnections();
       await closed;
       await dispatcher.close();
-      await Promise.all([stopped, pluginStopped, telegram.close(), extraction?.close(), ...active]);
+      await Promise.all([stopped, pluginStopped, workflowStopped, telegram.close(), extraction?.close(), ...active]);
       store.close();
     },
   };

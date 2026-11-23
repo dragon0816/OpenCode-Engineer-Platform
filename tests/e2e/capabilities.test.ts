@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { zipSync } from 'fflate';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
-import { biQueryTool, knowledgeTool, readFileTool, statusTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { biQueryTool, knowledgeTool, readFileTool, statusTool, workflowTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { targets } from '../../apps/adapter/src/runs/workflow-definition.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { customMcpName } from '../../apps/adapter/src/runs/custom-mcp.ts';
 import { readMcpFingerprint } from '../../apps/adapter/src/runs/mcp-trust.ts';
@@ -40,6 +41,98 @@ const checkedGateway = (run: typeof fetch): typeof fetch => async (target, init)
     throw error;
   }
 };
+
+test('checks and approves a Workflow after safe preview, runs it in chat and enforces cancellation and budgets', { timeout: 180_000 }, async () => {
+  const root = mkdtempSync(join(dataDirectory(), 'workflow-'));
+  const profile = join(root, 'profile');
+  mkdirSync(profile);
+  const fixed = (value: unknown) => ({ source: 'fixed', value });
+  const id = 'synthetic/record@1.0.0';
+  const workflow = { metadata: { identity: id }, description: 'Record the synthetic inspection result.',
+    parameters: [{ name: 'value', kind: 'text', label: 'Inspection result', required: true },
+      { name: 'summarize', kind: 'boolean', label: 'Summarize', default: false }],
+    steps: [
+      { capability: targets.value, inputs: { value: { source: 'run', path: ['value'] } } },
+      { capability: targets.write, inputs: { name: fixed('record.txt'), content: { source: 'step', step_index: 0 } } },
+      { capability: targets.model, when: { source: 'run', path: ['summarize'] },
+        inputs: { prompt: fixed('Summarize the synthetic record.'), input: { source: 'step', step_index: 0 } } },
+    ],
+    checks: [{ check_id: 'record', step_index: 1, kind: 'files_nonempty', pattern: '*.txt' }],
+    outputs: { value: { source: 'step', step_index: 0 }, receipt: { source: 'step', step_index: 1 } },
+  };
+  let modelSteps = 0;
+  let toolEnabled = false;
+  const synthetic: typeof fetch = async (_target, init) => {
+    const { model, messages, tools, stream } = JSON.parse(String(init?.body)) as WireRequest & { stream: boolean };
+    if (!stream) {
+      assert.match(JSON.stringify(messages), /Summarize the synthetic record/);
+      assert.match(JSON.stringify(messages), /ALDER-17/);
+      assert.equal(tools, undefined);
+      modelSteps++;
+      return Response.json({ choices: [{ message: { content: 'Synthetic workflow summary' }, finish_reason: 'stop' }] });
+    }
+    assert.equal(tools?.some(({ function: fn }) => fn?.name === workflowTool) ?? false, toolEnabled);
+    if (!toolEnabled) return completion(model, [{ role: 'assistant', content: 'No Workflow tool' }], 'stop');
+    if (messages.at(-1)?.role !== 'tool') {
+      assert.match(JSON.stringify(messages), /synthetic\/record@1\.0\.0/);
+      return completion(model, toolCall(0, 'workflow-call', workflowTool, { id, parameters: { value: 'ALDER-17', summarize: true } }), 'tool_calls');
+    }
+    assert.match(JSON.stringify(messages.at(-1)?.content), /ALDER-17/);
+    assert.match(JSON.stringify(messages.at(-1)?.content), /succeeded/);
+    return completion(model, [{ role: 'assistant', content: 'Workflow verified in chat' }], 'stop');
+  };
+  const runtime = await startRuntime(root, { ...common, key: randomUUID(), fetch: checkedGateway(synthetic) }, profile);
+  try {
+    const app = await startAdapter(root, runtime, () => {});
+    try {
+      const api = await webAPI(app.pairURL());
+      const base = '/api/capabilities/workflows/';
+      const post = async (route: string, input: Record<string, unknown> = {}, status = 200) => json(await api.post(base + route, { id, ...input }), status);
+      const draft = async (definition = workflow) => json(await api.bytes(base + 'draft', 'workflow.json', encode(JSON.stringify(definition))));
+      const status = (run: string) => until(async () => {
+        const current = await post('status', { run });
+        return current.status === 'running' ? undefined : current;
+      }, 45_000);
+      await draft();
+      await turn(api, await session(api), 'Check workflow availability.', 'No Workflow tool');
+      assert.equal((await post('check')).effects.length, 3);
+      assert.equal((await post('run', { parameters: { value: 'ALDER-17' } }, 409)).errorDetail.code, 'workflow-not-approved');
+      assert.equal((await post('approve', { preview: randomUUID() }, 409)).errorDetail.code, 'workflow-preview-required');
+      assert.equal((await post('preview', { parameters: { value: 42 } }, 422)).errorDetail.code, 'workflow-parameters-invalid');
+      assert.equal((await post('preview', { parameters: { value: 'ALDER-17' }, budget: { steps: 2 } }, 422)).errorDetail.code, 'workflow-budget-exceeded');
+      const first = await post('preview', { parameters: { value: 'ALDER-17' } });
+      const preview = await status(first.id);
+      assert.equal(preview.status, 'succeeded', JSON.stringify(preview));
+      assert.deepEqual(preview.log.map(({ state }: { state: string }) => state), ['running', 'succeeded', 'running', 'planned', 'skipped']);
+      assert.equal(preview.outputs.receipt.name, 'record.txt');
+      assert.equal(existsSync(join(root, 'workflow-output')), false);
+      await draft({ ...workflow, description: 'Record the updated synthetic inspection result.' });
+      assert.equal((await post('approve', { preview: first.id }, 409)).errorDetail.code, 'workflow-preview-required');
+      const second = await post('preview', { parameters: { value: 'ALDER-17', summarize: true } });
+      assert.equal((await status(second.id)).status, 'succeeded');
+      assert.equal(modelSteps, 1);
+      assert.equal((await post('approve', { preview: second.id })).approved, true);
+      const run = await post('run', { parameters: { value: 'ALDER-17' } });
+      const success = await status(run.id);
+      assert.equal(success.status, 'succeeded', JSON.stringify(success));
+      assert.equal(readFileSync(join(root, 'workflow-output', run.id, 'record.txt'), 'utf8'), 'ALDER-17');
+      assert.deepEqual(success.outputs, preview.outputs);
+      const abort = await post('run', { parameters: { value: 'ALDER-17' } });
+      await post('cancel', { run: abort.id });
+      assert.equal((await status(abort.id)).status, 'cancelled');
+      assert.equal(existsSync(join(root, 'workflow-output', abort.id)), false);
+      await post('enable', { assistant: 'main', enabled: true });
+      toolEnabled = true;
+      await turn(api, await session(api), 'Run the synthetic record workflow.', 'Workflow verified in chat');
+      assert.equal(modelSteps, 2);
+      const history = (await post('inspect')).history;
+      assert.ok(history.some(({ origin, status }: { origin: string; status: string }) => origin === 'chat' && status === 'succeeded'));
+      await post('enable', { assistant: 'main', enabled: false });
+      toolEnabled = false;
+      await turn(api, await session(api), 'Check workflow availability again.', 'No Workflow tool');
+    } finally { await app.close(); }
+  } finally { await runtime.stop(); }
+});
 
 async function session(api: Awaited<ReturnType<typeof webAPI>>, route = '/api/sessions') {
   const { id } = await json(await api.post(route, { agent: 'inspector' }), 201);

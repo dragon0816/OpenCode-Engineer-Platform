@@ -71,6 +71,31 @@ export async function verifyCapabilityWorkbench(page: Awaited<ReturnType<typeof 
   await click('#workflows-list summary');
   assert.match(await page.evaluate<string>("document.querySelector('#workflows-list').innerText"), /fixture-unit[\s\S]*synthetic\/catalog/u);
   await mapping.check('capabilities-workflows', '#capability-workflow-panel', { selectors: ['#import-workflow', '#workflows-list details pre', '#workflows-status'] });
+  await click('#workflows-list [data-feature-focus]');
+  await page.ready("document.querySelector('.workflow-preview textarea')?.value.includes('browser-preview')");
+  await inLocales(page, async locale => {
+    const label = await page.evaluate("document.querySelector('[data-workflow-action=check]').textContent");
+    assert.equal(label, locale === 'en' ? 'Check' : '檢查');
+  });
+  await click('[data-workflow-action=check]');
+  await page.ready("document.querySelector('.workflow-preview [role=status]').textContent.includes('未提供的能力')");
+  await page.evaluate(`{
+    const field = document.querySelector('.workflow-preview textarea');
+    const workflow = JSON.parse(field.value);
+    workflow.steps = [{ capability: 'oep/value@1.0.0', inputs: { value: { source: 'fixed', value: 'BROWSER-17' } } }];
+    field.value = JSON.stringify(workflow);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  }`);
+  await click('[data-workflow-action=preview]');
+  await page.ready("document.querySelector('[data-workflow-result=succeeded]') && !document.querySelector('[data-workflow-action=approve]').disabled", 40_000);
+  assert.match(await page.evaluate<string>("document.querySelector('.workflow-preview pre').textContent"), /BROWSER-17/u);
+  await page.evaluate("window.syntheticWorkflowConfirm = window.confirm; window.confirm = () => true");
+  await click('[data-workflow-action=approve]');
+  await page.ready("!document.querySelector('[data-workflow-action=run]').hidden");
+  await click('[data-workflow-action=run]');
+  await page.ready("document.querySelector('.workflow-preview ol').textContent.includes('正式執行') && document.querySelector('[data-workflow-result=succeeded]')", 40_000);
+  await page.evaluate("window.confirm = window.syntheticWorkflowConfirm; delete window.syntheticWorkflowConfirm");
+  await click('#panel-tabs [aria-selected=true] + .close-tab');
   await mapping.check('capabilities-knowledge', '#capability-knowledge-panel', { selectors: ['#import-published-knowledge', '#pick-published-knowledge-folder', '#published-knowledge-consent', '#published-knowledge-list'] });
   await mapping.check('capabilities-mcp', '#capability-mcp-panel', { selectors: ['#mcp-add', '#mcp-import', '#mcp-servers', '#mcp-restart-bar #mcp-restart', '#mcp-status'] });
 

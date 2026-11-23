@@ -110,7 +110,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp) {
   let fileTarget;
   let busy = false;
   const biDraft = {};
-  const tabs = bindCapabilityTabs(capabilityView, loadMcp);
+  const tabs = bindCapabilityTabs(capabilityView, loadMcp, openPanel);
 
   function chooseFile(id) {
     if (busy) return;

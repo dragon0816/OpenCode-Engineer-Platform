@@ -91,11 +91,11 @@ test('0.9.0 and Web v13 reconcile Web and Knowledge with data intact and migrati
     const second = JSON.parse(migrate(data));
     const web = first['web/web.sqlite'];
     const kb = first['web/knowledge.sqlite'];
-    assert.deepEqual([web.before.userVersion, web.after.userVersion], [prior, 14]);
+    assert.deepEqual([web.before.userVersion, web.after.userVersion], [prior, 15]);
     assert.deepEqual([kb.before.userVersion, kb.after.userVersion], [3, 4]);
     assert.equal(Object.hasOwn(web.before.counts, 'web_model_notes'), prior === 13);
     assert.equal(web.after.counts.web_model_notes, Number(prior === 13));
-    for (const table of allowedEmptyTables('webV14Empty')) {
+    for (const table of [...allowedEmptyTables('webV14Empty'), ...allowedEmptyTables('webV15Empty')]) {
       assert.equal(Object.hasOwn(web.before.counts, table), false);
       assert.equal(web.after.counts[table], 0);
     }
@@ -135,7 +135,7 @@ test('mid-migration failures roll back the 0.10 schema changes and permit a clea
   {
     using db = new DatabaseSync(central);
     assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 12);
-    for (const table of [...allowedEmptyTables('webV13Empty'), ...allowedEmptyTables('webV14Empty')]) {
+    for (const table of [...allowedEmptyTables('webV13Empty'), ...allowedEmptyTables('webV14Empty'), ...allowedEmptyTables('webV15Empty')]) {
       assert.equal(Boolean(db.prepare('SELECT name FROM sqlite_schema WHERE name=?').get(table)), table === 'workspace_mcp_overrides');
     }
     assert.equal(db.prepare('SELECT note FROM web_message_annotations').get()?.note, 'Synthetic 0.9.0 owner note');
@@ -149,11 +149,11 @@ test('mid-migration failures roll back the 0.10 schema changes and permit a clea
     db.exec('ALTER TABLE obstructed_review_provenance RENAME TO review_provenance');
   }
   const result = JSON.parse(migrate(root));
-  assert.equal(result['web/web.sqlite'].after.userVersion, 14);
+  assert.equal(result['web/web.sqlite'].after.userVersion, 15);
   assert.equal(result['web/knowledge.sqlite'].after.userVersion, 4);
 });
 
-test('0.7.0 and the intermediate ledgers reconcile to v14 and remain stable on the second run', (t) => {
+test('0.7.0 and the intermediate ledgers reconcile to v15 and remain stable on the second run', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'oep-integration-upgrade-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const [state, prior, model, references] of [
@@ -250,7 +250,7 @@ test('a failure in reference DDL rolls back both new Web steps and permits a cle
     assert.equal(db.prepare('SELECT note FROM web_message_annotations').get()?.note, 'Synthetic owner note');
     db.exec('DROP TABLE local_reference_audit');
   }
-  assert.equal(JSON.parse(migrate(root))['web/web.sqlite'].after.userVersion, 14);
+  assert.equal(JSON.parse(migrate(root))['web/web.sqlite'].after.userVersion, 15);
 });
 
 test('every web store table is accepted by the upgrade reconciliation allowlist', () => {
@@ -341,7 +341,7 @@ test('the slice 3b central fixture upgrades from v4 without changing accounts or
     const result = JSON.parse(migrate(data))['web/web.sqlite'];
     assert.equal(result.before.userVersion, 4);
     assert.equal(Object.hasOwn(result.before.counts, 'agent_work_items'), false);
-    assert.equal(result.after.userVersion, 14);
+    assert.equal(result.after.userVersion, 15);
     assert.equal(result.after.counts.agent_work_items, 0);
     run(snapshot, ['reconcile-upgrade', data, copy]);
     using db = new DatabaseSync(file);
@@ -366,7 +366,7 @@ test('the v5 dispatcher fixture keeps historical work and owner budgets when add
     }
     backup(data, copy);
     const result = JSON.parse(migrate(data))['web/web.sqlite'];
-    assert.deepEqual([result.before.userVersion, result.after.userVersion], [5, 14]);
+    assert.deepEqual([result.before.userVersion, result.after.userVersion], [5, 15]);
     assert.deepEqual([result.before.counts.agent_work_items, result.after.counts.agent_work_items], [1, 1]);
     for (const table of allowedEmptyTables('webV6Empty')) {
       assert.equal(Object.hasOwn(result.before.counts, table), false);
@@ -399,7 +399,7 @@ test('the v6 delegation fixture preserves internal receipts and starts external 
     }
     backup(data, copy);
     const { before, after } = JSON.parse(migrate(data))['web/web.sqlite'];
-    assert.deepEqual([before.userVersion, after.userVersion], [6, 14]);
+    assert.deepEqual([before.userVersion, after.userVersion], [6, 15]);
     assert.deepEqual([before.counts.delegations, after.counts.delegations], [1, 1]);
     for (const table of allowedEmptyTables('webV7Empty')) {
       assert.equal(Object.hasOwn(before.counts, table), false);

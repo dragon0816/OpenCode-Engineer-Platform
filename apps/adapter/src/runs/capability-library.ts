@@ -105,10 +105,10 @@ const record = (value: unknown): RecordValue | undefined => value && typeof valu
   ? value as RecordValue : undefined;
 const workflowIdentity = /^[a-z0-9][a-z0-9_.-]{0,127}$/i;
 const versionPattern = /^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/;
-function ref(value: unknown) {
+export function workflowRef(value: unknown): string | undefined {
   if (typeof value === 'string') {
     const match = /^([^/]+)\/([^@]+)@(.+)$/.exec(value);
-    if (match) return ref({ namespace: match[1], name: match[2], version: match[3] });
+    if (match) return workflowRef({ namespace: match[1], name: match[2], version: match[3] });
   }
   const identity = record(value);
   if (typeof identity?.namespace === 'string' && workflowIdentity.test(identity.namespace) &&
@@ -120,10 +120,10 @@ function ref(value: unknown) {
 export function readWorkflow(bytes: Uint8Array) {
   try {
     const definition = record(JSON.parse(decoder.decode(bytes)));
-    const id = ref(record(definition?.metadata)?.identity);
+    const id = workflowRef(record(definition?.metadata)?.identity);
     const { description, steps, parameters = [], kind = 'workflow' } = definition ?? {};
-    if (!id || kind !== 'workflow' || typeof description !== 'string' || !description.trim() || !Array.isArray(steps) ||
-      !steps.length || !steps.every((step) => ref(record(step)?.capability ?? step)) || !Array.isArray(parameters) ||
+    if (!definition || !id || kind !== 'workflow' || typeof description !== 'string' || !description.trim() || !Array.isArray(steps) ||
+      !steps.length || !steps.every((step) => workflowRef(record(step)?.capability ?? step)) || !Array.isArray(parameters) ||
       !parameters.every((param) => typeof record(param)?.name === 'string')) throw new Error('Invalid workflow');
     return { id, description, steps, parameters, definition };
   } catch { throw new HttpError(400, 'workflow-package-invalid'); }
@@ -226,6 +226,21 @@ export class CapabilityLibrary {
     if (this.db.prepare('SELECT definition FROM imported_workflows WHERE id=?').get(workflow.id)?.definition !== stored) {
       throw new HttpError(409, 'workflow-already-imported');
     }
+  }
+
+  workflow(id: string) {
+    const row = this.db.prepare('SELECT definition FROM imported_workflows WHERE id=?').get(id);
+    return row && JSON.parse(String(row.definition)) as ReturnType<typeof readWorkflow>;
+  }
+
+  saveWorkflowDraft(bytes: Uint8Array) {
+    const draft = readWorkflow(bytes);
+    if (this.db.prepare('SELECT 1 FROM workflow_approvals WHERE workflow_id=?').get(draft.id)) {
+      throw new HttpError(409, 'workflow-already-imported');
+    }
+    this.db.prepare(`INSERT INTO imported_workflows VALUES (?,?)
+      ON CONFLICT(id) DO UPDATE SET definition=excluded.definition`).run(draft.id, JSON.stringify(draft));
+    return draft;
   }
 }
 

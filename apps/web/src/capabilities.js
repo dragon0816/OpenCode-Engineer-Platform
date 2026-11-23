@@ -33,7 +33,7 @@ function upload(button, input, send) {
   });
 }
 
-export function bindCapabilityTabs(view, loadMcp) {
+export function bindCapabilityTabs(view, loadMcp, openPanel) {
   const tabs = [...find('capability-tabs').querySelectorAll('[role="tab"]')];
   const assistant = find('skill-assistant');
   const skillList = find('skills-list');
@@ -96,9 +96,233 @@ export function bindCapabilityTabs(view, loadMcp) {
         element('h3', message('capabilities.workflow-parameters')), element('pre', JSON.stringify(parameters, null, 2)),
         element('h3', message('capabilities.workflow-steps')), element('pre', JSON.stringify(steps, null, 2)));
       const row = element('li');
-      row.append(details);
+      const manage = action(message('capabilities.workflow-manage'), () => void manageWorkflow(id, manage));
+      manage.dataset.featureFocus = 'workflow-' + id;
+      row.append(details, manage);
       return row;
     }), message('capabilities.workflow-empty'));
+  }
+
+  async function manageWorkflow(id, opener) {
+    const { body, signal } = openPanel('workflow-' + id, id, opener);
+    if (body.classList.contains('workflow-preview')) return;
+    body.classList.add('workflow-preview');
+    const send = (operation, data = {}) => request(`${endpoint}workflows/${operation}`, { data: { id, ...data }, signal });
+    const status = element('p');
+    status.setAttribute('role', 'status');
+    const definition = element('textarea');
+    definition.rows = 12;
+    const input = element('textarea');
+    input.rows = 4;
+    input.value = '{}';
+    const chooser = element('select');
+    const enabled = element('input');
+    enabled.type = 'checkbox';
+    const history = element('ol');
+    const log = element('ol');
+    const output = element('pre');
+    const outputLabel = element('h3', message('capabilities.workflow-outputs'));
+    output.hidden = outputLabel.hidden = true;
+    const result = element('p');
+    result.setAttribute('role', 'status');
+    const installed = element('p');
+    const catalog = element('details');
+    const capabilities = element('ul');
+    catalog.append(element('summary', message('capabilities.workflow-support')), capabilities);
+    let state;
+    let preview;
+    let activeRun;
+    let taskBusy = false;
+    let watcher;
+    const stateLabel = value => message('capabilities.workflow-state-' + value);
+    const modeLabel = value => message('capabilities.workflow-mode-' + value);
+    const labeled = (key, control) => {
+      const label = element('label');
+      label.append(element('span', message('capabilities.' + key)), control);
+      return label;
+    };
+    const hideWhen = () => {
+      save.hidden = state?.approved === true;
+      approve.hidden = state?.approved === true;
+      run.hidden = state?.approved !== true;
+      permission.hidden = state?.approved !== true;
+      cancel.hidden = !activeRun || activeRun.status !== 'running';
+      approve.disabled = !preview || taskBusy || Boolean(watcher);
+      for (const control of [save, check, dryRun, run, enabled]) control.disabled = taskBusy || Boolean(watcher);
+    };
+    const work = async fn => {
+      if (taskBusy || signal.aborted) return;
+      taskBusy = true;
+      hideWhen();
+      status.replaceChildren();
+      try { await fn(); }
+      catch (error) { if (!signal.aborted) setText(status, errorText(error)); }
+      finally { taskBusy = false; hideWhen(); }
+    };
+    const putDefinition = async () => {
+      if (definition.readOnly) return true;
+      let edited;
+      try {
+        edited = JSON.parse(definition.value);
+        const identity = edited?.metadata?.identity;
+        if ((typeof identity === 'string' ? identity : `${identity?.namespace}/${identity?.name}@${identity?.version}`) !== id) throw new Error();
+      } catch {
+        setText(status, message('capabilities.workflow-edit-invalid'));
+        return false;
+      }
+      if (JSON.stringify(edited) === JSON.stringify(state.definition)) return true;
+      await request(endpoint + 'workflows/draft', { bytes: new TextEncoder().encode(definition.value), signal });
+      await refresh();
+      return true;
+    };
+    const tryRun = (operation) => work(async () => {
+      let parameters;
+      try {
+        parameters = JSON.parse(input.value);
+        if (!parameters || typeof parameters !== 'object' || Array.isArray(parameters)) throw new Error();
+      } catch { setText(status, message('capabilities.workflow-input-invalid')); return; }
+      if (!await putDefinition()) return;
+      if (operation === 'run' && !window.confirm(t('capabilities.workflow-run-confirm', { id }))) return;
+      const job = await send(operation, { assistant: chooser.value, parameters });
+      preview = undefined;
+      showRun(job.id);
+    });
+    const save = action(message('capabilities.workflow-save-draft'), () => void work(async () => {
+      if (await putDefinition()) setText(status, message('capabilities.saved'));
+    }));
+    const check = action(message('capabilities.workflow-check'), () => void work(async () => {
+      if (!await putDefinition()) return;
+      await send('check');
+      setText(status, message('capabilities.workflow-checked'));
+    }));
+    const dryRun = action(message('capabilities.workflow-preview'), () => void tryRun('preview'));
+    const run = action(message('capabilities.workflow-run'), () => void tryRun('run'));
+    const approve = action(message('capabilities.workflow-approve'), () => void work(async () => {
+      if (!preview || !window.confirm(t('capabilities.workflow-approve-confirm', { id }))) return;
+      const previewID = preview;
+      if (!await putDefinition()) return;
+      await send('approve', { preview: previewID });
+      await refresh();
+    }));
+    const cancel = action(message('capabilities.workflow-cancel'), () => void work(async () => {
+      await send('cancel', { run: activeRun.id });
+    }));
+    const permission = labeled('workflow-enable-chat', enabled);
+    const controls = element('div', undefined, 'plugin-actions');
+    check.dataset.workflowAction = 'check';
+    dryRun.dataset.workflowAction = 'preview';
+    approve.dataset.workflowAction = 'approve';
+    run.dataset.workflowAction = 'run';
+    installed.dataset.workflowState = '';
+    result.dataset.workflowResult = '';
+    controls.append(save, check, dryRun, approve, run);
+    body.replaceChildren(installed, labeled('workflow-definition', definition), catalog, labeled('workflow-input', input),
+      labeled('workflow-assistant', chooser), permission, controls, status, element('h3', message('capabilities.workflow-history')), history,
+      element('h3', message('capabilities.workflow-log')), result, cancel, log, outputLabel, output);
+
+    function refreshPermission() {
+      enabled.checked = Boolean(state?.assistants.find(item => item.id === chooser.value)?.enabled);
+    }
+    enabled.addEventListener('change', () => {
+      const next = enabled.checked;
+      refreshPermission();
+      void work(async () => {
+        await send('enable', { assistant: chooser.value, enabled: next });
+        await refresh();
+      });
+    });
+    chooser.addEventListener('change', refreshPermission);
+    definition.addEventListener('input', () => { preview = undefined; hideWhen(); });
+
+    async function refresh() {
+      state = await send('inspect');
+      definition.readOnly = state.approved;
+      definition.value = JSON.stringify(state.definition, null, 2);
+      const inputs = Object.fromEntries((state.definition.parameters ?? [])
+        .filter(field => field.scope !== 'static' && field.default !== undefined && field.default !== null)
+        .map(field => [field.name, field.default]));
+      if (input.value === '{}') input.value = JSON.stringify(inputs, null, 2);
+      setText(installed, stateLabel(state.approved ? 'approved' : 'draft'));
+      const previous = chooser.value || 'main';
+      chooser.replaceChildren(...state.assistants.map(item => {
+        const option = element('option', item.name);
+        option.setAttribute('data-ui-content', '');
+        option.value = item.id;
+        return option;
+      }));
+      if (state.assistants.some(item => item.id === previous)) chooser.value = previous;
+      refreshPermission();
+      capabilities.replaceChildren(...state.catalog.map(({ target, effect, required, optional }) => {
+        const item = element('li');
+        const code = element('code', target);
+        const fields = element('code', [...required, ...optional].join(', '));
+        code.setAttribute('data-ui-content', '');
+        fields.setAttribute('data-ui-content', '');
+        item.append(code, document.createTextNode(' · '), element('span', message('capabilities.workflow-effect-' + effect)),
+          document.createTextNode(' · '), fields);
+        return item;
+      }));
+      preview = state.history.find(item => item.mode === 'preview' && item.status === 'succeeded' && item.digest === state.digest)?.id;
+      renderHistory();
+      hideWhen();
+    }
+
+    function renderHistory() {
+      replaceList(history, state.history.map(item => {
+        const row = element('li');
+        const open = action(modeLabel(item.mode), () => showRun(item.id));
+        const time = element('time', new Date(item.started_at).toLocaleString(getLocale()));
+        time.setAttribute('data-ui-content', '');
+        row.append(open, document.createTextNode(' · '), element('span', stateLabel(item.status)), document.createTextNode(' · '), time);
+        return row;
+      }), message('capabilities.workflow-no-history'));
+    }
+
+    function showRun(runID) {
+      const token = Symbol();
+      watcher = token;
+      hideWhen();
+      const update = async () => {
+        if (signal.aborted || watcher !== token) return;
+        try {
+          const job = await send('status', { run: runID });
+          if (signal.aborted || watcher !== token) return;
+          activeRun = job;
+          result.dataset.workflowResult = job.status;
+          setText(result, stateLabel(job.status));
+          if (job.error) result.append(document.createTextNode(' · '), element('span', message('server.' + job.error)));
+          log.replaceChildren(...job.log.map(item => {
+            const line = element('li');
+            const target = element('code', item.target);
+            target.setAttribute('data-ui-content', '');
+            line.append(element('span', message('capabilities.workflow-step', { step: item.step })),
+              document.createTextNode(' · '), target, document.createTextNode(' · '),
+              element('span', stateLabel(item.state)));
+            return line;
+          }));
+          output.hidden = outputLabel.hidden = job.outputs === undefined;
+          output.textContent = job.outputs === undefined ? '' : JSON.stringify(job.outputs, null, 2);
+          if (job.status === 'running') {
+            hideWhen();
+            setTimeout(update, 350);
+            return;
+          }
+          const data = await send('inspect');
+          if (watcher !== token || signal.aborted) return;
+          watcher = undefined;
+          state = { ...state, history: data.history };
+          if (job.status === 'succeeded' && job.mode === 'preview' && job.digest === state.digest &&
+              definition.value === JSON.stringify(state.definition, null, 2)) preview = job.id;
+          renderHistory();
+        } catch (error) {
+          if (!signal.aborted && watcher === token) { watcher = undefined; setText(status, errorText(error)); }
+        } finally { hideWhen(); }
+      };
+      void update();
+    }
+
+    hideWhen();
+    await work(refresh);
   }
 
   function renderKnowledge(vaults) {

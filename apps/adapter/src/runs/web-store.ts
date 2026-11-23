@@ -3,6 +3,7 @@ import { basename } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { atRepo } from '../../../launcher/src/paths.ts';
 import { CapabilityLibrary } from './capability-library.ts';
+import { WorkflowStore } from './workflow-store.ts';
 import type { FileIdentity, RunRecord } from '../../../../packages/contracts/src/run.ts';
 import type { Agent } from '../opencode/sessions.ts';
 import { maxSelectedModels } from '../opencode/gateway.ts';
@@ -10,7 +11,7 @@ import type { GatewayModelCatalog } from '../opencode/gateway.ts';
 import { parseTurnLimits, turnLimitDefaults } from '../opencode/turn-limits.ts';
 import type { TurnLimits } from '../opencode/turn-limits.ts';
 import type { SessionOrigin } from '../opencode/permissions.ts';
-import { capabilitiesVersion, Ledger, modelNotesVersion, telegramChatLedgerVersion, webLedgerVersion } from './ledger.ts';
+import { capabilitiesVersion, Ledger, modelNotesVersion, telegramChatLedgerVersion, webLedgerVersion, workflowRunsVersion } from './ledger.ts';
 import { migrateWorkItems, verifyWorkItems, WorkItems } from './work-items.ts';
 import { migrateDelegations, verifyDelegations } from './delegation-schema.ts';
 import { DelegationLedger, migrateBudgetChoice, verifyBudgetChoice } from './delegation-ledger.ts';
@@ -168,6 +169,7 @@ export class WebStore extends Ledger {
         if (!telegram && version < pluginRegistryVersion) migratePlugins(db);
         if (!telegram && version < modelNotesVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/013_model_notes.sql'), 'utf8'));
         if (!telegram && version < capabilitiesVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/014_capabilities.sql'), 'utf8'));
+        if (!telegram && version < workflowRunsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/015_workflow_runs.sql'), 'utf8'));
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
@@ -182,6 +184,7 @@ export class WebStore extends Ledger {
           verifyPluginRegistry(db);
           verifyModelNotes(db);
           verifyCapabilities(db);
+          WorkflowStore.verify(db);
         }
       },
     });
@@ -200,6 +203,10 @@ export class WebStore extends Ledger {
 
   capabilityLibrary() {
     return new CapabilityLibrary(this.db, (operation) => this.transaction(operation));
+  }
+
+  workflowStore() {
+    return new WorkflowStore(this.db, (operation) => this.transaction(operation), this.capabilityLibrary());
   }
 
   capabilitiesChanged() { this.executionChanges.forEach((check) => check()); }

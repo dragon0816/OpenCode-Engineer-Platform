@@ -7,6 +7,8 @@ import type { Runtime } from '../../../launcher/src/runtime.ts';
 import { readSkillFolder, readSkillZip, skillZipLimit } from '../runs/capability-library.ts';
 import type { ReferencePicker } from '../runs/reference-picker.ts';
 import type { WebStore } from '../runs/web-store.ts';
+import { workflowCatalog } from '../runs/workflow-definition.ts';
+import type { WorkflowService } from '../runs/workflow-service.ts';
 import { header } from './auth.ts';
 import { HttpError } from './errors.ts';
 import type { WebMessageCode } from './messages.ts';
@@ -33,7 +35,8 @@ function sourceName(request: IncomingMessage, code: WebMessageCode) {
   throw new HttpError(400, code);
 }
 
-export function capabilityManagement(store: WebStore, knowledge: Runtime['knowledge'], picker: ReferencePicker) {
+export function capabilityManagement(store: WebStore, knowledge: Runtime['knowledge'], picker: ReferencePicker,
+  workflows: WorkflowService, defaultModel: () => string) {
   const library = store.capabilityLibrary();
   const skills = () => library.list(store.agents().filter(({ state }) => state === 'active').map(({ id, name }) => ({ id, name })));
   let picking = false;
@@ -80,7 +83,36 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
     }
     if (section === 'workflows') {
       if (action === 'import') library.importWorkflow(await upload(request, 1024 * 1024, 'workflow-package-invalid'));
-      else if (!get) throw missing();
+      else if (!get) {
+        if (action === 'draft') {
+          const draft = library.saveWorkflowDraft(await upload(request, 256 * 1024, 'workflow-package-invalid'));
+          return workflows.inspect(draft.id);
+        }
+        const input = await body();
+        const { id, run, preview, assistant = 'main', enabled, parameters = {}, budget } = input;
+        if (action === 'status') return workflows.run(run);
+        if (action === 'cancel') return workflows.cancel(run);
+        if (action === 'approve') return workflows.approve(id, preview);
+        const workflow = workflows.get(id);
+        if (action === 'check') return workflows.check(workflow);
+        const grants = store.workflowStore();
+        const assistants = store.agents().filter(({ state }) => state === 'active').map(({ id, name, defaultModel }) =>
+          ({ id, name, defaultModel, enabled: grants.grants(id).includes(workflow.id) }));
+        if (action === 'inspect') return { ...workflows.inspect(id), assistants, catalog: workflowCatalog };
+        const agent = assistants.find(agent => agent.id === assistant);
+        if (!agent) throw new HttpError(404, 'workflow-unavailable');
+        if (action === 'enable' && typeof enabled === 'boolean') {
+          grants.enable(agent.id, workflow, enabled);
+          store.capabilitiesChanged();
+          return { enabled };
+        }
+        if (action === 'preview' || action === 'run') {
+          const job = workflows.start(workflow, action, parameters, budget, { assistant: agent.id, model: agent.defaultModel ?? defaultModel(),
+            current: () => store.agents().some(({ id, state }) => id === agent.id && state === 'active') }, 'owner');
+          return { id: job.id };
+        }
+        throw missing();
+      }
       return library.workflows();
     }
     if (section !== 'knowledge') throw missing();
