@@ -23,7 +23,6 @@ export default {
   'preview.growth-note': "Self-growth is unavailable.",
   'server.invalid-preview': "The preview settings are invalid.",
   'server.gateway-setup-address': "Enter the full gateway address from your company, including https://.",
-  'server.gateway-setup-https': "Use https:// for the company gateway. Check the address your company gave you.",
   'server.gateway-setup-key': "Enter a valid gateway key.",
   'server.gateway-setup-denied': "The gateway rejected the connection. Check your key and model access.",
   'server.gateway-setup-unreachable': "Could not reach the gateway. Check the address and your company network or VPN, then try again.",

@@ -11,9 +11,7 @@ function gatewayInput(input: Record<string, unknown>) {
   const address = typeof url === 'string' && url.length <= 2048 ? URL.parse(url.trim()) : null;
   if (!address || !['http:', 'https:'].includes(address.protocol) || address.username || address.password ||
       address.search || address.hash) throw new HttpError(400, 'gateway-setup-address');
-  if (address.protocol === 'http:' && !['127.0.0.1', 'localhost', '[::1]'].includes(address.hostname)) {
-    throw new HttpError(400, 'gateway-setup-https');
-  }
+  // The company gateway runs on the internal network over plain HTTP; the runtime already accepts http and https.
   if (typeof key !== 'string' || !key.trim() || key.length > 4096 || /\s/.test(key)) throw new HttpError(400, 'gateway-setup-key');
   try { validateHeaderValue('authorization', key); }
   catch { throw new HttpError(400, 'gateway-setup-key'); }
