@@ -1,8 +1,6 @@
-import { execFileSync } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { join } from 'node:path';
 import type { ModelCall } from '../../../../packages/contracts/src/run.ts';
 import { jsonInput, send } from '../../../../scripts/phase0/probe-http.ts';
 import { boundedUpstreamText, bufferedCompletion, redactFields, redactJson, upstreamJson, UpstreamFormatError } from '../../../../scripts/phase0/probe-redaction.ts';
@@ -11,29 +9,39 @@ import { countModelTools, limitHistory } from './turn-limits.ts';
 import type { TurnBoundary } from './turn-limits.ts';
 import { allowedToolDefinitions, authorizeToolCalls, matchesNonce } from './scoped-completion.ts';
 import { stripTransport, stripTransportText } from './tool-transport.ts';
+import { readUserCredentials, writeUserCredential } from '../runs/custom-mcp-credentials.ts';
+import type { CredentialEnvironment } from '../runs/custom-mcp-credentials.ts';
 
 export const providerID = 'oep-relay';
 export const gatewayAliases = ['gpt-5.4-mini', 'claude-haiku-4-5-20251001'] as const;
 export const maxDiscoveredModels = 256;
 export const maxSelectedModels = 8;
 export type GatewayTrace = ModelCall;
-type GatewayConnection = { url: string; key: string; fetch?: typeof fetch };
+export type GatewayConnection = { url: string; key: string; fetch?: typeof fetch };
 export type GatewayModelCatalog = { ids: string[]; discoveredAt: number; mappedModels?: Record<string, string> };
 
-export function gatewaySettings() {
-  let url = process.env.OEP_LITELLM_BASE_URL;
-  let key = process.env.OEP_LITELLM_API_KEY;
-  if ((!url || !key) && process.platform === 'win32') {
-    const powershell = process.env.OEP_PWSH || join(process.env.ProgramFiles!, 'PowerShell', '7', 'pwsh.exe');
-    const result = execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-Command',
-      "@([Environment]::GetEnvironmentVariable('OEP_LITELLM_BASE_URL','User'),[Environment]::GetEnvironmentVariable('OEP_LITELLM_API_KEY','User')) | ConvertTo-Json -Compress"],
-    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 10_000 });
-    const [userURL, userKey] = JSON.parse(result) as [string | null, string | null];
-    url ||= userURL ?? undefined;
-    key ||= userKey ?? undefined;
+export const gatewayCredentialNames = ['OEP_LITELLM_BASE_URL', 'OEP_LITELLM_API_KEY'] as const;
+export const gatewayCredentialEnvironment: CredentialEnvironment = {
+  readCredentials: readUserCredentials, writeCredential: writeUserCredential,
+};
+
+export function configuredGateway(credentials?: CredentialEnvironment) {
+  const [urlName, keyName] = gatewayCredentialNames;
+  const processSettings: NodeJS.ProcessEnv = credentials ? {} : process.env;
+  let url = processSettings[urlName];
+  let key = processSettings[keyName];
+  if ((!url || !key) && (credentials || process.platform === 'win32')) {
+    const values = (credentials ?? gatewayCredentialEnvironment).readCredentials([...gatewayCredentialNames]);
+    url ||= values[urlName];
+    key ||= values[keyName];
   }
-  if (!url || !key) throw new Error('Gateway configuration is missing');
-  return { url, key };
+  if (url && key) return { url, key };
+}
+
+export function gatewaySettings() {
+  const settings = configuredGateway();
+  if (!settings) throw new Error('Gateway configuration is missing');
+  return settings;
 }
 
 type RequestBody = { model?: string; stream?: boolean; tools?: unknown; messages?: Parameters<typeof limitHistory>[0] };

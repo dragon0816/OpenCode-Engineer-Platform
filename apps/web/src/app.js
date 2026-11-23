@@ -10,6 +10,7 @@ import { agentAvatar, agentIntroduction, agentName, bindAgents, workspaceName } 
 import { bindChannels, channelName } from './channels.js';
 import { bindDelegationResults } from './delegations.js';
 import { bindPlugins } from './plugins.js';
+import { bindGatewaySetup } from './gateway-setup.js';
 import { classificationControl, confirmExternalTurn, externalModelBlock, gatewayModelOption, groupModelOptions, loadExternalSettings, modelChoice,
   openExternalLogin } from './external-helpers.js';
 import { pastedLocalPaths } from './local-paths.js';
@@ -27,6 +28,7 @@ let project = 'default';
 let projectBusy = false;
 let assistantEntries = [];
 let externalModels = [];
+let gatewayConfigured = true;
 const sessionScopes = new Map();
 const sessionsPath = (agentId, workspaceId) => `/api/agents/${agentId}/workspaces/${workspaceId}/sessions`;
 const sessionPath = (id) => {
@@ -141,7 +143,8 @@ function setControls() {
   find('project-reference-button').disabled = pick.disabled;
   attachPastedPaths.hidden = !current?.pathPaste;
   attachPastedPaths.disabled = pick.disabled;
-  send.disabled = !current || uploadBusy || sending || stopped || inactive || unavailableExternal || Boolean(current.pendingID || current.aliasUpdating) ||
+  send.disabled = !current || (!gatewayConfigured && (assistant?.modelSource ?? 'gateway') === 'gateway') ||
+    uploadBusy || sending || stopped || inactive || unavailableExternal || Boolean(current.pendingID || current.aliasUpdating) ||
     activeStates.has(current.state?.runs.at(-1)?.state);
 }
 
@@ -1858,6 +1861,8 @@ function modelDraftChanged() {
 }
 function applyModel(value, draft) {
   modelSettings = value;
+  gatewayConfigured = value.credentialsConfigured;
+  setControls();
   selectedModels = new Set(draft?.selected.filter((id) => value.choices.includes(id)) ?? value.selected);
   modelNoteEdits = new Map(Object.entries(draft?.notes ?? {}).filter(([id]) => value.choices.includes(id)));
   updateDefaultAliasOptions(draft?.alias ?? value.configuredDefaultAlias);
@@ -2267,6 +2272,7 @@ function loadActiveSettingsSection() {
 }
 
 function switchSettingsSection(section) {
+  if (settingsSections.some((entry) => entry.dataset.section === section && entry.hidden)) return false;
   if (section === activeSettingsSection) return true;
   if (!discardSettings()) return false;
   if (activeSettingsSection === 'model') leaveModelSection();
@@ -2276,6 +2282,34 @@ function switchSettingsSection(section) {
   loadActiveSettingsSection();
   return true;
 }
+
+const previewForm = find('preview-features');
+function applyPreviews(enabled) {
+  for (const input of previewForm.querySelectorAll('input')) input.checked = enabled.includes(input.value);
+  const external = enabled.includes('externalAgents');
+  settingsSections.find((entry) => entry.dataset.section === 'external-helpers').hidden = !external;
+  const externalOption = [...settingsSectionPicker.options].find((entry) => entry.value === 'external-helpers');
+  externalOption.hidden = externalOption.disabled = !external;
+  document.documentElement.classList.toggle('external-agents-hidden', !external);
+  if (!external && activeSettingsSection === 'external-helpers') switchSettingsSection('about');
+  plugins.showWorkflows(enabled.includes('workflows'));
+  find('preview-share-platform').hidden = !enabled.includes('sharePlatform');
+  find('preview-self-growth').hidden = !enabled.includes('selfGrowth');
+}
+previewForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const button = previewForm.querySelector('button');
+  const status = find('preview-status');
+  const enabled = [...previewForm.querySelectorAll('input:checked')].map((input) => input.value);
+  button.disabled = true;
+  try {
+    const saved = await request('/api/settings/preview', { data: { enabled } });
+    applyPreviews(saved.enabled);
+    await refreshAgents();
+    setText(status, message('chat.saved'));
+  } catch (error) { setText(status, errorText(error)); }
+  finally { button.disabled = false; }
+});
 
 find('mcp-open-knowledge-settings').addEventListener('click', () => {
   if (openAgentSettings('integrations')) find('knowledge-toolbox').focus();
@@ -2747,7 +2781,14 @@ stop.addEventListener('click', async () => {
 try {
   const pairedLaunch = new URLSearchParams(location.hash.slice(1)).has('pair');
   const bootstrap = await connect();
+  if (!localStorage.getItem('oep.locale') && bootstrap.setupLocale) {
+    setLocale(bootstrap.setupLocale);
+    find('menu-locale').value = getLocale();
+  }
   projects = bootstrap.projects;
+  applyPreviews(bootstrap.previewFeatures);
+  gatewayConfigured = !bootstrap.gatewaySetup;
+  bindGatewaySetup(bootstrap.gatewaySetup);
   plugins.connect();
   setText(connection, message('chat.connected'));
   setText(model, bootstrap.alias);

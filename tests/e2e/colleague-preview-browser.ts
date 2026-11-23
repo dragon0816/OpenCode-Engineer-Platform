@@ -1,0 +1,150 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { launch } from '../../apps/launcher/src/web.ts';
+import { gatewayCredentialNames } from '../../apps/adapter/src/opencode/gateway.ts';
+import { until } from '../../scripts/phase0/probe-http.ts';
+import { chromium } from './chromium.ts';
+
+export async function verifyColleaguePreviewInBrowser(root: string) {
+  const credentialValues = new Map<string, string>();
+  const key = randomUUID();
+  const url = 'https://gateway.example/v1';
+  const aliases = ['synthetic-preview-a', 'synthetic-preview-b'];
+  const tabs: string[] = [];
+  const page = await chromium(join(root, 'chromium'));
+  let launchError: unknown;
+  let done = false;
+  const opened = launch({
+    dataRoot: join(root, 'oep'),
+    colleaguePreview: true,
+    credentials: {
+      readCredentials: (names) => Object.fromEntries(names.map((name) => [name, credentialValues.get(name)])),
+      writeCredential: (name, value) => { if (value === null) credentialValues.delete(name); else credentialValues.set(name, value); },
+    },
+    handoff: async (target) => { tabs.push(target); },
+    async fetchGateway(input, init) {
+      const target = new URL(String(input));
+      if (target.hostname === 'offline.example') throw new TypeError('Synthetic network failure');
+      if (target.hostname === 'tls.example') throw new TypeError('Synthetic TLS failure', { cause: { code: 'ERR_SSL_WRONG_VERSION_NUMBER' } });
+      assert.equal(target.origin, new URL(url).origin);
+      if (new Headers(init?.headers).get('authorization') !== 'Bearer ' + key) return new Response(null, { status: 401 });
+      if (target.pathname === '/v1/models') return Response.json({ object: 'list', data: aliases.map((id) => ({ id })) });
+      if (target.pathname === '/v1/chat/completions') return Response.json({ choices: [{ message: { content: 'OEP-READY' } }] });
+      return new Response(null, { status: 404 });
+    },
+  }).catch((error) => { launchError = error; }).finally(() => { done = true; });
+
+  const click = (selector: string) => page.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  const shown = (selector: string) =>
+    `Boolean(document.querySelector(${JSON.stringify(selector)})?.getClientRects().length)`;
+  const value = (selector: string, input: string) => page.evaluate(`{
+    const element = document.querySelector(${JSON.stringify(selector)});
+    element.value = ${JSON.stringify(input)};
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+    element.dispatchEvent(new Event('change', { bubbles: true }));
+  }`);
+  const status = (text: string) => page.ready(`document.querySelector('#gateway-status').textContent.includes(${JSON.stringify(text)})`);
+  const tab = (index: number) => until(async () => {
+    if (done) throw launchError ?? new Error('OEP stopped before handing off to the browser');
+    return tabs[index];
+  }, 45_000);
+
+  let navigated = false;
+  try {
+    const first = await tab(0);
+    await page.command('Page.navigate', { url: first });
+    navigated = true;
+    await page.ready(shown('#gateway-setup[open]'));
+    assert.equal(await page.evaluate("document.querySelector('#gateway-setup-title').textContent"), '設定公司 Gateway');
+    assert.equal(await page.evaluate("document.querySelector('#gateway-key').type"), 'password');
+    await value('#gateway-url', 'http://gateway.example/v1');
+    await value('#gateway-key', randomUUID());
+    await click('#gateway-test');
+    await status('請使用 https://');
+    await value('#gateway-url', url);
+    await click('#gateway-test');
+    await status('Gateway 拒絕連線');
+    assert.equal(credentialValues.size, 0);
+
+    await value('#gateway-language', 'en');
+    assert.equal(await page.evaluate("document.querySelector('#gateway-setup-title').textContent"), 'Set up your company gateway');
+    await value('#gateway-url', 'https://offline.example');
+    await click('#gateway-test');
+    await status('Could not reach the gateway');
+    await value('#gateway-url', 'https://tls.example');
+    await click('#gateway-test');
+    await status('Could not establish a secure connection');
+    await click('#gateway-skip');
+    await page.ready('!' + shown('#gateway-setup[open]'));
+    assert.equal(credentialValues.size, 0);
+    assert.equal(await page.evaluate("document.querySelector('#gateway-key').value.length"), 0);
+
+    await page.ready("!document.querySelector('#new-agent').disabled");
+    await click('#open-capabilities');
+    await page.ready(shown('#capability-plugins'));
+    assert.equal(await page.evaluate(shown('#capability-workflows')), false);
+    for (const name of ['skills', 'knowledge', 'mcp']) assert.equal(await page.evaluate(shown('#capability-' + name)), true);
+    await click('#open-settings');
+    await page.ready(shown('[data-section=about]'));
+    assert.equal(await page.evaluate(shown('[data-section=external-helpers]')), false);
+    assert.equal(await page.evaluate(shown('[data-section=channels]')), true);
+    await click('[data-section=about]');
+    assert.equal(await page.evaluate("document.querySelectorAll('#preview-features input:checked').length"), 0);
+    for (const name of ['externalAgents', 'sharePlatform', 'workflows', 'selfGrowth']) await click(`#preview-features input[value=${name}]`);
+    await click('#preview-features button');
+    await page.ready(shown('[data-section=external-helpers]'));
+    assert.equal(await page.evaluate(shown('#preview-share-platform')), true);
+    assert.equal(await page.evaluate(shown('#preview-self-growth')), true);
+    await click('#open-capabilities');
+    await page.ready(shown('#capability-workflows'));
+    await click('#open-settings');
+    await click('[data-section=model]');
+    await click('#open-gateway-setup');
+    await page.ready(shown('#gateway-setup[open]'));
+    assert.equal(await page.evaluate("document.querySelector('#gateway-key').value.length"), 0);
+    await value('#gateway-url', url);
+    await value('#gateway-key', key);
+    await click('#gateway-test');
+    await status('Connected.');
+    assert.equal(await page.evaluate("document.querySelectorAll('#gateway-model-options input').length"), aliases.length);
+    await click('#gateway-model-options input:nth-of-type(1):not(:checked)');
+    await value('#gateway-default', aliases[1]);
+    assert.equal(await page.evaluate("document.querySelector('#gateway-default').value"), aliases[1]);
+    assert.equal(credentialValues.size, 0);
+    await click('#gateway-save');
+    await status('Setup complete.');
+    assert.ok(credentialValues.get(gatewayCredentialNames[1]) === key);
+    assert.ok(credentialValues.get(gatewayCredentialNames[0]) === url);
+
+    await page.command('Page.navigate', { url: await tab(1) });
+    await page.ready("!document.querySelector('#new-agent').disabled");
+    assert.equal(await page.evaluate(shown('#gateway-setup[open]')), false);
+    await click('#open-settings');
+    await click('[data-section=about]');
+    assert.equal(await page.evaluate("document.querySelectorAll('#preview-features input:checked').length"), 4);
+    await click('#preview-features input[value=workflows]');
+    await click('#preview-features button');
+    await page.ready("document.querySelector('#preview-status').textContent === 'Saved'");
+    assert.equal(await page.evaluate('document.documentElement.lang'), 'en');
+    await click('#open-capabilities');
+    assert.equal(await page.evaluate(shown('#capability-workflows')), false);
+    await click('#open-settings');
+    await click('[data-section=model]');
+    await page.ready(`document.querySelector('#default-alias').value === ${JSON.stringify(aliases[1])}`);
+    assert.equal(await page.evaluate(shown('#open-gateway-setup')), false);
+    assert.equal(await page.evaluate(`document.body.innerText.includes(${JSON.stringify(key)})`), false);
+    console.log('Colleague preview Chromium setup, model selection, and persisted previews passed in zh-TW and en.');
+  } finally {
+    if (navigated && !done) {
+      // The browser pairing is scoped to the latest OEP origin after a restart.
+      await page.evaluate("document.querySelector('#stop').click()").catch(() => {});
+    }
+    if (!done) {
+      const stopped = await Promise.race([opened.then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 3000).unref())]);
+      if (!stopped) process.emit('SIGTERM');
+    }
+    await Promise.all([page.close(), opened]);
+  }
+  if (launchError) throw launchError;
+}
