@@ -754,6 +754,7 @@
             <nav id="share-navigation" data-i18n-aria-label="share.title">
               <button id="share-open-connection" type="button" aria-pressed="true" data-i18n="share.connection"></button>
               <button id="share-open-catalog" type="button" aria-pressed="false" data-i18n="share.catalog"></button>
+              <button id="share-open-publish" type="button" aria-pressed="false" data-i18n="share.submissions"></button>
             </nav>
             <div id="share-workspace">
               <div id="share-connection-pane">
@@ -812,6 +813,29 @@
                 <p id="share-catalog-status" role="status"></p>
                 <ul id="share-catalog-items" class="feature-list"></ul>
               </div>
+              <div id="share-publish-pane" hidden>
+                <h2 data-i18n="share.submissions"></h2>
+                <p id="share-publish-status" role="status"></p>
+                <div class="capability-toolbar">
+                  <button id="share-refresh-submissions" type="button" data-i18n="share.refresh-submissions"></button>
+                </div>
+                <ul id="share-submission-list" class="feature-list"></ul>
+                <div id="share-submission-recovery" class="capability-toolbar"></div>
+                <form id="share-publish-form" class="share-form" autocomplete="off" hidden>
+                  <h3 data-i18n="share.prepare-submission"></h3>
+                  <label><span data-i18n="share.local-source"></span> <select id="share-publish-source" required></select></label>
+                  <label id="share-namespace-field"><span data-i18n="share.namespace"></span> <input name="namespace" maxlength="128" pattern="[a-z0-9]+(-[a-z0-9]+)*"></label>
+                  <label><span data-i18n="share.change"></span>
+                    <select name="change">
+                      <option value="patch" data-i18n="share.patch"></option>
+                      <option value="minor" data-i18n="share.minor"></option>
+                      <option value="major" data-i18n="share.major"></option>
+                    </select>
+                  </label>
+                  <label><span data-i18n="share.release-note"></span> <textarea name="note" maxlength="1024"></textarea></label>
+                  <div class="capability-toolbar"><button type="submit" data-i18n="share.preview-submission"></button></div>
+                </form>
+              </div>
             </div>
             <aside id="share-detail" class="share-detail" aria-labelledby="share-certificate-heading" hidden>
               <h2 id="share-certificate-heading" data-i18n="share.certificate"></h2>
@@ -827,6 +851,15 @@
               <p id="share-asset-description"></p>
               <dl id="share-asset-info"></dl>
               <div id="share-asset-actions" class="capability-toolbar"></div>
+            </aside>
+            <aside id="share-publish-detail" class="share-detail" aria-labelledby="share-publish-preview-heading" hidden>
+              <h2 id="share-publish-preview-heading" tabindex="-1" data-i18n="share.preview-submission"></h2>
+              <dl id="share-publish-info"></dl>
+              <pre id="share-publish-payload"></pre>
+              <label class="capability-consent"><input id="share-publish-authorization" type="checkbox">
+                <span data-i18n="share.authorize-submission"></span>
+              </label>
+              <button id="share-submit" type="button" data-i18n="share.submit-review" disabled></button>
             </aside>
           </div>
         </section>

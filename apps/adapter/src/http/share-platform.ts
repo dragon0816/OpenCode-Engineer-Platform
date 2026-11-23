@@ -1,17 +1,22 @@
 import { ShareConnection } from '../share-platform/connection.ts';
 import { ShareCatalog } from '../share-platform/catalog.ts';
 import { ShareInstallations } from '../share-platform/install.ts';
+import { ShareKnowledge } from '../share-platform/knowledge.ts';
+import { SharePublishing } from '../share-platform/publish.ts';
 import { ShareStorage } from '../share-platform/storage.ts';
 import type { WebStore } from '../runs/web-store.ts';
+import type { KnowledgeStore } from '../../../../packages/knowledge/src/store.ts';
 import { HttpError } from './errors.ts';
 
-export function sharePlatformManagement(root: string, store: WebStore) {
+export function sharePlatformManagement(root: string, store: WebStore, knowledge?: KnowledgeStore) {
   const connection = new ShareConnection(new ShareStorage(root));
   const catalog = new ShareCatalog(connection);
-  const installations = new ShareInstallations(store, catalog);
+  const installations = new ShareInstallations(store, catalog, knowledge && new ShareKnowledge(knowledge, store));
+  const publishing = new SharePublishing(connection, store.capabilityLibrary());
   return async (action: string, method: string, body: () => Promise<Record<string, unknown>>) => {
     if (method === 'GET' && action === '') return connection.status();
     if (method === 'GET' && action === '/catalog') return installations.view();
+    if (method === 'GET' && action === '/submissions') return publishing.localState();
     if (method !== 'POST') throw new HttpError(404, 'route-not-found');
     const input = await body();
     return connection.operate<unknown>(() => {
@@ -23,9 +28,14 @@ export function sharePlatformManagement(root: string, store: WebStore) {
         case '/enroll': return connection.enroll(input.confirmed);
         case '/catalog': return catalog.refresh().then(() => installations.view(true));
         case '/detail': return catalog.detail(input.asset);
-        case '/install': return installations.install(input.asset, input.sha256, input.confirmed);
+        case '/install': return installations.install(input.asset, input.sha256, input.confirmed, input.allowModel);
         case '/remove': return installations.remove(input.asset);
         case '/revoke': return installations.revoke(input.asset);
+        case '/submissions': return publishing.list();
+        case '/publish-preview': return publishing.preview(input);
+        case '/submit': return publishing.submit(input);
+        case '/reconcile-submission': return publishing.reconcile(input);
+        case '/withdraw': return publishing.withdraw(input.id);
         case '/certificate':
         case '/trust':
         case '/clear-trust': {

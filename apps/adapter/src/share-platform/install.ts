@@ -3,10 +3,11 @@ import { gt, prerelease } from 'semver';
 import { stringify } from 'yaml';
 import { HttpError } from '../http/errors.ts';
 import { readWorkflow } from '../runs/capability-library.ts';
-import type { ShareContent, ShareReceipt } from '../runs/capability-library.ts';
+import type { ShareContent } from '../runs/capability-library.ts';
 import type { WebStore } from '../runs/web-store.ts';
 import { array, assetKey, familyKey, identity, identityFromKey, readPackage, record, text } from './catalog.ts';
-import type { CatalogItem, ShareCatalog } from './catalog.ts';
+import type { CatalogItem, Identity, ShareCatalog } from './catalog.ts';
+import type { ShareKnowledge } from './knowledge.ts';
 import { invalidReply, portalRoutes } from './transport.ts';
 
 type Device = { actor: string; id: string };
@@ -93,7 +94,7 @@ function artifactManifest(bytes: Uint8Array) {
 
 const passiveSkill = (item: CatalogItem) => item.kind === 'skill' && !item.permissions.length && !item.dependencies.length &&
   item.risk !== 'high' && item.risk !== 'critical';
-export const installable = (item: CatalogItem) => item.kind === 'workflow' || passiveSkill(item);
+type Installed = { asset: Identity; kind: string; localId: string; sha256: string; modelEnabled?: boolean };
 
 function libraryContent(item: CatalogItem, bytes: Buffer, binding: string): ShareContent {
   const manifest = artifactManifest(bytes);
@@ -125,55 +126,74 @@ function libraryContent(item: CatalogItem, bytes: Buffer, binding: string): Shar
 export class ShareInstallations {
   private readonly store: WebStore;
   private readonly catalog: ShareCatalog;
+  private readonly knowledge?: ShareKnowledge;
 
-  constructor(store: WebStore, catalog: ShareCatalog) {
+  constructor(store: WebStore, catalog: ShareCatalog, knowledge?: ShareKnowledge) {
     this.store = store;
     this.catalog = catalog;
+    this.knowledge = knowledge;
   }
 
-  private receipts(binding = this.catalog.binding()) {
-    return binding ? this.store.capabilityLibrary().shareReceipts(binding.key) : [];
+  private installable(item: CatalogItem) {
+    return item.kind === 'workflow' || item.kind === 'knowledge' && Boolean(this.knowledge) || passiveSkill(item);
+  }
+
+  private receipts(binding = this.catalog.binding()): Installed[] {
+    if (!binding) return [];
+    return [
+      ...this.store.capabilityLibrary().shareReceipts(binding.key).map(({ identity, kind, source_sha, local_id }) =>
+        ({ asset: identityFromKey(identity), kind, sha256: source_sha, localId: local_id })),
+      ...this.knowledge?.receipts(binding.key) ?? [],
+    ];
   }
 
   view(fresh = false) {
     const view = this.catalog.view(fresh);
     const entries = new Map(this.catalog.entries().map((entry) => [assetKey(entry.asset), entry]));
-    const receipts = this.receipts();
-    const installed = receipts.map((receipt) => ({ asset: identityFromKey(receipt.identity), kind: receipt.kind, localId: receipt.local_id }));
-    const byFamily = new Map(receipts.map((receipt) => [receipt.family, receipt]));
+    const installed = this.receipts();
+    const byFamily = new Map(installed.map((receipt) => [familyKey(receipt), receipt]));
     return { ...view, installed, items: view.items.map((item) => {
       const entry = entries.get(assetKey(item.asset))!;
       const local = byFamily.get(familyKey(entry));
-      return { ...item, installable: installable(entry), installed: local?.identity === assetKey(item.asset),
-        update: Boolean(local && installable(entry) && !prerelease(item.asset.version) &&
-          gt(item.asset.version, identityFromKey(local.identity).version)) };
+      const isInstalled = Boolean(local && assetKey(local.asset) === assetKey(item.asset));
+      return { ...item, installable: this.installable(entry), installed: isInstalled, modelEnabled: isInstalled && local?.modelEnabled,
+        hashConflict: isInstalled && local?.sha256 !== item.sha256,
+        update: Boolean(local && this.installable(entry) && !prerelease(item.asset.version) && gt(item.asset.version, local.asset.version)) };
     }) };
   }
 
-  async install(requested: unknown, expectedHash: unknown, confirmed: unknown) {
+  async install(requested: unknown, expectedHash: unknown, confirmed: unknown, allowModel: unknown) {
     const shown = this.catalog.find(requested);
-    if (confirmed !== true || expectedHash !== shown.sha256) throw new HttpError(400, 'share-invalid-input');
-    if (!installable(shown)) throw unsupported();
+    if (confirmed !== true || expectedHash !== shown.sha256 || allowModel !== undefined && typeof allowModel !== 'boolean') {
+      throw new HttpError(400, 'share-invalid-input');
+    }
+    if (!this.installable(shown) || allowModel === true && shown.kind !== 'knowledge') throw unsupported();
     const connection = this.catalog.connection;
     const device = await connection.bridgeIdentity();
     await this.catalog.refresh();
     const item = this.catalog.find(shown.asset);
     if (shown.sha256 !== item.sha256 || shown.kind !== item.kind || shown.artifact !== item.artifact) throw hashMismatch();
-    if (!installable(item) || JSON.stringify(shown.permissions) !== JSON.stringify(item.permissions) ||
+    if (!this.installable(item) || JSON.stringify(shown.permissions) !== JSON.stringify(item.permissions) ||
         JSON.stringify(shown.dependencies) !== JSON.stringify(item.dependencies) || shown.risk !== item.risk) throw new HttpError(409, 'share-catalog-changed');
     const binding = this.catalog.binding()!;
     const exact = assetKey(item.asset);
     const family = familyKey(item);
     const library = this.store.capabilityLibrary();
-    const seen = library.shareSeenDigest(binding.key, exact);
+    const seen = item.kind === 'knowledge' ? this.knowledge!.seen(item, binding.key) : library.shareSeenDigest(binding.key, exact);
     if (seen !== undefined && seen !== item.sha256) throw hashMismatch();
     const receipts = this.receipts(binding);
-    if (receipts.some((receipt) => receipt.identity === exact)) return this.view(true);
+    if (receipts.some((receipt) => assetKey(receipt.asset) === exact)) {
+      if (allowModel === true) this.knowledge!.allowModel(binding.key, item.asset);
+      return this.view(true);
+    }
     await this.select(item, device);
-    const present = receipts.map((receipt: ShareReceipt) => identityFromKey(receipt.identity));
+    const present = receipts.map((receipt) => receipt.asset);
     const bytes = syncArtifact(await connection.sync(present), item, device, new Set(present.map(assetKey)));
-    library.installShare({ binding: binding.key, family, identity: exact, sha256: item.sha256 }, libraryContent(item, bytes, binding.key));
-    this.store.capabilitiesChanged();
+    if (item.kind === 'knowledge') this.knowledge!.install(item, binding.key, bytes, artifactManifest(bytes), allowModel === true);
+    else {
+      library.installShare({ binding: binding.key, family, identity: exact, sha256: item.sha256 }, libraryContent(item, bytes, binding.key));
+      this.store.capabilitiesChanged();
+    }
     return this.view(true);
   }
 
@@ -193,11 +213,15 @@ export class ShareInstallations {
   remove(requested: unknown) {
     const binding = this.catalog.binding();
     if (!binding) throw new HttpError(409, 'share-bridge-required');
-    let exact: string;
-    try { exact = assetKey(identity(requested)); }
+    let asset: Identity;
+    try { asset = identity(requested); }
     catch { throw new HttpError(400, 'share-invalid-input'); }
-    this.store.capabilityLibrary().removeShare(binding.key, exact);
-    this.store.capabilitiesChanged();
+    const exact = assetKey(asset);
+    if (this.knowledge?.receipts(binding.key).some((receipt) => assetKey(receipt.asset) === exact)) this.knowledge.remove(binding.key, asset);
+    else {
+      this.store.capabilityLibrary().removeShare(binding.key, exact);
+      this.store.capabilitiesChanged();
+    }
     return this.view();
   }
 

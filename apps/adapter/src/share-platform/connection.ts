@@ -121,7 +121,7 @@ export class ShareConnection {
     if (origin !== endpoint.origin) throw invalidInput();
     const pin = certificateFingerprint(fingerprint);
     await this.transport.certificate(endpoint, pin);
-    this.save({ ...this.current, [name]: { ...endpoint, fingerprint: pin } });
+    this.save({ ...this.current, [name]: { origin: endpoint.origin, fingerprint: pin } });
     this.session = undefined;
     delete this.health[name];
     return this.status();
@@ -129,7 +129,7 @@ export class ShareConnection {
 
   clearTrust(name: EndpointName) {
     const { origin } = this.endpoint(name);
-    this.save({ ...this.current, [name]: { origin } });
+    this.save({ ...this.current, [name]: { origin, awaitingPin: true } });
     this.session = undefined;
     delete this.health[name];
     return this.status();
@@ -235,6 +235,12 @@ export class ShareConnection {
     const value = this.storage.credential(member.ref) as { login?: unknown } | undefined;
     if (!value) throw signInRequired();
     return token(value.login);
+  }
+
+  hasCredentialText(value: string) {
+    const { member, device } = this.current;
+    const known = [this.session?.value, member && this.login(member), device && this.bridgeBearer(device)];
+    return known.some((credential) => credential && value.includes(credential.split(':')[1]));
   }
 
   private async memberSession() {

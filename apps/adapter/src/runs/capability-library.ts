@@ -289,6 +289,26 @@ export class CapabilityLibrary {
       });
   }
 
+  sharePublicationSources() {
+    const skills = this.db.prepare(`SELECT name AS id,'skill' AS kind FROM installed_skills
+      WHERE bundled=0 AND json_array_length(files)=1 AND source NOT LIKE 'Share Platform · %' ORDER BY name`).all();
+    const workflows = this.db.prepare(`SELECT id,'workflow' AS kind FROM imported_workflows w WHERE NOT EXISTS (
+      SELECT 1 FROM share_installations s WHERE s.kind='workflow' AND s.local_id=w.id) ORDER BY id`).all();
+    return [...skills, ...workflows];
+  }
+
+  sharePublicationSource(kind: 'skill' | 'workflow', id: string) {
+    if (kind === 'skill') {
+      const skill = this.db.prepare(`SELECT name, description, instructions FROM installed_skills
+        WHERE name=? AND bundled=0 AND json_array_length(files)=1 AND source NOT LIKE 'Share Platform · %'`).get(id) as Skill | undefined;
+      if (!skill) return;
+      return { kind, ...skill, instructions: skill.instructions.replace(/^---\n[\s\S]*?\n---\n/, '').trim() } as const;
+    }
+    const flow = this.db.prepare(`SELECT definition FROM imported_workflows w WHERE id=? AND NOT EXISTS (
+      SELECT 1 FROM share_installations s WHERE s.kind='workflow' AND s.local_id=w.id)`).get(id);
+    if (flow) return { kind, manifest: (JSON.parse(String(flow.definition)) as ReturnType<typeof readWorkflow>).definition } as const;
+  }
+
   importWorkflow(bytes: Uint8Array) {
     const workflow = readWorkflow(bytes);
     const stored = JSON.stringify(workflow);

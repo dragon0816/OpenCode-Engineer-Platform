@@ -5,7 +5,7 @@ import { checkServerIdentity, connect, getCACertificates } from 'node:tls';
 import type { TLSSocket } from 'node:tls';
 import { HttpError } from '../http/errors.ts';
 
-export type Endpoint = { origin: string; fingerprint?: string };
+export type Endpoint = { origin: string; fingerprint?: string; awaitingPin?: boolean };
 const certificateError = () => new HttpError(502, 'share-certificate-untrusted');
 export const invalidReply = () => new HttpError(502, 'share-invalid-reply');
 const offline = () => new HttpError(503, 'share-offline');
@@ -70,11 +70,13 @@ function openTLS(origin: URL, trust: string | 'inspect' | undefined, signal: Abo
 }
 
 export const portalRoutes = {
-  landing: '/', health: '/v1/member/health', publicCatalog: '/v1/member/catalog',
+  landing: '/', health: '/v1/member/health',
   password: '/v1/member/sign-in/password', session: '/v1/member/session', me: '/v1/member/me',
   issue: '/v1/member/logins/issue-agent', revokeLogin: '/v1/member/logins/revoke',
   enroll: '/v1/member/bridges/enroll', catalog: '/v1/member/catalog', manifest: '/v1/member/assets/manifest',
   select: '/v1/member/select', replace: '/v1/member/replace', revokeAsset: '/v1/member/revoke',
+  nextVersion: '/v1/member/assets/next-version', submit: '/v1/member/assets/submit',
+  submissions: '/v1/member/assets/submissions', withdraw: '/v1/member/assets/submissions/withdraw',
 } as const;
 
 export const bridgeRoutes = { health: '/v1/health', probe: '/v1/probe', sync: '/v1/sync' } as const;
@@ -98,6 +100,7 @@ export class ShareTransport {
   }
 
   async request(endpoint: Endpoint, route: Route, body?: object, authorization?: string, limit = responseLimit) {
+    if (endpoint.awaitingPin) throw certificateError();
     const origin = new URL(endpoint.origin);
     const signal = AbortSignal.timeout(this.timeout);
     const payload = body === undefined ? undefined : JSON.stringify(body);

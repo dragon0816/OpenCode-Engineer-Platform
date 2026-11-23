@@ -1,5 +1,5 @@
 import { errorText, request } from './api.js';
-import { formatDate, message, optionText, setText, t } from './i18n.js';
+import { formatDate, message, optionText, resolveText, setText, t } from './i18n.js';
 
 const endpoint = '/api/capabilities/share';
 const find = (id) => document.getElementById('share-' + id);
@@ -11,7 +11,7 @@ function element(tag, content) {
 }
 
 function button(label, action) {
-  const control = element('button', message(label));
+  const control = element('button', label);
   control.type = 'button';
   control.addEventListener('click', action);
   return control;
@@ -19,15 +19,28 @@ function button(label, action) {
 
 function field(list, label, value) {
   const detail = element('dd', value);
-  list.append(element('dt', message(label)), detail);
+  list.append(element('dt', label), detail);
   return detail;
 }
 
 const identity = (asset) => asset.namespace + '/' + asset.name;
 const exactIdentity = (asset) => identity(asset) + '@' + asset.version;
-const kinds = { skill: 'capabilities.skills', workflow: 'capabilities.workflows', knowledge: 'ui.knowledge-base',
-  plugin: 'capabilities.plugins' };
-const kindLabel = (kind) => Object.hasOwn(kinds, kind) ? message(kinds[kind]) : kind === 'mcp' ? 'MCP' : kind;
+const kinds = { skill: message('capabilities.skills'), workflow: message('capabilities.workflows'),
+  knowledge: message('ui.knowledge-base'), plugin: message('capabilities.plugins'), mcp: 'MCP' };
+const kindLabel = (kind) => Object.hasOwn(kinds, kind) ? kinds[kind] : kind;
+const endpointLabel = (name) => name === 'portal' ? message('share.portal') : message('share.bridge');
+const healthLabels = {
+  unchecked: message('share.health.unchecked'),
+  online: message('share.health.online'),
+  'share-offline': message('share.health.share-offline'),
+  'share-certificate-untrusted': message('share.health.share-certificate-untrusted'),
+  'share-certificate-changed': message('share.health.share-certificate-changed'),
+  'share-platform-refused': message('share.health.share-platform-refused'),
+};
+const reviewLabels = {
+  pending: message('share.review.pending'), approved: message('share.review.approved'),
+  rejected: message('share.review.rejected'), withdrawn: message('share.review.withdrawn'),
+};
 
 export function bindSharePlatform() {
   const workspace = find('workspace');
@@ -38,6 +51,10 @@ export function bindSharePlatform() {
   let busy = false;
   let pane = 'connection';
   let listing;
+  let publishInput;
+  let publishRows = [];
+  let unresolvedSubmissions = [];
+  let publishRevision = 0;
 
   async function run(action = '', data, render = connection) {
     if (busy) return;
@@ -50,6 +67,7 @@ export function bindSharePlatform() {
       if (action !== '' && action !== '/detail') {
         try {
           if (pane === 'catalog') catalog(await request(endpoint + '/catalog'));
+          else if (pane === 'publish') publishing(await request(endpoint + '/submissions'));
           else connection(await request(endpoint));
         }
         catch { /* Preserve the original error. */ }
@@ -66,12 +84,13 @@ export function bindSharePlatform() {
     for (const name of ['portal', 'bridge']) {
       const value = state[name];
       settings.elements.namedItem(name).value = value?.origin ?? '';
-      const summary = field(status, 'share.' + name, message(value ? 'share.health.' + value.health : 'share.unconfigured'));
+      const summary = field(status, endpointLabel(name), value ? healthLabels[value.health] : message('share.unconfigured'));
       if (!value) continue;
+      if (value.fingerprint) summary.append(element('div', value.fingerprint));
       const tools = element('div');
       tools.className = 'capability-toolbar';
-      tools.append(button('share.inspect', () => void run('/certificate', { endpoint: name }, (result) => showCertificate(name, result))));
-      if (value.fingerprint) tools.append(button('share.clear-trust', () => {
+      tools.append(button(message('share.inspect'), () => void run('/certificate', { endpoint: name }, (result) => showCertificate(name, result))));
+      if (value.fingerprint) tools.append(button(message('share.clear-trust'), () => {
         if (window.confirm(t('share.clear-confirm'))) void run('/clear-trust', { endpoint: name });
       }));
       summary.append(tools);
@@ -81,8 +100,8 @@ export function bindSharePlatform() {
     find('sign-out').hidden = !state.member;
     find('enroll').hidden = !state.member || state.member.needsSignIn || !state.bridge ||
       Boolean(state.device && !state.device.needsEnrollment);
-    if (state.member) field(status, 'share.account', state.member.needsSignIn ? message('share.expired') : state.member.actor);
-    if (state.device) field(status, 'share.device', state.device.needsEnrollment ? message('share.enroll-again') : state.device.id);
+    if (state.member) field(status, message('share.account'), state.member.needsSignIn ? message('share.expired') : state.member.actor);
+    if (state.device) field(status, message('share.device'), state.device.needsEnrollment ? message('share.enroll-again') : state.device.id);
     if (state.revocationConfirmed === false) setText(feedback, message('share.revoke-unconfirmed'));
     else if (state.deviceDetached) setText(feedback, message('share.device-detached'));
     if (certificate && state[certificate.name]?.origin !== certificate.origin) hideCertificate();
@@ -98,9 +117,9 @@ export function bindSharePlatform() {
     certificate = { name, ...value };
     const info = find('certificate-info');
     info.replaceChildren();
-    field(info, 'share.' + name, value.origin);
-    field(info, 'share.presented-fingerprint', value.fingerprint);
-    field(info, 'share.certificate-expiry', formatDate(Date.parse(value.expiresAt)));
+    field(info, endpointLabel(name), value.origin);
+    field(info, message('share.presented-fingerprint'), value.fingerprint);
+    field(info, message('share.certificate-expiry'), formatDate(Date.parse(value.expiresAt)));
     find('trust').reset();
     detail.hidden = false;
     find('trust').elements.namedItem('fingerprint').focus();
@@ -109,13 +128,19 @@ export function bindSharePlatform() {
   function display(next) {
     if (busy) return;
     pane = next;
-    for (const choice of ['connection', 'catalog']) {
+    for (const choice of ['connection', 'catalog', 'publish']) {
       find('open-' + choice).setAttribute('aria-pressed', String(next === choice));
       find(choice + '-pane').hidden = next !== choice;
     }
     hideCertificate();
     find('asset-detail').hidden = true;
-    return next === 'catalog' ? run('/catalog', undefined, catalog) : run();
+    hidePreview();
+    if (next === 'catalog') return run('/catalog', undefined, catalog);
+    if (next === 'publish') {
+      publishRows = [];
+      return run('/submissions', undefined, publishing);
+    }
+    return run();
   }
 
   function catalog(view) {
@@ -126,9 +151,9 @@ export function bindSharePlatform() {
     const categories = [...new Set(view.items.flatMap((item) => item.categories))].sort();
     category.replaceChildren(optionText(message('share.all-categories'), ''), ...categories.map((value) => optionText(value, value)));
     category.value = categories.includes(selected) ? selected : '';
-    const summary = !view.ready ? message('server.share-bridge-required') : view.refreshed
-      ? message(view.fresh ? 'share.refreshed' : 'share.cached', { time: formatDate(Date.parse(view.refreshed)) })
-      : message('share.catalog-unloaded');
+    const time = formatDate(Date.parse(view.refreshed));
+    const summary = !view.ready ? message('server.share-bridge-required') : !view.refreshed ? message('share.catalog-unloaded')
+      : view.fresh ? message('share.refreshed', { time }) : message('share.cached', { time });
     setText(find('catalog-status'), summary);
     find('asset-detail').hidden = true;
     renderItems();
@@ -184,42 +209,168 @@ export function bindSharePlatform() {
     setText(find('asset-description'), item.description);
     const info = find('asset-info');
     info.replaceChildren();
-    field(info, 'share.kind', kindLabel(item.kind));
-    if (item.publisher) field(info, 'share.publisher', item.publisher);
-    if (item.visibility) field(info, 'share.visibility', item.visibility);
-    field(info, 'share.permissions', item.permissions.join(', ') || message('share.none'));
-    field(info, 'share.dependencies', item.dependencies.map(exactIdentity).join(', ') || message('share.none'));
-    if (item.categories.length) field(info, 'share.category', item.categories.join(', '));
-    if (item.risk) field(info, 'share.risk', item.risk);
-    if (item.sha256) field(info, 'share.artifact-hash', item.sha256);
-    if (item.versions?.length) field(info, 'share.versions', item.versions.join(', '));
-    if (item.deprecated) field(info, 'share.state', message('share.deprecated'));
-    else if (item.installed) field(info, 'share.state', message('share.installed'));
-    else if (item.update) field(info, 'share.state', message('share.updates'));
-    else if (item.selected) field(info, 'share.state', message('share.selected'));
+    field(info, message('share.kind'), kindLabel(item.kind));
+    if (item.publisher) field(info, message('share.publisher'), item.publisher);
+    if (item.visibility) field(info, message('share.visibility'), item.visibility);
+    field(info, message('share.permissions'), item.permissions.join(', ') || message('share.none'));
+    field(info, message('share.dependencies'), item.dependencies.map(exactIdentity).join(', ') || message('share.none'));
+    if (item.categories.length) field(info, message('share.category'), item.categories.join(', '));
+    if (item.risk) field(info, message('share.risk'), item.risk);
+    if (item.sha256) field(info, message('share.artifact-hash'), item.sha256);
+    if (item.versions?.length) field(info, message('share.versions'), item.versions.join(', '));
+    if (item.deprecated) field(info, message('share.state'), message('share.deprecated'));
+    else if (item.installed) field(info, message('share.state'), message('share.installed'));
+    else if (item.update) field(info, message('share.state'), message('share.updates'));
+    else if (item.selected) field(info, message('share.state'), message('share.selected'));
     const controls = find('asset-actions');
     controls.replaceChildren();
-    if (item.installed) controls.append(button('share.uninstall', () => {
+    if (item.hashConflict) controls.append(element('p', message('server.share-hash-mismatch')));
+    if (item.installed) controls.append(button(message('share.uninstall'), () => {
       if (window.confirm(t('share.uninstall-confirm', { asset: exactIdentity(item.asset) }))) {
         void run('/remove', { asset: item.asset }, catalog);
       }
     }));
     if (item.installable && !item.installed && !item.deprecated) {
-      controls.append(button(item.update ? 'share.update' : 'share.install', () => {
+      let consent;
+      if (item.kind === 'knowledge') {
+        const label = element('label');
+        consent = element('input');
+        consent.type = 'checkbox';
+        label.append(consent, element('span', message('capabilities.knowledge-consent')));
+        controls.append(label);
+      }
+      controls.append(button(item.update ? message('share.update') : message('share.install'), () => {
         if (window.confirm(t('share.install-confirm', { asset: exactIdentity(item.asset) }))) {
-          void run('/install', { asset: item.asset, sha256: item.sha256, confirmed: true }, catalog);
+          void run('/install', { asset: item.asset, sha256: item.sha256, confirmed: true, allowModel: Boolean(consent?.checked) }, catalog);
         }
       }));
     } else if (!item.installed && !item.deprecated) controls.append(element('p', message('share.unsupported')));
-    if (item.selected) controls.append(button('share.revoke-selection', () => {
+    if (item.selected) controls.append(button(message('share.revoke-selection'), () => {
       if (window.confirm(t('share.revoke-selection-confirm', { asset: exactIdentity(item.asset) }))) {
         void run('/revoke', { asset: item.asset }, catalog);
       }
     }));
     if (item.kind === 'workflow' && item.installed) controls.append(element('p', message('capabilities.workflow-coming')));
     if (item.kind === 'skill' && item.installed) controls.append(element('p', message('share.enable-skill')));
+    if (item.kind === 'knowledge' && item.installed) {
+      if (item.modelEnabled) controls.append(element('p', message('capabilities.knowledge-bind')));
+      else if (!item.localOnly && !item.hashConflict && !item.deprecated) controls.append(button(message('share.allow-model'), () => {
+        if (window.confirm(t('capabilities.knowledge-consent'))) {
+          void run('/install', { asset: item.asset, sha256: item.sha256, confirmed: true, allowModel: true }, catalog);
+        }
+      }));
+    }
     find('asset-detail').hidden = false;
   }
+
+  const publishForm = find('publish-form');
+  const publishSource = find('publish-source');
+  const authorization = find('publish-authorization');
+  const submit = find('submit');
+
+  function publishing(view) {
+    const selected = publishSource.value;
+    const sources = view.sources.map(({ kind, id }) => optionText(() => resolveText(kindLabel(kind)) + ' · ' + id, JSON.stringify({ kind, id })));
+    publishSource.replaceChildren(optionText(message('share.choose-source'), ''), ...sources);
+    if (sources.some(({ value }) => value === selected)) publishSource.value = selected;
+    publishForm.hidden = !view.ready || !sources.length;
+    find('refresh-submissions').disabled = !view.ready;
+    if (!view.ready) setText(find('publish-status'), message('server.share-sign-in-required'));
+    else if (view.unresolved.length) setText(find('publish-status'), message('share.unresolved', { assets: view.unresolved.join(', ') }));
+    else if (!sources.length) setText(find('publish-status'), message('share.no-sources'));
+    else find('publish-status').replaceChildren();
+    if (!view.ready) publishRows = [];
+    else if (view.submissions) publishRows = view.submissions;
+    unresolvedSubmissions = view.unresolved;
+    renderSubmissions();
+    updateNamespace();
+  }
+
+  function renderSubmissions() {
+    const list = find('submission-list');
+    list.replaceChildren();
+    for (const row of publishRows) {
+      const node = element('li', undefined);
+      const tools = element('div');
+      tools.className = 'capability-toolbar';
+      tools.append(element('strong', exactIdentity(row.asset)), element('span', reviewLabels[row.status]),
+        element('span', formatDate(Date.parse(row.submittedAt))));
+      if (unresolvedSubmissions.includes(identity(row.asset))) {
+        tools.append(element('span', row.id), button(message('share.match-submission'), () => {
+          if (window.confirm(t('share.match-confirm', { id: row.id }))) {
+            void run('/reconcile-submission', { family: identity(row.asset), id: row.id, confirmed: true }, publishing);
+          }
+        }));
+      }
+      if (row.status === 'pending') tools.append(button(message('share.withdraw'), () => {
+        if (window.confirm(t('share.withdraw-confirm', { asset: exactIdentity(row.asset) }))) {
+          void run('/withdraw', { id: row.id }, showReceipt);
+        }
+      }));
+      node.append(tools);
+      list.append(node);
+    }
+    const recovery = find('submission-recovery');
+    recovery.replaceChildren();
+    for (const family of unresolvedSubmissions) {
+      const reset = element('button', message('share.submission-absent', { family }));
+      reset.type = 'button';
+      reset.addEventListener('click', () => {
+        if (window.confirm(t('share.absent-confirm', { family }))) {
+          void run('/reconcile-submission', { family, id: '', confirmed: true }, publishing);
+        }
+      });
+      recovery.append(reset);
+    }
+  }
+
+  function showReceipt(receipt) {
+    publishRows = [receipt, ...publishRows.filter(({ id }) => id !== receipt.id)];
+    hidePreview();
+    renderSubmissions();
+  }
+
+  function hidePreview() {
+    publishRevision++;
+    publishInput = undefined;
+    find('publish-detail').hidden = true;
+    find('publish-payload').replaceChildren();
+    authorization.checked = false;
+    submit.disabled = true;
+  }
+
+  function updateNamespace() {
+    const skill = publishSource.value && JSON.parse(publishSource.value).kind === 'skill';
+    find('namespace-field').hidden = !skill;
+    publishForm.elements.namedItem('namespace').required = Boolean(skill);
+  }
+
+  publishForm.addEventListener('input', hidePreview);
+  publishSource.addEventListener('change', updateNamespace);
+  publishForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (!publishSource.value) return;
+    const revision = publishRevision;
+    const data = { ...Object.fromEntries(new FormData(publishForm)), ...JSON.parse(publishSource.value) };
+    void run('/publish-preview', data, ({ origin, asset, payload, digest, nextVersion }) => {
+      if (revision !== publishRevision) return;
+      publishInput = { ...data, digest };
+      const info = find('publish-info');
+      info.replaceChildren();
+      field(info, message('share.portal'), origin);
+      field(info, message('share.next-version'), identity(asset) + '@' + nextVersion);
+      field(info, message('share.visibility'), message('share.private'));
+      setText(find('publish-payload'), JSON.stringify(payload, null, 2));
+      find('publish-detail').hidden = false;
+      find('publish-preview-heading').focus();
+    });
+  });
+  authorization.addEventListener('change', () => { submit.disabled = !authorization.checked; });
+  submit.addEventListener('click', () => {
+    if (publishInput && authorization.checked && window.confirm(t('share.submit-confirm'))) {
+      void run('/submit', { ...publishInput, confirmed: true, authorized: true }, showReceipt);
+    }
+  });
 
   settings.addEventListener('submit', (event) => {
     event.preventDefault();
@@ -229,6 +380,8 @@ export function bindSharePlatform() {
   find('check').addEventListener('click', () => void run('/check', {}));
   find('open-connection').addEventListener('click', () => void display('connection'));
   find('open-catalog').addEventListener('click', () => void display('catalog'));
+  find('open-publish').addEventListener('click', () => void display('publish'));
+  find('refresh-submissions').addEventListener('click', () => void run('/submissions', {}, publishing));
   find('refresh-catalog').addEventListener('click', () => void run('/catalog', {}, catalog));
   find('search').addEventListener('input', renderItems);
   find('kind').addEventListener('change', renderItems);

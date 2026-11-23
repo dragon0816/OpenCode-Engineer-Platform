@@ -236,10 +236,48 @@ export class KnowledgeStore {
   }
 
   publishedImports() {
-    return this.db.prepare(`SELECT v.id, p.title, p.revision, i.source, p.allow_model AS modelEnabled
+    return this.db.prepare(`SELECT v.id, p.title, p.revision,
+      CASE WHEN substr(i.source,1,12)='marketplace:' THEN 'Share Platform · ' || substr(i.source,78) ELSE i.source END AS source,
+      p.allow_model AS modelEnabled
       FROM vaults v JOIN publications p ON p.id=v.publication JOIN published_imports i ON i.publication=p.id
       WHERE ${this.activeFilter} AND NOT EXISTS (SELECT 1 FROM review_schema_heads WHERE vault=v.id)
       ORDER BY p.title,v.id`).all();
+  }
+
+  shareImports(prefix: string) {
+    return this.db.prepare(`SELECT v.id, p.revision, p.input_hash AS sha256, i.source, p.allow_model AS modelEnabled
+      FROM vaults v JOIN publications p ON p.id=v.publication JOIN published_imports i ON i.publication=p.id
+      WHERE ${this.activeFilter} AND substr(i.source,1,length(?))=? ORDER BY v.id`).all(prefix, prefix) as
+      { id: string; revision: string; sha256: string; source: string; modelEnabled: number }[];
+  }
+
+  shareImportDigest(vault: string, revision: string) {
+    return this.publication(vault, revision)?.input_hash;
+  }
+
+  importShare(snapshot: Snapshot, input: Uint8Array, prefix: string, source: string) {
+    return this.transaction(() => {
+      const { vault, publication } = snapshot;
+      const foreign = this.db.prepare(`SELECT 1 FROM publications p LEFT JOIN published_imports i ON i.publication=p.id
+        WHERE p.vault=? AND (i.source IS NULL OR substr(i.source,1,length(?)) <> ?) LIMIT 1`).get(vault.id, prefix, prefix);
+      if (foreign || this.managedVault(vault.id)) throw new Error('Conflicting published vault');
+      const existing = this.publication(vault.id, publication.revision);
+      if (existing && existing.input_hash !== sha256(input)) throw new Error('Conflicting published bytes');
+      const result = this.writeSnapshot(snapshot, input, false);
+      const imported = this.publication(vault.id, publication.revision);
+      if (!imported || imported.index_hash !== imported.manifest_hash) throw new Error('Publication index is unavailable');
+      this.db.prepare('INSERT OR IGNORE INTO published_imports VALUES (?,?)').run(imported.id, source);
+      this.db.prepare('UPDATE publications SET allow_model=0 WHERE vault=?').run(vault.id);
+      this.db.prepare("INSERT OR REPLACE INTO vault_classifications VALUES (?,'confidential',?)").run(vault.id, Date.now());
+      this.activate(vault.id, imported.id);
+      return result;
+    });
+  }
+
+  allowShareModel(vault: string, revision: string, source: string) {
+    return Boolean(this.db.prepare(`UPDATE publications SET allow_model=1 WHERE vault=? AND revision=? AND id IN (
+      SELECT i.publication FROM published_imports i JOIN vaults v ON v.publication=i.publication WHERE i.source=?)
+      AND NOT EXISTS (SELECT 1 FROM inactive_vaults WHERE vault=?)`).run(vault, revision, source, vault).changes);
   }
 
   removePublishedImport(vault: string, revision: string) {

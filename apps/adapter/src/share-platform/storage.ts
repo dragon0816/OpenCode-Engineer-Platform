@@ -8,6 +8,7 @@ import type { Endpoint } from './transport.ts';
 
 export const sharePlatformFolder = 'share-platform';
 export type EndpointName = 'portal' | 'bridge';
+type StateFile = 'settings.json' | 'catalog.json' | 'submissions.json';
 export type Binding = { ref: string; expiresAt?: string };
 export type Settings = {
   profile: string;
@@ -34,7 +35,7 @@ export class ShareStorage {
     this.write('settings.json', settings);
   }
 
-  read<T>(file: 'settings.json' | 'catalog.json', limit: number): T | undefined {
+  read<T>(file: StateFile, limit: number): T | undefined {
     try {
       if (!lstatSync(join(this.directory, file), { throwIfNoEntry: false })) return;
       return JSON.parse(openWorkspaceFile(this.directory, file, limit).data.toString('utf8')) as T;
@@ -44,7 +45,7 @@ export class ShareStorage {
     }
   }
 
-  write(file: 'settings.json' | 'catalog.json', value?: object) {
+  write(file: StateFile, value?: object) {
     const target = join(this.directory, file);
     const temporary = target + '.' + randomUUID() + '.tmp';
     try {

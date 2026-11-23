@@ -1,5 +1,10 @@
 // Stable workbench message codes and Traditional Chinese text for older clients.
 const messages = {
+  'share-submission-unknown': "送出結果尚未確認。請至會員入口查詢。OEP 已暫停重送此項目。",
+  'share-publication-sensitive': "預覽包含憑證資訊或敏感位置。請檢查來源並移除該資料後再提交。",
+  'share-journal-full': "本機提交紀錄已達容量上限。",
+  'share-source-missing': "找不到符合條件的本機來源。請重新整理並再次選擇。",
+  'share-draft-changed': "提交內容已變更。請重新預覽後再送出。",
   'share-format-unsupported': "此套件格式或其宣告的權限尚不支援。",
   'share-hash-mismatch': "套件驗證失敗。收到的 SHA-256 或已發布的內容已變更。",
   'share-install-conflict': "現有的安裝項目與此套件相衝突。",

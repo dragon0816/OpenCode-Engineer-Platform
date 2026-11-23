@@ -69,7 +69,7 @@ export function identityFromKey(key: string) {
   const [namespace, name, version] = key.split(/[/@]/);
   return identity({ namespace, name, version });
 }
-export const familyKey = (item: CatalogItem) => item.kind + '/' + item.asset.namespace + '/' + item.asset.name;
+export const familyKey = (item: Pick<CatalogItem, 'asset' | 'kind'>) => item.kind + '/' + item.asset.namespace + '/' + item.asset.name;
 
 export function readPackage(value: unknown, selected: boolean): CatalogItem {
   const item = record(value);
