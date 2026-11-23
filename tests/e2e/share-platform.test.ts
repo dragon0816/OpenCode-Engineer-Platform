@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { randomUUID, X509Certificate } from 'node:crypto';
+import { createHash, randomUUID, X509Certificate } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import type { RequestListener } from 'node:http';
@@ -99,6 +99,28 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
       package: { artifact_ref: 'opaque-ref', sha256 },
     },
   });
+  const packages = new Map<string, { wire: object; bytes: Buffer }>();
+  const selections = new Map<string, { asset: object; kind: string }>();
+  let replacePosts = 0;
+  let syncPosts = 0;
+  let syncFault: 'hash' | 'actor' | undefined;
+  const pack = (name: string, version: string, kind: string, data: object) => {
+    const identity = { namespace: 'synthetic', name, version };
+    const metadata = { identity, owner: { type: 'team', id: 'synthetic-team' }, visibility: 'team', lifecycle: 'published' };
+    const bytes = Buffer.from(JSON.stringify({ ...data, metadata }));
+    const packageInfo = { artifact_ref: 'package-' + name + '-' + version, sha256: createHash('sha256').update(bytes).digest('hex') };
+    const wire = { kind, metadata: { ...metadata, package: packageInfo }, description: 'Synthetic ' + name };
+    const result = { identity, packageInfo, bytes, kind, wire };
+    packages.set(packageInfo.artifact_ref, result);
+    return result;
+  };
+  const v1 = pack('instructions', '1.0.0', 'skill', { alias: 'instructions', instructions: 'Use the synthetic example.' });
+  const v2 = pack('instructions', '1.10.0', 'skill', { alias: 'instructions', instructions: 'Use the revised example.' });
+  const wf = pack('workflow-sample', '1.0.0', 'workflow', { kind: 'workflow', description: 'Sample workflow',
+    steps: [{ namespace: 'synthetic', name: 'preview', version: '1.0.0' }], parameters: [] });
+  const key = (target: typeof asset) => 'package-' + target.name + '-' + target.version;
+  const selection = (value: { asset: object; kind: string }, status = 'active') =>
+    ({ bridge_id: bridgeID, actor: syncFault === 'actor' ? 'another-member' : actor, ...value, status, decided_at: future() });
   const handle = (listener: 'portal' | 'bridge'): RequestListener => async (req, res) => {
     try {
       const reply = (status: number, data: object) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(data));
@@ -112,8 +134,20 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
       for await (const chunk of req as AsyncIterable<Buffer>) chunks.push(chunk);
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       if (listener === 'bridge') {
-        assert.equal(path, bridgeRoutes.probe);
         assert.equal(req.headers.authorization === 'Bearer ' + bridgeToken.token_id + ':' + bridgeToken.secret, true);
+        if (path === bridgeRoutes.sync) {
+          syncPosts++;
+          assert.ok(Array.isArray(body.installed));
+          const installed = new Set(body.installed.map((target: typeof asset) => key(target)));
+          const pending = [...selections.values()].filter(({ asset }) => !installed.has(key(asset as typeof v1.identity)));
+          const selectedPackages = pending.map(({ asset }) => packages.get(key(asset as typeof v1.identity))!);
+          return reply(200, { authorization: { bridge_id: bridgeID, issued_at: future(),
+            selections: [...selections.values()].map((value) => selection(value)) },
+          plan: { bridge_id: bridgeID, actor, packages: selectedPackages.map(({ wire }) => wire) },
+          artifacts: pending.map(({ asset }, index) => ({ artifact_ref: key(asset as typeof v1.identity),
+            content: (syncFault === 'hash' ? Buffer.from('changed bytes') : selectedPackages[index].bytes).toString('base64') })) });
+        }
+        assert.equal(path, bridgeRoutes.probe);
         assert.deepEqual(body, {});
         probes++;
         return reply(200, { identity: { actor, bridge_id: bridgeID, expires_at: future() }, platform_time: future() });
@@ -149,13 +183,34 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
       }
       if (path === portalRoutes.catalog) {
         assert.deepEqual(body, { bridge_id: bridgeID });
-        return reply(200, { bridge_id: bridgeID, entries: ['1.2.0', '1.10.0', '1.10.0-rc.1'].map((version) =>
-          ({ package: item(version), selected: version === '1.2.0' })) });
+        return reply(200, { bridge_id: bridgeID, entries: [
+          ...['1.2.0', '1.10.0', '1.10.0-rc.1'].map((version) => ({ package: item(version), selected: version === '1.2.0' })),
+          ...[v1, v2, wf].map(({ wire, identity }) => ({ package: wire, selected: key(selections.get(identity.name)?.asset as typeof asset ?? asset) === key(identity) })),
+        ] });
       }
       if (path === portalRoutes.manifest) {
         assert.deepEqual(body, { asset });
         return reply(200, { package: item(asset.version), owner: { id: 'synthetic-publisher' }, visibility: 'private',
           artifact_sha256: sha256, artifact_size: 123, versions: ['1.2.0', '1.10.0'], manifest: { deliberatelyOmitted: session } });
+      }
+      if (path === portalRoutes.select || path === portalRoutes.replace || path === portalRoutes.revokeAsset) {
+        assert.equal(body.bridge_id, bridgeID);
+        if (path === portalRoutes.revokeAsset) {
+          const prior = selections.get(body.asset.name)!;
+          assert.deepEqual(prior?.asset, body.asset);
+          selections.delete(body.asset.name);
+          return reply(200, { selection: selection(prior, 'revoked') });
+        }
+        const target = body.replacement ?? body.asset;
+        const prior = selections.get(target.name);
+        const chosen = { asset: target, kind: target.name === wf.identity.name ? 'workflow' : 'skill' };
+        assert.ok(packages.has(key(target)));
+        if (path === portalRoutes.replace) {
+          replacePosts++;
+          assert.deepEqual(prior?.asset, body.current);
+        } else assert.equal(prior, undefined);
+        selections.set(target.name, chosen);
+        return reply(200, { previous: prior && selection(prior, 'revoked'), selection: selection(chosen) });
       }
       return reply(404, {});
     } catch {
@@ -204,8 +259,9 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
   assert.equal(probes, 1);
   const catalog = await post('catalog');
   assert.equal(catalog.fresh, true);
-  assert.deepEqual(catalog.items.map(({ asset }: { asset: { version: string } }) => asset.version), ['1.10.0', '1.10.0-rc.1', '1.2.0']);
-  assert.equal(catalog.items[2].selected, true);
+  const samples = catalog.items.filter(({ asset }: { asset: { name: string } }) => asset.name === 'sample');
+  assert.deepEqual(samples.map(({ asset }: { asset: { version: string } }) => asset.version), ['1.10.0', '1.10.0-rc.1', '1.2.0']);
+  assert.equal(samples[2].selected, true);
   assert.equal(Object.hasOwn(catalog.items[0], 'artifact'), false);
   const detail = await post('detail', { asset });
   assert.equal(detail.publisher, 'synthetic-publisher');
@@ -214,6 +270,44 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
   assert.deepEqual(detail.categories, ['calibration']);
   assert.deepEqual(detail.versions, ['1.10.0', '1.2.0']);
   assert.equal(Object.hasOwn(detail, 'manifest'), false);
+
+  const install = (target: typeof v1, status = 200) => post('install',
+    { asset: target.identity, sha256: target.packageInfo.sha256, confirmed: true }, status);
+  syncFault = 'hash';
+  assert.equal((await install(v1, 409)).errorDetail.code, 'share-hash-mismatch');
+  assert.equal((await clean(api.get(base + '/catalog'))).installed.length, 0);
+  assert.equal(selections.has(v1.identity.name), true);
+  syncFault = 'actor';
+  assert.equal((await install(v1, 502)).errorDetail.code, 'share-invalid-reply');
+  syncFault = undefined;
+  const installedV1 = await install(v1);
+  const skillId = installedV1.installed[0].localId;
+  const findSkill = async () => (await clean(api.get('/api/capabilities/skills'))).skills.find(({ name }: { name: string }) => name === skillId);
+  assert.deepEqual((await findSkill()).enabledFor, []);
+  await clean(api.post('/api/capabilities/skills/enable', { name: skillId, assistant: 'main', enabled: true }));
+  assert.deepEqual((await findSkill()).enabledFor, ['main']);
+  assert.ok(installedV1.items.some(({ asset, update }: { asset: typeof v2.identity; update: boolean }) =>
+    asset.name === v2.identity.name && asset.version === v2.identity.version && update));
+  const beforeRetry = syncPosts;
+  assert.equal((await install(v1)).installed[0].localId, skillId);
+  assert.equal(syncPosts, beforeRetry);
+  syncFault = 'hash';
+  assert.equal((await install(v2, 409)).errorDetail.code, 'share-hash-mismatch');
+  assert.deepEqual((await findSkill()).enabledFor, ['main']);
+  assert.equal(replacePosts, 1);
+  syncFault = undefined;
+  assert.equal((await install(v2)).installed[0].asset.version, '1.10.0');
+  assert.equal(replacePosts, 1);
+  assert.deepEqual((await findSkill()).enabledFor, []);
+  await install(wf);
+  assert.ok((await clean(api.get('/api/capabilities/workflows'))).some(({ id }: { id: string }) => id === 'synthetic/workflow-sample@1.0.0'));
+  await post('revoke', { asset: wf.identity });
+  assert.equal((await clean(api.get('/api/capabilities/workflows'))).length, 1);
+  await post('remove', { asset: wf.identity });
+  assert.equal((await clean(api.get('/api/capabilities/workflows'))).length, 0);
+  await post('remove', { asset: v2.identity });
+  assert.equal(await findSkill(), undefined);
+  const latestItems = (await clean(api.get(base + '/catalog'))).items;
 
   const saved = join(web, 'share-platform');
   const protectedDir = join(saved, 'credentials');
@@ -237,7 +331,7 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
   assert.equal((await post('catalog', {}, 502)).errorDetail.code, 'share-certificate-changed');
   const cached = await clean(api.get(base + '/catalog'));
   assert.equal(cached.fresh, false);
-  assert.deepEqual(cached.items, catalog.items);
+  assert.deepEqual(cached.items, latestItems);
   assert.equal(exchanges, 1);
   portal.server.setSecureContext(initialTLS);
   assert.equal((await post('sign-out')).revocationConfirmed, true);

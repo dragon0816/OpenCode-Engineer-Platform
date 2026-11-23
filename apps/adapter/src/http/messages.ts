@@ -1,5 +1,9 @@
 // Stable workbench message codes and Traditional Chinese text for older clients.
 const messages = {
+  'share-format-unsupported': "此套件格式或其宣告的權限尚不支援。",
+  'share-hash-mismatch': "套件驗證失敗。收到的 SHA-256 或已發布的內容已變更。",
+  'share-install-conflict': "現有的安裝項目與此套件相衝突。",
+  'share-catalog-changed': "套件的權限或相依項目已變更。安裝前請查閱最新詳情。",
   'share-invalid-input': "請檢查市集設定或登入欄位後重試。",
   'share-invalid-url': "請輸入只含主機和選用連接埠的 HTTPS 網址。",
   'share-invalid-fingerprint': "請輸入完整的 SHA-256 憑證指紋。",

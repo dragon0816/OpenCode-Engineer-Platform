@@ -74,9 +74,10 @@ export const portalRoutes = {
   password: '/v1/member/sign-in/password', session: '/v1/member/session', me: '/v1/member/me',
   issue: '/v1/member/logins/issue-agent', revokeLogin: '/v1/member/logins/revoke',
   enroll: '/v1/member/bridges/enroll', catalog: '/v1/member/catalog', manifest: '/v1/member/assets/manifest',
+  select: '/v1/member/select', replace: '/v1/member/replace', revokeAsset: '/v1/member/revoke',
 } as const;
 
-export const bridgeRoutes = { health: '/v1/health', probe: '/v1/probe' } as const;
+export const bridgeRoutes = { health: '/v1/health', probe: '/v1/probe', sync: '/v1/sync' } as const;
 type Route = typeof portalRoutes[keyof typeof portalRoutes] | typeof bridgeRoutes[keyof typeof bridgeRoutes];
 
 export class ShareTransport {
@@ -141,8 +142,8 @@ export class ShareTransport {
     }
   }
 
-  async json(endpoint: Endpoint, route: Route, body?: object, authorization?: string) {
-    const { status, bytes } = await this.request(endpoint, route, body, authorization);
+  async json(endpoint: Endpoint, route: Route, body?: object, authorization?: string, limit = responseLimit) {
+    const { status, bytes } = await this.request(endpoint, route, body, authorization, limit);
     if (status === 401) throw new HttpError(401, 'share-sign-in-required');
     if (status === 403) throw new HttpError(403, 'share-denied');
     if (status === 404 || status === 409 || status === 413) throw new HttpError(status, 'share-platform-refused');

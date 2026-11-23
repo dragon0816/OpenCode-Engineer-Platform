@@ -298,13 +298,30 @@ export class ShareConnection {
     if (!member) throw signInRequired();
     if (!device || this.needsEnrollment) throw bridgeRequired();
     try {
-      const value = this.storage.credential(device.ref) as { bearer?: unknown } | undefined;
-      if (!value) throw signInRequired();
-      await this.probe(token(value.bearer), member.actor, device.id);
+      await this.probe(this.bridgeBearer(device), member.actor, device.id);
       this.health.bridge = 'online';
       return { id: device.id, actor: member.actor };
     } catch (error) {
       if (rejected(error) || error instanceof HttpError && error.detail.code === 'share-invalid-reply') this.needsEnrollment = true;
+      this.recordFailure('bridge', error);
+      throw error;
+    }
+  }
+
+  private bridgeBearer(device: NonNullable<Settings['device']>) {
+    const value = this.storage.credential(device.ref) as { bearer?: unknown } | undefined;
+    if (!value) throw signInRequired();
+    return token(value.bearer);
+  }
+
+  async sync(installed: readonly object[]) {
+    const device = this.current.device;
+    if (!device || this.needsEnrollment) throw bridgeRequired();
+    try {
+      return await this.transport.json(this.endpoint('bridge'), bridgeRoutes.sync, { installed },
+        'Bearer ' + this.bridgeBearer(device), 16 * 1024 * 1024);
+    } catch (error) {
+      if (rejected(error)) this.needsEnrollment = true;
       this.recordFailure('bridge', error);
       throw error;
     }

@@ -47,7 +47,7 @@ export function bindSharePlatform() {
     try { render(await request(endpoint + action, { data })); }
     catch (error) {
       setText(feedback, errorText(error));
-      if (action !== '') {
+      if (action !== '' && action !== '/detail') {
         try {
           if (pane === 'catalog') catalog(await request(endpoint + '/catalog'));
           else connection(await request(endpoint));
@@ -130,21 +130,27 @@ export function bindSharePlatform() {
       ? message(view.fresh ? 'share.refreshed' : 'share.cached', { time: formatDate(Date.parse(view.refreshed)) })
       : message('share.catalog-unloaded');
     setText(find('catalog-status'), summary);
+    find('asset-detail').hidden = true;
     renderItems();
   }
 
   function renderItems() {
     const list = find('catalog-items');
     list.replaceChildren();
-    if (!listing?.refreshed) return;
+    if (!listing?.refreshed && !listing?.installed?.length) return;
     const query = find('search').value.trim().toLowerCase();
     const kind = find('kind').value;
     const category = find('category').value;
+    const state = find('filter-state').value;
     const families = new Map();
-    for (const item of listing.items) {
+    const visible = [...listing.items, ...listing.installed.filter((local) =>
+      !listing.items.some((item) => exactIdentity(item.asset) === exactIdentity(local.asset)))
+      .map((item) => ({ ...item, installed: true, categories: [], permissions: [], dependencies: [], localOnly: true }))];
+    for (const item of visible) {
       const id = identity(item.asset);
       const search = [id, item.description, item.publisher, ...item.categories].join(' ').toLowerCase();
-      if ((query && !search.includes(query)) || (kind && item.kind !== kind) || (category && !item.categories.includes(category))) continue;
+      if ((query && !search.includes(query)) || (kind && item.kind !== kind) || (category && !item.categories.includes(category)) ||
+          (state === 'installed' && !item.installed) || (state === 'updates' && !item.update) || (state === 'selected' && !item.selected)) continue;
       const key = item.kind + '/' + id;
       if (!families.has(key)) families.set(key, []);
       families.get(key).push(item);
@@ -162,7 +168,7 @@ export function bindSharePlatform() {
           if (busy) return;
           assetDetail(version);
           find('asset-title').focus();
-          void run('/detail', { asset: version.asset }, assetDetail);
+          if (!version.localOnly) void run('/detail', { asset: version.asset }, (item) => assetDetail({ ...version, ...item }));
         });
         versions.append(select);
       }
@@ -179,14 +185,39 @@ export function bindSharePlatform() {
     const info = find('asset-info');
     info.replaceChildren();
     field(info, 'share.kind', kindLabel(item.kind));
-    field(info, 'share.publisher', item.publisher);
-    field(info, 'share.visibility', item.visibility);
+    if (item.publisher) field(info, 'share.publisher', item.publisher);
+    if (item.visibility) field(info, 'share.visibility', item.visibility);
     field(info, 'share.permissions', item.permissions.join(', ') || message('share.none'));
     field(info, 'share.dependencies', item.dependencies.map(exactIdentity).join(', ') || message('share.none'));
     if (item.categories.length) field(info, 'share.category', item.categories.join(', '));
     if (item.risk) field(info, 'share.risk', item.risk);
+    if (item.sha256) field(info, 'share.artifact-hash', item.sha256);
     if (item.versions?.length) field(info, 'share.versions', item.versions.join(', '));
-    if (item.deprecated || item.selected) field(info, 'share.state', message(item.deprecated ? 'share.deprecated' : 'share.selected'));
+    if (item.deprecated) field(info, 'share.state', message('share.deprecated'));
+    else if (item.installed) field(info, 'share.state', message('share.installed'));
+    else if (item.update) field(info, 'share.state', message('share.updates'));
+    else if (item.selected) field(info, 'share.state', message('share.selected'));
+    const controls = find('asset-actions');
+    controls.replaceChildren();
+    if (item.installed) controls.append(button('share.uninstall', () => {
+      if (window.confirm(t('share.uninstall-confirm', { asset: exactIdentity(item.asset) }))) {
+        void run('/remove', { asset: item.asset }, catalog);
+      }
+    }));
+    if (item.installable && !item.installed && !item.deprecated) {
+      controls.append(button(item.update ? 'share.update' : 'share.install', () => {
+        if (window.confirm(t('share.install-confirm', { asset: exactIdentity(item.asset) }))) {
+          void run('/install', { asset: item.asset, sha256: item.sha256, confirmed: true }, catalog);
+        }
+      }));
+    } else if (!item.installed && !item.deprecated) controls.append(element('p', message('share.unsupported')));
+    if (item.selected) controls.append(button('share.revoke-selection', () => {
+      if (window.confirm(t('share.revoke-selection-confirm', { asset: exactIdentity(item.asset) }))) {
+        void run('/revoke', { asset: item.asset }, catalog);
+      }
+    }));
+    if (item.kind === 'workflow' && item.installed) controls.append(element('p', message('capabilities.workflow-coming')));
+    if (item.kind === 'skill' && item.installed) controls.append(element('p', message('share.enable-skill')));
     find('asset-detail').hidden = false;
   }
 
@@ -202,6 +233,7 @@ export function bindSharePlatform() {
   find('search').addEventListener('input', renderItems);
   find('kind').addEventListener('change', renderItems);
   find('category').addEventListener('change', renderItems);
+  find('filter-state').addEventListener('change', renderItems);
   find('sign-out').addEventListener('click', () => {
     if (window.confirm(t('share.sign-out-confirm'))) void run('/sign-out', {});
   });

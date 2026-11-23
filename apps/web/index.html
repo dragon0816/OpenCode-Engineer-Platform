@@ -799,6 +799,14 @@
                     </select>
                   </label>
                   <label><span data-i18n="share.category"></span> <select id="share-category"></select></label>
+                  <label><span data-i18n="share.state"></span>
+                    <select id="share-filter-state">
+                      <option value="" data-i18n="share.all-states"></option>
+                      <option value="installed" data-i18n="share.installed"></option>
+                      <option value="updates" data-i18n="share.updates"></option>
+                      <option value="selected" data-i18n="share.selected"></option>
+                    </select>
+                  </label>
                   <button id="share-refresh-catalog" type="button" data-i18n="share.refresh"></button>
                 </div>
                 <p id="share-catalog-status" role="status"></p>
@@ -818,6 +826,7 @@
               <h2 id="share-asset-title" tabindex="-1"></h2>
               <p id="share-asset-description"></p>
               <dl id="share-asset-info"></dl>
+              <div id="share-asset-actions" class="capability-toolbar"></div>
             </aside>
           </div>
         </section>

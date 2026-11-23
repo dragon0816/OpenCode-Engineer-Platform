@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { rcompare, SemVer } from 'semver';
 import { HttpError } from '../http/errors.ts';
 import type { ShareConnection } from './connection.ts';
@@ -64,6 +65,10 @@ function labels(value: unknown, pattern: RegExp) {
 }
 
 export const assetKey = (asset: Identity) => asset.namespace + '/' + asset.name + '@' + asset.version;
+export function identityFromKey(key: string) {
+  const [namespace, name, version] = key.split(/[/@]/);
+  return identity({ namespace, name, version });
+}
 export const familyKey = (item: CatalogItem) => item.kind + '/' + item.asset.namespace + '/' + item.asset.name;
 
 export function readPackage(value: unknown, selected: boolean): CatalogItem {
@@ -94,10 +99,11 @@ export class ShareCatalog {
     this.connection = connection;
   }
 
-  private binding() {
+  binding() {
     const { portal, bridge, member, device } = this.connection.status();
     if (!portal || !bridge || !member || member.needsSignIn || !device || device.needsEnrollment) return;
-    return { id: device.id, key: JSON.stringify([portal.origin, bridge.origin, member.actor, device.id]) };
+    const key = createHash('sha256').update(JSON.stringify([portal.origin, bridge.origin, member.actor, device.id])).digest('hex');
+    return { id: device.id, actor: member.actor, key };
   }
 
   private cache() {
@@ -105,6 +111,18 @@ export class ShareCatalog {
     if (!binding) return;
     const saved = this.connection.storage.read<CachedCatalog>('catalog.json', cacheLimit);
     return saved?.binding === binding.key ? saved : undefined;
+  }
+
+  entries() { return this.cache()?.items ?? []; }
+
+  setSelected(item: CatalogItem, selected: boolean) {
+    const cached = this.cache();
+    if (!cached) return;
+    for (const entry of cached.items) {
+      if (assetKey(entry.asset) === assetKey(item.asset)) entry.selected = selected;
+      else if (selected && familyKey(entry) === familyKey(item)) entry.selected = false;
+    }
+    this.connection.storage.write('catalog.json', cached);
   }
 
   view(fresh = false) {
