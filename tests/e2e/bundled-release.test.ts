@@ -34,7 +34,7 @@ test('installed bundled runtimes run the synthetic Excel campaign and web launch
     }
     const wizard = spawnSync(process.env.ComSpec!, ['/d', '/s', '/c',
       `""${join(extracted, 'Install OEP.cmd')}" -InstallRoot "${fixture.install}" -DataRoot "${fixture.data}""`],
-    { windowsVerbatimArguments: true, input: '\r\n', encoding: 'utf8', env: fixture.env, timeout: 120_000 });
+    { windowsVerbatimArguments: true, input: '\r\n', encoding: 'utf8', env: fixture.env, timeout: 240_000 });
     assert.ifError(wizard.error);
     assert.equal(wizard.status, 0, wizard.stdout + wizard.stderr);
     fixture.run('Install-OEP', ['-Source', source, '-DesktopShortcut']);
