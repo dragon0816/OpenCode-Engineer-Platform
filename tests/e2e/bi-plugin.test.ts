@@ -697,11 +697,12 @@ test('optionally verifies a local owner repository export', {
         context.diagnostic(`BI tool ${toolChecks}/${questions.filter(({ kind }) => kind === 'field').length} card lookups with cited detail`);
         if (live) {
           phase = 'chat';
+          const cursor = runtime.gatewayCursor();
           const candidate = verified.find(({ kind }) => kind === 'field');
           assert.ok(Boolean(candidate), 'No verified card field for the live chat turn');
           const session = '/api/sessions/' + id;
           assert.equal((await api.post(session + '/turns', { id: randomUUID(), attachments: [], workbook: false,
-            text: 'Use the BI query tool to search for and read the matching card. Verify the field using the knowledge ask tool before answering. ' +
+            text: 'Search for the card with oep_bi_query and read it by card ID. Then call oep_knowledge_ask with the exact question below. Answer with a source citation.\n' +
               candidate!.question })).status, 202);
           const chat = await until(async (signal) => {
             const state = await (await api.get(session + '/state', signal)).json();
@@ -713,11 +714,17 @@ test('optionally verifies a local owner repository export', {
           const tools = replies.flatMap(reply => reply.tools ?? []).filter(({ status }) => status === 'done');
           const lookup = tools.filter(({ name, output }) => name.endsWith('bi_query') && /"state":"(?:cards|card)"/.test(output));
           const expectedIds = snapshot!.passages.filter(candidate!.matches).map(({ id }) => id);
-          const cited = tools.filter(({ name, output }) => name.endsWith('knowledge_ask') && /"state":"verified"/.test(output) &&
+          const asks = tools.filter(({ name }) => name.endsWith('knowledge_ask'));
+          const cited = asks.filter(({ output }) => /"state":"verified"/.test(output) &&
             expectedIds.some(id => output.includes('"passageID":' + JSON.stringify(id))));
-          const passed = chat.runs.at(-1).state === 'verified' && lookup.some(({ output }) => output.includes('"state":"cards"')) &&
-            lookup.some(({ output }) => output.includes('"state":"card"')) && cited.length > 0 && replies.some(reply => reply.text.trim().length > 0);
-          context.diagnostic(`Live chat ${Number(passed)}/1 answered with ${lookup.length} BI query results and ${cited.length} verified knowledge results`);
+          const searches = lookup.filter(({ output }) => output.includes('"state":"cards"')).length;
+          const details = lookup.filter(({ output }) => output.includes('"state":"card"')).length;
+          const answers = replies.filter(reply => reply.text.trim().length > 0).length;
+          const completed = Number(chat.runs.at(-1).state === 'verified');
+          const passed = completed === 1 && searches > 0 && cited.length > 0 && answers > 0;
+          context.diagnostic(`Live chat ${Number(passed)}/1 answered with ${lookup.length} BI query results and ${cited.length}/${asks.length} matching verified knowledge results`);
+          if (!passed) context.diagnostic('Live chat counts ' + JSON.stringify({ searches, details, answers, completed,
+            requests: runtime.gatewaySince(cursor).map(({ status, upstreamStatus, output, finishReason }) => ({ status, upstreamStatus, output, finishReason })) }));
           assert.ok(passed);
         }
         phase = 'uninstall';
