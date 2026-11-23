@@ -96,6 +96,13 @@ export async function verifyCapabilityWorkbench(page: Awaited<ReturnType<typeof 
   await page.ready("document.querySelector('.workflow-preview ol').textContent.includes('正式執行') && document.querySelector('[data-workflow-result=succeeded]')", 40_000);
   await page.evaluate("window.confirm = window.syntheticWorkflowConfirm; delete window.syntheticWorkflowConfirm");
   await click('#panel-tabs [aria-selected=true] + .close-tab');
+  await click('#create-workflow-sop');
+  await page.ready("document.querySelector('.workflow-preview input[type=file]')");
+  await inLocales(page, async locale => {
+    assert.equal(await page.evaluate("document.querySelector('.workflow-preview label span').textContent"),
+      locale === 'en' ? 'Paste SOP text' : '貼上 SOP 文字');
+  });
+  await click('#panel-tabs [aria-selected=true] + .close-tab');
   await mapping.check('capabilities-knowledge', '#capability-knowledge-panel', { selectors: ['#import-published-knowledge', '#pick-published-knowledge-folder', '#published-knowledge-consent', '#published-knowledge-list'] });
   await mapping.check('capabilities-mcp', '#capability-mcp-panel', { selectors: ['#mcp-add', '#mcp-import', '#mcp-servers', '#mcp-restart-bar #mcp-restart', '#mcp-status'] });
 

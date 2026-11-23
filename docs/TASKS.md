@@ -368,7 +368,11 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [x] 在主功能提供雙語能力頁，集中安裝 Plugin、管理 Skill 和 MCP、預覽 Workflow，以及匯入已發布知識庫。
 - [x] 接通 OpenCode 原生 Skill、主助理預設組合、逐助理授權與數量警告。接通本機 stdio MCP 的執行檔信任、簽章和雜湊檢查及逐工作區授權。
 - [x] 通過焦點驗收及有序關卡，包含兩輪 Chromium、知識庫、Plugin、BI Plugin 合成資料、原生隔離、發行重現性及零命中掃描。
-- [ ] Phase 3E 建置 Workflow 引擎。定義 capability 對應、參數與輸出驗證、受控試跑、核准、執行紀錄和失敗恢復。另接通有獨立授權的 Skill 腳本工作程序。
+- [x] Phase 3E 工作流程首版。AEP 輸入繫結、條件、輸出檢查、隔離試跑、核准安裝、逐助理啟用及執行紀錄。重啟後標記中斷並可手動重跑。
+- [x] R19 文字、PDF 與圖片 SOP 轉為可編輯的 Workflow 草稿，接續檢查、試跑與核准。
+- [ ] 擴充 Workflow 的外掛／MCP 能力目錄與 AEP 進階參數及重試語意。
+- [ ] 以 Windows Job 隔離並逐助理授權 Skill 腳本，接通 R20 產生與試用流程。
+- [ ] 完成 `.oepkb` 匯出／匯入與 loopback HTTP MCP 信任，另由擁有者驗證實機 MXO。 [Phase 3E 驗證紀錄](reviews/PHASE3E_CAPABILITIES_V2_REPORT.md)
 - [ ] 為 loopback HTTP MCP 建立可驗證的服務執行檔身分。以公司的 MXO AI MCP 與真實儀器完成擁有者驗收。
 - [ ] 審核者補跑 Web、Excel、安裝、升級及備份。 [能力頁驗證報告](reviews/UX_CAPABILITIES_PAGE_REPORT.md)
 

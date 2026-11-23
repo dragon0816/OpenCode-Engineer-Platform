@@ -9,6 +9,8 @@ import type { ReferencePicker } from '../runs/reference-picker.ts';
 import type { WebStore } from '../runs/web-store.ts';
 import { workflowCatalog } from '../runs/workflow-definition.ts';
 import type { WorkflowService } from '../runs/workflow-service.ts';
+import type { WorkflowAuthoring } from '../runs/workflow-authoring.ts';
+import { documentFileLimit } from '../bi/document-ocr.ts';
 import { header } from './auth.ts';
 import { HttpError } from './errors.ts';
 import type { WebMessageCode } from './messages.ts';
@@ -36,7 +38,7 @@ function sourceName(request: IncomingMessage, code: WebMessageCode) {
 }
 
 export function capabilityManagement(store: WebStore, knowledge: Runtime['knowledge'], picker: ReferencePicker,
-  workflows: WorkflowService, defaultModel: () => string) {
+  workflows: WorkflowService, authoring: WorkflowAuthoring, defaultModel: () => string) {
   const library = store.capabilityLibrary();
   const skills = () => library.list(store.agents().filter(({ state }) => state === 'active').map(({ id, name }) => ({ id, name })));
   let picking = false;
@@ -84,6 +86,12 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
     if (section === 'workflows') {
       if (action === 'import') library.importWorkflow(await upload(request, 1024 * 1024, 'workflow-package-invalid'));
       else if (!get) {
+        if (action === 'from-sop') {
+          const ref = sourceName(request, 'workflow-sop-format');
+          const bytes = await upload(request, documentFileLimit, 'workflow-sop-format');
+          const draft = await authoring.generate({ ref, bytes }, signal);
+          return { id: draft.id };
+        }
         if (action === 'draft') {
           const draft = library.saveWorkflowDraft(await upload(request, 256 * 1024, 'workflow-package-invalid'));
           return workflows.inspect(draft.id);

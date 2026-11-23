@@ -148,7 +148,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
       permission.hidden = state?.approved !== true;
       cancel.hidden = !activeRun || activeRun.status !== 'running';
       approve.disabled = !preview || taskBusy || Boolean(watcher);
-      for (const control of [save, check, dryRun, run, enabled]) control.disabled = taskBusy || Boolean(watcher);
+      for (const control of [save, check, dryRun, run, enabled]) control.disabled = !state || taskBusy || Boolean(watcher);
     };
     const work = async fn => {
       if (taskBusy || signal.aborted) return;
@@ -325,6 +325,45 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
     await work(refresh);
   }
 
+  function createFromSop(opener) {
+    const { body, signal } = openPanel('workflow-sop', message('capabilities.workflow-from-sop'), opener);
+    if (body.classList.contains('workflow-preview')) return;
+    body.classList.add('workflow-preview');
+    const text = element('textarea');
+    text.rows = 12;
+    const file = element('input');
+    file.type = 'file';
+    file.accept = '.txt,.md,.markdown,.pdf,.png,.jpg,.jpeg';
+    const label = (key, control) => {
+      const wrapper = element('label');
+      wrapper.append(element('span', message('capabilities.' + key)), control);
+      return wrapper;
+    };
+    const status = element('p');
+    status.setAttribute('role', 'status');
+    const generate = action(message('capabilities.workflow-sop-generate'), async () => {
+      const source = file.files[0];
+      const pasted = text.value.trim();
+      if (Boolean(source) === Boolean(pasted)) { setText(status, message('capabilities.workflow-sop-pick-one')); return; }
+      if (!window.confirm(t('capabilities.workflow-sop-consent'))) return;
+      generate.disabled = true;
+      setText(status, message('capabilities.working'));
+      try {
+        const { id } = await request(endpoint + 'workflows/from-sop', {
+          bytes: source ?? new TextEncoder().encode(pasted), pluginFile: source?.name ?? 'sop.txt', signal,
+        });
+        await refresh('workflows');
+        text.value = '';
+        file.value = '';
+        setText(status, message('capabilities.saved'));
+        const entry = workflowList.querySelector(`[data-feature-focus="${CSS.escape('workflow-' + id)}"]`);
+        if (!signal.aborted) await manageWorkflow(id, entry ?? opener);
+      } catch (error) { if (!signal.aborted) setText(status, errorText(error)); }
+      finally { generate.disabled = false; }
+    });
+    body.append(label('workflow-sop-text', text), label('workflow-sop-file', file), generate, status);
+  }
+
   function renderKnowledge(vaults) {
     replaceList(knowledgeList, vaults.map(({ id, title, revision, source, modelEnabled }) => {
       const row = element('li', undefined, 'plugin-row');
@@ -405,6 +444,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
   assistant.addEventListener('change', () => { if (states.has('skills')) renderSkills(states.get('skills')); });
   upload('install-skill', 'skill-file', (file) => mutate('skills', 'zip', { bytes: file, pluginFile: file.name }));
   upload('import-workflow', 'workflow-file', (file) => mutate('workflows', 'import', { bytes: file, pluginFile: file.name }));
+  find('create-workflow-sop').addEventListener('click', event => createFromSop(event.currentTarget));
   upload('import-published-knowledge', 'published-knowledge-file', (file) => mutate('knowledge',
     find('published-knowledge-consent').checked ? 'package-model' : 'package', { bytes: file, pluginFile: file.name }));
   find('pick-skill-folder').addEventListener('click', () => void pick('skills', 'folder'));

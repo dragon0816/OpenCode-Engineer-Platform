@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -14,6 +15,7 @@ import { readMcpFingerprint } from '../../apps/adapter/src/runs/mcp-trust.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
 import { goldFixture } from '../fixtures/knowledge/gold.ts';
+import { pdf, stream } from '../fixtures/knowledge/pdf.ts';
 import { syntheticRepository } from '../fixtures/knowledge/repository.ts';
 import { dataDirectory } from './test-data.ts';
 import { completion, toolCall, type WireRequest } from './synthetic-completion.ts';
@@ -41,6 +43,57 @@ const checkedGateway = (run: typeof fetch): typeof fetch => async (target, init)
     throw error;
   }
 };
+
+test('generates editable Workflow drafts from a synthetic text, PDF and OCR SOP', { timeout: 180_000 }, async () => {
+  const root = mkdtempSync(join(dataDirectory(), 'workflow-sop-'));
+  const profile = join(root, 'profile');
+  mkdirSync(profile);
+  const procedure = 'First verify the ALPHA module. Record the value 13 mm in the inspection log.';
+  const document = pdf([stream('An engineering inspection example.'), stream(procedure), stream('A7')]);
+  writeFileSync(join(root, 'original.pdf'), document);
+  execFileSync(process.env.OEP_PYTHON || 'python', ['-I', '-B', 'tests/fixtures/knowledge/ocr.py', root], { windowsHide: true });
+  let proposals = 0;
+  const synthetic: typeof fetch = async (_target, init) => {
+    const { messages, tools, stream } = JSON.parse(String(init?.body)) as WireRequest & { stream: boolean };
+    assert.equal(stream, false);
+    assert.equal(tools, undefined);
+    const content = JSON.parse(String(messages.at(-1)?.content));
+    assert.match(content.source.map(({ text }: { text: string }) => text).join(' '), /ALPHA module.*13 mm/);
+    assert.ok(content.catalog.some(({ target }: { target: string }) => target === targets.value));
+    proposals++;
+    return Response.json({ choices: [{ message: { content: JSON.stringify({
+      name: 'alpha-inspection', description: 'Record the inspection as a synthetic result.',
+      parameters: [{ name: 'measurement', label: 'Measurement', kind: 'text', required: true }],
+      steps: [{ capability: targets.value, inputs: { value: { source: 'run', path: ['measurement'] } } }],
+    }) }, finish_reason: 'stop' }] });
+  };
+  const runtime = await startRuntime(root, { ...common, key: randomUUID(), fetch: checkedGateway(synthetic) }, profile);
+  try {
+    const app = await startAdapter(root, runtime, () => {});
+    try {
+      const api = await webAPI(app.pairURL());
+      const base = '/api/capabilities/workflows/';
+      const inputs = [['inspection.txt', encode(procedure)], ['inspection.pdf', document],
+        ['inspection.png', readFileSync(join(root, 'scan.png'))]] as const;
+      for (const [name, bytes] of inputs) {
+        const { id } = await json(await api.bytes(base + 'from-sop', name, bytes));
+        const inspected = await json(await api.post(base + 'inspect', { id }));
+        assert.equal(inspected.approved, false);
+        assert.equal(inspected.definition.metadata.source.file, name);
+        assert.equal(inspected.definition.metadata.source.sha256, createHash('sha256').update(bytes).digest('hex'));
+        assert.equal((await json(await api.post(base + 'check', { id }))).effects[0].target, targets.value);
+        const { id: run } = await json(await api.post(base + 'preview', { id, parameters: { measurement: '13 mm' } }));
+        const preview = await until(async () => {
+          const result = await json(await api.post(base + 'status', { run }));
+          return result.status === 'running' ? undefined : result;
+        }, 35_000);
+        assert.equal(preview.status, 'succeeded', JSON.stringify(preview));
+        assert.equal(preview.outputs, '13 mm');
+      }
+      assert.equal(proposals, 3);
+    } finally { await app.close(); }
+  } finally { await runtime.stop(); }
+});
 
 test('checks and approves a Workflow after safe preview, runs it in chat and enforces cancellation and budgets', { timeout: 180_000 }, async () => {
   const root = mkdtempSync(join(dataDirectory(), 'workflow-'));
