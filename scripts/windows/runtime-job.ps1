@@ -14,7 +14,7 @@ $worker = $null
 
 function Write-Record($Name, $Values) {
     $temporary = Join-Path $control "$Name.tmp"
-    $Values | ConvertTo-Json -Compress | Set-Content -LiteralPath $temporary
+    [IO.File]::WriteAllText($temporary, (ConvertTo-Json -InputObject $Values -Compress))
     Move-Item -LiteralPath $temporary -Destination (Join-Path $control "$Name.json")
 }
 

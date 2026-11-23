@@ -1718,4 +1718,8 @@ try {
   console.log(JSON.stringify(stopped));
   assert.equal(stopped.orphans, 0);
 }
-if (!real) await verifyGatewayModelsInBrowser(join(root, 'gateway-models'), process.env.OEP_CAPTURE_GATEWAY_MODELS === '1');
+if (!real) {
+  await verifyGatewayModelsInBrowser(join(root, 'gateway-models'), process.env.OEP_CAPTURE_GATEWAY_MODELS === '1');
+  const { verifyColleaguePreviewInBrowser } = await import('./colleague-preview-browser.ts');
+  await verifyColleaguePreviewInBrowser(join(root, 'colleague-preview'));
+}

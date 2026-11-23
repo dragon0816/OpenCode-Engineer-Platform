@@ -41,6 +41,7 @@ export type AgentSettings = {
   avatar?: { bytes: Buffer; mime: string } | null; knowledgeReads?: string[]; mcpGrants?: string[];
 };
 type WebOwner = { agentId: string; workspaceID: string; origin?: 'delegation' };
+export const previewFeatures = ['externalAgents', 'sharePlatform', 'workflows', 'selfGrowth'] as const;
 
 const webSchema = `CREATE TABLE IF NOT EXISTS web_session_display (
       id TEXT PRIMARY KEY REFERENCES web_sessions(id),
@@ -714,6 +715,30 @@ export class WebStore extends Ledger {
     this.db.prepare('INSERT INTO web_settings_audit (section, changed_at) VALUES (?, ?)').run(section, Date.now());
   }
 
+  previewSettings(defaults: readonly string[]) {
+    const row = this.db.prepare("SELECT section FROM web_settings_audit WHERE section LIKE 'preview-features:%' ORDER BY id DESC LIMIT 1").get();
+    return row ? String(row.section).slice('preview-features:'.length).split(',').filter(Boolean) : defaults;
+  }
+
+  savePreviewSettings(input: unknown) {
+    if (!Array.isArray(input) || new Set(input).size !== input.length ||
+        !input.every((name) => previewFeatures.some((feature) => feature === name))) throw new HttpError(400, 'invalid-preview');
+    this.auditSettings('preview-features:' + previewFeatures.filter((name) => input.includes(name)).join(','));
+  }
+
+  gatewaySetupSkipped() {
+    return Boolean(this.db.prepare("SELECT 1 FROM web_settings_audit WHERE section='gateway-setup-skipped' LIMIT 1").get());
+  }
+
+  skipGatewaySetup() {
+    if (!this.gatewaySetupSkipped()) this.auditSettings('gateway-setup-skipped');
+  }
+
+  gatewaySetupLocale() {
+    const row = this.db.prepare("SELECT section FROM web_settings_audit WHERE section LIKE 'gateway-setup-locale:%' ORDER BY id DESC LIMIT 1").get();
+    return row ? String(row.section).slice('gateway-setup-locale:'.length) : null;
+  }
+
   appearance() {
     return this.db.prepare('SELECT theme, density, avatar, mime FROM web_appearance WHERE id = 1').get() as
       { theme: string; density: string; avatar: Uint8Array | null; mime: string | null } | undefined;
@@ -804,21 +829,31 @@ export class WebStore extends Ledger {
     });
   }
 
-  saveModelCatalog(catalog: GatewayModelCatalog, builtIns: readonly string[]) {
+  saveSetupModels(catalog: GatewayModelCatalog, builtIns: readonly string[], ids: string[], alias: string, locale: 'zh-TW' | 'en') {
     this.transaction(() => {
-      this.db.prepare('INSERT OR REPLACE INTO web_model_catalog VALUES (1, ?, ?)').run(JSON.stringify(catalog.ids), catalog.discoveredAt);
-      this.db.exec('DELETE FROM web_model_notes WHERE note IS NULL; UPDATE web_model_notes SET mapped_model = NULL WHERE mapped_model IS NOT NULL');
-      const map = this.db.prepare(`INSERT INTO web_model_notes (alias, mapped_model) VALUES (?, ?)
-        ON CONFLICT(alias) DO UPDATE SET mapped_model = excluded.mapped_model`);
-      for (const [alias, model] of Object.entries(catalog.mappedModels ?? {})) map.run(alias, model);
-      const selection = this.modelSelection(builtIns);
-      const choices = new Set([...catalog.ids, ...builtIns]);
-      const remaining = selection.ids.filter((id) => choices.has(id));
-      if (remaining.length === selection.ids.length) return;
-      if (!remaining.length) remaining.push(builtIns[0]);
-      const alias = remaining.includes(selection.defaultAlias) ? selection.defaultAlias : remaining[0];
-      this.writeModelSelection(remaining, alias);
+      this.writeModelCatalog(catalog, builtIns);
+      this.writeModelSelection(ids, alias);
+      this.auditSettings('gateway-setup-locale:' + locale);
     });
+  }
+
+  saveModelCatalog(catalog: GatewayModelCatalog, builtIns: readonly string[]) {
+    this.transaction(() => this.writeModelCatalog(catalog, builtIns));
+  }
+
+  private writeModelCatalog(catalog: GatewayModelCatalog, builtIns: readonly string[]) {
+    this.db.prepare('INSERT OR REPLACE INTO web_model_catalog VALUES (1, ?, ?)').run(JSON.stringify(catalog.ids), catalog.discoveredAt);
+    this.db.exec('DELETE FROM web_model_notes WHERE note IS NULL; UPDATE web_model_notes SET mapped_model = NULL WHERE mapped_model IS NOT NULL');
+    const map = this.db.prepare(`INSERT INTO web_model_notes (alias, mapped_model) VALUES (?, ?)
+      ON CONFLICT(alias) DO UPDATE SET mapped_model = excluded.mapped_model`);
+    for (const [alias, model] of Object.entries(catalog.mappedModels ?? {})) map.run(alias, model);
+    const selection = this.modelSelection(builtIns);
+    const choices = new Set([...catalog.ids, ...builtIns]);
+    const remaining = selection.ids.filter((id) => choices.has(id));
+    if (remaining.length === selection.ids.length) return;
+    if (!remaining.length) remaining.push(builtIns[0]);
+    const alias = remaining.includes(selection.defaultAlias) ? selection.defaultAlias : remaining[0];
+    this.writeModelSelection(remaining, alias);
   }
 
   private writeModelSelection(ids: string[], alias: string) {

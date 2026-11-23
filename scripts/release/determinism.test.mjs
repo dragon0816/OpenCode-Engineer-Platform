@@ -7,18 +7,19 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { unzipSync } from 'fflate';
 import { biArtifact } from '../plugins/bi.mjs';
-import { verifyPackage } from '../../apps/adapter/src/plugins/package.ts';
+import { compatibleWith, verifyPackage } from '../../apps/adapter/src/plugins/package.ts';
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
 test('兩次建置的 ZIP 完全相同，且清單涵蓋每個發行檔案', () => {
   const bundled = process.env.OEP_TEST_BUNDLED === '1';
+  const releaseVersion = process.env.OEP_TEST_RELEASE_VERSION ?? '0.0.0';
   const scratch = mkdtempSync(join(tmpdir(), 'oep-determinism-'));
-  const filename = 'OEP-0.0.0-windows-x64' + (bundled ? '-bundled' : '') + '.zip';
+  const filename = 'OEP-' + releaseVersion + '-windows-x64' + (bundled ? '-bundled' : '') + '.zip';
   try {
     const archives = ['first', 'second'].map((folder) => {
       const output = join(scratch, folder);
-      execFileSync(process.execPath, ['scripts/release/build-release.mjs', '0.0.0', output, ...(bundled ? ['--bundled'] : [])], { stdio: 'inherit' });
+      execFileSync(process.execPath, ['scripts/release/build-release.mjs', releaseVersion, output, ...(bundled ? ['--bundled'] : [])], { stdio: 'inherit' });
       const archive = readFileSync(join(output, filename));
       assert.equal(readFileSync(join(output, 'SHA256SUMS'), 'utf8'), sha256(archive) + '  ' + filename + '\n');
       assert.deepEqual(Buffer.from(unzipSync(archive)[biArtifact]), readFileSync(join(output, biArtifact)));
@@ -29,6 +30,7 @@ test('兩次建置的 ZIP 完全相同，且清單涵蓋每個發行檔案', () 
     assert.ok(files['workers/bi/worker.py']?.length);
     const plugin = verifyPackage(Buffer.from(files[biArtifact]));
     assert.equal(plugin.manifest.id, 'oep.bi-knowledge');
+    assert.equal(compatibleWith(releaseVersion, plugin.manifest.oepCompatibility), true);
     assert.equal(plugin.payload.has('manifest.sig'), false);
     for (const [path, data] of plugin.payload) {
       if (path.startsWith('payload/')) assert.deepEqual(Buffer.from(files['plugins/bi-knowledge/' + path]), data);
@@ -46,6 +48,7 @@ test('兩次建置的 ZIP 完全相同，且清單涵蓋每個發行檔案', () 
       assert.deepEqual(Buffer.from(files[path]), readFileSync(path), path);
     }
     if (bundled) {
+      assert.deepEqual(Buffer.from(files['Install OEP.cmd']), readFileSync('scripts/release/Install OEP.cmd'));
       assert.ok(files['vendor/python/Lib/site-packages/pypdfium2_raw/pdfium.dll']?.length);
       assert.ok(files['vendor/python/Lib/site-packages/pypdfium2-5.15.2.dist-info/licenses/BUILD_LICENSES/cibw_musl/libgcc_and_libstdc++.txt']?.length);
     }
@@ -62,6 +65,7 @@ test('兩次建置的 ZIP 完全相同，且清單涵蓋每個發行檔案', () 
     }
     const manifestPath = 'config/release.manifest.json';
     const manifest = JSON.parse(Buffer.from(files[manifestPath]));
+    if (releaseVersion === '1.0.0') assert.equal(manifest.channel, 'colleague-preview');
     assert.deepEqual(Object.keys(files), Object.keys(files).sort());
     assert.deepEqual(manifest.files, Object.keys(files).filter((path) => path !== manifestPath).map((path) => ({
       path, size: files[path].byteLength, sha256: sha256(files[path]),

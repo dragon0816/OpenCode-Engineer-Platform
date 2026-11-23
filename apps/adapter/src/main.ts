@@ -41,7 +41,8 @@ import { codeForFallback, describeRepositoryIssue, webMessage } from './http/mes
 import { WebEvents } from './http/events.ts';
 import { download, reportClientUpload, sendDownload, upload, uploadFailure } from './http/files.ts';
 import { convertWorkbook, isAttachmentImage, uploadType, uuid } from './runs/attachments.ts';
-import { projects, WebStore } from './runs/web-store.ts';
+import { previewFeatures, projects, WebStore } from './runs/web-store.ts';
+import { gatewaySetup } from './http/gateway-setup.ts';
 import { assistantMcpPaused, customMcpTool, oauthMcpTool, oauthSettings, pinCustomRemoteMcp, validateCustomRemoteMcp, validateCustomStdioMcp } from './runs/custom-mcp.ts';
 import type { CustomMcp } from './runs/custom-mcp.ts';
 import { configuredCustomMcpCredentials, saveCustomMcpCredential } from './runs/custom-mcp-credentials.ts';
@@ -81,6 +82,7 @@ const assets = new Map([
   ['/external-helpers.js', ['src/external-helpers.js', 'text/javascript; charset=utf-8']],
   ['/mcp-settings.js', ['src/mcp-settings.js', 'text/javascript; charset=utf-8']],
   ['/api.js', ['src/api.js', 'text/javascript; charset=utf-8']],
+  ['/gateway-setup.js', ['src/gateway-setup.js', 'text/javascript; charset=utf-8']],
   ['/review.js', ['src/review.js', 'text/javascript; charset=utf-8']],
   ['/knowledge-quality.js', ['src/knowledge-quality.js', 'text/javascript; charset=utf-8']],
   ['/knowledge-browser.js', ['src/knowledge-browser.js', 'text/javascript; charset=utf-8']],
@@ -139,7 +141,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   requestRestart?: () => void, channelEnvironment?: TelegramEnvironment, externalOptions?: ExternalWorkerOptions,
   mcpCredentials?: CredentialEnvironment, referencePicker?: ReferencePicker,
   pluginOptions?: { dataRoot?: string; version?: string; fetchBiPage?: ConstructorParameters<typeof DocumentExtraction>[3];
-    biScheduleClock?: () => number }) {
+    biScheduleClock?: () => number; colleaguePreview?: boolean; gatewayCredentials?: CredentialEnvironment; fetchGateway?: typeof fetch }) {
   const root = canonicalWorkspaceDirectory(dataRoot);
   const pluginRoot = pluginOptions?.dataRoot ? canonicalWorkspaceDirectory(pluginOptions.dataRoot) : root;
   for (const project of projects) {
@@ -156,6 +158,12 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const store = new WebStore(join(root, 'web.sqlite'));
   try { store.capabilityLibrary().seed(); }
   catch (error) { store.close(); throw error; }
+  const setup = !runtime.credentialsConfigured && pluginOptions?.gatewayCredentials
+    ? gatewaySetup(store, pluginOptions.gatewayCredentials, pluginOptions.fetchGateway) : undefined;
+  let setupSaved = false;
+  const enabledPreviews = () => store.previewSettings(pluginOptions?.colleaguePreview ? [] : ['externalAgents', 'workflows']);
+  const agentModels = <T extends { externalModels: unknown[] }>(detail: T) =>
+    enabledPreviews().includes('externalAgents') ? detail : { ...detail, externalModels: [] };
   const mcpOAuth = runtime.mcpOAuth ?? new McpOAuth(root, openBrowser, mcpCredentials);
   const plugins = (() => {
     try {
@@ -222,7 +230,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const selection = modelSelection();
     const choices = store.modelChoices(runtime.builtInAliases);
     const modelNotes = store.modelNotes([...new Set([...choices, ...runtime.aliases])]);
-    return { defaultAlias: runtime.alias, aliases: runtime.aliasHealth(), credentialsConfigured: true,
+    return { defaultAlias: runtime.alias, aliases: runtime.aliasHealth(), credentialsConfigured: runtime.credentialsConfigured,
       selected: selection.ids, configuredDefaultAlias: selection.defaultAlias, choices,
       ...(Object.keys(modelNotes).length ? { modelNotes } : {}),
       discoveredAt: store.modelCatalog()?.discoveredAt ?? null, maxSelected: maxSelectedModels,
@@ -294,19 +302,36 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
     if (path === '/api/bootstrap' && method === 'GET') {
       send(response, 200, { csrf, agents, alias: runtime.alias, version: runtime.version,
+        previewFeatures: enabledPreviews(), setupLocale: store.gatewaySetupLocale(),
+        gatewaySetup: setup ? setupSaved ? 'saved' : store.gatewaySetupSkipped() ? 'skipped' : 'required' : null,
         knowledge: Boolean(runtime.knowledge),
         projects, sessions: [...sessions.values()].filter((session) => sessionOwner(session, 'main', legacyWorkspace('default')))
           .map(publicSession), job: { name: 'BI review demo', state: 'awaiting_review', demo: true } });
       return;
     }
+    if (path.startsWith('/api/settings/gateway/') && method === 'POST') {
+      if (!setup || setupSaved) throw new HttpError(409, 'gateway-setup-closed');
+      const input = await body(request, 16 * 1024);
+      if (path === '/api/settings/gateway/test') return send(response, 200, await setup.test(csrf, input));
+      if (path === '/api/settings/gateway/save') {
+        setup.save(csrf, input);
+        setupSaved = true;
+      } else if (path === '/api/settings/gateway/skip') store.skipGatewaySetup();
+      else throw new HttpError(404, 'route-not-found');
+      return send(response, 200, {});
+    }
+    if (path === '/api/settings/preview') {
+      if (method === 'POST') store.savePreviewSettings((await body(request)).enabled);
+      return send(response, 200, { enabled: enabledPreviews(), available: previewFeatures });
+    }
     if (path === '/api/agents') {
-      send(response, method === 'GET' ? 200 : 201, method === 'GET' ? management.list() : await management.create(await body(request, 160 * 1024), csrf));
+      send(response, method === 'GET' ? 200 : 201, agentModels(method === 'GET' ? management.list() : await management.create(await body(request, 160 * 1024), csrf)));
       return;
     }
     const detailRoute = /^\/api\/agents\/([a-z\d_-]{1,80})$/.exec(path);
     if (detailRoute) {
       const id = detailRoute[1];
-      send(response, 200, method === 'GET' ? management.detail(id) : management.update(id, await body(request, 160 * 1024)));
+      send(response, 200, agentModels(method === 'GET' ? management.detail(id) : management.update(id, await body(request, 160 * 1024))));
       return;
     }
     if (avatarRoute && method === 'GET') {
@@ -611,8 +636,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
     if (path === '/api/settings/about' && method === 'GET') {
       const { version, license } = JSON.parse(readFileSync(atRepo('package.json'), 'utf8'));
+      const releasePath = atRepo('config/release.manifest.json');
+      const release = existsSync(releasePath) ? JSON.parse(readFileSync(releasePath, 'utf8')) : undefined;
       const { tag } = JSON.parse(readFileSync(atRepo('config/opencode.pin.json'), 'utf8'));
-      send(response, 200, { version, license, pin: tag, root });
+      send(response, 200, { version: release ? release.version + (release.channel === 'colleague-preview' ? '-preview' : '') : version, license, pin: tag, root });
       return;
     }
     if (path === '/api/settings/mcp' && method === 'GET') {

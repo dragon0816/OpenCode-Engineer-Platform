@@ -17,6 +17,7 @@ test('local API restricts routing, pairing, mutations, file intake and session o
     root, version: '2.3.2', alias: 'synthetic-api', gatewayCursor: () => 0, gatewaySince: () => [],
     aliases: ['synthetic-api'],
     builtInAliases: ['synthetic-api'],
+    credentialsConfigured: true,
     aliasHealth: () => [{ alias: 'synthetic-api', healthy: true }],
     checkAliases: async () => true,
     setTurnBoundary: () => undefined,

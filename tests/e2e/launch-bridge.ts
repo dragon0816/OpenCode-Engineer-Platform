@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import processes, { ChildProcess } from 'node:child_process';
+import processes, { ChildProcess, execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { watch } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { requireTestDataDir } from '../test-data-guard.ts';
 import { webAPI } from './web-api.ts';
 
@@ -11,6 +11,11 @@ const root = requireTestDataDir();
 let watching = false;
 
 async function capture(url: string) {
+  if (process.env.OEP_TEST_PYTHON_BUNDLED === '1') {
+    const python = join(dirname(process.execPath), '../python/python.exe');
+    assert.equal(process.env.OEP_PYTHON, python);
+    execFileSync(python, ['-I', '-c', 'import openpyxl,pypdf,pypdfium2'], { stdio: 'ignore', timeout: 10_000 });
+  }
   const api = await webAPI(url);
   const info = await (await api.get('/api/bootstrap')).json();
   assert.equal(info.version, '2.3.2');

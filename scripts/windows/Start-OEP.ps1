@@ -1,4 +1,4 @@
-param([string]$DataRoot)
+﻿param([string]$DataRoot)
 $ErrorActionPreference = 'Stop'
 if ($DataRoot) { $env:OEP_DATA_DIR = $DataRoot }
 $root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
@@ -20,12 +20,6 @@ try {
     $pythonCheck = if ($release) { 'import ctypes, zipfile, xml.etree.ElementTree, openpyxl, defusedxml' } else { 'import ctypes, zipfile, xml.etree.ElementTree' }
     & $python -I -c $pythonCheck
     if ($LASTEXITCODE) { throw 'Python is required.' }
-    $pwsh = Join-Path $env:ProgramFiles 'PowerShell/7/pwsh.exe'
-    if (!(Test-Path -LiteralPath $pwsh)) {
-        $pwsh = (Get-Command pwsh.exe -CommandType Application | Select-Object -First 1).Source
-    }
-    if (!(Test-Path -LiteralPath $pwsh)) { throw 'Install PowerShell 7 with winget install --id Microsoft.PowerShell --exact.' }
-    $env:OEP_PWSH = $pwsh
 
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $bootstrap = [Threading.Mutex]::new($false, "Global\OEP.Bootstrap.$sid")
@@ -43,6 +37,11 @@ try {
         }
         if (!$release -and (!(Test-Path -LiteralPath '.phase0/assets/unpacked/opencode.exe') -or
             !(Test-Path -LiteralPath '.phase0/source/openapi.json'))) {
+            $pwsh = Join-Path $env:ProgramFiles 'PowerShell/7/pwsh.exe'
+            if (![IO.File]::Exists($pwsh)) {
+                $pwsh = (Get-Command pwsh.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+            }
+            if (!$pwsh) { throw 'PowerShell 7 is required to fetch the development assets.' }
             & $pwsh -NoProfile -NonInteractive -File (Join-Path $root 'scripts/phase0/fetch-pins.ps1') -WindowsOnly
             if ($LASTEXITCODE) { throw 'Pinned OpenCode could not be installed.' }
         }
@@ -51,7 +50,7 @@ try {
         $bootstrap.Dispose()
     }
 
-    & $node --disable-warning=ExperimentalWarning (Join-Path $root 'apps/launcher/src/web.ts')
+    & $node --use-system-ca --disable-warning=ExperimentalWarning (Join-Path $root 'apps/launcher/src/web.ts')
     exit $LASTEXITCODE
 } catch {
     Write-Error 'OEP setup or startup failed. See docs/validation/p2-windows-web.md.'
