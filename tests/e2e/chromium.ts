@@ -79,7 +79,13 @@ export async function chromium(profile: string) {
       if (exceptionDetails) throw new Error('Browser evaluation failed');
       return result.value;
     }
-    return { command, evaluate, close,
+    return { command, evaluate, close: async () => {
+      // Edge can hand the profile off to another process on Windows. Close the
+      // browser that owns the debugging session before releasing our child.
+      try { await command('Browser.close', {}); }
+      catch { /* The browser may close the socket before acknowledging. */ }
+      finally { await close(); }
+    },
       ready: (expression: string, timeout = 12_000) => until(async () => {
         // A reload or navigation can destroy the execution context mid-evaluation; treat that as "not ready yet".
         try { return await evaluate<boolean>(expression) || undefined; }

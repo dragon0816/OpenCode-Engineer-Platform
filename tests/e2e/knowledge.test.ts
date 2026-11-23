@@ -44,6 +44,7 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
       "DELETE FROM agent_knowledge_reads WHERE agent_id='main' AND vault_id=?").run(vault);
   };
   let knowledgeCalls = 0;
+  let repairCalls = 0;
   let rejectedCalls = 0;
   let toolResults = 0;
   let benchmarkStarted = false;
@@ -81,6 +82,11 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
       }
       const quote = user.question === question ? '±0.8 dB' : '±4 kHz';
       knowledgeCalls++;
+      if (messages.some(({ role, content }) => role === 'system' &&
+          String(content).includes('previous response failed validation'))) {
+        assert.equal(quote, '±4 kHz');
+        repairCalls++;
+      }
       return Response.json({ choices: [{ message: { content:
         JSON.stringify({ state: 'answer', citations: [{ passageID: citationId, quote }] }) }, finish_reason: 'stop' }] });
     }
@@ -881,11 +887,14 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
         assert.equal(await browser.evaluate("document.activeElement.id"), 'knowledge-toolbox');
         assert.equal((await api.post('/api/settings/knowledge', { atlasUrl: '', toolbox: true })).status, 200);
       } finally { await browser.close(); }
+      assert.equal(knowledgeCalls, 2);
       const noEvidence = await api.post('/api/knowledge/ask', { vault, question: 'SYN-404' });
       assert.equal((await noEvidence.json()).reason, 'no-evidence');
+      assert.equal(knowledgeCalls, 2);
       const forged = await api.post('/api/knowledge/ask', { vault, question: 'Does SYN-48B have the wrong limit?' });
       assert.equal((await forged.json()).reason, 'invalid-citation');
-      assert.equal(knowledgeCalls, 3);
+      assert.equal(knowledgeCalls, 4);
+      assert.equal(repairCalls, 1);
       for (const [prompt, reply] of [[question, '合成驗收結果 ±0.8 dB'],
         ['Does SYN-48B have the wrong limit?', '合成驗收拒答']]) {
         const created = await api.post('/api/sessions', { agent: 'inspector' });
@@ -903,7 +912,8 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
         assert.equal(state.runs.at(-1).state, 'verified');
         assert.ok(state.messages.some((entry: { text: string }) => entry.text.includes(reply)));
       }
-      assert.equal(knowledgeCalls, 5);
+      assert.equal(knowledgeCalls, 7);
+      assert.equal(repairCalls, 2);
       assert.equal(toolResults, 2);
       const inbox = new TelegramInbox(join(root, 'test-telegram.sqlite'));
       const sessions = new WebStore(join(root, 'telegram-chat.sqlite'));
