@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { sessionPermissions, statusTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { delegationTools } from '../../apps/adapter/src/opencode/delegation-tools.ts';
+import { delegateTool, sessionPermissions, statusTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { allowedToolDefinitions } from '../../apps/adapter/src/opencode/scoped-completion.ts';
 import { ToolTickets } from '../../apps/adapter/src/opencode/tool-tickets.ts';
 import { nonceMarker, stripTransport, transportField } from '../../apps/adapter/src/opencode/tool-transport.ts';
 
@@ -72,4 +74,32 @@ test('transport stripping removes the nonce, schema field, and structured tool a
     parameters: { properties: { [transportField]: {} }, required: [transportField] }, receipt: `Opaque ${token}` }), {
     text: 'Synthetic', arguments: '{"sample":1}', parameters: { properties: {}, required: [] }, receipt: 'Opaque [redacted]',
   });
+});
+
+test('Advertise a Gateway-compatible delegation schema and enforce both input modes locally', () => {
+  const delegation = delegationTools[1];
+  const permissions = sessionPermissions({ agentID: 'main', origin: 'web', delegation: true });
+  const tickets = new ToolTickets();
+  tickets.register(delegateTool, delegation.validate);
+  const scope = { ...initial, agentID: 'main', permissions };
+  const attempt = tickets.begin({ ...identity, scope }, new AbortController().signal, () => scope);
+  try {
+    const parameters = { type: 'object', properties: { ...delegation.properties, [transportField]: { type: 'string' } },
+      required: [...delegation.required, transportField], additionalProperties: false, oneOf: delegation.oneOf };
+    const definition = { type: 'function', function: { name: delegateTool, parameters } };
+    const advertised = allowedToolDefinitions([definition], { nonce: attempt.nonce, model: scope.model, permissions,
+      live: () => true, brokered: name => name === delegateTool, issue: attempt.issue });
+    assert.deepEqual(advertised.tools, [{ type: 'function', function: { name: delegateTool, parameters: {
+      type: 'object', properties: parameters.properties, required: parameters.required, additionalProperties: false,
+    } } }]);
+    assert.deepEqual(parameters.oneOf, [
+      { required: ['task'], not: { required: ['publicInputId'] } },
+      { required: ['publicInputId'], not: { anyOf: [{ required: ['task'] }, { required: ['attachmentIds'] }] } },
+    ]);
+    const native = { specialistId: 'synthetic-worker', task: 'Synthetic review', requestKey: 'native' };
+    const external = { specialistId: 'external-codex-cli', publicInputId: '60d10cb8-4215-4c4a-9904-a9ed91c85432', requestKey: 'external' };
+    assert.ok(attempt.issue(delegateTool, 'native-call', native));
+    assert.ok(attempt.issue(delegateTool, 'external-call', external));
+    assert.throws(() => attempt.issue(delegateTool, 'mixed-call', { ...external, task: native.task }));
+  } finally { tickets.close(); }
 });

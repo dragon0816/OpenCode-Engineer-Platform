@@ -1,4 +1,4 @@
-import { allowedModelTool } from './permissions.ts';
+import { allowedModelTool, delegateTool } from './permissions.ts';
 import type { Permission } from './permissions.ts';
 import { containsTransport, nonceMarker, objectRecord, transportField } from './tool-transport.ts';
 
@@ -15,17 +15,23 @@ export function allowedToolDefinitions(input: unknown, scope: RelayScope) {
   const names = new Set<string>();
   if (input === undefined) return { tools: undefined, names };
   if (!Array.isArray(input)) throw new Error('Invalid tool definitions');
-  const tools = input.filter((item) => {
-    const definition = objectRecord(objectRecord(item)?.function);
+  const tools = input.flatMap((item) => {
+    const tool = objectRecord(item);
+    const definition = objectRecord(tool?.function);
     const name = definition?.name;
-    if (typeof name !== 'string' || !allowedModelTool(scope.permissions, name)) return false;
+    if (typeof name !== 'string' || !allowedModelTool(scope.permissions, name)) return [];
+    const schema = objectRecord(definition?.parameters);
     if (scope.brokered?.(name)) {
-      const schema = objectRecord(definition?.parameters);
       if (!scope.issue || !schema || !Object.hasOwn(objectRecord(schema.properties) ?? {}, transportField) ||
           !Array.isArray(schema.required) || !schema.required.includes(transportField)) throw new Error('Invalid broker tool schema');
     }
     names.add(name);
-    return true;
+    if (name === delegateTool && schema && Object.hasOwn(schema, 'oneOf')) {
+      // The Gateway rejects top-level composition. The broker still enforces both input modes.
+      const { oneOf: _oneOf, ...parameters } = schema;
+      return [{ ...tool, function: { ...definition, parameters } }];
+    }
+    return [item];
   });
   return { tools, names };
 }

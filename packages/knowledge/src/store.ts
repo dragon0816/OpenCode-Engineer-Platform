@@ -6,7 +6,7 @@ import type { Candidate, ChangeSet } from './ingest.ts';
 import { ingestMigration, jobsMigration } from './ingest-migrations.ts';
 import { DatabaseSync } from 'node:sqlite';
 import type { Passage } from '../../contracts/src/evidence.ts';
-import { evidenceRanker, indexedTerms, matchQuery, normalizedPassage } from './retrieval.ts';
+import { cardIdentityMatcher, evidenceRanker, fieldLabel, indexedTerms, matchQuery, normalizedPassage, passageAnchor, searchText } from './retrieval.ts';
 import { canonical, compareRepositoryPublications, digestPattern, string, sha256, validateSnapshot } from './snapshot.ts';
 import type { Snapshot } from './snapshot.ts';
 import { migrateBiOwnership, recoverBiTelegramSource, reviewProvenanceRow, verifyBiOwnership } from './bi/ownership.ts';
@@ -68,7 +68,8 @@ type Publication = {
   index_hash: string | null;
 };
 type Provenance = Omit<Passage, 'text'> & { sourceId: string; sourceVersion: string; sourceSha256?: string; cardId?: string };
-export type Evidence = Provenance & { text: string; provenance: readonly Provenance[] };
+type EvidenceContext = { title: string; key: string; field?: string };
+export type Evidence = Provenance & { text: string; provenance: readonly Provenance[]; card?: EvidenceContext };
 
 // UTF-8 byte ceiling for passage text, a conservative bound for byte-based model tokenizers.
 const evidenceByteLimit = 20_000;
@@ -802,10 +803,21 @@ const schema = this.reviewSchema(input.vault.id, base);
     if (query) {
       const sources = new Map(snapshot.sources.map((source) => [source.id, source]));
       const byId = new Map(snapshot.passages.map((passage) => [passage.id, passage]));
+      const cards = new Map(snapshot.repository ? snapshot.cards.map((card) => [card.id, card]) : []);
+      const scopedCards = new Set([...cards.values()].filter(cardIdentityMatcher(question)).map(({ id }) => id));
+      const fields = new Map<string, string>();
+      for (const row of snapshot.repository?.evidence ?? []) {
+        if (typeof row.field !== 'string' || !Array.isArray(row.passageIds)) continue;
+        for (const id of row.passageIds) if (typeof id === 'string') fields.set(id, fieldLabel(row.field));
+      }
       const groups = new Map<string, Provenance[]>();
+      const groupKey = (original: Snapshot['passages'][number]) => {
+        const text = normalizedPassage(original.text);
+        return original.cardId && scopedCards.has(original.cardId) ? JSON.stringify([original.cardId, fields.get(original.id), text]) : text;
+      };
       for (const original of snapshot.passages) {
         const source = sources.get(original.sourceId)!;
-        const key = normalizedPassage(original.text);
+        const key = groupKey(original);
         const group = groups.get(key) ?? [];
         group.push({ id: original.id, source: source.ref, locator: original.locator, sha256: original.sha256,
           sourceId: source.id, sourceVersion: source.version,
@@ -818,27 +830,45 @@ const schema = this.reviewSchema(input.vault.id, base);
         WHERE passage_index MATCH ? AND passage_index.publication=? AND p.publication=?
         ORDER BY p.passage
       `).iterate(query, publication.id, publication.id);
-      const candidates = new Map<string, { id: string; score: number }>();
+      const candidates = new Map<string, { id: string; anchored: boolean; rank: number }>();
+      const rank = evidenceRanker(question);
+      const anchors = snapshot.repository && passageAnchor(question);
+      const normalizedQuestion = searchText(question);
+      const consider = (original: Snapshot['passages'][number], score: number) => {
+        const key = groupKey(original);
+        const field = fields.get(original.id);
+        const onCard = original.cardId && scopedCards.has(original.cardId);
+        const fieldMatches = field && normalizedQuestion.includes(searchText(field));
+        const candidateRank = rank(original.text, score) + (onCard ? fieldMatches ? 30 : 8 : 0);
+        const existing = candidates.get(key);
+        if (!existing || candidateRank > existing.rank || (candidateRank === existing.rank && original.id < existing.id)) {
+          candidates.set(key, { id: original.id, anchored: Boolean(anchors && anchors(original.text)), rank: candidateRank });
+        }
+      };
       for (const row of matches) {
         const original = byId.get(String(row.passage));
         if (!original || row.hash !== original.sha256 ||
             row.locator !== original.locator || row.source !== original.sourceId) throw new Error('Indexed evidence does not match the publication');
-        const key = normalizedPassage(original.text);
-        const score = Number(row.score);
-        const existing = candidates.get(key);
-        if (!existing || score < existing.score) candidates.set(key, { id: original.id, score });
+        consider(original, Number(row.score));
       }
-      const rank = evidenceRanker(question);
-      const ranked = [...candidates].map(([key, { id, score }]) =>
-        ({ key, id, rank: rank(byId.get(id)!.text, score) }))
-        .sort((a, b) => b.rank - a.rank || (a.id < b.id ? -1 : Number(a.id > b.id)));
+      // BI exports store short field excerpts separately from the entity name in the card.
+      if (scopedCards.size) {
+        for (const original of snapshot.passages) {
+          if (original.cardId && scopedCards.has(original.cardId)) consider(original, 0);
+        }
+      }
+      const ranked = [...candidates].map(([key, candidate]) => ({ key, ...candidate }))
+        .sort((a, b) => Number(b.anchored) - Number(a.anchored) || b.rank - a.rank || (a.id < b.id ? -1 : Number(a.id > b.id)));
       let remaining = evidenceByteLimit;
       for (const { key, id } of ranked) {
         const provenance = groups.get(key)!;
         const primary = provenance.find((entry) => entry.id === id)!;
         const size = Buffer.byteLength(byId.get(id)!.text);
         if (size > remaining) continue;
-        passages.push({ ...primary, text: this.blob(primary.sha256).toString('utf8'), provenance });
+        const card = primary.cardId && cards.get(primary.cardId);
+        const field = fields.get(id);
+        passages.push({ ...primary, text: this.blob(primary.sha256).toString('utf8'), provenance,
+          ...(card && { card: { title: card.title, key: card.key, ...(field && { field }) } }) });
         remaining -= size;
         if (passages.length === evidenceCountLimit) break;
       }
