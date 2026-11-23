@@ -20,6 +20,7 @@ import { importedKnowledgeVersion, verifyPublishedImports } from '../../packages
 import { pluginRegistryVersion, verifyPluginRegistry } from '../../apps/adapter/src/plugins/schema.ts';
 import { diagnosticPath, isOepDatabase } from './snapshot-paths.mjs';
 import { mcpOAuthFolder } from '../../apps/adapter/src/opencode/mcp-oauth-storage.ts';
+import { sharePlatformFolder } from '../../apps/adapter/src/share-platform/storage.ts';
 import { mcpOAuthCredentialName } from '../../apps/adapter/src/runs/custom-mcp-credentials.ts';
 
 const [mode, root, destination] = process.argv.slice(2);
@@ -101,7 +102,8 @@ function useDatabase(path, operation) {
 function excluded(name) {
   const parts = name.split('/');
   return parts[0] === 'maintenance.log' || parts[0] === 'backup.manifest.json' ||
-    (parts[0] === 'web' && (parts[1] === mcpOAuthFolder || /^launch-/.test(parts[1]) || /^open-.*\.request$/.test(parts[1]))) ||
+    (parts[0] === 'web' && (parts[1] === mcpOAuthFolder || parts[1] === sharePlatformFolder ||
+      /^launch-/.test(parts[1]) || /^open-.*\.request$/.test(parts[1]))) ||
     basename(name).toLowerCase() === 'auth.json';
 }
 

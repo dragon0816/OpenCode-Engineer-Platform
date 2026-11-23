@@ -1,5 +1,6 @@
 import { errorText, request } from './api.js';
 import { getLocale, message, setText, t } from './i18n.js';
+import { bindSharePlatform } from './share-platform.js';
 
 const find = (id) => document.getElementById(id);
 const endpoint = '/api/capabilities/';
@@ -34,6 +35,7 @@ function upload(button, input, send) {
 }
 
 export function bindCapabilityTabs(view, loadMcp) {
+  const openShare = bindSharePlatform();
   const tabs = [...find('capability-tabs').querySelectorAll('[role="tab"]')];
   const assistant = find('skill-assistant');
   const skillList = find('skills-list');
@@ -165,6 +167,7 @@ export function bindCapabilityTabs(view, loadMcp) {
       find(item.getAttribute('aria-controls')).hidden = !active;
     }
     if (connected && selected === 'mcp') void loadMcp();
+    if (connected && selected === 'share') void openShare();
     if (connected) void refresh(selected);
     if (focus) tab.focus();
   }

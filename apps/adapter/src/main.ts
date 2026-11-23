@@ -57,6 +57,7 @@ import type { Candidate } from '../../../packages/knowledge/src/ingest.ts';
 import { legacyWorkspace, prepareBiWorkspace } from './runs/agent-ledger.ts';
 import { agentManagement } from './http/agents.ts';
 import { capabilityManagement } from './http/capabilities.ts';
+import { sharePlatformManagement } from './http/share-platform.ts';
 import { DocumentExtraction } from './bi/document-extraction.ts';
 import { receiveBiDocument } from './http/bi-documents.ts';
 import { servePlugins } from './plugins/http.ts';
@@ -74,6 +75,7 @@ const assets = new Map([
   ['/local-paths.js', ['src/local-paths.js', 'text/javascript; charset=utf-8']],
   ['/plugins.js', ['src/plugins.js', 'text/javascript; charset=utf-8']],
   ['/capabilities.js', ['src/capabilities.js', 'text/javascript; charset=utf-8']],
+  ['/share-platform.js', ['src/share-platform.js', 'text/javascript; charset=utf-8']],
   ['/agents.js', ['src/agents.js', 'text/javascript; charset=utf-8']],
   ['/channels.js', ['src/channels.js', 'text/javascript; charset=utf-8']],
   ['/telegram-setup.js', ['src/telegram-setup.js', 'text/javascript; charset=utf-8']],
@@ -206,6 +208,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const management = agentManagement(root, store, runtime, telegram, external);
   const loginExchanges = new Map<string, { owner: string; relay: LoginExchange }>();
   const capabilities = capabilityManagement(store, runtime.knowledge, referencePicker ?? pickLocalReference);
+  const sharePlatform = sharePlatformManagement(root);
   const sessionOwner = (session: Parameters<typeof publicSession>[0], agentID: string, workspaceID: string) => {
     const owner = store.sessionOwner(session);
     return owner?.origin === 'web' && owner.agentID === agentID && owner.workspaceID === workspaceID;
@@ -275,6 +278,11 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       path === '/api/settings/channels' || path === '/api/settings/delegation-budgets' || agentControl || Boolean(telegramHistory));
     if (path === '/api/plugins' || path.startsWith('/api/plugins/')) {
       await servePlugins(plugins, pluginRuntime, path, request, response, csrf, () => body(request, 256 * 1024));
+      return;
+    }
+    const sharePath = '/api/capabilities/share';
+    if (path === sharePath || path.startsWith(sharePath + '/')) {
+      send(response, 200, await sharePlatform(path.slice(sharePath.length), method, () => body(request, 8192)));
       return;
     }
     if (path.startsWith('/api/capabilities/')) {

@@ -1,0 +1,160 @@
+import { rcompare, SemVer } from 'semver';
+import { HttpError } from '../http/errors.ts';
+import type { ShareConnection } from './connection.ts';
+import { invalidReply, portalRoutes } from './transport.ts';
+
+export type Identity = { namespace: string; name: string; version: string };
+export type CatalogItem = {
+  asset: Identity; kind: string; description: string; publisher: string; categories: string[];
+  visibility: string; permissions: string[]; dependencies: Identity[]; risk?: string;
+  sha256: string; artifact: string; selected: boolean;
+};
+type CachedCatalog = { binding: string; refreshed: string; items: CatalogItem[] };
+const cacheLimit = 4 * 1024 * 1024;
+const slug = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const symbol = /^[a-zA-Z_][a-zA-Z0-9_.-]*$/;
+const match = (value: unknown, pattern: RegExp) => typeof value === 'string' && value.length <= 128 && pattern.test(value);
+
+export function record(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalidReply();
+  return value as Record<string, unknown>;
+}
+
+export function array(value: unknown, max: number): unknown[] {
+  if (!Array.isArray(value) || value.length > max) throw invalidReply();
+  return value;
+}
+
+export function text(value: unknown, max: number) {
+  if (typeof value !== 'string' || value.length > max || !value.trim()) throw invalidReply();
+  return value;
+}
+
+export function version(value: unknown) {
+  const raw = text(value, 128);
+  try {
+    const parsed = new SemVer(raw);
+    if (parsed.version + (parsed.build.length ? '+' + parsed.build.join('.') : '') !== raw) throw invalidReply();
+    return raw;
+  } catch { throw invalidReply(); }
+}
+
+export function identity(value: unknown): Identity {
+  const { namespace, name, version: source } = record(value);
+  if (!match(namespace, slug) || !match(name, slug)) throw invalidReply();
+  return { namespace: String(namespace), name: String(name), version: version(source) };
+}
+
+const enumText = (value: unknown, options: readonly string[]) => {
+  if (typeof value !== 'string' || !options.includes(value)) throw invalidReply();
+  return value;
+};
+const visibility = (value: unknown) => enumText(value, ['private', 'team', 'organization', 'public']);
+const publisher = (value: unknown) => {
+  const { id } = record(value);
+  if (!match(id, symbol)) throw invalidReply();
+  return String(id);
+};
+
+function labels(value: unknown, pattern: RegExp) {
+  return array(value ?? [], 128).map((part) => {
+    if (!match(part, pattern)) throw invalidReply();
+    return String(part);
+  });
+}
+
+export const assetKey = (asset: Identity) => asset.namespace + '/' + asset.name + '@' + asset.version;
+export const familyKey = (item: CatalogItem) => item.kind + '/' + item.asset.namespace + '/' + item.asset.name;
+
+export function readPackage(value: unknown, selected: boolean): CatalogItem {
+  const item = record(value);
+  const metadata = record(item.metadata);
+  const pkg = record(metadata.package);
+  const technical = record(metadata.technical_policy ?? {});
+  if (!match(item.kind, /^[a-z][a-z0-9_-]*$/) || metadata.lifecycle !== 'published' ||
+      !match(pkg.sha256, /^[a-f0-9]{64}$/)) throw invalidReply();
+  return {
+    asset: identity(metadata.identity), kind: String(item.kind), description: item.description == null ? '' : text(item.description, 8192),
+    publisher: publisher(metadata.owner), categories: labels(metadata.categories, slug), visibility: visibility(metadata.visibility),
+    permissions: labels(technical.required_permissions, symbol), dependencies: array(metadata.dependencies ?? [], 128).map(identity),
+    risk: technical.risk === undefined ? undefined : enumText(technical.risk, ['low', 'medium', 'high', 'critical']),
+    sha256: String(pkg.sha256), artifact: text(pkg.artifact_ref, 1024), selected,
+  };
+}
+
+export function publicItem(item: CatalogItem) {
+  const { artifact: _artifact, ...visible } = item;
+  return visible;
+}
+
+export class ShareCatalog {
+  readonly connection: ShareConnection;
+
+  constructor(connection: ShareConnection) {
+    this.connection = connection;
+  }
+
+  private binding() {
+    const { portal, bridge, member, device } = this.connection.status();
+    if (!portal || !bridge || !member || member.needsSignIn || !device || device.needsEnrollment) return;
+    return { id: device.id, key: JSON.stringify([portal.origin, bridge.origin, member.actor, device.id]) };
+  }
+
+  private cache() {
+    const binding = this.binding();
+    if (!binding) return;
+    const saved = this.connection.storage.read<CachedCatalog>('catalog.json', cacheLimit);
+    return saved?.binding === binding.key ? saved : undefined;
+  }
+
+  view(fresh = false) {
+    const cached = this.cache();
+    return { ready: Boolean(this.binding()), fresh, refreshed: cached?.refreshed, items: (cached?.items ?? []).map(publicItem) };
+  }
+
+  async refresh() {
+    const binding = this.binding();
+    if (!binding) throw new HttpError(409, 'share-bridge-required');
+    const response = await this.connection.memberRequest(portalRoutes.catalog, { bridge_id: binding.id });
+    if (response.bridge_id !== binding.id) throw invalidReply();
+    const entries = array(response.entries, 5000).map((entry) => {
+      const { package: value, selected } = record(entry);
+      if (typeof selected !== 'boolean') throw invalidReply();
+      return readPackage(value, selected);
+    });
+    if (new Set(entries.map(({ asset }) => assetKey(asset))).size !== entries.length) throw invalidReply();
+    entries.sort((a, b) => familyKey(a).localeCompare(familyKey(b)) || rcompare(a.asset.version, b.asset.version));
+    const next = { binding: binding.key, refreshed: new Date().toISOString(), items: entries };
+    if (Buffer.byteLength(JSON.stringify(next)) > cacheLimit) throw invalidReply();
+    this.connection.storage.write('catalog.json', next);
+    return this.view(true);
+  }
+
+  find(requested: unknown) {
+    let asset: Identity;
+    try { asset = identity(requested); }
+    catch { throw new HttpError(400, 'share-invalid-input'); }
+    const item = this.cache()?.items.find((candidate) => assetKey(candidate.asset) === assetKey(asset));
+    if (!item) throw new HttpError(404, 'share-platform-refused');
+    return item;
+  }
+
+  async detail(requested: unknown) {
+    const item = this.find(requested);
+    let response: Record<string, unknown>;
+    try {
+      response = await this.connection.memberRequest(portalRoutes.manifest, { asset: item.asset });
+    } catch (error) {
+      if (error instanceof HttpError && error.status === 413) return { ...publicItem(item), summaryOnly: true };
+      throw error;
+    }
+    const found = readPackage(response.package, item.selected);
+    if (assetKey(found.asset) !== assetKey(item.asset) || found.kind !== item.kind || found.sha256 !== item.sha256 ||
+        found.artifact !== item.artifact || response.artifact_sha256 != null && response.artifact_sha256 !== item.sha256) throw invalidReply();
+    return { ...publicItem(found), publisher: publisher(response.owner), visibility: visibility(response.visibility),
+      versions: array(response.versions ?? [], 5000).map(version).sort(rcompare),
+      deprecated: response.deprecation != null,
+      size: typeof response.artifact_size === 'number' && Number.isSafeInteger(response.artifact_size) && response.artifact_size >= 0
+        ? response.artifact_size : undefined };
+  }
+}

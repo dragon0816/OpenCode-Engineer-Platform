@@ -1,0 +1,156 @@
+import { X509Certificate } from 'node:crypto';
+import { Agent, request } from 'node:https';
+import { isIP } from 'node:net';
+import { checkServerIdentity, connect, getCACertificates } from 'node:tls';
+import type { TLSSocket } from 'node:tls';
+import { HttpError } from '../http/errors.ts';
+
+export type Endpoint = { origin: string; fingerprint?: string };
+const certificateError = () => new HttpError(502, 'share-certificate-untrusted');
+export const invalidReply = () => new HttpError(502, 'share-invalid-reply');
+const offline = () => new HttpError(503, 'share-offline');
+const responseLimit = 2 * 1024 * 1024;
+const sha256 = /^[a-f0-9]{64}$/;
+let systemCAs: string[] | undefined;
+
+export function endpointOrigin(input: unknown) {
+  if (typeof input !== 'string' || input.length > 1024 || !/^https:\/\/[^/?#\\@\s]+\/?$/i.test(input)) {
+    throw new HttpError(400, 'share-invalid-url');
+  }
+  try { return new URL(input).origin; }
+  catch { throw new HttpError(400, 'share-invalid-url'); }
+}
+
+export function certificateFingerprint(input: unknown) {
+  const value = typeof input === 'string' ? input.trim().replaceAll(':', '').toLowerCase() : '';
+  if (!sha256.test(value)) throw new HttpError(400, 'share-invalid-fingerprint');
+  return value;
+}
+
+const hostname = (origin: URL) => origin.hostname.replace(/^\[|\]$/g, '');
+const fingerprint = (cert: X509Certificate) => certificateFingerprint(cert.fingerprint256);
+
+function checkPin(cert: X509Certificate | undefined, host: string, pin: string) {
+  if (!cert) throw certificateError();
+  if (fingerprint(cert) !== pin) throw new HttpError(502, 'share-certificate-changed');
+  const now = Date.now();
+  if (cert.validFromDate.getTime() > now || cert.validToDate.getTime() <= now ||
+    cert.keyUsage && !cert.keyUsage.some((oid) => oid === '1.3.6.1.5.5.7.3.1' || oid === '2.5.29.37.0') ||
+    (isIP(host) ? !cert.checkIP(host) : !cert.checkHost(host, { subject: 'never' }))) throw certificateError();
+}
+
+function openTLS(origin: URL, trust: string | 'inspect' | undefined, signal: AbortSignal, ca?: string) {
+  const host = hostname(origin);
+  return new Promise<{ socket: TLSSocket; cert?: X509Certificate }>((resolve, reject) => {
+    const socket = connect({
+      host, port: Number(origin.port || 443), servername: isIP(host) ? undefined : host,
+      ca: ca ?? (systemCAs ??= [...new Set([...getCACertificates('default'), ...getCACertificates('system')])]),
+      minVersion: 'TLSv1.2', rejectUnauthorized: !trust,
+      checkServerIdentity: (_name, cert) => checkServerIdentity(host, cert),
+    });
+    const cancel = () => socket.destroy(offline());
+    const cleanup = () => signal.removeEventListener('abort', cancel);
+    signal.addEventListener('abort', cancel, { once: true });
+    socket.on('error', (error: NodeJS.ErrnoException) => {
+      cleanup();
+      reject(error instanceof HttpError ? error : socket.authorizationError ||
+        /CERT|SELF_SIGNED|ISSUER|LEAF_SIGNATURE/.test(error.code ?? '') ? certificateError() : offline());
+    });
+    socket.once('secureConnect', () => {
+      cleanup();
+      try {
+        const cert = trust ? socket.getPeerX509Certificate() : undefined;
+        if (trust && trust !== 'inspect') checkPin(cert, host, trust);
+        if (signal.aborted) throw offline();
+        resolve({ socket, cert });
+      } catch (error) { socket.destroy(); reject(error); }
+    });
+    if (signal.aborted) cancel();
+  });
+}
+
+export const portalRoutes = {
+  landing: '/', health: '/v1/member/health', publicCatalog: '/v1/member/catalog',
+  password: '/v1/member/sign-in/password', session: '/v1/member/session', me: '/v1/member/me',
+  issue: '/v1/member/logins/issue-agent', revokeLogin: '/v1/member/logins/revoke',
+  enroll: '/v1/member/bridges/enroll', catalog: '/v1/member/catalog', manifest: '/v1/member/assets/manifest',
+} as const;
+
+export const bridgeRoutes = { health: '/v1/health', probe: '/v1/probe' } as const;
+type Route = typeof portalRoutes[keyof typeof portalRoutes] | typeof bridgeRoutes[keyof typeof bridgeRoutes];
+
+export class ShareTransport {
+  private readonly ca?: string;
+  private readonly timeout: number;
+
+  constructor(ca?: string, timeout = 8000) {
+    this.ca = ca;
+    this.timeout = timeout;
+  }
+
+  async certificate(endpoint: Endpoint, pin?: string) {
+    const { socket, cert } = await openTLS(new URL(endpoint.origin), pin ?? 'inspect', AbortSignal.timeout(this.timeout), this.ca);
+    try {
+      if (!cert) throw certificateError();
+      return { fingerprint: fingerprint(cert), expiresAt: cert.validToDate.toISOString() };
+    } finally { socket.destroy(); }
+  }
+
+  async request(endpoint: Endpoint, route: Route, body?: object, authorization?: string, limit = responseLimit) {
+    const origin = new URL(endpoint.origin);
+    const signal = AbortSignal.timeout(this.timeout);
+    const payload = body === undefined ? undefined : JSON.stringify(body);
+    const { socket } = await openTLS(origin, endpoint.fingerprint, signal, this.ca);
+    // Hand the verified TLS connection to HTTP. The request cannot start a second connection.
+    const agent = new Agent({ keepAlive: false });
+    agent.createConnection = () => socket;
+    try {
+      return await new Promise<{ status: number; bytes: Buffer }>((resolve, reject) => {
+        const headers: Record<string, string | number> = { Accept: 'application/json', Connection: 'close' };
+        if (authorization) headers.Authorization = authorization;
+        if (payload !== undefined) {
+          headers['Content-Type'] = 'application/json';
+          headers['Content-Length'] = Buffer.byteLength(payload);
+        }
+        const outgoing = request(new URL(route, origin), { method: payload === undefined ? 'GET' : 'POST', agent, headers, signal }, (response) => {
+          const status = response.statusCode ?? 0;
+          if (limit === 0 || status < 200 || status >= 300) {
+            resolve({ status, bytes: Buffer.alloc(0) });
+            response.destroy();
+            return;
+          }
+          const chunks: Buffer[] = [];
+          let received = 0;
+          response.on('data', (chunk: Buffer) => {
+            received += chunk.length;
+            if (received > limit) {
+              reject(invalidReply());
+              response.destroy();
+            } else chunks.push(chunk);
+          });
+          response.once('end', () => resolve({ status, bytes: Buffer.concat(chunks, received) }));
+          response.once('error', () => reject(offline()));
+          response.once('close', () => reject(offline()));
+        });
+        outgoing.once('error', () => reject(offline()));
+        outgoing.end(payload);
+      });
+    } finally {
+      agent.destroy();
+      socket.destroy();
+    }
+  }
+
+  async json(endpoint: Endpoint, route: Route, body?: object, authorization?: string) {
+    const { status, bytes } = await this.request(endpoint, route, body, authorization);
+    if (status === 401) throw new HttpError(401, 'share-sign-in-required');
+    if (status === 403) throw new HttpError(403, 'share-denied');
+    if (status === 404 || status === 409 || status === 413) throw new HttpError(status, 'share-platform-refused');
+    if (status < 200 || status >= 300) throw new HttpError(502, 'share-platform-refused');
+    try {
+      const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+      if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalidReply();
+      return value as Record<string, unknown>;
+    } catch { throw invalidReply(); }
+  }
+}
