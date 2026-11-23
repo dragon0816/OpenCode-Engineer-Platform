@@ -14,7 +14,7 @@ export default {
   'gateway.saved': "設定已儲存。請重新啟動 OEP。",
   'gateway.restarting': "設定完成。OEP 將在新的瀏覽器分頁開啟。",
   'preview.title': "預覽功能",
-  'preview.externalAgents': "外部 coding agent（Codex、Claude Code）",
+  'preview.externalAgents': "外部程式助理（Codex、Claude Code）",
   'preview.sharePlatform': "分享平台",
   'preview.workflows': "工作流",
   'preview.selfGrowth': "自我成長",
