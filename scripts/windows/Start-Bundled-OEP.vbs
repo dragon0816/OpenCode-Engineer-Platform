@@ -1,11 +1,14 @@
 Option Explicit
-Dim shell, fso, root, env, quote
+Dim shell, fso, folder, script, powerShell, arguments, result
 Set shell = CreateObject("WScript.Shell")
 Set fso = CreateObject("Scripting.FileSystemObject")
-root = fso.GetParentFolderName(fso.GetParentFolderName(fso.GetParentFolderName(WScript.ScriptFullName)))
-Set env = shell.Environment("PROCESS")
-If WScript.Arguments.Count > 0 Then env("OEP_DATA_DIR") = WScript.Arguments(0)
-env("OEP_PYTHON") = root & "\vendor\python\python.exe"
-shell.CurrentDirectory = root
-quote = Chr(34)
-shell.Run quote & root & "\vendor\node\node.exe" & quote & " --disable-warning=ExperimentalWarning " & quote & root & "\apps\launcher\src\web.ts" & quote, 0, False
+folder = fso.GetParentFolderName(WScript.ScriptFullName)
+script = fso.BuildPath(folder, "Start-OEP.ps1")
+powerShell = shell.ExpandEnvironmentStrings("%SystemRoot%") & "\System32\WindowsPowerShell\v1.0\powershell.exe"
+arguments = """" & powerShell & """ -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File """ & script & """"
+If WScript.Arguments.Count > 0 Then arguments = arguments & " -DataRoot """ & WScript.Arguments(0) & """"
+result = shell.Run(arguments, 0, True)
+If result <> 0 Then
+  MsgBox "OEP could not start or stop. Open the OEP colleague guide for troubleshooting.", 16, "OEP"
+End If
+WScript.Quit result

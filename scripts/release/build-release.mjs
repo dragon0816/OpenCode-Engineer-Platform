@@ -20,6 +20,13 @@ const upstream = 'https://github.com/anomalyco/opencode';
 const asset = upstream + '/releases/download/' + pin.tag + '/' + pin.windowsX64.asset;
 const spec = 'https://raw.githubusercontent.com/anomalyco/opencode/' + pin.commit + '/' + pin.openapi.path;
 const npm = process.env.npm_execpath;
+const guideImages = new Set([
+  'docs/validation/gui/conversation-light-wide.png',
+  'docs/validation/gui/composer-drop-hint-zh-TW-narrow.png',
+  'docs/validation/gui/owner-round2-channel-setup-zh-TW-wide-light.png',
+  'docs/validation/bi-plugin/zh-TW-1.png',
+  'docs/validation/bi-plugin/zh-TW-3.png',
+]);
 const exact = new Set([
   'LICENSE', 'package.json', 'package-lock.json',
   'config/opencode.pin.json', 'config/opencode.example.jsonc',
@@ -30,6 +37,7 @@ const exact = new Set([
   'tests/fixtures/knowledge/gold.ts', 'tests/fixtures/knowledge/gold.v1.json', 'tests/fixtures/knowledge/gold.v2.json',
   'workers/office/xlsx_to_text.py', 'workers/files/windows_write.py', 'workers/files/windows_probe.py', 'docs/OPERATIONS.md', 'docs/validation/p2-windows-web.md', 'workers/office/reference_extractors.py', 'workers/files/windows_reference.py', 'workers/bi/worker.py',
   'scripts/plugins/bi.mjs', 'scripts/plugins/package.mjs',
+  'docs/guides/OEP_同事安裝與使用指南.md', 'docs/guides/OEP_快速開始.md', 'docs/releases/1.0.0-preview.md',
 ]);
 
 function verified(bytes, expected) {
@@ -108,10 +116,12 @@ async function main() {
     const files = Object.create(null);
     const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' }).split('\0');
     for (const path of tracked.filter((name) => exact.has(name) ||
-      /^(apps|packages|scripts\/windows|plugins\/bi-knowledge)\//.test(name) && !/\.test\.[^/]+$/.test(name))) {
+      /^(apps|packages|scripts\/windows|plugins\/bi-knowledge)\//.test(name) && !/\.test\.[^/]+$/.test(name) ||
+      /^docs\/validation\/(gui|bi-plugin)\//.test(name) && guideImages.has(name))) {
       if (!lstatSync(join(root, path)).isFile()) throw new Error('發行來源必須是一般檔案。');
       files[path] = read(path);
     }
+    if (bundled) files['Install OEP.cmd'] = read('scripts/release/Install OEP.cmd');
     const bi = packBiPlugin();
     for (const [path, bytes] of bi.payload) {
       if (path.startsWith('payload/')) files['plugins/bi-knowledge/' + path] = bytes;
@@ -147,6 +157,7 @@ async function main() {
 
     const manifestPath = 'config/release.manifest.json';
     files[manifestPath] = json({ format: 1, version, platform: 'windows-x64', ...(bundled ? { variant: 'bundled' } : {}),
+      ...(version === '1.0.0' ? { channel: 'colleague-preview' } : {}),
       components: components.map(({ text, ...component }) => component),
       files: Object.keys(files).sort().map((path) => ({ path, size: files[path].byteLength, sha256: sha256(files[path]) })) });
     const zip = zipSync(Object.fromEntries(Object.keys(files).sort().map((path) =>

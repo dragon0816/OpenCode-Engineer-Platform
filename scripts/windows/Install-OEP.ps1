@@ -1,4 +1,4 @@
-[CmdletBinding(SupportsShouldProcess)]
+﻿[CmdletBinding(SupportsShouldProcess)]
 param(
     [Parameter(Mandatory)][string]$Source,
     [string]$InstallRoot = "$env:LOCALAPPDATA\Programs\OEP",
@@ -7,10 +7,7 @@ param(
     [switch]$AutoStart,
     [switch]$AllowDowngrade
 )
-if ($PSVersionTable.PSVersion.Major -lt 7) {
-    [Console]::Error.WriteLine('【scripts/windows/Install-OEP.ps1】需要 PowerShell 7。請安裝後使用 pwsh 重新執行。')
-    exit 1
-}
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 . "$PSScriptRoot/OEP-Maintenance.ps1"
 $mutex = $null
 $scratch = $null

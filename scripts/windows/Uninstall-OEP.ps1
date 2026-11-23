@@ -1,5 +1,4 @@
-#requires -Version 7.0
-[CmdletBinding(SupportsShouldProcess)]
+﻿[CmdletBinding(SupportsShouldProcess)]
 param(
     [string]$Version,
     [switch]$All,
@@ -8,6 +7,7 @@ param(
     [switch]$RemoveData,
     [string]$ConfirmRemoveData
 )
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 . "$PSScriptRoot/OEP-Maintenance.ps1"
 $mutex = $null
 try {
@@ -44,7 +44,7 @@ try {
     if ($RemoveData -and [IO.Directory]::Exists($DataRoot)) { [void]@(Tree-OEP $DataRoot) }
     if (!$PSCmdlet.ShouldProcess('OEP', '解除安裝')) { return }
     if (($All -or ($Version -and $Version -eq $current)) -and [IO.File]::Exists($pointer)) {
-        foreach ($link in Links-OEP) {
+        foreach ($link in @(Links-OEP; UninstallLink-OEP)) {
             Check-OEP '移除 OEP 捷徑失敗。' 'OEP.lnk'
             [IO.File]::Delete((Root-OEP $link))
         }
