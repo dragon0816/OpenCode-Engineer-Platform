@@ -11,6 +11,8 @@ import { workflowCatalog } from '../runs/workflow-definition.ts';
 import type { WorkflowService } from '../runs/workflow-service.ts';
 import type { WorkflowAuthoring } from '../runs/workflow-authoring.ts';
 import { documentFileLimit } from '../bi/document-ocr.ts';
+import { pythonWorkflow } from '../runs/workflow-python.ts';
+import { codingWorkflow } from '../runs/workflow-coding.ts';
 import { header } from './auth.ts';
 import { HttpError } from './errors.ts';
 import type { WebMessageCode } from './messages.ts';
@@ -85,6 +87,10 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
     }
     if (section === 'workflows') {
       if (action === 'import') library.importWorkflow(await upload(request, 1024 * 1024, 'workflow-package-invalid'));
+      else if (action === 'import-aep-engineering') {
+        await body();
+        library.importWorkflows([pythonWorkflow, codingWorkflow]);
+      }
       else if (!get) {
         if (action === 'from-sop') {
           const ref = sourceName(request, 'workflow-sop-format');
@@ -98,6 +104,7 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
         }
         const input = await body();
         const { id, run, preview, assistant = 'main', enabled, parameters = {}, budget } = input;
+        if (action === 'workspace') return workflows.chooseWorkspace(input.locale, signal);
         if (action === 'status') return workflows.run(run);
         if (action === 'cancel') return workflows.cancel(run);
         if (action === 'approve') return workflows.approve(id, preview);
@@ -115,8 +122,11 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
           return { enabled };
         }
         if (action === 'preview' || action === 'run') {
+          const source = store.agentModelSource(agent.id);
           const job = workflows.start(workflow, action, parameters, budget, { assistant: agent.id, model: agent.defaultModel ?? defaultModel(),
-            current: () => store.agents().some(({ id, state }) => id === agent.id && state === 'active') }, 'owner');
+            gateway: source === 'gateway',
+            current: () => store.agents().some(({ id, state }) => id === agent.id && state === 'active') &&
+              store.agentModelSource(agent.id) === source }, 'owner');
           return { id: job.id };
         }
         throw missing();

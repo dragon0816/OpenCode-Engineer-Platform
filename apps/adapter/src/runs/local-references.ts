@@ -150,6 +150,21 @@ export class LocalReferences {
     return records;
   }
 
+  async workflowFolder(locale: 'en' | 'zh-TW', signal: AbortSignal) {
+    if (this.picking) throw failure('reference-picker-busy', 409);
+    this.picking = true;
+    try {
+      const [selected] = await this.picker('folder', locale, signal);
+      if (!selected) return;
+      const path = absolutePath(selected);
+      const inspected = await this.inspect(path, true, signal);
+      signal.throwIfAborted();
+      return { id: randomUUID(), revision: randomUUID(), path, name: basename(path), ...inspected,
+        mime: 'inode/directory', hash: identityHash(inspected.identity),
+        classification: 'unclassified', createdAt: Date.now() } satisfies LocalReference;
+    } finally { this.picking = false; }
+  }
+
   get(session: string, id: string) { return this.ledger.get(session, id); }
 
   list(session: string) { return this.ledger.list(session); }

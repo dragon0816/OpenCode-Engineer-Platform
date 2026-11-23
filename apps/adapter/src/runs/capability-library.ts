@@ -228,6 +228,12 @@ export class CapabilityLibrary {
     }
   }
 
+  importWorkflows(definitions: readonly unknown[]) {
+    this.transaction(() => {
+      for (const definition of definitions) this.importWorkflow(Buffer.from(JSON.stringify(definition)));
+    });
+  }
+
   workflow(id: string) {
     const row = this.db.prepare('SELECT definition FROM imported_workflows WHERE id=?').get(id);
     return row && JSON.parse(String(row.definition)) as ReturnType<typeof readWorkflow>;
@@ -235,11 +241,13 @@ export class CapabilityLibrary {
 
   saveWorkflowDraft(bytes: Uint8Array) {
     const draft = readWorkflow(bytes);
-    if (this.db.prepare('SELECT 1 FROM workflow_approvals WHERE workflow_id=?').get(draft.id)) {
-      throw new HttpError(409, 'workflow-already-imported');
-    }
-    this.db.prepare(`INSERT INTO imported_workflows VALUES (?,?)
-      ON CONFLICT(id) DO UPDATE SET definition=excluded.definition`).run(draft.id, JSON.stringify(draft));
+    this.transaction(() => {
+      if (this.db.prepare('SELECT 1 FROM workflow_approvals WHERE workflow_id=?').get(draft.id)) {
+        throw new HttpError(409, 'workflow-already-imported');
+      }
+      this.db.prepare(`INSERT INTO imported_workflows VALUES (?,?)
+        ON CONFLICT(id) DO UPDATE SET definition=excluded.definition`).run(draft.id, JSON.stringify(draft));
+    });
     return draft;
   }
 }

@@ -11,7 +11,7 @@ import { HttpError } from '../http/errors.ts';
 import { objectRecord } from '../opencode/tool-transport.ts';
 import { runPythonJob } from '../plugins/python.ts';
 import { readWorkflow, type CapabilityLibrary } from './capability-library.ts';
-import { boundedWorkflowValue, workflowCatalog } from './workflow-definition.ts';
+import { boundedWorkflowValue, targets, workflowCatalog } from './workflow-definition.ts';
 
 const converterFiles = ['document.py', 'catalog.py', 'convert.py', 'extract.py', 'recipes.py',
   'staging.py', 'worktree.py', 'raster.py', 'html_markdown.py'];
@@ -77,7 +77,8 @@ export class WorkflowAuthoring {
     } catch { throw new HttpError(422, 'workflow-sop-read'); }
     const source = segments.map(({ locator, text }) => ({ locator, text }));
     if (!boundedWorkflowValue(source, textLimit)) throw new HttpError(413, 'workflow-sop-too-long');
-    const response = await knowledge.propose(prompt, { source, catalog: workflowCatalog }, signal, this.runtime.alias, undefined, 4096);
+    const catalog = workflowCatalog.filter(({ target }) => target !== targets.python && target !== targets.coding);
+    const response = await knowledge.propose(prompt, { source, catalog }, signal, this.runtime.alias, undefined, 4096);
     if (signal.aborted || !('content' in response) || !boundedWorkflowValue(response.content, textLimit)) {
       throw new HttpError(502, 'workflow-model-failed');
     }

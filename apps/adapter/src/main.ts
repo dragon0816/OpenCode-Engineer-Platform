@@ -186,7 +186,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }, pluginOptions?.biScheduleClock); }
     catch (error) { void events.close(); store.close(); throw error; }
   })();
-  const workflows = new WorkflowService(store, root, pluginOptions?.dataRoot ?? root, runtime);
+  const workflows = new WorkflowService(store, root, pluginOptions?.dataRoot ?? root, runtime, referencePicker);
   const workflowAuthoring = new WorkflowAuthoring(store.capabilityLibrary(), pluginOptions?.dataRoot ?? root, runtime);
   const chat = new ChatService(store, runtime, root, join(runtime.root, 'web-turns.jsonl'), (id) => events.notify(id), store, dispatcher,
     delegations, referencePicker, workflows);
@@ -282,6 +282,13 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       return;
     }
     if (path.startsWith('/api/capabilities/')) {
+      const workflowFile = /^\/api\/capabilities\/workflows\/files\/([a-f\d-]+)\/([a-z\d._-]+)$/.exec(path);
+      if (method === 'GET' && workflowFile) {
+        const bytes = workflows.download(workflowFile[1], workflowFile[2]);
+        response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': bytes.length,
+          'Content-Disposition': `attachment; filename="${workflowFile[2]}"` }).end(bytes);
+        return;
+      }
       const caller = new AbortController();
       response.once('close', () => caller.abort());
       send(response, 200, await capabilities(path, request, () => body(request), caller.signal));

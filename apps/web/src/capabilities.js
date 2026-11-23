@@ -121,6 +121,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
     const history = element('ol');
     const log = element('ol');
     const output = element('pre');
+    const files = element('ul');
     const outputLabel = element('h3', message('capabilities.workflow-outputs'));
     output.hidden = outputLabel.hidden = true;
     const result = element('p');
@@ -134,11 +135,24 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
     let activeRun;
     let taskBusy = false;
     let watcher;
-    const stateLabel = value => message('capabilities.workflow-state-' + value);
-    const modeLabel = value => message('capabilities.workflow-mode-' + value);
-    const labeled = (key, control) => {
+    const stateLabels = {
+      draft: message('capabilities.workflow-state-draft'),
+      approved: message('capabilities.workflow-state-approved'),
+      running: message('capabilities.workflow-state-running'),
+      succeeded: message('capabilities.workflow-state-succeeded'),
+      planned: message('capabilities.workflow-state-planned'),
+      skipped: message('capabilities.workflow-state-skipped'),
+      failed: message('capabilities.workflow-state-failed'),
+      cancelled: message('capabilities.workflow-state-cancelled'),
+      'timed-out': message('capabilities.workflow-state-timed-out'),
+      interrupted: message('capabilities.workflow-state-interrupted'),
+    };
+    const modeLabels = { preview: message('capabilities.workflow-mode-preview'), run: message('capabilities.workflow-mode-run') };
+    const effectLabels = { read: message('capabilities.workflow-effect-read'), write: message('capabilities.workflow-effect-write'),
+      model: message('capabilities.workflow-effect-model') };
+    const labeled = (labelText, control) => {
       const label = element('label');
-      label.append(element('span', message('capabilities.' + key)), control);
+      label.append(element('span', labelText), control);
       return label;
     };
     const hideWhen = () => {
@@ -197,6 +211,19 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
     }));
     const dryRun = action(message('capabilities.workflow-preview'), () => void tryRun('preview'));
     const run = action(message('capabilities.workflow-run'), () => void tryRun('run'));
+    const selectWorkspace = action(message('capabilities.workflow-select-workspace'), () => void work(async () => {
+      const selected = await send('workspace', { locale: getLocale() });
+      if (!selected) return;
+      let values;
+      try {
+        values = JSON.parse(input.value);
+        if (!values || typeof values !== 'object' || Array.isArray(values)) throw new Error();
+      } catch { setText(status, message('capabilities.workflow-input-invalid')); return; }
+      const parameter = id.startsWith('engineering/coding-change@') ? 'repository' : 'workspace';
+      input.value = JSON.stringify({ ...values, [parameter]: selected.id }, null, 2);
+      setText(status, message('capabilities.workflow-workspace-selected', { name: selected.name }));
+    }));
+    selectWorkspace.hidden = !/^engineering\/(?:run-python|coding-change)@/.test(id);
     const approve = action(message('capabilities.workflow-approve'), () => void work(async () => {
       if (!preview || !window.confirm(t('capabilities.workflow-approve-confirm', { id }))) return;
       const previewID = preview;
@@ -207,7 +234,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
     const cancel = action(message('capabilities.workflow-cancel'), () => void work(async () => {
       await send('cancel', { run: activeRun.id });
     }));
-    const permission = labeled('workflow-enable-chat', enabled);
+    const permission = labeled(message('capabilities.workflow-enable-chat'), enabled);
     const controls = element('div', undefined, 'plugin-actions');
     check.dataset.workflowAction = 'check';
     dryRun.dataset.workflowAction = 'preview';
@@ -216,9 +243,10 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
     installed.dataset.workflowState = '';
     result.dataset.workflowResult = '';
     controls.append(save, check, dryRun, approve, run);
-    body.replaceChildren(installed, labeled('workflow-definition', definition), catalog, labeled('workflow-input', input),
-      labeled('workflow-assistant', chooser), permission, controls, status, element('h3', message('capabilities.workflow-history')), history,
-      element('h3', message('capabilities.workflow-log')), result, cancel, log, outputLabel, output);
+    body.replaceChildren(installed, labeled(message('capabilities.workflow-definition'), definition), catalog,
+      labeled(message('capabilities.workflow-input'), input), selectWorkspace, labeled(message('capabilities.workflow-assistant'), chooser),
+      permission, controls, status, element('h3', message('capabilities.workflow-history')), history,
+      element('h3', message('capabilities.workflow-log')), result, cancel, log, outputLabel, output, files);
 
     function refreshPermission() {
       enabled.checked = Boolean(state?.assistants.find(item => item.id === chooser.value)?.enabled);
@@ -242,7 +270,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
         .filter(field => field.scope !== 'static' && field.default !== undefined && field.default !== null)
         .map(field => [field.name, field.default]));
       if (input.value === '{}') input.value = JSON.stringify(inputs, null, 2);
-      setText(installed, stateLabel(state.approved ? 'approved' : 'draft'));
+      setText(installed, state.approved ? stateLabels.approved : stateLabels.draft);
       const previous = chooser.value || 'main';
       chooser.replaceChildren(...state.assistants.map(item => {
         const option = element('option', item.name);
@@ -258,7 +286,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
         const fields = element('code', [...required, ...optional].join(', '));
         code.setAttribute('data-ui-content', '');
         fields.setAttribute('data-ui-content', '');
-        item.append(code, document.createTextNode(' · '), element('span', message('capabilities.workflow-effect-' + effect)),
+        item.append(code, document.createTextNode(' · '), element('span', effectLabels[effect]),
           document.createTextNode(' · '), fields);
         return item;
       }));
@@ -270,10 +298,10 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
     function renderHistory() {
       replaceList(history, state.history.map(item => {
         const row = element('li');
-        const open = action(modeLabel(item.mode), () => showRun(item.id));
+        const open = action(modeLabels[item.mode], () => showRun(item.id));
         const time = element('time', new Date(item.started_at).toLocaleString(getLocale()));
         time.setAttribute('data-ui-content', '');
-        row.append(open, document.createTextNode(' · '), element('span', stateLabel(item.status)), document.createTextNode(' · '), time);
+        row.append(open, document.createTextNode(' · '), element('span', stateLabels[item.status]), document.createTextNode(' · '), time);
         return row;
       }), message('capabilities.workflow-no-history'));
     }
@@ -289,7 +317,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
           if (signal.aborted || watcher !== token) return;
           activeRun = job;
           result.dataset.workflowResult = job.status;
-          setText(result, stateLabel(job.status));
+          setText(result, stateLabels[job.status]);
           if (job.error) result.append(document.createTextNode(' · '), element('span', message('server.' + job.error)));
           log.replaceChildren(...job.log.map(item => {
             const line = element('li');
@@ -297,11 +325,21 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
             target.setAttribute('data-ui-content', '');
             line.append(element('span', message('capabilities.workflow-step', { step: item.step })),
               document.createTextNode(' · '), target, document.createTextNode(' · '),
-              element('span', stateLabel(item.state)));
+              element('span', stateLabels[item.state]));
             return line;
           }));
           output.hidden = outputLabel.hidden = job.outputs === undefined;
           output.textContent = job.outputs === undefined ? '' : JSON.stringify(job.outputs, null, 2);
+          const availableFiles = job.status === 'succeeded' && job.mode === 'run' ? job.log.flatMap(item => item.files ?? []) : [];
+          files.replaceChildren(...availableFiles.map(({ name }) => {
+            const anchor = element('a', name);
+            anchor.setAttribute('data-ui-content', '');
+            anchor.href = `${endpoint}workflows/files/${job.id}/${encodeURIComponent(name)}`;
+            anchor.download = name;
+            const row = element('li');
+            row.append(anchor);
+            return row;
+          }));
           if (job.status === 'running') {
             hideWhen();
             setTimeout(update, 350);
@@ -334,9 +372,9 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
     const file = element('input');
     file.type = 'file';
     file.accept = '.txt,.md,.markdown,.pdf,.png,.jpg,.jpeg';
-    const label = (key, control) => {
+    const label = (labelText, control) => {
       const wrapper = element('label');
-      wrapper.append(element('span', message('capabilities.' + key)), control);
+      wrapper.append(element('span', labelText), control);
       return wrapper;
     };
     const status = element('p');
@@ -361,7 +399,8 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
       } catch (error) { if (!signal.aborted) setText(status, errorText(error)); }
       finally { generate.disabled = false; }
     });
-    body.append(label('workflow-sop-text', text), label('workflow-sop-file', file), generate, status);
+    body.append(label(message('capabilities.workflow-sop-text'), text),
+      label(message('capabilities.workflow-sop-file'), file), generate, status);
   }
 
   function renderKnowledge(vaults) {
@@ -444,6 +483,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
   assistant.addEventListener('change', () => { if (states.has('skills')) renderSkills(states.get('skills')); });
   upload('install-skill', 'skill-file', (file) => mutate('skills', 'zip', { bytes: file, pluginFile: file.name }));
   upload('import-workflow', 'workflow-file', (file) => mutate('workflows', 'import', { bytes: file, pluginFile: file.name }));
+  find('import-aep-engineering').addEventListener('click', () => void mutate('workflows', 'import-aep-engineering', { data: {} }));
   find('create-workflow-sop').addEventListener('click', event => createFromSop(event.currentTarget));
   upload('import-published-knowledge', 'published-knowledge-file', (file) => mutate('knowledge',
     find('published-knowledge-consent').checked ? 'package-model' : 'package', { bytes: file, pluginFile: file.name }));

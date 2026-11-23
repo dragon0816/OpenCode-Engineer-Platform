@@ -44,6 +44,7 @@ import { ExternalExecutionUnknown } from '../runs/external-executor.ts';
 import { externalTurnSnapshot } from '../runs/external-turn.ts';
 import { externalError } from './external-helpers.ts';
 import type { WorkflowService } from '../runs/workflow-service.ts';
+import { workflowPythonFiles } from '../runs/workflow-python.ts';
 
 export type Turn = { id: string; text: string; attachments: string[]; workbook: boolean; replyTo?: string; externalConfirmation?: string };
 type DelegatedTurn = {
@@ -793,6 +794,11 @@ export class ChatService {
               beforeStep: () => { addTools(1); toolSignal.throwIfAborted(); delegation?.beforeTool(); },
               beforeModel: delegation?.beforeRequest,
               read: (args, signal) => invoke(readFileTool, args, signal), write,
+              workspace: id => {
+                const folder = selected.references.get(id);
+                if (!folder || !this.references) throw new Error('Select the workspace folder for this turn');
+                return workflowPythonFiles(this.references, folder);
+              },
             }, 'chat');
             const { status, outputs, error } = await job.done;
             return { run: job.id, status, outputs, error, ...(status !== 'succeeded' && { isError: true }) };

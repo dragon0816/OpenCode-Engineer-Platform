@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { zipSync } from 'fflate';
@@ -43,6 +44,146 @@ const checkedGateway = (run: typeof fetch): typeof fetch => async (target, init)
     throw error;
   }
 };
+
+test('imports AEP Run Python and confines execution to copied inputs and disposable output', { timeout: 140_000 }, async t => {
+  const root = mkdtempSync(join(dataDirectory(), 'engineering-python-'));
+  const profile = join(root, 'profile');
+  mkdirSync(profile);
+  const source = mkdtempSync(join(tmpdir(), 'oep-python-synthetic-source-'));
+  const input = join(source, 'measurement.txt');
+  const outside = join(source, 'must-not-write.txt');
+  writeFileSync(input, 'ALDER-17');
+  t.after(() => {
+    for (const path of [input, outside]) if (existsSync(path)) unlinkSync(path);
+    rmdirSync(source);
+  });
+  let connections = 0;
+  const network = createServer((_request, response) => { connections++; response.end(); });
+  await new Promise<void>(resolve => { network.listen(0, '127.0.0.1', resolve); });
+  t.after(() => new Promise<void>(resolve => { network.close(() => resolve()); }));
+  const address = network.address();
+  assert.ok(address && typeof address !== 'string');
+  const script = [
+    'from pathlib import Path', 'import json, socket',
+    'def denied(action):', '    try:', '        action()', '    except OSError:', '        return',
+    '    raise AssertionError("Unexpected access")',
+    `denied(lambda: Path(${JSON.stringify(input)}).read_bytes())`,
+    `denied(lambda: Path(${JSON.stringify(outside)}).write_text("denied"))`,
+    `denied(lambda: socket.create_connection(("127.0.0.1", ${address.port}), timeout=1).close())`,
+    'denied(lambda: Path("input/measurement.txt").write_text("denied"))',
+    'value = Path("input/measurement.txt").read_text()',
+    'Path("output/result.txt").write_bytes(value.encode("utf-8"))',
+    'print(json.dumps({"value": value}))',
+  ].join('\n');
+  const runtime = await startRuntime(root, { ...common, key: randomUUID(), fetch: checkedGateway(async () => assert.fail('Unexpected Gateway request')) }, profile);
+  try {
+    const app = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined,
+      async (kind) => { assert.equal(kind, 'folder'); return [source]; });
+    try {
+      const api = await webAPI(app.pairURL());
+      const base = '/api/capabilities/workflows/';
+      const id = 'engineering/run-python@1.0.0';
+      const post = async (action: string, input: Record<string, unknown> = {}) =>
+        json(await api.post(base + action, { id, ...input }));
+      assert.ok((await post('import-aep-engineering')).some((item: { id: string }) => item.id === id));
+      assert.equal((await post('check')).effects[0].target, targets.python);
+      const folder = await post('workspace', { locale: 'en' });
+      const parameters = { workspace: folder.id, script };
+      const status = (run: string) => until(async () => {
+        const value = await post('status', { run });
+        return value.status === 'running' ? undefined : value;
+      }, 45_000);
+      const trial = await post('preview', { parameters });
+      const preview = await status(trial.id);
+      assert.equal(preview.status, 'succeeded', JSON.stringify(preview));
+      assert.equal(preview.log.at(-1).state, 'planned');
+      assert.equal(preview.outputs.data.value, 'ALDER-17');
+      assert.equal(existsSync(join(root, 'workflow-output', trial.id)), false);
+      assert.equal((await post('approve', { preview: trial.id })).approved, true);
+      const started = await post('run', { parameters });
+      const run = await status(started.id);
+      assert.equal(run.status, 'succeeded', JSON.stringify(run));
+      assert.equal(readFileSync(join(root, 'workflow-output', started.id, 'result.txt'), 'utf8'), 'ALDER-17');
+      const downloaded = await api.get(base + 'files/' + started.id + '/result.txt');
+      assert.equal(downloaded.status, 200);
+      assert.equal(await downloaded.text(), 'ALDER-17');
+      assert.equal((await api.get(base + 'files/' + trial.id + '/result.txt')).status, 404);
+      assert.equal(readFileSync(input, 'utf8'), 'ALDER-17');
+      assert.equal(existsSync(outside), false);
+      assert.equal(connections, 0);
+    } finally { await app.close(); }
+  } finally { await runtime.stop(); }
+});
+
+test('imports AEP Coding Change, repairs a staged change against existing tests and exports matching hashes', { timeout: 160_000 }, async t => {
+  const root = mkdtempSync(join(dataDirectory(), 'engineering-change-'));
+  const profile = join(root, 'profile');
+  mkdirSync(profile);
+  const source = mkdtempSync(join(tmpdir(), 'oep-coding-synthetic-source-'));
+  const tests = join(source, 'tests');
+  mkdirSync(tests);
+  const sourceFile = join(source, 'measure.py');
+  const testFile = join(tests, 'test_measure.py');
+  const unchanged = 'def measure():\n    return 16\n';
+  const corrected = 'def measure():\n    return 18\n';
+  writeFileSync(sourceFile, unchanged);
+  writeFileSync(testFile, 'import unittest\nfrom measure import measure\n\nclass Measurement(unittest.TestCase):\n    def test_value(self):\n        self.assertEqual(measure(), 18)\n');
+  t.after(() => { unlinkSync(testFile); rmdirSync(tests); unlinkSync(sourceFile); rmdirSync(source); });
+  let modelCalls = 0;
+  const synthetic: typeof fetch = async (_target, init) => {
+    const { messages, tools, stream } = JSON.parse(String(init?.body)) as WireRequest & { stream: boolean };
+    assert.equal(stream, false);
+    assert.equal(tools, undefined);
+    const data = JSON.parse(String(messages.at(-1)?.content));
+    assert.equal(data.sources[0].path, 'measure.py');
+    assert.equal(data.sources[0].content, unchanged);
+    assert.equal(data.checks[0].path, 'tests/test_measure.py');
+    if (data.failures) assert.match(JSON.stringify(data.failures), /17 != 18/);
+    modelCalls++;
+    return Response.json({ choices: [{ message: { content: JSON.stringify({
+      summary: 'Use the verified measurement.',
+      files: [{ path: 'measure.py', content: data.failures ? corrected : 'def measure():\n    return 17\n' }],
+    }) }, finish_reason: 'stop' }] });
+  };
+  const runtime = await startRuntime(root, { ...common, key: randomUUID(), fetch: checkedGateway(synthetic) }, profile);
+  try {
+    const app = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined, async () => [source]);
+    try {
+      const api = await webAPI(app.pairURL());
+      const base = '/api/capabilities/workflows/';
+      const id = 'engineering/coding-change@1.1.0';
+      const post = async (action: string, input: Record<string, unknown> = {}) =>
+        json(await api.post(base + action, { id, ...input }));
+      assert.ok((await post('import-aep-engineering')).some((item: { id: string }) => item.id === id));
+      assert.equal((await post('check')).effects[0].target, targets.coding);
+      const folder = await post('workspace', { locale: 'zh-TW' });
+      const parameters = { repository: folder.id, requirement: 'Return 18.', file: 'measure.py',
+        tests: ['tests/test_measure.py'], max_repairs: 1 };
+      const wait = (run: string) => until(async () => {
+        const value = await post('status', { run });
+        return value.status === 'running' ? undefined : value;
+      }, 45_000);
+      const preview = await wait((await post('preview', { parameters })).id);
+      assert.equal(preview.status, 'succeeded', JSON.stringify(preview));
+      assert.equal(preview.outputs.attempts, 2);
+      assert.equal(preview.outputs.commands.length, 2);
+      assert.equal(existsSync(join(root, 'workflow-output', preview.id)), false);
+      await post('approve', { preview: preview.id });
+      const run = await wait((await post('run', { parameters })).id);
+      assert.equal(run.status, 'succeeded', JSON.stringify(run));
+      assert.equal(run.outputs.attempts, 2);
+      assert.equal(modelCalls, 4);
+      const archive = await api.get(base + 'files/' + run.id + '/coding-change.json');
+      assert.equal(archive.status, 200);
+      const change = await archive.json();
+      assert.equal(change.committed, false);
+      assert.equal(change.changes[0].content, corrected);
+      assert.equal(change.changes[0].before, createHash('sha256').update(unchanged).digest('hex'));
+      assert.equal(change.changes[0].after, createHash('sha256').update(corrected).digest('hex'));
+      assert.equal(readFileSync(sourceFile, 'utf8'), unchanged);
+    } finally { await app.close(); }
+  } finally { await runtime.stop(); }
+});
 
 test('generates editable Workflow drafts from a synthetic text, PDF and OCR SOP', { timeout: 180_000 }, async () => {
   const root = mkdtempSync(join(dataDirectory(), 'workflow-sop-'));

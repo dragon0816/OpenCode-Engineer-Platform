@@ -4,7 +4,9 @@ import type { CapabilityLibrary } from './capability-library.ts';
 import { workflowDigest, type Workflow } from './workflow-definition.ts';
 
 export type WorkflowStatus = 'running' | 'succeeded' | 'failed' | 'cancelled' | 'timed-out' | 'interrupted';
-export type WorkflowLog = { step: number; target: string; state: 'running' | 'succeeded' | 'planned' | 'skipped' | 'failed' };
+export type WorkflowFile = { name: string; bytes: number; sha256: string };
+export type WorkflowLog = { step: number; target: string; state: 'running' | 'succeeded' | 'planned' | 'skipped' | 'failed';
+  files?: WorkflowFile[] };
 export type WorkflowRun = { id: string; workflow_id: string; digest: string; status: WorkflowStatus; mode: 'preview' | 'run';
   assistant: string; origin: 'owner' | 'chat'; started_at: number; finished_at: number | null; error: string | null; log: WorkflowLog[];
   outputs?: unknown };
@@ -29,7 +31,8 @@ export class WorkflowStore {
   }
 
   recover() {
-    this.db.prepare("UPDATE workflow_runs SET status='interrupted',finished_at=?,error='workflow-interrupted' WHERE status='running'").run(Date.now());
+    this.db.prepare("UPDATE workflow_runs SET status='interrupted',finished_at=?,error=? WHERE status='running'")
+      .run(Date.now(), 'workflow-interrupted');
   }
 
   approved(workflow: Workflow) {

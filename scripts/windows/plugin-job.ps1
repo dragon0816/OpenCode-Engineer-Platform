@@ -43,6 +43,17 @@ try {
         $sid, 'ReadAndExecute', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
     $acl.AddAccessRule($rule)
     $directory.SetAccessControl($acl)
+    if ($env:OEP_PLUGIN_WORKSPACE -eq '1') {
+        $output = [IO.DirectoryInfo]::new((Join-Path $stage 'workspace/output'))
+        if (!$output.Exists -or $output.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unsafe worker output path' }
+        $outputAcl = $output.GetAccessControl()
+        $writeRule = [Security.AccessControl.FileSystemAccessRule]::new(
+            $sid, 'Modify', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
+        $outputAcl.AddAccessRule($writeRule)
+        $output.SetAccessControl($outputAcl)
+        & (Join-Path $env:SystemRoot 'System32/icacls.exe') $output.FullName /setintegritylevel '(OI)(CI)L' | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Could not set worker output integrity level' }
+    }
     $stop = $env:OEP_PLUGIN_STOP
     $timeout = [int]$env:OEP_PLUGIN_TIMEOUT
     foreach ($variable in @(Get-ChildItem Env:OEP_PLUGIN_*)) {

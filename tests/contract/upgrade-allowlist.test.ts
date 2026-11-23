@@ -181,7 +181,7 @@ test('0.7.0 and the intermediate ledgers reconcile to v15 and remain stable on t
     backup(data, copy);
     const first = JSON.parse(migrate(data));
     const second = JSON.parse(migrate(data));
-    const versions = { web: [prior, 14], 'telegram-chat': [3, 3], knowledge: [3, 4], telegram: [2, 2], runs: [1, 1] };
+    const versions = { web: [prior, 15], 'telegram-chat': [3, 3], knowledge: [3, 4], telegram: [2, 2], runs: [1, 1] };
     for (const [store, expected] of Object.entries(versions)) {
       const name = `web/${store}.sqlite`;
       const { before, after } = first[name];
@@ -190,7 +190,7 @@ test('0.7.0 and the intermediate ledgers reconcile to v15 and remain stable on t
     }
     assert.equal(first['web/web.sqlite'].after.counts.agent_model_sources, Number(model));
     assert.equal(first['web/web.sqlite'].after.counts.local_references, Number(references));
-    for (const introduced of [12, 13, 14]) {
+    for (const introduced of [12, 13, 14, 15]) {
       for (const table of allowedEmptyTables(`webV${introduced}Empty`)) {
         assert.equal(Object.hasOwn(first['web/web.sqlite'].before.counts, table), prior >= introduced);
         assert.equal(first['web/web.sqlite'].after.counts[table], 0);
@@ -268,7 +268,7 @@ test('every web store table is accepted by the upgrade reconciliation allowlist'
     const allowed = new Set([...allowedEmptyTables('webAdditions'), ...allowedEmptyTables('webV3Empty'), ...allowedEmptyTables('webV5Empty'),
       ...allowedEmptyTables('webV6Empty'), ...allowedEmptyTables('webV7Empty'), ...allowedEmptyTables('webV8Empty'),
       ...allowedEmptyTables('webV9Empty'), ...allowedEmptyTables('webV10Empty'), ...allowedEmptyTables('webV12Empty'),
-      ...allowedEmptyTables('webV13Empty'), ...allowedEmptyTables('webV14Empty'),
+      ...allowedEmptyTables('webV13Empty'), ...allowedEmptyTables('webV14Empty'), ...allowedEmptyTables('webV15Empty'),
       'channel_accounts', ...Object.keys(legacyAgentRows(undefined, root, false))]);
     const missing = tables.filter((name) => !original.has(name) && !allowed.has(name));
     assert.deepEqual(missing, [], 'Register new Web tables for empty-table or seeded-data reconciliation');
@@ -292,7 +292,8 @@ test('pre-model WebStore schema migrates from an actual old snapshot and reconci
       assert.equal(Object.hasOwn(migration.before.counts, table), false);
       assert.equal(migration.after.counts[table], 0);
     }
-    for (const table of [...allowedEmptyTables('webV12Empty'), ...allowedEmptyTables('webV13Empty'), ...allowedEmptyTables('webV14Empty')]) {
+    for (const table of [...allowedEmptyTables('webV12Empty'), ...allowedEmptyTables('webV13Empty'),
+      ...allowedEmptyTables('webV14Empty'), ...allowedEmptyTables('webV15Empty')]) {
       assert.equal(Object.hasOwn(migration.before.counts, table), false);
       assert.equal(migration.after.counts[table], 0);
     }
@@ -440,7 +441,7 @@ test('Phase 3B reconciles all pre-slice ledgers twice and rejects changed data',
     backup(data, copy);
     const result = JSON.parse(migrate(data));
     const reconcile = (failure?: RegExp) => run(snapshot, ['reconcile-upgrade', data, copy], failure);
-    const expectedVersions = { web: [2, 14], 'telegram-chat': [2, 3], knowledge: [1, 4], telegram: [1, 2] };
+    const expectedVersions = { web: [2, 15], 'telegram-chat': [2, 3], knowledge: [1, 4], telegram: [1, 2] };
     for (const [name, versions] of Object.entries(expectedVersions)) {
       const { before, after } = result['web/' + name + '.sqlite'];
       assert.deepEqual([before.userVersion, after.userVersion], versions);

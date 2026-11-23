@@ -5,6 +5,9 @@ import { HttpError } from '../http/errors.ts';
 import { objectRecord } from '../opencode/tool-transport.ts';
 import { workflowRef, type readWorkflow } from './capability-library.ts';
 import { fileReadArgs, fileWriteArgs, validOutputName } from './controlled-files.ts';
+import { uuid } from './attachments.ts';
+import { codingArgs, codingTarget } from './workflow-coding.ts';
+import { pythonTarget } from './workflow-python.ts';
 
 export type Workflow = ReturnType<typeof readWorkflow>;
 const symbol = /^[a-z][a-z\d_-]{0,63}$/;
@@ -30,18 +33,28 @@ export const targets = {
   write: 'oep/file-write@1.0.0',
   skill: 'oep/skill-instructions@1.0.0',
   model: 'oep/model-complete@1.0.0',
+  python: pythonTarget,
+  coding: codingTarget,
 } as const;
 type Target = typeof targets[keyof typeof targets];
 const capabilities = {
   [targets.value]: { effect: 'read', required: ['value'], optional: [], validates: (_args: Record<string, unknown>) => true },
   [targets.read]: { effect: 'read', required: [],
-    optional: ['reference', 'attachment', 'artifact', 'name', 'relative', 'offset', 'length', 'page', 'list', 'after'],
+    optional: ['reference', 'attachment', 'artifact', 'name', 'path', 'offset', 'length', 'page', 'list', 'after'],
     validates: fileReadArgs },
   [targets.write]: { effect: 'write', required: ['name', 'content'], optional: [], validates: fileWriteArgs },
   [targets.skill]: { effect: 'read', required: ['name'], optional: [],
     validates: (args: Record<string, unknown>) => typeof args.name === 'string' && symbol.test(args.name) },
   [targets.model]: { effect: 'model', required: ['prompt'], optional: ['input'],
     validates: (args: Record<string, unknown>) => text(args.prompt, 4000) && boundedWorkflowValue(args.input ?? null, 48 * 1024) },
+  [targets.python]: { effect: 'write', required: ['request'], optional: ['arguments'],
+    validates: (args: Record<string, unknown>) => {
+      const request = objectRecord(args.request);
+      return !!request && only(request, ['workspace', 'script']) && text(request.script) &&
+        (request.workspace === 'workflow' || typeof request.workspace === 'string' && uuid.test(request.workspace)) &&
+        (args.arguments == null || !!objectRecord(args.arguments) && boundedWorkflowValue(args.arguments, 48 * 1024));
+    } },
+  [targets.coding]: { effect: 'write', required: ['request'], optional: [], validates: (args: Record<string, unknown>) => codingArgs(args.request) },
 } as const;
 
 export const workflowCatalog = Object.entries(capabilities).map(([target, { effect, required, optional }]) =>
@@ -99,7 +112,7 @@ function parameterMatches(field: Parameter, value: unknown) {
       // These values identify already granted sources. A parameter never grants a path.
       case 'file':
       case 'folder':
-      case 'upload': return typeof part === 'string' && /^[a-f\d-]{36}$/i.test(part);
+      case 'upload': return typeof part === 'string' && uuid.test(part);
       default: return typeof part === 'string' && part.length >= field.minLength && part.length <= 8192 && part.isWellFormed();
     }
   };
