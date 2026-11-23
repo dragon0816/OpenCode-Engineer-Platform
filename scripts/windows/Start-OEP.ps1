@@ -37,9 +37,12 @@ try {
         }
         if (!$release -and (!(Test-Path -LiteralPath '.phase0/assets/unpacked/opencode.exe') -or
             !(Test-Path -LiteralPath '.phase0/source/openapi.json'))) {
-            $pwsh = Get-Command pwsh.exe -CommandType Application | Select-Object -First 1
+            $pwsh = Join-Path $env:ProgramFiles 'PowerShell/7/pwsh.exe'
+            if (![IO.File]::Exists($pwsh)) {
+                $pwsh = (Get-Command pwsh.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+            }
             if (!$pwsh) { throw 'PowerShell 7 is required to fetch the development assets.' }
-            & $pwsh.Source -NoProfile -NonInteractive -File (Join-Path $root 'scripts/phase0/fetch-pins.ps1') -WindowsOnly
+            & $pwsh -NoProfile -NonInteractive -File (Join-Path $root 'scripts/phase0/fetch-pins.ps1') -WindowsOnly
             if ($LASTEXITCODE) { throw 'Pinned OpenCode could not be installed.' }
         }
     } finally {

@@ -76,7 +76,7 @@ export function bindGatewaySetup(state) {
     if (busy || restarting) return;
     busy = true;
     controls();
-    setText(status, message(progress));
+    setText(status, progress);
     try { await action(); }
     catch (error) { setText(status, errorText(error)); }
     finally { busy = restarting; controls(); }
@@ -104,7 +104,7 @@ export function bindGatewaySetup(state) {
       const result = await request('/api/settings/gateway/test', { data: connection() });
       chooseModels(result.models, result.maxSelected);
       setText(status, message('gateway.connected'));
-    }, 'gateway.testing');
+    }, message('gateway.testing'));
   });
   save.addEventListener('click', () => void perform(async () => {
     await request('/api/settings/gateway/save', { data: { ...connection(), selected, alias: defaultModel.value, locale: getLocale() } });
@@ -112,13 +112,13 @@ export function bindGatewaySetup(state) {
     address.value = key.value = '';
     resetModels();
     await restartOep();
-  }, 'chat.saving'));
-  restart.addEventListener('click', () => void perform(restartOep, 'gateway.saved'));
+  }, message('chat.saving')));
+  restart.addEventListener('click', () => void perform(restartOep, message('gateway.saved')));
   skip.addEventListener('click', () => void perform(async () => {
     await request('/api/settings/gateway/skip', { data: {} });
     address.value = key.value = '';
     dialog.close();
-  }, 'chat.saving'));
+  }, message('chat.saving')));
   setup.hidden = !state;
   if (state === 'required' || saved) open();
 }

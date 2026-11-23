@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -32,9 +32,11 @@ test('installed bundled runtimes run the synthetic Excel campaign and web launch
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, bytes);
     }
-    execFileSync(process.env.ComSpec!, ['/d', '/s', '/c',
+    const wizard = spawnSync(process.env.ComSpec!, ['/d', '/s', '/c',
       `""${join(extracted, 'Install OEP.cmd')}" -InstallRoot "${fixture.install}" -DataRoot "${fixture.data}""`],
-    { windowsVerbatimArguments: true, input: '\r\n', env: fixture.env, timeout: 120_000 });
+    { windowsVerbatimArguments: true, input: '\r\n', encoding: 'utf8', env: fixture.env, timeout: 120_000 });
+    assert.ifError(wizard.error);
+    assert.equal(wizard.status, 0, wizard.stdout + wizard.stderr);
     fixture.run('Install-OEP', ['-Source', source, '-DesktopShortcut']);
     const { version } = JSON.parse(readFileSync(join(fixture.install, 'current.json'), 'utf8'));
     const installed = join(fixture.install, version);
