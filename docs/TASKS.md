@@ -1,5 +1,12 @@
 # OEP 階段與任務清單
 
+## 同事預覽版 1.0.0-preview
+
+- [x] 提供 Windows PowerShell 5.1 的每使用者安裝、捷徑、解除安裝及含 Python 的 bundled ZIP。
+- [x] 提供公司 Gateway 初次設定、模型選擇、預覽功能開關及繁中使用指南。
+- [ ] 審查者重跑 install、upgrade、backup、web 及 Excel。
+- [ ] 擁有者用一般使用者權限完成乾淨電腦、真 Gateway 和 Telegram 驗證，核准後交付同事。 [發行清單](RELEASE_CHECKLIST.md)
+
 日期 2026-11-21（Asia/Taipei）。Phase 0 已合併至本機 `main`（`1c45494`），由 owner 豁免結案，原 v2 與修訂後的 gate 均未通過。Owner 已授權 Phase 1。 [決策紀錄](DECISIONS.md) · [Phase 0 gate](reviews/PHASE0_GATE_REPORT.md)
 
 ## Stage 1–4　審查與開工核准
