@@ -3,9 +3,10 @@ const han = /^\p{Script=Han}+$/u;
 const exactPattern = /\b(?=[a-z\d._/-]*[a-z])(?=[a-z\d._/-]*\d)[a-z\d]+(?:[._/-][a-z\d]+)+\b|\b[a-z]+\d+[a-z\d]*\b/gu;
 const specPattern = /(?<![a-z\d])([+±-]?\d+(?:\.\d+)?)\s*(khz|mhz|ghz|hz|dbm|db|mm|cm|ms|ma|mv|kv|v|a|w|kω|mω|ω|°c|n·m|%)(?![a-z])/gu;
 const token = (prefix: string, text: string) => prefix + Buffer.from(text).toString('hex');
+export const searchText = (text: string) => normalizedPassage(text).normalize('NFKC').toLowerCase().replace(/[‐‑‒–—−]/g, '-');
 
 export function searchTerms(raw: string) {
-  const text = raw.normalize('NFKC').toLowerCase().replace(/[‐‑‒–—−]/g, '-');
+  const text = searchText(raw);
   const parts = [...new Set(text.match(exactPattern) ?? [])].map((term) => token('p', term));
   const specs = [...text.matchAll(specPattern)].map(([, value, unit]) => token('s', value + unit));
   const singles: string[] = [];
@@ -43,6 +44,33 @@ export function normalizedPassage(text: string) {
   return text.normalize('NFC').trim().replace(/\s+/gu, ' ');
 }
 
+export const cardSearchText = ({ title, key }: { title: string; key: string }) =>
+  [title, key, ...key.split(/[/:]/u)].join('\n');
+
+export function cardIdentityMatcher(question: string) {
+  const normalized = searchText(question);
+  const parts = new Set(searchTerms(normalized).parts);
+  const includesIdentity = (value: string) => {
+    const name = searchText(value);
+    if (!name || stopWords.has(name) || (/^[a-z\d]+$/u.test(name) && name.length < 3 && name !== normalized)) return false;
+    let position = normalized.indexOf(name);
+    while (position !== -1) {
+      const before = normalized[position - 1] ?? '';
+      const after = normalized[position + name.length] ?? '';
+      if ((!/^[a-z0-9]/u.test(name) || !/[a-z0-9]/u.test(before)) &&
+          (!/[a-z0-9]$/u.test(name) || !/[a-z0-9]/u.test(after))) return true;
+      position = normalized.indexOf(name, position + 1);
+    }
+    return false;
+  };
+  return (card: { title: string; key: string }) =>
+    includesIdentity(card.title) || includesIdentity(card.key) || searchTerms(cardSearchText(card)).parts.some(part => parts.has(part));
+}
+
+export function fieldLabel(field: string) {
+  return field.replace(/([a-z0-9])([A-Z])/gu, '$1 $2').replace(/[_-]+/gu, ' ');
+}
+
 const numericTokens = (text: string) =>
   text.normalize('NFKC').toLowerCase().match(/(?<![a-z\d])\d+(?:\.\d+)?[a-z]*(?![a-z\d])/gu) ?? [];
 
@@ -62,5 +90,16 @@ export function evidenceRanker(question: string) {
     const overlap = searchTerms(text).words.filter((word) => query.has(word) && han.test(word)).length;
     const numericOverlap = [...new Set(numericTokens(text))].filter((number) => numbers.has(number)).length;
     return (-bm25 + Math.min(overlap, 8) * 0.3 + Math.min(numericOverlap, 4) * 2) * penalty;
+  };
+}
+
+export function passageAnchor(question: string) {
+  const normalized = searchText(question);
+  const excerpts = [...normalized.matchAll(/"([^"]+)"|“([^”]+)”|「([^」]+)」/gu)]
+    .map(([, straight, curly, han]) => straight ?? curly ?? han).filter(excerpt => excerpt.length >= 24);
+  return (text: string) => {
+    const normalizedText = searchText(text);
+    return Boolean((normalizedText.length >= 24 && normalized.includes(normalizedText)) ||
+      excerpts.some(excerpt => normalizedText.includes(excerpt)));
   };
 }

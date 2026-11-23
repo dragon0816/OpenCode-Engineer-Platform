@@ -172,6 +172,44 @@ test('classifies terminal Gateway 4xx failures without retrying or exposing thei
   } finally { store.close(); }
 });
 
+test('repairs a live-style overlong citation array without accepting the invalid response', async (context) => {
+  const { snapshot } = goldFixture();
+  for (const number of [1, 2, 3, 4]) {
+    const text = `SYN-48B synthetic fixture ${number}.`;
+    snapshot.passages.push({ ...snapshot.passages[0], id: 'repair-' + number, text, sha256: sha256(text) });
+  }
+  const store = new KnowledgeStore(':memory:');
+  const attempts: string[] = [];
+  let abstain = false;
+  const fetch = context.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    const wire = JSON.parse(String(init.body));
+    const payload = JSON.parse(wire.messages[1].content);
+    const repaired = wire.messages[0].content.includes('previous response failed validation');
+    const citation = { passageID: 'calibration', quote: '±0.8 dB' };
+    assert.equal(payload.evidence.length, 5);
+    const overlong = payload.evidence.map(({ id, text }: { id: string; text: string }) => ({ passageID: id, quote: text }));
+    const result = abstain ? { state: 'abstain' } : repaired ? { state: 'answer', citations: [citation] } :
+      { state: 'answer', citations: overlong };
+    const json = JSON.stringify(result);
+    const content = repaired ? '\x60\x60\x60json\n' + json + '\n\x60\x60\x60' : json;
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
+  });
+  try {
+    store.import(snapshot, data(snapshot), true);
+    const ask = new KnowledgeAsk(store, knowledgeModel({ baseURL: 'http://example.invalid/v1', key: 'synthetic' }, 'synthetic'));
+    const input = { vault: snapshot.vault.id, question: 'What is the SYN-48B tolerance?' };
+    const result = await ask.ask(input, active(), status => attempts.push(status));
+    assert.equal(result.state, 'verified');
+    assert.equal(result.answer, '±0.8 dB');
+    assert.deepEqual(attempts, ['invalid-citation', 'answered']);
+    assert.equal(fetch.mock.callCount(), 2);
+    abstain = true;
+    fetch.mock.resetCalls();
+    assert.equal((await ask.ask(input, active())).reason, 'unsupported');
+    assert.equal(fetch.mock.callCount(), 1);
+  } finally { store.close(); }
+});
+
 test('converts the synthetic published AEP BI and local Wiki contracts without modifying inputs', () => {
   const bi = 'tests/fixtures/knowledge/aep-bi.synthetic.json';
   const sourceHash = sha256(readFileSync(bi));

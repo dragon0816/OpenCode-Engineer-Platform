@@ -29,7 +29,7 @@ export function browseSnapshot(snapshot: Snapshot) {
   const history = tables && typeof tables === 'object' && !Object.hasOwn(tables, 'history') ? undefined : snapshot.repository?.history;
   return {
     describePassage,
-    list(input: Record<string, unknown>) {
+    list(input: Record<string, unknown>, rank?: (card: typeof cards[number]) => number) {
       const term = searchable(text(input.text));
       const sort = input.sort;
       const column = sort === 'type' || sort === 'key' || sort === 'version' || sort === 'domain' || sort === 'category'
@@ -39,9 +39,9 @@ export function browseSnapshot(snapshot: Snapshot) {
         (!input.type || card.type === input.type) && (!input.category || card.category === input.category) &&
         (!input.domain || card.domain === input.domain) &&
         (!input.sample || card.sample === (input.sample === 'sample')) &&
-        (!term || searchable([card.title, card.key, card.type, card.domain, card.category].join(' ')).includes(term)));
+        (!term || (rank ? rank(card) > 0 : searchable([card.title, card.key, card.type, card.domain, card.category].join(' ')).includes(term))));
       const direction = input.descending === true ? -1 : 1;
-      matches.sort((a, b) => direction * collator.compare(a[column], b[column]) || collator.compare(a.id, b.id));
+      matches.sort((a, b) => (rank ? rank(b) - rank(a) : 0) || direction * collator.compare(a[column], b[column]) || collator.compare(a.id, b.id));
       return { total: matches.length, offset, cards: matches.slice(offset, offset + 25),
         types, categories, domains };
     },
