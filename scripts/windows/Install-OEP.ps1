@@ -38,7 +38,10 @@ try {
     $target = Root-OEP (Join-Path $InstallRoot $manifest.version)
     if (!$PSCmdlet.ShouldProcess($target, '安裝 OEP')) { return }
 
-    $stage = Join-Path $InstallRoot ('.install-' + [guid]::NewGuid())
+    # Windows PowerShell 5.1 includes the staging name in its file path limit.
+    $candidate = Root-OEP (Join-Path $InstallRoot ('.i-' + [IO.Path]::GetRandomFileName()))
+    if (Test-Path -LiteralPath $candidate) { Fail-OEP '暫存安裝目錄已存在。請重新執行。' $candidate }
+    $stage = $candidate
     Stage-ReleaseOEP $release $target $stage
     Check-OEP '建立資料根目錄失敗。' $DataRoot
     [void][IO.Directory]::CreateDirectory($DataRoot)
