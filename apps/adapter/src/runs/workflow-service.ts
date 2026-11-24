@@ -112,7 +112,8 @@ export class WorkflowService {
     const missingSettings = fields.filter(field => field.scope === 'static' && field.required &&
       field.default == null && !Object.hasOwn(settings, field.name)).map(field => field.name);
     return { definition: workflow.definition, digest: workflowDigest(workflow),
-      approved: this.store.approved(workflow), history: this.store.history(workflow.id), fields, settings, missingSettings };
+      approved: this.store.approved(workflow), published: this.library.shareWorkflowState(workflow.id) === 1,
+      history: this.store.history(workflow.id), fields, settings, missingSettings };
   }
 
   saveSettings(id: unknown, values: unknown) {

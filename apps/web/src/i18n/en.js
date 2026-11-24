@@ -31,6 +31,7 @@ export default {
   'server.gateway-setup-models': "The server responded, but OEP could not read a model list. Check the gateway address and your access.",
   'server.gateway-setup-retest': "Test the connection again before saving model settings.",
   'server.gateway-setup-closed': "Gateway settings are already saved. Restart OEP.",
+  'share.enable-workflows': "Enable Workflows in Settings → About → Preview features to review this draft.",
   'share.review-workflow': "Review this draft in Capabilities → Workflows. Check and preview the definition before approving it.",
   'share.allow-model': "Allow model Q&A",
   'share.match-submission': "Match this submission",

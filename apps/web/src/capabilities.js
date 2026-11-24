@@ -36,7 +36,7 @@ function upload(button, input, send) {
 }
 
 export function bindCapabilityTabs(view, loadMcp, openPanel) {
-  const openShare = bindSharePlatform();
+  const openShare = bindSharePlatform(() => !find('capability-workflows').hidden);
   const tabs = [...find('capability-tabs').querySelectorAll('[role="tab"]')];
   const assistant = find('skill-assistant');
   const skillList = find('skills-list');
@@ -164,7 +164,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
       return label;
     };
     const hideWhen = () => {
-      save.hidden = state?.approved === true;
+      save.hidden = state?.approved === true || state?.published === true;
       approve.hidden = state?.approved === true;
       run.hidden = state?.approved !== true;
       permission.hidden = state?.approved !== true;
@@ -281,7 +281,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
 
     async function refresh() {
       state = await send('inspect');
-      definition.readOnly = state.approved;
+      definition.readOnly = state.approved || state.published;
       definition.value = JSON.stringify(state.definition, null, 2);
       const fields = state.fields ?? [];
       const runtimeFields = fields.filter(field => field.scope === 'runtime' && field.channels.includes('web'));

@@ -133,6 +133,9 @@ export function readWorkflow(bytes: Uint8Array) {
   } catch { throw new HttpError(400, 'workflow-package-invalid'); }
 }
 
+const visibleWorkflow = `NOT EXISTS (SELECT 1 FROM share_installations WHERE kind='workflow' AND local_id=w.id
+  GROUP BY local_id HAVING MAX(active)=0)`;
+
 export class CapabilityLibrary {
   private readonly db: DatabaseSync;
   private readonly transaction: <T>(operation: () => T) => T;
@@ -222,7 +225,13 @@ export class CapabilityLibrary {
   private deleteShareLocal(item: ShareReceipt) {
     if (this.localDigest(item.kind, item.local_id) !== item.local_sha) throw shareConflict();
     if (item.kind === 'skill') this.deleteSkill(item.local_id);
-    else this.db.prepare('DELETE FROM imported_workflows WHERE id=?').run(item.local_id);
+    else {
+      if (this.db.prepare("SELECT 1 FROM workflow_runs WHERE workflow_id=? AND status='running'").get(item.local_id)) {
+        throw new HttpError(409, 'workflow-busy');
+      }
+      this.db.prepare("DELETE FROM agent_capabilities WHERE kind='workflow' AND capability_id=?").run(item.local_id);
+      // Keep the immutable definition for run history which references it.
+    }
   }
 
   installShare(origin: ShareOrigin, content: ShareContent) {
@@ -238,7 +247,8 @@ export class CapabilityLibrary {
         return current.local_id;
       }
       const previousTarget = current?.kind === content.kind && current.local_id === id;
-      if (!previousTarget && this.localDigest(content.kind, id)) throw shareConflict();
+      if (!previousTarget && this.localDigest(content.kind, id) &&
+          !(content.kind === 'workflow' && this.shareWorkflowState(id) === 0)) throw shareConflict();
       if (current) {
         this.deleteShareLocal(current);
         this.db.prepare('UPDATE share_installations SET active=0 WHERE binding=? AND family=? AND active=1').run(binding, family);
@@ -282,7 +292,7 @@ export class CapabilityLibrary {
   }
 
   workflows() {
-    return this.db.prepare('SELECT definition FROM imported_workflows ORDER BY id').all()
+    return this.db.prepare(`SELECT definition FROM imported_workflows w WHERE ${visibleWorkflow} ORDER BY id`).all()
       .map(({ definition }) => {
         const { definition: _manifest, ...preview } = JSON.parse(String(definition)) as ReturnType<typeof readWorkflow>;
         return preview;
@@ -324,15 +334,21 @@ export class CapabilityLibrary {
     });
   }
 
+  shareWorkflowState(id: string) {
+    return this.db.prepare("SELECT MAX(active) AS active FROM share_installations WHERE kind='workflow' AND local_id=?")
+      .get(id)?.active;
+  }
+
   workflow(id: string) {
-    const row = this.db.prepare('SELECT definition FROM imported_workflows WHERE id=?').get(id);
+    const row = this.db.prepare(`SELECT definition FROM imported_workflows w WHERE id=? AND ${visibleWorkflow}`).get(id);
     return row && JSON.parse(String(row.definition)) as ReturnType<typeof readWorkflow>;
   }
 
   saveWorkflowDraft(bytes: Uint8Array) {
     const draft = readWorkflow(bytes);
     this.transaction(() => {
-      if (this.db.prepare('SELECT 1 FROM workflow_approvals WHERE workflow_id=?').get(draft.id)) {
+      if (this.shareWorkflowState(draft.id) != null ||
+          this.db.prepare('SELECT 1 FROM workflow_approvals WHERE workflow_id=?').get(draft.id)) {
         throw new HttpError(409, 'workflow-already-imported');
       }
       this.db.prepare(`INSERT INTO imported_workflows VALUES (?,?)

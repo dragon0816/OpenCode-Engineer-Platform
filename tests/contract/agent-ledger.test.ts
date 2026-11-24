@@ -15,6 +15,45 @@ function directory(t: { after: (callback: () => void) => void }) {
   return root;
 }
 
+test('Share workflows preserve verified drafts, revoke grants on removal and retain run history', (t) => {
+  const root = directory(t);
+  const store = new WebStore(join(root, 'web.sqlite'));
+  try {
+    const library = store.capabilityLibrary();
+    const workflows = store.workflowStore();
+    const id = 'synthetic/share-fixture@1.0.0';
+    const definition = { metadata: { identity: id }, description: 'Synthetic Share workflow',
+      steps: [{ capability: 'oep/value@1.0.0', inputs: { value: { source: 'fixed', value: 'sample' } } }] };
+    const bytes = Buffer.from(JSON.stringify(definition));
+    const origin = { binding: 'synthetic', family: 'synthetic/share-fixture', identity: id, sha256: 'verified-fixture' };
+    const install = () => library.installShare(origin, { kind: 'workflow', bytes });
+    assert.equal(install(), id);
+    const draft = library.workflow(id);
+    assert.ok(draft);
+    assert.equal(library.shareReceipts(origin.binding).length, 1);
+    assert.equal(workflows.approved(draft), false);
+    assert.throws(() => library.saveWorkflowDraft(Buffer.from(JSON.stringify({ ...definition, description: 'Edited' }))),
+      { status: 409 });
+    assert.throws(() => workflows.approve(draft, 'missing-preview'), { status: 409 });
+    workflows.start('verified-preview', draft, 'preview', 'main', 'owner');
+    assert.throws(() => library.removeShare(origin.binding, id), { status: 409 });
+    workflows.finish('verified-preview', 'succeeded');
+    workflows.approve(draft, 'verified-preview');
+    workflows.enable('main', draft, true);
+    assert.deepEqual(workflows.grants('main'), [id]);
+    library.removeShare(origin.binding, id);
+    assert.deepEqual(workflows.grants('main'), []);
+    assert.deepEqual(library.shareReceipts(origin.binding), []);
+    assert.deepEqual(library.workflows(), []);
+    assert.equal(library.workflow(id), undefined);
+    assert.equal(workflows.run('verified-preview')?.status, 'succeeded');
+    assert.equal(install(), id);
+    assert.deepEqual(library.workflow(id), draft);
+    assert.equal(workflows.approved(draft), true);
+    assert.deepEqual(workflows.grants('main'), []);
+  } finally { store.close(); }
+});
+
 const version = (db: DatabaseSync) => db.prepare('PRAGMA user_version').get()?.user_version;
 const table = (db: DatabaseSync, name: string) =>
   db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name);

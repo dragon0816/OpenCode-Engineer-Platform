@@ -31,6 +31,7 @@ export default {
   'server.gateway-setup-models': "已連到伺服器，但讀不到模型清單。請確認使用的是 Gateway 網址且帳號有權限。",
   'server.gateway-setup-retest': "請重新測試連線，再儲存模型設定。",
   'server.gateway-setup-closed': "Gateway 設定已儲存。請重新啟動 OEP。",
+  'share.enable-workflows': "請在「設定 → 關於 → 預覽功能」啟用工作流，再檢閱此草稿。",
   'share.review-workflow': "請在「能力 → Workflow」檢閱草稿，驗證並試跑後再核准。",
   'share.allow-model': "允許模型問答",
   'share.match-submission': "比對此筆提交",

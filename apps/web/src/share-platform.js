@@ -42,7 +42,7 @@ const reviewLabels = {
   rejected: message('share.review.rejected'), withdrawn: message('share.review.withdrawn'),
 };
 
-export function bindSharePlatform() {
+export function bindSharePlatform(canReviewWorkflow) {
   const workspace = find('workspace');
   const settings = find('settings');
   const detail = find('detail');
@@ -250,7 +250,8 @@ export function bindSharePlatform() {
         void run('/revoke', { asset: item.asset }, catalog);
       }
     }));
-    if (item.kind === 'workflow' && item.installed) controls.append(element('p', message('share.review-workflow')));
+    if (item.kind === 'workflow' && item.installed) controls.append(element('p', canReviewWorkflow()
+      ? message('share.review-workflow') : message('share.enable-workflows')));
     if (item.kind === 'skill' && item.installed) controls.append(element('p', message('share.enable-skill')));
     if (item.kind === 'knowledge' && item.installed) {
       if (item.modelEnabled) controls.append(element('p', message('capabilities.knowledge-bind')));

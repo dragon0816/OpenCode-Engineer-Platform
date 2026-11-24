@@ -86,6 +86,9 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     await page.ready(shown('#capability-plugins'));
     assert.equal(await page.evaluate(shown('#capability-workflows')), false);
     assert.equal(await page.evaluate(shown('#capability-share')), false);
+    const capabilityStatus = (section: string) => page.evaluate(`fetch('/api/capabilities/${section}').then(response => response.status)`);
+    assert.equal(await capabilityStatus('share'), 404);
+    assert.equal(await capabilityStatus('workflows'), 404);
     for (const name of ['skills', 'knowledge', 'mcp']) assert.equal(await page.evaluate(shown('#capability-' + name)), true);
     await click('#open-settings');
     await page.ready(shown('[data-section=about]'));
@@ -103,6 +106,8 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     await page.ready(shown('#capability-share'));
     await click('#capability-share');
     await page.ready(shown('#share-connection-pane'));
+    assert.equal(await capabilityStatus('share'), 200);
+    assert.equal(await capabilityStatus('workflows'), 200);
     await click('#open-settings');
     await click('[data-section=model]');
     await click('#open-gateway-setup');
