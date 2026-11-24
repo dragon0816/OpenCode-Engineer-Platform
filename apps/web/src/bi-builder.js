@@ -1088,7 +1088,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     drawBadges();
     labelRun();
     const detail = state === 'needs-attention' && result.stage === 'ingest' && result.candidates.length ?
-      message(result.candidates.every(item => item.state === 'discarded') ? 'biBuilder.noEligibleCandidates' : 'biBuilder.repairHint') :
+      (result.candidates.every(item => item.state === 'discarded') ? message('biBuilder.noEligibleCandidates') :
+        message('biBuilder.repairHint')) :
       result.repository && state === 'validated' ? message('biBuilder.validatedRepository') :
       result.issue ? joinText([biDocumentIssues[result.issue], message('biBuilder.retryHint')]) : result.state === 'extracting' ?
       message('biDocument.progress', { completed: result.completedChunks, total: result.totalChunks }) :

@@ -6,11 +6,13 @@ Each working domain combines a definition, extraction Skills, schema choices, be
 | --- | --- |
 | `meta:home:<id>`, schema domain definitions, and application homes | Merge definitions by domain ID and retain names, scope, descriptions and keywords. Shared library resources reach all domains. |
 | `skill:<home>/<name>` and `applications/<home>/skills/` or `library/skills/` | Read the active Markdown revision and its `role`, `applies_to` and `card_types`. Offer applicable extraction Skills. Use AEP’s evidence-first extraction instructions as the fallback. Imported Skill text is guidance to the existing authorized model path. |
-| `schemas/<id>@<version>.json`, vault schema and profiles | Offer the latest applicable schema per card type. Keep earlier revisions available under schema history and retain a previously selected historical schema. |
+| `schemas/<id>@<version>.json` and the vault schema reference | Offer the latest applicable schema per card type. Keep earlier revisions available under schema history and retain a previously selected historical schema. |
 | `check:question:<set>/<slug>` | Respect explicit homes, then match a named prefix or a unique domain name. Unscoped questions remain shared. Preserve required and forbidden terms when grading. Use starter questions derived from the default analysis pack when a domain has no saved questions. |
 | `analysis:<slug>` and `meta:dashboard[:<home>]` | Respect order and hidden panels. An analysis with a domain parameter reaches each domain. An unscoped analysis stays on the whole-KB Dashboard unless a domain explicitly includes it. Apply supported AEP default analyses when absent. Preserve imported definitions as data. |
 
 The working export replays committed and staged units. Read referenced files with the existing bounded repository reader. Published SQLite is a fallback for card content. Source and pack settings do not depend on an installation path or a live AEP service.
+
+The default board includes recent signals, opportunity funnel, trend priority, and evidence coverage by type. The default question checks for source-backed cards in the working domain. Imported question sets retain their required and forbidden terms and are evaluated on verified quotations. Dashboard settings support choosing and ordering the loaded views. SQL views can calculate over the read-only `cards` and `fields` projection. The three matching stock AEP Python views use the built-in implementations. Other imported Python definitions remain available as view metadata with an unavailable result state.
 
 ## Assignment
 
@@ -23,5 +25,7 @@ AEP uses field classes and kinds. Derived fields are excluded. The reading field
 The candidate panel opens in the right-hand attachments area, following [DECISIONS](../DECISIONS.md). It displays each proposal, cited text, and its source locator. Open the converted passage to highlight the citation and select a replacement quote. Save a corrected value, drop a field, or discard the candidate there. Revalidate edits against the same conversion and record the human decision. Continue from ingest after repairs. Only passing, undiscarded candidates can enter the review draft.
 
 Categories and rules, benchmark settings and Dashboard settings use the same right-hand panel. The selected domain loads its own pack settings and stores edits independently within the KB.
+
+The upgrade adds optional fields to existing BI workspace and run records. Previously submitted reviews retain their pinned schema and evidence. Runs created before proposal retention can select a new quote from their saved conversion when the original unsuccessful proposal was never stored. The host supplies the Web panels and runtime handlers, so deployment of the new controls uses the corresponding host build with plugin 1.5.0.
 
 References at AEP revision [861d0c0](https://github.com/dragon0816/agentic-engineering-platform/tree/861d0c0ca0813073f3944d4aff88818980beff2a/feature_plugins/bi_knowledge/python/aep_bi/cards) include `homes.py`, `vault_skills.py`, `methods.py`, `catalog.py`, `domain_assign.py`, `domain_reach.py`, `vault_checks.py`, `benchmark.py`, `packs.py`, `pack_default/`, `analyses.py`, `board.py`, `extract.py`, `card_model.py`, `correction.py`, and `evidence_review.py`. The [AEP BI design](https://github.com/dragon0816/agentic-engineering-platform/blob/861d0c0ca0813073f3944d4aff88818980beff2a/docs/design/BI_KNOWLEDGE_BASE.zh-TW.md) documents the working export and stage flow.

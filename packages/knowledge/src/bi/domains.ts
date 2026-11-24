@@ -75,7 +75,8 @@ export function assignDomain(domains: readonly Domain[], hint: Domain | undefine
       if (evidence.length < 20) {
         const normalizedQuote = normalizeDomain(citation.quote);
         const at = Math.max(0, normalizedQuote.indexOf(normalizeDomain(term)) - 100);
-        evidence.push({ domain: label, term, locator: citation.locator, quote: citation.quote.slice(at, at + 400).toWellFormed() });
+        evidence.push({ domain: label, term, ...(citation.locator && { locator: citation.locator }),
+          quote: citation.quote.slice(at, at + 400).toWellFormed() });
       }
     }
   }

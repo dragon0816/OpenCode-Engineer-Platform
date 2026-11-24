@@ -63,7 +63,7 @@ export async function analysisResults(analyses: Analysis[], snapshot: Snapshot, 
       domainAssignment ? { ...fields, domain: domainAssignment.id } : fields]);
     const input = Buffer.from(JSON.stringify({ cards: cardRows, domain, queries: sql.map(({ id, code, params }) => ({ id, code, params })) }));
     if (input.length <= 8 * 1024 * 1024) {
-      try { results = await worker(['dashboard'], input, signal); }
+      try { results = await worker(['dashboard'], input, AbortSignal.any([signal, AbortSignal.timeout(15_000)])); }
       catch { signal.throwIfAborted(); }
     }
   }

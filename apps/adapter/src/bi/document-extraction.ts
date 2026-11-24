@@ -88,6 +88,7 @@ export class DocumentExtraction {
   private db?: DatabaseSync;
   private readonly stop = new AbortController();
   private running?: Promise<void>;
+  private dashboardReads: Promise<void> = Promise.resolve();
   private readonly path: string;
   private readonly knowledge: Knowledge;
   private readonly origins: () => ReadonlySet<string>;
@@ -123,6 +124,7 @@ export class DocumentExtraction {
   async close() {
     this.stop.abort();
     await this.running;
+    await this.dashboardReads;
     this.db?.close();
     this.workspaces.close();
   }
@@ -191,11 +193,13 @@ export class DocumentExtraction {
       ...(testing && { testing }), analysisLayout: panels.visible }) :
       { ...base, ...(testing && canonical(base.testing) === canonical(defaults.testing) && { testing }),
         analysisLayout: base.analysisLayout ?? panels.visible };
-    if (scope) settings = { ...settings, ingest: this.workspaces.settings(rulesKey, {
-      ...base, ingest: { ...base.ingest, skill: undefined },
-    }).ingest };
+    if (scope) {
+      const { skill: _globalSkill, ...ingest } = base.ingest;
+      settings = { ...settings, ingest: this.workspaces.settings(rulesKey, { ...base, ingest }).ingest };
+    }
     if (settings.ingest.skill && !skills.some(({ id }) => id === settings.ingest.skill)) {
-      settings = { ...settings, ingest: { ...settings.ingest, skill: undefined } };
+      const { skill: _unavailableSkill, ...ingest } = settings.ingest;
+      settings = { ...settings, ingest };
     }
     return { settings, sets, skills, panels, key, rulesKey, schema: selected.schema };
   }
@@ -338,7 +342,7 @@ export class DocumentExtraction {
     const domains = this.domains(target.vault, target.schema, undefined, snapshot);
     const { panels, settings } = this.packSettings(targetId, options.domain === unclassified.id ? undefined : options.domain);
     const visible = (settings.analysisLayout ?? []).flatMap(id => panels.available.find(item => item.id === id) ?? []);
-    const analysisViews = options.dashboard ? snapshot ? await analysisResults(visible, snapshot, options.domain ?? '', worker, signal) :
+    const analysisViews = options.dashboard ? snapshot ? await this.readDashboard(visible, snapshot, options.domain ?? '', worker, signal) :
       visible.map(({ id, title, question, code, builtin }) => ({ id, title, question, rows: [], ...(!code && { builtin }) })) : [];
     if (!snapshot) return { edition, editions, cards: [], total: 0, types: [], domains, analysisViews };
 
@@ -379,6 +383,18 @@ export class DocumentExtraction {
         ({ source: sources.get(sourceId), locator, quote: text.slice(0, 1800).toWellFormed() })),
       relationships: relationships.slice(0, 50).map(({ from, to, kind }) =>
         ({ from: titles.get(from) ?? from, to: titles.get(to) ?? to, kind })) };
+  }
+
+  private readDashboard(views: Parameters<typeof analysisResults>[0], snapshot: Snapshot, domain: string, worker: typeof documentWorker,
+    signal: AbortSignal) {
+    if (!views.length) return [];
+    const active = AbortSignal.any([signal, this.stop.signal]);
+    const pending = this.dashboardReads.then(() => {
+      active.throwIfAborted();
+      return analysisResults(views, snapshot, domain, worker, active);
+    });
+    this.dashboardReads = pending.then(() => undefined, () => undefined);
+    return pending;
   }
 
   editWorkspace(id: string, version: unknown, card: unknown, title: unknown, fields: unknown) {

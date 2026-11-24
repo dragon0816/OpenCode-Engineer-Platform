@@ -9,7 +9,7 @@ function element(tag, content) {
 }
 
 function button(label, action) {
-  const node = element('button', message('biBuilder.' + label));
+  const node = element('button', label);
   node.type = 'button';
   node.addEventListener('click', action);
   return node;
@@ -54,8 +54,8 @@ export function candidatePanel(api, panel, run, item, fields, required, draw) {
       const at = start >= 0 && converted.text.slice(start, start + quote.length) === quote ? start : converted.text.indexOf(quote);
       if (quote && at >= 0) excerpt.append(converted.text.slice(0, at), element('mark', quote), converted.text.slice(at + quote.length));
       else excerpt.textContent = converted.text;
-      const previous = button('previousPassage', () => passage(index - 1, '', -1, attach));
-      const next = button('nextPassage', () => passage(index + 1, '', -1, attach));
+      const previous = button(message('biBuilder.previousPassage'), () => passage(index - 1, '', -1, attach));
+      const next = button(message('biBuilder.nextPassage'), () => passage(index + 1, '', -1, attach));
       previous.disabled = index === 0;
       next.disabled = index + 1 === converted.total;
       const actions = element('div');
@@ -64,7 +64,7 @@ export function candidatePanel(api, panel, run, item, fields, required, draw) {
       source.replaceChildren(element('h4', message('biBuilder.convertedPassage')),
         element('p', joinText([converted.source, converted.locator, `${index + 1}/${converted.total}`])), actions);
       if (attach) {
-        const use = button('attachQuote', () => {
+        const use = button(message('biBuilder.attachQuote'), () => {
           const selection = window.getSelection();
           if (!selection?.rangeCount || !excerpt.contains(selection.anchorNode) || !excerpt.contains(selection.focusNode) ||
               !selection.toString().trim() || selection.toString().length > 1200) {
@@ -120,7 +120,7 @@ export function candidatePanel(api, panel, run, item, fields, required, draw) {
       block.append(element('p', joinText([message('biBuilder.proposedValue'), citation.value])),
         element('p', describe(citation)),
         element('blockquote', citation.quote || message('biBuilder.noQuote')));
-      if (citation.segment !== undefined) block.append(button('openPassage', () =>
+      if (citation.segment !== undefined) block.append(button(message('biBuilder.openPassage'), () =>
         passage(citation.segment, citation.quote, citation.start ?? -1, attach)));
       group.append(block);
     }
@@ -131,14 +131,15 @@ export function candidatePanel(api, panel, run, item, fields, required, draw) {
       edit.className = 'bi-settings';
       const label = element('label', message('biBuilder.proposedValue'));
       label.append(value);
-      edit.append(label, replacementSource, replacement, button('selectPassage', () => passage(segment ?? 0, quote, quoteStart ?? -1, attach)),
-        button('saveCandidateField', () => revise('edit', name, value.value, quote, segment, quoteStart)));
-      if (!required.includes(name)) edit.append(button('dropCandidateField', () => revise('drop', name)));
+      edit.append(label, replacementSource, replacement,
+        button(message('biBuilder.selectPassage'), () => passage(segment ?? 0, quote, quoteStart ?? -1, attach)),
+        button(message('biBuilder.saveCandidateField'), () => revise('edit', name, value.value, quote, segment, quoteStart)));
+      if (!required.includes(name)) edit.append(button(message('biBuilder.dropCandidateField'), () => revise('drop', name)));
       group.append(edit);
     }
     details.append(group);
   }
-  const discard = button('discardCandidate', () => revise('discard'));
+  const discard = button(message('biBuilder.discardCandidate'), () => revise('discard'));
   panel.body.replaceChildren(heading, element('p', confirmation || message('biBuilder.evidencePolicy')), status,
     ...(editable ? [discard] : []), details, source);
 }

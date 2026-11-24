@@ -42,7 +42,13 @@ export const dashboardLabels = {
   overview: message('biBuilder.dashboardOverview'), evidence: message('biBuilder.dashboardEvidence'),
   types: message('biBuilder.byType'), domains: message('biBuilder.byDomain'),
 };
-export const analysisTitle = ({ title, builtin }) => builtin ? message('biBuilder.analysis-' + builtin) : title;
+const marketAnalysisTitles = new Map([
+  ['recent-signals', message('biBuilder.analysis-recent-signals')],
+  ['funnel', message('biBuilder.analysis-funnel')],
+  ['trend-priority', message('biBuilder.analysis-trend-priority')],
+  ['evidence-coverage', message('biBuilder.analysis-evidence-coverage')],
+]);
+export const analysisTitle = ({ title, builtin }) => marketAnalysisTitles.get(builtin) ?? title;
 export function assignmentReason(assignment) {
   const reasons = {
     hint: message('biBuilder.domainByHint', { domain: assignment?.label ?? '' }), evidence: message('biBuilder.domainByEvidence'),
@@ -212,7 +218,7 @@ export function biInspection(api, signal, target, showCards, editCards, scope) {
       entry.append(element('h4', analysisTitle(view)));
       if (question && !view.builtin) entry.append(element('p', question));
       if (!rows?.length || !columns?.length) {
-        entry.append(element('p', message(rows ? 'biBuilder.analysisEmpty' : 'biBuilder.analysisUnavailable')));
+        entry.append(element('p', rows ? message('biBuilder.analysisEmpty') : message('biBuilder.analysisUnavailable')));
       } else {
         const table = element('table');
         const headings = table.createTHead().insertRow();
