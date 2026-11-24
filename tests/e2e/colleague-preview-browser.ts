@@ -165,8 +165,9 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     await page.ready(`document.querySelector('#default-alias').value === ${JSON.stringify(aliases[1])}`);
     assert.equal(await page.evaluate(shown('#open-gateway-setup')), false);
     assert.equal(await page.evaluate(`document.body.innerText.includes(${JSON.stringify(key)})`), false);
+    await page.evaluate('window.__beforeReload = true');
     await page.command('Page.reload');
-    await page.ready("document.querySelector('#new-agent')?.disabled === false");
+    await page.ready("window.__beforeReload !== true && document.querySelector('#connection')?.textContent === 'Connected'");
     await click('#open-settings');
     await click('[data-section=about]');
     assert.deepEqual(await checkedFeatures(), ['externalAgents', 'sharePlatform', 'selfGrowth']);
