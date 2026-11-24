@@ -794,7 +794,7 @@ summary { cursor: pointer; }
 .capability-toolbar input { max-width: 100%; }
 .capability-library-tools { margin-block: var(--space-4); align-items: center; }
 .capability-search { flex: 1 1 11rem; min-width: 0; max-width: 100%; }
-#mcp-search { width: min(100%, 24rem); margin-block-end: var(--space-2); }
+#mcp-search { width: 100%; margin-block-end: var(--space-2); }
 .capability-toolbar select { max-width: 100%; }
 .capability-assistant select { min-width: 6rem; }
 .capability-add { position: relative; margin: 0; }
@@ -825,7 +825,7 @@ summary { cursor: pointer; }
 .capability-group h2 { margin: 0 0 var(--space-2); font-size: var(--text-lg); }
 .capability-cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
   gap: var(--space-3);
 }
 .capability-card {
@@ -878,7 +878,7 @@ summary { cursor: pointer; }
 .capability-consent { display: block; margin-block: var(--space-2); }
 #capabilities-view[data-plugin-drop] { outline: 2px dashed var(--link); outline-offset: -4px; }
 #capabilities-view pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-#capabilities-view .mcp-card { overflow-wrap: anywhere; }
+#mcp-servers > .mcp-card { min-width: 0; margin: 0; }
 .share-layout { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-4); align-items: start; }
 .share-layout:has(> aside:not([hidden])) { grid-template-columns: auto minmax(0, 1fr) minmax(0, 0.8fr); }
 #share-navigation { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-1); }

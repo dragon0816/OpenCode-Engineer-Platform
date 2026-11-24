@@ -285,6 +285,19 @@ export async function verifyCapabilityWorkbench(page: Awaited<ReturnType<typeof 
   assert.equal(await page.evaluate(`document.querySelector('${activeWorkflow} [data-workflow-action=approve]').disabled`), true);
   assert.equal(await page.evaluate("document.querySelector('#workflows-list [data-capability-state=installed] .capability-identity').textContent"),
     'synthetic/browser-preview@1.0.0');
+  await page.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+  const workflowColumns = () => page.evaluate<number>(`getComputedStyle(document.querySelector(
+    '#workflows-list .capability-cards')).gridTemplateColumns.split(' ').filter(width => width !== '0px').length`);
+  const resizePanel = (key: string) => page.evaluate(`document.querySelector('#panel-splitter').dispatchEvent(
+    new KeyboardEvent('keydown', { key: ${JSON.stringify(key)} }))`);
+  await page.ready("innerWidth === 1440 && document.querySelector('#panel-splitter').checkVisibility()");
+  await resizePanel('Home');
+  assert.ok(await workflowColumns() >= 2);
+  await resizePanel('End');
+  assert.equal(await workflowColumns(), 1);
+  await assertWorkbenchFits(page, 'Capabilities with expanded side panel');
+  await page.evaluate("document.querySelector('#panel-splitter').dispatchEvent(new MouseEvent('dblclick'))");
+  await page.command('Emulation.clearDeviceMetricsOverride');
   await screenshot('workflow-revision-zh-tw', 'light', true);
   await click(activeWorkflow + ' .workflow-advanced > summary');
   const revision = JSON.parse(await page.evaluate<string>(`document.querySelector('${draftSource}').value`));
@@ -296,14 +309,15 @@ export async function verifyCapabilityWorkbench(page: Awaited<ReturnType<typeof 
   await page.ready("!document.querySelector('#workflows-list [data-feature-focus=\"workflow-synthetic/browser-preview@1.0.1\"]')");
   await page.evaluate("window.confirm = window.syntheticWorkflowConfirm; delete window.syntheticWorkflowConfirm");
   await click('#panel-tabs [aria-selected=true] + .close-tab');
-  for (const [namespace, title, description] of [
-    ['business-cards', '整理展會聯絡人', '預覽如何整理展會的聯絡人清單。'],
-    ['engineering', '量測檔案彙整', '核對樣件量測檔案並整理批次清單。'],
+  for (const [namespace, name, title, description] of [
+    ['business-cards', 'fixture-summary', '整理展會聯絡人', '預覽如何整理展會的聯絡人清單。'],
+    ['engineering', 'fixture-summary', '量測檔案彙整', '核對樣件量測檔案並整理批次清單。'],
+    ['engineering', 'fixture-calibration', '校正紀錄', '核對樣件的校正日期與檢查結果。'],
   ]) {
-    const fixture = join(root, 'capabilities-' + namespace + '.json');
+    const fixture = join(root, 'capabilities-' + namespace + '-' + name + '.json');
     writeFileSync(fixture, JSON.stringify({
       title, description,
-      metadata: { identity: namespace + '/fixture-summary@1.0.0' },
+      metadata: { identity: namespace + '/' + name + '@1.0.0' },
       steps: [{ capability: 'oep/value@1.0.0', inputs: { value: { source: 'fixed', value: 'FIXTURE-17' } } }],
     }));
     await putFile('#workflow-file', fixture);
