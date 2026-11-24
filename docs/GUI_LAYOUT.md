@@ -113,7 +113,7 @@
 | 主功能／能力 | 主功能／能力 | 收合時仍可見，開啟後將焦點移至頁首，頁籤支援方向鍵、Home 及 End | <!-- ui:capabilities-navigation -->
 | 能力／外掛 | 能力／Plugin | 從檔案安裝、整頁拖放、已安裝清單與狀態，安裝前確認權限 | <!-- ui:capabilities-plugins -->
 | 新功能 | 能力／Skill | ZIP 或本機資料夾、來源與說明、助理選單、啟用、超過 20 個時確認、解除安裝 | <!-- ui:capabilities-skills -->
-| 新功能 | 能力／Workflow | 匯入 AEP JSON、唯讀步驟及參數、執行功能即將推出 | <!-- ui:capabilities-workflows -->
+| 新功能 | 能力／Workflow | 分組、搜尋與狀態篩選，新增選單、型別化執行表單及進階定義 | <!-- ui:capabilities-workflows -->
 | 知識庫／建置 | 能力／知識庫 | 已發布套件、BI 匯出資料夾、模型同意、版本、來源及移除，於助理詳情綁定 | <!-- ui:capabilities-knowledge -->
 | 設定／外部工具 | 能力／MCP | 自訂伺服器、信任及重新信任本機 stdio 工具、助理與工作區授權 | <!-- ui:capabilities-mcp -->
 | 知識庫／內容上方 | 知識庫／頁首 | 已發布知識庫選單、讀取與可搜尋狀態、概覽／問答／品質／建置頁籤 | <!-- ui:feature-knowledge-header -->

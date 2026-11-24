@@ -1,23 +1,66 @@
 import { errorText, request } from './api.js';
+import { agentName } from './agents.js';
 import { getLocale, message, setText, t } from './i18n.js';
 import { renderWorkflowFields } from './workflow-form.js';
 import { bindSharePlatform } from './share-platform.js';
+import { bindCapabilitySearch, capabilityAction as action, capabilityBadge, capabilityCard, capabilityGroup, nameFromSlug } from './capability-cards.js';
+import { bindSkillDetails } from './skill-details.js';
 
 const find = (id) => document.getElementById(id);
 const endpoint = '/api/capabilities/';
+const groups = new Map([
+  ['business-cards', message('capabilities.group-cards')],
+  ['engineering', message('capabilities.group-engineering')],
+  ['custom', message('capabilities.group-custom')],
+]);
+const workflowNames = new Map([
+  ['business-cards/add-card', message('capabilities.title-add-card')],
+  ['business-cards/add-from-signature', message('capabilities.title-add-signature')],
+  ['business-cards/edit-person', message('capabilities.title-edit-person')],
+  ['business-cards/find', message('capabilities.title-find-card')],
+  ['business-cards/list', message('capabilities.title-list-cards')],
+  ['business-cards/history', message('capabilities.title-card-history')],
+  ['business-cards/proposals', message('capabilities.title-card-proposals')],
+  ['business-cards/set-reporting-line', message('capabilities.title-set-line')],
+  ['business-cards/remove-reporting-line', message('capabilities.title-remove-line')],
+  ['business-cards/set-status', message('capabilities.title-set-status')],
+  ['business-cards/store-candidates', message('capabilities.title-store-cards')],
+  ['business-cards/undo', message('capabilities.title-undo-card')],
+  ['business-cards/harvest-signatures', message('capabilities.title-harvest-signatures')],
+  ['business-cards/org-chart', message('capabilities.title-org-chart')],
+  ['engineering/run-python', message('capabilities.title-run-python')],
+  ['engineering/coding-change', message('capabilities.title-coding-change')],
+  ['engineering/rs-ncc-improvement-plan', message('capabilities.title-improvement-plan')],
+]);
+const skillNames = new Map([
+  ['hermes-computer-use', message('capabilities.skill-title-computer-use')],
+  ['hermes-docx', message('capabilities.skill-title-word')],
+  ['hermes-github', message('capabilities.skill-title-github')],
+  ['hermes-grounded-citations', message('capabilities.skill-title-citations')],
+  ['hermes-pdf', message('capabilities.skill-title-pdf')],
+  ['hermes-powerpoint', message('capabilities.skill-title-powerpoint')],
+  ['hermes-systematic-debugging', message('capabilities.skill-title-debugging')],
+  ['hermes-test-driven-development', message('capabilities.skill-title-tdd')],
+  ['hermes-xlsx', message('capabilities.skill-title-excel')],
+  ['oep-skill-creator', message('capabilities.skill-title-creator')],
+  ['business-cards', message('capabilities.skill-title-cards')],
+]);
+const workflowStates = {
+  installed: [message('capabilities.workflow-state-approved'), 'active', message('capabilities.workflow-run')],
+  draft: [message('capabilities.workflow-state-draft'), 'neutral', message('capabilities.workflow-review-draft')],
+  'needs-approval': [message('capabilities.workflow-needs-approval'), 'pending', message('capabilities.workflow-review-approval')],
+};
+
+function workflowTitle(id, title) {
+  const family = id.split('@')[0];
+  return title || workflowNames.get(family) || nameFromSlug(family.split('/').at(-1));
+}
 
 function element(tag, content, className) {
   const node = document.createElement(tag);
   if (content !== undefined) setText(node, content);
   if (className) node.className = className;
   return node;
-}
-
-function action(label, handler) {
-  const button = element('button', label);
-  button.type = 'button';
-  button.addEventListener('click', handler);
-  return button;
 }
 
 function replaceList(list, rows, empty) {
@@ -35,13 +78,17 @@ function upload(button, input, send) {
   });
 }
 
-export function bindCapabilityTabs(view, loadMcp, openPanel) {
+export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, openSkillChat) {
   const openShare = bindSharePlatform(() => !find('capability-workflows').hidden);
   const tabs = [...find('capability-tabs').querySelectorAll('[role="tab"]')];
   const assistant = find('skill-assistant');
+  const skillDetails = bindSkillDetails(openPanel, openSkillChat, () => refreshSection('skills'));
   const skillList = find('skills-list');
   const workflowList = find('workflows-list');
   const knowledgeList = find('published-knowledge-list');
+  const filterSkills = bindCapabilitySearch(find('skill-search'), skillList, find('skill-state-filter'));
+  const filterWorkflows = bindCapabilitySearch(find('workflow-search'), workflowList, find('workflow-state-filter'));
+  const filterKnowledge = bindCapabilitySearch(find('published-knowledge-search'), knowledgeList);
   const states = new Map();
   const sections = {
     skills: { status: 'skills-status', render: renderSkills },
@@ -53,61 +100,110 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
   let selected = 'plugins';
   let connected = false;
 
-  function renderSkills({ skills, assistants, warningLimit }) {
+  function renderSkills({ skills, drafts, assistants, warningLimit }) {
     const current = assistant.value || 'main';
-    assistant.replaceChildren(...assistants.map(({ id, name }) => {
+    const expanded = new Set([...skillList.querySelectorAll('details[data-skill][open]')].map(item => item.dataset.skill));
+    assistant.replaceChildren(...assistants.map(item => {
+      const name = agentName(item);
       const option = element('option', name);
-      option.value = id;
+      option.toggleAttribute('data-ui-content', typeof name === 'string');
+      option.value = item.id;
       return option;
     }));
     assistant.value = assistants.some(({ id }) => id === current) ? current : 'main';
     const enabled = skills.filter(({ enabledFor }) => enabledFor.includes(assistant.value));
     find('skills-warning').hidden = enabled.length <= warningLimit;
-    replaceList(skillList, skills.map(({ name, description, source, bundled, enabledFor }) => {
+    const skillGroups = [true, false].flatMap(builtIn => {
+      const group = skills.filter(skill => Boolean(skill.bundled) === builtIn);
+      return group.length ? [capabilityGroup(builtIn ? message('capabilities.group-bundled') : groups.get('custom'),
+        group.map(skillCard))] : [];
+    });
+    if (drafts.length) {
+      skillGroups.unshift(capabilityGroup(message('capabilities.skill-drafts'), drafts.map(({ name, revision, state, description }) => {
+        const title = skillNames.get(name) ?? nameFromSlug(name);
+        const ready = state === 'checked';
+        const [text, tone, label] = workflowStates[ready ? 'needs-approval' : 'draft'];
+        const card = capabilityCard({ title, identity: name + '@' + revision, description,
+          state: ready ? 'needs-approval' : 'draft', badge: capabilityBadge(text, tone) });
+        const review = action(label, () => void skillDetails.revisionPanel(name, title, revision, review));
+        review.className = 'button-primary';
+        review.dataset.featureFocus = 'skill-' + name + '@' + revision;
+        card.append(review);
+        return card;
+      })));
+    }
+    replaceList(skillList, skillGroups, message('capabilities.skill-empty'));
+    filterSkills();
+
+    function skillCard(skill) {
+      const { name, description, revision, enabledFor } = skill;
       const id = assistant.value;
       const checked = enabledFor.includes(id);
-      const row = element('li', undefined, 'plugin-row');
-      const info = element('div');
-      info.append(element('strong', name), element('span', description),
-        element('span', bundled ? message('capabilities.skill-bundled', { source }) : message('capabilities.source', { source })));
+      const title = skillNames.get(name) ?? nameFromSlug(name);
+      const row = capabilityCard({ title, identity: name + '@' + revision, description, state: checked ? 'enabled' : 'disabled',
+        badge: capabilityBadge(message(checked ? 'jobs.enabled' : 'chat.disabled'), checked ? 'active' : 'neutral') });
       const controls = element('div', undefined, 'plugin-actions');
       const toggle = element('input');
       toggle.type = 'checkbox';
       toggle.checked = checked;
       const label = element('label');
-      label.append(toggle, element('span', message('capabilities.skill-enable', { name })));
+      const labelText = element('span', message('capabilities.skill-enable', { name: title }));
+      labelText.dataset.uiContent = '';
+      label.append(toggle, labelText);
       toggle.addEventListener('change', () => {
         toggle.checked = checked;
         if (!checked && enabled.length >= warningLimit && !window.confirm(t('capabilities.skill-limit'))) return;
         void mutate('skills', 'enable', { data: { name, assistant: id, enabled: !checked } }, `skill-enable-${name}`);
       });
       toggle.id = `skill-enable-${name}`;
-      controls.append(label, action(message('capabilities.uninstall'), () => {
-        if (window.confirm(t('capabilities.skill-remove-confirm', { name }))) {
-          void mutate('skills', 'remove', { data: { name } }, 'install-skill');
-        }
-      }));
-      row.append(info, controls);
+      controls.append(label);
+      const open = action(message('capabilities.skill-details'), () => void skillDetails.detail(skill, title, id, open));
+      open.className = 'button-primary';
+      open.dataset.featureFocus = 'skill-' + name;
+      const manage = element('details', undefined, 'capability-item-details');
+      manage.dataset.skill = name;
+      manage.open = expanded.has(name);
+      manage.append(element('summary', message('capabilities.manage')), controls,
+        action(message('capabilities.uninstall'), () => {
+          if (window.confirm(t('capabilities.skill-remove-confirm', { name }))) {
+            void mutate('skills', 'remove', { data: { name } }, find('skill-add').firstElementChild);
+          }
+        }));
+      row.append(open, manage);
       return row;
-    }), message('capabilities.skill-empty'));
+    }
   }
 
   function renderWorkflows(workflows) {
-    replaceList(workflowList, workflows.map(({ id, description, parameters, steps }) => {
-      const details = element('details');
-      details.append(element('summary', id), element('p', description),
-        element('h3', message('capabilities.workflow-parameters')), element('pre', JSON.stringify(parameters, null, 2)),
-        element('h3', message('capabilities.workflow-steps')), element('pre', JSON.stringify(steps, null, 2)));
-      const row = element('li');
-      const manage = action(message('capabilities.workflow-manage'), () => void manageWorkflow(id, manage));
+    const entries = new Map();
+    for (const { id, title, description, state, revisionOf } of workflows) {
+      const namespace = id.split('/')[0];
+      const group = groups.has(namespace) ? namespace : 'custom';
+      const [label, tone, primary] = workflowStates[state];
+      const row = capabilityCard({ title: workflowTitle(revisionOf || id, title), identity: id, description, state,
+        badge: capabilityBadge(label, tone) });
+      if (revisionOf) {
+        const original = element('small', message('capabilities.revision-of', { id: revisionOf }), 'capability-identity');
+        original.dataset.uiContent = '';
+        row.append(original);
+      }
+      const manage = action(primary, () => void manageWorkflow(id, manage));
+      manage.className = 'button-primary';
       manage.dataset.featureFocus = 'workflow-' + id;
-      row.append(details, manage);
-      return row;
-    }), message('capabilities.workflow-empty'));
+      row.append(manage);
+      if (!entries.has(group)) entries.set(group, []);
+      entries.get(group).push(row);
+    }
+    replaceList(workflowList, [...groups].flatMap(([group, label]) =>
+      entries.has(group) ? [capabilityGroup(label, entries.get(group))] : []), message('capabilities.workflow-empty'));
+    filterWorkflows();
   }
 
   async function manageWorkflow(id, opener, offer) {
-    const { body, signal } = openPanel('workflow-' + id + (offer ? '-chat-' + offer.assistant : ''), id, opener);
+    const entry = states.get('workflows')?.find(workflow => workflow.id === id);
+    const title = workflowTitle(entry?.revisionOf || id, entry?.title);
+    const label = entry?.revisionOf ? message('capabilities.revision-title', { title, revision: id.split('@').at(-1) }) : title;
+    const { body, signal } = openPanel('workflow-' + id + (offer ? '-chat-' + offer.assistant : ''), label, opener);
     if (body.classList.contains('workflow-preview')) return;
     body.classList.add('workflow-preview');
     const send = (operation, data = {}) => request(`${endpoint}workflows/${operation}`, { data: { id, ...data }, signal });
@@ -129,22 +225,43 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
     const log = element('ol');
     const output = element('pre');
     const files = element('ul');
-    const outputLabel = element('h3', message('capabilities.workflow-outputs'));
-    output.hidden = outputLabel.hidden = true;
+    const outputDetails = element('details', undefined, 'workflow-advanced');
+    output.dataset.workflowOutput = '';
+    output.dataset.uiContent = '';
+    outputDetails.append(element('summary', message('capabilities.workflow-advanced-output')), output);
+    outputDetails.hidden = true;
     const result = element('p');
     result.setAttribute('role', 'status');
-    const installed = element('p');
+    const summary = element('div', undefined, 'workflow-summary');
+    const installed = capabilityBadge(message('capabilities.working'));
+    const description = element('p', entry?.description, 'capability-description');
+    description.dataset.uiContent = '';
+    const identity = element('small', id, 'capability-identity');
+    const revisionOf = element('small', undefined, 'capability-identity');
+    const original = action(message('capabilities.revision-open-original'), () => {
+      if (state?.revisionOf) void manageWorkflow(state.revisionOf, original);
+    });
+    identity.dataset.uiContent = '';
+    revisionOf.dataset.uiContent = '';
+    original.hidden = revisionOf.hidden = true;
+    summary.append(installed, description, identity, revisionOf, original);
+    const advanced = element('details', undefined, 'workflow-advanced');
+    const advancedActions = element('div', undefined, 'plugin-actions');
+    const revisionHint = element('p', message('capabilities.revision-change-required'), 'muted');
+    const change = element('textarea');
+    change.rows = 3;
+    change.maxLength = 4000;
+    const suggest = element('fieldset', undefined, 'workflow-fields');
     const catalog = element('details');
     const capabilities = element('ul');
     catalog.append(element('summary', message('capabilities.workflow-support')), capabilities);
     let state;
     let preview;
+    let checked = false;
     let activeRun;
     let taskBusy = false;
     let watcher;
     const stateLabels = {
-      draft: message('capabilities.workflow-state-draft'),
-      approved: message('capabilities.workflow-state-approved'),
       running: message('capabilities.workflow-state-running'),
       'awaiting-input': message('capabilities.workflow-state-awaiting-input'),
       succeeded: message('capabilities.workflow-state-succeeded'),
@@ -165,16 +282,28 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
       return label;
     };
     const hideWhen = () => {
+      const lifecycle = state?.approved ? 'installed' : preview && state?.revisionChanged !== false ? 'needs-approval' : 'draft';
+      const [label, tone] = workflowStates[lifecycle];
+      setText(installed, label);
+      installed.dataset.tone = tone;
       save.hidden = state?.approved === true || state?.published === true;
       approve.hidden = state?.approved === true;
       run.hidden = state?.approved !== true;
+      revise.hidden = !state?.approved || Boolean(offer);
+      discard.hidden = !state?.revisionOf || state.approved;
+      suggest.hidden = !state?.revisionOf || state.approved || Boolean(offer);
+      revisionHint.hidden = suggest.hidden || state?.revisionChanged !== false;
+      change.disabled = taskBusy;
+      propose.disabled = taskBusy || Boolean(watcher) || !change.value.trim();
       permission.hidden = state?.approved !== true;
       cancel.hidden = !activeRun || !['running', 'awaiting-input'].includes(activeRun.status);
-      approve.disabled = !preview || taskBusy || Boolean(watcher);
+      approve.disabled = !preview || state?.revisionChanged === false || taskBusy || Boolean(watcher);
       for (const control of [save, check, dryRun, run, enabled, saveSettings]) control.disabled = !state || taskBusy || Boolean(watcher);
       if (state?.missingSettings?.length) dryRun.disabled = run.disabled = true;
+      const primary = state?.approved ? run : preview && state?.revisionChanged !== false ? approve : checked ? dryRun : check;
+      for (const button of [check, dryRun, approve, run]) button.classList.toggle('button-primary', button === primary);
       if (offer) {
-        for (const element of [definitionLabel, save, check, dryRun, approve, permission, settings, catalog]) element.hidden = true;
+        for (const element of [advanced, check, dryRun, approve, permission, settings]) element.hidden = true;
         chooser.disabled = true;
       }
     };
@@ -201,6 +330,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
       if (JSON.stringify(edited) === JSON.stringify(state.definition)) return true;
       await request(endpoint + 'workflows/draft', { bytes: new TextEncoder().encode(definition.value), signal });
       await refresh();
+      void refreshSection('workflows');
       return true;
     };
     const tryRun = (operation) => work(async () => {
@@ -218,10 +348,36 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
     const check = action(message('capabilities.workflow-check'), () => void work(async () => {
       if (!await putDefinition()) return;
       await send('check');
+      checked = true;
       setText(status, message('capabilities.workflow-checked'));
     }));
     const dryRun = action(message('capabilities.workflow-preview'), () => void tryRun('preview'));
     const run = action(message('capabilities.workflow-run'), () => void tryRun('run'));
+    const revise = action(message('capabilities.revise'), () => void work(async () => {
+      const draft = await send('revise');
+      await refreshSection('workflows');
+      if (!signal.aborted) void manageWorkflow(draft.id, revise);
+    }));
+    revise.dataset.workflowAction = 'revise';
+    const propose = action(message('capabilities.revision-suggest'), () => void work(async () => {
+      if (!window.confirm(t('capabilities.revision-model-confirm')) || !await putDefinition()) return;
+      const result = await send('suggest-revision', { change: change.value.trim() });
+      definition.value = JSON.stringify(result.definition, null, 2);
+      definition.dispatchEvent(new Event('input'));
+      advanced.open = true;
+      definition.focus();
+      setText(status, message('capabilities.revision-suggestion-ready'));
+    }));
+    propose.dataset.workflowAction = 'suggest';
+    suggest.append(labeled(message('capabilities.revision-instructions'), change), propose);
+    change.addEventListener('input', hideWhen);
+    const discard = action(message('capabilities.revision-discard'), () => void work(async () => {
+      if (!window.confirm(t('capabilities.revision-discard-confirm'))) return;
+      await send('discard-revision');
+      void refreshSection('workflows');
+      find('panel-tabs').querySelector('[aria-selected=true] + .close-tab')?.click();
+    }));
+    discard.dataset.workflowAction = 'discard';
     const chooseWorkspace = (put, kind) => void work(async () => {
       const selected = await send('workspace', { kind, locale: getLocale() });
       if (!selected) return;
@@ -252,12 +408,14 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
       if (!await putDefinition()) return;
       await send('approve', { preview: previewID });
       await refresh();
+      void refreshSection('workflows');
     }));
     const cancel = action(message('capabilities.workflow-cancel'), () => void work(async () => {
       await send('cancel', { run: activeRun.id });
       showRun(activeRun.id);
     }));
-    const permission = labeled(message('capabilities.workflow-enable-chat'), enabled);
+    const permission = element('label', undefined, 'workflow-chat-permission');
+    permission.append(enabled, element('span', message('capabilities.workflow-enable-chat')));
     const controls = element('div', undefined, 'plugin-actions');
     check.dataset.workflowAction = 'check';
     dryRun.dataset.workflowAction = 'preview';
@@ -265,11 +423,13 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
     run.dataset.workflowAction = 'run';
     installed.dataset.workflowState = '';
     result.dataset.workflowResult = '';
-    controls.append(save, check, dryRun, approve, run);
-    body.replaceChildren(installed, definitionLabel, catalog,
+    controls.append(check, dryRun, approve, run, revise);
+    advancedActions.append(save, discard);
+    advanced.append(element('summary', message('ui.advanced')), definitionLabel, advancedActions, catalog);
+    body.replaceChildren(summary, revisionHint, suggest,
       settings, input, labeled(message('capabilities.workflow-assistant'), chooser),
-      permission, controls, status, element('h3', message('capabilities.workflow-history')), history,
-      element('h3', message('capabilities.workflow-log')), result, checkpoint, cancel, log, outputLabel, output, files);
+      permission, controls, status, advanced, element('h3', message('capabilities.workflow-history')), history,
+      element('h3', message('capabilities.workflow-log')), result, checkpoint, cancel, log, outputDetails, files);
 
     function labeledDefinition() {
       const label = element('label');
@@ -289,12 +449,19 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
       });
     });
     chooser.addEventListener('change', refreshPermission);
-    definition.addEventListener('input', () => { preview = undefined; hideWhen(); });
+    definition.addEventListener('input', () => { preview = undefined; checked = false; hideWhen(); });
 
     async function refresh() {
       state = await send('inspect');
       definition.readOnly = state.approved || state.published;
       definition.value = JSON.stringify(state.definition, null, 2);
+      setText(description, state.definition.description);
+      original.hidden = revisionOf.hidden = !state.revisionOf;
+      if (state.revisionOf) setText(revisionOf, message('capabilities.revision-of', { id: state.revisionOf }));
+      if (state.approved && check.parentElement !== advancedActions) {
+        advancedActions.append(check, dryRun);
+        advanced.open = false;
+      }
       const fields = state.fields ?? [];
       const runtimeFields = fields.filter(field => field.scope === 'runtime' && field.channels.includes('web'));
       const staticFields = fields.filter(field => field.scope === 'static');
@@ -305,11 +472,11 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
       settings.prepend(element('legend', message('capabilities.workflow-settings')));
       settings.append(saveSettings);
       settings.hidden = staticFields.length === 0;
-      setText(installed, state.approved ? stateLabels.approved : stateLabels.draft);
       const previous = offer?.assistant ?? (chooser.value || 'main');
       chooser.replaceChildren(...state.assistants.map(item => {
-        const option = element('option', item.name);
-        option.setAttribute('data-ui-content', '');
+        const name = agentName(item);
+        const option = element('option', name);
+        option.toggleAttribute('data-ui-content', typeof name === 'string');
         option.value = item.id;
         return option;
       }));
@@ -325,7 +492,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
           document.createTextNode(' · '), fields);
         return item;
       }));
-      preview = state.history.find(item => item.mode === 'preview' && item.status === 'succeeded' && item.digest === state.digest)?.id;
+      preview = state.latestPreview;
       renderHistory();
       hideWhen();
     }
@@ -366,9 +533,11 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
             resume.dataset.workflowAction = 'resume';
             checkpoint.prepend(headline);
             if (summary) {
-              const details = element('pre', JSON.stringify(summary, null, 2));
-              details.dataset.uiContent = '';
-              details.dataset.workflowSummary = '';
+              const details = element('details', undefined, 'workflow-advanced');
+              const data = element('pre', JSON.stringify(summary, null, 2));
+              data.dataset.uiContent = '';
+              data.dataset.workflowSummary = '';
+              details.append(element('summary', message('capabilities.workflow-advanced-summary')), data);
               checkpoint.append(details);
             }
             if (proposal && job.mode === 'run') {
@@ -389,7 +558,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
               element('span', stateLabels[item.state]));
             return line;
           }));
-          output.hidden = outputLabel.hidden = job.outputs === undefined;
+          outputDetails.hidden = job.outputs === undefined;
           output.textContent = job.outputs === undefined ? '' : JSON.stringify(job.outputs, null, 2);
           const availableFiles = job.status === 'succeeded' && job.mode === 'run' ? job.log.flatMap(item => item.files ?? []) : [];
           files.replaceChildren(...availableFiles.map(({ name }) => {
@@ -410,8 +579,8 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
           if (watcher !== token || signal.aborted) return;
           watcher = undefined;
           state = { ...state, history: data.history };
-          if (job.status === 'succeeded' && job.mode === 'preview' && job.digest === state.digest &&
-              definition.value === JSON.stringify(state.definition, null, 2)) preview = job.id;
+          if (definition.value === JSON.stringify(state.definition, null, 2)) preview = data.latestPreview;
+          if (job.mode === 'preview') void refreshSection('workflows');
           renderHistory();
         } catch (error) {
           if (!signal.aborted && watcher === token) { watcher = undefined; setText(status, errorText(error)); }
@@ -451,7 +620,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
         const { id } = await request(endpoint + 'workflows/from-sop', {
           bytes: source ?? new TextEncoder().encode(pasted), pluginFile: source?.name ?? 'sop.txt', signal,
         });
-        await refresh('workflows');
+        await refreshSection('workflows');
         text.value = '';
         file.value = '';
         setText(status, message('capabilities.saved'));
@@ -466,21 +635,33 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
 
   function renderKnowledge(vaults) {
     replaceList(knowledgeList, vaults.map(({ id, title, revision, source, modelEnabled }) => {
-      const row = element('li', undefined, 'plugin-row');
-      const info = element('div');
-      info.append(element('strong', title), element('span', message('capabilities.knowledge-version', { revision })),
-        element('span', message('capabilities.source', { source })),
-        element('span', modelEnabled ? message('capabilities.knowledge-bind') : message('capabilities.knowledge-local')));
-      row.append(info, action(message('capabilities.remove'), () => {
-        if (window.confirm(t('capabilities.knowledge-remove-confirm', { name: title }))) {
-          void mutate('knowledge', 'remove', { data: { id, revision } }, 'import-published-knowledge');
-        }
-      }));
+      const row = capabilityCard({ title, identity: id, state: modelEnabled ? 'model' : 'local',
+        badge: capabilityBadge(modelEnabled ? message('capabilities.knowledge-model-access') : message('capabilities.knowledge-local-access'),
+          modelEnabled ? 'active' : 'neutral') });
+      const metadata = element('p', message('capabilities.knowledge-version', { revision }), 'capability-description');
+      metadata.dataset.uiContent = '';
+      const origin = element('p', message('capabilities.source', { source }));
+      origin.dataset.uiContent = '';
+      const advanced = element('details');
+      advanced.append(element('summary', message('ui.advanced')), origin);
+      const details = element('details', undefined, 'capability-item-details');
+      details.append(element('summary', message('capabilities.knowledge-details')),
+        element('p', modelEnabled ? message('capabilities.knowledge-bind') : message('capabilities.knowledge-local')),
+        advanced,
+        action(message('capabilities.remove'), () => {
+          if (window.confirm(t('capabilities.knowledge-remove-confirm', { name: title }))) {
+            void mutate('knowledge', 'remove', { data: { id, revision } }, 'import-published-knowledge');
+          }
+        }));
+      const browse = action(message('capabilities.knowledge-browse'), () => openKnowledge(id));
+      browse.className = 'button-primary';
+      row.append(metadata, browse, details);
       return row;
     }), message('capabilities.knowledge-empty'));
+    filterKnowledge();
   }
 
-  async function refresh(section) {
+  async function refreshSection(section) {
     const config = sections[section];
     if (!config || busy.has(section)) return;
     const status = find(config.status);
@@ -510,7 +691,10 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
         render(state);
         setText(find(status), message('capabilities.saved'));
       } else find(status).replaceChildren();
-      if (focus && !opener?.isConnected && !view.hidden && selected === section) find(focus).focus();
+      if (focus && !opener?.isConnected && !view.hidden && selected === section) {
+        const target = typeof focus === 'string' ? find(focus) : focus;
+        (target?.checkVisibility() ? target : find(section === 'skills' ? 'skill-search' : 'published-knowledge-search')).focus();
+      }
     } catch (error) { setText(find(status), errorText(error)); }
     finally { busy.delete(section); }
   }
@@ -530,7 +714,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
     }
     if (connected && selected === 'mcp') void loadMcp();
     if (connected && selected === 'share') void openShare();
-    if (connected) void refresh(selected);
+    if (connected) void refreshSection(selected);
     if (focus) tab.focus();
   }
 
@@ -550,7 +734,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
   upload('import-workflow', 'workflow-file', (file) => mutate('workflows', 'import', { bytes: file, pluginFile: file.name }));
   find('import-aep-engineering').addEventListener('click', () => void mutate('workflows', 'import-aep-engineering', { data: {} }));
   find('import-aep-cards').addEventListener('click', () => void mutate('workflows', 'import-aep-cards', { data: {} }));
-  find('create-workflow-sop').addEventListener('click', event => createFromSop(event.currentTarget));
+  find('create-workflow-sop').addEventListener('click', () => createFromSop(find('workflow-add').firstElementChild));
   upload('import-published-knowledge', 'published-knowledge-file', (file) => mutate('knowledge',
     find('published-knowledge-consent').checked ? 'package-model' : 'package', { bytes: file, pluginFile: file.name }));
   find('pick-skill-folder').addEventListener('click', () => void pick('skills', 'folder'));
@@ -566,6 +750,18 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
     void mutate('knowledge', 'repository', { data: { folder: find('published-knowledge-folder').value.trim(),
       allowModel: find('published-knowledge-consent').checked } });
   });
+  for (const menu of view.querySelectorAll('.capability-add')) {
+    const close = () => {
+      menu.open = false;
+      if (menu.contains(document.activeElement)) menu.firstElementChild.focus();
+    };
+    menu.addEventListener('click', event => { if (event.target.closest('button[type=button]')) close(); });
+    menu.addEventListener('submit', close);
+    menu.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && menu.open) { event.stopPropagation(); close(); }
+    });
+    document.addEventListener('click', event => { if (menu.open && !menu.contains(event.target)) menu.open = false; });
+  }
 
   return {
     open: (section = 'plugins') => select(find('capability-' + section)),

@@ -195,11 +195,13 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath) {
       if (loading === active) { loading = undefined; controls(); }
     }
   }
+  let openingVault;
   chat.addEventListener('click', () => showKnowledge(false));
   open.addEventListener('click', () => {
     if (!find('knowledge-view').hidden) return;
     showKnowledge(true);
-    void refreshVaults();
+    if (openingVault) selectTab(find('knowledge-tab-overview'));
+    void refreshVaults(openingVault);
   });
   repositoryForm.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -286,6 +288,11 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath) {
   open.disabled = false;
   return {
     ...review,
+    openVault(id) {
+      openingVault = id;
+      try { open.click(); }
+      finally { openingVault = undefined; }
+    },
     disable() {
       showKnowledge(false);
       open.disabled = true;

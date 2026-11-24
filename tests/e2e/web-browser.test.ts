@@ -28,7 +28,7 @@ import { assertWorkbenchFits, inLocales, selectLocale } from './gui-locales.ts';
 import { mappingChecks } from './gui-mapping.ts';
 import { completion, toolCall } from './synthetic-completion.ts';
 import type { WireRequest } from './synthetic-completion.ts';
-import { webAPI } from './web-api.ts';
+import { waitForFixtureBroker, webAPI } from './web-api.ts';
 import { delegateTool, writeFileTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { memoryHelper } from '../fixtures/external-helpers/memory-cli.ts';
 import { subscriptionHelper } from '../fixtures/external-helpers/subscription.ts';
@@ -223,6 +223,7 @@ console.log(JSON.stringify({ browser: real ? 'real' : 'synthetic', audit }));
 const runtime = await startRuntime(audit, real ? undefined : {
   url: syntheticURL, key: syntheticKey, alias: aliases[0], aliases, fetch: synthetic, isolatedJob: true,
 }, profile);
+const fixtureBrokerReady = (sessionId: string) => waitForFixtureBroker(runtime.client, join(root, 'model-work', sessionId));
 try {
   const stopping = Promise.withResolvers<void>();
   const syntheticBotToken = '83:' + randomUUID();
@@ -579,6 +580,7 @@ try {
         let toolEvents = false;
         let artifact: { path: string; sha256: string } | undefined;
         let failure: string | undefined;
+        let stage = 'create session';
         try {
           const previous = await page.evaluate<string>("document.querySelector('[aria-current=true]')?.dataset.session");
           await page.evaluate(`document.querySelector('#agent').value = ${JSON.stringify(item.agent)};
@@ -586,6 +588,9 @@ try {
           await page.ready(`document.querySelector('[aria-current=true]')?.dataset.session !== ${JSON.stringify(previous)} &&
             !document.querySelector('#pick').disabled`);
           sessionID = await page.evaluate<string>("document.querySelector('[aria-current=true]')?.dataset.session");
+          stage = 'prepare tools';
+          if (!real && item.agent === 'workbook') await fixtureBrokerReady(sessionID);
+          stage = 'upload fixture';
           if (item.name === 'marker.pdf') {
             const source = readFileSync(asset(item.name)).toString('base64');
             await page.evaluate(`(() => {
@@ -602,16 +607,19 @@ try {
           await page.ready(`document.querySelector('#attachments').textContent.includes(${JSON.stringify(item.name)}) &&
             document.querySelector('#attachments input')?.checked`);
           if (item.agent === 'workbook') assert.match(await page.evaluate<string>("document.querySelector('#attachments').textContent"), /CSV/);
+          stage = 'submit and complete turn';
           await page.evaluate(`document.querySelector('#prompt').value = ${JSON.stringify(item.prompt)};
             document.querySelector('#workbook').checked = ${item.agent === 'workbook'};
             document.querySelector('#send').click()`);
           await page.ready("['已完成','這次處理未完成'].includes(document.querySelector('#progress').textContent)", 130_000);
           const progress = await page.evaluate<string>("document.querySelector('#progress').textContent");
           if (progress !== '已完成') throw new Error(await page.evaluate<string>("document.querySelector('#error').textContent"));
+          stage = 'verify reply';
           matched = await page.evaluate<boolean>(`[...document.querySelectorAll('.message.assistant')].some(
             (item) => item.textContent.includes(${JSON.stringify(item.expected)}))`);
           assert.ok(matched, 'Expected fixture value missing from the browser reply');
           if (item.agent === 'workbook') {
+            stage = 'verify and download workbook';
             toolEvents = await page.evaluate<boolean>("document.querySelector('#activity').textContent.includes('工具完成')");
             assert.ok(toolEvents, 'Tool completion did not reach the browser');
             const manifest = await page.evaluate<{ bytes: number; sha256: string }>(`(async () => {
@@ -629,7 +637,7 @@ try {
           }
           passed++;
         } catch (error) {
-          failure = error instanceof Error ? error.message.split('\n')[0] : 'Unknown failure';
+          failure = stage + ' — ' + (error instanceof Error ? error.message.split('\n')[0] : 'Unknown failure');
         } finally {
           const record = { alias: runtime.alias, case: item.name, sessionID, matched, toolEvents, artifact, failure,
             elapsedMs: Date.now() - started, fixtureSha256: sha256(readFileSync(asset(item.name))) };
@@ -640,10 +648,10 @@ try {
         }
       }
       if (!real) {
-        await page.ready("document.querySelector('.tool-card[data-status=done]')");
+        await page.ready("document.querySelector('.tool-card[data-status=done]') && !document.querySelector('#send').disabled");
         await page.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 420, deviceScaleFactor: 1, mobile: false });
         await page.ready('innerWidth === 390 && innerHeight === 420');
-        await page.evaluate("document.querySelector('#prompt').focus()");
+        await page.evaluate("document.querySelector('#prompt').focus(); new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
         assert.equal(await page.evaluate(`['#prompt', '#send'].every(selector => {
           const control = document.querySelector(selector);
           const { top, bottom, left, right } = control.getBoundingClientRect();
@@ -1786,7 +1794,7 @@ try {
             db.exec('DELETE FROM delegation_budget_choice; UPDATE delegation_budget_settings SET queue_ms=720123');
           } });
         await verifyDelegationWorkbench({ page, api: await webAPI(web.pairURL()), targets: delegationTargets,
-          fileId: (id) => { biAttachment = id; }, click, key, reload, captures: process.env.OEP_CAPTURE_SLICE6 === '1' });
+          fileId: (id) => { biAttachment = id; }, click, key, reload, brokerReady: fixtureBrokerReady, captures: process.env.OEP_CAPTURE_SLICE6 === '1' });
         await verifyExternalHelpersInBrowser({ page, api: await webAPI(web.pairURL()), key, reload, selectSetting,
           signOut: () => { helperSignedIn = false; }, referencePicker: Boolean(referenceFixtures),
           startSubscriptionTests: () => { subscriptionLogin = true; return subscription!; } });

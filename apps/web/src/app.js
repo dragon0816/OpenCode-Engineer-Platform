@@ -2509,7 +2509,18 @@ const plugins = bindPlugins((view, title, entry) => {
 }, openFeaturePreview, async (id, opener, signal) => {
   if (!knowledge) throw new LocalizedError(message('review.could-not-open-this-review-item-refresh'));
   return knowledge.openBiReview(id, opener, signal);
-}, loadCustomMcp);
+}, loadCustomMcp, id => knowledge?.openVault(id), async (name, assistantId) => {
+  const assistant = assistantEntries.find(item => item.id === assistantId);
+  const currentWorkspace = sessionScopes.get(current?.id)?.workspaceId;
+  const workspace = assistant?.workspaces.find(item => item.id === currentWorkspace) ?? assistant?.workspaces[0];
+  const previous = current?.id;
+  const session = await createAgentSession(assistantId, workspace?.id);
+  if (!session || session.id === previous) return;
+  prompt.value = t('capabilities.skill-use-prompt', { name });
+  prompt.dispatchEvent(new Event('input', { bubbles: true }));
+  prompt.focus();
+  prompt.setSelectionRange(prompt.value.length, prompt.value.length);
+});
 find('settings-open-mcp').addEventListener('click', () => plugins.open('mcp'));
 for (const id of ['open-chat', 'open-knowledge', 'open-jobs']) {
   find(id).addEventListener('click', () => { find('review-view').hidden = true; });

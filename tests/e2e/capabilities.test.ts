@@ -15,7 +15,7 @@ import { nccPlanId, nccPrepare, nccRender } from '../../apps/adapter/src/runs/nc
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { customMcpName } from '../../apps/adapter/src/runs/custom-mcp.ts';
 import { readMcpFingerprint } from '../../apps/adapter/src/runs/mcp-trust.ts';
-import { startRuntime } from '../../apps/launcher/src/runtime.ts';
+import { startRuntime, type Runtime } from '../../apps/launcher/src/runtime.ts';
 import { TelegramApi } from '../../apps/adapter/src/telegram/poller.ts';
 import { sse, until } from '../../scripts/phase0/probe-http.ts';
 import { goldFixture } from '../fixtures/knowledge/gold.ts';
@@ -23,8 +23,9 @@ import { pdf, stream } from '../fixtures/knowledge/pdf.ts';
 import { syntheticRepository } from '../fixtures/knowledge/repository.ts';
 import { dataDirectory } from './test-data.ts';
 import { completion, toolCall, type WireRequest } from './synthetic-completion.ts';
-import { webAPI } from './web-api.ts';
+import { waitForFixtureBroker, webAPI } from './web-api.ts';
 import { chromium } from './chromium.ts';
+import { verifyCapabilityWorkbench } from './capabilities-browser.ts';
 import { syntheticNccFiles } from '../fixtures/workflows/ncc.ts';
 import { syntheticSignatureMsg } from '../fixtures/workflows/signature-msg.ts';
 
@@ -53,6 +54,30 @@ const checkedGateway = (run: typeof fetch): typeof fetch => async (target, init)
 
 const syntheticCard = (path: string) => execFileSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive',
   '-File', 'tests/fixtures/workflows/card-photo.ps1', path], { windowsHide: true });
+
+test('Chromium reviews capability cards, runs workflows and revises local capabilities in the colleague channel', { timeout: 160_000 }, async () => {
+  const root = mkdtempSync(join(dataDirectory(), 'capability-workbench-'));
+  const profile = join(root, 'profile');
+  mkdirSync(profile);
+  const runtime = await startRuntime(root, { ...common, key: randomUUID(),
+    fetch: checkedGateway(async () => assert.fail('Unexpected model request from the workbench fixtures')) }, profile);
+  try {
+    const app = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined, undefined,
+      { colleaguePreview: true });
+    try {
+      const page = await chromium(join(root, 'chromium'));
+      try {
+        await page.command('Page.navigate', { url: app.pairURL() });
+        await page.ready("location.hash === '' && !document.querySelector('#open-capabilities').disabled");
+        assert.deepEqual(await page.evaluate("import('/api.js').then(async ({ request }) => (await request('/api/settings/preview')).enabled)"),
+          ['workflows']);
+        assert.equal(await page.evaluate("document.querySelector('#capability-workflows').hidden"), false);
+        assert.equal(await page.evaluate("document.querySelector('#capability-share').hidden"), true);
+        await verifyCapabilityWorkbench(page, root, true);
+      } finally { await page.close(); }
+    } finally { await app.close(); }
+  } finally { await runtime.stop(); }
+});
 
 test('Chromium runs card upload and review and the NCC plan with typed forms and checkpoints', { timeout: 230_000 }, async (t) => {
   const root = mkdtempSync(join(dataDirectory(), 'aep-browser-'));
@@ -96,7 +121,13 @@ test('Chromium runs card upload and review and the NCC plan with typed forms and
         };
         await click('#open-capabilities');
         await click('#capability-workflows');
-        await click('#import-aep-cards');
+        const addWorkflow = async (selector: string) => {
+          await click('#workflow-add summary');
+          await page.ready(`document.querySelector(${JSON.stringify(selector)}).checkVisibility()`);
+          await click(selector);
+          assert.equal(await page.evaluate("document.querySelector('#workflow-add').open"), false);
+        };
+        await addWorkflow('#import-aep-cards');
         await page.ready('document.querySelector(' + JSON.stringify(target(cardTargets.addCard)) + ')');
         await click(target(cardTargets.addCard));
         await page.ready('document.querySelector(' + JSON.stringify(selector('photo')) + ')?.type === "file"');
@@ -132,7 +163,7 @@ test('Chromium runs card upload and review and the NCC plan with typed forms and
         await page.ready(result('succeeded'), 50_000);
         await click('#panel-tabs [aria-selected=true] + .close-tab');
 
-        await click('#import-aep-engineering');
+        await addWorkflow('#import-aep-engineering');
         await page.ready('document.querySelector(' + JSON.stringify(target(nccPlanId)) + ')');
         await click(target(nccPlanId));
         await page.ready('document.querySelector(' + JSON.stringify(selector('catalogue_file')) + ')');
@@ -154,6 +185,7 @@ test('Chromium runs card upload and review and the NCC plan with typed forms and
         await put('dry_run', 'false');
         await click(action('run'));
         await waiting();
+        await click('details:has(> [data-workflow-summary]) > summary');
         const summary = await page.evaluate<string>('document.querySelector("[data-workflow-summary]").textContent');
         assert.equal(JSON.parse(summary).total, 1250);
         assert.deepEqual(readdirSync(fixture.output), []);
@@ -610,11 +642,18 @@ test('generates editable Workflow drafts from a synthetic text, PDF and OCR SOP'
   writeFileSync(join(root, 'original.pdf'), document);
   execFileSync(process.env.OEP_PYTHON || 'python', ['-I', '-B', 'tests/fixtures/knowledge/ocr.py', root], { windowsHide: true });
   let proposals = 0;
+  const refined = 'Record the revised test result.';
   const synthetic: typeof fetch = async (_target, init) => {
     const { messages, tools, stream } = JSON.parse(String(init?.body)) as WireRequest & { stream: boolean };
     assert.equal(stream, false);
     assert.equal(tools, undefined);
     const content = JSON.parse(String(messages.at(-1)?.content));
+    if (content.change) {
+      assert.equal(content.change, 'Make the description shorter.');
+      assert.match(content.draft.metadata.identity, /@1\.0\.1$/u);
+      const proposal = { ...content.draft, description: refined, metadata: { identity: 'fake/other@9.9.9' } };
+      return Response.json({ choices: [{ message: { content: JSON.stringify(proposal) }, finish_reason: 'stop' }] });
+    }
     assert.match(content.source.map(({ text }: { text: string }) => text).join(' '), /ALPHA module.*13 mm/);
     assert.ok(content.catalog.some(({ target }: { target: string }) => target === targets.value));
     proposals++;
@@ -632,6 +671,7 @@ test('generates editable Workflow drafts from a synthetic text, PDF and OCR SOP'
       const base = '/api/capabilities/workflows/';
       const inputs = [['inspection.txt', encode(procedure)], ['inspection.pdf', document],
         ['inspection.png', readFileSync(join(root, 'scan.png'))]] as const;
+      let original: { id: string; run: string } | undefined;
       for (const [name, bytes] of inputs) {
         const { id } = await json(await api.bytes(base + 'from-sop', name, bytes));
         const inspected = await json(await api.post(base + 'inspect', { id }));
@@ -646,8 +686,35 @@ test('generates editable Workflow drafts from a synthetic text, PDF and OCR SOP'
         }, 35_000);
         assert.equal(preview.status, 'succeeded', JSON.stringify(preview));
         assert.equal(preview.outputs, '13 mm');
+        original ??= { id, run };
       }
       assert.equal(proposals, 3);
+      assert.ok(original);
+      await json(await api.post(base + 'approve', { id: original.id, preview: original.run }));
+      const draft = await json(await api.post(base + 'revise', { id: original.id }));
+      const result = await json(await api.post(base + 'suggest-revision', { id: draft.id, change: 'Make the description shorter.' }));
+      assert.equal(result.definition.metadata.identity, draft.id);
+      assert.equal(result.definition.description, refined);
+      assert.notEqual((await json(await api.post(base + 'inspect', { id: draft.id }))).definition.description, refined);
+      await json(await api.bytes(base + 'draft', 'revision.json', encode(JSON.stringify(result.definition))));
+      const revised = await json(await api.post(base + 'inspect', { id: draft.id }));
+      assert.equal(revised.revisionChanged, true);
+      assert.equal(revised.approved, false);
+      assert.equal(revised.revisionOf, original.id);
+      assert.equal((await json(await api.post(base + 'approve', { id: draft.id, preview: original.run }), 409)).errorDetail.code,
+        'workflow-preview-required');
+      const { id: revisionRun } = await json(await api.post(base + 'preview', { id: draft.id, parameters: { measurement: '17 mm' } }));
+      const completed = await until(async () => {
+        const result = await json(await api.post(base + 'status', { run: revisionRun }));
+        return result.status === 'running' ? undefined : result;
+      }, 35_000);
+      assert.equal(completed.status, 'succeeded');
+      assert.equal(completed.outputs, '17 mm');
+      const installed = await json(await api.post(base + 'approve', { id: draft.id, preview: revisionRun }));
+      assert.equal(installed.approved, true);
+      const baseAfter = await json(await api.post(base + 'inspect', { id: original.id }));
+      assert.equal(baseAfter.approved, true);
+      assert.equal(baseAfter.definition.description, 'Record the inspection as a synthetic result.');
     } finally { await app.close(); }
   } finally { await runtime.stop(); }
 });
@@ -711,7 +778,7 @@ test('checks and approves a Workflow after safe preview, runs it in chat and enf
         return current.status === 'running' ? undefined : current;
       }, 45_000);
       await draft();
-      await turn(api, await session(api), 'Check workflow availability.', 'No Workflow tool');
+      await turn(api, await session(api, runtime), 'Check workflow availability.', 'No Workflow tool');
       assert.equal((await post('check')).effects.length, 3);
       assert.equal((await post('run', { parameters: { value: 'ALDER-17' } }, 409)).errorDetail.code, 'workflow-not-approved');
       assert.equal((await post('approve', { preview: randomUUID() }, 409)).errorDetail.code, 'workflow-preview-required');
@@ -740,9 +807,9 @@ test('checks and approves a Workflow after safe preview, runs it in chat and enf
       assert.equal(existsSync(join(root, 'workflow-output', abort.id)), false);
       await post('enable', { assistant: 'main', enabled: true });
       toolEnabled = true;
-      await turn(api, await session(api), 'Run the synthetic record workflow.', 'Workflow verified in chat');
+      await turn(api, await session(api, runtime), 'Run the synthetic record workflow.', 'Workflow verified in chat');
       assert.equal(modelSteps, 2);
-      const offer = await session(api);
+      const offer = await session(api, runtime);
       await turn(api, offer, 'SYNTHETIC-FORM-OFFER', 'Open the Workflow form');
       const transcript = await json(await api.get(offer + '/state'));
       const card = transcript.messages.flatMap((message: { tools?: { workflow?: unknown }[] }) => message.tools ?? [])
@@ -752,13 +819,15 @@ test('checks and approves a Workflow after safe preview, runs it in chat and enf
       assert.ok(history.some(({ origin, status }: { origin: string; status: string }) => origin === 'chat' && status === 'succeeded'));
       await post('enable', { assistant: 'main', enabled: false });
       toolEnabled = false;
-      await turn(api, await session(api), 'Check workflow availability again.', 'No Workflow tool');
+      await turn(api, await session(api, runtime), 'Check workflow availability again.', 'No Workflow tool');
     } finally { await app.close(); }
   } finally { await runtime.stop(); }
 });
 
-async function session(api: Awaited<ReturnType<typeof webAPI>>, route = '/api/sessions') {
+async function session(api: Awaited<ReturnType<typeof webAPI>>, runtime: Runtime, route = '/api/sessions') {
   const { id } = await json(await api.post(route, { agent: 'inspector' }), 201);
+  const root = route === '/api/sessions' ? runtime.root : join(runtime.root, 'secondary');
+  await waitForFixtureBroker(runtime.client, join(root, 'model-work', id));
   return route + '/' + id;
 }
 
@@ -855,7 +924,7 @@ test('imports Skills and AEP Workflows, loads only enabled Skill text, and binds
       assert.ok(initial.skills.some(({ name, enabledFor }: { name: string; enabledFor: string[] }) =>
         name === 'hermes-test-driven-development' && enabledFor.includes('main')));
       assert.deepEqual(initial.skills.find(({ name }: { name: string }) => name === 'hermes-computer-use').enabledFor, []);
-      const route = await session(api);
+      const route = await session(api, runtime);
       const folder = join(root, 'calibration');
       mkdirSync(folder);
       writeFileSync(join(folder, 'SKILL.md'), sample(skillName));
@@ -863,6 +932,9 @@ test('imports Skills and AEP Workflows, loads only enabled Skill text, and binds
       writeFileSync(join(folder, 'references', 'procedure.md'), 'SYNTHETIC-RESOURCE-582');
       const imported = await json(await api.post(cap + 'skills/folder', { folder }));
       assert.deepEqual(imported.skills.find(({ name }: { name: string }) => name === skillName).enabledFor, []);
+      const skillDetail = await json(await api.post(cap + 'skills/inspect', { name: skillName }));
+      assert.equal(skillDetail.instructions.startsWith('---'), false);
+      assert.match(skillDetail.instructions, /references\/procedure\.md/u);
       const zipped = zipSync({ 'sample/': new Uint8Array(), 'sample/SKILL.md': encode(sample('synthetic-zipped')) });
       assert.ok((await json(await api.bytes(cap + 'skills/zip', 'sample.zip', zipped))).skills.some(({ name }: { name: string }) => name === 'synthetic-zipped'));
       const malformed = zipSync({ 'SKILL.md': encode(sample('synthetic-invalid', 'a'.repeat(1025))) });
@@ -871,12 +943,12 @@ test('imports Skills and AEP Workflows, loads only enabled Skill text, and binds
       await turn(api, route, 'SYNTHETIC-SKILL-LOAD', 'Synthetic Skill verified');
       assert.equal(seenSkill, true);
       await json(await api.post(cap + 'skills/remove', { name: skillName }));
-      await turn(api, await session(api), 'SYNTHETIC-SKILL-REMOVED', 'Synthetic Skill unavailable');
+      await turn(api, await session(api, runtime), 'SYNTHETIC-SKILL-REMOVED', 'Synthetic Skill unavailable');
       const workflow = { metadata: { identity: { namespace: 'synthetic', name: 'inventory', version: '1.0.0' } },
         description: 'Read inventory.', parameters: [{ name: 'unit', type: 'text' }],
         steps: [{ capability: 'synthetic/inventory@1.0.0', inputs: { unit: { source: 'run', path: ['unit'] } } }] };
       assert.deepEqual(await json(await api.bytes(cap + 'workflows/import', 'inventory.json', encode(JSON.stringify(workflow)))),
-        [{ id: 'synthetic/inventory@1.0.0', description: workflow.description, parameters: workflow.parameters, steps: workflow.steps }]);
+        [{ id: 'synthetic/inventory@1.0.0', description: workflow.description, parameters: workflow.parameters, steps: workflow.steps, state: 'draft' }]);
       assert.equal((await json(await api.get(cap + 'workflows'))).length, 1);
       const packages = await json(await api.bytes(cap + 'knowledge/package-model', 'published.json', encode(JSON.stringify(snapshot))));
       assert.deepEqual(packages.map(({ id, source }: { id: string; source: string }) => [id, source]), [[vault, 'published.json']]);
@@ -886,11 +958,11 @@ test('imports Skills and AEP Workflows, loads only enabled Skill text, and binds
       assert.equal(answer.state, 'verified');
       assert.match(JSON.stringify(answer), /±0\.8 dB/);
       boundBiVault = vault;
-      await turn(api, await session(api), 'SYNTHETIC-IMPORTED-BI', 'Synthetic imported BI verified');
+      await turn(api, await session(api, runtime), 'SYNTHETIC-IMPORTED-BI', 'Synthetic imported BI verified');
       assert.deepEqual(await json(await api.post(cap + 'knowledge/remove', { id: vault, revision: snapshot.publication.revision })), []);
       assert.equal((await json(await api.post(route + '/knowledge-ask', { vault, question }))).reason, 'vault-unavailable');
       boundBiVault = undefined;
-      await turn(api, await session(api), 'SYNTHETIC-IMPORTED-BI', 'Synthetic BI unavailable');
+      await turn(api, await session(api, runtime), 'SYNTHETIC-IMPORTED-BI', 'Synthetic BI unavailable');
       const repository = join(root, 'BI published export');
       syntheticRepository(repository, { snapshot: { ...snapshot, vault: { ...snapshot.vault, id: 'synthetic-bi-repository' } } });
       const repos = await json(await api.post(cap + 'knowledge/repository', { folder: repository, allowModel: true }));
@@ -898,7 +970,7 @@ test('imports Skills and AEP Workflows, loads only enabled Skill text, and binds
       boundBiVault = repos[0].id;
       const updated = await json(await api.get('/api/agents/main'));
       await json(await api.post('/api/agents/main', { action: 'edit', knowledgeReads: [boundBiVault], revision: updated.agent.revision }));
-      await turn(api, await session(api), 'SYNTHETIC-IMPORTED-BI', 'Synthetic imported BI verified');
+      await turn(api, await session(api, runtime), 'SYNTHETIC-IMPORTED-BI', 'Synthetic imported BI verified');
     } finally { await app.close(); }
   } finally { await runtime.stop(); }
 });
@@ -974,9 +1046,9 @@ for await (const line of createInterface({ input: process.stdin })) {
     runtime = await startRuntime(root, settings, profile, definitions);
     app = await startAdapter(root, runtime, () => {});
     api = await webAPI(app.pairURL());
-    const welcome = await session(api);
+    const welcome = await session(api, runtime);
     await turn(api, welcome, 'synthetic MCP allowed', 'Synthetic MCP verified');
-    const secondary = await session(api, '/api/projects/secondary/sessions');
+    const secondary = await session(api, runtime, '/api/projects/secondary/sessions');
     await turn(api, secondary, 'synthetic MCP denied', 'Synthetic MCP unavailable');
     fingerprint = { ...initial, signer: 'CN=Synthetic Device Replacement', thumbprint: 'b'.repeat(40), sha256: 'c'.repeat(64) };
     utimesSync(executable, new Date(), new Date(Date.now() - 30_000));
