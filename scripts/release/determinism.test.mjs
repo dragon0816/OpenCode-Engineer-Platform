@@ -44,6 +44,8 @@ test('兩次建置的 ZIP 完全相同，且清單涵蓋每個發行檔案', () 
       'apps/adapter/migrations/015_workflow_runs.sql', 'workers/workflows/runner.py', 'workers/workflows/run_python.py',
       'workers/workflows/check_change.py',
       'apps/adapter/migrations/016_workflow_forms.sql', 'apps/web/src/workflow-form.js',
+      'apps/adapter/migrations/017_business_cards.sql', 'apps/adapter/default-skills/business-cards/SKILL.md',
+      'workers/workflows/card_signatures.py', 'scripts/windows/business-card-chart.ps1',
       'apps/web/src/capabilities.js', 'scripts/windows/Get-OEPMcpFingerprint.ps1', 'scripts/windows/custom-mcp-bridge.mjs',
       'scripts/windows/external-helper-job.ps1', 'scripts/windows/external-helper-native.cs',
       'workers/bi/worker.py', 'tests/oracles/requirements.txt',

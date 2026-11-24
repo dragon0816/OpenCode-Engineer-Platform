@@ -1,14 +1,20 @@
 // Guided workflow questions adapted from AEP src/channels/telegram_flow.py and src/common/workflow_run_form.py.
 // Source: dragon0816/agentic-engineering-platform@861d0c0ca0813073f3944d4aff88818980beff2a
-import type { ChannelLocale, Destination } from '../channels/transport.ts';
+import type { ChannelLocale, ChannelReply, Destination } from '../channels/transport.ts';
 import { checkpointHash } from '../runs/workflow-checkpoint.ts';
 import { parameterMatches, workflowId, type Parameter } from '../runs/workflow-definition.ts';
 import type { WorkflowRun } from '../runs/workflow-store.ts';
 import type { WorkflowService } from '../runs/workflow-service.ts';
 import type { WebStore } from '../runs/web-store.ts';
+import { HttpError } from '../http/errors.ts';
+import { cardTargets } from '../runs/business-card-workflows.ts';
+import { workflowUploadLimit } from '../runs/workflow-uploads.ts';
+import { extname } from 'node:path';
 
 type Flow = { workflow: string; fields: Parameter[]; values: Record<string, unknown>; phase: 'questions' | 'running';
-  run?: string; prompt?: string; lastUpdate: number; reply?: string };
+  run?: string; prompt?: string; title?: string; review?: string; lastUpdate: number; reply?: ChannelReply;
+  choices?: string[]; uploadDone?: string[]; uploadNames?: Record<string, string[]> };
+type Attachment = { name: string; size?: number; read: (limit: number) => Promise<Uint8Array> };
 
 function inputValue(field: Parameter, text: string) {
   if (['text_list', 'emails'].includes(field.kind) || field.multiple) return text.split(/[\n,，、]+/).map(item => item.trim()).filter(Boolean);
@@ -46,32 +52,64 @@ export class TelegramWorkflowFlow {
     return /^\/run(?:\s|$)/i.test(text.trim()) || this.ledger.workflowStore().channelForm(keyFor(owner)) !== undefined;
   }
 
-  async handle(owner: Destination, update: number, raw: string, signal: AbortSignal) {
+  async handle(owner: Destination, update: number, raw: string, signal: AbortSignal, callback?: string, attachment?: Attachment) {
     const key = keyFor(owner);
     const store = this.ledger.workflowStore();
     const existing = store.channelForm(key) as Flow | undefined;
     if (existing?.lastUpdate === update && existing.reply) return existing.reply;
     const locale: ChannelLocale = this.ledger.channelLocale(owner.agentId);
     const say = (en: string, zh: string) => locale === 'en' ? en : zh;
-    const text = raw.trim();
+    let text = raw.trim();
     const permitted = (workflow: string) => this.active(owner) && this.ledger.agentModelSource(owner.agentId) === 'gateway' &&
       store.grants(owner.agentId).includes(workflow);
     const unavailable = say('This Workflow is unavailable for this conversation.', '這個對話無法使用此工作流程。');
     const failed = say('The Workflow could not continue. Use /run to start a new form.', '工作流程無法繼續。請使用 /run 開新表單。');
-    const save = (flow: Flow, reply?: string) => {
-      store.saveChannelForm(key, { ...flow, lastUpdate: update, reply });
-      return reply;
+    const label = (text: string) => {
+      const parts = text.split(' / ');
+      return parts.length === 2 ? say(parts[1], parts[0]) : text;
     };
-    const nextField = (flow: Flow) => flow.fields.find(field => !Object.hasOwn(flow.values, field.name) && field.default == null && field.required);
-    const question = (flow: Flow) => {
-      const field = nextField(flow);
-      if (!field) {
-        const values = Object.entries(flow.values).map(([name, value]) => `${name} = ${JSON.stringify(value)}`).join('\n');
-        return [values, say('Send /run confirm to continue or /run cancel.', '傳送 /run confirm 繼續，或 /run cancel 取消。')].filter(Boolean).join('\n');
+    if (callback) {
+      const match = /^oepwf:(\d{1,16}):(\d{1,2})$/.exec(callback);
+      const selected = match && existing?.lastUpdate === Number(match[1]) && existing.choices?.[Number(match[2])];
+      if (!selected) return say('That button has expired. Use the latest prompt.', '此按鈕已失效。請使用最新提示。');
+      text = selected;
+    }
+    const nextField = (flow: Flow) => flow.fields.find(field => field.kind === 'upload' && field.multiple
+      ? !flow.uploadDone?.includes(field.name)
+      : !Object.hasOwn(flow.values, field.name) && field.default == null && field.required);
+    const save = (flow: Flow, respond = true, notice?: string) => {
+      if (!respond) {
+        store.saveChannelForm(key, { ...flow, lastUpdate: update, reply: undefined, choices: undefined });
+        return;
       }
-      const hints = field.kind === 'boolean' ? [field.trueLabel ?? say('yes', '是'), field.falseLabel ?? say('no', '否')]
-        : field.choices.map(choice => choice.value);
-      return [field.label, field.help, hints.join(' · ')].filter(Boolean).join('\n');
+      const field = nextField(flow);
+      const keys: { value: string; label: string }[] = [];
+      let question: string;
+      if (!field) {
+        const values = Object.entries(flow.values).map(([name, value]) =>
+          `${name} = ${flow.uploadNames?.[name]?.join(', ') ?? JSON.stringify(value)}`).join('\n');
+        keys.push({ value: '/run confirm', label: say('Confirm', '確認') });
+        question = [values, say('Send /run confirm to continue or /run cancel.', '傳送 /run confirm 繼續，或 /run cancel 取消。')].filter(Boolean).join('\n');
+      } else {
+        const hints = field.kind === 'boolean' ? [field.trueLabel ?? say('yes', '是'), field.falseLabel ?? say('no', '否')]
+          : field.choices.slice(0, 24).map(choice => choice.value);
+        if (field.kind === 'boolean') keys.push({ value: 'yes', label: label(hints[0]) }, { value: 'no', label: label(hints[1]) });
+        if (field.kind === 'select' && !field.multiple) keys.push(...field.choices.slice(0, 24));
+        if (field.kind === 'upload' && field.multiple && (!field.required || flow.values[field.name])) {
+          keys.push({ value: '/run done', label: say('Done uploading', '完成上傳') });
+        }
+        question = [label(field.label), field.help && label(field.help),
+          field.kind === 'upload' ? say('Send an attachment.', '請傳送附件。') : hints.map(label).join(' · ')]
+          .filter(Boolean).join('\n');
+      }
+      keys.push({ value: '/run cancel', label: say('Cancel', '取消') });
+      const buttons = keys.map((choice, index) => ({
+        text: label(choice.label).slice(0, 64), callbackData: `oepwf:${update}:${index}`,
+      }));
+      const rows = Array.from({ length: Math.ceil(buttons.length / 2) }, (_, index) => buttons.slice(index * 2, index * 2 + 2));
+      const reply = { text: [notice, flow.title && label(flow.title), question].filter(Boolean).join('\n'), buttons: rows };
+      store.saveChannelForm(key, { ...flow, lastUpdate: update, reply, choices: keys.map(choice => choice.value) });
+      return reply;
     };
     if (text === '/run cancel') {
       if (existing?.run && permitted(existing.workflow)) this.workflows.cancel(existing.run);
@@ -86,26 +124,49 @@ export class TelegramWorkflowFlow {
       if (form.missingSettings.length) return say('Set the required values in Capabilities first.', '請先在能力頁儲存必要設定。');
       const fields = fieldsForTelegram(form.fields);
       if (form.fields.some(field => field.scope === 'runtime' && field.required && field.default == null &&
-          (!field.channels.includes('telegram') || ['file', 'folder', 'upload'].includes(field.kind) || ['repository', 'workspace'].includes(field.name)))) {
+          (!field.channels.includes('telegram') || ['file', 'folder'].includes(field.kind) || ['repository', 'workspace'].includes(field.name)))) {
         return say('Choose the required files or fields in Capabilities.', '請在能力頁選擇必要檔案或欄位。');
       }
       const values = Object.fromEntries(fields.filter(field => field.default != null).map(field => [field.name, field.default]));
       const flow: Flow = { workflow: requested, fields, values, phase: 'questions', lastUpdate: update };
-      return save(flow, question(flow));
+      return save(flow);
     }
     if (!existing) return say('Use /run namespace/name@version to open an enabled Workflow.', '使用 /run namespace/name@version 開啟已啟用的工作流程。');
     if (!permitted(existing.workflow)) { store.saveChannelForm(key); return unavailable; }
     if (existing.phase === 'running') return failed;
     const field = nextField(existing);
     if (field) {
+      if (field.kind === 'upload') {
+        if (field.multiple && text === '/run done' && (!field.required || existing.values[field.name])) {
+          existing.uploadDone = [...(existing.uploadDone ?? []), field.name];
+          return save(existing);
+        }
+        const suffix = extname(attachment?.name ?? '').toLowerCase();
+        const limit = ['.eml', '.msg'].includes(suffix) ? 1024 * 1024 : workflowUploadLimit;
+        const previous = existing.values[field.name];
+        const nameList = existing.uploadNames?.[field.name] ?? [];
+        if (!attachment || (attachment.size ?? 0) > limit || field.accept?.length && !field.accept.includes(suffix) || nameList.length >= 20) {
+          return save(existing);
+        }
+        try {
+          const bytes = await attachment.read(limit);
+          signal.throwIfAborted();
+          const file = this.workflows.uploads.add(attachment.name, bytes, key);
+          existing.values[field.name] = field.multiple ? [...(Array.isArray(previous) ? previous : []), file.id] : file.id;
+          existing.uploadNames = { ...existing.uploadNames, [field.name]: [...nameList, file.name] };
+        } catch {
+          return save(existing, true, say('The attachment could not be read. Try again.', '無法讀取附件，請再試一次。'));
+        }
+        return save(existing);
+      }
       const value = inputValue(field, text);
-      if (!text || !parameterMatches(field, value)) return save(existing, question(existing));
+      if (!text || !parameterMatches(field, value)) return save(existing);
       existing.values[field.name] = value;
-      return save(existing, question(existing));
+      return save(existing);
     }
-    if (text !== '/run confirm') return save(existing, question(existing));
+    if (text !== '/run confirm') return save(existing);
     const workflow = this.workflows.get(existing.workflow);
-    save({ ...existing, phase: 'running' });
+    save({ ...existing, phase: 'running' }, false);
     let run: WorkflowRun;
     try {
       const current = () => permitted(existing.workflow);
@@ -115,9 +176,12 @@ export class TelegramWorkflowFlow {
           assistant: owner.agentId, model: this.ledger.agents().find(agent => agent.id === owner.agentId)?.defaultModel ?? this.model(),
           gateway: true, channel: key, signal, current,
         }, 'owner');
-      save({ ...existing, phase: 'running', run: job.id });
+      save({ ...existing, phase: 'running', run: job.id }, false);
       run = await job.done;
-    } catch {
+    } catch (error) {
+      if (error instanceof HttpError && error.detail.code === 'business-card-review-pending') {
+        return save(existing, true, say('The card proposal is still pending in Review.', '名片提案仍待審核。'));
+      }
       store.saveChannelForm(key);
       return failed;
     }
@@ -129,10 +193,19 @@ export class TelegramWorkflowFlow {
         return failed;
       }
       const values = Object.fromEntries(fields.filter(field => field.default != null).map(field => [field.name, field.default]));
-      const flow: Flow = { workflow: existing.workflow, fields, values, phase: 'questions', run: run.id, prompt: run.checkpoint.id, lastUpdate: update };
-      return save(flow, run.checkpoint.title + '\n' + question(flow));
+      const flow: Flow = { workflow: existing.workflow, fields, values, phase: 'questions', run: run.id,
+        prompt: run.checkpoint.id, title: run.checkpoint.title, review: run.checkpoint.proposal, lastUpdate: update };
+      return save(flow);
     }
     store.saveChannelForm(key);
-    return run.status === 'succeeded' ? say('Workflow completed.', '工作流程已完成。') : failed;
+    if (run.status !== 'succeeded') return failed;
+    const complete = say('Workflow completed.', '工作流程已完成。');
+    if (run.workflow_id === cardTargets.harvest && run.outputs) {
+      return `${complete}\n${run.id}\n${JSON.stringify(run.outputs).slice(0, 3000)}`;
+    }
+    if ([cardTargets.find, cardTargets.list, cardTargets.history, cardTargets.proposals].some(id => id === run.workflow_id) && run.outputs) {
+      return complete + '\n' + JSON.stringify(run.outputs).slice(0, 3000);
+    }
+    return complete;
   }
 }

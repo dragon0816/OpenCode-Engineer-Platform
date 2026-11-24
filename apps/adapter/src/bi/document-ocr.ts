@@ -27,8 +27,10 @@ type OcrPage = { status: 'local' | 'model' | 'failed'; warning?: string; ocr?: O
   text?: string; lines?: OcrLine[]; width?: number; height?: number };
 export type DocumentOcr = (input: Record<string, unknown>, signal: AbortSignal) => Promise<OcrPage>;
 
-export function documentOcr(options: OcrOptions, vision: Vision, preferred?: string): DocumentOcr {
-  const alias = options.mode === 'local' ? undefined : vision.select(preferred);
+export const workflowImageMode = (allowVision: boolean): OcrOptions => ({ language: 'auto', mode: allowVision ? 'auto' : 'local' });
+
+export function documentOcr(options: OcrOptions, vision: Vision | undefined, preferred?: string): DocumentOcr {
+  const alias = options.mode === 'local' ? undefined : vision?.select(preferred);
   let lastPage = 0;
   let requests = 0;
   let visionBlocked: 'vision-unsupported' | 'vision-unavailable' | undefined;
@@ -49,7 +51,7 @@ export function documentOcr(options: OcrOptions, vision: Vision, preferred?: str
       : { status: 'failed' };
     const localWarning = local.warning ?? (local.sufficient ? undefined : 'local-low-text');
     if (options.mode === 'local' || (options.mode === 'auto' && local.sufficient)) return { ...localPage, warning: localWarning };
-    if (!alias) return { ...localPage, warning: 'vision-no-model' };
+    if (!alias || !vision) return { ...localPage, warning: 'vision-no-model' };
     if (visionBlocked) return { ...localPage, warning: visionBlocked };
     if (requests >= 8) return { ...localPage, warning: 'vision-budget' };
     requests++;

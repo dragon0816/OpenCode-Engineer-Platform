@@ -7,7 +7,7 @@ import type { Intake, Message, TelegramInbox } from './inbox.ts';
 import type { TelegramApi } from './poller.ts';
 import { legacyBinding, topicKey } from './channel-migration.ts';
 import { channelText, intakeStatus } from '../channels/catalog.ts';
-import type { ChannelLocale, Destination } from '../channels/transport.ts';
+import type { ChannelLocale, ChannelReply, Destination } from '../channels/transport.ts';
 import { BiService, biProposalServices } from '../bi/service.ts';
 import { HttpError } from '../http/errors.ts';
 import type { TelegramWorkflowFlow } from './workflow-flow.ts';
@@ -44,12 +44,19 @@ export class TelegramRouter {
     this.bi = new BiService(inbox, biProposalServices(runtime.knowledge, biModel));
   }
 
+  handle(row: Intake, signal: AbortSignal): Promise<string | undefined>;
+  handle(row: Intake, signal: AbortSignal, lease: Lease): Promise<ChannelReply | undefined>;
   async handle(row: Intake, signal: AbortSignal, lease?: Lease) {
     const message = JSON.parse(row.payload) as Message;
     const origin = row.destination ?? { ...legacyBinding(row.bot), conversationKey: topicKey(row.topic) };
-    if (row.bot === 'main' && this.workflows?.wants(origin, message.text ?? '')) {
+    if (row.bot === 'main' && this.workflows && (message.callback || this.workflows.wants(origin, message.text ?? ''))) {
       lease?.start();
-      return this.workflows.handle(origin, row.id, message.text ?? '', signal);
+      const api = this.fileApi(origin.accountId);
+      const file = message.document ?? message.photo?.at(-1);
+      const attachment = file && api && { name: message.document?.file_name ?? 'photo.jpg', size: file.file_size,
+        read: (limit: number) => api.file(file.file_id, limit, signal) };
+      const reply = await this.workflows.handle(origin, row.id, message.text ?? '', signal, message.callback, attachment);
+      return lease || typeof reply === 'string' ? reply : reply?.text;
     }
     if (this.externalSource(origin.agentId)) {
       const file = message.document ?? message.photo?.at(-1);

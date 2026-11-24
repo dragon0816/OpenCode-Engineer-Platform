@@ -10,7 +10,9 @@ export type InboundEnvelope = {
   lane: Lane;
 } & ({ payload: object; reasonCode?: never } | { reasonCode: string; payload?: never });
 
-export type OutboundMessage = Destination & { effectKey: string; locale: ChannelLocale; text: string };
+export type InlineButton = { text: string; callbackData: string };
+export type ChannelReply = string | { text: string; buttons: InlineButton[][] };
+export type OutboundMessage = Destination & { effectKey: string; locale: ChannelLocale; text: string; buttons?: InlineButton[][] };
 export type Delivery =
   | { state: 'sent'; receipt?: string }
   | { state: 'pending'; retryAt: number }

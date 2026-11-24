@@ -1,7 +1,7 @@
 import type { Bot, Intake, Lane, TelegramInbox, Update } from './inbox.ts';
 import { telegramBatch } from './inbox.ts';
 import { legacyBinding } from './channel-migration.ts';
-import type { Binding, ChannelLocale, ChannelTransport, Delivery, OutboundMessage } from '../channels/transport.ts';
+import type { Binding, ChannelLocale, ChannelReply, ChannelTransport, Delivery, OutboundMessage } from '../channels/transport.ts';
 import { channelText } from '../channels/catalog.ts';
 
 export const workDeadline = 120_000;
@@ -108,10 +108,17 @@ export class TelegramTransport implements ChannelTransport {
 
   async receive(checkpoint: string, signal: AbortSignal, clock: () => number) {
     const updates = await this.api.call<Update[]>('getUpdates', {
-      offset: Number(checkpoint || 0), timeout: pollSeconds, allowed_updates: ['message'],
+      offset: Number(checkpoint || 0), timeout: pollSeconds, allowed_updates: ['message', 'callback_query'],
     }, signal);
     signal.throwIfAborted();
-    return telegramBatch(this.bot, this.owner, updates, checkpoint, clock(), this.legacy);
+    const batch = telegramBatch(this.bot, this.owner, updates, checkpoint, clock(), this.legacy);
+    const authorized = new Set(batch.events.filter(event => event.payload && 'callback' in event.payload).map(event => event.eventKey));
+    const callbacks = updates.filter(update => authorized.has(String(update.update_id))).flatMap(update => {
+      const id = update.callback_query?.id;
+      return typeof id === 'string' && /^[\w-]{1,128}$/.test(id) ? [id] : [];
+    });
+    await Promise.allSettled(callbacks.map(callback_query_id => this.api.call('answerCallbackQuery', { callback_query_id }, signal)));
+    return batch;
   }
 
   fetchAttachment(reference: string, limit: number, signal: AbortSignal) {
@@ -129,6 +136,8 @@ export class TelegramTransport implements ChannelTransport {
     try {
       const result = await this.api.call<{ message_id?: number }>('sendMessage', {
         chat_id: this.owner, text: message.text.slice(0, 4000), ...(topic ? { message_thread_id: topic } : {}),
+        ...(message.buttons?.length && { reply_markup: { inline_keyboard: message.buttons.map(row =>
+          row.map(button => ({ text: button.text, callback_data: button.callbackData }))) } }),
       }, signal);
       return { state: 'sent', receipt: Number.isSafeInteger(result?.message_id) ? String(result.message_id) : undefined };
     } catch (error) {
@@ -155,14 +164,14 @@ export class TelegramPoller {
   private polling = false;
   private sending = false;
   private readonly lanes = new Set<Lane>();
-  private readonly handlers = new Set<Promise<string | undefined>>();
+  private readonly handlers = new Set<Promise<ChannelReply | undefined>>();
   pollConflict = false;
   credentialRejected = false;
 
   readonly bot: Bot;
   private readonly transport: ChannelTransport;
   private readonly inbox: TelegramInbox;
-  private readonly handle?: (row: Intake, signal: AbortSignal) => Promise<string | undefined>;
+  private readonly handle?: (row: Intake, signal: AbortSignal) => Promise<ChannelReply | undefined>;
   private readonly locale: () => ChannelLocale;
   private readonly account?: PollBinding;
 
@@ -217,7 +226,7 @@ export class TelegramPoller {
       this.inbox.attempt(row, now, Math.min(deadline, now + retryInterval));
       const budget = AbortSignal.timeout(deadline - now);
       const attemptSignal = AbortSignal.any([signal, budget]);
-      let result: string | undefined;
+      let result: ChannelReply | undefined;
       let release!: () => void;
       const interrupted = new Promise<undefined>((resolve) => { release = () => resolve(undefined); });
       attemptSignal.addEventListener('abort', release, { once: true });

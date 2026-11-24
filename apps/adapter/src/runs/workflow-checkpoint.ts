@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import type { Parameter } from './workflow-definition.ts';
 
 export type WorkflowLimits = { timeoutMs: number; steps: number; models: number; bytes: number };
-export type WorkflowPrompt = { id: string; step: number; title: string; fields: Parameter[] };
+export type WorkflowPrompt = { id: string; step: number; title: string; fields: Parameter[]; proposal?: string };
 export type WorkflowContinuation = {
   version: 1; prompt: WorkflowPrompt; manifest: string; arguments: Record<string, unknown>;
   results: [number, unknown][]; limits: WorkflowLimits; models: number; bytes: number;

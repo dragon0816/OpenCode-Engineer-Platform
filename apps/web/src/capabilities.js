@@ -155,6 +155,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
     };
     const modeLabels = { preview: message('capabilities.workflow-mode-preview'), run: message('capabilities.workflow-mode-run') };
     const effectLabels = { read: message('capabilities.workflow-effect-read'), write: message('capabilities.workflow-effect-write'),
+      stage: message('capabilities.workflow-effect-stage'),
       model: message('capabilities.workflow-effect-model') };
     const labeled = (labelText, control) => {
       const label = element('label');
@@ -225,6 +226,13 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
       put(selected.id);
       setText(status, message('capabilities.workflow-workspace-selected', { name: selected.name }));
     });
+    const uploadFiles = async (files) => {
+      try {
+        return await Promise.all(files.map(async file => request('/api/capabilities/workflows/upload', {
+          file: { name: file.name, type: 'application/octet-stream', content: await file.arrayBuffer() }, signal,
+        })));
+      } catch (error) { if (!signal.aborted) setText(status, errorText(error)); }
+    };
     const saveSettings = action(message('capabilities.workflow-save-settings'), () => void work(async () => {
       const values = readSettings();
       await send('settings', { values });
@@ -284,10 +292,10 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
       const fields = state.fields ?? [];
       const runtimeFields = fields.filter(field => field.scope === 'runtime' && field.channels.includes('web'));
       const staticFields = fields.filter(field => field.scope === 'static');
-      readParameters = renderWorkflowFields(input, runtimeFields, readParameters(), chooseWorkspace);
+      readParameters = renderWorkflowFields(input, runtimeFields, readParameters(), chooseWorkspace, uploadFiles);
       input.prepend(element('legend', message('capabilities.workflow-input')));
       input.hidden = runtimeFields.length === 0;
-      readSettings = renderWorkflowFields(settings, staticFields, state.settings, chooseWorkspace);
+      readSettings = renderWorkflowFields(settings, staticFields, state.settings, chooseWorkspace, uploadFiles);
       settings.prepend(element('legend', message('capabilities.workflow-settings')));
       settings.append(saveSettings);
       settings.hidden = staticFields.length === 0;
@@ -339,8 +347,8 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
           activeRun = job;
           checkpoint.hidden = job.status !== 'awaiting-input';
           if (job.checkpoint) {
-            const { fields, title, id: prompt } = job.checkpoint;
-            const readAnswer = renderWorkflowFields(checkpoint, fields, {}, chooseWorkspace);
+            const { fields, title, proposal, id: prompt } = job.checkpoint;
+            const readAnswer = renderWorkflowFields(checkpoint, fields, {}, chooseWorkspace, uploadFiles);
             const headline = element('legend', title);
             headline.setAttribute('data-ui-content', '');
             const resume = action(message('capabilities.workflow-resume'), () => void work(async () => {
@@ -351,6 +359,10 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
             }));
             resume.dataset.workflowAction = 'resume';
             checkpoint.prepend(headline);
+            if (proposal && job.mode === 'run') {
+              const openReview = action(message('capabilities.workflow-open-review'), () => document.getElementById('open-review').click());
+              checkpoint.append(openReview);
+            }
             checkpoint.append(resume);
           }
           result.dataset.workflowResult = job.status;
@@ -524,6 +536,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
   upload('install-skill', 'skill-file', (file) => mutate('skills', 'zip', { bytes: file, pluginFile: file.name }));
   upload('import-workflow', 'workflow-file', (file) => mutate('workflows', 'import', { bytes: file, pluginFile: file.name }));
   find('import-aep-engineering').addEventListener('click', () => void mutate('workflows', 'import-aep-engineering', { data: {} }));
+  find('import-aep-cards').addEventListener('click', () => void mutate('workflows', 'import-aep-cards', { data: {} }));
   find('create-workflow-sop').addEventListener('click', event => createFromSop(event.currentTarget));
   upload('import-published-knowledge', 'published-knowledge-file', (file) => mutate('knowledge',
     find('published-knowledge-consent').checked ? 'package-model' : 'package', { bytes: file, pluginFile: file.name }));

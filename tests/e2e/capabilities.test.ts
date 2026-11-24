@@ -10,6 +10,7 @@ import { zipSync } from 'fflate';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { biQueryTool, knowledgeTool, readFileTool, statusTool, workflowTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { targets } from '../../apps/adapter/src/runs/workflow-definition.ts';
+import { cardTargets } from '../../apps/adapter/src/runs/business-card-workflows.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { customMcpName } from '../../apps/adapter/src/runs/custom-mcp.ts';
 import { readMcpFingerprint } from '../../apps/adapter/src/runs/mcp-trust.ts';
@@ -45,6 +46,75 @@ const checkedGateway = (run: typeof fetch): typeof fetch => async (target, init)
     throw error;
   }
 };
+
+const syntheticCard = (path: string) => execFileSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive',
+  '-File', 'tests/fixtures/workflows/card-photo.ps1', path], { windowsHide: true });
+
+test('business cards use uploaded photos and mail, require Review, and export approved contacts', { timeout: 180_000 }, async () => {
+  const root = mkdtempSync(join(dataDirectory(), 'business-cards-'));
+  const profile = join(root, 'profile');
+  mkdirSync(profile);
+  const photo = join(root, 'card.png');
+  syntheticCard(photo);
+  const runtime = await startRuntime(root, { ...common, key: randomUUID(),
+    fetch: checkedGateway(async () => assert.fail('Business card workflow should use local OCR')) }, profile);
+  try {
+    const app = await startAdapter(root, runtime, () => {});
+    try {
+      const api = await webAPI(app.pairURL());
+      const base = '/api/capabilities/workflows/';
+      const review = '/api/business-cards/reviews';
+      const id = cardTargets.addCard;
+      const post = async (route: string, data: Record<string, unknown> = {}, status = 200) => json(await api.post(base + route, { id, ...data }), status);
+      const wait = (run: string) => until(async () => {
+        const current = await post('status', { run });
+        return current.status === 'running' ? undefined : current;
+      }, 35_000);
+      const imported = await post('import-aep-cards');
+      assert.equal(imported.filter((item: { id: string }) => item.id.startsWith('business-cards/')).length, Object.keys(cardTargets).length);
+      assert.equal((await json(await api.get('/api/capabilities/skills'))).skills.some((skill: { name: string }) => skill.name === 'business-cards'), true);
+      const input = await json(await api.bytes(base + 'upload', 'card.png', readFileSync(photo)));
+      const parameters = { photo: input.id };
+      const trial = await post('preview', { parameters });
+      const proposed = await wait(trial.id);
+      assert.equal(proposed.status, 'awaiting-input', JSON.stringify(proposed));
+      assert.deepEqual((await json(await api.get(review))).reviews, []);
+      await post('resume', { run: trial.id, prompt: proposed.checkpoint.id, parameters: { reviewed: true } });
+      assert.equal((await wait(trial.id)).status, 'succeeded');
+      await post('approve', { preview: trial.id });
+      const real = await post('run', { parameters });
+      const waiting = await wait(real.id);
+      assert.equal(waiting.status, 'awaiting-input');
+      const [proposal] = (await json(await api.get(review))).reviews;
+      assert.equal(proposal.id, waiting.checkpoint.proposal);
+      assert.equal(proposal.status, 'pending');
+      assert.equal(proposal.changes[0].after.email, 'mira@example.org');
+      const answers = { run: real.id, prompt: waiting.checkpoint.id, parameters: { reviewed: true } };
+      assert.equal((await post('resume', answers, 409)).errorDetail.code, 'business-card-review-pending');
+      const read = (id: string, parameters = {}) => post('preview', { id, parameters }).then(job => wait(job.id));
+      assert.deepEqual((await read(cardTargets.find, { query: 'mira' })).outputs.people, []);
+      await json(await api.post(review, { action: 'approve', id: proposal.id }));
+      await post('resume', answers);
+      assert.equal((await wait(real.id)).status, 'succeeded');
+      const [person] = (await read(cardTargets.find, { query: 'mira' })).outputs.people;
+      assert.equal(person.email, 'mira@example.org');
+      const form = await post('inspect', { id: cardTargets.edit });
+      assert.ok(form.fields.find((field: { name: string }) => field.name === 'person').choices.some((choice: { value: string }) => choice.value === person.id));
+
+      const eml = ['From: Taylor Synthetic <taylor@example.org>', 'To: inbox@example.org', 'Subject: Synthetic message',
+        'MIME-Version: 1.0', 'Content-Type: text/plain; charset=utf-8', '', 'Synthetic message body.', '',
+        'Best regards,', 'Taylor Synthetic', 'Title: Test Engineer', 'Company: Sample Workshop', 'taylor@example.org',
+        '> quoted person', 'quoted@example.org'].join('\r\n');
+      const mail = await json(await api.bytes(base + 'upload', 'signature.eml', Buffer.from(eml)));
+      const harvest = await read(cardTargets.harvest, { messages: [mail.id] });
+      assert.equal(harvest.status, 'succeeded', JSON.stringify(harvest));
+      assert.deepEqual(harvest.outputs.candidates.map((item: { email: string }) => item.email), ['taylor@example.org']);
+      const chart = await read(cardTargets.chart, { format: 'both' });
+      assert.equal(chart.status, 'succeeded', JSON.stringify(chart));
+      assert.deepEqual(chart.outputs.formats, ['org-chart.html', 'org-chart.png']);
+    } finally { await app.close(); }
+  } finally { await runtime.stop(); }
+});
 
 test('Telegram guides the owner through a typed Workflow form and resumes the mid-run checkpoint', { timeout: 140_000 }, async () => {
   const root = mkdtempSync(join(dataDirectory(), 'telegram-workflow-'));

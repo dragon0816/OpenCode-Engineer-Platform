@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { extname, join } from 'node:path';
 import { atRepo } from '../../../launcher/src/paths.ts';
 import type { Runtime } from '../../../launcher/src/runtime.ts';
 import { HttpError } from '../http/errors.ts';
@@ -11,7 +11,7 @@ import type { WebStore } from './web-store.ts';
 import { checkDirectory, openWorkspaceFile, scopedPath } from './workspace.ts';
 import { bindWorkflowParameters, boundedWorkflowValue, checkpointForm, checkWorkflow, plannedWrite, selectWorkflowValue, targets,
   validateWorkflowCall, validateWorkflowSettings, workflowDigest, workflowFields, workflowId,
-  workflowValueLimit, type Workflow } from './workflow-definition.ts';
+  workflowValueLimit, type Parameter, type Workflow } from './workflow-definition.ts';
 import type { WorkflowLog, WorkflowRun } from './workflow-store.ts';
 import { runWorkflowPython, workflowPythonFiles } from './workflow-python.ts';
 import { stageCodingChange, type CodingRequest } from './workflow-coding.ts';
@@ -21,6 +21,11 @@ import type { LocalReference } from './reference-ledger.ts';
 import { uuid } from './attachments.ts';
 import type { WorkflowContinuation } from './workflow-checkpoint.ts';
 import { objectRecord } from '../opencode/tool-transport.ts';
+import { cardFields, cardInputError } from './business-card-store.ts';
+import { cardOperations, cardTargets, cardWrites } from './business-card-workflows.ts';
+import { businessCardChart } from './business-card-chart.ts';
+import { harvestCardSignatures, readCardPhoto, readContact, type SelectedFile } from './business-card-read.ts';
+import { WorkflowUploads, workflowUploadLimit } from './workflow-uploads.ts';
 
 type Args = Record<string, unknown>;
 type Context = { assistant: string; model: string; signal?: AbortSignal; current?: () => boolean;
@@ -29,6 +34,7 @@ type Context = { assistant: string; model: string; signal?: AbortSignal; current
   workspace?: (id: string) => ReadonlyMap<string, Uint8Array>; gateway?: boolean; channel?: string; inTurn?: boolean };
 const standard = { timeoutMs: 90_000, steps: 32, models: 3, bytes: workflowValueLimit };
 const limitKeys = Object.keys(standard) as (keyof typeof standard)[];
+const workflowFileLimit = 2 * 1024 * 1024;
 const unavailable = () => new HttpError(404, 'workflow-unavailable');
 
 function budgets(input: unknown) {
@@ -59,11 +65,14 @@ export class WorkflowService {
   private readonly runtime: Pick<Runtime, 'redact' | 'knowledge'>;
   private readonly references?: LocalReferences;
   private readonly folders = new Map<string, LocalReference>();
+  private readonly cards;
+  readonly uploads = new WorkflowUploads();
   private closed = false;
 
   constructor(store: WebStore, root: string, workerRoot: string, runtime: WorkflowService['runtime'], picker?: ReferencePicker) {
     this.library = store.capabilityLibrary();
     this.store = store.workflowStore();
+    this.cards = store.businessCards();
     this.runtime = runtime;
     this.root = join(root, 'workflow-output');
     this.workerRoot = workerRoot;
@@ -96,6 +105,73 @@ export class WorkflowService {
     return readFileResult(file.name, data, result.files[0].identity.sha256, file.mime.startsWith('text/') || file.mime === 'application/json');
   }
 
+  private selectedFiles(id: unknown, directory: boolean, maxBytes: number, maxFileBytes: number, maxFiles: number): SelectedFile[] {
+    const grant = typeof id === 'string' ? this.folders.get(id) : undefined;
+    if (!this.references || !grant || grant.directory !== directory || Date.now() - grant.createdAt > 15 * 60_000) throw unavailable();
+    const selection = this.references.externalSelection(grant, maxBytes, maxFileBytes, maxFiles);
+    if (!('files' in selection)) throw unavailable();
+    return selection.files.map(file => ({ name: directory ? file.path : grant.name, bytes: Buffer.from(file.data, 'base64') }));
+  }
+
+  private bindUploads(fields: Parameter[], values: Args, channel?: string) {
+    for (const field of fields.filter(candidate => candidate.kind === 'upload')) {
+      const value = values[field.name];
+      if (value === undefined) continue;
+      for (const id of Array.isArray(value) ? value : [value]) {
+        const file = this.uploads.get(id, channel);
+        if (field.accept.length && !field.accept.includes(extname(file.name).toLowerCase())) throw cardInputError();
+      }
+    }
+  }
+
+  private resolvedFields(fields: Parameter[], _values: Args = {}) {
+    return fields.map(field => {
+      if (field.choicesSource !== 'fn:business-cards.people') return field;
+      const choices = this.cards.people({}, 100).map(person => ({
+        value: person.id, label: [person.name || person.romanised_name || person.email, person.company].filter(Boolean).join(' · '),
+      }));
+      return { ...field, choices };
+    });
+  }
+
+  private async stageCard(target: string, input: Args, runKey: string, mode: WorkflowRun['mode'], context: Context, signal: AbortSignal) {
+    const operation = target.split('/')[1].split('@')[0];
+    let request = input;
+    switch (target) {
+      case cardTargets.addCard: {
+        const file = this.uploads.get(input.photo, context.channel);
+        const card = await readCardPhoto(file, this.runtime.knowledge, context.model, input.allow_vision === true && context.gateway === true, signal);
+        request = { candidates: [card] };
+        break;
+      }
+      case cardTargets.addSignature:
+        if (typeof input.signature !== 'string' || input.signature.length > 8192) throw cardInputError();
+        request = { candidates: [readContact(input.signature)] };
+        break;
+      case cardTargets.store: {
+        const harvest = typeof input.harvest === 'string' ? this.store.run(input.harvest) : undefined;
+        if (harvest?.workflow_id !== cardTargets.harvest || harvest.status !== 'succeeded' || harvest.assistant !== context.assistant ||
+            !Array.isArray(input.selection) || !input.selection.length) throw cardInputError();
+        const items = objectRecord(harvest.outputs)?.candidates;
+        if (!Array.isArray(items)) throw cardInputError();
+        const selected = new Set(input.selection);
+        const candidates = selected.has('all') && selected.size === 1 ? items : items.filter(item => selected.has(item.candidate_id));
+        if (!(selected.has('all') && selected.size === 1) && candidates.length !== selected.size) throw cardInputError();
+        request = { candidates };
+        break;
+      }
+      case cardTargets.edit:
+        request = { person: input.person, fields: Object.fromEntries(cardFields.flatMap(field => {
+          if (Array.isArray(input.clear) && input.clear.includes(field)) return [[field, '']];
+          return input[field] === undefined ? [] : [[field, input[field]]];
+        })) };
+        break;
+    }
+    signal.throwIfAborted();
+    if (context.current?.() === false) throw unavailable();
+    return this.cards.stage(runKey, operation, request, mode === 'preview');
+  }
+
   get(id: unknown) {
     const workflow = workflowId(id) && this.library.workflow(id);
     if (!workflow) throw unavailable();
@@ -105,7 +181,7 @@ export class WorkflowService {
   inspect(id: unknown) {
     const workflow = this.get(id);
     let fields: ReturnType<typeof workflowFields> = [];
-    try { fields = workflowFields(workflow); } catch { /* Keep incompatible imports editable. */ }
+    try { fields = this.resolvedFields(workflowFields(workflow)); } catch { /* Keep incompatible imports editable. */ }
     const saved = this.store.settings(workflow.id);
     const settings = Object.fromEntries(Object.entries(saved).filter(([name]) =>
       fields.some(field => field.scope === 'static' && field.name === name)));
@@ -156,7 +232,7 @@ export class WorkflowService {
       run.log.flatMap(item => item.files ?? []).find(file => file.name === name);
     if (!receipt) throw unavailable();
     try {
-      const { data, identity } = openWorkspaceFile(scopedPath(this.root, id), name, fileWriteLimit, undefined, true);
+      const { data, identity } = openWorkspaceFile(scopedPath(this.root, id), name, workflowFileLimit, undefined, true);
       if (identity.sha256 === receipt.sha256 && data.length === receipt.bytes) return data;
     } catch { /* Report a fixed error without the local path. */ }
     throw unavailable();
@@ -168,7 +244,10 @@ export class WorkflowService {
     if (context.current?.() === false) throw unavailable();
     const { parameters, ...checked } = checkWorkflow(workflow);
     const limits = budgets(budget);
-    const bound = bindWorkflowParameters(parameters, values, limits.bytes, this.store.settings(workflow.id));
+    const settings = this.store.settings(workflow.id);
+    const fields = this.resolvedFields(parameters, { ...settings, ...objectRecord(values) });
+    const bound = bindWorkflowParameters(fields, values, limits.bytes, settings);
+    this.bindUploads(fields, bound, context.channel);
     if (checked.plan.length > limits.steps) throw new HttpError(422, 'workflow-budget-exceeded');
     if (origin !== 'owner' && checked.plan.some(step => step.target === targets.checkpoint)) throw new HttpError(422, 'workflow-checkpoint-channel');
     const id = randomUUID();
@@ -190,6 +269,9 @@ export class WorkflowService {
         checked.plan[waiting.prompt.step - 1]?.target !== targets.checkpoint ||
         run.mode === 'run' && !this.store.approved(workflow)) throw new HttpError(409, 'workflow-checkpoint-stale');
     const answer = bindWorkflowParameters(waiting.prompt.fields, values, waiting.limits.bytes);
+    this.bindUploads(waiting.prompt.fields, answer, channel);
+    if (waiting.prompt.proposal && run.mode === 'run' && answer.reviewed === true &&
+        this.cards.proposal(waiting.prompt.proposal).status === 'pending') throw new HttpError(409, 'business-card-review-pending');
     waiting.bytes += Buffer.byteLength(JSON.stringify(answer));
     if (waiting.bytes > waiting.limits.bytes) throw new HttpError(422, 'workflow-budget-exceeded');
     waiting.results.push([waiting.prompt.step - 1, answer]);
@@ -233,7 +315,7 @@ export class WorkflowService {
       if (!files) {
         mkdirSync(this.root, { recursive: true });
         checkDirectory(this.root);
-        files = new ControlledFiles(this.root, id);
+        files = new ControlledFiles(this.root, id, workflowFileLimit);
       }
       return files;
     };
@@ -285,6 +367,7 @@ export class WorkflowService {
           let result: unknown;
           let state: WorkflowLog['state'] = 'succeeded';
           const exported: NonNullable<WorkflowLog['files']> = [];
+          if (cardOperations.has(step.target) && context.gateway === false) throw unavailable();
           switch (step.target) {
             case targets.value: result = inputs.value; break;
             case targets.read: {
@@ -354,7 +437,8 @@ export class WorkflowService {
             }
             case targets.checkpoint: {
               const form = checkpointForm(inputs);
-              pending = { id: randomUUID(), step: index + 1, title: form.prompt, fields: form.fields };
+              pending = { id: randomUUID(), step: index + 1, title: form.prompt, fields: this.resolvedFields(form.fields, values),
+                ...(typeof inputs.proposal === 'string' && { proposal: inputs.proposal }) };
               running = undefined;
               return 'awaiting-input';
             }
@@ -375,6 +459,40 @@ export class WorkflowService {
               }
               break;
             }
+            case cardTargets.find:
+            case cardTargets.list:
+              result = { people: this.cards.people(inputs.request as Args) };
+              break;
+            case cardTargets.proposals:
+              result = { proposals: this.cards.proposals() };
+              break;
+            case cardTargets.history:
+              result = { history: this.cards.history((inputs.request as Args).person) };
+              break;
+            case cardTargets.harvest: {
+              const request = inputs.request as Args;
+              const selected: SelectedFile[] = Array.isArray(request.messages) ? request.messages.map(id => this.uploads.get(id, context.channel)) : [];
+              if (request.folder != null && !context.channel && !context.inTurn) selected.push(
+                ...this.selectedFiles(request.folder, true, workflowUploadLimit, 1024 * 1024, 40));
+              result = await harvestCardSignatures(this.workerRoot, selected, request.domain, signal, assertCurrent);
+              break;
+            }
+            case cardTargets.chart: {
+              const request = inputs.request as Args;
+              const people = this.cards.people(request);
+              const chart = await businessCardChart(people, request.format ?? 'both', signal);
+              if (mode === 'preview') state = 'planned';
+              else for (const [name, data] of chart) {
+                assertCurrent();
+                exported.push(ownFiles().writeBytes(name, data));
+              }
+              result = { contacts: people.length, formats: [...chart.keys()] };
+              break;
+            }
+            default:
+              if (!cardWrites.has(step.target)) throw unavailable();
+              result = await this.stageCard(step.target, inputs.request as Args, id + ':' + entry.step, mode, context, signal);
+              if (mode === 'preview') state = 'planned';
           }
           assertCurrent();
           bytes += Buffer.byteLength(JSON.stringify(result));
@@ -412,6 +530,9 @@ export class WorkflowService {
     } catch (error) {
       if (running) this.store.append(id, { ...running, state: 'failed' });
       if (error instanceof PluginError && error.code === 'isolation-unavailable') failure = 'workflow-isolation-unavailable';
+      if (error instanceof HttpError && ['business-card-input', 'business-card-stale', 'workflow-upload-invalid'].includes(error.detail.code)) {
+        failure = error.detail.code;
+      }
       const status = timeout.aborted ? 'timed-out' : signal.aborted ? 'cancelled' : 'failed';
       this.store.finish(id, status, status === 'failed' ? failure : undefined);
     }

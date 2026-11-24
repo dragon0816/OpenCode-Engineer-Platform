@@ -2,7 +2,7 @@
 // Source: dragon0816/agentic-engineering-platform@861d0c0ca0813073f3944d4aff88818980beff2a
 import { message, setText } from './i18n.js';
 
-export function renderWorkflowFields(container, fields, values, chooseFolder) {
+export function renderWorkflowFields(container, fields, values, chooseFolder, uploadFiles, resolveChoices) {
   container.replaceChildren();
   const ordered = fields.map((field, index) => ({ field, index })).sort((a, b) =>
     Number(b.field.group === 'identity') - Number(a.field.group === 'identity') ||
@@ -13,8 +13,8 @@ export function renderWorkflowFields(container, fields, values, chooseFolder) {
     const title = document.createElement('span');
     title.textContent = field.label;
     title.setAttribute('data-ui-content', '');
-    const { control, put, read } = controlFor(field);
-    control.required = field.required;
+    const { control, put, read, updateChoices, loading } = controlFor(field, uploadFiles);
+    control.required = field.required && field.kind !== 'upload';
     control.dataset.workflowField = field.name;
     put(values[field.name] ?? field.default);
     label.append(title, control);
@@ -29,24 +29,65 @@ export function renderWorkflowFields(container, fields, values, chooseFolder) {
       const button = document.createElement('button');
       button.type = 'button';
       setText(button, field.kind === 'file' ? message('capabilities.workflow-select-file') : message('capabilities.workflow-select-workspace'));
-      button.addEventListener('click', () => chooseFolder(put, field.kind === 'file' ? 'file' : 'folder'));
+      button.addEventListener('click', () => chooseFolder(value => {
+        put(field.multiple ? [...(read() ?? []), value] : value);
+        void refreshChoices();
+      }, field.kind === 'file' ? 'file' : 'folder'));
       container.append(button);
     }
-    controls.set(field.name, { control, read });
+    controls.set(field.name, { field, control, read, updateChoices, loading });
+    control.addEventListener('change', () => void refreshChoices());
   }
-  return (validate = false) => {
+  function readValues(validate = false) {
     const settings = {};
-    for (const [name, { control, read }] of controls) {
+    for (const [name, { field, control, read, loading }] of controls) {
+      if (validate && field.kind === 'upload') {
+        control.setCustomValidity(loading?.() || field.required && !read()
+          ? message('capabilities.workflow-upload-required')() : '');
+      }
       if (validate && !control.reportValidity()) return undefined;
       const value = read();
       if (value !== undefined) settings[name] = value;
     }
     return settings;
-  };
+  }
+  let revision = 0;
+  async function refreshChoices() {
+    if (!resolveChoices || !fields.some(field => field.choicesSource)) return;
+    const attempt = ++revision;
+    const choices = await resolveChoices(readValues());
+    if (!choices || attempt !== revision) return;
+    for (const [name, options] of Object.entries(choices)) controls.get(name)?.updateChoices?.(options);
+  }
+  return readValues;
 }
 
-function controlFor(field) {
+function controlFor(field, uploadFiles) {
   const list = field.multiple || ['text_list', 'emails'].includes(field.kind);
+  if (field.kind === 'upload' && uploadFiles) {
+    const control = document.createElement('input');
+    control.type = 'file';
+    control.multiple = field.multiple;
+    control.accept = field.accept?.join(',') ?? '';
+    let current;
+    let pending = false;
+    control.addEventListener('change', async () => {
+      current = undefined;
+      control.setCustomValidity('');
+      if (!control.files.length) return;
+      pending = true;
+      control.disabled = true;
+      try {
+        const files = await uploadFiles([...control.files]);
+        if (files?.length) current = field.multiple ? files.map(file => file.id) : files[0].id;
+      } finally {
+        pending = false;
+        control.disabled = false;
+        if (!current) control.value = '';
+      }
+    });
+    return { control, put(value) { current = value; }, read: () => current, loading: () => pending };
+  }
   if (field.kind === 'boolean' || field.kind === 'select' && !field.allowOther) {
     const control = document.createElement('select');
     control.multiple = field.multiple;
@@ -59,7 +100,14 @@ function controlFor(field) {
       control.append(yes, no);
     } else for (const choice of field.choices) control.append(new Option(choice.label, choice.value));
     return {
-      control, put(value) {
+      control, updateChoices(choices) {
+        const previous = control.multiple ? [...control.selectedOptions].map(option => option.value) : control.value;
+        control.replaceChildren(...(control.multiple ? [] : [new Option('', '')]),
+          ...choices.map(choice => new Option(choice.label, choice.value)));
+        if (control.multiple) {
+          for (const option of control.options) option.selected = previous.includes(option.value);
+        } else control.value = previous;
+      }, put(value) {
         if (control.multiple) {
           for (const option of control.options) option.selected = Array.isArray(value) && value.includes(option.value);
         } else control.value = value === undefined || value === null ? '' : String(value);
