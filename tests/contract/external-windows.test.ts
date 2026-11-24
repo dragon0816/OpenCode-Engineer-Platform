@@ -19,6 +19,7 @@ test('Windows helper provisioning and token probes exercise platform fakes witho
   const output = execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', fixture],
     { encoding: 'utf8', timeout: setupFixtureTimeout, windowsHide: true });
   assert.match(output, /Synthetic setup, repair, removal and verification passed\./);
+  assert.match(output, /Synthetic Cursor package verification passed\./);
 });
 
 test('Windows helper boundary fails closed and forwards credentials and release only to the pinned OS connection', async () => {

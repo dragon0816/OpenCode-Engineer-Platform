@@ -148,8 +148,9 @@ export async function verifyGatewayModelsInBrowser(root: string, capture: boolea
     }
     const composerModels = async (aliases: string[]) => {
       assert.deepEqual(await values('#session-alias optgroup:first-child option'), aliases);
-      assert.deepEqual(await values('#session-alias option'), [...aliases, 'external:codex_cli', 'external:claude_code']);
-      assert.deepEqual(await values('#session-alias option:disabled'), ['external:codex_cli', 'external:claude_code']);
+      const external = ['external:codex_cli', 'external:claude_code', 'external:cursor_agent'];
+      assert.deepEqual(await values('#session-alias option'), [...aliases, ...external]);
+      assert.deepEqual(await values('#session-alias option:disabled'), external);
     };
     const status = (match: string) => ready(`document.querySelector('#model-settings-status').textContent.includes(${JSON.stringify(match)})`);
     const turn = (text: string) => evaluate(`{

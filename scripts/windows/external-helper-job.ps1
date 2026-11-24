@@ -26,7 +26,7 @@ function Set-HelperRunTraverse($Run, $Policy, [bool]$Grant) {
     Set-Acl -LiteralPath $folder -AclObject $acl
 }
 
-function Get-HelperEnvironment($Policy, $Runtime, $Work, $Scratch, $Provider) {
+function Get-HelperEnvironment($Policy, $Runtime, $Work, $Scratch, $Provider, $Operation) {
     $windows = [Environment]::GetFolderPath('Windows')
     $profile = $Policy.HelperProfile
     $paths = [ordered]@{
@@ -44,6 +44,12 @@ function Get-HelperEnvironment($Policy, $Runtime, $Work, $Scratch, $Provider) {
     if ($Provider -eq 'claude_code') {
         $paths.CLAUDE_CONFIG_DIR = Join-Path $profile '.claude'
         $paths.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1'
+    }
+    if ($Provider -eq 'cursor_agent') {
+        $paths.CURSOR_CONFIG_DIR = Join-Path $profile '.cursor'
+        if ($Operation -eq 'run') { $paths.CURSOR_DATA_DIR = $Scratch }
+        $paths.CURSOR_INVOKED_AS = 'cursor-agent'
+        $paths.NO_OPEN_BROWSER = '1'
     }
     foreach ($value in $paths.Values) {
         if ($value -match '[\x00-\x1f]' -or ($value.Contains(';') -and $value -ne $paths.PATH)) {
@@ -64,17 +70,28 @@ function Clear-HelperRun($Runs, $Marker, $Policy) {
 
 function Get-HelperProvider($Request, $Policy, $Runtime) {
     $provider = $Request.provider
-    if ($provider -cnotin @('codex_cli', 'claude_code')) { throw 'Invalid helper provider.' }
+    if ($provider -cnotin @('codex_cli', 'claude_code', 'cursor_agent')) { throw 'Invalid helper provider.' }
     $version = $Policy.("${provider}Version")
     $hash = $Policy.("${provider}Hash")
     if (!$version -and !$hash) { return @{ installation = 'missing' } }
-    if ($version -cnotmatch '^\d{1,5}\.\d{1,5}\.\d{1,5}$' -or $hash -cnotmatch '^[a-f0-9]{64}$') {
+    $valid = if ($provider -eq 'cursor_agent') { Test-CursorVersion $version } else { $version -cmatch '^\d{1,5}\.\d{1,5}\.\d{1,5}$' }
+    if (!$valid -or $hash -cnotmatch '^[a-f0-9]{64}$') {
         return @{ installation = 'unsupported' }
     }
+    $handles = [Collections.Generic.List[IO.FileStream]]::new()
     try {
-        $binary = [OepHelperNative]::Pin((Get-HelperFile (Join-Path $Runtime "$provider.exe")), $hash)
-        return @{ pin = @{ version = $version; sha256 = $hash }; binary = $binary }
-    } catch { return @{ installation = 'unsupported' } }
+        if ($provider -eq 'cursor_agent') {
+            $package = Get-HelperDirectory (Join-Path $Runtime 'cursor-package')
+            $handles.Add([OepHelperNative]::Pin((Get-HelperFile (Join-Path $package 'node.exe')), $Policy.cursorNodeHash))
+            $handles.Add([OepHelperNative]::Pin((Get-HelperFile (Join-Path $package 'index.js')), $Policy.cursorIndexHash))
+        } else {
+            $handles.Add([OepHelperNative]::Pin((Get-HelperFile (Join-Path $Runtime "$provider.exe")), $hash))
+        }
+        return @{ pin = @{ version = $version; sha256 = $hash }; handles = $handles }
+    } catch {
+        foreach ($handle in $handles) { $handle.Dispose() }
+        return @{ installation = 'unsupported' }
+    }
 }
 
 function Invoke-HelperJob($Request, $Policy) {
@@ -104,6 +121,7 @@ function Invoke-HelperJob($Request, $Policy) {
             switch -CaseSensitive ($Request.operation) {
                 'run' { $timeout = 600000 }
                 'cli' {
+                    if ($Request.provider -eq 'cursor_agent' -and $Request.relay -ne $true) { throw 'Cursor requires browser relay.' }
                     $timeout = 170000
                     $mode = if ($Request.relay -eq $true) { 'relay' } else { 'interactive' }
                 }
@@ -139,7 +157,7 @@ function Invoke-HelperJob($Request, $Policy) {
             Grant-HelperWork $work $scratch $inputs $Policy
             [IO.File]::WriteAllText($marker, $id, [Text.UTF8Encoding]::new($false))
             Set-HelperRunTraverse $run $Policy $true
-            $environment = Get-HelperEnvironment $Policy $runtime $work $scratch $Request.provider
+            $environment = Get-HelperEnvironment $Policy $runtime $work $scratch $Request.provider $Request.operation
             $result = [OepHelperNative]::Run($bootstrap, [string[]]$argsForChild, $runtime, $environment, [string]$Request.input,
                 ($mode -eq 'interactive'), ($Request.operation -eq 'run'), [int]$Request.owner, $timeout)
         } finally {
@@ -152,7 +170,7 @@ function Invoke-HelperJob($Request, $Policy) {
             return @{ isolation = 'verified'; installation = $provider.installation }
         }
         $result
-    } finally { if ($provider.binary) { $provider.binary.Dispose() } }
+    } finally { foreach ($handle in $provider.handles) { $handle.Dispose() } }
 }
 
 $held = $false

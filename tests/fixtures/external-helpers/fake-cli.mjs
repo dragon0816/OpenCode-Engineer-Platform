@@ -5,23 +5,30 @@ import { fileURLToPath } from 'node:url';
 
 const [provider, mode, ...flags] = process.argv.slice(2);
 const file = fileURLToPath(import.meta.url);
+const cursor = provider === 'cursor_agent';
 if (provider === 'grandchild') setInterval(() => {}, 1000);
 else if (provider === 'child') {
   const child = spawn(process.execPath, [file, 'grandchild'], { stdio: 'ignore', windowsHide: true });
   child.once('spawn', () => writeFileSync('child-ready.txt', JSON.stringify([process.pid, child.pid])));
   setInterval(() => {}, 1000);
 } else if (flags.includes('--version')) {
-  console.log(provider === 'codex_cli' ? 'codex-cli 1.2.3' : '1.2.3 (Claude Code)');
+  console.log(cursor ? '2026.11.22-e9042b2' : provider === 'codex_cli' ? 'codex-cli 1.2.3' : '1.2.3 (Claude Code)');
 } else if (flags.includes('status')) {
   assert.equal(Object.keys(process.env).some((key) => key.startsWith('OEP_')), false);
   const signedIn = mode !== 'signed-out';
-  console.log(provider === 'codex_cli' ? (signedIn ? 'Logged in using ChatGPT' : 'Not logged in') :
+  if (cursor) assert.deepEqual(flags, ['status', '--format', 'json']);
+  console.log(cursor ? JSON.stringify({ status: signedIn ? 'authenticated' : 'unauthenticated', isAuthenticated: signedIn }) :
+    provider === 'codex_cli' ? (signedIn ? 'Logged in using ChatGPT' : 'Not logged in') :
     JSON.stringify({ loggedIn: signedIn, authMethod: signedIn ? 'claude.ai' : 'none', email: 'synthetic@example.test' }));
-  process.exitCode = signedIn ? 0 : 1;
+  process.exitCode = signedIn || cursor ? 0 : 1;
 } else {
   const task = readFileSync(0, 'utf8');
   assert.match(task, /^Synthetic owner task/);
-  if (provider === 'codex_cli') {
+  if (cursor) {
+    assert.deepEqual(flags, ['--print', '--output-format', 'json', '--sandbox', 'disabled']);
+    assert.equal(process.env.CURSOR_DATA_DIR, process.env.TEMP);
+    assert.equal(process.env.NO_OPEN_BROWSER, '1');
+  } else if (provider === 'codex_cli') {
     for (const flag of ['--ask-for-approval', 'never', '--json', '--ephemeral', '--ignore-user-config', '--ignore-rules',
       '--sandbox', 'workspace-write', '--skip-git-repo-check', 'features.hooks=false', 'features.multi_agent=false',
       'cli_auth_credentials_store="keyring"', 'sandbox_workspace_write.network_access=false', 'windows.sandbox="mxc"']) {
@@ -34,7 +41,8 @@ else if (provider === 'child') {
     assert.equal(flags[flags.indexOf('--max-turns') + 1], '2');
   }
   const keys = ['SystemRoot', 'WINDIR', 'PATH', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA',
-    ...(provider === 'codex_cli' ? ['CODEX_HOME'] : ['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'])];
+    ...(cursor ? ['CURSOR_CONFIG_DIR', 'CURSOR_DATA_DIR', 'CURSOR_INVOKED_AS', 'NO_OPEN_BROWSER'] :
+      provider === 'codex_cli' ? ['CODEX_HOME'] : ['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'])];
   assert.deepEqual(Object.keys(process.env).map((key) => key.toUpperCase()).sort(), keys.map((key) => key.toUpperCase()).sort());
   if (task.includes('probe boundaries')) {
     const canary = fileURLToPath(new URL('../private/canary.txt', import.meta.url));

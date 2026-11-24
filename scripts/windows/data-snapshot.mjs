@@ -415,13 +415,14 @@ async function reconcileUpgrade() {
             throw new SnapshotError(name, '升級比對失敗。新增的資料表含有資料或未列入允許清單。');
           }
         }
+        // Web v20 rebuilds existing helper tables. Compare their saved rows like every other existing table.
         for (const [table, count] of Object.entries(prior.counts)) {
-          if (next.counts[table] !== count) throw new SnapshotError(name, '升級比對失敗。既有資料表筆數不符。');
+          if (next.counts[table] !== count) throw new SnapshotError(name, `升級比對失敗。${table} 既有資料表筆數不符。`);
           const columns = columnsOf(oldDb, table);
           const newColumns = columnsOf(newDb, table);
           if (columns.some((column) => !newColumns.includes(column)) ||
               !same(rowDigests(oldDb, table, columns), rowDigests(newDb, table, columns))) {
-            throw new SnapshotError(name, '升級比對失敗。既有欄位、資料列或工作狀態不符。');
+            throw new SnapshotError(name, `升級比對失敗。${table} 既有欄位、資料列或工作狀態不符。`);
           }
         }
         if ((web || knowledge || telegram) && newDb.prepare('PRAGMA foreign_key_check').get()) {

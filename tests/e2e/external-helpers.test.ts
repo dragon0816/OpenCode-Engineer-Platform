@@ -20,13 +20,12 @@ import { memoryHelper } from '../fixtures/external-helpers/memory-cli.ts';
 import { externalTurnSnapshot } from '../../apps/adapter/src/runs/external-turn.ts';
 import { LocalReferences } from '../../apps/adapter/src/runs/local-references.ts';
 
-test('direct external input policy names blocked attachments and rejects changes at the release handshake', async () => {
+async function assertDirectPolicy(provider: Provider) {
   const folder = canonicalWorkspaceDirectory(mkdtempSync(join(process.env.OEP_DATA_DIR!, 'direct-helper-')));
   const directory = join(folder, 'session');
   mkdirSync(join(directory, 'attachments'), { recursive: true });
   const store = new WebStore(join(folder, 'web.sqlite'));
   try {
-    const provider = 'codex_cli';
     store.external.ensureTarget(provider);
     store.external.saveSettings({ ...store.external.settings(provider), enabled: true, confirmEachRun: true });
     store.updateAgent('main', store.agents().find(({ id }) => id === 'main')!.revision, { modelSource: provider }, 'available');
@@ -59,7 +58,10 @@ test('direct external input policy names blocked attachments and rejects changes
     store.close();
     rmSync(folder, { recursive: true, force: true });
   }
-});
+}
+
+test('Codex direct input policy names blocked attachments and rejects changes at release', () => assertDirectPolicy('codex_cli'));
+test('Cursor direct input policy names blocked attachments and rejects changes at release', () => assertDirectPolicy('cursor_agent'));
 
 test('external helpers stage only selected pinned references and fail closed on classification changes', async (t) => {
   const root = canonicalWorkspaceDirectory(mkdtempSync(join(process.env.OEP_DATA_DIR!, 'reference-helper-')));
@@ -116,7 +118,7 @@ test('external helpers stage only selected pinned references and fail closed on 
   assert.throws(snapshot, { code: 'external-confidential', item: 'sample.txt' });
 });
 
-test('external CLI jobs use synthetic Windows restricted tokens and settle the delegation lease', { timeout: 180_000 }, async (t) => {
+test('external CLI jobs use synthetic Windows restricted tokens and settle the delegation lease', { timeout: 240_000 }, async (t) => {
   const folder = canonicalWorkspaceDirectory(mkdtempSync(join(process.env.OEP_DATA_DIR!, 'helper-suite-')));
   const root = join(folder, 'web');
   const project = join(folder, 'project');
@@ -132,14 +134,15 @@ test('external CLI jobs use synthetic Windows restricted tokens and settle the d
   writeFileSync(path, original);
   const session = { project: 'default' as const, id: randomUUID(), upstreamID: 'synthetic-parent', createdAt: Date.now(),
     agent: 'inspector' as const, alias: 'synthetic' };
-  const syntheticVariables = ['OEP_GATEWAY_KEY', 'OEP_TELEGRAM_TEST_TOKEN', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'NODE_OPTIONS'];
+  const syntheticVariables = ['OEP_GATEWAY_KEY', 'OEP_TELEGRAM_TEST_TOKEN', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'CURSOR_API_KEY', 'NODE_OPTIONS'];
   const saved = syntheticVariables.map((variable) => process.env[variable]);
   for (const variable of syntheticVariables) process.env[variable] = 'synthetic-environment-canary';
   try {
     const fake = restrictedJobFixture(folder);
     const executor = new ExternalExecutor(root, fake.isolation);
-    const external = new ExternalDelegations(store, dispatcher, sources, () => {}, { executor });
     const delegations = new DelegationService(store, root, dispatcher);
+    const external = new ExternalDelegations(store, dispatcher, sources, () => {}, { executor },
+      (id, directory, digest) => delegations.exportExternalChanges(id, directory, digest));
     delegations.registerExternal(external);
     store.createSession(session);
     store.external.classifyWorkspace('legacy-default', 'public');
@@ -189,8 +192,10 @@ test('external CLI jobs use synthetic Windows restricted tokens and settle the d
       assert.deepEqual(status, { installation: 'detected', isolation: 'verified', version: '1.2.3', pinnedVersion: '1.2.3', login: 'signedOut' },
         fake.failures.at(-1) ?? JSON.stringify(fake.receipts.at(-1)));
       assert.throws(() => external.requiresReady('claude_code'), { code: 'external-cli-login-unavailable' });
+      assert.equal((await external.refresh('cursor_agent')).login, 'signedOut');
+      assert.throws(() => external.requiresReady('cursor_agent'), { code: 'external-cli-login-unavailable' });
       fake.mode('normal');
-      for (const provider of ['codex_cli', 'claude_code'] as const) {
+      for (const provider of ['codex_cli', 'claude_code', 'cursor_agent'] as const) {
         assert.equal((await external.refresh(provider)).login, 'signedIn');
         store.external.ensureTarget(provider);
         store.external.classifyWorkspace(helpers[provider].id, 'public');
@@ -217,8 +222,8 @@ test('external CLI jobs use synthetic Windows restricted tokens and settle the d
       mark(file);
     });
 
-    await t.test('both CLIs see scrubbed environments and read-only input, then record verified changes', async () => {
-      for (const provider of ['codex_cli', 'claude_code'] as const) {
+    await t.test('all CLIs see scrubbed environments and read-only input, then record verified changes', async () => {
+      for (const provider of ['codex_cli', 'claude_code', 'cursor_agent'] as const) {
         const job = intake(provider, 'probe boundaries grandchildren');
         job.confirm();
         const info = await settle(job);
@@ -237,6 +242,12 @@ test('external CLI jobs use synthetic Windows restricted tokens and settle the d
         assert.equal(info.result && info.result.changes?.count, 3);
         assert.deepEqual(JSON.parse(manifest.toString()).find(({ path: name }: { path: string }) => name === 'folder/Example.txt'),
           { path: 'folder/Example.txt', before: sha256(original), after: sha256('Synthetic verified modification\r\n') });
+        if (provider === 'cursor_agent') {
+          assert.equal(info.result && info.result.summary, 'Synthetic summary');
+          const download = info.result && info.result.files?.find(({ name }) => name === 'added.txt');
+          assert.ok(download);
+          assert.equal(delegations.exportFile(job.id, download.fileId)?.data.toString(), 'Synthetic added file');
+        }
         assert.equal(readFileSync(path, 'utf8'), original);
         assert.equal(readFileSync(fake.canary, 'utf8'), 'Synthetic private canary');
         assert.equal(existsSync(join(job.copy, 'scratch')), false);
@@ -273,6 +284,36 @@ test('external CLI jobs use synthetic Windows restricted tokens and settle the d
       stalled.confirm();
       const timeout = (await settle(stalled)).result;
       assert.equal(timeout && timeout.status, 'timed_out');
+      assert.equal(fake.receipts.at(-1)?.exit, null);
+      assert.equal(fake.receipts.at(-1)?.orphans, 0);
+      assert.equal(existsSync(stalled.copy), false);
+      store.delegations.saveBudgets(budgets);
+    });
+
+    await t.test('Cursor failures, cancellation and deadline discard changes and stop the Job', async () => {
+      for (const [task, reason] of [['nonzero', 'external-cli-failed'], ['bad output', 'external-cli-invalid-output']]) {
+        const job = intake('cursor_agent', task);
+        job.confirm();
+        const result = (await settle(job)).result;
+        assert.equal(result && result.reasonCode, reason);
+        assert.equal(fake.receipts.at(-1)?.orphans, 0);
+        assert.equal(existsSync(job.copy), false);
+      }
+      const cancelled = intake('cursor_agent', 'grandchildren hang');
+      cancelled.confirm();
+      const descendants = await until(() => readDescendants(cancelled.copy), 20_000);
+      await delegations.cancel(cancelled.id);
+      const cancelledResult = (await settle(cancelled)).result;
+      assert.equal(cancelledResult && cancelledResult.status, 'cancelled');
+      assert.ok(descendants.every((pid) => fake.receipts.at(-1)?.observed.includes(pid)));
+      assert.equal(fake.receipts.at(-1)?.orphans, 0);
+      assert.equal(existsSync(cancelled.copy), false);
+      const budgets = store.delegations.budgets();
+      store.delegations.saveBudgets({ ...budgets, executionMsPerDelegation: 15_000 });
+      const stalled = intake('cursor_agent', 'hang');
+      stalled.confirm();
+      const stalledResult = (await settle(stalled)).result;
+      assert.equal(stalledResult && stalledResult.status, 'timed_out');
       assert.equal(fake.receipts.at(-1)?.exit, null);
       assert.equal(fake.receipts.at(-1)?.orphans, 0);
       assert.equal(existsSync(stalled.copy), false);

@@ -86,7 +86,7 @@ test('local API restricts routing, pairing, mutations, file intake and session o
     assert.equal((await fetch(origin + helpersPath)).status, 401);
     assert.equal((await post(helpersPath + '/recheck', { provider: 'codex_cli' }, { 'x-oep-csrf': 'bad' })).status, 403);
     const helpers = await (await fetch(origin + helpersPath, { headers: { cookie } })).json();
-    assert.equal(helpers.length, 2);
+    assert.deepEqual(helpers.map(({ provider }: { provider: string }) => provider), ['codex_cli', 'claude_code', 'cursor_agent']);
     for (const { provider, enabled, confirmEachRun, termsConfirmed, revision, status } of helpers) {
       assert.equal(enabled, false);
       assert.equal(confirmEachRun, false);

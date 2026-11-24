@@ -85,7 +85,8 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
       finally { inbox.db.close(); }
     };
     const newWebTables = ['workflow_runs', 'workflow_approvals', 'workflow_settings', 'workflow_inputs',
-      'workflow_channel_forms', 'share_installations', 'business_card_people', 'business_card_proposals', 'business_card_history'];
+      'workflow_channel_forms', 'share_installations', 'business_card_people', 'business_card_proposals', 'business_card_history',
+      'skill_revisions', 'workflow_revisions'];
     const pointer = join(fixture.install, 'current.json');
     const journalPath = join(fixture.install, 'upgrade.journal.json');
     const upgrade = (...args: string[]) => fixture.run('Upgrade-OEP', ['-Source', v2, ...args]);
@@ -131,7 +132,7 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
       for (const name of ['web/web.sqlite', 'web/telegram-chat.sqlite']) {
         const { before, after } = read(journalPath).migration[name];
         assert.equal(before.userVersion, 2);
-        assert.equal(after.userVersion, name === 'web/web.sqlite' ? 19 : 3);
+        assert.equal(after.userVersion, name === 'web/web.sqlite' ? 20 : 3);
         assert.equal(after.counts.session_ownership, 2);
         if (name === 'web/web.sqlite') {
           assert.equal(Object.hasOwn(before.counts, 'agent_work_items'), false);
@@ -144,7 +145,7 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
             assert.equal(Object.hasOwn(before.counts, table), false);
             assert.equal(after.counts[table], 0);
           }
-          for (const table of ['external_helper_settings', 'external_sources', 'external_snapshots', 'external_confirmations']) {
+          for (const table of ['external_helper_settings', 'external_sources', 'external_snapshots', 'external_confirmations', 'agent_model_sources']) {
             assert.equal(Object.hasOwn(before.counts, table), false);
             assert.equal(after.counts[table], 0);
           }
