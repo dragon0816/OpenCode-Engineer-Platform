@@ -7,17 +7,47 @@ ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}(/[a-z0-9][a-z0-9._-]{0,39}){0,2}
 VERSION_RE = re.compile(r"^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})(\+[0-9a-f]{12})?$")
 TYPE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,39}$")
 FIELD_RE = re.compile(r"^[a-z][a-z0-9_]{0,59}$")
+KINDS = {"str", "int", "float", "bool", "date", "enum", "list", "link", "linklist"}
+
+
+def _text(value, limit):
+    return " ".join(value.split())[:limit] if isinstance(value, str) else ""
+
+
+def _terms(values):
+    return ", ".join(_text(value, 60) for value in values[:12] if isinstance(value, str)) if isinstance(values, list) else ""
+
+
+def _rule(field):
+    label = _text(field.get("label"), 100) or field["name"]
+    kind = field.get("kind")
+    rule = f"{label}, {kind}" if isinstance(kind, str) and kind in KINDS else label
+    for title, values in (("allowed", field.get("enum")), ("aliases", field.get("aliases")), ("links to", field.get("link_to"))):
+        terms = _terms(values)
+        if terms:
+            rule += f"; {title}: {terms}"
+    note = _text(field.get("description"), 240)
+    return (rule + (f"; {note}" if note else ""))[:500]
 
 
 def project(path, document):
     if not isinstance(document, dict):
         return []
     if isinstance(document.get("fields"), list):
-        return [{key: document.get(key) for key in ("id", "version", "fields", "domains")}]
+        fields = document["fields"]
+        if not all(isinstance(field, str) for field in fields):
+            return []
+        schema_id, version = document.get("id"), document.get("version")
+        return [{key: document.get(key) for key in ("id", "version", "fields", "domains")} | {
+            "template": {"file": "schemas/" + path, "reference": f"{schema_id}@{version}", "version": version,
+                         "cardType": "record", "label": _text(document.get("title"), 100) or str(schema_id),
+                         "rules": {field: field for field in fields}, "required": fields},
+        }]
     schema_id, version, types = (document.get(key) for key in ("schema_id", "version", "types"))
     if not all(isinstance(value, str) for value in (schema_id, version)) or not isinstance(types, list):
         return []
-    if not ID_RE.fullmatch(schema_id) or not VERSION_RE.fullmatch(version) or path != f"{schema_id}@{version}.json":
+    paths = {f"{schema_id}@{version}.json", f"{schema_id.replace('/', '__')}@{version}.json"}
+    if not ID_RE.fullmatch(schema_id) or not VERSION_RE.fullmatch(version) or path not in paths:
         return []
     result = []
     for entity in types:
@@ -26,8 +56,16 @@ def project(path, document):
         name, fields = entity.get("name"), entity.get("fields")
         if not isinstance(name, str) or not TYPE_RE.fullmatch(name) or not isinstance(fields, list):
             continue
-        names = [field.get("name") if isinstance(field, dict) else None for field in fields]
+        if not all(isinstance(field, dict) for field in fields):
+            continue
+        fields = [field for field in fields if field.get("class") != "derived"]
+        names = [field.get("name") for field in fields]
         if names and all(isinstance(field, str) and FIELD_RE.fullmatch(field) for field in names):
             result.append({"id": f"{schema_id}/{name}", "version": version.replace("+", "-"), "fields": names,
-                           "domains": document.get("domains")})
+                           "domains": document.get("domains"), "template": {
+                               "file": "schemas/" + path, "reference": f"{schema_id}@{version}", "version": version,
+                               "cardType": name, "label": _text(entity.get("label"), 100) or name,
+                               "rules": {field["name"]: _rule(field) for field in fields},
+                               "required": [field["name"] for field in fields if field.get("required", "kind" not in field)],
+                           }})
     return result

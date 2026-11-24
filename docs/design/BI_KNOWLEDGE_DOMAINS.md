@@ -14,3 +14,11 @@ Domain IDs are scoped to a knowledge base and survive name changes. The editable
 Existing workspaces, snapshots, conversion runs and pending reviews open without rewriting their content or checksums. The read path recognizes an imported `fields.domain` value (including AEP lists). Cards without a domain appear under Unclassified. Existing draft edit versions and publication parents still protect against stale edits. The registry is created lazily or on knowledge-base creation. No host database migration is required for optional JSON properties and the plugin-local registry table.
 
 HTML conversion follows AEP's structural Markdown reader. It prefers the article inside the main region, suppresses navigation and other common page chrome, and remembers headings as segment titles. A real heading anchor remains available for citations. Paragraph locators provide a fallback. Existing stores keep their original conversion provenance and previews.
+
+## Card structure from BI exports
+
+AEP catalogs schema definitions under `schemas/` by ID and version. The export can carry the nested ID path or a flattened filename. OEP reads those JSON definitions locally. It prefers the export's declared schema reference and otherwise chooses the latest supported definition. A schema with several card types offers each type as a selectable template. The chosen type, its evidence fields, domains, origin filename, and original version become the knowledge base's default. The owner can select a different template in **Schema and rules**.
+
+The field editor starts with AEP's field description format, such as `reading: Measurement, str`. The rules include the schema label, kind, and available aliases or allowed values. Gateway extraction receives those field rules as data. The labelled-text recipe uses the label and aliases to locate quoted values. OEP also reads its original `field = Label` entries. OEP keeps its verbatim-evidence rule and its compact card field representation.
+
+The domain manager, source domain hint, card structure review, and candidate assignment open in the right-hand attachment panel. The main view shows the source, effective assignment, reason, and build results.

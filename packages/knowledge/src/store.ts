@@ -12,6 +12,7 @@ import type { Snapshot } from './snapshot.ts';
 import { migrateBiOwnership, recoverBiTelegramSource, reviewProvenanceRow, verifyBiOwnership } from './bi/ownership.ts';
 import type { BiProvenance } from './bi/ownership.ts';
 import { cardDomains, domainList, unclassified, type DomainAssignment } from './bi/domains.ts';
+import { biTemplate, type BiSchemaTemplate } from './bi/schema-template.ts';
 
 type RepositoryReview = { vault: Snapshot['vault']; repositorySnapshot: Snapshot; allowModel: boolean; parent: string | null };
 type DomainOverrides = Record<string, DomainAssignment>;
@@ -341,7 +342,7 @@ export class KnowledgeStore {
     return { state: 'imported', ...manifest(snapshot, inputHash) } as const;
   }
 
-  installReviewSchema(vault: string, id: unknown, version: unknown, fields: unknown, domains?: unknown) {
+  installReviewSchema(vault: string, id: unknown, version: unknown, fields: unknown, domains?: unknown, template?: BiSchemaTemplate) {
     key(vault);
     const benchmarksMigration = `
   CREATE TABLE IF NOT EXISTS benchmark_sets (
@@ -349,16 +350,14 @@ export class KnowledgeStore {
   ) STRICT;
 `;
 
-const schema = reviewSchema(id, version, fields, domains);
+    const schema = reviewSchema(id, version, fields, domains, template);
     return this.transaction(() => {
       const body = canonical(schema);
       const previous = this.db.prepare('SELECT body FROM review_schemas WHERE vault=? AND version=?').get(vault, schema.version);
       if (previous) {
         const head = this.db.prepare('SELECT version FROM review_schema_heads WHERE vault=?').get(vault);
-        if (previous.body !== body || head?.version !== schema.version) throw new Error('Schema version already exists');
-        return schema;
-      }
-      this.db.prepare('INSERT INTO review_schemas VALUES (?, ?, ?)').run(vault, schema.version, body);
+        if (previous.body !== body || (!template && head?.version !== schema.version)) throw new Error('Schema version already exists');
+      } else this.db.prepare('INSERT INTO review_schemas VALUES (?, ?, ?)').run(vault, schema.version, body);
       this.db.prepare(`INSERT INTO review_schema_heads VALUES (?, ?)
         ON CONFLICT(vault) DO UPDATE SET version=excluded.version`).run(vault, schema.version);
       return schema;
@@ -371,7 +370,7 @@ const schema = reviewSchema(id, version, fields, domains);
     if (row) return JSON.parse(String(row.body));
     if (base?.vault.kind === 'bi') {
       if (Array.isArray(base.schema.document.fields)) {
-        return reviewSchema('local-bi', 'derived', base.schema.document.fields, base.schema.document.domains);
+        return reviewSchema('local-bi', 'derived', base.schema.document.fields, base.schema.document.domains, biTemplate(base.schema));
       }
       const fields = [...new Set(base.cards.flatMap((card) => Object.keys(card.fields)))].sort();
       return reviewSchema('local-bi', 'derived', fields, base.schema.document.domains);
@@ -429,8 +428,8 @@ const schema = this.reviewSchema(vault, base);
     return row as { parent: string | null; status: string; publication: string | null } | undefined;
   }
 
-  private reviewSnapshot(input: ReviewDraft, revision: string, parent?: string) {
-    const snapshot = this.materializeReview(input, revision, parent);
+  private reviewSnapshot(input: ReviewDraft, revision: string, parent?: string, pinned = false) {
+    const snapshot = this.materializeReview(input, revision, parent, pinned);
     if (!input.domainOverrides) return snapshot;
     const overrides = input.domainOverrides;
     const ids = new Set(snapshot.cards.map(({ id }) => id));
@@ -439,7 +438,7 @@ const schema = this.reviewSchema(vault, base);
       ? { ...card, domainAssignment: overrides[card.id] } : card) });
   }
 
-  private materializeReview(input: ReviewDraft, revision: string, parent?: string) {
+  private materializeReview(input: ReviewDraft, revision: string, parent: string | undefined, pinned: boolean) {
     if ('repositorySnapshot' in input) {
       if (input.parent !== (parent ?? null)) throw new Error('Published base has changed');
       return validateSnapshot({ ...input.repositorySnapshot, vault: input.vault,
@@ -452,7 +451,12 @@ const schema = this.reviewSchema(vault, base);
   ) STRICT;
 `;
 
-const schema = this.reviewSchema(input.vault.id, base);
+    let schema = this.reviewSchema(input.vault.id, base);
+    if (pinned && input.vault.kind === 'bi' && schema.sha256 !== input.schema) {
+      const saved = this.db.prepare("SELECT body FROM review_schemas WHERE vault=? AND json_extract(body,'$.sha256')=?")
+        .get(input.vault.id, input.schema);
+      if (saved) schema = JSON.parse(String(saved.body)) as Snapshot['schema'];
+    }
     return 'parent' in input
       ? materializeChange(input, base, schema, revision, (hash) => this.reviewSource(hash))
       : materialize(input, schema, revision, parent);
@@ -628,7 +632,7 @@ const schema = this.reviewSchema(input.vault.id, base);
     const vault = String(review.vault);
     const previous = review.parent === null ? null : this.snapshot(vault, String(review.parent));
     const draft = JSON.parse(String(review.draft)) as ReviewDraft;
-    const candidate = this.reviewSnapshot(draft, 'review-' + sha256(id), previous?.publication.revision);
+    const candidate = this.reviewSnapshot(draft, 'review-' + sha256(id), previous?.publication.revision, true);
     const memberships = includeDomains && candidate.vault.kind === 'bi' ? new Map(candidate.cards.map(card =>
       [card.id, cardDomains(card, candidate.schema.document.domain)])) : undefined;
     return {
@@ -657,7 +661,7 @@ const schema = this.reviewSchema(input.vault.id, base);
           canonical(sourceIdentity(draft)) !== canonical(sourceIdentity(original))) {
         throw new Error('Original sources and vault cannot change');
       }
-      this.reviewSnapshot(draft, 'review-' + sha256(id), review.parent === null ? undefined : String(review.parent));
+      this.reviewSnapshot(draft, 'review-' + sha256(id), review.parent === null ? undefined : String(review.parent), original.schema === draft.schema);
       const body = canonical(draft);
       this.db.prepare('INSERT INTO review_edits VALUES (?,?,?)').run(id, edit + 1, body);
       this.db.prepare('UPDATE reviews SET draft=?, edit=edit+1 WHERE id=?').run(body, id);
@@ -670,7 +674,7 @@ const schema = this.reviewSchema(input.vault.id, base);
       if (review.status !== 'pending' || review.edit !== edit) throw new Error('Review has changed');
       const draft = JSON.parse(String(review.draft)) as ReviewDraft;
       draft.domainOverrides = { ...draft.domainOverrides, [key(card)]: assignment };
-      this.reviewSnapshot(draft, 'review-' + sha256(id), review.parent === null ? undefined : String(review.parent));
+      this.reviewSnapshot(draft, 'review-' + sha256(id), review.parent === null ? undefined : String(review.parent), true);
       const body = canonical(draft);
       this.db.prepare('INSERT INTO review_edits VALUES (?,?,?)').run(id, edit + 1, body);
       this.db.prepare('UPDATE reviews SET draft=?, edit=edit+1 WHERE id=?').run(body, id);
@@ -706,7 +710,7 @@ const schema = this.reviewSchema(input.vault.id, base);
       const revision = 'review-' + sha256(id);
       if (this.publication(vault, revision)) throw new Error('Revision already exists');
       const draft = JSON.parse(String(review.draft)) as ReviewDraft;
-      const snapshot = this.reviewSnapshot(draft, revision, parent);
+      const snapshot = this.reviewSnapshot(draft, revision, parent, true);
       fault?.('before-blob');
       this.writeSnapshot(snapshot, Buffer.from(String(review.draft)), draft.allowModel === true,
         id, () => fault?.('mid-commit'));

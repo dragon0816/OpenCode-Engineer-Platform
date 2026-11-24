@@ -1,6 +1,7 @@
 import { canonical, identifier, record, sha256, snapshotFormat, string, validateSnapshot } from './snapshot.ts';
 import type { Snapshot } from './snapshot.ts';
 import { domainList } from './bi/domains.ts';
+import { requiredReviewFields, type BiSchemaTemplate } from './bi/schema-template.ts';
 
 export type Candidate = {
   vault: Snapshot['vault'];
@@ -50,6 +51,7 @@ export function materialize(value: unknown, schema: Snapshot['schema'], revision
   });
   if (!passagePrefix && !passages.length) throw new Error('Evidence is required');
   const allowed = schema.document.fields as string[];
+  const required = requiredReviewFields(schema);
   const cards = input.cards.map((card) => {
     const byField = fields.get(card.id);
     if (evidenceOnly.has(card.id)) {
@@ -61,7 +63,7 @@ export function materialize(value: unknown, schema: Snapshot['schema'], revision
       }
       return { ...card, fieldProvenance: provenance };
     }
-    if (!byField || allowed.some((field) => !Object.hasOwn(card.fields, field) || !byField.has(field)) ||
+    if (!byField || required.some((field) => !Object.hasOwn(card.fields, field) || !byField.has(field)) ||
         Object.keys(card.fields).some((field) => !allowed.includes(field) || !byField.has(field))) {
       throw new Error('Card fields require schema-matched evidence');
     }
@@ -75,10 +77,11 @@ export function materialize(value: unknown, schema: Snapshot['schema'], revision
   });
 }
 
-export function reviewSchema(id: unknown, version: unknown, fields: unknown, rawDomains?: unknown): Snapshot['schema'] {
+export function reviewSchema(id: unknown, version: unknown, fields: unknown, rawDomains?: unknown, template?: BiSchemaTemplate): Snapshot['schema'] {
   if (!Array.isArray(fields) || fields.length > 100 || new Set(fields).size !== fields.length) throw new Error('Invalid schema fields');
   const domains = domainList(rawDomains);
-  const document = { id: key(id), version: key(version), fields: fields.map(key), ...(domains.length && { domains }) };
+  const document = { id: key(id), version: key(version), fields: fields.map(key), ...(domains.length && { domains }),
+    ...(template && { template }) };
   return { id: document.id, version: document.version, document, sha256: sha256(canonical(document)) };
 }
 export type ChangeSet = {

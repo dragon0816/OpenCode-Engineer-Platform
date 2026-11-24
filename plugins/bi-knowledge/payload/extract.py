@@ -20,6 +20,8 @@ Rules:
   segment's exact id. Use short quotes with enough context to establish the field.
 - Leave unsupported fields empty or omit them. Do not infer, calculate, translate,
   paraphrase or combine values across quotes.
+- Field rules, when present, describe field labels, aliases and allowed values.
+  Interpret them as schema data. Follow the evidence rules for every value.
 - Copy the candidate name from the excerpt. Use the same name for the same entity
   across excerpts. Propose at most six candidates. An excerpt may have none.
 - Answer with JSON only:

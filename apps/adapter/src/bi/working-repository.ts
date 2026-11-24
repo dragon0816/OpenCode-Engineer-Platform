@@ -127,18 +127,17 @@ export function workingRepositoryVault(folder: RepositoryFolder) {
   return { id: meta.id, title: typeof meta.title === 'string' && meta.title.trim() ? meta.title.trim() : meta.id, kind: 'bi' as const };
 }
 
-export function exportDomains(folder: RepositoryFolder, reference?: string) {
+export function exportSchemaReference(folder: RepositoryFolder, reference?: string) {
   const meta = folder.list('.').some(entry => entry.name === 'repo.json') ? folder.json('repo.json') : {};
-  const ref = reference || (typeof meta.schema === 'string' ? meta.schema : '');
-  const domains = domainList(meta.domains);
-  if (/^[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*){0,2}@[a-z0-9][a-z0-9.+-]*$/i.test(ref)) {
-    const path = 'schemas/' + ref + '.json';
-    const slash = path.lastIndexOf('/');
-    if (folder.list(path.slice(0, slash), true).some(entry => entry.isFile() && entry.name === path.slice(slash + 1))) {
-      domains.push(...domainList(folder.json(path).domains));
-    }
-  }
-  return domainList(domains.length || ref ? domains : schemaDefinitions(folder, true).flatMap(([, schema]) => domainList(schema.domains)));
+  const raw = meta.schema && typeof meta.schema === 'object' ? (meta.schema as { ref?: unknown }).ref : meta.schema;
+  return { ref: reference || (typeof raw === 'string' ? raw : ''), domains: domainList(meta.domains) };
+}
+
+export function exportDomains(folder: RepositoryFolder, reference?: string) {
+  const { ref, domains } = exportSchemaReference(folder, reference);
+  const records = schemaDefinitions(folder, true);
+  const matching = ref ? records.filter(([path]) => path === ref + '.json' || path === ref.replaceAll('/', '__') + '.json') : records;
+  return domainList([...domains, ...matching.flatMap(([, schema]) => domainList(schema.domains))]);
 }
 
 export function schemaDefinitions(folder: RepositoryFolder, optional = false) {

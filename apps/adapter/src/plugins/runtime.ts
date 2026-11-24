@@ -257,7 +257,7 @@ export class PluginRuntime {
       this.active(grant);
       parent.throwIfAborted();
       const source = { id: randomUUID(), sha256: sha256(bytes), bytes, name: operation, confidential: false };
-      const resultLimit = operation === 'worktree' ? workingRepositoryLimit : undefined;
+      const resultLimit = operation === 'worktree' ? workingRepositoryLimit : operation === 'schema' ? 2 * 1024 * 1024 : undefined;
       const job = this.launch(grant, worker, { operation, args, source: source.id }, new Map([[source.id, source]]), parent, resultLimit, recognize);
       try {
         await job.done;
@@ -313,11 +313,17 @@ export class PluginRuntime {
         requirePlugin(!extraction.busy(), 'runtime-busy');
         requirePlugin(typeof params.allowModel === 'boolean', 'runtime-input');
         const title = params.title === undefined ? undefined : text(params.title, 100);
-        const workspace = method === 'bi.create' ? extraction.createWorkspace(title, params.schema, params.allowModel,
+        const workspace = method === 'bi.create' ? await extraction.createWorkspace(title, params.schema, params.allowModel, run, signal,
           params.folder === undefined ? undefined : text(params.folder, 2048), params.domains) :
           await extraction.importWorkspace(text(params.folder, 2048), title, params.schema, params.allowModel, signal, run);
         return { workspace, choices: extraction.choices(true) };
       }
+      case 'bi.exportschemas':
+        requirePlugin(!extraction.busy(), 'runtime-busy');
+        return extraction.selectExport(text(params.folder, 2048), text(params.schema, 64), run, signal);
+      case 'bi.useschema':
+        requirePlugin(!extraction.busy(), 'runtime-busy');
+        return extraction.useSchema(text(params.schema, 64), text(params.template, 64));
       case 'bi.workspace': {
         const offset = params.offset ?? 0;
         requirePlugin(typeof offset === 'number' && Number.isSafeInteger(offset) && offset >= 0, 'runtime-input');

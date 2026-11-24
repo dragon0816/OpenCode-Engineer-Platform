@@ -61,7 +61,7 @@ export function verifyCandidate(candidate: ReturnType<typeof modelCandidates>[nu
   return found;
 }
 
-export function consolidate(partials: PartialCandidate[], identities: string[], fields: string[]): DocumentCandidate[] {
+export function consolidate(partials: PartialCandidate[], identities: string[], fields: string[], required = fields): DocumentCandidate[] {
   const merged = new Map<string, PartialCandidate>();
   for (const [index, candidate] of partials.entries()) {
     const id = identities[index] || 'incomplete-' + index;
@@ -81,13 +81,14 @@ export function consolidate(partials: PartialCandidate[], identities: string[], 
     const issues = [...candidate.issues];
     for (const field of fields) {
       const code = candidate.failures.get(field);
-      if (!candidate.fields.has(field) || code && code !== 'missing-evidence') {
+      if (required.includes(field) && !candidate.fields.has(field) || code && code !== 'missing-evidence') {
         issues.push({ code: code ?? 'missing-evidence', field });
       }
     }
     const disputed = new Set(issues.filter(({ code }) => code === 'conflicting-value').map(({ field }) => field));
     const evidence = Object.fromEntries([...candidate.fields].filter(([field]) => !disputed.has(field)));
     return { id, name: candidate.name, evidence, issues, state: issues.length ? 'needs-attention' : 'pass',
-      fields: Object.fromEntries(fields.map(field => [field, Object.hasOwn(evidence, field) ? evidence[field].value : ''])) };
+      fields: Object.fromEntries(fields.filter(field => Object.hasOwn(evidence, field) || required.includes(field))
+        .map(field => [field, Object.hasOwn(evidence, field) ? evidence[field].value : ''])) };
   });
 }
