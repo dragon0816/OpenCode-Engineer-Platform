@@ -60,11 +60,14 @@
       <summary id="rail-functions-title" data-i18n="ui.main-features"></summary>
       <nav class="views" data-i18n-aria-label="ui.workbench">
         <button id="open-chat" type="button" aria-current="page"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h16v12H9l-5 4z"/></svg><span data-i18n="ui.chat"></span></button>
-        <button id="open-knowledge" type="button" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h7v16H4zM13 4h7v16h-7z"/></svg><span data-i18n="ui.knowledge-base"></span></button>
         <button id="open-jobs" type="button"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h16v14H4zM4 10h16M8 4v4m8-4v4"/></svg><span data-i18n="ui.schedules-jobs"></span></button>
         <button id="open-review" type="button" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 4h12v16H6zm3 8 2 2 4-4"/></svg><span data-i18n="ui.review"></span></button>
         <button id="open-settings" type="button" aria-keyshortcuts="Control+,"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16M8 4v4m8 2v4m-6 2v4"/></svg><span data-i18n="ui.settings"></span></button>
       </nav>
+      <details id="rail-plugins" open>
+        <summary data-i18n="plugins.nav-title"></summary>
+        <nav id="plugin-navigation" class="views" data-i18n-aria-label="plugins.nav-title"></nav>
+      </details>
       </details>
       <div class="views capabilities-navigation">
         <button id="open-capabilities" type="button"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5h14v14H5zM9 9h6v6H9z"/></svg><span data-i18n="plugins.capabilities"></span></button>
@@ -445,12 +448,10 @@
             <form id="preview-features" class="settings-form">
               <h3 data-i18n="preview.title"></h3>
               <label><input type="checkbox" value="externalAgents"><span data-i18n="preview.externalAgents"></span></label>
-              <label><input type="checkbox" value="sharePlatform"><span data-i18n="preview.sharePlatform"></span></label>
               <label><input type="checkbox" value="workflows"><span data-i18n="preview.workflows"></span></label>
               <label><input type="checkbox" value="selfGrowth"><span data-i18n="preview.selfGrowth"></span></label>
               <button type="submit" data-i18n="preview.save"></button>
               <p id="preview-status" role="status"></p>
-              <p id="preview-share-platform" data-i18n="preview.share-note" hidden></p>
               <p id="preview-self-growth" data-i18n="preview.growth-note" hidden></p>
             </form>
           </section>
@@ -535,9 +536,128 @@
         </div>
       </form>
     </section>
-    <section class="conversation knowledge" aria-labelledby="knowledge-title" id="knowledge-view" hidden>
+    <section class="conversation knowledge" id="jobs-view" aria-labelledby="jobs-title" hidden>
+      <header class="page-header"><h1 id="jobs-title" tabindex="-1" data-i18n="ui.schedules-jobs"></h1></header>
+      <div class="knowledge-body">
+        <p class="page-help" data-i18n="ui.view-upcoming-runs-submitted-jobs-and-notifications"></p>
+        <p id="jobs-status" role="status"></p>
+        <div id="jobs-content"></div>
+      </div>
+    </section>
+    <section class="conversation knowledge" id="review-view" aria-labelledby="review-title" hidden>
+      <header class="page-header"><h1 id="review-title" tabindex="-1" data-i18n="ui.review"></h1></header>
+      <div class="knowledge-body">
+        <p class="page-help" data-i18n="ui.check-draft-changes-and-sources-approve-content"></p>
+        <button id="review-refresh" type="button" data-i18n="ui.refresh-list"></button>
+        <p id="review-status" role="status"></p>
+        <section class="review-list" aria-labelledby="review-pending-title">
+          <h2 id="review-pending-title" data-i18n="ui.pending"></h2>
+          <div data-workflow-review hidden>
+            <h3 data-i18n="review.business-cards"></h3>
+            <ul id="review-business-pending" class="feature-list"></ul>
+          </div>
+          <h3 data-i18n="ui.cards"></h3>
+          <ul id="review-bi-pending" class="feature-list"></ul>
+          <h3 data-i18n="ui.articles"></h3>
+          <ul id="review-wiki-pending" class="feature-list"></ul>
+        </section>
+        <details class="feature-more review-list">
+          <summary data-i18n="ui.review-history"></summary>
+          <div data-workflow-review hidden>
+            <h3 data-i18n="review.business-cards"></h3>
+            <ul id="review-business-history" class="feature-list"></ul>
+          </div>
+          <h3 data-i18n="ui.cards"></h3>
+          <ul id="review-bi-history" class="feature-list"></ul>
+          <h3 data-i18n="ui.articles"></h3>
+          <ul id="review-wiki-history" class="feature-list"></ul>
+        </details>
+        <details class="feature-more review-list" hidden>
+          <summary data-i18n="ui.import-jobs"></summary>
+          <ul id="review-import-jobs"></ul>
+        </details>
+      </div>
+    </section>
+    <section class="conversation knowledge" id="review-card-workspace" aria-labelledby="review-card-workspace-title" hidden></section>
+    <section class="conversation knowledge" id="capabilities-view" aria-labelledby="capabilities-title" hidden>
+      <header class="page-header"><h1 id="capabilities-title" tabindex="-1" data-i18n="plugins.capabilities"></h1></header>
+      <div class="knowledge-body">
+        <div id="capability-tabs" class="knowledge-tabs" role="tablist" data-i18n-aria-label="plugins.capabilities">
+          <button id="capability-plugins" type="button" role="tab" aria-controls="capability-plugin-panel" aria-selected="true" data-i18n="capabilities.plugins"></button>
+          <button id="capability-skills" type="button" role="tab" aria-controls="capability-skill-panel" aria-selected="false" tabindex="-1" data-i18n="capabilities.skills"></button>
+          <button id="capability-workflows" hidden type="button" role="tab" aria-controls="capability-workflow-panel" aria-selected="false" tabindex="-1" data-i18n="capabilities.workflows"></button>
+          <button id="capability-knowledge" type="button" role="tab" aria-controls="capability-knowledge-panel" aria-selected="false" tabindex="-1" data-i18n="ui.knowledge-base"></button>
+          <button id="capability-mcp" type="button" role="tab" aria-controls="capability-mcp-panel" aria-selected="false" tabindex="-1">MCP</button>
+          <button id="capability-share" type="button" role="tab" aria-controls="capability-share-panel" aria-selected="false" tabindex="-1" data-i18n="share.title"></button>
+        </div>
+        <section id="capability-plugin-panel" role="tabpanel" aria-labelledby="capability-plugins">
+          <div class="capability-toolbar capability-library-tools">
+            <input id="plugin-search" class="capability-search" type="search" autocomplete="off" data-i18n-placeholder="capabilities.search" data-i18n-aria-label="capabilities.search-plugins">
+            <input id="plugin-file" type="file" accept=".oepplugin" hidden>
+            <button id="install-plugin" class="button-primary" type="button" data-i18n="plugins.install-file"></button>
+          </div>
+          <p class="muted" data-i18n="capabilities.plugin-drop"></p>
+          <p id="plugins-status" role="status"></p>
+          <ul id="plugins-list" class="capability-cards"></ul>
+        </section>
+        <section id="capability-skill-panel" role="tabpanel" aria-labelledby="capability-skills" hidden>
+          <div class="capability-toolbar capability-library-tools">
+            <input id="skill-search" class="capability-search" type="search" autocomplete="off" data-i18n-placeholder="capabilities.search" data-i18n-aria-label="capabilities.search-skills">
+            <select id="skill-state-filter" data-i18n-aria-label="capabilities.filter-state">
+              <option value="" data-i18n="capabilities.all-states"></option>
+              <option value="enabled" data-i18n="jobs.enabled"></option>
+              <option value="disabled" data-i18n="chat.disabled"></option>
+              <option value="draft" data-i18n="capabilities.workflow-state-draft"></option>
+              <option value="needs-approval" data-i18n="capabilities.workflow-needs-approval"></option>
+            </select>
+            <label class="capability-assistant"><span data-i18n="ui.assistant"></span> <select id="skill-assistant"></select></label>
+            <input id="skill-file" type="file" accept=".zip" hidden>
+            <details class="capability-add" id="skill-add">
+              <summary data-i18n="capabilities.add"></summary>
+              <div class="capability-add-options">
+                <button id="install-skill" type="button" data-i18n="capabilities.install-zip"></button>
+                <button id="pick-skill-folder" type="button" data-i18n="capabilities.install-folder"></button>
+                <form id="skill-folder-form" class="capability-toolbar">
+                  <label><span data-i18n="capabilities.folder-path"></span> <input id="skill-folder" maxlength="2048" required></label>
+                  <button type="submit" data-i18n="capabilities.import"></button>
+                </form>
+              </div>
+            </details>
+          </div>
+          <p id="skills-status" role="status"></p>
+          <p id="skills-warning" role="status" hidden data-i18n="capabilities.skill-limit-status"></p>
+          <ul id="skills-list" class="capability-groups"></ul>
+        </section>
+        <section id="capability-workflow-panel" role="tabpanel" aria-labelledby="capability-workflows" hidden>
+          <div class="capability-toolbar capability-library-tools">
+            <input id="workflow-search" class="capability-search" type="search" autocomplete="off" data-i18n-placeholder="capabilities.search" data-i18n-aria-label="capabilities.search-workflows">
+            <select id="workflow-state-filter" data-i18n-aria-label="capabilities.filter-state">
+              <option value="" data-i18n="capabilities.all-states"></option>
+              <option value="installed" data-i18n="capabilities.workflow-state-approved"></option>
+              <option value="draft" data-i18n="capabilities.workflow-state-draft"></option>
+              <option value="needs-approval" data-i18n="capabilities.workflow-needs-approval"></option>
+            </select>
+            <input id="workflow-file" type="file" accept=".json" hidden>
+            <details class="capability-add" id="workflow-add">
+              <summary data-i18n="capabilities.add"></summary>
+              <div class="capability-add-options">
+                <button id="import-workflow" type="button" data-i18n="capabilities.import-workflow"></button>
+                <button id="create-workflow-sop" type="button" data-i18n="capabilities.workflow-from-sop"></button>
+                <div role="group" aria-labelledby="workflow-bundles-label">
+                  <span id="workflow-bundles-label" class="muted" data-i18n="capabilities.workflow-bundles"></span>
+                  <button id="import-aep-cards" type="button" data-i18n="capabilities.group-cards"></button>
+                  <button id="import-aep-engineering" type="button" data-i18n="capabilities.group-engineering"></button>
+                </div>
+              </div>
+            </details>
+          </div>
+          <p id="workflows-status" role="status"></p>
+          <ul id="workflows-list" class="capability-groups"></ul>
+        </section>
+        <section id="capability-knowledge-panel" role="tabpanel" aria-labelledby="capability-knowledge" hidden>
+    <section class="knowledge-library" aria-labelledby="knowledge-title" id="knowledge-view">
       <header class="page-header knowledge-header">
-        <h1 id="knowledge-title" tabindex="-1" data-i18n="ui.knowledge-base"></h1>
+        <h2 id="knowledge-title" tabindex="-1" data-i18n="ui.published-knowledge-base"></h2>
         <div class="knowledge-selection">
           <label for="vault" data-i18n="ui.published-knowledge-base"></label>
           <select id="vault" disabled><option value="" data-i18n="ui.loading-2"></option></select>
@@ -555,6 +675,7 @@
           <div id="vault-classification" class="external-classification"></div>
           <p class="page-help" data-i18n="ui.browse-published-cards-or-search-source-passages"></p>
           <dl id="vault-details"></dl>
+          <div id="knowledge-access"></div>
           <details id="vault-advanced">
             <summary data-i18n="ui.advanced"></summary>
             <dl id="vault-technical"></dl>
@@ -705,125 +826,7 @@
         </section>
       </div>
     </section>
-    <section class="conversation knowledge" id="jobs-view" aria-labelledby="jobs-title" hidden>
-      <header class="page-header"><h1 id="jobs-title" tabindex="-1" data-i18n="ui.schedules-jobs"></h1></header>
-      <div class="knowledge-body">
-        <p class="page-help" data-i18n="ui.view-upcoming-runs-submitted-jobs-and-notifications"></p>
-        <p id="jobs-status" role="status"></p>
-        <div id="jobs-content"></div>
-      </div>
-    </section>
-    <section class="conversation knowledge" id="review-view" aria-labelledby="review-title" hidden>
-      <header class="page-header"><h1 id="review-title" tabindex="-1" data-i18n="ui.review"></h1></header>
-      <div class="knowledge-body">
-        <p class="page-help" data-i18n="ui.check-draft-changes-and-sources-approve-content"></p>
-        <button id="review-refresh" type="button" data-i18n="ui.refresh-list"></button>
-        <p id="review-status" role="status"></p>
-        <section class="review-list" aria-labelledby="review-pending-title">
-          <h2 id="review-pending-title" data-i18n="ui.pending"></h2>
-          <div data-workflow-review hidden>
-            <h3 data-i18n="review.business-cards"></h3>
-            <ul id="review-business-pending" class="feature-list"></ul>
-          </div>
-          <h3 data-i18n="ui.cards"></h3>
-          <ul id="review-bi-pending" class="feature-list"></ul>
-          <h3 data-i18n="ui.articles"></h3>
-          <ul id="review-wiki-pending" class="feature-list"></ul>
-        </section>
-        <details class="feature-more review-list">
-          <summary data-i18n="ui.review-history"></summary>
-          <div data-workflow-review hidden>
-            <h3 data-i18n="review.business-cards"></h3>
-            <ul id="review-business-history" class="feature-list"></ul>
-          </div>
-          <h3 data-i18n="ui.cards"></h3>
-          <ul id="review-bi-history" class="feature-list"></ul>
-          <h3 data-i18n="ui.articles"></h3>
-          <ul id="review-wiki-history" class="feature-list"></ul>
-        </details>
-        <details class="feature-more review-list" hidden>
-          <summary data-i18n="ui.import-jobs"></summary>
-          <ul id="review-import-jobs"></ul>
-        </details>
-      </div>
-    </section>
-    <section class="conversation knowledge" id="capabilities-view" aria-labelledby="capabilities-title" hidden>
-      <header class="page-header"><h1 id="capabilities-title" tabindex="-1" data-i18n="plugins.capabilities"></h1></header>
-      <div class="knowledge-body">
-        <div id="capability-tabs" class="knowledge-tabs" role="tablist" data-i18n-aria-label="plugins.capabilities">
-          <button id="capability-plugins" type="button" role="tab" aria-controls="capability-plugin-panel" aria-selected="true" data-i18n="capabilities.plugins"></button>
-          <button id="capability-skills" type="button" role="tab" aria-controls="capability-skill-panel" aria-selected="false" tabindex="-1" data-i18n="capabilities.skills"></button>
-          <button id="capability-workflows" hidden type="button" role="tab" aria-controls="capability-workflow-panel" aria-selected="false" tabindex="-1" data-i18n="capabilities.workflows"></button>
-          <button id="capability-knowledge" type="button" role="tab" aria-controls="capability-knowledge-panel" aria-selected="false" tabindex="-1" data-i18n="ui.knowledge-base"></button>
-          <button id="capability-mcp" type="button" role="tab" aria-controls="capability-mcp-panel" aria-selected="false" tabindex="-1">MCP</button>
-          <button id="capability-share" hidden type="button" role="tab" aria-controls="capability-share-panel" aria-selected="false" tabindex="-1" data-i18n="share.title"></button>
-        </div>
-        <section id="capability-plugin-panel" role="tabpanel" aria-labelledby="capability-plugins">
-          <div class="capability-toolbar capability-library-tools">
-            <input id="plugin-search" class="capability-search" type="search" autocomplete="off" data-i18n-placeholder="capabilities.search" data-i18n-aria-label="capabilities.search-plugins">
-            <input id="plugin-file" type="file" accept=".oepplugin" hidden>
-            <button id="install-plugin" class="button-primary" type="button" data-i18n="plugins.install-file"></button>
-          </div>
-          <p class="muted" data-i18n="capabilities.plugin-drop"></p>
-          <p id="plugins-status" role="status"></p>
-          <ul id="plugins-list" class="capability-cards"></ul>
-        </section>
-        <section id="capability-skill-panel" role="tabpanel" aria-labelledby="capability-skills" hidden>
-          <div class="capability-toolbar capability-library-tools">
-            <input id="skill-search" class="capability-search" type="search" autocomplete="off" data-i18n-placeholder="capabilities.search" data-i18n-aria-label="capabilities.search-skills">
-            <select id="skill-state-filter" data-i18n-aria-label="capabilities.filter-state">
-              <option value="" data-i18n="capabilities.all-states"></option>
-              <option value="enabled" data-i18n="jobs.enabled"></option>
-              <option value="disabled" data-i18n="chat.disabled"></option>
-              <option value="draft" data-i18n="capabilities.workflow-state-draft"></option>
-              <option value="needs-approval" data-i18n="capabilities.workflow-needs-approval"></option>
-            </select>
-            <label class="capability-assistant"><span data-i18n="ui.assistant"></span> <select id="skill-assistant"></select></label>
-            <input id="skill-file" type="file" accept=".zip" hidden>
-            <details class="capability-add" id="skill-add">
-              <summary data-i18n="capabilities.add"></summary>
-              <div class="capability-add-options">
-                <button id="install-skill" type="button" data-i18n="capabilities.install-zip"></button>
-                <button id="pick-skill-folder" type="button" data-i18n="capabilities.install-folder"></button>
-                <form id="skill-folder-form" class="capability-toolbar">
-                  <label><span data-i18n="capabilities.folder-path"></span> <input id="skill-folder" maxlength="2048" required></label>
-                  <button type="submit" data-i18n="capabilities.import"></button>
-                </form>
-              </div>
-            </details>
-          </div>
-          <p id="skills-status" role="status"></p>
-          <p id="skills-warning" role="status" hidden data-i18n="capabilities.skill-limit-status"></p>
-          <ul id="skills-list" class="capability-groups"></ul>
-        </section>
-        <section id="capability-workflow-panel" role="tabpanel" aria-labelledby="capability-workflows" hidden>
-          <div class="capability-toolbar capability-library-tools">
-            <input id="workflow-search" class="capability-search" type="search" autocomplete="off" data-i18n-placeholder="capabilities.search" data-i18n-aria-label="capabilities.search-workflows">
-            <select id="workflow-state-filter" data-i18n-aria-label="capabilities.filter-state">
-              <option value="" data-i18n="capabilities.all-states"></option>
-              <option value="installed" data-i18n="capabilities.workflow-state-approved"></option>
-              <option value="draft" data-i18n="capabilities.workflow-state-draft"></option>
-              <option value="needs-approval" data-i18n="capabilities.workflow-needs-approval"></option>
-            </select>
-            <input id="workflow-file" type="file" accept=".json" hidden>
-            <details class="capability-add" id="workflow-add">
-              <summary data-i18n="capabilities.add"></summary>
-              <div class="capability-add-options">
-                <button id="import-workflow" type="button" data-i18n="capabilities.import-workflow"></button>
-                <button id="create-workflow-sop" type="button" data-i18n="capabilities.workflow-from-sop"></button>
-                <div role="group" aria-labelledby="workflow-bundles-label">
-                  <span id="workflow-bundles-label" class="muted" data-i18n="capabilities.workflow-bundles"></span>
-                  <button id="import-aep-cards" type="button" data-i18n="capabilities.group-cards"></button>
-                  <button id="import-aep-engineering" type="button" data-i18n="capabilities.group-engineering"></button>
-                </div>
-              </div>
-            </details>
-          </div>
-          <p id="workflows-status" role="status"></p>
-          <ul id="workflows-list" class="capability-groups"></ul>
-        </section>
-        <section id="capability-knowledge-panel" role="tabpanel" aria-labelledby="capability-knowledge" hidden>
-          <h2 data-i18n="capabilities.knowledge-import"></h2>
+          <h2 id="published-knowledge-import-title" data-i18n="capabilities.knowledge-import"></h2>
           <label class="capability-consent"><input type="checkbox" id="published-knowledge-consent"> <span data-i18n="capabilities.knowledge-consent"></span></label>
           <div class="capability-toolbar">
             <input id="published-knowledge-search" class="capability-search" type="search" autocomplete="off" data-i18n-placeholder="capabilities.search" data-i18n-aria-label="capabilities.search-knowledge">
@@ -886,8 +889,8 @@
                       <option value="skill" data-i18n="capabilities.skills"></option>
                       <option value="workflow" data-i18n="capabilities.workflows"></option>
                       <option value="knowledge" data-i18n="ui.knowledge-base"></option>
-                      <option value="mcp">MCP</option>
-                      <option value="plugin" data-i18n="capabilities.plugins"></option>
+                      <option value="mcp" disabled>MCP</option>
+                      <option value="plugin" disabled data-i18n="capabilities.plugins"></option>
                     </select>
                   </label>
                   <label><span data-i18n="share.category"></span> <select id="share-category"></select></label>
@@ -901,6 +904,7 @@
                   </label>
                   <button id="share-refresh-catalog" type="button" data-i18n="share.refresh"></button>
                 </div>
+                <ul class="share-availability"><li data-i18n="share.plugin-unavailable"></li><li data-i18n="share.mcp-unavailable"></li></ul>
                 <p id="share-catalog-status" role="status"></p>
                 <ul id="share-catalog-items" class="feature-list"></ul>
               </div>

@@ -19,13 +19,13 @@ const installationQuery = `SELECT i.*, p.artifact, p.digest, p.description FROM 
   JOIN plugin_packages p USING(plugin_id, version)`;
 
 function describe(plugin: VerifiedPlugin) {
-  const { id, version, name, publisher, oepCompatibility, permissions, components } = plugin.manifest;
+  const { id, version, name, category, publisher, oepCompatibility, permissions, components } = plugin.manifest;
   const pages = components.pages.map(({ id }) => ({ id, title: plugin.views.find((view) => view.id === id)!.title }));
   const schemas = components.dataSchemas.map(({ id, version, entry }) => ({ id, version,
     digest: plugin.manifest.files.find(({ path }) => entry === path)!.sha256 }));
   const byID = (a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id, 'en');
   const dataContract = JSON.stringify([schemas.sort(byID), [...components.collections].sort(byID), [...components.reviewTypes].sort(byID)]);
-  return { id, version, digest: plugin.digest, name, publisher, oepCompatibility, permissions, pages, dataContract };
+  return { id, version, digest: plugin.digest, name, category, publisher, oepCompatibility, permissions, pages, dataContract };
 }
 
 type Description = ReturnType<typeof describe>;

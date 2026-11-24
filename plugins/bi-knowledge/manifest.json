@@ -7,6 +7,7 @@
     "zh-TW": "BI 知識庫"
   },
   "publisher": "OEP",
+  "category": "knowledge-building",
   "oepCompatibility": "0.0.0 || >=1.0.2 <2.0.0",
   "permissions": {
     "operations": [

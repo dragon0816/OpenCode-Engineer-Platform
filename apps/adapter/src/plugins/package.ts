@@ -78,12 +78,14 @@ function choice<T extends string>(value: unknown, choices: readonly T[]): T {
 export function parseManifest(raw: Buffer) {
   requirePlugin(raw.length <= manifestLimit);
   const manifest = object(strictJSON(raw), ['format', 'id', 'version', 'publisher', 'oepCompatibility',
-    'permissions', 'components', 'files'], ['name']);
+    'permissions', 'components', 'files'], ['name', 'category']);
   requirePlugin(manifest.format === 'oep.plugin/v1');
   const id = string(manifest.id);
   requirePlugin(pluginID.test(id));
   const label = manifest.name === undefined ? undefined : object(manifest.name, locales);
   const name: Localized = label ? { 'zh-TW': string(label['zh-TW']), en: string(label.en) } : { 'zh-TW': id, en: id };
+  const category = manifest.category === undefined ? undefined : choice(manifest.category,
+    ['knowledge-building', 'workflow-automation', 'channels', 'dashboard', 'tools'] as const);
   const publisher = string(manifest.publisher);
   const oepCompatibility = string(manifest.oepCompatibility, 256);
   requirePlugin(semver.validRange(oepCompatibility) !== null);
@@ -170,7 +172,7 @@ export function parseManifest(raw: Buffer) {
     (components.collections.length === 0 || permissions.operations.includes('data.read') && permissions.operations.includes('data.write')) &&
     (components.reviewTypes.length === 0 || permissions.operations.includes('review.submit')) &&
     [...components.reviewTypes, ...components.collections].every(({ schema }) => components.dataSchemas.some(({ id }) => id === schema)));
-  return { id, version: version(manifest.version), name, publisher, oepCompatibility, permissions, components, files };
+  return { id, version: version(manifest.version), name, category, publisher, oepCompatibility, permissions, components, files };
 }
 
 export type PluginManifest = ReturnType<typeof parseManifest>;
