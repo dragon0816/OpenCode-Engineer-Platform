@@ -190,6 +190,10 @@ test('shows per-page OCR in the installed BI plugin in zh-TW and en, then review
         await click(entry);
         await browser.ready('document.querySelector("#bi-builder-run")?.disabled === false');
       };
+      const showStage = async (stage: string) => {
+        await click('#bi-builder-step-' + stage);
+        await browser.ready(`document.querySelector('#bi-builder-${stage}-panel')?.checkVisibility()`);
+      };
       try {
         await browser.command('Page.navigate', { url: adapter.pairURL() });
         await browser.ready('document.querySelector("#open-capabilities")?.disabled === false');
@@ -201,18 +205,25 @@ test('shows per-page OCR in the installed BI plugin in zh-TW and en, then review
         await click('#plugin-dialog button:last-child');
         await browser.ready(`!document.querySelector('#plugin-dialog').open && Boolean(document.querySelector(${JSON.stringify(entry)}))`, 25_000);
         await open();
+        await showStage('convert');
+        await click('#bi-builder-convert-settings summary');
         assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-ocr-mode").selectedOptions[0].textContent'), /必要時使用模型辨識/);
         assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-ocr-language").textContent'), /繁體中文/);
         assert.equal(await browser.evaluate('document.querySelector("#bi-builder-convert-panel").contains(document.querySelector("#bi-builder-ocr-mode"))'), true);
+        await showStage('sources');
         await click('#bi-builder-consent');
+        await showStage('convert');
         await choose('#bi-builder-file', mixed);
         await click('#bi-builder-run');
-        await browser.ready('document.querySelector("#bi-builder-submit")?.hidden === false', 60_000);
+        await browser.ready('document.querySelector("#bi-builder-next-review")?.checkVisibility() && !document.querySelector("#bi-builder-next-review").disabled', 60_000);
+        await showStage('convert');
         assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-pages").innerText'), /第 1 頁 · 文字層.*第 2 頁 · 本機 OCR/s);
+        await showStage('testing');
         assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-report").innerText'), /引文與指定段落的原文不符/);
         assert.equal(probes, 0, 'Readable local OCR must not probe or send an image');
+        await click('#bi-builder-next-review');
         await click('#bi-builder-submit');
-        await browser.ready('document.querySelector("#bi-builder-review")?.hidden === false');
+        await browser.ready('document.querySelector("#bi-builder-review")?.checkVisibility() && !document.querySelector("#bi-builder-review").disabled');
         await click('#bi-builder-review');
         await browser.ready('document.querySelector("#chat-files .feature-preview")?.innerText.includes("OCR 辨識引擎：Windows.Media.Ocr")');
         const reviewPath = '/api/knowledge/reviews';
@@ -228,6 +239,8 @@ test('shows per-page OCR in the installed BI plugin in zh-TW and en, then review
 
         await selectLocale(browser, 'en', '#menu-locale');
         await open();
+        await showStage('convert');
+        await click('#bi-builder-convert-settings summary');
         assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-ocr-mode").textContent'), /Use model recognition when needed/);
         await browser.evaluate(`(() => {
           document.querySelector("#bi-builder-reader").value = "image";
@@ -237,6 +250,7 @@ test('shows per-page OCR in the installed BI plugin in zh-TW and en, then review
         await click('#bi-builder-save-convert');
         await browser.ready('document.querySelector("#bi-builder-status").textContent === "Stage settings saved"');
         await open();
+        await showStage('convert');
         assert.deepEqual(await browser.evaluate(`
           ["reader", "ocr-language", "ocr-mode"].map(id => document.querySelector("#bi-builder-" + id).value)`
         ), ['image', 'en-US', 'model']);
@@ -253,7 +267,10 @@ test('shows per-page OCR in the installed BI plugin in zh-TW and en, then review
         await click('#bi-builder-run-ingest');
         await browser.ready('document.querySelector("#bi-builder-run-testing")?.checkVisibility() && !document.querySelector("#bi-builder-run-testing").disabled', 60_000);
         await click('#bi-builder-run-testing');
-        await browser.ready('document.querySelector("#bi-builder-pages")?.innerText.includes("Page 1 · Model recognition") && document.querySelector("#bi-builder-submit")?.hidden === false', 60_000);
+        await browser.ready('document.querySelector("#bi-builder-next-review")?.checkVisibility() && !document.querySelector("#bi-builder-next-review").disabled', 60_000);
+        await showStage('convert');
+        assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-pages").innerText'), /Page 1 · Model recognition/);
+        await showStage('testing');
         assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-report").innerText'), /OCR by gpt-5.4-synthetic.*MODEL setting is 23 mm/s);
         assert.equal(probes, 1);
         assert.equal(images, 1);
