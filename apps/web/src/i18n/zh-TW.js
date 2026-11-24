@@ -670,7 +670,7 @@ export default {
   'biOcr.warning.vision-failed': '模型未回傳可用文字，僅使用本機 OCR 結果。',
   'biOcr.warning.vision-budget': '已達此來源的模型辨識上限，僅使用本機 OCR 結果。',
   'server.bi-document-format': "請選擇 PDF、PNG、JPEG、文字、Markdown、CSV 或 HTML 檔。",
-  'server.bi-document-import': "無法從此資料夾匯入支援的卡片結構。",
+  'server.bi-document-import': "找不到可匯入的卡片結構。請選擇 BI 匯出根目錄或其 schemas 資料夾。",
   'server.bi-document-input': "請確認來源及所選的卡片結構。",
   'server.bi-document-busy': "請等候目前的擷取工作完成。",
   'server.bi-document-not-found': "找不到此擷取工作。",

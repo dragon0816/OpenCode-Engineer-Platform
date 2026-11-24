@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { dirname, extname } from 'node:path';
+import { basename, dirname, extname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { compare, valid } from 'semver';
@@ -354,7 +354,8 @@ export class DocumentExtraction {
 
   async importSchemas(path: unknown, signal = this.stop.signal, worker = documentWorker) {
     if (typeof path !== 'string' || !isLocalAbsoluteFolder(path)) throw new Error('Choose a local BI repository folder');
-    const schemas = await this.loadSchemas(new RepositoryFolder(path), worker, signal);
+    const folder = new RepositoryFolder(path);
+    const schemas = await this.loadSchemas(folder, worker, signal, false, basename(folder.root).toLowerCase() === 'schemas');
     if (!schemas.length) throw new Error('No supported schemas');
     return { count: schemas.length, choices: this.choices(worker !== documentWorker) };
   }
@@ -417,8 +418,8 @@ export class DocumentExtraction {
     })[0];
   }
 
-  private async loadSchemas(folder: RepositoryFolder, worker: typeof documentWorker, signal: AbortSignal, optional = false) {
-    const definitions = schemaDefinitions(folder, optional);
+  private async loadSchemas(folder: RepositoryFolder, worker: typeof documentWorker, signal: AbortSignal, optional = false, direct = false) {
+    const definitions = schemaDefinitions(folder, optional, direct);
     if (!definitions.length) return [];
     const projected = await worker<SchemaStructure[]>(['schema'], json(definitions), signal);
     signal.throwIfAborted();

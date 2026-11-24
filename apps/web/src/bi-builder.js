@@ -187,13 +187,17 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   consent.checked = draft.allowModel === true;
   consent.addEventListener('change', () => { draft.allowModel = consent.checked; });
   const importSchemas = button(message('biDocument.import'), 'schemas', () => perform(async () => {
-    const source = draft.folder || await pickFolder(feedback);
-    if (!source) return;
+    const { folder: source } = await api.call('bi.pick', { locale: getLocale(), purpose: 'bi-schema' });
+    if (!source) {
+      setText(schemaStatus, message('biBuilder.pickerCancelled'));
+      return;
+    }
+    setText(schemaStatus, message('biBuilder.working'));
     const result = await api.call('bi.schemas', { folder: source });
     choose(result.choices);
     await loadSettings();
     setText(schemaStatus, message('biDocument.imported', { count: result.count }));
-  }, { status: schemaStatus }));
+  }, { status: schemaStatus, pending: message('biBuilder.openingPicker') }));
   const templates = element('select', undefined, 'schema-template');
   const schemaOrigin = element('p', undefined, 'schema-origin');
   const schemaFields = element('p', undefined, 'schema-fields');

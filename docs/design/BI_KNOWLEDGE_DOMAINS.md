@@ -21,4 +21,6 @@ AEP catalogs schema definitions under `schemas/` by ID and version. The export c
 
 The field editor starts with AEP's field description format, such as `reading: Measurement, str`. The rules include the schema label, kind, and available aliases or allowed values. Gateway extraction receives those field rules as data. The labelled-text recipe uses the label and aliases to locate quoted values. OEP also reads its original `field = Label` entries. OEP keeps its verbatim-evidence rule and its compact card field representation.
 
+The manual importer accepts the BI export root or its `schemas` directory and resolves both to the same schema paths. Both selections use OEP's repository path and file identity checks. The Windows chooser describes the two accepted locations, and the panel explains them when a selection has no usable definition.
+
 The domain manager, source domain hint, card structure review, and candidate assignment open in the right-hand attachment panel. The main view shows the source, effective assignment, reason, and build results.

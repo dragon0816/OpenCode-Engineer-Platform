@@ -1,6 +1,7 @@
 param(
     [ValidateSet('file', 'folder')][string]$Kind,
-    [ValidateSet('en', 'zh-TW')][string]$Locale
+    [ValidateSet('en', 'zh-TW')][string]$Locale,
+    [ValidateSet('reference', 'bi-export', 'bi-schema')][string]$Purpose = 'reference'
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -25,7 +26,23 @@ try {
         $dialog.RestoreDirectory = $true
     } else {
         $dialog = [Windows.Forms.FolderBrowserDialog]::new()
-        $dialog.Description = if ($Locale -eq 'en') { 'Attach a read-only folder to OEP' } else { -join ([char[]]@(38468,21152,21807,35712,36039,26009,22846)) }
+        $dialog.Description = switch ($Purpose) {
+            'bi-export' {
+                if ($Locale -eq 'en') { 'Select a BI export folder (containing schemas)' }
+                else { -join ([char[]]@(36984,25799,32,66,73,32,21295,20986,36039,26009,22846,65288,20839,21547,32,115,99,104,101,109,97,115,65289)) }
+            }
+            'bi-schema' {
+                if ($Locale -eq 'en') { 'Select the BI export root or its schemas folder' }
+                else { -join ([char[]]@(36984,25799,32,66,73,32,21295,20986,26681,30446,37636,25110,32,115,99,104,101,109,97,115,32,36039,26009,22846)) }
+            }
+            default {
+                if ($Locale -eq 'en') { 'Attach a read-only folder to OEP' }
+                else { -join ([char[]]@(38468,21152,21807,35712,36039,26009,22846)) }
+            }
+        }
+        if ($Purpose -ne 'reference' -and $dialog.PSObject.Properties['UseDescriptionForTitle']) {
+            $dialog.UseDescriptionForTitle = $true
+        }
         $dialog.ShowNewFolderButton = $false
     }
     $owner.Show()

@@ -140,21 +140,21 @@ export function exportDomains(folder: RepositoryFolder, reference?: string) {
   return domainList([...domains, ...matching.flatMap(([, schema]) => domainList(schema.domains))]);
 }
 
-export function schemaDefinitions(folder: RepositoryFolder, optional = false) {
+export function schemaDefinitions(folder: RepositoryFolder, optional = false, direct = false) {
   const records: [string, Record<string, unknown>][] = [];
   let total = 0;
   function visit(directory: string, depth: number) {
     for (const entry of folder.list(directory, optional && depth === 0)) {
-      const path = directory + '/' + entry.name;
+      const path = directory === '.' ? entry.name : directory + '/' + entry.name;
       if (entry.isDirectory() && depth < 3) visit(path, depth + 1);
       if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
       const document = folder.json(path);
       total += Buffer.byteLength(JSON.stringify(document));
       if (total > 4 * 1024 * 1024 || records.length >= 64) throw new Error('Schema import limit');
-      records.push([path.slice('schemas/'.length), document]);
+      records.push([direct ? path : path.slice('schemas/'.length), document]);
     }
   }
-  visit('schemas', 0);
+  visit(direct ? '.' : 'schemas', 0);
   return records;
 }
 

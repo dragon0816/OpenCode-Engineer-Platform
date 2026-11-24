@@ -12,6 +12,7 @@ import type { DocumentOcr } from '../bi/document-ocr.ts';
 import type { BiProvenance } from '../../../../packages/knowledge/src/bi/ownership.ts';
 import { documentResult } from '../bi/document-worker.ts';
 import { workingRepositoryLimit } from '../bi/working-repository.ts';
+import { HttpError } from '../http/errors.ts';
 import { proposeReview } from '../http/review.ts';
 import type { ReferencePicker } from '../runs/reference-picker.ts';
 import type { WebStore } from '../runs/web-store.ts';
@@ -305,9 +306,17 @@ export class PluginRuntime {
       case 'bi.inboxstate': return inbox?.state(params.state) ?? null;
       case 'bi.pick': {
         requirePlugin(params.locale === 'en' || params.locale === 'zh-TW', 'runtime-input');
-        return { folder: (await picker('folder', params.locale, signal))[0] };
+        const purpose = params.purpose ?? 'bi-export';
+        requirePlugin(purpose === 'bi-export' || purpose === 'bi-schema', 'runtime-input');
+        return { folder: (await picker('folder', params.locale, signal, purpose))[0] };
       }
-      case 'bi.schemas': return extraction.importSchemas(params.folder, signal, run);
+      case 'bi.schemas': {
+        try { return await extraction.importSchemas(params.folder, signal, run); }
+        catch {
+          signal.throwIfAborted();
+          throw new HttpError(422, 'bi-document-import');
+        }
+      }
       case 'bi.create':
       case 'bi.importdraft': {
         requirePlugin(!extraction.busy(), 'runtime-busy');

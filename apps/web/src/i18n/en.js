@@ -670,7 +670,7 @@ export default {
   'biOcr.warning.vision-failed': 'The model returned no usable transcription. Local OCR only.',
   'biOcr.warning.vision-budget': 'The source reached the model recognition limit. Local OCR only.',
   'server.bi-document-format': "Choose a PDF, PNG, JPEG, text, Markdown, CSV, or HTML file.",
-  'server.bi-document-import': "Could not import supported schemas from this folder.",
+  'server.bi-document-import': "No supported card structure was found. Choose the BI export root or its schemas folder.",
   'server.bi-document-input': "Check the source and schema selection.",
   'server.bi-document-busy': "Wait for the current extraction to finish.",
   'server.bi-document-not-found': "This extraction could not be found.",
