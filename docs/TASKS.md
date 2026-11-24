@@ -43,6 +43,7 @@
 
 ### 後續（P2，依序）
 
+- [ ] 查明瀏覽器測試 `gateway-models-browser.ts:281`（切換模型後等待回合 verified）偶發逾時的原因（2026-11-24 在 `feat/bi-knowledge-domains` 出現 1 次，之後連續 2 次通過；與已修的 MCP broker 時序問題不同處）。
 - [ ] BI 知識庫「知識領域」與網頁本文擷取（分支 `feat/bi-knowledge-domains`，進行中）。
 - [ ] 知識庫建置與分析可依知識庫／領域選用外部幫手，預設 Gateway，機密只用 Gateway（DECISIONS 2026-11-24）。
 - [ ] 助理知識庫工具新增 `oep_knowledge_search`、`oep_knowledge_read`（保留 `ask`，引用仍由 OEP 驗證），以真實問題比較前後完整度與拒答率（DECISIONS 2026-11-24）。
