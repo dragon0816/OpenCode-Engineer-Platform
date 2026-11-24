@@ -662,6 +662,13 @@ summary { cursor: pointer; }
   border: 1px solid var(--control-border); border-radius: var(--radius-control); overflow-wrap: anywhere;
 }
 .settings-dialog::backdrop { background: var(--backdrop); }
+.model-gateway { margin-block: var(--space-3); }
+.model-gateway h3 { margin-block: 0 var(--space-2); }
+#gateway-editor { display: grid; gap: var(--space-3); }
+#gateway-editor :is(p, label) { margin: 0; overflow-wrap: anywhere; }
+#gateway-editor :is(input, select) { display: block; inline-size: 100%; margin-block-start: var(--space-1); }
+#gateway-editor-replace { justify-self: start; }
+#gateway-editor-warning { padding-inline-start: var(--space-2); border-inline-start: 3px solid var(--control-border); }
 #gateway-setup { max-block-size: calc(100dvh - 2rem); overflow: auto; }
 #gateway-setup form, #gateway-connection, #preview-features { display: grid; gap: var(--space-3); }
 #gateway-setup h1, #gateway-setup p { margin: 0; }
