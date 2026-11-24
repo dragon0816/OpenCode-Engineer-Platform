@@ -26,7 +26,8 @@ export function browseSnapshot(snapshot: Snapshot) {
   const choices = (values: string[]) => [...new Set(values.filter(Boolean))].sort(collator.compare);
   const types = choices(cards.map((card) => card.type));
   const categories = choices(cards.map((card) => card.category));
-  const domains = choices(cards.flatMap(card => card.membership.map(({ label }) => label)));
+  const domains = choices([...cards.flatMap(card => card.membership.map(({ label }) => label)),
+    ...snapshot.biEdition?.domains?.map(({ label }) => label) ?? []]);
   const tables = snapshot.schema.document.tables;
   const history = tables && typeof tables === 'object' && !Object.hasOwn(tables, 'history') ? undefined : snapshot.repository?.history;
   return {

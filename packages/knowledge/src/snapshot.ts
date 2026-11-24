@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { validateEdition, type Edition } from './portable.ts';
 import { domainId, validDomainLabel, type DomainAssignment } from './bi/domains.ts';
 import { isDashboardLayout, type DashboardView } from './bi/dashboard.ts';
 
@@ -23,6 +24,8 @@ export type Snapshot = {
   relationships: Relationship[];
   passages: SnapshotPassage[];
   biDashboard?: DashboardView[];
+  biEdition?: Edition;
+  portableImport?: { fileHash: string; editionHash: string };
   repository?: {
     tag: string; commit: string; author: string; clock: number; seq: number;
     history?: Record<string, unknown>[]; evidence?: Record<string, unknown>[]; relationEvidence?: Record<string, unknown>[];
@@ -81,6 +84,15 @@ export function validateSnapshot(value: unknown): Snapshot {
   string(vault.title, 'vault.title');
   if (vault.kind !== 'bi' && vault.kind !== 'wiki') invalid('vault.kind');
   if (input.biDashboard !== undefined && (vault.kind !== 'bi' || !isDashboardLayout(input.biDashboard))) invalid('biDashboard');
+  if (input.portableImport !== undefined) {
+    const { fileHash, editionHash, ...extra } = record(input.portableImport, 'portableImport');
+    if (typeof fileHash !== 'string' || !digestPattern.test(fileHash) ||
+        typeof editionHash !== 'string' || !digestPattern.test(editionHash) || Object.keys(extra).length) invalid('portableImport');
+  }
+  if (input.biEdition !== undefined) {
+    if (vault.kind !== 'bi' && !input.portableImport) invalid('biEdition');
+    validateEdition(input.biEdition);
+  }
   const publication = record(input.publication, 'publication');
   const revision = id(publication.revision, 'publication.revision');
   const time = string(publication.publishedAt, 'publication.publishedAt');
@@ -133,6 +145,7 @@ export function validateSnapshot(value: unknown): Snapshot {
       const domain = record(card.domainAssignment, at + '.domainAssignment');
       if (vault.kind !== 'bi' || typeof domain.id !== 'string' || !domainId.test(domain.id) || !validDomainLabel(domain.label) ||
           !['hint', 'evidence', 'ambiguous', 'unclassified', 'owner'].includes(String(domain.basis)) ||
+          domain.classification !== undefined && !['unclassified', 'public', 'confidential'].includes(String(domain.classification)) ||
           (domain.matches !== undefined && (!Array.isArray(domain.matches) || !domain.matches.every(validDomainLabel)))) invalid(at);
     }
     if (card.fieldStates !== undefined) record(card.fieldStates, at);

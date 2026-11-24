@@ -2,8 +2,9 @@
 import { createHash } from 'node:crypto';
 import type { Card } from '../snapshot.ts';
 
-export type Domain = { id: string; label: string; description?: string; scope?: string[]; keywords?: string[] };
-export type DomainAssignment = Pick<Domain, 'id' | 'label'> & {
+export type Domain = { id: string; label: string; description?: string; scope?: string[]; keywords?: string[];
+  classification?: 'public' | 'confidential' | 'unclassified' };
+export type DomainAssignment = Pick<Domain, 'id' | 'label' | 'classification'> & {
   basis: 'hint' | 'evidence' | 'ambiguous' | 'unclassified' | 'owner'; matches?: string[];
   evidence?: { domain: string; term: string; quote: string; locator?: string }[];
 };
@@ -23,7 +24,7 @@ export const validDomainLabel = (value: unknown): value is string => typeof valu
 export function domainList(value: unknown): Domain[] {
   const domains = new Map<string, Domain>();
   for (const entry of Array.isArray(value) ? value : [value]) {
-    const { id, label, name, description, scope, keywords } = typeof entry === 'string' ? { id: entry, label: entry } : entry ?? {};
+    const { id, label, name, description, scope, keywords, classification } = typeof entry === 'string' ? { id: entry, label: entry } : entry ?? {};
     const title = label ?? name ?? id;
     if (!validDomainLabel(id) || !validDomainLabel(title)) continue;
     const normalized = normalizeDomain(id);
@@ -33,6 +34,10 @@ export function domainList(value: unknown): Domain[] {
     const terms = (raw: unknown) => (Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(/[,，;；\n]/u) : [])
       .filter(validDomainLabel).map(term => term.trim()).slice(0, 40);
     const definition: Domain = { ...previous, id: key, label: title.trim() };
+    if (previous?.classification !== 'confidential' &&
+        (classification === 'confidential' || classification === 'public' || classification === 'unclassified')) {
+      definition.classification = classification;
+    }
     if (typeof description === 'string' && description.length <= 2000 && description.isWellFormed()) definition.description = description.trim();
     for (const [kind, entries] of [['scope', scope], ['keywords', keywords]] as const) {
       if (entries !== undefined) definition[kind] = [...new Set([...(definition[kind] ?? []), ...terms(entries)])].slice(0, 40);
@@ -43,7 +48,10 @@ export function domainList(value: unknown): Domain[] {
 }
 
 export function cardDomains(card: Card, legacy?: unknown): Domain[] {
-  if (card.domainAssignment) return [{ id: card.domainAssignment.id, label: card.domainAssignment.label }];
+  if (card.domainAssignment) {
+    const { id, label, classification } = card.domainAssignment;
+    return [{ id, label, ...(classification && { classification }) }];
+  }
   const { domain, application_folder, applicationFolder, folder } = card.fields;
   const domains = domainList(domain ?? application_folder ?? applicationFolder ?? folder ?? legacy);
   return domains.length ? domains : [unclassified];
