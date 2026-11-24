@@ -277,7 +277,12 @@ export async function verifyGatewayModelsInBrowser(root: string, capture: boolea
     await click('#model-restart');
     await status(deferred);
     releaseBusy.resolve();
-    await ready("document.querySelector('#messages').textContent.includes('Synthetic model reply') && !document.querySelector('#send').disabled");
+    await ready(`(async () => {
+      const response = await fetch('/api/sessions/' + ${JSON.stringify(oldSession)} + '/state');
+      if (!response.ok) return false;
+      const session = await response.json();
+      return session.runs.at(-1)?.state === 'verified';
+    })()`);
     await status('正在重新啟動');
     await restart.promise;
     await closeRuntime();
@@ -286,7 +291,7 @@ export async function verifyGatewayModelsInBrowser(root: string, capture: boolea
     assert.equal(discoveries, 4);
     assert.deepEqual(runtime!.aliases, [a, c]);
     assert.deepEqual([...runtime!.knowledge!.benchmarks.keys()], [a, c]);
-    await ready("!document.querySelector('#send').disabled");
+    await ready("document.querySelector('#messages').textContent.includes('Synthetic model reply') && !document.querySelector('#send').disabled");
     await checkPickers('· ' + ownerNote, ownerNote);
     await composerModels([a, c]);
     assert.match(await evaluate<string>("document.querySelector('#session-alias option:checked').textContent"), /設定預設 · synthetic-model-c/);
