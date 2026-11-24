@@ -1156,3 +1156,8 @@ summary { cursor: pointer; }
 @media (width <= 800px) {
   .card-review-open .files { grid-column: 1; }
 }
+
+.review-card-back-to-list { display: none; }
+@media (width <= 900px) {
+  .review-card-back-to-list { display: inline-flex; margin-block-start: var(--space-2); }
+}

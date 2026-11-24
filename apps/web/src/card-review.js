@@ -309,6 +309,9 @@ export function drawCardReview(workspace, right, comparison, row, state, tab, dr
     detailHeading = element('h3', card.title, true);
     detailHeading.tabIndex = -1;
     right.append(detailHeading, element('p', joinText([changeLabels.get(item.change), decisions.get(statusOf(id))])));
+    const backToList = button(message('review.card-back-to-list'), () => search.focus());
+    backToList.className = 'review-card-back-to-list';
+    right.append(backToList);
     if (pending) {
       const actions = element('div');
       actions.className = 'review-cards-toolbar';

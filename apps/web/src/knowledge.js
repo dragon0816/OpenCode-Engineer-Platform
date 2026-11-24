@@ -186,7 +186,7 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
       const eligible = new Set(vaults.map(vault => vault.id));
       const active = agents.filter(agent => agent.state === 'active');
       const list = label('ul', '');
-      body.append(label('h3', message('agents.read-vaults')), list);
+      body.append(label('h3', message('knowledge.access-assistants')), list);
       for (const agent of active) {
         const row = label('li', '');
         const control = label('input', '');

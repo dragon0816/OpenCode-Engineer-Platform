@@ -1088,7 +1088,7 @@ function updatePanelLayout() {
   rightPanel.setAttribute('role', overlay ? 'dialog' : 'complementary');
   if (overlay) rightPanel.setAttribute('aria-modal', 'true');
   else rightPanel.removeAttribute('aria-modal');
-  setText(closeFiles, !panelNarrow.matches ? message('ui.close-details') : (cards || find('chat-view').hidden) ? message('chat.back-to-page') : message('ui.back-to-chat'));
+  setText(closeFiles, cards ? message('review.card-back') : !panelNarrow.matches ? message('ui.close-details') : find('chat-view').hidden ? message('chat.back-to-page') : message('ui.back-to-chat'));
   if (overlay && splitterHadFocus) panelTabs.get(activeTab)?.button.focus({ preventScroll: true });
 }
 

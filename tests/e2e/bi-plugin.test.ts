@@ -581,6 +581,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
           await click(browser, '#bi-builder-run-ingest');
           await browser.ready('document.querySelector("#bi-builder-domain-reason")?.textContent.includes("testing")', 60_000);
           await showStage(browser, 'sources');
+          await browser.ready('document.querySelector("#bi-builder-folder")?.checkVisibility() && !document.querySelector("#bi-builder-folder").disabled');
           await fill(browser, '#bi-builder-title', 'Synthetic named export');
           await click(browser, '#bi-builder-folder');
           await sourceFeedback(browser, '已選取 BI 匯出資料夾');
@@ -589,6 +590,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
           assert.match(await builderText(browser, 'schema-origin'), /measurement@1\.0\.0\.json.*1\.0\.0/);
           await closePreview(browser);
           await showStage(browser, 'sources');
+          await browser.ready('document.querySelector("#bi-builder-create-workspace")?.checkVisibility() && !document.querySelector("#bi-builder-create-workspace").disabled');
           await click(browser, '#bi-builder-create-workspace');
           await sourceFeedback(browser, '已建立「Synthetic named export」');
           await openSettings(browser, 'domains');
@@ -806,6 +808,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
           }
 
           await showStage(browser, 'sources');
+          await browser.ready('document.querySelector("#bi-builder-create-workspace")?.checkVisibility() && !document.querySelector("#bi-builder-create-workspace").disabled');
           await fill(browser, '#bi-builder-title', 'Synthetic repository calibration');
           await click(browser, '#bi-builder-create-workspace');
           await sourceFeedback(browser, 'Created Synthetic repository calibration.');
