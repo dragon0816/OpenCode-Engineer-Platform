@@ -2,6 +2,7 @@
 import { verifyCitations } from '../../../../packages/contracts/src/evidence.ts';
 import { sha256 } from '../../../../packages/knowledge/src/snapshot.ts';
 import type { DomainAssignment } from '../../../../packages/knowledge/src/bi/domains.ts';
+import type { FieldDefinition } from '../../../../packages/knowledge/src/bi/schema-template.ts';
 import type { Chunk, Segment } from './document-worker.ts';
 import type { OcrProvenance } from './document-ocr.ts';
 
@@ -9,12 +10,16 @@ import type { OcrProvenance } from './document-ocr.ts';
 export type CandidateIssue = 'missing-evidence' | 'invalid-quote' | 'unsupported-value' | 'unknown-field' |
   'invalid-name' | 'conflicting-value' | 'duplicate' | 'base-changed';
 type Finding = { code: CandidateIssue; field?: string };
-type VerifiedField = { value: string; quote: string; locator: string; segment: number; start: number; ocr?: OcrProvenance };
-export type DocumentCandidate = { id: string; name: string; state: 'pass' | 'needs-attention' | 'awaiting-review';
+type VerifiedField = { value: string; quote: string; locator: string; segment: number; start: number; ocr?: OcrProvenance;
+  basis?: 'inference' };
+type Proposal = { value: string; quote: string; locator?: string; segment?: number; start?: number };
+export type DocumentCandidate = { id: string; name: string; state: 'pass' | 'needs-attention' | 'awaiting-review' | 'discarded';
   domainAssignment?: DomainAssignment;
-  fields: Record<string, string>; evidence: Record<string, VerifiedField>; issues: Finding[] };
+  fields: Record<string, string>; evidence: Record<string, VerifiedField>; issues: Finding[];
+  proposals?: Record<string, Proposal[]>;
+  decisions?: { action: 'edit' | 'drop' | 'discard'; field?: string; at: string; before?: Proposal[] }[] };
 type PartialCandidate = { name: string; fields: Map<string, VerifiedField>; failures: Map<string, CandidateIssue>;
-  issues: Finding[] };
+  issues: Finding[]; proposals: Map<string, Proposal[]> };
 
 const object = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === 'object' && !Array.isArray(value));
 const cleanText = (value: unknown, max: number): value is string => typeof value === 'string' && value.length <= max &&
@@ -27,36 +32,118 @@ export function modelCandidates(content: string) {
   return result.candidates as { name?: unknown; fields: Record<string, unknown> }[];
 }
 
+export const readingField = (name: string, field?: FieldDefinition) =>
+  field?.class === 'judgement' && ['summary', 'usage', 'scope'].includes(name);
+
+const normalized = (value: string) => value.normalize('NFKC').toLowerCase();
+const enumKey = (value: string) => normalized(value).trim().replace(/[\s_-]+/gu, '');
+const hasTerm = (text: string, term: string) => {
+  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'u').test(text) ||
+    (/\p{Script=Han}/u.test(term) && text.includes(term));
+};
+
+function writtenValue(field: string, value: string, quote: string, definition?: FieldDefinition) {
+  if (!cleanText(value, 1000)) return false;
+  if (readingField(field, definition)) return normalized(value.trim()) !== 'unknown';
+  if (!definition) return quote.includes(value);
+  const text = normalized(quote);
+  const wanted = normalized(value.trim());
+  switch (definition.kind) {
+    case 'int':
+    case 'float': {
+      const literal = definition.kind === 'float' ? wanted.replace(/%$/u, '').trim() : wanted;
+      if (!/^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$/u.test(literal)) return false;
+      const amount = Number(literal.replaceAll(',', ''));
+      if (!Number.isFinite(amount) || (definition.kind === 'int' && !Number.isInteger(amount))) return false;
+      const numbers = /(?<![\d.])[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:e[+-]?\d+)?(?![\d.]\d)\s*([兆億萬]?)/gu;
+      const read = (match: string) => Number(match.replaceAll(',', ''));
+      const amounts: number[] = [];
+      const scales = new Map([['兆', 10_000], ['億', 1], ['萬', 0.0001]]);
+      let pending = 0;
+      for (const [match, scale] of text.matchAll(numbers)) {
+        const written = read((scale ? match.slice(0, -1) : match).trim());
+        amounts.push(written);
+        if (scale) {
+          const scaled = written * scales.get(scale)!;
+          amounts.push(scaled, pending + scaled);
+          pending = scale === '兆' ? scaled : 0;
+        } else pending = 0;
+      }
+      return amounts.some(number => Math.abs(amount - number) <= 1e-9 * Math.max(1, Math.abs(number)));
+    }
+    case 'date': {
+      const dates = /(?<!\d)(?:民國)?(\d{2,4})[-/.年](\d{1,2})[-/.月](\d{1,2})(?:日)?(?!\d)|(?<!\d)(\d{4})(\d{2})(\d{2})(?!\d)/gu;
+      const date = ([, year, month, day, compactYear, compactMonth, compactDay]: string[]) => {
+        const numeric = Number(year ?? compactYear);
+        return [String(numeric < 200 ? numeric + 1911 : numeric).padStart(4, '0'),
+          (month ?? compactMonth).padStart(2, '0'), (day ?? compactDay).padStart(2, '0')].join('-');
+      };
+      const proposed = [...wanted.matchAll(dates)][0];
+      if (!proposed || proposed[0] !== wanted) return false;
+      const iso = date(proposed);
+      const parsed = new Date(iso);
+      return Number.isFinite(+parsed) && parsed.toISOString().startsWith(iso + 'T') &&
+        [...text.matchAll(dates)].some(match => date(match) === iso);
+    }
+    case 'enum': {
+      const terms = (definition.options ?? []).flatMap(option => {
+        const aliases = Object.entries(definition.aliases ?? {}).filter(([, target]) => target === option).map(([alias]) => alias);
+        const names = [option, ...aliases].map(normalized);
+        return names.some(name => enumKey(name) === enumKey(wanted)) ? names : [];
+      });
+      return (definition.options?.length ? terms : [wanted]).some(term => hasTerm(text, term));
+    }
+    default: return quote.includes(value);
+  }
+}
+
+export function checkProposal(field: string, proposal: Proposal, segments: Segment[], source: string,
+  revision: string, definition?: FieldDefinition, part?: Chunk[number]): { evidence?: VerifiedField; issue?: CandidateIssue } {
+  if (!cleanText(proposal.quote, 1200)) return { issue: 'missing-evidence' };
+  const index = proposal.segment;
+  const segment = index === undefined ? undefined : segments[index];
+  const start = proposal.start !== undefined && proposal.start >= 0 ? proposal.start : segment?.text.indexOf(proposal.quote) ?? -1;
+  if (!segment || index === undefined || start < 0 || (part && !part.text.includes(proposal.quote))) return { issue: 'invalid-quote' };
+  if (segment.text.slice(start, start + proposal.quote.length) !== proposal.quote) return { issue: 'invalid-quote' };
+  const passage = { id: part?.id ?? String(index + 1), source, locator: segment.locator, text: segment.text, sha256: sha256(segment.text) };
+  if (verifyCitations({ question: '', revision, passages: [passage] }, [{
+    passageID: passage.id, source, locator: passage.locator, sha256: passage.sha256, quote: proposal.quote,
+  }]).state !== 'verified') return { issue: 'invalid-quote' };
+  if (!writtenValue(field, proposal.value, proposal.quote, definition)) return { issue: 'unsupported-value' };
+  return { evidence: { value: proposal.value, quote: proposal.quote, locator: passage.locator, segment: index, start,
+    ...(readingField(field, definition) && { basis: 'inference' as const }),
+    ...(segment.ocr && { ocr: segment.ocr }) } };
+}
+
 export function verifyCandidate(candidate: ReturnType<typeof modelCandidates>[number], chunk: Chunk, segments: Segment[],
-  fields: string[], source: string, revision: string): PartialCandidate {
+  fields: string[], source: string, revision: string, definitions?: Record<string, FieldDefinition>): PartialCandidate {
   const name = cleanText(candidate.name, 300) && chunk.some(({ text }) => text.includes(candidate.name as string))
     ? candidate.name : '';
   const found: PartialCandidate = { name, fields: new Map(), failures: new Map(),
-    issues: name ? [] : [{ code: 'invalid-name' }] };
+    issues: name ? [] : [{ code: 'invalid-name' }], proposals: new Map() };
   if (Object.keys(candidate.fields).some(field => !fields.includes(field))) found.issues.push({ code: 'unknown-field' });
   for (const field of fields) {
     const entry = Object.hasOwn(candidate.fields, field) ? candidate.fields[field] : undefined;
-    if (!object(entry) || !cleanText(entry.quote, 1200)) {
+    if (!object(entry)) {
       found.failures.set(field, 'missing-evidence');
       continue;
     }
     const part = chunk.find(({ id }) => id === entry.segment);
-    const index = Number(part?.id.split('.')[0]) - 1;
-    const segment = segments[index];
-    const passage = segment && { id: part!.id, source, locator: segment.locator, text: segment.text, sha256: sha256(segment.text) };
-    if (!part || !passage || !part.text.includes(entry.quote) ||
-        verifyCitations({ question: '', revision, passages: [passage] }, [{
-          passageID: passage.id, source, locator: passage.locator, sha256: passage.sha256, quote: entry.quote,
-        }]).state !== 'verified') {
-      found.failures.set(field, 'invalid-quote');
-      continue;
-    }
-    if (!cleanText(entry.value, 1000) || !entry.quote.includes(entry.value)) {
-      found.failures.set(field, 'unsupported-value');
-      continue;
-    }
-    found.fields.set(field, { value: entry.value, quote: entry.quote, locator: passage.locator,
-      segment: index, start: passage.text.indexOf(entry.quote), ...(segment.ocr && { ocr: segment.ocr }) });
+    const definition = definitions?.[field];
+    const structured = typeof entry.value === 'number' && Number.isFinite(entry.value) &&
+      (definition?.kind === 'int' || definition?.kind === 'float') || typeof entry.value === 'boolean' && definition?.kind === 'bool';
+    const value = cleanText(entry.value, 1000) || structured ? String(entry.value) : '';
+    if (readingField(field, definitions?.[field]) && (entry.basis === 'unknown' || normalized(value.trim()) === 'unknown')) continue;
+    const quote = cleanText(entry.quote, 1200) ? entry.quote : '';
+    const segment = part ? Number(part.id.split('.')[0]) - 1 : undefined;
+    const sourceSegment = segment === undefined ? undefined : segments[segment];
+    const start = quote ? sourceSegment?.text.indexOf(quote) : undefined;
+    const proposal = { value, quote, segment, locator: sourceSegment?.locator, start };
+    found.proposals.set(field, [proposal]);
+    const result = checkProposal(field, proposal, segments, source, revision, definition, part);
+    if (result.evidence) found.fields.set(field, result.evidence);
+    else found.failures.set(field, result.issue!);
   }
   return found;
 }
@@ -68,6 +155,14 @@ export function consolidate(partials: PartialCandidate[], identities: string[], 
     const prior = merged.get(id);
     if (!prior) { merged.set(id, candidate); continue; }
     prior.issues.push(...candidate.issues);
+    for (const [field, proposals] of candidate.proposals) {
+      const existing = prior.proposals.get(field) ?? [];
+      for (const proposal of proposals) {
+        if (existing.length < 8 && !existing.some(item => item.value === proposal.value && item.quote === proposal.quote &&
+            item.segment === proposal.segment)) existing.push(proposal);
+      }
+      prior.proposals.set(field, existing);
+    }
     for (const [field, evidence] of candidate.fields) {
       const previous = prior.fields.get(field);
       if (!previous) prior.fields.set(field, evidence);
@@ -87,7 +182,8 @@ export function consolidate(partials: PartialCandidate[], identities: string[], 
     }
     const disputed = new Set(issues.filter(({ code }) => code === 'conflicting-value').map(({ field }) => field));
     const evidence = Object.fromEntries([...candidate.fields].filter(([field]) => !disputed.has(field)));
-    return { id, name: candidate.name, evidence, issues, state: issues.length ? 'needs-attention' : 'pass',
+    return { id, name: candidate.name, evidence, issues, proposals: Object.fromEntries(candidate.proposals),
+      state: issues.length ? 'needs-attention' : 'pass',
       fields: Object.fromEntries(fields.filter(field => Object.hasOwn(evidence, field) || required.includes(field))
         .map(field => [field, Object.hasOwn(evidence, field) ? evidence[field].value : ''])) };
   });
