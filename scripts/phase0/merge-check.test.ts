@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
@@ -49,7 +49,7 @@ test('scanned merge installs atomically and real Git blocks tainted commits, mer
     correct(origin, 'add', 'README.md');
     correct(origin, 'commit', '-m', 'Create target fixture');
     correct(origin, 'switch', '-c', 'clean-source');
-    for (const file of ['scripts/phase0/install-hooks.mjs', 'scripts/phase0/secret-scan.mjs', 'scripts/phase0/merge-check.mjs', ...hooks]) {
+    for (const file of ['scripts/phase0/install-hooks.mjs', 'scripts/phase0/secret-scan.mjs', 'scripts/phase0/ref-scan-cache.mjs', 'scripts/phase0/merge-check.mjs', ...hooks]) {
       const target = join(origin, file);
       mkdirSync(dirname(target), { recursive: true });
       copyFileSync(file, target);
@@ -89,6 +89,7 @@ test('scanned merge installs atomically and real Git blocks tainted commits, mer
     assert.equal(correct(clone, 'branch', '--show-current'), 'main');
     const installed = correct(clone, 'config', '--worktree', '--get', 'core.hooksPath');
     assert.match(installed, /phase0-hook-snapshots\/phase0-[\w-]+$/);
+    assert.equal(existsSync(join(installed, 'ref-scan-cache.mjs')), true);
     assert.ok(hooks.every((hook) => existsSync(join(installed, hook.split('/')[1]))));
     assert.equal(correct(clone, 'config', '--worktree', '--get', 'merge.ff'), 'false');
     const verified = correct(clone, 'rev-parse', 'HEAD');
@@ -118,4 +119,73 @@ test('scanned merge installs atomically and real Git blocks tainted commits, mer
       assert.equal(correct(direct, 'rev-parse', 'refs/heads/main'), before);
     }
   } finally { rmSync(scratch, { recursive: true, force: true }); }
+});
+
+test('reference hook authenticates clean-tree receipts across worktrees and invalidates changed inputs', () => {
+  mkdirSync('.phase0', { recursive: true });
+  const root = mkdtempSync(resolve('.phase0', 'ref-receipt-'));
+  const linked = join(root, 'linked');
+  const files = ['scripts/phase0/secret-scan.mjs', 'scripts/phase0/ref-scan-cache.mjs', ...hooks];
+  const env = { ...process.env, OEP_LITELLM_BASE_URL: '', OEP_LITELLM_API_KEY: '', OEP_LITELLM_TEST_API_KEY: '' };
+  const git = (cwd: string, ...args: string[]) => spawnSync('git', args, { cwd, env, encoding: 'utf8' });
+  const correct = (cwd: string, ...args: string[]) => {
+    const result = git(cwd, ...args);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const update = (cwd: string, name: string, commit: string, expected: 'miss' | 'hit', clean = true) => {
+    const result = git(cwd, 'update-ref', 'refs/heads/' + name, commit);
+    assert.equal(result.status === 0, clean, result.stdout + result.stderr);
+    assert.match(result.stdout + result.stderr, new RegExp('"cache":"' + expected + '"'));
+    assert.match(result.stdout + result.stderr, clean ? /"hits":0/ : /"hits":1/);
+  };
+  const fixture = 'synthetic dynamically configured value';
+  try {
+    correct(root, 'init', '-q', '-b', 'main');
+    correct(root, 'config', 'core.autocrlf', 'false');
+    correct(root, 'config', 'user.name', 'Fixture');
+    correct(root, 'config', 'user.email', 'fixture@example.invalid');
+    for (const file of files) {
+      const destination = join(root, file);
+      mkdirSync(dirname(destination), { recursive: true });
+      copyFileSync(file, destination);
+    }
+    const tracked = join(root, 'content.txt');
+    writeFileSync(tracked, fixture);
+    correct(root, 'add', '.');
+    correct(root, 'add', '--chmod=+x', ...hooks);
+    correct(root, 'commit', '-qm', 'Create clean tree');
+    const clean = correct(root, 'rev-parse', 'HEAD');
+    const tree = correct(root, 'rev-parse', 'HEAD^{tree}');
+    const sameTree = correct(root, 'commit-tree', tree, '-p', clean, '-m', 'Different commit');
+    writeFileSync(tracked, 'Safe but different fixture');
+    correct(root, 'commit', '-qam', 'Create changed tree');
+    const different = correct(root, 'rev-parse', 'HEAD');
+    writeFileSync(tracked, syntheticHost);
+    correct(root, 'commit', '-qam', 'Create synthetic contaminated tree');
+    const dirty = correct(root, 'rev-parse', 'HEAD');
+    const dirtyTree = correct(root, 'rev-parse', 'HEAD^{tree}');
+    correct(root, 'worktree', 'add', '--detach', linked, clean);
+    correct(root, 'config', 'core.hooksPath', '.githooks');
+
+    update(root, 'cold', clean, 'miss');
+    update(linked, 'shared', sameTree, 'hit');
+    update(root, 'different-tree', different, 'miss');
+
+    const receipts = join(root, '.git', 'phase0-ref-scan');
+    const marker = readdirSync(receipts).find(name => name.startsWith(tree + '-'))!;
+    assert.ok(marker);
+    const forged = marker.replace(tree, dirtyTree);
+    copyFileSync(join(receipts, marker), join(receipts, forged));
+    update(root, 'blocked', dirty, 'miss', false);
+    assert.equal(git(root, 'show-ref', '--verify', 'refs/heads/blocked').status, 128);
+
+    const scannerFile = join(root, files[0]);
+    const scanner = readFileSync(scannerFile, 'utf8');
+    writeFileSync(scannerFile, scanner + '\n// Synthetic scanner revision\n');
+    update(root, 'scanner-change', clean, 'miss');
+    update(root, 'scanner-hit', clean, 'hit');
+    env.OEP_LITELLM_TEST_API_KEY = fixture;
+    update(root, 'runtime-rule-change', clean, 'miss', false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
