@@ -26,7 +26,7 @@ function field(list, label, value) {
 const identity = (asset) => asset.namespace + '/' + asset.name;
 const exactIdentity = (asset) => identity(asset) + '@' + asset.version;
 const kinds = { skill: message('capabilities.skills'), workflow: message('capabilities.workflows'),
-  knowledge: message('ui.knowledge-base'), plugin: message('capabilities.plugins'), mcp: 'MCP' };
+  knowledge: message('ui.knowledge-base'), bi_dataset: message('ui.knowledge-base'), plugin: message('capabilities.plugins'), mcp: 'MCP' };
 const kindLabel = (kind) => Object.hasOwn(kinds, kind) ? kinds[kind] : kind;
 const endpointLabel = (name) => name === 'portal' ? message('share.portal') : message('share.bridge');
 const healthLabels = {
@@ -36,6 +36,10 @@ const healthLabels = {
   'share-certificate-untrusted': message('share.health.share-certificate-untrusted'),
   'share-certificate-changed': message('share.health.share-certificate-changed'),
   'share-platform-refused': message('share.health.share-platform-refused'),
+};
+const classificationLabels = {
+  public: message('externalHelpers.label.public'),
+  unclassified: message('externalHelpers.label.unclassified'),
 };
 const reviewLabels = {
   pending: message('share.review.pending'), approved: message('share.review.approved'),
@@ -174,7 +178,7 @@ export function bindSharePlatform(canReviewWorkflow) {
     for (const item of visible) {
       const id = identity(item.asset);
       const search = [id, item.description, item.publisher, ...item.categories].join(' ').toLowerCase();
-      if ((query && !search.includes(query)) || (kind && item.kind !== kind) || (category && !item.categories.includes(category)) ||
+      if ((query && !search.includes(query)) || (kind && item.kind !== kind && !(kind === 'knowledge' && item.kind === 'bi_dataset')) || (category && !item.categories.includes(category)) ||
           (state === 'installed' && !item.installed) || (state === 'updates' && !item.update) || (state === 'selected' && !item.selected)) continue;
       const key = item.kind + '/' + id;
       if (!families.has(key)) families.set(key, []);
@@ -253,6 +257,7 @@ export function bindSharePlatform(canReviewWorkflow) {
     if (item.kind === 'workflow' && item.installed) controls.append(element('p', canReviewWorkflow()
       ? message('share.review-workflow') : message('share.enable-workflows')));
     if (item.kind === 'skill' && item.installed) controls.append(element('p', message('share.enable-skill')));
+    if (item.kind === 'bi_dataset' && item.installed) controls.append(element('p', message('share.knowledge-manage-local')));
     if (item.kind === 'knowledge' && item.installed) {
       if (item.modelEnabled) controls.append(element('p', message('capabilities.knowledge-bind')));
       else if (!item.localOnly && !item.hashConflict && !item.deprecated) controls.append(button(message('share.allow-model'), () => {
@@ -267,11 +272,13 @@ export function bindSharePlatform(canReviewWorkflow) {
   const publishForm = find('publish-form');
   const publishSource = find('publish-source');
   const authorization = find('publish-authorization');
+  const classification = find('classification-confirm');
   const submit = find('submit');
 
   function publishing(view) {
     const selected = publishSource.value;
-    const sources = view.sources.map(({ kind, id }) => optionText(() => resolveText(kindLabel(kind)) + ' · ' + id, JSON.stringify({ kind, id })));
+    const sources = view.sources.map(({ kind, id, title, revision }) =>
+      optionText(() => resolveText(kindLabel(kind)) + ' · ' + (title ?? id), JSON.stringify({ kind, id, revision })));
     publishSource.replaceChildren(optionText(message('share.choose-source'), ''), ...sources);
     if (sources.some(({ value }) => value === selected)) publishSource.value = selected;
     publishForm.hidden = !view.ready || !sources.length;
@@ -337,39 +344,67 @@ export function bindSharePlatform(canReviewWorkflow) {
     find('publish-detail').hidden = true;
     find('publish-payload').replaceChildren();
     authorization.checked = false;
+    classification.checked = false;
     submit.disabled = true;
   }
 
   function updateNamespace() {
-    const skill = publishSource.value && JSON.parse(publishSource.value).kind === 'skill';
-    find('namespace-field').hidden = !skill;
-    publishForm.elements.namedItem('namespace').required = Boolean(skill);
+    const kind = publishSource.value && JSON.parse(publishSource.value).kind;
+    const knowledge = kind === 'bi_dataset';
+    const namespace = publishForm.elements.namedItem('namespace');
+    find('namespace-field').hidden = !knowledge && kind !== 'skill';
+    namespace.required = !find('namespace-field').hidden;
+    find('knowledge-submission').hidden = !knowledge;
+    find('change-field').hidden = knowledge;
+    publishForm.elements.namedItem('change').disabled = knowledge;
+    const visibility = publishForm.elements.namedItem('visibility');
+    const team = publishForm.elements.namedItem('team');
+    visibility.disabled = team.disabled = !knowledge;
+    const note = publishForm.elements.namedItem('note');
+    note.maxLength = knowledge ? 500 : 1024;
   }
 
   publishForm.addEventListener('input', hidePreview);
-  publishSource.addEventListener('change', updateNamespace);
+  publishSource.addEventListener('change', () => {
+    publishForm.elements.namedItem('visibility').value = 'private';
+    publishForm.elements.namedItem('team').value = '';
+    updateNamespace();
+  });
   publishForm.addEventListener('submit', (event) => {
     event.preventDefault();
     if (!publishSource.value) return;
     const revision = publishRevision;
     const data = { ...Object.fromEntries(new FormData(publishForm)), ...JSON.parse(publishSource.value) };
-    void run('/publish-preview', data, ({ origin, asset, payload, digest, nextVersion }) => {
+    void run('/publish-preview', data, ({ origin, asset, payload, digest, nextVersion, exportedAt, visibility }) => {
       if (revision !== publishRevision) return;
-      publishInput = { ...data, digest };
+      publishInput = { ...data, digest, exportedAt };
+      const knowledge = data.kind === 'bi_dataset';
+      find('classification-field').hidden = !knowledge;
+      setText(find('authorization-label'), knowledge ? message('share.knowledge-rights-confirm') : message('share.authorize-submission'));
       const info = find('publish-info');
       info.replaceChildren();
       field(info, message('share.portal'), origin);
       field(info, message('share.next-version'), identity(asset) + '@' + nextVersion);
-      field(info, message('share.visibility'), message('share.private'));
-      setText(find('publish-payload'), JSON.stringify(payload, null, 2));
+      field(info, message('share.visibility'), visibility === 'team' ? message('share.team') : message('share.private'));
+      const preview = find('publish-payload');
+      preview.hidden = knowledge;
+      if (knowledge) {
+        field(info, message('ui.knowledge-base'), payload.title);
+        field(info, message('knowledge.release'), payload.revision);
+        field(info, message('references.classification'), classificationLabels[payload.classification]);
+        field(info, message('share.knowledge-review-content'), message('share.knowledge-review-counts', payload));
+      } else setText(preview, JSON.stringify(payload, null, 2));
       find('publish-detail').hidden = false;
       find('publish-preview-heading').focus();
     });
   });
-  authorization.addEventListener('change', () => { submit.disabled = !authorization.checked; });
+  const readyToSubmit = () => Boolean(publishInput && authorization.checked &&
+    (publishInput.kind !== 'bi_dataset' || classification.checked));
+  for (const control of [authorization, classification]) control.addEventListener('change', () => { submit.disabled = !readyToSubmit(); });
   submit.addEventListener('click', () => {
-    if (publishInput && authorization.checked && window.confirm(t('share.submit-confirm'))) {
-      void run('/submit', { ...publishInput, confirmed: true, authorized: true }, showReceipt);
+    if (readyToSubmit() && window.confirm(t('share.submit-confirm'))) {
+      void run('/submit', { ...publishInput, confirmed: true, authorized: true,
+        ...(publishInput.kind === 'bi_dataset' && { classificationConfirmed: true }) }, showReceipt);
     }
   });
 

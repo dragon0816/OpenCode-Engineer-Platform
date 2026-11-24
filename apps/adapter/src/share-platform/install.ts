@@ -9,6 +9,7 @@ import { array, assetKey, familyKey, identity, identityFromKey, readPackage, rec
 import type { CatalogItem, Identity, ShareCatalog } from './catalog.ts';
 import type { ShareKnowledge } from './knowledge.ts';
 import { invalidReply, portalRoutes } from './transport.ts';
+import { datasetLimit, portableDatasetItem } from './portable-dataset.ts';
 
 type Device = { actor: string; id: string };
 const digest = (bytes: Uint8Array | string) => createHash('sha256').update(bytes).digest('hex');
@@ -135,7 +136,8 @@ export class ShareInstallations {
   }
 
   private installable(item: CatalogItem) {
-    return item.kind === 'workflow' || item.kind === 'knowledge' && Boolean(this.knowledge) || passiveSkill(item);
+    return item.kind === 'workflow' ||
+      (item.kind === 'knowledge' || portableDatasetItem(item)) && Boolean(this.knowledge) || passiveSkill(item);
   }
 
   private receipts(binding = this.catalog.binding()): Installed[] {
@@ -179,7 +181,8 @@ export class ShareInstallations {
     const exact = assetKey(item.asset);
     const family = familyKey(item);
     const library = this.store.capabilityLibrary();
-    const seen = item.kind === 'knowledge' ? this.knowledge!.seen(item, binding.key) : library.shareSeenDigest(binding.key, exact);
+    const dataset = portableDatasetItem(item);
+    const seen = item.kind === 'knowledge' || dataset ? this.knowledge!.seen(item, binding.key) : library.shareSeenDigest(binding.key, exact);
     if (seen !== undefined && seen !== item.sha256) throw hashMismatch();
     const receipts = this.receipts(binding);
     if (receipts.some((receipt) => assetKey(receipt.asset) === exact)) {
@@ -187,6 +190,16 @@ export class ShareInstallations {
       return this.view(true);
     }
     await this.select(item, device);
+    if (dataset) {
+      const reply = await connection.memberRequest(portalRoutes.datasetDownload, { asset: item.asset });
+      if (assetKey(identity(reply.asset)) !== exact || reply.sha256 !== item.sha256 ||
+          typeof reply.snapshot !== 'string' || reply.snapshot.length > Math.ceil(datasetLimit / 3) * 4 ||
+          typeof reply.size !== 'number' || reply.size < 1 || reply.size > datasetLimit) throw invalidReply();
+      const artifact = Buffer.from(reply.snapshot, 'base64');
+      if (artifact.toString('base64') !== reply.snapshot || artifact.length !== reply.size || digest(artifact) !== item.sha256) throw hashMismatch();
+      this.knowledge!.installDataset(item, binding.key, artifact);
+      return this.view(true);
+    }
     const present = receipts.map((receipt) => receipt.asset);
     const bytes = syncArtifact(await connection.sync(present), item, device, new Set(present.map(assetKey)));
     if (item.kind === 'knowledge') this.knowledge!.install(item, binding.key, bytes, artifactManifest(bytes), allowModel === true);

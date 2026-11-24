@@ -282,7 +282,7 @@ export class PluginRuntime {
     const grant: Grant = { id: biPlugin, page: biPage, owner: 'scheduled-bi-inbox', plugin, generation, expires: Date.now(),
       sources: new Map(), stop: new AbortController() };
     const { extraction, run } = this.biAccess(grant);
-    return extraction.runScheduled(input, vault, { id: reviewId, provenance }, { worker: run, signal }, () => this.active(grant));
+    return extraction.runScheduled(input, vault, { id: reviewId, provenance, pluginVersion: active.version }, { worker: run, signal }, () => this.active(grant));
   }
 
   private async build(grant: Grant, method: string, params: Record<string, unknown>) {
@@ -349,7 +349,7 @@ export class PluginRuntime {
           domain: params.domain === undefined ? undefined : text(params.domain, 100),
           card: params.card === undefined ? undefined : text(params.card, 192), dashboard: params.dashboard === true }, run, signal);
       }
-      case 'bi.domain': return extraction.setDomain(text(params.schema, 64), params.id, params.label);
+      case 'bi.domain': return extraction.setDomain(text(params.schema, 64), params.id, params.label, params.confidential);
       case 'bi.editworkspace': return extraction.editWorkspace(text(params.vault, 192), params.version, params.card, params.title, params.fields);
       case 'bi.prepareworkspace': return extraction.prepareWorkspace(text(params.vault, 192), params.version);
       case 'bi.repository': {
@@ -391,7 +391,7 @@ export class PluginRuntime {
         const key = id(params.id);
         const status = extraction.status(key);
         requirePlugin(status?.vault, 'runtime-forbidden');
-        if (method === 'bi.submit') return extraction.submit(key);
+        if (method === 'bi.submit') return extraction.submit(key, undefined, grant.plugin.manifest.version);
         if (method === 'bi.assigndomain') return extraction.overrideDomain(key, params.candidate, params.domain);
         if (method === 'bi.candidatepassage') return extraction.candidatePassage(key, params.segment);
         if (method === 'bi.reviewdomain') return extraction.reviewDomain(key, params.domain);

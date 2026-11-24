@@ -39,7 +39,7 @@ function locator(value: string) {
 
 function safeValue(value: unknown, secret?: (value: string) => boolean): void {
   if (typeof value === 'string') {
-    if (/\b(?:bearer|basic)\s+(?!\[redacted\])[a-z0-9._~+/=-]+|\b(?:password|api[_ -]?key|secret[_ -]?value|(?:access|refresh|bot)[_ -]?token)\s*[:=]\s*["']?(?!\[redacted\])\S+/i.test(value) ||
+    if (/\bbearer\s+(?!\[redacted\])[a-z0-9._~+/=-]+|\bbasic\s+[a-z0-9+/]{12,}={0,2}|\b(?:password|api[_ -]?key|secret[_ -]?value|(?:access|refresh|bot)[_ -]?token)\s*[:=]\s*["']?(?!\[redacted\])\S+/i.test(value) ||
         detect(value).some(rule => rule !== 'internal hostname' && rule !== 'private IPv4' && rule !== 'IPv6 unique local address') ||
         secret?.(value)) throw new PortableError('knowledge-package-sensitive');
   } else if (Array.isArray(value)) value.forEach(item => safeValue(item, secret));

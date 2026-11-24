@@ -52,7 +52,7 @@ export type ExtractionStatus = { id: string; source: Source; schema: string; sta
 type Counts = { cards: number; sources: number; passages: number; relationships: number };
 type RepositoryDraft = Parameters<Knowledge['reviewStore']['stageRepository']>[1];
 type Pending = { id: string; receipt: string; draft: ChangeSet | RepositoryDraft; workspaceVersion?: number };
-type ScheduledReview = { id: string; provenance: BiProvenance };
+type ScheduledReview = { id: string; provenance: BiProvenance; pluginVersion?: string };
 type Checkpoint = { target: SchemaTarget; consent: boolean; settings: PipelineSettings; workingVersion?: number;
   packDomain?: string; scheduled?: ScheduledReview };
 type StoredStatus = ExtractionStatus & { pending?: Pending; checkpoint?: Checkpoint; settingsKey?: string; testedWith?: string };
@@ -144,7 +144,7 @@ export class DocumentExtraction {
     this.stop.signal.throwIfAborted();
     authorized();
     const outcome = this.status(status.id);
-    if (outcome?.state === 'validated') return this.submit(status.id, review).reviewId;
+    if (outcome?.state === 'validated') return this.submit(status.id, review, review.pluginVersion).reviewId;
     return outcome?.reviewId;
   }
 
@@ -241,11 +241,28 @@ export class DocumentExtraction {
     return [...domainList([...inferred, ...known, ...registry]), unclassified];
   }
 
-  setDomain(targetId: string, id: unknown, label: unknown) {
+  exportDomains(vault: string) {
+    const published = this.knowledge.reviewStore.snapshot(vault);
+    if (published?.vault.kind !== 'bi' || published.portableImport) return [];
+    const registry = this.workspaces.domains(vault);
+    const frozen = published.biEdition?.domains;
+    if (!frozen) return registry;
+    return registry.flatMap(domain => {
+      if (!domain.classification) return [];
+      const definition = frozen.find(({ id }) => id === domain.id) ?? domain;
+      return [{ ...definition, classification: domain.classification }];
+    });
+  }
+
+  setDomain(targetId: string, id: unknown, label: unknown, confidential?: unknown) {
     const target = this.targets().get(targetId);
     if (!target) throw new Error('Unknown BI knowledge base');
     const current = () => this.domains(target.vault, target.schema);
-    this.workspaces.setDomain(target.vault, current, id, label);
+    this.workspaces.setDomain(target.vault, current, id, label, confidential);
+    const published = this.knowledge.reviewStore.snapshot(target.vault);
+    if (confidential === true && published) {
+      this.knowledge.reviewStore.classifyVault(target.vault, published.publication.revision, 'confidential');
+    }
     return { domains: current() };
   }
 
@@ -610,7 +627,7 @@ export class DocumentExtraction {
     return canonical(status.reviewDomain ? [status.reviewDomain, testing] : testing);
   }
 
-  submit(id: string, scheduled?: ScheduledReview) {
+  submit(id: string, scheduled?: ScheduledReview, pluginVersion?: string) {
     const stored = this.load(id);
     const { pending, checkpoint, settingsKey: _settingsKey, testedWith: _testedWith, ...status } = stored;
     if (status.reviewId) return this.status(id)!;
@@ -628,6 +645,29 @@ export class DocumentExtraction {
     const working = version === undefined ? undefined : this.workspaces.get(pending.draft.vault.id);
     const provenance = scheduled?.provenance ?? { origin: 'owner', sourceKey: pending.receipt } as const;
     if (!store.hasReview(pending.id, pending.draft.vault.id, provenance)) {
+      const snapshot = 'repositorySnapshot' in pending.draft ? pending.draft.repositorySnapshot : undefined;
+      const target = stored.settingsKey ?? (checkpoint && choiceId(checkpoint.target));
+      const domains = domainList(this.domains(pending.draft.vault.id, snapshot?.schema ?? checkpoint?.target.schema, undefined, snapshot));
+      const biBenchmarks: NonNullable<Snapshot['biEdition']>['biBenchmarks'] = [];
+      const sourceTarget = target && this.targets().get(target);
+      if (target && sourceTarget) {
+        const available = new Set(this.domains(sourceTarget.vault, sourceTarget.schema).map(({ id }) => id));
+        for (const scope of [undefined, ...domains.filter(({ id }) => available.has(id)).map(({ id }) => id)]) {
+          const { settings, sets, key } = this.packSettings(target, scope);
+          const saved = new Map(sets);
+          saved.set(settings.testing.name, settings.testing);
+          for (const name of this.workspaces.questionSets(key)) {
+            const testing = this.workspaces.testing(key, name);
+            if (testing) saved.set(name, testing);
+          }
+          for (const { name, questions, threshold, evidenceChecks } of saved.values()) {
+            if (questions.length) biBenchmarks.push({ name, questions, threshold, evidenceChecks, ...(scope && { domain: scope }) });
+          }
+        }
+      }
+      const edition = { domains, biBenchmarks, ...(pluginVersion && { pluginVersion }) };
+      if ('repositorySnapshot' in pending.draft) pending.draft.repositorySnapshot.biEdition = edition;
+      else pending.draft.biEdition = edition;
       if (version !== undefined && working?.version !== version) throw new Error('BI working draft changed');
       if ('repositorySnapshot' in pending.draft) store.stageRepository(pending.id, pending.draft, provenance);
       else stageReviewProposal(store, pending.id, pending.draft, provenance);

@@ -167,7 +167,8 @@ export class ShareConnection {
   private async portal(route: PortalRoute, body: object, authorization?: string) {
     const endpoint = this.endpoint('portal');
     try {
-      const result = await this.transport.json(endpoint, route, body, authorization);
+      const result = await this.transport.json(endpoint, route, body, authorization, route === portalRoutes.datasetDownload
+        ? 28 * 1024 * 1024 : undefined);
       this.health.portal = 'online';
       return result;
     } catch (error) {
@@ -237,11 +238,14 @@ export class ShareConnection {
     return token(value.login);
   }
 
-  hasCredentialText(value: string) {
+  credentialCheck() {
     const { member, device } = this.current;
-    const known = [this.session?.value, member && this.login(member), device && this.bridgeBearer(device)];
-    return known.some((credential) => credential && value.includes(credential.split(':')[1]));
+    const known = [this.session?.value, member && this.login(member), device && this.bridgeBearer(device)]
+      .flatMap(credential => credential ? [credential.split(':')[1]] : []);
+    return (value: string) => known.some(secret => secret && value.includes(secret));
   }
+
+  hasCredentialText(value: string) { return this.credentialCheck()(value); }
 
   private async memberSession() {
     const member = this.current.member;
