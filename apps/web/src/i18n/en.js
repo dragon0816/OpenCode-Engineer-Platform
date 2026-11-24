@@ -516,6 +516,8 @@ export default {
   'plugins.package-info': 'Version {version} · Installed version {current} · Publisher {publisher}',
   'plugins.local-trust': 'The publisher name comes from the package. Only install files from sources you trust.',
   'plugins.review-install': 'Review plugin permissions',
+  'plugins.preview-validity': 'This preview is valid for 5 minutes.',
+  'plugins.choose-again': 'Select file again',
   'plugins.permissions': 'Requested permissions',
   'plugins.consent': 'I accept the listed permissions.',
   'plugins.override': 'Continue despite the compatibility warning.',

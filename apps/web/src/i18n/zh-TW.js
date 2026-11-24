@@ -516,6 +516,8 @@ export default {
   'plugins.package-info': '版本 {version} · 已安裝版本 {current} · 發行者 {publisher}',
   'plugins.local-trust': '發行者名稱由套件提供。請只安裝來源可信的檔案。',
   'plugins.review-install': '檢視外掛權限',
+  'plugins.preview-validity': '預覽有效時間為 5 分鐘。',
+  'plugins.choose-again': '重新選檔',
   'plugins.permissions': '申請權限',
   'plugins.consent': '我接受上述權限。',
   'plugins.override': '確認在相容範圍以外繼續。',
