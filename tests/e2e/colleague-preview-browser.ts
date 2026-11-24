@@ -91,8 +91,14 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     assert.equal(await page.evaluate(shown('#capability-workflows')), false);
     assert.equal(await page.evaluate(shown('#capability-share')), false);
     const capabilityStatus = (section: string) => page.evaluate(`fetch('/api/capabilities/${section}').then(response => response.status)`);
+    const cardReviewStatus = () => page.evaluate("fetch('/api/business-cards/reviews').then(response => response.status)");
+    const hiddenCardReviews = () => page.evaluate("document.querySelectorAll('[data-workflow-review][hidden]').length");
     assert.equal(await capabilityStatus('share'), 404);
     assert.equal(await capabilityStatus('workflows'), 404);
+    assert.equal(await cardReviewStatus(), 404);
+    await click('#open-review');
+    await page.ready(shown('#review-view'));
+    assert.equal(await hiddenCardReviews(), 2);
     for (const name of ['skills', 'knowledge', 'mcp']) assert.equal(await page.evaluate(shown('#capability-' + name)), true);
     await click('#open-settings');
     await page.ready(shown('[data-section=about]'));
@@ -112,6 +118,8 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     await page.ready(shown('#share-connection-pane'));
     assert.equal(await capabilityStatus('share'), 200);
     assert.equal(await capabilityStatus('workflows'), 200);
+    assert.equal(await cardReviewStatus(), 200);
+    assert.equal(await hiddenCardReviews(), 0);
     await click('#open-settings');
     await click('[data-section=model]');
     await click('#open-gateway-setup');
@@ -144,6 +152,8 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     await click('#open-capabilities');
     assert.equal(await page.evaluate(shown('#capability-workflows')), false);
     assert.equal(await page.evaluate(shown('#capability-share')), true);
+    assert.equal(await cardReviewStatus(), 404);
+    assert.equal(await hiddenCardReviews(), 2);
     await click('#open-settings');
     await click('[data-section=model]');
     await page.ready(`document.querySelector('#default-alias').value === ${JSON.stringify(aliases[1])}`);

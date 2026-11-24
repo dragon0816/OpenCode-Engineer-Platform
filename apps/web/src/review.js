@@ -487,6 +487,7 @@ export function bindReview(anchor, onPublish, openPreview) {
     } catch { setText(queueStatus, message('review.could-not-load-the-review-list-refresh')); }
   }
   async function refreshBusinessCards() {
+    if (document.getElementById('review-business-pending').parentElement.hidden) return;
     const { reviews } = await request('/api/business-cards/reviews');
     const lists = { pending: [], history: [] };
     for (const review of reviews) {

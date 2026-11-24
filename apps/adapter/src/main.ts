@@ -959,6 +959,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       return;
     }
     if (path === '/api/business-cards/reviews') {
+      if (!enabledPreviews().includes('workflows')) throw new HttpError(404, 'route-not-found');
       const cards = store.businessCards();
       if (method === 'GET') send(response, 200, { reviews: cards.proposals() });
       else {
