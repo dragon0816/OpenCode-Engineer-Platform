@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { domainId, validDomainLabel, type DomainAssignment } from './bi/domains.ts';
+import { isDashboardLayout, type DashboardView } from './bi/dashboard.ts';
 
 export const snapshotFormat = 'oep-published-snapshot/1';
 export const identifier = /^[\p{L}\p{N}][\p{L}\p{N}._:@/-]{0,191}$/u;
@@ -21,6 +22,7 @@ export type Snapshot = {
   cards: Card[];
   relationships: Relationship[];
   passages: SnapshotPassage[];
+  biDashboard?: DashboardView[];
   repository?: {
     tag: string; commit: string; author: string; clock: number; seq: number;
     history?: Record<string, unknown>[]; evidence?: Record<string, unknown>[]; relationEvidence?: Record<string, unknown>[];
@@ -78,6 +80,7 @@ export function validateSnapshot(value: unknown): Snapshot {
   id(vault.id, 'vault.id');
   string(vault.title, 'vault.title');
   if (vault.kind !== 'bi' && vault.kind !== 'wiki') invalid('vault.kind');
+  if (input.biDashboard !== undefined && (vault.kind !== 'bi' || !isDashboardLayout(input.biDashboard))) invalid('biDashboard');
   const publication = record(input.publication, 'publication');
   const revision = id(publication.revision, 'publication.revision');
   const time = string(publication.publishedAt, 'publication.publishedAt');

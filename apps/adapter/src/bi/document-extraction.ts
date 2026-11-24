@@ -30,7 +30,8 @@ import { exportDomains, exportSchemaReference, readWorkingRepository, schemaDefi
 type Knowledge = NonNullable<Runtime['knowledge']>;
 type FileKind = 'pdf' | 'html' | 'text' | 'image';
 export type DocumentInput = { ref: string; bytes: Buffer } | { url: string };
-type Source = { ref: string; title?: string; url?: string; fetchedAt?: string; sha256?: string; documentId?: string; domainHint?: Domain };
+type Source = { ref: string; title?: string; url?: string; requestedUrl?: string; fetchedAt?: string; sha256?: string;
+  documentId?: string; domainHint?: Domain };
 type SchemaTarget = { vault: string; title: string; schema: Snapshot['schema']; install: boolean };
 type State = 'converting' | 'converted' | 'extracting' | 'validating' | 'ingested' | 'testing' | 'validated' |
   'awaiting-review' | 'needs-attention' | 'failed';
@@ -40,18 +41,19 @@ export type ExtractionStatus = { id: string; source: Source; schema: string; sta
   baseRevision?: string | null; reviewState?: string; vault?: string; title?: string; publication?: string;
   summary?: Counts;
   mode?: PipelineMode; stage?: 'convert' | 'ingest' | 'testing'; benchmark?: BenchmarkReport;
+  benchmarkCurrent?: boolean; canBenchmark?: boolean;
   scheduled?: boolean;
   events?: { state: State; at: string }[];
-  conversion?: { segments: number; preview: Projection['segments'] };
+  conversion?: { segments: number; preview: Projection['segments']; extractor?: string; legacy?: boolean };
   repository?: Counts & { tag: string; withoutEvidence: number; digestVerified: boolean; sizeVerified: boolean } };
 type Counts = { cards: number; sources: number; passages: number; relationships: number };
 type RepositoryDraft = Parameters<Knowledge['reviewStore']['stageRepository']>[1];
 type Pending = { id: string; receipt: string; draft: ChangeSet | RepositoryDraft; workspaceVersion?: number };
 type ScheduledReview = { id: string; provenance: BiProvenance };
 type Checkpoint = { target: SchemaTarget; consent: boolean; settings: PipelineSettings; workingVersion?: number; scheduled?: ScheduledReview };
-type StoredStatus = ExtractionStatus & { pending?: Pending; checkpoint?: Checkpoint };
+type StoredStatus = ExtractionStatus & { pending?: Pending; checkpoint?: Checkpoint; settingsKey?: string; testedWith?: string };
 type BuildOptions = { worker: typeof documentWorker; signal: AbortSignal; title?: string; mode?: PipelineMode;
-  scheduled?: ScheduledReview; ocr?: OcrOptions; domain?: unknown };
+  scheduled?: ScheduledReview; ocr?: OcrOptions; domain?: unknown; reconvert?: boolean };
 
 export { documentFileLimit };
 const typeForExtension = new Map<string, FileKind>([
@@ -60,6 +62,8 @@ const typeForExtension = new Map<string, FileKind>([
 ]);
 export const biDocumentFile = (name: string) => typeForExtension.get(extname(name).toLowerCase());
 const fallback = reviewSchema('document-note', '1', ['content']);
+const htmlExtractorVersion = 'v2';
+const htmlExtractor = 'html-' + htmlExtractorVersion;
 const choiceId = ({ vault, schema }: SchemaTarget) => sha256(canonical([vault, schema.sha256]));
 const json = (value: unknown) => Buffer.from(JSON.stringify(value));
 const counts = (snapshot: Snapshot): Counts => ({ cards: snapshot.cards.length, sources: snapshot.sources.length,
@@ -252,7 +256,7 @@ export class DocumentExtraction {
     const item = this.workspaces.create(string(name, 'title', 100).trim(), schema, allowModel, undefined, 0, source?.root,
       domains.length ? domains : undefined);
     this.workspaces.configure(choiceId({ vault: item.id, title: item.title, schema, install: true }),
-      this.withSchemaRules(this.settings(target), schema));
+      this.withSchemaRules({ ...this.settings(target), testing: defaults.testing, dashboard: defaults.dashboard }, schema));
     return this.workspace(item.id);
   }
 
@@ -269,7 +273,7 @@ export class DocumentExtraction {
     signal.throwIfAborted();
     const item = this.workspaces.create(title?.trim() || snapshot.vault.title, schema, allowModel, snapshot, conflicts);
     this.workspaces.configure(choiceId({ vault: item.id, title: item.title, schema, install: true }),
-      this.withSchemaRules(this.settings(target), schema));
+      this.withSchemaRules({ ...this.settings(target), testing: defaults.testing, dashboard: snapshot.biDashboard ?? defaults.dashboard }, schema));
     return this.workspace(item.id);
   }
 
@@ -318,7 +322,8 @@ export class DocumentExtraction {
     const sourceIds = new Set(projection.passages.map(({ sourceId }) => sourceId));
     const summary = { ...counts(projection), ...(options.domain && { sources: sourceIds.size }), withoutEvidence: withoutEvidence(projection) };
     const result = { edition, editions, cards, total, types: [...types].sort(([left], [right]) => left.localeCompare(right)),
-      summary, domains: domains.map(domain => ({ ...domain, count: domainCounts.get(domain.id) ?? 0 })),
+      summary, dashboard: snapshot.biDashboard ?? defaults.dashboard,
+      domains: domains.map(domain => ({ ...domain, count: domainCounts.get(domain.id) ?? 0 })),
       ...(edition === 'published' && { publication: snapshot.publication }) };
     if (!card) return result;
     const sources = new Map(snapshot.sources.map(({ id, ref }) => [id, ref]));
@@ -345,6 +350,7 @@ export class DocumentExtraction {
     const repository = { ...counts(item.snapshot), tag: item.snapshot.repository!.tag, digestVerified: false, sizeVerified: false,
       withoutEvidence: withoutEvidence(item.snapshot) };
     const status: StoredStatus = { id: randomUUID(), source: { ref: item.title }, schema: item.schema.id, vault: id, title: item.title,
+      settingsKey: choiceId({ vault: id, title: item.title, schema: item.schema, install: true }),
       state: 'validated', completedChunks: 0, totalChunks: 0, candidates: [], repository, baseRevision: parent,
       pending: { id: 'working-' + receipt, receipt, workspaceVersion: item.version, draft: { vault: item.snapshot.vault, repositorySnapshot: item.snapshot,
         allowModel: item.allowModel, parent } } };
@@ -461,7 +467,23 @@ export class DocumentExtraction {
   }
 
   private withReviewState(body: string): ExtractionStatus {
-    const { pending: _pending, checkpoint: _checkpoint, ...status } = JSON.parse(body) as StoredStatus;
+    const stored = JSON.parse(body) as StoredStatus;
+    const { pending, checkpoint: _checkpoint, settingsKey: _settingsKey, testedWith: _testedWith, ...status } = stored;
+    if (pending && !status.scheduled) {
+      status.canBenchmark = true;
+      status.benchmarkCurrent = this.currentBenchmark(stored, this.reviewSettings(stored).testing);
+    }
+    if (status.conversion && (status.source.url || biDocumentFile(status.source.ref) === 'html')) {
+      const extractor = status.conversion.extractor;
+      const { source } = status;
+      // Earlier HTML runs already used the current UTF-8 cache key, but never recorded an extractor.
+      const currentKeys = source.sha256 ? [
+        sha256(canonical([htmlExtractorVersion, 'html', '', source.sha256])),
+        sha256(canonical(['v1', 'text', '', source.sha256])),
+      ] : [];
+      status.conversion.legacy = extractor === undefined ? !currentKeys.includes(source.documentId ?? '') :
+        extractor.startsWith('html-') && extractor !== htmlExtractor;
+    }
     const review = status.reviewId && this.knowledge.reviewStore.reviewReceipt(status.reviewId);
     if (review) status.reviewState = review.publication ? 'published' : review.status;
     if (review && review.publication) status.publication = review.publication;
@@ -484,11 +506,37 @@ export class DocumentExtraction {
     return JSON.parse(String(row.status));
   }
 
+  private reviewSettings(status: StoredStatus) {
+    const { target } = status.checkpoint ?? {};
+    const workspace = !target && status.vault ? this.workspaces.get(status.vault) : undefined;
+    const key = status.settingsKey ?? (target ? choiceId(target) : workspace && choiceId({
+      vault: workspace.id, title: workspace.title, schema: workspace.schema, install: true,
+    }));
+    return key ? this.workspaces.settings(key) : defaults;
+  }
+
+  private currentBenchmark(status: StoredStatus, testing: PipelineSettings['testing']) {
+    if (status.benchmark) {
+      const testedWith = status.testedWith ?? (status.checkpoint && canonical(status.checkpoint.settings.testing));
+      return testedWith === canonical(testing) && status.benchmark.state !== 'failed';
+    }
+    // Older repository drafts had an optional benchmark. Explicit sets now gate those drafts too.
+    return Boolean(status.repository) && canonical(testing) === canonical(defaults.testing);
+  }
+
   submit(id: string, scheduled?: ScheduledReview) {
-    const { pending, checkpoint, ...status } = this.load(id);
+    const stored = this.load(id);
+    const { pending, checkpoint, settingsKey: _settingsKey, testedWith: _testedWith, ...status } = stored;
     if (status.reviewId) return this.status(id)!;
     if (status.state !== 'validated' || !pending) throw new Error('Validate the BI build first');
     if (Boolean(status.scheduled) !== Boolean(scheduled)) throw new Error('Scheduled run authorization required');
+    if (!scheduled) {
+      const settings = this.reviewSettings(stored);
+      if (!this.currentBenchmark(stored, settings.testing)) throw new Error('Run the active BI benchmark before submitting');
+      if ('repositorySnapshot' in pending.draft) {
+        pending.draft.repositorySnapshot.biDashboard = settings.dashboard;
+      } else pending.draft.biDashboard = settings.dashboard;
+    }
     const store = this.knowledge.reviewStore;
     const version = checkpoint?.workingVersion ?? pending.workspaceVersion;
     const working = version === undefined ? undefined : this.workspaces.get(pending.draft.vault.id);
@@ -526,7 +574,8 @@ export class DocumentExtraction {
     const reviewId = 'import-' + sha256(canonical([receipt, parent]));
     const repository = { ...counts(snapshot), tag: snapshot.repository!.tag, digestVerified, sizeVerified,
       withoutEvidence: withoutEvidence(snapshot) };
-    const status: ExtractionStatus = { id: randomUUID(), source: { ref: snapshot.vault.title }, schema: snapshot.schema.id,
+    const status: StoredStatus = { id: randomUUID(), source: { ref: snapshot.vault.title }, schema: snapshot.schema.id,
+      ...(workspace && { settingsKey: choiceId({ vault, title, schema: workspace.schema, install: true }) }),
       state: 'validated', completedChunks: 0, totalChunks: 0, candidates: [], vault, title, baseRevision: parent, repository };
     const draft = { vault: { ...snapshot.vault, id: vault, title }, repositorySnapshot: snapshot, allowModel: consent, parent };
     const prior = this.database().prepare('SELECT status FROM runs WHERE receipt=? ORDER BY rowid DESC LIMIT 1').get(receipt);
@@ -564,16 +613,18 @@ export class DocumentExtraction {
       workingVersion: working?.version, scheduled: options?.scheduled };
     const hint = options?.domain === undefined ? undefined : this.domains(target.vault, target.schema).find(item => item.id === options.domain);
     if (options?.domain !== undefined && !hint) throw new Error('Unknown BI domain');
-    const status: StoredStatus = { id: randomUUID(), source: { ref, ...(hint && { domainHint: { id: hint.id, label: hint.label } }) },
+    const status: StoredStatus = { id: randomUUID(), source: { ref, ...(hint && { domainHint: hint }) },
       schema: target.schema.id, state: 'converting',
       completedChunks: 0, totalChunks: 0, candidates: [], checkpoint,
-      ...(options && { vault: target.vault, title: target.title, mode: options.mode ?? 'automatic', stage: 'convert' as const }),
+      ...(options && { vault: target.vault, title: target.title, mode: options.mode ?? 'automatic', stage: 'convert' as const,
+        settingsKey: String(schema) }),
       ...(options?.scheduled && { scheduled: true }) };
     this.save(status);
     this.run(status, options, async (signal, worker) => {
-      const segments = await this.convert(input, status, signal, worker, Boolean(options && !options.scheduled), checkpoint.settings.convert);
+      const { segments, extractor } = await this.convert(input, status, signal, worker, Boolean(options && !options.scheduled),
+        checkpoint.settings.convert, options?.reconvert);
       signal.throwIfAborted();
-      status.conversion = { segments: segments.length, preview: segments.slice(0, 5).map(({ locator, text, ocr, title }) =>
+      status.conversion = { extractor, segments: segments.length, preview: segments.slice(0, 5).map(({ locator, text, ocr, title }) =>
         ({ locator, text: text.slice(0, 1500).toWellFormed(), ocr, title })) };
       if (status.mode === 'step') {
         status.state = 'converted';
@@ -594,7 +645,50 @@ export class DocumentExtraction {
       if (!record) throw new Error('Converted source unavailable');
       const { segments } = JSON.parse(String(record.projection)) as Projection;
       this.run(status, options, (signal, worker) => this.ingest(segments, checkpoint, status, signal, worker));
-    } else this.run(status, options, signal => this.test(status, checkpoint, signal));
+    } else return this.benchmark(id, options);
+    return this.status(id)!;
+  }
+
+  sourceDomain(id: string, value: unknown) {
+    const status = this.load(id);
+    const target = status.checkpoint?.target;
+    if (this.running || status.state !== 'converted' || !target || status.scheduled) {
+      throw new Error('BI source domain cannot be changed at this stage');
+    }
+    const hint = value === null ? undefined : this.domains(target.vault, target.schema).find(({ id }) => id === value);
+    if (value !== null && !hint) throw new Error('Unknown BI domain');
+    if (hint) status.source.domainHint = hint;
+    else delete status.source.domainHint;
+    this.save(status);
+    return this.status(id)!;
+  }
+
+  reconvert(id: string, file: Extract<DocumentInput, { bytes: Buffer }> | undefined, options: BuildOptions) {
+    const status = this.load(id);
+    const checkpoint = status.checkpoint;
+    const choices = [...this.targets()];
+    const inVault = choices.filter(([, target]) => target.vault === status.vault);
+    const exact = inVault.find(([key]) => key === status.settingsKey);
+    const target = exact ?? inVault.find(([, candidate]) => candidate.schema.id === status.schema) ?? inVault[0];
+    const original = status.vault?.startsWith('bi-build-') && choices.find(([key, candidate]) =>
+      status.settingsKey ? key === status.settingsKey : candidate.schema.sha256 === checkpoint?.target.schema.sha256);
+    const selection = target ?? original;
+    if (!selection || !status.vault || !status.conversion || status.scheduled ||
+        (file ? status.source.ref !== file.ref || status.source.url : !status.source.url)) {
+      throw new Error('Select the original BI source to convert again');
+    }
+    const consent = checkpoint?.consent ?? this.knowledge.reviewStore.reviewBase(status.vault).allowModel;
+    return this.start(file ?? { url: status.source.requestedUrl ?? status.source.url! }, selection[0], consent,
+      { ...options, title: target ? undefined : status.title, mode: 'step', domain: status.source.domainHint?.id, reconvert: true });
+  }
+
+  benchmark(id: string, options: BuildOptions) {
+    const status = this.load(id);
+    if (this.running || !status.pending || status.scheduled ||
+        !['ingested', 'validated', 'needs-attention', 'failed'].includes(status.state)) {
+      throw new Error('BI draft cannot be tested at this stage');
+    }
+    this.run(status, options, signal => this.test(status, this.reviewSettings(status).testing, signal));
     return this.status(id)!;
   }
 
@@ -619,13 +713,14 @@ export class DocumentExtraction {
   }
 
   private async convert(input: DocumentInput, status: StoredStatus, signal: AbortSignal, worker: typeof documentWorker, explicitUrl: boolean,
-    settings: PipelineSettings['convert']) {
+    settings: PipelineSettings['convert'], reconvert = false) {
     const { source } = status;
     let bytes: Buffer;
     let kind: FileKind;
     let charset = '';
     if ('url' in input) {
       const url = this.publicUrl(input.url);
+      source.requestedUrl = url;
       const origins = explicitUrl ? new Set([new URL(url).origin]) : this.origins();
       const fetched = await this.fetchPage(url, origins, signal).catch(() => { throw new ExtractionError('link'); });
       source.ref = source.url = fetched.url;
@@ -639,13 +734,14 @@ export class DocumentExtraction {
     }
     if (settings.reader !== 'auto' && settings.reader !== kind) throw new ExtractionError('invalid');
     source.sha256 = sha256(bytes);
-    const id = sha256(canonical([kind === 'html' ? 'v2' : 'v1', kind, charset, source.sha256]));
+    const extractor = kind === 'html' ? htmlExtractor : kind;
+    const id = sha256(canonical([kind === 'html' ? htmlExtractorVersion : 'v1', kind, charset, source.sha256]));
     const db = this.database();
     const existing = db.prepare('SELECT projection FROM documents WHERE id=?').get(id);
     const cached = existing && JSON.parse(String(existing.projection)) as Projection;
     const rasterCapable = kind === 'pdf' || kind === 'image';
     const recognize = rasterCapable ? documentOcr(settings.ocr, this.knowledge.ocrVision, this.model?.()) : undefined;
-    const reuse = cached && (!rasterCapable || (cached.pages?.length && cached.pages.every(({ status }) => status === 'text-layer')));
+    const reuse = !reconvert && cached && (!rasterCapable || (cached.pages?.length && cached.pages.every(({ status }) => status === 'text-layer')));
     const projection = reuse ? cached : await worker<Projection>(['convert', kind, charset], bytes, signal, recognize &&
       (async (params, workerSignal) => {
         const { status: pageStatus, warning, ocr, ...result } = await recognize(params, workerSignal);
@@ -662,8 +758,12 @@ export class DocumentExtraction {
     // Keep existing text receipts stable. A new recognition can change both the text and its evidence provenance.
     source.documentId = recognized ? sha256(canonical(['ocr-v1', id,
       projection.segments.map(({ locator, text, ocr }) => [locator, text, ocr ?? null])])) : id;
-    if (!reuse) db.prepare('INSERT OR REPLACE INTO documents VALUES (?,?)').run(source.documentId, JSON.stringify(projection));
-    return projection.segments;
+    const body = JSON.stringify(projection);
+    if (cached && !recognized && reconvert && String(existing.projection) !== body) {
+      source.documentId = sha256(canonical([id, sha256(body)]));
+    }
+    if (!reuse) db.prepare('INSERT OR REPLACE INTO documents VALUES (?,?)').run(source.documentId, body);
+    return { segments: projection.segments, extractor };
   }
 
   private async extractChunk(prompt: string, fields: string[], segments: Chunk, signal: AbortSignal, settings: PipelineSettings['ingest']) {
@@ -825,27 +925,34 @@ export class DocumentExtraction {
       } else if (status.mode === 'step') {
         status.state = 'ingested';
         this.save(status, receipt);
-      } else await this.test(status, checkpoint, signal, preview);
+      } else await this.test(status, this.reviewSettings(status).testing, signal, preview);
     } else {
       stageReviewProposal(store, reviewId, draft, provenance);
       this.recordReview(status, reviewId, receipt);
     }
   }
 
-  private async test(status: StoredStatus, { settings, consent, target }: Checkpoint, signal: AbortSignal, preview?: Snapshot) {
+  private async test(status: StoredStatus, testing: PipelineSettings['testing'], signal: AbortSignal, preview?: Snapshot) {
     const pending = status.pending;
     if (!pending) throw new ExtractionError('invalid');
     const store = this.knowledge.reviewStore;
-    const base = store.reviewBase(target.vault);
-    if (base.parent !== pending.draft.parent || base.schema.sha256 !== target.schema.sha256) throw new ExtractionError('base-changed');
+    const { draft } = pending;
+    const parent = store.snapshot(draft.vault.id);
+    const target = status.checkpoint?.target;
+    if ((parent?.publication.revision ?? null) !== draft.parent ||
+        target && store.reviewBase(target.vault).schema.sha256 !== target.schema.sha256) throw new ExtractionError('base-changed');
     status.state = 'testing';
     status.stage = 'testing';
+    delete status.issue;
+    delete status.benchmark;
+    delete status.testedWith;
     this.save(status, pending.receipt);
-    const snapshot = preview ?? ('repositorySnapshot' in pending.draft ? pending.draft.repositorySnapshot :
-      materializeChange(pending.draft, base.parent ? store.snapshot(target.vault, base.parent) : undefined,
-        target.schema, 'verify-' + status.id, hash => store.reviewSource(hash)));
-    status.benchmark = await runBenchmark(snapshot, settings.testing, consent ? this.knowledge.propose : undefined, signal);
+    const snapshot = preview ?? ('repositorySnapshot' in draft ? draft.repositorySnapshot :
+      materializeChange(draft, parent, target!.schema, 'verify-' + status.id, hash => store.reviewSource(hash)));
+    const consent = status.checkpoint?.consent ?? draft.allowModel;
+    status.benchmark = await runBenchmark(snapshot, testing, consent ? this.knowledge.propose : undefined, signal);
     signal.throwIfAborted();
+    status.testedWith = canonical(testing);
     status.state = status.benchmark.state === 'failed' ? 'needs-attention' : 'validated';
     this.save(status, pending.receipt);
   }
