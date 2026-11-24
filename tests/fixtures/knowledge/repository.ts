@@ -142,7 +142,12 @@ export function biPluginRepository(root: string) {
     schema: 'synthetic/measurement@1.0.0' });
   fixture.json('schemas/synthetic/measurement@1.0.0.json', { schema_id: 'synthetic/measurement', version: '1.0.0',
     domains: ['Wireless'],
-    types: [{ name: 'Measurement', fields: [{ name: 'setting' }] }] });
+    types: [
+      { name: 'Measurement', label: 'Calibration measurement', fields: [{ name: 'setting', label: 'Calibration limit',
+        kind: 'str', class: 'sourced', required: true, aliases: ['Limit'], description: 'Preserve the reported units.' }] },
+      { name: 'Assessment', label: 'Calibration assessment', fields: [{ name: 'reading', label: 'Bench reading',
+        kind: 'str', class: 'sourced', required: true }] },
+    ] });
   return fixture;
 }
 

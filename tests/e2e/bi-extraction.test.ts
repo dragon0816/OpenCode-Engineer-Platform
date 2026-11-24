@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { DocumentExtraction } from '../../apps/adapter/src/bi/document-extraction.ts';
 import type { ExtractionStatus } from '../../apps/adapter/src/bi/document-extraction.ts';
-import { documentWorker, type Projection } from '../../apps/adapter/src/bi/document-worker.ts';
+import { documentWorker, type Projection, type SchemaStructure } from '../../apps/adapter/src/bi/document-worker.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { readApprovedPage } from '../../packages/knowledge/src/bi/link-intake.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
@@ -41,6 +41,32 @@ test('converts synthetic news HTML to titled Markdown with article citation anch
   assert.match(text, /## Measurements\n\nThe test bench samples each reading twice/);
   assert.match(text, /Measurements are recorded after each check\./);
   assert.doesNotMatch(text, /post-1654446|edlink|translate-btn|News home|Topics|Related posts|Share|Promoted|Terms|widget placeholder/);
+});
+
+test('projects AEP export schemas and uses their labels and aliases in a text recipe', async () => {
+  const schema = { schema_id: 'synthetic/measurement', version: '1.0.0', domains: ['Bench'], types: [
+    { name: 'Measurement', label: 'Synthetic measurement', fields: [
+      { name: 'reading', label: 'Bench reading', kind: 'str', class: 'sourced', required: true, aliases: ['Reading'] },
+      { name: 'status', label: 'Test status', kind: 'enum', enum: ['Complete', 'Pending'] },
+      { name: 'derived_value', label: 'Computed', kind: 'str', class: 'derived' },
+    ] },
+  ] };
+  const signal = AbortSignal.timeout(10_000);
+  const paths = ['synthetic/measurement@1.0.0.json', 'synthetic__measurement@1.0.0.json'];
+  const schemas = await documentWorker<SchemaStructure[]>(['schema'], Buffer.from(JSON.stringify(paths.map(path => [path, schema]))), signal);
+  assert.equal(schemas.length, 2);
+  for (const [index, structure] of schemas.entries()) {
+    assert.deepEqual(structure.fields, ['reading', 'status']);
+    assert.deepEqual(structure.domains, ['Bench']);
+    assert.deepEqual(structure.template, { file: 'schemas/' + paths[index], reference: 'synthetic/measurement@1.0.0',
+      version: '1.0.0', cardType: 'Measurement', label: 'Synthetic measurement',
+      required: ['reading'], rules: { reading: 'Bench reading, str; aliases: Reading', status: 'Test status, enum; allowed: Complete, Pending' } });
+  }
+  const input = { fields: schemas[0].fields, labels: schemas[0].template!.rules, chunk: [
+    { id: '1.1', text: 'Name: SYNTHETIC-1\nReading: 12 mm' },
+  ] };
+  const result = await documentWorker(['rules'], Buffer.from(JSON.stringify(input)), signal);
+  assert.deepEqual(result, [{ name: 'SYNTHETIC-1', fields: { reading: { value: '12 mm', quote: 'Reading: 12 mm', segment: '1.1' } } }]);
 });
 
 test('extracts, verifies, reviews, publishes and cites synthetic documents', { timeout: 150_000 }, async () => {
@@ -129,6 +155,15 @@ test('extracts, verifies, reviews, publishes and cites synthetic documents', { t
       assert.equal(count, 1);
       const choice = choices.find(({ schema }: { schema: string }) => schema === 'synthetic/spec/Measurement');
       assert.deepEqual(choice.fields, ['setting', 'summary']);
+      const direct = await api.post(endpoint + '/schemas', { folder: join(repository, 'schemas') });
+      assert.equal(direct.status, 200);
+      const directResult = await direct.json();
+      assert.equal(directResult.count, 1);
+      assert.ok(directResult.choices.some(({ id }: { id: string }) => id === choice.id));
+      const empty = join(root, 'empty-export', 'schemas');
+      mkdirSync(empty, { recursive: true });
+      assert.equal((await api.post(endpoint + '/schemas', { folder: empty })).status, 422);
+      assert.equal((await api.post(endpoint + '/schemas', { folder: profile })).status, 422);
       vault = choice.vault;
       const wait = async () => until(async () => {
         const { runs } = await (await api.get(endpoint + '/runs')).json();
