@@ -96,14 +96,18 @@ function project({ units, clock, digest, commits, conflicts }: Replay, vault: Sn
   return { snapshot: validateSnapshot(snapshot), conflicts };
 }
 
-export async function readWorkingRepository(path: string, destination: string, worker: typeof documentWorker, signal: AbortSignal) {
-  const folder = new RepositoryFolder(path);
-  if (folder.contains(destination)) throw new RepositoryError('.', 'BI workspace must be outside the source repository.');
+export function workingRepositoryVault(folder: RepositoryFolder) {
   const meta = folder.json('repo.json');
   if (meta.format !== 'aep.knowledge.repo/v1' || meta.type !== 'bi' || typeof meta.id !== 'string' || !identifier.test(meta.id)) {
     throw new RepositoryError('repo.json', 'Expected a BI repository export.');
   }
-  const vault = { id: meta.id, title: typeof meta.title === 'string' && meta.title.trim() ? meta.title : meta.id, kind: 'bi' as const };
+  return { id: meta.id, title: typeof meta.title === 'string' && meta.title.trim() ? meta.title.trim() : meta.id, kind: 'bi' as const };
+}
+
+export async function readWorkingRepository(path: string, destination: string, worker: typeof documentWorker, signal: AbortSignal) {
+  const folder = new RepositoryFolder(path);
+  if (folder.contains(destination)) throw new RepositoryError('.', 'BI workspace must be outside the source repository.');
+  const vault = workingRepositoryVault(folder);
   if (folder.list('.').some(entry => entry.name === 'bi.sqlite')) {
     return folder.sqlite('bi.sqlite', (db, _, digest) => ({ conflicts: 0,
       snapshot: readBiSnapshot(db, 'bi.sqlite', { vault,

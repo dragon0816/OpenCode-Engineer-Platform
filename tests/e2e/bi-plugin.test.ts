@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { createServer, request } from 'node:https';
 import type { AddressInfo } from 'node:net';
@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { checkServerIdentity } from 'node:tls';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { unzipSync, zipSync } from 'fflate';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { TelegramApi } from '../../apps/adapter/src/telegram/poller.ts';
 import { gatewayAliases, gatewaySettings } from '../../apps/adapter/src/opencode/gateway.ts';
@@ -39,6 +40,33 @@ const sourceFacts = [pdfFact, webFact, biPluginRepositoryQuote];
 type Browser = Awaited<ReturnType<typeof chromium>>;
 type API = Awaited<ReturnType<typeof webAPI>>;
 const click = (browser: Browser, selector: string) => browser.evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
+
+function builderText(browser: Browser, id: string) {
+  return browser.evaluate<string>(`document.querySelector('#bi-builder-${id}').textContent`);
+}
+
+function sourceFeedback(browser: Browser, text: string, timeout?: number) {
+  return browser.ready(`document.querySelector('#bi-builder-source-status')?.textContent.includes(${JSON.stringify(text)})`, timeout);
+}
+
+async function pressFolder(browser: Browser, key: 'Enter' | ' ') {
+  await browser.evaluate('document.querySelector("#bi-builder-folder").focus()');
+  const code = key === 'Enter' ? 'Enter' : 'Space';
+  const windowsVirtualKeyCode = key === 'Enter' ? 13 : 32;
+  await browser.command('Input.dispatchKeyEvent', { type: 'keyDown', key, code, text: key === 'Enter' ? '\r' : key, windowsVirtualKeyCode });
+  await browser.command('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode });
+}
+
+async function assertSourceActions(browser: Browser, locale: Locale) {
+  assert.deepEqual(await browser.evaluate(
+    '[...document.querySelectorAll("#bi-builder-sources-panel > button")].map(button => button.textContent)'), locale === 'zh-TW' ?
+    ['建立知識庫', '匯入維護／草稿資料庫'] : ['Create knowledge base', 'Import maintained or draft knowledge base']);
+  for (const [id, panel, zh] of [['repository', 'convert', '從 BI 匯出資料夾建置'], ['workspace-cards', 'ingest', '編輯工作卡片'],
+    ['prepare-workspace', 'testing', '準備送審工作草稿']]) {
+    assert.equal(await browser.evaluate(`document.querySelector('#bi-builder-${panel}-panel').contains(document.querySelector('#bi-builder-${id}'))`), true);
+    assert.equal(await builderText(browser, id), labelInLocale(zh, locale));
+  }
+}
 
 async function fill(browser: Browser, selector: string, value: string) {
   await browser.evaluate('(() => { const field = document.querySelector(' + JSON.stringify(selector) + '); field.value = ' +
@@ -106,18 +134,33 @@ async function openBuilder(browser: Browser) {
   await browser.ready('document.querySelector("#bi-builder-run")?.disabled === false');
 }
 
-async function install(browser: Browser, pair: string) {
+async function install(browser: Browser, pair: string, path = archive) {
   await browser.command('Page.navigate', { url: pair });
   await browser.ready('document.querySelector("#open-capabilities")?.disabled === false');
   await browser.ready('document.querySelector("#connection").textContent === "已連線"');
   await click(browser, '#open-capabilities');
   await browser.ready('!document.querySelector("#capabilities-view").hidden');
-  await selectFile(browser, '#plugin-file', archive);
+  await consentPlugin(browser, path);
+}
+
+async function consentPlugin(browser: Browser, path: string) {
+  await selectFile(browser, '#plugin-file', path);
   await browser.ready('document.querySelector("#plugin-dialog").open');
   assert.equal(await browser.evaluate('document.querySelector("#plugin-dialog button:last-child").disabled'), true);
   await click(browser, '#plugin-dialog input');
   await click(browser, '#plugin-dialog button:last-child');
   await browser.ready('!document.querySelector("#plugin-dialog").open && Boolean(document.querySelector(' + JSON.stringify(entry) + '))', 25_000);
+}
+
+function previousPackage(root: string) {
+  // Version 1.2.2 has the same payload as 1.2.1. Restore the previous manifest version with the release packer's ZIP settings.
+  const entries = unzipSync(readFileSync(archive));
+  const manifest = JSON.parse(Buffer.from(entries['manifest.json']).toString());
+  assert.equal(manifest.version, '1.2.2');
+  entries['manifest.json'] = Buffer.from(JSON.stringify({ ...manifest, version: '1.2.1' }, null, 2) + '\n');
+  const path = join(root, 'BI-Knowledge-1.2.1.oepplugin');
+  writeFileSync(path, zipSync(entries, { level: 0, mtime: new Date(2000, 0, 1) }));
+  return path;
 }
 
 async function stage(browser: Browser, api: API) {
@@ -172,12 +215,17 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
   const file = join(root, 'calibration.pdf');
   writeFileSync(file, pdf([stream('Synthetic calibration index.'), stream(pdfFact)]));
   const web = await fixturePage(root);
+  const pickedLocales: Locale[] = [];
   try {
     const runtime = await startRuntime(audit, { url: 'http://example.invalid/v1', key: randomUUID(), alias: 'synthetic-bi-plugin',
       fetch: syntheticGateway, isolatedJob: true }, profile);
     try {
       const start = () => startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined,
-        async () => [fixture], { fetchBiPage: web.fetchBiPage });
+        async (kind, locale) => {
+          assert.equal(kind, 'folder');
+          pickedLocales.push(locale);
+          return [fixture];
+        }, { fetchBiPage: web.fetchBiPage });
       let adapter = await start();
       try {
         let api = await webAPI(adapter.pairURL());
@@ -195,8 +243,30 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
           writeFileSync(join(output, locale + '-' + step + '.png'), Buffer.from(data, 'base64'));
         }
         try {
-          await install(browser, adapter.pairURL());
+          await install(browser, adapter.pairURL(), previousPackage(root));
+          assert.equal((await (await api.get('/api/plugins')).json())[0].version, '1.2.1');
+          await openBuilder(browser);
+          await fill(browser, '#bi-builder-title', 'Synthetic pre-update workspace');
+          await click(browser, '#bi-builder-create-empty');
+          await browser.ready('document.querySelector("#bi-builder-status").textContent.includes("已建立「Synthetic pre-update workspace」")');
+          await click(browser, '#open-capabilities');
+          const update = '[...document.querySelectorAll("#plugins-list button")].find(button => button.textContent === "從檔案更新")';
+          await browser.ready(`${update}?.checkVisibility()`);
+          await browser.evaluate(`${update}.click()`);
+          await consentPlugin(browser, archive);
+          const [upgraded] = await (await api.get('/api/plugins')).json();
+          assert.equal(upgraded.version, '1.2.2');
+          assert.equal(upgraded.previousVersion, '1.2.1');
           assert.equal(await browser.evaluate('document.querySelector("#bi-document-panel").hidden'), true);
+          await openBuilder(browser);
+          assert.match(await builderText(browser, 'schema'), /Synthetic pre-update workspace/);
+          await fill(browser, '#bi-builder-title', 'Synthetic named export');
+          await click(browser, '#bi-builder-create-workspace');
+          await sourceFeedback(browser, '已建立「Synthetic named export」');
+          assert.equal(await builderText(browser, 'folder'), fixture);
+          assert.deepEqual(pickedLocales, ['zh-TW']);
+          await browser.evaluate('(() => { const schema = document.querySelector("#bi-builder-schema"); schema.selectedIndex = 0;' +
+            'schema.dispatchEvent(new Event("change")); })()');
 
           for (const locale of ['zh-TW', 'en'] as const) {
             if (locale === 'en') {
@@ -204,21 +274,35 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
               await browser.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 1180, deviceScaleFactor: 1, mobile: false });
             }
             await openBuilder(browser);
+            await assertSourceActions(browser, locale);
             const title = locale === 'en' ? 'BI Knowledge' : 'BI 知識庫';
             assert.equal(await browser.evaluate('document.querySelector("#plugin-page-title").textContent'), title);
             assert.equal(await browser.evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
             assert.equal(await browser.evaluate('document.querySelectorAll("#bi-builder-steps li").length'), 6);
             if (locale === 'zh-TW') {
+              assert.equal(await browser.evaluate('document.querySelector("#bi-builder-repository").hidden'), true);
+              await click(browser, '#bi-builder-folder');
+              await sourceFeedback(browser, '已選取 BI 匯出資料夾');
+              assert.equal(await builderText(browser, 'folder'), fixture);
+              assert.deepEqual(pickedLocales, ['zh-TW', 'zh-TW']);
+              await fill(browser, '#bi-builder-title', '');
+              await click(browser, '#bi-builder-create-workspace');
+              await sourceFeedback(browser, '已建立「Synthetic calibration export」');
+              assert.equal(await browser.evaluate('document.querySelector("#bi-builder-repository").checkVisibility()'), true);
               await fill(browser, '#bi-builder-title', 'Synthetic document calibration');
               await selectFile(browser, '#bi-builder-file', file);
-              await click(browser, '#bi-builder-pick');
-              await browser.ready('document.querySelector("#bi-builder-folder").value.length > 0');
               await click(browser, '#bi-builder-schemas');
               await browser.ready('Array.from(document.querySelector("#bi-builder-schema").options).some(option => option.label.includes("synthetic/measurement"))');
               await browser.evaluate('(() => { const schema = document.querySelector("#bi-builder-schema"); schema.value = ' +
                 '[...schema.options].find(option => option.label.includes("synthetic/measurement")).value; schema.dispatchEvent(new Event("change")); })()');
               await click(browser, '#bi-builder-consent');
             } else {
+              for (const key of ['Enter', ' '] as const) {
+                await pressFolder(browser, key);
+                await sourceFeedback(browser, 'BI export folder selected.');
+                assert.equal(await builderText(browser, 'folder'), fixture);
+              }
+              assert.deepEqual(pickedLocales, ['zh-TW', 'zh-TW', 'en', 'en']);
               await fill(browser, '#bi-builder-url', url);
             }
             await capture(locale, 1);
@@ -240,6 +324,8 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
           }
 
           await fill(browser, '#bi-builder-title', 'Synthetic repository calibration');
+          await click(browser, '#bi-builder-create-workspace');
+          await sourceFeedback(browser, 'Created Synthetic repository calibration.');
           await click(browser, '#bi-builder-repository');
           await browser.ready('document.querySelector("#bi-builder-submit")?.hidden === false');
           assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-report").textContent'),
@@ -302,6 +388,10 @@ test('runs BI stage checkpoints and benchmark thresholds, edits a working export
   mkdirSync(audit);
   const fixture = join(root, 'working-export');
   cpSync(resolve('tests/fixtures/knowledge/bi-working-export'), fixture, { recursive: true });
+  const smallDraft = join(root, 'small-working-export');
+  cpSync(resolve('tests/fixtures/knowledge/bi-working-export'), smallDraft, { recursive: true });
+  let pickedFolder: string | undefined = smallDraft;
+  const pickCalls: Locale[] = [];
   // Match the size class of the example export without reusing any of its data.
   for (let seq = 2; seq <= 5; seq++) {
     const commit = { format: 'aep.knowledge.commit/v1', repo: 'synthetic-working', author: 'fixture', seq, clock: seq,
@@ -346,7 +436,12 @@ test('runs BI stage checkpoints and benchmark thresholds, edits a working export
   const runtime = await startRuntime(audit, { url: 'http://example.invalid/v1', key: randomUUID(), alias: 'synthetic-stage-model',
     fetch: gateway, isolatedJob: true }, profile);
   try {
-    const adapter = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined, async () => [fixture]);
+    const adapter = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined, async (kind, locale) => {
+      assert.equal(kind, 'folder');
+      pickCalls.push(locale);
+      await delay(350);
+      return pickedFolder ? [pickedFolder] : [];
+    });
     try {
       const api = await webAPI(adapter.pairURL());
       const browser = await chromium(join(root, 'stage-chromium'));
@@ -371,8 +466,10 @@ test('runs BI stage checkpoints and benchmark thresholds, edits a working export
         assert.equal(await browser.evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
         await fill(browser, '#bi-builder-title', 'Synthetic empty workspace');
         await click(browser, '#bi-builder-consent');
-        await click(browser, '#bi-builder-create-workspace');
-        await visible('workspace-cards');
+        await click(browser, '#bi-builder-create-empty');
+        await browser.ready('document.querySelector("#bi-builder-status").textContent.includes("已建立「Synthetic empty workspace」")');
+        assert.equal(await browser.evaluate('document.querySelector("#bi-builder-workspace-cards").hidden'), true);
+        assert.equal(await browser.evaluate('document.querySelector("#bi-builder-prepare-workspace").hidden'), true);
         await ready('run');
         await change('reader', 'text');
         await save('convert');
@@ -422,11 +519,29 @@ test('runs BI stage checkpoints and benchmark thresholds, edits a working export
         await ready('save-testing');
         assert.equal(await browser.evaluate('document.querySelector("#bi-builder-threshold").value'), '50');
 
+        await click(browser, '#bi-builder-import-workspace');
+        await sourceFeedback(browser, '正在開啟 Windows 資料夾選擇視窗');
+        await sourceFeedback(browser, '已將「Synthetic calibration vault」匯入為工作草稿。', 60_000);
+        await visible('workspace-cards');
+        await visible('prepare-workspace');
+        assert.equal(await builderText(browser, 'folder'), '選取 BI 匯出資料夾');
+        assert.deepEqual(pickCalls, ['zh-TW']);
+
         await selectLocale(browser, 'en', '#menu-locale');
         await openBuilder(browser);
         await fill(browser, '#bi-builder-title', '');
-        await fill(browser, '#bi-builder-folder', fixture);
+        pickedFolder = undefined;
         await click(browser, '#bi-builder-import-workspace');
+        await sourceFeedback(browser, 'Folder selection canceled.');
+        pickedFolder = profile;
+        await click(browser, '#bi-builder-import-workspace');
+        await sourceFeedback(browser, 'The knowledge base could not be imported.');
+        assert.equal(await builderText(browser, 'folder'), 'Select a BI export folder');
+        pickedFolder = fixture;
+        await click(browser, '#bi-builder-import-workspace');
+        await sourceFeedback(browser, 'Importing the knowledge base');
+        await sourceFeedback(browser, 'Imported Synthetic calibration vault as a working draft.', 60_000);
+        assert.deepEqual(pickCalls, ['zh-TW', 'en', 'en', 'en']);
         await browser.ready('document.querySelector("#bi-builder-title").value === "Synthetic calibration vault"', 60_000);
         await ready('workspace-cards');
         await click(browser, '#bi-builder-workspace-cards');
@@ -515,7 +630,7 @@ test('schedules BI Telegram intake through the installed Convert and Ingest work
           await openBuilder(browser);
           assert.equal((await api.post('/api/jobs', { action: 'configure', domain: 'synthetic', origins: ['https://synthetic-bi.invalid'] })).status, 200);
           await fill(browser, '#bi-builder-title', 'Synthetic inbox vault');
-          await click(browser, '#bi-builder-create-workspace');
+          await click(browser, '#bi-builder-create-empty');
           await browser.ready('document.querySelector("#bi-builder-inbox-save").disabled === false');
           await click(browser, '#bi-builder-inbox summary');
           await fill(browser, '#bi-builder-inbox-time', '09:00');
@@ -630,9 +745,12 @@ test('optionally verifies a local owner repository export', {
           await install(browser, adapter.pairURL());
           await openBuilder(browser);
           phase = 'validate';
-          await click(browser, '#bi-builder-pick');
-          await browser.ready('document.querySelector("#bi-builder-folder").value.length > 0');
+          await click(browser, '#bi-builder-folder');
+          await sourceFeedback(browser, '已選取 BI 匯出資料夾');
+          assert.equal(await builderText(browser, 'folder'), ownerExport);
           await click(browser, '#bi-builder-consent');
+          await click(browser, '#bi-builder-create-workspace');
+          await sourceFeedback(browser, '已建立');
           await click(browser, '#bi-builder-repository');
           await browser.ready('document.querySelector("#bi-builder-submit")?.hidden === false', 60_000);
           phase = 'owner-review';

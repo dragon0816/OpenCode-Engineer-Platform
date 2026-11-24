@@ -720,8 +720,10 @@
         <p id="review-status" role="status"></p>
         <section class="review-list" aria-labelledby="review-pending-title">
           <h2 id="review-pending-title" data-i18n="ui.pending"></h2>
-          <h3 data-i18n="review.business-cards"></h3>
-          <ul id="review-business-pending" class="feature-list"></ul>
+          <div data-workflow-review hidden>
+            <h3 data-i18n="review.business-cards"></h3>
+            <ul id="review-business-pending" class="feature-list"></ul>
+          </div>
           <h3 data-i18n="ui.cards"></h3>
           <ul id="review-bi-pending" class="feature-list"></ul>
           <h3 data-i18n="ui.articles"></h3>
@@ -729,8 +731,10 @@
         </section>
         <details class="feature-more review-list">
           <summary data-i18n="ui.review-history"></summary>
-          <h3 data-i18n="review.business-cards"></h3>
-          <ul id="review-business-history" class="feature-list"></ul>
+          <div data-workflow-review hidden>
+            <h3 data-i18n="review.business-cards"></h3>
+            <ul id="review-business-history" class="feature-list"></ul>
+          </div>
           <h3 data-i18n="ui.cards"></h3>
           <ul id="review-bi-history" class="feature-list"></ul>
           <h3 data-i18n="ui.articles"></h3>

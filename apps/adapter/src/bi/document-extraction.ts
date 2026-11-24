@@ -21,7 +21,7 @@ import type { Chunk, PageStatus, Plan, Projection, SchemaStructure, WorkerIssue 
 import { defaults, stageSettings, type PipelineMode, type PipelineSettings } from './pipeline-settings.ts';
 import { runBenchmark, type BenchmarkReport } from './pipeline-benchmark.ts';
 import { BiWorkspaces } from './workspaces.ts';
-import { readWorkingRepository } from './working-repository.ts';
+import { readWorkingRepository, workingRepositoryVault } from './working-repository.ts';
 
 type Knowledge = NonNullable<Runtime['knowledge']>;
 type FileKind = 'pdf' | 'html' | 'text' | 'image';
@@ -145,11 +145,14 @@ export class DocumentExtraction {
   }
 
   choices(includeWorkspaces = false) {
-    const workspaces = new Set(includeWorkspaces ? this.workspaces.list().map(({ id }) => id) : []);
+    const workspaces = new Map(includeWorkspaces ? this.workspaces.list().map(item => [item.id, item]) : []);
     return [...this.targets(includeWorkspaces)].filter(([, { schema }]) => (schema.document.fields as string[]).length)
-      .map(([id, { vault, title, schema }]) => ({ id, vault, title, schema: schema.id, version: schema.version,
-        fields: schema.document.fields as string[], builtin: schema.sha256 === fallback.sha256 && vault.startsWith('bi-document-'),
-        working: workspaces.has(vault) }));
+      .map(([id, { vault, title, schema }]) => {
+        const workspace = workspaces.get(vault);
+        return { id, vault, title, schema: schema.id, version: schema.version,
+          fields: schema.document.fields as string[], builtin: schema.sha256 === fallback.sha256 && vault.startsWith('bi-document-'),
+          working: Boolean(workspace), ...(workspace && { hasExport: Boolean(workspace.sourceFolder), cardCount: workspace.cardCount }) };
+      });
   }
 
   settings(target: unknown): PipelineSettings {
@@ -172,10 +175,14 @@ export class DocumentExtraction {
     return { settings, names: this.workspaces.questionSets(target) };
   }
 
-  createWorkspace(title: string, target: unknown, allowModel: boolean) {
+  createWorkspace(title: string | undefined, target: unknown, allowModel: boolean, folder?: string) {
     const schema = typeof target === 'string' && this.targets().get(target)?.schema;
     if (!schema) throw new Error('Schema unavailable');
-    const item = this.workspaces.create(string(title, 'title', 100).trim(), schema, allowModel);
+    if (folder && !isLocalAbsoluteFolder(folder)) throw new Error('Choose a local BI repository folder');
+    const source = folder ? new RepositoryFolder(folder) : undefined;
+    const sourceVault = source && workingRepositoryVault(source);
+    const name = title ?? sourceVault?.title.slice(0, 100).toWellFormed();
+    const item = this.workspaces.create(string(name, 'title', 100).trim(), schema, allowModel, undefined, 0, source?.root);
     this.workspaces.configure(choiceId({ vault: item.id, title: item.title, schema, install: true }), this.settings(target));
     return this.workspace(item.id);
   }
@@ -195,7 +202,7 @@ export class DocumentExtraction {
   workspace(id: string, offset = 0, cardId?: string) {
     const item = this.workspaces.get(id);
     if (!item) throw new Error('Unknown BI working draft');
-    const { snapshot, schema, ...data } = item;
+    const { snapshot, schema, sourceFolder: _sourceFolder, ...data } = item;
     const cards = snapshot?.cards.slice(offset, offset + 100).map(({ id, title, type }) => ({ id, title, type })) ?? [];
     return { ...data, choice: choiceId({ vault: id, title: item.title, schema, install: true }), cards, offset,
       ...(snapshot && { summary: counts(snapshot), withoutEvidence: withoutEvidence(snapshot) }),
@@ -329,11 +336,13 @@ export class DocumentExtraction {
     this.save(status, receipt);
   }
 
-  importRepository(folder: string, consent: boolean, customTitle?: string) {
-    if (this.running || !isLocalAbsoluteFolder(folder)) throw new Error('Choose a local BI repository folder');
-    const { snapshot, original, digestVerified, sizeVerified } = this.knowledge.readRepository(folder);
-    const title = customTitle ? string(customTitle, 'title', 100).trim() : snapshot.vault.title;
-    const vault = 'bi-import-' + sha256(canonical([snapshot.vault.id, customTitle?.trim() ?? '']));
+  importRepository(folder: string | undefined, consent: boolean, customTitle?: string, workspaceId?: string) {
+    const workspace = workspaceId ? this.workspaces.get(workspaceId) : undefined;
+    const source = workspaceId ? workspace?.sourceFolder : folder;
+    if (this.running || !source || !isLocalAbsoluteFolder(source)) throw new Error('Choose a local BI repository folder');
+    const { snapshot, original, digestVerified, sizeVerified } = this.knowledge.readRepository(source);
+    const title = workspace ? workspace.title : customTitle ? string(customTitle, 'title', 100).trim() : snapshot.vault.title;
+    const vault = workspace ? workspace.id : 'bi-import-' + sha256(canonical([snapshot.vault.id, customTitle?.trim() ?? '']));
     const store = this.knowledge.reviewStore;
     const current = store.snapshot(vault);
     const parent = current?.publication.revision ?? null;

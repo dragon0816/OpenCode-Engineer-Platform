@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { mock } from 'node:test';
 import { samplePlugin } from '../fixtures/plugins/package.ts';
 import type { chromium } from './chromium.ts';
 import { assertWorkbenchFits, inLocales } from './gui-locales.ts';
@@ -13,20 +14,23 @@ export async function verifyCapabilityWorkbench(page: Awaited<ReturnType<typeof 
     const { nodeId } = await page.command<{ nodeId: number }>('DOM.querySelector', { nodeId: documentRoot.nodeId, selector });
     await page.command('DOM.setFileInputFiles', { nodeId, files: [filename] });
   };
-  const acceptPlugin = async () => {
+  const confirmPlugin = async () => {
     await page.ready('document.querySelector("#plugin-dialog").open');
     await page.evaluate(`{
       const dialog = document.querySelector('#plugin-dialog');
       for (const box of dialog.querySelectorAll('input[type=checkbox]')) box.click();
       dialog.querySelector('button:last-child').click();
     }`);
+  };
+  const acceptPlugin = async () => {
+    await confirmPlugin();
     await page.ready(`(() => {
       const dialog = document.querySelector('#plugin-dialog');
-      return !dialog.open || Boolean(dialog.querySelector('[role=status]')?.textContent);
+      return !dialog.open || Boolean(dialog.querySelector('[role=alert]')?.textContent);
     })()`, 25_000);
     const failed = await page.evaluate<string>(`(() => {
       const dialog = document.querySelector('#plugin-dialog');
-      return dialog.open ? dialog.querySelector('[role=status]').textContent : '';
+      return dialog.open ? dialog.querySelector('[role=alert]').textContent : '';
     })()`);
     assert.equal(failed, '', 'The plugin confirmation should finish successfully');
   };
@@ -43,6 +47,34 @@ export async function verifyCapabilityWorkbench(page: Awaited<ReturnType<typeof 
   await click('#install-plugin');
   assert.equal(await page.evaluate('window.syntheticPluginPicker'), true);
   await putFile('#plugin-file', plugin);
+  await page.ready("document.querySelector('#plugin-dialog[open]')?.textContent.includes('預覽有效時間為 5 分鐘。')");
+  const now = Date.now();
+  const clock = mock.method(Date, 'now', () => now + 5 * 60_000 + 1);
+  try {
+    await confirmPlugin();
+    await page.ready("document.querySelector('#plugin-dialog[open] [role=alert]')?.textContent.includes('外掛預覽已過期')");
+  } finally {
+    clock.mock.restore();
+  }
+  assert.deepEqual(await page.evaluate(`{
+    const dialog = document.querySelector('#plugin-dialog');
+    const alert = dialog.querySelector('[role=alert]');
+    const controls = dialog.querySelector('.settings-actions');
+    ({
+      visible: alert.checkVisibility(),
+      nextToControls: alert.nextElementSibling === controls,
+      confirmDisabled: controls.lastElementChild.disabled,
+      recovery: document.activeElement.textContent,
+    });
+  }`), { visible: true, nextToControls: true, confirmDisabled: true, recovery: '重新選檔' });
+  await page.evaluate(`document.querySelector('#plugin-file').addEventListener('click', (event) => {
+    event.preventDefault();
+    window.syntheticPluginPicker = !document.querySelector('#plugin-dialog').open && !event.target.value;
+  }, { once: true })`);
+  await page.evaluate('window.syntheticPluginPicker = false; document.activeElement.click()');
+  assert.equal(await page.evaluate('window.syntheticPluginPicker'), true, 'Recovery opens the picker with its previous selection cleared');
+  await putFile('#plugin-file', plugin);
+  await page.ready("document.querySelector('#plugin-dialog[open] .settings-actions button:last-child')?.disabled");
   await acceptPlugin();
   await page.ready("document.querySelector('#plugins-list').textContent.includes('1.0.0')");
 
