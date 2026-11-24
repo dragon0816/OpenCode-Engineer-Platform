@@ -15,6 +15,7 @@ export function subscriptionHelper(root: string, profile: string) {
     isolation: windowsExternalIsolation(root, os),
     mode: (provider: Provider, value: string) => writeFileSync(join(profile, provider + '.mode'), value),
     approveDevice: () => writeFileSync(join(profile, 'approve-device'), ''),
+    approveCursor: () => writeFileSync(join(profile, 'approve-cursor'), ''),
     syntheticCredential: 'synthetic-subscription-credential-do-not-relay',
     code: 'synthetic-one-time-code#state',
   };

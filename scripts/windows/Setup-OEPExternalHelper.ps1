@@ -5,7 +5,10 @@ param(
     [string]$CodexSha256,
     [string]$ClaudeExe,
     [string]$ClaudeVersion,
-    [string]$ClaudeSha256
+    [string]$ClaudeSha256,
+    [string]$CursorPackage,
+    [string]$CursorVersion,
+    [string]$CursorSha256
 )
 
 $ErrorActionPreference = 'Stop'
@@ -36,6 +39,11 @@ try {
             $provider.Version -notmatch '^\d{1,5}\.\d{1,5}\.\d{1,5}$' -or $provider.Hash -cnotmatch '^[a-f0-9]{64}$')) {
             throw 'Provide an absolute standalone executable path, exact version, and lowercase SHA-256 for each configured provider.'
         }
+    }
+    if (($CursorPackage -or $CursorVersion -or $CursorSha256) -and
+        (!$CursorPackage -or $CursorPackage -notmatch '^[a-zA-Z]:\\.+\.zip$' -or
+        !(Test-CursorVersion $CursorVersion) -or $CursorSha256 -cnotmatch '^[a-f0-9]{64}$')) {
+        throw 'Provide the absolute Cursor Windows ZIP path, exact build version, and lowercase ZIP SHA-256.'
     }
     $root = Get-HelperInstallRoot
     $null = Get-HelperDirectory ([IO.Path]::GetDirectoryName($root))
@@ -103,6 +111,7 @@ try {
                 Move-Item -LiteralPath $temporary -Destination (Join-Path $runtime 'helper.exe') -Force
             } finally { [IO.File]::Delete($temporary) }
             Install-HelperBinary $runtime $providers
+            if ($CursorPackage) { Install-CursorPackage $runtime $CursorPackage $CursorVersion $CursorSha256 }
         }
         Complete = { Set-ItemProperty -LiteralPath $helperRegistry -Name Ready -Value 1 }
     }

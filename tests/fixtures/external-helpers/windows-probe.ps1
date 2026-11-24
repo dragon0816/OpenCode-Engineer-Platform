@@ -1,10 +1,12 @@
-param([string]$Canary)
+param([string]$ProbeAssembly, [string]$Canary)
 $ErrorActionPreference = 'Stop'
-Add-Type -Path @((Join-Path $PSScriptRoot '../../../scripts/phase0/windows-job.cs'), (Join-Path $PSScriptRoot 'windows-probe.cs'))
 if ($Canary) {
+    $sources = @((Join-Path $PSScriptRoot '../../../scripts/phase0/windows-job.cs'), (Join-Path $PSScriptRoot 'windows-probe.cs'))
+    $null = Add-Type -Path $sources -OutputAssembly $ProbeAssembly -PassThru
     [HelperJobProbe]::ProtectCanary($Canary)
     exit
 }
+Add-Type -Path $ProbeAssembly
 $request = [Console]::ReadLine() | ConvertFrom-Json
 $envBlock = ($request.environment.PSObject.Properties | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join "`0"
 try {

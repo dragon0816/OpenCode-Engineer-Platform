@@ -3,15 +3,18 @@ import { join } from 'node:path';
 import { ExternalExecutor, type ExternalIsolation } from '../../../apps/adapter/src/runs/external-executor.ts';
 
 export function memoryHelper(root: string, beforeRelease?: () => void, authFixture?: () => ExternalIsolation | undefined) {
-  const pin = { version: '1.2.3' as const, sha256: 'a'.repeat(64) };
   const launched: string[] = [];
   const isolation: ExternalIsolation = {
     async connect(provider, signal) {
+      const cursor = provider === 'cursor_agent';
+      const pin = { version: cursor ? '2026.11.22-e9042b2' as const : '1.2.3' as const, sha256: 'a'.repeat(64) };
       const auth = await authFixture?.()?.connect(provider, signal);
       if (auth && !('pin' in auth)) return auth;
       return {
         pin, sha256: pin.sha256,
         async probe(args) {
+          if (cursor) return { exit: 0, members: 1, orphans: 0, stdout: args[0] === '--version' ? pin.version :
+            '{"status":"authenticated","isAuthenticated":true}' };
           const stdout = args[0] === '--version'
             ? provider === 'codex_cli' ? 'codex-cli 1.2.3' : '1.2.3 (Claude Code)'
             : provider === 'codex_cli' ? 'Logged in using ChatGPT' : '{"loggedIn":true,"authMethod":"api_key"}';

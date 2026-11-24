@@ -35,10 +35,12 @@ test('assistant source choices persist and signed-out or isolated-off sources ca
     const agents = '/api/agents';
     const list = await json(await api.get(agents));
     assert.deepEqual(list.agents.map(({ modelSource }: { modelSource: string }) => modelSource), ['gateway', 'gateway']);
-    assert.deepEqual(list.externalModels.map(({ enabled }: { enabled: boolean }) => enabled), [false, false]);
+    assert.deepEqual(list.externalModels.map(({ provider, enabled }: { provider: string; enabled: boolean }) => [provider, enabled]),
+      [['codex_cli', false], ['claude_code', false], ['cursor_agent', false]]);
     const mainStart = list.agents[0];
     const edit = { action: 'edit', revision: mainStart.revision };
     assert.equal((await json(await api.post(main, { ...edit, modelSource: 'claude_code' }), 409)).errorDetail.code, 'external-disabled');
+    assert.equal((await json(await api.post(main, { ...edit, modelSource: 'cursor_agent' }), 409)).errorDetail.code, 'external-disabled');
     assert.equal((await json(await api.post(main, { ...edit, modelSource: 'unrecognized' }), 400)).errorDetail.code, 'agent-settings-invalid');
     const status = await json(await api.post(helpers + '/recheck', { provider: 'codex_cli' }));
     assert.equal(status.login, 'signedOut');
@@ -56,11 +58,12 @@ test('assistant source choices persist and signed-out or isolated-off sources ca
     assert.equal((await json(await api.post(auth, { provider: 'claude_code', action: 'cli' }), 409)).errorDetail.code, 'external-terms-required');
     assert.equal((await json(await api.post(auth, { provider: 'codex_cli', action: 'logout', key: 'synthetic-extra' }), 400)).errorDetail.code,
       'external-invalid-input');
-    for (const provider of ['codex_cli', 'claude_code'] as const) {
+    for (const provider of ['codex_cli', 'claude_code', 'cursor_agent'] as const) {
       if (provider === 'claude_code') await json(await api.post(helpers, { ...settings, provider, enabled: false, termsConfirmed: true }));
       for (const action of ['cli', 'key'] as const) {
         const key = 'synthetic-' + randomUUID();
-        const login = await json(await api.post(auth, { provider, action, ...(action === 'key' && { key }) }));
+        const login = await json(await api.post(auth, { provider, action, ...(action === 'key' ? { key } :
+          provider === 'cursor_agent' ? { exchange: randomUUID() } : {}) }));
         assert.equal(login.login, 'signedIn');
         assert.equal(JSON.stringify(login).includes(key), false);
         assert.equal(fixture.sessions.get(provider), action);
@@ -71,11 +74,12 @@ test('assistant source choices persist and signed-out or isolated-off sources ca
     const confirmation = (await json(await api.post(path, turn), 409)).errorDetail;
     assert.equal(confirmation.code, 'external-confirm-turn');
     assert.match(confirmation.params.digest, /^[a-f0-9]{64}$/);
+    await json(await api.post(helpers, { ...settings, provider: 'cursor_agent', enabled: true, warningAccepted: true }));
     const current = await json(await api.get(agents));
-    const draft = await json(await api.post(agents, { revision: current.revision, name: 'Synthetic helper', modelSource: 'codex_cli' }), 201);
+    const draft = await json(await api.post(agents, { revision: current.revision, name: 'Synthetic helper', modelSource: 'cursor_agent' }), 201);
     const store = new WebStore(join(root, 'web.sqlite'));
     try {
-      assert.equal(store.agentModelSource(draft.agent.id), 'codex_cli');
+      assert.equal(store.agentModelSource(draft.agent.id), 'cursor_agent');
       assert.equal(store.agentModelSource('main'), 'codex_cli');
       assert.equal(store.agentModelSource('bi'), 'gateway');
       assert.equal(store.agents().find(({ id }) => id === 'main')?.defaultModel, 'synthetic-gateway');
@@ -85,6 +89,7 @@ test('assistant source choices persist and signed-out or isolated-off sources ca
     server = await startAdapter(root, runtime, () => {});
     const restarted = await webAPI(server.pairURL());
     assert.equal((await json(await restarted.get(main))).agent.modelSource, 'codex_cli');
+    assert.equal((await json(await restarted.get(agents + '/' + draft.agent.id))).agent.modelSource, 'cursor_agent');
     assert.equal((await json(await restarted.post(path, turn), 409)).errorDetail.code, 'external-isolation-unavailable');
     const blocked = await json(await restarted.get(helpers));
     assert.deepEqual([blocked[0].enabled, blocked[0].available], [true, false]);

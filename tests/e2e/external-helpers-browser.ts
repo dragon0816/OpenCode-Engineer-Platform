@@ -181,6 +181,10 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
     ['LLM Gateway', 'External coding agents']);
   assert.equal(await page.evaluate(`document.querySelector('#session-alias option[value="external:claude_code"]').textContent`),
     'Claude Code (enable in Settings)');
+  assert.deepEqual(await page.evaluate(`(() => {
+    const option = document.querySelector('#session-alias option[value="external:cursor_agent"]');
+    return [option.textContent, option.disabled];
+  })()`), ['Cursor Agent (enable in Settings)', true]);
   await page.evaluate(`(() => {
     const menu = document.querySelector('#session-alias');
     menu.focus();
@@ -226,7 +230,7 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
   const claude = (await json(await api.get(helpers)))[1];
   await json(await api.post(helpers, { provider: claude.provider, enabled: claude.enabled, confirmEachRun: claude.confirmEachRun,
     termsConfirmed: true, revision: claude.revision }));
-  for (const provider of ['codex_cli', 'claude_code']) await json(await api.post(helpers + '/recheck', { provider }));
+  for (const provider of ['codex_cli', 'claude_code', 'cursor_agent']) await json(await api.post(helpers + '/recheck', { provider }));
   await selectSetting('projects');
   await selectSetting('external-helpers');
   await selectLocale(page, 'zh-TW');
@@ -272,6 +276,39 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
   await page.ready(contains('Sign-in cancelled.'));
   await escape();
   await page.ready(`!document.querySelector('${dialog}') && document.activeElement === document.querySelector(${JSON.stringify(manage('claude_code'))})`);
+
+  const cursorGroup = '#external-helper-settings fieldset:has([data-external-login="cursor_agent"])';
+  for (const [locale, install, signIn, matching, keyLabel] of [
+    ['en', 'Cursor CLI installation guide', 'Sign in with a Cursor subscription', 'Check that the browser shows this matching code', 'Cursor API key'],
+    ['zh-TW', 'Cursor CLI 安裝指南', '使用 Cursor 訂閱登入', '請確認瀏覽器顯示相同的比對碼', 'Cursor API 金鑰'],
+  ] as const) {
+    await selectLocale(page, locale);
+    await page.ready(`document.querySelector('${cursorGroup} a')?.textContent === ${JSON.stringify(install)}`);
+    assert.equal(await page.evaluate(`document.querySelector('${cursorGroup} a').href`), 'https://cursor.com/docs/cli/installation');
+    assert.equal(await page.evaluate(`document.querySelector('${cursorGroup} input[type=checkbox]').checked`), false);
+    await activate(manage('cursor_agent'));
+    await page.ready(contains(signIn));
+    assert.equal(await page.evaluate(`document.querySelector('${advanced}').open`), false);
+    await activate(advanced + ' summary');
+    await page.ready(`document.querySelector('${advanced} input').checkVisibility()`);
+    assert.equal(await page.evaluate(`document.querySelector('${advanced} label').textContent`), keyLabel);
+    await activate(advanced + ' summary');
+    assert.equal(await page.evaluate(`document.querySelector('${device}').hidden`), true);
+    await activate(accept);
+    await page.ready(contains(matching));
+    await page.ready(`document.querySelector('${prompt} code').textContent === '123 456'`);
+    assert.equal(await page.evaluate(`new URL(document.querySelector('${link}').href).origin`), 'https://cursor.com');
+    assert.equal(await page.evaluate(`document.querySelector('${prompt} input').checkVisibility()`), false);
+    if (locale === 'en') {
+      await activate(dialog + ' [data-login-cancel]');
+      await page.ready(contains('Sign-in cancelled.'));
+    } else {
+      fixture.approveCursor();
+      await page.ready(contains('已使用供應商帳號登入'));
+    }
+    await escape();
+    await page.ready(`!document.querySelector('${dialog}') && document.activeElement === document.querySelector(${JSON.stringify(manage('cursor_agent'))})`);
+  }
   await selectLocale(page, 'zh-TW');
   await page.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   await page.evaluate('document.querySelector("#close-settings").click()');

@@ -2,7 +2,11 @@ import { win32 } from 'node:path';
 import { DelegationError } from './delegation-ledger.ts';
 import type { Provider } from './external-ledger.ts';
 
-export type CliVersion = `${number}.${number}.${number}`;
+export type CliVersion = `${number}.${number}.${number}` | `${number}.${number}.${number}-${string}`;
+const cursorVersion = /^\d{4}\.\d{1,2}\.\d{1,2}(?:-\d{2}-\d{2}-\d{2})?-[a-f0-9]{7,40}$/;
+const semver = /^\d{1,5}\.\d{1,5}\.\d{1,5}$/;
+export const validCliVersion = (provider: Provider, version: unknown): version is CliVersion =>
+  typeof version === 'string' && (provider === 'cursor_agent' ? cursorVersion : semver).test(version);
 export type LoginState = 'unknown' | 'signedIn' | 'signedOut' | 'probeFailed' | 'reauthRequired';
 export type HelperAuthAction = { action: 'cli' | 'device' | 'logout' } | { action: 'key'; key: string };
 export type HelperStatus = {
@@ -35,13 +39,18 @@ export function cliEnvironment(provider: Provider, paths: {
   return {
     SystemRoot: paths.windows, WINDIR: paths.windows, PATH: `${paths.runtime};${win32.join(paths.windows, 'System32')}`,
     USERPROFILE: paths.profile, APPDATA: paths.roaming, LOCALAPPDATA: paths.localAppData, TMP: paths.scratch, TEMP: paths.scratch,
-    ...(provider === 'codex_cli' ? { CODEX_HOME: paths.home } :
-      { CLAUDE_CONFIG_DIR: paths.home, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' }),
+    ...(provider === 'codex_cli' ? { CODEX_HOME: paths.home } : provider === 'claude_code' ?
+      { CLAUDE_CONFIG_DIR: paths.home, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' } :
+      { CURSOR_CONFIG_DIR: paths.home, CURSOR_DATA_DIR: paths.scratch, CURSOR_INVOKED_AS: 'cursor-agent', NO_OPEN_BROWSER: '1' }),
   };
 }
 
 export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'run', turns = 0) {
   if (operation === 'version') return ['--version'];
+  if (provider === 'cursor_agent') {
+    if (operation === 'login') return ['status', '--format', 'json'];
+    return ['--print', '--output-format', 'json', '--sandbox', 'disabled'];
+  }
   if (provider === 'codex_cli') {
     if (operation === 'login') return [...codexAuth, '-c', 'check_for_update_on_startup=false', 'login', 'status'];
     return ['--ask-for-approval', 'never', ...codexAuth, ...codexConfig.flatMap((value) => ['-c', value]),
@@ -56,6 +65,7 @@ export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'ru
 
 export function cliAuthArgs(provider: Provider, action: HelperAuthAction['action']) {
   if (provider === 'claude_code') return action === 'key' ? [] : ['auth', action === 'logout' ? 'logout' : 'login'];
+  if (provider === 'cursor_agent') return action === 'key' ? [] : [action === 'logout' ? 'logout' : 'login'];
   const config = [...codexAuth, '-c', 'check_for_update_on_startup=false'];
   if (action === 'logout') return [...config, 'logout'];
   const flag = action === 'key' ? '--with-api-key' : action === 'device' ? '--device-auth' : undefined;
@@ -63,6 +73,10 @@ export function cliAuthArgs(provider: Provider, action: HelperAuthAction['action
 }
 
 export function cliVersion(provider: Provider, output: string): CliVersion | undefined {
+  if (provider === 'cursor_agent') {
+    const value = output.trim();
+    return validCliVersion(provider, value) ? value : undefined;
+  }
   const pattern = provider === 'codex_cli' ? /^codex-cli (\d{1,5}\.\d{1,5}\.\d{1,5})$/ : /^(\d{1,5}\.\d{1,5}\.\d{1,5}) \(Claude Code\)$/;
   return pattern.exec(output.trim())?.[1] as CliVersion | undefined;
 }
@@ -78,6 +92,17 @@ const accountEmail = (email: unknown) => typeof email === 'string' && email.leng
 
 export function cliLoginDetails(provider: Provider, exit: number, output: string): Pick<HelperStatus, 'login' | 'account'> {
   const value = output.trim();
+  if (provider === 'cursor_agent') {
+    if (exit === 0) {
+      try {
+        const { status, isAuthenticated } = object(value);
+        if (status === 'authenticated' && isAuthenticated === true) return { login: 'signedIn' };
+        if (status === 'unauthenticated' && isAuthenticated === false) return { login: 'signedOut' };
+        if (status === 'partially-authenticated' && isAuthenticated === false) return { login: 'reauthRequired' };
+      } catch { /* Discard raw status output. */ }
+    }
+    return { login: 'probeFailed' };
+  }
   if (provider === 'codex_cli') {
     if (exit === 0 && /^(?:Logged in using ChatGPT|Logged in using an API key(?: - [^\r\n]{1,128})?|API key configured - [^\r\n]{1,128}(?:\r?\nAuthentication is checked when you send a request\.)?)$/.test(value)) {
       return { login: 'signedIn' };
@@ -111,7 +136,7 @@ export const cliLogin = (provider: Provider, exit: number, output: string) => cl
 
 export function checkCliResult(provider: Provider, output: string) {
   try {
-    if (provider === 'claude_code') {
+    if (provider !== 'codex_cli') {
       const result = object(output);
       if (result.type === 'result' && result.subtype === 'success' && result.is_error === false && typeof result.result === 'string') {
         return result.result;

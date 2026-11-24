@@ -186,3 +186,60 @@ function Install-HelperBinary($Runtime, $Providers) {
         }
     }
 }
+
+function Test-CursorVersion($Version) {
+    $Version -cmatch '^\d{4}\.\d{1,2}\.\d{1,2}(-\d{2}-\d{2}-\d{2})?-[a-f0-9]{7,40}$'
+}
+
+function Expand-CursorPackage($Source, $Destination) {
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $archive = [IO.Compression.ZipArchive]::new($Source, [IO.Compression.ZipArchiveMode]::Read, $true)
+    try {
+        $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $total = 0L
+        if ($archive.Entries.Count -gt 10000) { throw 'Cursor package has too many entries.' }
+        foreach ($entry in $archive.Entries) {
+            $total += $entry.Length
+            if ($total -gt 1GB -or !$entry.FullName.StartsWith('dist-package/', [StringComparison]::Ordinal)) {
+                throw 'Invalid Cursor package entry.'
+            }
+            $path = $entry.FullName.Substring('dist-package/'.Length).TrimEnd('/')
+            if (!$path -and $entry.FullName -ceq 'dist-package/') { continue }
+            foreach ($part in $path.Split('/')) {
+                if (!$part -or $part -match '[\\:\x00-\x1f<>|?*"]|[. ]$|^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9\u00b9\u00b2\u00b3])(?:\.|$)') {
+                    throw 'Unsafe Cursor package path.'
+                }
+            }
+            if (!$seen.Add($path)) { throw 'Duplicate Cursor package path.' }
+            $target = Join-Path $Destination $path.Replace('/', '\')
+            if ($entry.FullName.EndsWith('/')) { $null = [IO.Directory]::CreateDirectory($target); continue }
+            $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target, $false)
+        }
+    } finally { $archive.Dispose() }
+}
+
+function Install-CursorPackage($Runtime, $Package, $Version, $Hash) {
+    $source = [OepHelperNative]::Pin((Get-HelperFile $Package), $Hash)
+    $temporary = Join-Path $Runtime ([Guid]::NewGuid().ToString('N'))
+    $destination = Join-Path $Runtime 'cursor-package'
+    try {
+        $null = [IO.Directory]::CreateDirectory($temporary)
+        $source.Position = 0
+        Expand-CursorPackage $source $temporary
+        $nodeHash = (Get-FileHash -LiteralPath (Get-HelperFile (Join-Path $temporary 'node.exe'))).Hash.ToLowerInvariant()
+        $indexHash = (Get-FileHash -LiteralPath (Get-HelperFile (Join-Path $temporary 'index.js'))).Hash.ToLowerInvariant()
+        if ([IO.Directory]::Exists($destination)) {
+            $null = Get-HelperDirectory $destination
+            Remove-HelperTree $destination
+        }
+        [IO.Directory]::Move($temporary, $destination)
+        Set-ItemProperty -LiteralPath $helperRegistry -Name cursor_agentVersion -Value $Version
+        Set-ItemProperty -LiteralPath $helperRegistry -Name cursor_agentHash -Value $Hash
+        Set-ItemProperty -LiteralPath $helperRegistry -Name cursorNodeHash -Value $nodeHash
+        Set-ItemProperty -LiteralPath $helperRegistry -Name cursorIndexHash -Value $indexHash
+    } finally {
+        $source.Dispose()
+        if ([IO.Directory]::Exists($temporary)) { Remove-HelperTree $temporary }
+    }
+}
