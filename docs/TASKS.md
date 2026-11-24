@@ -44,9 +44,9 @@
 ### 後續（P2，依序）
 
 - [ ] 查明 `test:e2e:bi-plugin` 等待「已匯入 2 個卡片結構」偶發逾時（2026-11-25 在 `integ/wave-106` 出現 1 次，之後連續 2 次通過）。
-- [ ] 設定 → 模型可隨時檢視與修改 Gateway 位址與金鑰（金鑰遮罩、測試連線、儲存並套用），移除「由資訊部門管理」文字（分支 `feat/gateway-settings-editable`，進行中）。
-- [ ] 審核卡片逐張／全選套用或刪除、主功能「外掛」區（移除獨立知識庫項目）、能力頁 Marketplace 分頁（分支 `ux/review-plugins-marketplace`，進行中）。
-- [ ] 主助理與所有助理可修改設定、助理專案資料夾、移除日常／獨立資料夾並自動命名會話（分支 `feat/assistant-settings-workspace`，進行中）。
+- [x] 設定 → 模型可隨時檢視與修改 Gateway 位址與金鑰（金鑰遮罩、測試連線、儲存並套用），移除「由資訊部門管理」文字（分支 `feat/gateway-settings-editable`，進行中）。 已整合至 1.0.6（main `a51fe19`），待擁有者升級驗收。
+- [x] 審核卡片逐張／全選套用或刪除、主功能「外掛」區（移除獨立知識庫項目）、能力頁 Marketplace 分頁（分支 `ux/review-plugins-marketplace`，進行中）。 已整合至 1.0.6（main `a51fe19`），待擁有者升級驗收。
+- [x] 主助理與所有助理可修改設定、助理專案資料夾、移除日常／獨立資料夾並自動命名會話（分支 `feat/assistant-settings-workspace`，進行中）。 已整合至 1.0.6（main `a51fe19`），待擁有者升級驗收。
 - [ ] BI 擷取 Skill、基準測試題組、Dashboard 的「AI 協助」產生與修改（DECISIONS 2026-11-25）。
 - [ ] 已發布知識庫匯出成 `.oepkb` 檔（可在其他 OEP 匯入問答）與上傳到 Share Platform（依 AEP 市集發佈與審核流程；機密不可上傳）（DECISIONS 2026-11-25）。
 - [x] BI 領域套件（分支 `feat/bi-domain-packs`，進行中）：類別與規則可選領域對應的擷取 Skill、schema 預設只顯示最新版、候選卡片可編輯／捨棄並過濾廣告、自動分類依領域定義並附理由、每個領域帶基準測試題組與 Dashboard（自匯出匯入或 AEP 預設）、「需處理」卡片可就地修正（逐欄顯示引文與來源位置、可開啟原文段落、可改選引文；欄位驗證規則依 AEP 區分事實欄位與敘述欄位，不放寬）。 已完成：外掛 1.5.0、OEP 1.0.5（main `42018de`），擁有者已升級，待驗收。
