@@ -21,6 +21,7 @@ import { fieldLabel } from '../../packages/knowledge/src/retrieval.ts';
 import { canonical, sha256 } from '../../packages/knowledge/src/snapshot.ts';
 import type { Snapshot } from '../../packages/knowledge/src/snapshot.ts';
 import { pdf, stream } from '../fixtures/knowledge/pdf.ts';
+import { discardedQuote, flightQuote, flightSummary, packSource, promoQuote, stageQuote, syntheticDomainPacks } from '../fixtures/knowledge/domain-packs.ts';
 import { biPluginRepository, biPluginRepositoryQuote } from '../fixtures/knowledge/repository.ts';
 import { syntheticMcpCertificate } from '../fixtures/mcp/tls.ts';
 import { chromium } from './chromium.ts';
@@ -199,9 +200,10 @@ async function consentPlugin(browser: Browser, path: string) {
   await browser.ready('!document.querySelector("#plugin-dialog").open && Boolean(document.querySelector(' + JSON.stringify(entry) + '))', 25_000);
 }
 
-function previousPackage(root: string, version: '1.2.3' | '1.3.0' = '1.2.3') {
+function previousPackage(root: string, version: '1.2.3' | '1.3.0' | '1.4.1' = '1.2.3') {
   const prefix = 'plugins/bi-knowledge/';
-  const ref = version === '1.2.3' ? '5c6fb53585fcf4440e4c88f2cd31b56aa4d125a7' : '2017a15';
+  const refs = { '1.2.3': '5c6fb53585fcf4440e4c88f2cd31b56aa4d125a7', '1.3.0': '2017a15', '1.4.1': '767cfae' };
+  const ref = refs[version];
   const entries = unzipSync(execFileSync('git', ['archive', '--format=zip', ref, 'plugins/bi-knowledge']));
   const source = join(root, 'legacy-plugin');
   for (const [file, bytes] of Object.entries(entries)) {
@@ -386,7 +388,7 @@ test('preserves explicit HTTPS source domains, legacy conversions and review set
     await consentPlugin(browser, archive);
     api = await webAPI(adapter.pairURL());
     const [updated] = await (await api.get('/api/plugins')).json();
-    assert.equal(updated.version, '1.4.1');
+    assert.equal(updated.version, '1.5.0');
     assert.equal(updated.previousVersion, '1.3.0');
     await verifyReviewDomain(api, previousReview.id);
     await openBuilder(browser);
@@ -537,7 +539,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
           await browser.evaluate(`${update}.click()`);
           await consentPlugin(browser, archive);
           const [upgraded] = await (await api.get('/api/plugins')).json();
-          assert.equal(upgraded.version, '1.4.1');
+          assert.equal(upgraded.version, '1.5.0');
           assert.equal(upgraded.previousVersion, '1.2.3');
           assert.equal(await browser.evaluate('document.querySelector("#bi-document-panel").hidden'), true);
           await openBuilder(browser);
@@ -851,6 +853,202 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
     } finally { await runtime.stop(); }
   } finally { await web.close(); }
 });
+
+test('loads imported domain packs and repairs candidate evidence in both Chromium locales after upgrading from 1.4.1',
+  { timeout: 300_000 }, async () => {
+    const root = dataDirectory();
+    const profile = join(root, 'profile');
+    const audit = join(root, 'audit');
+    const fixture = syntheticDomainPacks(join(root, 'domain-packs'));
+    mkdirSync(profile);
+    mkdirSync(audit);
+    const html = join(root, 'flight.html');
+    const legacySource = join(root, 'legacy-review.txt');
+    writeFileSync(html, packSource);
+    writeFileSync(legacySource, pdfFact);
+    let skillCalls = 0;
+    const gateway: typeof fetch = async (target, init) => {
+      const wire = JSON.parse(String(init?.body)) as WireRequest;
+      const input = JSON.parse(String(wire.messages.find(({ role }) => role === 'user')?.content));
+      if (input.segments?.some(({ text }: { text: string }) => text.includes(flightQuote))) {
+        skillCalls++;
+        assert.match(input.extractionSkill, /Synthetic flight extraction instructions/);
+        assert.deepEqual(input.narrativeFields, ['summary', 'scope']);
+        assert.doesNotMatch(JSON.stringify(input.segments), new RegExp(promoQuote));
+        const cited = (value: string, quote: string, inText = quote) => ({
+          value, quote, segment: input.segments.find(({ text }: { text: string }) => text.includes(inText)).id,
+        });
+        return reply({ candidates: [
+          { name: 'SYN-FLIGHT', fields: {
+            stage: cited('launch', flightQuote),
+            summary: cited(flightSummary, flightQuote),
+            scope: cited('Scope is limited to ground testing.', 'This sentence was invented.', flightQuote),
+            time_to_demand: cited('0-6m', 'Demand begins within six months.'),
+          } },
+          { name: 'SYN-HOLD', fields: { stage: cited('launch', discardedQuote) } },
+        ] });
+      }
+      if (input.question === 'What stage is SYN-FLIGHT in?') {
+        const match = input.evidence.find(({ text }: { text: string }) => text.includes(stageQuote));
+        assert.ok(match);
+        return reply({ state: 'answer', citations: [{ passageID: match.id, quote: stageQuote }] });
+      }
+      return syntheticGateway(target, init);
+    };
+    const runtime = await startRuntime(audit, { url: 'http://example.invalid/v1', key: randomUUID(), alias: 'synthetic-domain-pack',
+      fetch: gateway, isolatedJob: true }, profile);
+    const adapter = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined,
+      async () => [fixture], { version: '1.0.4' });
+    const browser = await chromium(join(root, 'pack-chromium'));
+    const visible = (id: string) => browser.ready(`document.querySelector('#bi-builder-${id}')?.checkVisibility() &&
+      !document.querySelector('#bi-builder-${id}').disabled`, 60_000);
+    const panelClick = async (within: string, label: string) => {
+      const control = `[...document.querySelectorAll(${JSON.stringify(within + ' button')})]
+        .find(button => button.textContent === ${JSON.stringify(label)} && button.checkVisibility())`;
+      await browser.ready(`Boolean(${control})`);
+      await browser.evaluate(`${control}.click()`);
+    };
+    const capture = async (locale: Locale, frame: string) => {
+      const output = process.env.OEP_BI_SCREENSHOTS;
+      if (!output) return;
+      mkdirSync(output, { recursive: true });
+      const { data } = await browser.command<{ data: string }>('Page.captureScreenshot', { format: 'png' });
+      writeFileSync(join(output, `${locale}-${frame}.png`), Buffer.from(data, 'base64'));
+    };
+    try {
+      await install(browser, adapter.pairURL(), previousPackage(root, '1.4.1'));
+      const api = await webAPI(adapter.pairURL());
+      await openBuilder(browser);
+      await fill(browser, '#bi-builder-title', 'Synthetic 1.4.1 KB');
+      await click(browser, '#bi-builder-consent');
+      await click(browser, '#bi-builder-create-workspace');
+      await sourceFeedback(browser, '已建立「Synthetic 1.4.1 KB」');
+      await showStage(browser, 'convert');
+      await selectFile(browser, '#bi-builder-file', legacySource);
+      await click(browser, '#bi-builder-auto');
+      await visible('next-review');
+      const legacyReview = await stage(browser, api);
+      const oldDraft = await (await api.post(endpoint, { action: 'compare', id: legacyReview.id })).json();
+      await showStage(browser, 'convert');
+      await selectFile(browser, '#bi-builder-file', legacySource);
+      await click(browser, '#bi-builder-run');
+      await visible('run-ingest');
+      await click(browser, '#open-capabilities');
+      const update = '[...document.querySelectorAll("#plugins-list button")].find(button => button.textContent === "從檔案更新")';
+      await browser.ready(`${update}?.checkVisibility()`);
+      await browser.evaluate(`${update}.click()`);
+      await consentPlugin(browser, archive);
+      const [installed] = await (await api.get('/api/plugins')).json();
+      assert.equal(installed.previousVersion, '1.4.1');
+      assert.equal(installed.version, '1.5.0');
+      const kept = await (await api.post(endpoint, { action: 'compare', id: legacyReview.id })).json();
+      assert.deepEqual(kept.candidate, oldDraft.candidate);
+      await openBuilder(browser);
+      assert.match(await builderText(browser, 'schema'), /Synthetic 1\.4\.1 KB/);
+      await visible('run-ingest');
+      assert.match(await builderText(browser, 'source-preview'), /SYN-ALPHA/);
+
+      for (const locale of ['zh-TW', 'en'] as const) {
+        if (locale === 'en') await selectLocale(browser, locale, '#menu-locale');
+        await openBuilder(browser);
+        const zh = locale === 'zh-TW';
+        await showStage(browser, 'sources');
+        if (!await browser.evaluate('document.querySelector("#bi-builder-consent").checked')) await click(browser, '#bi-builder-consent');
+        await click(browser, '#bi-builder-import-workspace');
+        await sourceFeedback(browser, 'Synthetic domain packs', 60_000);
+        await showStage(browser, 'ingest');
+        await openSettings(browser, 'ingest');
+        await chooseOption(browser, '#bi-builder-ingest-pack-domain', 'aerospace');
+        await browser.ready('[...document.querySelector("#bi-builder-extraction-skill").options].some(option => option.label === "flight-extract")');
+        assert.match(await builderText(browser, 'schema-template'), /Flight trend.*2\.0\.0/s);
+        assert.doesNotMatch(await builderText(browser, 'schema-template'), /1\.0\.0|Robot machine/);
+        await click(browser, '#bi-builder-schema-history');
+        assert.match(await builderText(browser, 'schema-template'), /1\.0\.0/);
+        await click(browser, '#bi-builder-schema-history');
+        const skill = await browser.evaluate<string>('[...document.querySelector("#bi-builder-extraction-skill").options].find(option => option.label === "flight-extract").value');
+        await chooseOption(browser, '#bi-builder-extraction-skill', skill);
+        await capture(locale, 'domain-pack');
+        await click(browser, '#bi-builder-save-ingest');
+        await visible('save-ingest');
+        await closePreview(browser);
+
+        await showStage(browser, 'testing');
+        await openSettings(browser, 'testing');
+        assert.match(await builderText(browser, 'saved-questions'), /Aerospace-checks/);
+        await chooseOption(browser, '#bi-builder-testing-pack-domain', 'robotics');
+        await browser.ready('document.querySelector("#bi-builder-questions").value.includes("SYN-MACHINE")');
+        assert.match(await builderText(browser, 'saved-questions'), /Robotics-checks/);
+        await chooseOption(browser, '#bi-builder-testing-pack-domain', 'aerospace');
+        await browser.ready('document.querySelector("#bi-builder-questions").value.includes("SYN-FLIGHT")');
+        await fill(browser, '#bi-builder-benchmark-name', 'Edited aerospace questions');
+        await click(browser, '#bi-builder-save-testing');
+        await browser.ready('document.querySelector("#bi-builder-saved-questions").value === "Edited aerospace questions"');
+        await closePreview(browser);
+        await showView(browser, 'dashboard');
+        await chooseOption(browser, '#bi-builder-domain-filter', 'robotics');
+        await browser.ready('document.querySelector("[data-dashboard-view=analysis-robotics-stage] td")?.textContent === "robot-baseline"', 60_000);
+        assert.equal(await browser.evaluate('document.querySelector("[data-dashboard-view=analysis-aerospace-stage]")'), null);
+        await chooseOption(browser, '#bi-builder-domain-filter', 'aerospace');
+        await browser.ready('document.querySelector("[data-dashboard-view=analysis-aerospace-stage] td")?.textContent === "flight-baseline"', 60_000);
+        await capture(locale, 'domain-dashboard');
+
+        await showStage(browser, 'convert');
+        await selectFile(browser, '#bi-builder-file', html);
+        await click(browser, '#bi-builder-run');
+        await visible('run-ingest');
+        assert.doesNotMatch(await builderText(browser, 'source-preview'), /SYN-PROMO/);
+        await click(browser, '#bi-builder-run-ingest');
+        await visible('open-candidate');
+        assert.match(await builderText(browser, 'candidate-evidence'), /avionics/);
+        assert.equal(await browser.evaluate('document.querySelector("#bi-builder-retry-stage").hidden'), true);
+        await click(browser, '#bi-builder-open-candidate');
+        await browser.ready('document.querySelector("#chat-files").textContent.includes("This sentence was invented.")');
+        assert.match(await browser.evaluate<string>('document.querySelector("#chat-files").textContent'), /flight\.html.*#flight.*SYN-FLIGHT/s);
+        assert.match(await browser.evaluate<string>('document.querySelector("#chat-files").textContent'), new RegExp(flightSummary));
+        const stageField = '#chat-files details[data-field="stage"]';
+        await panelClick(stageField, zh ? '開啟引用段落' : 'Open cited passage');
+        await browser.ready(`document.querySelector('#chat-files pre mark')?.textContent === ${JSON.stringify(flightQuote)}`);
+        await capture(locale, 'candidate-repair');
+        await panelClick('#chat-files', zh ? '下一段' : 'Next passage');
+        await browser.ready(`document.querySelector('#chat-files pre')?.textContent === ${JSON.stringify(stageQuote)}`);
+        await browser.evaluate(`(() => {
+          const pre = document.querySelector('#chat-files pre');
+          const range = new Range(); range.selectNodeContents(pre);
+          const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range);
+        })()`);
+        await panelClick('#chat-files', zh ? '附上選取的引文' : 'Attach selected quote');
+        await fill(browser, stageField + ' textarea', 'trial');
+        await panelClick(stageField, zh ? '儲存並驗證欄位' : 'Save and verify field');
+        await browser.ready(`document.querySelector('${stageField} blockquote')?.textContent === ${JSON.stringify(stageQuote)}`);
+        await panelClick('#chat-files details[open]', zh ? '移除欄位' : 'Drop field');
+        await browser.ready('!document.querySelector("#chat-files").textContent.includes("This sentence was invented.")');
+        await closePreview(browser);
+        await browser.evaluate('document.querySelector("#bi-builder-candidate-list li:nth-child(2) button").click()');
+        await click(browser, '#bi-builder-open-candidate');
+        await panelClick('#chat-files', zh ? '捨棄候選卡片' : 'Discard candidate');
+        await browser.ready(`document.querySelector('#bi-builder-candidate-list li:nth-child(2)').textContent.includes(${JSON.stringify(zh ? '已捨棄' : 'Discarded')})`);
+        await closePreview(browser);
+        await visible('continue-ingest');
+        await click(browser, '#bi-builder-continue-ingest');
+        await visible('run-testing');
+        await click(browser, '#bi-builder-run-testing');
+        await visible('next-review');
+        const review = await stage(browser, api);
+        const { candidate } = await (await api.post(endpoint, { action: 'compare', id: review.id })).json();
+        const card = (candidate.cards as Snapshot['cards']).find(({ title }) => title === 'SYN-FLIGHT');
+        assert.equal(card?.domainAssignment?.id, 'aerospace');
+        assert.equal(card?.domainAssignment?.evidence?.[0].term, 'avionics');
+        assert.deepEqual(card?.fields, { stage: 'trial', summary: flightSummary, time_to_demand: '0-6m' });
+        assert.ok(candidate.passages.some(({ text, locator }: { text: string; locator: string }) => text === stageQuote && locator === '#trial'));
+        assert.doesNotMatch(JSON.stringify(candidate.cards), /SYN-HOLD|SYN-PROMO/);
+      }
+      assert.equal(skillCalls, 2);
+    } finally {
+      await browser.close();
+      await adapter.close();
+      await runtime.stop();
+    }
+  });
 
 const ownerExport = process.env.OEP_MARKET_INTEL_DIR;
 test('runs BI stage checkpoints and benchmark thresholds, edits a working export, and queries published cards', { timeout: 300_000 }, async () => {
