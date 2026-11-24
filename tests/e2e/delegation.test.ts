@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
+import { EventEmitter, on } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -17,7 +18,7 @@ import { parseDelegationBudgets } from '../../apps/adapter/src/runs/delegation-l
 import { Dispatcher } from '../../apps/adapter/src/runs/dispatcher.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
-import { until } from '../../scripts/phase0/probe-http.ts';
+import { until, waitForExit } from '../../scripts/phase0/probe-http.ts';
 import { completion, toolCall } from './synthetic-completion.ts';
 import type { WireRequest } from './synthetic-completion.ts';
 import { dataDirectory } from './test-data.ts';
@@ -29,7 +30,11 @@ type Tool = { name: string; parameters: { properties: object; required: string[]
 type Request = Omit<WireRequest, 'tools'> & { tools?: { function: Tool }[] };
 type ModelCall = { name: string; args: Record<string, unknown> };
 
-test('Telegram Main and BI route durable notices to the original bot and topic', { timeout: 120_000 }, async () => {
+test('Telegram Main and BI route durable notices to the original bot and topic', { timeout: 120_000 }, async (context) => {
+  const started = performance.now();
+  const timings: Record<string, number> = {};
+  const stamp = (stage: string) => timings[stage] ??= Math.round(performance.now() - started);
+  const modelReady = { main: Promise.withResolvers<number>(), child: Promise.withResolvers<number>() };
   const root = mkdtempSync(join(dataDirectory(), 'delegation-notices-'));
   const profile = join(root, 'profile');
   const launch = join(root, 'launch');
@@ -49,12 +54,16 @@ test('Telegram Main and BI route durable notices to the original bot and topic',
       const reply = (content: string) => completion(request.model, [{ role: 'assistant', content }], 'stop');
       if (request.stream) {
         if (user.includes('Synthetic Main delegate')) {
+          modelReady.main.resolve(stamp('main model request'));
           if (request.messages.at(-1)?.role !== 'tool') return completion(request.model,
             toolCall(0, 'call_telegram_specialist', delegateTool, { specialistId: specialist, task: 'Synthetic Telegram child',
               requestKey: 'telegram-specialist' }), 'tool_calls');
           return reply('已交辦');
         }
-        if (user.includes('Synthetic Telegram child')) return reply('Synthetic child result');
+        if (user.includes('Synthetic Telegram child')) {
+          modelReady.child.resolve(stamp('specialist model request'));
+          return reply('Synthetic child result');
+        }
         return reply('Synthetic separate chat reply');
       }
       const body = JSON.stringify(request.messages);
@@ -72,10 +81,13 @@ test('Telegram Main and BI route durable notices to the original bot and topic',
       return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
     },
   }, profile);
+  stamp('runtime ready');
   const main = 31;
   const bi = 32;
   const owner = 42;
   const updates = new Map<number, Update[]>([[main, []], [bi, []]]);
+  const deliveryEvents = new EventEmitter();
+  let pollReady = new Map([main, bi].map(bot => [bot, Promise.withResolvers<number>()]));
   const deliveries: { bot: number; topic: number; text: string }[] = [];
   const message = (bot: number, id: number, topic: number, body: Partial<NonNullable<Update['message']>>) =>
     updates.get(bot)!.push({ update_id: id, message: { chat: { id: owner, type: 'private' }, from: { id: owner },
@@ -85,11 +97,18 @@ test('Telegram Main and BI route durable notices to the original bot and topic',
     constructor(value: string) { super(value); this.bot = Number(value.split(':', 1)[0]); }
     override async call<T>(method: string, payload: unknown): Promise<T> {
       if (method === 'getMe') return { id: this.bot, is_bot: true } as T;
-      if (method === 'getUpdates') return updates.get(this.bot)!.filter(({ update_id }) =>
-        update_id >= Number((payload as { offset?: number }).offset ?? 0)) as T;
+      if (method === 'getUpdates') {
+        const batch = updates.get(this.bot)!.filter(({ update_id }) =>
+          update_id >= Number((payload as { offset?: number }).offset ?? 0));
+        pollReady.get(this.bot)!.resolve(Math.round(performance.now() - started));
+        for (const { update_id } of batch) stamp('update ' + update_id + ' polled');
+        return batch as T;
+      }
       if (method === 'sendMessage') {
         const { text, message_thread_id: topic } = payload as { text: string; message_thread_id: number };
         deliveries.push({ text, bot: this.bot, topic });
+        if (text.includes('Synthetic child result')) stamp('specialist reply delivered');
+        deliveryEvents.emit('sent');
         return { message_id: deliveries.length } as T;
       }
       throw new Error('Unexpected synthetic Telegram operation');
@@ -121,6 +140,7 @@ test('Telegram Main and BI route durable notices to the original bot and topic',
       workspace = central.defaultWorkspace(specialist)!;
     } finally { central.close(); }
     adapter = await start();
+    stamp('adapter started');
     const api = await webAPI(adapter.pairURL());
     const json = async (response: Response, status = 200) => {
       assert.equal(response.status, status);
@@ -128,12 +148,30 @@ test('Telegram Main and BI route durable notices to the original bot and topic',
     };
     const sent = (bot: number, topic: number, text: string) => deliveries.filter((row) =>
       row.bot === bot && row.topic === topic && row.text.includes(text));
-    // The isolated specialist startup and independent Telegram poll cycles can exceed 12 seconds on Windows.
-    const waitSent = (bot: number, topic: number, text: string, count = 1) =>
-      until(async () => sent(bot, topic, text).length >= count || undefined, 35_000);
+    async function waitSent(bot: number, topic: number, text: string, count = 1) {
+      if (sent(bot, topic, text).length >= count) return;
+      const signal = AbortSignal.timeout(8_000);
+      try {
+        for await (const _ of on(deliveryEvents, 'sent', { signal })) {
+          if (sent(bot, topic, text).length >= count) return;
+        }
+      } catch (cause) {
+        throw new Error(`Bot ${bot} topic ${topic} did not send delivery ${count}: ${text}`, { cause });
+      }
+    }
+    async function waitForPolls(stage: string) {
+      const polls = await waitForExit(Promise.all([...pollReady.values()].map(poll => poll.promise)), 6_000);
+      assert.ok(polls, 'Both synthetic bots must reach getUpdates');
+      timings[stage + ' Main poll'] = polls[0];
+      timings[stage + ' BI poll'] = polls[1];
+    }
     await json(await api.post('/api/jobs', { action: 'configure', domain: 'synthetic', target: vault, origins: [] }));
+    await waitForPolls('initial');
+    stamp('initial updates queued');
     message(main, 1, 7, { text: 'Synthetic Main delegate' });
     message(bi, 2, 9, { document: { file_id: 'synthetic-original', file_name: 'original.pdf' } });
+    assert.notEqual(await waitForExit(modelReady.main.promise, 15_000), null, 'Main must reach the Gateway');
+    assert.notEqual(await waitForExit(modelReady.child.promise, 14_000), null, 'Specialist must reach the Gateway');
     await waitSent(main, 7, 'Synthetic child result');
     assert.equal(sent(main, 7, '已交辦給Synthetic verifier').length, 1);
     assert.equal(sent(main, 7, '已交辦').filter(({ text }) => text === '已交辦').length, 1);
@@ -178,7 +216,11 @@ test('Telegram Main and BI route durable notices to the original bot and topic',
     } finally { policy.close(); }
     const prime = deliveries.length;
     await adapter.close();
+    stamp('adapter restart requested');
+    pollReady = new Map([main, bi].map(bot => [bot, Promise.withResolvers<number>()]));
     adapter = await start();
+    stamp('adapter restarted');
+    await waitForPolls('restart');
     message(bi, 6, 9, { text: '/status 2' });
     await waitSent(bi, 9, '收件 2 已送審', 2);
     assert.equal(deliveries.length, prime + 1);
@@ -193,6 +235,7 @@ test('Telegram Main and BI route durable notices to the original bot and topic',
     assert.match(effects[0], /^delegation:[a-f\d-]+:acceptance$/);
     assert.equal(effects[1], effects[0].replace(/acceptance$/, 'completion'));
   } finally {
+    context.diagnostic('Telegram delegation milestones in ms: ' + JSON.stringify(timings));
     try { await adapter?.close(); }
     finally { assert.equal((await runtime.stop()).orphans, 0); }
   }
@@ -500,19 +543,35 @@ test('the paired Web adapter delivers specialist runs, cancellations, caps, and 
     using db = new DatabaseSync(join(root, 'web.sqlite'));
     const detail = async (id: string) => json(await api.get(`/api/delegations/${id}`));
     const cancel = async (id: string) => json(await api.post(`/api/delegations/${id}/cancel`, {}));
+    const runState = db.prepare('SELECT state FROM runs WHERE id=?');
+    const receipt = db.prepare('SELECT status, result FROM delegations WHERE id=?');
     const submit = async (scenario: string, attachments: string[] = []) => {
       const runId = randomUUID();
       await json(await api.post(sessionPath + '/turns', { id: runId, text: 'Main fixture ' + scenario, attachments, workbook: false }), 202);
-      return until(async () => {
-        const state = await json(await api.get(sessionPath + '/state'));
-        if (state.runs.at(-1)?.state !== 'verified') return;
-        const records = db.prepare('SELECT id FROM delegations WHERE parent_run_id=? ORDER BY rowid').all(runId).map(({ id }) => String(id));
-        if (records.length === batch[scenario].length) return records;
+      // State and detail endpoints reconcile OpenCode messages. Let the fixture observe durable progress
+      // without repeatedly performing guarded OpenCode requests during startup and execution.
+      const records = await until(async () => {
+        const state = runState.get(runId)?.state;
+        if (state === 'failed' || state === 'indeterminate' || state === 'cancelled') {
+          assert.fail(`Main fixture ${scenario} ended in ${state}`);
+        }
+        if (state !== 'verified') return;
+        const children = db.prepare('SELECT id FROM delegations WHERE parent_run_id=? ORDER BY rowid').all(runId);
+        if (children.length === batch[scenario].length) return children.map(({ id }) => String(id));
       }, 20_000);
+      const state = await json(await api.get(sessionPath + '/state'));
+      const run = state.runs.at(-1);
+      assert.equal(run?.id, runId);
+      assert.equal(run.state, 'verified');
+      return records;
     };
-    const result = (id: string) => until(async () => (await detail(id)).result ?? undefined, 25_000);
+    const result = async (id: string) => {
+      await until(async () => receipt.get(id)?.result || undefined, 25_000);
+      return (await detail(id)).result;
+    };
     const [first, other, queued] = await submit('concurrent');
-    await until(async () => waiting.has('first') && (await detail(other)).receipt.status === 'running' || undefined, 15_000);
+    await until(async () => waiting.has('first') && receipt.get(other)?.status === 'running' || undefined, 15_000);
+    assert.equal((await detail(other)).receipt.status, 'running');
     assert.equal(requests.some(({ task }) => task === 'second'), false);
     assert.equal((await detail(queued)).receipt.status, 'queued');
     assert.equal((await fetch(api.origin + '/api/delegations/' + first)).status, 401);
