@@ -1826,6 +1826,7 @@ export default {
   'ui.deleting-this-session-removes-it-from-the': "Deleting this session removes it from the list.",
   'ui.details': "Details",
   'ui.details-tabs': "Details tabs",
+  'ui.resize-side-panel': "Resize side panel",
   'ui.display-density': "Display density",
   'ui.domain-folder': "Domain / folder",
   'ui.edit-question': "Edit question",
