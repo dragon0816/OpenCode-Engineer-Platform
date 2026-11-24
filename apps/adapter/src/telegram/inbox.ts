@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { ChannelSpool } from '../channels/spool.ts';
-import type { Binding, ChannelLocale, Destination, InboundEnvelope, Lane } from '../channels/transport.ts';
+import type { Binding, ChannelLocale, ChannelReply, Destination, InboundEnvelope, Lane } from '../channels/transport.ts';
 import { channelText } from '../channels/catalog.ts';
 import { verifyBiSourceOwners } from '../bi/source-ownership.ts';
 import { checkTelegramSchema, legacyBinding, migrateTelegramSpool, telegramLane, topicKey } from './channel-migration.ts';
@@ -17,10 +17,12 @@ export type Message = {
   chat: { id: number; type: string };
   message_thread_id?: number;
   text?: string;
+  callback?: string;
   document?: { file_id: string; file_name?: string; file_size?: number };
   photo?: { file_id: string; file_size?: number }[];
 };
-export type Update = { update_id: number; message?: Message };
+export type Update = { update_id: number; message?: Message;
+  callback_query?: { id: string; from: Message['from']; message?: Message; data?: string } };
 export type Intake = { bot: Bot; id: number; topic: number; payload: string; destination?: Destination };
 
 function preflightSchema(path: string) {
@@ -43,18 +45,20 @@ export function telegramBatch(bot: Bot, owner: string, updates: Update[], checkp
     }
     next = Math.max(next, update.update_id + 1);
     const eventKey = String(update.update_id);
-    const message = update.message;
+    const callback = update.callback_query;
+    const message = callback ? callback.message && { ...callback.message, from: callback.from } : update.message;
     const topic = message?.message_thread_id ?? 0;
     const authorized = message?.chat?.type === 'private' && String(message.chat.id) === owner &&
-      String(message.from?.id) === owner && !message.from?.is_bot && Number.isSafeInteger(topic) && topic >= 0;
+      String(message.from?.id) === owner && !message.from?.is_bot && Number.isSafeInteger(topic) && topic >= 0 &&
+      (!callback || bot === 'main' && typeof callback.data === 'string' && /^oepwf:\d{1,16}:\d{1,2}$/.test(callback.data));
     if (!authorized) {
       events.push({ eventKey, receivedAt: now, conversationKey: '', lane: 'work', reasonCode: 'unauthorized-update' });
       continue;
     }
     const { text, document, photo } = message;
     const conversationKey = legacy ? topicKey(topic) : `chat:${owner}:${topicKey(topic)}`;
-    events.push({ eventKey, receivedAt: now, conversationKey, lane: telegramLane(bot, text),
-      payload: { text, document, photo } });
+    events.push({ eventKey, receivedAt: now, conversationKey, lane: telegramLane(bot, callback ? undefined : text),
+      payload: callback ? { callback: callback.data } : { text, document, photo } });
   }
   return { events, nextCheckpoint: String(next) };
 }
@@ -167,10 +171,10 @@ export class TelegramInbox extends ChannelSpool {
     this.retryOutbound(legacyBinding(bot).accountId, id);
   }
 
-  complete(row: Intake, text: string, failed = false, locale: ChannelLocale = 'zh-TW', workId?: string) {
+  complete(row: Intake, reply: ChannelReply, failed = false, locale: ChannelLocale = 'zh-TW', workId?: string) {
     const destination = row.destination ?? { ...legacyBinding(row.bot), conversationKey: topicKey(row.topic) };
-    this.completeInbound(String(row.id), { ...destination,
-      effectKey: 'update-' + row.id, locale, text }, failed, workId);
+    this.completeInbound(String(row.id), { ...destination, effectKey: 'update-' + row.id, locale,
+      ...(typeof reply === 'string' ? { text: reply } : reply) }, failed, workId);
   }
 
   conversation(binding: Binding, conversationKey: string) {

@@ -8,6 +8,9 @@ import { fileReadArgs, fileWriteArgs, validOutputName } from './controlled-files
 import { uuid } from './attachments.ts';
 import { codingArgs, codingTarget } from './workflow-coding.ts';
 import { pythonTarget } from './workflow-python.ts';
+import { cardTargets, cardWrites } from './business-card-workflows.ts';
+import { workflowUploadTypes } from './workflow-uploads.ts';
+import { nccPrepare, nccRender } from './ncc-workflow.ts';
 
 export type Workflow = ReturnType<typeof readWorkflow>;
 const symbol = /^[a-z][a-z\d_-]{0,63}$/;
@@ -37,8 +40,14 @@ export const targets = {
   coding: codingTarget,
   checkpoint: 'oep/request-input@1.0.0',
 } as const;
-type Target = typeof targets[keyof typeof targets];
-const capabilities = {
+type Target = typeof targets[keyof typeof targets] | typeof cardTargets[keyof typeof cardTargets] | typeof nccPrepare | typeof nccRender;
+type Capability = { effect: 'read' | 'write' | 'model' | 'stage'; required: string[]; optional: string[];
+  validates: (args: Record<string, unknown>) => boolean };
+const cardCapabilities = Object.fromEntries(Object.values(cardTargets).map(target => [target, {
+  effect: cardWrites.has(target) ? 'stage' : target === cardTargets.chart ? 'write' : 'read',
+  required: ['request'], optional: [], validates: (args: Record<string, unknown>) => !!objectRecord(args.request),
+} satisfies Capability]));
+const capabilities: Record<string, Capability> = {
   [targets.value]: { effect: 'read', required: ['value'], optional: [], validates: (_args: Record<string, unknown>) => true },
   [targets.read]: { effect: 'read', required: [],
     optional: ['reference', 'attachment', 'artifact', 'name', 'path', 'offset', 'length', 'page', 'list', 'after'],
@@ -56,10 +65,19 @@ const capabilities = {
         (args.arguments == null || !!objectRecord(args.arguments) && boundedWorkflowValue(args.arguments, 48 * 1024));
     } },
   [targets.coding]: { effect: 'write', required: ['request'], optional: [], validates: (args: Record<string, unknown>) => codingArgs(args.request) },
-  [targets.checkpoint]: { effect: 'read', required: ['prompt', 'fields'], optional: [],
+  [targets.checkpoint]: { effect: 'read', required: ['prompt', 'fields'], optional: ['proposal', 'summary'],
     validates: (args: Record<string, unknown>) => {
-      try { checkpointForm(args); return true; } catch { return false; }
+      try {
+        checkpointForm(args);
+        return (args.proposal === undefined || typeof args.proposal === 'string' && uuid.test(args.proposal)) &&
+          (args.summary === undefined || !!objectRecord(args.summary) && boundedWorkflowValue(args.summary, 16 * 1024));
+      }
+      catch { return false; }
     } },
+  [nccPrepare]: { effect: 'read', required: ['request'], optional: [], validates: args => !!objectRecord(args.request) },
+  [nccRender]: { effect: 'write', required: ['plan', 'consent'], optional: [],
+    validates: args => !!objectRecord(args.plan) && typeof args.consent === 'boolean' },
+  ...cardCapabilities,
 } as const;
 
 export const workflowCatalog = Object.entries(capabilities).map(([target, { effect, required, optional }]) =>
@@ -84,7 +102,10 @@ function parseParameter(value: unknown) {
       field.order != null && (!Number.isSafeInteger(field.order) || Number(field.order) < 0 || Number(field.order) > 99999) ||
       field.channels != null && (!Array.isArray(field.channels) || field.channels.some(channel =>
         !['web', 'telegram', 'schedule', 'agent'].includes(channel))) ||
-      field.pattern != null || field.choices_source != null || field.confirm === true ||
+      field.pattern != null || field.confirm === true ||
+      field.access !== undefined && (field.access !== 'output' || (field.kind ?? field.type) !== 'folder') ||
+      field.choices_source != null && ((field.kind ?? field.type) !== 'select' ||
+        !['fn:business-cards.people', 'fn:ncc-plan.stations'].includes(String(field.choices_source))) ||
       ['minimum', 'maximum'].some(key => field[key] != null && (typeof field[key] !== 'number' || !Number.isFinite(field[key]))) ||
       typeof field.minimum === 'number' && typeof field.maximum === 'number' && field.maximum < field.minimum ||
       field.min_length != null && (!Number.isSafeInteger(field.min_length) || Number(field.min_length) < 0)) throw failure('parameters');
@@ -93,6 +114,10 @@ function parseParameter(value: unknown) {
   if (!Array.isArray(choices) || !Array.isArray(options) || choices.length > 100 || options.length > 100 ||
       !choices.every(choice => text(objectRecord(choice)?.value, 180)) || !options.every(option => text(option, 180))) throw failure(field.name);
   const kind = String(field.kind ?? field.type);
+  const accept = field.accept ?? [];
+  if (!Array.isArray(accept) || accept.length > workflowUploadTypes.length ||
+      accept.some(value => !workflowUploadTypes.some(suffix => suffix === value)) ||
+      accept.length && kind !== 'upload') throw failure(field.name);
   if (field.multiple && !['select', 'file', 'upload'].includes(kind)) throw failure(field.name);
   const labels = choices.length ? choices.map(choice => ({ value: String(choice.value), label: String(choice.label ?? choice.value) }))
     : options.map(option => ({ value: String(option), label: String(option) }));
@@ -102,7 +127,9 @@ function parseParameter(value: unknown) {
     trueLabel: text(field.true_label, 180) ? field.true_label : undefined, falseLabel: text(field.false_label, 180) ? field.false_label : undefined,
     required: field.required === true, default: field.default,
     minimum: field.minimum, maximum: field.maximum, minLength: Number(field.min_length ?? 0), multiple: field.multiple === true,
-    allowOther: field.allow_other === true, choices: labels };
+    allowOther: field.allow_other === true, choices: labels, accept: accept as string[],
+    access: field.access === 'output' ? 'output' : undefined,
+    choicesSource: typeof field.choices_source === 'string' ? field.choices_source : undefined };
 }
 
 export type Parameter = ReturnType<typeof parseParameter>;
@@ -182,7 +209,9 @@ export function checkWorkflow(workflow: Workflow) {
     const { required, optional } = capabilities[target];
     if (!args || !only(args, [...required, ...optional]) || required.some(key => !Object.hasOwn(args, key))) throw failure(at);
     const inputs = Object.fromEntries(Object.entries(args).map(([key, ref]) => [key, binding(ref, index, parameters, at)]));
-    if (target === targets.checkpoint && Object.values(inputs).some(ref => ref.source !== 'fixed')) throw failure(at);
+    if (target === targets.checkpoint && (inputs.prompt.source !== 'fixed' || inputs.fields.source !== 'fixed' ||
+        inputs.proposal && (inputs.proposal.source !== 'step' || !cardWrites.has(String(workflowRef(objectRecord(
+          steps[inputs.proposal.step_index])?.capability))) || JSON.stringify(inputs.proposal.path) !== '["id"]'))) throw failure(at);
     if (Object.values(inputs).every(ref => ref.source === 'fixed') &&
         !validateWorkflowCall(target, Object.fromEntries(Object.entries(inputs).map(([key, ref]) => [key, 'value' in ref ? ref.value : undefined])))) {
       throw failure(at);

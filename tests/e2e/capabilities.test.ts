@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { zipSync } from 'fflate';
+import { strFromU8, unzipSync, zipSync } from 'fflate';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { biQueryTool, knowledgeTool, readFileTool, statusTool, workflowTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { targets } from '../../apps/adapter/src/runs/workflow-definition.ts';
+import { cardTargets } from '../../apps/adapter/src/runs/business-card-workflows.ts';
+import { nccPlanId, nccPrepare, nccRender } from '../../apps/adapter/src/runs/ncc-workflow.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { customMcpName } from '../../apps/adapter/src/runs/custom-mcp.ts';
 import { readMcpFingerprint } from '../../apps/adapter/src/runs/mcp-trust.ts';
@@ -22,6 +24,9 @@ import { syntheticRepository } from '../fixtures/knowledge/repository.ts';
 import { dataDirectory } from './test-data.ts';
 import { completion, toolCall, type WireRequest } from './synthetic-completion.ts';
 import { webAPI } from './web-api.ts';
+import { chromium } from './chromium.ts';
+import { syntheticNccFiles } from '../fixtures/workflows/ncc.ts';
+import { syntheticSignatureMsg } from '../fixtures/workflows/signature-msg.ts';
 
 const json = async (response: Response, status = 200) => {
   const body = await response.json();
@@ -46,23 +51,244 @@ const checkedGateway = (run: typeof fetch): typeof fetch => async (target, init)
   }
 };
 
+const syntheticCard = (path: string) => execFileSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive',
+  '-File', 'tests/fixtures/workflows/card-photo.ps1', path], { windowsHide: true });
+
+test('Chromium runs card upload and review and the NCC plan with typed forms and checkpoints', { timeout: 230_000 }, async (t) => {
+  const root = mkdtempSync(join(dataDirectory(), 'aep-browser-'));
+  const sources = mkdtempSync(join(tmpdir(), 'aep-browser-files-'));
+  t.after(async () => {
+    const { rm } = await import('node:fs/promises');
+    await rm(sources, { recursive: true, force: true });
+  });
+  const profile = join(root, 'profile');
+  mkdirSync(profile);
+  const photo = join(sources, 'card.png');
+  syntheticCard(photo);
+  const fixture = syntheticNccFiles(sources);
+  const pick = [fixture.catalogue, fixture.template, fixture.photos, fixture.output];
+  const runtime = await startRuntime(root, { ...common, key: randomUUID(),
+    fetch: checkedGateway(async () => assert.fail('Unexpected Gateway usage in local Workflow')) }, profile);
+  try {
+    const app = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined,
+      async kind => {
+        assert.equal(kind, pick.length > 2 ? 'file' : 'folder');
+        return [pick.shift()!];
+      });
+    try {
+      const page = await chromium(join(root, 'chromium'));
+      try {
+        await page.command('Page.navigate', { url: app.pairURL() });
+        await page.ready("location.hash === '' && !document.querySelector('#open-capabilities')?.disabled");
+        const target = (id: string) => '[data-feature-focus=' + JSON.stringify('workflow-' + id) + ']';
+        const selector = (field: string) => '[data-workflow-field=' + JSON.stringify(field) + ']';
+        const click = (query: string) => page.evaluate('document.querySelector(' + JSON.stringify(query) + ').click()');
+        const put = (field: string, value: string) => page.evaluate('document.querySelector(' + JSON.stringify(selector(field)) +
+          ').value = ' + JSON.stringify(value));
+        const action = (name: string) => '[data-workflow-action=' + name + ']';
+        const result = (state: string) => 'document.querySelector("[data-workflow-result=' + state + ']")';
+        const waiting = () => page.ready(result('awaiting-input') + ' && document.querySelector("[data-workflow-action=resume]")', 50_000);
+        const previewed = () => page.ready(result('succeeded') + ' && !document.querySelector("[data-workflow-action=approve]").disabled', 50_000);
+        const approve = async () => {
+          await page.evaluate('window.confirm = () => true');
+          await click(action('approve'));
+          await page.ready('!document.querySelector("[data-workflow-action=run]").hidden');
+        };
+        await click('#open-capabilities');
+        await click('#capability-workflows');
+        await click('#import-aep-cards');
+        await page.ready('document.querySelector(' + JSON.stringify(target(cardTargets.addCard)) + ')');
+        await click(target(cardTargets.addCard));
+        await page.ready('document.querySelector(' + JSON.stringify(selector('photo')) + ')?.type === "file"');
+        const { root: document } = await page.command<{ root: { nodeId: number } }>('DOM.getDocument');
+        const { nodeId } = await page.command<{ nodeId: number }>('DOM.querySelector', { nodeId: document.nodeId, selector: selector('photo') });
+        await page.command('DOM.setFileInputFiles', { nodeId, files: [photo] });
+        await page.ready('document.querySelector(' + JSON.stringify(selector('photo')) + ').files.length === 1 && !document.querySelector(' +
+          JSON.stringify(selector('photo')) + ').disabled');
+        await click(action('preview'));
+        await waiting();
+        await put('reviewed', 'true');
+        await click(action('resume'));
+        await previewed();
+        await approve();
+        await click(action('run'));
+        await waiting();
+        await click('#open-review');
+        await page.ready('document.querySelector("#review-business-pending [data-business-card-proposal]")', 30_000);
+        assert.match(await page.evaluate<string>('document.querySelector("#review-business-pending").textContent'), /mira@example\.org/);
+        await click('#review-business-pending details summary');
+        await click('[data-business-card-action=approve]');
+        await page.ready('document.querySelector("#review-business-history [data-business-card-proposal]")');
+        await click('#open-capabilities');
+        await click('#capability-workflows');
+        await click(target(cardTargets.addCard));
+        if (!await page.evaluate(result('awaiting-input'))) {
+          await page.ready('document.querySelector(".workflow-preview ol button")');
+          await click('.workflow-preview ol button');
+        }
+        await waiting();
+        await put('reviewed', 'true');
+        await click(action('resume'));
+        await page.ready(result('succeeded'), 50_000);
+        await click('#panel-tabs [aria-selected=true] + .close-tab');
+
+        await click('#import-aep-engineering');
+        await page.ready('document.querySelector(' + JSON.stringify(target(nccPlanId)) + ')');
+        await click(target(nccPlanId));
+        await page.ready('document.querySelector(' + JSON.stringify(selector('catalogue_file')) + ')');
+        for (const field of ['catalogue_file', 'template_file', 'photo_dir', 'output_dir']) {
+          await click(selector(field) + ' + button, label:has(' + selector(field) + ') + button');
+          await page.ready('document.querySelector(' + JSON.stringify(selector(field)) + ').value.length === 36');
+        }
+        await page.ready('document.querySelector(' + JSON.stringify(selector('station')) + ').options.length === 3');
+        assert.deepEqual(await page.evaluate('Array.from(document.querySelector(' + JSON.stringify(selector('station')) +
+          ').options).map(option => option.value)'), ['', 'Synthetic Ridge', 'Synthetic Valley']);
+        await put('station', 'Synthetic Ridge');
+        await put('transmitter', 'true');
+        await put('dry_run', 'true');
+        await click(action('preview'));
+        await previewed();
+        assert.deepEqual(readdirSync(fixture.output), []);
+        await approve();
+        await page.ready('document.querySelector(' + JSON.stringify(selector('station')) + ').value === "Synthetic Ridge"');
+        await put('dry_run', 'false');
+        await click(action('run'));
+        await waiting();
+        const summary = await page.evaluate<string>('document.querySelector("[data-workflow-summary]").textContent');
+        assert.equal(JSON.parse(summary).total, 1250);
+        assert.deepEqual(readdirSync(fixture.output), []);
+        await put('render', 'true');
+        await click(action('resume'));
+        await page.ready(result('succeeded'), 50_000);
+        const [name] = readdirSync(fixture.output);
+        assert.match(name, /^ncc-plan-.+\.docx$/);
+        const doc = unzipSync(readFileSync(join(fixture.output, name)));
+        assert.match(strFromU8(doc['word/document.xml']), /Synthetic Ridge[\s\S]*1,250/u);
+        assert.deepEqual(Buffer.from(doc['word/media/oep-ncc-photo-1.png']), fixture.png);
+        assert.deepEqual(Buffer.from(doc['word/media/oep-ncc-photo-2.png']), fixture.png);
+        assert.deepEqual(readFileSync(fixture.template), Buffer.from(fixture.original));
+        const api = await webAPI(app.pairURL());
+        const inspection = await json(await api.post('/api/capabilities/workflows/inspect', { id: nccPlanId }));
+        const record = inspection.history.find((run: { mode: string }) => run.mode === 'run');
+        const completed = await json(await api.post('/api/capabilities/workflows/status', { run: record.id }));
+        assert.ok(completed.log.some((item: { target: string; state: string }) => item.target === nccPrepare && item.state === 'succeeded'));
+        assert.ok(completed.log.some((item: { target: string; state: string }) => item.target === nccRender && item.state === 'succeeded'));
+      } finally { await page.close(); }
+    } finally { await app.close(); }
+  } finally { await runtime.stop(); }
+});
+
+test('business cards use uploaded photos and mail, require Review, and export approved contacts', { timeout: 180_000 }, async () => {
+  const root = mkdtempSync(join(dataDirectory(), 'business-cards-'));
+  const profile = join(root, 'profile');
+  mkdirSync(profile);
+  const photo = join(root, 'card.png');
+  syntheticCard(photo);
+  const runtime = await startRuntime(root, { ...common, key: randomUUID(),
+    fetch: checkedGateway(async () => assert.fail('Business card workflow should use local OCR')) }, profile);
+  try {
+    const app = await startAdapter(root, runtime, () => {});
+    try {
+      const api = await webAPI(app.pairURL());
+      const base = '/api/capabilities/workflows/';
+      const review = '/api/business-cards/reviews';
+      const id = cardTargets.addCard;
+      const post = async (route: string, data: Record<string, unknown> = {}, status = 200) => json(await api.post(base + route, { id, ...data }), status);
+      const wait = (run: string) => until(async () => {
+        const current = await post('status', { run });
+        return current.status === 'running' ? undefined : current;
+      }, 35_000);
+      const imported = await post('import-aep-cards');
+      assert.equal(imported.filter((item: { id: string }) => item.id.startsWith('business-cards/')).length, Object.keys(cardTargets).length);
+      assert.equal((await json(await api.get('/api/capabilities/skills'))).skills.some((skill: { name: string }) => skill.name === 'business-cards'), true);
+      const input = await json(await api.bytes(base + 'upload', 'card.png', readFileSync(photo)));
+      const parameters = { photo: input.id };
+      const trial = await post('preview', { parameters });
+      const proposed = await wait(trial.id);
+      assert.equal(proposed.status, 'awaiting-input', JSON.stringify(proposed));
+      assert.deepEqual((await json(await api.get(review))).reviews, []);
+      await post('resume', { run: trial.id, prompt: proposed.checkpoint.id, parameters: { reviewed: true } });
+      assert.equal((await wait(trial.id)).status, 'succeeded');
+      await post('approve', { preview: trial.id });
+      const real = await post('run', { parameters });
+      const waiting = await wait(real.id);
+      assert.equal(waiting.status, 'awaiting-input');
+      const [proposal] = (await json(await api.get(review))).reviews;
+      assert.equal(proposal.id, waiting.checkpoint.proposal);
+      assert.equal(proposal.status, 'pending');
+      assert.equal(proposal.changes[0].after.email, 'mira@example.org');
+      const answers = { run: real.id, prompt: waiting.checkpoint.id, parameters: { reviewed: true } };
+      assert.equal((await post('resume', answers, 409)).errorDetail.code, 'business-card-review-pending');
+      const read = (id: string, parameters = {}) => post('preview', { id, parameters }).then(job => wait(job.id));
+      assert.deepEqual((await read(cardTargets.find, { query: 'mira' })).outputs.people, []);
+      await json(await api.post(review, { action: 'approve', id: proposal.id }));
+      await post('resume', answers);
+      assert.equal((await wait(real.id)).status, 'succeeded');
+      const [person] = (await read(cardTargets.find, { query: 'mira' })).outputs.people;
+      assert.equal(person.email, 'mira@example.org');
+      const form = await post('inspect', { id: cardTargets.edit });
+      assert.ok(form.fields.find((field: { name: string }) => field.name === 'person').choices.some((choice: { value: string }) => choice.value === person.id));
+
+      const eml = ['From: Taylor Synthetic <taylor@example.org>', 'To: inbox@example.org', 'Subject: Synthetic message',
+        'MIME-Version: 1.0', 'Content-Type: text/plain; charset=utf-8', '', 'Synthetic message body.', '',
+        'Best regards,', 'Taylor Synthetic', 'Title: Test Engineer', 'Company: Sample Workshop', 'taylor@example.org',
+        '> quoted person', 'quoted@example.org'].join('\r\n');
+      const mail = await json(await api.bytes(base + 'upload', 'signature.eml', Buffer.from(eml)));
+      const outlook = await json(await api.bytes(base + 'upload', 'signature.msg', syntheticSignatureMsg()));
+      const harvest = await read(cardTargets.harvest, { messages: [mail.id, outlook.id] });
+      assert.equal(harvest.status, 'succeeded', JSON.stringify(harvest));
+      assert.deepEqual(harvest.outputs.candidates.map((item: { email: string }) => item.email), ['taylor@example.org', 'casey@example.org']);
+      const chart = await read(cardTargets.chart, { format: 'both' });
+      assert.equal(chart.status, 'succeeded', JSON.stringify(chart));
+      assert.deepEqual(chart.outputs.formats, ['org-chart.html', 'org-chart.png']);
+      await post('approve', { id: cardTargets.chart, preview: chart.id });
+      const exported = await post('run', { id: cardTargets.chart, parameters: { format: 'both' } });
+      assert.equal((await wait(exported.id)).status, 'succeeded');
+      const html = await api.get(base + 'files/' + exported.id + '/org-chart.html');
+      const png = await api.get(base + 'files/' + exported.id + '/org-chart.png');
+      assert.equal(html.status, 200);
+      assert.match(await html.text(), /mira@example\.org/);
+      assert.equal(png.status, 200);
+      assert.equal(Buffer.from(await png.arrayBuffer()).subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+    } finally { await app.close(); }
+  } finally { await runtime.stop(); }
+});
+
 test('Telegram guides the owner through a typed Workflow form and resumes the mid-run checkpoint', { timeout: 140_000 }, async () => {
   const root = mkdtempSync(join(dataDirectory(), 'telegram-workflow-'));
   const profile = join(root, 'profile');
   mkdirSync(profile);
   let update = 0;
-  let inbound = '';
+  const photo = join(root, 'card.jpg');
+  syntheticCard(photo);
+  const jpeg = readFileSync(photo);
+  let inbound: Record<string, unknown> = {};
   const replies: string[] = [];
+  const keyboards: { text: string; callback_data: string }[][][] = [];
+  let answered = 0;
+  let downloaded = 0;
   const provider = createServer(async (request, response) => {
+    if (request.method === 'GET' && request.url?.endsWith('/photos/card.jpg')) {
+      downloaded++;
+      return response.end(jpeg);
+    }
     const parts = [];
     for await (const chunk of request) parts.push(chunk);
     const input = JSON.parse(Buffer.concat(parts).toString());
     const method = request.url?.split('/').at(-1);
     const reply = (result: unknown) => response.end(JSON.stringify({ ok: true, result }));
     if (method === 'getMe') return reply({ id: 71, is_bot: true });
-    if (method === 'getUpdates') return reply(update >= input.offset && update > 0 ? [{ update_id: update,
-      message: { chat: { type: 'private', id: 42 }, from: { id: 42 }, text: inbound } }] : []);
-    if (method === 'sendMessage') { replies.push(input.text); return reply({ message_id: replies.length }); }
+    if (method === 'getUpdates') return reply(update >= input.offset && update > 0 ? [{ update_id: update, ...inbound }] : []);
+    if (method === 'getFile') {
+      assert.equal(input.file_id, 'synthetic-photo');
+      return reply({ file_path: 'photos/card.jpg', file_size: jpeg.length });
+    }
+    if (method === 'answerCallbackQuery') { answered++; return reply(true); }
+    if (method === 'sendMessage') {
+      replies.push(input.text);
+      keyboards.push(input.reply_markup?.inline_keyboard ?? []);
+      return reply({ message_id: replies.length });
+    }
     response.writeHead(404).end();
   });
   await new Promise<void>(resolve => { provider.listen(0, '127.0.0.1', resolve); });
@@ -101,12 +327,22 @@ test('Telegram guides the owner through a typed Workflow form and resumes the mi
       assert.equal((await waitStatus()).status, 'succeeded');
       await post('approve', { preview: trial.id });
       await post('enable', { assistant: 'main', enabled: true });
-      const send = async (message: string, expected: RegExp) => {
+      const privateMessage = { chat: { type: 'private', id: 42 }, from: { id: 42 } };
+      const send = async (message: string | Record<string, unknown>, expected: RegExp) => {
         const before = replies.length;
-        inbound = message;
+        inbound = typeof message === 'string' ? { message: { ...privateMessage, text: message } } : message;
         update++;
         await until(async () => replies.slice(before).some(text => expected.test(text)) || undefined, 30_000);
       };
+      const button = (pattern: RegExp) => {
+        const choices = keyboards.at(-1)?.flat() ?? [];
+        const choice = choices.find(item => pattern.test(item.text));
+        assert.ok(choice, 'Expected Telegram inline choice');
+        return choice.callback_data;
+      };
+      const press = (data: string, expected: RegExp) => send({
+        callback_query: { id: 'fixture-' + update, from: privateMessage.from, message: privateMessage, data },
+      }, expected);
       await send('/run ' + id, /Synthetic value/u);
       await send('TELEGRAM-17', /TELEGRAM-17[\s\S]*\/run confirm/u);
       await send('/run confirm', /Review before recording[\s\S]*Confirm entry/u);
@@ -116,6 +352,35 @@ test('Telegram guides the owner through a typed Workflow form and resumes the mi
       const completed = history.find((run: { mode: string; status: string }) => run.mode === 'run' && run.status === 'succeeded');
       assert.ok(completed);
       assert.equal(readFileSync(join(root, 'workflow-output', completed.id, 'telegram.txt'), 'utf8'), 'TELEGRAM-17');
+
+      await post('import-aep-cards');
+      const card = (route: string, data: Record<string, unknown> = {}) => post(route, { id: cardTargets.addCard, ...data });
+      const file = await json(await api.bytes(base + 'upload', 'card.jpg', jpeg));
+      const preview = await card('preview', { parameters: { photo: file.id } });
+      const untilCardWait = await until(async () => {
+        const run = await card('status', { run: preview.id });
+        return run.status !== 'running' ? run : undefined;
+      }, 40_000);
+      assert.equal(untilCardWait.status, 'awaiting-input');
+      await card('resume', { run: preview.id, prompt: untilCardWait.checkpoint.id, parameters: { reviewed: true } });
+      await until(async () => (await card('status', { run: preview.id })).status === 'succeeded' || undefined, 40_000);
+      await card('approve', { preview: preview.id });
+      await card('enable', { assistant: 'main', enabled: true });
+      await send('/run ' + cardTargets.addCard, /名片照片|Card photo/u);
+      const oldCancel = button(/取消|Cancel/u);
+      await send({ message: { ...privateMessage, photo: [{ file_id: 'synthetic-photo', file_size: jpeg.length }] } }, /photo\.jpg[\s\S]*\/run confirm/u);
+      const confirm = button(/確認|Confirm/u);
+      await press(oldCancel, /失效|expired/u);
+      await press(confirm, /審核頁|in Review/u);
+      await press(button(/繼續|Continue/u), /\/run confirm/u);
+      await press(button(/確認|Confirm/u), /仍待審核|still pending/u);
+      const [proposal] = (await json(await api.get('/api/business-cards/reviews'))).reviews;
+      assert.equal(proposal.status, 'pending');
+      assert.equal(proposal.changes[0].after.email, 'mira@example.org');
+      await json(await api.post('/api/business-cards/reviews', { action: 'approve', id: proposal.id }));
+      await press(button(/確認|Confirm/u), /工作流程已完成|Workflow completed/u);
+      assert.equal(downloaded, 1);
+      assert.equal(answered, 5);
     } finally { await app.close(); }
   } finally {
     await runtime.stop();

@@ -4,6 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { atRepo } from '../../../launcher/src/paths.ts';
 import { CapabilityLibrary } from './capability-library.ts';
 import { WorkflowStore } from './workflow-store.ts';
+import { BusinessCards } from './business-card-store.ts';
 import type { FileIdentity, RunRecord } from '../../../../packages/contracts/src/run.ts';
 import type { Agent } from '../opencode/sessions.ts';
 import { maxSelectedModels } from '../opencode/gateway.ts';
@@ -11,7 +12,7 @@ import type { GatewayModelCatalog } from '../opencode/gateway.ts';
 import { parseTurnLimits, turnLimitDefaults } from '../opencode/turn-limits.ts';
 import type { TurnLimits } from '../opencode/turn-limits.ts';
 import type { SessionOrigin } from '../opencode/permissions.ts';
-import { capabilitiesVersion, Ledger, modelNotesVersion, shareInstallationsVersion, telegramChatLedgerVersion, webLedgerVersion, workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
+import { businessCardsVersion, capabilitiesVersion, Ledger, modelNotesVersion, shareInstallationsVersion, telegramChatLedgerVersion, webLedgerVersion, workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
 import { migrateWorkItems, verifyWorkItems, WorkItems } from './work-items.ts';
 import { migrateDelegations, verifyDelegations } from './delegation-schema.ts';
 import { DelegationLedger, migrateBudgetChoice, verifyBudgetChoice } from './delegation-ledger.ts';
@@ -180,6 +181,7 @@ export class WebStore extends Ledger {
         if (version < workflowRunsVersion || sharePreview) db.exec(readFileSync(atRepo('apps/adapter/migrations/015_workflow_runs.sql'), 'utf8'));
         if (version < workflowFormsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/016_workflow_forms.sql'), 'utf8'));
         if (version < shareInstallationsVersion && !sharePreview) db.exec(readFileSync(atRepo('apps/adapter/migrations/017_share_installations.sql'), 'utf8'));
+        if (version < businessCardsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/018_business_cards.sql'), 'utf8'));
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
@@ -196,6 +198,7 @@ export class WebStore extends Ledger {
           verifyCapabilities(db);
           WorkflowStore.verify(db);
           verifyShareInstallations(db);
+          BusinessCards.verify(db);
         }
       },
     });
@@ -218,6 +221,10 @@ export class WebStore extends Ledger {
 
   workflowStore() {
     return new WorkflowStore(this.db, (operation) => this.transaction(operation), this.capabilityLibrary());
+  }
+
+  businessCards() {
+    return new BusinessCards(this.db, (operation) => this.transaction(operation));
   }
 
   capabilitiesChanged() { this.executionChanges.forEach((check) => check()); }

@@ -33,6 +33,8 @@ const exact = new Set([
   'scripts/phase0/probe-http.ts', 'scripts/phase0/probe-listeners.ts', 'scripts/phase0/probe-redaction.ts',
   'scripts/phase0/secret-scan.mjs',
   'workers/plugins/bootstrap.py', 'workers/workflows/runner.py', 'workers/workflows/run_python.py', 'workers/workflows/check_change.py',
+  'workers/workflows/card_signatures.py', 'scripts/windows/business-card-chart.ps1',
+  'workers/workflows/ncc_plan.py', 'workers/workflows/ncc_document.py', 'workers/workflows/ncc_rules.py',
   'scripts/phase0/windows-job.cs', 'scripts/knowledge/migrate.ts', 'scripts/knowledge/verify-aep-bi.py',
   'tests/oracles/verify_xlsx.py', 'tests/oracles/requirements.txt', 'tests/fixtures/d08/oracle.json',
   'tests/fixtures/knowledge/gold.ts', 'tests/fixtures/knowledge/gold.v1.json', 'tests/fixtures/knowledge/gold.v2.json',

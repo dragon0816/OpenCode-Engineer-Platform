@@ -1,5 +1,6 @@
 import type { IncomingMessage } from 'node:http';
 import { basename } from 'node:path';
+import { atRepo } from '../../../launcher/src/paths.ts';
 import { maxSnapshotBytes, publishedBytes } from '../../../../packages/knowledge/src/convert-aep.ts';
 import { isLocalAbsoluteFolder } from '../../../../packages/knowledge/src/repository-files.ts';
 import { identifier } from '../../../../packages/knowledge/src/snapshot.ts';
@@ -13,6 +14,9 @@ import type { WorkflowAuthoring } from '../runs/workflow-authoring.ts';
 import { documentFileLimit } from '../bi/document-ocr.ts';
 import { pythonWorkflow } from '../runs/workflow-python.ts';
 import { codingWorkflow } from '../runs/workflow-coding.ts';
+import { cardWorkflows } from '../runs/business-card-workflows.ts';
+import { workflowUploadLimit } from '../runs/workflow-uploads.ts';
+import { nccWorkflow } from '../runs/ncc-workflow.ts';
 import { header } from './auth.ts';
 import { HttpError } from './errors.ts';
 import type { WebMessageCode } from './messages.ts';
@@ -87,9 +91,23 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
     }
     if (section === 'workflows') {
       if (action === 'import') library.importWorkflow(await upload(request, 1024 * 1024, 'workflow-package-invalid'));
+      else if (action === 'upload') {
+        const filename = sourceName(request, 'workflow-upload-invalid');
+        const bytes = await upload(request, workflowUploadLimit, 'workflow-upload-invalid');
+        return workflows.uploads.add(filename, bytes);
+      }
+      else if (action === 'import-aep-cards') {
+        await body();
+        library.importWorkflows(cardWorkflows);
+        try { library.install(readSkillFolder(atRepo('apps/adapter/default-skills/business-cards')), 'AEP · Business cards'); }
+        catch (error) {
+          if (!(error instanceof HttpError) || error.detail.code !== 'skill-already-installed') throw error;
+        }
+        store.capabilitiesChanged();
+      }
       else if (action === 'import-aep-engineering') {
         await body();
-        library.importWorkflows([pythonWorkflow, codingWorkflow]);
+        library.importWorkflows([pythonWorkflow, codingWorkflow, nccWorkflow]);
       }
       else if (!get) {
         if (action === 'from-sop') {
@@ -105,6 +123,7 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
         const input = await body();
         const { id, run, preview, assistant = 'main', enabled, parameters = {}, budget } = input;
         if (action === 'workspace') return workflows.chooseSource(input.kind ?? 'folder', input.locale, signal);
+        if (action === 'choices') return workflows.formChoices(id, parameters);
         if (action === 'status') return workflows.run(run);
         if (action === 'cancel') return workflows.cancel(run);
         if (action === 'resume') {

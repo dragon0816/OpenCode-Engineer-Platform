@@ -958,6 +958,15 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       } else throw new HttpError(404, 'route-not-found');
       return;
     }
+    if (path === '/api/business-cards/reviews') {
+      const cards = store.businessCards();
+      if (method === 'GET') send(response, 200, { reviews: cards.proposals() });
+      else {
+        const { id, action } = await body(request);
+        send(response, 200, cards.decide(id, action));
+      }
+      return;
+    }
     if (runtime.knowledge && path === '/api/knowledge/review-sources' && method === 'POST') {
       send(response, 200, await uploadReviewSource(runtime.knowledge.reviewStore, request));
       return;
