@@ -37,19 +37,33 @@ test('a BI review keeps its evidence and schema after the knowledge base adopts 
       version: '1.0.0', cardType: 'Reading', label: 'Reading', rules: { reading: 'Reading, str', note: 'Note, str' },
       required: ['reading'] };
     const vault = { id: 'synthetic-template', title: 'Synthetic template', kind: 'bi' as const };
-    const schema = store.installReviewSchema(vault.id, 'synthetic/Reading', '1.0.0-reading', ['reading', 'note'], ['Bench'], template);
+    const useReading = () => store.installReviewSchema(vault.id, 'synthetic/Reading', '1.0.0-reading', ['reading', 'note'], ['Bench'], template);
+    const schema = useReading();
     const text = 'Reading: 12 mm';
     const card: Card = { id: 'card', type: 'Reading', title: 'Synthetic reading', key: 'synthetic', version: '1', fields: { reading: '12 mm' } };
-    store.stage('draft', { vault, schema: schema.sha256, cards: [card], relationships: [],
+    const stage = (id: string) => store.stage(id, { vault, schema: schema.sha256, cards: [card], relationships: [],
       sources: [{ id: 'source', ref: 'synthetic.txt', original: text, markdown: text }],
       evidence: [{ sourceId: 'source', cardId: card.id, field: 'reading', start: 0, end: text.length }] });
-    const next = store.installReviewSchema(vault.id, 'synthetic/Assessment', '1.0.0-assessment', ['summary'], ['Bench'],
+    const useAssessment = () => store.installReviewSchema(vault.id, 'synthetic/Assessment', '1.0.0-assessment', ['summary'], ['Bench'],
       { ...template, cardType: 'Assessment', label: 'Assessment', rules: { summary: 'Summary, str' }, required: ['summary'] });
+    stage('draft');
+    const next = useAssessment();
     assert.equal(store.compareReview('draft', true).candidate.cards[0].type, 'Reading');
     store.decideReview('draft', 0, 'approved');
     store.publishReview('draft');
     assert.equal(store.snapshot(vault.id)?.schema.sha256, schema.sha256);
     assert.equal(store.snapshot(vault.id)?.passages[0].text, text);
     assert.equal(store.reviewBase(vault.id).schema.sha256, next.sha256);
+
+    useReading();
+    stage('outdated-pending');
+    stage('outdated-approved');
+    store.decideReview('outdated-approved', 0, 'approved');
+    store.installReviewSchema(vault.id, schema.id, '2.0.0-reading', ['reading', 'note'], ['Bench'],
+      { ...template, version: '2.0.0', required: ['reading', 'note'] });
+    useAssessment();
+    assert.equal(store.compareReview('outdated-pending').candidate.passages[0].text, text);
+    assert.throws(() => store.decideReview('outdated-pending', 0, 'approved'), /stale/);
+    assert.throws(() => store.publishReview('outdated-approved'), /stale/);
   } finally { store.close(); }
 });

@@ -73,8 +73,10 @@ for (const kind of ['bi', 'wiki'] as const) {
       assert.throws(() => store.publishReview('reject'), /approval/);
       assert.equal((await ask(reader, kind)).state, 'abstain');
       stage(store, 'stale', first);
+      store.stage('stale-decision', first);
       store.decideReview('stale', 0, 'approved');
       const schema2 = store.installReviewSchema(kind, 'local', '2', fields);
+      assert.throws(() => store.decideReview('stale-decision', 0, 'approved'), /stale/);
       assert.throws(() => store.publishReview('stale'), /stale/);
       assert.throws(() => store.stage('stale-input', first), /stale/);
 
@@ -90,6 +92,7 @@ for (const kind of ['bi', 'wiki'] as const) {
       const active = reader.snapshot(kind)!;
       assert.throws(() => store.import(active, Buffer.from('synthetic')), /reviewed publication/);
       stage(store, 'conflict', valid);
+      store.stage('conflicting-decision', valid);
       store.decideReview('conflict', 0, 'approved');
       const next = candidate(kind, schema2.sha256, 'Synthetic calibration uses green.');
       stage(store, 'second', next);
@@ -102,6 +105,7 @@ for (const kind of ['bi', 'wiki'] as const) {
       assert.throws(() => store.decideReview('second', 0, 'approved'), /changed/);
       store.decideReview('second', 1, 'approved');
       const published = store.publishReview('second');
+      assert.throws(() => store.decideReview('conflicting-decision', 0, 'approved'), /base has changed/);
       assert.throws(() => store.publishReview('conflict'), /base has changed/);
       assert.deepEqual(reader.snapshot(kind)?.sources[0], {
         id: 'source-a', ref: 'calibration.md',
