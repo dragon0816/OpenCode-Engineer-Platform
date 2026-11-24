@@ -1,13 +1,13 @@
 {
   "format": "oep.plugin/v1",
   "id": "oep.bi-knowledge",
-  "version": "1.2.3",
+  "version": "1.3.0",
   "name": {
     "en": "BI Knowledge",
     "zh-TW": "BI 知識庫"
   },
   "publisher": "OEP",
-  "oepCompatibility": ">=0.0.0 <=1.0.1",
+  "oepCompatibility": "0.0.0 || 1.0.2",
   "permissions": {
     "operations": [
       "worker.run",
@@ -27,7 +27,7 @@
     "pythonWorkers": [
       {
         "id": "oep.bi-knowledge.document",
-        "version": "1.2.0",
+        "version": "1.3.0",
         "entry": "document.py",
         "timeoutMs": 600000,
         "dependencies": [

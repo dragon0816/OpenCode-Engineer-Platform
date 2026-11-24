@@ -11,9 +11,11 @@ import { canonical, compareRepositoryPublications, digestPattern, string, sha256
 import type { Snapshot } from './snapshot.ts';
 import { migrateBiOwnership, recoverBiTelegramSource, reviewProvenanceRow, verifyBiOwnership } from './bi/ownership.ts';
 import type { BiProvenance } from './bi/ownership.ts';
+import { cardDomains, domainList, unclassified, type DomainAssignment } from './bi/domains.ts';
 
 type RepositoryReview = { vault: Snapshot['vault']; repositorySnapshot: Snapshot; allowModel: boolean; parent: string | null };
-type ReviewDraft = Candidate | ChangeSet | RepositoryReview;
+type DomainOverrides = Record<string, DomainAssignment>;
+type ReviewDraft = (Candidate | ChangeSet | RepositoryReview) & { domainOverrides?: DomainOverrides };
 
 const vaultClassificationsVersion = 2;
 const biOwnershipVersion = 3;
@@ -68,7 +70,7 @@ type Publication = {
   index_hash: string | null;
 };
 type Provenance = Omit<Passage, 'text'> & { sourceId: string; sourceVersion: string; sourceSha256?: string; cardId?: string };
-type EvidenceContext = { title: string; key: string; field?: string };
+type EvidenceContext = { title: string; key: string; field?: string; domains?: string[] };
 export type Evidence = Provenance & { text: string; provenance: readonly Provenance[]; card?: EvidenceContext };
 
 // UTF-8 byte ceiling for passage text, a conservative bound for byte-based model tokenizers.
@@ -339,7 +341,7 @@ export class KnowledgeStore {
     return { state: 'imported', ...manifest(snapshot, inputHash) } as const;
   }
 
-  installReviewSchema(vault: string, id: unknown, version: unknown, fields: unknown) {
+  installReviewSchema(vault: string, id: unknown, version: unknown, fields: unknown, domains?: unknown) {
     key(vault);
     const benchmarksMigration = `
   CREATE TABLE IF NOT EXISTS benchmark_sets (
@@ -347,7 +349,7 @@ export class KnowledgeStore {
   ) STRICT;
 `;
 
-const schema = reviewSchema(id, version, fields);
+const schema = reviewSchema(id, version, fields, domains);
     return this.transaction(() => {
       const body = canonical(schema);
       const previous = this.db.prepare('SELECT body FROM review_schemas WHERE vault=? AND version=?').get(vault, schema.version);
@@ -369,10 +371,10 @@ const schema = reviewSchema(id, version, fields);
     if (row) return JSON.parse(String(row.body));
     if (base?.vault.kind === 'bi') {
       if (Array.isArray(base.schema.document.fields)) {
-        return reviewSchema('local-bi', 'derived', base.schema.document.fields);
+        return reviewSchema('local-bi', 'derived', base.schema.document.fields, base.schema.document.domains);
       }
       const fields = [...new Set(base.cards.flatMap((card) => Object.keys(card.fields)))].sort();
-      return reviewSchema('local-bi', 'derived', fields);
+      return reviewSchema('local-bi', 'derived', fields, base.schema.document.domains);
     }
     throw new Error('Install a review schema first');
   }
@@ -428,6 +430,16 @@ const schema = this.reviewSchema(vault, base);
   }
 
   private reviewSnapshot(input: ReviewDraft, revision: string, parent?: string) {
+    const snapshot = this.materializeReview(input, revision, parent);
+    if (!input.domainOverrides) return snapshot;
+    const overrides = input.domainOverrides;
+    const ids = new Set(snapshot.cards.map(({ id }) => id));
+    if (snapshot.vault.kind !== 'bi' || Object.keys(overrides).some(id => !ids.has(id))) throw new Error('Invalid review domain changes');
+    return validateSnapshot({ ...snapshot, cards: snapshot.cards.map(card => Object.hasOwn(overrides, card.id)
+      ? { ...card, domainAssignment: overrides[card.id] } : card) });
+  }
+
+  private materializeReview(input: ReviewDraft, revision: string, parent?: string) {
     if ('repositorySnapshot' in input) {
       if (input.parent !== (parent ?? null)) throw new Error('Published base has changed');
       return validateSnapshot({ ...input.repositorySnapshot, vault: input.vault,
@@ -611,15 +623,21 @@ const schema = this.reviewSchema(input.vault.id, base);
     return row && { id: row.id, vault: row.vault, status: row.status, edit: row.edit, publication: row.publication };
   }
 
-  compareReview(id: string) {
+  compareReview(id: string, includeDomains = false) {
     const review = this.review(id);
     const vault = String(review.vault);
     const previous = review.parent === null ? null : this.snapshot(vault, String(review.parent));
     const draft = JSON.parse(String(review.draft)) as ReviewDraft;
     const candidate = this.reviewSnapshot(draft, 'review-' + sha256(id), previous?.publication.revision);
+    const memberships = includeDomains && candidate.vault.kind === 'bi' ? new Map(candidate.cards.map(card =>
+      [card.id, cardDomains(card, candidate.schema.document.domain)])) : undefined;
     return {
       previous: previous && { sources: previous.sources, cards: previous.cards, passages: previous.passages, relationships: previous.relationships },
       candidate: { sources: candidate.sources, cards: candidate.cards, passages: candidate.passages, relationships: candidate.relationships },
+      ...(memberships && {
+        domains: domainList([...Array.from(memberships.values()).flat(), ...domainList(candidate.schema.document.domains)]),
+        cardDomainIds: Object.fromEntries(Array.from(memberships, ([id, domains]) => [id, domains.map(domain => domain.id)])),
+      }),
     };
   }
 
@@ -639,6 +657,19 @@ const schema = this.reviewSchema(input.vault.id, base);
           canonical(sourceIdentity(draft)) !== canonical(sourceIdentity(original))) {
         throw new Error('Original sources and vault cannot change');
       }
+      this.reviewSnapshot(draft, 'review-' + sha256(id), review.parent === null ? undefined : String(review.parent));
+      const body = canonical(draft);
+      this.db.prepare('INSERT INTO review_edits VALUES (?,?,?)').run(id, edit + 1, body);
+      this.db.prepare('UPDATE reviews SET draft=?, edit=edit+1 WHERE id=?').run(body, id);
+    });
+  }
+
+  setReviewDomain(id: string, edit: number, card: string, assignment: DomainAssignment) {
+    this.transaction(() => {
+      const review = this.review(id);
+      if (review.status !== 'pending' || review.edit !== edit) throw new Error('Review has changed');
+      const draft = JSON.parse(String(review.draft)) as ReviewDraft;
+      draft.domainOverrides = { ...draft.domainOverrides, [key(card)]: assignment };
       this.reviewSnapshot(draft, 'review-' + sha256(id), review.parent === null ? undefined : String(review.parent));
       const body = canonical(draft);
       this.db.prepare('INSERT INTO review_edits VALUES (?,?,?)').run(id, edit + 1, body);
@@ -841,8 +872,8 @@ const schema = this.reviewSchema(input.vault.id, base);
     if (query) {
       const sources = new Map(snapshot.sources.map((source) => [source.id, source]));
       const byId = new Map(snapshot.passages.map((passage) => [passage.id, passage]));
-      const cards = new Map(snapshot.repository ? snapshot.cards.map((card) => [card.id, card]) : []);
-      const scopedCards = new Set([...cards.values()].filter(cardIdentityMatcher(question)).map(({ id }) => id));
+      const cards = new Map(snapshot.cards.map((card) => [card.id, card]));
+      const scopedCards = new Set(snapshot.repository ? snapshot.cards.filter(cardIdentityMatcher(question)).map(({ id }) => id) : []);
       const fields = new Map<string, string>();
       for (const row of snapshot.repository?.evidence ?? []) {
         if (typeof row.field !== 'string' || !Array.isArray(row.passageIds)) continue;
@@ -905,8 +936,11 @@ const schema = this.reviewSchema(input.vault.id, base);
         if (size > remaining) continue;
         const card = primary.cardId && cards.get(primary.cardId);
         const field = fields.get(id);
+        const domains = card ? cardDomains(card, snapshot.schema.document.domain)
+          .filter(({ id }) => id !== unclassified.id).map(({ label }) => label) : [];
         passages.push({ ...primary, text: this.blob(primary.sha256).toString('utf8'), provenance,
-          ...(card && { card: { title: card.title, key: card.key, ...(field && { field }) } }) });
+          ...(card && (snapshot.repository || domains.length) &&
+            { card: { title: card.title, key: card.key, ...(field && { field }), ...(domains.length && { domains }) } }) });
         remaining -= size;
         if (passages.length === evidenceCountLimit) break;
       }

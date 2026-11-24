@@ -1,5 +1,6 @@
 import { canonical, identifier, record, sha256, snapshotFormat, string, validateSnapshot } from './snapshot.ts';
 import type { Snapshot } from './snapshot.ts';
+import { domainList } from './bi/domains.ts';
 
 export type Candidate = {
   vault: Snapshot['vault'];
@@ -74,9 +75,10 @@ export function materialize(value: unknown, schema: Snapshot['schema'], revision
   });
 }
 
-export function reviewSchema(id: unknown, version: unknown, fields: unknown): Snapshot['schema'] {
+export function reviewSchema(id: unknown, version: unknown, fields: unknown, rawDomains?: unknown): Snapshot['schema'] {
   if (!Array.isArray(fields) || fields.length > 100 || new Set(fields).size !== fields.length) throw new Error('Invalid schema fields');
-  const document = { id: key(id), version: key(version), fields: fields.map(key) };
+  const domains = domainList(rawDomains);
+  const document = { id: key(id), version: key(version), fields: fields.map(key), ...(domains.length && { domains }) };
   return { id: document.id, version: document.version, document, sha256: sha256(canonical(document)) };
 }
 export type ChangeSet = {

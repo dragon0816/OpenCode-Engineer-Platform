@@ -2,6 +2,7 @@
 import { browseSnapshot } from '../browse.ts';
 import { cardIdentityMatcher, searchText } from '../retrieval.ts';
 import { identifier, type Snapshot } from '../snapshot.ts';
+import { cardDomains } from './domains.ts';
 
 export type BiQuery = { vault: string; text?: string; type?: string; domain?: string; category?: string;
   card?: string; from?: string; relation?: string; offset?: number };
@@ -28,11 +29,12 @@ export function queryBi(snapshot: Snapshot, input: BiQuery) {
     const detail = view.detail(input.card);
     if (!detail) return { state: 'abstain' as const, reason: 'card-unavailable' };
     const { id, title, type, key, fields, fieldStates } = detail.card;
+    const domains = cardDomains(detail.card, snapshot.schema.document.domain).map(({ label }) => label);
     const shown = Object.fromEntries(Object.entries(fields).slice(0, 40).filter(([, value]) => JSON.stringify(value).length <= 1000));
-    return { state: 'card' as const, card: { id, title, type, key, fields: shown, fieldStates },
+    return { state: 'card' as const, card: { id, title, type, key, fields: shown, fieldStates, domains },
       related: detail.related.slice(0, 25).map(({ from, to, kind, fromTitle, toTitle }) => ({ from, to, kind, fromTitle, toTitle })),
       citations: detail.passages.slice(0, 8).flatMap(passage => passage?.source ? [{ passageID: passage.id, source: passage.source,
-        locator: passage.locator, quote: passage.text.slice(0, 700).toWellFormed(), sha256: passage.sha256 }] : []) };
+        locator: passage.locator, quote: passage.text.slice(0, 700).toWellFormed(), sha256: passage.sha256, domains }] : []) };
   }
   if (input.from) {
     const detail = view.detail(input.from);

@@ -13,7 +13,7 @@ def project(path, document):
     if not isinstance(document, dict):
         return []
     if isinstance(document.get("fields"), list):
-        return [{key: document.get(key) for key in ("id", "version", "fields")}]
+        return [{key: document.get(key) for key in ("id", "version", "fields", "domains")}]
     schema_id, version, types = (document.get(key) for key in ("schema_id", "version", "types"))
     if not all(isinstance(value, str) for value in (schema_id, version)) or not isinstance(types, list):
         return []
@@ -28,5 +28,6 @@ def project(path, document):
             continue
         names = [field.get("name") if isinstance(field, dict) else None for field in fields]
         if names and all(isinstance(field, str) and FIELD_RE.fullmatch(field) for field in names):
-            result.append({"id": f"{schema_id}/{name}", "version": version.replace("+", "-"), "fields": names})
+            result.append({"id": f"{schema_id}/{name}", "version": version.replace("+", "-"), "fields": names,
+                           "domains": document.get("domains")})
     return result

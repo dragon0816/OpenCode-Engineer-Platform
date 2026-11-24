@@ -106,7 +106,8 @@ export class KnowledgeAsk {
         const citations = verified.citations.map((citation) => {
           const passage = byID.get(citation.passageID)!;
           return { ...citation, context: passage.text, sourceId: passage.sourceId,
-            sourceVersion: passage.sourceVersion, sourceSha256: passage.sourceSha256, cardId: passage.cardId };
+            sourceVersion: passage.sourceVersion, sourceSha256: passage.sourceSha256, cardId: passage.cardId,
+            ...(passage.card?.domains && { domains: passage.card.domains }) };
         });
         return { state: 'verified', answer: citations.map((citation) => citation.quote).join('\n'), citations, ...scope } as const;
       }

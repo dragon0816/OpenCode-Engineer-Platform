@@ -6,6 +6,8 @@ import { verifyKnowledgePath } from '../../../launcher/src/knowledge.ts';
 import type { Runtime } from '../../../launcher/src/runtime.ts';
 import { readApprovedPage } from '../../../../packages/knowledge/src/bi/link-intake.ts';
 import type { BiProvenance } from '../../../../packages/knowledge/src/bi/ownership.ts';
+import { assignDomain, cardDomains, defaultDomains, domainList, normalizeDomain, unclassified, validDomainLabel,
+  type Domain, type DomainAssignment } from '../../../../packages/knowledge/src/bi/domains.ts';
 import { materializeChange, reviewSchema } from '../../../../packages/knowledge/src/ingest.ts';
 import type { ChangeSet } from '../../../../packages/knowledge/src/ingest.ts';
 import { isLocalAbsoluteFolder, RepositoryFolder } from '../../../../packages/knowledge/src/repository-files.ts';
@@ -21,12 +23,12 @@ import type { Chunk, PageStatus, Plan, Projection, SchemaStructure, WorkerIssue 
 import { defaults, stageSettings, type PipelineMode, type PipelineSettings } from './pipeline-settings.ts';
 import { runBenchmark, type BenchmarkReport } from './pipeline-benchmark.ts';
 import { BiWorkspaces } from './workspaces.ts';
-import { readWorkingRepository, workingRepositoryVault } from './working-repository.ts';
+import { exportDomains, readWorkingRepository, schemaDefinitions, workingRepositoryVault } from './working-repository.ts';
 
 type Knowledge = NonNullable<Runtime['knowledge']>;
 type FileKind = 'pdf' | 'html' | 'text' | 'image';
 export type DocumentInput = { ref: string; bytes: Buffer } | { url: string };
-type Source = { ref: string; title?: string; url?: string; fetchedAt?: string; sha256?: string; documentId?: string };
+type Source = { ref: string; title?: string; url?: string; fetchedAt?: string; sha256?: string; documentId?: string; domainHint?: Domain };
 type SchemaTarget = { vault: string; title: string; schema: Snapshot['schema']; install: boolean };
 type State = 'converting' | 'converted' | 'extracting' | 'validating' | 'ingested' | 'testing' | 'validated' |
   'awaiting-review' | 'needs-attention' | 'failed';
@@ -47,7 +49,7 @@ type ScheduledReview = { id: string; provenance: BiProvenance };
 type Checkpoint = { target: SchemaTarget; consent: boolean; settings: PipelineSettings; workingVersion?: number; scheduled?: ScheduledReview };
 type StoredStatus = ExtractionStatus & { pending?: Pending; checkpoint?: Checkpoint };
 type BuildOptions = { worker: typeof documentWorker; signal: AbortSignal; title?: string; mode?: PipelineMode;
-  scheduled?: ScheduledReview; ocr?: OcrOptions };
+  scheduled?: ScheduledReview; ocr?: OcrOptions; domain?: unknown };
 
 export { documentFileLimit };
 const typeForExtension = new Map<string, FileKind>([
@@ -151,6 +153,7 @@ export class DocumentExtraction {
         const workspace = workspaces.get(vault);
         return { id, vault, title, schema: schema.id, version: schema.version,
           fields: schema.document.fields as string[], builtin: schema.sha256 === fallback.sha256 && vault.startsWith('bi-document-'),
+          domains: this.domains(vault, schema, workspace?.domains),
           working: Boolean(workspace), ...(workspace && { hasExport: Boolean(workspace.sourceFolder), cardCount: workspace.cardCount }) };
       });
   }
@@ -175,14 +178,68 @@ export class DocumentExtraction {
     return { settings, names: this.workspaces.questionSets(target) };
   }
 
-  createWorkspace(title: string | undefined, target: unknown, allowModel: boolean, folder?: string) {
+  domains(vault: string, schema?: Snapshot['schema'], initial?: Domain[], snapshot?: Snapshot) {
+    const working = this.workspaces.get(vault);
+    const published = snapshot ?? working?.snapshot ?? this.knowledge.reviewStore.snapshot(vault);
+    const imported = domainList([...domainList(published?.schema.document.domains), ...domainList(schema?.document.domains),
+      ...domainList(working?.schema.document.domains), ...domainList(working?.domains)]);
+    const inferred = domainList([...(published?.cards.flatMap(card => cardDomains(card, published.schema.document.domain)) ?? []),
+      ...domainList(initial)]);
+    const registry = this.workspaces.domains(vault);
+    const known = imported.length ? imported : defaultDomains;
+    return [...domainList([...inferred, ...known, ...registry]), unclassified];
+  }
+
+  setDomain(targetId: string, id: unknown, label: unknown) {
+    const target = this.targets().get(targetId);
+    if (!target) throw new Error('Unknown BI knowledge base');
+    const current = () => this.domains(target.vault, target.schema);
+    this.workspaces.setDomain(target.vault, current, id, label);
+    return { domains: current() };
+  }
+
+  ownerDomain(vault: string, id: unknown, snapshot?: Snapshot): DomainAssignment {
+    const domain = this.domains(vault, undefined, undefined, snapshot).find(item => item.id === id);
+    if (!domain) throw new Error('Unknown BI domain');
+    return { ...domain, basis: 'owner' };
+  }
+
+  overrideDomain(id: string, candidateId: unknown, domain: unknown) {
+    const status = this.load(id);
+    const { checkpoint, pending } = status;
+    if (this.running || !status.vault || !checkpoint || !pending ||
+        !['ingested', 'validated'].includes(status.state) || status.scheduled) {
+      throw new Error('BI candidates cannot be changed at this stage');
+    }
+    const candidate = status.candidates.find(item => item.id === candidateId);
+    if (!candidate || candidate.state !== 'pass') throw new Error('Unknown accepted BI candidate');
+    const assignment = this.ownerDomain(status.vault, domain);
+    const draft = pending.draft;
+    const cards = 'repositorySnapshot' in draft ? draft.repositorySnapshot.cards : [...draft.addCards, ...draft.updateCards];
+    const card = cards.find(item => item.type === 'record' && item.key === candidate.id);
+    if (!card) throw new Error('BI candidate card is unavailable');
+    card.domainAssignment = candidate.domainAssignment = assignment;
+    status.state = 'ingested';
+    status.stage = 'ingest';
+    status.mode = 'step';
+    delete status.benchmark;
+    this.save(status);
+    return this.status(id)!;
+  }
+
+  createWorkspace(title: string | undefined, target: unknown, allowModel: boolean, folder?: string, names?: unknown) {
     const schema = typeof target === 'string' && this.targets().get(target)?.schema;
     if (!schema) throw new Error('Schema unavailable');
     if (folder && !isLocalAbsoluteFolder(folder)) throw new Error('Choose a local BI repository folder');
     const source = folder ? new RepositoryFolder(folder) : undefined;
     const sourceVault = source && workingRepositoryVault(source);
     const name = title ?? sourceVault?.title.slice(0, 100).toWellFormed();
-    const item = this.workspaces.create(string(name, 'title', 100).trim(), schema, allowModel, undefined, 0, source?.root);
+    if (names !== undefined && (!Array.isArray(names) || names.length > 100 || !names.every(validDomainLabel) ||
+        new Set(names.map(normalizeDomain)).size !== names.length)) throw new Error('Invalid domain names');
+    const supplied: Domain[] = Array.isArray(names) ? names.map(label => domainList(label)[0] ?? { id: 'domain-' + randomUUID(), label }) : [];
+    const domains = domainList([...domainList(schema.document.domains), ...(source ? exportDomains(source) : []), ...supplied]);
+    const item = this.workspaces.create(string(name, 'title', 100).trim(), schema, allowModel, undefined, 0, source?.root,
+      domains.length ? domains : undefined);
     this.workspaces.configure(choiceId({ vault: item.id, title: item.title, schema, install: true }), this.settings(target));
     return this.workspace(item.id);
   }
@@ -209,7 +266,8 @@ export class DocumentExtraction {
       ...(cardId && { card: snapshot?.cards.find(({ id }) => id === cardId) }) };
   }
 
-  inspect(targetId: string, options: { edition?: 'working' | 'published'; offset: number; query?: string; type?: string; card?: string }) {
+  inspect(targetId: string, options: { edition?: 'working' | 'published'; offset: number; query?: string; type?: string; card?: string;
+    domain?: string }) {
     const target = this.targets().get(targetId);
     if (!target) throw new Error('Unknown BI knowledge base');
     const draft = this.workspaces.get(target.vault)?.snapshot;
@@ -217,27 +275,40 @@ export class DocumentExtraction {
     const edition = options.edition ?? (draft ? 'working' : 'published');
     const editions = { working: Boolean(draft), published: published?.vault.kind === 'bi' };
     const snapshot = edition === 'working' ? draft : editions.published ? published : undefined;
-    if (!snapshot) return { edition, editions, cards: [], total: 0, types: [] };
+    const domains = this.domains(target.vault, target.schema, undefined, snapshot);
+    if (!snapshot) return { edition, editions, cards: [], total: 0, types: [], domains };
 
     const types = new Map<string, number>();
+    const domainCounts = new Map(domains.map(({ id }) => [id, 0]));
+    const labels = new Map(domains.map(item => [item.id, item]));
+    const membership = new Map(snapshot.cards.map(card => [card.id, cardDomains(card, snapshot.schema.document.domain)]));
     const query = options.query?.trim().toLowerCase();
     const matches = snapshot.cards.filter(card => {
+      const assigned = membership.get(card.id)!;
+      for (const domain of assigned) domainCounts.set(domain.id, (domainCounts.get(domain.id) ?? 0) + 1);
+      if (options.domain && !assigned.some(domain => domain.id === options.domain)) return false;
       types.set(card.type, (types.get(card.type) ?? 0) + 1);
       return (!options.type || card.type === options.type) &&
         (!query || [card.title, card.key].some(value => value.toLowerCase().includes(query)));
     });
     const total = matches.length;
-    const cards = matches.slice(options.offset, options.offset + 50).map(({ id, title, type }) => ({ id, title, type }));
+    const assignedTo = (id: string) => membership.get(id)!.map(domain => labels.get(domain.id) ?? domain);
+    const cards = matches.slice(options.offset, options.offset + 50).map(({ id, title, type }) => ({ id, title, type, domains: assignedTo(id) }));
     const card = options.card ? matches.find(({ id }) => id === options.card) : undefined;
-    const summary = { ...counts(snapshot), withoutEvidence: withoutEvidence(snapshot) };
+    const matched = new Set(matches.map(({ id }) => id));
+    const projection = options.domain ? { ...snapshot, cards: matches, passages: snapshot.passages.filter(p => p.cardId && matched.has(p.cardId)),
+      relationships: snapshot.relationships.filter(edge => matched.has(edge.from) || matched.has(edge.to)) } : snapshot;
+    const sourceIds = new Set(projection.passages.map(({ sourceId }) => sourceId));
+    const summary = { ...counts(projection), ...(options.domain && { sources: sourceIds.size }), withoutEvidence: withoutEvidence(projection) };
     const result = { edition, editions, cards, total, types: [...types].sort(([left], [right]) => left.localeCompare(right)),
-      summary, ...(edition === 'published' && { publication: snapshot.publication }) };
+      summary, domains: domains.map(domain => ({ ...domain, count: domainCounts.get(domain.id) ?? 0 })),
+      ...(edition === 'published' && { publication: snapshot.publication }) };
     if (!card) return result;
     const sources = new Map(snapshot.sources.map(({ id, ref }) => [id, ref]));
     const titles = new Map(snapshot.cards.map(({ id, title }) => [id, title]));
     const passages = snapshot.passages.filter(({ cardId }) => cardId === card.id);
     const relationships = snapshot.relationships.filter(({ from, to }) => from === card.id || to === card.id);
-    return { ...result, card, citationCount: passages.length, relationCount: relationships.length,
+    return { ...result, card, cardDomains: assignedTo(card.id), citationCount: passages.length, relationCount: relationships.length,
       citations: passages.slice(0, 50).map(({ sourceId, locator, text }) =>
         ({ source: sources.get(sourceId), locator, quote: text.slice(0, 1800).toWellFormed() })),
       relationships: relationships.slice(0, 50).map(({ from, to, kind }) =>
@@ -267,27 +338,13 @@ export class DocumentExtraction {
   async importSchemas(path: unknown, signal = this.stop.signal, worker = documentWorker) {
     if (typeof path !== 'string' || !isLocalAbsoluteFolder(path)) throw new Error('Choose a local BI repository folder');
     const folder = new RepositoryFolder(path);
-    const records: [string, Record<string, unknown>][] = [];
-    let total = 0;
-    function visit(directory: string, depth: number) {
-      for (const entry of folder.list(directory)) {
-        const name = directory + '/' + entry.name;
-        if (entry.isDirectory() && depth < 3) visit(name, depth + 1);
-        if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
-        const record = folder.json(name);
-        total += Buffer.byteLength(JSON.stringify(record));
-        if (total > 4 * 1024 * 1024 || records.length >= 64) throw new Error('Schema import limit');
-        records.push([name.slice('schemas/'.length), record]);
-      }
-    }
-    visit('schemas', 0);
-    const projected = await worker<SchemaStructure[]>(['schema'], json(records), signal);
+    const projected = await worker<SchemaStructure[]>(['schema'], json(schemaDefinitions(folder)), signal);
     signal.throwIfAborted();
     const schemas = new Map<string, Snapshot['schema']>();
-    for (const { id, version, fields } of projected) {
+    for (const { id, version, fields, domains } of projected) {
       if (!fields.length) continue;
       try {
-        const schema = reviewSchema(id, version, fields);
+        const schema = reviewSchema(id, version, fields, domains);
         schemas.set(schema.sha256, schema);
       } catch { /* Leave unsupported definitions out of the catalog. */ }
     }
@@ -421,7 +478,10 @@ export class DocumentExtraction {
     const settings = { ...saved, convert: { ...saved.convert, ocr } };
     const checkpoint = { target, consent: working?.allowModel ?? consent, settings,
       workingVersion: working?.version, scheduled: options?.scheduled };
-    const status: StoredStatus = { id: randomUUID(), source: { ref }, schema: target.schema.id, state: 'converting',
+    const hint = options?.domain === undefined ? undefined : this.domains(target.vault, target.schema).find(item => item.id === options.domain);
+    if (options?.domain !== undefined && !hint) throw new Error('Unknown BI domain');
+    const status: StoredStatus = { id: randomUUID(), source: { ref, ...(hint && { domainHint: { id: hint.id, label: hint.label } }) },
+      schema: target.schema.id, state: 'converting',
       completedChunks: 0, totalChunks: 0, candidates: [], checkpoint,
       ...(options && { vault: target.vault, title: target.title, mode: options.mode ?? 'automatic', stage: 'convert' as const }),
       ...(options?.scheduled && { scheduled: true }) };
@@ -429,8 +489,8 @@ export class DocumentExtraction {
     this.run(status, options, async (signal, worker) => {
       const segments = await this.convert(input, status, signal, worker, Boolean(options && !options.scheduled), checkpoint.settings.convert);
       signal.throwIfAborted();
-      status.conversion = { segments: segments.length, preview: segments.slice(0, 5).map(({ locator, text, ocr }) =>
-        ({ locator, text: text.slice(0, 1500).toWellFormed(), ocr })) };
+      status.conversion = { segments: segments.length, preview: segments.slice(0, 5).map(({ locator, text, ocr, title }) =>
+        ({ locator, text: text.slice(0, 1500).toWellFormed(), ocr, title })) };
       if (status.mode === 'step') {
         status.state = 'converted';
         this.save(status);
@@ -495,7 +555,7 @@ export class DocumentExtraction {
     }
     if (settings.reader !== 'auto' && settings.reader !== kind) throw new ExtractionError('invalid');
     source.sha256 = sha256(bytes);
-    const id = sha256(canonical(['v1', kind, charset, source.sha256]));
+    const id = sha256(canonical([kind === 'html' ? 'v2' : 'v1', kind, charset, source.sha256]));
     const db = this.database();
     const existing = db.prepare('SELECT projection FROM documents WHERE id=?').get(id);
     const cached = existing && JSON.parse(String(existing.projection)) as Projection;
@@ -549,7 +609,7 @@ export class DocumentExtraction {
     this.save(status);
     const store = this.knowledge.reviewStore;
     const { vault, schema } = target;
-    if (target.install) store.installReviewSchema(vault, schema.id, schema.version, schema.document.fields);
+    if (target.install) store.installReviewSchema(vault, schema.id, schema.version, schema.document.fields, schema.document.domains);
     const base = store.reviewBase(vault);
     if (base.schema.sha256 !== schema.sha256 || base.vault && base.vault.kind !== 'bi') throw new ExtractionError('base-changed');
     const working = checkpoint.workingVersion === undefined ? undefined : this.workspaces.get(vault);
@@ -559,6 +619,7 @@ export class DocumentExtraction {
     status.baseRevision = base.parent;
     const changedRules = canonical(settings.ingest) !== canonical(defaults.ingest);
     const receipt = sha256(canonical([vault, schema.sha256, status.source.documentId, status.source.ref,
+      ...(status.source.domainHint ? [{ domain: status.source.domainHint.id }] : []),
       ...(changedRules ? [settings.ingest] : []), ...(checkpoint.workingVersion === undefined ? [] : [checkpoint.workingVersion]),
       ...(checkpoint.scheduled ? [checkpoint.scheduled.id] : [])]));
     const reviewId = checkpoint.scheduled?.id ?? 'extract-' + sha256(canonical([receipt, base.parent]));
@@ -604,9 +665,12 @@ export class DocumentExtraction {
     this.save(status);
     const identities = await worker<string[]>(['identities'], json(partials.map(({ name }) => ['record', name])), signal);
     status.candidates = consolidate(partials, identities, fields);
+    const domains = this.domains(vault, schema, undefined, snapshotBase);
     const publishedFields = new Set(baseCards.map(card => canonical(card.fields)));
     const publishedKeys = new Set(baseCards.filter(({ type }) => type === 'record').map(({ key }) => key));
     for (const candidate of status.candidates) {
+      if (pluginBuild) candidate.domainAssignment = assignDomain(domains, status.source.domainHint,
+        Object.values(candidate.evidence).map(({ quote }) => quote));
       if (candidate.state === 'pass' && new Set(Object.values(candidate.evidence).map(({ segment, quote }) =>
         canonical([segment, quote]))).size < config.minEvidence) {
         candidate.state = 'needs-attention';
@@ -646,7 +710,8 @@ export class DocumentExtraction {
       const cardId = previousCard?.id ?? 'card-' + candidate.id;
       const destination = previousCard ? draft.updateCards : draft.addCards;
       destination.push({ id: cardId, key: candidate.id, type: 'record', title: candidate.name,
-        version: previousCard ? String(Number(previousCard.version) + 1) : '1', fields: candidate.fields });
+        version: previousCard ? String(Number(previousCard.version) + 1) : '1', fields: candidate.fields,
+        ...(candidate.domainAssignment && { domainAssignment: candidate.domainAssignment }) });
       for (const [field, { segment, locator, start, quote, ocr }] of Object.entries(candidate.evidence)) {
         let sourceId = uploads.get(segment);
         if (!sourceId) {

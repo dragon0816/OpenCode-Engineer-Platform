@@ -314,7 +314,7 @@ export class PluginRuntime {
         requirePlugin(typeof params.allowModel === 'boolean', 'runtime-input');
         const title = params.title === undefined ? undefined : text(params.title, 100);
         const workspace = method === 'bi.create' ? extraction.createWorkspace(title, params.schema, params.allowModel,
-          params.folder === undefined ? undefined : text(params.folder, 2048)) :
+          params.folder === undefined ? undefined : text(params.folder, 2048), params.domains) :
           await extraction.importWorkspace(text(params.folder, 2048), title, params.schema, params.allowModel, signal, run);
         return { workspace, choices: extraction.choices(true) };
       }
@@ -331,8 +331,10 @@ export class PluginRuntime {
         return extraction.inspect(text(params.schema, 64), { edition, offset,
           query: params.query === undefined ? undefined : text(params.query, 200),
           type: params.type === undefined ? undefined : text(params.type, 192),
+          domain: params.domain === undefined ? undefined : text(params.domain, 100),
           card: params.card === undefined ? undefined : text(params.card, 192) });
       }
+      case 'bi.domain': return extraction.setDomain(text(params.schema, 64), params.id, params.label);
       case 'bi.editworkspace': return extraction.editWorkspace(text(params.vault, 192), params.version, params.card, params.title, params.fields);
       case 'bi.prepareworkspace': return extraction.prepareWorkspace(text(params.vault, 192), params.version);
       case 'bi.repository': {
@@ -350,7 +352,7 @@ export class PluginRuntime {
         const title = params.title === undefined ? undefined : text(params.title, 100);
         const ocr = parseOcr(params.ocr);
         requirePlugin(params.ocr === undefined || ocr, 'runtime-input');
-        const options = { worker: run, signal, title, mode, ocr } as const;
+        const options = { worker: run, signal, title, mode, ocr, domain: params.domain } as const;
         if (params.url !== undefined) {
           requirePlugin(params.source === undefined, 'runtime-input');
           return extraction.start({ url: text(params.url, 2048) }, params.schema, params.allowModel, options);
@@ -363,11 +365,13 @@ export class PluginRuntime {
       }
       case 'bi.status':
       case 'bi.resume':
+      case 'bi.assigndomain':
       case 'bi.submit': {
         const key = id(params.id);
         const status = extraction.status(key);
         requirePlugin(status?.vault, 'runtime-forbidden');
         if (method === 'bi.submit') return extraction.submit(key);
+        if (method === 'bi.assigndomain') return extraction.overrideDomain(key, params.candidate, params.domain);
         if (method === 'bi.resume') return extraction.resume(key, { worker: run, signal });
         return status;
       }

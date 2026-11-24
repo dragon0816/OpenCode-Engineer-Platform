@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { domainId, validDomainLabel, type DomainAssignment } from './bi/domains.ts';
 
 export const snapshotFormat = 'oep-published-snapshot/1';
 export const identifier = /^[\p{L}\p{N}][\p{L}\p{N}._:@/-]{0,191}$/u;
@@ -7,7 +8,7 @@ export const sha256 = (value: string | Uint8Array) => createHash('sha256').updat
 
 export type Source = { id: string; ref: string; version: string; sha256?: string };
 export type Card = { id: string; type: string; key: string; title: string; version: string; fields: Record<string, unknown>;
-  fieldStates?: Record<string, unknown>; fieldProvenance?: Record<string, unknown> };
+  fieldStates?: Record<string, unknown>; fieldProvenance?: Record<string, unknown>; domainAssignment?: DomainAssignment };
 export type Relationship = { from: string; to: string; kind: string; provenance?: Record<string, unknown> };
 export type SnapshotPassage = { id: string; sourceId: string; cardId?: string; locator: string; text: string; sha256: string };
 export type Snapshot = {
@@ -125,6 +126,12 @@ export function validateSnapshot(value: unknown): Snapshot {
     string(card.title, at);
     string(card.version, at);
     record(card.fields, at);
+    if (card.domainAssignment !== undefined) {
+      const domain = record(card.domainAssignment, at + '.domainAssignment');
+      if (vault.kind !== 'bi' || typeof domain.id !== 'string' || !domainId.test(domain.id) || !validDomainLabel(domain.label) ||
+          !['hint', 'evidence', 'ambiguous', 'unclassified', 'owner'].includes(String(domain.basis)) ||
+          (domain.matches !== undefined && (!Array.isArray(domain.matches) || !domain.matches.every(validDomainLabel)))) invalid(at);
+    }
     if (card.fieldStates !== undefined) record(card.fieldStates, at);
     if (card.fieldProvenance !== undefined) record(card.fieldProvenance, at);
   }

@@ -4,12 +4,12 @@ import { ocrFrameLimit } from './document-ocr.ts';
 import type { DocumentOcr, OcrProvenance } from './document-ocr.ts';
 import type { OcrLine } from './windows-ocr.ts';
 
-export type Segment = { locator: string; text: string; ocr?: OcrProvenance; lines?: OcrLine[]; width?: number; height?: number };
+export type Segment = { locator: string; text: string; title?: string; ocr?: OcrProvenance; lines?: OcrLine[]; width?: number; height?: number };
 export type PageStatus = { locator: string; status: 'text-layer' | 'local' | 'model' | 'failed'; ocr?: OcrProvenance; warning?: string };
 export type Projection = { sha256: string; title: string; segments: Segment[]; pages?: PageStatus[] };
 export type Chunk = { id: string; text: string }[];
 export type Plan = { prompt: string; chunks: Chunk[] };
-export type SchemaStructure = { id: string; version: string; fields: string[] };
+export type SchemaStructure = { id: string; version: string; fields: string[]; domains?: unknown };
 export type WorkerIssue = 'ocr' | 'pdf-unavailable' | 'pdf-encrypted' | 'limit' | 'encoding' | 'empty' | 'invalid';
 const workerIssues = new Set(['ocr', 'pdf-unavailable', 'pdf-encrypted', 'limit', 'encoding', 'empty', 'invalid']);
 export class DocumentWorkerError extends Error {

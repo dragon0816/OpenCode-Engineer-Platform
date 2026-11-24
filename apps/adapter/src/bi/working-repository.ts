@@ -4,6 +4,7 @@ import { RepositoryFolder, RepositoryError } from '../../../../packages/knowledg
 import { canonical, identifier, record, rows, sha256, snapshotFormat, string, validateSnapshot } from '../../../../packages/knowledge/src/snapshot.ts';
 import type { Card, Snapshot, Source } from '../../../../packages/knowledge/src/snapshot.ts';
 import type { documentWorker } from './document-worker.ts';
+import { domainList, type Domain } from '../../../../packages/knowledge/src/bi/domains.ts';
 
 type Replay = { units: Record<string, unknown>; clock: number; digest: string; commits: number; conflicts: number };
 const sequence = /^([1-9][0-9]{0,8})\.json$/;
@@ -11,13 +12,35 @@ const author = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/;
 const commitLimit = 8 * 1024 * 1024;
 export const workingRepositoryLimit = 24 * 1024 * 1024;
 
-function project({ units, clock, digest, commits, conflicts }: Replay, vault: Snapshot['vault']) {
+// Adapted from dragon0816/agentic-engineering-platform feature_plugins/bi_knowledge/python/aep_bi/cards/vault_skills.py @ 861d0c0ca0813073f3944d4aff88818980beff2a, used with the rights holder's permission
+function homes(units: Record<string, unknown>) {
+  const jsonValue = (raw: unknown): unknown => {
+    if (typeof raw !== 'string') return raw;
+    try { return JSON.parse(raw); }
+    catch { return; }
+  };
+  const segments = jsonValue(units['meta:vault_segments']);
+  const domains = Array.isArray(segments) ? segments.flatMap(segment =>
+    segment?.folder ? [{ id: segment.folder, label: segment.label || segment.folder }] : []) : [];
+  for (const [key, raw] of Object.entries(units)) {
+    if (!key.startsWith('meta:home:')) continue;
+    const value = jsonValue(raw);
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const home = value as Partial<Domain> & { domain?: unknown };
+    const id = home.domain || key.slice('meta:home:'.length);
+    domains.push({ id, label: home.label || id });
+  }
+  return domainList(domains);
+}
+
+function project({ units, clock, digest, commits, conflicts }: Replay, vault: Snapshot['vault'], folder: RepositoryFolder) {
   const reference = typeof units.schema === 'string' ? units.schema : typeof units.schema === 'object' && units.schema
     ? (units.schema as { ref?: unknown }).ref : undefined;
   const raw = typeof reference === 'string' ? reference : '';
   const separator = raw.lastIndexOf('@');
   const schemaId = raw.slice(0, separator);
-  const document = { schemaReference: reference ?? null, source: 'aep-working-copy' };
+  const domains = domainList([...exportDomains(folder, raw), ...homes(units)]);
+  const document = { schemaReference: reference ?? null, source: 'aep-working-copy', ...(domains.length && { domains }) };
   const repository: NonNullable<Snapshot['repository']> = { tag: 'working-copy', commit: digest, clock,
     author: 'local-import', seq: Math.max(1, commits), history: [], evidence: [], relationEvidence: [] };
   const snapshot: Snapshot = { format: snapshotFormat, status: 'published', vault, repository,
@@ -104,15 +127,55 @@ export function workingRepositoryVault(folder: RepositoryFolder) {
   return { id: meta.id, title: typeof meta.title === 'string' && meta.title.trim() ? meta.title.trim() : meta.id, kind: 'bi' as const };
 }
 
+export function exportDomains(folder: RepositoryFolder, reference?: string) {
+  const meta = folder.list('.').some(entry => entry.name === 'repo.json') ? folder.json('repo.json') : {};
+  const ref = reference || (typeof meta.schema === 'string' ? meta.schema : '');
+  const domains = domainList(meta.domains);
+  if (/^[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*){0,2}@[a-z0-9][a-z0-9.+-]*$/i.test(ref)) {
+    const path = 'schemas/' + ref + '.json';
+    const slash = path.lastIndexOf('/');
+    if (folder.list(path.slice(0, slash), true).some(entry => entry.isFile() && entry.name === path.slice(slash + 1))) {
+      domains.push(...domainList(folder.json(path).domains));
+    }
+  }
+  return domainList(domains.length || ref ? domains : schemaDefinitions(folder, true).flatMap(([, schema]) => domainList(schema.domains)));
+}
+
+export function schemaDefinitions(folder: RepositoryFolder, optional = false) {
+  const records: [string, Record<string, unknown>][] = [];
+  let total = 0;
+  function visit(directory: string, depth: number) {
+    for (const entry of folder.list(directory, optional && depth === 0)) {
+      const path = directory + '/' + entry.name;
+      if (entry.isDirectory() && depth < 3) visit(path, depth + 1);
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      const document = folder.json(path);
+      total += Buffer.byteLength(JSON.stringify(document));
+      if (total > 4 * 1024 * 1024 || records.length >= 64) throw new Error('Schema import limit');
+      records.push([path.slice('schemas/'.length), document]);
+    }
+  }
+  visit('schemas', 0);
+  return records;
+}
+
 export async function readWorkingRepository(path: string, destination: string, worker: typeof documentWorker, signal: AbortSignal) {
   const folder = new RepositoryFolder(path);
   if (folder.contains(destination)) throw new RepositoryError('.', 'BI workspace must be outside the source repository.');
   const vault = workingRepositoryVault(folder);
   if (folder.list('.').some(entry => entry.name === 'bi.sqlite')) {
-    return folder.sqlite('bi.sqlite', (db, _, digest) => ({ conflicts: 0,
-      snapshot: readBiSnapshot(db, 'bi.sqlite', { vault,
+    return folder.sqlite('bi.sqlite', (db, _, digest) => {
+      const snapshot = readBiSnapshot(db, 'bi.sqlite', { vault,
         publication: { revision: 'working-' + digest, publishedAt: new Date(0).toISOString(), publisher: 'local-import' },
-        repository: { tag: 'working-copy', commit: digest, author: 'local-import', seq: 1, clock: 0 } }) }));
+        repository: { tag: 'working-copy', commit: digest, author: 'local-import', seq: 1, clock: 0 } });
+      const reference = snapshot.schema.document.schemaReference;
+      const domains = exportDomains(folder, typeof reference === 'string' ? reference : undefined);
+      if (domains.length) {
+        const document = { ...snapshot.schema.document, domains };
+        snapshot.schema = { ...snapshot.schema, document, sha256: sha256(canonical(document)) };
+      }
+      return { conflicts: 0, snapshot };
+    });
   }
   let size = 0;
   function load(name: string) {
@@ -131,5 +194,5 @@ export async function readWorkingRepository(path: string, destination: string, w
   const pending = folder.list('work', true).some(entry => entry.name === 'pending.json') ? load('work/pending.json') : null;
   const input = Buffer.from(JSON.stringify({ repository: vault.id, commits, local, pending }));
   if (input.length > workingRepositoryLimit) throw new RepositoryError('.', 'Working export exceeds the supported replay size.');
-  return project(await worker<Replay>(['worktree'], input, signal), vault);
+  return project(await worker<Replay>(['worktree'], input, signal), vault, folder);
 }

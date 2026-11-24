@@ -1,6 +1,7 @@
 // Ported from dragon0816/agentic-engineering-platform feature_plugins/bi_knowledge/python/aep_bi/cards/extract.py @ 861d0c0ca0813073f3944d4aff88818980beff2a, used with the rights holder's permission
 import { verifyCitations } from '../../../../packages/contracts/src/evidence.ts';
 import { sha256 } from '../../../../packages/knowledge/src/snapshot.ts';
+import type { DomainAssignment } from '../../../../packages/knowledge/src/bi/domains.ts';
 import type { Chunk, Segment } from './document-worker.ts';
 import type { OcrProvenance } from './document-ocr.ts';
 
@@ -10,6 +11,7 @@ export type CandidateIssue = 'missing-evidence' | 'invalid-quote' | 'unsupported
 type Finding = { code: CandidateIssue; field?: string };
 type VerifiedField = { value: string; quote: string; locator: string; segment: number; start: number; ocr?: OcrProvenance };
 export type DocumentCandidate = { id: string; name: string; state: 'pass' | 'needs-attention' | 'awaiting-review';
+  domainAssignment?: DomainAssignment;
   fields: Record<string, string>; evidence: Record<string, VerifiedField>; issues: Finding[] };
 type PartialCandidate = { name: string; fields: Map<string, VerifiedField>; failures: Map<string, CandidateIssue>;
   issues: Finding[] };
