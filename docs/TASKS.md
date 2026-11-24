@@ -8,7 +8,7 @@
 
 - 每次合併到 main 前，技術負責人在 OEP 與所有 OpenCode 程序關閉的狀態下，依 `HANDOFF.md`「驗證流程」跑完整清單，包含 web、install、upgrade、backup、excel 與 bundled 安裝測試。各段落內「審核者補跑 web／excel／install／upgrade／backup」的子句一律以此為準。最近一次全部通過：main `0c6b561`（2026-11-24）。
 
-### 週四同事預覽版 1.0.1（P0）
+### 同事預覽版（P0；不設硬期限，品質優先，見 DECISIONS 2026-11-24）
 
 - [ ] 以 main 重建 1.0.1 colleague-preview（擁有者 2026-11-24 決定），更新發行說明與指南（Gateway 可用 http），外掛預覽過期提示改善。分支 `release/1.0.1-preview`。
 - [ ] 修正 BI 知識庫外掛「來源」區：路徑欄位直接開資料夾選擇、修復「匯入工作草稿」沒反應、來源只留「建立知識庫」與「匯入維護／草稿資料庫」。分支 `fix/bi-plugin-source-ux`。
