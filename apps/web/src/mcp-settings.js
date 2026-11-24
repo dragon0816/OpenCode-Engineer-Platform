@@ -1,5 +1,6 @@
 import { joinText, message, setAttribute, setText, textNode, t } from './i18n.js';
 import { errorText, projectLabel, request, serverText } from './api.js';
+import { bindCapabilitySearch, capabilityBadge } from './capability-cards.js';
 
 const endpoint = '/api/settings/mcp';
 const find = (id) => document.getElementById(id);
@@ -65,6 +66,7 @@ export function bindMcpSettings(projects) {
   const status = find('mcp-status');
   const restart = find('mcp-restart');
   const list = find('mcp-servers');
+  const filterServers = bindCapabilitySearch(find('mcp-search'), list);
   let current;
   let changed;
   let opener;
@@ -286,6 +288,8 @@ export function bindMcpSettings(projects) {
     if (!snapshot.servers.length) list.append(element('p', message('tools.no-custom-servers-yet')));
     for (const server of snapshot.servers) {
       const card = element('article', '', 'mcp-card');
+      card.dataset.capabilityState = server.status;
+      card.dataset.capabilitySearch = [server.name, server.dataScope].filter(Boolean).join(' ');
       const heading = element('h4', server.name);
       heading.dataset.uiContent = '';
       heading.tabIndex = -1;
@@ -295,7 +299,7 @@ export function bindMcpSettings(projects) {
         server.status === 'paused' ? message('tools.paused-for-assistants') :
           server.enabled && (!server.restartRequired || server.status !== 'pending') && labels[server.status],
         !server.oauthStatus && server.restartRequired && message('tools.restart-pending')]) {
-        if (text) badges.append(element('span', text, 'runtime-badge'));
+        if (text) badges.append(capabilityBadge(text, server.status === 'connected' ? 'active' : 'neutral'));
       }
       const allowed = projects().filter(({ id }) => server.appliesToProjects.includes(id)).map(projectLabel);
       const panel = element('div', '', 'mcp-result');
@@ -315,19 +319,20 @@ export function bindMcpSettings(projects) {
         finally { changing--; button.disabled = false; }
       };
       renderResult(panel, results.get(server.id), server, apply);
+      const testConnection = control(message('tools.test-connection'), async () => {
+        testConnection.disabled = true;
+        setText(panel, message('tools.testing-connection'));
+        try {
+          const result = await request(endpoint + '/test', { data: { id: server.id } });
+          results.set(server.id, result);
+          renderResult(panel, result, server, apply);
+        } catch (error) { setText(panel, errorText(error)); }
+        finally { testConnection.disabled = false; testConnection.focus({ preventScroll: true }); panel.scrollIntoView({ block: 'nearest' }); }
+      });
+      testConnection.classList.add('button-primary');
       actions.append(control(message('jobs.edit'), (event) => open(server, event.currentTarget)),
         control(server.enabled ? message('tools.disable') : message('tools.enable'), (event) => apply({ action: 'enable', enabled: !server.enabled }, event.currentTarget)),
-        control(message('tools.test-connection'), async (event) => {
-          const button = event.currentTarget;
-          button.disabled = true;
-          setText(panel, message('tools.testing-connection'));
-          try {
-            const result = await request(endpoint + '/test', { data: { id: server.id } });
-            results.set(server.id, result);
-            renderResult(panel, result, server, apply);
-          } catch (error) { setText(panel, errorText(error)); }
-          finally { button.disabled = false; button.focus({ preventScroll: true }); panel.scrollIntoView({ block: 'nearest' }); }
-        }),
+        testConnection,
         control(message('chat.remove'), (event) => {
           if (window.confirm(t('tools.remove-this-server-configuration'))) void apply({ action: 'remove' }, event.currentTarget);
         }));
@@ -403,6 +408,7 @@ export function bindMcpSettings(projects) {
       card.append(actions, panel);
       list.append(card);
     }
+    filterServers();
     pollOAuth(snapshot.baseRestartRequired ?? snapshot.restartRequired, view);
     clearTimeout(trustPoll);
     const unchanged = new Set(snapshot.servers.filter(({ trust }) => trust && !trust.changed).map(({ id }) => id));

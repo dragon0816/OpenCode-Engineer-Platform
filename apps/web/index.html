@@ -336,6 +336,7 @@
                 <button type="button" id="mcp-import" data-i18n="tools.mcp-import"></button>
               </div>
             </div>
+            <input id="mcp-search" class="capability-search" type="search" autocomplete="off" data-i18n-placeholder="capabilities.search" data-i18n-aria-label="capabilities.search-mcp">
             <div class="mcp-restart" id="mcp-restart-bar" hidden>
               <p data-i18n="ui.settings-saved-restart-the-runtime-to-apply"></p>
               <button type="button" id="mcp-restart" data-i18n="ui.restart-runtime"></button>
@@ -758,45 +759,74 @@
           <button id="capability-share" hidden type="button" role="tab" aria-controls="capability-share-panel" aria-selected="false" tabindex="-1" data-i18n="share.title"></button>
         </div>
         <section id="capability-plugin-panel" role="tabpanel" aria-labelledby="capability-plugins">
-          <div class="capability-toolbar">
+          <div class="capability-toolbar capability-library-tools">
+            <input id="plugin-search" class="capability-search" type="search" autocomplete="off" data-i18n-placeholder="capabilities.search" data-i18n-aria-label="capabilities.search-plugins">
             <input id="plugin-file" type="file" accept=".oepplugin" hidden>
             <button id="install-plugin" class="button-primary" type="button" data-i18n="plugins.install-file"></button>
-            <span class="muted" data-i18n="capabilities.plugin-drop"></span>
           </div>
-          <h2 id="plugins-title" data-i18n="plugins.heading"></h2>
+          <p class="muted" data-i18n="capabilities.plugin-drop"></p>
           <p id="plugins-status" role="status"></p>
-          <ul id="plugins-list" class="feature-list"></ul>
+          <ul id="plugins-list" class="capability-cards"></ul>
         </section>
         <section id="capability-skill-panel" role="tabpanel" aria-labelledby="capability-skills" hidden>
-          <div class="capability-toolbar">
+          <div class="capability-toolbar capability-library-tools">
+            <input id="skill-search" class="capability-search" type="search" autocomplete="off" data-i18n-placeholder="capabilities.search" data-i18n-aria-label="capabilities.search-skills">
+            <select id="skill-state-filter" data-i18n-aria-label="capabilities.filter-state">
+              <option value="" data-i18n="capabilities.all-states"></option>
+              <option value="enabled" data-i18n="jobs.enabled"></option>
+              <option value="disabled" data-i18n="chat.disabled"></option>
+              <option value="draft" data-i18n="capabilities.workflow-state-draft"></option>
+              <option value="needs-approval" data-i18n="capabilities.workflow-needs-approval"></option>
+            </select>
+            <label class="capability-assistant"><span data-i18n="ui.assistant"></span> <select id="skill-assistant"></select></label>
             <input id="skill-file" type="file" accept=".zip" hidden>
-            <button id="install-skill" class="button-primary" type="button" data-i18n="capabilities.install-zip"></button>
-            <button id="pick-skill-folder" type="button" data-i18n="capabilities.install-folder"></button>
+            <details class="capability-add" id="skill-add">
+              <summary data-i18n="capabilities.add"></summary>
+              <div class="capability-add-options">
+                <button id="install-skill" type="button" data-i18n="capabilities.install-zip"></button>
+                <button id="pick-skill-folder" type="button" data-i18n="capabilities.install-folder"></button>
+                <form id="skill-folder-form" class="capability-toolbar">
+                  <label><span data-i18n="capabilities.folder-path"></span> <input id="skill-folder" maxlength="2048" required></label>
+                  <button type="submit" data-i18n="capabilities.import"></button>
+                </form>
+              </div>
+            </details>
           </div>
-          <form id="skill-folder-form" class="capability-toolbar">
-            <label><span data-i18n="capabilities.folder-path"></span> <input id="skill-folder" maxlength="2048" required></label>
-            <button type="submit" data-i18n="capabilities.import"></button>
-          </form>
-          <label><span data-i18n="ui.assistant"></span> <select id="skill-assistant"></select></label>
           <p id="skills-status" role="status"></p>
           <p id="skills-warning" role="status" hidden data-i18n="capabilities.skill-limit-status"></p>
-          <ul id="skills-list" class="feature-list"></ul>
+          <ul id="skills-list" class="capability-groups"></ul>
         </section>
         <section id="capability-workflow-panel" role="tabpanel" aria-labelledby="capability-workflows" hidden>
-          <div class="capability-toolbar">
+          <div class="capability-toolbar capability-library-tools">
+            <input id="workflow-search" class="capability-search" type="search" autocomplete="off" data-i18n-placeholder="capabilities.search" data-i18n-aria-label="capabilities.search-workflows">
+            <select id="workflow-state-filter" data-i18n-aria-label="capabilities.filter-state">
+              <option value="" data-i18n="capabilities.all-states"></option>
+              <option value="installed" data-i18n="capabilities.workflow-state-approved"></option>
+              <option value="draft" data-i18n="capabilities.workflow-state-draft"></option>
+              <option value="needs-approval" data-i18n="capabilities.workflow-needs-approval"></option>
+            </select>
             <input id="workflow-file" type="file" accept=".json" hidden>
-            <button id="import-workflow" class="button-primary" type="button" data-i18n="capabilities.import-workflow"></button>
-            <button id="create-workflow-sop" type="button" data-i18n="capabilities.workflow-from-sop"></button>
-            <button id="import-aep-engineering" type="button" data-i18n="capabilities.workflow-import-aep-engineering"></button>
-            <button id="import-aep-cards" type="button" data-i18n="capabilities.workflow-import-aep-cards"></button>
+            <details class="capability-add" id="workflow-add">
+              <summary data-i18n="capabilities.add"></summary>
+              <div class="capability-add-options">
+                <button id="import-workflow" type="button" data-i18n="capabilities.import-workflow"></button>
+                <button id="create-workflow-sop" type="button" data-i18n="capabilities.workflow-from-sop"></button>
+                <div role="group" aria-labelledby="workflow-bundles-label">
+                  <span id="workflow-bundles-label" class="muted" data-i18n="capabilities.workflow-bundles"></span>
+                  <button id="import-aep-cards" type="button" data-i18n="capabilities.group-cards"></button>
+                  <button id="import-aep-engineering" type="button" data-i18n="capabilities.group-engineering"></button>
+                </div>
+              </div>
+            </details>
           </div>
           <p id="workflows-status" role="status"></p>
-          <ul id="workflows-list" class="feature-list"></ul>
+          <ul id="workflows-list" class="capability-groups"></ul>
         </section>
         <section id="capability-knowledge-panel" role="tabpanel" aria-labelledby="capability-knowledge" hidden>
           <h2 data-i18n="capabilities.knowledge-import"></h2>
           <label class="capability-consent"><input type="checkbox" id="published-knowledge-consent"> <span data-i18n="capabilities.knowledge-consent"></span></label>
           <div class="capability-toolbar">
+            <input id="published-knowledge-search" class="capability-search" type="search" autocomplete="off" data-i18n-placeholder="capabilities.search" data-i18n-aria-label="capabilities.search-knowledge">
             <input id="published-knowledge-file" type="file" accept=".json,.gz,.gzip" hidden>
             <button id="import-published-knowledge" class="button-primary" type="button" data-i18n="capabilities.import-package"></button>
             <button id="pick-published-knowledge-folder" type="button" data-i18n="capabilities.import-bi"></button>
@@ -806,7 +836,7 @@
             <button type="submit" data-i18n="capabilities.import"></button>
           </form>
           <p id="published-knowledge-status" role="status"></p>
-          <ul id="published-knowledge-list" class="feature-list"></ul>
+          <ul id="published-knowledge-list" class="capability-cards"></ul>
         </section>
         <section id="capability-mcp-panel" role="tabpanel" aria-labelledby="capability-mcp" hidden></section>
         <section id="capability-share-panel" role="tabpanel" aria-labelledby="capability-share" hidden>

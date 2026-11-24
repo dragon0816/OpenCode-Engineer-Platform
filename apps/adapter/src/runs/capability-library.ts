@@ -18,6 +18,7 @@ const skillTextLimit = 256 * 1024;
 const maxFiles = 300;
 const skillResourceLimit = 64 * 1024;
 const skillName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const skillHeader = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 const warnAbove = 20;
 export const skillDiscovery = 'oep-skill-library';
 const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -44,7 +45,7 @@ function parseSkill(files: Files): Skill {
   let text: string;
   try { text = decoder.decode(readme); }
   catch { throw invalidSkill(); }
-  const frontmatter = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text);
+  const frontmatter = skillHeader.exec(text);
   if (!frontmatter) throw new HttpError(400, 'skill-frontmatter-invalid');
   try {
     const document = parseDocument(frontmatter[1], { schema: 'core', uniqueKeys: true });
@@ -218,7 +219,10 @@ export class CapabilityLibrary {
   skillRevision(name: string, revision: number) {
     const row = this.db.prepare("SELECT * FROM skill_revisions WHERE name=? AND revision=? AND state<>'discarded'").get(name, revision) as SkillRevision | undefined;
     if (!row) throw new HttpError(404, 'skill-or-assistant-missing');
-    return { revision, state: row.state, source: row.source_md, digest: digestText(row.source_md) };
+    const header = skillHeader.exec(row.source_md);
+    if (!header) throw invalidSkill();
+    return { revision, state: row.state, source: row.source_md, digest: digestText(row.source_md),
+      description: row.description, procedure: row.source_md.slice(header[0].length).replaceAll('\r\n', '\n') };
   }
 
   reviseSkill(name: string) {
@@ -248,13 +252,15 @@ export class CapabilityLibrary {
       if (this.sharedSkill(name)) throw new HttpError(409, 'revision-source-readonly');
       if (draft.base_digest !== this.localDigest('skill', name)) throw new HttpError(409, 'revision-conflict');
       const installed = this.skillPackage(name);
-      const text = action === 'save' ? source : draft.source_md;
+      const text = action === 'save' ? this.editSkillSource(draft.source_md, source) : draft.source_md;
       if (typeof text !== 'string' || !text.isWellFormed() || Buffer.byteLength(text) > skillTextLimit) throw invalidSkill();
       const previousSkill = parseSkill(installed.files);
       installed.files.set('SKILL.md', Buffer.from(text));
       const parsed = parseSkill(installed.files);
       if (parsed.name !== name) throw new HttpError(400, 'skill-frontmatter-invalid');
-      if (action !== 'save' && parsed.instructions === previousSkill.instructions) throw new HttpError(409, 'revision-unchanged');
+      if (action !== 'save' && parsed.instructions.replaceAll('\r\n', '\n') === previousSkill.instructions.replaceAll('\r\n', '\n')) {
+        throw new HttpError(409, 'revision-unchanged');
+      }
       if (action === 'approve') {
         if (draft.state !== 'checked') throw new HttpError(409, 'skill-revision-check-required');
         const files = JSON.stringify([...installed.files].map(([path, bytes]) => [path, Buffer.from(bytes).toString('base64')]));
@@ -268,6 +274,18 @@ export class CapabilityLibrary {
       }
       return this.skillRevision(name, revision);
     });
+  }
+
+  private editSkillSource(original: string, edited: unknown) {
+    if (typeof edited === 'string') return edited;
+    const values = record(edited);
+    const header = skillHeader.exec(original);
+    if (!header || typeof values?.description !== 'string' || typeof values.procedure !== 'string' ||
+        !values.description.isWellFormed() || !values.procedure.isWellFormed() || !values.procedure.trim() ||
+        [...values.description].length > 1024 || Buffer.byteLength(values.procedure) > skillTextLimit) throw invalidSkill();
+    const document = parseDocument(header[1], { schema: 'core', uniqueKeys: true });
+    document.set('description', values.description);
+    return `---\n${String(document)}---\n${values.procedure}`;
   }
 
   enable(assistant: string, name: string, enabled: boolean) {
