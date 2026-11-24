@@ -380,6 +380,9 @@ export class PluginRuntime {
       }
       case 'bi.status':
       case 'bi.resume':
+      case 'bi.benchmark':
+      case 'bi.sourcedomain':
+      case 'bi.reconvert':
       case 'bi.assigndomain':
       case 'bi.submit': {
         const key = id(params.id);
@@ -387,6 +390,15 @@ export class PluginRuntime {
         requirePlugin(status?.vault, 'runtime-forbidden');
         if (method === 'bi.submit') return extraction.submit(key);
         if (method === 'bi.assigndomain') return extraction.overrideDomain(key, params.candidate, params.domain);
+        if (method === 'bi.sourcedomain') return extraction.sourceDomain(key, params.domain);
+        if (method === 'bi.benchmark') return extraction.benchmark(key, { worker: run, signal });
+        if (method === 'bi.reconvert') {
+          const source = params.source === undefined ? undefined : grant.sources.get(id(params.source));
+          requirePlugin(params.source === undefined || source && !source.confidential, 'runtime-forbidden');
+          const result = extraction.reconvert(key, source && { ref: source.name, bytes: source.bytes }, { worker: run, signal });
+          if (source) grant.sources.delete(source.id);
+          return result;
+        }
         if (method === 'bi.resume') return extraction.resume(key, { worker: run, signal });
         return status;
       }

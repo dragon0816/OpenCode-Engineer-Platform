@@ -38,9 +38,13 @@ export const domainOptions = (domains = []) => domains.map(domain => {
   option.toggleAttribute('data-ui-content', typeof name === 'string');
   return option;
 });
+export const dashboardLabels = {
+  overview: message('biBuilder.dashboardOverview'), evidence: message('biBuilder.dashboardEvidence'),
+  types: message('biBuilder.byType'), domains: message('biBuilder.byDomain'),
+};
 export function assignmentReason(assignment) {
   const reasons = {
-    hint: message('biBuilder.domainByHint'), evidence: message('biBuilder.domainByEvidence'),
+    hint: message('biBuilder.domainByHint', { domain: assignment?.label ?? '' }), evidence: message('biBuilder.domainByEvidence'),
     ambiguous: message('biBuilder.domainAmbiguous', { matches: assignment?.matches?.join(', ') ?? '' }),
     unclassified: message('biBuilder.domainNoEvidence'), owner: message('biBuilder.domainByOwner'),
   };
@@ -167,15 +171,23 @@ export function biInspection(api, signal, target, showCards, editCards) {
     const published = publication && message('biBuilder.revisionAt', { version: publication.revision, at: formatDate(publication.publishedAt) });
     const typeList = element('ul');
     typeList.append(...types.map(([name, count]) => element('li', joinText([name, String(count)]))));
-    dashboardBody.append(statistics, element('p', message('biBuilder.missingEvidence', { count: summary.withoutEvidence })));
     if (published) dashboardBody.append(element('p', published));
-    if (types.length) dashboardBody.append(element('h4', message('biBuilder.byType')), typeList);
-    if (domains?.some(({ count }) => count)) {
-      const groups = element('ul');
-      groups.id = 'bi-builder-domain-counts';
-      groups.append(...domains.filter(({ count }) => count).map(item =>
-        element('li', joinText([domainName(item), String(item.count)]))));
-      dashboardBody.append(element('h4', message('biBuilder.byDomain')), groups);
+    const groups = element('ul');
+    groups.id = 'bi-builder-domain-counts';
+    groups.append(...(domains ?? []).filter(({ count }) => count).map(item =>
+      element('li', joinText([domainName(item), String(item.count)]))));
+    const views = {
+      overview: [statistics],
+      evidence: [element('p', message('biBuilder.missingEvidence', { count: summary.withoutEvidence }))],
+      types: types.length ? [element('h4', dashboardLabels.types), typeList] : [],
+      domains: groups.children.length ? [element('h4', dashboardLabels.domains), groups] : [],
+    };
+    for (const id of result.dashboard ?? Object.keys(dashboardLabels)) {
+      if (!views[id]?.length) continue;
+      const entry = element('div');
+      entry.dataset.dashboardView = id;
+      entry.append(...views[id]);
+      dashboardBody.append(entry);
     }
     dashboardBody.append(button(message('biBuilder.cardsView'), showCards));
   }

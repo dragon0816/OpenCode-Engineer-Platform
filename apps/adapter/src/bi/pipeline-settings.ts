@@ -1,5 +1,6 @@
 import { parseAsk } from '../../../../packages/knowledge/src/ask.ts';
 import { string } from '../../../../packages/knowledge/src/snapshot.ts';
+import { dashboardViews, isDashboardLayout, type DashboardView } from '../../../../packages/knowledge/src/bi/dashboard.ts';
 import { defaultOcr, parseOcr, type OcrOptions } from './document-ocr.ts';
 
 export type Question = { question: string; expect: string | null };
@@ -8,12 +9,14 @@ export type PipelineSettings = {
   ingest: { method: 'model' | 'rules'; model: string; labels: Record<string, string>;
     duplicates: 'hold' | 'update'; minEvidence: number };
   testing: { name: string; model: string; questions: Question[]; threshold: number; evidenceChecks: boolean };
+  dashboard: DashboardView[];
 };
 export type PipelineMode = 'automatic' | 'step';
 export const defaults: PipelineSettings = {
   convert: { reader: 'auto', ocr: defaultOcr },
   ingest: { method: 'model', model: '', labels: {}, duplicates: 'hold', minEvidence: 1 },
   testing: { name: 'Default', model: '', questions: [], threshold: 100, evidenceChecks: true },
+  dashboard: [...dashboardViews],
 };
 
 function record(value: unknown): Record<string, unknown> {
@@ -38,6 +41,10 @@ function bool(value: unknown) {
 }
 
 export function stageSettings(stage: unknown, value: unknown, fields: string[], aliases: readonly string[]): Partial<PipelineSettings> {
+  if (stage === 'dashboard') {
+    if (!isDashboardLayout(value)) throw new Error('Invalid BI Dashboard layout');
+    return { dashboard: value };
+  }
   const input = record(value);
   const model = () => oneOf(input.model, ['', ...aliases]);
   switch (stage) {

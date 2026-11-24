@@ -12,6 +12,6 @@ Reference reviewed through the GitHub API at `861d0c0ca0813073f3944d4aff88818980
 
 ## OEP workflow
 
-- Review opens benchmark and Dashboard settings in the right-hand panel. The testing stage shares the same benchmark editor. The active question set is stored per knowledge base and results are tied to the reviewed candidate and configuration. A failed benchmark can be corrected and rerun against the existing draft.
+- Review opens benchmark and Dashboard settings in the right-hand panel. The testing stage shares the same benchmark editor. The active question set is stored per knowledge base and results are tied to the reviewed candidate and configuration. A failed benchmark can be corrected and rerun against the existing draft. Changes to the submitted Dashboard or benchmarked passages require a new review. Reviewers can still change a card's domain.
 - The Dashboard layout controls the overview, evidence coverage, card-type analysis, and domain analysis. Its validated list is part of the review and published snapshot. Changing the working layout later affects future submissions. The card browser remains accessible from its own tab.
 - The knowledge base, source conversions, pending reviews, and published revisions remain readable after upgrade. Older conversions without extractor metadata display a notice and remain selectable. Re-conversion creates a new run. A previously published revision continues using its original evidence.
