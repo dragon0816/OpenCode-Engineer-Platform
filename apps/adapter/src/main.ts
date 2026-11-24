@@ -992,6 +992,18 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
             const id = typeof input.id === 'string' ? input.id : '';
             await telegram.runBi(id, input.action === 'stage' ? input.draft as Candidate : undefined);
             send(response, 200, { id });
+          } else if (extraction && (input.action === 'card-domain' || (input.action === 'compare' && input.domains === true))) {
+            const id = String(input.id);
+            const review = reviewStore.reviewStatus(id);
+            if (!review) throw new Error('Review is unavailable');
+            const comparison = reviewStore.compareReview(id, true);
+            const domains = comparison.domains && extraction.domains(String(review.vault), undefined, comparison.domains);
+            if (input.action === 'card-domain') {
+              const selected = domains?.find(({ id }) => id === input.domain);
+              if (!selected || typeof input.edit !== 'number') throw new Error('Unknown review domain');
+              reviewStore.setReviewDomain(id, input.edit, String(input.card), { ...selected, basis: 'owner' });
+              send(response, 200, { id });
+            } else send(response, 200, { ...comparison, domains });
           } else {
             const result = reviewAction(reviewStore, input);
             if (input.action === 'publish' && typeof input.id === 'string') {

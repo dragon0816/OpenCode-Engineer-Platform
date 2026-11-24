@@ -6,9 +6,10 @@ import { verifyKnowledgePath } from '../../../launcher/src/knowledge.ts';
 import { canonical, record, string, validateSnapshot, type Snapshot } from '../../../../packages/knowledge/src/snapshot.ts';
 import { checkDirectory } from '../runs/workspace.ts';
 import { defaults, type PipelineSettings } from './pipeline-settings.ts';
+import { domainList, normalizeDomain, unclassified, validDomainLabel, type Domain } from '../../../../packages/knowledge/src/bi/domains.ts';
 
 export type Workspace = { id: string; title: string; allowModel: boolean; schema: Snapshot['schema']; version: number;
-  conflicts: number; snapshot?: Snapshot; sourceFolder?: string };
+  conflicts: number; snapshot?: Snapshot; sourceFolder?: string; domains?: Domain[] };
 
 export class BiWorkspaces {
   readonly root: string;
@@ -29,6 +30,7 @@ export class BiWorkspaces {
     try {
       database.exec(`CREATE TABLE IF NOT EXISTS workspaces (id TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS stage_settings (target TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
+        CREATE TABLE IF NOT EXISTS domains (vault TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS question_sets (target TEXT NOT NULL, name TEXT NOT NULL, body TEXT NOT NULL,
           PRIMARY KEY(target, name)) STRICT;`);
     } catch (error) { database.close(); throw error; }
@@ -37,9 +39,39 @@ export class BiWorkspaces {
 
   close() { this.database?.close(); }
 
-  settings(target: string): PipelineSettings {
+  domains(vault: string): Domain[] {
+    const row = this.db().prepare('SELECT body FROM domains WHERE vault=?').get(vault);
+    return row ? JSON.parse(String(row.body)) as Domain[] : [];
+  }
+
+  setDomain(vault: string, current: () => Domain[], id: unknown, value: unknown) {
+    if (!validDomainLabel(value)) throw new Error('Invalid domain name');
+    const label = value.trim();
+    const db = this.db();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const domains = current().filter(domain => domain.id !== unclassified.id);
+      if (domains.some(domain => domain.id !== id && normalizeDomain(domain.label) === normalizeDomain(label))) {
+        throw new Error('Domain name already exists');
+      }
+      if (id === undefined) {
+        if (domains.length >= 100) throw new Error('Domain limit reached');
+        const slug = domainList(label)[0]?.id;
+        domains.push({ id: slug && !domains.some(domain => domain.id === slug) ? slug : 'domain-' + randomUUID(), label });
+      } else {
+        const match = domains.find(domain => domain.id === id);
+        if (!match) throw new Error('Unknown BI domain');
+        match.label = label;
+      }
+      db.prepare('INSERT INTO domains VALUES (?,?) ON CONFLICT(vault) DO UPDATE SET body=excluded.body')
+        .run(vault, JSON.stringify(domains));
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+  }
+
+  settings(target: string, rules?: Record<string, string>): PipelineSettings {
     const row = this.db().prepare('SELECT body FROM stage_settings WHERE target=?').get(target);
-    if (!row) return defaults;
+    if (!row) return rules ? { ...defaults, ingest: { ...defaults.ingest, labels: rules } } : defaults;
     const stored = JSON.parse(String(row.body)) as Partial<PipelineSettings>;
     return { ...defaults, ...stored, convert: { ...defaults.convert, ...stored.convert } };
   }
@@ -48,10 +80,29 @@ export class BiWorkspaces {
     const db = this.db();
     db.exec('BEGIN IMMEDIATE');
     try {
-      db.prepare(`INSERT INTO stage_settings VALUES (?,?) ON CONFLICT(target) DO UPDATE SET body=excluded.body`)
-        .run(target, JSON.stringify(settings));
+      this.writeSettings(target, settings);
       if (saveQuestions) db.prepare(`INSERT INTO question_sets VALUES (?,?,?)
         ON CONFLICT(target,name) DO UPDATE SET body=excluded.body`).run(target, settings.testing.name, JSON.stringify(settings.testing));
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+  }
+
+  private writeSettings(target: string, settings: PipelineSettings) {
+    this.db().prepare('INSERT INTO stage_settings VALUES (?,?) ON CONFLICT(target) DO UPDATE SET body=excluded.body')
+      .run(target, JSON.stringify(settings));
+  }
+
+  adopt(workspace: Workspace, schema: Workspace['schema'], sourceFolder: string | undefined, before: string, after: string,
+    settings: PipelineSettings) {
+    const db = this.db();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare('UPDATE workspaces SET body=? WHERE id=?')
+        .run(JSON.stringify({ ...workspace, schema, sourceFolder }), workspace.id);
+      if (before !== after) {
+        this.writeSettings(after, settings);
+        db.prepare('INSERT OR IGNORE INTO question_sets SELECT ?,name,body FROM question_sets WHERE target=?').run(after, before);
+      }
       db.exec('COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
   }
@@ -77,9 +128,9 @@ export class BiWorkspaces {
     return row ? JSON.parse(String(row.body)) as Workspace : undefined;
   }
 
-  create(title: string, schema: Snapshot['schema'], allowModel: boolean, snapshot?: Snapshot, conflicts = 0, sourceFolder?: string) {
-    const id = 'bi-work-' + randomUUID();
-    const item: Workspace = { id, title, schema, allowModel, version: 0, conflicts, sourceFolder,
+  create(title: string, schema: Snapshot['schema'], allowModel: boolean, snapshot?: Snapshot, conflicts = 0, sourceFolder?: string,
+    domains?: Domain[], id = 'bi-work-' + randomUUID()) {
+    const item: Workspace = { id, title, schema, allowModel, version: 0, conflicts, sourceFolder, domains,
       ...(snapshot && { snapshot: { ...snapshot, vault: { ...snapshot.vault, id, title } } }) };
     this.db().prepare('INSERT INTO workspaces VALUES (?,?)').run(id, JSON.stringify(item));
     return item;

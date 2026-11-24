@@ -12,6 +12,7 @@ import type { DocumentOcr } from '../bi/document-ocr.ts';
 import type { BiProvenance } from '../../../../packages/knowledge/src/bi/ownership.ts';
 import { documentResult } from '../bi/document-worker.ts';
 import { workingRepositoryLimit } from '../bi/working-repository.ts';
+import { HttpError } from '../http/errors.ts';
 import { proposeReview } from '../http/review.ts';
 import type { ReferencePicker } from '../runs/reference-picker.ts';
 import type { WebStore } from '../runs/web-store.ts';
@@ -257,7 +258,7 @@ export class PluginRuntime {
       this.active(grant);
       parent.throwIfAborted();
       const source = { id: randomUUID(), sha256: sha256(bytes), bytes, name: operation, confidential: false };
-      const resultLimit = operation === 'worktree' ? workingRepositoryLimit : undefined;
+      const resultLimit = operation === 'worktree' ? workingRepositoryLimit : operation === 'schema' ? 2 * 1024 * 1024 : undefined;
       const job = this.launch(grant, worker, { operation, args, source: source.id }, new Map([[source.id, source]]), parent, resultLimit, recognize);
       try {
         await job.done;
@@ -305,19 +306,33 @@ export class PluginRuntime {
       case 'bi.inboxstate': return inbox?.state(params.state) ?? null;
       case 'bi.pick': {
         requirePlugin(params.locale === 'en' || params.locale === 'zh-TW', 'runtime-input');
-        return { folder: (await picker('folder', params.locale, signal))[0] };
+        const purpose = params.purpose ?? 'bi-export';
+        requirePlugin(purpose === 'bi-export' || purpose === 'bi-schema', 'runtime-input');
+        return { folder: (await picker('folder', params.locale, signal, purpose))[0] };
       }
-      case 'bi.schemas': return extraction.importSchemas(params.folder, signal, run);
+      case 'bi.schemas': {
+        try { return await extraction.importSchemas(params.folder, signal, run); }
+        catch {
+          signal.throwIfAborted();
+          throw new HttpError(422, 'bi-document-import');
+        }
+      }
       case 'bi.create':
       case 'bi.importdraft': {
         requirePlugin(!extraction.busy(), 'runtime-busy');
         requirePlugin(typeof params.allowModel === 'boolean', 'runtime-input');
         const title = params.title === undefined ? undefined : text(params.title, 100);
-        const workspace = method === 'bi.create' ? extraction.createWorkspace(title, params.schema, params.allowModel,
-          params.folder === undefined ? undefined : text(params.folder, 2048)) :
+        const workspace = method === 'bi.create' ? await extraction.createWorkspace(title, params.schema, params.allowModel, run, signal,
+          params.folder === undefined ? undefined : text(params.folder, 2048), params.domains) :
           await extraction.importWorkspace(text(params.folder, 2048), title, params.schema, params.allowModel, signal, run);
         return { workspace, choices: extraction.choices(true) };
       }
+      case 'bi.exportschemas':
+        requirePlugin(!extraction.busy(), 'runtime-busy');
+        return extraction.selectExport(text(params.folder, 2048), text(params.schema, 64), run, signal);
+      case 'bi.useschema':
+        requirePlugin(!extraction.busy(), 'runtime-busy');
+        return extraction.useSchema(text(params.schema, 64), text(params.template, 64));
       case 'bi.workspace': {
         const offset = params.offset ?? 0;
         requirePlugin(typeof offset === 'number' && Number.isSafeInteger(offset) && offset >= 0, 'runtime-input');
@@ -331,8 +346,10 @@ export class PluginRuntime {
         return extraction.inspect(text(params.schema, 64), { edition, offset,
           query: params.query === undefined ? undefined : text(params.query, 200),
           type: params.type === undefined ? undefined : text(params.type, 192),
+          domain: params.domain === undefined ? undefined : text(params.domain, 100),
           card: params.card === undefined ? undefined : text(params.card, 192) });
       }
+      case 'bi.domain': return extraction.setDomain(text(params.schema, 64), params.id, params.label);
       case 'bi.editworkspace': return extraction.editWorkspace(text(params.vault, 192), params.version, params.card, params.title, params.fields);
       case 'bi.prepareworkspace': return extraction.prepareWorkspace(text(params.vault, 192), params.version);
       case 'bi.repository': {
@@ -350,7 +367,7 @@ export class PluginRuntime {
         const title = params.title === undefined ? undefined : text(params.title, 100);
         const ocr = parseOcr(params.ocr);
         requirePlugin(params.ocr === undefined || ocr, 'runtime-input');
-        const options = { worker: run, signal, title, mode, ocr } as const;
+        const options = { worker: run, signal, title, mode, ocr, domain: params.domain } as const;
         if (params.url !== undefined) {
           requirePlugin(params.source === undefined, 'runtime-input');
           return extraction.start({ url: text(params.url, 2048) }, params.schema, params.allowModel, options);
@@ -363,11 +380,13 @@ export class PluginRuntime {
       }
       case 'bi.status':
       case 'bi.resume':
+      case 'bi.assigndomain':
       case 'bi.submit': {
         const key = id(params.id);
         const status = extraction.status(key);
         requirePlugin(status?.vault, 'runtime-forbidden');
         if (method === 'bi.submit') return extraction.submit(key);
+        if (method === 'bi.assigndomain') return extraction.overrideDomain(key, params.candidate, params.domain);
         if (method === 'bi.resume') return extraction.resume(key, { worker: run, signal });
         return status;
       }

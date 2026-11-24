@@ -8,9 +8,16 @@ Like the AEP rule path, the mapping is explicit and a blank cell yields no value
 import re
 
 
+def _labels(field, rules):
+    rule = rules.get(field, field)
+    label = re.split(r", (?:str|int|float|bool|date|enum|list|link|linklist)(?=;|$)|; ", rule, maxsplit=1)[0]
+    aliases = re.search(r"(?:^|; )aliases: ([^;]+)", rule)
+    names = [label, *(aliases.group(1).split(", ") if aliases else []), field]
+    return [name.casefold() for name in names]
+
+
 def records(chunk, fields, labels):
     candidates = []
-    name_label = labels.get("name", "name").casefold()
     for part in chunk:
         cells = {}
         for line in part["text"].splitlines():
@@ -18,11 +25,12 @@ def records(chunk, fields, labels):
             if cell:
                 label, value = cell.groups()
                 cells.setdefault(label.strip().casefold(), (value, line.strip()))
-        if name_label not in cells:
+        name = next((cells[label][0] for label in _labels("name", labels) if label in cells), None)
+        if not name:
             continue
-        candidate = {"name": cells[name_label][0], "fields": {}}
+        candidate = {"name": name, "fields": {}}
         for field in fields:
-            found = cells.get(labels.get(field, field).casefold())
+            found = next((cells[label] for label in _labels(field, labels) if label in cells), None)
             if found:
                 value, quote = found
                 candidate["fields"][field] = {"value": value, "quote": quote, "segment": part["id"]}

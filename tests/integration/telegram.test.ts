@@ -60,7 +60,14 @@ test('paired channel settings verify a third bot, route specialist sessions and 
   const sends: { bot: number; text: string; topic: number }[] = [];
   const provider = createServer(async (req, res) => {
     let raw = '';
-    for await (const chunk of req) raw += chunk;
+    try {
+      for await (const chunk of req) raw += chunk;
+    } catch (error) {
+      if (!req.complete && req.destroyed) return;
+      throw error;
+    }
+    // Rebinding can cancel a poll after its headers arrive but before its body does.
+    if (!req.complete) return;
     const input = JSON.parse(raw);
     const [, path, method] = req.url!.split('/');
     const id = Number(path.slice(3).split(':')[0]);

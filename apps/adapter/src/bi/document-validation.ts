@@ -1,6 +1,7 @@
 // Ported from dragon0816/agentic-engineering-platform feature_plugins/bi_knowledge/python/aep_bi/cards/extract.py @ 861d0c0ca0813073f3944d4aff88818980beff2a, used with the rights holder's permission
 import { verifyCitations } from '../../../../packages/contracts/src/evidence.ts';
 import { sha256 } from '../../../../packages/knowledge/src/snapshot.ts';
+import type { DomainAssignment } from '../../../../packages/knowledge/src/bi/domains.ts';
 import type { Chunk, Segment } from './document-worker.ts';
 import type { OcrProvenance } from './document-ocr.ts';
 
@@ -10,6 +11,7 @@ export type CandidateIssue = 'missing-evidence' | 'invalid-quote' | 'unsupported
 type Finding = { code: CandidateIssue; field?: string };
 type VerifiedField = { value: string; quote: string; locator: string; segment: number; start: number; ocr?: OcrProvenance };
 export type DocumentCandidate = { id: string; name: string; state: 'pass' | 'needs-attention' | 'awaiting-review';
+  domainAssignment?: DomainAssignment;
   fields: Record<string, string>; evidence: Record<string, VerifiedField>; issues: Finding[] };
 type PartialCandidate = { name: string; fields: Map<string, VerifiedField>; failures: Map<string, CandidateIssue>;
   issues: Finding[] };
@@ -59,7 +61,7 @@ export function verifyCandidate(candidate: ReturnType<typeof modelCandidates>[nu
   return found;
 }
 
-export function consolidate(partials: PartialCandidate[], identities: string[], fields: string[]): DocumentCandidate[] {
+export function consolidate(partials: PartialCandidate[], identities: string[], fields: string[], required = fields): DocumentCandidate[] {
   const merged = new Map<string, PartialCandidate>();
   for (const [index, candidate] of partials.entries()) {
     const id = identities[index] || 'incomplete-' + index;
@@ -79,13 +81,14 @@ export function consolidate(partials: PartialCandidate[], identities: string[], 
     const issues = [...candidate.issues];
     for (const field of fields) {
       const code = candidate.failures.get(field);
-      if (!candidate.fields.has(field) || code && code !== 'missing-evidence') {
+      if (required.includes(field) && !candidate.fields.has(field) || code && code !== 'missing-evidence') {
         issues.push({ code: code ?? 'missing-evidence', field });
       }
     }
     const disputed = new Set(issues.filter(({ code }) => code === 'conflicting-value').map(({ field }) => field));
     const evidence = Object.fromEntries([...candidate.fields].filter(([field]) => !disputed.has(field)));
     return { id, name: candidate.name, evidence, issues, state: issues.length ? 'needs-attention' : 'pass',
-      fields: Object.fromEntries(fields.map(field => [field, Object.hasOwn(evidence, field) ? evidence[field].value : ''])) };
+      fields: Object.fromEntries(fields.filter(field => Object.hasOwn(evidence, field) || required.includes(field))
+        .map(field => [field, Object.hasOwn(evidence, field) ? evidence[field].value : ''])) };
   });
 }

@@ -52,7 +52,7 @@ export function stageSettings(stage: unknown, value: unknown, fields: string[], 
         throw new Error('Field rules must match the selected schema');
       }
       return { ingest: { method: oneOf(input.method, ['model', 'rules']), model: model(),
-        labels: Object.fromEntries(labels.map(([field, label]) => [field, string(label, 'label', 100).trim()])),
+        labels: Object.fromEntries(labels.map(([field, label]) => [field, string(label, 'rule', 500).trim()])),
         duplicates: oneOf(input.duplicates, ['hold', 'update']), minEvidence: integer(input.minEvidence, 1, fields.length) } };
     }
     case 'testing': {

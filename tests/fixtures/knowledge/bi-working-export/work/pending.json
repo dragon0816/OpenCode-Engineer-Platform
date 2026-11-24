@@ -1,5 +1,6 @@
 {
   "sets": {
+    "meta:home:bench": "{\"label\":\"Bench testing\",\"domain\":\"bench\"}",
     "card:gamma": {
       "type": "Measurement",
       "key": "gamma",

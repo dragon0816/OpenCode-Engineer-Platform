@@ -1,6 +1,6 @@
 import { errorText } from './api.js';
 import { biDocumentIssues } from './bi-documents.js';
-import { biInspection } from './bi-inspection.js';
+import { assignmentReason, biInspection, domainName, domainOptions } from './bi-inspection.js';
 import { gatewayModelOption } from './external-helpers.js';
 import { bindFilePicker, formatDate, getLocale, joinText, message, optionText, resolveText, setText } from './i18n.js';
 
@@ -137,6 +137,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   file.type = 'file';
   file.accept = '.pdf,.png,.jpg,.jpeg,.txt,.md,.markdown,.csv,.html,.htm';
   const url = element('input', undefined, 'url');
+  const domainHint = element('select', undefined, 'source-domain');
+  const domainHintSummary = element('small', undefined, 'source-domain-summary');
+  domainHint.addEventListener('change', drawHint);
   url.type = 'url';
   url.maxLength = 2048;
   url.value = draft.url ?? '';
@@ -154,7 +157,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   sourceStatus.setAttribute('role', 'status');
   const folderLabel = element('span', message('biBuilder.folder'), 'folder-label');
   const folder = button(draft.folder || message('biBuilder.chooseExportFolder'), 'folder', () => perform(async () => {
-    if (await pickFolder()) setText(sourceStatus, message('biBuilder.folderSelected'));
+    if (await pickFolder(sourceStatus, true)) setText(sourceStatus, message('biBuilder.folderSelected'));
   }, { status: sourceStatus, pending: message('biBuilder.openingPicker') }));
   folder.setAttribute('aria-labelledby', `${folderLabel.id} ${folder.id}`);
   folder.setAttribute('aria-haspopup', 'dialog');
@@ -176,19 +179,35 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     element('section', undefined, 'testing-panel')];
   const folderField = element('div', undefined, 'folder-field');
   folderField.append(folderLabel, folder);
+  const initialDomains = element('input', undefined, 'initial-domains');
+  initialDomains.maxLength = 2000;
   library.append(element('h3', steps[0]), element('p', message('biBuilder.sourceHint')), field(message('biBuilder.title'), title), folderField);
   const consent = element('input', undefined, 'consent');
   consent.type = 'checkbox';
   consent.checked = draft.allowModel === true;
   consent.addEventListener('change', () => { draft.allowModel = consent.checked; });
   const importSchemas = button(message('biDocument.import'), 'schemas', () => perform(async () => {
-    const source = draft.folder || await pickFolder(feedback);
-    if (!source) return;
+    const { folder: source } = await api.call('bi.pick', { locale: getLocale(), purpose: 'bi-schema' });
+    if (!source) {
+      setText(schemaStatus, message('biBuilder.pickerCancelled'));
+      return;
+    }
+    setText(schemaStatus, message('biBuilder.working'));
     const result = await api.call('bi.schemas', { folder: source });
     choose(result.choices);
     await loadSettings();
-    setText(feedback, message('biDocument.imported', { count: result.count }));
-  }));
+    setText(schemaStatus, message('biDocument.imported', { count: result.count }));
+  }, { status: schemaStatus, pending: message('biBuilder.openingPicker') }));
+  const templates = element('select', undefined, 'schema-template');
+  const schemaOrigin = element('p', undefined, 'schema-origin');
+  const schemaFields = element('p', undefined, 'schema-fields');
+  const schemaStatus = element('p', undefined, 'schema-status');
+  schemaStatus.setAttribute('role', 'status');
+  const applyTemplate = button(message('biBuilder.useSchema'), 'use-schema', () => perform(async () => {
+    await applySchemaSelection(await api.call('bi.useschema', { schema: schema.value, template: templates.value }));
+    setText(schemaStatus, message('biBuilder.schemaSaved'));
+  }, { status: schemaStatus }));
+  templates.addEventListener('change', controls);
   const importRepository = button(message('biBuilder.repository'), 'repository', () => perform(async () => {
     progress.removeAttribute('value');
     draw(await api.call('bi.repository', { vault: selectedWorkspace(), allowModel: consent.checked }));
@@ -238,6 +257,26 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   sourceActions.className = 'bi-actions';
   sourceActions.append(createWorkspace, importWorkspace);
   library.append(sourceActions, sourceStatus);
+  const domainManager = element('div', undefined, 'domain-manager');
+  const domainPicker = element('select', undefined, 'domain-picker');
+  const domainLabel = element('input', undefined, 'domain-label');
+  domainLabel.maxLength = 100;
+  const domainStatus = element('p', undefined, 'domain-status');
+  domainStatus.setAttribute('role', 'status');
+  const saveDomain = button(message('biBuilder.saveDomain'), 'save-domain', () => perform(async () => {
+    const item = selectedTarget();
+    const { domains } = await api.call('bi.domain', { schema: item.id, id: domainPicker.value || undefined, label: domainLabel.value });
+    item.domains = domains;
+    drawDomains();
+    if (!domainPicker.value) domainLabel.value = '';
+    if (activeView !== 'build') inspection.open(activeView);
+    setText(domainStatus, message('biBuilder.domainSaved'));
+  }, { status: domainStatus }));
+  domainPicker.addEventListener('change', () => {
+    domainLabel.value = selectedTarget()?.domains?.find(({ id }) => id === domainPicker.value)?.label ?? '';
+  });
+  domainManager.append(field(message('biBuilder.domain'), domainPicker),
+    field(message('biBuilder.domainName'), domainLabel), saveDomain, domainStatus);
   const progress = element('progress', undefined, 'progress');
   progress.max = 100;
   progress.value = 0;
@@ -296,8 +335,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const duplicates = select('duplicates', { hold: message('biBuilder.holdDuplicates'), update: message('biBuilder.updateDuplicates') });
   const minEvidence = integer('min-evidence', 1, 100);
   const fieldRules = element('textarea', undefined, 'field-rules');
-  fieldRules.rows = 3;
-  fieldRules.maxLength = 12_000;
+  fieldRules.rows = 5;
+  fieldRules.maxLength = 64_000;
   const benchmarkName = element('input', undefined, 'benchmark-name');
   benchmarkName.maxLength = 80;
   const savedQuestions = element('select', undefined, 'saved-questions');
@@ -386,6 +425,14 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const convertSettings = stageSettings('convert', message('biBuilder.convertSettings'), [
     field(message('biBuilder.reader'), reader), field(message('biOcr.language'), language), field(message('biOcr.mode'), ocrMode),
     element('p', message('biOcr.gateway')), saveConvert, inbox]);
+  const manageDomains = stageSettings('domains', message('biBuilder.manageDomains'), [
+    field(message('biBuilder.initialDomains'), initialDomains), domainManager]);
+  sourceActions.after(manageDomains);
+  const hintSettings = stageSettings('source-domain', message('biBuilder.sourceDomain'), [
+    field(message('biBuilder.sourceDomain'), domainHint)]);
+  const hintActions = element('div');
+  hintActions.className = 'bi-actions';
+  hintActions.append(hintSettings, domainHintSummary);
   const convertActions = element('div');
   convertActions.className = 'bi-actions';
   convertActions.append(run, importRepository, ingestRun);
@@ -397,11 +444,13 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   }
   stageHeading(areas[0], steps[1], convertSettings);
   areas[0].append(element('p', message('biBuilder.convertHint')), field(message('biDocument.file'), file),
-    field(message('biDocument.url'), url), convertActions, sourceSplit);
+    field(message('biDocument.url'), url), hintActions, convertActions, sourceSplit);
   bindFilePicker(file);
   const pickerButton = file.nextElementSibling.querySelector('button');
-  const ingestSettings = stageSettings('ingest', message('biBuilder.ingestSettings'), [importSchemas, field(message('biBuilder.method'), method),
-    field(message('biBuilder.model'), model), field(message('biBuilder.fieldRules'), fieldRules), field(message('biBuilder.duplicates'), duplicates), field(message('biBuilder.minEvidence'), minEvidence),
+  const ingestSettings = stageSettings('ingest', message('biBuilder.ingestSettings'), [schemaOrigin, schemaFields, importSchemas,
+    field(message('biBuilder.schemaTemplate'), templates), applyTemplate, schemaStatus, field(message('biBuilder.fieldRules'), fieldRules),
+    field(message('biBuilder.method'), method), field(message('biBuilder.model'), model),
+    field(message('biBuilder.duplicates'), duplicates), field(message('biBuilder.minEvidence'), minEvidence),
     element('p', message('biDocument.gateway')), saveIngest]);
   const ingestActions = element('div');
   ingestActions.className = 'bi-actions';
@@ -562,13 +611,22 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     report.dataset.stage = stageIds[activeStep];
   }
 
-  async function pickFolder(status = sourceStatus) {
+  async function pickFolder(status = sourceStatus, adopt = false) {
     const { folder: path } = await api.call('bi.pick', { locale: getLocale() });
     if (path) {
       draft.folder = folder.title = path;
       setText(folder, path);
+      if (adopt) await applySchemaSelection(await api.call('bi.exportschemas', { folder: path, schema: schema.value }));
     } else setText(status, message('biBuilder.pickerCancelled'));
     return path;
+  }
+
+  async function applySchemaSelection(result) {
+    choose(result.choices);
+    if (result.choice) schema.value = draft.schema = result.choice;
+    drawDomains();
+    drawTemplates();
+    await loadSettings();
   }
 
   function drawInbox(value) {
@@ -586,8 +644,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
 
   async function createKnowledgeBase(source) {
     setText(sourceStatus, message('biBuilder.creatingWorkspace'));
+    const domains = initialDomains.value.split(/[,，]/u).map(name => name.trim()).filter(Boolean);
     const { workspace, choices } = await api.call('bi.create', { folder: source, title: title.value.trim() || undefined,
-      schema: schema.value, allowModel: consent.checked });
+      schema: schema.value, allowModel: consent.checked, ...(domains.length && { domains }) });
     await selectWorkspace(workspace, choices);
     setText(sourceStatus, message('biBuilder.workspaceCreated', { title: workspace.title }));
   }
@@ -596,6 +655,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     choose(choices);
     schema.value = draft.schema = workspace.choice;
     title.value = draft.title = '';
+    initialDomains.value = '';
     clearDocumentSource();
     await loadSettings();
     resetRun();
@@ -605,6 +665,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   function clearDocumentSource() {
     url.value = draft.url = '';
     file.value = '';
+    domainHint.value = '';
+    domainPicker.value = domainLabel.value = '';
+    setText(domainStatus, '');
+    drawDomains();
     file.dispatchEvent(new Event('change'));
   }
 
@@ -688,7 +752,11 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     });
   }
 
-  const parseRules = value => Object.fromEntries(pairs(value));
+  const parseRules = value => Object.fromEntries(value.split('\n').filter(line => line.trim()).map(line => {
+    const match = /^\s*(\S+?)\s*(?: = |:\s+)(\S.*)$/u.exec(line);
+    if (!match) throw new Error(resolveText(message('biBuilder.fieldRuleFormat')));
+    return [match[1], match[2].trim()];
+  }));
   const parseQuestions = value => pairs(value).map(([question, answer]) => ({ question, expect: answer === '-' ? null : answer }));
 
   function applySettings(value, stage) {
@@ -703,7 +771,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       model.value = value.ingest.model;
       duplicates.value = value.ingest.duplicates;
       minEvidence.value = value.ingest.minEvidence;
-      fieldRules.value = Object.entries(value.ingest.labels).map(([key, label]) => key + ' = ' + label).join('\n');
+      const separator = selectedTarget()?.template ? ': ' : ' = ';
+      fieldRules.value = Object.entries(value.ingest.labels).map(([key, label]) => key + separator + label).join('\n');
     }
     if (!stage || stage === 'testing') {
       benchmarkName.value = value.testing.name;
@@ -723,6 +792,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     const target = schema.value;
     const { settings, names } = await api.call('bi.questions', { schema: target });
     if (!signal.aborted && schema.value === target) {
+      drawTemplates();
       applySettings(settings);
       drawQuestionSets(names);
       controls();
@@ -734,6 +804,40 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     schema.replaceChildren(...items.map(item => optionText(item.builtin && !item.vault.startsWith('bi-build-') ?
       message('biDocument.builtin') : item.title, item.id)));
     if (items.some(({ id }) => id === previous)) schema.value = previous;
+    drawDomains();
+    drawTemplates();
+  }
+
+  function drawHint() {
+    const hint = selectedTarget()?.domains?.find(item => item.id === domainHint.value);
+    setText(domainHintSummary, hint ? domainName(hint) : message('biBuilder.autoDomain'));
+  }
+
+  function drawDomains() {
+    const item = selectedTarget();
+    const domains = item?.domains ?? [];
+    const hint = domainHint.value;
+    const edit = domainPicker.value;
+    domainHint.replaceChildren(optionText(message('biBuilder.autoDomain'), ''), ...domainOptions(domains));
+    domainHint.value = domains.some(({ id }) => id === hint) ? hint : '';
+    const editable = domains.filter(({ id }) => id !== 'unclassified');
+    domainPicker.replaceChildren(optionText(message('biBuilder.newDomain'), ''), ...domainOptions(editable));
+    domainPicker.value = editable.some(({ id }) => id === edit) ? edit : '';
+    domainManager.hidden = !item || item.vault.startsWith('bi-document-');
+    drawHint();
+  }
+
+  function drawTemplates() {
+    const item = selectedTarget();
+    const current = templates.value;
+    const available = choices.filter(choice => choice.vault.startsWith('bi-document-') && choice.template);
+    templates.replaceChildren(optionText(message('biBuilder.chooseSchemaTemplate'), ''), ...available.map(({ id, template }) =>
+      optionText(joinText([template.label, template.file, template.version]), id)));
+    templates.value = available.some(({ id }) => id === current) ? current : '';
+    const template = item?.template;
+    setText(schemaOrigin, template ? message('biBuilder.adoptedSchema', template) : message('biBuilder.noExportSchema'));
+    setText(schemaFields, template ? message('biBuilder.schemaFields', { fields: item.fields.join(', ') }) : '');
+    templates.parentElement.hidden = applyTemplate.hidden = !available.length;
   }
 
   function controls() {
@@ -743,6 +847,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     for (const action of [folder, pickerButton, importSchemas, importRepository, ingestRun, testingRun]) action.disabled = busy;
     for (const save of [saveConvert, saveIngest, saveTesting, run, auto]) save.disabled = busy || !schema.value || !settings;
     for (const action of [createWorkspace, importWorkspace, browseWorkspace, prepareWorkspace]) action.disabled = busy || !schema.value || !settings;
+    saveDomain.disabled = busy || domainManager.hidden;
+    hintSettings.disabled = manageDomains.disabled = busy || !schema.value;
+    applyTemplate.disabled = busy || !templates.value;
     clearFolder.disabled = busy;
     clearFolder.hidden = !draft.folder;
     importRepository.hidden = !selectedTarget()?.hasExport;
@@ -866,11 +973,13 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     ])));
     pageReport.replaceChildren(pages);
     pageReport.hidden = !pages.children.length;
-    sourcePreview.replaceChildren(element('h4', sourceName(selected)), pageReport);
+    sourcePreview.replaceChildren(element('h4', sourceName(selected)),
+      element('p', joinText([message('biBuilder.sourceDomain'), selected.source.domainHint ? domainName(selected.source.domainHint) :
+        message('biBuilder.autoDomain')])), pageReport);
     const excerpts = selected.conversion?.preview ?? [];
-    for (const { locator, text } of excerpts) {
+    for (const { locator, text, title } of excerpts) {
       const excerpt = element('details');
-      excerpt.append(element('summary', locator), element('p', text));
+      excerpt.append(element('summary', title || locator), element('p', text));
       sourcePreview.append(excerpt);
     }
     if (selected.conversion?.segments > excerpts.length) sourcePreview.append(element('p',
@@ -906,7 +1015,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       const row = element('li');
       const label = item.name || message('biDocument.unnamed');
       const state = item.state === 'needs-attention' ? message('biBuilder.stageAttention') : message('biBuilder.candidateReady');
-      const pick = button(joinText([label, state]), undefined, () => {
+      const pick = button(joinText([label, state, item.domainAssignment ? domainName(item.domainAssignment) : message('biBuilder.unclassified')]), undefined, () => {
         candidateIndex = index;
         drawCandidates();
         candidateList.querySelector('[aria-pressed="true"]')?.focus();
@@ -915,7 +1024,34 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       row.append(pick);
       return row;
     }));
-    candidateEvidence.replaceChildren(element('h4', message('biBuilder.candidateEvidence')), candidateFindings(selected));
+    const assignment = selected.domainAssignment;
+    candidateEvidence.replaceChildren(element('h4', message('biBuilder.candidateEvidence')),
+      element('p', joinText([message('biBuilder.domain'), assignment ? domainName(assignment) : message('biBuilder.unclassified')])),
+      element('p', assignmentReason(assignment), 'domain-reason'), candidateFindings(selected));
+    if (['ingested', 'validated'].includes(current.state) && selected.state === 'pass' && !current.scheduled) {
+      const edit = button(message('biBuilder.changeDomain'), 'candidate-domain-edit', event => {
+        const preview = openPanel('bi-candidate-domain', message('biBuilder.changeDomain'), event.currentTarget);
+        const run = current.id;
+        const domain = element('select', undefined, 'candidate-domain');
+        domain.append(...domainOptions(selectedTarget()?.domains));
+        domain.value = assignment?.id ?? 'unclassified';
+        const reason = element('p', assignmentReason(assignment));
+        const status = element('p');
+        status.setAttribute('role', 'status');
+        const apply = button(message('biBuilder.saveDomain'), 'candidate-domain-save', () => perform(async () => {
+          if (current?.id !== run || preview.signal.aborted) return;
+          const updated = await api.call('bi.assigndomain', { id: run, candidate: selected.id, domain: domain.value });
+          draw(updated, false);
+          setText(reason, assignmentReason(updated.candidates.find(item => item.id === selected.id)?.domainAssignment));
+          setText(status, message('biBuilder.domainSaved'));
+        }, { status }));
+        const group = element('div');
+        group.className = 'bi-settings';
+        group.append(element('h3', selected.name), field(message('biBuilder.domain'), domain), reason, apply, status, candidateFindings(selected));
+        preview.body.replaceChildren(group);
+      });
+      candidateEvidence.insertBefore(edit, candidateEvidence.lastElementChild);
+    }
   }
 
   function drawPanel() {
@@ -929,9 +1065,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
         `${formatDate(new Date(at))()} · ${resolveText(states[state] ?? state)}`));
       panel.body.append(element('h3', message('jobs.run-history')), log);
     }
-    for (const { locator, text, ocr } of current.conversion?.preview ?? []) {
+    for (const { locator, text, ocr, title } of current.conversion?.preview ?? []) {
       const excerpt = element('details');
-      excerpt.append(element('summary', joinText([locator, ocr && message('biOcr.evidence', { engine: ocr.engine })])), element('p', text));
+      excerpt.append(element('summary', joinText([title || locator, ocr && message('biOcr.evidence', { engine: ocr.engine })])), element('p', text));
       panel.body.append(excerpt);
     }
     panel.body.append(...benchmarkRows(current.benchmark));
@@ -1035,6 +1171,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     progress.removeAttribute('value');
     const source = selected ? (await api.source(selected)).id : undefined;
     const params = { schema: schema.value, mode, allowModel: consent.checked,
+      domain: domainHint.value || undefined,
       title: selectedWorkspace() ? undefined : title.value.trim() || undefined,
       ...(source ? { source } : { url: link }) };
     await watch(await api.call('bi.start', params));
