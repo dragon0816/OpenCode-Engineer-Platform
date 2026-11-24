@@ -90,15 +90,24 @@ def call(method, **params):
     return reply["result"]
 
 
+def runtime_path():
+    path = str(Path(__file__).parent)
+    if os.name == "nt" and not path.startswith("\\\\?\\"):
+        # FileFinder and native dependency loaders can encounter paths past MAX_PATH.
+        path = "\\\\?\\UNC\\" + path[2:] if path.startswith("\\\\") else "\\\\?\\" + path
+    return Path(path)
+
+
 def main():
     init = receive()
     probe(init["port"], init["sentinel"])
     send({"ready": True})
     start = receive()
-    package = Path(__file__).parent / "package"
+    runtime = runtime_path()
+    package = runtime / "package"
     entry = package / start["entry"]
     # Use the isolated standard library first. Packages never shadow bootstrap imports.
-    sys.path.extend((str(Path(__file__).parent / "dependencies"), str(package / "vendor"), str(package), str(entry.parent)))
+    sys.path.extend((str(runtime / "dependencies"), str(package / "vendor"), str(package), str(entry.parent)))
     api = ModuleType("oep_plugin")
     api.call = call
     api.BrokerError = BrokerError
