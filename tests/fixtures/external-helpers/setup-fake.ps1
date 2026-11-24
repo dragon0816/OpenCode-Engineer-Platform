@@ -84,3 +84,39 @@ foreach ($invalid in @(
     Assert-That ($rejected -and $probe.writes -eq 1) 'An invalid identity, readable private folder, or unwritable copy passed verification.'
 }
 Write-Output 'Synthetic setup, repair, removal and verification passed.'
+
+Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+function New-SyntheticCursorArchive([string[]]$Paths) {
+    $stream = [IO.MemoryStream]::new()
+    $zip = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Create, $true)
+    try {
+        foreach ($path in $Paths) {
+            $entry = $zip.CreateEntry($path).Open()
+            try { $entry.WriteByte(42) } finally { $entry.Dispose() }
+        }
+    } finally { $zip.Dispose() }
+    $stream.Position = 0
+    $stream
+}
+
+$scratch = Join-Path $env:OEP_DATA_DIR ('cursor-package-' + [Guid]::NewGuid().ToString('N'))
+try {
+    $null = [IO.Directory]::CreateDirectory($scratch)
+    $extract = Join-Path $scratch 'extract'
+    $package = New-SyntheticCursorArchive @('dist-package/node.exe', 'dist-package/index.js', 'dist-package/node_modules/mod/data')
+    try { Expand-CursorPackage $package $extract } finally { $package.Dispose() }
+    Assert-That ([IO.File]::Exists((Join-Path $extract 'node.exe')) -and
+        [IO.File]::Exists((Join-Path $extract 'node_modules/mod/data'))) 'The package layout was not preserved.'
+    foreach ($path in @('dist-package/../escaped', 'dist-package/index.js:stream', 'dist-package/CON.txt', 'elsewhere/file')) {
+        $package = New-SyntheticCursorArchive @($path)
+        $rejected = $false
+        try { Expand-CursorPackage $package $extract } catch { $rejected = $true } finally { $package.Dispose() }
+        Assert-That $rejected "Unsafe package path accepted: $path"
+    }
+    Assert-That (![IO.File]::Exists((Join-Path $scratch 'escaped'))) 'Archive escaped its destination.'
+    Assert-That (Test-CursorVersion '2026.11.22-e9042b2') 'Cursor build pin was rejected.'
+    Assert-That (!(Test-CursorVersion '2026.11.22')) 'Cursor version without a build identifier was accepted.'
+} finally {
+    if ([IO.Directory]::Exists($scratch)) { Remove-HelperTree (Get-HelperDirectory $scratch) }
+}
+Write-Output 'Synthetic Cursor package verification passed.'

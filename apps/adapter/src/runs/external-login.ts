@@ -1,7 +1,7 @@
 import { DelegationError } from './delegation-ledger.ts';
 import type { Provider } from './external-ledger.ts';
 
-export type LoginPrompt = { url?: string; deviceCode?: string; pasteCode?: true };
+export type LoginPrompt = { url?: string; deviceCode?: string; matchingCode?: string; pasteCode?: true };
 export type LoginRelay = { publish(prompt: LoginPrompt): void; bind(write: (code: string) => void): void };
 
 export function isBrowserCode(value: unknown): value is string {
@@ -17,6 +17,16 @@ const oauthParameters = new Set([
 function authorizationUrl(provider: Provider, value: string) {
   const url = URL.parse(value);
   if (!url || url.protocol !== 'https:' || url.username || url.password || url.port || url.hash) return;
+  if (provider === 'cursor_agent') {
+    const params = url.searchParams;
+    if (url.origin !== 'https://cursor.com' || url.pathname !== '/loginDeepControl' ||
+        !/^[a-z\d_-]{43}$/i.test(params.get('challenge') ?? '') ||
+        !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/.test(params.get('uuid') ?? '') ||
+        params.get('mode') !== 'login' || params.get('redirectTarget') !== 'cli' ||
+        [...params].some(([name, value]) => params.getAll(name).length !== 1 ||
+          !['challenge', 'uuid', 'mode', 'redirectTarget'].includes(name) && !(name === 'supportsSelectedTeamLogin' && value === 'true'))) return;
+    return url.href;
+  }
   if (provider === 'codex_cli' && url.origin === 'https://auth.openai.com' && url.pathname === '/codex/device') {
     return url.search ? undefined : url.href;
   }
@@ -53,6 +63,14 @@ export function loginOutput(provider: Provider, publish: LoginRelay['publish']) 
     if (url) {
       prompt = url === prompt.url ? prompt : { url, ...(prompt.pasteCode && { pasteCode: true }) };
       publish(prompt);
+    }
+    if (provider === 'cursor_agent' && prompt.url) {
+      const code = /^Matching code: (\d{3}) ?(\d{3})$/.exec(line);
+      if (code) {
+        prompt = { ...prompt, matchingCode: code[1] + ' ' + code[2] };
+        publish(prompt);
+      }
+      return;
     }
     if (provider !== 'codex_cli' || !prompt.url?.endsWith('/codex/device')) return;
     if (deviceCodeNext && !line) return;

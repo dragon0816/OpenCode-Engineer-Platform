@@ -65,22 +65,26 @@ export async function chromium(profile: string) {
       for (const request of pending.values()) request.reject(new Error('Chromium debugger closed'));
       pending.clear();
     });
-    async function command<T>(method: string, params: object = {}) {
+    async function command<T>(method: string, params: object = {}, deadline?: AbortSignal) {
+      deadline?.throwIfAborted();
       const id = ++sequence;
       const result = Promise.withResolvers<unknown>();
       pending.set(id, result);
-      const timeout = setTimeout(() => {
-        pending.delete(id);
-        result.reject(new Error(`Chromium command timed out: ${method}`));
-      }, 10_000);
+      const abort = () => result.reject(deadline?.reason ?? new Error(`Chromium command timed out: ${method}`));
+      const timeout = deadline ? undefined : setTimeout(abort, 10_000);
+      deadline?.addEventListener('abort', abort, { once: true });
       try {
         socket.send(JSON.stringify({ id, method, params }));
         return await result.promise as T;
-      } finally { clearTimeout(timeout); }
+      } finally {
+        pending.delete(id);
+        clearTimeout(timeout);
+        deadline?.removeEventListener('abort', abort);
+      }
     }
-    async function evaluate<T>(expression: string) {
+    async function evaluate<T>(expression: string, deadline?: AbortSignal) {
       const { result, exceptionDetails } = await command<{ result: { value: T }; exceptionDetails?: unknown }>(
-        'Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+        'Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, deadline);
       if (exceptionDetails) throw new Error('Browser evaluation failed');
       return result.value;
     }
@@ -91,9 +95,9 @@ export async function chromium(profile: string) {
       catch { /* The browser may close the socket before acknowledging. */ }
       finally { await close(); }
     },
-      ready: (expression: string, timeout = 12_000) => until(async () => {
+      ready: (expression: string, timeout = 12_000) => until(async (deadline) => {
         // A reload or navigation can destroy the execution context mid-evaluation; treat that as "not ready yet".
-        try { return await evaluate<boolean>(expression) || undefined; }
+        try { return await evaluate<boolean>(expression, deadline) || undefined; }
         catch (error) {
           if (error instanceof Error && ['Chromium command failed', 'Browser evaluation failed'].includes(error.message)) return undefined;
           throw error;

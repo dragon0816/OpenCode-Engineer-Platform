@@ -45,7 +45,7 @@ export type RunRecord = {
   modelCalls?: ModelCall[];
   delegationSummary?: string;
   external?: {
-    provider: 'codex_cli' | 'claude_code'; text: string; digest: string; includesSources: boolean;
+    provider: 'codex_cli' | 'claude_code' | 'cursor_agent'; text: string; digest: string; includesSources: boolean;
     reply?: string; copyDirectory?: string; manifestSha256?: string; files?: { index: number; name: string; deleted: boolean }[];
     issue?: { code: string; item?: string };
   };

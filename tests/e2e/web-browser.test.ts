@@ -24,11 +24,11 @@ import { chromium } from './chromium.ts';
 import { verifyGatewayModelsInBrowser } from './gateway-models-browser.ts';
 import { assertNativeDialogTextInThemes, assertUiTextInThemes } from './forbidden-shell-text.ts';
 import { assertContrastInThemes } from './gui-contrast.ts';
-import { assertWorkbenchFits, selectLocale } from './gui-locales.ts';
+import { assertWorkbenchFits, inLocales, selectLocale } from './gui-locales.ts';
 import { mappingChecks } from './gui-mapping.ts';
 import { completion, toolCall } from './synthetic-completion.ts';
 import type { WireRequest } from './synthetic-completion.ts';
-import { webAPI } from './web-api.ts';
+import { waitForFixtureBroker, webAPI } from './web-api.ts';
 import { delegateTool, writeFileTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { memoryHelper } from '../fixtures/external-helpers/memory-cli.ts';
 import { subscriptionHelper } from '../fixtures/external-helpers/subscription.ts';
@@ -195,11 +195,9 @@ const synthetic: typeof fetch = async (target, init) => {
   }
   if (user.includes('SYNTHETIC_SLOW_TURN')) {
     slowStarted = true;
-    await new Promise<void>((resolve) => {
-      const signal = init?.signal;
-      const timeout = setTimeout(resolve, 12_000);
-      signal?.addEventListener('abort', () => { clearTimeout(timeout); resolve(); }, { once: true });
-    });
+    const signal = init?.signal;
+    assert.ok(signal);
+    if (!signal.aborted) await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
     return completion(model, [{ role: 'assistant', content: '合成慢速回覆' }], 'stop');
   }
   const item = cases.find((item) => user.includes(item.prompt));
@@ -225,6 +223,7 @@ console.log(JSON.stringify({ browser: real ? 'real' : 'synthetic', audit }));
 const runtime = await startRuntime(audit, real ? undefined : {
   url: syntheticURL, key: syntheticKey, alias: aliases[0], aliases, fetch: synthetic, isolatedJob: true,
 }, profile);
+const fixtureBrokerReady = (sessionId: string) => waitForFixtureBroker(runtime.client, join(root, 'model-work', sessionId));
 try {
   const stopping = Promise.withResolvers<void>();
   const syntheticBotToken = '83:' + randomUUID();
@@ -282,15 +281,16 @@ try {
         await page.command('Page.reload');
         await page.ready(`window.__beforeReload !== true && document.querySelector('#connection').textContent === ${JSON.stringify(connection)}`);
       };
-      const click = async (selector: string) => {
-        const point = await page.evaluate<{ x: number; y: number }>(`(() => {
-          const element = document.querySelector(${JSON.stringify(selector)});
-          element.scrollIntoView({ block: 'nearest' });
-          const { left, top, width, height } = element.getBoundingClientRect();
-          return { x: left + width / 2, y: top + height / 2 };
-        })()`);
+      const mousePoint = (selector: string) => page.evaluate<{ x: number; y: number }>(`(() => {
+        const element = document.querySelector(${JSON.stringify(selector)});
+        element.scrollIntoView({ block: 'nearest' });
+        const { left, top, width, height } = element.getBoundingClientRect();
+        return { x: left + width / 2, y: top + height / 2 };
+      })()`);
+      const click = async (selector: string, clickCount = 1) => {
+        const point = await mousePoint(selector);
         for (const type of ['mousePressed', 'mouseReleased']) {
-          await page.command('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
+          await page.command('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount });
         }
       };
       const selectSetting = (section: string) => page.evaluate(`(() => {
@@ -403,6 +403,90 @@ try {
           assert.ok(reached.has('open-knowledge') && reached.has('open-review'));
         }
         await verifyCapabilityWorkbench(page, root);
+        const splitter = '#panel-splitter';
+        const setViewport = async (width: number, height: number) => {
+          await page.command('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+          await page.ready(`innerWidth === ${width}`);
+        };
+        const panelWidth = () => page.evaluate<number>("document.querySelector('#chat-files').getBoundingClientRect().width");
+        const splitterLimit = (end: 'min' | 'max') => page.evaluate<number>(
+          `Number(document.querySelector('${splitter}').getAttribute('aria-value${end}'))`);
+        const assertPanelWidth = async (width: number) => {
+          assert.equal(await panelWidth(), width);
+          assert.equal(await page.evaluate<number>(`Number(document.querySelector('${splitter}').getAttribute('aria-valuenow'))`), width);
+        };
+        const dragSplitter = async (endX: (startX: number) => number, width: number) => {
+          const point = await mousePoint(splitter);
+          const end = { ...point, x: endX(point.x) };
+          assert.equal(await page.evaluate(`document.elementFromPoint(${point.x}, ${point.y})?.id`), 'panel-splitter');
+          await page.command('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', buttons: 1, clickCount: 1 });
+          await page.command('Input.dispatchMouseEvent', { type: 'mouseMoved', ...end, buttons: 1 });
+          await page.ready(`Number(document.querySelector('${splitter}').getAttribute('aria-valuenow')) === ${width}`);
+          await assertPanelWidth(width);
+          await page.command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...end, button: 'left', clickCount: 1 });
+        };
+        await setViewport(1440, 900);
+        assert.equal(await page.evaluate(`document.querySelector('${splitter}').checkVisibility()`), false);
+        await openPanel('toggle-files');
+        await page.ready(`document.querySelector('${splitter}').checkVisibility()`);
+        assert.deepEqual(await page.evaluate(`(() => {
+          const splitter = document.querySelector('${splitter}');
+          return [splitter.getAttribute('role'), splitter.getAttribute('aria-orientation'),
+            splitter.getAttribute('aria-label'), splitter.tabIndex, getComputedStyle(splitter).cursor];
+        })()`), ['separator', 'vertical', '調整附加資料寬度', 0, 'col-resize']);
+        const defaultWidth = await panelWidth();
+        const minimumWidth = await splitterLimit('min');
+        const maximumWidth = await splitterLimit('max');
+        await dragSplitter((x) => x - 96, defaultWidth + 96);
+        await dragSplitter(() => 1, maximumWidth);
+        await dragSplitter(() => 1439, minimumWidth);
+        assert.equal(await page.evaluate('document.activeElement.id'), 'panel-splitter');
+        await key('ArrowLeft', 'ArrowLeft', 37);
+        const steppedWidth = await panelWidth();
+        assert.ok(steppedWidth > minimumWidth);
+        await assertPanelWidth(steppedWidth);
+        await key('ArrowRight', 'ArrowRight', 39);
+        await assertPanelWidth(minimumWidth);
+        await key('End', 'End', 35);
+        await assertPanelWidth(maximumWidth);
+        await key('Home', 'Home', 36);
+        await assertPanelWidth(minimumWidth);
+        await key('End', 'End', 35);
+        await setViewport(901, 900);
+        await page.ready(`Number(document.querySelector('${splitter}').getAttribute('aria-valuemax')) < ${maximumWidth}`);
+        await assertPanelWidth(await splitterLimit('max'));
+        assert.ok(await page.evaluate<number>("document.querySelector('#work-area').getBoundingClientRect().width") >= 360);
+        await assertWorkbenchFits(page, '901px clamped side panel');
+        await setViewport(1440, 900);
+        await page.ready(`Number(document.querySelector('${splitter}').getAttribute('aria-valuemax')) === ${maximumWidth}`);
+        await assertPanelWidth(maximumWidth);
+        await click(splitter);
+        await click(splitter, 2);
+        await assertPanelWidth(defaultWidth);
+        const savedPanelWidth = defaultWidth + 96;
+        await dragSplitter((x) => x - 96, savedPanelWidth);
+        for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+          await setViewport(width, height);
+          await page.ready(`document.querySelector('${splitter}').hidden === ${width <= 900}`);
+          assert.equal(await page.evaluate(`document.querySelector('${splitter}').checkVisibility()`), width > 900);
+          if (width > 900) await assertPanelWidth(savedPanelWidth);
+          await assertWorkbenchFits(page, `${width}px with side panel open`);
+        }
+        await escape();
+        await reload();
+        await openPanel('toggle-files');
+        await page.ready(`document.querySelector('${splitter}').checkVisibility()`);
+        await assertPanelWidth(savedPanelWidth);
+        await inLocales(page, async (locale) => {
+          assert.equal(await page.evaluate(`document.querySelector('${splitter}').getAttribute('aria-label')`),
+            locale === 'en' ? 'Resize side panel' : '調整附加資料寬度');
+        });
+        await click(splitter);
+        await click(splitter, 2);
+        await assertPanelWidth(defaultWidth);
+        await escape();
+        await page.command('Emulation.clearDeviceMetricsOverride');
+        console.log('Verified side panel resizing, viewport limits, keyboard controls and reload persistence.');
         const audit = async (selector: string, scope = 'body') => {
           await page.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
           await assertUiTextInThemes(page, scope);
@@ -496,6 +580,7 @@ try {
         let toolEvents = false;
         let artifact: { path: string; sha256: string } | undefined;
         let failure: string | undefined;
+        let stage = 'create session';
         try {
           const previous = await page.evaluate<string>("document.querySelector('[aria-current=true]')?.dataset.session");
           await page.evaluate(`document.querySelector('#agent').value = ${JSON.stringify(item.agent)};
@@ -503,6 +588,9 @@ try {
           await page.ready(`document.querySelector('[aria-current=true]')?.dataset.session !== ${JSON.stringify(previous)} &&
             !document.querySelector('#pick').disabled`);
           sessionID = await page.evaluate<string>("document.querySelector('[aria-current=true]')?.dataset.session");
+          stage = 'prepare tools';
+          if (!real && item.agent === 'workbook') await fixtureBrokerReady(sessionID);
+          stage = 'upload fixture';
           if (item.name === 'marker.pdf') {
             const source = readFileSync(asset(item.name)).toString('base64');
             await page.evaluate(`(() => {
@@ -519,16 +607,19 @@ try {
           await page.ready(`document.querySelector('#attachments').textContent.includes(${JSON.stringify(item.name)}) &&
             document.querySelector('#attachments input')?.checked`);
           if (item.agent === 'workbook') assert.match(await page.evaluate<string>("document.querySelector('#attachments').textContent"), /CSV/);
+          stage = 'submit and complete turn';
           await page.evaluate(`document.querySelector('#prompt').value = ${JSON.stringify(item.prompt)};
             document.querySelector('#workbook').checked = ${item.agent === 'workbook'};
             document.querySelector('#send').click()`);
           await page.ready("['已完成','這次處理未完成'].includes(document.querySelector('#progress').textContent)", 130_000);
           const progress = await page.evaluate<string>("document.querySelector('#progress').textContent");
           if (progress !== '已完成') throw new Error(await page.evaluate<string>("document.querySelector('#error').textContent"));
+          stage = 'verify reply';
           matched = await page.evaluate<boolean>(`[...document.querySelectorAll('.message.assistant')].some(
             (item) => item.textContent.includes(${JSON.stringify(item.expected)}))`);
           assert.ok(matched, 'Expected fixture value missing from the browser reply');
           if (item.agent === 'workbook') {
+            stage = 'verify and download workbook';
             toolEvents = await page.evaluate<boolean>("document.querySelector('#activity').textContent.includes('工具完成')");
             assert.ok(toolEvents, 'Tool completion did not reach the browser');
             const manifest = await page.evaluate<{ bytes: number; sha256: string }>(`(async () => {
@@ -546,7 +637,7 @@ try {
           }
           passed++;
         } catch (error) {
-          failure = error instanceof Error ? error.message.split('\n')[0] : 'Unknown failure';
+          failure = stage + ' — ' + (error instanceof Error ? error.message.split('\n')[0] : 'Unknown failure');
         } finally {
           const record = { alias: runtime.alias, case: item.name, sessionID, matched, toolEvents, artifact, failure,
             elapsedMs: Date.now() - started, fixtureSha256: sha256(readFileSync(asset(item.name))) };
@@ -557,10 +648,10 @@ try {
         }
       }
       if (!real) {
-        await page.ready("document.querySelector('.tool-card[data-status=done]')");
+        await page.ready("document.querySelector('.tool-card[data-status=done]') && !document.querySelector('#send').disabled");
         await page.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 420, deviceScaleFactor: 1, mobile: false });
         await page.ready('innerWidth === 390 && innerHeight === 420');
-        await page.evaluate("document.querySelector('#prompt').focus()");
+        await page.evaluate("document.querySelector('#prompt').focus(); new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
         assert.equal(await page.evaluate(`['#prompt', '#send'].every(selector => {
           const control = document.querySelector(selector);
           const { top, bottom, left, right } = control.getBoundingClientRect();
@@ -895,17 +986,25 @@ try {
           document.querySelector('#session-alias').dispatchEvent(new Event('change'));
         `);
         await page.ready("document.querySelector('#session-model-status').textContent === '模型已切換' && document.querySelector('#model-settings-status').textContent === '已儲存'");
-        await page.evaluate(`
-          document.querySelector('#limit-toolCalls').value = '0';
-          document.querySelector('#limit-timeoutSeconds').value = '5';
-          document.querySelector('#limits-settings').requestSubmit();
-        `);
-        await page.ready("document.querySelector('#limits-status').textContent === '已儲存'");
-        await reload();
-        await page.ready(`document.querySelector('#session-alias').value === ${JSON.stringify(gatewayAliases[1])} &&
-          document.querySelector('#default-alias').value === ${JSON.stringify(gatewayAliases[1])} &&
-          document.querySelector('#limit-toolCalls')?.value === '0' && document.querySelector('#limit-timeoutSeconds')?.value === '5'`);
-        for (const [prompt, status] of [['SYNTHETIC_TOOL_LIMIT', '工具呼叫次數上限'], ['SYNTHETIC_SLOW_TURN', '回合時限']]) {
+        const saveLimits = async (toolCalls: string, timeoutSeconds: string) => {
+          await page.evaluate(`
+            document.querySelector('#limit-toolCalls').value = ${JSON.stringify(toolCalls)};
+            document.querySelector('#limit-timeoutSeconds').value = ${JSON.stringify(timeoutSeconds)};
+            document.querySelector('#limits-settings').requestSubmit();
+          `);
+          await page.ready("document.querySelector('#limits-status').textContent === '已儲存'");
+        };
+        // Exercise each limit with the other at its default, so the cancellation reason is deterministic.
+        for (const [prompt, status, toolCalls, timeoutSeconds] of [
+          ['SYNTHETIC_TOOL_LIMIT', '工具呼叫次數上限', '0', '105'],
+          ['SYNTHETIC_SLOW_TURN', '回合時限', '24', '5'],
+        ]) {
+          await saveLimits(toolCalls, timeoutSeconds);
+          await reload();
+          await page.ready(`document.querySelector('#session-alias').value === ${JSON.stringify(gatewayAliases[1])} &&
+            document.querySelector('#default-alias').value === ${JSON.stringify(gatewayAliases[1])} &&
+            document.querySelector('#limit-toolCalls')?.value === ${JSON.stringify(toolCalls)} &&
+            document.querySelector('#limit-timeoutSeconds')?.value === ${JSON.stringify(timeoutSeconds)}`);
           await page.ready("!document.querySelector('#send').disabled");
           await page.evaluate(`
             document.querySelector('#prompt').value = ${JSON.stringify(prompt)};
@@ -915,12 +1014,7 @@ try {
           assert.match(await page.evaluate<string>("document.querySelector('#error').textContent"), /在設定調整.*後重送/);
         }
         slowStarted = false;
-        await page.evaluate(`
-          document.querySelector('#limit-toolCalls').value = '24';
-          document.querySelector('#limit-timeoutSeconds').value = '105';
-          document.querySelector('#limits-settings').requestSubmit();
-        `);
-        await page.ready("document.querySelector('#limits-status').textContent === '已儲存'");
+        await saveLimits('24', '105');
         await page.command('Input.dispatchKeyEvent', { type: 'keyDown', key: ',', code: 'Comma', modifiers: 2, windowsVirtualKeyCode: 188 });
         await page.command('Input.dispatchKeyEvent', { type: 'keyUp', key: ',', code: 'Comma', modifiers: 2, windowsVirtualKeyCode: 188 });
         await page.ready("document.activeElement.id === 'settings-title'");
@@ -1141,7 +1235,7 @@ try {
         })()`);
         await until(async () => slowStarted || undefined, 8_000);
         await page.ready("!document.querySelector('#cancel-turn').hidden && document.querySelector('#send').hidden");
-        await page.ready("/已等候 [1-9] 秒/.test(document.querySelector('#progress').textContent)");
+        await page.ready(String.raw`/已等候 [1-9]\d* 秒/.test(document.querySelector('#progress').textContent)`);
         await captureLayouts(true);
         await page.evaluate("document.querySelector('#cancel-turn').click(); document.querySelector('#cancel-turn').click()");
         await page.ready("document.querySelector('#progress').textContent === '已停止這次處理' && !document.querySelector('#send').disabled");
@@ -1700,7 +1794,7 @@ try {
             db.exec('DELETE FROM delegation_budget_choice; UPDATE delegation_budget_settings SET queue_ms=720123');
           } });
         await verifyDelegationWorkbench({ page, api: await webAPI(web.pairURL()), targets: delegationTargets,
-          fileId: (id) => { biAttachment = id; }, click, key, reload, captures: process.env.OEP_CAPTURE_SLICE6 === '1' });
+          fileId: (id) => { biAttachment = id; }, click, key, reload, brokerReady: fixtureBrokerReady, captures: process.env.OEP_CAPTURE_SLICE6 === '1' });
         await verifyExternalHelpersInBrowser({ page, api: await webAPI(web.pairURL()), key, reload, selectSetting,
           signOut: () => { helperSignedIn = false; }, referencePicker: Boolean(referenceFixtures),
           startSubscriptionTests: () => { subscriptionLogin = true; return subscription!; } });

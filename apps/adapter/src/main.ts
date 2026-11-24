@@ -78,6 +78,8 @@ const assets = new Map([
   ['/local-paths.js', ['src/local-paths.js', 'text/javascript; charset=utf-8']],
   ['/plugins.js', ['src/plugins.js', 'text/javascript; charset=utf-8']],
   ['/capabilities.js', ['src/capabilities.js', 'text/javascript; charset=utf-8']],
+  ['/capability-cards.js', ['src/capability-cards.js', 'text/javascript; charset=utf-8']],
+  ['/skill-details.js', ['src/skill-details.js', 'text/javascript; charset=utf-8']],
   ['/workflow-form.js', ['src/workflow-form.js', 'text/javascript; charset=utf-8']],
   ['/share-platform.js', ['src/share-platform.js', 'text/javascript; charset=utf-8']],
   ['/agents.js', ['src/agents.js', 'text/javascript; charset=utf-8']],
@@ -94,6 +96,7 @@ const assets = new Map([
   ['/knowledge.js', ['src/knowledge.js', 'text/javascript; charset=utf-8']],
   ['/bi-documents.js', ['src/bi-documents.js', 'text/javascript; charset=utf-8']],
   ['/bi-builder.js', ['src/bi-builder.js', 'text/javascript; charset=utf-8']],
+  ['/bi-inspection.js', ['src/bi-inspection.js', 'text/javascript; charset=utf-8']],
   ['/jobs.js', ['src/jobs.js', 'text/javascript; charset=utf-8']],
   ['/i18n.js', ['src/i18n.js', 'text/javascript; charset=utf-8']],
   ['/i18n/en.js', ['src/i18n/en.js', 'text/javascript; charset=utf-8']],
@@ -312,7 +315,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       }
       const caller = new AbortController();
       response.once('close', () => caller.abort());
-      send(response, 200, await capabilities(path, request, () => body(request), caller.signal));
+      const limit = path === '/api/capabilities/skills/save' ? 2 * 1024 * 1024 : undefined;
+      send(response, 200, await capabilities(path, request, () => body(request, limit), caller.signal));
       return;
     }
     if (telegramHistory) {

@@ -19,6 +19,7 @@ public static class OepHelperNative
     public const string Sentinel = ".oep-external-helper-sentinel";
     public const string LaunchCredential = "OEP/ExternalHelper/WindowsLogon";
     private const string ClaudeCredential = "OEP/ExternalHelper/ClaudeConsole";
+    private const string CursorCredential = "OEP/ExternalHelper/CursorApiKey";
     private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -499,8 +500,10 @@ public static class OepHelperNative
             }
             if (args[0] == "verify") return 0;
             string provider = args[1];
-            if (provider != "codex_cli" && provider != "claude_code") return 1;
-            string file = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, provider + ".exe");
+            if (provider != "codex_cli" && provider != "claude_code" && provider != "cursor_agent") return 1;
+            bool cursor = provider == "cursor_agent";
+            string runtime = AppDomain.CurrentDomain.BaseDirectory;
+            string file = cursor ? Path.Combine(runtime, "cursor-package", "node.exe") : Path.Combine(runtime, provider + ".exe");
             string operation = args[2];
             if (!interactive)
             {
@@ -508,33 +511,38 @@ public static class OepHelperNative
                 Console.OutputEncoding = Utf8;
             }
             string data = interactive || relay ? null : Console.In.ReadToEnd();
-            bool removedConsoleKey = false;
-            if (provider == "claude_code")
+            string keyCredential = cursor ? CursorCredential : provider == "claude_code" ? ClaudeCredential : null;
+            bool removedKey = false;
+            if (keyCredential != null)
             {
                 if (operation == "key")
                 {
                     var key = data.TrimEnd('\r', '\n').ToCharArray();
-                    try { WriteCredential(ClaudeCredential, key); }
+                    try { WriteCredential(keyCredential, key); }
                     finally { Array.Clear(key, 0, key.Length); }
                     return 0;
                 }
                 if (operation == "logout" || operation == "cli" && !relay)
                 {
-                    removedConsoleKey = operation == "logout" && HasCredential(ClaudeCredential);
-                    DeleteCredential(ClaudeCredential);
+                    removedKey = !cursor && operation == "logout" && HasCredential(keyCredential);
+                    DeleteCredential(keyCredential);
                 }
-                if (operation == "status" && HasCredential(ClaudeCredential))
+                if (operation == "status" && HasCredential(keyCredential))
                 {
-                    Console.WriteLine("{\"loggedIn\":true,\"authMethod\":\"api_key\"}");
+                    Console.WriteLine(cursor ? "{\"status\":\"authenticated\",\"isAuthenticated\":true}" :
+                        "{\"loggedIn\":true,\"authMethod\":\"api_key\"}");
                     return 0;
                 }
             }
-            var flags = new string[args.Length - 3];
-            Array.Copy(args, 3, flags, 0, flags.Length);
+            int prefix = cursor ? 1 : 0;
+            var flags = new string[args.Length - 3 + prefix];
+            if (cursor) flags[0] = Path.Combine(runtime, "cursor-package", "index.js");
+            Array.Copy(args, 3, flags, prefix, args.Length - 3);
             var start = new ProcessStartInfo(file, Arguments(flags));
             start.UseShellExecute = false;
             start.RedirectStandardInput = !interactive;
-            if (provider == "claude_code" && operation == "run") AddClaudeKey(start);
+            if (keyCredential != null && operation == "run")
+                AddApiKey(start, keyCredential, cursor ? "CURSOR_API_KEY" : "ANTHROPIC_API_KEY");
             using (var child = Process.Start(start))
             {
                 if (relay)
@@ -549,17 +557,17 @@ public static class OepHelperNative
                     }
                 }
                 child.WaitForExit();
-                if (relay && provider == "claude_code" && operation == "cli" && child.ExitCode == 0) DeleteCredential(ClaudeCredential);
-                return removedConsoleKey && child.ExitCode == 1 ? 0 : child.ExitCode;
+                if (relay && keyCredential != null && operation == "cli" && child.ExitCode == 0) DeleteCredential(keyCredential);
+                return removedKey && child.ExitCode == 1 ? 0 : child.ExitCode;
             }
         }
         catch { return 1; }
     }
 
-    private static void AddClaudeKey(ProcessStartInfo child)
+    private static void AddApiKey(ProcessStartInfo child, string target, string variable)
     {
         IntPtr pointer;
-        if (!CredRead(ClaudeCredential, 1, 0, out pointer))
+        if (!CredRead(target, 1, 0, out pointer))
         {
             if (Marshal.GetLastWin32Error() == 1168) return;
             throw new Win32Exception();
@@ -567,7 +575,7 @@ public static class OepHelperNative
         try
         {
             var credential = (Credential)Marshal.PtrToStructure(pointer, typeof(Credential));
-            child.EnvironmentVariables["ANTHROPIC_API_KEY"] = Marshal.PtrToStringUni(credential.Blob);
+            child.EnvironmentVariables[variable] = Marshal.PtrToStringUni(credential.Blob);
         }
         finally { CredFree(pointer); }
     }

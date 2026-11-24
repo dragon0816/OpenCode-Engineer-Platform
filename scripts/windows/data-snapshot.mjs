@@ -14,9 +14,9 @@ import { legacyChannelRows, legacyTelegramTables, migratedChannelTables, telegra
 import { openBiReviewStore, verifyBiSourceOwners, verifyBiSourceReceipts } from '../../apps/adapter/src/bi/source-ownership.ts';
 import { biOwnershipTables, legacyBiOwnership, openBiChannelStore, verifyBiOwnership } from '../../packages/knowledge/src/bi/ownership.ts';
 import { dataMigrations } from './data-migrations.ts';
-import { businessCardsVersion, capabilitiesVersion, modelNotesVersion, shareInstallationsVersion, workflowFormsVersion, workflowRunsVersion } from '../../apps/adapter/src/runs/ledger.ts';
+import { businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, modelNotesVersion, shareInstallationsVersion, workflowFormsVersion, workflowRunsVersion } from '../../apps/adapter/src/runs/ledger.ts';
 import { BusinessCards } from '../../apps/adapter/src/runs/business-card-store.ts';
-import { verifyCapabilities, verifyModelNotes, verifyShareInstallations } from '../../apps/adapter/src/runs/web-store.ts';
+import { verifyCapabilities, verifyCapabilityRevisions, verifyModelNotes, verifyShareInstallations } from '../../apps/adapter/src/runs/web-store.ts';
 import { WorkflowStore } from '../../apps/adapter/src/runs/workflow-store.ts';
 import { importedKnowledgeVersion, verifyPublishedImports } from '../../packages/knowledge/src/store.ts';
 import { pluginRegistryVersion, verifyPluginRegistry } from '../../apps/adapter/src/plugins/schema.ts';
@@ -212,6 +212,7 @@ const webV15Empty = new Set(['workflow_runs', 'workflow_approvals']);
 const webV16Empty = new Set(['workflow_settings', 'workflow_inputs', 'workflow_channel_forms']);
 const webV17Empty = new Set(['share_installations']);
 const webV18Empty = new Set(['business_card_people', 'business_card_proposals', 'business_card_history']);
+const webV19Empty = new Set(['skill_revisions', 'workflow_revisions']);
 const knowledgeV2Empty = new Set(['vault_classifications']);
 const knowledgeV4Empty = new Set(['published_imports']);
 const emptyTables = new Set();
@@ -288,7 +289,7 @@ async function verifyNewCentralStore(name, next, before) {
     verifySeedRows(name, db, next.counts, 'channel_accounts', legacyChannelAccounts());
     const empty = new Set(['runs', 'run_events', ...webAdditions, ...webV3Empty, ...webV5Empty, ...webV6Empty,
       ...webV7Empty, ...webV8Empty, ...webV9Empty, ...webV10Empty, ...webV12Empty, ...webV13Empty, ...webV14Empty, ...webV15Empty,
-      ...webV16Empty, ...webV17Empty, ...webV18Empty]);
+      ...webV16Empty, ...webV17Empty, ...webV18Empty, ...webV19Empty]);
     verifyEmptyAdditions(name, next.counts, empty);
     if (Object.keys(next.counts).some((table) => table !== 'channel_accounts' && !empty.has(table) && !Object.hasOwn(seeds, table))) {
       throw new SnapshotError(name, '升級比對失敗。新建的中央工作台資料庫包含未知資料表。');
@@ -306,6 +307,7 @@ async function verifyNewCentralStore(name, next, before) {
     WorkflowStore.verify(db);
     verifyShareInstallations(db);
     BusinessCards.verify(db);
+    verifyCapabilityRevisions(db);
   }));
 }
 
@@ -362,6 +364,7 @@ async function reconcileUpgrade() {
     const addForms = file === 'web.sqlite' && prior.userVersion < workflowFormsVersion && next.userVersion >= workflowFormsVersion;
     const addShareInstallations = file === 'web.sqlite' && prior.userVersion < shareInstallationsVersion && !sharePreview;
     const addCards = file === 'web.sqlite' && prior.userVersion < businessCardsVersion && next.userVersion >= businessCardsVersion;
+    const addCapabilityRevisions = file === 'web.sqlite' && prior.userVersion < capabilityRevisionsVersion && next.userVersion >= capabilityRevisionsVersion;
     const seedKnowledge = knowledge && [0, 1].includes(prior.userVersion) && next.userVersion >= 2;
     const seedBi = knowledge && [0, 1, 2].includes(prior.userVersion) && next.userVersion >= 3;
     const addPublishedImports = knowledge && prior.userVersion < importedKnowledgeVersion && next.userVersion >= importedKnowledgeVersion;
@@ -392,6 +395,7 @@ async function reconcileUpgrade() {
         if (addForms) verifyEmptyAdditions(name, next.counts, webV16Empty);
         if (addShareInstallations) verifyEmptyAdditions(name, next.counts, webV17Empty);
         if (addCards) verifyEmptyAdditions(name, next.counts, webV18Empty);
+        if (addCapabilityRevisions) verifyEmptyAdditions(name, next.counts, webV19Empty);
         if (addPublishedImports) verifyEmptyAdditions(name, next.counts, knowledgeV4Empty);
         for (const [table, count] of Object.entries(next.counts)) {
           if (Object.hasOwn(prior.counts, table) || Object.hasOwn(seeded, table) ||
@@ -406,17 +410,19 @@ async function reconcileUpgrade() {
               !(addCapabilities && webV14Empty.has(table)) && !(addWorkflows && webV15Empty.has(table)) &&
               !(addForms && webV16Empty.has(table)) && !(addShareInstallations && webV17Empty.has(table)) &&
               !(addCards && webV18Empty.has(table)) &&
+              !(addCapabilityRevisions && webV19Empty.has(table)) &&
               !(addPublishedImports && knowledgeV4Empty.has(table))) {
             throw new SnapshotError(name, '升級比對失敗。新增的資料表含有資料或未列入允許清單。');
           }
         }
+        // Web v20 rebuilds existing helper tables. Compare their saved rows like every other existing table.
         for (const [table, count] of Object.entries(prior.counts)) {
-          if (next.counts[table] !== count) throw new SnapshotError(name, '升級比對失敗。既有資料表筆數不符。');
+          if (next.counts[table] !== count) throw new SnapshotError(name, `升級比對失敗。${table} 既有資料表筆數不符。`);
           const columns = columnsOf(oldDb, table);
           const newColumns = columnsOf(newDb, table);
           if (columns.some((column) => !newColumns.includes(column)) ||
               !same(rowDigests(oldDb, table, columns), rowDigests(newDb, table, columns))) {
-            throw new SnapshotError(name, '升級比對失敗。既有欄位、資料列或工作狀態不符。');
+            throw new SnapshotError(name, `升級比對失敗。${table} 既有欄位、資料列或工作狀態不符。`);
           }
         }
         if ((web || knowledge || telegram) && newDb.prepare('PRAGMA foreign_key_check').get()) {
@@ -437,6 +443,7 @@ async function reconcileUpgrade() {
           WorkflowStore.verify(newDb);
           verifyShareInstallations(newDb);
           BusinessCards.verify(newDb);
+          verifyCapabilityRevisions(newDb);
         }
         if (knowledge && next.userVersion >= 3) verifyBiOwnership(newDb);
         if (knowledge && next.userVersion >= importedKnowledgeVersion) verifyPublishedImports(newDb);

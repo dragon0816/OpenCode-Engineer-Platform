@@ -12,11 +12,11 @@ import type { GatewayModelCatalog } from '../opencode/gateway.ts';
 import { parseTurnLimits, turnLimitDefaults } from '../opencode/turn-limits.ts';
 import type { TurnLimits } from '../opencode/turn-limits.ts';
 import type { SessionOrigin } from '../opencode/permissions.ts';
-import { businessCardsVersion, capabilitiesVersion, Ledger, modelNotesVersion, shareInstallationsVersion, telegramChatLedgerVersion, webLedgerVersion, workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
+import { businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, cursorAgentVersion, Ledger, modelNotesVersion, shareInstallationsVersion, telegramChatLedgerVersion, webLedgerVersion, workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
 import { migrateWorkItems, verifyWorkItems, WorkItems } from './work-items.ts';
 import { migrateDelegations, verifyDelegations } from './delegation-schema.ts';
 import { DelegationLedger, migrateBudgetChoice, verifyBudgetChoice } from './delegation-ledger.ts';
-import { migrateAgentModelSources, migrateExternalHelpers, verifyAgentModelSources, verifyExternalHelpers } from './external-schema.ts';
+import { migrateAgentModelSources, migrateCursorAgent, migrateExternalHelpers, verifyAgentModelSources, verifyExternalHelpers } from './external-schema.ts';
 import { ExternalLedger, externalProvider, type Provider } from './external-ledger.ts';
 import { migrateReferences, ReferenceLedger, verifyReferences } from './reference-ledger.ts';
 import type { WorkRequest } from './work-items.ts';
@@ -144,6 +144,11 @@ export function verifyShareInstallations(db: DatabaseSync) {
   db.prepare('SELECT binding,family,identity,kind,source_sha,local_id,local_sha,active FROM share_installations LIMIT 0');
 }
 
+export function verifyCapabilityRevisions(db: DatabaseSync) {
+  db.prepare('SELECT name, revision, state, base_digest, description, source_md FROM skill_revisions LIMIT 0');
+  db.prepare('SELECT workflow_id, base_id, discarded FROM workflow_revisions LIMIT 0');
+}
+
 export class WebStore extends Ledger {
   private readonly telegram: boolean;
   private readonly executionChanges = new Set<() => void>();
@@ -182,6 +187,8 @@ export class WebStore extends Ledger {
         if (version < workflowFormsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/016_workflow_forms.sql'), 'utf8'));
         if (version < shareInstallationsVersion && !sharePreview) db.exec(readFileSync(atRepo('apps/adapter/migrations/017_share_installations.sql'), 'utf8'));
         if (version < businessCardsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/018_business_cards.sql'), 'utf8'));
+        if (version < capabilityRevisionsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/019_capability_revisions.sql'), 'utf8'));
+        if (version < cursorAgentVersion) migrateCursorAgent(db);
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
@@ -199,6 +206,7 @@ export class WebStore extends Ledger {
           WorkflowStore.verify(db);
           verifyShareInstallations(db);
           BusinessCards.verify(db);
+          verifyCapabilityRevisions(db);
         }
       },
     });
@@ -331,7 +339,7 @@ export class WebStore extends Ledger {
     return this.db.prepare(`SELECT id, role, builtin_key AS builtin, state, name, introduction, instructions,
       avatar IS NOT NULL AS hasAvatar, default_model_id AS defaultModel, reply_locale AS replyLocale,
       COALESCE((SELECT source FROM agent_model_sources WHERE agent_id=agents.id), 'gateway') AS modelSource,
-      config_revision AS revision FROM agents WHERE id NOT IN ('external-codex-cli','external-claude-code')
+      config_revision AS revision FROM agents WHERE id NOT IN ('external-codex-cli','external-claude-code','external-cursor-agent')
       ORDER BY builtin_key IS NULL, id<>'main', created_at, id`).all() as {
         id: string; role: 'orchestrator' | 'specialist'; builtin: 'main' | 'bi' | null; state: 'active' | 'archived';
         name: string; introduction: string; instructions: string; hasAvatar: number; defaultModel: string | null;

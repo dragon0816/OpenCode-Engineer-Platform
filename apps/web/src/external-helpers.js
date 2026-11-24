@@ -135,7 +135,9 @@ export function openExternalLogin(setting, opener, onChange) {
   setText(close, message('externalHelpers.login.close'));
   const stop = new AbortController();
   const isClaude = setting.provider === 'claude_code';
-  const account = isClaude ? message('externalHelpers.login.claudeCli') : message('externalHelpers.login.chatgpt');
+  const isCursor = setting.provider === 'cursor_agent';
+  const account = isCursor ? message('externalHelpers.login.cursor') :
+    isClaude ? message('externalHelpers.login.claudeCli') : message('externalHelpers.login.chatgpt');
   const live = node('p');
   live.setAttribute('role', 'status');
   const setup = node('p');
@@ -147,7 +149,8 @@ export function openExternalLogin(setting, opener, onChange) {
   const cancel = button(message('externalHelpers.login.cancel'), () => promptAction('cancel'));
   cancel.dataset.loginCancel = '';
   const advanced = node('details');
-  const keyChoice = isClaude ? message('externalHelpers.login.consoleKey') : message('externalHelpers.login.apiKey');
+  const keyChoice = isCursor ? message('externalHelpers.login.cursorKey') :
+    isClaude ? message('externalHelpers.login.consoleKey') : message('externalHelpers.login.apiKey');
   const password = (length) => {
     const input = node('input');
     input.type = 'password';
@@ -182,7 +185,7 @@ export function openExternalLogin(setting, opener, onChange) {
   const browserHelp = node('p', message('externalHelpers.login.sameComputer'));
   const codeRow = node('div');
   codeRow.className = 'settings-actions';
-  codeRow.append(node('span', message('externalHelpers.login.deviceCode')), codeDisplay,
+  codeRow.append(node('span', isCursor ? message('externalHelpers.login.matchingCode') : message('externalHelpers.login.deviceCode')), codeDisplay,
     copy(message('externalHelpers.login.copyCode'), () => codeDisplay.textContent));
   const codeEntry = node('div');
   const submitCode = button(message('externalHelpers.login.submitCode'), () => {
@@ -198,12 +201,12 @@ export function openExternalLogin(setting, opener, onChange) {
   let promptTimer;
 
   function showPrompt(next = {}) {
-    prompt.hidden = !next.url && !next.deviceCode && !next.pasteCode;
+    prompt.hidden = !next.url && !next.deviceCode && !next.matchingCode && !next.pasteCode;
     browserHelp.hidden = urlRow.hidden = !next.url;
     if (next.url) link.href = next.url;
     else link.removeAttribute('href');
-    codeRow.hidden = !next.deviceCode;
-    codeDisplay.textContent = next.deviceCode ?? '';
+    codeRow.hidden = !next.deviceCode && !next.matchingCode;
+    codeDisplay.textContent = next.matchingCode ?? next.deviceCode ?? '';
     codeEntry.hidden = !next.pasteCode;
   }
   function render() {
@@ -214,7 +217,7 @@ export function openExternalLogin(setting, opener, onChange) {
       !installed ? message('server.external-cli-unsupported') : !terms ? message('server.external-terms-required') : '');
     setupScript.hidden = status.isolation === 'verified';
     signIn.disabled = device.disabled = key.disabled = keyButton.disabled = busy || !installed || !terms;
-    device.hidden = isClaude;
+    device.hidden = setting.provider !== 'codex_cli';
     cancel.hidden = !exchange;
     signOut.disabled = busy || !installed || !['signedIn', 'reauthRequired', 'probeFailed'].includes(status.login);
   }
@@ -351,6 +354,13 @@ export async function loadExternalSettings(root, status, onChange) {
       const installed = check.isolation === 'verified' && check.installation === 'detected';
       group.append(node('p', check.isolation === 'verified' ? message('externalHelpers.status.isolationVerified') :
         message('externalHelpers.status.isolationUnavailable')), node('p', detected[check.installation]), node('p', loginLabel(check)));
+      if (setting.provider === 'cursor_agent') {
+        const install = node('a', message('externalHelpers.settings.cursorInstall'));
+        install.href = 'https://cursor.com/docs/cli/installation';
+        install.target = '_blank';
+        install.rel = 'noopener noreferrer';
+        group.append(node('p', message('externalHelpers.settings.cursorSetup')), install);
+      }
       if (check.isolation !== 'verified') group.append(node('p', message('externalHelpers.settings.setup')), content('code', helperSetupScript));
       if (check.version) group.append(node('p', message('externalHelpers.status.version', { version: check.version })));
       if (check.pinnedVersion) group.append(node('p', message('externalHelpers.status.pinnedVersion', { version: check.pinnedVersion })));

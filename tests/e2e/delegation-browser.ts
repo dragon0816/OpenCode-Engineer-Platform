@@ -21,10 +21,11 @@ type Options = {
   click: (selector: string) => Promise<void>;
   key: (key: string, code: string, windowsVirtualKeyCode: number) => Promise<void>;
   reload: () => Promise<void>;
+  brokerReady: (sessionId: string) => Promise<true>;
   captures: boolean;
 };
 
-export async function verifyDelegationWorkbench({ page, api, targets, fileId, click, key, reload, captures }: Options) {
+export async function verifyDelegationWorkbench({ page, api, targets, fileId, click, key, reload, brokerReady, captures }: Options) {
   const json = async (response: Response, status = 200) => {
     assert.equal(response.status, status);
     return response.json();
@@ -63,6 +64,7 @@ export async function verifyDelegationWorkbench({ page, api, targets, fileId, cl
   };
 
   await wide();
+  await brokerReady(session.id);
   await send('SYNTHETIC_DELEGATION_RESULTS');
   const cards = '.delegation-card';
   await page.ready(`document.querySelectorAll('${cards}').length === 2 &&

@@ -24,7 +24,7 @@ const ids = (value: unknown, min: number, max: number): value is string[] => Arr
 export function helperSettings(input: Record<string, unknown>) {
   const { provider, enabled, confirmEachRun, termsConfirmed, revision, warningAccepted, ...extra } = input;
   if (Object.keys(extra).length || !isProvider(provider) || typeof enabled !== 'boolean' || typeof confirmEachRun !== 'boolean' ||
-      typeof termsConfirmed !== 'boolean' || provider === 'codex_cli' && termsConfirmed || typeof revision !== 'number' ||
+      typeof termsConfirmed !== 'boolean' || provider !== 'claude_code' && termsConfirmed || typeof revision !== 'number' ||
       !Number.isSafeInteger(revision) || revision < 1 || warningAccepted !== undefined && warningAccepted !== true) throw invalidExternal();
   return { settings: { provider, enabled, confirmEachRun, termsConfirmed, revision }, warningAccepted };
 }
@@ -32,7 +32,8 @@ export function helperSettings(input: Record<string, unknown>) {
 export function helperAuth(input: Record<string, unknown>) {
   const { provider, action, key, exchange, ...extra } = input;
   if (!isProvider(provider) || Object.keys(extra).length ||
-      exchange !== undefined && (!id(exchange) || action !== 'cli' && action !== 'device')) throw invalidExternal();
+      exchange !== undefined && (!id(exchange) || action !== 'cli' && action !== 'device') ||
+      provider === 'cursor_agent' && action === 'cli' && !id(exchange)) throw invalidExternal();
   let request: HelperAuthAction;
   if (action === 'key' && typeof key === 'string' && /^[\x21-\x7e]{8,1024}$/.test(key)) request = { action, key };
   else if ((action === 'cli' || action === 'logout') && key === undefined) request = { action };

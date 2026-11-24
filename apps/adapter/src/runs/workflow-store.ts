@@ -35,13 +35,17 @@ export class WorkflowStore {
   }
 
   settings(id: string) {
-    const row = this.db.prepare('SELECT values_json FROM workflow_settings WHERE workflow_key=?').get(id.split('@')[0]);
+    const row = this.db.prepare('SELECT values_json FROM workflow_settings WHERE workflow_key=?').get(this.settingsKey(id));
     return row ? JSON.parse(String(row.values_json)) as Record<string, unknown> : {};
   }
 
   saveSettings(id: string, values: Record<string, unknown>) {
     this.db.prepare(`INSERT INTO workflow_settings VALUES(?,?)
-      ON CONFLICT(workflow_key) DO UPDATE SET values_json=excluded.values_json`).run(id.split('@')[0], JSON.stringify(values));
+      ON CONFLICT(workflow_key) DO UPDATE SET values_json=excluded.values_json`).run(this.settingsKey(id), JSON.stringify(values));
+  }
+
+  private settingsKey(id: string) {
+    return this.library.workflowRevision(id) ? id : id.split('@')[0];
   }
 
   channelForm(key: string): unknown {
@@ -64,6 +68,12 @@ export class WorkflowStore {
   approved(workflow: Workflow) {
     return Boolean(this.db.prepare('SELECT 1 FROM workflow_approvals WHERE workflow_id=? AND digest=?')
       .get(workflow.id, workflowDigest(workflow)));
+  }
+
+  latestSuccessfulPreview(workflow: Workflow) {
+    return this.db.prepare(`SELECT id FROM workflow_runs WHERE workflow_id=? AND digest=?
+      AND mode='preview' AND origin='owner' AND status='succeeded' ORDER BY started_at DESC,rowid DESC LIMIT 1`)
+      .get(workflow.id, workflowDigest(workflow))?.id as string | undefined;
   }
 
   approve(workflow: Workflow, previewID: string) {

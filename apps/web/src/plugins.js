@@ -2,6 +2,7 @@ import { errorText, request } from './api.js';
 import { openBiBuilder } from './bi-builder.js';
 import { bindCapabilityTabs } from './capabilities.js';
 import { getLocale, message, setText } from './i18n.js';
+import { bindCapabilitySearch, capabilityBadge, capabilityCard } from './capability-cards.js';
 
 const find = (id) => document.getElementById(id);
 const localized = (text) => () => text[getLocale()];
@@ -93,7 +94,7 @@ const jobLabels = {
   cancelled: message('plugins.job-cancelled'), 'timed-out': message('plugins.job-timed-out'),
 };
 
-export function bindPlugins(showView, openPanel, openBiReview, loadMcp) {
+export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnowledge, openSkillChat) {
   const rail = find('open-capabilities');
   const capabilityView = find('capabilities-view');
   const pageView = find('plugin-page-view');
@@ -110,7 +111,8 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp) {
   let fileTarget;
   let busy = false;
   const biDraft = {};
-  const tabs = bindCapabilityTabs(capabilityView, loadMcp, openPanel);
+  const tabs = bindCapabilityTabs(capabilityView, loadMcp, openPanel, openKnowledge, openSkillChat);
+  const filterPlugins = bindCapabilitySearch(find('plugin-search'), list);
 
   function chooseFile(id) {
     if (busy) return;
@@ -141,7 +143,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp) {
       pageContent.replaceChildren(...view.paragraphs.map((text) => element('p', localized(text))));
       const api = pageAPI(plugin, view.token, selection.stop.signal);
       if (view.biBuilder) {
-        await openBiBuilder(pageActions, api, selection.stop.signal, (id) => openBiReview(id), biDraft, openPanel);
+        await openBiBuilder(pageActions, api, selection.stop.signal, openBiReview, biDraft, openPanel);
       } else if (view.actions?.length) {
         pageActions.replaceChildren(...view.actions.map((action) => jobAction(api, action, view.approvedSources, selection.stop.signal)));
       }
@@ -230,26 +232,32 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp) {
       }
     }
     list.replaceChildren(...installed.map((plugin) => {
-      const row = element('li', undefined, 'plugin-row');
-      const info = element('div');
-      info.append(element('strong', localized(plugin.name)),
-        element('span', message('plugins.list-info', { version: plugin.version, publisher: plugin.publisher })),
-        element('span', statusLabels[plugin.status]));
-      if (!plugin.compatible) info.append(element('span', message('plugins.compatibility', { range: plugin.oepCompatibility, version: plugin.oepVersion })));
+      const tone = plugin.status === 'enabled' ? 'active' : plugin.status === 'integrity-failed' ? 'error' : 'neutral';
+      const row = capabilityCard({ title: localized(plugin.name), identity: plugin.id, state: plugin.status,
+        badge: capabilityBadge(statusLabels[plugin.status], tone),
+        description: message('plugins.list-info', { version: plugin.version, publisher: plugin.publisher }) });
+      if (!plugin.compatible) row.append(element('p', message('plugins.compatibility', { range: plugin.oepCompatibility, version: plugin.oepVersion })));
+      const changeState = plugin.status === 'enabled' ? 'disable' : 'enable';
+      const primary = plugin.status === 'integrity-failed'
+        ? button(actionLabels['trust-current'], () => void change(plugin, 'trust-current'))
+        : button(actionLabels['update-file'], () => chooseFile(plugin.id));
+      primary.className = 'button-primary';
       const actions = element('div', undefined, 'plugin-actions');
-      if (plugin.status === 'integrity-failed') {
-        actions.append(button(actionLabels['trust-current'], () => void change(plugin, 'trust-current')));
-      } else {
-        const action = plugin.status === 'enabled' ? 'disable' : 'enable';
-        actions.append(button(actionLabels[action], () => confirmChange(plugin, action)));
-      }
-      actions.append(button(actionLabels[plugin.status === 'integrity-failed' ? 'reinstall-file' : 'update-file'], () => chooseFile(plugin.id)));
+      if (plugin.status === 'integrity-failed') actions.append(button(actionLabels['reinstall-file'], () => chooseFile(plugin.id)));
+      else actions.append(button(actionLabels[changeState], () => confirmChange(plugin, changeState)));
       if (plugin.previousVersion) actions.append(button(actionLabels.rollback, () => confirmChange(plugin, 'rollback')));
       actions.append(button(actionLabels.uninstall, () => confirmChange(plugin, 'uninstall')));
-      row.append(info, actions);
+      const options = element('details', undefined, 'capability-item-details');
+      options.append(element('summary', message('capabilities.manage')), actions);
+      const permissions = element('details', undefined, 'capability-item-details');
+      const granted = element('ul');
+      granted.append(...permissionRows(plugin.permissions).map(([, label]) => element('li', label)));
+      permissions.append(element('summary', message('capabilities.plugin-permissions')), granted);
+      row.append(primary, options, permissions);
       return row;
     }));
     if (!installed.length) list.append(element('li', message('plugins.empty')));
+    filterPlugins();
   }
 
   async function refresh() {

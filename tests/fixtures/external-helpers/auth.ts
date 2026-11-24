@@ -10,12 +10,18 @@ export function fakeHelperAuth() {
   const isolation: ExternalIsolation = {
     async connect(provider) {
       const codex = provider === 'codex_cli';
+      const cursor = provider === 'cursor_agent';
       return {
-        pin: { version: '1.2.3', sha256 }, sha256,
+        pin: { version: cursor ? '2026.11.22-e9042b2' : '1.2.3', sha256 }, sha256,
         async probe(args) {
+          const session = sessions.get(provider);
+          if (cursor) {
+            if (args[0] === '--version') return receipt('2026.11.22-e9042b2');
+            assert.deepEqual(args, ['status', '--format', 'json']);
+            return receipt(JSON.stringify({ status: session ? 'authenticated' : 'unauthenticated', isAuthenticated: Boolean(session) }));
+          }
           if (args[0] === '--version') return receipt(codex ? 'codex-cli 1.2.3' : '1.2.3 (Claude Code)');
           assert.equal(args.at(-1), 'status');
-          const session = sessions.get(provider);
           if (codex) return session ? receipt(session === 'cli' ? 'Logged in using ChatGPT' : 'Logged in using an API key') :
             receipt('Not logged in', 1);
           return receipt(JSON.stringify({ loggedIn: Boolean(session), authMethod: session === 'cli' ? 'claude.ai' : session === 'key' ? 'api_key' : 'none' }),
@@ -25,10 +31,10 @@ export function fakeHelperAuth() {
           const { action } = input;
           const codexConfig = ['-c', 'cli_auth_credentials_store="keyring"', '-c', 'check_for_update_on_startup=false'];
           if (action === 'logout') {
-            assert.deepEqual(args, codex ? [...codexConfig, 'logout'] : ['auth', 'logout']);
+            assert.deepEqual(args, codex ? [...codexConfig, 'logout'] : cursor ? ['logout'] : ['auth', 'logout']);
             sessions.delete(provider);
           } else if (action === 'cli') {
-            assert.deepEqual(args, codex ? [...codexConfig, 'login'] : ['auth', 'login']);
+            assert.deepEqual(args, codex ? [...codexConfig, 'login'] : cursor ? ['login'] : ['auth', 'login']);
             sessions.set(provider, 'cli');
           } else if ('key' in input) {
             assert.deepEqual(args, codex ? [...codexConfig, 'login', '--with-api-key'] : []);

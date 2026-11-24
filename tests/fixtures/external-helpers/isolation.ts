@@ -24,9 +24,10 @@ export function restrictedJobFixture(root: string) {
   const canary = join(privateDir, 'canary.txt');
   writeFileSync(canary, 'Synthetic private canary');
   const digest = () => sha256(Buffer.concat([readFileSync(node), readFileSync(script)]));
-  const pin = { version: '1.2.3' as const, sha256: digest() };
+  const sha = digest();
   const env = { SystemRoot: windows, WINDIR: windows, TMP: supervisor, TEMP: supervisor };
-  const baseArgs = ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', join(fixture, 'windows-probe.ps1')];
+  const baseArgs = ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', join(fixture, 'windows-probe.ps1'),
+    '-ProbeAssembly', join(supervisor, 'probe.dll')];
   const runOptions = { env, windowsHide: true, encoding: 'utf8' as const, timeout: 15_000 };
   const integrity = (path: string, level: 'L' | 'M') => {
     assert.ok(relative(root, path) && !relative(root, path).startsWith('..'));
@@ -34,7 +35,7 @@ export function restrictedJobFixture(root: string) {
   };
   execFileSync(ps, [...baseArgs, '-Canary', canary], runOptions);
   const profiles = new Map<Provider, string>();
-  for (const provider of ['codex_cli', 'claude_code'] as const) {
+  for (const provider of ['codex_cli', 'claude_code', 'cursor_agent'] as const) {
     const rootPath = join(root, provider);
     mkdirSync(rootPath);
     for (const part of ['local', 'roaming', 'home']) mkdirSync(join(rootPath, part));
@@ -93,6 +94,7 @@ export function restrictedJobFixture(root: string) {
   };
   const isolation: ExternalIsolation = {
     async connect(provider, signal) {
+      const pin = { version: provider === 'cursor_agent' ? '2026.11.22-e9042b2' as const : '1.2.3' as const, sha256: sha };
       signal.throwIfAborted();
       if (mode === 'unavailable') return { isolation: 'unavailable', installation: 'unknown' };
       if (mode === 'missing') return { isolation: 'verified', installation: 'missing' };

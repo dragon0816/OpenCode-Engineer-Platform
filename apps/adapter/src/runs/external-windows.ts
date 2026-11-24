@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DelegationError } from './delegation-ledger.ts';
-import type { CliVersion } from './external-cli.ts';
+import { validCliVersion } from './external-cli.ts';
 import type { CliReceipt, ExternalIsolation, VerifiedCli } from './external-executor.ts';
 import type { Provider } from './external-ledger.ts';
 import { loginOutput, type LoginRelay } from './external-login.ts';
@@ -107,9 +107,9 @@ export function windowsHelperOs(dataRoot: string, launch = startSupervisor): Win
       if ('installation' in result && (result.installation === 'missing' || result.installation === 'unsupported')) {
         return { isolation: 'verified', installation: result.installation };
       }
-      if (!('pin' in result) || typeof result.pin?.version !== 'string' || !/^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(result.pin.version) ||
+      if (!('pin' in result) || !validCliVersion(provider, result.pin?.version) ||
           typeof result.pin.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(result.pin.sha256) || typeof result.copyRoot !== 'string') throw invalid();
-      return { isolation: 'verified', pin: { version: result.pin.version as CliVersion, sha256: result.pin.sha256 }, copyRoot: result.copyRoot };
+      return { isolation: 'verified', pin: { version: result.pin.version, sha256: result.pin.sha256 }, copyRoot: result.copyRoot };
     },
     async invoke(data, signal, release, relay) {
       const result = await request(data, signal, release, relay) as Partial<CliReceipt> | null;
