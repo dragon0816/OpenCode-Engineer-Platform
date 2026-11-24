@@ -92,7 +92,7 @@ test('0.9.0 and Web v13 reconcile Web and Knowledge with data intact and migrati
     const web = first['web/web.sqlite'];
     const kb = first['web/knowledge.sqlite'];
     assert.deepEqual([web.before.userVersion, web.after.userVersion], [prior, 20]);
-    assert.deepEqual([kb.before.userVersion, kb.after.userVersion], [3, 4]);
+    assert.deepEqual([kb.before.userVersion, kb.after.userVersion], [3, 5]);
     assert.equal(Object.hasOwn(web.before.counts, 'web_model_notes'), prior === 13);
     assert.equal(web.after.counts.web_model_notes, Number(prior === 13));
     for (const table of [...allowedEmptyTables('webV14Empty'), ...allowedEmptyTables('webV15Empty'), ...allowedEmptyTables('webV16Empty'), ...allowedEmptyTables('webV17Empty'), ...allowedEmptyTables('webV18Empty'), ...allowedEmptyTables('webV19Empty')]) {
@@ -101,6 +101,8 @@ test('0.9.0 and Web v13 reconcile Web and Knowledge with data intact and migrati
     }
     assert.equal(Object.hasOwn(kb.before.counts, 'published_imports'), false);
     assert.equal(kb.after.counts.published_imports, 0);
+    assert.equal(Object.hasOwn(kb.before.counts, 'review_card_decisions'), false);
+    assert.equal(kb.after.counts.review_card_decisions, 0);
     assert.equal(kb.after.counts.publications, 1);
     assert.deepEqual(second, {
       'web/web.sqlite': { before: web.after, after: web.after },
@@ -184,12 +186,13 @@ test('mid-migration failures roll back the 0.10 schema changes and permit a clea
     using db = new DatabaseSync(knowledge);
     assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 3);
     assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='published_imports'").get(), undefined);
+    assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='review_card_decisions'").get(), undefined);
     assert.equal(db.prepare('SELECT vault FROM publications').get()?.vault, 'synthetic-bench');
     db.exec('ALTER TABLE obstructed_review_provenance RENAME TO review_provenance');
   }
   const result = JSON.parse(migrate(root));
   assert.equal(result['web/web.sqlite'].after.userVersion, 20);
-  assert.equal(result['web/knowledge.sqlite'].after.userVersion, 4);
+  assert.equal(result['web/knowledge.sqlite'].after.userVersion, 5);
 });
 
 test('0.7.0 and the intermediate ledgers reconcile to v20 and remain stable on the second run', (t) => {
@@ -220,7 +223,7 @@ test('0.7.0 and the intermediate ledgers reconcile to v20 and remain stable on t
     backup(data, copy);
     const first = JSON.parse(migrate(data));
     const second = JSON.parse(migrate(data));
-    const versions = { web: [prior, 20], 'telegram-chat': [3, 3], knowledge: [3, 4], telegram: [2, 2], runs: [1, 1] };
+    const versions = { web: [prior, 20], 'telegram-chat': [3, 3], knowledge: [3, 5], telegram: [2, 2], runs: [1, 1] };
     for (const [store, expected] of Object.entries(versions)) {
       const name = `web/${store}.sqlite`;
       const { before, after } = first[name];
@@ -605,7 +608,7 @@ test('Phase 3B reconciles all pre-slice ledgers twice and rejects changed data',
     backup(data, copy);
     const result = JSON.parse(migrate(data));
     const reconcile = (failure?: RegExp) => run(snapshot, ['reconcile-upgrade', data, copy], failure);
-    const expectedVersions = { web: [2, 20], 'telegram-chat': [2, 3], knowledge: [1, 4], telegram: [1, 2] };
+    const expectedVersions = { web: [2, 20], 'telegram-chat': [2, 3], knowledge: [1, 5], telegram: [1, 2] };
     for (const [name, versions] of Object.entries(expectedVersions)) {
       const { before, after } = result['web/' + name + '.sqlite'];
       assert.deepEqual([before.userVersion, after.userVersion], versions);
@@ -616,7 +619,7 @@ test('Phase 3B reconciles all pre-slice ledgers twice and rejects changed data',
       using db = new DatabaseSync(join(web, 'knowledge.sqlite'));
       db.exec('PRAGMA user_version=1');
       reconcile(/【web\/knowledge.sqlite】.*SQLite user_version 與新版不符/);
-      db.exec('PRAGMA user_version=4');
+      db.exec('PRAGMA user_version=5');
     }
     const repeat = JSON.parse(migrate(data));
     for (const { before, after } of Object.values(repeat) as { before: unknown; after: unknown }[]) {

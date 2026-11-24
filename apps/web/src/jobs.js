@@ -333,7 +333,6 @@ export function bindJobs(openPreview) {
 
   open.addEventListener('click', () => {
     const show = view.hidden;
-    find('knowledge-view').hidden = true;
     find('chat-view').hidden = show;
     view.hidden = !show;
     if (show) {
@@ -341,7 +340,6 @@ export function bindJobs(openPreview) {
       void update();
     }
   });
-  find('open-knowledge').addEventListener('click', () => { view.hidden = true; });
   find('panel-jobs-link').addEventListener('click', () => open.click());
 }
 

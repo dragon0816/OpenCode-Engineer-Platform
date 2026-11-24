@@ -1,6 +1,6 @@
 import { bindFilePicker, joinText, LocalizedError, message, optionText, setText } from './i18n.js';
 import { errorText, request, sampleKnowledgeID } from './api.js';
-import { assignmentReason, domainName, domainOptions } from './bi-inspection.js';
+import { drawCardReview } from './card-review.js';
 
 const element = (tag, text) => {
   const node = document.createElement(tag);
@@ -25,49 +25,8 @@ function advanced(parent) {
   return fold;
 }
 
-function showComparison(parent, { previous, candidate }) {
+function showArticleComparison(parent, { previous, candidate }) {
   parent.replaceChildren();
-  const before = new Map(previous?.cards.map((card) => [card.id, card]));
-  const after = new Map(candidate.cards.map((card) => [card.id, card]));
-  const counts = { added: 0, changed: 0, removed: 0, fields: 0 };
-  for (const id of new Set([...before.keys(), ...after.keys()])) {
-    const old = before.get(id);
-    const next = after.get(id);
-    const changes = element('ul');
-    const technical = element('ul');
-    const display = (value) => typeof value === 'string' ? value : value === undefined ? message('review.none') : JSON.stringify(value);
-    const compareField = (list, label, oldValue, newValue) => {
-      if (JSON.stringify(oldValue) === JSON.stringify(newValue)) return;
-      const entry = element('li');
-      const parts = [label, display(oldValue), display(newValue)].map(text => {
-        const span = element('span', text);
-        span.toggleAttribute('data-ui-content', typeof text === 'string');
-        return span;
-      });
-      entry.append(parts[0], ' · ', parts[1], ' → ', parts[2]);
-      list.append(entry);
-      counts.fields++;
-    };
-    compareField(changes, message('review.title'), old?.title, next?.title);
-    compareField(changes, message('biBuilder.domain'), old?.domainAssignment?.label, next?.domainAssignment?.label);
-    compareField(technical, message('ui.type'), old?.type, next?.type);
-    compareField(technical, message('cards.key'), old?.key, next?.key);
-    compareField(technical, message('cards.version'), old?.version, next?.version);
-    for (const field of new Set([...Object.keys(old?.fields ?? {}), ...Object.keys(next?.fields ?? {})])) {
-      compareField(changes, field, old?.fields[field], next?.fields[field]);
-    }
-    if (!changes.childElementCount && !technical.childElementCount) continue;
-    const state = !old ? 'added' : !next ? 'removed' : 'changed';
-    counts[state]++;
-    const heading = element('h4', { added: message('review.add'), removed: message('chat.remove'), changed: message('review.change') }[state]);
-    const title = element('span', (next ?? old).title);
-    title.dataset.uiContent = '';
-    heading.append(' · ', title);
-    parent.append(heading);
-    if (changes.childElementCount) parent.append(changes);
-    if (technical.childElementCount) advanced(parent).append(technical);
-  }
-  parent.prepend(element('p', message('review.change-counts', counts)));
   const evidence = element('div');
   evidence.append(element('h3', message('review.evidence-count', { count: candidate.passages.length })));
   const oldPassages = new Map(previous?.passages.map((item) => [item.id, item]));
@@ -195,9 +154,18 @@ export function bindReview(anchor, onPublish, openPreview) {
     function openReview(id, opener, title) {
       const row = reviewRows.get(id);
       if (!row) return;
-      const tab = openPreview('review-' + id, title ?? row.vault, opener);
+      const tab = openPreview((kind === 'bi' ? 'review-bi-' : 'review-') + id, title ?? row.vault, opener);
       if (!previews.has(id)) {
-        const draw = () => drawReview(tab, reviewRows.get(id), id);
+        const state = { selected: new Set(), filters: {}, page: 0 };
+        const workspace = document.getElementById('review-card-workspace');
+        const draw = () => drawReview(tab, reviewRows.get(id), id, state, workspace);
+        if (kind === 'bi') tab.onActivate = () => { if (workspace.dataset.reviewId !== id) draw(); };
+        if (kind === 'bi') tab.signal.addEventListener('abort', () => {
+          if (workspace.dataset.reviewId !== id) return;
+          workspace.hidden = true;
+          workspace.replaceChildren();
+          delete workspace.dataset.reviewId;
+        }, { once: true });
         previews.set(id, draw);
         tab.signal.addEventListener('abort', () => previews.delete(id), { once: true });
         draw();
@@ -205,7 +173,7 @@ export function bindReview(anchor, onPublish, openPreview) {
       return tab;
     }
 
-    function drawReview(tab, row, id) {
+    function drawReview(tab, row, id, state, workspace) {
       const { body, signal } = tab;
       body.replaceChildren();
       if (!row) { body.append(element('p', message('review.could-not-open-this-review-item-refresh'))); return; }
@@ -217,85 +185,71 @@ export function bindReview(anchor, onPublish, openPreview) {
       if (row.publication) metadata.append(element('p', message('review.published-release-version', { version: row.publication })));
       const editor = inputLabel(metadata, message('review.review-draft-json'), 'textarea');
       editor.rows = 12;
-      editor.value = JSON.stringify(draft, null, 2);
+      metadata.addEventListener('toggle', () => {
+        if (metadata.open && !editor.dataset.initialized) {
+          editor.value = JSON.stringify(draft, null, 2);
+          editor.dataset.initialized = '';
+        }
+      });
       editor.readOnly = row.status !== 'pending' || Boolean(draft.repositorySnapshot);
       const feedback = element('p');
       feedback.setAttribute('role', 'status');
       const controls = element('div');
       controls.className = 'review-actions';
       const comparison = element('div');
-      const domainEditor = element('div');
       body.prepend(heading, feedback, controls);
       const source = agentSource(row);
       if (source) heading.after(source);
-      body.append(domainEditor, comparison);
+      body.append(comparison);
 
       const mutationButtons = [];
+      let mutating = false;
+      async function mutate(name, extra) {
+        if (mutating) return;
+        mutating = true;
+        const enabled = mutationButtons.filter(control => !control.disabled);
+        const detailActions = [...comparison.querySelectorAll('button')].filter(control => !control.disabled);
+        const mainActions = kind === 'bi' ? [...workspace.querySelectorAll('button, input, select')].filter(control => !control.disabled) : [];
+        const locked = [...enabled, ...detailActions, ...mainActions];
+        for (const item of locked) item.disabled = true;
+        try {
+          await submit({ action: name, id, edit: row.edit, ...extra() });
+          await refresh();
+          if (['publish', 'rollback', 'reactivate'].includes(name)) await onPublish();
+          if (!signal.aborted && !feedback.isConnected && !document.activeElement.closest('#chat-files')) {
+            body.firstElementChild?.focus({ preventScroll: true });
+          }
+        } finally {
+          mutating = false;
+          for (const item of locked) item.disabled = false;
+        }
+      }
       const action = (name, label, extra = () => ({}), parent = controls) => {
-        const control = button(parent, label, async () => {
-          for (const item of mutationButtons) item.disabled = true;
-          try {
-            await submit({ action: name, id, edit: row.edit, ...extra() });
-            await refresh();
-            if (['publish', 'rollback', 'reactivate'].includes(name)) await onPublish();
-            if (!signal.aborted && !feedback.isConnected && !document.activeElement.closest('#chat-files')) {
-              body.firstElementChild?.focus({ preventScroll: true });
-            }
-          } finally { for (const item of mutationButtons) item.disabled = false; }
-        }, feedback);
+        const control = button(parent, label, () => mutate(name, extra), feedback);
         mutationButtons.push(control);
         return control;
       };
-
+      const cardControls = {
+        buttons: mutationButtons,
+        busy: () => mutating,
+        saveDomain: async (card, domain) => {
+          feedback.replaceChildren();
+          try { await mutate('card-domain', () => ({ card, domain })); }
+          catch (error) { setText(feedback, errorText(error)); }
+        },
+      };
       let comparisonRequest = 0;
-      function drawDomains({ previous, candidate, domains, cardDomainIds }) {
-        if (!domains?.length) return;
-        const existing = new Map(previous?.cards.map(card => [card.id, card]));
-        const cards = candidate.cards.filter(card => JSON.stringify(card) !== JSON.stringify(existing.get(card.id)));
-        if (!cards.length) return;
-        if (domainEditor.childElementCount) return;
-        domainEditor.className = 'review-domains';
-        const cardPicker = inputLabel(domainEditor, message('biBuilder.workspaceCard'), 'select');
-        cardPicker.id = 'bi-review-domain-card';
-        cardPicker.append(...cards.map(card => {
-          const option = optionText(card.title, card.id);
-          option.dataset.uiContent = '';
-          return option;
-        }));
-        const picker = inputLabel(domainEditor, message('biBuilder.domain'), 'select');
-        picker.id = 'bi-review-domain';
-        picker.append(...domainOptions(domains));
-        picker.disabled = row.status !== 'pending';
-        const reason = element('p');
-        const display = element('p');
-        display.dataset.uiContent = '';
-        function selectCard() {
-          const card = cards.find(item => item.id === cardPicker.value);
-          const assignment = card.domainAssignment;
-          const membership = domains.filter(item => cardDomainIds[card.id]?.includes(item.id));
-          picker.value = membership[0]?.id ?? '';
-          display.hidden = membership.length < 2;
-          setText(display, joinText(membership.map(domainName)));
-          setText(reason, assignmentReason(assignment));
-        }
-        cardPicker.addEventListener('change', selectCard);
-        selectCard();
-        domainEditor.append(display, reason);
-        if (row.status === 'pending') {
-          const save = action('card-domain', message('biBuilder.saveDomain'), () => ({ card: cardPicker.value, domain: picker.value }), domainEditor);
-          save.id = 'bi-review-domain-save';
-        }
-      }
-
       async function compare() {
         const sequence = ++comparisonRequest;
-        const result = await submit({ action: 'compare', id, ...(kind === 'bi' && { domains: true }) });
+        const result = await request(endpoint, { data: { action: 'compare', id, ...(kind === 'bi' && { domains: true }) }, signal });
         if (signal.aborted || !comparison.isConnected || sequence !== comparisonRequest) return;
-        showComparison(comparison, result);
-        drawDomains(result);
+        if (kind === 'bi' && (!tab.isActive() || cardControls.saving?.())) return;
+        if (kind === 'bi') drawCardReview(workspace, comparison, result, row, state, tab, draft.vault.title, cardControls);
+        else showArticleComparison(comparison, result);
       }
-      if (row.status === 'pending' || row.status === 'approved') {
-        button(controls, message('review.compare-versions-and-evidence'), compare, feedback);
+      if (kind === 'bi' || row.status === 'pending' || row.status === 'approved') {
+        const compareButton = button(controls, message('review.compare-versions-and-evidence'), compare, feedback);
+        if (kind === 'bi') mutationButtons.push(compareButton);
         setText(comparison, message('review.loading-versions-and-evidence'));
         compare().catch(() => { setText(comparison, message('review.could-not-load-versions-and-evidence-select')); });
         if (kind === 'wiki') {
@@ -318,10 +272,18 @@ export function bindReview(anchor, onPublish, openPreview) {
       }
       if (row.status === 'pending') {
         if (!editor.readOnly) action('edit', message('review.save-edits'), () => ({ draft: JSON.parse(editor.value) }), metadata);
-        action('approve', message('jobs.approve'), () => {
-          if (JSON.stringify(JSON.parse(editor.value)) !== JSON.stringify(draft)) throw new LocalizedError(message('review.save-the-draft-first'));
+        const approve = action(kind === 'bi' ? 'approve-cards' : 'approve', message('jobs.approve'), () => {
+          if (editor.dataset.initialized && JSON.stringify(JSON.parse(editor.value)) !== JSON.stringify(draft)) {
+            throw new LocalizedError(message('review.save-the-draft-first'));
+          }
           return {};
         });
+        if (kind === 'bi') {
+          approve.disabled = true;
+          approve.dataset.reviewApprove = '';
+          cardControls.approve = approve;
+          controls.after(element('p', message('review.card-publish-scope')));
+        }
         action('reject', message('jobs.reject'));
         if (kind === 'wiki') action('discard', message('review.discard-draft'));
       } else if (row.publication && (row.active || row.inactive)) {

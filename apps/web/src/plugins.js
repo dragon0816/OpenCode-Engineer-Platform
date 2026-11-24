@@ -29,6 +29,14 @@ const operations = {
   'publish.request': message('plugins.permission.publish.request'),
   'progress.emit': message('plugins.permission.progress.emit'),
 };
+const categories = new Map([
+  ['knowledge-building', message('plugins.category.knowledge-building')],
+  ['workflow-automation', message('plugins.category.workflow-automation')],
+  ['channels', message('plugins.category.channels')],
+  ['dashboard', message('plugins.category.dashboard')],
+  ['tools', message('plugins.category.tools')],
+  ['other', message('plugins.category.other')],
+]);
 const scopes = { none: message('plugins.scope.none'), 'plugin-workspace': message('plugins.scope.plugin-workspace') };
 const models = { none: message('plugins.model.none'), 'approved-gateway': message('plugins.model.approved-gateway') };
 const sources = { none: message('plugins.source.none'), 'approved-sources': message('plugins.source.approved-sources') };
@@ -94,7 +102,7 @@ const jobLabels = {
   cancelled: message('plugins.job-cancelled'), 'timed-out': message('plugins.job-timed-out'),
 };
 
-export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnowledge, openSkillChat) {
+export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnowledge, openSkillChat, activateKnowledge) {
   const rail = find('open-capabilities');
   const capabilityView = find('capabilities-view');
   const pageView = find('plugin-page-view');
@@ -111,7 +119,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
   let fileTarget;
   let busy = false;
   const biDraft = {};
-  const tabs = bindCapabilityTabs(capabilityView, loadMcp, openPanel, openKnowledge, openSkillChat);
+  const tabs = bindCapabilityTabs(capabilityView, loadMcp, openPanel, openKnowledge, openSkillChat, activateKnowledge);
   const filterPlugins = bindCapabilitySearch(find('plugin-search'), list);
 
   function chooseFile(id) {
@@ -222,15 +230,30 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
   function render() {
     const fallback = find('bi-document-panel');
     fallback.hidden = installed.some(({ id }) => id === 'oep.bi-knowledge');
-    for (const entry of document.querySelectorAll('[data-plugin-page]')) entry.remove();
-    for (const plugin of installed.filter(({ status }) => status === 'enabled')) {
-      for (const page of plugin.pages) {
+    const navigation = find('plugin-navigation');
+    navigation.replaceChildren();
+    for (const [category, label] of categories) {
+      const group = installed.filter(plugin => plugin.pages.length &&
+        (plugin.category ?? (plugin.id === 'oep.bi-knowledge' ? 'knowledge-building' : 'other')) === category);
+      if (!group.length) continue;
+      const section = element('div', undefined, 'plugin-nav-category');
+      section.dataset.pluginCategory = category;
+      section.append(element('div', label, 'plugin-nav-label'));
+      for (const plugin of group) for (const page of plugin.pages) {
         const entry = button(localized(page.title), () => void openPage(plugin, page, entry));
         entry.dataset.pluginPage = page.id;
+        if (plugin.status !== 'enabled') {
+          entry.disabled = true;
+          const label = element('span', localized(page.title));
+          label.dataset.uiContent = '';
+          entry.replaceChildren(label, element('small', statusLabels[plugin.status]));
+        }
         if (activePage?.id === page.id && activePage.digest === plugin.digest) entry.setAttribute('aria-current', 'page');
-        find('open-settings').before(entry);
+        section.append(entry);
       }
+      navigation.append(section);
     }
+    if (!navigation.childElementCount) navigation.append(element('p', message('plugins.no-pages'), 'plugin-nav-label'));
     list.replaceChildren(...installed.map((plugin) => {
       const tone = plugin.status === 'enabled' ? 'active' : plugin.status === 'integrity-failed' ? 'error' : 'neutral';
       const row = capabilityCard({ title: localized(plugin.name), identity: plugin.id, state: plugin.status,

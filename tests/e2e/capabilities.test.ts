@@ -72,7 +72,7 @@ test('Chromium reviews capability cards, runs workflows and revises local capabi
         assert.deepEqual(await page.evaluate("import('/api.js').then(async ({ request }) => (await request('/api/settings/preview')).enabled)"),
           ['workflows']);
         assert.equal(await page.evaluate("document.querySelector('#capability-workflows').hidden"), false);
-        assert.equal(await page.evaluate("document.querySelector('#capability-share').hidden"), true);
+        assert.equal(await page.evaluate("document.querySelector('#capability-share').hidden"), false);
         await verifyCapabilityWorkbench(page, root, true);
       } finally { await page.close(); }
     } finally { await app.close(); }
@@ -104,7 +104,7 @@ test('Chromium runs card upload and review and the NCC plan with typed forms and
       const page = await chromium(join(root, 'chromium'));
       try {
         await page.command('Page.navigate', { url: app.pairURL() });
-        await page.ready("location.hash === '' && !document.querySelector('#open-capabilities')?.disabled");
+        await page.ready("location.hash === '' && document.querySelector('#new-agent')?.disabled === false");
         const target = (id: string) => '[data-feature-focus=' + JSON.stringify('workflow-' + id) + ']';
         const selector = (field: string) => '[data-workflow-field=' + JSON.stringify(field) + ']';
         const click = (query: string) => page.evaluate('document.querySelector(' + JSON.stringify(query) + ').click()');

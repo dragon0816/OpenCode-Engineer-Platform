@@ -43,7 +43,7 @@ export type AgentSettings = {
   avatar?: { bytes: Buffer; mime: string } | null; knowledgeReads?: string[]; mcpGrants?: string[];
 };
 type WebOwner = { agentId: string; workspaceID: string; origin?: 'delegation' };
-export const previewFeatures = ['externalAgents', 'sharePlatform', 'workflows', 'selfGrowth'] as const;
+export const previewFeatures = ['externalAgents', 'workflows', 'selfGrowth'] as const;
 
 const webSchema = `CREATE TABLE IF NOT EXISTS web_session_display (
       id TEXT PRIMARY KEY REFERENCES web_sessions(id),
@@ -749,7 +749,7 @@ export class WebStore extends Ledger {
 
   previewSettings(defaults: readonly string[]) {
     const row = this.db.prepare("SELECT section FROM web_settings_audit WHERE section LIKE 'preview-features:%' ORDER BY id DESC LIMIT 1").get();
-    return row ? String(row.section).slice('preview-features:'.length).split(',').filter(Boolean) : defaults;
+    return row ? String(row.section).slice('preview-features:'.length).split(',').filter(name => previewFeatures.some(feature => name === feature)) : defaults;
   }
 
   savePreviewSettings(input: unknown) {

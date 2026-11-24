@@ -1078,15 +1078,17 @@ function addTab(key, title, panel, dispose) {
 }
 
 function updatePanelLayout() {
-  const overlay = !rightPanel.hidden && panelNarrow.matches;
+  const cards = !rightPanel.hidden && activeTab?.startsWith('review-bi-');
+  rightPanel.closest('.shell').classList.toggle('card-review-open', Boolean(cards));
+  const overlay = !rightPanel.hidden && panelNarrow.matches && !cards;
   const splitterHadFocus = document.activeElement === panelSplitter;
-  panelSplitter.hidden = rightPanel.hidden || overlay;
+  panelSplitter.hidden = rightPanel.hidden || panelNarrow.matches;
   if (!panelSplitter.hidden) updatePanelWidth();
   document.querySelector('.navigation').inert = find('work-area').inert = overlay;
   rightPanel.setAttribute('role', overlay ? 'dialog' : 'complementary');
   if (overlay) rightPanel.setAttribute('aria-modal', 'true');
   else rightPanel.removeAttribute('aria-modal');
-  setText(closeFiles, !panelNarrow.matches ? message('ui.close-details') : find('chat-view').hidden ? message('chat.back-to-page') : message('ui.back-to-chat'));
+  setText(closeFiles, cards ? message('review.card-back') : !panelNarrow.matches ? message('ui.close-details') : find('chat-view').hidden ? message('chat.back-to-page') : message('ui.back-to-chat'));
   if (overlay && splitterHadFocus) panelTabs.get(activeTab)?.button.focus({ preventScroll: true });
 }
 
@@ -1110,6 +1112,7 @@ function showTab(key, opener) {
   panelToggle.setAttribute('aria-expanded', 'true');
   updatePanelLayout();
   panelTabs.get(key).button.focus({ preventScroll: true });
+  target.preview?.onActivate?.();
   if (key === 'work') void loadJobSummary();
 }
 
@@ -1138,6 +1141,8 @@ function openFeaturePreview(key, title, opener) {
   const preview = {
     body,
     signal: abort.signal,
+    close: () => closeTab(key),
+    isActive: () => activeTab === key,
     setTitle(value) {
       for (const element of [heading, tab.button]) {
         setText(element, value);
@@ -1215,7 +1220,7 @@ closeFiles.addEventListener('click', () => closePanel());
 find('panel-jobs-link').addEventListener('click', () => closePanel(false), { capture: true });
 panelNarrow.addEventListener('change', updatePanelLayout);
 rightPanel.addEventListener('keydown', (event) => {
-  if (event.key !== 'Tab' || !panelNarrow.matches) return;
+  if (event.key !== 'Tab' || rightPanel.getAttribute('aria-modal') !== 'true') return;
   const candidates = rightPanel.querySelectorAll('button, a[href], input, select, textarea, summary, [tabindex]');
   const stops = [...candidates].filter((element) => element.tabIndex >= 0 && !element.disabled && visibleOpener(element));
   const first = stops[0];
@@ -1736,8 +1741,8 @@ function openAgent(id, copy, opener) {
   leaveModelSection();
   closePanel(false);
   plugins.hide();
-  for (const id of ['chat-view', 'knowledge-view', 'jobs-view', 'review-view', 'settings-view']) find(id).hidden = true;
-  for (const id of ['open-chat', 'open-knowledge', 'open-jobs', 'open-review', 'open-settings']) find(id).removeAttribute('aria-current');
+  for (const id of ['chat-view', 'jobs-view', 'review-view', 'settings-view']) find(id).hidden = true;
+  for (const id of ['open-chat', 'open-jobs', 'open-review', 'open-settings']) find(id).removeAttribute('aria-current');
   agentView.hidden = false;
   if (narrowNavigation.matches) setSidebar(false);
   void agentEditor.open(id, copy);
@@ -2381,7 +2386,6 @@ function applyPreviews(enabled) {
   if (!external && activeSettingsSection === 'external-helpers') switchSettingsSection('about');
   plugins.showPreviews(enabled);
   for (const section of document.querySelectorAll('[data-workflow-review]')) section.hidden = !enabled.includes('workflows');
-  find('preview-share-platform').hidden = !enabled.includes('sharePlatform');
   find('preview-self-growth').hidden = !enabled.includes('selfGrowth');
 }
 previewForm.addEventListener('submit', async (event) => {
@@ -2407,8 +2411,8 @@ function showSettings() {
   if (!agentEditor.leave()) return;
   closePanel(false);
   plugins.hide();
-  for (const id of ['chat-view', 'knowledge-view', 'jobs-view', 'review-view']) find(id).hidden = true;
-  for (const id of ['open-chat', 'open-knowledge', 'open-jobs', 'open-review']) find(id).removeAttribute('aria-current');
+  for (const id of ['chat-view', 'jobs-view', 'review-view']) find(id).hidden = true;
+  for (const id of ['open-chat', 'open-jobs', 'open-review']) find(id).removeAttribute('aria-current');
   settingsView.hidden = false;
   void loadKnowledgeSettings();
   loadActiveSettingsSection();
@@ -2426,7 +2430,7 @@ find('close-settings').addEventListener('click', () => {
   find('open-chat').click();
   if (settingsView.hidden && narrowNavigation.matches) sidebarToggle.focus();
 });
-for (const id of ['open-chat', 'open-knowledge', 'open-jobs', 'open-review']) {
+for (const id of ['open-chat', 'open-jobs', 'open-review']) {
   find(id).addEventListener('click', (event) => {
     if (!agentEditor.leave()) {
       event.stopImmediatePropagation();
@@ -2475,16 +2479,16 @@ sidebarToggle.closest('.navigation').addEventListener('keydown', (event) => {
   setSidebar(false);
   sidebarToggle.focus();
 });
-for (const section of document.querySelectorAll('details.rail-section, #rail-functions')) {
+for (const section of document.querySelectorAll('details.rail-section, #rail-functions, #rail-plugins')) {
   const key = `oep.${section.id}.open`;
   section.open = localStorage.getItem(key) !== 'false';
   section.addEventListener('toggle', () => localStorage.setItem(key, String(section.open)));
 }
 function syncNavigation() {
-  const view = ['chat', 'jobs', 'knowledge', 'review'].find((id) => !find(id + '-view').hidden);
+  const view = ['chat', 'jobs', 'review'].find((id) => !find(id + '-view').hidden);
   const visible = 'open-' + view;
   if (visible !== 'open-chat' || panelTabs.get(activeTab)?.preview) closePanel(false);
-  for (const entry of ['open-chat', 'open-knowledge', 'open-jobs', 'open-review']) {
+  for (const entry of ['open-chat', 'open-jobs', 'open-review']) {
     if (entry === visible) find(entry).setAttribute('aria-current', 'page');
     else find(entry).removeAttribute('aria-current');
   }
@@ -2498,7 +2502,7 @@ const plugins = bindPlugins((view, title, entry) => {
   leaveModelSection();
   closePanel(false);
   plugins.hide();
-  for (const id of ['chat-view', 'knowledge-view', 'jobs-view', 'review-view', 'settings-view']) find(id).hidden = true;
+  for (const id of ['chat-view', 'jobs-view', 'review-view', 'settings-view']) find(id).hidden = true;
   agentView.hidden = true;
   for (const button of find('main-features').querySelectorAll('[aria-current]')) button.removeAttribute('aria-current');
   view.hidden = false;
@@ -2520,14 +2524,14 @@ const plugins = bindPlugins((view, title, entry) => {
   prompt.dispatchEvent(new Event('input', { bubbles: true }));
   prompt.focus();
   prompt.setSelectionRange(prompt.value.length, prompt.value.length);
-});
+}, () => knowledge?.open());
 find('settings-open-mcp').addEventListener('click', () => plugins.open('mcp'));
-for (const id of ['open-chat', 'open-knowledge', 'open-jobs']) {
+for (const id of ['open-chat', 'open-jobs']) {
   find(id).addEventListener('click', () => { find('review-view').hidden = true; });
 }
 find('open-review').addEventListener('click', () => {
   plugins.hide();
-  for (const id of ['knowledge-view', 'jobs-view', 'chat-view']) find(id).hidden = true;
+  for (const id of ['jobs-view', 'chat-view']) find(id).hidden = true;
   find('review-view').hidden = false;
   find('review-title').focus();
   void knowledge?.refreshReviews();
@@ -2875,8 +2879,20 @@ stop.addEventListener('click', async () => {
   }
 });
 
+function legacyKnowledgeLink(hash) {
+  return hash === '#knowledge' || new URLSearchParams(hash.slice(1)).get('view') === 'knowledge';
+}
+
+window.addEventListener('hashchange', () => {
+  if (!knowledge || !legacyKnowledgeLink(location.hash)) return;
+  plugins.open('knowledge');
+  history.replaceState(null, '', '/');
+});
+
 try {
   const pairedLaunch = new URLSearchParams(location.hash.slice(1)).has('pair');
+  const legacyKnowledge = legacyKnowledgeLink(location.hash) ||
+    ['oep.activeView', 'oep.view'].some(key => localStorage.getItem(key) === 'knowledge');
   const bootstrap = await connect();
   if (!localStorage.getItem('oep.locale') && bootstrap.setupLocale) {
     setLocale(bootstrap.setupLocale);
@@ -2957,14 +2973,20 @@ try {
   agent.disabled = stop.disabled = find('new-agent').disabled = false;
   bindJobs(openFeaturePreview);
   if (bootstrap.knowledge) {
-    knowledge = bindKnowledge(openFeaturePreview, () => closePanel(false), () => current?.path);
+    knowledge = bindKnowledge(openFeaturePreview, () => closePanel(false), () => current?.path,
+      () => plugins.open('knowledge'), refreshAgents);
+    if (legacyKnowledge) {
+      plugins.open('knowledge');
+      for (const key of ['oep.activeView', 'oep.view']) if (localStorage.getItem(key) === 'knowledge') localStorage.removeItem(key);
+    }
     find('open-review').hidden = false;
   }
   find('open-chat').addEventListener('click', () => {
     find('jobs-view').hidden = true;
     find('chat-view').hidden = false;
+    if (!narrowNavigation.matches) find('open-chat').focus();
   });
-  for (const id of ['open-chat', 'open-knowledge', 'open-jobs', 'open-review']) find(id).addEventListener('click', syncNavigation);
+  for (const id of ['open-chat', 'open-jobs', 'open-review']) find(id).addEventListener('click', syncNavigation);
   window.setInterval(() => {
     if (!stopped && !document.hidden) void refreshAgents().catch(() => {});
   }, 10_000);

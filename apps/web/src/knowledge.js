@@ -1,9 +1,10 @@
-import { formatDate, joinText, LocalizedError, message, optionText, setText } from './i18n.js';
+import { formatDate, joinText, LocalizedError, message, optionText, resolveText, setText } from './i18n.js';
 import { bindKnowledgeQuality } from './knowledge-quality.js';
 import { bindKnowledgeBrowser } from './knowledge-browser.js';
 import { bindReview } from './review.js';
 import { bindBiDocuments } from './bi-documents.js';
 import { errorText, request, RequestError, sampleKnowledgeID, serverText } from './api.js';
+import { agentName } from './agents.js';
 import { classificationControl } from './external-helpers.js';
 
 const tabPreference = 'oep.knowledge.tab';
@@ -28,7 +29,7 @@ const messages = {
   'evidence-changed-or-cancelled': message('knowledge.the-knowledge-base-release-changed-during-the'),
 };
 
-export function bindKnowledge(openPreview, closePreviews, sessionPath) {
+export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate, onBindingsChanged) {
   const browser = bindKnowledgeBrowser(() => refreshVaults(), openPreview, (passage, vaultId) => {
     const path = sessionPath();
     const revision = models.get(vaultId)?.revision;
@@ -63,8 +64,6 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath) {
     });
   });
   selectTab(tabs.find((tab) => tab.id === localStorage.getItem(tabPreference)) ?? tabs[0]);
-  const open = find('open-knowledge');
-  const chat = find('open-chat');
   const vault = find('vault');
   const question = find('knowledge-question');
   const ask = find('knowledge-ask');
@@ -109,6 +108,14 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath) {
   function describe() {
     answer.replaceChildren();
     const selected = models.get(vault.value);
+    const access = find('knowledge-access');
+    access.replaceChildren();
+    if (selected) {
+      const manage = label('button', message('knowledge.access-manage'));
+      manage.type = 'button';
+      manage.addEventListener('click', () => void showAccess(selected, manage));
+      access.append(manage);
+    }
     const classification = find('vault-classification');
     classification.replaceChildren();
     if (selected) classificationControl(classification, selected.classification, selected.title, async (label) => {
@@ -144,22 +151,88 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath) {
     controls();
   }
 
-  function showKnowledge(show) {
-    find('knowledge-view').hidden = !show;
-    find('chat-view').hidden = show;
-    if (show) {
-      open.setAttribute('aria-current', 'page');
-      chat.removeAttribute('aria-current');
-      find('knowledge-title').focus();
-    } else {
-      loading?.abort();
-      pending?.abort();
-      loading = pending = undefined;
-      chat.setAttribute('aria-current', 'page');
-      open.removeAttribute('aria-current');
-      chat.focus();
+  async function showAccess(selected, opener) {
+    const { body, signal } = openPreview('vault-access-' + selected.id, message('knowledge.access-manage'), opener);
+    const status = label('p', message('ui.loading-2'));
+    status.setAttribute('role', 'status');
+    const actions = label('div', '');
+    body.replaceChildren(label('h3', vaultTitle(selected)), actions, status);
+    body.firstElementChild.dataset.uiContent = '';
+    const consent = label('button', selected.modelEnabled ? message('knowledge.access-revoke') : message('knowledge.access-allow'));
+    consent.type = 'button';
+    consent.disabled = !selected.ready || selected.marketplace && !selected.modelEnabled;
+    actions.append(label('p', selected.modelEnabled ? message('capabilities.knowledge-model-access') :
+      message('capabilities.knowledge-local-access')), consent);
+    if (selected.marketplace && !selected.modelEnabled) {
+      actions.append(label('p', message('knowledge.access-marketplace')));
+    }
+    consent.addEventListener('click', async () => {
+      if (!selected.modelEnabled && !window.confirm(resolveText(message('capabilities.knowledge-consent')))) return;
+      consent.disabled = true;
+      try {
+        await request('/api/knowledge/model-consent', { data: {
+          vault: selected.id, revision: selected.revision, enabled: !selected.modelEnabled,
+        } });
+        await refreshVaults(selected.id);
+        if (!signal.aborted && models.has(selected.id)) await showAccess(models.get(selected.id), find('knowledge-access').firstElementChild);
+      } catch (error) {
+        if (!signal.aborted) { setText(status, errorText(error)); consent.disabled = false; }
+      }
+    });
+
+    try {
+      const { agents, vaults } = await request('/api/agents', { signal });
+      if (signal.aborted) return;
+      const eligible = new Set(vaults.map(vault => vault.id));
+      const active = agents.filter(agent => agent.state === 'active');
+      const list = label('ul', '');
+      body.append(label('h3', message('knowledge.access-assistants')), list);
+      for (const agent of active) {
+        const row = label('li', '');
+        const control = label('input', '');
+        control.type = 'checkbox';
+        control.checked = agent.knowledgeReads.includes(selected.id);
+        control.disabled = !eligible.has(selected.id) && !control.checked;
+        const name = agentName(agent);
+        const text = label('span', name);
+        if (typeof name === 'string') text.dataset.uiContent = '';
+        const option = label('label', '');
+        option.append(control, text);
+        row.append(option);
+        list.append(row);
+        control.addEventListener('change', async () => {
+          const checked = control.checked;
+          control.disabled = true;
+          try {
+            const reads = new Set(agent.knowledgeReads);
+            if (checked) reads.add(selected.id);
+            else reads.delete(selected.id);
+            const result = await request('/api/agents/' + agent.id, { data: {
+              action: 'edit', revision: agent.revision, knowledgeReads: [...reads],
+            } });
+            Object.assign(agent, result.agent);
+            void onBindingsChanged().catch(() => {});
+            if (!signal.aborted) setText(status, message('chat.saved'));
+          } catch (error) {
+            control.checked = agent.knowledgeReads.includes(selected.id);
+            if (!signal.aborted) setText(status, errorText(error));
+          } finally { control.disabled = !eligible.has(selected.id) && !control.checked; }
+        });
+      }
+      status.replaceChildren();
+    } catch (error) {
+      if (!signal.aborted) setText(status, errorText(error));
     }
   }
+
+  function leave() {
+    loading?.abort();
+    pending?.abort();
+    loading = pending = undefined;
+  }
+
+  const visible = () => find('capability-knowledge-panel').checkVisibility();
+  for (const target of ['open-chat', 'open-jobs', 'open-review', 'open-settings']) find(target).addEventListener('click', leave);
 
   async function refreshVaults(previous = vault.value || localStorage.getItem(vaultPreference)) {
     loading?.abort();
@@ -195,14 +268,6 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath) {
       if (loading === active) { loading = undefined; controls(); }
     }
   }
-  let openingVault;
-  chat.addEventListener('click', () => showKnowledge(false));
-  open.addEventListener('click', () => {
-    if (!find('knowledge-view').hidden) return;
-    showKnowledge(true);
-    if (openingVault) selectTab(find('knowledge-tab-overview'));
-    void refreshVaults(openingVault);
-  });
   repositoryForm.addEventListener('submit', async (event) => {
     event.preventDefault();
     const diagnostics = find('knowledge-repository-diagnostics');
@@ -224,7 +289,7 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath) {
         ], '\n'));
         diagnostics.hidden = false;
         setText(diagnostics.querySelector('p'), message('knowledge.release-version', { version: report.revision }));
-        if (!find('knowledge-view').hidden) await refreshVaults(report.vault);
+        if (visible()) await refreshVaults(report.vault);
       } else {
         const { publication, repository, errors } = await request('/api/knowledge/inspect', { data: { folder: path } });
         const states = { resolved: message('knowledge.release-tag-and-snapshot-verified'), 'no published version': message('knowledge.no-release-record-found'),
@@ -285,22 +350,20 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath) {
       if (pending === active) { pending = undefined; controls(); }
     }
   });
-  open.disabled = false;
   return {
     ...review,
+    open: refreshVaults,
     openVault(id) {
-      openingVault = id;
-      try { open.click(); }
-      finally { openingVault = undefined; }
+      if (!visible()) navigate();
+      selectTab(find('knowledge-tab-overview'));
+      find('knowledge-title').focus();
+      void refreshVaults(id);
     },
-    disable() {
-      showKnowledge(false);
-      open.disabled = true;
-    },
+    disable: leave,
     async ask(id, text, path) {
       if (pending) throw new LocalizedError(message('knowledge.a-knowledge-base-query-is-in-progress'));
-      showKnowledge(true);
-      await refreshVaults();
+      if (!visible()) navigate();
+      await refreshVaults(id);
       if (!models.has(id)) {
         setText(status, messages['vault-unavailable']);
         return;

@@ -1,9 +1,10 @@
 import type { BenchmarkQuestion } from './benchmark.ts';
 import { browseSnapshot } from './browse.ts';
+import { reviewCardIds, selectReviewedCards, type CardDecision } from './card-review.ts';
 import { randomUUID } from 'node:crypto';
 import { key, materialize, materializeChange, reviewSchema, sourceUploadLimit } from './ingest.ts';
 import type { Candidate, ChangeSet } from './ingest.ts';
-import { ingestMigration, jobsMigration } from './ingest-migrations.ts';
+import { cardDecisionsMigration, ingestMigration, jobsMigration } from './ingest-migrations.ts';
 import { DatabaseSync } from 'node:sqlite';
 import type { Passage } from '../../contracts/src/evidence.ts';
 import { cardIdentityMatcher, evidenceRanker, fieldLabel, indexedTerms, matchQuery, normalizedPassage, passageAnchor, searchText } from './retrieval.ts';
@@ -22,10 +23,15 @@ type ReviewDraft = (Candidate | ChangeSet | RepositoryReview) & { domainOverride
 const vaultClassificationsVersion = 2;
 const biOwnershipVersion = 3;
 export const importedKnowledgeVersion = 4;
-export const knowledgeSchemaVersion = importedKnowledgeVersion;
+export const cardReviewVersion = 5;
+export const knowledgeSchemaVersion = cardReviewVersion;
 
 export function verifyPublishedImports(db: DatabaseSync) {
   db.prepare('SELECT publication, source FROM published_imports LIMIT 0');
+}
+
+export function verifyCardDecisions(db: DatabaseSync) {
+  db.prepare('SELECT review, edit, card, decision, at FROM review_card_decisions LIMIT 0');
 }
 
 const benchmarksMigration = `
@@ -95,6 +101,7 @@ export class KnowledgeStore {
   private browser?: { hash: string; view: ReturnType<typeof browseSnapshot> };
   private activeFilter: string;
   private readonly ownsBi: boolean;
+  private readonly hasCardDecisions: boolean;
   private readonly path: string;
 
   constructor(path: string, readOnly = false) {
@@ -126,10 +133,18 @@ export class KnowledgeStore {
           verifyBiOwnership(this.db);
           verifyPublishedImports(this.db);
           if (version < importedKnowledgeVersion) this.db.exec(`PRAGMA user_version=${importedKnowledgeVersion}`);
+          if (version < cardReviewVersion) {
+            this.db.exec(cardDecisionsMigration);
+            this.db.exec(`PRAGMA user_version=${cardReviewVersion}`);
+          }
+          verifyCardDecisions(this.db);
         });
       }
       if (readOnly && version >= importedKnowledgeVersion) verifyPublishedImports(this.db);
-      this.ownsBi = this.version(readOnly) >= biOwnershipVersion;
+      if (readOnly && version >= cardReviewVersion) verifyCardDecisions(this.db);
+      const currentVersion = this.version(readOnly);
+      this.ownsBi = currentVersion >= biOwnershipVersion;
+      this.hasCardDecisions = currentVersion >= cardReviewVersion;
       this.activeFilter = this.db.prepare("SELECT 1 FROM sqlite_master WHERE name='inactive_vaults'").get()
         ? 'NOT EXISTS (SELECT 1 FROM inactive_vaults WHERE vault=v.id)' : '1';
     } catch (error) {
@@ -277,6 +292,20 @@ export class KnowledgeStore {
       this.activate(vault.id, imported.id);
       return result;
     });
+  }
+
+  setModelConsent(vault: string, revision: string, enabled: boolean) {
+    return this.transaction(() => {
+      const publication = this.publication(key(vault));
+      if (!publication || publication.revision !== revision || publication.index_hash !== publication.manifest_hash ||
+          enabled && this.marketplacePublication(publication.id)) return false;
+      this.db.prepare('UPDATE publications SET allow_model=? WHERE id=?').run(Number(enabled), publication.id);
+      return true;
+    });
+  }
+
+  private marketplacePublication(id: number) {
+    return Boolean(this.db.prepare("SELECT 1 FROM published_imports WHERE publication=? AND substr(source,1,12)='marketplace:'").get(id));
   }
 
   allowShareModel(vault: string, revision: string, source: string) {
@@ -656,11 +685,54 @@ const schema = this.reviewSchema(vault, base);
     return {
       previous: previous && { sources: previous.sources, cards: previous.cards, passages: previous.passages, relationships: previous.relationships },
       candidate: { sources: candidate.sources, cards: candidate.cards, passages: candidate.passages, relationships: candidate.relationships },
+      ...(includeDomains && candidate.vault.kind === 'bi' && {
+        changedCardIds: [...reviewCardIds(previous, candidate)],
+        cardDecisions: Object.fromEntries(this.cardDecisions(id)),
+        cardDecisionHistory: !this.hasCardDecisions ? [] : this.db.prepare(`SELECT edit, decision, at, count(*) AS count FROM review_card_decisions
+          WHERE review=? GROUP BY edit, decision, at ORDER BY edit DESC, decision`).all(id),
+        previousCardDomainIds: Object.fromEntries((previous?.cards ?? []).map(card =>
+          [card.id, cardDomains(card, previous?.schema.document.domain).map(domain => domain.id)])),
+      }),
       ...(memberships && {
-        domains: domainList([...Array.from(memberships.values()).flat(), ...domainList(candidate.schema.document.domains)]),
+        domains: domainList([...Array.from(memberships.values()).flat(), ...domainList(candidate.schema.document.domains),
+          ...(previous?.cards.flatMap(card => cardDomains(card, previous.schema.document.domain)) ?? [])]),
         cardDomainIds: Object.fromEntries(Array.from(memberships, ([id, domains]) => [id, domains.map(domain => domain.id)])),
       }),
     };
+  }
+
+  private cardDecisions(id: string) {
+    if (!this.hasCardDecisions) return new Map<string, CardDecision>();
+    return new Map(this.db.prepare(`SELECT card, decision FROM review_card_decisions AS current
+      WHERE review=? AND edit=(SELECT max(edit) FROM review_card_decisions WHERE review=current.review AND card=current.card)`)
+      .all(id).map(({ card, decision }) => [String(card), decision as CardDecision]));
+  }
+
+  private recordCardDecisions(id: string, edit: number, cards: Iterable<string>, decision: CardDecision) {
+    const insert = this.db.prepare('INSERT INTO review_card_decisions VALUES (?,?,?,?,?)');
+    const at = Date.now();
+    for (const card of cards) insert.run(id, edit, card, decision, at);
+  }
+
+  decideReviewCards(id: string, edit: number, input: unknown, decision: unknown) {
+    if (!Array.isArray(input) || !input.length || input.length > 20_000 ||
+        (decision !== 'accepted' && decision !== 'rejected' && decision !== 'pending')) throw new Error('Invalid card decision');
+    const cards = new Set(input.map(key));
+    if (cards.size !== input.length) throw new Error('Repeated card decision');
+    return this.transaction(() => {
+      const review = this.review(id);
+      if (review.edit !== edit || review.status !== 'pending') throw new Error('Review has changed');
+      const draft = JSON.parse(String(review.draft)) as ReviewDraft;
+      if (draft.vault.kind !== 'bi') throw new Error('Expected a card review');
+      const previous = this.snapshot(draft.vault.id);
+      if ((previous?.publication.revision ?? null) !== review.parent) throw new Error('Published base has changed');
+      const candidate = this.reviewSnapshot(draft, 'review-' + sha256(id), previous?.publication.revision, 'decision');
+      const changes = reviewCardIds(previous, candidate);
+      if ([...cards].some(card => !changes.has(card))) throw new Error('Unknown card change');
+      this.recordCardDecisions(id, edit + 1, cards, decision);
+      this.db.prepare('UPDATE reviews SET edit=edit+1 WHERE id=?').run(id);
+      return { edit: edit + 1 };
+    });
   }
 
   editReview(id: string, edit: number, draft: Candidate | ChangeSet) {
@@ -690,6 +762,9 @@ const schema = this.reviewSchema(vault, base);
         }
       }
       const body = canonical(draft);
+      if (body !== review.draft && draft.vault.kind === 'bi') {
+        this.recordCardDecisions(id, edit + 1, [...this.cardDecisions(id)].filter(([, value]) => value !== 'pending').map(([card]) => card), 'pending');
+      }
       this.db.prepare('INSERT INTO review_edits VALUES (?,?,?)').run(id, edit + 1, body);
       this.db.prepare('UPDATE reviews SET draft=?, edit=edit+1 WHERE id=?').run(body, id);
     });
@@ -708,7 +783,7 @@ const schema = this.reviewSchema(vault, base);
     });
   }
 
-  decideReview(id: string, edit: number, decision: 'approved' | 'rejected') {
+  decideReview(id: string, edit: number, decision: 'approved' | 'rejected', requireCards = false) {
     if (decision !== 'approved' && decision !== 'rejected') throw new Error('Invalid decision');
     this.transaction(() => {
       const review = this.review(id);
@@ -719,6 +794,12 @@ const schema = this.reviewSchema(vault, base);
       const draft = JSON.parse(String(review.draft)) as ReviewDraft;
       if (!('repositorySnapshot' in draft)) {
         this.reviewDraftSchema(draft, parent ? this.snapshot(vault, parent) : undefined, 'decision');
+      }
+      if (decision === 'approved' && draft.vault.kind === 'bi') {
+        const decisions = this.cardDecisions(id);
+        if (requireCards || decisions.size) {
+          this.reviewPublication(draft, id, parent ?? undefined, decisions);
+        }
       }
       this.db.prepare('UPDATE reviews SET status=? WHERE id=?').run(decision, id);
     });
@@ -735,6 +816,13 @@ const schema = this.reviewSchema(vault, base);
     });
   }
 
+  private reviewPublication(draft: ReviewDraft, id: string, parent: string | undefined, decisions: Map<string, CardDecision>) {
+    const candidate = this.reviewSnapshot(draft, 'review-' + sha256(id), parent, 'decision');
+    const previous = parent ? this.snapshot(draft.vault.id, parent) : undefined;
+    if (!decisions.size && !reviewCardIds(previous, candidate).size) return candidate;
+    return selectReviewedCards(previous, candidate, new Set([...decisions].filter(([, decision]) => decision === 'accepted').map(([card]) => card)));
+  }
+
   publishReview(id: string, fault?: (point: 'before-blob' | 'mid-commit' | 'after-commit') => void) {
     const result = this.transaction(() => {
       const review = this.review(id);
@@ -746,7 +834,9 @@ const schema = this.reviewSchema(vault, base);
       const revision = 'review-' + sha256(id);
       if (this.publication(vault, revision)) throw new Error('Revision already exists');
       const draft = JSON.parse(String(review.draft)) as ReviewDraft;
-      const snapshot = this.reviewSnapshot(draft, revision, parent, 'decision');
+      const decisions = draft.vault.kind === 'bi' ? this.cardDecisions(id) : new Map<string, CardDecision>();
+      const snapshot = decisions.size ? this.reviewPublication(draft, id, parent, decisions) :
+        this.reviewSnapshot(draft, revision, parent, 'decision');
       fault?.('before-blob');
       this.writeSnapshot(snapshot, Buffer.from(String(review.draft)), draft.allowModel === true,
         id, () => fault?.('mid-commit'));
@@ -798,12 +888,14 @@ const schema = this.reviewSchema(vault, base);
     const publications = this.db.prepare(`
       SELECT p.* FROM vaults v JOIN publications p ON p.id=v.publication WHERE ${this.activeFilter} ORDER BY p.title, p.vault
     `).all() as unknown as Publication[];
+    const imported = this.version(true) >= importedKnowledgeVersion;
     return publications.map((publication) => {
       const snapshot = this.readSnapshot(publication);
       return { id: publication.vault, kind: publication.kind, title: publication.title, revision: publication.revision,
         schema: publication.schema_id, schemaVersion: publication.schema_version, publishedAt: snapshot.publication.publishedAt,
         cards: snapshot.cards.length, sources: snapshot.sources.length, passages: snapshot.passages.length,
         relationships: snapshot.relationships.length, modelEnabled: Boolean(publication.allow_model),
+        ...(imported && this.marketplacePublication(publication.id) && { marketplace: true }),
         ...(snapshot.repository && { tag: snapshot.repository.tag }),
         ready: publication.index_hash === publication.manifest_hash };
     });

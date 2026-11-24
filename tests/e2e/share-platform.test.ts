@@ -13,6 +13,7 @@ import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
 import { syntheticMcpCertificate } from '../fixtures/mcp/tls.ts';
 import { chromium } from './chromium.ts';
+import { selectLocale } from './gui-locales.ts';
 import { dataDirectory } from './test-data.ts';
 import { webAPI } from './web-api.ts';
 
@@ -356,8 +357,23 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
     await page.ready('document.querySelector("#connection")?.textContent === "已連線"');
     await page.evaluate('document.querySelector("#open-capabilities").click(); document.querySelector("#capability-share").click()');
     await page.ready('document.querySelector("#share-settings [name=portal]").value.startsWith("https:")');
+    assert.equal(await page.evaluate('document.querySelector("#capability-share").textContent'), 'Marketplace（市集）');
+    assert.equal(await page.evaluate('document.querySelector("#preview-features input[value=sharePlatform]")'), null);
     await page.evaluate('document.querySelector("#share-open-catalog").click()');
     await page.ready('document.querySelector("#share-catalog-items").textContent.includes("synthetic/sample")');
+    assert.match(await page.evaluate<string>('document.querySelector(".share-availability").innerText'), /外掛目前無法從市集安裝[\s\S]*MCP 目前無法從市集安裝/);
+    const capture = process.env.REVIEW_NAV_CAPTURE;
+    if (capture) {
+      mkdirSync(capture, { recursive: true });
+      const { data } = await page.command<{ data: string }>('Page.captureScreenshot', { format: 'png' });
+      writeFileSync(join(capture, 'zh-TW-marketplace-wide.png'), Buffer.from(data, 'base64'));
+    }
+    await page.command('Emulation.setDeviceMetricsOverride', { width: 460, height: 950, deviceScaleFactor: 1, mobile: false });
+    await selectLocale(page, 'en');
+    assert.equal(await page.evaluate('document.querySelector("#capability-share").textContent'), 'Marketplace');
+    assert.match(await page.evaluate<string>('document.querySelector(".share-availability").innerText'), /Plugins are not yet available[\s\S]*MCP is not yet available/);
+    assert.equal(await page.evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
+    await page.command('Emulation.clearDeviceMetricsOverride');
     await page.evaluate(`(() => {
       const search = document.querySelector('#share-search');
       search.value = 'Synthetic search term';

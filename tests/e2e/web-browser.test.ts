@@ -279,7 +279,8 @@ try {
       const reload = async (connection = '已連線') => {
         await page.evaluate('window.__beforeReload = true');
         await page.command('Page.reload');
-        await page.ready(`window.__beforeReload !== true && document.querySelector('#connection').textContent === ${JSON.stringify(connection)}`);
+        await page.ready(`window.__beforeReload !== true && document.querySelector('#connection').textContent === ${JSON.stringify(connection)} &&
+          document.querySelector('#new-agent').disabled === false`);
       };
       const mousePoint = (selector: string) => page.evaluate<{ x: number; y: number }>(`(() => {
         const element = document.querySelector(${JSON.stringify(selector)});
@@ -400,7 +401,8 @@ try {
         }
         for (const id of ['open-jobs', 'open-settings', 'open-capabilities', 'session-search', 'new-session', 'agent']) assert.ok(reached.has(id), id);
         if (await page.evaluate("!document.querySelector('#open-review').hidden")) {
-          assert.ok(reached.has('open-knowledge') && reached.has('open-review'));
+          assert.ok(reached.has('rail-plugins') && reached.has('open-review'));
+          assert.equal(await page.evaluate("document.querySelector('#open-knowledge') === null"), true);
         }
         await verifyCapabilityWorkbench(page, root);
         const splitter = '#panel-splitter';
@@ -531,9 +533,10 @@ try {
           for (const view of ['chat', 'settings', 'knowledge', 'jobs', 'review']) {
             await page.evaluate(`(() => {
               if (document.querySelector('#session-sidebar').hidden) document.querySelector('#toggle-sidebar').click();
-              document.querySelector('#open-${view}').click();
+              document.querySelector('#open-${view === 'knowledge' ? 'capabilities' : view}').click();
+              if (${view === 'knowledge'}) document.querySelector('#capability-knowledge').click();
             })()`);
-            await page.ready(`!document.querySelector('#${view}-view').hidden`);
+            await page.ready(`document.querySelector('#${view}-view').checkVisibility()`);
             assert.equal(await page.evaluate("document.querySelector('#session-sidebar').hidden"), narrow);
             await noOverflow(`${width} ${view}`);
             await assertUiTextInThemes(page, `#${view}-view`);

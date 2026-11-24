@@ -227,7 +227,7 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
       };
       try {
         await browser.command('Page.navigate', { url: web.pairURL() });
-        await ready("!document.querySelector('#open-knowledge')?.disabled");
+        await ready("!document.querySelector('#new-agent')?.disabled");
         await browser.evaluate("document.querySelector('#open-jobs').click()");
         await ready("document.querySelector('#jobs-content').textContent.includes('Telegram 收件')");
         assert.equal(await browser.evaluate("document.querySelector('#jobs-view').hidden"), false);
@@ -250,7 +250,7 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
         await browser.evaluate("document.querySelector('#jobs-content .feature-more button').focus()");
         await key('Escape', 27);
         assert.equal(await browser.evaluate("!document.querySelector('#jobs-content .feature-more').open && document.activeElement.matches('#jobs-content summary')"), true);
-        await browser.evaluate("document.querySelector('#open-knowledge').click()");
+        await browser.evaluate("document.querySelector('#open-capabilities').click(); document.querySelector('#capability-knowledge').click()");
         assert.equal(await browser.evaluate("document.querySelector('#jobs-view').hidden"), true);
         await ready("document.querySelector('#knowledge-status').textContent.includes('沒有已發布')");
         await selectors('#knowledge-overview', ['#knowledge-overview-empty']);
@@ -259,7 +259,7 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
         await browser.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
         await browser.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
         await ready(`document.querySelector('#open-review').getAttribute('aria-current') === 'page' &&
-          !document.querySelector('#review-view').hidden && document.querySelector('#knowledge-view').hidden &&
+          !document.querySelector('#review-view').hidden && !document.querySelector('#knowledge-view').checkVisibility() &&
           document.activeElement === document.querySelector('#review-title')`);
         await assertUiTextInThemes(browser);
         await featureText('#review-view');
@@ -268,7 +268,7 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
           { selector: '#review-refresh', property: 'borderTopColor' },
         ]);
         await labels('#review-view', ['重新整理清單', '審核紀錄']);
-        await browser.evaluate("document.querySelector('#open-knowledge').click()");
+        await browser.evaluate("document.querySelector('#open-capabilities').click(); document.querySelector('#capability-knowledge').click()");
         for (const tab of ['overview', 'ask', 'quality', 'build']) {
           await mouse('#knowledge-tab-' + tab);
           await ready(`document.querySelector('#knowledge-tab-${tab}').getAttribute('aria-selected') === 'true' &&
@@ -293,13 +293,13 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
         mapping.seen('feature-knowledge-header');
         context.diagnostic('Knowledge page displayed the empty published store');
         await browser.evaluate("document.querySelector('#open-chat').click()");
-        await browser.evaluate("document.querySelector('#open-knowledge').focus()");
+        await browser.evaluate("document.querySelector('#open-capabilities').click(); document.querySelector('#capability-knowledge').focus()");
         await browser.command('Input.dispatchKeyEvent', {
           type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r', unmodifiedText: '\r',
         });
         await browser.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
-        assert.equal(await browser.evaluate("document.querySelector('#knowledge-view').hidden"), false);
-        assert.equal(await browser.evaluate("document.activeElement.id"), 'knowledge-title');
+        assert.equal(await browser.evaluate("!document.querySelector('#knowledge-view').checkVisibility()"), false);
+        assert.equal(await browser.evaluate("document.activeElement.id"), 'capability-knowledge');
         await browser.evaluate(`{
           document.querySelector('#knowledge-tab-build').click();
           document.querySelector('#knowledge-repository').open = true;
@@ -557,7 +557,7 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
         await ready(`document.querySelector('${preview}')?.textContent.includes('重新啟用')`);
         mapping.seen('feature-review-actions');
         await closePreview();
-        await browser.evaluate("document.querySelector('#open-knowledge').click(); document.querySelector('#knowledge-tab-build').click()");
+        await browser.evaluate("document.querySelector('#open-capabilities').click(); document.querySelector('#capability-knowledge').click(); document.querySelector('#knowledge-tab-build').click()");
         const bi = (label: string) => browser.evaluate(
           `[...document.querySelectorAll('#ingest-review button')].find(element => element.textContent === ${JSON.stringify(label)}).click()`);
         await browser.evaluate(`{
@@ -589,7 +589,9 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
         await bi('查看已送審草稿');
         await ready(`document.querySelector('${preview}').textContent.includes('待審核')`);
         await clickLabel(preview, '比較版本與證據');
-        await ready(`document.querySelector('${preview}').textContent.includes('新增 1 · 變更 0 · 移除 0')`);
+        await ready(`document.querySelector('#review-card-workspace').textContent.includes('新增 1 · 變更 0 · 移除 0')`);
+        await clickLabel(preview, '套用卡片');
+        await ready(`document.querySelector('#review-cards-accepted')?.disabled === true`);
         await clickLabel(preview, '核准');
         await ready(`document.querySelector('${preview}').textContent.includes('已核准')`);
         await clickLabel(preview, '發布');
@@ -748,7 +750,7 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
           syntheticRepository(folder, { snapshot: variant, version });
           assert.equal((await api.post('/api/knowledge/import', { folder })).status, 200);
         }
-        await browser.evaluate("document.querySelector('#open-chat').click(); document.querySelector('#open-knowledge').click()");
+        await browser.evaluate("document.querySelector('#open-chat').click(); document.querySelector('#open-capabilities').click(); document.querySelector('#capability-knowledge').click()");
         await ready("document.querySelector('#vault option[value=synthetic-large]')");
         await browser.evaluate(`{
           const vault = document.querySelector('#vault');
@@ -811,8 +813,8 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
         await browser.evaluate('window.__beforeReload = true');
         await browser.command('Page.reload');
         await ready("window.__beforeReload !== true && document.querySelector('#connection').textContent === '已連線'");
-        await ready("document.readyState === 'complete' && document.querySelector('#open-knowledge')?.disabled === false");
-        await browser.evaluate("document.querySelector('#open-knowledge').click()");
+        await ready("document.readyState === 'complete' && document.querySelector('#new-agent')?.disabled === false");
+        await browser.evaluate("document.querySelector('#open-capabilities').click(); document.querySelector('#capability-knowledge').click()");
         await ready(`document.querySelector('#vault').value === 'synthetic-large' &&
           document.querySelector('#knowledge-tab-quality').getAttribute('aria-selected') === 'true' &&
           !document.querySelector('#knowledge-quality').hidden`);

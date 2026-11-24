@@ -11,7 +11,7 @@ import { openBrowser } from '../../launcher/src/browser.ts';
 import type { Runtime } from '../../launcher/src/runtime.ts';
 import { goldFixture } from '../../../tests/fixtures/knowledge/gold.ts';
 import { benchmarkQuestions } from '../../../packages/knowledge/src/benchmark.ts';
-import { canonical, sha256 } from '../../../packages/knowledge/src/snapshot.ts';
+import { canonical, identifier, sha256 } from '../../../packages/knowledge/src/snapshot.ts';
 import { parseAsk } from '../../../packages/knowledge/src/ask.ts';
 import { repositoryErrorReport } from '../../../packages/knowledge/src/repository.ts';
 import { isLocalAbsoluteFolder, RepositoryError } from '../../../packages/knowledge/src/repository-files.ts';
@@ -91,6 +91,7 @@ const assets = new Map([
   ['/api.js', ['src/api.js', 'text/javascript; charset=utf-8']],
   ['/gateway-setup.js', ['src/gateway-setup.js', 'text/javascript; charset=utf-8']],
   ['/review.js', ['src/review.js', 'text/javascript; charset=utf-8']],
+  ['/card-review.js', ['src/card-review.js', 'text/javascript; charset=utf-8']],
   ['/knowledge-quality.js', ['src/knowledge-quality.js', 'text/javascript; charset=utf-8']],
   ['/knowledge-browser.js', ['src/knowledge-browser.js', 'text/javascript; charset=utf-8']],
   ['/knowledge.js', ['src/knowledge.js', 'text/javascript; charset=utf-8']],
@@ -170,7 +171,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const setup = !runtime.credentialsConfigured && pluginOptions?.gatewayCredentials
     ? gatewaySetup(store, pluginOptions.gatewayCredentials, pluginOptions.fetchGateway) : undefined;
   let setupSaved = false;
-  const enabledPreviews = () => store.previewSettings(pluginOptions?.colleaguePreview ? ['workflows'] : ['externalAgents', 'workflows', 'sharePlatform']);
+  const enabledPreviews = () => store.previewSettings(pluginOptions?.colleaguePreview ? ['workflows'] : ['externalAgents', 'workflows']);
   const agentModels = <T extends { externalModels: unknown[] }>(detail: T) =>
     enabledPreviews().includes('externalAgents') ? detail : { ...detail, externalModels: [] };
   const mcpOAuth = runtime.mcpOAuth ?? new McpOAuth(root, openBrowser, mcpCredentials);
@@ -300,7 +301,6 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
     const sharePath = '/api/capabilities/share';
     if (path === sharePath || path.startsWith(sharePath + '/')) {
-      if (!enabledPreviews().includes('sharePlatform')) throw new HttpError(404, 'route-not-found');
       send(response, 200, await sharePlatform(path.slice(sharePath.length), method, () => body(request, 8192)));
       return;
     }
@@ -977,6 +977,14 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       send(response, 200, await uploadReviewSource(runtime.knowledge.reviewStore, request));
       return;
     }
+    if (runtime.knowledge && path === '/api/knowledge/reviews/card-decisions' && method === 'POST') {
+      const input = await body(request, 4 * 1024 * 1024);
+      try {
+        if (typeof input.edit !== 'number' || !Number.isSafeInteger(input.edit) || input.edit < 0) throw new Error('Invalid draft version');
+        send(response, 200, runtime.knowledge.reviewStore.decideReviewCards(String(input.id), input.edit, input.cards, input.decision));
+      } catch { throw new HttpError(422, 'review-failed'); }
+      return;
+    }
     if (runtime.knowledge && path === '/api/knowledge/reviews') {
       const reviewStore = runtime.knowledge.reviewStore;
       if (method === 'GET') {
@@ -993,12 +1001,12 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
             const id = typeof input.id === 'string' ? input.id : '';
             await telegram.runBi(id, input.action === 'stage' ? input.draft as Candidate : undefined);
             send(response, 200, { id });
-          } else if (extraction && (input.action === 'card-domain' || (input.action === 'compare' && input.domains === true))) {
+          } else if (input.action === 'card-domain' || (input.action === 'compare' && input.domains === true)) {
             const id = String(input.id);
             const review = reviewStore.reviewStatus(id);
             if (!review) throw new Error('Review is unavailable');
             const comparison = reviewStore.compareReview(id, true);
-            const domains = comparison.domains && extraction.domains(String(review.vault), undefined, comparison.domains);
+            const domains = comparison.domains && (extraction?.domains(String(review.vault), undefined, comparison.domains) ?? comparison.domains);
             if (input.action === 'card-domain') {
               const selected = domains?.find(({ id }) => id === input.domain);
               if (!selected || typeof input.edit !== 'number') throw new Error('Unknown review domain');
@@ -1107,6 +1115,14 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       if (confirmed !== true) throw new HttpError(400, 'confirm-index-rebuild');
       send(response, 200, { rebuilt: runtime.knowledge.reviewStore.rebuild() });
       return;
+    }
+    if (runtime.knowledge && path === '/api/knowledge/model-consent' && method === 'POST') {
+      const { vault, revision, enabled } = await body(request, 4096);
+      if (typeof vault !== 'string' || !identifier.test(vault) || typeof revision !== 'string' || typeof enabled !== 'boolean' ||
+          !runtime.knowledge.reviewStore.setModelConsent(vault, revision, enabled)) {
+        throw new HttpError(409, 'knowledge-import-changed');
+      }
+      return send(response, 200, { enabled });
     }
     if (runtime.knowledge && path === '/api/knowledge/vaults' && method === 'GET') {
       send(response, 200, { vaults: runtime.knowledge.overview().map((vault) => {
