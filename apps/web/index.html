@@ -720,6 +720,8 @@
         <p id="review-status" role="status"></p>
         <section class="review-list" aria-labelledby="review-pending-title">
           <h2 id="review-pending-title" data-i18n="ui.pending"></h2>
+          <h3 data-i18n="review.business-cards"></h3>
+          <ul id="review-business-pending" class="feature-list"></ul>
           <h3 data-i18n="ui.cards"></h3>
           <ul id="review-bi-pending" class="feature-list"></ul>
           <h3 data-i18n="ui.articles"></h3>
@@ -727,6 +729,8 @@
         </section>
         <details class="feature-more review-list">
           <summary data-i18n="ui.review-history"></summary>
+          <h3 data-i18n="review.business-cards"></h3>
+          <ul id="review-business-history" class="feature-list"></ul>
           <h3 data-i18n="ui.cards"></h3>
           <ul id="review-bi-history" class="feature-list"></ul>
           <h3 data-i18n="ui.articles"></h3>
@@ -744,9 +748,10 @@
         <div id="capability-tabs" class="knowledge-tabs" role="tablist" data-i18n-aria-label="plugins.capabilities">
           <button id="capability-plugins" type="button" role="tab" aria-controls="capability-plugin-panel" aria-selected="true" data-i18n="capabilities.plugins"></button>
           <button id="capability-skills" type="button" role="tab" aria-controls="capability-skill-panel" aria-selected="false" tabindex="-1" data-i18n="capabilities.skills"></button>
-          <button id="capability-workflows" type="button" role="tab" aria-controls="capability-workflow-panel" aria-selected="false" tabindex="-1" data-i18n="capabilities.workflows"></button>
+          <button id="capability-workflows" hidden type="button" role="tab" aria-controls="capability-workflow-panel" aria-selected="false" tabindex="-1" data-i18n="capabilities.workflows"></button>
           <button id="capability-knowledge" type="button" role="tab" aria-controls="capability-knowledge-panel" aria-selected="false" tabindex="-1" data-i18n="ui.knowledge-base"></button>
           <button id="capability-mcp" type="button" role="tab" aria-controls="capability-mcp-panel" aria-selected="false" tabindex="-1">MCP</button>
+          <button id="capability-share" hidden type="button" role="tab" aria-controls="capability-share-panel" aria-selected="false" tabindex="-1" data-i18n="share.title"></button>
         </div>
         <section id="capability-plugin-panel" role="tabpanel" aria-labelledby="capability-plugins">
           <div class="capability-toolbar">
@@ -777,7 +782,9 @@
           <div class="capability-toolbar">
             <input id="workflow-file" type="file" accept=".json" hidden>
             <button id="import-workflow" class="button-primary" type="button" data-i18n="capabilities.import-workflow"></button>
-            <span class="muted" data-i18n="capabilities.workflow-coming"></span>
+            <button id="create-workflow-sop" type="button" data-i18n="capabilities.workflow-from-sop"></button>
+            <button id="import-aep-engineering" type="button" data-i18n="capabilities.workflow-import-aep-engineering"></button>
+            <button id="import-aep-cards" type="button" data-i18n="capabilities.workflow-import-aep-cards"></button>
           </div>
           <p id="workflows-status" role="status"></p>
           <ul id="workflows-list" class="feature-list"></ul>
@@ -798,6 +805,121 @@
           <ul id="published-knowledge-list" class="feature-list"></ul>
         </section>
         <section id="capability-mcp-panel" role="tabpanel" aria-labelledby="capability-mcp" hidden></section>
+        <section id="capability-share-panel" role="tabpanel" aria-labelledby="capability-share" hidden>
+          <p id="share-feedback" role="status"></p>
+          <div class="share-layout">
+            <nav id="share-navigation" data-i18n-aria-label="share.title">
+              <button id="share-open-connection" type="button" aria-pressed="true" data-i18n="share.connection"></button>
+              <button id="share-open-catalog" type="button" aria-pressed="false" data-i18n="share.catalog"></button>
+              <button id="share-open-publish" type="button" aria-pressed="false" data-i18n="share.submissions"></button>
+            </nav>
+            <div id="share-workspace">
+              <div id="share-connection-pane">
+              <h2 data-i18n="share.connection"></h2>
+              <form id="share-settings" class="share-form" autocomplete="off">
+                <label><span data-i18n="share.portal"></span> <input name="portal" type="url" maxlength="1024"></label>
+                <label><span data-i18n="share.bridge"></span> <input name="bridge" type="url" maxlength="1024"></label>
+                <div class="capability-toolbar">
+                  <button type="submit" data-i18n="share.save"></button>
+                  <button id="share-check" type="button" data-i18n="share.check"></button>
+                </div>
+              </form>
+              <dl id="share-status"></dl>
+              <form id="share-password" class="share-form" autocomplete="off" hidden>
+                <label><span data-i18n="share.account"></span> <input name="account" maxlength="256" required></label>
+                <label><span data-i18n="share.password"></span> <input name="password" type="password" autocomplete="off" maxlength="4096" required></label>
+                <div class="capability-toolbar"><button type="submit" data-i18n="share.sign-in"></button></div>
+              </form>
+              <details id="share-code-option" hidden>
+                <summary data-i18n="share.code-option"></summary>
+                <form id="share-code" class="share-form" autocomplete="off">
+                  <label><span data-i18n="share.code"></span> <input name="code" type="password" autocomplete="off" maxlength="385" required></label>
+                  <div class="capability-toolbar"><button type="submit" data-i18n="share.sign-in"></button></div>
+                </form>
+              </details>
+              <div class="capability-toolbar">
+                <button id="share-enroll" type="button" data-i18n="share.enroll" hidden></button>
+                <button id="share-sign-out" type="button" data-i18n="share.sign-out" hidden></button>
+              </div>
+              </div>
+              <div id="share-catalog-pane" hidden>
+                <h2 data-i18n="share.catalog"></h2>
+                <div class="capability-toolbar">
+                  <label><span data-i18n="share.search"></span> <input id="share-search" type="search" maxlength="200"></label>
+                  <label><span data-i18n="share.kind"></span>
+                    <select id="share-kind">
+                      <option value="" data-i18n="share.all-types"></option>
+                      <option value="skill" data-i18n="capabilities.skills"></option>
+                      <option value="workflow" data-i18n="capabilities.workflows"></option>
+                      <option value="knowledge" data-i18n="ui.knowledge-base"></option>
+                      <option value="mcp">MCP</option>
+                      <option value="plugin" data-i18n="capabilities.plugins"></option>
+                    </select>
+                  </label>
+                  <label><span data-i18n="share.category"></span> <select id="share-category"></select></label>
+                  <label><span data-i18n="share.state"></span>
+                    <select id="share-filter-state">
+                      <option value="" data-i18n="share.all-states"></option>
+                      <option value="installed" data-i18n="share.installed"></option>
+                      <option value="updates" data-i18n="share.updates"></option>
+                      <option value="selected" data-i18n="share.selected"></option>
+                    </select>
+                  </label>
+                  <button id="share-refresh-catalog" type="button" data-i18n="share.refresh"></button>
+                </div>
+                <p id="share-catalog-status" role="status"></p>
+                <ul id="share-catalog-items" class="feature-list"></ul>
+              </div>
+              <div id="share-publish-pane" hidden>
+                <h2 data-i18n="share.submissions"></h2>
+                <p id="share-publish-status" role="status"></p>
+                <div class="capability-toolbar">
+                  <button id="share-refresh-submissions" type="button" data-i18n="share.refresh-submissions"></button>
+                </div>
+                <ul id="share-submission-list" class="feature-list"></ul>
+                <div id="share-submission-recovery" class="capability-toolbar"></div>
+                <form id="share-publish-form" class="share-form" autocomplete="off" hidden>
+                  <h3 data-i18n="share.prepare-submission"></h3>
+                  <label><span data-i18n="share.local-source"></span> <select id="share-publish-source" required></select></label>
+                  <label id="share-namespace-field"><span data-i18n="share.namespace"></span> <input name="namespace" maxlength="128" pattern="[a-z0-9]+(-[a-z0-9]+)*"></label>
+                  <label><span data-i18n="share.change"></span>
+                    <select name="change">
+                      <option value="patch" data-i18n="share.patch"></option>
+                      <option value="minor" data-i18n="share.minor"></option>
+                      <option value="major" data-i18n="share.major"></option>
+                    </select>
+                  </label>
+                  <label><span data-i18n="share.release-note"></span> <textarea name="note" maxlength="1024"></textarea></label>
+                  <div class="capability-toolbar"><button type="submit" data-i18n="share.preview-submission"></button></div>
+                </form>
+              </div>
+            </div>
+            <aside id="share-detail" class="share-detail" aria-labelledby="share-certificate-heading" hidden>
+              <h2 id="share-certificate-heading" data-i18n="share.certificate"></h2>
+              <dl id="share-certificate-info"></dl>
+              <p data-i18n="share.fingerprint-instructions"></p>
+              <form id="share-trust" class="share-form" autocomplete="off">
+                <label><span data-i18n="share.fingerprint"></span> <input name="fingerprint" maxlength="95" spellcheck="false" required></label>
+                <div class="capability-toolbar"><button type="submit" data-i18n="share.trust"></button></div>
+              </form>
+            </aside>
+            <aside id="share-asset-detail" class="share-detail" aria-labelledby="share-asset-title" hidden>
+              <h2 id="share-asset-title" tabindex="-1"></h2>
+              <p id="share-asset-description"></p>
+              <dl id="share-asset-info"></dl>
+              <div id="share-asset-actions" class="capability-toolbar"></div>
+            </aside>
+            <aside id="share-publish-detail" class="share-detail" aria-labelledby="share-publish-preview-heading" hidden>
+              <h2 id="share-publish-preview-heading" tabindex="-1" data-i18n="share.preview-submission"></h2>
+              <dl id="share-publish-info"></dl>
+              <pre id="share-publish-payload"></pre>
+              <label class="capability-consent"><input id="share-publish-authorization" type="checkbox">
+                <span data-i18n="share.authorize-submission"></span>
+              </label>
+              <button id="share-submit" type="button" data-i18n="share.submit-review" disabled></button>
+            </aside>
+          </div>
+        </section>
       </div>
     </section>
     <section class="conversation knowledge" id="plugin-page-view" aria-labelledby="plugin-page-title" hidden>

@@ -179,6 +179,9 @@ class ExternalLimit(Exception):
 
 def external_selection(handle, path, directory, identity, request):
     files, total, visited = [], 0, 0
+    selection = request.get("filter") or {}
+    suffixes = set(selection.get("suffixes", ()))
+    station = selection.get("station")
 
     def collect(opened, location, is_dir, expected, relative):
         nonlocal total, visited
@@ -201,6 +204,10 @@ def external_selection(handle, path, directory, identity, request):
                 if attributes & 0x400:
                     continue
                 child_dir = bool(attributes & 0x10)
+                if child_dir and station is not None and (relative or name.casefold() != station.casefold()):
+                    continue
+                if not child_dir and suffixes and ntpath.splitext(name)[1].lower() not in suffixes:
+                    continue
                 with child(opened, name, child_dir, read=True) as member:
                     collect(member, target, child_dir, metadata(member, target, child_dir),
                             relative + "/" + name if relative else name)

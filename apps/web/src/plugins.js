@@ -110,7 +110,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp) {
   let fileTarget;
   let busy = false;
   const biDraft = {};
-  const tabs = bindCapabilityTabs(capabilityView, loadMcp);
+  const tabs = bindCapabilityTabs(capabilityView, loadMcp, openPanel);
 
   function chooseFile(id) {
     if (busy) return;
@@ -394,7 +394,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp) {
   });
   dialog.addEventListener('cancel', (event) => { if (busy) event.preventDefault(); });
 
-  return { hide, open, showWorkflows: tabs.showWorkflows, connect: () => {
+  return { hide, open, showPreviews: tabs.showPreviews, openWorkflow: tabs.openWorkflow, connect: () => {
     tabs.connect();
     void refresh().catch((error) => { if (!capabilityView.hidden) setText(status, errorText(error)); });
   } };

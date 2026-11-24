@@ -115,6 +115,8 @@ export async function startKnowledgeRuntime(profile: string, audit: string,
       readRepository: (folder: string) => readRepository(folder, path),
       propose: (prompt: string, input: unknown, signal: AbortSignal, model = defaultAlias(), beforeRequest?: () => void, maxTokens?: number) =>
         modelSeat.run(() => knowledgeCompletion(relay!, models.has(model) ? model : defaultAlias(), prompt, input, signal, beforeRequest, maxTokens), signal),
+      workflowInTurn: (prompt: string, input: unknown, signal: AbortSignal, model: string, beforeRequest?: () => void, maxTokens?: number) =>
+        nested.run(() => knowledgeCompletion(relay!, model, prompt, input, signal, beforeRequest, maxTokens), signal),
       close };
   } catch (error) {
     try { await close(); }

@@ -155,7 +155,7 @@ function fileDigest(files: Map<string, Buffer>, include: (name: string) => boole
   return hash.digest('hex');
 }
 
-function convertWiki(manifest: Record<string, unknown>, files: Map<string, Buffer>): Snapshot {
+export function convertWiki(manifest: Record<string, unknown>, files: Map<string, Buffer>): Snapshot {
   const metadata = record(manifest.metadata, 'Wiki metadata');
   const identity = record(metadata.identity, 'Wiki identity');
   const approval = record(metadata.business_approval, 'Wiki approval');

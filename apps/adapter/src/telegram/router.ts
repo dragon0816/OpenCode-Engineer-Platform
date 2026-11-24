@@ -7,9 +7,10 @@ import type { Intake, Message, TelegramInbox } from './inbox.ts';
 import type { TelegramApi } from './poller.ts';
 import { legacyBinding, topicKey } from './channel-migration.ts';
 import { channelText, intakeStatus } from '../channels/catalog.ts';
-import type { ChannelLocale, Destination } from '../channels/transport.ts';
+import type { ChannelLocale, ChannelReply, Destination } from '../channels/transport.ts';
 import { BiService, biProposalServices } from '../bi/service.ts';
 import { HttpError } from '../http/errors.ts';
+import type { TelegramWorkflowFlow } from './workflow-flow.ts';
 
 export function turnId(accountId: string, update: number) {
   const hex = createHash('sha256').update(accountId + '-' + update).digest('hex').slice(0, 32);
@@ -26,23 +27,37 @@ export class TelegramRouter {
   private readonly locale: (agentId: string) => ChannelLocale;
   private readonly externalSource: (agentId: string) => boolean;
   private readonly externalConfirmations = new Map<string, { text: string; digest: string; expires: number }>();
+  readonly workflows?: TelegramWorkflowFlow;
   readonly bi: BiService;
 
   constructor(inbox: TelegramInbox, runtime: Runtime, chat: ChatService, sessions: WebStore, biApi?: TelegramApi,
     locale: (agentId: string) => ChannelLocale = () => 'zh-TW', fileApi: (accountId: string) => TelegramApi | undefined = () => biApi,
-    biModel: () => string | undefined = () => undefined, externalSource: (agentId: string) => boolean = () => false) {
+    biModel: () => string | undefined = () => undefined, externalSource: (agentId: string) => boolean = () => false,
+    workflows?: TelegramWorkflowFlow) {
     this.inbox = inbox;
     this.chat = chat;
     this.sessions = sessions;
     this.fileApi = fileApi;
     this.locale = locale;
     this.externalSource = externalSource;
+    this.workflows = workflows;
     this.bi = new BiService(inbox, biProposalServices(runtime.knowledge, biModel));
   }
 
+  handle(row: Intake, signal: AbortSignal): Promise<string | undefined>;
+  handle(row: Intake, signal: AbortSignal, lease: Lease): Promise<ChannelReply | undefined>;
   async handle(row: Intake, signal: AbortSignal, lease?: Lease) {
     const message = JSON.parse(row.payload) as Message;
     const origin = row.destination ?? { ...legacyBinding(row.bot), conversationKey: topicKey(row.topic) };
+    if (row.bot === 'main' && this.workflows && (message.callback || this.workflows.wants(origin, message.text ?? ''))) {
+      lease?.start();
+      const api = this.fileApi(origin.accountId);
+      const file = message.document ?? message.photo?.at(-1);
+      const attachment = file && api && { name: message.document?.file_name ?? 'photo.jpg', size: file.file_size,
+        read: (limit: number) => api.file(file.file_id, limit, signal) };
+      const reply = await this.workflows.handle(origin, row.id, message.text ?? '', signal, message.callback, attachment);
+      return lease || typeof reply === 'string' ? reply : reply?.text;
+    }
     if (this.externalSource(origin.agentId)) {
       const file = message.document ?? message.photo?.at(-1);
       if (file) return channelText(this.locale(origin.agentId)).externalAttachment(message.document?.file_name ?? 'photo.jpg');

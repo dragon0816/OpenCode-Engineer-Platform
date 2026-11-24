@@ -9,7 +9,7 @@ import { chromium } from './chromium.ts';
 export async function verifyColleaguePreviewInBrowser(root: string) {
   const credentialValues = new Map<string, string>();
   const key = randomUUID();
-  const url = 'https://gateway.example/v1';
+  const url = 'http://gateway.example/v1';
   const aliases = ['synthetic-preview-a', 'synthetic-preview-b'];
   const tabs: string[] = [];
   const page = await chromium(join(root, 'chromium'));
@@ -58,6 +58,10 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     await page.ready(shown('#gateway-setup[open]'));
     assert.equal(await page.evaluate("document.querySelector('#gateway-setup-title').textContent"), '設定公司 Gateway');
     assert.equal(await page.evaluate("document.querySelector('#gateway-key').type"), 'password');
+    await value('#gateway-url', 'ftp://gateway.example/v1');
+    await value('#gateway-key', randomUUID());
+    await click('#gateway-test');
+    await status('包含 http:// 或 https://');
     // The company gateway runs over plain HTTP on the internal network, so setup must accept it.
     await value('#gateway-url', 'http://gateway.example/v1');
     await value('#gateway-key', randomUUID());
@@ -85,6 +89,10 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     await click('#open-capabilities');
     await page.ready(shown('#capability-plugins'));
     assert.equal(await page.evaluate(shown('#capability-workflows')), false);
+    assert.equal(await page.evaluate(shown('#capability-share')), false);
+    const capabilityStatus = (section: string) => page.evaluate(`fetch('/api/capabilities/${section}').then(response => response.status)`);
+    assert.equal(await capabilityStatus('share'), 404);
+    assert.equal(await capabilityStatus('workflows'), 404);
     for (const name of ['skills', 'knowledge', 'mcp']) assert.equal(await page.evaluate(shown('#capability-' + name)), true);
     await click('#open-settings');
     await page.ready(shown('[data-section=about]'));
@@ -99,6 +107,11 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     assert.equal(await page.evaluate(shown('#preview-self-growth')), true);
     await click('#open-capabilities');
     await page.ready(shown('#capability-workflows'));
+    await page.ready(shown('#capability-share'));
+    await click('#capability-share');
+    await page.ready(shown('#share-connection-pane'));
+    assert.equal(await capabilityStatus('share'), 200);
+    assert.equal(await capabilityStatus('workflows'), 200);
     await click('#open-settings');
     await click('[data-section=model]');
     await click('#open-gateway-setup');
@@ -130,6 +143,7 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     assert.equal(await page.evaluate('document.documentElement.lang'), 'en');
     await click('#open-capabilities');
     assert.equal(await page.evaluate(shown('#capability-workflows')), false);
+    assert.equal(await page.evaluate(shown('#capability-share')), true);
     await click('#open-settings');
     await click('[data-section=model]');
     await page.ready(`document.querySelector('#default-alias').value === ${JSON.stringify(aliases[1])}`);

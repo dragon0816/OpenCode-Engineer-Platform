@@ -1,5 +1,5 @@
 import { channelText, intakeStatus } from '../channels/catalog.ts';
-import type { ChannelLocale, Destination } from '../channels/transport.ts';
+import type { ChannelLocale, ChannelReply, Destination } from '../channels/transport.ts';
 import type { ChatService } from '../http/chat.ts';
 import type { Dispatcher } from '../runs/dispatcher.ts';
 import type { WorkItem } from '../runs/work-items.ts';
@@ -25,10 +25,12 @@ export function dispatchTelegram(dispatcher: Dispatcher, inbox: TelegramInbox, c
     if (live?.account.bindingRevision === bindingRevision && live.account.agentId === agentId) return live;
   };
   const rowFor = (item: WorkItem, payload = ''): Intake => ({ ...envelope(item), payload });
-  const finish = (item: WorkItem, text: string, failed = false) => {
+  const finish = (item: WorkItem, reply: ChannelReply, failed = false) => {
     // The durable reply can be reconstructed before the account has reverified.
-    const safe = redact(connection(item)?.redact(text) ?? text).replace(/\b\d+:[A-Za-z0-9_-]{20,}\b/g, '[已遮蔽]');
-    inbox.complete(rowFor(item), safe, failed, locale(item.agentId), item.id);
+    const safe = (text: string) => redact(connection(item)?.redact(text) ?? text).replace(/\b\d+:[A-Za-z0-9_-]{20,}\b/g, '[已遮蔽]');
+    const output = typeof reply === 'string' ? safe(reply) : { text: safe(reply.text), buttons: reply.buttons.map(row =>
+      row.map(button => ({ ...button, text: safe(button.text) }))) };
+    inbox.complete(rowFor(item), output, failed, locale(item.agentId), item.id);
   };
   const deadline = (item: WorkItem) => finish(item, channelText(locale(item.agentId)).deadline(envelope(item).id), true);
 
@@ -46,7 +48,7 @@ export function dispatchTelegram(dispatcher: Dispatcher, inbox: TelegramInbox, c
       const budget = AbortSignal.timeout(Math.max(0, item.expiresAt! - Date.now()));
       const signal = AbortSignal.any([budget, stop, live.stop.signal]);
       if (!item.runId) start();
-      let reply: string | undefined;
+      let reply: ChannelReply | undefined;
       try {
         reply = await router.handle(rowFor(item, String(saved.payload)), signal, { id: item.id, start, signal });
       } catch (error) {
@@ -109,7 +111,7 @@ export function dispatchTelegram(dispatcher: Dispatcher, inbox: TelegramInbox, c
     const status = bot === 'bi' && /^\/status(?:\s|$)/.test(text.trim());
     const supplement = bot === 'bi' && /^\/supplement(?:\s|$)/.test(text.trim());
     const sourceId = bot === 'bi' && !status ? supplement ? Number(text.trim().match(/^\/supplement\s+(\d+)\s+/)?.[1]) : id : undefined;
-    const run = bot === 'main' && !ask && text.trim()
+    const run = bot === 'main' && !ask && text.trim() && !router.workflows?.wants(destination, text)
       ? { store: 'channel' as const, id: turnId(destination.accountId, id) } : undefined;
     const item = dispatcher.enqueue({
       agentId: destination.agentId, source: 'direct', sourceKey: JSON.stringify(['telegram', destination.accountId, id]),

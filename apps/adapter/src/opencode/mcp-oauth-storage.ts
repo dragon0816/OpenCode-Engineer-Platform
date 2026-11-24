@@ -8,7 +8,11 @@ import { checkDirectory } from '../runs/workspace.ts';
 export const mcpOAuthFolder = 'mcp-oauth';
 
 export function mcpOAuthStorage(root: string) {
-  const folder = join(root, mcpOAuthFolder);
+  return dpapiStorage(root, mcpOAuthFolder);
+}
+
+export function dpapiStorage(root: string, folderName: string) {
+  const folder = join(root, folderName);
   const file = (id: string) => {
     if (!/^[a-f0-9]{32}$/.test(id)) throw new WebMessageError('mcp-invalid-server-id');
     return join(folder, `${id}.dpapi`);

@@ -36,16 +36,22 @@ export class ControlledFiles {
   private readonly manifest = new Map<string, { file: FileIdentity; manifestFile: FileIdentity }>();
   private readonly generated: string;
   private readonly run: string;
+  private readonly byteLimit: number;
 
-  constructor(generated: string, run: string) {
+  constructor(generated: string, run: string, byteLimit = fileWriteLimit) {
     this.generated = generated;
     this.run = run;
+    this.byteLimit = byteLimit;
   }
 
   write(name: string, content: string) {
+    return this.writeBytes(name, Buffer.from(content, 'utf8'));
+  }
+
+  writeBytes(name: string, data: Buffer) {
     if (!validOutputName(name) || this.manifest.has(name)) throw new Error('Output name unavailable');
     const directory = this.directory ??= createWorkspaceOutput(this.generated, this.run);
-    const file = writeWorkspaceFile(directory, name, Buffer.from(content, 'utf8'), fileWriteLimit);
+    const file = writeWorkspaceFile(directory, name, data, this.byteLimit, data.length > fileWriteLimit ? 'copy' : 'write');
     const manifestFile = writeWorkspaceFile(directory, `manifest-${name}.json`,
       Buffer.from(JSON.stringify({ name, ...file })), fileWriteLimit);
     this.manifest.set(name, { file, manifestFile });
@@ -58,7 +64,7 @@ export class ControlledFiles {
     if (!record) throw new Error('Output is unavailable');
     const { root } = this.directory;
     openWorkspaceFile(root, `manifest-${name}.json`, fileWriteLimit, record.manifestFile);
-    return openWorkspaceFile(root, name, fileWriteLimit, record.file);
+    return openWorkspaceFile(root, name, this.byteLimit, record.file);
   }
 
   outputs() {

@@ -81,6 +81,7 @@ type Inspection = { identity: ReferenceIdentity; directory: boolean };
 type WorkerReply = { error: WebMessageCode } | Inspection | { result: ReferenceResult | { error: WebMessageCode }; member: ReferenceIdentity };
 type ExternalSelection = { files: { path: string; data: string; identity: ReferenceIdentity }[] } |
   { error: 'reference-changed' | 'reference-unavailable' | 'external-input-limit' };
+export type ReferenceSelectionFilter = { suffixes: string[]; station?: string };
 
 function covers(parent: LocalReference, path: string) {
   const tail = relative(parent.path, path);
@@ -151,6 +152,21 @@ export class LocalReferences {
     return records;
   }
 
+  async workflowSource(kind: PickerKind, locale: 'en' | 'zh-TW', signal: AbortSignal) {
+    if (this.picking) throw failure('reference-picker-busy', 409);
+    this.picking = true;
+    try {
+      const [selected] = await this.picker(kind, locale, signal);
+      if (!selected) return;
+      const path = absolutePath(selected);
+      const inspected = await this.inspect(path, kind === 'folder', signal);
+      signal.throwIfAborted();
+      return { id: randomUUID(), revision: randomUUID(), path, name: basename(path), ...inspected,
+        mime: inspected.directory ? 'inode/directory' : referenceType(path), hash: identityHash(inspected.identity),
+        classification: 'unclassified', createdAt: Date.now() } satisfies LocalReference;
+    } finally { this.picking = false; }
+  }
+
   get(session: string, id: string) { return this.ledger.get(session, id); }
 
   list(session: string) { return this.ledger.list(session); }
@@ -160,13 +176,14 @@ export class LocalReferences {
   }
 
   // The helper release callback is synchronous. Use the same pinned Windows reader at admission and release.
-  externalSelection(file: LocalReference, maxBytes: number, maxFileBytes: number, maxFiles: number): ExternalSelection {
+  externalSelection(file: LocalReference, maxBytes: number, maxFileBytes: number, maxFiles: number,
+    filter?: ReferenceSelectionFilter): ExternalSelection {
     const unavailable = { error: 'reference-unavailable' } as const;
     if (process.platform !== 'win32') return unavailable;
     const result = spawnSync(process.env.OEP_PYTHON || 'python',
       ['-I', '-B', atRepo('workers/files/windows_reference.py')], {
         input: JSON.stringify({ path: file.path, protected: this.protected, action: 'external', expected: file.identity,
-          directory: file.directory, maxBytes, maxFileBytes, maxFiles }),
+        directory: file.directory, maxBytes, maxFileBytes, maxFiles, filter }),
         encoding: 'utf8', windowsHide: true, timeout: 12_000, maxBuffer: Math.ceil(maxBytes / 3) * 4 + 2 * 1024 * 1024,
         env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, PATH: process.env.PATH },
       });

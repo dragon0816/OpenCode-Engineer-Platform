@@ -84,6 +84,8 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
       try { inbox.notify('main', id, 0, 'synthetic'); }
       finally { inbox.db.close(); }
     };
+    const newWebTables = ['workflow_runs', 'workflow_approvals', 'workflow_settings', 'workflow_inputs',
+      'workflow_channel_forms', 'share_installations', 'business_card_people', 'business_card_proposals', 'business_card_history'];
     const pointer = join(fixture.install, 'current.json');
     const journalPath = join(fixture.install, 'upgrade.journal.json');
     const upgrade = (...args: string[]) => fixture.run('Upgrade-OEP', ['-Source', v2, ...args]);
@@ -100,6 +102,11 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
       try {
         assert.deepEqual(restoredStore.retrieve(snapshot.vault.id, 'SYN-48B'), before);
       } finally { restoredStore.close(); }
+      using restoredWeb = new DatabaseSync(join(web, 'web.sqlite'), { readOnly: true });
+      assert.equal(restoredWeb.prepare('PRAGMA user_version').get()?.user_version, 2);
+      for (const table of newWebTables) {
+        assert.equal(restoredWeb.prepare('SELECT 1 FROM sqlite_schema WHERE type = ? AND name = ?').get('table', table), undefined);
+      }
       using db = new DatabaseSync(telegram, { readOnly: true });
       assert.deepEqual(db.prepare("SELECT id FROM outbox WHERE bot='main'").all().map((row) => row.id), ['original']);
       assert.equal(db.prepare("SELECT state FROM outbox WHERE bot='bi' AND id='previous-bi'").get()?.state, 'indeterminate');
@@ -124,11 +131,15 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
       for (const name of ['web/web.sqlite', 'web/telegram-chat.sqlite']) {
         const { before, after } = read(journalPath).migration[name];
         assert.equal(before.userVersion, 2);
-        assert.equal(after.userVersion, name === 'web/web.sqlite' ? 14 : 3);
+        assert.equal(after.userVersion, name === 'web/web.sqlite' ? 18 : 3);
         assert.equal(after.counts.session_ownership, 2);
         if (name === 'web/web.sqlite') {
           assert.equal(Object.hasOwn(before.counts, 'agent_work_items'), false);
           assert.equal(after.counts.agent_work_items, 0);
+          for (const table of newWebTables) {
+            assert.equal(Object.hasOwn(before.counts, table), false);
+            assert.equal(after.counts[table], 0);
+          }
           for (const table of ['delegations', 'delegation_events', 'delegation_request_keys', 'delegation_files', 'delegation_notices']) {
             assert.equal(Object.hasOwn(before.counts, table), false);
             assert.equal(after.counts[table], 0);

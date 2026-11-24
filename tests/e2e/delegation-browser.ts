@@ -38,6 +38,8 @@ export async function verifyDelegationWorkbench({ page, api, targets, fileId, cl
   const path = '/api/sessions/' + session.id;
   await page.evaluate(`localStorage.setItem('oep.activeSession', ${JSON.stringify(session.id)}); localStorage.setItem('oep.locale','zh-TW')`);
   await reload();
+  const selectedSession = `#sessions [data-session="${session.id}"][aria-current="true"]`;
+  await page.ready(`document.querySelector(${JSON.stringify(selectedSession)}) && !document.querySelector('#send').disabled`);
   await page.evaluate("document.querySelector('#open-chat').click()");
 
   await page.evaluate(`(() => {

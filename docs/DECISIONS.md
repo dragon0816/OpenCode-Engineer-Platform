@@ -460,6 +460,13 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 - **捨棄的替代方案：** 預設 Console API key（額外計費）。
 - **風險：** Anthropic 對第三方產品使用訂閱 OAuth 有限制；由擁有者承擔條款責任，OEP 只呼叫官方 CLI，不自行取得或保存訂閱 token 以外的憑證。
 
+## 2026-11-24 Share Platform 暫定預設
+
+- 會員入口與 Bridge API 分開設定，各自使用系統信任或由擁有者核對的 SHA-256 憑證指紋。指紋模式要求有效期、伺服器用途及符合端點的 SAN。跨機驗收使用專用公司 Windows 工作站、專用成員、OEP 產生的 Bridge ID 與另一位審核者。等待擁有者確認測試部署的 Bridge URL 和裝置資格。
+- Marketplace 依已查核的 AEP 合約提供 Skill、Workflow 與已發布 Wiki 知識庫。客製 MCP、Plugin、一般知識發布與 BI 資料集待平台合約或分享範圍確認。OEP 本機 Plugin 安裝仍依 2026-11-23 決策。
+- 目錄預設手動重新整理。離線保留目前綁定的目錄摘要及已驗證的本機套件，沿用本機授權。存取租期及政策性撤銷待擁有者確認。還原後由擁有者重新連線與綁定。
+- 初版只送私人範圍的 Skill／Workflow。待擁有者核准 BI schema、證據及讀者範圍，再接 BI 快照發布。Marketplace Wiki 預設機密與本機瀏覽，模型問答另需來源版本同意及助理授權。 [3F 設計](design/PHASE3F_SHARE_PLATFORM_DESIGN.md) · [實作報告](reviews/PHASE3F_SHARE_PLATFORM_REPORT.md)
+
 ## 2026-11-23 BI 掃描頁 OCR
 
 - BI 以 `pypdf` 逐頁讀取可用文字層。需要轉成圖片的頁面在既有 Windows AppContainer 內使用 `pypdfium2` 5.15.2。發行鎖定 Windows x64 wheel 的 SHA-256，bundled 發行含 PDFium DLL，並在 NOTICE、第三方授權及 SBOM 列出套件。Python binding 採 `Apache-2.0 OR BSD-3-Clause`，wheel 所附 PDFium 與其他元件授權一併保留。 [pypdfium2 5.15.2](https://pypi.org/project/pypdfium2/5.15.2/)
@@ -476,3 +483,11 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 - **決策：** Workflow 執行前的設定表單、執行中跳出的參數／檢查點表單，以及 Telegram bot 對這兩者的呈現，一律沿用 AEP 的設計與程式（`src/common/workflow_forms.py`、`workflow_parameters.py`、`workflow_run_form.py`、`checkpoints.py`、`src/workflow/checkpoints*.py`、`src/host_runtime/workflow_form_tool.py`、`workflow_settings.py`、`workflow_uploads.py`、`src/channels/telegram_flow.py`，與 `docs/phases/CHAT_WORKFLOW_FORMS.md`、`WORKFLOW_FORMS_V2.md`、`docs/WORKFLOW_CHECKPOINTS.md`）。每次實作需附 AEP→OEP 對應表。
 - **理由：** 擁有者指出這是 AEP 的重要設計，已在實際使用中驗證。
 - **捨棄的替代方案：** OEP 自行設計另一套表單與 Telegram 互動。
+
+## 2026-11-24 工作流程核准與執行
+
+- 匯入的 AEP JSON 先保留為草稿。成功試跑與待核准的定義必須有相同的 SHA-256。安裝後固定此版本的定義，逐助理授權後才在對話提供工作流程工具。
+- 工作程序在既有 AppContainer 與 Windows Job 內逐步要求宿主 broker 派送。首版目錄涵蓋固定值、當次授權檔案、工作資料夾輸出、已授權 Skill 指示與公司 Gateway 模型。試跑在記憶體內驗證檔案變更並產生預覽收據。執行日誌保存效果與步驟狀態，服務重啟時終止未完成的紀錄。預算限制步數、模型請求、資料量與時間。
+- SOP 轉換沿用 BI 文件讀取器、PDF 與 OCR。擁有者確認後，擷取文字及需要辨識的圖片可送到設定的 Gateway。產生的草稿帶有來源檔名、類型及雜湊，仍須檢查、試跑及核准。
+- 依擁有者 11 月 24 日優先順序，先移植 AEP 工程工作流程。Run Python 與 Coding Change 使用相同的 Windows AppContainer，選定資料夾複製到唯讀 `input/`。只有隔離環境的 `output/` 可寫。Coding Change 目前使用 Gateway 及 Python `unittest`，僅允許指定來源檔，並輸出可核對基準雜湊的變更檔供擁有者審查。
+- 工作流程參數以 AEP 的宣告產生 Web 與 Telegram 表單。安裝設定依名稱保存，執行值獨立驗證。工作流程可在寫入前停在檢查點。已驗證的續行資料保留於 SQLite，重啟後由擁有者回覆才續行。Telegram 的等待紀錄跟隨帳號、助理、綁定版本及會話。

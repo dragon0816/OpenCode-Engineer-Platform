@@ -85,6 +85,7 @@ function showComparison(parent, { previous, candidate }) {
 export function bindReview(anchor, onPublish, openPreview) {
   const endpoint = '/api/knowledge/reviews';
   const refreshers = [];
+  refreshers.push(refreshBusinessCards);
   let openBiReview;
   const queueStatus = document.getElementById('review-status');
   for (const kind of ['bi', 'wiki']) {
@@ -484,6 +485,58 @@ export function bindReview(anchor, onPublish, openPreview) {
       await Promise.all(refreshers.map((refresh) => refresh()));
       queueStatus.textContent = '';
     } catch { setText(queueStatus, message('review.could-not-load-the-review-list-refresh')); }
+  }
+  async function refreshBusinessCards() {
+    const { reviews } = await request('/api/business-cards/reviews');
+    const lists = { pending: [], history: [] };
+    for (const review of reviews) {
+      const row = element('li');
+      row.dataset.businessCardProposal = review.id;
+      const comparison = element('details');
+      const names = review.changes.map(change => {
+        const person = change.after ?? change.before;
+        return person?.name || person?.romanised_name || person?.email || change.id;
+      });
+      const summary = element('summary');
+      const identity = element('span', names.join(', '));
+      identity.dataset.uiContent = '';
+      summary.append(identity, ' · ', element('span', statuses[review.status]));
+      comparison.append(summary);
+      for (const { before, after } of review.changes) {
+        const differences = element('ul');
+        for (const field of new Set([...Object.keys(before ?? {}), ...Object.keys(after ?? {})])) {
+          if (before?.[field] === after?.[field]) continue;
+          const entry = element('li', [field, before?.[field] || '—', '→', after?.[field] || '—'].join(' '));
+          entry.dataset.uiContent = '';
+          differences.append(entry);
+        }
+        comparison.append(differences);
+      }
+      if (review.status === 'pending') {
+        for (const [action, title] of [['approve', message('review.business-approve')], ['reject', message('review.business-reject')]]) {
+          const decide = element('button', title);
+          decide.type = 'button';
+          decide.dataset.businessCardAction = action;
+          decide.addEventListener('click', async () => {
+            for (const button of comparison.querySelectorAll('button')) button.disabled = true;
+            try {
+              await request('/api/business-cards/reviews', { data: { action, id: review.id } });
+              await refreshBusinessCards();
+            } catch (error) {
+              setText(queueStatus, errorText(error));
+              for (const button of comparison.querySelectorAll('button')) button.disabled = false;
+            }
+          });
+          comparison.append(decide);
+        }
+      }
+      row.append(comparison);
+      lists[review.status === 'pending' ? 'pending' : 'history'].push(row);
+    }
+    for (const [key, rows] of Object.entries(lists)) {
+      document.getElementById('review-business-' + key).replaceChildren(
+        ...rows.length ? rows : [element('li', message('review.business-empty'))]);
+    }
   }
   document.getElementById('review-refresh').addEventListener('click', () => void refreshQueue());
   return { refreshReviews: refreshQueue, openBiReview };

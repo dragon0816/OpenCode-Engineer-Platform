@@ -1,5 +1,6 @@
 import type { IncomingMessage } from 'node:http';
 import { basename } from 'node:path';
+import { atRepo } from '../../../launcher/src/paths.ts';
 import { maxSnapshotBytes, publishedBytes } from '../../../../packages/knowledge/src/convert-aep.ts';
 import { isLocalAbsoluteFolder } from '../../../../packages/knowledge/src/repository-files.ts';
 import { identifier } from '../../../../packages/knowledge/src/snapshot.ts';
@@ -7,6 +8,15 @@ import type { Runtime } from '../../../launcher/src/runtime.ts';
 import { readSkillFolder, readSkillZip, skillZipLimit } from '../runs/capability-library.ts';
 import type { ReferencePicker } from '../runs/reference-picker.ts';
 import type { WebStore } from '../runs/web-store.ts';
+import { workflowCatalog } from '../runs/workflow-definition.ts';
+import type { WorkflowService } from '../runs/workflow-service.ts';
+import type { WorkflowAuthoring } from '../runs/workflow-authoring.ts';
+import { documentFileLimit } from '../bi/document-ocr.ts';
+import { pythonWorkflow } from '../runs/workflow-python.ts';
+import { codingWorkflow } from '../runs/workflow-coding.ts';
+import { cardWorkflows } from '../runs/business-card-workflows.ts';
+import { workflowUploadLimit } from '../runs/workflow-uploads.ts';
+import { nccWorkflow } from '../runs/ncc-workflow.ts';
 import { header } from './auth.ts';
 import { HttpError } from './errors.ts';
 import type { WebMessageCode } from './messages.ts';
@@ -33,7 +43,8 @@ function sourceName(request: IncomingMessage, code: WebMessageCode) {
   throw new HttpError(400, code);
 }
 
-export function capabilityManagement(store: WebStore, knowledge: Runtime['knowledge'], picker: ReferencePicker) {
+export function capabilityManagement(store: WebStore, knowledge: Runtime['knowledge'], picker: ReferencePicker,
+  workflows: WorkflowService, authoring: WorkflowAuthoring, defaultModel: () => string) {
   const library = store.capabilityLibrary();
   const skills = () => library.list(store.agents().filter(({ state }) => state === 'active').map(({ id, name }) => ({ id, name })));
   let picking = false;
@@ -80,7 +91,76 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
     }
     if (section === 'workflows') {
       if (action === 'import') library.importWorkflow(await upload(request, 1024 * 1024, 'workflow-package-invalid'));
-      else if (!get) throw missing();
+      else if (action === 'upload') {
+        const filename = sourceName(request, 'workflow-upload-invalid');
+        const bytes = await upload(request, workflowUploadLimit, 'workflow-upload-invalid');
+        return workflows.uploads.add(filename, bytes);
+      }
+      else if (action === 'import-aep-cards') {
+        await body();
+        library.importWorkflows(cardWorkflows);
+        try { library.install(readSkillFolder(atRepo('apps/adapter/default-skills/business-cards')), 'AEP · Business cards'); }
+        catch (error) {
+          if (!(error instanceof HttpError) || error.detail.code !== 'skill-already-installed') throw error;
+        }
+        store.capabilitiesChanged();
+      }
+      else if (action === 'import-aep-engineering') {
+        await body();
+        library.importWorkflows([pythonWorkflow, codingWorkflow, nccWorkflow]);
+      }
+      else if (!get) {
+        if (action === 'from-sop') {
+          const ref = sourceName(request, 'workflow-sop-format');
+          const bytes = await upload(request, documentFileLimit, 'workflow-sop-format');
+          const draft = await authoring.generate({ ref, bytes }, signal);
+          return { id: draft.id };
+        }
+        if (action === 'draft') {
+          const draft = library.saveWorkflowDraft(await upload(request, 256 * 1024, 'workflow-package-invalid'));
+          return workflows.inspect(draft.id);
+        }
+        const input = await body();
+        const { id, run, preview, assistant = 'main', enabled, parameters = {}, budget } = input;
+        if (action === 'workspace') return workflows.chooseSource(input.kind ?? 'folder', input.locale, signal);
+        if (action === 'choices') return workflows.formChoices(id, parameters);
+        if (action === 'status') return workflows.run(run);
+        if (action === 'cancel') return workflows.cancel(run);
+        if (action === 'resume') {
+          const source = input.fromChat === true ? workflows.run(run).workflow_id : undefined;
+          const job = workflows.resume(run, input.prompt, parameters, (assistant, gateway) =>
+            store.agents().some(({ id, state }) => id === assistant && state === 'active') &&
+            (store.agentModelSource(assistant) === 'gateway') === gateway &&
+            (!source || store.workflowStore().grants(assistant).includes(source)));
+          return { id: job.id };
+        }
+        if (action === 'approve') return workflows.approve(id, preview);
+        if (action === 'settings') { workflows.saveSettings(id, input.values); return { saved: true }; }
+        const workflow = workflows.get(id);
+        if (action === 'check') return workflows.check(workflow);
+        const grants = store.workflowStore();
+        const assistants = store.agents().filter(({ state }) => state === 'active').map(({ id, name, defaultModel }) =>
+          ({ id, name, defaultModel, enabled: grants.grants(id).includes(workflow.id) }));
+        if (action === 'inspect') return { ...workflows.inspect(id), assistants, catalog: workflowCatalog };
+        const agent = assistants.find(agent => agent.id === assistant);
+        if (!agent) throw new HttpError(404, 'workflow-unavailable');
+        if (action === 'enable' && typeof enabled === 'boolean') {
+          grants.enable(agent.id, workflow, enabled);
+          store.capabilitiesChanged();
+          return { enabled };
+        }
+        if (action === 'preview' || action === 'run') {
+          if (input.fromChat === true && (!agent.enabled || action !== 'run')) throw new HttpError(404, 'workflow-unavailable');
+          const source = store.agentModelSource(agent.id);
+          const job = workflows.start(workflow, action, parameters, budget, { assistant: agent.id, model: agent.defaultModel ?? defaultModel(),
+            gateway: source === 'gateway',
+            current: () => store.agents().some(({ id, state }) => id === agent.id && state === 'active') &&
+              store.agentModelSource(agent.id) === source &&
+              (input.fromChat !== true || store.workflowStore().grants(agent.id).includes(workflow.id)) }, 'owner');
+          return { id: job.id };
+        }
+        throw missing();
+      }
       return library.workflows();
     }
     if (section !== 'knowledge') throw missing();
