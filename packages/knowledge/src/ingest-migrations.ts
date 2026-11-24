@@ -33,3 +33,11 @@ CREATE TABLE IF NOT EXISTS ingest_effects (
   job TEXT PRIMARY KEY REFERENCES ingest_jobs(id), review TEXT NOT NULL REFERENCES reviews(id)
 ) STRICT;
 `;
+
+export const cardDecisionsMigration = `
+CREATE TABLE review_card_decisions (
+  review TEXT NOT NULL REFERENCES reviews(id), edit INTEGER NOT NULL, card TEXT NOT NULL,
+  decision TEXT NOT NULL CHECK(decision IN ('accepted','rejected','pending')), at INTEGER NOT NULL,
+  PRIMARY KEY(review,card,edit)
+) STRICT;
+`;

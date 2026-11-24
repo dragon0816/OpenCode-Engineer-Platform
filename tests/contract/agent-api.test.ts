@@ -80,7 +80,39 @@ test('paired agent management validates revisions and grants and keeps session o
     for (const agent of list.agents) await expect(await write('/api/agents/' + agent.id, { action: 'delete', revision: agent.revision }),
       409, 'agent-builtin');
     const mainRevision = list.agents[0].revision;
-    assert.equal((await write(main, { action: 'edit', revision: mainRevision, name: 'Main test profile' })).status, 200);
+    const skills = list.skills.map(({ id }: { id: string }) => id);
+    const library = store.capabilityLibrary();
+    const workflow = 'synthetic/assistant-settings@1.0.0';
+    library.importWorkflows([{ metadata: { identity: workflow }, description: 'Synthetic workflow',
+      steps: [{ capability: 'oep/value@1.0.0', inputs: { value: { source: 'fixed', value: 'sample' } } }] }]);
+    const flow = library.workflow(workflow)!;
+    const workflows = store.workflowStore();
+    workflows.start('settings-preview', flow, 'preview', 'main', 'owner');
+    workflows.finish('settings-preview', 'succeeded');
+    workflows.approve(flow, 'settings-preview');
+    const updated = await write(main, { action: 'edit', revision: mainRevision, name: 'Main test profile',
+      introduction: 'Synthetic introduction', instructions: 'Use synthetic data', defaultModel: 'synthetic-specialist',
+      replyLocale: 'en', modelSource: 'gateway', skills, workflows: [workflow], messageTrigger: false, delegationEnabled: false,
+      mcpGrants: [remote], knowledgeReads: [], avatar: null });
+    assert.equal(updated.status, 200);
+    const changed = (await updated.json()).agent;
+    assert.equal(changed.role, 'orchestrator');
+    assert.equal(changed.revision, mainRevision + 1);
+    assert.deepEqual(changed.skills, skills);
+    assert.deepEqual(changed.workflows, [workflow]);
+    assert.deepEqual(changed.mcpGrants, [remote]);
+    assert.equal(changed.instructions, 'Use synthetic data');
+    assert.equal(changed.introduction, 'Synthetic introduction');
+    assert.equal(changed.defaultModel, 'synthetic-specialist');
+    assert.equal(changed.replyLocale, 'en');
+    assert.equal(changed.modelSource, 'gateway');
+    assert.equal(changed.messageTrigger, false);
+    assert.equal(changed.delegationEnabled, false);
+    assert.equal(store.delegations.activeOrchestrator(), false);
+    using audit = new DatabaseSync(join(root, 'web.sqlite'));
+    assert.match(String(audit.prepare("SELECT section FROM web_settings_audit WHERE section LIKE 'assistant-edited:%' ORDER BY id DESC").get()?.section),
+      /^assistant-edited:main:.*delegationEnabled.*messageTrigger.*workflows$/);
+    await expect(await write(main, { action: 'edit', revision: mainRevision + 1, role: 'specialist' }), 400, 'agent-settings-invalid');
     await expect(await write(main, { action: 'edit', revision: mainRevision, name: 'Stale profile' }), 409, 'agent-revision-conflict');
     assert.equal((await (await read('/api/settings')).json()).name, 'Main test profile');
     const draft = { name: 'Synthetic specialist', revision: list.revision };
@@ -108,6 +140,12 @@ test('paired agent management validates revisions and grants and keeps session o
     assert.deepEqual(agent.mcpGrants, [remote]);
     assert.equal(agent.channels[0].botName, '@SampleDataBot');
     assert.equal(agent.replyLocale, 'en');
+    const specialistEdit = { action: 'edit', revision: agent.revision, introduction: 'Updated specialist',
+      messageTrigger: false, delegationEnabled: false, skills, workflows: [workflow] };
+    assert.equal((await write('/api/agents/' + agent.id, specialistEdit)).status, 200);
+    await expect(await write('/api/agents/' + agent.id, specialistEdit), 409, 'agent-revision-conflict');
+    assert.equal(store.delegations.specialists().some(({ id }) => id === agent.id), false);
+    agent.revision++;
     await expect(await read(`/api/agents/${agent.id}/workspaces/legacy-default/sessions`), 404, 'agent-workspace-not-found');
     const specialist = await (await write(scope, {})).json();
     assert.equal(specialist.alias, 'synthetic-specialist');

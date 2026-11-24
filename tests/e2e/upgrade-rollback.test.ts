@@ -86,7 +86,8 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
     };
     const newWebTables = ['workflow_runs', 'workflow_approvals', 'workflow_settings', 'workflow_inputs',
       'workflow_channel_forms', 'share_installations', 'business_card_people', 'business_card_proposals', 'business_card_history',
-      'skill_revisions', 'workflow_revisions'];
+      'skill_revisions', 'workflow_revisions', 'agent_delegation_settings', 'assistant_project_folders',
+      'assistant_project_grants', 'assistant_project_changes'];
     const pointer = join(fixture.install, 'current.json');
     const journalPath = join(fixture.install, 'upgrade.journal.json');
     const upgrade = (...args: string[]) => fixture.run('Upgrade-OEP', ['-Source', v2, ...args]);
@@ -122,8 +123,11 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
       assert.match(upgrade(), /資料比對通過/);
       t.diagnostic('本機升級時間 ' + Math.round(performance.now() - start) + ' ms');
       assert.equal(read(pointer).version, version);
-      assert.equal(read(journalPath).migration['web/knowledge.sqlite'].before.userVersion, 1);
-      assert.equal(read(journalPath).migration['web/knowledge.sqlite'].after.userVersion, 4);
+      const knowledgeMigration = read(journalPath).migration['web/knowledge.sqlite'];
+      assert.equal(knowledgeMigration.before.userVersion, 1);
+      assert.equal(knowledgeMigration.after.userVersion, 5);
+      assert.equal(Object.hasOwn(knowledgeMigration.before.counts, 'review_card_decisions'), false);
+      assert.equal(knowledgeMigration.after.counts.review_card_decisions, 0);
       const webMigration = read(journalPath).migration['web.sqlite'];
       for (const table of ['web_model_catalog', 'web_model_selection']) {
         assert.equal(Object.hasOwn(webMigration.before.counts, table), false);
@@ -132,7 +136,7 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
       for (const name of ['web/web.sqlite', 'web/telegram-chat.sqlite']) {
         const { before, after } = read(journalPath).migration[name];
         assert.equal(before.userVersion, 2);
-        assert.equal(after.userVersion, name === 'web/web.sqlite' ? 20 : 3);
+        assert.equal(after.userVersion, name === 'web/web.sqlite' ? 22 : 3);
         assert.equal(after.counts.session_ownership, 2);
         if (name === 'web/web.sqlite') {
           assert.equal(Object.hasOwn(before.counts, 'agent_work_items'), false);
@@ -244,7 +248,7 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
     assert.match(fixture.run('Upgrade-OEP', ['-Source', wrongSchema.path],
       /【web\/knowledge.sqlite】.*SQLite user_version 與新版不符/), /已回退至/);
     restored();
-    assert.equal(read(journalPath).migration['web/knowledge.sqlite'].after.userVersion, 4);
+    assert.equal(read(journalPath).migration['web/knowledge.sqlite'].after.userVersion, 5);
     assert.ok(!existsSync(join(fixture.install, wrongSchemaVersion)));
 
     const damaged = currentLicense;

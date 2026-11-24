@@ -22,6 +22,7 @@ import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
 import { chromium } from './chromium.ts';
 import { verifyGatewayModelsInBrowser } from './gateway-models-browser.ts';
+import { verifyGatewaySettingsInBrowser } from './gateway-settings-browser.ts';
 import { assertNativeDialogTextInThemes, assertUiTextInThemes } from './forbidden-shell-text.ts';
 import { assertContrastInThemes } from './gui-contrast.ts';
 import { assertWorkbenchFits, inLocales, selectLocale } from './gui-locales.ts';
@@ -97,7 +98,7 @@ const settingsRows: Record<string, Record<string, string[]>> = {
   model: {
     'model-controls': ['#default-alias option', '#save-model', '#recheck-model', '#model-settings-status'],
     'model-status': ['#model-credentials', '#model-health li'],
-    'model-advanced': ['details summary', 'details p'],
+    'model-gateway': ['#model-gateway-title', '#open-gateway-settings'],
   },
   limits: { limits: ['#limit-recentMessages', '#limit-historyBytes', '#limit-toolCalls', '#limit-timeoutSeconds', '#limit-fields small', '#save-limits', '#limits-status'] },
   projects: { projects: ['#folder-project option', '#project-working-root', '#project-folder-list'] },
@@ -279,7 +280,8 @@ try {
       const reload = async (connection = '已連線') => {
         await page.evaluate('window.__beforeReload = true');
         await page.command('Page.reload');
-        await page.ready(`window.__beforeReload !== true && document.querySelector('#connection').textContent === ${JSON.stringify(connection)}`);
+        await page.ready(`window.__beforeReload !== true && document.querySelector('#connection').textContent === ${JSON.stringify(connection)} &&
+          document.querySelector('#new-agent').disabled === false`);
       };
       const mousePoint = (selector: string) => page.evaluate<{ x: number; y: number }>(`(() => {
         const element = document.querySelector(${JSON.stringify(selector)});
@@ -400,7 +402,8 @@ try {
         }
         for (const id of ['open-jobs', 'open-settings', 'open-capabilities', 'session-search', 'new-session', 'agent']) assert.ok(reached.has(id), id);
         if (await page.evaluate("!document.querySelector('#open-review').hidden")) {
-          assert.ok(reached.has('open-knowledge') && reached.has('open-review'));
+          assert.ok(reached.has('rail-plugins') && reached.has('open-review'));
+          assert.equal(await page.evaluate("document.querySelector('#open-knowledge') === null"), true);
         }
         await verifyCapabilityWorkbench(page, root);
         const splitter = '#panel-splitter';
@@ -531,9 +534,10 @@ try {
           for (const view of ['chat', 'settings', 'knowledge', 'jobs', 'review']) {
             await page.evaluate(`(() => {
               if (document.querySelector('#session-sidebar').hidden) document.querySelector('#toggle-sidebar').click();
-              document.querySelector('#open-${view}').click();
+              document.querySelector('#open-${view === 'knowledge' ? 'capabilities' : view}').click();
+              if (${view === 'knowledge'}) document.querySelector('#capability-knowledge').click();
             })()`);
-            await page.ready(`!document.querySelector('#${view}-view').hidden`);
+            await page.ready(`document.querySelector('#${view}-view').checkVisibility()`);
             assert.equal(await page.evaluate("document.querySelector('#session-sidebar').hidden"), narrow);
             await noOverflow(`${width} ${view}`);
             await assertUiTextInThemes(page, `#${view}-view`);
@@ -652,11 +656,14 @@ try {
         await page.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 420, deviceScaleFactor: 1, mobile: false });
         await page.ready('innerWidth === 390 && innerHeight === 420');
         await page.evaluate("document.querySelector('#prompt').focus(); new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
-        assert.equal(await page.evaluate(`['#prompt', '#send'].every(selector => {
-          const control = document.querySelector(selector);
-          const { top, bottom, left, right } = control.getBoundingClientRect();
-          return !control.disabled && top >= 0 && bottom <= innerHeight && left >= 0 && right <= innerWidth;
-        })`), true, 'The composer fits the remaining viewport');
+        const controls = await page.evaluate<{ selector: string; disabled: boolean; top: number; bottom: number; left: number; right: number }[]>(`
+          ['#prompt', '#send'].map(selector => {
+            const control = document.querySelector(selector);
+            const { top, bottom, left, right } = control.getBoundingClientRect();
+            return { selector, disabled: control.disabled, top, bottom, left, right };
+          })`);
+        assert.ok(controls.every(({ disabled, top, bottom, left, right }) => !disabled && top >= 0 && bottom <= 420 && left >= 0 && right <= 390),
+          'The composer fits the remaining viewport: ' + JSON.stringify(controls));
         await page.command('Emulation.clearDeviceMetricsOverride');
         await page.ready('innerWidth > 900');
         const browserWidth = await page.evaluate<number>('innerWidth');
@@ -902,12 +909,23 @@ try {
         assert.equal(await page.evaluate("document.querySelector('[aria-current=true]')?.dataset.session"), selected);
         await page.ready(`fetch('/api/sessions/' + ${JSON.stringify(selected)} + '/action-decisions')
           .then(response => response.json()).then(rows => rows.some(row => row.decision === 'reject'))`);
-        await page.evaluate("document.querySelector('#new-session-secondary').click()");
+        const other = await page.evaluate<string>(`(async () => {
+          const { csrf } = await fetch('/api/bootstrap').then(response => response.json());
+          const response = await fetch('/api/projects/secondary/sessions', { method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-OEP-CSRF': csrf }, body: JSON.stringify({ agent: 'inspector' }) });
+          return (await response.json()).id;
+        })()`);
+        await reload();
+        const otherRow = '[data-session="' + other + '"]';
+        await page.ready(`document.querySelector(${JSON.stringify(otherRow)})`);
+        await click(otherRow);
         await page.ready(`document.querySelector('[aria-current=true]')?.dataset.session &&
           document.querySelector('[aria-current=true]').dataset.session !== ${JSON.stringify(selected)} &&
           !document.querySelector('#pick').disabled`);
-        const other = await page.evaluate<string>("document.querySelector('[aria-current=true]').dataset.session");
-        assert.equal(await page.evaluate("document.querySelectorAll('#sessions [data-session]').length"), 1);
+        assert.equal(await page.evaluate("document.querySelector('[aria-current=true]').dataset.session"), other);
+        const selectedRow = '[data-session="' + selected + '"]';
+        assert.ok(await page.evaluate(`document.querySelector(${JSON.stringify(otherRow)}).closest('ul').querySelector(${JSON.stringify(selectedRow)}) !== null`));
+        assert.equal(await page.evaluate("document.querySelector('#session-title').textContent"), '新對話');
         await page.ready("document.querySelector('#attachments').querySelectorAll('input').length === 0");
         assert.equal(await page.evaluate("document.querySelector('#artifacts').querySelectorAll('a').length"), 0);
         const isolation = await page.evaluate<number[]>(`(async () => {
@@ -930,7 +948,6 @@ try {
           ]);
         })()`);
         assert.deepEqual(isolation, [404, 404, 404, 404, 404]);
-        await page.evaluate("document.querySelector('.project h2 button').click()");
         await page.ready(`document.querySelector('[data-session="' + ${JSON.stringify(selected)} + '"]') !== null`);
         await page.evaluate(`document.querySelector('[data-session="' + ${JSON.stringify(selected)} + '"]').click()`);
         await page.ready("document.querySelector('#session-title').textContent === '合成會話'");
@@ -1062,7 +1079,7 @@ try {
         const mapping = mappingChecks(page, 'settings');
         await openMainAgent();
         await mapping.check('settings-assistant', '#agent-view', { selectors: ['#assistant-name', '#assistant-introduction', '#assistant-instructions', '#save-assistant', '#settings-status'] });
-        await mapping.check('settings-assistant-advanced', '#agent-view', { selectors: ['details #assistant-delegation:disabled', 'details small'] });
+        await mapping.check('settings-assistant-advanced', '#agent-view', { selectors: ['#agent-tab-trigger', '#assistant-delegation:enabled', '#assistant-message-trigger:enabled'] });
         await mapping.check('settings-appearance-avatar', '#agent-view', { selectors: ['#avatar-file', '#avatar-reset', '#save-assistant', '#settings-status'] });
         await page.evaluate("document.querySelector('#open-settings').click()");
         for (const [section, title, controls] of settingsPages) {
@@ -1736,7 +1753,8 @@ try {
           .some((option) => option.dataset.session === ${JSON.stringify(selected)})`);
         assert.equal(await page.evaluate(`fetch('/api/sessions/' + ${JSON.stringify(selected)} + '/state')
           .then((response) => response.status)`), 404);
-        assert.equal(await page.evaluate("document.querySelectorAll('#sessions [data-session]').length"), cases.length - 1);
+        assert.equal(await page.evaluate("document.querySelectorAll('#sessions [data-session]').length"), cases.length);
+        assert.equal(await page.evaluate('Boolean(document.querySelector(' + JSON.stringify(otherRow) + '))'), true);
         assert.equal(await page.evaluate("fetch('/api/projects/secondary/sessions').then(r => r.json()).then(rows => rows.length)"), 1);
         const decisions = new DatabaseSync(join(root, 'web.sqlite'), { readOnly: true });
         try {
@@ -1814,6 +1832,7 @@ try {
 }
 if (!real) {
   await verifyGatewayModelsInBrowser(join(root, 'gateway-models'), process.env.OEP_CAPTURE_GATEWAY_MODELS === '1');
+  await verifyGatewaySettingsInBrowser(join(root, 'gateway-settings'), process.env.OEP_CAPTURE_GATEWAY_SETTINGS === '1');
   const { verifyColleaguePreviewInBrowser } = await import('./colleague-preview-browser.ts');
   await verifyColleaguePreviewInBrowser(join(root, 'colleague-preview'));
 }

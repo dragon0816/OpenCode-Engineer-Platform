@@ -1,17 +1,17 @@
 import { bindFilePicker, message, optionText, resolveText, setAttribute, setText, t } from './i18n.js';
-import { errorText, projectLabel, request } from './api.js';
+import { errorText, request } from './api.js';
 import { classificationControl, gatewayModelOption, groupModelOptions, modelChoice, openExternalLogin } from './external-helpers.js';
 import { cancelTelegramSetup, setupReady, telegramSetup } from './telegram-setup.js';
 
 const steps = ['basic', 'model', 'knowledge', 'ability', 'channel', 'trigger', 'confirm'];
-const detailTabs = ['basic', 'model', 'knowledge', 'channel', 'trigger', 'ability'];
-const detailFields = ['name', 'introduction', 'instructions', 'avatar', 'defaultModel', 'modelSource', 'replyLocale', 'knowledgeReads', 'mcpGrants'];
+const detailTabs = ['basic', 'model', 'knowledge', 'channel', 'trigger', 'ability', 'project'];
+const detailFields = ['name', 'introduction', 'instructions', 'avatar', 'defaultModel', 'modelSource', 'replyLocale', 'knowledgeReads', 'mcpGrants', 'skills', 'workflows', 'messageTrigger', 'delegationEnabled', 'projectFolder'];
 const stepLabels = { basic: message('agents.step-basic'), model: message('agents.tab-model'), knowledge: message('agents.tab-knowledge'),
   ability: message('agents.tab-ability'), channel: message('agents.tab-channel'), trigger: message('agents.tab-trigger'), confirm: message('agents.step-confirm') };
-const tabLabels = { ...stepLabels, basic: message('agents.tab-basic') };
+const tabLabels = { ...stepLabels, basic: message('agents.tab-basic'), project: message('project.folder') };
 const fieldLabels = { defaultModel: message('agents.defaultModel'), replyLocale: message('agents.replyLocale') };
 export const newAgentValues = () => ({ name: '', introduction: '', instructions: '', defaultModel: null, modelSource: 'gateway',
-  replyLocale: 'zh-TW', knowledgeReads: [], mcpGrants: [] });
+  replyLocale: 'zh-TW', knowledgeReads: [], mcpGrants: [], skills: [], workflows: [], messageTrigger: true, delegationEnabled: true, projectFolder: null });
 
 function builtinText(agent, field, label, original = '') {
   return agent?.builtin && (!agent[field] || agent[field] === original) ? label : agent?.[field] || '';
@@ -61,15 +61,12 @@ export function replyLanguage(value) {
   return select;
 }
 
-export const workspaceName = (workspace) => workspace.layout === 'managed' ? message('agents.managed-folder') :
-  projectLabel({ id: workspace.layout === 'legacy_secondary' ? 'secondary' : 'default' });
-
 async function encodeAvatar(file) {
   if (file.size > 90 * 1024 || !['image/png', 'image/jpeg'].includes(file.type)) throw new Error();
   return btoa(Array.from(new Uint8Array(await file.arrayBuffer()), (byte) => String.fromCharCode(byte)).join(''));
 }
 
-export function bindAgents({ onChange, close, openChannels, openMcp, openSkills, deleteAgent, restoreAgent }) {
+export function bindAgents({ onChange, close, afterCreate, openProjectChanges, openChannels, manageChannel, openMcp, openSkills, openDelegationBudgets, deleteAgent, restoreAgent }) {
   const view = document.getElementById('agent-view');
   const title = document.getElementById('agent-title');
   const tabs = document.getElementById('agent-tabs');
@@ -127,15 +124,16 @@ export function bindAgents({ onChange, close, openChannels, openMcp, openSkills,
     reset.id = 'avatar-reset';
     avatar.addEventListener('change', () => { avatarReset = false; });
     parent.append(help, reset);
+    if (wizard) projectFolder(parent);
     if (!entry) return;
     const managed = node('ul');
-    for (const workspace of entry.workspaces) {
-      const folder = node('li', workspaceName(workspace));
+    for (const workspace of entry.workspaces.filter(({ isDefault }) => isDefault)) {
+      const folder = node('li', message('agents.managed-folder'));
       const path = node('code', workspace.relativeRoot);
       path.setAttribute('data-ui-content', '');
       folder.append(' ', path);
       const classification = node('div', undefined, 'external-classification');
-      const name = resolveText(workspaceName(workspace));
+      const name = resolveText(message('agents.managed-folder'));
       const displayClassification = () => classificationControl(classification, workspace.classification, name, async (label) => {
         await request('/api/classification/workspace', { data: { workspaceId: workspace.id, classification: label } });
         workspace.classification = label;
@@ -155,18 +153,91 @@ export function bindAgents({ onChange, close, openChannels, openMcp, openSkills,
     }
     parent.append(node('small', message('ui.new-sessions-use-the-latest-instructions-existing')),
       node('h3', message('agents.folders')), managed);
-    if (entry.builtin === 'main') {
-      const advanced = node('details', undefined, 'settings-advanced');
-      const delegation = node('input');
-      delegation.id = 'assistant-delegation';
-      delegation.type = 'checkbox';
-      delegation.disabled = true;
-      delegation.checked = true;
-      const label = node('label');
-      label.append(delegation, ' ', node('span', message('ui.multi-assistant-delegation')));
-      advanced.append(node('summary', message('ui.advanced')), label, node('small', message('agents.delegation-settings')));
-      parent.append(advanced);
+    if (entry.builtin === 'main') parent.append(node('p', message('agents.orchestrator-help')));
+  }
+
+  function checkbox(parent, key, id, label) {
+    const control = node('input');
+    control.type = 'checkbox';
+    control.id = id;
+    control.checked = draft[key];
+    const row = node('label', undefined, 'agent-checkbox');
+    row.append(control, node('span', label));
+    parent.append(row);
+    controls.set(key, control);
+  }
+
+  function projectFolder(parent) {
+    const group = node('fieldset', undefined, 'agent-project-folder');
+    group.append(node('legend', message('project.folder')));
+    const path = node('input');
+    path.id = 'agent-project-path';
+    path.autocomplete = 'off';
+    path.maxLength = 1024;
+    path.value = draft.projectFolder?.path ?? '';
+    const mode = node('select');
+    mode.id = 'agent-project-mode';
+    mode.append(optionText(message('project.review'), 'review'), optionText(message('project.direct'), 'direct'));
+    mode.value = draft.projectFolder?.mode ?? 'review';
+    const classification = node('select');
+    classification.id = 'agent-project-classification';
+    classification.append(optionText(message('project.unclassified'), 'unclassified'),
+      optionText(message('project.public'), 'public'), optionText(message('project.confidential'), 'confidential'));
+    classification.value = draft.projectFolder?.classification ?? 'unclassified';
+    for (const [input, text] of [[path, message('project.path')], [mode, message('project.write-mode')],
+      [classification, message('project.classification')]]) {
+      const label = node('label', text);
+      label.htmlFor = input.id;
+      group.append(label, input);
     }
+    const confirmation = node('div');
+    const list = node('ul');
+    const helperPermission = node('li');
+    list.append(node('li', message('project.runtime-read')), helperPermission, node('li', message('project.owner-write')));
+    function consent(id, label, checked) {
+      const control = node('input');
+      control.type = 'checkbox';
+      control.id = id;
+      control.checked = checked;
+      const line = node('label', undefined, 'agent-checkbox');
+      line.append(control, node('span', label));
+      return { control, line };
+    }
+    const confirmed = consent('agent-project-confirm', message('project.confirm'), draft.projectFolder?.confirm === true);
+    const direct = consent('agent-project-direct-confirm', message('project.confirm-direct'), draft.projectFolder?.confirmDirect === true);
+    const removal = node('p', message('project.remove-help'));
+    const liveAccess = entry?.projectFolder?.access;
+    const current = entry?.projectFolder;
+    if (liveAccess) group.append(node('p', liveAccess === 'write' ? message('project.access-write') : message('project.access-read')));
+    confirmation.append(list, confirmed.line, direct.line);
+    group.append(confirmation, removal);
+    const changed = () => !current || path.value.trim() !== current.path || mode.value !== current.mode || classification.value !== current.classification;
+    const show = (reset = false) => {
+      const filled = Boolean(path.value.trim());
+      mode.disabled = classification.disabled = !filled;
+      confirmation.hidden = !filled || !changed() && liveAccess !== 'read';
+      removal.hidden = filled || !current;
+      direct.line.hidden = mode.value !== 'direct';
+      setText(helperPermission, classification.value === 'confidential' ? message('project.helper-denied') : message('project.helper-read'));
+      if (reset) direct.control.checked = confirmed.control.checked = false;
+    };
+    for (const input of [path, mode, classification]) input.addEventListener(input === path ? 'input' : 'change', () => show(true));
+    show();
+    controls.set('projectFolder', { read() {
+      if (!path.value.trim()) return null;
+      if (!changed() && !confirmed.control.checked) return current;
+      return { path: path.value.trim(), mode: mode.value, classification: classification.value,
+        confirm: confirmed.control.checked, ...(mode.value === 'direct' && { confirmDirect: direct.control.checked }) };
+    } });
+    if (current) {
+      const help = node('small', message('project.coding-workflow-help', { repository: 'assistant-project' }));
+      help.setAttribute('data-ui-content', '');
+      group.append(help);
+      const review = agentButton(message('project.changes'), () => openProjectChanges(entry.id, review));
+      review.id = 'agent-project-changes';
+      group.append(review);
+    }
+    parent.append(group);
   }
 
   function model(parent) {
@@ -220,15 +291,15 @@ export function bindAgents({ onChange, close, openChannels, openMcp, openSkills,
   }
 
   function ability(parent) {
+    selections(parent, 'skills', snapshot.skills, message('agents.skills'), message('agents.no-skills'));
+    selections(parent, 'workflows', snapshot.workflows, message('agents.workflows'), message('agents.no-workflows'));
     selections(parent, 'mcpGrants', snapshot.tools.map((tool) => {
       const eligibleProject = entry?.builtin === 'main' ? tool.projects.length : tool.projects.includes('default');
       const note = tool.paused ? message('agents.tool-paused') : !tool.enabled || !eligibleProject ? message('agents.tool-unavailable') :
         tool.pending ? message('agents.tool-pending') : null;
-      return { ...tool, disabled: tool.paused || !tool.enabled || !eligibleProject,
-        note };
+      return { ...tool, disabled: Boolean(note && (tool.paused || !tool.enabled || !eligibleProject) && !entry?.mcpGrants.includes(tool.id)), note };
     }), message('ui.external-tools'), message('agents.no-tools'));
-    if (wizard) parent.append(node('p', message('capabilities.skills-after-create')));
-    else parent.append(agentButton(message('capabilities.manage-skills'), openSkills));
+    if (!wizard) parent.append(agentButton(message('capabilities.manage-skills'), openSkills));
     if (!wizard) parent.append(agentButton(message('ui.external-tools'), openMcp));
   }
 
@@ -256,8 +327,9 @@ export function bindAgents({ onChange, close, openChannels, openMcp, openSkills,
         for (const { accountId, botName } of entry.channels) {
           const row = node('div', undefined, 'agent-channel-token');
           const replace = agentButton(message('channels.replace-token'), () => openChannels({ accountId, opener: replace, onSaved }));
+          const manage = agentButton(message('agents.manage-binding'), () => manageChannel(accountId, manage, onSaved));
           row.append(node('p', botName ? message('channels.token-configured-bot', { bot: botName }) :
-            message('channels.token-configured')), replace);
+            message('channels.token-configured')), replace, manage);
           bots.append(row);
         }
         if (!entry.channels.length) bots.append(node('p', message('agents.no-channel')));
@@ -299,7 +371,11 @@ export function bindAgents({ onChange, close, openChannels, openMcp, openSkills,
   }
 
   function trigger(parent) {
-    parent.append(node('p', message('agents.message-trigger')), node('p', message('agents.schedules-later')));
+    checkbox(parent, 'messageTrigger', 'assistant-message-trigger', message('agents.allow-messages'));
+    parent.append(node('p', message('agents.message-trigger')));
+    checkbox(parent, 'delegationEnabled', 'assistant-delegation',
+      entry?.builtin === 'main' ? message('agents.allow-delegation') : message('agents.receive-delegation'));
+    if (entry?.builtin === 'main') parent.append(agentButton(message('agents.delegation-settings'), openDelegationBudgets));
   }
 
   function confirmation(parent) {
@@ -307,6 +383,7 @@ export function bindAgents({ onChange, close, openChannels, openMcp, openSkills,
     const lists = (chosen, choices, label) => chosen.map((id) => choices.find((item) => item.id === id)?.[label] || id).join(', ');
     for (const [label, value] of [
       [message('ui.assistant-name'), draft.name], [message('agents.folders'), message('agents.new-folder')],
+      [message('project.folder'), draft.projectFolder?.path],
       [fieldLabels.defaultModel, snapshot.externalModels.find(({ provider }) => provider === draft.modelSource)?.name ||
         draft.defaultModel || message('agents.follow-global')],
       [message('agents.read-vaults'), lists(draft.knowledgeReads, snapshot.vaults, 'title')],
@@ -322,14 +399,16 @@ export function bindAgents({ onChange, close, openChannels, openMcp, openSkills,
     parent.append(summary);
   }
 
-  const draw = { basic, model, knowledge, ability, channel: channelFields, trigger, confirm: confirmation };
+  const draw = { basic, model, knowledge, ability, channel: channelFields, trigger, confirm: confirmation, project: projectFolder };
 
   function values() {
     const next = { ...draft };
     for (const key of detailFields) {
       const control = controls.get(key);
       if (!control || key === 'avatar') continue;
-      if (Array.isArray(control)) next[key] = control.filter(({ checked }) => checked).map(({ value }) => value).sort();
+      if (key === 'projectFolder') next[key] = control.read();
+      else if (control.type === 'checkbox') next[key] = control.checked;
+      else if (Array.isArray(control)) next[key] = control.filter(({ checked }) => checked).map(({ value }) => value).sort();
       else if (key === 'defaultModel') {
         const setting = snapshot.externalModels.find(({ provider }) => modelChoice(provider) === control.value);
         next.modelSource = setting?.provider ?? 'gateway';
@@ -463,6 +542,13 @@ export function bindAgents({ onChange, close, openChannels, openMcp, openSkills,
         return;
       }
       await capture();
+      const project = draft.projectFolder;
+      if (project && Object.hasOwn(project, 'confirm') && (!project.confirm || project.mode === 'direct' && !project.confirmDirect)) {
+        if (!wizard) toggleDetail(detailTabs.indexOf('project'), false);
+        setText(status, message('server.project-folder-confirm'));
+        document.getElementById('agent-project-confirm')?.focus();
+        return;
+      }
       if (wizard && step < steps.length - 1) {
         step++;
         render();
@@ -481,11 +567,31 @@ export function bindAgents({ onChange, close, openChannels, openMcp, openSkills,
       const wasWizard = wizard;
       tokenSetup = undefined;
       applyDetail(detail, wasWizard ? 0 : tab);
-      if (wasWizard) title.focus();
+      if (wasWizard) { afterCreate(); title.focus(); }
       else document.getElementById('save-assistant').focus();
       await onChange().catch(() => {});
       setText(status, message('chat.saved'));
-    } catch (error) { setText(status, errorText(error, message('agents.save-error'))); }
+    } catch (error) {
+      setText(status, errorText(error, message('agents.save-error')));
+      if (error.detail?.code === 'agent-revision-conflict') {
+        document.getElementById('reload-assistant')?.remove();
+        const reload = agentButton(message('agents.reload-settings'), async () => {
+          if (!wizard) {
+            await open(entry.id);
+            return;
+          }
+          reload.disabled = true;
+          try {
+            snapshot = await request('/api/agents');
+            render();
+          } catch (reloadError) { setText(status, errorText(reloadError)); }
+          finally { reload.disabled = false; }
+        });
+        reload.id = 'reload-assistant';
+        actions.append(reload);
+        reload.focus();
+      }
+    }
     finally {
       busy = false;
       for (const button of actions.querySelectorAll('button')) button.disabled = entry?.state === 'archived';
@@ -497,16 +603,12 @@ export function bindAgents({ onChange, close, openChannels, openMcp, openSkills,
     entry = detail.agent;
     wizard = false;
     tab = index;
-    const eligible = (id) => snapshot.tools.some((tool) => tool.id === id && tool.enabled && !tool.paused &&
-      (entry.builtin === 'main' ? tool.projects.length : tool.projects.includes('default')));
     draft = { ...newAgentValues(), ...Object.fromEntries(detailFields.filter((key) => key in entry).map((key) => [key, entry[key]])) };
-    draft.mcpGrants = draft.mcpGrants.filter(eligible).sort();
+    draft.mcpGrants = draft.mcpGrants.filter((id) => snapshot.tools.some((tool) => tool.id === id)).sort();
     draft.knowledgeReads = draft.knowledgeReads.filter((id) => snapshot.vaults.some((vault) => vault.id === id)).sort();
     original = { ...draft };
     render();
-    // Paused existing grants are still visible in the read-only list.
-    const abilityPanel = document.getElementById('agent-panel-ability');
-    for (const input of abilityPanel.querySelectorAll('input:disabled')) input.checked = entry.mcpGrants.includes(input.value);
+
   }
 
   async function open(id, copy = false) {
@@ -553,18 +655,22 @@ export function bindAgents({ onChange, close, openChannels, openMcp, openSkills,
     } catch (error) { if (version === generation) setText(status, errorText(error)); }
   }
 
-  function leave() {
-    if (view.hidden) return true;
-    if (busy || dirty() && !window.confirm(t('chat.discard-unsaved-settings'))) return false;
+  function reset() {
     generation++;
     cancelTelegramSetup(tokenSetup);
     tokenSetup = undefined;
     draft = undefined;
     view.hidden = true;
+  }
+
+  function leave() {
+    if (view.hidden) return true;
+    if (busy || dirty() && !window.confirm(t('chat.discard-unsaved-settings'))) return false;
+    reset();
     return true;
   }
 
-  return { open, leave, dirty, lifecycle(detail) {
+  return { open, leave, reset, dirty, lifecycle(detail) {
     if (!view.hidden && !wizard && draft && entry?.id === detail.agent.id) {
       applyDetail(detail, tab);
       return true;

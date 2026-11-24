@@ -81,7 +81,7 @@
 | 設定／外觀 | 設定／外觀 | 儲存外觀及狀態 | <!-- ui:settings-appearance-save -->
 | 設定／模型 | 設定／模型 | 模型勾選、新會話預設模型選單、未儲存提示、儲存並套用、立即套用、立即重新檢查及狀態 | <!-- ui:settings-model-controls -->
 | 設定／模型 | 設定／模型 | 憑證設定狀態、各模型檢查結果 | <!-- ui:settings-model-status -->
-| 設定／模型 | 設定／模型／進階 | 閘道維運說明 | <!-- ui:settings-model-advanced -->
+| 設定／模型 | 設定／模型 → Gateway 連線 | 編輯 Gateway 網址、金鑰及測試連線（右側面板） | <!-- ui:settings-model-gateway -->
 | 設定／回合限制 | 設定／回合限制 | 最近訊息則數、歷史容量上限、工具呼叫次數上限、回合時限、欄位範圍、儲存回合限制及狀態 | <!-- ui:settings-limits -->
 | 設定／專案與資料夾 | 設定／專案與資料夾 | 專案選單、目前工作資料夾、唯讀資料夾清單 | <!-- ui:settings-projects -->
 | 設定／專案與資料夾 | 設定／專案與資料夾 | 資料夾路徑、加入、移除及狀態 | <!-- ui:settings-project-folders -->

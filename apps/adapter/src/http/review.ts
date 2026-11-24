@@ -11,7 +11,7 @@ export function reviewAction(store: KnowledgeStore, input: Record<string, unknow
   if (input.action === 'schema') return store.installReviewSchema(key(input.vault), input.schema, input.version, input.fields);
   if (input.action === 'base') return store.reviewBase(key(input.vault));
   const id = key(input.id);
-  if (['edit', 'approve', 'reject', 'discard'].includes(String(input.action)) &&
+  if (['edit', 'approve', 'approve-cards', 'reject', 'discard'].includes(String(input.action)) &&
       (typeof input.edit !== 'number' || !Number.isSafeInteger(input.edit) || input.edit < 0)) {
     throw new Error('Expected a draft version');
   }
@@ -25,6 +25,7 @@ export function reviewAction(store: KnowledgeStore, input: Record<string, unknow
     case 'compare': return store.compareReview(id);
     case 'edit': store.editReview(id, Number(input.edit), input.draft as Candidate | ChangeSet); break;
     case 'approve': store.decideReview(id, Number(input.edit), 'approved'); break;
+    case 'approve-cards': store.decideReview(id, Number(input.edit), 'approved', true); break;
     case 'reject': store.decideReview(id, Number(input.edit), 'rejected'); break;
     case 'discard': store.discardWiki(id, Number(input.edit)); break;
     case 'publish': return store.publishReview(id);

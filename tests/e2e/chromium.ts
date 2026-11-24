@@ -70,7 +70,8 @@ export async function chromium(profile: string) {
       const id = ++sequence;
       const result = Promise.withResolvers<unknown>();
       pending.set(id, result);
-      const abort = () => result.reject(deadline?.reason ?? new Error(`Chromium command timed out: ${method}`));
+      const timedOut = new Error(`Chromium command timed out: ${method}`);
+      const abort = () => result.reject(deadline?.reason ?? timedOut);
       const timeout = deadline ? undefined : setTimeout(abort, 10_000);
       deadline?.addEventListener('abort', abort, { once: true });
       try {

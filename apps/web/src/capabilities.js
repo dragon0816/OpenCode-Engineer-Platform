@@ -78,7 +78,7 @@ function upload(button, input, send) {
   });
 }
 
-export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, openSkillChat) {
+export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, openSkillChat, activateKnowledge) {
   const openShare = bindSharePlatform(() => !find('capability-workflows').hidden);
   const tabs = [...find('capability-tabs').querySelectorAll('[role="tab"]')];
   const assistant = find('skill-assistant');
@@ -689,6 +689,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
       if (state !== null) {
         states.set(section, state);
         render(state);
+        if (section === 'knowledge') void activateKnowledge();
         setText(find(status), message('capabilities.saved'));
       } else find(status).replaceChildren();
       if (focus && !opener?.isConnected && !view.hidden && selected === section) {
@@ -714,6 +715,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
     }
     if (connected && selected === 'mcp') void loadMcp();
     if (connected && selected === 'share') void openShare();
+    if (connected && selected === 'knowledge') void activateKnowledge();
     if (connected) void refreshSection(selected);
     if (focus) tab.focus();
   }
@@ -769,7 +771,6 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
     plugins: () => select(tabs[0]),
     showPreviews(enabled) {
       find('capability-workflows').hidden = !enabled.includes('workflows');
-      find('capability-share').hidden = !enabled.includes('sharePlatform');
       if (find('capability-' + selected).hidden) select(tabs[0]);
     },
     connect() {

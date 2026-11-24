@@ -89,12 +89,13 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
           if (action === 'approve') store.capabilitiesChanged();
           return result;
         }
-        if (action === 'remove') library.remove(name);
-        else if (action === 'enable') {
+        if (action === 'remove') {
+          library.remove(name);
+          store.capabilitiesChanged();
+        } else if (action === 'enable') {
           if (typeof assistant !== 'string' || assistant.length > 80 || typeof enabled !== 'boolean') throw new HttpError(400, 'skill-or-assistant-missing');
-          library.enable(assistant, name, enabled);
+          store.updateAgentCapability(assistant, () => library.enable(assistant, name, enabled));
         } else throw missing();
-        store.capabilitiesChanged();
       }
       return skills();
     }
@@ -160,8 +161,7 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
         const agent = assistants.find(agent => agent.id === assistant);
         if (!agent) throw new HttpError(404, 'workflow-unavailable');
         if (action === 'enable' && typeof enabled === 'boolean') {
-          grants.enable(agent.id, workflow, enabled);
-          store.capabilitiesChanged();
+          store.updateAgentCapability(agent.id, () => grants.enable(agent.id, workflow, enabled));
           return { enabled };
         }
         if (action === 'preview' || action === 'run') {

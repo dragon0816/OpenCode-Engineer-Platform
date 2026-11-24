@@ -72,7 +72,7 @@ test('Chromium reviews capability cards, runs workflows and revises local capabi
         assert.deepEqual(await page.evaluate("import('/api.js').then(async ({ request }) => (await request('/api/settings/preview')).enabled)"),
           ['workflows']);
         assert.equal(await page.evaluate("document.querySelector('#capability-workflows').hidden"), false);
-        assert.equal(await page.evaluate("document.querySelector('#capability-share').hidden"), true);
+        assert.equal(await page.evaluate("document.querySelector('#capability-share').hidden"), false);
         await verifyCapabilityWorkbench(page, root, true);
       } finally { await page.close(); }
     } finally { await app.close(); }
@@ -104,7 +104,7 @@ test('Chromium runs card upload and review and the NCC plan with typed forms and
       const page = await chromium(join(root, 'chromium'));
       try {
         await page.command('Page.navigate', { url: app.pairURL() });
-        await page.ready("location.hash === '' && !document.querySelector('#open-capabilities')?.disabled");
+        await page.ready("location.hash === '' && document.querySelector('#new-agent')?.disabled === false");
         const target = (id: string) => '[data-feature-focus=' + JSON.stringify('workflow-' + id) + ']';
         const selector = (field: string) => '[data-workflow-field=' + JSON.stringify(field) + ']';
         const click = (query: string) => page.evaluate('document.querySelector(' + JSON.stringify(query) + ').click()');
@@ -629,6 +629,23 @@ test('imports AEP Coding Change, repairs a staged change against existing tests 
       assert.equal(change.changes[0].before, createHash('sha256').update(unchanged).digest('hex'));
       assert.equal(change.changes[0].after, createHash('sha256').update(corrected).digest('hex'));
       assert.equal(readFileSync(sourceFile, 'utf8'), unchanged);
+
+      const { agent: main } = await json(await api.get('/api/agents/main'));
+      const update = await api.post('/api/agents/main', {
+        action: 'edit', revision: main.revision, projectFolder: { path: source, confirm: true, classification: 'confidential' },
+      });
+      assert.equal(update.status, 200, await update.clone().text());
+      const projectRun = await wait((await post('run', { parameters: { ...parameters, repository: 'assistant-project' } })).id);
+      assert.equal(projectRun.status, 'succeeded', JSON.stringify(projectRun));
+      const project = '/api/agents/main/project-changes/' + projectRun.id;
+      assert.equal((await json(await api.get(project))).state, 'pending');
+      assert.equal(readFileSync(sourceFile, 'utf8'), unchanged);
+      assert.equal((await json(await api.post(project, { action: 'apply' }))).state, 'applied');
+      assert.equal(readFileSync(sourceFile, 'utf8'), corrected);
+      assert.equal((await json(await api.post(project, { action: 'revert' }))).state, 'reverted');
+      assert.equal(readFileSync(sourceFile, 'utf8'), unchanged);
+      const current = (await json(await api.get('/api/agents/main'))).agent;
+      assert.equal((await api.post('/api/agents/main', { action: 'edit', revision: current.revision, projectFolder: null })).status, 200);
     } finally { await app.close(); }
   } finally { await runtime.stop(); }
 });

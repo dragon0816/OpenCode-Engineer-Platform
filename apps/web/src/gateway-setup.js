@@ -1,4 +1,4 @@
-import { errorText, request } from './api.js';
+import { errorText, request, RequestError } from './api.js';
 import { getLocale, message, optionText, setLocale, setText, textNode } from './i18n.js';
 
 export function bindGatewaySetup(state) {
@@ -121,4 +121,153 @@ export function bindGatewaySetup(state) {
   }, message('chat.saving')));
   setup.hidden = !state;
   if (state === 'required' || saved) open();
+}
+
+const gatewaySettingsPath = '/api/settings/model/gateway';
+const gatewayApplyCookie = 'oep-gateway-applied';
+const overridable = new Set(['denied', 'unreachable', 'tls', 'redirect', 'models', 'completion'].map((code) => 'gateway-setup-' + code));
+
+function gatewayApplyMarker() {
+  return document.cookie.split('; ').find((item) => item.startsWith(gatewayApplyCookie + '='))?.slice(gatewayApplyCookie.length + 1);
+}
+
+function writeGatewayApplyMarker(marker, age) {
+  document.cookie = gatewayApplyCookie + '=' + marker + '; Path=/; Max-Age=' + age + '; SameSite=Strict';
+}
+
+export function confirmGatewayApply() {
+  const [port, locale] = gatewayApplyMarker()?.split('.') ?? [];
+  if (!/^\d+$/.test(port ?? '') || port === location.port || !['zh-TW', 'en'].includes(locale)) return false;
+  writeGatewayApplyMarker('', 0);
+  setLocale(locale);
+  return true;
+}
+
+export function bindGatewaySettings(openPanel, closePanel) {
+  const find = (id) => document.getElementById(id);
+  const opener = find('open-gateway-settings');
+  const editor = find('gateway-editor');
+  opener.addEventListener('click', async () => {
+    const { body, signal } = openPanel('gateway-settings', message('gateway.settings-title'), opener);
+    if (body.contains(editor)) return;
+    const address = find('gateway-editor-url');
+    const key = find('gateway-editor-key');
+    const replacement = find('gateway-editor-replacement');
+    const replaceKey = find('gateway-editor-replace');
+    const chooseDefault = find('gateway-editor-default-choice');
+    const alias = find('gateway-editor-default');
+    const status = find('gateway-editor-status');
+    const warning = find('gateway-editor-warning');
+    const test = find('gateway-editor-test');
+    const save = find('gateway-editor-save');
+    const force = find('gateway-editor-force');
+    const cancel = find('gateway-editor-cancel');
+    let initial;
+    let busy = 'load';
+    let tested;
+    let failed = false;
+
+    function draft() {
+      const url = address.value.trim();
+      return { ...(url !== (initial?.url ?? '') && { url }), ...(key.value && { key: key.value }) };
+    }
+    function controls() {
+      for (const field of [address, key, replaceKey, alias, test]) field.disabled = Boolean(busy) || !initial;
+      save.disabled = Boolean(busy) || !tested || !Object.keys(draft()).length || (tested.needsDefault && !alias.value);
+      force.hidden = !failed || !Object.keys(draft()).length;
+      force.disabled = Boolean(busy);
+      warning.hidden = force.hidden;
+      cancel.disabled = busy === 'save';
+    }
+    function resetTest() {
+      tested = undefined;
+      failed = false;
+      chooseDefault.hidden = true;
+      alias.replaceChildren();
+    }
+
+    address.value = key.value = '';
+    setText(find('gateway-editor-key-status'), '');
+    replacement.hidden = true;
+    replaceKey.setAttribute('aria-expanded', 'false');
+    resetTest();
+    controls();
+    setText(status, '');
+    body.append(editor);
+    signal.addEventListener('abort', () => {
+      address.value = key.value = '';
+      find('gateway-editor-home').append(editor);
+    }, { once: true });
+    cancel.addEventListener('click', () => closePanel('gateway-settings'), { signal });
+    replaceKey.addEventListener('click', () => {
+      replacement.hidden = false;
+      replaceKey.setAttribute('aria-expanded', 'true');
+      key.focus();
+    }, { signal });
+    for (const input of [address, key]) input.addEventListener('input', () => {
+      resetTest();
+      setText(status, '');
+      controls();
+    }, { signal });
+    alias.addEventListener('change', controls, { signal });
+    editor.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (test.disabled) return;
+      busy = 'test';
+      resetTest();
+      controls();
+      setText(status, message('gateway.testing'));
+      try {
+        const result = await request(gatewaySettingsPath + '/test', { data: draft(), signal });
+        if (signal.aborted) return;
+        tested = result;
+        if (result.needsDefault) {
+          alias.replaceChildren(optionText(message('gateway.pick-model'), ''), ...result.models.map((id) => optionText(id, id)));
+          chooseDefault.hidden = false;
+        }
+        setText(status, message('gateway.test-passed'));
+      } catch (error) {
+        if (signal.aborted) return;
+        failed = overridable.has(error.detail?.code);
+        setText(status, errorText(error));
+      } finally {
+        if (!signal.aborted) { busy = undefined; controls(); }
+      }
+    }, { signal });
+
+    async function apply(override) {
+      busy = 'save';
+      controls();
+      setText(status, message('chat.saving'));
+      const marker = location.port + '.' + getLocale();
+      writeGatewayApplyMarker(marker, 120);
+      try {
+        await request(gatewaySettingsPath + '/save', { data: { ...draft(), ...(override && { force: true }),
+          ...(alias.value && { alias: alias.value }) } });
+        if (signal.aborted) return;
+        key.value = '';
+        setText(status, message('tools.restarting-continue-in-the-oep-tab-that'));
+      } catch (error) {
+        if (error instanceof RequestError && gatewayApplyMarker() === marker) writeGatewayApplyMarker('', 0);
+        if (signal.aborted) return;
+        busy = undefined;
+        if (error.detail?.code === 'gateway-setup-retest') resetTest();
+        controls();
+        setText(status, errorText(error));
+      }
+    }
+    save.addEventListener('click', () => { if (!save.disabled) void apply(false); }, { signal });
+    force.addEventListener('click', () => { if (!force.disabled && !force.hidden) void apply(true); }, { signal });
+
+    try {
+      initial = await request(gatewaySettingsPath, { signal });
+      if (signal.aborted) return;
+      address.value = initial.url ?? '';
+      setText(find('gateway-editor-key-status'), initial.keyConfigured ? message('gateway.masked-key') : message('gateway.missing-key'));
+    } catch (error) {
+      if (!signal.aborted) setText(status, errorText(error));
+    } finally {
+      if (!signal.aborted) { busy = undefined; controls(); }
+    }
+  });
 }

@@ -132,19 +132,22 @@ export class DelegationLedger {
       WHEN EXISTS(SELECT 1 FROM agent_work_items w WHERE w.agent_id=a.id AND w.lease_id IS NOT NULL) THEN 'busy'
       WHEN EXISTS(SELECT 1 FROM agent_work_items w WHERE w.agent_id=a.id AND w.state='queued') THEN 'queued'
       ELSE 'available' END AS status
-      FROM agents a WHERE a.role='specialist' AND (? OR a.id NOT IN ('external-codex-cli','external-claude-code','external-cursor-agent'))
+      FROM agents a WHERE a.role='specialist' AND COALESCE((SELECT enabled FROM agent_delegation_settings WHERE agent_id=a.id),1)=1 AND (? OR a.id NOT IN ('external-codex-cli','external-claude-code','external-cursor-agent'))
       ORDER BY a.created_at,a.id`).all(Number(includeExternal));
   }
 
   checkTarget(id: string, external = false) {
-    if (!this.db.prepare("SELECT 1 FROM agents WHERE id=? AND role='specialist' AND state='active' AND (? OR id NOT IN ('external-codex-cli','external-claude-code','external-cursor-agent'))")
+    if (!this.db.prepare(`SELECT 1 FROM agents WHERE id=? AND role='specialist' AND state='active'
+      AND COALESCE((SELECT enabled FROM agent_delegation_settings WHERE agent_id=agents.id),1)=1
+      AND (? OR id NOT IN ('external-codex-cli','external-claude-code','external-cursor-agent'))`)
       .get(id, Number(external))) {
       throw new DelegationError('DELEGATION_TARGET_UNAVAILABLE');
     }
   }
 
   activeOrchestrator() {
-    return Boolean(this.db.prepare("SELECT 1 FROM agents WHERE id='main' AND role='orchestrator' AND state='active'").get());
+    return Boolean(this.db.prepare(`SELECT 1 FROM agents WHERE id='main' AND role='orchestrator' AND state='active'
+      AND COALESCE((SELECT enabled FROM agent_delegation_settings WHERE agent_id='main'),1)=1`).get());
   }
 
   attachmentClassification(workspace: string, id: string, hash: string) {

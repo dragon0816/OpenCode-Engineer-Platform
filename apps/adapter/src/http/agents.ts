@@ -9,13 +9,14 @@ import { helpers, isProvider, type Provider } from '../runs/external-ledger.ts';
 import type { ExternalDelegations } from '../runs/external-delegations.ts';
 import type { AgentSettings, WebStore } from '../runs/web-store.ts';
 import { checkDirectory } from '../runs/workspace.ts';
+import { parseProjectFolder } from '../runs/assistant-project-folders.ts';
 import type { startTelegram } from '../telegram/service.ts';
 import { parseAvatar } from './avatar.ts';
 import { HttpError } from './errors.ts';
 
 const invalid = () => new HttpError(400, 'agent-settings-invalid');
 const stale = () => new HttpError(409, 'agent-revision-conflict');
-const fields = ['name', 'introduction', 'instructions', 'defaultModel', 'modelSource', 'replyLocale', 'avatar', 'knowledgeReads', 'mcpGrants'];
+const fields = ['name', 'introduction', 'instructions', 'defaultModel', 'modelSource', 'replyLocale', 'avatar', 'knowledgeReads', 'mcpGrants', 'skills', 'workflows', 'messageTrigger', 'delegationEnabled'];
 type Input = Record<string, unknown>;
 
 function parseSettings(input: Input, redact: Runtime['redact'], requireName: boolean): AgentSettings {
@@ -23,7 +24,7 @@ function parseSettings(input: Input, redact: Runtime['redact'], requireName: boo
   for (const [field, limit] of [['name', 80], ['introduction', 500], ['instructions', 4000]] as const) {
     const value = input[field];
     if (value === undefined && !(field === 'name' && requireName)) continue;
-    if (typeof value !== 'string' || value.length > limit || (field === 'name' && requireName && !value.trim())) {
+    if (typeof value !== 'string' || value.length > limit || !value.isWellFormed() || (field === 'name' && requireName && !value.trim())) {
       throw new HttpError(400, 'assistant-length');
     }
     if (redact(value) !== value) throw new HttpError(400, 'assistant-credentials');
@@ -43,7 +44,12 @@ function parseSettings(input: Input, redact: Runtime['redact'], requireName: boo
     result.replyLocale = replyLocale;
   }
   if ('avatar' in input) result.avatar = parseAvatar(input.avatar);
-  for (const field of ['knowledgeReads', 'mcpGrants'] as const) {
+  for (const field of ['messageTrigger', 'delegationEnabled'] as const) {
+    if (input[field] === undefined) continue;
+    if (typeof input[field] !== 'boolean') throw invalid();
+    result[field] = input[field];
+  }
+  for (const field of ['knowledgeReads', 'mcpGrants', 'skills', 'workflows'] as const) {
     const list = input[field];
     if (list === undefined) continue;
     if (!Array.isArray(list) || list.length > 1000 || new Set(list).size !== list.length ||
@@ -70,6 +76,16 @@ function bindInput(value: unknown) {
 
 export function agentManagement(root: string, store: WebStore, runtime: Runtime, telegram: ReturnType<typeof startTelegram>,
   external: ExternalDelegations) {
+  const projects = store.assistantProjects!;
+
+  function compensate(undo: (() => void)[]) {
+    let failed = false;
+    for (const operation of undo.reverse()) {
+      try { operation(); } catch { failed = true; }
+    }
+    if (failed) throw new HttpError(500, 'project-folder-permissions');
+  }
+
   function choices() {
     const selection = store.modelSelection(runtime.builtInAliases, runtime.alias);
     const models = selection.ids;
@@ -86,12 +102,19 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
       return { provider, name: helpers[provider].name, enabled, revision, termsConfirmed, status,
         available: enabled && status.isolation === 'verified' && status.installation === 'detected' && status.login === 'signedIn' };
     });
-    const revision = sha256(JSON.stringify([selection, externalModels.map(({ provider, revision }) => [provider, revision]),
+    const library = store.capabilityLibrary();
+    const workflowStore = store.workflowStore();
+    const skills = library.list([]).skills.map(({ name, revision }) => ({ id: name, name, revision }));
+    const workflows = library.workflows().flatMap(({ id, title }) => {
+      const workflow = library.workflow(id);
+      return workflow && workflowStore.approved(workflow) ? [{ id, name: title ?? id }] : [];
+    });
+    const revision = sha256(JSON.stringify([selection, skills, workflows, externalModels.map(({ provider, revision }) => [provider, revision]),
       vaults.map(({ id, revision }) => [id, revision]),
       definitions.map(({ id, updatedAt }) => [id, updatedAt]), store.agents().map(({ id, revision }) => [id, revision])]));
     const modelNotes = store.modelNotes(models);
     return { revision, models, ...(Object.keys(modelNotes).length ? { modelNotes } : {}),
-      externalModels, appliedModels: runtime.aliases, vaults, tools };
+      externalModels, appliedModels: runtime.aliases, vaults, tools, skills, workflows };
   }
 
   function validate(settings: AgentSettings, available: ReturnType<typeof choices>, id?: string) {
@@ -105,15 +128,17 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
     if (settings.knowledgeReads?.some((read) => !available.vaults.some(({ id }) => id === read))) {
       throw new HttpError(400, 'agent-knowledge-invalid');
     }
+    for (const field of ['skills', 'workflows'] as const) {
+      if (settings[field]?.some((id) => !available[field].some((item) => item.id === id))) throw invalid();
+    }
+    if (settings.workflows && settings.workflows.length > 50) throw invalid();
     if (settings.mcpGrants) {
       const prior = id ? store.agentBindings(id).mcpGrants : [];
       const eligible = (tool: typeof available.tools[number]) => tool.enabled && !tool.paused &&
         (id === 'main' ? tool.projects.length > 0 : tool.projects.includes('default'));
-      if (settings.mcpGrants.some((grant) => !available.tools.some((tool) => tool.id === grant && eligible(tool)))) {
+      if (settings.mcpGrants.some((grant) => !available.tools.some((tool) => tool.id === grant && (eligible(tool) || prior.includes(grant))))) {
         throw new HttpError(400, 'agent-mcp-invalid');
       }
-      // Preserve paused or globally disabled legacy grants when editing the eligible set.
-      settings.mcpGrants.push(...prior.filter((grant) => available.tools.some((tool) => tool.id === grant && !eligible(tool))));
     }
   }
 
@@ -126,7 +151,7 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
         instructions: runtime.redact(instructions),
         status: agent.state === 'archived' ? 'disabled' : [webStatus, channelStatus].includes('busy') ? 'busy' :
           [webStatus, channelStatus].includes('queued') ? 'queued' : 'available',
-        workspaces: store.agentWorkspaces(agent.id), ...store.agentBindings(agent.id),
+        workspaces: store.agentWorkspaces(agent.id), ...store.agentBindings(agent.id), projectFolder: projects.view(agent.id),
         channels: accounts.filter(({ agentId }) => agentId === agent.id).map(({ accountId, botName }) => ({ accountId, botName })),
       };
     });
@@ -141,10 +166,12 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
   }
 
   async function create(input: Input, browser: string) {
-    if (typeof input.revision !== 'string' || Object.keys(input).some((field) => ![...fields, 'revision', 'channel'].includes(field))) {
+    if (typeof input.revision !== 'string' || Object.keys(input).some((field) => ![...fields, 'revision', 'channel', 'projectFolder'].includes(field))) {
       throw invalid();
     }
     const settings = parseSettings(input, runtime.redact, true);
+    const project = input.projectFolder === undefined ? null : parseProjectFolder(input.projectFolder);
+    const undo: (() => void)[] = [];
     const id = 'agent-' + randomUUID();
     const channel = input.channel === undefined ? undefined : bindInput(input.channel);
     const parent = join(root, 'agents');
@@ -160,7 +187,7 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
         created.push(path);
         checkDirectory(path);
       }
-    });
+    }, project ? () => projects.configure(id, project, undo) : undefined);
     try {
       if (channel) {
         if (channel.accountId && !telegram.channels().some(({ accountId, verified, state }) =>
@@ -171,6 +198,7 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
       if (!store.defaultWorkspace(id)) for (const path of created.reverse()) {
         try { rmdirSync(path); } catch { /* Only remove empty directories created by this request. */ }
       }
+      compensate(undo);
       throw error;
     }
     return detail(id);
@@ -180,17 +208,29 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
     const { revision, action, ...changes } = input;
     if (typeof revision !== 'number' || !Number.isSafeInteger(revision)) throw invalid();
     const keys = Object.keys(changes);
-    if (action === 'edit') {
-      if (!keys.length || keys.some((field) => !fields.includes(field))) throw invalid();
-      const settings = parseSettings(changes, runtime.redact, id !== 'main' && 'name' in changes);
-      validate(settings, choices(), id);
-      store.updateAgent(id, revision, settings, telegram.agentStatus(id));
-    } else {
-      if (keys.length) throw invalid();
-      if (action === 'archive') store.updateAgent(id, revision, null, telegram.agentStatus(id));
-      else if (action === 'delete') telegram.archiveAgent(id, revision, telegram.agentStatus(id));
-      else if (action === 'restore') store.restoreAgent(id, revision);
-      else throw invalid();
+    const undo: (() => void)[] = [];
+    const removeProject = () => projects.remove(id, undo);
+    try {
+      if (action === 'edit') {
+        if (!keys.length || keys.some((field) => field !== 'projectFolder' && !fields.includes(field))) throw invalid();
+        const settings = parseSettings(changes, runtime.redact, id !== 'main' && 'name' in changes);
+        const current = store.agents().find((agent) => agent.id === id);
+        if (!current) throw new HttpError(404, 'agent-not-found');
+        if (current.revision !== revision) throw stale();
+        validate(settings, choices(), id);
+        const project = changes.projectFolder === undefined ? undefined : parseProjectFolder(changes.projectFolder);
+        store.updateAgent(id, revision, settings, telegram.agentStatus(id), false,
+          project === undefined ? undefined : () => projects.configure(id, project, undo));
+      } else {
+        if (keys.length) throw invalid();
+        if (action === 'archive') store.updateAgent(id, revision, null, telegram.agentStatus(id), false, removeProject);
+        else if (action === 'delete') telegram.archiveAgent(id, revision, telegram.agentStatus(id), removeProject);
+        else if (action === 'restore') store.restoreAgent(id, revision);
+        else throw invalid();
+      }
+    } catch (error) {
+      compensate(undo);
+      throw error;
     }
     return detail(id);
   }

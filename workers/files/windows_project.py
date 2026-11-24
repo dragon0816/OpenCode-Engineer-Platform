@@ -1,0 +1,120 @@
+"""Check or mutate a file through pinned handles inside an owner-selected project."""
+
+import base64
+import ctypes as c
+from ctypes import wintypes as w
+from contextlib import ExitStack
+import hashlib
+import json
+import ntpath
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from windows_write import api, check, child, flush, inode, pinned, publish, set_info, verify, win, write_file
+
+
+FILE_LIMIT = 512 * 1024
+read_file = api(win, "ReadFile", w.BOOL, w.HANDLE, c.c_void_p, w.DWORD, c.POINTER(w.DWORD), c.c_void_p)
+seek = api(win, "SetFilePointerEx", w.BOOL, w.HANDLE, c.c_longlong, c.c_void_p, w.DWORD)
+end_file = api(win, "SetEndOfFile", w.BOOL, w.HANDLE)
+drive_type = api(win, "GetDriveTypeW", w.UINT, w.LPCWSTR)
+dos_target = api(win, "QueryDosDeviceW", w.DWORD, w.LPCWSTR, w.LPWSTR, w.DWORD)
+volume = api(win, "GetVolumeInformationW", w.BOOL, w.LPCWSTR, w.LPWSTR, w.DWORD, c.c_void_p, c.c_void_p,
+             c.c_void_p, w.LPWSTR, w.DWORD)
+
+
+def fixed_ntfs(path):
+    drive, _ = ntpath.splitdrive(path)
+    target = c.create_unicode_buffer(4096)
+    fs_name = c.create_unicode_buffer(32)
+    if (not re.fullmatch(r"[A-Za-z]:", drive) or drive_type(drive + "\\") != 3
+            or not dos_target(drive, target, len(target)) or not target.value.lower().startswith("\\device\\harddiskvolume")
+            or not volume(drive + "\\", None, 0, None, None, None, fs_name, len(fs_name)) or fs_name.value != "NTFS"):
+        raise ValueError("Expected a fixed local NTFS volume")
+
+
+def project_inode(identity):
+    parts = identity.split(":")
+    if len(parts) != 3 or not all(re.fullmatch(r"\d+", part) for part in parts):
+        raise ValueError("Invalid directory identity")
+    return int(parts[1])
+
+
+def replace(root, expected, relative, request):
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*){0,15}", relative, re.I):
+        raise ValueError("Invalid path")
+    parts = relative.split("/")
+    if any(part.lower().startswith(("staging-", ".git")) or part.endswith(".")
+           or re.match(r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)", part, re.I) for part in parts):
+        raise ValueError("Invalid path component")
+    previous, after = request["before"], request["after"]
+    data = base64.b64decode(after, validate=True) if after is not None else None
+    if ((previous is not None and not re.fullmatch(r"[a-f0-9]{64}", previous))
+            or (data is not None and len(data) > FILE_LIMIT)):
+        raise ValueError("Invalid expected content")
+
+    with ExitStack() as stack:
+        parent = stack.enter_context(pinned(root, expected))
+        directory = root
+        parent_inode = expected
+        for part in parts[:-1]:
+            parent = stack.enter_context(child(parent, part, True))
+            directory = ntpath.join(directory, part)
+            parent_inode = inode(verify(parent, directory, True, exact=True))
+        name = parts[-1]
+        if previous is None:
+            if data is not None:
+                publish(directory, name, data, parent_inode, maximum=FILE_LIMIT, external=True)
+            return
+        with child(parent, name, False, modify=True) as handle:
+            info = verify(handle, ntpath.join(directory, name), False, exact=True)
+            size = info.size_hi << 32 | info.size_lo
+            if size > FILE_LIMIT:
+                raise ValueError("File too large")
+            buffer = c.create_string_buffer(max(size, 1))
+            count = w.DWORD()
+            check(read_file(handle, buffer, size, c.byref(count), None))
+            if count.value != size or hashlib.sha256(buffer.raw[:size]).hexdigest() != previous:
+                raise ValueError("File changed")
+            if data is None:
+                check(set_info(handle, 4, c.byref(w.BOOL(True)), c.sizeof(w.BOOL)))
+                return
+            check(seek(handle, 0, None, 0))
+            check(write_file(handle, data, len(data), c.byref(count), None))
+            if count.value != len(data):
+                raise ValueError("Incomplete write")
+            check(end_file(handle))
+            check(flush(handle))
+
+
+def permissions(operation, path, identity, request):
+    helper = Path(__file__).resolve().parents[2] / "scripts" / "windows" / "project-folder-acl.ps1"
+    powershell = Path(os.environ["SystemRoot"]) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    command = [str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+               "-File", str(helper), "-Operation", operation, "-ProjectPath", path, "-Identity", identity]
+    with pinned(path, project_inode(identity)):
+        response = subprocess.run(command, input=json.dumps(request).encode("ascii"), stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, check=True, timeout=8)
+    return json.loads(response.stdout)
+
+
+if __name__ == "__main__":
+    try:
+        action, path, identity, *rest = sys.argv[1:]
+        fixed_ntfs(path)
+        if action == "validate" and not rest:
+            with pinned(path, project_inode(identity)):
+                print("{}")
+        elif action in ("plan", "change", "verify") and not rest:
+            print(json.dumps(permissions(action, path, identity, json.load(sys.stdin))))
+        elif action == "write" and len(rest) == 1:
+            replace(path, project_inode(identity), rest[0], json.load(sys.stdin))
+            print("{}")
+        else:
+            sys.exit(1)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        sys.exit(1)

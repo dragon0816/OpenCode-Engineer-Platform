@@ -64,7 +64,7 @@ export const contentAttributes = [
   '.agent-row summary[aria-label], #sessions [data-agent-start][aria-label]',
 ].join(', ');
 
-const names = /\b(?:OEP|AEP|Atlas|OpenCode|Windows|Telegram|Excel|Python|Markdown|JSON|CSV|PNG|JPEG|JPG|PDF|HTML|HTM|TXT|MD|XLSX|ZIP|KiB|MiB|MB|URL|MCP|HTTPS?|TLS|SSH|stdio|SQLite|Schema|WAL|UTF|SHA|BI|IANA|D03|UTC|GMT|Ctrl|Shift|Enter|Esc|End|Home|Tab|ms|soul\.md|light|dark|Codex|Claude Code|Cursor Agent|Cursor CLI|Cursor)\b|\bSkill(?= 即將開放)/gi;
+const names = /\b(?:OEP|AEP|Atlas|OpenCode|Windows|Telegram|Excel|Python|Markdown|JSON|CSV|PNG|JPEG|JPG|PDF|HTML|HTM|TXT|MD|XLSX|ZIP|KiB|MiB|MB|URL|MCP|HTTPS?|TLS|SSH|stdio|SQLite|Schema|WAL|UTF|SHA|BI|IANA|D03|Marketplace|UTC|GMT|Ctrl|Shift|Enter|Esc|End|Home|Tab|ms|soul\.md|light|dark|Codex|Claude Code|Cursor Agent|Cursor CLI|Cursor)\b|\bSkill(?= 即將開放)/gi;
 const fileNames = /\b[^\s<>]+\.(?:txt|md|markdown|xlsx|csv|html?|jpe?g|png|pdf|json|sqlite|exe)\b/gi;
 // Commands and paths are syntax or content. Aliases are the runtime model names.
 const syntax = /\bAsia\/Taipei\b|\bfixture-notice\b|\bSYN-[A-Z0-9]+\b|\bsynthetic-(?:browser|knowledge|mcp-browser|model-[a-d])\b|(?:^|\s)\/(?:new|stop|model|theme|attach|ask|clear-search|help)\b|\b[A-Z]:[/\\][^\r\n ·]+|\b[0-9a-f]{8,}(?:-[\da-f]+)*\b/gi;
@@ -82,7 +82,10 @@ export function assertLanguage(text: string, locale: Locale, scope: string) {
     ? clean.replace(/\b(?:bot|token|BotFather)\b|\/start\b|@[A-Za-z0-9_]+/g, '') : clean;
   const mcp = /^#(?:settings-mcp|mcp-editor|capability-mcp-panel)(?:\s|$)/.test(scope)
     ? localized.replace(/\b(?:OAuth|API key|ID)\b/g, '') : localized;
-  const word = mcp.match(/\b[A-Za-z]{2,}\b/);
+  const capability = /(?:#capability-(?:skills|workflows)|#share-kind)$/.test(scope) ? mcp.replace(/\b(?:Skill|Workflow)\b/g, '') : mcp;
+  // The requested Traditional Chinese model settings heading retains the product term Gateway.
+  const model = / h3#model-gateway-title$/.test(scope) ? capability.replace(/\bGateway\b/g, '') : capability;
+  const word = model.match(/\b[A-Za-z]{2,}\b/);
   assert.ok(!word, scope + ' contains English UI text: ' + word?.[0]);
 }
 

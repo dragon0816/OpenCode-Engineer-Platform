@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { createServer, request } from 'node:https';
 import type { AddressInfo } from 'node:net';
@@ -14,18 +14,20 @@ import { unzipSync } from 'fflate';
 import { verifyPackage } from '../../apps/adapter/src/plugins/package.ts';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { TelegramApi } from '../../apps/adapter/src/telegram/poller.ts';
-import { gatewayAliases, gatewaySettings } from '../../apps/adapter/src/opencode/gateway.ts';
+import { gatewayAliases, gatewayCredentialNames, gatewaySettings } from '../../apps/adapter/src/opencode/gateway.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { readApprovedPage } from '../../packages/knowledge/src/bi/link-intake.ts';
 import { fieldLabel } from '../../packages/knowledge/src/retrieval.ts';
 import { canonical, sha256 } from '../../packages/knowledge/src/snapshot.ts';
 import type { Snapshot } from '../../packages/knowledge/src/snapshot.ts';
+import type { Candidate, ChangeSet } from '../../packages/knowledge/src/ingest.ts';
+import { assertNoForbiddenShellText } from './forbidden-shell-text.ts';
 import { pdf, stream } from '../fixtures/knowledge/pdf.ts';
 import { discardedQuote, flightQuote, flightSummary, packSource, promoQuote, stageQuote, syntheticDomainPacks } from '../fixtures/knowledge/domain-packs.ts';
 import { biPluginRepository, biPluginRepositoryQuote } from '../fixtures/knowledge/repository.ts';
 import { syntheticMcpCertificate } from '../fixtures/mcp/tls.ts';
 import { chromium } from './chromium.ts';
-import { labelInLocale, selectLocale, type Locale } from './gui-locales.ts';
+import { assertWorkbenchFits, inLocales, labelInLocale, selectLocale, type Locale } from './gui-locales.ts';
 import type { WireRequest } from './synthetic-completion.ts';
 import { dataDirectory } from './test-data.ts';
 import { webAPI } from './web-api.ts';
@@ -241,7 +243,11 @@ async function reviewAction(browser: Browser, label: string) {
 async function finish(browser: Browser, api: API, locale: Locale, review: { id: string; vault: string },
   domain?: string, captureReview?: () => Promise<void>) {
   await click(browser, '#bi-builder-review');
+  await browser.ready('document.querySelector("#review-cards-select-all")?.checkVisibility()');
   if (domain) {
+    await click(browser, '#review-cards-select-all');
+    await click(browser, '#review-cards-apply-selected');
+    await browser.ready("document.querySelector('.review-actions button[data-review-approve]')?.disabled === false");
     await chooseOption(browser, '#bi-review-domain', domain);
     assert.equal(await browser.evaluate(`(() => {
       const save = document.querySelector('#bi-review-domain-save');
@@ -255,6 +261,10 @@ async function finish(browser: Browser, api: API, locale: Locale, review: { id: 
       JSON.stringify(locale === 'zh-TW' ? '由擁有者指派' : 'Assigned by the owner') + ')');
   }
   await captureReview?.();
+  if (!domain) {
+    await click(browser, '#review-cards-select-all');
+    await click(browser, '#review-cards-apply-selected');
+  }
   await reviewAction(browser, labelInLocale('核准', locale));
   await browser.ready('[...document.querySelectorAll("#chat-files .feature-preview button")].some(button => ' +
     'button.textContent === ' + JSON.stringify(labelInLocale('發布', locale)) + ' && button.checkVisibility())');
@@ -571,6 +581,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
           await click(browser, '#bi-builder-run-ingest');
           await browser.ready('document.querySelector("#bi-builder-domain-reason")?.textContent.includes("testing")', 60_000);
           await showStage(browser, 'sources');
+          await browser.ready('document.querySelector("#bi-builder-folder")?.checkVisibility() && !document.querySelector("#bi-builder-folder").disabled');
           await fill(browser, '#bi-builder-title', 'Synthetic named export');
           await click(browser, '#bi-builder-folder');
           await sourceFeedback(browser, '已選取 BI 匯出資料夾');
@@ -579,6 +590,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
           assert.match(await builderText(browser, 'schema-origin'), /measurement@1\.0\.0\.json.*1\.0\.0/);
           await closePreview(browser);
           await showStage(browser, 'sources');
+          await browser.ready('document.querySelector("#bi-builder-create-workspace")?.checkVisibility() && !document.querySelector("#bi-builder-create-workspace").disabled');
           await click(browser, '#bi-builder-create-workspace');
           await sourceFeedback(browser, '已建立「Synthetic named export」');
           await openSettings(browser, 'domains');
@@ -796,6 +808,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
           }
 
           await showStage(browser, 'sources');
+          await browser.ready('document.querySelector("#bi-builder-create-workspace")?.checkVisibility() && !document.querySelector("#bi-builder-create-workspace").disabled');
           await fill(browser, '#bi-builder-title', 'Synthetic repository calibration');
           await click(browser, '#bi-builder-create-workspace');
           await sourceFeedback(browser, 'Created Synthetic repository calibration.');
@@ -1578,4 +1591,213 @@ test('optionally verifies a local owner repository export', {
       await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
     }
   }
+});
+
+test('reviews 1,100 cards in both locales, keeps decisions on reload and publishes only accepted changes', { timeout: 150_000 }, async (context) => {
+  const root = mkdtempSync(join(dataDirectory(), 'rv-'));
+  const profile = join(root, 'profile');
+  mkdirSync(profile);
+  const audit = join(root, 'runtime');
+  mkdirSync(audit);
+  const gateway = { url: 'http://example.invalid/v1', key: randomUUID() };
+  const [urlName, keyName] = gatewayCredentialNames;
+  const credentials = new Map<string, string>([[urlName, gateway.url], [keyName, gateway.key]]);
+  const runtime = await startRuntime(audit, { ...gateway,
+    alias: 'synthetic-card-review', fetch: syntheticGateway, isolatedJob: true }, profile);
+  context.after(() => runtime.stop());
+  const app = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined, undefined,
+    { colleaguePreview: true, gatewayCurrent: gateway, gatewayCredentials: {
+      readCredentials: (names) => Object.fromEntries(names.map((name) => [name, credentials.get(name)])),
+      writeCredential: () => { throw new Error('Opening and cancelling Gateway settings must not write credentials'); },
+    } });
+  context.after(() => app.close());
+  const browser = await chromium(join(root, 'chromium'));
+  context.after(() => browser.close());
+  const api = await webAPI(app.pairURL());
+  const store = runtime.knowledge!.reviewStore;
+  const vault = { id: 'review-fixture', kind: 'bi' as const, title: 'Synthetic Market Review' };
+  const schema = store.installReviewSchema(vault.id, 'review-fixture', '1', ['account']).sha256;
+  const card = (id: string, title: string, type = 'account', domain = 'aidc', stage = 'Prospect'): Snapshot['cards'][number] => ({
+    id, type, title, key: id, version: '1', fields: { account: { card: title, stage, verified: true } },
+    ...(domain && { domainAssignment: { id: domain, label: domain === 'aidc' ? 'AIDC' : 'Robotics', basis: 'owner' as const } }),
+  });
+  const quote = 'Synthetic account has a verified agreement.';
+  const evidence = (sourceId: string, cards: Snapshot['cards']) => cards.map(({ id }) =>
+    ({ cardId: id, field: 'account', sourceId, start: 0, end: quote.length }));
+  const basic = [card('existing', 'Existing account'), card('remove', 'Retired account'), card('keep', 'Retained account')];
+  const base: Candidate = { vault, schema, sources: [{ id: 'base-source', ref: 'Synthetic-base.md', original: quote, markdown: quote }],
+    cards: basic, evidence: evidence('base-source', basic), relationships: [] };
+  store.stage('review-base-fixture', base);
+  store.decideReview('review-base-fixture', 0, 'approved');
+  const { revision } = store.publishReview('review-base-fixture');
+  const added = Array.from({ length: 1100 }, (_, index) => card('add-' + index, 'Synthetic account ' + String(index).padStart(4, '0'),
+    index % 3 ? 'account' : 'signal', index < 2 ? 'robotics' : index === 2 ? '' : 'aidc'));
+  const updated = [card('existing', 'Existing account', 'account', 'aidc', 'Won')];
+  const hash = sha256(quote);
+  store.uploadReviewSource(hash, Buffer.from(quote));
+  const proposal: ChangeSet = { vault, parent: revision, schema, addCards: added, updateCards: updated, removeCards: ['remove'],
+    sources: [{ id: 'draft-source', ref: 'Synthetic-market.md', sha256: hash, locator: 'page:7' }],
+    evidence: evidence('draft-source', [...added, ...updated]), relationships: [{ from: 'add-0', to: 'add-2', kind: 'related' }] };
+  const id = 'review-large-fixture';
+  store.stage(id, proposal);
+  const decide = (payload: object) => api.post(endpoint + '/card-decisions', { id, ...payload });
+  assert.equal((await decide({ cards: ['keep'], edit: 0, decision: 'accepted' })).status, 422);
+  assert.equal((await api.post(endpoint, { action: 'approve-cards', id, edit: 0 })).status, 422);
+
+  const fit = (width: number) => browser.command('Emulation.setDeviceMetricsOverride', { width, height: 950, deviceScaleFactor: 1, mobile: false });
+  const capture = async (frame: string, scroll?: string) => {
+    const output = process.env.REVIEW_NAV_CAPTURE;
+    if (!output) return;
+    mkdirSync(output, { recursive: true });
+    await browser.evaluate(scroll ?? 'window.scrollTo(0, 0)');
+    const { data } = await browser.command<{ data: string }>('Page.captureScreenshot', { format: 'png' });
+    writeFileSync(join(output, frame + '.png'), Buffer.from(data, 'base64'));
+  };
+  const select = async (selector: string, value: string) => {
+    await browser.ready(`[...document.querySelector('${selector}').options].some(item => item.value === ${JSON.stringify(value)})`);
+    await fill(browser, selector, value);
+  };
+  const counts = (text: string) => browser.ready(`document.querySelector('#review-cards-status').textContent.includes(${JSON.stringify(text)})`);
+  const review = async () => {
+    if (await browser.evaluate('document.querySelector("#session-sidebar").hidden')) await click(browser, '#toggle-sidebar');
+    await click(browser, '#open-review');
+    await browser.ready(`document.querySelector('#review-bi-pending [data-feature-focus="review-${id}"]')?.checkVisibility()`);
+    await click(browser, `#review-bi-pending [data-feature-focus="review-${id}"]`);
+    await browser.ready('document.querySelector("#review-cards-list [data-review-card]")?.checkVisibility()');
+  };
+
+  await fit(1480);
+  await install(browser, app.pairURL());
+  await browser.ready('document.querySelector("#rail-plugins summary").textContent === "外掛"');
+  await browser.ready('document.querySelector("#new-session")?.checkVisibility()');
+  await click(browser, '#new-session');
+  await browser.ready('document.querySelector("#sessions [aria-current=true]")?.checkVisibility()');
+  const session = await browser.evaluate<string>('document.querySelector("#sessions [aria-current=true]").dataset.session');
+  const sessionSelector = '#sessions [data-session="' + session + '"]';
+  assert.equal(await browser.evaluate('document.querySelector("#new-session").closest(".agent-session-group").querySelectorAll(".project").length'), 1);
+  assert.equal(await browser.evaluate('document.querySelector("#main-features #open-knowledge")'), null);
+  const pluginLink = '#rail-plugins [data-plugin-category=knowledge-building] ' + entry;
+  await browser.ready(`document.querySelector(${JSON.stringify(pluginLink)})?.checkVisibility()`);
+  await click(browser, '#rail-plugins summary');
+  assert.equal(await browser.evaluate(`document.querySelector(${JSON.stringify(pluginLink)}).checkVisibility()`), false);
+  await click(browser, '#rail-plugins summary');
+  await click(browser, pluginLink);
+  await browser.ready('document.querySelector("#plugin-page-title").textContent === "BI 知識庫"');
+  assert.ok(await browser.evaluate('document.querySelector(' + JSON.stringify(sessionSelector) + ')?.checkVisibility()'));
+  await capture('zh-TW-plugins-wide');
+
+  await browser.evaluate("location.hash = '#view=knowledge'");
+  await browser.ready('document.querySelector("#capability-knowledge").getAttribute("aria-selected") === "true" && document.querySelector("#vault").value === "review-fixture"');
+  await click(browser, '#knowledge-access button');
+  await browser.ready('document.querySelector("#chat-files .feature-preview input[type=checkbox]")?.checkVisibility()');
+  await browser.evaluate("window.confirm = () => true");
+  await reviewAction(browser, '同意模型使用');
+  await browser.ready('document.querySelector("#chat-files .feature-preview button")?.textContent === "撤回模型同意"');
+  assert.equal(store.overview().find(item => item.id === vault.id)?.modelEnabled, true);
+  await browser.ready('document.querySelector("#chat-files .feature-preview input[type=checkbox]")?.checkVisibility()');
+  await click(browser, '#chat-files .feature-preview input[type=checkbox]');
+  await browser.ready('document.querySelector("#chat-files .feature-preview [role=status]").textContent === "已儲存"');
+  assert.ok((await (await api.get('/api/agents/main')).json()).agent.knowledgeReads.includes(vault.id));
+  await capture('zh-TW-knowledge-access-wide');
+  await closePreview(browser);
+
+  const started = performance.now();
+  await review();
+  const opened = performance.now() - started;
+  context.diagnostic(`1,102 changes opened in ${Math.round(opened)} ms, with 50 card rows mounted`);
+  assert.ok(opened < 5000, 'Initial card review should stay interactive for a large draft');
+  assert.equal(await browser.evaluate('document.querySelectorAll("#review-cards-list [data-review-card]").length'), 50);
+  await counts('1102');
+  await click(browser, '#review-cards-next');
+  await browser.ready('document.querySelector("#review-cards-list").textContent.includes("0050")');
+  await click(browser, '#review-cards-previous');
+  await select('#review-cards-change', 'changed');
+  assert.deepEqual(await browser.evaluate('[...document.querySelectorAll("#review-cards-list [data-review-card]")].map(item => item.dataset.reviewCard)'), ['existing']);
+  await click(browser, '[data-review-card=existing] button');
+  assert.match(await browser.evaluate<string>('document.querySelector(".review-card-fields").innerText'), /Prospect[\s\S]*Won/);
+  assert.match(await browser.evaluate<string>('document.querySelector(".review-card-evidence").innerText'), /Synthetic-market\.md[\s\S]*page:7/);
+  assert.equal(await browser.evaluate('document.querySelector(".review-card-fields").innerText.includes("{")'), false);
+  await click(browser, '#review-cards-accepted');
+  await counts('已採用 1');
+  assert.equal((await decide({ cards: ['existing'], edit: 0, decision: 'rejected' })).status, 422);
+  await select('#review-cards-change', 'removed');
+  await click(browser, '[data-review-card=remove] button');
+  await click(browser, '#review-cards-rejected');
+  await counts('已排除 1');
+  await select('#review-cards-change', 'added');
+  await select('#review-cards-domain', 'robotics');
+  await counts('顯示 2／1102');
+  await click(browser, '#review-cards-select-filtered');
+  await counts('已選取 2');
+  await click(browser, '#review-cards-apply-selected');
+  await counts('已採用 3');
+
+  const assistantSettings = '#agent-list [data-agent=main] .agent-row-settings';
+  await click(browser, assistantSettings);
+  await browser.ready('document.querySelector("#chat-files #agent-tab-basic")?.checkVisibility()');
+  await click(browser, '#close-agent');
+  await browser.ready('document.querySelector("#chat-files .review-card-fields")?.checkVisibility()');
+
+  await click(browser, '#open-settings');
+  await click(browser, '#settings-nav [data-section=model]');
+  await click(browser, '#open-gateway-settings');
+  await browser.ready('document.querySelector("#chat-files #gateway-editor")?.checkVisibility() && !document.querySelector("#gateway-editor-url").disabled');
+  assert.equal(await browser.evaluate('document.querySelector("#gateway-editor-url").value'), gateway.url);
+  assert.equal(await browser.evaluate('document.querySelector("#gateway-editor-key").value'), '');
+  await click(browser, '#gateway-editor-cancel');
+  await click(browser, sessionSelector);
+  await browser.ready('document.querySelector("#chat-view")?.checkVisibility() && document.querySelector(' +
+    JSON.stringify(sessionSelector + '[aria-current=true]') + ')?.checkVisibility()');
+  await review();
+  await counts('已採用 3');
+  await select('#review-cards-change', 'added');
+  await select('#review-cards-type', 'account');
+  await click(browser, '#review-cards-attention');
+  await counts('顯示 1／1102');
+  await click(browser, '#review-cards-attention');
+  await fill(browser, '#review-cards-search', 'account 0002');
+  await click(browser, '[data-review-card=add-2] input');
+  await click(browser, '#review-cards-delete-selected');
+  await counts('已排除 2');
+  await select('#review-cards-type', '');
+  await fill(browser, '#review-cards-search', 'account 000');
+  await click(browser, '#review-cards-select-all');
+  await counts('已選取 1102');
+  await click(browser, '#review-cards-clear-selection');
+  await click(browser, '[data-review-card=add-0] button');
+  await inLocales(browser, async locale => {
+    await assertNoForbiddenShellText(browser, '#review-card-workspace', locale);
+    await assertNoForbiddenShellText(browser, '#chat-files', locale);
+  });
+  await capture('zh-TW-review-wide');
+
+  await fit(460);
+  await assertWorkbenchFits(browser, 'narrow card review');
+  await capture('zh-TW-review-narrow');
+  await capture('zh-TW-review-detail-narrow', 'document.querySelector("#chat-files").scrollIntoView({ block: "start" })');
+  await selectLocale(browser, 'en');
+  await browser.evaluate("localStorage.setItem('oep.activeView', 'knowledge'); window.reviewReload = true");
+  await browser.command('Page.reload');
+  await browser.ready('window.reviewReload !== true && document.documentElement.lang === "en" && document.querySelector("#capability-knowledge").getAttribute("aria-selected") === "true"');
+  await review();
+  await counts('Accepted 3');
+  await counts('Excluded 2');
+  await assertNoForbiddenShellText(browser, '#review-card-workspace', 'en');
+  await select('#review-cards-decision', 'rejected');
+  assert.deepEqual(await browser.evaluate('[...document.querySelectorAll("#review-cards-list [data-review-card]")].map(item => item.dataset.reviewCard).sort()'),
+    ['add-2', 'remove']);
+  await reviewAction(browser, 'Approve');
+  await reviewAction(browser, 'Publish');
+  await browser.ready('document.querySelector("#chat-files .preview-body").innerText.includes("Published")');
+  const published = store.snapshot(vault.id)!;
+  assert.deepEqual(published.cards.map(item => item.id).sort(), ['add-0', 'add-1', 'existing', 'keep', 'remove']);
+  assert.deepEqual(published.cards.find(item => item.id === 'existing')?.fields.account, updated[0].fields.account);
+  assert.ok(!published.passages.some(item => item.cardId === 'add-2'));
+  assert.ok(published.passages.some(item => item.cardId === 'remove' && item.sourceId === 'base-source'));
+  assert.deepEqual(published.relationships, []);
+  await closePreview(browser);
+  await browser.evaluate('document.querySelector("#review-bi-history").closest("details").open = true');
+  await click(browser, `#review-bi-history [data-feature-focus="review-${id}"]`);
+  await counts('Accepted 3');
+  await browser.ready('Boolean(document.querySelector("#review-cards-history"))');
 });

@@ -183,14 +183,14 @@ test('extracts, verifies, reviews, publishes and cites synthetic documents', { t
       const browser = await chromium(join(root, 'chromium'));
       try {
         await browser.command('Page.navigate', { url: adapter.pairURL() });
-        await browser.ready("document.querySelector('#open-knowledge')?.disabled === false");
+        await browser.ready("document.querySelector('#new-agent')?.disabled === false");
         for (const [locale, label, success] of [
           ['zh-TW', '從文件建立卡片', '通過驗證的卡片已送審。'],
           ['en', 'Build cards from a document', 'Validated cards are ready for review.'],
         ] as const) {
           if (locale === 'en') await selectLocale(browser, locale, '#menu-locale');
           await browser.evaluate(`(() => {
-            document.querySelector('#open-knowledge').click();
+            document.querySelector('#open-capabilities').click(); document.querySelector('#capability-knowledge').click();
             document.querySelector('#knowledge-tab-build').click();
             document.querySelector('#bi-document-panel').open = true;
           })()`);

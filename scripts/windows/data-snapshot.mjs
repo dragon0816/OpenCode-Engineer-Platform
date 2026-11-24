@@ -14,11 +14,11 @@ import { legacyChannelRows, legacyTelegramTables, migratedChannelTables, telegra
 import { openBiReviewStore, verifyBiSourceOwners, verifyBiSourceReceipts } from '../../apps/adapter/src/bi/source-ownership.ts';
 import { biOwnershipTables, legacyBiOwnership, openBiChannelStore, verifyBiOwnership } from '../../packages/knowledge/src/bi/ownership.ts';
 import { dataMigrations } from './data-migrations.ts';
-import { businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, modelNotesVersion, shareInstallationsVersion, workflowFormsVersion, workflowRunsVersion } from '../../apps/adapter/src/runs/ledger.ts';
+import { assistantSettingsVersion, projectFoldersVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, modelNotesVersion, shareInstallationsVersion, workflowFormsVersion, workflowRunsVersion } from '../../apps/adapter/src/runs/ledger.ts';
 import { BusinessCards } from '../../apps/adapter/src/runs/business-card-store.ts';
 import { verifyCapabilities, verifyCapabilityRevisions, verifyModelNotes, verifyShareInstallations } from '../../apps/adapter/src/runs/web-store.ts';
 import { WorkflowStore } from '../../apps/adapter/src/runs/workflow-store.ts';
-import { importedKnowledgeVersion, verifyPublishedImports } from '../../packages/knowledge/src/store.ts';
+import { cardReviewVersion, importedKnowledgeVersion, verifyCardDecisions, verifyPublishedImports } from '../../packages/knowledge/src/store.ts';
 import { pluginRegistryVersion, verifyPluginRegistry } from '../../apps/adapter/src/plugins/schema.ts';
 import { diagnosticPath, isOepDatabase } from './snapshot-paths.mjs';
 import { mcpOAuthFolder } from '../../apps/adapter/src/opencode/mcp-oauth-storage.ts';
@@ -213,8 +213,11 @@ const webV16Empty = new Set(['workflow_settings', 'workflow_inputs', 'workflow_c
 const webV17Empty = new Set(['share_installations']);
 const webV18Empty = new Set(['business_card_people', 'business_card_proposals', 'business_card_history']);
 const webV19Empty = new Set(['skill_revisions', 'workflow_revisions']);
+const webV21Empty = new Set(['agent_delegation_settings']);
+const webV22Empty = new Set(['assistant_project_folders', 'assistant_project_grants', 'assistant_project_changes']);
 const knowledgeV2Empty = new Set(['vault_classifications']);
 const knowledgeV4Empty = new Set(['published_imports']);
+const knowledgeV5Empty = new Set(['review_card_decisions']);
 const emptyTables = new Set();
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -289,7 +292,7 @@ async function verifyNewCentralStore(name, next, before) {
     verifySeedRows(name, db, next.counts, 'channel_accounts', legacyChannelAccounts());
     const empty = new Set(['runs', 'run_events', ...webAdditions, ...webV3Empty, ...webV5Empty, ...webV6Empty,
       ...webV7Empty, ...webV8Empty, ...webV9Empty, ...webV10Empty, ...webV12Empty, ...webV13Empty, ...webV14Empty, ...webV15Empty,
-      ...webV16Empty, ...webV17Empty, ...webV18Empty, ...webV19Empty]);
+      ...webV16Empty, ...webV17Empty, ...webV18Empty, ...webV19Empty, ...webV21Empty, ...webV22Empty]);
     verifyEmptyAdditions(name, next.counts, empty);
     if (Object.keys(next.counts).some((table) => table !== 'channel_accounts' && !empty.has(table) && !Object.hasOwn(seeds, table))) {
       throw new SnapshotError(name, '升級比對失敗。新建的中央工作台資料庫包含未知資料表。');
@@ -365,9 +368,12 @@ async function reconcileUpgrade() {
     const addShareInstallations = file === 'web.sqlite' && prior.userVersion < shareInstallationsVersion && !sharePreview;
     const addCards = file === 'web.sqlite' && prior.userVersion < businessCardsVersion && next.userVersion >= businessCardsVersion;
     const addCapabilityRevisions = file === 'web.sqlite' && prior.userVersion < capabilityRevisionsVersion && next.userVersion >= capabilityRevisionsVersion;
+    const addAssistantSettings = file === 'web.sqlite' && prior.userVersion < assistantSettingsVersion && next.userVersion >= assistantSettingsVersion;
+    const addProjectFolders = file === 'web.sqlite' && prior.userVersion < projectFoldersVersion && next.userVersion >= projectFoldersVersion;
     const seedKnowledge = knowledge && [0, 1].includes(prior.userVersion) && next.userVersion >= 2;
     const seedBi = knowledge && [0, 1, 2].includes(prior.userVersion) && next.userVersion >= 3;
     const addPublishedImports = knowledge && prior.userVersion < importedKnowledgeVersion && next.userVersion >= importedKnowledgeVersion;
+    const addCardDecisions = knowledge && prior.userVersion < cardReviewVersion && next.userVersion >= cardReviewVersion;
     const seedTelegram = telegram && [0, 1].includes(prior.userVersion) && next.userVersion === 2;
     const expectedEmpty = seedWeb && !channel ? webV3Empty : seedKnowledge ? knowledgeV2Empty :
       seedTelegram ? new Set(legacyTelegramTables.filter((table) => !Object.hasOwn(prior.counts, table))) : emptyTables;
@@ -396,7 +402,10 @@ async function reconcileUpgrade() {
         if (addShareInstallations) verifyEmptyAdditions(name, next.counts, webV17Empty);
         if (addCards) verifyEmptyAdditions(name, next.counts, webV18Empty);
         if (addCapabilityRevisions) verifyEmptyAdditions(name, next.counts, webV19Empty);
+        if (addAssistantSettings) verifyEmptyAdditions(name, next.counts, webV21Empty);
+        if (addProjectFolders) verifyEmptyAdditions(name, next.counts, webV22Empty);
         if (addPublishedImports) verifyEmptyAdditions(name, next.counts, knowledgeV4Empty);
+        if (addCardDecisions) verifyEmptyAdditions(name, next.counts, knowledgeV5Empty);
         for (const [table, count] of Object.entries(next.counts)) {
           if (Object.hasOwn(prior.counts, table) || Object.hasOwn(seeded, table) ||
               seedAccounts && table === 'channel_accounts' ||
@@ -411,7 +420,8 @@ async function reconcileUpgrade() {
               !(addForms && webV16Empty.has(table)) && !(addShareInstallations && webV17Empty.has(table)) &&
               !(addCards && webV18Empty.has(table)) &&
               !(addCapabilityRevisions && webV19Empty.has(table)) &&
-              !(addPublishedImports && knowledgeV4Empty.has(table))) {
+              !(addAssistantSettings && webV21Empty.has(table)) && !(addProjectFolders && webV22Empty.has(table)) &&
+              !(addPublishedImports && knowledgeV4Empty.has(table)) && !(addCardDecisions && knowledgeV5Empty.has(table))) {
             throw new SnapshotError(name, '升級比對失敗。新增的資料表含有資料或未列入允許清單。');
           }
         }
@@ -447,6 +457,7 @@ async function reconcileUpgrade() {
         }
         if (knowledge && next.userVersion >= 3) verifyBiOwnership(newDb);
         if (knowledge && next.userVersion >= importedKnowledgeVersion) verifyPublishedImports(newDb);
+        if (knowledge && next.userVersion >= cardReviewVersion) verifyCardDecisions(newDb);
         if (telegram && next.userVersion === telegramInboxVersion) {
           verifyChannelOwners(name, newDb);
           verifyBiSourceOwners(newDb);

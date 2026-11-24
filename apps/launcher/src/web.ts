@@ -8,7 +8,7 @@ import { canonicalWorkspaceDirectory, checkDirectory } from '../../adapter/src/r
 import { acquireBrowserLauncher, openBrowser, requestedReopen } from './browser.ts';
 import { repo } from './paths.ts';
 import { startRuntime } from './runtime.ts';
-import { configuredGateway, gatewayCredentialEnvironment } from '../../adapter/src/opencode/gateway.ts';
+import { gatewayCredentialValues, gatewayCredentialEnvironment } from '../../adapter/src/opencode/gateway.ts';
 import type { CredentialEnvironment } from '../../adapter/src/runs/custom-mcp-credentials.ts';
 
 function installedRoot() {
@@ -57,10 +57,14 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
       const restart = Promise.withResolvers<void>();
       const store = new WebStore(join(root, 'web.sqlite'));
       const customMcp = (() => {
-        try { return store.customMcpServers(); }
+        try {
+          preferUserCredentials ||= store.gatewayConnectionChanged() || Boolean(store.gatewaySetupLocale());
+          return store.customMcpServers();
+        }
         finally { store.close(); }
       })();
-      const settings = configuredGateway(preferUserCredentials ? credentials : undefined);
+      const gateway = gatewayCredentialValues(preferUserCredentials ? credentials : undefined);
+      const settings = gateway.url && gateway.key ? { url: gateway.url, key: gateway.key } : undefined;
       if (!settings) preferUserCredentials = true;
       const runtime = await startRuntime(mkdtempSync(join(root, 'launch-')), undefined, profile, customMcp,
         { gateway: settings && { ...settings, fetch: test?.fetchGateway }, isolatedJob: Boolean(test) || Boolean(process.env.NODE_TEST_CONTEXT) });
@@ -71,7 +75,7 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
         const external = test || process.env.NODE_TEST_CONTEXT ? undefined :
           { executor: new ExternalExecutor(root, windowsExternalIsolation(dirname(root))) };
         const service = adapter = await startAdapter(root, runtime, requestStop, !test && !process.env.NODE_TEST_CONTEXT, restart.resolve,
-          undefined, external, undefined, undefined, { dataRoot: dirname(root), colleaguePreview, gatewayCredentials: credentials, fetchGateway: test?.fetchGateway });
+          undefined, external, undefined, undefined, { dataRoot: dirname(root), colleaguePreview, gatewayCredentials: credentials, gatewayCurrent: gateway, fetchGateway: test?.fetchGateway });
         requestedReopen(root);
         await handoff(service.pairURL());
         reopen = setInterval(() => {

@@ -346,7 +346,7 @@ export async function verifyCapabilityWorkbench(page: Awaited<ReturnType<typeof 
   await page.ready("document.activeElement.id === 'capability-knowledge' && !document.querySelector('#capability-knowledge-panel').hidden");
   await inLocales(page, async (locale) => {
     assert.equal(await page.evaluate("document.querySelector('#capabilities-title').textContent"), locale === 'en' ? 'Capabilities' : '能力');
-    assert.equal(await page.evaluate("document.querySelector('#capability-knowledge-panel h2').textContent"),
+    assert.equal(await page.evaluate("document.querySelector('#published-knowledge-import-title').textContent"),
       locale === 'en' ? 'Import a knowledge base' : '知識庫匯入');
   });
   await assertWorkbenchFits(page, 'Capabilities narrow');
@@ -365,7 +365,7 @@ export async function verifyCapabilityWorkbench(page: Awaited<ReturnType<typeof 
     await assertUiTextInThemes(page, '#published-knowledge-list');
     await screenshot('knowledge-zh-tw');
     await click('#published-knowledge-list .button-primary');
-    await page.ready(`!document.querySelector('#knowledge-view').hidden && document.querySelector('#vault').value === ${JSON.stringify(snapshot.vault.id)}`);
+    await page.ready(`document.querySelector('#knowledge-view').checkVisibility() && document.querySelector('#vault').value === ${JSON.stringify(snapshot.vault.id)}`);
     await click('#open-capabilities');
     await click('#capability-mcp');
     await page.evaluate(`(async () => {

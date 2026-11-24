@@ -1,0 +1,196 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { backup, DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import { startAdapter } from '../../apps/adapter/src/main.ts';
+import { gatewayAliases, gatewayCredentialNames } from '../../apps/adapter/src/opencode/gateway.ts';
+import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
+import type { Runtime } from '../../apps/launcher/src/runtime.ts';
+import { webAPI } from '../e2e/web-api.ts';
+
+const endpoint = '/api/settings/model/gateway';
+const oldUrl = 'http://existing-gateway.example/v1';
+const newUrl = 'https://next-gateway.example/service';
+const [urlName, keyName] = gatewayCredentialNames;
+
+async function fixture(options: { missingDefault?: boolean; writeFailure?: boolean } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'oep-gateway-api-'));
+  const oldKey = randomUUID();
+  const newKey = randomUUID();
+  const values = new Map<string, string>([[urlName, oldUrl], [keyName, oldKey]]);
+  const ids = options.missingDefault ? ['new-model-a', 'new-model-b'] : [...gatewayAliases];
+  const calls: { method?: string; model?: string }[] = [];
+  const writes: string[] = [];
+  const checking = Promise.withResolvers<void>();
+  const checkDone = Promise.withResolvers<{ alias: string; healthy: boolean }>();
+  let restarts = 0;
+  const runtime = {
+    root, version: '2.3.2', alias: gatewayAliases[0], aliases: gatewayAliases, builtInAliases: gatewayAliases,
+    credentialsConfigured: true, aliasHealth: () => gatewayAliases.map((alias) => ({ alias, healthy: true })),
+    redact: (value: string) => value, endpoint: { request: async () => new Response(null, { status: 503 }) },
+    checkModel: () => { checking.resolve(); return checkDone.promise; },
+  } as unknown as Runtime;
+  const server = await startAdapter(root, runtime, () => {}, false, () => { restarts++; },
+    undefined, undefined, undefined, undefined, {
+      gatewayCredentials: {
+        readCredentials: (names) => Object.fromEntries(names.map((name) => [name, values.get(name)])),
+        writeCredential(name, value) {
+          if (name !== urlName && name !== keyName) assert.fail('Unexpected credential name');
+          writes.push(name);
+          if (value === null) values.delete(name); else values.set(name, value);
+          if (options.writeFailure && name === keyName && value === newKey) throw new Error(oldUrl + oldKey + newKey);
+        },
+      },
+      async fetchGateway(input, init) {
+        const url = new URL(String(input));
+        if (url.hostname === 'offline.example') throw new TypeError(newUrl + newKey);
+        if (url.hostname === 'tls.example') throw new TypeError(oldKey, { cause: { code: 'DEPTH_ZERO_SELF_SIGNED_CERT' } });
+        if (url.hostname === 'redirect.example') return new Response(newKey, { status: 302, headers: { location: newUrl } });
+        const key = new Headers(init?.headers).get('authorization')?.slice(7);
+        if (key !== oldKey && key !== newKey) return new Response(newKey, { status: 401 });
+        if (init?.method === 'POST') {
+          const body = JSON.parse(String(init.body));
+          calls.push({ method: 'POST', model: body.model });
+          assert.equal(body.max_tokens, 16);
+          assert.equal(body.messages[0].content, 'Reply with exactly OEP-READY.');
+          return url.hostname === 'empty-reply.example' ? Response.json({ choices: [] }) :
+            Response.json({ choices: [{ message: { content: key } }] });
+        }
+        if (url.pathname.endsWith('/models')) {
+          calls.push({ method: init?.method });
+          return Response.json({ object: 'list', data: [...ids, key, String(input)].map((id) => ({ id })) });
+        }
+        return new Response(newKey, { status: 404 });
+      },
+    });
+  const api = await webAPI(server.pairURL());
+  const forbidden = [oldKey, newKey, oldUrl, newUrl];
+  function checkRedacted(value: string) {
+    assert.ok(forbidden.every((marker) => !value.includes(marker)), 'Gateway credentials were exposed');
+  }
+  async function post(suffix: string, payload: object, status: number, error?: string) {
+    const response = await api.post(endpoint + '/' + suffix, payload);
+    assert.equal(response.status, status);
+    const result = await response.text();
+    checkRedacted(result);
+    const body = JSON.parse(result);
+    if (error) assert.equal(body.errorDetail.code, error);
+    return body;
+  }
+  function audit() {
+    const db = new DatabaseSync(join(root, 'web.sqlite'), { readOnly: true });
+    try { return db.prepare("SELECT section FROM web_settings_audit WHERE section LIKE 'gateway-%' ORDER BY id").all().map(({ section }) => section); }
+    finally { db.close(); }
+  }
+  return {
+    root, api, ids, calls, writes, values, oldKey, newKey, post, audit, checkRedacted, server,
+    restarts: () => restarts, checking, checkDone,
+    async close() {
+      checkDone.resolve({ alias: gatewayAliases[0], healthy: true });
+      await server.close();
+      rmSync(root, { recursive: true, force: true });
+    },
+  };
+}
+
+for (const change of ['url', 'key', 'both'] as const) {
+  test('Gateway settings API tests, saves and restarts after a ' + change + ' update', async (t) => {
+    const f = await fixture();
+    t.after(() => f.close());
+    const logs = (['log', 'warn', 'error'] as const).map((name) => t.mock.method(console, name, () => undefined));
+    const state = await f.api.get(endpoint);
+    assert.equal(state.status, 200);
+    assert.equal(state.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await state.json(), { url: oldUrl, keyConfigured: true });
+    assert.equal((await fetch(f.api.origin + endpoint)).status, 401);
+    const payload = { ...(change !== 'key' && { url: newUrl }), ...(change !== 'url' && { key: f.newKey }) };
+    await f.post('save', payload, 400, 'gateway-setup-retest');
+    assert.deepEqual(await f.post('test', payload, 200), { models: f.ids, needsDefault: false });
+    assert.deepEqual(f.calls, [{ method: 'GET' }, { method: 'POST', model: gatewayAliases[0] }]);
+    assert.deepEqual(f.writes, []);
+    assert.deepEqual(f.audit(), []);
+    if (change === 'url') {
+      const active = f.api.post('/api/settings/model/test', { alias: gatewayAliases[0] });
+      await f.checking.promise;
+      await f.post('save', payload, 409, 'restart-busy');
+      assert.deepEqual(f.writes, []);
+      assert.deepEqual(f.audit(), []);
+      f.checkDone.resolve({ alias: gatewayAliases[0], healthy: true });
+      assert.equal((await active).status, 200);
+    }
+    assert.deepEqual(await f.post('save', payload, 202), { state: 'restarting' });
+    assert.equal(f.restarts(), 1);
+    assert.ok(f.values.get(urlName) === (change === 'key' ? oldUrl : newUrl));
+    assert.ok(f.values.get(keyName) === (change === 'url' ? f.oldKey : f.newKey));
+    assert.deepEqual(f.writes, change === 'both' ? [...gatewayCredentialNames] : [change === 'url' ? urlName : keyName]);
+    assert.deepEqual(f.audit(), ['gateway-connection']);
+    const db = new DatabaseSync(join(f.root, 'web.sqlite'), { readOnly: true });
+    const snapshot = join(f.root, 'snapshot.sqlite');
+    try { await backup(db, snapshot); } finally { db.close(); }
+    f.checkRedacted(readFileSync(snapshot).toString('utf8'));
+    for (const name of readdirSync(f.root).filter((entry) => entry.endsWith('.jsonl'))) {
+      f.checkRedacted(readFileSync(join(f.root, name), 'utf8'));
+    }
+    assert.deepEqual(logs.map(({ mock }) => mock.callCount()), [0, 0, 0]);
+  });
+}
+
+test('Gateway settings validate inputs and bind explicit override to a tested failure', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const embeddedCredential = new URL('https://offline.example/v1');
+  embeddedCredential.username = 'fixture';
+  embeddedCredential.password = randomUUID();
+  for (const url of ['ftp://offline.example', 'https:offline.example', embeddedCredential.href, 'https://offline.example?v=x']) {
+    await f.post('test', { url }, 400, 'gateway-setup-address');
+  }
+  for (const key of ['', 'has whitespace', 'bad\u0000header']) await f.post('test', { key }, 400, 'gateway-setup-key');
+  await f.post('test', { extra: true }, 400, 'invalid-json');
+  await f.post('test', { key: randomUUID() }, 400, 'gateway-setup-denied');
+  for (const [host, error] of [['tls', 'tls'], ['redirect', 'redirect'], ['empty-reply', 'completion'], ['offline', 'unreachable']]) {
+    await f.post('test', { url: 'https://' + host + '.example' }, 400, 'gateway-setup-' + error);
+  }
+  await f.post('save', { url: 'https://offline.example' }, 400, 'gateway-setup-retest');
+  await f.post('save', { url: 'https://different.example', force: true }, 400, 'gateway-setup-retest');
+  assert.deepEqual(f.writes, []);
+  assert.deepEqual(f.audit(), []);
+  await f.post('save', { url: 'https://offline.example', force: true }, 202);
+  assert.deepEqual(f.audit(), ['gateway-connection']);
+  const store = new WebStore(join(f.root, 'web.sqlite'));
+  try {
+    assert.equal(store.modelCatalog(), undefined);
+    store.saveModelCatalog({ ids: f.ids.slice(1), discoveredAt: Date.now() }, gatewayAliases);
+    assert.equal(store.defaultAlias(), gatewayAliases[1]);
+    assert.equal(store.gatewayDefaultNeedsReview(), true);
+    store.saveDefaultAlias(gatewayAliases[1]);
+    assert.equal(store.gatewayDefaultNeedsReview(), false);
+  } finally { store.close(); }
+});
+
+test('Gateway settings require a replacement default when the new catalog omits the previous one', async (t) => {
+  const f = await fixture({ missingDefault: true });
+  t.after(() => f.close());
+  const payload = { url: newUrl };
+  assert.deepEqual(await f.post('test', payload, 200), { models: f.ids, needsDefault: true });
+  await f.post('save', payload, 400, 'gateway-settings-default');
+  await f.post('save', { ...payload, alias: gatewayAliases[0], force: true }, 400, 'gateway-settings-default');
+  await f.post('save', { ...payload, alias: f.ids[1] }, 202);
+  const store = new WebStore(join(f.root, 'web.sqlite'));
+  try { assert.deepEqual(store.modelSelection(gatewayAliases), { ids: [f.ids[1]], defaultAlias: f.ids[1] }); }
+  finally { store.close(); }
+});
+
+test('Gateway settings roll back both credential writes when the store reports a partial failure', async (t) => {
+  const f = await fixture({ writeFailure: true });
+  t.after(() => f.close());
+  const payload = { url: newUrl, key: f.newKey };
+  await f.post('test', payload, 200);
+  await f.post('save', payload, 503, 'credential-save-failed');
+  assert.ok(f.values.get(urlName) === oldUrl && f.values.get(keyName) === f.oldKey);
+  assert.deepEqual(f.audit(), []);
+  assert.equal(f.restarts(), 0);
+  assert.equal((await f.api.get(endpoint)).status, 200);
+});
