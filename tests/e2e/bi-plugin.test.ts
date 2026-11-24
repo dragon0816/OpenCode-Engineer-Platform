@@ -912,6 +912,9 @@ test('loads imported domain packs and repairs candidate evidence in both Chromiu
       const output = process.env.OEP_BI_SCREENSHOTS;
       if (!output) return;
       mkdirSync(output, { recursive: true });
+      if (frame === 'domain-dashboard') {
+        await browser.evaluate('document.querySelector("[data-dashboard-view=analysis-aerospace-stage]").scrollIntoView({ block: "end" })');
+      }
       const { data } = await browser.command<{ data: string }>('Page.captureScreenshot', { format: 'png' });
       writeFileSync(join(output, `${locale}-${frame}.png`), Buffer.from(data, 'base64'));
     };
@@ -947,6 +950,14 @@ test('loads imported domain packs and repairs candidate evidence in both Chromiu
       assert.match(await builderText(browser, 'schema'), /Synthetic 1\.4\.1 KB/);
       await visible('run-ingest');
       assert.match(await builderText(browser, 'source-preview'), /SYN-ALPHA/);
+      await showStage(browser, 'testing');
+      await openSettings(browser, 'testing');
+      await chooseOption(browser, '#bi-builder-testing-pack-domain', 'aerospace');
+      await browser.ready('document.querySelector("#bi-builder-saved-questions").value === "Aerospace · BI"');
+      assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-questions").value'), /source-backed cards/);
+      await closePreview(browser);
+      await showView(browser, 'dashboard');
+      await browser.ready('document.querySelector("[data-dashboard-view=analysis-evidence-coverage]")');
 
       for (const locale of ['zh-TW', 'en'] as const) {
         if (locale === 'en') await selectLocale(browser, locale, '#menu-locale');
@@ -992,11 +1003,22 @@ test('loads imported domain packs and repairs candidate evidence in both Chromiu
         await browser.ready('document.querySelector("[data-dashboard-view=analysis-aerospace-stage] td")?.textContent === "flight-baseline"', 60_000);
         await capture(locale, 'domain-dashboard');
 
+        await showStage(browser, 'ingest');
+        await openSettings(browser, 'ingest');
+        await chooseOption(browser, '#bi-builder-ingest-pack-domain', '');
+        await browser.ready('document.querySelector("#bi-builder-extraction-skill").options.length === 1');
+        await closePreview(browser);
         await showStage(browser, 'convert');
         await selectFile(browser, '#bi-builder-file', html);
         await click(browser, '#bi-builder-run');
         await visible('run-ingest');
         assert.doesNotMatch(await builderText(browser, 'source-preview'), /SYN-PROMO/);
+        await showStage(browser, 'ingest');
+        await openSettings(browser, 'ingest');
+        await chooseOption(browser, '#bi-builder-ingest-pack-domain', 'aerospace');
+        await browser.ready(`document.querySelector('#bi-builder-extraction-skill').value === ${JSON.stringify(skill)}`);
+        await closePreview(browser);
+        await showStage(browser, 'convert');
         await click(browser, '#bi-builder-run-ingest');
         await visible('open-candidate');
         assert.match(await builderText(browser, 'candidate-evidence'), /avionics/);

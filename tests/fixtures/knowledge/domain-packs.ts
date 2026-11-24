@@ -11,7 +11,8 @@ export const packSource = `<!doctype html><html><head><title>Synthetic flight no
 <h1>Synthetic flight notes</h1><p id="flight">${flightQuote}</p>
 <p id="trial">${stageQuote}</p><p id="demand">Demand begins within six months.</p>
 <section class="sponsored-content"><p>${promoQuote}</p></section>
-<p id="hold">${discardedQuote}</p></article></main></body></html>`;
+<p id="hold">${discardedQuote}</p><p id="context">A separate gripper controller appears in the equipment inventory.</p>
+</article></main></body></html>`;
 
 export function syntheticDomainPacks(root: string) {
   const write = (path: string, body: string) => {

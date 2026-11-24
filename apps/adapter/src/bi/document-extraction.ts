@@ -589,6 +589,10 @@ export class DocumentExtraction {
       if (!domain) throw new Error('Unknown BI domain');
       status.reviewDomain = domain.id;
     }
+    if (status.state === 'converted' && status.checkpoint) {
+      if (status.reviewDomain) status.checkpoint.packDomain = status.reviewDomain;
+      else delete status.checkpoint.packDomain;
+    }
     this.save(status);
     return this.status(id)!;
   }
