@@ -58,6 +58,8 @@ import type { Candidate } from '../../../packages/knowledge/src/ingest.ts';
 import { legacyWorkspace, prepareBiWorkspace } from './runs/agent-ledger.ts';
 import { agentManagement } from './http/agents.ts';
 import { capabilityManagement } from './http/capabilities.ts';
+import { WorkflowService } from './runs/workflow-service.ts';
+import { WorkflowAuthoring } from './runs/workflow-authoring.ts';
 import { DocumentExtraction } from './bi/document-extraction.ts';
 import { receiveBiDocument } from './http/bi-documents.ts';
 import { servePlugins } from './plugins/http.ts';
@@ -75,6 +77,7 @@ const assets = new Map([
   ['/local-paths.js', ['src/local-paths.js', 'text/javascript; charset=utf-8']],
   ['/plugins.js', ['src/plugins.js', 'text/javascript; charset=utf-8']],
   ['/capabilities.js', ['src/capabilities.js', 'text/javascript; charset=utf-8']],
+  ['/workflow-form.js', ['src/workflow-form.js', 'text/javascript; charset=utf-8']],
   ['/agents.js', ['src/agents.js', 'text/javascript; charset=utf-8']],
   ['/channels.js', ['src/channels.js', 'text/javascript; charset=utf-8']],
   ['/telegram-setup.js', ['src/telegram-setup.js', 'text/javascript; charset=utf-8']],
@@ -186,15 +189,17 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     catch (error) { void events.close(); store.close(); throw error; }
   })();
   let pluginRuntime: PluginRuntime;
+  const workflows = new WorkflowService(store, root, pluginOptions?.dataRoot ?? root, runtime, referencePicker);
   const telegram = (() => {
     try { return startTelegram(root, runtime, telegramEnabled, store, dispatcher, channelEnvironment, delegations, {
       available: () => Boolean(pluginRuntime?.scheduledAvailable()),
       run: (input, target, review, provenance, signal) => pluginRuntime.runScheduled(input, target, review, provenance, signal),
-    }, pluginOptions?.biScheduleClock); }
+    }, pluginOptions?.biScheduleClock, workflows); }
     catch (error) { void events.close(); store.close(); throw error; }
   })();
+  const workflowAuthoring = new WorkflowAuthoring(store.capabilityLibrary(), pluginOptions?.dataRoot ?? root, runtime);
   const chat = new ChatService(store, runtime, root, join(runtime.root, 'web-turns.jsonl'), (id) => events.notify(id), store, dispatcher,
-    delegations, referencePicker);
+    delegations, referencePicker, workflows);
   const uploadAudit = join(runtime.root, 'web-uploads.jsonl');
   delegations.registerWorker(store, chat, telegram.delegationBi);
   const knowledgeStore = runtime.knowledge?.reviewStore;
@@ -214,7 +219,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   delegations.registerExternal(external);
   const management = agentManagement(root, store, runtime, telegram, external);
   const loginExchanges = new Map<string, { owner: string; relay: LoginExchange }>();
-  const capabilities = capabilityManagement(store, runtime.knowledge, referencePicker ?? pickLocalReference);
+  const capabilities = capabilityManagement(store, runtime.knowledge, referencePicker ?? pickLocalReference, workflows, workflowAuthoring, () => runtime.alias);
   const sessionOwner = (session: Parameters<typeof publicSession>[0], agentID: string, workspaceID: string) => {
     const owner = store.sessionOwner(session);
     return owner?.origin === 'web' && owner.agentID === agentID && owner.workspaceID === workspaceID;
@@ -287,6 +292,13 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       return;
     }
     if (path.startsWith('/api/capabilities/')) {
+      const workflowFile = /^\/api\/capabilities\/workflows\/files\/([a-f\d-]+)\/([a-z\d._-]+)$/.exec(path);
+      if (method === 'GET' && workflowFile) {
+        const bytes = workflows.download(workflowFile[1], workflowFile[2]);
+        response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': bytes.length,
+          'Content-Disposition': `attachment; filename="${workflowFile[2]}"` }).end(bytes);
+        return;
+      }
       const caller = new AbortController();
       response.once('close', () => caller.abort());
       send(response, 200, await capabilities(path, request, () => body(request), caller.signal));
@@ -1430,7 +1442,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       });
     });
   } catch (error) {
-    await pluginRuntime.close();
+    await Promise.all([pluginRuntime.close(), workflows.close(), workflowAuthoring.close()]);
     await dispatcher.close();
     await telegram.close();
     await events.close();
@@ -1449,11 +1461,12 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const closed = new Promise<void>((resolve) => server.close(() => resolve()));
       const stopped = chat.close();
       const pluginStopped = pluginRuntime.close();
+      const workflowStopped = Promise.all([workflows.close(), workflowAuthoring.close()]);
       await events.close();
       server.closeAllConnections();
       await closed;
       await dispatcher.close();
-      await Promise.all([stopped, pluginStopped, telegram.close(), extraction?.close(), ...active]);
+      await Promise.all([stopped, pluginStopped, workflowStopped, telegram.close(), extraction?.close(), ...active]);
       store.close();
     },
   };

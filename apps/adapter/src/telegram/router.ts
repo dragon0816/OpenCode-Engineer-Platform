@@ -10,6 +10,7 @@ import { channelText, intakeStatus } from '../channels/catalog.ts';
 import type { ChannelLocale, Destination } from '../channels/transport.ts';
 import { BiService, biProposalServices } from '../bi/service.ts';
 import { HttpError } from '../http/errors.ts';
+import type { TelegramWorkflowFlow } from './workflow-flow.ts';
 
 export function turnId(accountId: string, update: number) {
   const hex = createHash('sha256').update(accountId + '-' + update).digest('hex').slice(0, 32);
@@ -26,23 +27,30 @@ export class TelegramRouter {
   private readonly locale: (agentId: string) => ChannelLocale;
   private readonly externalSource: (agentId: string) => boolean;
   private readonly externalConfirmations = new Map<string, { text: string; digest: string; expires: number }>();
+  readonly workflows?: TelegramWorkflowFlow;
   readonly bi: BiService;
 
   constructor(inbox: TelegramInbox, runtime: Runtime, chat: ChatService, sessions: WebStore, biApi?: TelegramApi,
     locale: (agentId: string) => ChannelLocale = () => 'zh-TW', fileApi: (accountId: string) => TelegramApi | undefined = () => biApi,
-    biModel: () => string | undefined = () => undefined, externalSource: (agentId: string) => boolean = () => false) {
+    biModel: () => string | undefined = () => undefined, externalSource: (agentId: string) => boolean = () => false,
+    workflows?: TelegramWorkflowFlow) {
     this.inbox = inbox;
     this.chat = chat;
     this.sessions = sessions;
     this.fileApi = fileApi;
     this.locale = locale;
     this.externalSource = externalSource;
+    this.workflows = workflows;
     this.bi = new BiService(inbox, biProposalServices(runtime.knowledge, biModel));
   }
 
   async handle(row: Intake, signal: AbortSignal, lease?: Lease) {
     const message = JSON.parse(row.payload) as Message;
     const origin = row.destination ?? { ...legacyBinding(row.bot), conversationKey: topicKey(row.topic) };
+    if (row.bot === 'main' && this.workflows?.wants(origin, message.text ?? '')) {
+      lease?.start();
+      return this.workflows.handle(origin, row.id, message.text ?? '', signal);
+    }
     if (this.externalSource(origin.agentId)) {
       const file = message.document ?? message.photo?.at(-1);
       if (file) return channelText(this.locale(origin.agentId)).externalAttachment(message.document?.file_name ?? 'photo.jpg');
