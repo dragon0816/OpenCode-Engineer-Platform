@@ -679,8 +679,16 @@ const schema = this.reviewSchema(vault, base);
           canonical(sourceIdentity(draft)) !== canonical(sourceIdentity(original))) {
         throw new Error('Original sources and vault cannot change');
       }
-      this.reviewSnapshot(draft, 'review-' + sha256(id), review.parent === null ? undefined : String(review.parent),
-        original.schema === draft.schema ? 'historical' : 'current');
+      const revision = 'review-' + sha256(id);
+      const parent = review.parent === null ? undefined : String(review.parent);
+      const candidate = this.reviewSnapshot(draft, revision, parent, original.schema === draft.schema ? 'historical' : 'current');
+      if ('parent' in original && original.biDashboard !== undefined) {
+        const submitted = this.reviewSnapshot(original, revision, parent, 'historical');
+        if (canonical(candidate.biDashboard ?? null) !== canonical(submitted.biDashboard) ||
+            canonical(candidate.passages) !== canonical(submitted.passages)) {
+          throw new Error('Submit a new BI review to change its Dashboard or benchmarked evidence');
+        }
+      }
       const body = canonical(draft);
       this.db.prepare('INSERT INTO review_edits VALUES (?,?,?)').run(id, edit + 1, body);
       this.db.prepare('UPDATE reviews SET draft=?, edit=edit+1 WHERE id=?').run(body, id);
