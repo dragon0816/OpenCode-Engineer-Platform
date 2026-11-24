@@ -7,6 +7,7 @@ import { assignDomain, cardDomains, domainList, unclassified } from '../../packa
 import type { BiSchemaTemplate } from '../../packages/knowledge/src/bi/schema-template.ts';
 import type { Card } from '../../packages/knowledge/src/snapshot.ts';
 import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
+import { checkProposal } from '../../apps/adapter/src/bi/document-validation.ts';
 
 const domains = domainList(['Wireless', 'Robotics', { id: 'bench', label: '校準測試' }]);
 
@@ -27,6 +28,19 @@ test('BI domain reads preserve AEP multi-domain values and unclassified legacy c
     domainList('applications/demo'));
   assert.deepEqual(cardDomains({ ...card, fields: { domain: 'Wireless' }, domainAssignment: { ...domains[1], basis: 'owner' } }),
     [domains[1]]);
+});
+
+test('factual BI values match written values and schema aliases while reading fields require a located quote', () => {
+  const text = 'Flight trial on 民國115年10月13日. The cost is 1兆1,586億元.';
+  const verify = (field: string, kind: string, value: string, quote = text, klass = 'sourced') => checkProposal(field,
+    { value, quote, segment: 0 }, [{ text, locator: '#trial' }], 'synthetic.md', 'draft', { kind, class: klass });
+  assert.equal(verify('date', 'date', '2026-10-13').evidence?.locator, '#trial');
+  assert.equal(verify('cost', 'int', '11586').evidence?.value, '11586');
+  assert.equal(verify('cost', 'float', '1.58').issue, 'unsupported-value');
+  assert.equal(verify('summary', 'str', 'This program is in evaluation.').issue, 'unsupported-value');
+  assert.equal(verify('summary', 'str', 'This program is in evaluation.', text, 'judgement').evidence?.basis, 'inference');
+  assert.equal(verify('summary', 'str', 'This program is in evaluation.', 'Invented quote.', 'judgement').issue, 'invalid-quote');
+  assert.equal(verify('summary', 'str', 'This program is in evaluation.', '', 'judgement').issue, 'missing-evidence');
 });
 
 test('a BI review keeps its evidence and schema after the knowledge base adopts another template', () => {

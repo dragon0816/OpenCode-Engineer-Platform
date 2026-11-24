@@ -1,5 +1,7 @@
 import type { Snapshot } from '../snapshot.ts';
 
+export type FieldDefinition = { kind: string; class: string; options?: string[]; aliases?: Record<string, string> };
+
 export type BiSchemaTemplate = {
   file: string;
   reference: string;
@@ -8,6 +10,7 @@ export type BiSchemaTemplate = {
   label: string;
   rules: Record<string, string>;
   required: string[];
+  definitions?: Record<string, FieldDefinition>;
 };
 
 export function biTemplate(schema: Snapshot['schema']) {

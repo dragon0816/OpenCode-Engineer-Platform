@@ -42,6 +42,13 @@ export const dashboardLabels = {
   overview: message('biBuilder.dashboardOverview'), evidence: message('biBuilder.dashboardEvidence'),
   types: message('biBuilder.byType'), domains: message('biBuilder.byDomain'),
 };
+const marketAnalysisTitles = new Map([
+  ['recent-signals', message('biBuilder.analysis-recent-signals')],
+  ['funnel', message('biBuilder.analysis-funnel')],
+  ['trend-priority', message('biBuilder.analysis-trend-priority')],
+  ['evidence-coverage', message('biBuilder.analysis-evidence-coverage')],
+]);
+export const analysisTitle = ({ title, builtin }) => marketAnalysisTitles.get(builtin) ?? title;
 export function assignmentReason(assignment) {
   const reasons = {
     hint: message('biBuilder.domainByHint', { domain: assignment?.label ?? '' }), evidence: message('biBuilder.domainByEvidence'),
@@ -51,7 +58,7 @@ export function assignmentReason(assignment) {
   return reasons[assignment?.basis] ?? message('biBuilder.domainLegacy');
 }
 
-export function biInspection(api, signal, target, showCards, editCards) {
+export function biInspection(api, signal, target, showCards, editCards, scope) {
   const dashboard = element('div');
   const cards = element('div');
   dashboard.className = cards.className = 'bi-inspection';
@@ -99,6 +106,7 @@ export function biInspection(api, signal, target, showCards, editCards) {
   let selection;
   let offset = 0;
   let sequence = 0;
+  let packScope;
 
   edition.addEventListener('change', () => {
     type.value = domain.value = '';
@@ -122,6 +130,12 @@ export function biInspection(api, signal, target, showCards, editCards) {
       ++sequence;
       return;
     }
+    const selectedScope = scope();
+    if (selectedScope && selectedScope !== packScope) {
+      domain.replaceChildren(optionText(message('biBuilder.allDomains'), ''), ...domainOptions(current?.domains));
+      domain.value = selectedScope;
+    }
+    packScope = selectedScope;
     (active === 'dashboard' ? dashboard : cards).firstElementChild.after(editionField, domainField);
     void load({ offset: 0 });
   }
@@ -135,7 +149,7 @@ export function biInspection(api, signal, target, showCards, editCards) {
     try {
       const chosenDomain = domain.value;
       const result = await api.call('bi.inspect', { schema: current.id, offset: page, edition: edition.value || undefined,
-        domain: chosenDomain || undefined,
+        domain: chosenDomain || undefined, dashboard: active === 'dashboard',
         ...(active === 'cards' && { card, query: search.value.trim() || undefined, type: type.value || undefined }) });
       if (signal.aborted || read !== sequence) return;
       offset = page;
@@ -157,7 +171,10 @@ export function biInspection(api, signal, target, showCards, editCards) {
   function drawDashboard(result) {
     const { summary, publication, types, domains } = result;
     dashboardBody.replaceChildren();
-    if (!summary) return;
+    if (!summary) {
+      drawAnalyses(result.analysisViews);
+      return;
+    }
     const statistics = element('dl');
     statistics.className = 'bi-statistics';
     for (const [label, value] of [
@@ -189,7 +206,36 @@ export function biInspection(api, signal, target, showCards, editCards) {
       entry.append(...views[id]);
       dashboardBody.append(entry);
     }
+    drawAnalyses(result.analysisViews);
     dashboardBody.append(button(message('biBuilder.cardsView'), showCards));
+  }
+
+  function drawAnalyses(analyses = []) {
+    for (const view of analyses) {
+      const { id, question, columns, rows } = view;
+      const entry = element('section');
+      entry.dataset.dashboardView = id;
+      entry.append(element('h4', analysisTitle(view)));
+      if (question && !view.builtin) entry.append(element('p', question));
+      if (!rows?.length || !columns?.length) {
+        entry.append(element('p', rows ? message('biBuilder.analysisEmpty') : message('biBuilder.analysisUnavailable')));
+      } else {
+        const table = element('table');
+        const headings = table.createTHead().insertRow();
+        for (const column of columns) {
+          const heading = element('th', column);
+          heading.scope = 'col';
+          headings.append(heading);
+        }
+        const data = table.createTBody();
+        for (const row of rows) {
+          const cells = data.insertRow();
+          for (const value of row) cells.insertCell().textContent = String(value ?? '—');
+        }
+        entry.append(table);
+      }
+      dashboardBody.append(entry);
+    }
   }
 
   function drawCards(result, selected) {

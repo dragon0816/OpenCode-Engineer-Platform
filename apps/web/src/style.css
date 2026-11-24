@@ -236,6 +236,7 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
 .bi-settings label { display: grid; gap: var(--space-1); }
 .bi-settings label > :is(select, textarea, input:not([type="checkbox"])) { width: 100%; }
 .bi-settings [role="status"]:empty { display: none; }
+.bi-candidate-passage { max-height: 20rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .bi-dashboard-views { display: grid; gap: var(--space-2); }
 .bi-dashboard-view-setting { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: var(--space-2); }
 .bi-dashboard-view-setting > label { display: flex; align-items: center; gap: var(--space-2); }
