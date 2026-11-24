@@ -195,11 +195,9 @@ const synthetic: typeof fetch = async (target, init) => {
   }
   if (user.includes('SYNTHETIC_SLOW_TURN')) {
     slowStarted = true;
-    await new Promise<void>((resolve) => {
-      const signal = init?.signal;
-      const timeout = setTimeout(resolve, 12_000);
-      signal?.addEventListener('abort', () => { clearTimeout(timeout); resolve(); }, { once: true });
-    });
+    const signal = init?.signal;
+    assert.ok(signal);
+    if (!signal.aborted) await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
     return completion(model, [{ role: 'assistant', content: '合成慢速回覆' }], 'stop');
   }
   const item = cases.find((item) => user.includes(item.prompt));
@@ -895,17 +893,25 @@ try {
           document.querySelector('#session-alias').dispatchEvent(new Event('change'));
         `);
         await page.ready("document.querySelector('#session-model-status').textContent === '模型已切換' && document.querySelector('#model-settings-status').textContent === '已儲存'");
-        await page.evaluate(`
-          document.querySelector('#limit-toolCalls').value = '0';
-          document.querySelector('#limit-timeoutSeconds').value = '5';
-          document.querySelector('#limits-settings').requestSubmit();
-        `);
-        await page.ready("document.querySelector('#limits-status').textContent === '已儲存'");
-        await reload();
-        await page.ready(`document.querySelector('#session-alias').value === ${JSON.stringify(gatewayAliases[1])} &&
-          document.querySelector('#default-alias').value === ${JSON.stringify(gatewayAliases[1])} &&
-          document.querySelector('#limit-toolCalls')?.value === '0' && document.querySelector('#limit-timeoutSeconds')?.value === '5'`);
-        for (const [prompt, status] of [['SYNTHETIC_TOOL_LIMIT', '工具呼叫次數上限'], ['SYNTHETIC_SLOW_TURN', '回合時限']]) {
+        const saveLimits = async (toolCalls: string, timeoutSeconds: string) => {
+          await page.evaluate(`
+            document.querySelector('#limit-toolCalls').value = ${JSON.stringify(toolCalls)};
+            document.querySelector('#limit-timeoutSeconds').value = ${JSON.stringify(timeoutSeconds)};
+            document.querySelector('#limits-settings').requestSubmit();
+          `);
+          await page.ready("document.querySelector('#limits-status').textContent === '已儲存'");
+        };
+        // Exercise each limit with the other at its default, so the cancellation reason is deterministic.
+        for (const [prompt, status, toolCalls, timeoutSeconds] of [
+          ['SYNTHETIC_TOOL_LIMIT', '工具呼叫次數上限', '0', '105'],
+          ['SYNTHETIC_SLOW_TURN', '回合時限', '24', '5'],
+        ]) {
+          await saveLimits(toolCalls, timeoutSeconds);
+          await reload();
+          await page.ready(`document.querySelector('#session-alias').value === ${JSON.stringify(gatewayAliases[1])} &&
+            document.querySelector('#default-alias').value === ${JSON.stringify(gatewayAliases[1])} &&
+            document.querySelector('#limit-toolCalls')?.value === ${JSON.stringify(toolCalls)} &&
+            document.querySelector('#limit-timeoutSeconds')?.value === ${JSON.stringify(timeoutSeconds)}`);
           await page.ready("!document.querySelector('#send').disabled");
           await page.evaluate(`
             document.querySelector('#prompt').value = ${JSON.stringify(prompt)};
@@ -915,12 +921,7 @@ try {
           assert.match(await page.evaluate<string>("document.querySelector('#error').textContent"), /在設定調整.*後重送/);
         }
         slowStarted = false;
-        await page.evaluate(`
-          document.querySelector('#limit-toolCalls').value = '24';
-          document.querySelector('#limit-timeoutSeconds').value = '105';
-          document.querySelector('#limits-settings').requestSubmit();
-        `);
-        await page.ready("document.querySelector('#limits-status').textContent === '已儲存'");
+        await saveLimits('24', '105');
         await page.command('Input.dispatchKeyEvent', { type: 'keyDown', key: ',', code: 'Comma', modifiers: 2, windowsVirtualKeyCode: 188 });
         await page.command('Input.dispatchKeyEvent', { type: 'keyUp', key: ',', code: 'Comma', modifiers: 2, windowsVirtualKeyCode: 188 });
         await page.ready("document.activeElement.id === 'settings-title'");
@@ -1141,7 +1142,7 @@ try {
         })()`);
         await until(async () => slowStarted || undefined, 8_000);
         await page.ready("!document.querySelector('#cancel-turn').hidden && document.querySelector('#send').hidden");
-        await page.ready("/已等候 [1-9] 秒/.test(document.querySelector('#progress').textContent)");
+        await page.ready(String.raw`/已等候 [1-9]\d* 秒/.test(document.querySelector('#progress').textContent)`);
         await captureLayouts(true);
         await page.evaluate("document.querySelector('#cancel-turn').click(); document.querySelector('#cancel-turn').click()");
         await page.ready("document.querySelector('#progress').textContent === '已停止這次處理' && !document.querySelector('#send').disabled");

@@ -10,7 +10,7 @@ import { knowledgeMcpName, knowledgeToolName } from '../opencode/knowledge-mcp.t
 import { call } from '../opencode/client.ts';
 import { providerID } from '../opencode/gateway.ts';
 import { submissionCount, waitForOutcome } from '../opencode/reconcile.ts';
-import { createSession, promptID, submitOnce, validateSessionProfile } from '../opencode/sessions.ts';
+import { awaitBrokerReady, createSession, promptID, submitOnce, validateSessionProfile } from '../opencode/sessions.ts';
 import type { Agent } from '../opencode/sessions.ts';
 import { biQueryTool, knowledgeTool, readFileTool, retainsPermissions, sessionPermissions, workflowTool, writeFileTool } from '../opencode/permissions.ts';
 import { biQuerySkill } from '../opencode/bi-query-skill.ts';
@@ -739,6 +739,7 @@ export class ChatService {
       unsubscribe = this.ledger.onExecutionChange(checkScope);
       recheck = setInterval(checkScope, 250);
       checkDirectory(run.workspace);
+      if (this.runtime.toolTickets) await awaitBrokerReady(client, run.workspace, signal);
       const files = runFiles(run.workspace, run.id);
       const selected = this.pendingFiles(session, input.attachments, scope.origin === 'web');
       const parts = this.attachments.prompt(session.id, this.workspace(session), selected.uploads);
