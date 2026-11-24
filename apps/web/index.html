@@ -8,6 +8,45 @@
   <script type="module" src="/app.js"></script>
 </head>
 <body>
+  <dialog id="gateway-setup" class="settings-dialog" aria-labelledby="gateway-setup-title">
+    <form id="gateway-setup-form" class="settings-form" novalidate>
+      <label>
+        <span data-i18n="ui.language"></span>
+        <select id="gateway-language">
+          <option value="zh-TW" data-i18n="ui.traditional-chinese"></option>
+          <option value="en" data-i18n="ui.english"></option>
+        </select>
+      </label>
+      <h1 id="gateway-setup-title" data-i18n="gateway.title"></h1>
+      <p data-i18n="gateway.intro"></p>
+      <div id="gateway-connection" class="settings-form">
+        <label>
+          <span data-i18n="gateway.url"></span>
+          <input id="gateway-url" type="url" inputmode="url" maxlength="2048" autocomplete="off" spellcheck="false" autofocus>
+        </label>
+        <label>
+          <span data-i18n="gateway.key"></span>
+          <input id="gateway-key" type="password" maxlength="4096" autocomplete="off" spellcheck="false">
+        </label>
+        <button id="gateway-test" type="submit" data-i18n="gateway.test"></button>
+      </div>
+      <fieldset id="gateway-models" hidden>
+        <legend data-i18n="gateway.models"></legend>
+        <p id="gateway-model-limit"></p>
+        <div id="gateway-model-options"></div>
+        <label>
+          <span data-i18n="gateway.default"></span>
+          <select id="gateway-default"></select>
+        </label>
+      </fieldset>
+      <p id="gateway-status" role="status"></p>
+      <div class="settings-actions">
+        <button id="gateway-save" type="button" class="button-primary" data-i18n="gateway.save" hidden></button>
+        <button id="gateway-restart" type="button" class="button-primary" data-i18n="gateway.restart" hidden></button>
+        <button id="gateway-skip" type="button" data-i18n="gateway.skip"></button>
+      </div>
+    </form>
+  </dialog>
   <div class="shell">
     <aside class="sidebar navigation" data-i18n-aria-label="ui.sidebar">
       <button id="toggle-sidebar" type="button" aria-controls="session-sidebar" aria-expanded="true" data-i18n="ui.navigation"></button>
@@ -178,6 +217,7 @@
           </section>
           <section id="settings-model" aria-labelledby="settings-model-title" hidden>
             <h2 id="settings-model-title" data-i18n="ui.model"></h2>
+            <button id="open-gateway-setup" type="button" data-i18n="gateway.title" hidden></button>
             <p id="model-unsaved" role="status"></p>
             <p class="settings-help" data-i18n="ui.choose-the-default-model-for-new-sessions"></p>
             <p id="model-credentials"></p>
@@ -401,6 +441,17 @@
             <p class="settings-help" data-i18n="ui.view-the-oep-version-data-location-license"></p>
             <dl id="about-details"></dl>
             <p id="about-status" role="status"></p>
+            <form id="preview-features" class="settings-form">
+              <h3 data-i18n="preview.title"></h3>
+              <label><input type="checkbox" value="externalAgents"><span data-i18n="preview.externalAgents"></span></label>
+              <label><input type="checkbox" value="sharePlatform"><span data-i18n="preview.sharePlatform"></span></label>
+              <label><input type="checkbox" value="workflows"><span data-i18n="preview.workflows"></span></label>
+              <label><input type="checkbox" value="selfGrowth"><span data-i18n="preview.selfGrowth"></span></label>
+              <button type="submit" data-i18n="preview.save"></button>
+              <p id="preview-status" role="status"></p>
+              <p id="preview-share-platform" data-i18n="preview.share-note" hidden></p>
+              <p id="preview-self-growth" data-i18n="preview.growth-note" hidden></p>
+            </form>
           </section>
         </div>
       </div>

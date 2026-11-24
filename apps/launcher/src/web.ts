@@ -8,6 +8,8 @@ import { canonicalWorkspaceDirectory, checkDirectory } from '../../adapter/src/r
 import { acquireBrowserLauncher, openBrowser, requestedReopen } from './browser.ts';
 import { repo } from './paths.ts';
 import { startRuntime } from './runtime.ts';
+import { configuredGateway, gatewayCredentialEnvironment } from '../../adapter/src/opencode/gateway.ts';
+import type { CredentialEnvironment } from '../../adapter/src/runs/custom-mcp-credentials.ts';
 
 function installedRoot() {
   if (!/^\d+\.\d+\.\d+$/.test(basename(repo)) || !existsSync(join(repo, 'config/release.manifest.json'))) return;
@@ -22,12 +24,20 @@ function checkMaintenance(install: string) {
   }
 }
 
-async function launch() {
+export async function launch(test?: { dataRoot: string; credentials: CredentialEnvironment; handoff: (url: string) => Promise<void>;
+  fetchGateway?: typeof fetch; colleaguePreview?: boolean }) {
   if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('Windows x64 is required');
-  const data = process.env.OEP_DATA_DIR || join(process.env.LOCALAPPDATA!, 'OEP');
+  const data = test?.dataRoot ?? (process.env.OEP_DATA_DIR || join(process.env.LOCALAPPDATA!, 'OEP'));
   if (!isAbsolute(data)) throw new Error('The data directory must be absolute');
   const install = installedRoot();
   if (install) checkMaintenance(install);
+  const manifest = join(repo, 'config/release.manifest.json');
+  const colleaguePreview = test?.colleaguePreview ?? (existsSync(manifest) &&
+    JSON.parse(readFileSync(manifest, 'utf8')).channel === 'colleague-preview');
+  const bundledPython = join(repo, 'vendor/python/python.exe');
+  if (existsSync(bundledPython)) process.env.OEP_PYTHON = bundledPython;
+  const credentials = test?.credentials ?? gatewayCredentialEnvironment;
+  const handoff = test?.handoff ?? openBrowser;
   const web = join(data, 'web');
   mkdirSync(web, { recursive: true });
   const root = canonicalWorkspaceDirectory(web);
@@ -42,6 +52,7 @@ async function launch() {
     const profile = join(root, 'profile');
     mkdirSync(profile, { recursive: true });
     checkDirectory(profile);
+    let preferUserCredentials = Boolean(test);
     while (!stopping) {
       const restart = Promise.withResolvers<void>();
       const store = new WebStore(join(root, 'web.sqlite'));
@@ -49,21 +60,24 @@ async function launch() {
         try { return store.customMcpServers(); }
         finally { store.close(); }
       })();
-      const runtime = await startRuntime(mkdtempSync(join(root, 'launch-')), undefined, profile, customMcp);
+      const settings = configuredGateway(preferUserCredentials ? credentials : undefined);
+      if (!settings) preferUserCredentials = true;
+      const runtime = await startRuntime(mkdtempSync(join(root, 'launch-')), undefined, profile, customMcp,
+        { gateway: settings && { ...settings, fetch: test?.fetchGateway }, isolatedJob: Boolean(test) || Boolean(process.env.NODE_TEST_CONTEXT) });
       let adapter: Awaited<ReturnType<typeof startAdapter>> | undefined;
       let reopen: NodeJS.Timeout | undefined;
       try {
         if (stopping) break;
-        const external = process.env.NODE_TEST_CONTEXT ? undefined :
+        const external = test || process.env.NODE_TEST_CONTEXT ? undefined :
           { executor: new ExternalExecutor(root, windowsExternalIsolation(dirname(root))) };
-        const service = adapter = await startAdapter(root, runtime, requestStop, !process.env.NODE_TEST_CONTEXT, restart.resolve,
-          undefined, external, undefined, undefined, { dataRoot: dirname(root) });
+        const service = adapter = await startAdapter(root, runtime, requestStop, !test && !process.env.NODE_TEST_CONTEXT, restart.resolve,
+          undefined, external, undefined, undefined, { dataRoot: dirname(root), colleaguePreview, gatewayCredentials: credentials, fetchGateway: test?.fetchGateway });
         requestedReopen(root);
-        await openBrowser(service.pairURL());
+        await handoff(service.pairURL());
         reopen = setInterval(() => {
           try {
             if (install && existsSync(join(install, 'stop-' + process.pid + '.request'))) requestStop();
-            else if (requestedReopen(root)) void openBrowser(service.pairURL()).catch(() => console.error('OEP could not reopen the browser'));
+            else if (requestedReopen(root)) void handoff(service.pairURL()).catch(() => console.error('OEP could not reopen the browser'));
           } catch { console.error('OEP could not read its browser reopen request'); }
         }, 1_000);
         await Promise.race([stop.promise, restart.promise, runtime.finished.then(() => { throw new Error('OpenCode stopped'); })]);

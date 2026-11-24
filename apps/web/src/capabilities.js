@@ -157,6 +157,7 @@ export function bindCapabilityTabs(view, loadMcp) {
   }
 
   function select(tab, focus = false) {
+    if (tab.hidden) tab = tabs[0];
     selected = tab.id.slice('capability-'.length);
     for (const item of tabs) {
       const active = item === tab;
@@ -169,13 +170,15 @@ export function bindCapabilityTabs(view, loadMcp) {
     if (focus) tab.focus();
   }
 
-  tabs.forEach((tab, index) => {
+  tabs.forEach((tab) => {
     tab.addEventListener('click', () => select(tab));
     tab.addEventListener('keydown', (event) => {
-      const target = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: tabs.length - 1 }[event.key];
+      const visible = tabs.filter((item) => !item.hidden);
+      const index = visible.indexOf(tab);
+      const target = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: visible.length - 1 }[event.key];
       if (target === undefined) return;
       event.preventDefault();
-      select(tabs[(target + tabs.length) % tabs.length], true);
+      select(visible[(target + visible.length) % visible.length], true);
     });
   });
   assistant.addEventListener('change', () => { if (states.has('skills')) renderSkills(states.get('skills')); });
@@ -200,6 +203,10 @@ export function bindCapabilityTabs(view, loadMcp) {
   return {
     open: (section = 'plugins') => select(find('capability-' + section)),
     plugins: () => select(tabs[0]),
+    showWorkflows(enabled) {
+      find('capability-workflows').hidden = !enabled;
+      if (!enabled && selected === 'workflows') select(tabs[0]);
+    },
     connect() {
       connected = true;
       if (!view.hidden) select(find('capability-' + selected));

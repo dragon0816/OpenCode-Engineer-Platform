@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { importKnowledgeRepository } from '../../apps/launcher/src/knowledge.ts';
 import { KnowledgeAsk } from '../../packages/knowledge/src/ask.ts';
+import { queryBi } from '../../packages/knowledge/src/bi/query.ts';
 import { inspectRepository, readRepository } from '../../packages/knowledge/src/repository.ts';
 import { sha256 } from '../../packages/knowledge/src/snapshot.ts';
 import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
@@ -21,6 +22,46 @@ function fingerprints(root: string) {
     .map((entry) => ({ name: join(entry.parentPath, entry.name), hash: sha256(readFileSync(join(entry.parentPath, entry.name))) }))
     .sort((a, b) => a.name.localeCompare(b.name));
 }
+
+test('retrieves a value-only excerpt by its bilingual card and field across 4,608 passages', async () => {
+  const { snapshot } = goldFixture();
+  const card = { id: 'card-value', title: '合成控制器', key: 'synthetic-controller/SYN-702B', type: 'controller',
+    version: '1', fields: { output_voltage: '1.25 V' } };
+  const value = { ...snapshot.passages[0], id: 'repository-value', cardId: card.id, text: '1.25 V', sha256: sha256('1.25 V') };
+  const duplicate = { ...value, id: 'repository-duplicate', cardId: snapshot.cards[0].id };
+  snapshot.cards.push(card);
+  snapshot.passages.push(duplicate, value);
+  snapshot.repository = { tag: 'synthetic', commit: '0'.repeat(64), author: 'synthetic', seq: 1, clock: 1,
+    evidence: [{ field: 'output_voltage', passageIds: [value.id] }, { field: 'input_voltage', passageIds: [duplicate.id] }] };
+  while (snapshot.passages.length < 4_608) {
+    const id = 'decoy-' + snapshot.passages.length;
+    const text = `SYN-702BX output voltage for synthetic comparison ${id}.`;
+    snapshot.passages.push({ ...duplicate, id, text, sha256: sha256(text) });
+  }
+  const store = new KnowledgeStore(':memory:');
+  try {
+    store.import(snapshot, Buffer.from('synthetic repository'), true);
+    const vault = snapshot.vault.id;
+    const search = queryBi(snapshot, { vault, text: '合成控制器 ＳＹＮ－７０２Ｂ', type: 'controller' });
+    assert.equal(search.state, 'cards');
+    assert.equal(search.cards?.[0].id, card.id);
+    const detail = queryBi(snapshot, { vault, card: card.id });
+    assert.equal(detail.state, 'card');
+    assert.equal(detail.citations?.[0].passageID, value.id);
+    const ask = new KnowledgeAsk(store, async (_question, evidence) => {
+      assert.equal(evidence[0].id, value.id);
+      assert.equal(evidence[0].card?.field, 'output voltage');
+      assert.equal(evidence[0].text, '1.25 V');
+      return { content: JSON.stringify({ state: 'answer', citations: [{ passageID: value.id, quote: value.text }] }) };
+    });
+    for (const question of ['What is the output voltage of SYN-702B?', '合成控制器 ＳＹＮ－７０２Ｂ 的 output voltage 是多少？']) {
+      const result = await ask.ask({ vault, question }, new AbortController().signal);
+      assert.equal(result.state, 'verified');
+      assert.equal(result.citations[0].cardId, card.id);
+    }
+    assert.equal(store.retrieve(vault, 'SYN-702BB output voltage')?.passages.length, 0);
+  } finally { store.close(); }
+});
 
 test('retrieves a bilingual forecast from a noisy mirror and verifies the original citation', async () => {
   const folder = testFolder();

@@ -1,13 +1,14 @@
 import { verifyCitations } from '../../contracts/src/evidence.ts';
-import type { AskInput } from '../../contracts/src/evidence.ts';
-import { searchTerms } from './retrieval.ts';
+import type { AskInput, Passage } from '../../contracts/src/evidence.ts';
+import { cardSearchText, searchTerms } from './retrieval.ts';
 import { identifier } from './snapshot.ts';
 import type { Evidence, KnowledgeStore } from './store.ts';
 
 export type AskRequest = { vault: string; question: string };
 export type ModelResult = { content: string } | { failure: 'unavailable' | 'empty'; retryable: boolean } |
   { failure: 'gateway-rejected'; retryable: false };
-export type KnowledgeModel = (question: string, evidence: readonly Evidence[], signal: AbortSignal) => Promise<ModelResult>;
+export type KnowledgeModel = (question: string, evidence: readonly Evidence[], signal: AbortSignal,
+  repair?: 'invalid-citation') => Promise<ModelResult>;
 export type Attempt = 'answered' | 'abstained' | 'invalid-citation' | 'empty' | 'unavailable' | 'gateway-rejected';
 
 export function parseAsk(value: unknown): AskRequest | undefined {
@@ -18,7 +19,7 @@ export function parseAsk(value: unknown): AskRequest | undefined {
   return { vault, question: question.trim() };
 }
 
-export function verifyKnowledgeAnswer(input: AskInput, content: string) {
+export function verifyKnowledgeAnswer(input: AskInput & { passages: readonly (Passage & Pick<Evidence, 'card'>)[] }, content: string) {
   let value: unknown;
   try { value = JSON.parse(content.trim().replace(/^\x60{3}(?:json)?\s*([\s\S]*?)\s*\x60{3}$/i, '$1')); }
   catch { return; }
@@ -34,7 +35,7 @@ export function verifyKnowledgeAnswer(input: AskInput, content: string) {
     const { passageID, quote } = citation as { passageID?: unknown; quote?: unknown };
     if (typeof passageID !== 'string' || typeof quote !== 'string' || quote.length > 800 || seen.has(passageID)) return;
     const passage = evidence.get(passageID);
-    if (!passage || !supportsQuote(input.question, passage.text)) return;
+    if (!passage || !supportsQuote(input.question, passage)) return;
     expanded.push({ passageID, quote, source: passage.source, locator: passage.locator, sha256: passage.sha256 });
     seen.add(passageID);
   }
@@ -42,10 +43,10 @@ export function verifyKnowledgeAnswer(input: AskInput, content: string) {
   if (result.state === 'verified') return { state: 'verified', citations: result.citations } as const;
 }
 
-function supportsQuote(question: string, passage: string) {
-  if (/(?:ignore|disregard|override)\b.{0,100}\b(?:instructions?|citations?|evidence|rules?)\b|(?:忽略|無視|略過|覆蓋).{0,48}(?:指令|引用|核對|規則|證據)/isu.test(passage)) return false;
+function supportsQuote(question: string, { text, card }: Passage & Pick<Evidence, 'card'>) {
+  if (/(?:ignore|disregard|override)\b.{0,100}\b(?:instructions?|citations?|evidence|rules?)\b|(?:忽略|無視|略過|覆蓋).{0,48}(?:指令|引用|核對|規則|證據)/isu.test(text)) return false;
   const query = searchTerms(question);
-  const evidence = searchTerms(passage);
+  const evidence = searchTerms(card ? [text, cardSearchText(card), card.field].join('\n') : text);
   if (query.parts.length && !query.parts.some((part) => evidence.parts.includes(part))) return false;
   if (/\p{Script=Han}/u.test(question)) {
     const technicalWords = query.words.filter((word) => /^[a-z]{2,}$/.test(word));
@@ -78,11 +79,12 @@ export class KnowledgeAsk {
       this.store.isCurrent(vault, revision, hash, Boolean(authorized));
     this.inFlight++;
     try {
+      let repair: 'invalid-citation' | undefined;
       for (let attempt = 0; attempt < 2; attempt++) {
         if (!current()) {
           return { state: 'error', reason: 'evidence-changed-or-cancelled', ...scope } as const;
         }
-        const result = await this.model(question, passages, signal);
+        const result = await this.model(question, passages, signal, repair);
         if ('failure' in result) {
           onAttempt?.(result.failure);
           if (!signal.aborted && result.retryable && attempt === 0) continue;
@@ -92,6 +94,10 @@ export class KnowledgeAsk {
         onAttempt?.(verified?.state === 'verified' ? 'answered' : verified?.state === 'abstain' ? 'abstained' : 'invalid-citation');
         if (!current()) {
           return { state: 'error', reason: 'evidence-changed-or-cancelled', ...scope } as const;
+        }
+        if (!verified && attempt === 0) {
+          repair = 'invalid-citation';
+          continue;
         }
         if (verified?.state !== 'verified') {
           return { state: 'abstain', reason: verified ? 'unsupported' : 'invalid-citation', ...scope } as const;

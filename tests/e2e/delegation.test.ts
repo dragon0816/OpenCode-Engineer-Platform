@@ -317,10 +317,7 @@ test('pinned OpenCode authorizes and admits specialist work through the SSE brok
     assert.equal(delegateSchema?.additionalProperties, false);
     assert.deepEqual(delegateSchema?.required, ['specialistId', 'requestKey']);
     assert.deepEqual(Object.keys(delegateSchema!.properties).sort(), ['attachmentIds', 'publicInputId', 'requestKey', 'specialistId', 'task']);
-    assert.deepEqual(delegateSchema?.oneOf, [
-      { required: ['task'], not: { required: ['publicInputId'] } },
-      { required: ['publicInputId'], not: { anyOf: [{ required: ['task'] }, { required: ['attachmentIds'] }] } },
-    ]);
+    assert.equal(delegateSchema?.oneOf, undefined);
     const listing = JSON.parse(allowed.results[0]) as { id: string; status: string }[];
     assert.ok(listing.every((item) => Object.keys(item).sort().join(',') === 'id,introduction,name,status'));
     assert.ok(listing.some(({ id, status }) => id === 'synthetic-archived' && status === 'paused'));

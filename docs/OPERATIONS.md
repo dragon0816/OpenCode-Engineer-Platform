@@ -4,7 +4,9 @@
 
 ## 準備環境
 
-標準 ZIP 需要官方的 Windows x64 Node.js 24、Python 3.12 和 PowerShell 7。Node.js 和 PowerShell 7 可解壓官方 ZIP 到自己的目錄並加入使用者 PATH。Python 可選擇僅為目前使用者安裝。使用 bundled ZIP 時，只需另外安裝 PowerShell 7，並可略過下列 Python 套件安裝。
+同事預覽版請使用 bundled ZIP。核對 SHA-256 後解壓，雙擊 **Install OEP.cmd**，再從桌面或開始功能表開啟 **OEP**。安裝、啟動及解除安裝使用 Windows 內建的 Windows PowerShell 5.1，並自動選用套件中的 Node.js 和 Python。 [同事安裝與使用指南](guides/OEP_同事安裝與使用指南.md)
+
+標準 ZIP 需要官方的 Windows x64 Node.js 24、Python 3.12 和下列 Python 套件。Node.js 可解壓官方 ZIP 到自己的目錄並加入使用者 PATH。Python 可選擇僅為目前使用者安裝。升級、回退和備份仍使用 PowerShell 7。
 
 在下載目錄執行下列命令。路徑含空格時請保留引號。
 
@@ -26,7 +28,7 @@ O-3b **WAIVED by owner – not tested**。在使用者於實際環境驗證前�
 
 ## 安裝與開啟
 
-1. 安裝 PowerShell 7，可執行 winget install --id Microsoft.PowerShell --exact。標準 ZIP 另需官方 Node.js 24 x64 和 Python 3.12 x64。Python 可執行 winget install --id Python.Python.3.12 --exact。新開 PowerShell 7 視窗以讀取 PATH 的更新。 [Node.js 24](https://nodejs.org/dist/latest-v24.x/) [Python 3.12](https://www.python.org/downloads/windows/) [PowerShell 7](https://github.com/PowerShell/PowerShell/releases)
+1. 標準 ZIP 請準備官方 Node.js 24 x64 和 Python 3.12 x64。新開 Windows PowerShell 視窗以讀取 PATH 的更新。 [Node.js 24](https://nodejs.org/dist/latest-v24.x/) [Python 3.12](https://www.python.org/downloads/windows/)
 2. 核對 ZIP 的 SHA-256，將 ZIP 與 SHA256SUMS 放在同一資料夾。核對成功後，在檔案總管開啟 ZIP 的「內容」。若有「解除封鎖」選項，勾選並套用，再解壓一份以取得指令。標準 ZIP 請依前一節準備 Python 套件。如果使用虛擬環境，請將 OEP_PYTHON 存到 Windows 的使用者環境變數中，讓開始功能表也能找到同一個 Python。
 3. 在解壓後的目錄執行以下命令。可加上 -DesktopShortcut 建立桌面捷徑，加上 -AutoStart 在登入時執行使用者排程。從開始功能表選擇 OEP。
 
@@ -41,7 +43,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
 
 先在 OEP 網頁停止服務。關閉瀏覽器分頁後，服務仍可能執行。若顯示「偵測到正在執行的 OEP 或 OpenCode。請先停止服務。」請到正在執行的 OEP 停止它，再重試。
 
-從解壓後的發行資料夾執行 Uninstall-OEP.ps1。-Version 移除單一版本，-All 移除全部版本。移除啟用版本時一併移除捷徑和排程。預設保留資料。請先備份。確定永久刪除資料才傳入 -RemoveData -ConfirmRemoveData "DELETE OEP DATA"。
+從開始功能表開啟 **Uninstall OEP** 可解除安裝並保留資料。也可從解壓後的發行資料夾執行 Uninstall-OEP.ps1。-Version 移除單一版本，-All 移除全部版本。移除啟用版本時一併移除捷徑和排程。確定永久刪除資料才傳入 -RemoveData -ConfirmRemoveData "DELETE OEP DATA"。
 
 ## 備份、回復與憑證
 
@@ -55,7 +57,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
 
 資料預設位於 %LOCALAPPDATA%\OEP，web 下包含知識庫、Web 設定、Telegram 資料庫及執行紀錄，web\profile 保存 OpenCode 設定與工作階段。資料根及 `web/` 下的 `runs.sqlite`、`web.sqlite`、`telegram-chat.sqlite`、`knowledge.sqlite`、`telegram.sqlite`，以及 `web/profile/data/opencode/opencode.db` 使用 SQLite 線上備份。知識庫的 blob、審核來源及發布資料隨快照保存。其他檔案按原始內容複製並比對大小與 SHA-256，包括瀏覽器 profile 或舊測試資料下的 SQLite 檔案。備份略過執行暫存、已知資料庫的 SQLite 日誌檔、auth.json 和 maintenance.log。
 
-維護指令需 PowerShell 7。原 Start-OEP.vbs 和 Start-OEP.ps1 支援 Windows PowerShell 5.1。使用 -WhatIf 預演。ZIP 預演和正式安裝都核對 ZIP 雜湊、項目路徑及發行清單。用 -InstallRoot 和 -DataRoot 指定完整測試路徑，或用 OEP_DATA_DIR 指定資料目錄。當 OEP_MAINTENANCE_TEST 為 1，腳本會拒絕與預設安裝或資料目錄重疊的測試路徑，並略過真實捷徑及排程。
+升級、回退、備份及回復指令需 PowerShell 7。安裝與解除安裝可在 Windows PowerShell 5.1 下用 -WhatIf 預演。以 ZIP 為來源時，預演和正式安裝都核對項目路徑及發行清單，若同目錄有 SHA256SUMS 則一併核對 ZIP 雜湊。用 -InstallRoot 和 -DataRoot 指定完整測試路徑，或用 OEP_DATA_DIR 指定資料目錄。當 OEP_MAINTENANCE_TEST 為 1，腳本會拒絕與預設安裝或資料目錄重疊的測試路徑，並略過真實捷徑及排程。
 
 ## 升級與回退
 
@@ -93,6 +95,6 @@ pwsh -NoProfile -File .\scripts\windows\Rollback-OEP.ps1
 ## Phase 5D Windows packages
 
 - Choose `OEP-<version>-windows-x64.zip` if Node.js 24 x64 and Python 3.12 with the hash-locked oracle requirements are installed.
-- Choose `OEP-<version>-windows-x64-bundled.zip` to use the Node.js and Python runtimes and Excel libraries inside the version directory. Both variants require PowerShell 7 for maintenance and the Windows Job supervisor. Install it with `winget install --id Microsoft.PowerShell --exact`.
+- Choose `OEP-<version>-windows-x64-bundled.zip` to use the Node.js and Python runtimes and document libraries inside the version directory. Install, start, uninstall, and the Windows Job supervisor use Windows PowerShell 5.1. Use PowerShell 7 for backup, restore, upgrade, and rollback.
 - Verify the ZIP with the accompanying `SHA256SUMS`. The root of each ZIP contains `sbom.cdx.json`, `THIRD_PARTY_LICENSES.md` and `NOTICE`. Their hashes are in `config/release.manifest.json`.
 - Windows CI runs synthetic unit, contract, ingestion, knowledge, Telegram, compliance, determinism and maintenance checks. The first GitHub run is **UNVERIFIED**. Run the Chromium suites manually on a Windows machine with Edge or Chrome. Real Gateway, real Telegram and clean-VM gates are manual.

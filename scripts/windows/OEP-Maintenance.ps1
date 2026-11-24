@@ -1,12 +1,16 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 $script:failure = '【.】維護作業失敗。請檢查權限、剩餘空間及使用中的檔案。'
+function FullPath-OEP([string]$Path) {
+    $Path -notmatch '^[\\/]{2}[?.][\\/]' -and $Path -match '^[a-z]:[\\/]|^[\\/]{2}[^\\/]+[\\/][^\\/]+'
+}
 function Relative-OEP([string]$Path, [string]$Base) {
     if (!$Path) { return '.' }
-    if ([IO.Path]::IsPathFullyQualified($Path)) {
+    if (FullPath-OEP $Path) {
         $scope = @($InstallRoot, $DataRoot, $Base) | Where-Object {
-            $_ -and [IO.Path]::IsPathFullyQualified($_) -and (Within-OEP $Path $_)
+            $_ -and (FullPath-OEP $_) -and (Within-OEP $Path $_)
         } | Select-Object -First 1
-        $Path = if ($scope) { [IO.Path]::GetRelativePath($scope, $Path) } else { [IO.Path]::GetFileName($Path) }
+        $Path = if ($scope -eq $Path) { '.' } elseif ($scope) { $Path.Substring($scope.Length + 1) }
+            else { [IO.Path]::GetFileName($Path) }
     }
     ($Path -replace '\\', '/' -replace '[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]', '�').Replace('】', '］')
 }
@@ -43,9 +47,9 @@ function Clear-OEPArtifact($Path, [switch]$Directory) {
     finally { $script:failure = $message }
 }
 function Root-OEP([string]$Path) {
-    if (![IO.Path]::IsPathFullyQualified($Path)) { Fail-OEP '請指定完整路徑。' }
-    $full = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Path))
-    if ($full -eq [IO.Path]::GetPathRoot($full)) { Fail-OEP '請勿指定磁碟根目錄。' }
+    if (!(FullPath-OEP $Path)) { Fail-OEP '請指定完整路徑。' }
+    $full = [IO.Path]::GetFullPath($Path).TrimEnd('\')
+    if ($full -eq [IO.Path]::GetPathRoot($full + '\').TrimEnd('\')) { Fail-OEP '請勿指定磁碟根目錄。' }
     for ($at = $full; $at; $at = [IO.Path]::GetDirectoryName($at)) {
         $item = Get-Item -LiteralPath $at -Force -ErrorAction SilentlyContinue
         if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { Fail-OEP '路徑含有連結。' $at }
@@ -93,14 +97,17 @@ function Hash-OEP($Path, $Base) {
 }
 function Read-OEP($Path, $Base) {
     Check-OEP '讀取檔案或解析 JSON 失敗。' $Path $Base
-    Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json -AsHashtable
+    $json = [IO.File]::ReadAllText($Path)
+    if ($PSVersionTable.PSEdition -eq 'Desktop') { ConvertFrom-Json -InputObject $json }
+    else { ConvertFrom-Json -InputObject $json -AsHashtable }
 }
 function Write-OEP($Path, $Value) {
     Check-OEP '原子寫入 JSON 檔案失敗。' $Path
     $scratch = "$Path.$([guid]::NewGuid()).tmp"
     try {
         [IO.File]::WriteAllText($scratch, (ConvertTo-Json -InputObject $Value -Depth 30))
-        [IO.File]::Move($scratch, $Path, $true)
+        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($scratch, $Path, [NullString]::Value) }
+        else { [IO.File]::Move($scratch, $Path) }
     } finally { Clear-OEPArtifact $scratch }
 }
 function Log-OEP($Root, $Operation) {
@@ -120,14 +127,18 @@ function Lock-OEP {
 }
 function Stopped-OEP([string]$InstallRoot) {
     Check-OEP '無法檢查 OEP 執行程序或取得執行鎖。' 'current.json'
+    $isolated = $env:OEP_MAINTENANCE_TEST -eq '1' -and $env:OEP_TEST_ISOLATED_INSTALL -eq '1' -and
+        $env:OEP_DATA_DIR -and (Within-OEP $InstallRoot (Root-OEP $env:OEP_DATA_DIR)) -and
+        (Within-OEP $DataRoot (Root-OEP $env:OEP_DATA_DIR))
     foreach ($process in Get-CimInstance Win32_Process -Filter "Name = 'node.exe' OR Name = 'opencode.exe'") {
         if ($process.Name -eq 'opencode.exe' -or $process.CommandLine -match '(?i)apps[/\\]+launcher[/\\]+src[/\\]+(?:web|main)\.ts|scripts[/\\]+windows[/\\]+runtime-worker\.mjs') {
             if ($InstallRoot -and $process.ExecutablePath -and (Within-OEP $process.ExecutablePath $InstallRoot)) {
                 Fail-OEP '這套 OEP 正在執行。請先從網頁停止服務。' 'current.json'
             }
-            Fail-OEP '偵測到正在執行的 OEP 或 OpenCode。請先停止服務。' 'current.json'
+            if (!$isolated) { Fail-OEP '偵測到正在執行的 OEP 或 OpenCode。請先停止服務。' 'current.json' }
         }
     }
+    if ($isolated) { return }
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $script:runtimeMutex = [Threading.Mutex]::new($false, "Global\OEP.Runtime.$sid")
     try { $script:runtimeHeld = $script:runtimeMutex.WaitOne(0) }
@@ -167,24 +178,62 @@ function Version-OEP($Value, $Path = 'current.json') {
     Check-OEP '解析版本失敗。' $Path
     [version]$Value
 }
+function Test-ShortcutRootOEP {
+    if ($env:OEP_MAINTENANCE_TEST -ne '1' -or !$env:OEP_TEST_SHORTCUTS) { return }
+    $path = Root-OEP $env:OEP_TEST_SHORTCUTS
+    Guard-OEP $path
+    if (!(Within-OEP $path (Root-OEP $env:OEP_DATA_DIR))) { Fail-OEP '捷徑測試目錄必須在暫存資料根下。' }
+    $path
+}
 function Links-OEP {
-    if ($env:OEP_MAINTENANCE_TEST -ne '1') {
+    $testRoot = Test-ShortcutRootOEP
+    if ($testRoot) {
+        Join-Path $testRoot 'start/OEP.lnk'
+        Join-Path $testRoot 'desktop/OEP.lnk'
+    } elseif ($env:OEP_MAINTENANCE_TEST -ne '1') {
         Join-Path ([Environment]::GetFolderPath('Programs')) 'OEP.lnk'
         Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'OEP.lnk'
     }
 }
+function UninstallLink-OEP {
+    $testRoot = Test-ShortcutRootOEP
+    if ($testRoot) { Join-Path $testRoot 'start/Uninstall OEP.lnk' }
+    elseif ($env:OEP_MAINTENANCE_TEST -ne '1') {
+        Join-Path ([Environment]::GetFolderPath('Programs')) 'Uninstall OEP.lnk'
+    }
+}
+function WindowsPowerShell-OEP {
+    Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+}
+function Publish-OEPUninstallShortcut($Target, $InstallRoot, $DataRoot) {
+    $link = UninstallLink-OEP
+    if (!$link) { return }
+    $link = Root-OEP $link
+    Check-OEP '建立解除安裝捷徑失敗。' 'Uninstall OEP.lnk'
+    if (![IO.File]::Exists((Join-Path $Target 'scripts/windows/Check-OEP-Prereqs.ps1'))) {
+        [IO.File]::Delete($link)
+        return
+    }
+    $shell = New-Object -ComObject WScript.Shell
+    $shortcut = $shell.CreateShortcut($link)
+    $shortcut.TargetPath = WindowsPowerShell-OEP
+    $script = Join-Path $Target 'scripts/windows/Uninstall-OEP.ps1'
+    $arguments = foreach ($value in @($script, $InstallRoot, $DataRoot)) { "'" + $value.Replace("'", "''") + "'" }
+    $shortcut.Arguments = "-NoProfile -NoExit -ExecutionPolicy RemoteSigned -Command ""& $($arguments[0]) -All -InstallRoot $($arguments[1]) -DataRoot $($arguments[2])"""
+    $shortcut.WorkingDirectory = $InstallRoot
+    $shortcut.Save()
+}
 function Publish-OEPShortcuts($Target, $DataRoot) {
-    if ($env:OEP_MAINTENANCE_TEST -eq '1') { return }
-    $pwsh = Join-Path $PSHOME 'pwsh.exe'
+    $links = @(Links-OEP)
+    if (!$links.Count) { return }
     $start = Join-Path $Target 'scripts/windows/Start-OEP.ps1'
     $arguments = "-NoProfile -ExecutionPolicy RemoteSigned -WindowStyle Hidden -File ""$start"" -DataRoot ""$DataRoot"""
-    $launcher = $pwsh
+    $launcher = WindowsPowerShell-OEP
     if ([IO.File]::Exists((Join-Path $Target 'vendor/node/node.exe'))) {
         $launcher = Join-Path $env:SystemRoot 'System32/wscript.exe'
         $start = Join-Path $Target 'scripts/windows/Start-Bundled-OEP.vbs'
         $arguments = """$start"" ""$DataRoot"""
     }
-    $links = @(Links-OEP)
     Check-OEP '建立捷徑管理物件失敗。' 'OEP.lnk'
     $shell = New-Object -ComObject WScript.Shell
     foreach ($link in $links) {
@@ -197,6 +246,8 @@ function Publish-OEPShortcuts($Target, $DataRoot) {
         $shortcut.WorkingDirectory = $Target
         $shortcut.Save()
     }
+    Publish-OEPUninstallShortcut $Target (Split-Path $Target -Parent) $DataRoot
+    if ($env:OEP_MAINTENANCE_TEST -eq '1') { return }
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $name = "OEP-Logon-$sid"
     Check-OEP '更新 OEP 登入排程失敗。' 'current.json'
@@ -233,7 +284,7 @@ function Maintenance-Node {
     Node-OEP $null
 }
 function Check-Prerequisites($Release) {
-    if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
+    if ($env:OS -ne 'Windows_NT' -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
         Fail-OEP '需要 Windows x64。'
     }
     $bundled = $Release.manifest.variant -ceq 'bundled'
@@ -250,7 +301,8 @@ function Check-Prerequisites($Release) {
         Check-OEP '發行套件內的 Python 執行環境無法使用。' 'vendor/python/python.exe'
         if (![IO.File]::Exists($python)) { throw 'Maintenance failed' }
     }
-    & $python -I -c 'import sys,openpyxl,defusedxml; sys.exit(sys.version_info[:2] != (3,12))' 2>$null
+    $imports = if ($bundled) { 'import pypdf,pypdfium2; ' } else { '' }
+    & $python -I -c "${imports}import sys,openpyxl,defusedxml; sys.exit(sys.version_info[:2] != (3,12))" 2>$null
     if ($LASTEXITCODE) { throw 'Maintenance failed' }
 }
 function Expand-Release($Archive, $Destination) {
@@ -264,6 +316,9 @@ function Expand-Release($Archive, $Destination) {
         }
     }
     Check-OEP '開啟 ZIP 失敗。' $Archive
+    if ($PSVersionTable.PSEdition -eq 'Desktop') {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+    }
     $zip = [IO.Compression.ZipFile]::OpenRead($Archive)
     try {
         $entries = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)

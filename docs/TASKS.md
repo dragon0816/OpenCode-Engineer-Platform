@@ -1,5 +1,12 @@
 # OEP 階段與任務清單
 
+## 同事預覽版 1.0.0-preview
+
+- [x] 提供 Windows PowerShell 5.1 的每使用者安裝、捷徑、解除安裝及含 Python 的 bundled ZIP。
+- [x] 提供公司 Gateway 初次設定、模型選擇、預覽功能開關及繁中使用指南。
+- [ ] 審查者重跑 install、upgrade、backup、web 及 Excel。
+- [ ] 擁有者用一般使用者權限完成乾淨電腦、真 Gateway 和 Telegram 驗證，核准後交付同事。 [發行清單](RELEASE_CHECKLIST.md)
+
 日期 2026-11-21（Asia/Taipei）。Phase 0 已合併至本機 `main`（`1c45494`），由 owner 豁免結案，原 v2 與修訂後的 gate 均未通過。Owner 已授權 Phase 1。 [決策紀錄](DECISIONS.md) · [Phase 0 gate](reviews/PHASE0_GATE_REPORT.md)
 
 ## Stage 1–4　審查與開工核准
@@ -386,3 +393,9 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [x] 驗證 Web v12 → v13 → v14 與知識庫 v3 → v4，涵蓋新建、0.9.0 資料、中間版本、重複遷移和失敗回復。
 - [x] 通過有序自動關卡，包含三輪 Chromium、BI OCR、BI Plugin、BI parity、能力頁和標準及 bundled 發行重現性。 [整合與驗證報告](reviews/INTEGRATION_0_10_REPORT.md)
 - [ ] 審核者驗收 Web HTTP、Excel、安裝、升級、備份和外部助理受限權杖測試。擁有者以實際 BI 匯出、掃描文件與受核准的即時服務驗收。
+
+## 0.10 BI 匯出庫引用式問答
+
+- [x] 依已發布卡片識別資料與欄位找回短引文，並保留原文與來源定位驗證。
+- [x] 明定模型回覆的引用數量，格式或引文驗證失敗時重試一次。實際匯出驗收涵蓋英文、繁中、外掛移除及 BI 卡片查詢。 [根因與驗收報告](reviews/FIX_KNOWLEDGE_ASK_REAL_DATA_REPORT.md)
+- [x] 修正即時 Gateway 的工具結構相容性，保留本機交辦參數驗證。實際匯出在外掛移除前後各有 9/10 題附核實引文，助理對話 1/1 通過。

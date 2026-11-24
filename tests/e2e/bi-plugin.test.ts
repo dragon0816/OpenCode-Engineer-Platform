@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { createServer, request } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
@@ -13,7 +14,9 @@ import { TelegramApi } from '../../apps/adapter/src/telegram/poller.ts';
 import { gatewayAliases, gatewaySettings } from '../../apps/adapter/src/opencode/gateway.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { readApprovedPage } from '../../packages/knowledge/src/bi/link-intake.ts';
+import { fieldLabel } from '../../packages/knowledge/src/retrieval.ts';
 import { canonical, sha256 } from '../../packages/knowledge/src/snapshot.ts';
+import type { Snapshot } from '../../packages/knowledge/src/snapshot.ts';
 import { pdf, stream } from '../fixtures/knowledge/pdf.ts';
 import { biPluginRepository, biPluginRepositoryQuote } from '../fixtures/knowledge/repository.ts';
 import { syntheticMcpCertificate } from '../fixtures/mcp/tls.ts';
@@ -330,10 +333,14 @@ test('runs BI stage checkpoints and benchmark thresholds, edits a working export
     if (results.length === 1) return completion(model, toolCall(0, 'bi-link', 'oep_bi_query',
       { vault: boundVault, from: 'gamma', relation: 'related' }), 'tool_calls');
     assert.match(results[1], /SYN-DELTA/);
-    if (results.length === 2) return completion(model, toolCall(0, 'bi-evidence', 'oep_knowledge_ask',
-      { vault: boundVault, question: 'What is the SYN-GAMMA baseline?' }), 'tool_calls');
-    assert.match(results[2], /SYN-GAMMA baseline is 21 mm/);
+    if (results.length === 2) return completion(model, toolCall(0, 'bi-detail', 'oep_bi_query',
+      { vault: boundVault, card: 'gamma' }), 'tool_calls');
+    assert.match(results[2], /SYN-GAMMA Edited Draft/);
     assert.match(results[2], /synthetic-draft\.md.*#L2-L2/s);
+    if (results.length === 3) return completion(model, toolCall(0, 'bi-evidence', 'oep_knowledge_ask',
+      { vault: boundVault, question: 'What is the SYN-GAMMA baseline?' }), 'tool_calls');
+    assert.match(results[3], /SYN-GAMMA baseline is 21 mm/);
+    assert.match(results[3], /synthetic-draft\.md.*#L2-L2/s);
     return completion(model, [{ role: 'assistant', content: 'SYN-GAMMA baseline is 21 mm (synthetic-draft.md, #L2-L2).' }], 'stop');
   };
   const runtime = await startRuntime(audit, { url: 'http://example.invalid/v1', key: randomUUID(), alias: 'synthetic-stage-model',
@@ -450,7 +457,7 @@ test('runs BI stage checkpoints and benchmark thresholds, edits a working export
         const response = await (await api.get('/api/sessions/' + session + '/state')).json();
         return response.messages?.some(({ text }: { text: string }) => text.includes('synthetic-draft.md, #L2-L2')) || undefined;
       }, 45_000);
-      assert.equal(toolSteps, 3);
+      assert.equal(toolSteps, 4);
     } finally { await adapter.close(); }
   } finally { await runtime.stop(); }
 });
@@ -549,10 +556,49 @@ test('schedules BI Telegram intake through the installed Convert and Ingest work
   } finally { await web.close(); }
 });
 
+function evidenceQuestions(snapshot: Snapshot) {
+  const cards = new Map(snapshot.cards.map(card => [card.id, card]));
+  const fields = new Map<string, string>();
+  for (const { field, passageIds } of snapshot.repository?.evidence ?? []) {
+    if (typeof field !== 'string' || !Array.isArray(passageIds)) continue;
+    for (const id of passageIds) if (typeof id === 'string') fields.set(id, fieldLabel(field));
+  }
+  const eligible = snapshot.passages.filter(passage => passage.cardId && cards.has(passage.cardId));
+  const han = /\p{Script=Han}/u;
+  return (['en', 'zh'] as const).flatMap(language => {
+    const local = eligible.filter(passage => han.test(passage.text) === (language === 'zh'));
+    const used = new Set<string>();
+    const chosen = [];
+    for (const passage of local) {
+      const field = fields.get(passage.id);
+      const card = cards.get(passage.cardId!)!;
+      if (used.has(card.id) || !field || passage.text.trim().length < 3 || card.title.length > 180 || field.length > 80) continue;
+      const question = language === 'zh' ? `來源對「${card.title}」的 ${field} 欄位記載了什麼？請引用該欄位的證據。` :
+        `What does the source record for the ${field} field of ${card.title}? Cite the evidence for that field.`;
+      const matches = (candidate: Snapshot['passages'][number]) => candidate.cardId === card.id && fields.get(candidate.id) === field;
+      chosen.push({ language, question, matches, card, passage, kind: 'field' as const });
+      used.add(card.id);
+      if (chosen.length === 3) break;
+    }
+    let excerpts = 0;
+    for (const passage of local) {
+      if (used.has(passage.cardId!) || passage.text.length < 24) continue;
+      const opening = passage.text.trim().split(/\s+/u).slice(0, 24).join(' ').slice(0, 180).toWellFormed();
+      const question = language === 'zh' ? `來源對「${opening}」有哪些說明？請引用原文。` :
+        `What does the source say about “${opening}”? Quote the relevant evidence.`;
+      const matches = (candidate: Snapshot['passages'][number]) => candidate.text === passage.text;
+      chosen.push({ language, question, matches, card: cards.get(passage.cardId!)!, passage, kind: 'excerpt' as const });
+      used.add(passage.cardId!);
+      if (++excerpts === 2) break;
+    }
+    return chosen;
+  });
+}
+
 test('optionally verifies a local owner repository export', {
   skip: !ownerExport || !existsSync(ownerExport) ? 'OEP_MARKET_INTEL_DIR is unavailable' : false,
   timeout: 300_000,
-}, async () => {
+}, async (context) => {
   const root = dataDirectory();
   let phase = 'startup';
   try {
@@ -600,30 +646,98 @@ test('optionally verifies a local owner repository export', {
         const sessionResponse = await api.post('/api/sessions', { agent: 'inspector' });
         assert.equal(sessionResponse.status, 201);
         const { id } = await sessionResponse.json();
-        const snapshot = runtime.knowledge?.reviewStore.snapshot(vault!)!;
-        const byId = new Map(snapshot.cards.map(card => [card.id, card]));
-        const evidence = snapshot.passages.find(passage => passage.cardId && byId.has(passage.cardId));
-        assert.ok(Boolean(evidence), 'No citable evidence in owner export');
-        const subject = byId.get(evidence!.cardId!)!.title;
-        const question = 'What does the source document about ' + subject.slice(0, 120) + '?';
-        const ask = async () => {
-          const response = await api.post('/api/sessions/' + id + '/knowledge-ask', { vault, question });
-          const answer = await response.json();
-          return response.status === 200 && answer.state === 'verified' && answer.citations.length > 0;
+        const snapshot = runtime.knowledge?.reviewStore.snapshot(vault!);
+        assert.ok(Boolean(snapshot), 'No published snapshot');
+        const questions = evidenceQuestions(snapshot!);
+        assert.ok(questions.length >= 3, 'Owner export must provide several citable questions');
+        const byId = new Map(snapshot!.passages.map(passage => [passage.id, passage]));
+        const ask = async (sample: typeof questions) => {
+          const verified: typeof questions = [];
+          const counts = { en: [0, 0], zh: [0, 0], field: [0, 0], excerpt: [0, 0] };
+          const misses = { unsupported: 0, invalidCitation: 0, differentEvidence: 0, other: 0 };
+          for (const item of sample) {
+            const { question, matches, language, kind } = item;
+            const response = await api.post('/api/sessions/' + id + '/knowledge-ask', { vault, question });
+            const answer = await response.json();
+            assert.equal(response.status, 200);
+            const matched = answer.state === 'verified' && answer.citations.some((citation: { passageID: string; quote: string }) => {
+              const passage = byId.get(citation.passageID);
+              return passage && matches(passage) && passage.text.includes(citation.quote);
+            });
+            counts[language][0] += Number(matched);
+            counts[language][1]++;
+            counts[kind][0] += Number(matched);
+            counts[kind][1]++;
+            if (matched) verified.push(item);
+            else if (answer.state === 'verified') misses.differentEvidence++;
+            else if (answer.reason === 'unsupported') misses.unsupported++;
+            else if (answer.reason === 'invalid-citation') misses.invalidCitation++;
+            else misses.other++;
+          }
+          context.diagnostic(`${phase} ${verified.length}/${sample.length} verified ${JSON.stringify({ counts, misses })}`);
+          return verified;
         };
         phase = 'ask';
-        assert.ok(await ask());
+        const verified = await ask(questions);
+        assert.ok(verified.length > questions.length / 2);
+        phase = 'bi-query';
+        const scope = () => ({ model: config.alias, vaults: [vault!] });
+        let toolChecks = 0;
+        for (const { card, passage } of questions.filter(({ kind }) => kind === 'field')) {
+          const signal = AbortSignal.timeout(5000);
+          const search = runtime.knowledge?.scopedBi({ vault: vault!, text: card.title, type: card.type }, signal, scope);
+          assert.ok(search?.state === 'cards' && 'cards' in search && search.cards?.some(({ id }) => id === card.id));
+          const detail = runtime.knowledge?.scopedBi({ vault: vault!, card: card.id }, signal, scope);
+          assert.ok(detail?.state === 'card' && 'citations' in detail && detail.citations?.some(citation => {
+            const source = byId.get(citation.passageID);
+            return source && source.cardId === passage.cardId && source.locator === citation.locator && source.text.includes(citation.quote);
+          }));
+          toolChecks++;
+        }
+        context.diagnostic(`BI tool ${toolChecks}/${questions.filter(({ kind }) => kind === 'field').length} card lookups with cited detail`);
+        if (live) {
+          phase = 'chat';
+          const cursor = runtime.gatewayCursor();
+          const candidate = verified.find(({ kind }) => kind === 'field');
+          assert.ok(Boolean(candidate), 'No verified card field for the live chat turn');
+          const session = '/api/sessions/' + id;
+          assert.equal((await api.post(session + '/turns', { id: randomUUID(), attachments: [], workbook: false,
+            text: 'Search for the card with oep_bi_query and read it by card ID. Then call oep_knowledge_ask with the exact question below. Answer with a source citation.\n' +
+              candidate!.question })).status, 202);
+          const chat = await until(async (signal) => {
+            const state = await (await api.get(session + '/state', signal)).json();
+            const last = state.runs?.at(-1);
+            return last && ['verified', 'failed', 'cancelled'].includes(last.state) ? state : undefined;
+          }, 70_000);
+          const replies = (chat.messages ?? []).filter(({ role }: { role: string }) => role === 'assistant') as
+            { text: string; tools?: { name: string; status: string; output: string }[] }[];
+          const tools = replies.flatMap(reply => reply.tools ?? []).filter(({ status }) => status === 'done');
+          const lookup = tools.filter(({ name, output }) => name.endsWith('bi_query') && /"state":"(?:cards|card)"/.test(output));
+          const expectedIds = snapshot!.passages.filter(candidate!.matches).map(({ id }) => id);
+          const asks = tools.filter(({ name }) => name.endsWith('knowledge_ask'));
+          const cited = asks.filter(({ output }) => /"state":"verified"/.test(output) &&
+            expectedIds.some(id => output.includes('"passageID":' + JSON.stringify(id))));
+          const searches = lookup.filter(({ output }) => output.includes('"state":"cards"')).length;
+          const details = lookup.filter(({ output }) => output.includes('"state":"card"')).length;
+          const answers = replies.filter(reply => reply.text.trim().length > 0).length;
+          const completed = Number(chat.runs.at(-1).state === 'verified');
+          const passed = completed === 1 && searches > 0 && cited.length > 0 && answers > 0;
+          context.diagnostic(`Live chat ${Number(passed)}/1 answered with ${lookup.length} BI query results and ${cited.length}/${asks.length} matching verified knowledge results`);
+          if (!passed) context.diagnostic('Live chat counts ' + JSON.stringify({ searches, details, answers, completed,
+            requests: runtime.gatewaySince(cursor).map(({ status, upstreamStatus, output, finishReason }) => ({ status, upstreamStatus, output, finishReason })) }));
+          assert.ok(passed);
+        }
         phase = 'uninstall';
         assert.equal((await api.post('/api/plugins/' + plugin + '/uninstall', {})).status, 200);
         phase = 'ask-after-uninstall';
-        assert.ok(await ask());
+        assert.ok((await ask(questions)).length > questions.length / 2);
       } finally { await adapter.close(); }
     } finally { await runtime.stop(); }
   } catch {
     throw new Error('Owner repository test failed at ' + phase);
   } finally {
     if (dirname(root) === resolve(process.env.OEP_DATA_DIR!) && root !== resolve(process.env.OEP_DATA_DIR!)) {
-      rmSync(root, { recursive: true, force: true, maxRetries: 4 });
+      await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
     }
   }
 });

@@ -2,7 +2,7 @@ import { appendFileSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { discoverGatewayModels, gatewayAliases, gatewayPing, gatewaySettings, startGateway } from '../../adapter/src/opencode/gateway.ts';
-import type { GatewayTrace } from '../../adapter/src/opencode/gateway.ts';
+import type { GatewayConnection, GatewayTrace } from '../../adapter/src/opencode/gateway.ts';
 import { assistantMessages, createSession, promptID, submitOnce } from '../../adapter/src/opencode/sessions.ts';
 import { waitForOutcome } from '../../adapter/src/opencode/reconcile.ts';
 import { supervise } from './supervisor.ts';
@@ -29,12 +29,18 @@ type SyntheticGateway = Omit<Parameters<typeof startGateway>[0], 'trace' | 'web'
   mcpCredentials?: CredentialEnvironment; openMcpBrowser?: (url: string) => Promise<void>; mcpFingerprint?: ReadMcpFingerprint;
 };
 
-export async function startRuntime(root: string, synthetic?: SyntheticGateway, profile?: string, customMcp: readonly CustomMcp[] = []) {
-  const settings = synthetic ?? gatewaySettings();
+export async function startRuntime(root: string, synthetic?: SyntheticGateway, profile?: string, customMcp: readonly CustomMcp[] = [],
+  web?: { gateway?: GatewayConnection; isolatedJob?: boolean }) {
+  const settings = synthetic ?? (web ? web.gateway ?? {
+    url: 'http://127.0.0.1:1', key: randomBytes(32).toString('hex'),
+    fetch: async () => new Response(null, { status: 503 }),
+  } : gatewaySettings());
+  const credentialsConfigured = !web || Boolean(web.gateway);
   const builtInAliases = synthetic ? synthetic.aliases ?? [synthetic.alias] : gatewayAliases;
   let alias = synthetic?.alias ?? process.env.OEP_MODEL_ALIAS ?? gatewayAliases[0];
   let aliases = builtInAliases;
   async function refreshModels(store: WebStore) {
+    if (!credentialsConfigured) return false;
     const catalog = await discoverGatewayModels(settings);
     if (!catalog) return false;
     store.saveModelCatalog(catalog, builtInAliases);
@@ -85,7 +91,7 @@ export async function startRuntime(root: string, synthetic?: SyntheticGateway, p
         { trusted: monitorMcpTrust(mcpFingerprint), open: (definition) => startCustomMcpBridge(definition, synthetic?.mcpCredentials?.readCredentials) });
       broker = await startBrokerMcp(toolTickets, remoteMcp);
     }
-    supervisor = await supervise(root, relay, aliases, profile, synthetic?.isolatedJob,
+    supervisor = await supervise(root, relay, aliases, profile, synthetic?.isolatedJob ?? web?.isolatedJob,
       broker && { name: brokerMcpName, config: broker.config });
   } catch (error) {
     try { await closeRelays(); }
@@ -168,11 +174,11 @@ export async function startRuntime(root: string, synthetic?: SyntheticGateway, p
         return true;
       } finally { checking = false; }
     }
-    if (profile && (!synthetic || synthetic.aliases)) {
+    if (credentialsConfigured && profile && (!synthetic || synthetic.aliases)) {
       await checkAliases();
       nextCheck = 0;
     }
-    return { ...initial, root, get alias() { return alias; }, aliases, builtInAliases, aliasHealth, checkAliases, checkModel, refreshModels,
+    return { ...initial, root, credentialsConfigured, get alias() { return alias; }, aliases, builtInAliases, aliasHealth, checkAliases, checkModel, refreshModels,
       setDefaultAlias(name: string) {
         if (!aliases.includes(name)) throw new Error('Model alias is not approved');
         alias = name;

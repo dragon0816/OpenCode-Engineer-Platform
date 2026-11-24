@@ -24,3 +24,17 @@ test('Reject changed evidence and fabricated locations, units, and quotes', () =
   assert.deepEqual(verifyCitations({ ...input, passages: [{ ...passage, text: `${text} Edited.` }] }, [citation]),
     { state: 'error', reason: 'invalid-citation' });
 });
+
+test('Return the original contiguous span when a model normalizes whitespace or Unicode', () => {
+  const original = 'Cafe\u0301\r\n\t讀值：−1.25\u00a0V';
+  const text = 'Synthetic source: ' + original + ' (nominal).';
+  const sha256 = createHash('sha256').update(text).digest('hex');
+  const pinned = { ...input, passages: [{ ...passage, text, sha256 }] };
+  const proposal = { ...citation, sha256, quote: 'Café 讀值：−1.25 V' };
+  const verified = verifyCitations(pinned, [proposal]);
+  assert.equal(verified.state, 'verified');
+  assert.equal(verified.citations[0].quote, original);
+  for (const quote of ['Café −1.25 V', 'Café 讀值：1.25 V', 'Café 讀值：-1.25 V', 'Café 讀值：−1.25 mV']) {
+    assert.equal(verifyCitations(pinned, [{ ...proposal, quote }]).state, 'error');
+  }
+});
