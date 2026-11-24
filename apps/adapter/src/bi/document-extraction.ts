@@ -667,15 +667,20 @@ export class DocumentExtraction {
   reconvert(id: string, file: Extract<DocumentInput, { bytes: Buffer }> | undefined, options: BuildOptions) {
     const status = this.load(id);
     const checkpoint = status.checkpoint;
-    const choices = this.targets();
-    const target = [...choices].find(([, candidate]) => candidate.vault === status.vault && candidate.schema.id === status.schema);
-    const key = status.settingsKey && choices.has(status.settingsKey) ? status.settingsKey : target?.[0];
-    if (!key || !status.conversion || status.scheduled || (file ? status.source.ref !== file.ref || status.source.url : !status.source.url)) {
+    const choices = [...this.targets()];
+    const inVault = choices.filter(([, target]) => target.vault === status.vault);
+    const exact = inVault.find(([key]) => key === status.settingsKey);
+    const target = exact ?? inVault.find(([, candidate]) => candidate.schema.id === status.schema) ?? inVault[0];
+    const original = status.vault?.startsWith('bi-build-') && choices.find(([key, candidate]) =>
+      status.settingsKey ? key === status.settingsKey : candidate.schema.sha256 === checkpoint?.target.schema.sha256);
+    const selection = target ?? original;
+    if (!selection || !status.vault || !status.conversion || status.scheduled ||
+        (file ? status.source.ref !== file.ref || status.source.url : !status.source.url)) {
       throw new Error('Select the original BI source to convert again');
     }
-    const consent = checkpoint?.consent ?? this.knowledge.reviewStore.reviewBase(choices.get(key)!.vault).allowModel;
-    return this.start(file ?? { url: status.source.requestedUrl ?? status.source.url! }, key, consent,
-      { ...options, mode: 'step', domain: status.source.domainHint?.id, reconvert: true });
+    const consent = checkpoint?.consent ?? this.knowledge.reviewStore.reviewBase(status.vault).allowModel;
+    return this.start(file ?? { url: status.source.requestedUrl ?? status.source.url! }, selection[0], consent,
+      { ...options, title: target ? undefined : status.title, mode: 'step', domain: status.source.domainHint?.id, reconvert: true });
   }
 
   benchmark(id: string, options: BuildOptions) {

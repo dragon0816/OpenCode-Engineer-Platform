@@ -38,7 +38,8 @@ const endpoint = '/api/knowledge/reviews';
 const url = 'https://synthetic-bi.invalid/calibration';
 const pdfFact = 'SYN-ALPHA calibration limit is 13 mm.';
 const webFact = 'SYN-BETA Wireless calibration limit is 19 mm.';
-const sourceFacts = [pdfFact, webFact, biPluginRepositoryQuote];
+const secondWebFact = 'SYN-ZETA Robotics calibration limit is 31 mm.';
+const sourceFacts = [pdfFact, webFact, secondWebFact, biPluginRepositoryQuote];
 type Browser = Awaited<ReturnType<typeof chromium>>;
 type API = Awaited<ReturnType<typeof webAPI>>;
 const click = (browser: Browser, selector: string) => browser.evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
@@ -120,11 +121,12 @@ async function selectFile(browser: Browser, selector: string, path: string) {
   await browser.command('DOM.setFileInputFiles', { nodeId, files: [path] });
 }
 
-async function fixturePage(root: string) {
+async function fixturePage(root: string, extraFact?: string) {
   const folder = join(root, 'https');
   mkdirSync(folder);
   const tls = syntheticMcpCertificate(folder);
-  const html = readFileSync(resolve('tests/fixtures/knowledge/news-article.html'));
+  const article = readFileSync(resolve('tests/fixtures/knowledge/news-article.html'), 'utf8');
+  const html = extraFact ? article.replace('The test bench samples each reading twice.', extraFact) : article;
   const server = createServer(tls, (_req, response) => response.writeHead(200, {
     'content-type': 'text/html; charset=utf-8',
   }).end(html));
@@ -197,9 +199,10 @@ async function consentPlugin(browser: Browser, path: string) {
   await browser.ready('!document.querySelector("#plugin-dialog").open && Boolean(document.querySelector(' + JSON.stringify(entry) + '))', 25_000);
 }
 
-function previousPackage(root: string) {
+function previousPackage(root: string, version: '1.2.3' | '1.3.0' = '1.2.3') {
   const prefix = 'plugins/bi-knowledge/';
-  const entries = unzipSync(execFileSync('git', ['archive', '--format=zip', '5c6fb53585fcf4440e4c88f2cd31b56aa4d125a7', 'plugins/bi-knowledge']));
+  const ref = version === '1.2.3' ? '5c6fb53585fcf4440e4c88f2cd31b56aa4d125a7' : '2017a15';
+  const entries = unzipSync(execFileSync('git', ['archive', '--format=zip', ref, 'plugins/bi-knowledge']));
   const source = join(root, 'legacy-plugin');
   for (const [file, bytes] of Object.entries(entries)) {
     if (!file.startsWith(prefix) || file.endsWith('/')) continue;
@@ -207,9 +210,9 @@ function previousPackage(root: string) {
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, bytes);
   }
-  const path = join(root, 'BI-Knowledge-1.2.3.oepplugin');
+  const path = join(root, 'BI-Knowledge-' + version + '.oepplugin');
   execFileSync(process.execPath, ['scripts/plugins/package.mjs', source, path], { windowsHide: true });
-  assert.equal(verifyPackage(readFileSync(path)).manifest.version, '1.2.3');
+  assert.equal(verifyPackage(readFileSync(path)).manifest.version, version);
   return path;
 }
 
@@ -271,6 +274,196 @@ async function bind(api: API, vaults: string[]) {
   return api.post('/api/agents/main', { action: 'edit', revision: agent.revision, knowledgeReads: vaults });
 }
 
+test('preserves explicit HTTPS source domains, legacy conversions and review settings through a BI upgrade', { timeout: 300_000 }, async () => {
+  const root = dataDirectory();
+  const profile = join(root, 'profile');
+  const audit = join(root, 'audit');
+  mkdirSync(profile);
+  mkdirSync(audit);
+  const web = await fixturePage(root, secondWebFact);
+  const runtime = await startRuntime(audit, { url: 'http://example.invalid/v1', key: randomUUID(), alias: 'synthetic-bi-upgrade',
+    fetch: syntheticGateway, isolatedJob: true }, profile);
+  const start = (version: string) => startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined, undefined,
+    { fetchBiPage: web.fetchBiPage, version });
+  let adapter = await start('1.0.2');
+  const browser = await chromium(join(root, 'chromium'));
+  const verifyVisible = (id: string) => browser.ready(
+    `document.querySelector('#bi-builder-${id}')?.checkVisibility() && !document.querySelector('#bi-builder-${id}').disabled`, 60_000);
+  async function createBase(title: string) {
+    await showStage(browser, 'sources');
+    await fill(browser, '#bi-builder-title', title);
+    if (!await browser.evaluate('document.querySelector("#bi-builder-consent").checked')) await click(browser, '#bi-builder-consent');
+    await click(browser, '#bi-builder-create-workspace');
+    await sourceFeedback(browser, `已建立「${title}」`);
+    await openSettings(browser, 'domains');
+    await chooseOption(browser, '#bi-builder-domain-picker', '');
+    await fill(browser, '#bi-builder-domain-label', 'testing');
+    await click(browser, '#bi-builder-save-domain');
+    await browser.ready('[...document.querySelector("#bi-builder-domain-picker").options].some(option => option.value === "testing")');
+    await closePreview(browser);
+    await showStage(browser, 'convert');
+  }
+  async function setHint() {
+    await openSettings(browser, 'source-domain');
+    await chooseOption(browser, '#bi-builder-source-domain', 'testing');
+    await browser.ready('document.querySelector("#bi-builder-source-domain-summary").textContent === "testing"');
+    await closePreview(browser);
+  }
+  async function verifyCandidates() {
+    await click(browser, '#bi-builder-run-ingest');
+    await verifyVisible('run-testing');
+    assert.match(await builderText(browser, 'domain-reason'), /依來源.*testing/);
+    assert.doesNotMatch(await builderText(browser, 'candidate-list'), /未分類/);
+  }
+  async function configureTest(name: string, answer: string) {
+    await click(browser, '#bi-builder-review-testing-settings');
+    await browser.ready('document.querySelector("#chat-files #bi-builder-testing-configuration")?.checkVisibility()');
+    await fill(browser, '#bi-builder-benchmark-name', name);
+    await fill(browser, '#bi-builder-questions', 'What is the SYN-BETA calibration limit? = ' + answer);
+    await fill(browser, '#bi-builder-threshold', '100');
+    await click(browser, '#bi-builder-save-testing');
+    await verifyVisible('save-testing');
+    await closePreview(browser);
+  }
+  async function verifyReviewDomain(api: API, id: string) {
+    const response = await api.post(endpoint, { action: 'compare', id });
+    assert.equal(response.status, 200);
+    const { candidate } = await response.json();
+    assert.equal(candidate.cards.length, 2);
+    assert.ok((candidate.cards as Snapshot['cards']).every(card =>
+      card.domainAssignment?.id === 'testing' && card.domainAssignment.basis === 'hint'));
+  }
+  try {
+    const previous = previousPackage(root, '1.3.0');
+    // The 1.3.0 package predates this host release's compatibility range. Use its original host version for install.
+    await install(browser, adapter.pairURL(), previous);
+    await openBuilder(browser);
+    await createBase('Synthetic testing before conversion');
+    await fill(browser, '#bi-builder-url', url);
+    await setHint();
+    await openBuilder(browser);
+    await showStage(browser, 'convert');
+    assert.equal(await builderText(browser, 'source-domain-summary'), 'testing');
+    await click(browser, '#bi-builder-run');
+    await verifyVisible('run-ingest');
+    await verifyCandidates();
+    await click(browser, '#bi-builder-run-testing');
+    await verifyVisible('next-review');
+    let api = await webAPI(adapter.pairURL());
+    const previousReview = await stage(browser, api);
+    await verifyReviewDomain(api, previousReview.id);
+
+    await createBase('Synthetic testing after conversion');
+    await fill(browser, '#bi-builder-url', url);
+    await click(browser, '#bi-builder-run');
+    await verifyVisible('run-ingest');
+    await adapter.close();
+    // Seed the pre-extractor cache shape and page-chrome locator in this synthetic test database.
+    {
+      using db = new DatabaseSync(join(root, 'bi-documents.sqlite'));
+      const row = db.prepare("SELECT id,status FROM runs WHERE state='converted' ORDER BY rowid DESC LIMIT 1").get()!;
+      const run = JSON.parse(String(row.status));
+      const document = db.prepare('SELECT projection FROM documents WHERE id=?').get(run.source.documentId)!;
+      const projection = JSON.parse(String(document.projection));
+      const legacyKey = sha256(canonical(['v1', 'html', '', run.source.sha256]));
+      for (const segment of [...projection.segments, ...run.conversion.preview]) {
+        if (segment.locator === '#limit') segment.locator = '#post-1654446';
+      }
+      db.prepare('INSERT INTO documents VALUES (?,?)').run(legacyKey, JSON.stringify(projection));
+      run.source.documentId = legacyKey;
+      delete run.source.requestedUrl;
+      delete run.conversion.extractor;
+      delete run.settingsKey;
+      db.prepare('UPDATE runs SET status=? WHERE id=?').run(JSON.stringify(run), row.id);
+    }
+    adapter = await start('1.0.3');
+    await browser.command('Page.navigate', { url: adapter.pairURL() });
+    await browser.ready('document.querySelector("#connection").textContent === "已連線"');
+    await click(browser, '#open-capabilities');
+    const update = '[...document.querySelectorAll("#plugins-list button")].find(button => button.textContent === "從檔案更新")';
+    await browser.ready(`${update}?.checkVisibility()`);
+    await browser.evaluate(`${update}.click()`);
+    await consentPlugin(browser, archive);
+    api = await webAPI(adapter.pairURL());
+    const [updated] = await (await api.get('/api/plugins')).json();
+    assert.equal(updated.version, '1.4.0');
+    assert.equal(updated.previousVersion, '1.3.0');
+    await verifyReviewDomain(api, previousReview.id);
+    await openBuilder(browser);
+    await browser.ready('[...document.querySelector("#bi-builder-schema").options].some(item => item.label === "Synthetic testing before conversion")');
+    const workspace = await browser.evaluate<string>('[...document.querySelector("#bi-builder-schema").options].find(item => item.label === "Synthetic testing after conversion").value');
+    await chooseOption(browser, '#bi-builder-schema', workspace);
+    await verifyVisible('run-ingest');
+    await verifyVisible('legacy-conversion');
+    await setHint();
+    await openBuilder(browser);
+    await verifyVisible('run-ingest');
+    await verifyCandidates();
+    assert.match(await builderText(browser, 'candidate-evidence'), /#post-1654446/);
+    await click(browser, '#bi-builder-run-testing');
+    await verifyVisible('next-review');
+    await click(browser, '#bi-builder-next-review');
+    await configureTest('Strict source checks', '999 mm');
+    assert.equal(await browser.evaluate('document.querySelector("#bi-builder-submit").hidden'), true);
+    await click(browser, '#bi-builder-review-run-testing');
+    await browser.ready('document.querySelector("#bi-builder-report").textContent.includes("0/1")', 60_000);
+    assert.equal(await browser.evaluate('document.querySelector("#bi-builder-submit").hidden'), true);
+    await configureTest('Approved source checks', '19 mm');
+    await click(browser, '#bi-builder-review-run-testing');
+    await verifyVisible('submit');
+    assert.match(await builderText(browser, 'report'), /Approved source checks.*1\/1.*100%/);
+    await openSettings(browser, 'review-dashboard');
+    await click(browser, '#bi-builder-dashboard-evidence');
+    await click(browser, '#bi-builder-dashboard-types');
+    await click(browser, '#bi-builder-dashboard-domains-up');
+    await click(browser, '#bi-builder-dashboard-domains-up');
+    await click(browser, '#bi-builder-dashboard-domains-up');
+    await click(browser, '#bi-builder-save-dashboard');
+    await verifyVisible('save-dashboard');
+    await closePreview(browser);
+    const review = await stage(browser, api);
+    await verifyReviewDomain(api, review.id);
+    {
+      using db = new DatabaseSync(join(root, 'knowledge.sqlite'), { readOnly: true });
+      const row = db.prepare('SELECT draft FROM reviews WHERE id=?').get(review.id)!;
+      const draft = JSON.parse(String(row.draft));
+      const change = { action: 'edit', id: review.id, edit: review.edit };
+      assert.equal((await api.post(endpoint, { ...change, draft: { ...draft, biDashboard: ['types'] } })).status, 422);
+      draft.evidence[0].end--;
+      assert.equal((await api.post(endpoint, { ...change, draft })).status, 422);
+    }
+    await finish(browser, api, 'zh-TW', review, undefined, async () => {
+      await browser.ready('document.querySelector("#chat-files #bi-review-domain")?.value === "testing"');
+    });
+    const store = runtime.knowledge!.reviewStore;
+    const published = store.snapshot(review.vault)!;
+    assert.ok(published.cards.every(card => card.domainAssignment?.id === 'testing'));
+    assert.deepEqual(published.biDashboard, ['domains', 'overview']);
+    assert.ok(published.passages.some(({ locator }) => locator === '#post-1654446'));
+    await showView(browser, 'dashboard');
+    await browser.ready('document.querySelector("#bi-builder-domain-counts")?.textContent.includes("testing")');
+    assert.deepEqual(await browser.evaluate('[...document.querySelectorAll("[data-dashboard-view]")].map(el => el.dataset.dashboardView)'),
+      ['domains', 'overview']);
+
+    await showStage(browser, 'convert');
+    await verifyVisible('legacy-conversion');
+    await click(browser, '#bi-builder-reconvert');
+    await verifyVisible('run-ingest');
+    assert.equal(await browser.evaluate('document.querySelector("#bi-builder-legacy-conversion")'), null);
+    await click(browser, '#bi-builder-run-ingest');
+    await browser.ready('document.querySelector("#bi-builder-candidate-evidence")?.textContent.includes("#limit")', 60_000);
+    assert.match(await builderText(browser, 'domain-reason'), /依來源.*testing/);
+    assert.match(await builderText(browser, 'candidate-evidence'), /#limit/);
+    assert.doesNotMatch(await builderText(browser, 'candidate-evidence'), /#post-1654446/);
+    assert.deepEqual(store.snapshot(review.vault, published.publication.revision), published);
+  } finally {
+    await browser.close();
+    await adapter.close();
+    await runtime.stop();
+    await web.close();
+  }
+});
+
 test('installs BI Knowledge and publishes cited PDF, HTTPS and repository evidence through owner review', { timeout: 300_000 }, async () => {
   assert.ok(existsSync(archive), 'Build the BI plugin before this test');
   const root = dataDirectory();
@@ -312,7 +505,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
         let documents: string;
         let imported: string;
         const output = process.env.OEP_BI_SCREENSHOTS;
-        async function capture(locale: Locale, step: number | 'dashboard' | 'cards' | 'schema') {
+        async function capture(locale: Locale, step: number | 'dashboard' | 'cards' | 'schema' | 'review-benchmark' | 'review-dashboard') {
           if (typeof step === 'number') {
             const stage = ['sources', 'convert', 'ingest', 'testing', 'review', 'publish'][step - 1];
             await browser.ready(`document.querySelector('#bi-builder-step-${stage}')?.getAttribute('aria-current') === 'step'`, 60_000);
@@ -344,7 +537,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
           await browser.evaluate(`${update}.click()`);
           await consentPlugin(browser, archive);
           const [upgraded] = await (await api.get('/api/plugins')).json();
-          assert.equal(upgraded.version, '1.3.0');
+          assert.equal(upgraded.version, '1.4.0');
           assert.equal(upgraded.previousVersion, '1.2.3');
           assert.equal(await browser.evaluate('document.querySelector("#bi-document-panel").hidden'), true);
           await openBuilder(browser);
@@ -537,6 +730,16 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
               locale === 'zh-TW' ? /page:2.*13 mm/s : /#limit.*19 mm/s);
             assert.match(await builderText(browser, 'report'), /1\/1.*100%/s);
             await capture(locale, 4);
+            if (output) {
+              await click(browser, '#bi-builder-next-review');
+              await click(browser, '#bi-builder-review-testing-settings');
+              await browser.ready('document.querySelector("#chat-files #bi-builder-testing-configuration")?.checkVisibility()');
+              await capture(locale, 'review-benchmark');
+              await closePreview(browser);
+              await openSettings(browser, 'review-dashboard');
+              await capture(locale, 'review-dashboard');
+              await closePreview(browser);
+            }
             const review = await stage(browser, api);
             const compared = await (await api.post(endpoint, { action: 'compare', id: review.id })).json();
             assert.ok(compared.candidate.cards.some(({ type }: { type: string }) => type === 'Measurement'));
