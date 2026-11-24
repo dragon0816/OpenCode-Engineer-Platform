@@ -201,8 +201,9 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
 
   async function manageWorkflow(id, opener, offer) {
     const entry = states.get('workflows')?.find(workflow => workflow.id === id);
-    const { body, signal } = openPanel('workflow-' + id + (offer ? '-chat-' + offer.assistant : ''),
-      workflowTitle(entry?.revisionOf || id, entry?.title), opener);
+    const title = workflowTitle(entry?.revisionOf || id, entry?.title);
+    const label = entry?.revisionOf ? message('capabilities.revision-title', { title, revision: id.split('@').at(-1) }) : title;
+    const { body, signal } = openPanel('workflow-' + id + (offer ? '-chat-' + offer.assistant : ''), label, opener);
     if (body.classList.contains('workflow-preview')) return;
     body.classList.add('workflow-preview');
     const send = (operation, data = {}) => request(`${endpoint}workflows/${operation}`, { data: { id, ...data }, signal });

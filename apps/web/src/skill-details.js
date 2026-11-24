@@ -88,7 +88,7 @@ export function bindSkillDetails(openPanel, openChat, refreshList) {
 
   async function revisionPanel(name, title, revision, opener) {
     const { body, signal } = openPanel('skill-revision-' + name + '@' + revision,
-      message('capabilities.skill-revision-title', { title, revision }), opener);
+      message('capabilities.revision-title', { title, revision }), opener);
     if (body.classList.contains('skill-detail')) return;
     body.classList.add('skill-detail');
     const badge = capabilityBadge(message('capabilities.working'));

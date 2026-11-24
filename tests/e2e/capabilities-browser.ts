@@ -281,6 +281,7 @@ export async function verifyCapabilityWorkbench(page: Awaited<ReturnType<typeof 
   const activeWorkflow = '#file-preview .feature-preview:not([hidden]) .workflow-preview';
   const draftSource = activeWorkflow + ' .workflow-advanced textarea';
   await page.ready(`document.querySelector('${draftSource}')?.value.includes('synthetic/browser-preview@1.0.1')`);
+  assert.match(await page.evaluate<string>("document.querySelector('#panel-tabs [aria-selected=true]').textContent"), /版本 1\.0\.1/u);
   assert.equal(await page.evaluate(`document.querySelector('${activeWorkflow} [data-workflow-action=approve]').disabled`), true);
   assert.equal(await page.evaluate("document.querySelector('#workflows-list [data-capability-state=installed] .capability-identity').textContent"),
     'synthetic/browser-preview@1.0.0');

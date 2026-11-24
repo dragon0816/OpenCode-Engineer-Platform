@@ -210,7 +210,7 @@ export default {
   'capabilities.skill-drafts': "技能草稿",
   'capabilities.skill-source-file': "技能說明（SKILL.md）",
   'capabilities.skill-revision-number': "版本 {revision}",
-  'capabilities.skill-revision-title': "{title} · 版本 {revision}",
+  'capabilities.revision-title': "{title} · 版本 {revision}",
   'capabilities.skill-previous-revision': "先前版本",
   'capabilities.revision-history': "版本紀錄",
   'capabilities.skill-revision-install-confirm': "要核准並安裝此技能修訂版本嗎？已啟用此技能的助理將在新對話回合使用它。",

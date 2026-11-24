@@ -210,7 +210,7 @@ export default {
   'capabilities.skill-drafts': "Skill drafts",
   'capabilities.skill-source-file': "Skill instructions (SKILL.md)",
   'capabilities.skill-revision-number': "Version {revision}",
-  'capabilities.skill-revision-title': "{title} · version {revision}",
+  'capabilities.revision-title': "{title} · version {revision}",
   'capabilities.skill-previous-revision': "Previous version",
   'capabilities.revision-history': "Version history",
   'capabilities.skill-revision-install-confirm': "Approve and install this skill revision? It will be used in new turns for assistants that have the skill enabled.",

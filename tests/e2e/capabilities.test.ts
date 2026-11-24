@@ -703,6 +703,18 @@ test('generates editable Workflow drafts from a synthetic text, PDF and OCR SOP'
       assert.equal(revised.revisionOf, original.id);
       assert.equal((await json(await api.post(base + 'approve', { id: draft.id, preview: original.run }), 409)).errorDetail.code,
         'workflow-preview-required');
+      const { id: revisionRun } = await json(await api.post(base + 'preview', { id: draft.id, parameters: { measurement: '17 mm' } }));
+      const completed = await until(async () => {
+        const result = await json(await api.post(base + 'status', { run: revisionRun }));
+        return result.status === 'running' ? undefined : result;
+      }, 35_000);
+      assert.equal(completed.status, 'succeeded');
+      assert.equal(completed.outputs, '17 mm');
+      const installed = await json(await api.post(base + 'approve', { id: draft.id, preview: revisionRun }));
+      assert.equal(installed.approved, true);
+      const baseAfter = await json(await api.post(base + 'inspect', { id: original.id }));
+      assert.equal(baseAfter.approved, true);
+      assert.equal(baseAfter.definition.description, 'Record the inspection as a synthetic result.');
     } finally { await app.close(); }
   } finally { await runtime.stop(); }
 });
