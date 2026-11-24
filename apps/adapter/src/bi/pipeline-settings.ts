@@ -1,16 +1,18 @@
 import { parseAsk } from '../../../../packages/knowledge/src/ask.ts';
 import { string } from '../../../../packages/knowledge/src/snapshot.ts';
 import { dashboardViews, isDashboardLayout, type DashboardView } from '../../../../packages/knowledge/src/bi/dashboard.ts';
+import type { Analysis, Skill } from './domain-packs.ts';
 import { defaultOcr, parseOcr, type OcrOptions } from './document-ocr.ts';
 
 export type Question = { question: string; expect: string | null; must?: string[]; mustNot?: string[]; check?: 'coverage' };
 export type PipelineSettings = {
   convert: { reader: 'auto' | 'text' | 'html' | 'pdf' | 'image'; ocr: OcrOptions };
   ingest: { method: 'model' | 'rules'; model: string; labels: Record<string, string>;
-    duplicates: 'hold' | 'update'; minEvidence: number; skill?: string };
+    duplicates: 'hold' | 'update'; minEvidence: number; skill?: string; authoredSkill?: Skill };
   testing: { name: string; model: string; questions: Question[]; threshold: number; evidenceChecks: boolean };
   dashboard: DashboardView[];
   analysisLayout?: string[];
+  analysisDefinitions?: Analysis[];
 };
 export type PipelineMode = 'automatic' | 'step';
 export const defaults: PipelineSettings = {

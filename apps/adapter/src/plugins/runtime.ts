@@ -6,6 +6,7 @@ import { gte } from 'semver';
 import { readApprovedLink } from '../../../../packages/knowledge/src/bi/link-intake.ts';
 import { sourceUploadLimit } from '../../../../packages/knowledge/src/ingest.ts';
 import type { Runtime } from '../../../launcher/src/runtime.ts';
+import type { AssistModel } from '../bi/assist.ts';
 import type { DocumentExtraction, DocumentInput } from '../bi/document-extraction.ts';
 import { ocrFrameLimit, parseOcr } from '../bi/document-ocr.ts';
 import type { DocumentOcr } from '../bi/document-ocr.ts';
@@ -24,7 +25,7 @@ import { PluginError, requirePlugin } from './zip.ts';
 
 type Grant = { id: string; page: string; owner: string; generation: string; plugin: VerifiedPlugin; expires: number;
   sources: Map<string, Source>; stop: AbortController };
-type BiBuilder = { extraction: DocumentExtraction; picker: ReferencePicker; modelNotes: WebStore['modelNotes'];
+type BiBuilder = { extraction: DocumentExtraction; picker: ReferencePicker; modelNotes: WebStore['modelNotes']; assistModel: AssistModel;
   inbox?: { status(): unknown; save(vault: string, zone: string, time: string): unknown; state(value: unknown): unknown } };
 type Source = { id: string; name: string; sha256: string; confidential: boolean; bytes: Buffer };
 type Proposal = { draft: string; source: string; proposal: string };
@@ -286,13 +287,19 @@ export class PluginRuntime {
   }
 
   private async build(grant: Grant, method: string, params: Record<string, unknown>) {
-    const { extraction, picker, inbox, modelNotes, run } = this.biAccess(grant);
+    const { extraction, picker, inbox, modelNotes, run, assistModel } = this.biAccess(grant);
     const { signal } = grant.stop;
     signal.throwIfAborted();
+    const aiAssist = gte(grant.plugin.manifest.version, '1.6.0');
     switch (method) {
+      case 'bi.assist': {
+        requirePlugin(aiAssist, 'runtime-forbidden');
+        return extraction.assistSettings(text(params.action, 12), params, assistModel, grant.owner, run, signal,
+          () => this.active(grant));
+      }
       case 'bi.catalog': {
         const aliases = [...this.knowledge!.benchmarks.keys()];
-        return { choices: extraction.choices(true), runs: extraction.recent(true), aliases, modelNotes: modelNotes(aliases) };
+        return { choices: extraction.choices(true), runs: extraction.recent(true), aliases, modelNotes: modelNotes(aliases), aiAssist };
       }
       case 'bi.configure': return extraction.configure(params.schema, params.stage, params.value, [...this.knowledge!.benchmarks.keys()], params.domain);
       case 'bi.questions': return extraction.questionSets(text(params.schema, 64),
