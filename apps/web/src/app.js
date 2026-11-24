@@ -340,10 +340,15 @@ function toolCard(tool, previous) {
   card.dataset.status = tool.status;
   setText(card.firstElementChild, message('chat.advanced-tool-status-status-seconds-s', { status, seconds: (duration / 1000).toFixed(1) }));
   const fields = card.lastElementChild;
-  const signature = JSON.stringify([tool.name, tool.input, tool.output]);
+  const signature = JSON.stringify([tool.name, tool.input, tool.output, tool.workflow]);
   if (fields.dataset.signature === signature) return card;
   fields.dataset.signature = signature;
   fields.replaceChildren(node('p', message('chat.tool-name-name', { name: tool.name })));
+  if (tool.workflow) {
+    const open = sessionButton(message('capabilities.workflow-manage'), () => void plugins.openWorkflow(tool.workflow.id, open, tool.workflow));
+    fields.append(open);
+    card.open = true;
+  }
   for (const [label, value] of [[message('ui.input'), tool.input], [message('chat.output'), tool.output]]) {
     fields.append(node('strong', label));
     const excerpt = node('pre', value ? value.slice(0, 800) : '—');

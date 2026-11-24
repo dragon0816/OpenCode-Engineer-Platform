@@ -394,7 +394,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp) {
   });
   dialog.addEventListener('cancel', (event) => { if (busy) event.preventDefault(); });
 
-  return { hide, open, connect: () => {
+  return { hide, open, openWorkflow: tabs.openWorkflow, connect: () => {
     tabs.connect();
     void refresh().catch((error) => { if (!capabilityView.hidden) setText(status, errorText(error)); });
   } };

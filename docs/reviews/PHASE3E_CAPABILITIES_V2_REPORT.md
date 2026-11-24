@@ -14,6 +14,18 @@ Branch `phase-3e/capabilities-v2`, based on OEP `2c00fbb`.
 
 The folder picker issues a temporary OEP ID for the approved local folder. Chat can use folder references explicitly selected for that turn. Python output is limited to eight top-level files and 64 KiB total. The coding workflow supports UTF-8 Python sources only, up to ten specified writable source files, and existing top-level `tests/test_*.py` unittest files. The workflow budget permits up to three Gateway requests. The external assistants, AEP's machine-specific repository configuration, wider interpreter packages such as openpyxl, and pytest or arbitrary test commands are pending.
 
+### AEP run forms and checkpoint mapping
+
+| AEP source | OEP implementation |
+| --- | --- |
+| `CHAT_WORKFLOW_FORMS.md`, `WORKFLOW_FORMS_V2.md`, `common/workflow_forms.py` and `workflow_parameters.py` | `workflow-definition.ts` normalizes typed fields, defaults, scope and channels. `workflow-form.js` renders the same declaration in Web setup and checkpoint forms. File and folder pickers issue native, scoped reference IDs. |
+| `workflow_settings.py` and `workflow_uploads.py` | `workflow-store.ts` stores settings by workflow name. `local-references.ts` uses OEP's identity-checked picker. A separate browser and Telegram upload store remains pending. |
+| `workflow_run_form.py`, `workflow_form_tool.py` and `CHAT_WORKFLOW_PERSISTENCE_MERGE_REVIEW.md` | `http/chat.ts` projects an explicit workflow tool result into an actionable Web chat card. The card opens the shared typed form and filters prefill to validated values. The run ledger, together with the Workflow history panel, supplies execution status. |
+| `WORKFLOW_CHECKPOINTS.md`, `common/checkpoints.py`, `workflow/checkpoints.py`, `checkpoints_sqlite.py`, `engine.py` and `host_bridge.py` | `workflow-checkpoint.ts`, `workflow-store.ts`, and `workflow-service.ts` store a versioned, SHA-256-verified continuation and claim it once before a new controlled Job starts. The explicit `oep/request-input@1.0.0` step shows the typed prompt. The completed prefix is carried forward. |
+| `telegram_flow.py`, `telegram.py`, `telegram_loop.py` and `TELEGRAM_HISTORY.md` | `telegram/workflow-flow.ts` asks one required question at a time and requires a confirmation before dispatch and resume. The existing Telegram router and spool establish the owner binding and deliver replies. The active form is bound to an account, agent, binding revision and conversation. |
+
+The first checkpoint implementation supports prompts before write steps. OEP does not replay an interrupted step automatically. The originating Telegram conversation owns a Telegram checkpoint. Web picker references expire after 15 minutes or an adapter restart and must be reselected for later jobs. Scalar settings persist across restarts. Telegram uses guided text, with inline keyboards, uploads, and dynamic choices pending. AEP documents durable recovery separately from form presentation. OEP combines the typed field projection and protected continuation for explicit in-run prompts.
+
 ## Verification
 
 All app tests use isolated synthetic data roots, the Python verification environment in test processes only, and synthetic Gateway traffic. The active owner installation and data are outside the test scope.
@@ -24,15 +36,18 @@ The focused SOP integration test passed with a pasted-text equivalent, a text-la
 
 Both focused engineering tests passed. Run Python read the selected folder copy and wrote its artifact while attempts to access the original file, write outside the workspace, alter copied inputs, and connect to loopback were blocked. Coding Change repaired the first model proposal after a synthetic `unittest` failure, passed the selected and full test suite checks, and exported verified before and after hashes without editing the original source folder.
 
+The focused checkpoint test reopened the same data root and submitted the stored prompt. It verified durable settings, typed answer validation, one-time continuation and no replay of the completed model step. The fake Telegram Bot API test verified a guided pre-run form, a confirmation before execution, an in-run prompt, and resumed file output using synthetic input.
+
 ## Assertion changes
 
-- Web migration assertions now require v15 and verify that the Workflow run and approval tables are empty after migration and absent after rollback. The prior upgrade assertions about content and counts remain in place.
+- Web migration assertions now require v16 and verify that the run, approval, settings, checkpoint and Telegram form tables are empty after migration and absent after rollback. The prior upgrade assertions about content and counts remain in place.
 - Workflow catalog message references are static so the existing localization coverage detects unused or missing entries. No test conditions or timeouts were relaxed.
 - The Chromium capability test still verifies legacy import and expands its original preview. It additionally checks target validation, draft editing, preview, approval, run completion, and locale switching.
 
 ## Remaining work
 
 - The priority changed after the SOP checkpoint was committed. Next are the AEP business cards workflow and Skill, including D5 review, contact history, signature ingestion and org charts, then the NCC improvement plan with reference-based catalogue, template and photo inputs. Engineering still needs the external-source and broader test-runner paths listed above.
+- Workflow form parity for dynamic choices, real Web and Telegram uploads, Telegram inline keyboards, natural-language run intent, and per-card durable Web attempt keys.
 
 - Workflow catalog coverage for Plugin and MCP tools and AEP advanced authoring fields such as dynamic choices, regex constraints, run aliases, and retries. OEP v1 supports only static field defaults for install settings, source IDs for scoped files, and simple file checks. Unknown capabilities remain visible as import drafts and fail the execution check.
 - Controlled Python and Node Skill scripts with session workspace confinement and blocked network access.

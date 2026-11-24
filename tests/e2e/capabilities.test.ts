@@ -14,6 +14,7 @@ import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { customMcpName } from '../../apps/adapter/src/runs/custom-mcp.ts';
 import { readMcpFingerprint } from '../../apps/adapter/src/runs/mcp-trust.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
+import { TelegramApi } from '../../apps/adapter/src/telegram/poller.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
 import { goldFixture } from '../fixtures/knowledge/gold.ts';
 import { pdf, stream } from '../fixtures/knowledge/pdf.ts';
@@ -44,6 +45,156 @@ const checkedGateway = (run: typeof fetch): typeof fetch => async (target, init)
     throw error;
   }
 };
+
+test('Telegram guides the owner through a typed Workflow form and resumes the mid-run checkpoint', { timeout: 140_000 }, async () => {
+  const root = mkdtempSync(join(dataDirectory(), 'telegram-workflow-'));
+  const profile = join(root, 'profile');
+  mkdirSync(profile);
+  let update = 0;
+  let inbound = '';
+  const replies: string[] = [];
+  const provider = createServer(async (request, response) => {
+    const parts = [];
+    for await (const chunk of request) parts.push(chunk);
+    const input = JSON.parse(Buffer.concat(parts).toString());
+    const method = request.url?.split('/').at(-1);
+    const reply = (result: unknown) => response.end(JSON.stringify({ ok: true, result }));
+    if (method === 'getMe') return reply({ id: 71, is_bot: true });
+    if (method === 'getUpdates') return reply(update >= input.offset && update > 0 ? [{ update_id: update,
+      message: { chat: { type: 'private', id: 42 }, from: { id: 42 }, text: inbound } }] : []);
+    if (method === 'sendMessage') { replies.push(input.text); return reply({ message_id: replies.length }); }
+    response.writeHead(404).end();
+  });
+  await new Promise<void>(resolve => { provider.listen(0, '127.0.0.1', resolve); });
+  const address = provider.address();
+  assert.ok(address && typeof address !== 'string');
+  const runtime = await startRuntime(root, { ...common, key: randomUUID(),
+    fetch: checkedGateway(async () => assert.fail('Unexpected Gateway request')) }, profile);
+  try {
+    const app = await startAdapter(root, runtime, () => {}, true, undefined, {
+      readCredentials: () => ({ OEP_TELEGRAM_ALLOWED_USER_ID: '42', OEP_TELEGRAM_MAIN_BOT_TOKEN: '71:synthetic-fixture' }),
+      createApi: value => new TelegramApi(value, 'http://127.0.0.1:' + address.port),
+    });
+    try {
+      const id = 'synthetic/telegram-approval@1.0.0';
+      const fixed = (value: unknown) => ({ source: 'fixed', value });
+      const manifest = { metadata: { identity: id }, description: 'Confirm and record a synthetic log entry.',
+        parameters: [{ name: 'value', kind: 'text', label: 'Synthetic value', required: true }],
+        steps: [
+          { capability: targets.checkpoint, inputs: { prompt: fixed('Review before recording'),
+            fields: fixed([{ name: 'consent', kind: 'boolean', label: 'Confirm entry', required: true }]) } },
+          { capability: targets.write, when: { source: 'step', step_index: 0, path: ['consent'] },
+            inputs: { name: fixed('telegram.txt'), content: { source: 'run', path: ['value'] } } },
+        ],
+      };
+      const api = await webAPI(app.pairURL());
+      const base = '/api/capabilities/workflows/';
+      const post = async (route: string, input: Record<string, unknown> = {}) => json(await api.post(base + route, { id, ...input }));
+      await json(await api.bytes(base + 'draft', 'workflow.json', encode(JSON.stringify(manifest))));
+      const trial = await post('preview', { parameters: { value: 'WEB-CHECK' } });
+      const waitStatus = () => until(async () => {
+        const state = await post('status', { run: trial.id });
+        return state.status === 'running' ? undefined : state;
+      }, 40_000);
+      const prompt = (await waitStatus()).checkpoint.id;
+      await post('resume', { run: trial.id, prompt, parameters: { consent: true } });
+      assert.equal((await waitStatus()).status, 'succeeded');
+      await post('approve', { preview: trial.id });
+      await post('enable', { assistant: 'main', enabled: true });
+      const send = async (message: string, expected: RegExp) => {
+        const before = replies.length;
+        inbound = message;
+        update++;
+        await until(async () => replies.slice(before).some(text => expected.test(text)) || undefined, 30_000);
+      };
+      await send('/run ' + id, /Synthetic value/u);
+      await send('TELEGRAM-17', /TELEGRAM-17[\s\S]*\/run confirm/u);
+      await send('/run confirm', /Review before recording[\s\S]*Confirm entry/u);
+      await send('yes', /\/run confirm/u);
+      await send('/run confirm', /工作流程已完成|Workflow completed/u);
+      const { history } = await post('inspect');
+      const completed = history.find((run: { mode: string; status: string }) => run.mode === 'run' && run.status === 'succeeded');
+      assert.ok(completed);
+      assert.equal(readFileSync(join(root, 'workflow-output', completed.id, 'telegram.txt'), 'utf8'), 'TELEGRAM-17');
+    } finally { await app.close(); }
+  } finally {
+    await runtime.stop();
+    await new Promise<void>(resolve => { provider.close(() => resolve()); });
+  }
+});
+
+test('persists Workflow settings and a typed checkpoint across adapter restart and resumes exactly once', { timeout: 135_000 }, async () => {
+  const root = mkdtempSync(join(dataDirectory(), 'workflow-checkpoint-'));
+  const profile = join(root, 'profile');
+  mkdirSync(profile);
+  const id = 'synthetic/review-checkpoint@1.0.0';
+  const fixed = (value: unknown) => ({ source: 'fixed', value });
+  const draft = { metadata: { identity: id }, description: 'Review a synthetic measurement before recording it.',
+    parameters: [{ name: 'site', kind: 'text', scope: 'static', required: true, label: 'Site' },
+      { name: 'sample', kind: 'integer', default: 17, minimum: 1, label: 'Sample' }],
+    steps: [
+      { capability: targets.model, inputs: { prompt: fixed('Review the synthetic value.'), input: { source: 'run' } } },
+      { capability: targets.checkpoint, inputs: { prompt: fixed('Review the measurement'),
+        fields: fixed([{ name: 'ok', label: 'Record measurement', kind: 'boolean', required: true }]) } },
+      { capability: targets.write, when: { source: 'step', step_index: 1, path: ['ok'] },
+        inputs: { name: fixed('record.txt'), content: { source: 'step', step_index: 0, path: ['text'] } } },
+    ],
+  };
+  let calls = 0;
+  const runtime = await startRuntime(root, { ...common, key: randomUUID(), fetch: checkedGateway(async (_url, init) => {
+    const { messages } = JSON.parse(String(init?.body)) as WireRequest;
+    assert.deepEqual(JSON.parse(String(messages.at(-1)?.content)), { site: 'Synthetic site', sample: 17 });
+    calls++;
+    return Response.json({ choices: [{ message: { content: 'Record sample 17' }, finish_reason: 'stop' }] });
+  }) }, profile);
+  let app: Awaited<ReturnType<typeof startAdapter>> | undefined;
+  try {
+    app = await startAdapter(root, runtime, () => {});
+    const base = '/api/capabilities/workflows/';
+    let api = await webAPI(app.pairURL());
+    const post = async (route: string, body: Record<string, unknown> = {}, status = 200) => json(await api.post(base + route, { id, ...body }), status);
+    const wait = (run: string) => until(async () => {
+      const state = await post('status', { run });
+      return state.status === 'running' ? undefined : state;
+    }, 45_000);
+    await json(await api.bytes(base + 'draft', 'workflow.json', encode(JSON.stringify(draft))));
+    assert.deepEqual((await post('inspect')).missingSettings, ['site']);
+    assert.equal((await post('preview', {}, 422)).errorDetail.code, 'workflow-parameters-invalid');
+    await post('settings', { values: { site: 'Synthetic site' } });
+    assert.equal((await post('preview', { parameters: { site: 'unauthorized' } }, 422)).errorDetail.code, 'workflow-parameters-invalid');
+    const trial = await post('preview');
+    const pending = await wait(trial.id);
+    assert.equal(pending.status, 'awaiting-input');
+    assert.equal(pending.checkpoint.fields[0].kind, 'boolean');
+    await app.close();
+    app = undefined;
+    app = await startAdapter(root, runtime, () => {});
+    api = await webAPI(app.pairURL());
+    assert.equal((await post('status', { run: trial.id })).checkpoint.id, pending.checkpoint.id);
+    assert.deepEqual((await post('inspect')).settings, { site: 'Synthetic site' });
+    assert.equal((await post('resume', { run: trial.id, prompt: pending.checkpoint.id, parameters: { ok: 'yes' } }, 422)).errorDetail.code,
+      'workflow-parameters-invalid');
+    await post('resume', { run: trial.id, prompt: pending.checkpoint.id, parameters: { ok: true } });
+    const previewed = await wait(trial.id);
+    assert.equal(previewed.status, 'succeeded', JSON.stringify(previewed));
+    assert.equal(previewed.log.at(-1).state, 'planned');
+    assert.equal((await post('resume', { run: trial.id, prompt: pending.checkpoint.id, parameters: { ok: true } }, 409)).errorDetail.code,
+      'workflow-checkpoint-stale');
+    assert.equal(calls, 1);
+    await post('approve', { preview: trial.id });
+    const started = await post('run');
+    const live = await wait(started.id);
+    assert.equal(live.status, 'awaiting-input');
+    await post('resume', { run: started.id, prompt: live.checkpoint.id, parameters: { ok: true } });
+    const finished = await wait(started.id);
+    assert.equal(finished.status, 'succeeded', JSON.stringify(finished));
+    assert.equal(readFileSync(join(root, 'workflow-output', started.id, 'record.txt'), 'utf8'), 'Record sample 17');
+    assert.equal(calls, 2);
+  } finally {
+    await app?.close();
+    await runtime.stop();
+  }
+});
 
 test('imports AEP Run Python and confines execution to copied inputs and disposable output', { timeout: 140_000 }, async t => {
   const root = mkdtempSync(join(dataDirectory(), 'engineering-python-'));
@@ -267,6 +418,13 @@ test('checks and approves a Workflow after safe preview, runs it in chat and enf
     }
     assert.equal(tools?.some(({ function: fn }) => fn?.name === workflowTool) ?? false, toolEnabled);
     if (!toolEnabled) return completion(model, [{ role: 'assistant', content: 'No Workflow tool' }], 'stop');
+    if (JSON.stringify(messages).includes('SYNTHETIC-FORM-OFFER')) {
+      if (messages.at(-1)?.role !== 'tool') {
+        return completion(model, toolCall(0, 'workflow-form-offer', workflowTool, { id, parameters: { summarize: false } }), 'tool_calls');
+      }
+      assert.match(JSON.stringify(messages.at(-1)?.content), /workflow_form/);
+      return completion(model, [{ role: 'assistant', content: 'Open the Workflow form' }], 'stop');
+    }
     if (messages.at(-1)?.role !== 'tool') {
       assert.match(JSON.stringify(messages), /synthetic\/record@1\.0\.0/);
       return completion(model, toolCall(0, 'workflow-call', workflowTool, { id, parameters: { value: 'ALDER-17', summarize: true } }), 'tool_calls');
@@ -319,6 +477,12 @@ test('checks and approves a Workflow after safe preview, runs it in chat and enf
       toolEnabled = true;
       await turn(api, await session(api), 'Run the synthetic record workflow.', 'Workflow verified in chat');
       assert.equal(modelSteps, 2);
+      const offer = await session(api);
+      await turn(api, offer, 'SYNTHETIC-FORM-OFFER', 'Open the Workflow form');
+      const transcript = await json(await api.get(offer + '/state'));
+      const card = transcript.messages.flatMap((message: { tools?: { workflow?: unknown }[] }) => message.tools ?? [])
+        .find((tool: { workflow?: unknown }) => tool.workflow);
+      assert.deepEqual(card?.workflow, { id, assistant: 'main', prefill: { summarize: false } });
       const history = (await post('inspect')).history;
       assert.ok(history.some(({ origin, status }: { origin: string; status: string }) => origin === 'chat' && status === 'succeeded'));
       await post('enable', { assistant: 'main', enabled: false });

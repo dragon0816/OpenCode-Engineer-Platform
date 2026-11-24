@@ -109,7 +109,7 @@ export function dispatchTelegram(dispatcher: Dispatcher, inbox: TelegramInbox, c
     const status = bot === 'bi' && /^\/status(?:\s|$)/.test(text.trim());
     const supplement = bot === 'bi' && /^\/supplement(?:\s|$)/.test(text.trim());
     const sourceId = bot === 'bi' && !status ? supplement ? Number(text.trim().match(/^\/supplement\s+(\d+)\s+/)?.[1]) : id : undefined;
-    const run = bot === 'main' && !ask && text.trim()
+    const run = bot === 'main' && !ask && text.trim() && !router.workflows?.wants(destination, text)
       ? { store: 'channel' as const, id: turnId(destination.accountId, id) } : undefined;
     const item = dispatcher.enqueue({
       agentId: destination.agentId, source: 'direct', sourceKey: JSON.stringify(['telegram', destination.accountId, id]),

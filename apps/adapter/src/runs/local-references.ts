@@ -150,17 +150,17 @@ export class LocalReferences {
     return records;
   }
 
-  async workflowFolder(locale: 'en' | 'zh-TW', signal: AbortSignal) {
+  async workflowSource(kind: PickerKind, locale: 'en' | 'zh-TW', signal: AbortSignal) {
     if (this.picking) throw failure('reference-picker-busy', 409);
     this.picking = true;
     try {
-      const [selected] = await this.picker('folder', locale, signal);
+      const [selected] = await this.picker(kind, locale, signal);
       if (!selected) return;
       const path = absolutePath(selected);
-      const inspected = await this.inspect(path, true, signal);
+      const inspected = await this.inspect(path, kind === 'folder', signal);
       signal.throwIfAborted();
       return { id: randomUUID(), revision: randomUUID(), path, name: basename(path), ...inspected,
-        mime: 'inode/directory', hash: identityHash(inspected.identity),
+        mime: inspected.directory ? 'inode/directory' : referenceType(path), hash: identityHash(inspected.identity),
         classification: 'unclassified', createdAt: Date.now() } satisfies LocalReference;
     } finally { this.picking = false; }
   }

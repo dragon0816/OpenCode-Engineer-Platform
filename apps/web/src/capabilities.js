@@ -1,5 +1,6 @@
 import { errorText, request } from './api.js';
 import { getLocale, message, setText, t } from './i18n.js';
+import { renderWorkflowFields } from './workflow-form.js';
 
 const find = (id) => document.getElementById(id);
 const endpoint = '/api/capabilities/';
@@ -103,8 +104,8 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
     }), message('capabilities.workflow-empty'));
   }
 
-  async function manageWorkflow(id, opener) {
-    const { body, signal } = openPanel('workflow-' + id, id, opener);
+  async function manageWorkflow(id, opener, offer) {
+    const { body, signal } = openPanel('workflow-' + id + (offer ? '-chat-' + offer.assistant : ''), id, opener);
     if (body.classList.contains('workflow-preview')) return;
     body.classList.add('workflow-preview');
     const send = (operation, data = {}) => request(`${endpoint}workflows/${operation}`, { data: { id, ...data }, signal });
@@ -112,9 +113,13 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
     status.setAttribute('role', 'status');
     const definition = element('textarea');
     definition.rows = 12;
-    const input = element('textarea');
-    input.rows = 4;
-    input.value = '{}';
+    const definitionLabel = labeledDefinition();
+    const input = element('fieldset', undefined, 'workflow-fields');
+    const settings = element('fieldset', undefined, 'workflow-fields');
+    const checkpoint = element('fieldset', undefined, 'workflow-fields');
+    checkpoint.hidden = true;
+    let readParameters = () => offer?.prefill ?? {};
+    let readSettings = () => ({});
     const chooser = element('select');
     const enabled = element('input');
     enabled.type = 'checkbox';
@@ -139,6 +144,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
       draft: message('capabilities.workflow-state-draft'),
       approved: message('capabilities.workflow-state-approved'),
       running: message('capabilities.workflow-state-running'),
+      'awaiting-input': message('capabilities.workflow-state-awaiting-input'),
       succeeded: message('capabilities.workflow-state-succeeded'),
       planned: message('capabilities.workflow-state-planned'),
       skipped: message('capabilities.workflow-state-skipped'),
@@ -160,9 +166,14 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
       approve.hidden = state?.approved === true;
       run.hidden = state?.approved !== true;
       permission.hidden = state?.approved !== true;
-      cancel.hidden = !activeRun || activeRun.status !== 'running';
+      cancel.hidden = !activeRun || !['running', 'awaiting-input'].includes(activeRun.status);
       approve.disabled = !preview || taskBusy || Boolean(watcher);
-      for (const control of [save, check, dryRun, run, enabled]) control.disabled = !state || taskBusy || Boolean(watcher);
+      for (const control of [save, check, dryRun, run, enabled, saveSettings]) control.disabled = !state || taskBusy || Boolean(watcher);
+      if (state?.missingSettings?.length) dryRun.disabled = run.disabled = true;
+      if (offer) {
+        for (const element of [definitionLabel, save, check, dryRun, approve, permission, settings, catalog]) element.hidden = true;
+        chooser.disabled = true;
+      }
     };
     const work = async fn => {
       if (taskBusy || signal.aborted) return;
@@ -190,14 +201,11 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
       return true;
     };
     const tryRun = (operation) => work(async () => {
-      let parameters;
-      try {
-        parameters = JSON.parse(input.value);
-        if (!parameters || typeof parameters !== 'object' || Array.isArray(parameters)) throw new Error();
-      } catch { setText(status, message('capabilities.workflow-input-invalid')); return; }
       if (!await putDefinition()) return;
+      const parameters = readParameters(true);
+      if (!parameters) return;
       if (operation === 'run' && !window.confirm(t('capabilities.workflow-run-confirm', { id }))) return;
-      const job = await send(operation, { assistant: chooser.value, parameters });
+      const job = await send(operation, { assistant: chooser.value, parameters, ...(offer && { fromChat: true }) });
       preview = undefined;
       showRun(job.id);
     });
@@ -211,19 +219,19 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
     }));
     const dryRun = action(message('capabilities.workflow-preview'), () => void tryRun('preview'));
     const run = action(message('capabilities.workflow-run'), () => void tryRun('run'));
-    const selectWorkspace = action(message('capabilities.workflow-select-workspace'), () => void work(async () => {
-      const selected = await send('workspace', { locale: getLocale() });
+    const chooseWorkspace = (put, kind) => void work(async () => {
+      const selected = await send('workspace', { kind, locale: getLocale() });
       if (!selected) return;
-      let values;
-      try {
-        values = JSON.parse(input.value);
-        if (!values || typeof values !== 'object' || Array.isArray(values)) throw new Error();
-      } catch { setText(status, message('capabilities.workflow-input-invalid')); return; }
-      const parameter = id.startsWith('engineering/coding-change@') ? 'repository' : 'workspace';
-      input.value = JSON.stringify({ ...values, [parameter]: selected.id }, null, 2);
+      put(selected.id);
       setText(status, message('capabilities.workflow-workspace-selected', { name: selected.name }));
+    });
+    const saveSettings = action(message('capabilities.workflow-save-settings'), () => void work(async () => {
+      const values = readSettings();
+      await send('settings', { values });
+      await refresh();
+      setText(status, message('capabilities.saved'));
     }));
-    selectWorkspace.hidden = !/^engineering\/(?:run-python|coding-change)@/.test(id);
+    saveSettings.dataset.workflowAction = 'settings';
     const approve = action(message('capabilities.workflow-approve'), () => void work(async () => {
       if (!preview || !window.confirm(t('capabilities.workflow-approve-confirm', { id }))) return;
       const previewID = preview;
@@ -233,6 +241,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
     }));
     const cancel = action(message('capabilities.workflow-cancel'), () => void work(async () => {
       await send('cancel', { run: activeRun.id });
+      showRun(activeRun.id);
     }));
     const permission = labeled(message('capabilities.workflow-enable-chat'), enabled);
     const controls = element('div', undefined, 'plugin-actions');
@@ -243,10 +252,16 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
     installed.dataset.workflowState = '';
     result.dataset.workflowResult = '';
     controls.append(save, check, dryRun, approve, run);
-    body.replaceChildren(installed, labeled(message('capabilities.workflow-definition'), definition), catalog,
-      labeled(message('capabilities.workflow-input'), input), selectWorkspace, labeled(message('capabilities.workflow-assistant'), chooser),
+    body.replaceChildren(installed, definitionLabel, catalog,
+      settings, input, labeled(message('capabilities.workflow-assistant'), chooser),
       permission, controls, status, element('h3', message('capabilities.workflow-history')), history,
-      element('h3', message('capabilities.workflow-log')), result, cancel, log, outputLabel, output, files);
+      element('h3', message('capabilities.workflow-log')), result, checkpoint, cancel, log, outputLabel, output, files);
+
+    function labeledDefinition() {
+      const label = element('label');
+      label.append(element('span', message('capabilities.workflow-definition')), definition);
+      return label;
+    }
 
     function refreshPermission() {
       enabled.checked = Boolean(state?.assistants.find(item => item.id === chooser.value)?.enabled);
@@ -266,12 +281,18 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
       state = await send('inspect');
       definition.readOnly = state.approved;
       definition.value = JSON.stringify(state.definition, null, 2);
-      const inputs = Object.fromEntries((state.definition.parameters ?? [])
-        .filter(field => field.scope !== 'static' && field.default !== undefined && field.default !== null)
-        .map(field => [field.name, field.default]));
-      if (input.value === '{}') input.value = JSON.stringify(inputs, null, 2);
+      const fields = state.fields ?? [];
+      const runtimeFields = fields.filter(field => field.scope === 'runtime' && field.channels.includes('web'));
+      const staticFields = fields.filter(field => field.scope === 'static');
+      readParameters = renderWorkflowFields(input, runtimeFields, readParameters(), chooseWorkspace);
+      input.prepend(element('legend', message('capabilities.workflow-input')));
+      input.hidden = runtimeFields.length === 0;
+      readSettings = renderWorkflowFields(settings, staticFields, state.settings, chooseWorkspace);
+      settings.prepend(element('legend', message('capabilities.workflow-settings')));
+      settings.append(saveSettings);
+      settings.hidden = staticFields.length === 0;
       setText(installed, state.approved ? stateLabels.approved : stateLabels.draft);
-      const previous = chooser.value || 'main';
+      const previous = offer?.assistant ?? (chooser.value || 'main');
       chooser.replaceChildren(...state.assistants.map(item => {
         const option = element('option', item.name);
         option.setAttribute('data-ui-content', '');
@@ -316,6 +337,22 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
           const job = await send('status', { run: runID });
           if (signal.aborted || watcher !== token) return;
           activeRun = job;
+          checkpoint.hidden = job.status !== 'awaiting-input';
+          if (job.checkpoint) {
+            const { fields, title, id: prompt } = job.checkpoint;
+            const readAnswer = renderWorkflowFields(checkpoint, fields, {}, chooseWorkspace);
+            const headline = element('legend', title);
+            headline.setAttribute('data-ui-content', '');
+            const resume = action(message('capabilities.workflow-resume'), () => void work(async () => {
+              const parameters = readAnswer(true);
+              if (!parameters) return;
+              await send('resume', { run: job.id, prompt, parameters, ...(offer && { fromChat: true }) });
+              showRun(job.id);
+            }));
+            resume.dataset.workflowAction = 'resume';
+            checkpoint.prepend(headline);
+            checkpoint.append(resume);
+          }
           result.dataset.workflowResult = job.status;
           setText(result, stateLabels[job.status]);
           if (job.error) result.append(document.createTextNode(' · '), element('span', message('server.' + job.error)));
@@ -503,6 +540,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
 
   return {
     open: (section = 'plugins') => select(find('capability-' + section)),
+    openWorkflow: manageWorkflow,
     plugins: () => select(tabs[0]),
     connect() {
       connected = true;

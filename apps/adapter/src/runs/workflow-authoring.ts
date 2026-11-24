@@ -77,7 +77,8 @@ export class WorkflowAuthoring {
     } catch { throw new HttpError(422, 'workflow-sop-read'); }
     const source = segments.map(({ locator, text }) => ({ locator, text }));
     if (!boundedWorkflowValue(source, textLimit)) throw new HttpError(413, 'workflow-sop-too-long');
-    const catalog = workflowCatalog.filter(({ target }) => target !== targets.python && target !== targets.coding);
+    const catalog = workflowCatalog.filter(({ target }) => target !== targets.python && target !== targets.coding &&
+      target !== targets.checkpoint);
     const response = await knowledge.propose(prompt, { source, catalog }, signal, this.runtime.alias, undefined, 4096);
     if (signal.aborted || !('content' in response) || !boundedWorkflowValue(response.content, textLimit)) {
       throw new HttpError(502, 'workflow-model-failed');

@@ -82,17 +82,38 @@ export async function verifyCapabilityWorkbench(page: Awaited<ReturnType<typeof 
   await page.evaluate(`{
     const field = document.querySelector('.workflow-preview textarea');
     const workflow = JSON.parse(field.value);
-    workflow.steps = [{ capability: 'oep/value@1.0.0', inputs: { value: { source: 'fixed', value: 'BROWSER-17' } } }];
+    workflow.parameters = [
+      { name: 'amount', label: 'Quantity', kind: 'integer', required: true, default: 17 },
+      { name: 'unit', label: 'Unit', kind: 'select', default: 'mm', choices: [{ value: 'mm', label: 'mm' }] },
+    ];
+    workflow.steps = [
+      { capability: 'oep/value@1.0.0', inputs: { value: { source: 'run', path: ['amount'] } } },
+      { capability: 'oep/request-input@1.0.0', inputs: {
+        prompt: { source: 'fixed', value: 'Record sample' },
+        fields: { source: 'fixed', value: [{ name: 'result', label: 'Result', kind: 'text', required: true }] }
+      } },
+    ];
     field.value = JSON.stringify(workflow);
     field.dispatchEvent(new Event('input', { bubbles: true }));
   }`);
+  await click('[data-workflow-action=check]');
+  await page.ready("document.querySelector('[data-workflow-field=amount]')?.value === '17'");
+  assert.equal(await page.evaluate("document.querySelector('[data-workflow-field=amount]').type"), 'number');
+  assert.equal(await page.evaluate("document.querySelector('[data-workflow-field=unit]').value"), 'mm');
+  const resume = async () => {
+    await page.ready("document.querySelector('[data-workflow-result=awaiting-input]') && document.querySelector('[data-workflow-action=resume]')", 40_000);
+    await page.evaluate("document.querySelector('[data-workflow-field=result]').value = 'BROWSER-17'");
+    await click('[data-workflow-action=resume]');
+  };
   await click('[data-workflow-action=preview]');
+  await resume();
   await page.ready("document.querySelector('[data-workflow-result=succeeded]') && !document.querySelector('[data-workflow-action=approve]').disabled", 40_000);
   assert.match(await page.evaluate<string>("document.querySelector('.workflow-preview pre').textContent"), /BROWSER-17/u);
   await page.evaluate("window.syntheticWorkflowConfirm = window.confirm; window.confirm = () => true");
   await click('[data-workflow-action=approve]');
   await page.ready("!document.querySelector('[data-workflow-action=run]').hidden");
   await click('[data-workflow-action=run]');
+  await resume();
   await page.ready("document.querySelector('.workflow-preview ol').textContent.includes('正式執行') && document.querySelector('[data-workflow-result=succeeded]')", 40_000);
   await page.evaluate("window.confirm = window.syntheticWorkflowConfirm; delete window.syntheticWorkflowConfirm");
   await click('#panel-tabs [aria-selected=true] + .close-tab');

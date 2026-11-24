@@ -30,6 +30,8 @@ const messages = {
   'workflow-sop-too-long': "擷取的 SOP 太長。請選擇較短的作業程序。",
   'workflow-sop-draft-invalid': "模型閘道未傳回可編輯的工作流程草稿。",
   'workflow-gateway-required': "工程工作流程須選擇使用 Gateway 的助理。",
+  'workflow-checkpoint-channel': "此工作流程需要在能力頁填寫執行中的表單。",
+  'workflow-checkpoint-stale': "此工作流程的等待表單已變更或失效。",
   'knowledge-import-unavailable': "目前無法匯入已發布知識庫。",
   'knowledge-import-changed': "此發布版本已變更或由其他流程管理。請重新整理清單。",
   'knowledge-package-invalid': "請選擇有效的已發布知識庫 JSON 或 gzip 套件。",

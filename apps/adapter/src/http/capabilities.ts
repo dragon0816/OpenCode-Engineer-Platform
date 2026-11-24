@@ -104,10 +104,19 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
         }
         const input = await body();
         const { id, run, preview, assistant = 'main', enabled, parameters = {}, budget } = input;
-        if (action === 'workspace') return workflows.chooseWorkspace(input.locale, signal);
+        if (action === 'workspace') return workflows.chooseSource(input.kind ?? 'folder', input.locale, signal);
         if (action === 'status') return workflows.run(run);
         if (action === 'cancel') return workflows.cancel(run);
+        if (action === 'resume') {
+          const source = input.fromChat === true ? workflows.run(run).workflow_id : undefined;
+          const job = workflows.resume(run, input.prompt, parameters, (assistant, gateway) =>
+            store.agents().some(({ id, state }) => id === assistant && state === 'active') &&
+            (store.agentModelSource(assistant) === 'gateway') === gateway &&
+            (!source || store.workflowStore().grants(assistant).includes(source)));
+          return { id: job.id };
+        }
         if (action === 'approve') return workflows.approve(id, preview);
+        if (action === 'settings') { workflows.saveSettings(id, input.values); return { saved: true }; }
         const workflow = workflows.get(id);
         if (action === 'check') return workflows.check(workflow);
         const grants = store.workflowStore();
@@ -122,11 +131,13 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
           return { enabled };
         }
         if (action === 'preview' || action === 'run') {
+          if (input.fromChat === true && (!agent.enabled || action !== 'run')) throw new HttpError(404, 'workflow-unavailable');
           const source = store.agentModelSource(agent.id);
           const job = workflows.start(workflow, action, parameters, budget, { assistant: agent.id, model: agent.defaultModel ?? defaultModel(),
             gateway: source === 'gateway',
             current: () => store.agents().some(({ id, state }) => id === agent.id && state === 'active') &&
-              store.agentModelSource(agent.id) === source }, 'owner');
+              store.agentModelSource(agent.id) === source &&
+              (input.fromChat !== true || store.workflowStore().grants(agent.id).includes(workflow.id)) }, 'owner');
           return { id: job.id };
         }
         throw missing();

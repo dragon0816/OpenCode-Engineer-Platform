@@ -3,7 +3,8 @@
 from oep_plugin import call
 
 
-def run(step_count):
-    for index in range(step_count):
-        call("workflow.step", index=index)
-    return {"steps": step_count}
+def run(plan):
+    for index in range(plan["from"], plan["count"]):
+        if call("workflow.step", index=index) == "awaiting-input":
+            return {"next": index}
+    return {"next": plan["count"]}

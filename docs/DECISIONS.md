@@ -465,3 +465,4 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 - 工作程序在既有 AppContainer 與 Windows Job 內逐步要求宿主 broker 派送。首版目錄涵蓋固定值、當次授權檔案、工作資料夾輸出、已授權 Skill 指示與公司 Gateway 模型。試跑在記憶體內驗證檔案變更並產生預覽收據。執行日誌保存效果與步驟狀態，服務重啟時終止未完成的紀錄。預算限制步數、模型請求、資料量與時間。
 - SOP 轉換沿用 BI 文件讀取器、PDF 與 OCR。擁有者確認後，擷取文字及需要辨識的圖片可送到設定的 Gateway。產生的草稿帶有來源檔名、類型及雜湊，仍須檢查、試跑及核准。
 - 依擁有者 11 月 24 日優先順序，先移植 AEP 工程工作流程。Run Python 與 Coding Change 使用相同的 Windows AppContainer，選定資料夾複製到唯讀 `input/`。只有隔離環境的 `output/` 可寫。Coding Change 目前使用 Gateway 及 Python `unittest`，僅允許指定來源檔，並輸出可核對基準雜湊的變更檔供擁有者審查。
+- 工作流程參數以 AEP 的宣告產生 Web 與 Telegram 表單。安裝設定依名稱保存，執行值獨立驗證。工作流程可在寫入前停在檢查點。已驗證的續行資料保留於 SQLite，重啟後由擁有者回覆才續行。Telegram 的等待紀錄跟隨帳號、助理、綁定版本及會話。

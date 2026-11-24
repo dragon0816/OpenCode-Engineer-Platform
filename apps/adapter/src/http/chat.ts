@@ -18,7 +18,7 @@ import type { SessionOrigin } from '../opencode/permissions.ts';
 import { projectSkills, skillResourceArgs } from '../runs/capability-library.ts';
 import { legacyWorkspace } from '../runs/agent-ledger.ts';
 import { ModelSeat } from '../opencode/model-seat.ts';
-import { nonceMarker, stripTransportText, transportField } from '../opencode/tool-transport.ts';
+import { nonceMarker, objectRecord, stripTransportText, transportField } from '../opencode/tool-transport.ts';
 import { AttachmentService, publicAttachment } from '../runs/attachments.ts';
 import { LocalReferences, referenceReadArgs } from '../runs/local-references.ts';
 import type { LocalReference } from '../runs/reference-ledger.ts';
@@ -45,6 +45,7 @@ import { externalTurnSnapshot } from '../runs/external-turn.ts';
 import { externalError } from './external-helpers.ts';
 import type { WorkflowService } from '../runs/workflow-service.ts';
 import { workflowPythonFiles } from '../runs/workflow-python.ts';
+import { parameterMatches, workflowFields, workflowId } from '../runs/workflow-definition.ts';
 
 export type Turn = { id: string; text: string; attachments: string[]; workbook: boolean; replyTo?: string; externalConfirmation?: string };
 type DelegatedTurn = {
@@ -59,7 +60,21 @@ const active = new Set<RunState>(['accepted', 'running', 'awaiting_permission', 
 type ToolCard = {
   id: string; name: string; status: 'running' | 'done' | 'failed' | 'cancelled'; startedAt: number; finishedAt?: number;
   input: string; output: string;
+  workflow?: { id: string; assistant: string; prefill: Record<string, unknown> };
 };
+
+function workflowOffer(content: string[], input: unknown): ToolCard['workflow'] {
+  for (const text of content) {
+    try {
+      const result = objectRecord(JSON.parse(text));
+      const prefill = objectRecord(result?.prefill);
+      if (result?.kind === 'workflow_form' && workflowId(result.id) && result.id === objectRecord(input)?.id &&
+          typeof result.assistant === 'string' && /^[a-z\d_-]{1,80}$/.test(result.assistant) && prefill) {
+        return { id: result.id, assistant: result.assistant, prefill };
+      }
+    } catch { /* A tool result can be plain text. */ }
+  }
+}
 
 function toolText(value: unknown, redact: (text: string) => string): string {
   if (value == null) return '';
@@ -346,11 +361,12 @@ export class ChatService {
           const unfinished = state.status === 'streaming' || state.status === 'running';
           const status = state.status === 'completed' ? 'done' : turn?.state === 'cancelled' && (unfinished || !part.time.completed)
             ? 'cancelled' : unfinished ? 'running' : 'failed';
+          const content = 'content' in state && state.content ? state.content.flatMap(entry => entry.type === 'text' ? [entry.text] : []) : [];
           return [{ id: part.id, name: toolText(part.name, this.runtime.redact), status,
             startedAt: part.time.created, finishedAt: part.time.completed ?? (status === 'cancelled' ? turn?.finishedAt : undefined),
             input: toolText(state.input, this.runtime.redact),
-            output: toolText('content' in state && state.content ? state.content.flatMap((entry) => entry.type === 'text' ? [entry.text] : []) :
-              'error' in state ? state.error : undefined, this.runtime.redact) }];
+            output: toolText(content.length ? content : 'error' in state ? state.error : undefined, this.runtime.redact),
+            ...(part.name === workflowTool && status === 'done' && { workflow: workflowOffer(content, state.input) }) }];
         });
         return text.trim() || tools.length ? [{ id: message.id, role: 'assistant', runId: turn?.id,
           text: stripTransportText(this.runtime.redact(text)), createdAt: message.time?.created, tools }] : [];
@@ -789,7 +805,7 @@ export class ChatService {
           try {
             const workflow = this.workflows.get(id);
             const job = this.workflows.start(workflow, 'run', args.parameters, undefined, {
-              assistant: scope.agentID, model: scope.model, signal: toolSignal,
+              assistant: scope.agentID, model: scope.model, signal: toolSignal, inTurn: true,
               current: () => checkScope() && Boolean(liveScope()?.workflows.includes(id)),
               beforeStep: () => { addTools(1); toolSignal.throwIfAborted(); delegation?.beforeTool(); },
               beforeModel: delegation?.beforeRequest,
@@ -803,6 +819,16 @@ export class ChatService {
             const { status, outputs, error } = await job.done;
             return { run: job.id, status, outputs, error, ...(status !== 'succeeded' && { isError: true }) };
           } catch (error) {
+            if (error instanceof HttpError && ['workflow-checkpoint-channel', 'workflow-parameters-invalid'].includes(error.detail.code)) {
+              const draft = this.workflows.get(id);
+              const parameters = objectRecord(args.parameters) ?? {};
+              const prefill = Object.fromEntries(workflowFields(draft).filter(field =>
+                field.scope === 'runtime' && field.channels.includes('web') && field.channels.includes('agent') &&
+                Object.hasOwn(parameters, field.name) && parameterMatches(field, parameters[field.name]) &&
+                this.runtime.redact(JSON.stringify(parameters[field.name])) === JSON.stringify(parameters[field.name]))
+                .map(field => [field.name, parameters[field.name]]));
+              return { kind: 'workflow_form', id, assistant: scope.agentID, prefill };
+            }
             return { isError: true, error: error instanceof HttpError ? error.detail.code : 'workflow-run-failed' };
           }
         }

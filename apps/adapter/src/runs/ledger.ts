@@ -19,7 +19,8 @@ export const telegramChatLedgerVersion = 3;
 export const modelNotesVersion = 13;
 export const capabilitiesVersion = 14;
 export const workflowRunsVersion = 15;
-export const webLedgerVersion = workflowRunsVersion;
+export const workflowFormsVersion = 16;
+export const webLedgerVersion = workflowFormsVersion;
 type WebMigration = { version: number; migrate: (db: DatabaseSync, version: number) => void; verify: (db: DatabaseSync) => void };
 
 export class Ledger {

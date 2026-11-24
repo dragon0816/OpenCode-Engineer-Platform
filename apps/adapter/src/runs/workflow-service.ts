@@ -9,8 +9,9 @@ import { runPythonJob } from '../plugins/python.ts';
 import { ControlledFiles, fileWriteLimit, readFileResult, validOutputName } from './controlled-files.ts';
 import type { WebStore } from './web-store.ts';
 import { checkDirectory, openWorkspaceFile, scopedPath } from './workspace.ts';
-import { bindWorkflowParameters, boundedWorkflowValue, checkWorkflow, plannedWrite, selectWorkflowValue, targets,
-  validateWorkflowCall, workflowDigest, workflowId, workflowValueLimit, type Workflow } from './workflow-definition.ts';
+import { bindWorkflowParameters, boundedWorkflowValue, checkpointForm, checkWorkflow, plannedWrite, selectWorkflowValue, targets,
+  validateWorkflowCall, validateWorkflowSettings, workflowDigest, workflowFields, workflowId,
+  workflowValueLimit, type Workflow } from './workflow-definition.ts';
 import type { WorkflowLog, WorkflowRun } from './workflow-store.ts';
 import { runWorkflowPython, workflowPythonFiles } from './workflow-python.ts';
 import { stageCodingChange, type CodingRequest } from './workflow-coding.ts';
@@ -18,12 +19,14 @@ import { LocalReferences } from './local-references.ts';
 import type { ReferencePicker } from './reference-picker.ts';
 import type { LocalReference } from './reference-ledger.ts';
 import { uuid } from './attachments.ts';
+import type { WorkflowContinuation } from './workflow-checkpoint.ts';
+import { objectRecord } from '../opencode/tool-transport.ts';
 
 type Args = Record<string, unknown>;
 type Context = { assistant: string; model: string; signal?: AbortSignal; current?: () => boolean;
   beforeModel?: () => void; beforeStep?: () => void; read?: (args: Args, signal: AbortSignal) => Promise<unknown> | unknown;
   write?: (name: string, content: string) => ReturnType<ControlledFiles['write']>;
-  workspace?: (id: string) => ReadonlyMap<string, Uint8Array>; gateway?: boolean };
+  workspace?: (id: string) => ReadonlyMap<string, Uint8Array>; gateway?: boolean; channel?: string; inTurn?: boolean };
 const standard = { timeoutMs: 90_000, steps: 32, models: 3, bytes: workflowValueLimit };
 const limitKeys = Object.keys(standard) as (keyof typeof standard)[];
 const unavailable = () => new HttpError(404, 'workflow-unavailable');
@@ -68,19 +71,29 @@ export class WorkflowService {
     this.store.recover();
   }
 
-  async chooseWorkspace(locale: unknown, signal: AbortSignal) {
-    if (!this.references || locale !== 'en' && locale !== 'zh-TW') throw unavailable();
-    const folder = await this.references.workflowFolder(locale, signal);
-    if (!folder) return null;
+  async chooseSource(kind: unknown, locale: unknown, signal: AbortSignal) {
+    if (!this.references || locale !== 'en' && locale !== 'zh-TW' || kind !== 'file' && kind !== 'folder') throw unavailable();
+    const source = await this.references.workflowSource(kind, locale, signal);
+    if (!source) return null;
     if (this.folders.size >= 16) this.folders.delete(this.folders.keys().next().value!);
-    this.folders.set(folder.id, folder);
-    return { id: folder.id, name: folder.name };
+    this.folders.set(source.id, source);
+    return { id: source.id, name: source.name };
   }
 
   private workspace(id: string) {
     const grant = this.folders.get(id);
     if (!this.references || !grant || Date.now() - grant.createdAt > 15 * 60_000) throw unavailable();
     return workflowPythonFiles(this.references, grant);
+  }
+
+  private readSource(args: Args) {
+    if (!this.references || typeof args.reference !== 'string' || Object.keys(args).length !== 1) throw unavailable();
+    const file = this.folders.get(args.reference);
+    if (!file || file.directory || Date.now() - file.createdAt > 15 * 60_000) throw unavailable();
+    const result = this.references.externalSelection(file, fileWriteLimit, fileWriteLimit, 1);
+    if (!('files' in result) || result.files.length !== 1 || !result.files[0].identity.sha256) throw unavailable();
+    const data = Buffer.from(result.files[0].data, 'base64');
+    return readFileResult(file.name, data, result.files[0].identity.sha256, file.mime.startsWith('text/') || file.mime === 'application/json');
   }
 
   get(id: unknown) {
@@ -91,8 +104,23 @@ export class WorkflowService {
 
   inspect(id: unknown) {
     const workflow = this.get(id);
+    let fields: ReturnType<typeof workflowFields> = [];
+    try { fields = workflowFields(workflow); } catch { /* Keep incompatible imports editable. */ }
+    const saved = this.store.settings(workflow.id);
+    const settings = Object.fromEntries(Object.entries(saved).filter(([name]) =>
+      fields.some(field => field.scope === 'static' && field.name === name)));
+    const missingSettings = fields.filter(field => field.scope === 'static' && field.required &&
+      field.default == null && !Object.hasOwn(settings, field.name)).map(field => field.name);
     return { definition: workflow.definition, digest: workflowDigest(workflow),
-      approved: this.store.approved(workflow), history: this.store.history(workflow.id) };
+      approved: this.store.approved(workflow), history: this.store.history(workflow.id), fields, settings, missingSettings };
+  }
+
+  saveSettings(id: unknown, values: unknown) {
+    const workflow = this.get(id);
+    const settings = validateWorkflowSettings(workflowFields(workflow), values);
+    const payload = JSON.stringify(settings);
+    if (this.runtime.redact(payload) !== payload) throw new HttpError(422, 'workflow-parameters-invalid', { at: 'settings' });
+    this.store.saveSettings(workflow.id, settings);
   }
 
   check(workflow: Workflow) {
@@ -116,8 +144,9 @@ export class WorkflowService {
 
   cancel(id: unknown) {
     const run = this.run(id);
+    if (run.checkpoint && this.store.claim(run.id, run.checkpoint.id)) this.store.finish(run.id, 'cancelled');
     this.active.get(run.id)?.cancel.abort();
-    return run;
+    return this.run(run.id);
   }
 
   download(id: string, name: string) {
@@ -139,15 +168,46 @@ export class WorkflowService {
     if (context.current?.() === false) throw unavailable();
     const { parameters, ...checked } = checkWorkflow(workflow);
     const limits = budgets(budget);
-    const bound = bindWorkflowParameters(parameters, values, limits.bytes);
+    const bound = bindWorkflowParameters(parameters, values, limits.bytes, this.store.settings(workflow.id));
     if (checked.plan.length > limits.steps) throw new HttpError(422, 'workflow-budget-exceeded');
+    if (origin !== 'owner' && checked.plan.some(step => step.target === targets.checkpoint)) throw new HttpError(422, 'workflow-checkpoint-channel');
     const id = randomUUID();
+    context.signal?.throwIfAborted();
+    this.store.start(id, workflow, mode, context.assistant, origin);
+    return this.launch(id, checked, bound, mode, limits, context, workflowDigest(workflow));
+  }
+
+  resume(id: unknown, prompt: unknown, values: unknown, current: (assistant: string, gateway?: boolean) => boolean,
+    channel?: string, signal?: AbortSignal) {
+    const run = this.run(id);
+    if (this.closed || this.active.size >= 3 || this.active.has(run.id)) throw new HttpError(409, 'workflow-busy');
+    const waiting = this.store.waiting(run.id);
+    if (run.origin !== 'owner' || !waiting || waiting.prompt.id !== prompt || waiting.channel !== channel ||
+        !current(run.assistant, waiting.gateway)) throw new HttpError(409, 'workflow-checkpoint-stale');
+    const workflow = this.get(run.workflow_id);
+    const { parameters: _parameters, ...checked } = checkWorkflow(workflow);
+    if (waiting.manifest !== workflowDigest(workflow) || waiting.manifest !== run.digest ||
+        checked.plan[waiting.prompt.step - 1]?.target !== targets.checkpoint ||
+        run.mode === 'run' && !this.store.approved(workflow)) throw new HttpError(409, 'workflow-checkpoint-stale');
+    const answer = bindWorkflowParameters(waiting.prompt.fields, values, waiting.limits.bytes);
+    waiting.bytes += Buffer.byteLength(JSON.stringify(answer));
+    if (waiting.bytes > waiting.limits.bytes) throw new HttpError(422, 'workflow-budget-exceeded');
+    waiting.results.push([waiting.prompt.step - 1, answer]);
+    if (!this.store.claim(run.id, waiting.prompt.id)) throw new HttpError(409, 'workflow-checkpoint-stale');
+    this.store.append(run.id, { step: waiting.prompt.step, target: targets.checkpoint, state: 'succeeded' });
+    return this.launch(run.id, checked, waiting.arguments, run.mode, waiting.limits,
+      { assistant: run.assistant, model: waiting.model, gateway: waiting.gateway, channel, signal,
+        current: () => current(run.assistant, waiting.gateway) },
+      waiting.manifest, waiting);
+  }
+
+  private launch(id: string, checked: Omit<ReturnType<typeof checkWorkflow>, 'parameters'>, bound: Args, mode: WorkflowRun['mode'],
+    limits: typeof standard, context: Context, manifest: string, continuation?: WorkflowContinuation) {
     const cancel = new AbortController();
     const timeout = AbortSignal.timeout(limits.timeoutMs);
     const signal = AbortSignal.any([cancel.signal, timeout, ...(context.signal ? [context.signal] : [])]);
     signal.throwIfAborted();
-    this.store.start(id, workflow, mode, context.assistant, origin);
-    const done = this.execute(id, checked, bound, mode, limits, context, signal, timeout)
+    const done = this.execute(id, checked, bound, mode, limits, context, signal, timeout, manifest, continuation)
       .finally(() => this.active.delete(id));
     this.active.set(id, { cancel, done });
     // Owner requests get a durable run ID immediately and poll the log.
@@ -156,13 +216,16 @@ export class WorkflowService {
   }
 
   private async execute(id: string, checked: Omit<ReturnType<typeof checkWorkflow>, 'parameters'>, values: Args,
-    mode: WorkflowRun['mode'], limits: typeof standard, context: Context, signal: AbortSignal, timeout: AbortSignal) {
-    const results = new Map<number, unknown>();
+    mode: WorkflowRun['mode'], limits: typeof standard, context: Context, signal: AbortSignal, timeout: AbortSignal,
+    manifest: string, continuation?: WorkflowContinuation) {
+    const started = performance.now();
+    const results = new Map(continuation?.results);
     const written = new Map<number, { name: string; bytes: number }>();
     const previewFiles = new Map<string, { text: string; bytes: number; sha256: string }>();
-    let models = 0;
-    let bytes = Buffer.byteLength(JSON.stringify(values));
-    let next = 0;
+    let models = continuation?.models ?? 0;
+    let bytes = continuation?.bytes ?? Buffer.byteLength(JSON.stringify(values));
+    let next = continuation?.prompt.step ?? 0;
+    let pending: WorkflowContinuation['prompt'] | undefined;
     let running: WorkflowLog | undefined;
     let failure = 'workflow-run-failed';
     let files: ControlledFiles | undefined;
@@ -193,8 +256,8 @@ export class WorkflowService {
     };
     try {
       const payload = new Map([['payload/runner.py', readFileSync(atRepo('workers/workflows/runner.py'))]]);
-      await runPythonJob(this.workerRoot, payload, { entry: 'runner.py', timeoutMs: limits.timeoutMs, dependencies: [] },
-        checked.plan.length, signal, assertCurrent, async (method, args) => {
+      const proof = await runPythonJob(this.workerRoot, payload, { entry: 'runner.py', timeoutMs: limits.timeoutMs, dependencies: [] },
+        { from: next, count: checked.plan.length }, signal, assertCurrent, async (method, args) => {
           assertCurrent();
           if (method !== 'workflow.step' || Object.keys(args).length !== 1 || args.index !== next || next >= checked.plan.length) {
             throw new Error('Invalid workflow worker request');
@@ -228,6 +291,7 @@ export class WorkflowService {
               if (typeof inputs.name === 'string' && previewFiles.has(inputs.name)) {
                 result = { name: inputs.name, ...previewFiles.get(inputs.name) };
               } else if (context.read) result = await context.read(inputs, signal);
+              else if (!context.channel && typeof inputs.reference === 'string') result = this.readSource(inputs);
               else if (typeof inputs.name === 'string' && files) {
                 const { data, identity } = files.read(inputs.name);
                 result = readFileResult(inputs.name, data, identity.sha256, true);
@@ -288,6 +352,12 @@ export class WorkflowService {
               }
               break;
             }
+            case targets.checkpoint: {
+              const form = checkpointForm(inputs);
+              pending = { id: randomUUID(), step: index + 1, title: form.prompt, fields: form.fields };
+              running = undefined;
+              return 'awaiting-input';
+            }
             case targets.python: {
               const request = inputs.request as { workspace: string; script: string };
               const workspace = request.workspace === 'workflow' ? new Map() :
@@ -315,6 +385,13 @@ export class WorkflowService {
           return null;
         });
       assertCurrent();
+      if (pending) {
+        if (objectRecord(proof)?.next !== pending.step - 1) throw new Error('Incomplete checkpoint handshake');
+        const timeoutMs = Math.max(1, Math.floor(limits.timeoutMs - (performance.now() - started)));
+        this.store.pause(id, { version: 1, prompt: pending, manifest, arguments: values, results: [...results],
+          limits: { ...limits, timeoutMs }, models, bytes, model: context.model, gateway: context.gateway, channel: context.channel });
+        return this.run(id);
+      }
       if (next !== checked.plan.length) throw new Error('Incomplete workflow worker job');
       for (const { kind, index, pattern } of checked.checks) {
         const file = written.get(index);
@@ -350,11 +427,11 @@ export class WorkflowService {
 }
 
 function originCompletion(knowledge: Runtime['knowledge'], context: Context) {
-  return context.signal ? knowledge?.workflowInTurn : knowledge?.propose;
+  return context.inTurn ? knowledge?.workflowInTurn : knowledge?.propose;
 }
 
 function originWorkspace(context: Context, id: string, owner: (id: string) => ReadonlyMap<string, Uint8Array>) {
-  const read = context.signal ? context.workspace : owner;
+  const read = context.inTurn || context.channel ? context.workspace : owner;
   if (!read) throw unavailable();
   return read(id);
 }

@@ -371,6 +371,8 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [x] Phase 3E 工作流程首版。AEP 輸入繫結、條件、輸出檢查、隔離試跑、核准安裝、逐助理啟用及執行紀錄。重啟後標記中斷並可手動重跑。
 - [x] R19 文字、PDF 與圖片 SOP 轉為可編輯的 Workflow 草稿，接續檢查、試跑與核准。
 - [x] 移植 AEP `engineering/run-python` 與 `engineering/coding-change` 的 Windows 隔離、Gateway 與 Python 測試路徑。
+- [x] Web 執行表單、工作流程設定及可重啟續行的檢查點。Telegram 使用逐步問題與確認，在同一綁定中續行。
+- [ ] 補 AEP 的動態選項、Telegram 上傳／按鈕、語意執行路由和聊天卡片的完整嘗試紀錄。
 - [ ] 補工程工作流程的外部來源助理與機密閘門、pytest 與其他測試環境，再移植 AEP 名片及 NCC 改善計畫。
 - [ ] 擴充 Workflow 的外掛／MCP 能力目錄與 AEP 進階參數及重試語意。
 - [ ] 以 Windows Job 隔離並逐助理授權 Skill 腳本，接通 R20 產生與試用流程。

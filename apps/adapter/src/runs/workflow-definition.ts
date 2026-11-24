@@ -35,6 +35,7 @@ export const targets = {
   model: 'oep/model-complete@1.0.0',
   python: pythonTarget,
   coding: codingTarget,
+  checkpoint: 'oep/request-input@1.0.0',
 } as const;
 type Target = typeof targets[keyof typeof targets];
 const capabilities = {
@@ -55,6 +56,10 @@ const capabilities = {
         (args.arguments == null || !!objectRecord(args.arguments) && boundedWorkflowValue(args.arguments, 48 * 1024));
     } },
   [targets.coding]: { effect: 'write', required: ['request'], optional: [], validates: (args: Record<string, unknown>) => codingArgs(args.request) },
+  [targets.checkpoint]: { effect: 'read', required: ['prompt', 'fields'], optional: [],
+    validates: (args: Record<string, unknown>) => {
+      try { checkpointForm(args); return true; } catch { return false; }
+    } },
 } as const;
 
 export const workflowCatalog = Object.entries(capabilities).map(([target, { effect, required, optional }]) =>
@@ -75,6 +80,10 @@ function parseParameter(value: unknown) {
       field.required !== undefined && typeof field.required !== 'boolean' ||
       field.multiple !== undefined && typeof field.multiple !== 'boolean' ||
       field.allow_other !== undefined && typeof field.allow_other !== 'boolean' ||
+      field.confirm !== undefined && typeof field.confirm !== 'boolean' ||
+      field.order != null && (!Number.isSafeInteger(field.order) || Number(field.order) < 0 || Number(field.order) > 99999) ||
+      field.channels != null && (!Array.isArray(field.channels) || field.channels.some(channel =>
+        !['web', 'telegram', 'schedule', 'agent'].includes(channel))) ||
       field.pattern != null || field.choices_source != null || field.confirm === true ||
       ['minimum', 'maximum'].some(key => field[key] != null && (typeof field[key] !== 'number' || !Number.isFinite(field[key]))) ||
       typeof field.minimum === 'number' && typeof field.maximum === 'number' && field.maximum < field.minimum ||
@@ -85,14 +94,29 @@ function parseParameter(value: unknown) {
       !choices.every(choice => text(objectRecord(choice)?.value, 180)) || !options.every(option => text(option, 180))) throw failure(field.name);
   const kind = String(field.kind ?? field.type);
   if (field.multiple && !['select', 'file', 'upload'].includes(kind)) throw failure(field.name);
-  return { name: field.name, kind, scope: field.scope ?? 'runtime', required: field.required === true, default: field.default,
+  const labels = choices.length ? choices.map(choice => ({ value: String(choice.value), label: String(choice.label ?? choice.value) }))
+    : options.map(option => ({ value: String(option), label: String(option) }));
+  return { name: field.name, label: String(field.label ?? field.name), kind, scope: field.scope ?? 'runtime',
+    help: [field.help, field.description].find(item => text(item, 1000)), order: field.order, group: field.group,
+    channels: (field.channels ?? ['web', 'telegram', 'schedule', 'agent']) as string[],
+    trueLabel: text(field.true_label, 180) ? field.true_label : undefined, falseLabel: text(field.false_label, 180) ? field.false_label : undefined,
+    required: field.required === true, default: field.default,
     minimum: field.minimum, maximum: field.maximum, minLength: Number(field.min_length ?? 0), multiple: field.multiple === true,
-    allowOther: field.allow_other === true, choices: (choices.length ? choices.map(choice => choice.value) : options) as string[] };
+    allowOther: field.allow_other === true, choices: labels };
 }
 
-type Parameter = ReturnType<typeof parseParameter>;
+export type Parameter = ReturnType<typeof parseParameter>;
 
-function parameterMatches(field: Parameter, value: unknown) {
+export function checkpointForm(args: Record<string, unknown>) {
+  if (!text(args.prompt, 1000) || !Array.isArray(args.fields) || args.fields.length < 1 || args.fields.length > 12) throw failure('checkpoint');
+  const fields = args.fields.map(parseParameter);
+  if (new Set(fields.map(field => field.name)).size !== fields.length ||
+      fields.some(field => field.scope !== 'runtime' || !field.channels.includes('web') ||
+        field.default != null && !parameterMatches(field, field.default))) throw failure('checkpoint');
+  return { prompt: args.prompt, fields };
+}
+
+export function parameterMatches(field: Parameter, value: unknown) {
   const item = (part: unknown) => {
     switch (field.kind) {
       case 'boolean': return typeof part === 'boolean';
@@ -107,7 +131,7 @@ function parameterMatches(field: Parameter, value: unknown) {
         const date = new Date(part);
         return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === part;
       }
-      case 'select': return text(part, 180) && (field.allowOther || field.choices.includes(part));
+      case 'select': return text(part, 180) && (field.allowOther || field.choices.some(choice => choice.value === part));
       case 'emails': return text(part, 254) && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(part);
       // These values identify already granted sources. A parameter never grants a path.
       case 'file':
@@ -144,12 +168,7 @@ export function checkWorkflow(workflow: Workflow) {
       steps.length > maxSteps || workflow.parameters.length > maxWorkflowParameters) throw failure('manifest');
   if (definition.occupies_machine === true || !Array.isArray(definition.memory_spaces ?? []) ||
       (definition.memory_spaces as unknown[] | undefined)?.length) throw failure('manifest');
-  const parameters = workflow.parameters.map(parseParameter);
-  if (new Set(parameters.map(field => field.name)).size !== parameters.length) throw failure('parameters');
-  for (const field of parameters) {
-    if (field.default != null && !parameterMatches(field, field.default) ||
-        field.scope === 'static' && field.required && field.default == null) throw failure(field.name);
-  }
+  const parameters = workflowFields(workflow);
   const plan = steps.map((value, index) => {
     const at = String(index + 1);
     const step = objectRecord(value);
@@ -163,6 +182,7 @@ export function checkWorkflow(workflow: Workflow) {
     const { required, optional } = capabilities[target];
     if (!args || !only(args, [...required, ...optional]) || required.some(key => !Object.hasOwn(args, key))) throw failure(at);
     const inputs = Object.fromEntries(Object.entries(args).map(([key, ref]) => [key, binding(ref, index, parameters, at)]));
+    if (target === targets.checkpoint && Object.values(inputs).some(ref => ref.source !== 'fixed')) throw failure(at);
     if (Object.values(inputs).every(ref => ref.source === 'fixed') &&
         !validateWorkflowCall(target, Object.fromEntries(Object.entries(inputs).map(([key, ref]) => [key, 'value' in ref ? ref.value : undefined])))) {
       throw failure(at);
@@ -171,6 +191,10 @@ export function checkWorkflow(workflow: Workflow) {
     if (when?.source === 'fixed' && typeof when.value !== 'boolean') throw failure(at);
     return { target, inputs, when, effect: capabilities[target].effect };
   });
+  const firstWrite = plan.findIndex(step => step.effect === 'write');
+  if (firstWrite >= 0 && plan.some((step, index) => index > firstWrite && step.target === targets.checkpoint)) {
+    throw failure('checkpoint');
+  }
   const output = objectRecord(definition.outputs ?? {});
   if (!output || Object.keys(output).length > 16 || !Object.keys(output).every(key => symbol.test(key))) throw failure('outputs');
   const outputs = Object.fromEntries(Object.entries(output).map(([name, ref]) => [name, binding(ref, plan.length, parameters, name)]));
@@ -192,18 +216,39 @@ export function checkWorkflow(workflow: Workflow) {
   return { parameters, plan, outputs, checks };
 }
 
-export function bindWorkflowParameters(fields: Parameter[], input: unknown, limit: number) {
+export function workflowFields(workflow: Workflow) {
+  if (workflow.parameters.length > maxWorkflowParameters) throw failure('parameters');
+  const parameters = workflow.parameters.map(parseParameter);
+  if (new Set(parameters.map(field => field.name)).size !== parameters.length) throw failure('parameters');
+  for (const field of parameters) if (field.default != null && !parameterMatches(field, field.default)) throw failure(field.name);
+  return parameters;
+}
+
+export function bindWorkflowParameters(fields: Parameter[], input: unknown, limit: number, settings: Record<string, unknown> = {}) {
   const values = objectRecord(input);
   if (!values || !boundedWorkflowValue(values, limit) ||
       !Object.keys(values).every(key => fields.some(field => field.scope === 'runtime' && field.name === key))) {
     throw parameterFailure('parameters');
   }
   return Object.fromEntries(fields.flatMap(field => {
-    const value = Object.hasOwn(values, field.name) ? values[field.name] : field.default;
-    if (value == null && !Object.hasOwn(values, field.name) && !field.required) return [];
+    const scope = field.scope === 'static' ? settings : values;
+    const value = Object.hasOwn(scope, field.name) ? scope[field.name] : field.default;
+    if (value == null && !Object.hasOwn(scope, field.name) && !field.required) return [];
     if (!parameterMatches(field, value)) throw parameterFailure(field.name);
     return [[field.name, value]];
   }));
+}
+
+export function validateWorkflowSettings(fields: Parameter[], input: unknown) {
+  const values = objectRecord(input);
+  if (!values || !boundedWorkflowValue(values, 24_000)) throw parameterFailure('settings');
+  for (const [name, value] of Object.entries(values)) {
+    const field = fields.find(item => item.name === name && item.scope === 'static');
+    if (!field || !parameterMatches(field, value) || /secret|password|token|credential|authorization/i.test(name)) {
+      throw parameterFailure(name);
+    }
+  }
+  return values;
 }
 
 export function selectWorkflowValue(ref: Binding, parameters: Record<string, unknown>, results: Map<number, unknown>) {
