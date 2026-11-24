@@ -293,6 +293,9 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
           await browser.ready('!document.querySelector("#bi-builder-schema").disabled');
 
           for (const locale of ['zh-TW', 'en'] as const) {
+            if (locale === 'zh-TW' && output) {
+              await browser.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1024, deviceScaleFactor: 1, mobile: false });
+            }
             if (locale === 'en') {
               await selectLocale(browser, 'en', '#menu-locale');
               await browser.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 1180, deviceScaleFactor: 1, mobile: false });
@@ -320,6 +323,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
               await openSettings(browser, 'ingest');
               await click(browser, '#bi-builder-schemas');
               await browser.ready('Array.from(document.querySelector("#bi-builder-schema").options).some(option => option.label.includes("synthetic/measurement"))');
+              await click(browser, '#bi-builder-ingest-settings summary');
               await browser.evaluate('(() => { const schema = document.querySelector("#bi-builder-schema"); schema.value = ' +
                 '[...schema.options].find(option => option.label.includes("synthetic/measurement")).value; schema.dispatchEvent(new Event("change")); })()');
               await browser.ready('!document.querySelector("#bi-builder-schema").disabled');

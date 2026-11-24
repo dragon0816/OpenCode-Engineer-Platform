@@ -348,7 +348,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   convertActions.className = 'bi-actions';
   convertActions.append(run, importRepository, ingestRun);
   areas[0].append(element('h3', steps[1]), element('p', message('biBuilder.convertHint')), field(message('biDocument.file'), file),
-    field(message('biDocument.url'), url), field(message('biBuilder.mode'), mode), convertSettings, inbox, pageReport, convertActions);
+    field(message('biDocument.url'), url), field(message('biBuilder.mode'), mode), pageReport, convertActions, convertSettings, inbox);
   bindFilePicker(file);
   const pickerButton = file.nextElementSibling.querySelector('button');
   const ingestSettings = element('details', undefined, 'ingest-settings');
@@ -358,7 +358,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const ingestActions = element('div');
   ingestActions.className = 'bi-actions';
   ingestActions.append(browseWorkspace, testingRun, nextTesting);
-  areas[1].append(element('h3', steps[2]), element('p', message('biBuilder.ingestHint')), ingestSettings, ingestActions);
+  areas[1].append(element('h3', steps[2]), element('p', message('biBuilder.ingestHint')), ingestActions, ingestSettings);
   const testingSettings = element('details', undefined, 'testing-settings');
   testingSettings.append(element('summary', message('biBuilder.testingSettings')), field(message('biBuilder.savedQuestions'), savedQuestions),
     field(message('biBuilder.questionSet'), benchmarkName), field(message('biBuilder.questions'), questionSet),
@@ -367,7 +367,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const testingActions = element('div');
   testingActions.className = 'bi-actions';
   testingActions.append(prepareWorkspace, nextReview);
-  areas[2].append(element('h3', steps[3]), element('p', message('biBuilder.testingHint')), testingSettings, testingActions);
+  areas[2].append(element('h3', steps[3]), element('p', message('biBuilder.testingHint')), testingActions, testingSettings);
   const reviewArea = element('section', undefined, 'review-panel');
   const reviewActions = element('div');
   reviewActions.className = 'bi-actions';
