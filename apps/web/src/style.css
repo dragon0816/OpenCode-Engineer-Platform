@@ -201,7 +201,7 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
 #knowledge-repository { border-bottom: 1px solid var(--line); margin: 0 0 var(--space-3); padding-bottom: var(--space-3); }
 #knowledge-repository-form { display: grid; gap: var(--space-2); margin-top: var(--space-2); }
 #knowledge-folder { min-width: 0; }
-.bi-builder { display: grid; gap: var(--space-3); max-width: 64rem; min-width: 0; overflow-wrap: anywhere; }
+.bi-builder { display: grid; gap: var(--space-3); min-width: 0; overflow-wrap: anywhere; }
 .bi-builder > section, .bi-build-view > section, .bi-command-bar, .bi-history, .bi-inspection {
   display: grid; gap: var(--space-3); padding: var(--space-4); min-width: 0;
   border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--surface);
