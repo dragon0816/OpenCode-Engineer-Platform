@@ -2424,11 +2424,9 @@ const plugins = bindPlugins((view, title, entry) => {
   if (narrowNavigation.matches) setSidebar(false);
   title.focus();
   return true;
-}, openFeaturePreview, async (id) => {
-  const opener = find('open-review');
-  opener.click();
-  try { await knowledge?.openBiReview(id, opener, new AbortController().signal); }
-  catch (error) { setText(find('review-status'), errorText(error)); }
+}, openFeaturePreview, async (id, opener, signal) => {
+  if (!knowledge) throw new LocalizedError(message('review.could-not-open-this-review-item-refresh'));
+  return knowledge.openBiReview(id, opener, signal);
 }, loadCustomMcp);
 find('settings-open-mcp').addEventListener('click', () => plugins.open('mcp'));
 for (const id of ['open-chat', 'open-knowledge', 'open-jobs']) {

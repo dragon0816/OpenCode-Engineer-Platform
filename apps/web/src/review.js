@@ -200,6 +200,7 @@ export function bindReview(anchor, onPublish, openPreview) {
         tab.signal.addEventListener('abort', () => previews.delete(id), { once: true });
         draw();
       }
+      return tab;
     }
 
     function drawReview(tab, row, id) {
@@ -341,7 +342,7 @@ export function bindReview(anchor, onPublish, openPreview) {
       await refresh();
       if (signal.aborted) return;
       if (!reviewRows.has(id)) throw new LocalizedError(message('review.could-not-open-this-review-item-refresh'));
-      openReview(id, opener, message('review.submitted-draft'));
+      return openReview(id, opener, message('review.submitted-draft'));
     };
 
     button(schemaOptions, message('review.install-schema-and-create-a-draft-template'), async () => {
