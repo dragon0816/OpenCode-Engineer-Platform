@@ -464,3 +464,15 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 
 - BI 以 `pypdf` 逐頁讀取可用文字層。需要轉成圖片的頁面在既有 Windows AppContainer 內使用 `pypdfium2` 5.15.2。發行鎖定 Windows x64 wheel 的 SHA-256，bundled 發行含 PDFium DLL，並在 NOTICE、第三方授權及 SBOM 列出套件。Python binding 採 `Apache-2.0 OR BSD-3-Clause`，wheel 所附 PDFium 與其他元件授權一併保留。 [pypdfium2 5.15.2](https://pypi.org/project/pypdfium2/5.15.2/)
 - Windows PowerShell 5.1 提供已驗證的 WinRT 投影。宿主透過 BI 轉檔工作程序的 broker，將有界 PNG 或 JPEG 交給 `Windows.Media.Ocr`。本機 OCR 只需作業系統的辨識語言包。Gateway 圖片辨識依選用模型的探測結果啟用，沿用同一個模型請求席位。 [Windows.Media.Ocr](https://learn.microsoft.com/en-us/uwp/api/windows.media.ocr.ocrengine) · [驗證紀錄](reviews/PHASE3G_OCR_REPORT.md)
+
+## 2026-11-24 優先移植的 AEP Workflow
+
+- **決策：** 擁有者指定先在 OEP 跑通以下 AEP Workflow，順序為 coding-change／run-python、名片相關（寫入前審核，依 D5）、rs-ncc-improvement-plan。移植 AEP 對應的 capability 程式（保留來源註記），只用合成資料測試。
+- **理由：** 這幾組不依賴公司電腦上的系統；其餘 AEP Workflow（release-package、sales-to-chipset、Jira 等）需公司電腦的環境才能驗證。
+- **捨棄的替代方案：** 一次移植全部 AEP Workflow（無法在此機驗證）。
+
+## 2026-11-24 Workflow 表單與 Telegram 流程沿用 AEP 設計
+
+- **決策：** Workflow 執行前的設定表單、執行中跳出的參數／檢查點表單，以及 Telegram bot 對這兩者的呈現，一律沿用 AEP 的設計與程式（`src/common/workflow_forms.py`、`workflow_parameters.py`、`workflow_run_form.py`、`checkpoints.py`、`src/workflow/checkpoints*.py`、`src/host_runtime/workflow_form_tool.py`、`workflow_settings.py`、`workflow_uploads.py`、`src/channels/telegram_flow.py`，與 `docs/phases/CHAT_WORKFLOW_FORMS.md`、`WORKFLOW_FORMS_V2.md`、`docs/WORKFLOW_CHECKPOINTS.md`）。每次實作需附 AEP→OEP 對應表。
+- **理由：** 擁有者指出這是 AEP 的重要設計，已在實際使用中驗證。
+- **捨棄的替代方案：** OEP 自行設計另一套表單與 Telegram 互動。
