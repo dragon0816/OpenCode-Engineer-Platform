@@ -3,6 +3,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import { isDeepStrictEqual } from 'node:util';
+import { inc, rsort, valid } from 'semver';
 import { parseDocument, stringify } from 'yaml';
 import { atRepo } from '../../../launcher/src/paths.ts';
 import { HttpError } from '../http/errors.ts';
@@ -22,6 +24,8 @@ const decoder = new TextDecoder('utf-8', { fatal: true });
 type Files = Map<string, Uint8Array>;
 type Skill = { name: string; description: string; instructions: string };
 type StoredSkill = Skill & { source: string; bundled: number };
+type SkillRevision = { name: string; revision: number; state: 'draft' | 'checked' | 'installed' | 'previous' | 'discarded';
+  base_digest: string; description: string; source_md: string };
 export type ShareOrigin = { binding: string; family: string; identity: string; sha256: string };
 export type ShareContent = { kind: 'skill'; name: string; files: Files } | { kind: 'workflow'; bytes: Uint8Array };
 export type ShareReceipt = { family: string; identity: string; kind: ShareContent['kind']; source_sha: string; local_id: string; local_sha: string };
@@ -134,7 +138,8 @@ export function readWorkflow(bytes: Uint8Array) {
 }
 
 const visibleWorkflow = `NOT EXISTS (SELECT 1 FROM share_installations WHERE kind='workflow' AND local_id=w.id
-  GROUP BY local_id HAVING MAX(active)=0)`;
+  GROUP BY local_id HAVING MAX(active)=0) AND NOT EXISTS (SELECT 1 FROM workflow_revisions WHERE workflow_id=w.id AND discarded=1)`;
+const digestText = (text: string) => createHash('sha256').update(text).digest('hex');
 
 export class CapabilityLibrary {
   private readonly db: DatabaseSync;
@@ -179,12 +184,90 @@ export class CapabilityLibrary {
     if (!this.saveSkill(files, source, false).inserted) throw new HttpError(409, 'skill-already-installed');
   }
 
-  list(assistants: readonly { id: string; name: string }[]) {
-    const skills = this.db.prepare('SELECT name,description,source,bundled FROM installed_skills ORDER BY name').all() as Omit<StoredSkill, 'instructions'>[];
+  list(assistants: readonly { id: string; name: string; builtin?: 'main' | 'bi' | null }[]) {
+    const skills = this.db.prepare(`SELECT s.name,s.description,s.source,s.bundled,COALESCE(r.revision,1) AS revision
+      FROM installed_skills s LEFT JOIN skill_revisions r ON r.name=s.name AND r.state='installed' ORDER BY s.name`)
+      .all() as (Omit<StoredSkill, 'instructions'> & { revision: number })[];
+    const drafts = this.db.prepare("SELECT name,revision,state,description FROM skill_revisions WHERE state IN ('draft','checked') ORDER BY name").all();
     const grants = this.db.prepare("SELECT capability_id AS name,agent_id AS id FROM agent_capabilities WHERE kind='skill' AND enabled=1")
       .all() as { name: string; id: string }[];
     return { skills: skills.map((skill) => ({ ...skill, enabledFor: grants.filter(({ name }) => name === skill.name).map(({ id }) => id) })),
-      assistants, warningLimit: warnAbove };
+      drafts, assistants, warningLimit: warnAbove };
+  }
+
+  skillDetail(name: string) {
+    const { files, instructions } = this.skillPackage(name);
+    return { instructions: instructions.replace(/^---\n[\s\S]*?\n---\n/, '').trim(),
+      resources: [...files.keys()].filter(readableResource),
+      editable: !this.sharedSkill(name),
+      revisions: this.db.prepare("SELECT revision,state FROM skill_revisions WHERE name=? AND state<>'discarded' ORDER BY revision DESC").all(name) };
+  }
+
+  private sharedSkill(name: string) {
+    return Boolean(this.db.prepare("SELECT 1 FROM share_installations WHERE kind='skill' AND local_id=? AND active=1").get(name));
+  }
+
+  private skillPackage(name: string) {
+    const row = this.db.prepare('SELECT files,instructions,description FROM installed_skills WHERE name=?').get(name);
+    if (!row) throw new HttpError(404, 'skill-or-assistant-missing');
+    const files: Files = new Map((JSON.parse(String(row.files)) as [string, string][])
+      .map(([path, bytes]) => [path, Buffer.from(bytes, 'base64')]));
+    return { files, source: decoder.decode(files.get('SKILL.md')), instructions: String(row.instructions), description: String(row.description) };
+  }
+
+  skillRevision(name: string, revision: number) {
+    const row = this.db.prepare("SELECT * FROM skill_revisions WHERE name=? AND revision=? AND state<>'discarded'").get(name, revision) as SkillRevision | undefined;
+    if (!row) throw new HttpError(404, 'skill-or-assistant-missing');
+    return { revision, state: row.state, source: row.source_md, digest: digestText(row.source_md) };
+  }
+
+  reviseSkill(name: string) {
+    return this.transaction(() => {
+      const { source, description } = this.skillPackage(name);
+      if (this.sharedSkill(name)) throw new HttpError(409, 'revision-source-readonly');
+      const current = this.localDigest('skill', name)!;
+      const open = this.db.prepare("SELECT revision FROM skill_revisions WHERE name=? AND state IN ('draft','checked')").get(name);
+      if (open) return this.skillRevision(name, Number(open.revision));
+      this.db.prepare(`INSERT OR IGNORE INTO skill_revisions VALUES (?,1,'installed',?,?,?)`).run(name, current, description, source);
+      const version = Number(this.db.prepare('SELECT MAX(revision) AS revision FROM skill_revisions WHERE name=?').get(name)?.revision) + 1;
+      this.db.prepare("INSERT INTO skill_revisions VALUES (?,?,'draft',?,?,?)").run(name, version, current, description, source);
+      return this.skillRevision(name, version);
+    });
+  }
+
+  editSkillRevision(name: string, revision: number, action: 'save' | 'check' | 'approve' | 'discard', digest: unknown, source: unknown) {
+    return this.transaction(() => {
+      const draft = this.db.prepare("SELECT * FROM skill_revisions WHERE name=? AND revision=? AND state IN ('draft','checked')")
+        .get(name, revision) as SkillRevision | undefined;
+      if (!draft || digest !== digestText(draft.source_md)) throw new HttpError(409, 'revision-conflict');
+      if (action === 'discard') {
+        this.db.prepare("UPDATE skill_revisions SET state='discarded',description='',source_md='' WHERE name=? AND revision=?")
+          .run(name, revision);
+        return null;
+      }
+      if (this.sharedSkill(name)) throw new HttpError(409, 'revision-source-readonly');
+      if (draft.base_digest !== this.localDigest('skill', name)) throw new HttpError(409, 'revision-conflict');
+      const installed = this.skillPackage(name);
+      const text = action === 'save' ? source : draft.source_md;
+      if (typeof text !== 'string' || !text.isWellFormed() || Buffer.byteLength(text) > skillTextLimit) throw invalidSkill();
+      const previousSkill = parseSkill(installed.files);
+      installed.files.set('SKILL.md', Buffer.from(text));
+      const parsed = parseSkill(installed.files);
+      if (parsed.name !== name) throw new HttpError(400, 'skill-frontmatter-invalid');
+      if (action !== 'save' && parsed.instructions === previousSkill.instructions) throw new HttpError(409, 'revision-unchanged');
+      if (action === 'approve') {
+        if (draft.state !== 'checked') throw new HttpError(409, 'skill-revision-check-required');
+        const files = JSON.stringify([...installed.files].map(([path, bytes]) => [path, Buffer.from(bytes).toString('base64')]));
+        this.db.prepare('UPDATE installed_skills SET description=?,instructions=?,files=? WHERE name=?')
+          .run(parsed.description, parsed.instructions, files, name);
+        this.db.prepare("UPDATE skill_revisions SET state='previous' WHERE name=? AND state='installed'").run(name);
+        this.db.prepare("UPDATE skill_revisions SET state='installed' WHERE name=? AND revision=?").run(name, revision);
+      } else {
+        this.db.prepare('UPDATE skill_revisions SET source_md=?,state=?,description=? WHERE name=? AND revision=?')
+          .run(text, action === 'check' ? 'checked' : 'draft', parsed.description, name, revision);
+      }
+      return this.skillRevision(name, revision);
+    });
   }
 
   enable(assistant: string, name: string, enabled: boolean) {
@@ -291,18 +374,22 @@ export class CapabilityLibrary {
     return bytes.length <= skillResourceLimit ? bytes : undefined;
   }
 
-  workflows() {
-    return this.db.prepare(`SELECT definition FROM imported_workflows w WHERE ${visibleWorkflow} ORDER BY id`).all()
-      .map(({ definition }) => {
-        const { definition: _manifest, ...preview } = JSON.parse(String(definition)) as ReturnType<typeof readWorkflow>;
-        return preview;
+  workflows<Status extends object = Record<never, never>>(status?: (workflow: ReturnType<typeof readWorkflow>) => Status) {
+    return this.db.prepare(`SELECT w.definition,r.base_id FROM imported_workflows w
+      LEFT JOIN workflow_revisions r ON r.workflow_id=w.id WHERE ${visibleWorkflow} ORDER BY w.id`).all()
+      .map(({ definition, base_id: revisionOf }) => {
+        const workflow = JSON.parse(String(definition)) as ReturnType<typeof readWorkflow>;
+        const { definition: manifest, ...preview } = workflow;
+        const title = [manifest.title, record(manifest.metadata)?.title].find(
+          (value): value is string => typeof value === 'string' && value.length <= 160 && !!value.trim());
+        return { ...preview, ...(title && { title: title.trim() }), ...(typeof revisionOf === 'string' && { revisionOf }), ...status?.(workflow) };
       });
   }
 
   sharePublicationSources() {
     const skills = this.db.prepare(`SELECT name AS id,'skill' AS kind FROM installed_skills
       WHERE bundled=0 AND json_array_length(files)=1 AND source NOT LIKE 'Share Platform · %' ORDER BY name`).all();
-    const workflows = this.db.prepare(`SELECT id,'workflow' AS kind FROM imported_workflows w WHERE NOT EXISTS (
+    const workflows = this.db.prepare(`SELECT id,'workflow' AS kind FROM imported_workflows w WHERE ${visibleWorkflow} AND NOT EXISTS (
       SELECT 1 FROM share_installations s WHERE s.kind='workflow' AND s.local_id=w.id) ORDER BY id`).all();
     return [...skills, ...workflows];
   }
@@ -314,13 +401,14 @@ export class CapabilityLibrary {
       if (!skill) return;
       return { kind, ...skill, instructions: skill.instructions.replace(/^---\n[\s\S]*?\n---\n/, '').trim() } as const;
     }
-    const flow = this.db.prepare(`SELECT definition FROM imported_workflows w WHERE id=? AND NOT EXISTS (
+    const flow = this.db.prepare(`SELECT definition FROM imported_workflows w WHERE id=? AND ${visibleWorkflow} AND NOT EXISTS (
       SELECT 1 FROM share_installations s WHERE s.kind='workflow' AND s.local_id=w.id)`).get(id);
     if (flow) return { kind, manifest: (JSON.parse(String(flow.definition)) as ReturnType<typeof readWorkflow>).definition } as const;
   }
 
   importWorkflow(bytes: Uint8Array) {
     const workflow = readWorkflow(bytes);
+    if (this.workflowRevision(workflow.id)?.discarded) throw new HttpError(409, 'workflow-already-imported');
     const stored = JSON.stringify(workflow);
     this.db.prepare('INSERT OR IGNORE INTO imported_workflows VALUES (?,?)').run(workflow.id, stored);
     if (this.db.prepare('SELECT definition FROM imported_workflows WHERE id=?').get(workflow.id)?.definition !== stored) {
@@ -344,10 +432,64 @@ export class CapabilityLibrary {
     return row && JSON.parse(String(row.definition)) as ReturnType<typeof readWorkflow>;
   }
 
+  workflowRevision(id: string) {
+    return this.db.prepare('SELECT base_id AS base, discarded FROM workflow_revisions WHERE workflow_id=?').get(id) as
+      { base: string; discarded: number } | undefined;
+  }
+
+  reviseWorkflow(base: ReturnType<typeof readWorkflow>) {
+    return this.transaction(() => {
+      const existing = this.db.prepare(`SELECT r.workflow_id AS id FROM workflow_revisions r
+        WHERE r.base_id=? AND r.discarded=0 AND NOT EXISTS (SELECT 1 FROM workflow_approvals WHERE workflow_id=r.workflow_id)`).get(base.id);
+      if (existing) return String(existing.id);
+      const family = base.id.split('@')[0];
+      const name = family.split('/')[1];
+      const fork = this.shareWorkflowState(base.id) === 1;
+      const target = fork ? `local/${name.slice(0, 110)}-${digestText(family).slice(0, 12)}` : family;
+      const prefix = target + '@';
+      const versions = this.db.prepare('SELECT id FROM imported_workflows WHERE substr(id,1,?)=?').all(prefix.length, prefix)
+        .map(({ id }) => String(id).slice(prefix.length)).filter(version => valid(version));
+      const newest = rsort(versions)[0];
+      const next = newest ? inc(newest, 'patch') : '1.0.0';
+      if (!next) throw new HttpError(409, 'workflow-already-imported');
+      const id = prefix + next;
+      const definition = { ...base.definition, metadata: { ...record(base.definition.metadata), identity: id } };
+      this.importWorkflow(Buffer.from(JSON.stringify(definition)));
+      this.db.prepare('INSERT INTO workflow_revisions(workflow_id,base_id) VALUES (?,?)').run(id, base.id);
+      const oldSettings = this.workflowRevision(base.id) ? base.id : base.id.split('@')[0];
+      this.db.prepare('INSERT INTO workflow_settings SELECT ?,values_json FROM workflow_settings WHERE workflow_key=?').run(id, oldSettings);
+      return id;
+    });
+  }
+
+  workflowRevisionChanged(workflow: ReturnType<typeof readWorkflow>) {
+    const revision = this.workflowRevision(workflow.id);
+    if (!revision) return true;
+    // A shared base can be unselected after the local revision is created.
+    const row = this.db.prepare('SELECT definition FROM imported_workflows WHERE id=?').get(revision.base);
+    const original = JSON.parse(String(row?.definition)) as ReturnType<typeof readWorkflow>;
+    const withoutIdentity = ({ definition }: typeof workflow) =>
+      ({ ...definition, metadata: { ...record(definition.metadata), identity: null } });
+    return !isDeepStrictEqual(withoutIdentity(original), withoutIdentity(workflow));
+  }
+
+  discardWorkflowRevision(id: string) {
+    this.transaction(() => {
+      if (!this.workflowRevision(id) || this.db.prepare('SELECT 1 FROM workflow_approvals WHERE workflow_id=?').get(id)) {
+        throw new HttpError(409, 'revision-source-readonly');
+      }
+      if (this.db.prepare("SELECT 1 FROM workflow_runs WHERE workflow_id=? AND status='running'").get(id)) {
+        throw new HttpError(409, 'workflow-busy');
+      }
+      this.db.prepare('UPDATE workflow_revisions SET discarded=1 WHERE workflow_id=?').run(id);
+      this.db.prepare('DELETE FROM workflow_settings WHERE workflow_key=?').run(id);
+    });
+  }
+
   saveWorkflowDraft(bytes: Uint8Array) {
     const draft = readWorkflow(bytes);
     this.transaction(() => {
-      if (this.shareWorkflowState(draft.id) != null ||
+      if (this.shareWorkflowState(draft.id) != null || this.workflowRevision(draft.id)?.discarded ||
           this.db.prepare('SELECT 1 FROM workflow_approvals WHERE workflow_id=?').get(draft.id)) {
         throw new HttpError(409, 'workflow-already-imported');
       }

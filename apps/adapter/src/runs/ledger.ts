@@ -22,7 +22,8 @@ export const workflowRunsVersion = 15;
 export const workflowFormsVersion = 16;
 export const shareInstallationsVersion = 17;
 export const businessCardsVersion = 18;
-export const webLedgerVersion = businessCardsVersion;
+export const capabilityRevisionsVersion = 19;
+export const webLedgerVersion = capabilityRevisionsVersion;
 type WebMigration = { version: number; migrate: (db: DatabaseSync, version: number) => void; verify: (db: DatabaseSync) => void };
 
 export class Ledger {

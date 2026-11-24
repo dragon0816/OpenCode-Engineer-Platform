@@ -46,7 +46,7 @@ function sourceName(request: IncomingMessage, code: WebMessageCode) {
 export function capabilityManagement(store: WebStore, knowledge: Runtime['knowledge'], picker: ReferencePicker,
   workflows: WorkflowService, authoring: WorkflowAuthoring, defaultModel: () => string) {
   const library = store.capabilityLibrary();
-  const skills = () => library.list(store.agents().filter(({ state }) => state === 'active').map(({ id, name }) => ({ id, name })));
+  const skills = () => library.list(store.agents().filter(({ state }) => state === 'active').map(({ id, name, builtin }) => ({ id, name, builtin })));
   let picking = false;
   async function folderInput(input: Record<string, unknown>, signal: AbortSignal) {
     let { folder } = input;
@@ -77,16 +77,25 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
         const folder = await folderInput(await body(), signal);
         if (folder === undefined) return null;
         library.install(readSkillFolder(folder), basename(folder));
-      } else if (action === 'enable' || action === 'remove') {
-        const { name, assistant, enabled } = await body();
+      } else {
+        const { name, assistant, enabled, revision, digest, source } = await body();
         if (typeof name !== 'string' || name.length > 64) throw new HttpError(400, 'skill-frontmatter-invalid');
+        if (action === 'inspect') return library.skillDetail(name);
+        if (action === 'revise') return library.reviseSkill(name);
+        if (action === 'revision' || action === 'save' || action === 'check' || action === 'approve' || action === 'discard') {
+          if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1) throw new HttpError(400, 'skill-frontmatter-invalid');
+          if (action === 'revision') return library.skillRevision(name, revision);
+          const result = library.editSkillRevision(name, revision, action, digest, source);
+          if (action === 'approve') store.capabilitiesChanged();
+          return result;
+        }
         if (action === 'remove') library.remove(name);
-        else {
+        else if (action === 'enable') {
           if (typeof assistant !== 'string' || assistant.length > 80 || typeof enabled !== 'boolean') throw new HttpError(400, 'skill-or-assistant-missing');
           library.enable(assistant, name, enabled);
-        }
+        } else throw missing();
         store.capabilitiesChanged();
-      } else throw missing();
+      }
       return skills();
     }
     if (section === 'workflows') {
@@ -135,12 +144,18 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
           return { id: job.id };
         }
         if (action === 'approve') return workflows.approve(id, preview);
+        if (action === 'revise') return workflows.revise(id);
+        if (action === 'discard-revision') return workflows.discardRevision(id);
+        if (action === 'suggest-revision') {
+          const result = await authoring.revise(workflows.revisionDraft(id), input.change, signal);
+          return { definition: result.definition };
+        }
         if (action === 'settings') { workflows.saveSettings(id, input.values); return { saved: true }; }
         const workflow = workflows.get(id);
         if (action === 'check') return workflows.check(workflow);
         const grants = store.workflowStore();
-        const assistants = store.agents().filter(({ state }) => state === 'active').map(({ id, name, defaultModel }) =>
-          ({ id, name, defaultModel, enabled: grants.grants(id).includes(workflow.id) }));
+        const assistants = store.agents().filter(({ state }) => state === 'active').map(({ id, name, builtin, defaultModel }) =>
+          ({ id, name, builtin, defaultModel, enabled: grants.grants(id).includes(workflow.id) }));
         if (action === 'inspect') return { ...workflows.inspect(id), assistants, catalog: workflowCatalog };
         const agent = assistants.find(agent => agent.id === assistant);
         if (!agent) throw new HttpError(404, 'workflow-unavailable');
@@ -161,7 +176,7 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
         }
         throw missing();
       }
-      return library.workflows();
+      return workflows.libraryEntries();
     }
     if (section !== 'knowledge') throw missing();
     if (!knowledge) throw new HttpError(503, 'knowledge-import-unavailable');

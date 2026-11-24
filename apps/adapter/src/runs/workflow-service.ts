@@ -265,6 +265,13 @@ export class WorkflowService {
     return workflow;
   }
 
+  libraryEntries() {
+    return this.library.workflows(workflow => ({
+      state: this.store.approved(workflow) ? 'installed' :
+        this.store.latestSuccessfulPreview(workflow) && this.library.workflowRevisionChanged(workflow) ? 'needs-approval' : 'draft',
+    }));
+  }
+
   inspect(id: unknown) {
     const workflow = this.get(id);
     let fields: ReturnType<typeof workflowFields> = [];
@@ -274,7 +281,9 @@ export class WorkflowService {
       fields.some(field => field.scope === 'static' && field.name === name)));
     const missingSettings = fields.filter(field => field.scope === 'static' && field.required &&
       field.default == null && !Object.hasOwn(settings, field.name)).map(field => field.name);
-    return { definition: workflow.definition, digest: workflowDigest(workflow),
+    const revision = this.library.workflowRevision(workflow.id);
+    return { definition: workflow.definition, digest: workflowDigest(workflow), latestPreview: this.store.latestSuccessfulPreview(workflow),
+      ...(revision && { revisionOf: revision.base, revisionChanged: this.library.workflowRevisionChanged(workflow) }),
       approved: this.store.approved(workflow), published: this.library.shareWorkflowState(workflow.id) === 1,
       history: this.store.history(workflow.id), fields, settings, missingSettings };
   }
@@ -295,9 +304,29 @@ export class WorkflowService {
   approve(id: unknown, preview: unknown) {
     if (typeof preview !== 'string') throw unavailable();
     const workflow = this.get(id);
+    if (!this.library.workflowRevisionChanged(workflow)) throw new HttpError(409, 'revision-unchanged');
     this.check(workflow);
     this.store.approve(workflow, preview);
     return this.inspect(id);
+  }
+
+  revise(id: unknown) {
+    const base = this.get(id);
+    if (!this.store.approved(base)) throw new HttpError(409, 'workflow-not-approved');
+    return { id: this.library.reviseWorkflow(base) };
+  }
+
+  revisionDraft(id: unknown) {
+    const draft = this.get(id);
+    if (!this.library.workflowRevision(draft.id) || this.store.approved(draft) || this.library.shareWorkflowState(draft.id) != null) {
+      throw new HttpError(409, 'revision-source-readonly');
+    }
+    return draft;
+  }
+
+  discardRevision(id: unknown) {
+    this.library.discardWorkflowRevision(this.get(id).id);
+    return this.libraryEntries();
   }
 
   run(id: unknown) {
