@@ -11,32 +11,38 @@ const syntheticCredential = 'synthetic-subscription-credential-do-not-relay';
 const code = 'synthetic-one-time-code#state';
 const pin = { version: '1.2.3', sha256: 'a'.repeat(64) };
 
-async function cli() {
+const providerMode = (provider) => {
+  const file = join(profile, provider + '.mode');
+  return existsSync(file) ? readFileSync(file, 'utf8') : '';
+};
+
+function probe(provider, operation, receipt) {
   const codex = provider === 'codex_cli';
   const credentialFile = join(profile, provider + '.credential');
-  const modeFile = join(profile, provider + '.mode');
-  const mode = existsSync(modeFile) ? readFileSync(modeFile, 'utf8') : '';
   if (operation === 'version') {
-    console.log(codex ? 'codex-cli 1.2.3' : '1.2.3 (Claude Code)');
-    return;
+    return receipt(0, codex ? 'codex-cli 1.2.3\n' : '1.2.3 (Claude Code)\n');
   }
   if (operation === 'status') {
     const signedIn = existsSync(credentialFile);
-    process.exitCode = signedIn ? 0 : 1;
-    if (codex) console.error(signedIn ? 'Logged in using ChatGPT' : 'Not logged in');
-    else if (mode === 'text') console.log(signedIn ? 'Logged in using Claude.ai' : 'Not logged in');
-    else console.log(JSON.stringify({
+    const exit = signedIn ? 0 : 1;
+    if (codex) return receipt(exit, '', signedIn ? 'Logged in using ChatGPT\n' : 'Not logged in\n');
+    const mode = providerMode(provider);
+    if (mode === 'text') return receipt(exit, signedIn ? 'Logged in using Claude.ai\n' : 'Not logged in\n');
+    return receipt(exit, JSON.stringify({
       loggedIn: signedIn, authMethod: signedIn ? 'claude.ai' : 'none', ...(signedIn && { email: 'owner@example.test' }),
       ...(mode === 'expired' && { loginExpiresAt: '2000-01-01T00:00:00Z' }),
       accessToken: syntheticCredential,
-    }));
-    return;
+    }) + '\n');
   }
-  if (operation === 'logout') {
-    rmSync(credentialFile, { force: true });
-    return;
-  }
-  if (mode === 'failure') {
+  assert.equal(operation, 'logout');
+  rmSync(credentialFile, { force: true });
+  receipt(0);
+}
+
+async function cli() {
+  const codex = provider === 'codex_cli';
+  const credentialFile = join(profile, provider + '.credential');
+  if (providerMode(provider) === 'failure') {
     console.error('Synthetic authentication error ' + syntheticCredential);
     process.exitCode = 1;
     return;
@@ -91,12 +97,12 @@ function supervise() {
     exit, stdout: Buffer.from(stdout).toString('base64'), stderr: Buffer.from(stderr).toString('base64'),
     reason, members: 1, orphans: 0,
   }));
+  const close = () => { stdin.close(); process.stdin.destroy(); };
   stdin.once('line', (line) => {
     const request = JSON.parse(line);
     if (request.operation === 'inspect') {
       console.log(JSON.stringify({ isolation: 'verified', pin, copyRoot: join(profile, 'runs') }));
-      stdin.close();
-      process.stdin.destroy();
+      close();
       return;
     }
     const { provider, operation, relay, arguments: args } = request;
@@ -111,40 +117,40 @@ function supervise() {
     assert.deepEqual(args, exact[operation]);
     assert.equal(relay, operation === 'cli' || operation === 'device');
     assert.equal(request.input, undefined);
-    const mode = join(profile, provider + '.mode');
-    const setting = existsSync(mode) ? readFileSync(mode, 'utf8') : '';
-    if (relay && setting === 'old') {
+    // Model short commands as receipts. Interactive login still exercises a real child and its pipes.
+    if (!relay) {
+      probe(provider, operation, receipt);
+      close();
+      return;
+    }
+    const setting = providerMode(provider);
+    if (setting === 'old') {
       receipt(null, '', '', 'external-auth-setup-required');
-      stdin.close();
-      process.stdin.destroy();
+      close();
       return;
     }
     const proc = spawn(process.execPath, [fileURLToPath(import.meta.url), 'cli', profile, provider, operation], {
       stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
     });
-    const output = ['', ''];
     let timedOut = false;
-    const timeout = relay && setting === 'timeout' ? setTimeout(() => { timedOut = true; proc.kill(); }, 800) : undefined;
+    const timeout = setting === 'timeout' ? setTimeout(() => { timedOut = true; proc.kill(); }, 800) : undefined;
     stdin.on('close', () => { if (proc.exitCode === null) proc.kill(); });
     stdin.on('line', (command) => {
       assert.match(command, /^code:/);
       proc.stdin.write(command.slice(5) + '\n');
     });
     proc.stdin.on('error', () => {});
-    for (const [stream, index] of [[proc.stdout, 0], [proc.stderr, 1]]) {
+    for (const [stream, prefix] of [[proc.stdout, 'out:'], [proc.stderr, 'err:']]) {
       stream.on('data', (bytes) => {
-        if (relay) {
-          for (let offset = 0; offset < bytes.length; offset += 17) {
-            console.log((index ? 'err:' : 'out:') + bytes.subarray(offset, offset + 17).toString('base64'));
-          }
-        } else output[index] += bytes.toString();
+        for (let offset = 0; offset < bytes.length; offset += 17) {
+          console.log(prefix + bytes.subarray(offset, offset + 17).toString('base64'));
+        }
       });
     }
     proc.on('close', (exit) => {
       clearTimeout(timeout);
-      receipt(timedOut ? null : exit, ...output);
-      stdin.close();
-      process.stdin.destroy();
+      receipt(timedOut ? null : exit);
+      close();
     });
   });
 }
