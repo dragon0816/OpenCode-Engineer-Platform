@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
@@ -10,6 +10,7 @@ import { test } from 'node:test';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { DocumentExtraction } from '../../apps/adapter/src/bi/document-extraction.ts';
 import type { ExtractionStatus } from '../../apps/adapter/src/bi/document-extraction.ts';
+import { documentWorker, type Projection } from '../../apps/adapter/src/bi/document-worker.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { readApprovedPage } from '../../packages/knowledge/src/bi/link-intake.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
@@ -26,6 +27,21 @@ const endpoint = '/api/knowledge/bi-documents';
 const reviewPath = '/api/knowledge/reviews';
 const finished = (status: ExtractionStatus) => ['awaiting-review', 'needs-attention', 'failed'].includes(status.state);
 const pdfQuote = 'ALPHA setting is 13 mm.';
+
+test('converts synthetic news HTML to titled Markdown with article citation anchors', async () => {
+  const html = readFileSync('tests/fixtures/knowledge/news-article.html');
+  const projection = await documentWorker<Projection>(['convert', 'html', ''], html, AbortSignal.timeout(10_000));
+  assert.equal(projection.title, 'Synthetic calibration');
+  assert.deepEqual(projection.segments.map(({ locator, title }) => [locator, title]), [
+    ['paragraph:1', 'Synthetic calibration'], ['#limit', 'Synthetic calibration'], ['#measurements', 'Measurements'],
+  ]);
+  const text = projection.segments.map(segment => segment.text).join('\n\n');
+  assert.match(text, /^# Synthetic calibration\n/);
+  assert.match(text, /SYN-BETA Wireless calibration limit is 19 mm\./);
+  assert.match(text, /## Measurements\n\nThe test bench samples each reading twice/);
+  assert.match(text, /Measurements are recorded after each check\./);
+  assert.doesNotMatch(text, /post-1654446|edlink|translate-btn|News home|Topics|Related posts|Share|Promoted|Terms|widget placeholder/);
+});
 
 test('extracts, verifies, reviews, publishes and cites synthetic documents', { timeout: 150_000 }, async () => {
   const root = dataDirectory();

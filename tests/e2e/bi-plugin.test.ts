@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
@@ -9,7 +10,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { checkServerIdentity } from 'node:tls';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { unzipSync, zipSync } from 'fflate';
+import { unzipSync } from 'fflate';
+import { verifyPackage } from '../../apps/adapter/src/plugins/package.ts';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { TelegramApi } from '../../apps/adapter/src/telegram/poller.ts';
 import { gatewayAliases, gatewaySettings } from '../../apps/adapter/src/opencode/gateway.ts';
@@ -35,7 +37,7 @@ const archive = resolve('dist/plugins/BI-Knowledge.oepplugin');
 const endpoint = '/api/knowledge/reviews';
 const url = 'https://synthetic-bi.invalid/calibration';
 const pdfFact = 'SYN-ALPHA calibration limit is 13 mm.';
-const webFact = 'SYN-BETA calibration limit is 19 mm.';
+const webFact = 'SYN-BETA Wireless calibration limit is 19 mm.';
 const sourceFacts = [pdfFact, webFact, biPluginRepositoryQuote];
 type Browser = Awaited<ReturnType<typeof chromium>>;
 type API = Awaited<ReturnType<typeof webAPI>>;
@@ -96,6 +98,12 @@ async function fill(browser: Browser, selector: string, value: string) {
     JSON.stringify(value) + '; field.dispatchEvent(new Event("input", { bubbles: true })); })()');
 }
 
+async function chooseOption(browser: Browser, selector: string, value: string) {
+  const input = 'document.querySelector(' + JSON.stringify(selector) + ')';
+  await browser.ready(`[...(${input}?.options ?? [])].some(option => option.value === ${JSON.stringify(value)})`);
+  await browser.evaluate(`(() => { const field = ${input}; field.value = ${JSON.stringify(value)}; field.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+}
+
 async function selectFile(browser: Browser, selector: string, path: string) {
   const { root } = await browser.command<{ root: { nodeId: number } }>('DOM.getDocument');
   const { nodeId } = await browser.command<{ nodeId: number }>('DOM.querySelector', { nodeId: root.nodeId, selector });
@@ -106,7 +114,7 @@ async function fixturePage(root: string) {
   const folder = join(root, 'https');
   mkdirSync(folder);
   const tls = syntheticMcpCertificate(folder);
-  const html = '<title>Synthetic calibration</title><main><p id="limit">' + webFact + '</p></main>';
+  const html = readFileSync(resolve('tests/fixtures/knowledge/news-article.html'));
   const server = createServer(tls, (_req, response) => response.writeHead(200, {
     'content-type': 'text/html; charset=utf-8',
   }).end(html));
@@ -176,13 +184,18 @@ async function consentPlugin(browser: Browser, path: string) {
 }
 
 function previousPackage(root: string) {
-  // Version 1.2.3 changes the package manifest; the 1.2.2 worker payload is identical.
-  const entries = unzipSync(readFileSync(archive));
-  const manifest = JSON.parse(Buffer.from(entries['manifest.json']).toString());
-  assert.equal(manifest.version, '1.2.3');
-  entries['manifest.json'] = Buffer.from(JSON.stringify({ ...manifest, version: '1.2.2' }, null, 2) + '\n');
-  const path = join(root, 'BI-Knowledge-1.2.2.oepplugin');
-  writeFileSync(path, zipSync(entries, { level: 0, mtime: new Date(2000, 0, 1) }));
+  const prefix = 'plugins/bi-knowledge/';
+  const entries = unzipSync(execFileSync('git', ['archive', '--format=zip', '5c6fb53585fcf4440e4c88f2cd31b56aa4d125a7', 'plugins/bi-knowledge']));
+  const source = join(root, 'legacy-plugin');
+  for (const [file, bytes] of Object.entries(entries)) {
+    if (!file.startsWith(prefix) || file.endsWith('/')) continue;
+    const target = join(source, file.slice(prefix.length));
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, bytes);
+  }
+  const path = join(root, 'BI-Knowledge-1.2.3.oepplugin');
+  execFileSync(process.execPath, ['scripts/plugins/package.mjs', source, path], { windowsHide: true });
+  assert.equal(verifyPackage(readFileSync(path)).manifest.version, '1.2.3');
   return path;
 }
 
@@ -206,8 +219,17 @@ async function reviewAction(browser: Browser, label: string) {
   await browser.evaluate(expression + '.click()');
 }
 
-async function finish(browser: Browser, api: API, locale: Locale, review: { id: string; vault: string }) {
+async function finish(browser: Browser, api: API, locale: Locale, review: { id: string; vault: string },
+  domain?: string, captureReview?: () => Promise<void>) {
   await click(browser, '#bi-builder-review');
+  if (domain) {
+    await chooseOption(browser, '#bi-review-domain', domain);
+    await click(browser, '#bi-review-domain-save');
+    await browser.ready('document.querySelector("#bi-review-domain")?.value === ' + JSON.stringify(domain) +
+      ' && document.querySelector(".review-domains")?.innerText.includes(' +
+      JSON.stringify(locale === 'zh-TW' ? '由擁有者指派' : 'Assigned by the owner') + ')');
+  }
+  await captureReview?.();
   await reviewAction(browser, labelInLocale('核准', locale));
   await browser.ready('[...document.querySelectorAll("#chat-files .feature-preview button")].some(button => ' +
     'button.textContent === ' + JSON.stringify(labelInLocale('發布', locale)) + ' && button.checkVisibility())');
@@ -267,12 +289,16 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
           if (!output) return;
           mkdirSync(output, { recursive: true });
           await browser.evaluate('document.activeElement.blur(); window.scrollTo(0, 0); document.querySelector("#work-area").scrollTop = 0');
+          if (locale === 'en') {
+            const focus = ({ 1: '#bi-builder-domains', 2: '#bi-builder-source-preview', 3: '#bi-builder-candidate-evidence' } as Record<number, string>)[Number(step)];
+            if (focus) await browser.evaluate(`document.querySelector(${JSON.stringify(focus)})?.scrollIntoView({ block: 'center' })`);
+          }
           const { data } = await browser.command<{ data: string }>('Page.captureScreenshot', { format: 'png' });
           writeFileSync(join(output, locale + '-' + step + '.png'), Buffer.from(data, 'base64'));
         }
         try {
           await install(browser, adapter.pairURL(), previousPackage(root));
-          assert.equal((await (await api.get('/api/plugins')).json())[0].version, '1.2.2');
+          assert.equal((await (await api.get('/api/plugins')).json())[0].version, '1.2.3');
           await openBuilder(browser);
           await fill(browser, '#bi-builder-title', 'Synthetic pre-update workspace');
           await click(browser, '#bi-builder-create-workspace');
@@ -287,19 +313,23 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
           await browser.evaluate(`${update}.click()`);
           await consentPlugin(browser, archive);
           const [upgraded] = await (await api.get('/api/plugins')).json();
-          assert.equal(upgraded.version, '1.2.3');
-          assert.equal(upgraded.previousVersion, '1.2.2');
+          assert.equal(upgraded.version, '1.3.0');
+          assert.equal(upgraded.previousVersion, '1.2.3');
           assert.equal(await browser.evaluate('document.querySelector("#bi-document-panel").hidden'), true);
           await openBuilder(browser);
           assert.match(await builderText(browser, 'schema'), /Synthetic pre-update workspace/);
           await browser.ready('document.querySelector("#bi-builder-run-ingest")?.checkVisibility() && !document.querySelector("#bi-builder-run-ingest").disabled');
           assert.match(await builderText(browser, 'report'), /已轉換 2 段/);
+          await click(browser, '#bi-builder-run-ingest');
+          await browser.ready('document.querySelector("#bi-builder-run-testing")?.checkVisibility() && !document.querySelector("#bi-builder-run-testing").disabled', 60_000);
+          assert.match(await builderText(browser, 'candidate-evidence'), /未分類/);
           await showStage(browser, 'sources');
           await fill(browser, '#bi-builder-title', 'Synthetic named export');
           await click(browser, '#bi-builder-folder');
           await sourceFeedback(browser, '已選取 BI 匯出資料夾');
           await click(browser, '#bi-builder-create-workspace');
           await sourceFeedback(browser, '已建立「Synthetic named export」');
+          await browser.ready('Boolean(document.querySelector("#bi-builder-domain-picker option[value=wireless]"))');
           assert.equal(await builderText(browser, 'folder'), fixture);
           assert.deepEqual(pickedLocales, ['zh-TW']);
           await browser.evaluate('(() => { const schema = document.querySelector("#bi-builder-schema"); schema.selectedIndex = 0;' +
@@ -345,6 +375,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
               await showStage(browser, 'sources');
               await click(browser, '#bi-builder-clear-folder');
               await fill(browser, '#bi-builder-title', '合成校準知識庫');
+              await fill(browser, '#bi-builder-initial-domains', 'Lab');
               await click(browser, '#bi-builder-consent');
               await click(browser, '#bi-builder-create-workspace');
               await sourceFeedback(browser, '已建立「合成校準知識庫」');
@@ -356,6 +387,15 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
               }
               assert.deepEqual(pickedLocales, ['zh-TW', 'zh-TW', 'en', 'en']);
             }
+            await browser.evaluate('document.querySelector("#bi-builder-domains").open = true');
+            const added = locale === 'zh-TW' ? 'QA' : 'Field';
+            const renamed = locale === 'zh-TW' ? 'Quality' : 'Field inspection';
+            await fill(browser, '#bi-builder-domain-label', added);
+            await click(browser, '#bi-builder-save-domain');
+            await chooseOption(browser, '#bi-builder-domain-picker', added.toLowerCase());
+            await fill(browser, '#bi-builder-domain-label', renamed);
+            await click(browser, '#bi-builder-save-domain');
+            await browser.ready('document.querySelector("#bi-builder-domain-picker").selectedOptions[0]?.label === ' + JSON.stringify(renamed));
             await capture(locale, 1);
             await showStage(browser, 'testing');
             await openSettings(browser, 'testing');
@@ -366,7 +406,10 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
             await browser.ready('!document.querySelector("#bi-builder-save-testing").disabled');
             await closePreview(browser);
             await showStage(browser, 'convert');
-            if (locale === 'zh-TW') await selectFile(browser, '#bi-builder-file', file);
+            if (locale === 'zh-TW') {
+              await selectFile(browser, '#bi-builder-file', file);
+              await chooseOption(browser, '#bi-builder-source-domain', 'lab');
+            }
             else await fill(browser, '#bi-builder-url', url);
             await click(browser, locale === 'zh-TW' ? '#bi-builder-run' : '#bi-builder-auto');
             if (locale === 'zh-TW') await browser.ready('document.querySelector("#bi-builder-run-ingest")?.checkVisibility() && !document.querySelector("#bi-builder-run-ingest").disabled', 60_000);
@@ -374,15 +417,33 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
               assert.match(await builderText(browser, 'report'), /已轉換 2 段/);
               await click(browser, '#bi-builder-source-preview details:nth-of-type(2) summary');
               assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-source-preview").innerText'), /SYN-ALPHA calibration limit is 13 mm/);
+              assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-source-preview").innerText'), /來源領域提示.*Lab/);
+            } else {
+              await browser.ready('document.querySelector("#bi-builder-next-review")?.checkVisibility() && !document.querySelector("#bi-builder-next-review").disabled', 60_000);
+              await showStage(browser, 'convert');
+              await browser.ready('document.querySelector("#bi-builder-source-preview summary")?.innerText === "Synthetic calibration"', 60_000);
+              const titles = await browser.evaluate<string[]>('[...document.querySelectorAll("#bi-builder-source-preview summary")].map(node => node.innerText)');
+              assert.deepEqual(titles, ['Synthetic calibration', 'Synthetic calibration', 'Measurements']);
+              await click(browser, '#bi-builder-source-preview details:nth-of-type(3) summary');
             }
             await capture(locale, 2);
             if (locale === 'zh-TW') {
               await click(browser, '#bi-builder-run-ingest');
               await browser.ready('document.querySelector("#bi-builder-run-testing")?.checkVisibility() && !document.querySelector("#bi-builder-run-testing").disabled', 60_000);
               assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-candidate-evidence").innerText'), /page:2.*13 mm/s);
+              assert.match(await builderText(browser, 'domain-reason'), /依來源的領域提示/);
+              await chooseOption(browser, '#bi-builder-candidate-domain', 'qa');
+              await click(browser, '#bi-builder-candidate-domain-save');
+              await browser.ready('document.querySelector("#bi-builder-candidate-evidence")?.innerText.includes("Quality") && document.querySelector("#bi-builder-domain-reason")?.innerText.includes("由擁有者指派")');
+            } else {
+              await showStage(browser, 'ingest');
+              assert.match(await builderText(browser, 'domain-reason'), /verified source evidence names this domain/);
+              await chooseOption(browser, '#bi-builder-candidate-domain', 'field');
+              await click(browser, '#bi-builder-candidate-domain-save');
+              await browser.ready('document.querySelector("#bi-builder-candidate-evidence")?.innerText.includes("Field inspection") && document.querySelector("#bi-builder-domain-reason")?.innerText.includes("Assigned by the owner")');
             }
             await capture(locale, 3);
-            if (locale === 'zh-TW') await click(browser, '#bi-builder-run-testing');
+            await click(browser, '#bi-builder-run-testing');
             await browser.ready('document.querySelector("#bi-builder-next-review")?.checkVisibility() && !document.querySelector("#bi-builder-next-review").disabled', 60_000);
             assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-report").textContent'),
               locale === 'zh-TW' ? /page:2.*13 mm/s : /#limit.*19 mm/s);
@@ -393,24 +454,35 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
               documents = review.vault;
               assert.equal((await bind(api, [documents])).status, 400);
             } else assert.equal(review.vault, documents!);
-            await capture(locale, 5);
-            await finish(browser, api, locale, review);
+            const finalDomain = locale === 'zh-TW' ? 'lab' : 'wireless';
+            await finish(browser, api, locale, review, finalDomain, () => capture(locale, 5));
             await capture(locale, 6);
-            if (locale === 'zh-TW') {
-              await showView(browser, 'dashboard');
-              await browser.ready('document.querySelector("#bi-builder-edition option[value=published]")');
-              await browser.evaluate('(() => { const edition = document.querySelector("#bi-builder-edition"); edition.value = "published"; edition.dispatchEvent(new Event("change")); })()');
-              await browser.ready('document.querySelector("#bi-builder-dashboard-summary")?.innerText.includes("發布版本")');
-              await capture(locale, 'dashboard');
-              await showView(browser, 'cards');
-              await fill(browser, '#bi-builder-card-search', 'SYN-ALPHA');
-              await click(browser, '#bi-builder-viewbody-cards form button');
-              await browser.ready('document.querySelector("#bi-builder-inspection-cards button")?.innerText.includes("SYN-ALPHA")');
-              await click(browser, '#bi-builder-inspection-cards button');
-              await browser.ready('/calibration.pdf.*page:2/s.test(document.querySelector("#bi-builder-inspection-card")?.innerText)');
-              assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-inspection-card").innerText'), /13 mm/);
-              await capture(locale, 'cards');
-            }
+            const cardName = locale === 'zh-TW' ? 'SYN-ALPHA' : 'SYN-BETA';
+            const domainName = locale === 'zh-TW' ? 'Lab' : 'Wireless';
+            await showView(browser, 'dashboard');
+            await chooseOption(browser, '#bi-builder-edition', 'published');
+            await browser.ready('document.querySelector("#bi-builder-domain-counts")?.innerText.includes(' + JSON.stringify(domainName) + ')');
+            if (locale === 'zh-TW') assert.match(await builderText(browser, 'dashboard-summary'), /發布版本/);
+            await chooseOption(browser, '#bi-builder-domain-filter', 'qa');
+            await browser.ready('document.querySelector("#bi-builder-dashboard-summary .bi-statistics dd")?.textContent === "0"');
+            await chooseOption(browser, '#bi-builder-domain-filter', finalDomain);
+            await browser.ready('document.querySelector("#bi-builder-dashboard-summary .bi-statistics dd")?.textContent === "1"');
+            await capture(locale, 'dashboard');
+            await showView(browser, 'cards');
+            await chooseOption(browser, '#bi-builder-domain-filter', 'qa');
+            await browser.ready('document.querySelector("#bi-builder-inspection-cards")?.children.length === 0');
+            await chooseOption(browser, '#bi-builder-domain-filter', finalDomain);
+            await fill(browser, '#bi-builder-card-search', cardName);
+            await click(browser, '#bi-builder-viewbody-cards form button');
+            await browser.ready('document.querySelector("#bi-builder-inspection-cards button")?.innerText.includes(' + JSON.stringify(cardName) + ')');
+            await click(browser, '#bi-builder-inspection-cards button');
+            const locator = locale === 'zh-TW' ? 'page:2' : '#limit';
+            await browser.ready('document.querySelector("#bi-builder-inspection-card")?.innerText.includes(' + JSON.stringify(locator) + ')');
+            const card = await browser.evaluate<string>('document.querySelector("#bi-builder-inspection-card").innerText');
+            assert.match(card, new RegExp(domainName));
+            assert.ok(card.includes(locale === 'zh-TW' ? 'calibration.pdf' : url));
+            assert.ok(card.includes(locale === 'zh-TW' ? pdfFact : webFact));
+            await capture(locale, 'cards');
           }
 
           await showStage(browser, 'sources');
@@ -453,6 +525,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
             assert.equal(answer.citations[0].source, source);
             assert.equal(answer.citations[0].locator, locator);
             assert.equal(answer.citations[0].quote, quote);
+            if (subject !== 'SYN-GAMMA') assert.deepEqual(answer.citations[0].domains, [subject === 'SYN-ALPHA' ? 'Lab' : 'Wireless']);
             observations.push(answer);
           }
           return observations;
@@ -631,6 +704,8 @@ test('runs BI stage checkpoints and benchmark thresholds, edits a working export
         await browser.ready('document.querySelector("#bi-builder-edition")?.value === "working" && document.querySelector("#bi-builder-inspection-cards button")?.checkVisibility()');
         await browser.evaluate('[...document.querySelectorAll("#bi-builder-inspection-cards button")].find(button => button.textContent.includes("SYN-GAMMA Working Draft")).click()');
         await browser.ready('/synthetic-draft.md.*#L2-L2/s.test(document.querySelector("#bi-builder-inspection-card")?.innerText)');
+        assert.match(await builderText(browser, 'inspection-card'), /未分類/);
+        await browser.ready('[...document.querySelector("#bi-builder-domain-filter").options].some(option => option.label === "Bench testing")');
         await showStage(browser, 'ingest');
         await visible('workspace-cards');
         await showStage(browser, 'testing');
