@@ -8,7 +8,7 @@ import { checkDirectory } from '../runs/workspace.ts';
 import { defaults, type PipelineSettings } from './pipeline-settings.ts';
 
 export type Workspace = { id: string; title: string; allowModel: boolean; schema: Snapshot['schema']; version: number;
-  conflicts: number; snapshot?: Snapshot };
+  conflicts: number; snapshot?: Snapshot; sourceFolder?: string };
 
 export class BiWorkspaces {
   readonly root: string;
@@ -67,8 +67,9 @@ export class BiWorkspaces {
   }
 
   list() {
-    return this.db().prepare(`SELECT json_remove(body,'$.snapshot') AS body FROM workspaces ORDER BY rowid DESC`).all()
-      .map(({ body }) => JSON.parse(String(body)) as Workspace);
+    return this.db().prepare(`SELECT json_remove(body,'$.snapshot') AS body,
+      coalesce(json_array_length(body,'$.snapshot.cards'),0) AS cardCount FROM workspaces ORDER BY rowid DESC`).all()
+      .map(({ body, cardCount }) => ({ ...JSON.parse(String(body)) as Omit<Workspace, 'snapshot'>, cardCount: Number(cardCount) }));
   }
 
   get(id: string) {
@@ -76,9 +77,9 @@ export class BiWorkspaces {
     return row ? JSON.parse(String(row.body)) as Workspace : undefined;
   }
 
-  create(title: string, schema: Snapshot['schema'], allowModel: boolean, snapshot?: Snapshot, conflicts = 0) {
+  create(title: string, schema: Snapshot['schema'], allowModel: boolean, snapshot?: Snapshot, conflicts = 0, sourceFolder?: string) {
     const id = 'bi-work-' + randomUUID();
-    const item: Workspace = { id, title, schema, allowModel, version: 0, conflicts,
+    const item: Workspace = { id, title, schema, allowModel, version: 0, conflicts, sourceFolder,
       ...(snapshot && { snapshot: { ...snapshot, vault: { ...snapshot.vault, id, title } } }) };
     this.db().prepare('INSERT INTO workspaces VALUES (?,?)').run(id, JSON.stringify(item));
     return item;

@@ -109,7 +109,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const title = element('input', undefined, 'title');
   title.maxLength = 100;
   title.value = draft.title ?? '';
-  title.addEventListener('input', () => { draft.title = title.value; });
+  title.addEventListener('input', () => { draft.title = title.value; controls(); });
   const file = element('input', undefined, 'file');
   file.type = 'file';
   file.accept = '.pdf,.png,.jpg,.jpeg,.txt,.md,.markdown,.csv,.html,.htm';
@@ -127,14 +127,15 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     file.value = '';
     file.dispatchEvent(new Event('change'));
   });
-  const folder = element('input', undefined, 'folder');
-  folder.maxLength = 2048;
-  folder.value = draft.folder ?? '';
-  folder.addEventListener('input', () => { draft.folder = folder.value; });
-  const pick = button(message('references.pick-folder'), 'pick', () => perform(async () => {
-    const chosen = await api.call('bi.pick', { locale: getLocale() });
-    if (chosen.folder) folder.value = draft.folder = chosen.folder;
-  }));
+  const sourceStatus = element('p', undefined, 'source-status');
+  sourceStatus.setAttribute('role', 'status');
+  const folderLabel = element('span', message('biBuilder.folder'), 'folder-label');
+  const folder = button(draft.folder || message('biBuilder.chooseExportFolder'), 'folder', () => perform(async () => {
+    if (await pickFolder()) setText(sourceStatus, message('biBuilder.folderSelected'));
+  }, { status: sourceStatus, pending: message('biBuilder.openingPicker') }));
+  folder.setAttribute('aria-labelledby', `${folderLabel.id} ${folder.id}`);
+  folder.setAttribute('aria-haspopup', 'dialog');
+  if (draft.folder) folder.title = draft.folder;
   const schema = element('select', undefined, 'schema');
   schema.addEventListener('change', () => {
     draft.schema = schema.value;
@@ -142,42 +143,61 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     controls();
     void loadSettings().catch(error => { if (!signal.aborted) setText(feedback, errorText(error)); });
   });
-  const library = element('section');
+  const library = element('section', undefined, 'sources-panel');
   const areas = [element('section', undefined, 'convert-panel'), element('section', undefined, 'ingest-panel'),
     element('section', undefined, 'testing-panel')];
-  library.append(element('h3', steps[0]), field(message('biBuilder.title'), title), field(message('biBuilder.folder'), folder), pick);
+  const folderField = element('div', undefined, 'folder-field');
+  folderField.append(folderLabel, folder);
+  library.append(element('h3', steps[0]), field(message('biBuilder.title'), title), folderField);
   const consent = element('input', undefined, 'consent');
   consent.type = 'checkbox';
   consent.checked = draft.allowModel === true;
   consent.addEventListener('change', () => { draft.allowModel = consent.checked; });
   const importSchemas = button(message('biDocument.import'), 'schemas', () => perform(async () => {
-    const result = await api.call('bi.schemas', { folder: folder.value.trim() });
+    const source = draft.folder || await pickFolder(feedback);
+    if (!source) return;
+    const result = await api.call('bi.schemas', { folder: source });
     choose(result.choices);
     await loadSettings();
     setText(feedback, message('biDocument.imported', { count: result.count }));
   }));
   const importRepository = button(message('biBuilder.repository'), 'repository', () => perform(async () => {
-    draw(await api.call('bi.repository', { folder: folder.value.trim(), allowModel: consent.checked,
-      title: title.value.trim() || undefined }));
+    progressTitle.scrollIntoView({ block: 'start' });
+    draw(await api.call('bi.repository', { vault: selectedWorkspace(), allowModel: consent.checked }));
+  }, { pending: message('biBuilder.buildingRepository'), fallback: message('biBuilder.buildRepositoryError') }));
+  const createWorkspace = button(message('biBuilder.createWorkspace'), 'create-workspace', () => perform(async () => {
+    if (!draft.folder) setText(sourceStatus, message('biBuilder.openingPicker'));
+    const source = draft.folder || await pickFolder();
+    if (source) await createKnowledgeBase(source, sourceStatus);
+  }, { status: sourceStatus, fallback: message('biBuilder.createWorkspaceError') }));
+  const createEmpty = button(message('biBuilder.createEmpty'), 'create-empty', () => perform(async () => {
+    progressTitle.scrollIntoView({ block: 'start' });
+    await createKnowledgeBase(undefined, feedback);
   }));
-  const createWorkspace = button(message('biBuilder.createWorkspace'), 'create-workspace', () => perform(async () => selectWorkspace(await api.call('bi.create', {
-    title: title.value.trim(), schema: schema.value, allowModel: consent.checked,
-  }))));
-  const importWorkspace = button(message('biBuilder.importWorkspace'), 'import-workspace', () => perform(async () => selectWorkspace(await api.call('bi.importdraft', {
-    folder: folder.value.trim(), title: title.value.trim() || undefined, schema: schema.value, allowModel: consent.checked,
-  }))));
+  const importWorkspace = button(message('biBuilder.importWorkspace'), 'import-workspace', () => perform(async () => {
+    const { folder: source } = await api.call('bi.pick', { locale: getLocale() });
+    if (!source) {
+      setText(sourceStatus, message('biBuilder.pickerCancelled'));
+      return;
+    }
+    setText(sourceStatus, message('biBuilder.importingWorkspace'));
+    const { workspace, choices } = await api.call('bi.importdraft', { folder: source, schema: schema.value, allowModel: consent.checked });
+    await selectWorkspace(workspace, choices);
+    setText(sourceStatus, message('biBuilder.workspaceImported', { title: workspace.title }));
+  }, { status: sourceStatus, pending: message('biBuilder.openingPicker'), fallback: message('biBuilder.importWorkspaceError') }));
   const browseWorkspace = button(message('biBuilder.workspaceCards'), 'workspace-cards', event => {
-    const opener = event.currentTarget;
-    void perform(async () => {
-      const panel = openPanel('bi-working-draft', message('biBuilder.workspaceCards'), opener);
-      await drawWorkspace(panel, await api.call('bi.workspace', { vault: selectedWorkspace() }));
-    });
+    const panel = openPanel('bi-working-draft', message('biBuilder.workspaceCards'), event.currentTarget);
+    const status = element('p');
+    status.setAttribute('role', 'status');
+    panel.body.replaceChildren(status);
+    void perform(async () => drawWorkspace(panel, await api.call('bi.workspace', { vault: selectedWorkspace() })), { status });
   });
   const prepareWorkspace = button(message('biBuilder.prepareWorkspace'), 'prepare-workspace', () => perform(async () => {
+    progressTitle.scrollIntoView({ block: 'start' });
     const item = await api.call('bi.workspace', { vault: selectedWorkspace() });
     draw(await api.call('bi.prepareworkspace', { vault: item.id, version: item.version }));
   }));
-  library.append(createWorkspace, importWorkspace, importRepository, browseWorkspace, prepareWorkspace);
+  library.append(createWorkspace, importWorkspace, sourceStatus);
   const progress = element('progress', undefined, 'progress');
   progress.max = 100;
   progress.value = 0;
@@ -191,6 +211,11 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const run = button(message('biBuilder.run'), 'run', () => perform(start));
   const submit = button(message('biBuilder.submit'), 'submit', () => perform(async () => {
     draw(await api.call('bi.submit', { id: current.id }));
+    const target = selectedTarget();
+    if (target?.working && target.vault === current.vault) {
+      const workspace = await api.call('bi.workspace', { vault: target.vault });
+      target.cardCount = workspace.summary?.cards ?? 0;
+    }
   }));
   const review = button(message('biBuilder.openReview'), 'review', () => openReview(current.reviewId));
   const mode = select('mode', { automatic: message('biBuilder.automatic'), step: message('biBuilder.step') });
@@ -272,17 +297,18 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   let panel;
   const consentLabel = element('label');
   consentLabel.append(consent, element('span', message('biDocument.allowModel')));
-  areas[0].append(element('h3', steps[1]), field(message('biDocument.file'), file), field(message('biDocument.url'), url),
+  areas[0].append(element('h3', steps[1]), importRepository, createEmpty, field(message('biDocument.file'), file), field(message('biDocument.url'), url),
     field(message('biBuilder.reader'), reader), field(message('biOcr.language'), language), field(message('biOcr.mode'), ocrMode),
     element('p', message('biOcr.gateway')), saveConvert, field(message('biBuilder.mode'), mode), run, pageReport, inbox);
   bindFilePicker(file);
   const pickerButton = file.nextElementSibling.querySelector('button');
-  areas[1].append(element('h3', steps[2]), field(message('biDocument.schema'), schema), importSchemas, field(message('biBuilder.method'), method),
+  areas[1].append(element('h3', steps[2]), field(message('biDocument.schema'), schema), importSchemas, browseWorkspace, field(message('biBuilder.method'), method),
     field(message('biBuilder.model'), model), field(message('biBuilder.fieldRules'), fieldRules), field(message('biBuilder.duplicates'), duplicates), field(message('biBuilder.minEvidence'), minEvidence),
     element('p', message('biDocument.gateway')), consentLabel, saveIngest, ingestRun);
   areas[2].append(element('h3', steps[3]), field(message('biBuilder.savedQuestions'), savedQuestions),
     field(message('biBuilder.questionSet'), benchmarkName), field(message('biBuilder.questions'), questionSet),
-    field(message('biBuilder.model'), testModel), field(message('biBuilder.threshold'), threshold), field(message('biBuilder.evidenceChecks'), evidenceChecks), saveTesting, testingRun);
+    field(message('biBuilder.model'), testModel), field(message('biBuilder.threshold'), threshold), field(message('biBuilder.evidenceChecks'), evidenceChecks),
+    saveTesting, testingRun, prepareWorkspace);
   const results = element('section');
   results.append(progressTitle, progress, feedback, details, validation, submit, review, produced,
     element('h3', message('biBuilder.history')), history);
@@ -298,6 +324,15 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   function selectedTarget() { return choices.find(item => item.id === schema.value); }
   function selectedWorkspace() { return selectedTarget()?.working ? selectedTarget().vault : undefined; }
 
+  async function pickFolder(status = sourceStatus) {
+    const { folder: path } = await api.call('bi.pick', { locale: getLocale() });
+    if (path) {
+      draft.folder = folder.title = path;
+      setText(folder, path);
+    } else setText(status, message('biBuilder.pickerCancelled'));
+    return path;
+  }
+
   function drawInbox(value) {
     inboxSchedule = value;
     if (value) {
@@ -311,30 +346,47 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     controls();
   }
 
-  async function selectWorkspace({ workspace, choices }) {
+  async function createKnowledgeBase(source, status) {
+    setText(status, message('biBuilder.creatingWorkspace'));
+    const { workspace, choices } = await api.call('bi.create', { folder: source, title: title.value.trim() || undefined,
+      schema: schema.value, allowModel: consent.checked });
+    await selectWorkspace(workspace, choices, status);
+    setText(status, message('biBuilder.workspaceCreated', { title: workspace.title }));
+  }
+
+  async function selectWorkspace(workspace, choices, status = sourceStatus) {
     choose(choices);
     schema.value = draft.schema = workspace.choice;
     title.value = draft.title = workspace.title;
+    current = undefined;
+    progress.value = 0;
+    validation.replaceChildren();
+    pageReport.replaceChildren();
+    setText(produced, '');
+    if (status !== feedback) setText(feedback, '');
     await loadSettings();
-    setText(feedback, message('biBuilder.workspaceReady', { title: workspace.title }));
+    labelRun();
+    selectStep(workspace.summary?.cards ? 2 : 1);
   }
 
   async function drawWorkspace(panel, workspace) {
     if (panel.signal.aborted || signal.aborted) return;
     const body = panel.body;
     body.classList.add('bi-builder-details');
-    body.replaceChildren(element('h3', workspace.title));
+    const status = element('p');
+    status.setAttribute('role', 'status');
+    body.replaceChildren(element('h3', workspace.title), status);
     if (!workspace.cards.length) body.append(element('p', message('biBuilder.emptyWorkspace')));
     if (workspace.conflicts) body.append(element('p', message('biBuilder.workspaceConflicts', { count: workspace.conflicts })));
     const load = async (offset, card) => drawWorkspace(panel, await api.call('bi.workspace', { vault: workspace.id, offset, card }));
-    if (workspace.offset > 0) body.append(button(message('biBuilder.previousCards'), undefined, () => perform(() => load(workspace.offset - 100))));
+    if (workspace.offset > 0) body.append(button(message('biBuilder.previousCards'), undefined, () => perform(() => load(workspace.offset - 100), { status })));
     if (workspace.offset + workspace.cards.length < workspace.summary?.cards) {
-      body.append(button(message('biBuilder.nextCards'), undefined, () => perform(() => load(workspace.offset + 100))));
+      body.append(button(message('biBuilder.nextCards'), undefined, () => perform(() => load(workspace.offset + 100), { status })));
     }
     const cards = element('select', undefined, 'workspace-card');
     cards.append(optionText(message('biBuilder.chooseCard'), ''), ...workspace.cards.map(card => optionText(card.title + ' · ' + card.type, card.id)));
     cards.value = workspace.card?.id ?? '';
-    cards.addEventListener('change', () => { void perform(() => load(workspace.offset, cards.value || undefined)); });
+    cards.addEventListener('change', () => { void perform(() => load(workspace.offset, cards.value || undefined), { status }); });
     if (workspace.cards.length) body.append(field(message('biBuilder.workspaceCard'), cards));
     if (!workspace.card) return;
     const name = element('input', undefined, 'card-title');
@@ -344,17 +396,14 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     fields.rows = 10;
     fields.maxLength = 32_000;
     fields.value = JSON.stringify(workspace.card.fields, null, 2);
-    const status = element('p');
-    status.setAttribute('role', 'status');
     const apply = button(message('biBuilder.saveCard'), 'save-card', () => perform(async () => {
-      try {
-        await api.call('bi.editworkspace', { vault: workspace.id, version: workspace.version, card: workspace.card.id,
-          title: name.value.trim(), fields: JSON.parse(fields.value) });
-        await load(workspace.offset, workspace.card.id);
-        setText(panel.body.querySelector('[role=status]'), message('biBuilder.workspaceCardSaved'));
-        panel.body.querySelector('#bi-builder-save-card').focus();
-      } catch (error) { setText(status, errorText(error)); }
-    }));
+      await api.call('bi.editworkspace', { vault: workspace.id, version: workspace.version, card: workspace.card.id,
+        title: name.value.trim(), fields: JSON.parse(fields.value) });
+      await load(workspace.offset, workspace.card.id);
+      if (panel.signal.aborted || signal.aborted) return;
+      setText(panel.body.querySelector('[role=status]'), message('biBuilder.workspaceCardSaved'));
+      panel.body.querySelector('#bi-builder-save-card').focus();
+    }, { status }));
     body.append(field(message('biBuilder.cardTitle'), name), field(message('biBuilder.cardFields'), fields), element('p', message('biBuilder.editEvidence')), apply, status);
     name.focus();
   }
@@ -417,10 +466,13 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
 
   function controls() {
     for (const input of form.querySelectorAll('input, select, textarea')) input.disabled = busy;
-    for (const action of [pick, pickerButton, importSchemas, importRepository, ingestRun, testingRun]) action.disabled = busy;
+    for (const action of [folder, pickerButton, importSchemas, importRepository, ingestRun, testingRun]) action.disabled = busy;
     for (const save of [saveConvert, saveIngest, saveTesting, run]) save.disabled = busy || !schema.value || !settings;
     for (const action of [createWorkspace, importWorkspace, browseWorkspace, prepareWorkspace]) action.disabled = busy || !schema.value || !settings;
-    browseWorkspace.hidden = prepareWorkspace.hidden = !selectedWorkspace();
+    createEmpty.disabled = createWorkspace.disabled;
+    createEmpty.hidden = !title.value.trim() || title.value.trim() === selectedTarget()?.title;
+    importRepository.hidden = !selectedTarget()?.hasExport;
+    browseWorkspace.hidden = prepareWorkspace.hidden = !selectedTarget()?.cardCount;
     saveInbox.disabled = busy || !selectedTarget() || selectedTarget().vault.startsWith('bi-document-');
     pauseInbox.disabled = busy;
     pauseInbox.hidden = !inboxSchedule;
@@ -560,12 +612,22 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     await watch(await api.call('bi.start', params));
   }
 
-  async function perform(action) {
+  async function perform(action, { status = feedback, pending = message('biBuilder.working'), fallback, announce = true } = {}) {
     if (busy || signal.aborted) return;
     busy = true;
     controls();
-    try { await action(); }
-    catch (error) { if (!signal.aborted) setText(feedback, errorText(error)); }
+    if (announce) setText(status, pending);
+    const initial = status.textContent;
+    try {
+      await action();
+      if (announce && !signal.aborted && status.isConnected && status.textContent === initial) setText(status, message('biBuilder.done'));
+    } catch (error) {
+      if (signal.aborted) return;
+      const code = error.detail?.code;
+      const issue = code === 'reference-picker-unavailable' ? message('biBuilder.folderPickerError') :
+        code === 'plugin-runtime-failed' && fallback ? fallback : errorText(error, fallback);
+      setText(status, issue);
+    }
     finally { busy = false; controls(); }
   }
 
@@ -579,6 +641,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     drawInbox(await api.call('bi.inbox'));
     for (const item of [...runs].reverse()) ledger.set(item.id, item);
     drawHistory();
-    if (runs.length) await watch(await api.call('bi.status', { id: runs[0].id }));
-  });
+    const workspace = selectedWorkspace();
+    const latest = workspace ? runs.find(item => item.vault === workspace) : runs[0];
+    if (latest) await watch(await api.call('bi.status', { id: latest.id }));
+  }, { announce: false });
 }
