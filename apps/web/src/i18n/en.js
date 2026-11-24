@@ -30,6 +30,8 @@ export default {
   'server.gateway-setup-redirect': "The gateway redirected the request. Ask your company for the direct HTTPS address.",
   'server.gateway-setup-models': "The server responded, but OEP could not read a model list. Check the gateway address and your access.",
   'server.gateway-setup-retest': "Test the connection again before saving model settings.",
+  'server.gateway-setup-completion': "The Gateway listed models, but the test model did not return a usable reply.",
+  'server.gateway-settings-default': "Choose an available default model before saving.",
   'server.gateway-setup-closed': "Gateway settings are already saved. Restart OEP.",
   'share.enable-workflows': "Enable Workflows in Settings → About → Preview features to review this draft.",
   'share.review-workflow': "Review this draft in Capabilities → Workflows. Check and preview the definition before approving it.",

@@ -43,7 +43,7 @@ export async function startRuntime(root: string, synthetic?: SyntheticGateway, p
     if (!credentialsConfigured) return false;
     const catalog = await discoverGatewayModels(settings);
     if (!catalog) return false;
-    store.saveModelCatalog(catalog, builtInAliases);
+    store.saveModelCatalog(catalog, builtInAliases, alias);
     return true;
   }
   if (profile) {
