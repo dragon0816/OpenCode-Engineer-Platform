@@ -43,6 +43,7 @@
 
 ### 後續（P2，依序）
 
+- [ ] BI 領域套件（分支 `feat/bi-domain-packs`，進行中）：類別與規則可選領域對應的擷取 Skill、schema 預設只顯示最新版、候選卡片可編輯／捨棄並過濾廣告、自動分類依領域定義並附理由、每個領域帶基準測試題組與 Dashboard（自匯出匯入或 AEP 預設）、「需處理」卡片可就地修正。
 - [x] 修正 BI 來源指定領域無效、重新轉檔、送審時設定基準測試與 Dashboard（外掛 1.4.0，OEP 1.0.4，main `66411d8`）；擁有者已升級至 1.0.4，待驗收。
 - [ ] 分享平台分頁：用 oep-test 實測連線與安裝 Skill／Workflow／知識庫；MCP 安裝需 AEP 市集提供 MCP 發佈路線（目前沒有），先確認市集支援方式。
 - [ ] 查明瀏覽器測試 `gateway-models-browser.ts:281`（切換模型後等待回合 verified）偶發逾時的原因（2026-11-24 在 `feat/bi-knowledge-domains` 出現 1 次，之後連續 2 次通過；與已修的 MCP broker 時序問題不同處）。
