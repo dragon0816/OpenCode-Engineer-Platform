@@ -209,6 +209,41 @@ export class DocumentExtraction {
       ...(cardId && { card: snapshot?.cards.find(({ id }) => id === cardId) }) };
   }
 
+  inspect(targetId: string, options: { edition?: 'working' | 'published'; offset: number; query?: string; type?: string; card?: string }) {
+    const target = this.targets().get(targetId);
+    if (!target) throw new Error('Unknown BI knowledge base');
+    const draft = this.workspaces.get(target.vault)?.snapshot;
+    const published = this.knowledge.reviewStore.snapshot(target.vault);
+    const edition = options.edition ?? (draft ? 'working' : 'published');
+    const editions = { working: Boolean(draft), published: published?.vault.kind === 'bi' };
+    const snapshot = edition === 'working' ? draft : editions.published ? published : undefined;
+    if (!snapshot) return { edition, editions, cards: [], total: 0, types: [] };
+
+    const types = new Map<string, number>();
+    const query = options.query?.trim().toLowerCase();
+    const matches = snapshot.cards.filter(card => {
+      types.set(card.type, (types.get(card.type) ?? 0) + 1);
+      return (!options.type || card.type === options.type) &&
+        (!query || [card.title, card.key].some(value => value.toLowerCase().includes(query)));
+    });
+    const total = matches.length;
+    const cards = matches.slice(options.offset, options.offset + 50).map(({ id, title, type }) => ({ id, title, type }));
+    const card = options.card ? matches.find(({ id }) => id === options.card) : undefined;
+    const summary = { ...counts(snapshot), withoutEvidence: withoutEvidence(snapshot) };
+    const result = { edition, editions, cards, total, types: [...types].sort(([left], [right]) => left.localeCompare(right)),
+      summary, ...(edition === 'published' && { publication: snapshot.publication }) };
+    if (!card) return result;
+    const sources = new Map(snapshot.sources.map(({ id, ref }) => [id, ref]));
+    const titles = new Map(snapshot.cards.map(({ id, title }) => [id, title]));
+    const passages = snapshot.passages.filter(({ cardId }) => cardId === card.id);
+    const relationships = snapshot.relationships.filter(({ from, to }) => from === card.id || to === card.id);
+    return { ...result, card, citationCount: passages.length, relationCount: relationships.length,
+      citations: passages.slice(0, 50).map(({ sourceId, locator, text }) =>
+        ({ source: sources.get(sourceId), locator, quote: text.slice(0, 1800).toWellFormed() })),
+      relationships: relationships.slice(0, 50).map(({ from, to, kind }) =>
+        ({ from: titles.get(from) ?? from, to: titles.get(to) ?? to, kind })) };
+  }
+
   editWorkspace(id: string, version: unknown, card: unknown, title: unknown, fields: unknown) {
     this.workspaces.edit(id, version, card, title, fields);
     return this.workspace(id);
