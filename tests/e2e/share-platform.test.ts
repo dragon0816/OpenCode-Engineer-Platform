@@ -74,10 +74,20 @@ test('verifies system-style CA trust, checks a same-origin leaf pin, and never f
   }
 });
 
-test('pairs the owner, pins both listeners, stores only protected login data, enrolls, and signs out offline', async (t) => {
+test('pairs the owner, pins both listeners, stores only protected login data, enrolls, and signs out offline',
+  { timeout: 120_000 }, async (t) => {
   const root = dataDirectory();
   const web = join(root, 'web');
   mkdirSync(web);
+  const cleanup: (() => void | Promise<void>)[] = [];
+  t.after(async () => {
+    const failures: unknown[] = [];
+    for (const close of cleanup.reverse()) {
+      try { await close(); }
+      catch (error) { failures.push(error); }
+    }
+    if (failures.length) throw new AggregateError(failures, 'Share Platform fixture teardown failed');
+  });
   const password = privateValue();
   const browserLogin = 'login-browser:' + privateValue();
   const agentLogin = 'login-agent:' + privateValue();
@@ -281,17 +291,23 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
   };
   const initialTLS = certificate(root, 'portal-tls');
   const portal = await listen(initialTLS, handle('portal'));
+  let portalClosed = false;
+  cleanup.push(() => portalClosed ? undefined : portal.close());
   const bridge = await listen(certificate(root, 'bridge-tls'), handle('bridge'));
+  cleanup.push(bridge.close);
   const reviewStore = new KnowledgeStore(join(root, 'share-knowledge.sqlite'));
+  cleanup.push(() => reviewStore.close());
   const runtime = { root, version: '2.3.2', alias: 'synthetic-share', aliases: ['synthetic-share'], builtInAliases: ['synthetic-share'],
     aliasHealth: () => [], redact: (value: string) => value, knowledge: { reviewStore, overview: () => reviewStore.overview() },
     endpoint: { request: async () => new Response(null, { status: 503 }) } } as unknown as Runtime;
-  let app = await startAdapter(web, runtime, () => {});
-  t.after(() => app.close());
-  t.after(() => reviewStore.close());
-  let portalClosed = false;
-  t.after(() => portalClosed ? undefined : portal.close());
-  t.after(bridge.close);
+  let app: Awaited<ReturnType<typeof startAdapter>> | undefined;
+  const closeApp = async () => {
+    const previous = app;
+    app = undefined;
+    await previous?.close();
+  };
+  cleanup.push(closeApp);
+  app = await startAdapter(web, runtime, () => {});
   let api = await webAPI(app.pairURL());
   const clean = async (response: Promise<Response>, status = 200) => {
     const result = await response;
@@ -456,7 +472,7 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
     assert.equal(secrets.some((value) => bytes.includes(value)), false, 'OEP files must omit plaintext marketplace secrets');
   }
 
-  await app.close();
+  await closeApp();
   app = await startAdapter(web, runtime, () => {});
   api = await webAPI(app.pairURL());
   session = 'session-renewed:' + privateValue();
