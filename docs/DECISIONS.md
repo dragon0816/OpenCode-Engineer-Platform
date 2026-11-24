@@ -491,3 +491,17 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 - SOP 轉換沿用 BI 文件讀取器、PDF 與 OCR。擁有者確認後，擷取文字及需要辨識的圖片可送到設定的 Gateway。產生的草稿帶有來源檔名、類型及雜湊，仍須檢查、試跑及核准。
 - 依擁有者 11 月 24 日優先順序，先移植 AEP 工程工作流程。Run Python 與 Coding Change 使用相同的 Windows AppContainer，選定資料夾複製到唯讀 `input/`。只有隔離環境的 `output/` 可寫。Coding Change 目前使用 Gateway 及 Python `unittest`，僅允許指定來源檔，並輸出可核對基準雜湊的變更檔供擁有者審查。
 - 工作流程參數以 AEP 的宣告產生 Web 與 Telegram 表單。安裝設定依名稱保存，執行值獨立驗證。工作流程可在寫入前停在檢查點。已驗證的續行資料保留於 SQLite，重啟後由擁有者回覆才續行。Telegram 的等待紀錄跟隨帳號、助理、綁定版本及會話。
+
+## 2026-11-24 公司 Gateway 接受內網 HTTP
+
+- **決策：** 公司 LLM Gateway 是公司資料中心自架、走內網明文 HTTP；首次設定與模型資訊查詢接受 `http://` 與 `https://`。取代同日「同事預覽版」一筆中「公司入口使用 HTTPS，僅本機 loopback 可用 HTTP」的說法，以及 Phase 0 等待「可驗 TLS 的 HTTPS 入口」的前提。
+- **理由：** 擁有者說明 Gateway 由公司資料中心自建、資料不外流（2026-11-23）；實際 Gateway 只提供 HTTP（commit `11bc0a8`）。
+- **風險：** 金鑰在公司內網明文傳送；key 權限範圍與認證異常行為維持為 Gateway 管理員的已知風險（O-1／O-2）。若日後 Gateway 提供 HTTPS，建議改用。
+- **捨棄的替代方案：** 堅持 HTTPS（同事無法完成首次設定）。
+
+## 2026-11-24 週四同事版改為 1.0.1、外部幫手知識庫範圍、週四後優先順序
+
+- **決策：** 週四交給同事的版本改用目前 main 重建，版本 1.0.1（colleague-preview 通道；Workflow、分享平台等仍預設隱藏），取代原本的 1.0.0。外部 coding 幫手可讀的知識庫依資料規則「只擋機密」，不再限於公開知識庫。週四之後第一優先為公司 Workflow（SDE 週報、release-package、sales-to-chipset）在 TP401555 實測與合併，其次為 R23 模型選擇視窗。
+- **理由：** 擁有者 2026-11-24 決定。新 main 已通過完整檢查（含 bundled 安裝），新增功能預設隱藏；知識庫規則與 2026-11-23 資料規則一致。
+- **捨棄的替代方案：** 交 1.0.0（功能較少）；外部幫手只讀公開知識庫。
+- **任務整理：** 同日完成任務清單復盤，見 `docs/reviews/TASKS_RETROSPECTIVE_2026-11-24.md`；`docs/TASKS.md` 開頭新增「目前有效任務」為準。

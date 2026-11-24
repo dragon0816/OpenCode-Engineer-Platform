@@ -1,10 +1,49 @@
 # OEP 階段與任務清單
 
+## 目前有效任務（2026-11-24 復盤後，以此節為準）
+
+完整分析見 [任務清單復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)。下方各階段段落保留為歷史紀錄；已過時或重複的項目已標註結案原因。本節的「L數字」指復盤時（main `0c6b561`）的行號。
+
+### 常設發行關卡
+
+- 每次合併到 main 前，技術負責人在 OEP 與所有 OpenCode 程序關閉的狀態下，依 `HANDOFF.md`「驗證流程」跑完整清單，包含 web、install、upgrade、backup、excel 與 bundled 安裝測試。各段落內「審核者補跑 web／excel／install／upgrade／backup」的子句一律以此為準。最近一次全部通過：main `0c6b561`（2026-11-24）。
+
+### 週四同事預覽版 1.0.1（P0）
+
+- [ ] 以 main 重建 1.0.1 colleague-preview（擁有者 2026-11-24 決定），更新發行說明與指南（Gateway 可用 http），外掛預覽過期提示改善。分支 `release/1.0.1-preview`。
+- [ ] 修正 BI 知識庫外掛「來源」區：路徑欄位直接開資料夾選擇、修復「匯入工作草稿」沒反應、來源只留「建立知識庫」與「匯入維護／草稿資料庫」。分支 `fix/bi-plugin-source-ux`。
+- [ ] 技術負責人跑完整常設關卡與 bundled 安裝測試，升級擁有者安裝版並請擁有者驗證。
+- [ ] 擁有者以乾淨電腦、一般使用者權限、真 Gateway 與 Telegram 驗收後核准交付（週三）。
+- [ ] 發行說明註明：自備 Python 的安裝需補裝 `pypdfium2`（bundled 已內含）。
+
+### 只有擁有者能做（P1）
+
+- [ ] 在 Share Platform 管理頁建立 OEP 測試帳號邀請（帳號目前未設密碼，可由 AEP 一鍵登入後設定）。
+- [ ] 請 chatrs 管理員為 gpt-5.x 開啟 Vision。
+- [ ] 回答「日常資料夾／獨立資料夾」用途問題。
+- [ ] 外部 coding 幫手：建立專用帳號、安裝官方 CLI、訂閱登入驗收（L274、L318）。
+- [ ] 其他擁有者驗收：Edge 麥克風（L293）、Gmail MCP（L308）、本機附件參照（L331）、真實掃描文件 OCR（L380）、授權與來源審查（L182）。
+- [ ] 決定推送 GitHub 的時機（推送後確認第一次 Windows CI）。
+
+### 公司電腦（TP401555）（P1，週四後第一優先）
+
+- [ ] 公司 Workflow：SDE 週報（原版讀 GitHub Projects、v2 讀 Issues）、release-package（五個步驟分開核准）、sales-to-chipset（需擁有者提供活頁簿與規則設定）。依盤點結果修正中，完成後在 TP401555 依 `COMPANY_WORKFLOWS_LIVE_TEST.md` 先預覽後核准實測，再合併。
+- [ ] 公司 MXO AI MCP 與真實儀器驗收（L396）。
+- [ ] Share Platform 實機安裝與送審（需測試帳號）。
+
+### 後續（P2）
+
+- [ ] R23 對話中的模型選擇視窗。
+- [ ] Workflow 剩餘對等功能、外掛／MCP 能力目錄（L391、L393）；Skill 腳本隔離與 R20 產生 Skill（L394）；`.oepkb`（L365）。
+- [ ] 外部 CLI 的知識庫存取（依 2026-11-24 決策：只擋機密）與檔案 MCP 工具（L319）。
+- [ ] 預設 20 個 Skill 清單確認（需求 10.3）；3C 觸發、3D 記憶、3H 自我成長、3J WhatsApp。
+- [ ] 資料保留與清理政策（L107、L116）；Phase 0／1 遺留的 UNVERIFIED 與小修正改列已知風險（L23、L26、L27、L43–L50）。
+
 ## 同事預覽版 1.0.0-preview
 
 - [x] 提供 Windows PowerShell 5.1 的每使用者安裝、捷徑、解除安裝及含 Python 的 bundled ZIP。
 - [x] 提供公司 Gateway 初次設定、模型選擇、預覽功能開關及繁中使用指南。
-- [ ] 審查者重跑 install、upgrade、backup、web 及 Excel。
+- [x] 審查者重跑 install、upgrade、backup、web 及 Excel。 （2026-11-24 復盤：結案，1.0.0 與 0c6b561 全部關卡已通過，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 - [ ] 擁有者用一般使用者權限完成乾淨電腦、真 Gateway 和 Telegram 驗證，核准後交付同事。 [發行清單](RELEASE_CHECKLIST.md)
 
 日期 2026-11-21（Asia/Taipei）。Phase 0 已合併至本機 `main`（`1c45494`），由 owner 豁免結案，原 v2 與修訂後的 gate 均未通過。Owner 已授權 Phase 1。 [決策紀錄](DECISIONS.md) · [Phase 0 gate](reviews/PHASE0_GATE_REPORT.md)
@@ -21,7 +60,7 @@
 ### Phase 0　驗證假設
 
 - [ ] S1　版本、client、OpenAPI hash 已驗，容器 API 五類與 Automation 通過。O-3a 另驗原生 Windows `/api/info` 與基本 session；完整原生契約不在 O-3a 內。 [S1](validation/p0-s1-version.md)
-- [ ] S2　舊真 Gateway 穩定性 PASS 降為 **UNVERIFIED**。新斷言於合成 relay 證實兩 alias 各 10 回合及完整 forced turn。真 Gateway 重測待可驗 TLS 的 HTTPS 入口，key scope、認證異常與真故障矩陣仍待結。 [S2](validation/p0-s2-gateway.md)
+- [x] S2　舊真 Gateway 穩定性 PASS 降為 **UNVERIFIED**。新斷言於合成 relay 證實兩 alias 各 10 回合及完整 forced turn。真 Gateway 重測待可驗 TLS 的 HTTPS 入口，key scope、認證異常與真故障矩陣仍待結。 [S2](validation/p0-s2-gateway.md) （2026-11-24 復盤：結案，公司 Gateway 為內網 HTTP 並已接受，key 範圍與認證異常列為 Gateway 已知風險，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 - [x] S3　合成附件有界轉換、逐格 oracle、Windows junction／路徑與入口限制通過。模型側證據取同一組 S2 容器 probe。 [S3](validation/p0-s3-attachments.md)
 - [ ] S4　隔離容器三次斷線收斂達標。原生 Windows 時序與 upstream overflow 待驗。 [S4](validation/p0-s4-sse.md)
 - [ ] S5　隔離容器的 auth、loopback、proxy、Origin／Host／CSRF 已驗。O-3a 原生 Windows listener 核對通過，完整原生 proxy 集成另行驗收。 [S5](validation/p0-s5-security.md)
@@ -55,7 +94,7 @@
 - [x] 兩個並行 session 隔離、SSE 重連對帳、relay 合成錯誤契約及 evidence stub 通過。
 - [x] 真 Gateway 的兩個核准 alias 均通過啟動健康檢查，實際完成 OpenCode 工具呼叫及 PDF→XLSX。
 - [ ] 真 Gateway 的獨立圖片附件與完整錯誤契約維持 **UNVERIFIED**。
-- [ ] 在 Windows VM 驗證 OpenCode 及子程序只能透過受限 relay 連核准 Gateway，完成旁路負例。 [出口驗收](IMPLEMENTATION_PLAN_V2.md#phase-1-egress-acceptance)
+- [ ] 在 Windows VM 驗證 OpenCode 及子程序只能透過受限 relay 連核准 Gateway，完成旁路負例。 [出口驗收](IMPLEMENTATION_PLAN_V2.md#phase-1-egress-acceptance) （2026-11-24 復盤：需擁有者確認改列已知風險，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 - [x] 完成 run／receipt／manifest。合成 SOP→XLSX 連續 5/5、13 格逐格相等，9 類故障注入假成功 0。
 - [x] 真模型 SOP→XLSX 連續 5/5。GPT 補跑與 Haiku 各有同輪連續 5 筆。合計 23 筆普通跑次，19 筆成功全部各驗 13 格，4 筆逾時相關失敗均留存。 [真模型重測](reviews/PHASE1_GATE_REPORT.md#gateway-恢復後的真模型重測)
 - [x] 真模式故障注入以 Haiku 完成，1 個控制組通過，7 個負例全部判失敗，假成功 0。 [故障證據](reviews/PHASE1_GATE_REPORT.md#真模式故障驗收--phase1-uw6xyz)
@@ -76,15 +115,15 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 
 - [x] 唯讀 AEP 功能盤點、owner 意見與版面規格。 [矩陣](AEP_GUI_PARITY.md) · [版面](GUI_LAYOUT.md)
 - [x] GUI 外殼第二版已提交。完成可收合功能欄、對話輸入框、按需附加區、繁中操作文字、Chromium 回歸與合成樣張。 [驗收報告](reviews/PHASE2B_SHELL_V2_REPORT.md)
-- [ ] GUI 外殼第二版完成全部驗收。這次 Web HTTP、安裝、升級遇到執行中服務的鎖定或保護，Excel 真模型驗收暫停。 [驗收結果](reviews/PHASE2B_SHELL_V2_REPORT.md#驗收結果)
+- [x] GUI 外殼第二版完成全部驗收。這次 Web HTTP、安裝、升級遇到執行中服務的鎖定或保護，Excel 真模型驗收暫停。 [驗收結果](reviews/PHASE2B_SHELL_V2_REPORT.md#驗收結果) （2026-11-24 復盤：結案，後續完整回歸已通過，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 - [x] 設定整頁與十個分類已實作，含窄版分類選單、分類記憶、行內回饋、控制項對照與 40 張合成樣張。 [設定頁驗收](reviews/PHASE2B_SETTINGS_PAGE_REPORT.md)
 - [x] 設定頁的完整回歸通過。Chromium 連續三次通過，真模型 Excel 五次連續通過，發行及維護驗收通過，敏感資料掃描 0 hits。 [驗收結果](reviews/PHASE2B_SETTINGS_PAGE_REPORT.md#驗收結果)
 - [x] GUI 重做藍圖分步 3 已交付知識庫、排程與工作、獨立審核、共用附加資料分頁、控制項對照與 36 張合成樣張。 [驗收報告](reviews/PHASE2B_KNOWLEDGE_JOBS_REPORT.md)
 - [x] 分步 3 的完整回歸已通過，包含 Chromium 三輪、真模型 Excel 五次連續驗證、發行、維護與 0 hits 掃描。擁有者逐頁驗收待完成。 [驗收結果](reviews/PHASE2B_KNOWLEDGE_JOBS_REPORT.md#驗收結果)
 - [x] GUI 重做分步 4 已交付繁中用語、淺色與深色、窄版、鍵盤操作、定稿控制項對照及合成樣張。 [驗收報告](reviews/PHASE2B_GUI_POLISH_REPORT.md)
 - [ ] 完成分步 4 的擁有者逐頁驗收，並補跑受執行中 OEP 保護限制的 Web HTTP、真模型 Excel、安裝、升級及備份還原。 [驗收輸出](reviews/PHASE2B_GUI_POLISH_REPORT.md#驗收輸出)
-- [ ] 通用工作台與設定分批交付。知識、審核、Telegram、排程功能隨 3a、3b、4 交付。
-- [ ] Phase 5 打包前完成 2b gate，逐項留驗收或省略理由。
+- [x] 通用工作台與設定分批交付。知識、審核、Telegram、排程功能隨 3a、3b、4 交付。 （2026-11-24 復盤：結案，由 Phase 3 分期取代，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
+- [ ] Phase 5 打包前完成 2b gate，逐項留驗收或省略理由。 （2026-11-24 復盤：需擁有者確認是否豁免，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 
 ### Phase 3a　唯讀 BI/Wiki
 
@@ -92,13 +131,13 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [x] FTS5 繁中與料號查詢、明確 Ask 檢索優先、共用 verifier、原生聊天 MCP。
 - [x] 固定 48 題，兩個真 Gateway alias 各三輪，保留所有嘗試與未驗項目。最終各為 24/24 可答、24/24 不可答拒答、24/24 引用可重現。 [驗收報告](reviews/PHASE3A_GATE_REPORT.md)
 - [x] 在 `phase-3a/repo-reader` 交付 BI 儲存庫發布解析、唯讀匯入、世代回復、結構檢查及 Web 入口。合成鏡像與兩個真 Gateway alias 的 48 題驗收已完成。 [資料夾操作](validation/p3a-repo-reader.md) · [驗收報告](reviews/PHASE3A_REPO_READER_REPORT.md)
-- [ ] Owner 在自己的同步資料夾執行去敏檢查及選擇性的本機匯入，比對實際結構與遷移差異。目標 Windows 11 x64 VM 仍待補測。 [Owner 驗證步驟](reviews/PHASE3A_REPO_READER_REPORT.md#owner-本機驗證)
+- [ ] Owner 在自己的同步資料夾執行去敏檢查及選擇性的本機匯入，比對實際結構與遷移差異。目標 Windows 11 x64 VM 仍待補測。 [Owner 驗證步驟](reviews/PHASE3A_REPO_READER_REPORT.md#owner-本機驗證) （2026-11-24 復盤：需擁有者確認舊 3a 讀取路徑是否還要驗，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 
 ### Phase 3b　Ingest／review／publish
 
 - [x] 合成 BI staging／schema/evidence、Wiki sandbox 與人工核准核心流程。
 - [x] 永續 job/effect ledger、冪等發布、失敗恢復及 rollback。
-- [ ] Phase 3b GUI parity 剩餘功能及 Technical Lead 獨立審查。 [Gate 報告](reviews/PHASE3B_GATE_REPORT.md)
+- [ ] Phase 3b GUI parity 剩餘功能及 Technical Lead 獨立審查。 [Gate 報告](reviews/PHASE3B_GATE_REPORT.md) （2026-11-24 復盤：需技術負責人確認後結案，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 
 ### Phase 3a 後續
 
@@ -108,8 +147,8 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 
 ### Phase 4　Telegram 和三種 BI 觸發
 
-- [ ] Main／BI bot 隔離、durable inbox/cursor、outbox、`/ask`。
-- [ ] 即時、定時、Run Now 共用 claim，處理時區、漏跑與來源阻塞；實作啟動／恢復對帳，以模擬時鐘跳躍與終止程序／重啟做單元及整合驗收。真實 OS 睡眠／登出行為仍為 **UNVERIFIED**。
+- [x] Main／BI bot 隔離、durable inbox/cursor、outbox、`/ask`。 （2026-11-24 復盤：結案，已由 L114 與 3B 切片 3 完成，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
+- [x] 即時、定時、Run Now 共用 claim，處理時區、漏跑與來源阻塞；實作啟動／恢復對帳，以模擬時鐘跳躍與終止程序／重啟做單元及整合驗收。真實 OS 睡眠／登出行為仍為 **UNVERIFIED**。 （2026-11-24 復盤：結案，模擬排程已驗，真實睡眠為已知限制，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 - [ ] 合成 crash/replay 與兩真 bot smoke，提交 Phase 4 驗收和獨立 review。
 - [x] 假 API 重投、48 筆收件、程序終止、24 筆 BI effect、通知重試與模擬排程恢復已驗。Chromium 與原生 OpenCode 驗證工作頁、Main Topic 隔離及 Ask。真 bot、完整 GUI parity 及獨立審查仍為 **UNVERIFIED**。 [驗收報告](reviews/PHASE4_GATE_REPORT.md)
 - [x] 複核修正已通過合成驗證。收件重試與處理期限、獨立指令、25 秒長輪詢、目標 BI 提案及不確定通知的人工重送。
@@ -118,7 +157,7 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 ### Phase 5　發行及回歸
 
 - [x] 建置可重現 Windows ZIP、逐檔雜湊清單及外部 ZIP checksum，在本機以解壓後的內容載入啟動器。 [發行驗證](validation/p5-release.md)
-- [ ] 交付安裝、解除安裝、備份、回復、升級與回退腳本及隔離的安裝版驗收。
+- [x] 交付安裝、解除安裝、備份、回復、升級與回退腳本及隔離的安裝版驗收。 （2026-11-24 復盤：結案，已由 Phase 5B／5C 交付，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 - [ ] Windows VM 安裝、全程 E2E、升級、rollback 與備份恢復。
 - [ ] SBOM、NOTICE、checksums、secret scan 和操作文件，含真實 OS 睡眠／登出的排程已知限制。 [文件計畫](IMPLEMENTATION_PLAN_V2.md#phase-0-owner-amendment)
 - [ ] 提交 Phase 5 驗收和獨立 review。
@@ -134,29 +173,29 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 
 ## Phase 2b Slice 1
 
-- [ ] 完成工作台、日常設定、對話操作和專案隔離。部分實作與未驗項目見[驗收報告](reviews/PHASE2B_SLICE1_REPORT.md)。
+- [x] 完成工作台、日常設定、對話操作和專案隔離。部分實作與未驗項目見[驗收報告](reviews/PHASE2B_SLICE1_REPORT.md)。 （2026-11-24 復盤：結案，GUI 已改以 AEP 版型重做，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 
 
 ## Phase 2b Slice 1b 進度
 
 - [x] 專案側欄、會話清單與跨專案路由隔離。
-- [ ] 對話區、右側面板、設定及對話操作。詳見 [驗收記錄](reviews/PHASE2B_SLICE1B_REPORT.md)。
+- [x] 對話區、右側面板、設定及對話操作。詳見 [驗收記錄](reviews/PHASE2B_SLICE1B_REPORT.md)。 （2026-11-24 復盤：結案，GUI 已改以 AEP 版型重做，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 
 ## Phase 2b Slice 2A 進度
 
 - [x] 緊湊側欄、鍵盤列選單、安全 Markdown、工具卡、單回合停止，以及取消工作簿的帳本驗收。
-- [ ] 驗收逐 token 顯示、SSE 斷線遺漏活動補齊、執行中工具取消與完整對比稽核。 [Slice 2A 驗收](reviews/PHASE2B_SLICE2A_REPORT.md)
+- [ ] 驗收逐 token 顯示、SSE 斷線遺漏活動補齊、執行中工具取消與完整對比稽核。 [Slice 2A 驗收](reviews/PHASE2B_SLICE2A_REPORT.md) （2026-11-24 復盤：逐 token 串流若仍需要改開新任務，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 
 ## Phase 2b Slice 2B 進度
 
 - [x] 右側分頁、窄版面板、附件操作與預覽、工作台帳與 BI 摘要、同名 XLSX 產物差異。
 - [x] 生成中顯示等候秒數，保留跨框架機密遮蔽。
-- [ ] 另行驗收逐 token 串流、PDF 首頁及文字產物差異整合。 [Slice 2B 驗收](reviews/PHASE2B_SLICE2B_REPORT.md)
+- [ ] 另行驗收逐 token 串流、PDF 首頁及文字產物差異整合。 [Slice 2B 驗收](reviews/PHASE2B_SLICE2B_REPORT.md) （2026-11-24 復盤：與 L148 重複，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 
 ## Phase 2b Slice 2C 進度
 
 - [x] 設定頁、助理、外觀、模型、回合限制、執行環境、整合說明。 [驗收報告](reviews/PHASE2B_SLICE2C_REPORT.md)
-- [ ] 輸入、專案與資料夾、關於，以及其餘設定矩陣項目。Telegram 語音留在原階段。
+- [x] 輸入、專案與資料夾、關於，以及其餘設定矩陣項目。Telegram 語音留在原階段。 （2026-11-24 復盤：結案，GUI 已改以 AEP 版型重做，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 
 ## Phase 2b Slice 2D
 
@@ -185,8 +224,8 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 ## Phase 2b Slice 4A
 
 - [x] 設定頁列出內建知識 MCP，連至現有 BI 查詢開關。
-- [ ] 完成通用 MCP、專案授權、資料範圍、憑證與備份驗收。
-- [ ] 完成能力清單、技能安裝與新會話有效工具驗收。 [驗收紀錄](reviews/PHASE2B_SLICE4A_REPORT.md)
+- [x] 完成通用 MCP、專案授權、資料範圍、憑證與備份驗收。 （2026-11-24 復盤：結案，已由 4B／4C、MCP OAuth、能力頁涵蓋，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
+- [x] 完成能力清單、技能安裝與新會話有效工具驗收。 [驗收紀錄](reviews/PHASE2B_SLICE4A_REPORT.md) （2026-11-24 復盤：結案，已由能力頁完成，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 
 ## Phase 2b Slice 4B
 
@@ -200,34 +239,34 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 ## Phase 3 工作台介面語言切換
 
 - [x] 完成繁中與英文語言檔、即時切換與本機保存、工作台後端訊息代碼，以及雙語介面與英文樣張。 [驗收記錄](reviews/PHASE3_I18N_REPORT.md)
-- [ ] 擁有者驗收 Web HTTP、Excel、安裝、升級和備份還原。
+- [x] 擁有者驗收 Web HTTP、Excel、安裝、升級和備份還原。 （2026-11-24 復盤：結案，併入常設發行關卡，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 
 ## Phase 3A 閘道模型清單
 
 - [x] 探索並保存閘道模型清單，提供繁中及英文的模型勾選、測試、預設與閒置重啟。會話可保留紀錄並在原模型移除後改用預設模型，知識庫品質檢查沿用已套用的模型選擇。 [驗收紀錄](reviews/PHASE3A_GATEWAY_MODELS_REPORT.md)
 - [x] 模型設定顯示未儲存提示，離開前確認捨棄變更。「儲存並套用」在閒置時自動生效，對話只有預設模型時可直接前往模型設定。 [驗收紀錄](reviews/PHASE3A_MODEL_SETTINGS_UX_REPORT.md)
 - [x] 顯示 LiteLLM 別名對應與擁有者備註，涵蓋模型設定、助理模型頁籤、建立精靈與對話選單。 [驗收紀錄](reviews/UX_MODEL_ALIAS_NOTES_REPORT.md)
-- [ ] 由審核者補跑執行中 OEP 阻擋的 Web HTTP、真模型 Excel、安裝、升級及備份還原驗收。
+- [x] 由審核者補跑執行中 OEP 阻擋的 Web HTTP、真模型 Excel、安裝、升級及備份還原驗收。 （2026-11-24 復盤：結案，併入常設發行關卡，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 
 ## 2026-11-22 升級與測試強化
 
 - [x] 加入跨 schema 升級 fixture、失敗版本目錄回收與相對路徑診斷。
 - [x] 強制隔離測試資料目錄，修正 MCP 測試結果與 Job 成員確認的交接。 [驗收紀錄](reviews/HARDENING_UPGRADE_TESTS_REPORT.md)
-- [ ] 由審核者在 OEP 關閉後驗收 `test:e2e:web`、`test:e2e:excel`、`test:install`、`test:upgrade` 和 `test:backup`。
+- [x] 由審核者在 OEP 關閉後驗收 `test:e2e:web`、`test:e2e:excel`、`test:install`、`test:upgrade` 和 `test:backup`。 （2026-11-24 復盤：結案，併入常設發行關卡，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 
 ## Phase 3B 切片 1 助理台帳與跨版遷移
 
 - [x] 建立內建助理、工作資料夾、會話歸屬、初始授權、資料分級及交辦額度設定。舊 Web、Telegram 與 BI 流程沿用原入口。
 - [x] 以升級前多庫 fixture 驗證逐庫交易、重跑、資料列比對與檔案雜湊。 [多助理設計](design/PHASE3B_MULTI_AGENT_DESIGN.md) · [切片 1 驗收](reviews/PHASE3B_SLICE1_REPORT.md)
-- [ ] 由審核者補跑 `test:e2e:web`、`test:e2e:excel`、`test:install`、`test:upgrade` 和 `test:backup`。
-- [ ] 後續切片完成執行隔離、通道與 BI 歸屬、助理設定介面，以及交辦、結果與通知流程。
+- [x] 由審核者補跑 `test:e2e:web`、`test:e2e:excel`、`test:install`、`test:upgrade` 和 `test:backup`。 （2026-11-24 復盤：結案，併入常設發行關卡，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
+- [x] 後續切片完成執行隔離、通道與 BI 歸屬、助理設定介面，以及交辦、結果與通知流程。 （2026-11-24 復盤：結案，3B 全部切片已合併，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 
 ## Phase 3B 切片 2 隔離執行與內建工具
 
 - [x] 在隔離的 Windows Job 驗證固定版 OpenCode v2.3.2。SSE 可將 relay 注入的欄位傳至 MCP，測試也核對權限覆蓋、工具允許清單及工作台遮蔽。 [原始切片 2 探針](reviews/PHASE3B_SLICE2_REPORT.md)
 - [x] 2a 依設計第 12 節驗證 SSE 契約，拒絕受管會話的非串流工具請求。建立會話權限、內建工具一次性票券，以及 Web 與 Telegram 共用的模型派送順位。 [2a 驗收](reviews/PHASE3B_SLICE2A_REPORT.md)
 - [x] 2b 在正式 launcher 啟用內建 broker，遷移工作簿至受控檔案寫入，統一 Web、Telegram 與 MCP 的知識查詢授權。自訂 MCP 僅代理符合授權的遠端 HTTPS 工具，暫停本機與私人網路工具提供給助理，保留設定連線測試。完成隔離效能煙霧測試。 [2b 驗收](reviews/PHASE3B_SLICE2B_REPORT.md)
-- [ ] 由審核者補跑 `test:e2e:web`、`test:e2e:excel`、`test:install`、`test:upgrade` 和 `test:backup`。
+- [x] 由審核者補跑 `test:e2e:web`、`test:e2e:excel`、`test:install`、`test:upgrade` 和 `test:backup`。 （2026-11-24 復盤：結案，併入常設發行關卡，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 
 ## Phase 3B 切片 3 通用通道及 BI 領域歸屬
 
@@ -240,7 +279,7 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [ ] 以 UUID 來源鍵支援新增帳號的 BI 收件。
 - [ ] 開放新增帳號經擁有者確認後重送不確定的通知。
 - [x] 切片 4 加入通道設定畫面與審核助理來源標籤。
-- [ ] 由審核者補跑 `test:e2e:web`、`test:e2e:excel`、`test:install`、`test:upgrade` 和 `test:backup`。
+- [x] 由審核者補跑 `test:e2e:web`、`test:e2e:excel`、`test:install`、`test:upgrade` 和 `test:backup`。 （2026-11-24 復盤：結案，併入常設發行關卡，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 
 ## Phase 3B 切片 4 建立精靈、助理與通道畫面
 
@@ -248,7 +287,7 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [x] 工作台新增助理列表、會話分組、精靈與詳情。主助理頭像及指示移至詳情，設定保留入口。
 - [x] 顯示通道指派與審核來源。依助理選擇模型、讀取來源與外部工具，Skill 與助理排程保留後續入口說明。
 - [x] 完成依序驗收、三次 Chromium 測試及 88 張雙語合成截圖。
-- [ ] 擁有者複核驗收結果與合成截圖。 [切片 4 報告](reviews/PHASE3B_SLICE4_REPORT.md)
+- [ ] 擁有者複核驗收結果與合成截圖。 [切片 4 報告](reviews/PHASE3B_SLICE4_REPORT.md) （2026-11-24 復盤：需擁有者確認後結案，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 
 ## Phase 3B 切片 5 交辦工具、台帳與預算
 
@@ -258,15 +297,15 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [x] 在 Web 與 Telegram 主助理開放交辦工具，提供已配對的結果、事件、匯出、取消及雙語預算設定。 [切片 5 報告](reviews/PHASE3B_SLICE5_REPORT.md)
 - [x] 切片 6 接上交辦結果卡、唯讀執行紀錄、取消、後續回合脈絡與原對話的完成及發布通知。[切片 6 驗收紀錄](reviews/PHASE3B_SLICE6_REPORT.md)
 - [ ] 在 BI 專職助理的 Web 直接對話提供依會話授權的收件狀態與補件。
-- [ ] 由審核者補跑 `test:e2e:web`、`test:e2e:excel`、`test:install`、`test:upgrade` 和 `test:backup`。
+- [x] 由審核者補跑 `test:e2e:web`、`test:e2e:excel`、`test:install`、`test:upgrade` 和 `test:backup`。 （2026-11-24 復盤：結案，併入常設發行關卡，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 
 ## Phase 3I 切片 1 分級、來源快照與交辦接單
 
 - [x] 已配對工作台可分級工作資料夾、來源檔案與知識庫。檢查來源、版本、雜湊、權限及繼承分級後，固定這次選取的公開資料。
 - [x] 外部幫手各自預設停用。Claude Code 需要擁有者確認商業條款。Web 主助理可使用已核准的清單識別碼接單，預設等待擁有者確認後才排隊。
 - [x] 完成繁中與英文的分級、設定警示及交辦確認介面。中央台帳升至 v7，保留 3B 內部交辦。 [切片 1 驗收紀錄](reviews/PHASE3I_SLICE1_REPORT.md)
-- [ ] 由審核者補跑 `test:e2e:web`、`test:e2e:excel`、`test:install`、`test:upgrade` 和 `test:backup`。
-- [ ] 切片 2 完成 Windows 隔離、原版 CLI 與供應商個別驗收。切片 3 完成已驗證的差異匯出、預覽及下載。
+- [x] 由審核者補跑 `test:e2e:web`、`test:e2e:excel`、`test:install`、`test:upgrade` 和 `test:backup`。 （2026-11-24 復盤：結案，併入常設發行關卡，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
+- [x] 切片 2 完成 Windows 隔離、原版 CLI 與供應商個別驗收。切片 3 完成已驗證的差異匯出、預覽及下載。 （2026-11-24 復盤：結案，由簡化隔離決策取代，擁有者驗收見 L274，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 
 ## Phase 3I 切片 2 Windows 程序與 CLI 執行邊界
 
@@ -277,14 +316,14 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 ## R22 對話附件
 
 - [x] 對話與輸入區支援拖放檔案，輸入框可貼上檔案、截圖和文字。沿用上傳限制、資料分級與右側圖片預覽。 [驗收紀錄](reviews/UX_COMPOSER_DROP_PASTE_REPORT.md)
-- [ ] 由審核者補跑 `test:e2e:web`。
+- [x] 由審核者補跑 `test:e2e:web`。 （2026-11-24 復盤：結案，併入常設發行關卡，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 
 ## 助理與通道操作改善
 
 - [x] 助理詳情與「更多」提供刪除。刪除會解除 bot 指派，保留唯讀會話，並支援還原。
 - [x] 與建立精靈共用 Telegram token 設定和私人 `/start` 確認。通道清單提供狀態、管理、改派、更換 token 與移除。
 - [x] 交辦上限提供三種預設，進階保留既有自訂值並以分鐘呈現時間。 [驗收紀錄](reviews/UX_AGENT_MANAGEMENT_REPORT.md)
-- [ ] 由審核者補跑 `test:e2e:web`、`test:e2e:excel`、`test:install`、`test:upgrade` 和 `test:backup`。
+- [x] 由審核者補跑 `test:e2e:web`、`test:e2e:excel`、`test:install`、`test:upgrade` 和 `test:backup`。 （2026-11-24 復盤：結案，併入常設發行關卡，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 
 ## 聽寫與麥克風權限
 
@@ -298,7 +337,7 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [x] 訊息選單和會話筆記可刪除筆記並保留評分，重新載入後會套用已儲存的結果。
 - [x] 工程設定檔和原始碼可作為 UTF-8 附件，附加資料以等寬原始文字顯示。
 - [x] 助理回覆的巢狀清單支援粗體、斜體、行內程式碼與連結。 [驗收紀錄](reviews/UX_OWNER_TEST_ROUND2_REPORT.md)
-- [ ] 由審核者補跑 `test:e2e:web`、`test:e2e:excel`、`test:install`、`test:upgrade` 和 `test:backup` 並合併。
+- [x] 由審核者補跑 `test:e2e:web`、`test:e2e:excel`、`test:install`、`test:upgrade` 和 `test:backup` 並合併。 （2026-11-24 復盤：結案，併入常設發行關卡，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 
 ## Phase 3 遠端 MCP OAuth
 
@@ -322,7 +361,7 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 
 - [x] 重現會話附件目錄遺失時的 JSON 上傳錯誤。補建受驗證的目錄，加入繁中與英文的錯誤訊息及去識別化的執行稽核。 [根因與驗收紀錄](reviews/FIX_PASTE_JSON_UPLOAD_REPORT.md)
 - [x] 依序通過 lint、型別檢查、107 個測試、發行建置、三輪 Edge 驗收、發行重現性與敏感資料掃描。
-- [ ] 由審核者補跑 `test:e2e:web` 並驗收合併。
+- [x] 由審核者補跑 `test:e2e:web` 並驗收合併。 （2026-11-24 復盤：結案，併入常設發行關卡，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 
 ## Phase 3 本機附件參照
 
@@ -339,15 +378,15 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [ ] 由審核者執行 Web、Excel、安裝、升級及備份驗收，並驗證真實帳號及桌面流程。 [整合驗證紀錄](reviews/INTEGRATION_0_8_REPORT.md)
 - [x] 聽寫前請求麥克風權限，分別處理權限、裝置和語音服務錯誤，並提供雙語設定對話框。 [根因與驗收紀錄](reviews/UX_DICTATION_REPORT.md)
 - [x] 依序通過 lint、型別檢查、單元與契約測試、發行建置、三輪 Edge 驗收、發行重現性和敏感資料掃描。
-- [ ] 由審核者補跑 `test:e2e:web`，並在擁有者的 Edge 設定檔確認實際麥克風提示及語音服務狀態。
+- [x] 由審核者補跑 `test:e2e:web`，並在擁有者的 Edge 設定檔確認實際麥克風提示及語音服務狀態。 （2026-11-24 復盤：結案，併入常設發行關卡，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 ## Phase 3F Share Platform
 
 - [x] 會員入口與 Bridge 設定、獨立憑證指紋、DPAPI 登入、登出與裝置登錄。合成 HTTPS 驗證。
 - [x] 能力頁目錄、分類與搜尋、確切版本詳情、離線摘要與手動更新檢查。
 - [x] 驗證並安裝純指示 Skill、Workflow 定義及 AEP 可攜式 Wiki。Skill 逐助理啟用，知識模型問答逐發布版本同意。
 - [x] 預覽與私人送審 Skill／Workflow，查詢審核、撤回與對帳中斷提交。合成服務不含公司內容。
-- [ ] 專用帳號與另一位審核者驗收實際部署。待公司 Bridge 路由、套件政策、MCP／Plugin 與一般知識上架合約、BI 讀者及離線租期確認。
-- [ ] 接 3E Workflow 執行與逐助理執行授權，以及支援 AEP 非純指示 Skill 所使用的工具。 [3F 驗收報告](reviews/PHASE3F_SHARE_PLATFORM_REPORT.md)
+- [ ] 專用帳號與另一位審核者驗收實際部署。待公司 Bridge 路由、套件政策、MCP／Plugin 與一般知識上架合約、BI 讀者及離線租期確認。 （2026-11-24 復盤：Share Platform 即現有 AEP 市集，用戶端已合併；改為擁有者提供測試帳號後實機驗收，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
+- [ ] 接 3E Workflow 執行與逐助理執行授權，以及支援 AEP 非純指示 Skill 所使用的工具。 [3F 驗收報告](reviews/PHASE3F_SHARE_PLATFORM_REPORT.md) （2026-11-24 復盤：Workflow 執行已在 3E/3F 整合完成，只剩 AEP 非純指示 Skill 工具，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 
 ## Phase 3G BI 文件擷取
 - [x] 在知識庫建置頁加入雙語「從文件建立卡片」，支援文字 PDF、核准的 HTTPS 網頁、文字、Markdown 及 HTML。
@@ -363,7 +402,7 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [x] 切片 1B 接通 Windows AppContainer、ACL、網路隔離及 Job 監督，驗證工作程序的取消、逾時和宿主異常退出。
 - [x] 接通外掛資料、明確選取來源、Gateway、即時進度及擁有者審核，啟用時掛載頁面、右側面板、工作程序、審核類型和資料集宣告。 [切片 1B 合約](reviews/PHASE3G_SLICE1B_REPORT.md)
 - [ ] 接通 BI 建置外掛、文件格式的可驗證轉檔、資料移轉計畫、3E 能力、`.oepkb` 成品流通及 Share Platform。
-- [ ] 由審核者整合 `integration/0.8`，補跑 `test:e2e:web`、`test:e2e:excel`、`test:install`、`test:upgrade` 和 `test:backup`。
+- [x] 由審核者整合 `integration/0.8`，補跑 `test:e2e:web`、`test:e2e:excel`、`test:install`、`test:upgrade` 和 `test:backup`。 （2026-11-24 復盤：結案，0.8 已整合，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 
 ## Phase 3G BI 知識庫外掛
 
@@ -389,12 +428,12 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [x] 移植 AEP `engineering/run-python` 與 `engineering/coding-change` 的 Windows 隔離、Gateway 與 Python 測試路徑。
 - [x] Web 執行表單、工作流程設定及可重啟續行的檢查點。Telegram 使用逐步問題與確認，在同一綁定中續行。
 - [ ] 補 AEP 的動態選項、Telegram 上傳／按鈕、語意執行路由和聊天卡片的完整嘗試紀錄。
-- [ ] 補工程工作流程的外部來源助理與機密閘門、pytest 與其他測試環境，再移植 AEP 名片及 NCC 改善計畫。
+- [ ] 補工程工作流程的外部來源助理與機密閘門、pytest 與其他測試環境，再移植 AEP 名片及 NCC 改善計畫。 （2026-11-24 復盤：名片與 NCC 已合併，只剩外部來源助理與 pytest 等測試環境，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 - [ ] 擴充 Workflow 的外掛／MCP 能力目錄與 AEP 進階參數及重試語意。
 - [ ] 以 Windows Job 隔離並逐助理授權 Skill 腳本，接通 R20 產生與試用流程。
 - [ ] 完成 `.oepkb` 匯出／匯入與 loopback HTTP MCP 信任，另由擁有者驗證實機 MXO。 [Phase 3E 驗證紀錄](reviews/PHASE3E_CAPABILITIES_V2_REPORT.md)
 - [ ] 為 loopback HTTP MCP 建立可驗證的服務執行檔身分。以公司的 MXO AI MCP 與真實儀器完成擁有者驗收。
-- [ ] 審核者補跑 Web、Excel、安裝、升級及備份。 [能力頁驗證報告](reviews/UX_CAPABILITIES_PAGE_REPORT.md)
+- [x] 審核者補跑 Web、Excel、安裝、升級及備份。 [能力頁驗證報告](reviews/UX_CAPABILITIES_PAGE_REPORT.md) （2026-11-24 復盤：結案，併入常設發行關卡，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 
 ## Phase 3G BI Knowledge parity
 
@@ -402,7 +441,7 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [x] 建立工作知識庫，重建匯出的 AEP 工作草稿，從附加資料編輯卡片並送審。
 - [x] 讓已綁定並授權模型使用的 BI 助理搜尋卡片、跟隨關聯並引用核對過的來源。
 - [x] 讓 Telegram BI 收件透過 IANA 時區排程及既有派送器轉檔、擷取並送審。 [合成驗收及展示](reviews/PHASE3G_BI_PARITY_REPORT.md)
-- [ ] 複核實際工作匯出及 Gateway，合併 OCR 與能力頁，完成審核者保留的關卡。
+- [x] 複核實際工作匯出及 Gateway，合併 OCR 與能力頁，完成審核者保留的關卡。 （2026-11-24 復盤：結案，0.10 已合併，擁有者驗收另列，見 [復盤](reviews/TASKS_RETROSPECTIVE_2026-11-24.md)）
 
 ## 0.10 整合驗證
 
