@@ -1,13 +1,13 @@
 {
   "format": "oep.plugin/v1",
   "id": "oep.bi-knowledge",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "name": {
     "en": "BI Knowledge",
     "zh-TW": "BI 知識庫"
   },
   "publisher": "OEP",
-  "oepCompatibility": ">=0.0.0 <=1.0.0",
+  "oepCompatibility": ">=0.0.0 <=1.0.1",
   "permissions": {
     "operations": [
       "worker.run",
