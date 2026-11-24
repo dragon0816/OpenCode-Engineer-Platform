@@ -27,6 +27,7 @@ export async function verifyGatewayModelsInBrowser(root: string, capture: boolea
   const routed = new Map<string, string>();
   const busyTurn = 'Synthetic restart busy turn';
   const fallbackTurn = 'Synthetic fallback turn';
+  const busySeat = 'synthetic-deferred-restart';
   const releaseBusy = Promise.withResolvers<void>();
   const gateway = await listen(async (request, response) => {
     assert.equal(request.headers.authorization, `Bearer ${key}`);
@@ -241,9 +242,18 @@ export async function verifyGatewayModelsInBrowser(root: string, capture: boolea
     await ready("document.querySelector('#settings-view').hidden && !document.querySelector('#send').disabled");
     assert.deepEqual(await evaluate('window.__modelConfirm'), [confirmText, confirmText, confirmText, confirmText]);
 
+    // Exercise the reload and retry checks with a durably accepted turn waiting for the model seat.
+    // The live Gateway request starts only when the test can release it.
+    runtime!.modelSeat.hold(busySeat);
     await turn(busyTurn);
-    await until(async () => routed.get(busyTurn));
-    assert.equal(routed.get(busyTurn), b);
+    const busyRun = () => {
+      using db = new DatabaseSync(join(root, 'web.sqlite'), { readOnly: true });
+      return db.prepare(`SELECT r.id, r.state FROM web_turns t JOIN runs r ON r.id=t.run_id
+        WHERE t.session_id=? ORDER BY t.rowid DESC LIMIT 1`).get(oldSession);
+    };
+    const accepted = await until(async () => busyRun());
+    assert.equal(accepted.state, 'accepted');
+    assert.equal(routed.has(busyTurn), false);
     await settings();
     await evaluate(`{
       const fetchRequest = window.fetch;
@@ -277,9 +287,19 @@ export async function verifyGatewayModelsInBrowser(root: string, capture: boolea
     assert.equal(await evaluate("document.querySelector('#model-restart-bar').hidden"), false);
     await click('#model-restart');
     await status(deferred);
+    const { csrf } = await evaluate<{ csrf: string }>("fetch('/api/bootstrap').then(response => response.json())");
+    runtime!.modelSeat.release(busySeat);
+    await until(async () => routed.get(busyTurn));
+    assert.equal(routed.get(busyTurn), b);
+    assert.deepEqual({ ...busyRun() }, { ...accepted, state: 'running' });
+    assert.equal(await evaluate(`fetch('/api/settings/model/restart', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-OEP-CSRF': ${JSON.stringify(csrf)} },
+      body: '{}',
+    }).then(response => response.status)`), 409);
     releaseBusy.resolve();
     await status('正在重新啟動');
     await restart.promise;
+    assert.deepEqual({ ...busyRun() }, { ...accepted, state: 'verified' });
     await closeRuntime();
     await openRuntime();
     // The old origin can begin restarting as soon as the busy turn is verified.
@@ -370,6 +390,7 @@ export async function verifyGatewayModelsInBrowser(root: string, capture: boolea
     assert.deepEqual(await values('#model-health input:checked'), [c]);
     console.log('Chromium verified model discovery, private metadata omission, alias notes in four pickers in zh-TW and en, unsaved edits and confirmation, automatic and deferred apply, reload, composer hint, default and session fallback.');
   } finally {
+    runtime?.modelSeat.release(busySeat);
     releaseBusy.resolve();
     try { await page?.close(); }
     finally {
