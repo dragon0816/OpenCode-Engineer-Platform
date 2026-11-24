@@ -7,6 +7,7 @@ import json
 def process(operation, args, data, call):
     from catalog import project
     from convert import SOURCE_BYTES, ConversionError, convert
+    from dashboard import run as dashboard
     from extract import plan
     from recipes import records
     from staging import card_identity
@@ -31,6 +32,8 @@ def process(operation, args, data, call):
             result = [schema for path, document in json.loads(data) for schema in project(path, document)]
         elif operation == "identities":
             result = [card_identity(entity_type, name) for entity_type, name in json.loads(data)]
+        elif operation == "dashboard":
+            result = dashboard(**json.loads(data))
         else:
             raise ValueError("format")
         payload = {"result": result}

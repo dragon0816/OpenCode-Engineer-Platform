@@ -19,8 +19,14 @@ export async function runBenchmark(snapshot: Snapshot, settings: TestSettings, c
   const evidence = settings.evidenceChecks ? passages.length > 0 && passages.every(passage =>
     Boolean(passage.source && passage.locator && passage.text.trim()) && sha256(passage.text) === passage.sha256) : undefined;
   const results: Outcome[] = [];
-  for (const { question, expect } of settings.questions) {
+  for (const { question, expect, must, mustNot, check } of settings.questions) {
     signal.throwIfAborted();
+    if (check === 'coverage') {
+      const covered = passages.filter(passage => passage.cardId && passage.source && passage.locator && sha256(passage.text) === passage.sha256);
+      results.push({ question, state: covered.length ? 'verified' : 'abstain', passed: covered.length > 0,
+        citations: covered.slice(0, 3).map(({ source, locator, text }) => ({ source, locator, quote: text })) });
+      continue;
+    }
     const { words, parts, specs } = searchTerms(question);
     const terms = new Set([...words, ...parts, ...specs]);
     const selected = passages.map(passage => {
@@ -32,7 +38,7 @@ export async function runBenchmark(snapshot: Snapshot, settings: TestSettings, c
       continue;
     }
     if (!selected.length) {
-      results.push({ question, state: 'abstain', passed: expect === null });
+      results.push({ question, state: 'abstain', passed: expect === null && must === undefined && mustNot === undefined });
       continue;
     }
     const response = await complete(knowledgeInstructions,
@@ -43,6 +49,12 @@ export async function runBenchmark(snapshot: Snapshot, settings: TestSettings, c
     const state = answer?.state ?? ('failure' in response ? 'unavailable' : 'invalid');
     const citations = answer?.state === 'verified' ? answer.citations.map(({ source, locator, quote }) => ({ source, locator, quote })) : undefined;
     const contains = (text: string, wanted: string) => normalizedPassage(text).toLowerCase().includes(normalizedPassage(wanted).toLowerCase());
+    if (must !== undefined || mustNot !== undefined) {
+      const text = citations?.map(({ quote }) => quote).join('\n');
+      results.push({ question, state, citations, passed: Boolean(text && (must ?? []).every(term => contains(text, term)) &&
+        (mustNot ?? []).every(term => !contains(text, term))) });
+      continue;
+    }
     results.push({ question, state, citations, passed: expect === null ? state === 'abstain' : Boolean(citations?.some(({ quote }) => contains(quote, expect))) });
   }
   const passed = results.filter(result => result.passed).length;

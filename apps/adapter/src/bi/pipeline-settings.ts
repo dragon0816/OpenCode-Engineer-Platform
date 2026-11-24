@@ -3,13 +3,14 @@ import { string } from '../../../../packages/knowledge/src/snapshot.ts';
 import { dashboardViews, isDashboardLayout, type DashboardView } from '../../../../packages/knowledge/src/bi/dashboard.ts';
 import { defaultOcr, parseOcr, type OcrOptions } from './document-ocr.ts';
 
-export type Question = { question: string; expect: string | null };
+export type Question = { question: string; expect: string | null; must?: string[]; mustNot?: string[]; check?: 'coverage' };
 export type PipelineSettings = {
   convert: { reader: 'auto' | 'text' | 'html' | 'pdf' | 'image'; ocr: OcrOptions };
   ingest: { method: 'model' | 'rules'; model: string; labels: Record<string, string>;
-    duplicates: 'hold' | 'update'; minEvidence: number };
+    duplicates: 'hold' | 'update'; minEvidence: number; skill?: string };
   testing: { name: string; model: string; questions: Question[]; threshold: number; evidenceChecks: boolean };
   dashboard: DashboardView[];
+  analysisLayout?: string[];
 };
 export type PipelineMode = 'automatic' | 'step';
 export const defaults: PipelineSettings = {
@@ -40,10 +41,14 @@ function bool(value: unknown) {
   return value;
 }
 
-export function stageSettings(stage: unknown, value: unknown, fields: string[], aliases: readonly string[]): Partial<PipelineSettings> {
+export function stageSettings(stage: unknown, value: unknown, fields: string[], aliases: readonly string[],
+  skills: readonly string[] = [''], analyses: readonly string[] = []): Partial<PipelineSettings> {
   if (stage === 'dashboard') {
-    if (!isDashboardLayout(value)) throw new Error('Invalid BI Dashboard layout');
-    return { dashboard: value };
+    const input = Array.isArray(value) ? { views: value } : record(value);
+    const panels = input.analyses ?? [];
+    if (!isDashboardLayout(input.views) || !Array.isArray(panels) || new Set(panels).size !== panels.length ||
+        !panels.every(panel => analyses.includes(panel))) throw new Error('Invalid BI Dashboard layout');
+    return { dashboard: input.views, ...(input.analyses !== undefined && { analysisLayout: panels }) };
   }
   const input = record(value);
   const model = () => oneOf(input.model, ['', ...aliases]);
@@ -59,6 +64,7 @@ export function stageSettings(stage: unknown, value: unknown, fields: string[], 
         throw new Error('Field rules must match the selected schema');
       }
       return { ingest: { method: oneOf(input.method, ['model', 'rules']), model: model(),
+        ...(input.skill ? { skill: oneOf(input.skill, skills) } : {}),
         labels: Object.fromEntries(labels.map(([field, label]) => [field, string(label, 'rule', 500).trim()])),
         duplicates: oneOf(input.duplicates, ['hold', 'update']), minEvidence: integer(input.minEvidence, 1, fields.length) } };
     }
@@ -68,7 +74,13 @@ export function stageSettings(stage: unknown, value: unknown, fields: string[], 
         const row = record(value);
         const query = parseAsk({ vault: 'benchmark', question: row.question });
         if (!query) throw new Error('Invalid benchmark question');
-        return { question: query.question, expect: row.expect === null ? null : string(row.expect, 'expected answer', 300).trim() };
+        const words = (value: unknown) => {
+          if (!Array.isArray(value) || value.length > 24) throw new Error('Invalid BI benchmark terms');
+          return value.map(term => string(term, 'benchmark term', 300).trim()).filter(Boolean);
+        };
+        return { question: query.question, expect: row.expect === null ? null : string(row.expect, 'expected answer', 300).trim(),
+          ...(row.must !== undefined && { must: words(row.must) }), ...(row.mustNot !== undefined && { mustNot: words(row.mustNot) }),
+          ...(row.check === 'coverage' && { check: 'coverage' as const }) };
       });
       return { testing: { name: string(input.name, 'question set', 80).trim(), model: model(), questions,
         threshold: integer(input.threshold, 1, 100), evidenceChecks: bool(input.evidenceChecks) } };

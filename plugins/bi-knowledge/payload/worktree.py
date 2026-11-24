@@ -57,9 +57,10 @@ def replay(repository, commits, local, pending):
         for key, value in json.loads(pending).get("sets", {}).items():
             apply(units, key, value)
     # These are data units. Imported skills and tools never become runnable host code.
-    roots = ("card:", "field:", "state:", "relation:", "evidence:", "relation_evidence:", "meta:home:")
+    roots = ("card:", "field:", "state:", "relation:", "evidence:", "relation_evidence:", "meta:home:",
+             "skill:", "profile:", "analysis:", "check:question:", "meta:dashboard:")
     projected = {key: value for key, value in units.items()
-                 if key in ("schema", "meta:vault_segments") or key.startswith(roots)}
+                 if key in ("schema", "meta:vault_segments", "meta:domains", "meta:dashboard") or key.startswith(roots)}
     # The broker serializes the returned JSON as ASCII, including escaped non-ASCII text.
     if len(json.dumps(projected, ensure_ascii=True, allow_nan=False)) > PROJECTION_BYTES:
         raise ValueError("limit")

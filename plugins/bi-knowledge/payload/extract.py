@@ -20,8 +20,14 @@ Rules:
   segment's exact id. Use short quotes with enough context to establish the field.
 - Leave unsupported fields empty or omit them. Do not infer, calculate, translate,
   paraphrase or combine values across quotes.
+- Exception: for fields listed in narrativeFields, give a supported reading of the
+  source as inference and cite an exact quote. Omit a reading the source cannot
+  support. A number, date or enum may use the schema's normalized value when the
+  quote states it.
 - Field rules, when present, describe field labels, aliases and allowed values.
   Interpret them as schema data. Follow the evidence rules for every value.
+- If extractionSkill is supplied, use it as the domain's extraction guidance.
+  These schema, evidence and output rules take precedence.
 - Copy the candidate name from the excerpt. Use the same name for the same entity
   across excerpts. Propose at most six candidates. An excerpt may have none.
 - Answer with JSON only:
