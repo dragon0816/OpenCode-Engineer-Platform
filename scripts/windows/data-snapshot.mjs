@@ -208,7 +208,7 @@ const webV13Empty = new Set(['web_model_notes']);
 const webV14Empty = new Set(['installed_skills', 'capability_defaults', 'imported_workflows', 'workspace_mcp_overrides']);
 const webV15Empty = new Set(['workflow_runs', 'workflow_approvals']);
 const webV16Empty = new Set(['workflow_settings', 'workflow_inputs', 'workflow_channel_forms']);
-const webV17Empty = new Set(['business_card_people', 'business_card_proposals', 'business_card_history']);
+const webV18Empty = new Set(['business_card_people', 'business_card_proposals', 'business_card_history']);
 const knowledgeV2Empty = new Set(['vault_classifications']);
 const knowledgeV4Empty = new Set(['published_imports']);
 const emptyTables = new Set();
@@ -285,7 +285,7 @@ async function verifyNewCentralStore(name, next, before) {
     verifySeedRows(name, db, next.counts, 'channel_accounts', legacyChannelAccounts());
     const empty = new Set(['runs', 'run_events', ...webAdditions, ...webV3Empty, ...webV5Empty, ...webV6Empty,
       ...webV7Empty, ...webV8Empty, ...webV9Empty, ...webV10Empty, ...webV12Empty, ...webV13Empty, ...webV14Empty, ...webV15Empty,
-      ...webV16Empty, ...webV17Empty]);
+      ...webV16Empty, ...webV18Empty]);
     verifyEmptyAdditions(name, next.counts, empty);
     if (Object.keys(next.counts).some((table) => table !== 'channel_accounts' && !empty.has(table) && !Object.hasOwn(seeds, table))) {
       throw new SnapshotError(name, '升級比對失敗。新建的中央工作台資料庫包含未知資料表。');
@@ -384,7 +384,7 @@ async function reconcileUpgrade() {
         if (addCapabilities) verifyEmptyAdditions(name, next.counts, webV14Empty);
         if (addWorkflows) verifyEmptyAdditions(name, next.counts, webV15Empty);
         if (addForms) verifyEmptyAdditions(name, next.counts, webV16Empty);
-        if (addCards) verifyEmptyAdditions(name, next.counts, webV17Empty);
+        if (addCards) verifyEmptyAdditions(name, next.counts, webV18Empty);
         if (addPublishedImports) verifyEmptyAdditions(name, next.counts, knowledgeV4Empty);
         for (const [table, count] of Object.entries(next.counts)) {
           if (Object.hasOwn(prior.counts, table) || Object.hasOwn(seeded, table) ||
@@ -397,7 +397,7 @@ async function reconcileUpgrade() {
               !(addModelSources && webV9Empty.has(table)) && !(addReferences && webV10Empty.has(table)) &&
               !(addPlugins && webV12Empty.has(table)) && !(addModelNotes && webV13Empty.has(table)) &&
               !(addCapabilities && webV14Empty.has(table)) && !(addWorkflows && webV15Empty.has(table)) &&
-              !(addForms && webV16Empty.has(table)) && !(addCards && webV17Empty.has(table)) &&
+              !(addForms && webV16Empty.has(table)) && !(addCards && webV18Empty.has(table)) &&
               !(addPublishedImports && knowledgeV4Empty.has(table))) {
             throw new SnapshotError(name, '升級比對失敗。新增的資料表含有資料或未列入允許清單。');
           }

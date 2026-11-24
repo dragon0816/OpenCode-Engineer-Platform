@@ -6,7 +6,7 @@ import { BusinessCards } from '../../apps/adapter/src/runs/business-card-store.t
 
 test('only a reviewed proposal changes contacts and stale approvals and reporting cycles are refused', () => {
   using db = new DatabaseSync(':memory:');
-  db.exec(readFileSync('apps/adapter/migrations/017_business_cards.sql', 'utf8'));
+  db.exec(readFileSync('apps/adapter/migrations/018_business_cards.sql', 'utf8'));
   const cards = new BusinessCards(db, work => {
     db.exec('BEGIN IMMEDIATE');
     try {

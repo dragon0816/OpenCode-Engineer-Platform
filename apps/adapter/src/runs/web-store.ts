@@ -173,7 +173,7 @@ export class WebStore extends Ledger {
         if (!telegram && version < capabilitiesVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/014_capabilities.sql'), 'utf8'));
         if (!telegram && version < workflowRunsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/015_workflow_runs.sql'), 'utf8'));
         if (!telegram && version < workflowFormsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/016_workflow_forms.sql'), 'utf8'));
-        if (!telegram && version < businessCardsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/017_business_cards.sql'), 'utf8'));
+        if (!telegram && version < businessCardsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/018_business_cards.sql'), 'utf8'));
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
