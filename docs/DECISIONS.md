@@ -454,6 +454,13 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 - **捨棄的替代方案：** 預設 Console API key（額外計費）。
 - **風險：** Anthropic 對第三方產品使用訂閱 OAuth 有限制；由擁有者承擔條款責任，OEP 只呼叫官方 CLI，不自行取得或保存訂閱 token 以外的憑證。
 
+## 2026-11-24 Share Platform 暫定預設
+
+- 會員入口與 Bridge API 分開設定，各自使用系統信任或由擁有者核對的 SHA-256 憑證指紋。指紋模式要求有效期、伺服器用途及符合端點的 SAN。跨機驗收使用專用公司 Windows 工作站、專用成員、OEP 產生的 Bridge ID 與另一位審核者。等待擁有者確認測試部署的 Bridge URL 和裝置資格。
+- Marketplace 依已查核的 AEP 合約提供 Skill、Workflow 與已發布 Wiki 知識庫。客製 MCP、Plugin、一般知識發布與 BI 資料集待平台合約或分享範圍確認。OEP 本機 Plugin 安裝仍依 2026-11-23 決策。
+- 目錄預設手動重新整理。離線保留目前綁定的目錄摘要及已驗證的本機套件，沿用本機授權。存取租期及政策性撤銷待擁有者確認。還原後由擁有者重新連線與綁定。
+- 初版只送私人範圍的 Skill／Workflow。待擁有者核准 BI schema、證據及讀者範圍，再接 BI 快照發布。Marketplace Wiki 預設機密與本機瀏覽，模型問答另需來源版本同意及助理授權。 [3F 設計](design/PHASE3F_SHARE_PLATFORM_DESIGN.md) · [實作報告](reviews/PHASE3F_SHARE_PLATFORM_REPORT.md)
+
 ## 2026-11-23 BI 掃描頁 OCR
 
 - BI 以 `pypdf` 逐頁讀取可用文字層。需要轉成圖片的頁面在既有 Windows AppContainer 內使用 `pypdfium2` 5.15.2。發行鎖定 Windows x64 wheel 的 SHA-256，bundled 發行含 PDFium DLL，並在 NOTICE、第三方授權及 SBOM 列出套件。Python binding 採 `Apache-2.0 OR BSD-3-Clause`，wheel 所附 PDFium 與其他元件授權一併保留。 [pypdfium2 5.15.2](https://pypi.org/project/pypdfium2/5.15.2/)
