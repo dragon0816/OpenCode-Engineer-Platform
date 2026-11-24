@@ -1,4 +1,16 @@
 import assert from 'node:assert/strict';
+import { brokerMcpName } from '../../apps/adapter/src/opencode/permissions.ts';
+import type { Runtime } from '../../apps/launcher/src/runtime.ts';
+import { until } from '../../scripts/phase0/probe-http.ts';
+
+export function waitForFixtureBroker(client: Runtime['client'], directory: string) {
+  // A fresh OpenCode workspace connects its MCP catalog on demand. The synthetic model deliberately
+  // calls fixed tools on its first request, so wait for that catalog before sending the turn.
+  return until(async signal => {
+    const { data } = await client.mcp.list({ location: { directory } }, { signal });
+    return data.some(server => server.name === brokerMcpName && server.status.status === 'connected') ? true : undefined;
+  });
+}
 
 export async function webAPI(pairURL: string) {
   const url = new URL(pairURL);
