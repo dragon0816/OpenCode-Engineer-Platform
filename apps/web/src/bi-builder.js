@@ -388,6 +388,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const saveTesting = save('testing');
   const saveDashboard = save('dashboard');
   const dashboardEditor = element('div', undefined, 'dashboard-views');
+  dashboardEditor.className = 'bi-dashboard-views';
   const dashboardChecks = new Map(Object.entries(dashboardLabels).map(([view]) => [view, check('dashboard-' + view)]));
   let dashboardOrder = [...dashboardChecks.keys()];
   const reviewBenchmark = button(message('biBuilder.runTesting'), 'review-run-testing', () => perform(async () => {
@@ -830,8 +831,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     dashboardEditor.replaceChildren(...dashboardOrder.map((view, index) => {
       const label = dashboardLabels[view];
       const row = element('div');
-      row.className = 'bi-actions';
-      row.append(field(label, dashboardChecks.get(view)));
+      row.className = 'bi-dashboard-view-setting';
+      const inclusion = element('label');
+      inclusion.append(dashboardChecks.get(view), element('span', label));
+      row.append(inclusion);
       const moves = [
         ['up', -1, message('biBuilder.moveView-up', { view: resolveText(label) })],
         ['down', 1, message('biBuilder.moveView-down', { view: resolveText(label) })],
