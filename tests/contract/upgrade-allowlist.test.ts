@@ -118,6 +118,44 @@ test('0.9.0 and Web v13 reconcile Web and Knowledge with data intact and migrati
   }
 });
 
+test('standalone Share v15 and Workflow v16 reconcile to v17 and preserve existing data', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'oep-preview-upgrade-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const prior of [15, 16]) {
+    const data = join(root, String(prior), 'data');
+    const copy = join(root, String(prior), 'backup');
+    const { central } = seedV090(data);
+    {
+      using db = new DatabaseSync(central);
+      const apply = (name: string) => db.exec(readFileSync('apps/adapter/migrations/' + name + '.sql', 'utf8'));
+      apply('013_model_notes');
+      apply('014_capabilities');
+      if (prior === 15) {
+        apply('017_share_installations');
+        db.prepare('INSERT INTO share_installations VALUES (?,?,?,?,?,?,?,0)')
+          .run('synthetic', 'synthetic/fixture', 'synthetic/fixture@1.0.0', 'workflow', 'source-digest', 'fixture', 'local-digest');
+      } else {
+        apply('015_workflow_runs');
+        apply('016_workflow_forms');
+        db.prepare('INSERT INTO workflow_settings VALUES (?,?)').run('synthetic/fixture', '{"limit":2}');
+      }
+      db.exec('PRAGMA user_version=' + prior);
+    }
+    backup(data, copy);
+    const { before, after } = JSON.parse(migrate(data))['web/web.sqlite'];
+    assert.deepEqual([before.userVersion, after.userVersion], [prior, 17]);
+    const preserved = prior === 15 ? 'share_installations' : 'workflow_settings';
+    assert.deepEqual([before.counts[preserved], after.counts[preserved]], [1, 1]);
+    const additions = prior === 15 ? [...allowedEmptyTables('webV15Empty'), ...allowedEmptyTables('webV16Empty')]
+      : allowedEmptyTables('webV17Empty');
+    for (const table of additions) {
+      assert.equal(Object.hasOwn(before.counts, table), false);
+      assert.equal(after.counts[table], 0);
+    }
+    run(snapshot, ['reconcile-upgrade', data, copy]);
+  }
+});
+
 test('mid-migration failures roll back the 0.10 schema changes and permit a clean retry', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'oep-010-rollback-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));

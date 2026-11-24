@@ -354,9 +354,10 @@ async function reconcileUpgrade() {
     const addPlugins = file === 'web.sqlite' && prior.userVersion < pluginRegistryVersion && next.userVersion >= pluginRegistryVersion;
     const addModelNotes = file === 'web.sqlite' && prior.userVersion < modelNotesVersion && next.userVersion >= modelNotesVersion;
     const addCapabilities = file === 'web.sqlite' && prior.userVersion < capabilitiesVersion && next.userVersion >= capabilitiesVersion;
-    const addWorkflows = file === 'web.sqlite' && prior.userVersion < workflowRunsVersion && next.userVersion >= workflowRunsVersion;
+    const sharePreview = prior.userVersion === workflowRunsVersion && Object.hasOwn(prior.counts, 'share_installations');
+    const addWorkflows = file === 'web.sqlite' && (prior.userVersion < workflowRunsVersion || sharePreview);
     const addForms = file === 'web.sqlite' && prior.userVersion < workflowFormsVersion && next.userVersion >= workflowFormsVersion;
-    const addShareInstallations = file === 'web.sqlite' && prior.userVersion < shareInstallationsVersion && next.userVersion >= shareInstallationsVersion;
+    const addShareInstallations = file === 'web.sqlite' && prior.userVersion < shareInstallationsVersion && !sharePreview;
     const seedKnowledge = knowledge && [0, 1].includes(prior.userVersion) && next.userVersion >= 2;
     const seedBi = knowledge && [0, 1, 2].includes(prior.userVersion) && next.userVersion >= 3;
     const addPublishedImports = knowledge && prior.userVersion < importedKnowledgeVersion && next.userVersion >= importedKnowledgeVersion;

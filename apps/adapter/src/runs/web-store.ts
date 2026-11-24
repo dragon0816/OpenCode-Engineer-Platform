@@ -174,9 +174,12 @@ export class WebStore extends Ledger {
         if (!telegram && version < pluginRegistryVersion) migratePlugins(db);
         if (!telegram && version < modelNotesVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/013_model_notes.sql'), 'utf8'));
         if (!telegram && version < capabilitiesVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/014_capabilities.sql'), 'utf8'));
-        if (!telegram && version < workflowRunsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/015_workflow_runs.sql'), 'utf8'));
-        if (!telegram && version < workflowFormsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/016_workflow_forms.sql'), 'utf8'));
-        if (!telegram && version < shareInstallationsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/017_share_installations.sql'), 'utf8'));
+        if (telegram) return;
+        // The standalone Share Platform branch also used version 15, with a different table.
+        const sharePreview = version === workflowRunsVersion && Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='share_installations'").get());
+        if (version < workflowRunsVersion || sharePreview) db.exec(readFileSync(atRepo('apps/adapter/migrations/015_workflow_runs.sql'), 'utf8'));
+        if (version < workflowFormsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/016_workflow_forms.sql'), 'utf8'));
+        if (version < shareInstallationsVersion && !sharePreview) db.exec(readFileSync(atRepo('apps/adapter/migrations/017_share_installations.sql'), 'utf8'));
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
