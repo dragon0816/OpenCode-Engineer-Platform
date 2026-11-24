@@ -243,6 +243,14 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
   await activate(device);
   const prompt = dialog + ' .external-login-prompt';
   const link = prompt + ' a[href]';
+  const closeRefreshedLogin = async (provider: string) => {
+    const control = `document.querySelector(${JSON.stringify(manage(provider))})`;
+    await page.ready(`document.querySelector('${dialog} [data-login-cancel]')?.hidden === true`);
+    await page.evaluate(`window.oepPriorLoginControl = ${control}`);
+    await escape();
+    await page.ready(`!document.querySelector('dialog.external-dialog') && ${control} !== window.oepPriorLoginControl &&
+      document.activeElement === ${control}`);
+  };
   await page.ready(`document.querySelector('${prompt} code').textContent === 'ABCD-EFGH'`);
   assert.deepEqual(await page.evaluate(`(() => {
     const link = document.querySelector('${link}');
@@ -274,8 +282,7 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
   await page.ready(`document.querySelector('${link}')?.checkVisibility()`);
   await activate(dialog + ' [data-login-cancel]');
   await page.ready(contains('Sign-in cancelled.'));
-  await escape();
-  await page.ready(`!document.querySelector('${dialog}') && document.activeElement === document.querySelector(${JSON.stringify(manage('claude_code'))})`);
+  await closeRefreshedLogin('claude_code');
 
   const cursorGroup = '#external-helper-settings fieldset:has([data-external-login="cursor_agent"])';
   for (const [locale, install, signIn, matching, keyLabel] of [
@@ -306,8 +313,7 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
       fixture.approveCursor();
       await page.ready(contains('已使用供應商帳號登入'));
     }
-    await escape();
-    await page.ready(`!document.querySelector('${dialog}') && document.activeElement === document.querySelector(${JSON.stringify(manage('cursor_agent'))})`);
+    await closeRefreshedLogin('cursor_agent');
   }
   await selectLocale(page, 'zh-TW');
   await page.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });

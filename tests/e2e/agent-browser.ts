@@ -91,9 +91,12 @@ export async function verifyAgentWorkbench({ page, runtime, click, key, reload, 
   await setValue('#assistant-introduction', '核對合成資料');
   await setValue('#assistant-instructions', '列出可核對的來源');
   await step(2);
-  const groups = await page.evaluate<{ label: string; disabled: number }[]>(`[...document.querySelectorAll('#agent-model optgroup')].map(group =>
-    ({ label: group.label, disabled: group.querySelectorAll('option:disabled').length }))`);
-  assert.deepEqual(groups, [{ label: 'LLM Gateway', disabled: 0 }, { label: '外部 coding agent', disabled: 2 }]);
+  const groups = await page.evaluate<{ label: string; disabled: string[] }[]>(`[...document.querySelectorAll('#agent-model optgroup')].map(group =>
+    ({ label: group.label, disabled: [...group.querySelectorAll('option:disabled')].map(option => option.value) }))`);
+  assert.deepEqual(groups, [
+    { label: 'LLM Gateway', disabled: [] },
+    { label: '外部 coding agent', disabled: ['external:codex_cli', 'external:claude_code', 'external:cursor_agent'] },
+  ]);
   const model = await page.evaluate<string>("document.querySelector('#agent-model option:nth-child(2)').value");
   await setValue('#agent-model', model);
   await step(3);

@@ -244,9 +244,9 @@ test('external CLI jobs use synthetic Windows restricted tokens and settle the d
           { path: 'folder/Example.txt', before: sha256(original), after: sha256('Synthetic verified modification\r\n') });
         if (provider === 'cursor_agent') {
           assert.equal(info.result && info.result.summary, 'Synthetic summary');
-          const download = info.result && info.result.files?.find(({ name }) => name === 'Example.txt');
+          const download = info.result && info.result.files?.find(({ name }) => name === 'added.txt');
           assert.ok(download);
-          assert.equal(delegations.exportFile(job.id, download.fileId)?.data.toString(), 'Synthetic verified modification\r\n');
+          assert.equal(delegations.exportFile(job.id, download.fileId)?.data.toString(), 'Synthetic added file');
         }
         assert.equal(readFileSync(path, 'utf8'), original);
         assert.equal(readFileSync(fake.canary, 'utf8'), 'Synthetic private canary');
