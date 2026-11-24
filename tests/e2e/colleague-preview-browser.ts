@@ -27,7 +27,7 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
       const target = new URL(String(input));
       if (target.hostname === 'offline.example') throw new TypeError('Synthetic network failure');
       if (target.hostname === 'tls.example') throw new TypeError('Synthetic TLS failure', { cause: { code: 'ERR_SSL_WRONG_VERSION_NUMBER' } });
-      assert.equal(target.origin, new URL(url).origin);
+      assert.equal(target.host, new URL(url).host);
       if (new Headers(init?.headers).get('authorization') !== 'Bearer ' + key) return new Response(null, { status: 401 });
       if (target.pathname === '/v1/models') return Response.json({ object: 'list', data: aliases.map((id) => ({ id })) });
       if (target.pathname === '/v1/chat/completions') return Response.json({ choices: [{ message: { content: 'OEP-READY' } }] });
@@ -58,10 +58,11 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     await page.ready(shown('#gateway-setup[open]'));
     assert.equal(await page.evaluate("document.querySelector('#gateway-setup-title').textContent"), '設定公司 Gateway');
     assert.equal(await page.evaluate("document.querySelector('#gateway-key').type"), 'password');
+    // The company gateway runs over plain HTTP on the internal network, so setup must accept it.
     await value('#gateway-url', 'http://gateway.example/v1');
     await value('#gateway-key', randomUUID());
     await click('#gateway-test');
-    await status('請使用 https://');
+    await status('Gateway 拒絕連線');
     await value('#gateway-url', url);
     await click('#gateway-test');
     await status('Gateway 拒絕連線');
