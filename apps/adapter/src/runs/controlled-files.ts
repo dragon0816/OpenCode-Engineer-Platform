@@ -43,9 +43,13 @@ export class ControlledFiles {
   }
 
   write(name: string, content: string) {
+    return this.writeBytes(name, Buffer.from(content, 'utf8'));
+  }
+
+  writeBytes(name: string, data: Buffer) {
     if (!validOutputName(name) || this.manifest.has(name)) throw new Error('Output name unavailable');
     const directory = this.directory ??= createWorkspaceOutput(this.generated, this.run);
-    const file = writeWorkspaceFile(directory, name, Buffer.from(content, 'utf8'), fileWriteLimit);
+    const file = writeWorkspaceFile(directory, name, data, fileWriteLimit);
     const manifestFile = writeWorkspaceFile(directory, `manifest-${name}.json`,
       Buffer.from(JSON.stringify({ name, ...file })), fileWriteLimit);
     this.manifest.set(name, { file, manifestFile });

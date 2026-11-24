@@ -41,6 +41,9 @@ test('兩次建置的 ZIP 完全相同，且清單涵蓋每個發行檔案', () 
     assert.ok(files['scripts/windows/bi-ocr.ps1']?.length);
     for (const path of [
       'apps/adapter/migrations/013_model_notes.sql', 'apps/adapter/migrations/014_capabilities.sql',
+      'apps/adapter/migrations/015_workflow_runs.sql', 'workers/workflows/runner.py', 'workers/workflows/run_python.py',
+      'workers/workflows/check_change.py',
+      'apps/adapter/migrations/016_workflow_forms.sql', 'apps/web/src/workflow-form.js',
       'apps/web/src/capabilities.js', 'scripts/windows/Get-OEPMcpFingerprint.ps1', 'scripts/windows/custom-mcp-bridge.mjs',
       'scripts/windows/external-helper-job.ps1', 'scripts/windows/external-helper-native.cs',
       'workers/bi/worker.py', 'tests/oracles/requirements.txt',

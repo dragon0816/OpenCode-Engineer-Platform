@@ -6,7 +6,7 @@ import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { basename, isAbsolute, join, relative } from 'node:path';
 import { atRepo } from '../../../launcher/src/paths.ts';
-import { checkDirectory, openWorkspaceFile } from '../runs/workspace.ts';
+import { checkDirectory, openWorkspaceFile, scopedPath } from '../runs/workspace.ts';
 import type { PluginManifest, VerifiedPlugin } from './package.ts';
 import { PluginError, requirePlugin } from './zip.ts';
 
@@ -87,12 +87,12 @@ async function stagePython(stage: string, files: PythonFiles, signal: AbortSigna
   }
 }
 
-async function stagePackage(stage: string, plugin: VerifiedPlugin, signal: AbortSignal) {
-  for (const { path } of plugin.manifest.files) {
+async function stagePackage(stage: string, payload: ReadonlyMap<string, Uint8Array>, signal: AbortSignal) {
+  for (const [name, bytes] of payload) {
     signal.throwIfAborted();
-    const target = join(stage, 'package', path);
+    const target = join(stage, 'package', name.slice('payload/'.length));
     await mkdir(join(target, '..'), { recursive: true });
-    await writeFile(target, plugin.payload.get('payload/' + path)!, { flag: 'wx' });
+    await writeFile(target, bytes, { flag: 'wx' });
   }
   await copyFile(atRepo('workers/plugins/bootstrap.py'), join(stage, 'bootstrap.py'));
 }
@@ -135,8 +135,16 @@ export async function recoverPythonJobs(root: string) {
   }
 }
 
-export async function runPython(root: string, plugin: VerifiedPlugin, worker: Worker, input: unknown, signal: AbortSignal,
+export function runPython(root: string, plugin: VerifiedPlugin, worker: Worker, input: unknown, signal: AbortSignal,
   ready: () => void, rpc: RPC, resultLimit = frameLimit, ocrFrameLimit = frameLimit) {
+  const payload = new Map(plugin.manifest.files.map(({ path }) => ['payload/' + path, plugin.payload.get('payload/' + path)!]));
+  return runPythonJob(root, payload, worker, input, signal, ready, rpc, resultLimit, ocrFrameLimit);
+}
+
+// Payloads come from the verified plugin archive or the host's built-in workers.
+export async function runPythonJob(root: string, payload: ReadonlyMap<string, Uint8Array>, worker: Pick<Worker, 'entry' | 'timeoutMs' | 'dependencies'>,
+  input: unknown, signal: AbortSignal, ready: () => void, rpc: RPC, resultLimit = frameLimit, ocrFrameLimit = frameLimit,
+  workspace?: ReadonlyMap<string, Uint8Array>) {
   requirePlugin(process.platform === 'win32' && process.env.SystemRoot, 'isolation-unavailable');
   const parent = join(root, 'plugin-workers');
   mkdirSync(parent, { recursive: true });
@@ -156,7 +164,18 @@ export async function runPython(root: string, plugin: VerifiedPlugin, worker: Wo
     await writeFile(sentinel, 'private', { flag: 'wx' });
     const files = pythonFiles(worker.dependencies);
     await stagePython(stage, files, signal);
-    await stagePackage(stage, plugin, signal);
+    await stagePackage(stage, payload, signal);
+    if (workspace) {
+      const inputRoot = join(stage, 'workspace', 'input');
+      await mkdir(inputRoot, { recursive: true });
+      await mkdir(join(stage, 'workspace', 'output'));
+      for (const [name, data] of workspace) {
+        signal.throwIfAborted();
+        const dest = scopedPath(inputRoot, name, 'python-payload');
+        await mkdir(join(dest, '..'), { recursive: true });
+        await writeFile(dest, data, { flag: 'wx' });
+      }
+    }
     signal.throwIfAborted();
     await new Promise<void>((resolve, reject) => {
       probe.once('error', reject);
@@ -166,7 +185,8 @@ export async function runPython(root: string, plugin: VerifiedPlugin, worker: Wo
     const child = spawn(powershell(), argumentsToJob(), {
         cwd: scratch, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
         env: { ...jobEnvironment(scratch, instance), OEP_PLUGIN_STAGE: stage, OEP_PLUGIN_STOP: stop, OEP_PLUGIN_CLEAN: clean,
-          OEP_PLUGIN_TIMEOUT: String(worker.timeoutMs + 5_000), OEP_PLUGIN_OWNER: String(process.pid) },
+          OEP_PLUGIN_TIMEOUT: String(worker.timeoutMs + 5_000), OEP_PLUGIN_OWNER: String(process.pid),
+          ...(workspace && { OEP_PLUGIN_WORKSPACE: '1' }) },
       });
     launched = true;
     const finished = new Promise<number | null>((resolve) => {
@@ -181,6 +201,7 @@ export async function runPython(root: string, plugin: VerifiedPlugin, worker: Wo
       killTimer ??= setTimeout(() => child.kill(), 5_000).unref();
     };
     signal.addEventListener('abort', end, { once: true });
+    if (signal.aborted) end();
     const send = (value: unknown) => child.stdin.write(JSON.stringify(value) + '\n');
     const chunks: Buffer[] = [];
     let buffered = 0;

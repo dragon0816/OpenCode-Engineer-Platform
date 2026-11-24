@@ -1,5 +1,5 @@
 import { startLoopbackMcp } from './loopback-mcp.ts';
-import { biQueryTool, brokerMcpName, knowledgeTool, readFileTool, statusTool, writeFileTool } from './permissions.ts';
+import { biQueryTool, brokerMcpName, knowledgeTool, readFileTool, statusTool, workflowTool, writeFileTool } from './permissions.ts';
 import { stripTransport, transportField } from './tool-transport.ts';
 import type { ToolTickets } from './tool-tickets.ts';
 import { fileReadArgs, fileWriteArgs, fileWriteLimit } from '../runs/controlled-files.ts';
@@ -10,6 +10,7 @@ import { objectRecord } from './tool-transport.ts';
 import { withMcpTicket } from './remote-mcp-broker.ts';
 import type { RemoteMcpBroker } from './remote-mcp-broker.ts';
 import { delegationTools } from './delegation-tools.ts';
+import { boundedWorkflowValue, workflowId } from '../runs/workflow-definition.ts';
 
 const localName = (name: string) => name.slice(brokerMcpName.length + 1);
 const ticket = { [transportField]: { type: 'string' } };
@@ -23,6 +24,8 @@ export function startBrokerMcp(tickets: ToolTickets, remote: RemoteMcpBroker) {
   tickets.register(writeFileTool, fileWriteArgs);
   tickets.register(knowledgeTool, (args) => Boolean(parseAsk(args)));
   tickets.register(biQueryTool, (args) => Boolean(parseBiQuery(args)));
+  tickets.register(workflowTool, args => Object.keys(args).length === 2 && workflowId(args.id) &&
+    !!objectRecord(args.parameters) && boundedWorkflowValue(args.parameters));
   for (const { name, validate } of delegationTools) tickets.register(name, validate);
   for (const { name, validate } of remote.tools) tickets.register(name, validate);
   return startLoopbackMcp({ name: brokerMcpName, timeout: remote.timeout, maxInput: 448 * 1024,
@@ -52,7 +55,11 @@ export function startBrokerMcp(tickets: ToolTickets, remote: RemoteMcpBroker) {
     }, ...delegationTools.map(({ name, description, properties, required, readOnly, oneOf }) => ({
       name: localName(name), description, inputSchema: { ...schema(properties, required), ...(oneOf && { oneOf }) },
       annotations: { readOnlyHint: readOnly, destructiveHint: false },
-    })), ...remote.tools.map(({ name, description, inputSchema }) => ({
+    })), {
+      name: localName(workflowTool), description: 'Run an owner-approved Workflow enabled for this assistant. Supply the exact Workflow ID and declared parameter values.',
+      inputSchema: schema({ id: { type: 'string', maxLength: 338 }, parameters: { type: 'object' } }, ['id', 'parameters']),
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    }, ...remote.tools.map(({ name, description, inputSchema }) => ({
       name: localName(name), description, inputSchema: withMcpTicket(inputSchema),
     }))],
     async invoke(name, args, signal) {

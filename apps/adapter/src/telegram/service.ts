@@ -18,9 +18,12 @@ import { dispatchBi } from '../bi/dispatch.ts';
 import type { ScheduledPipeline } from '../bi/service.ts';
 import { dispatchTelegram } from './dispatch.ts';
 import { delegationNotices } from './delegation-notices.ts';
+import { TelegramWorkflowFlow } from './workflow-flow.ts';
+import type { WorkflowService } from '../runs/workflow-service.ts';
 
 export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: boolean, ledger: WebStore, dispatcher: Dispatcher,
-  environment?: TelegramEnvironment, delegations?: DelegationService, pipeline?: ScheduledPipeline, clock = Date.now) {
+  environment?: TelegramEnvironment, delegations?: DelegationService, pipeline?: ScheduledPipeline, clock = Date.now,
+  workflows?: WorkflowService) {
   const inbox = new TelegramInbox(join(root, 'telegram.sqlite'));
   let sessions: WebStore | undefined;
   try {
@@ -38,11 +41,16 @@ export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: 
   const stop = new AbortController();
   const accounts: TelegramAccounts = new TelegramAccounts(ledger, inbox, sessions, enabledForLaunch, stop.signal,
     (row, now, deadline) => inbound.handoff(row, now, deadline), environment);
+  const workflowForms = workflows && new TelegramWorkflowFlow(workflows, ledger, () => runtime.alias, owner => {
+    const account = accounts.connections.get(owner.accountId);
+    return !!account && !account.stop.signal.aborted && account.account.agentId === owner.agentId &&
+      account.account.bindingRevision === owner.bindingRevision;
+  });
   const router: TelegramRouter = new TelegramRouter(inbox, runtime, chat, sessions, undefined, (id) => ledger.channelLocale(id),
     (id) => accounts.connections.get(id)?.client, () => {
       const model = ledger.executionProfile('bi', 'bi')?.defaultModel;
       return model && runtime.aliases.includes(model) ? model : undefined;
-    }, (id) => ledger.agentModelSource(id) !== 'gateway');
+    }, (id) => ledger.agentModelSource(id) !== 'gateway', workflowForms);
   const inbound = dispatchTelegram(dispatcher, inbox, chat, router, accounts, (id) => ledger.channelLocale(id), runtime.redact);
   const knowledge = runtime.knowledge?.reviewStore;
   const notices = delegationNotices(inbox, ledger, sessions, runtime.redact);

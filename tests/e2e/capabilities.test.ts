@@ -1,18 +1,23 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { zipSync } from 'fflate';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
-import { biQueryTool, knowledgeTool, readFileTool, statusTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { biQueryTool, knowledgeTool, readFileTool, statusTool, workflowTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { targets } from '../../apps/adapter/src/runs/workflow-definition.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { customMcpName } from '../../apps/adapter/src/runs/custom-mcp.ts';
 import { readMcpFingerprint } from '../../apps/adapter/src/runs/mcp-trust.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
+import { TelegramApi } from '../../apps/adapter/src/telegram/poller.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
 import { goldFixture } from '../fixtures/knowledge/gold.ts';
+import { pdf, stream } from '../fixtures/knowledge/pdf.ts';
 import { syntheticRepository } from '../fixtures/knowledge/repository.ts';
 import { dataDirectory } from './test-data.ts';
 import { completion, toolCall, type WireRequest } from './synthetic-completion.ts';
@@ -40,6 +45,452 @@ const checkedGateway = (run: typeof fetch): typeof fetch => async (target, init)
     throw error;
   }
 };
+
+test('Telegram guides the owner through a typed Workflow form and resumes the mid-run checkpoint', { timeout: 140_000 }, async () => {
+  const root = mkdtempSync(join(dataDirectory(), 'telegram-workflow-'));
+  const profile = join(root, 'profile');
+  mkdirSync(profile);
+  let update = 0;
+  let inbound = '';
+  const replies: string[] = [];
+  const provider = createServer(async (request, response) => {
+    const parts = [];
+    for await (const chunk of request) parts.push(chunk);
+    const input = JSON.parse(Buffer.concat(parts).toString());
+    const method = request.url?.split('/').at(-1);
+    const reply = (result: unknown) => response.end(JSON.stringify({ ok: true, result }));
+    if (method === 'getMe') return reply({ id: 71, is_bot: true });
+    if (method === 'getUpdates') return reply(update >= input.offset && update > 0 ? [{ update_id: update,
+      message: { chat: { type: 'private', id: 42 }, from: { id: 42 }, text: inbound } }] : []);
+    if (method === 'sendMessage') { replies.push(input.text); return reply({ message_id: replies.length }); }
+    response.writeHead(404).end();
+  });
+  await new Promise<void>(resolve => { provider.listen(0, '127.0.0.1', resolve); });
+  const address = provider.address();
+  assert.ok(address && typeof address !== 'string');
+  const runtime = await startRuntime(root, { ...common, key: randomUUID(),
+    fetch: checkedGateway(async () => assert.fail('Unexpected Gateway request')) }, profile);
+  try {
+    const app = await startAdapter(root, runtime, () => {}, true, undefined, {
+      readCredentials: () => ({ OEP_TELEGRAM_ALLOWED_USER_ID: '42', OEP_TELEGRAM_MAIN_BOT_TOKEN: '71:synthetic-fixture' }),
+      createApi: value => new TelegramApi(value, 'http://127.0.0.1:' + address.port),
+    });
+    try {
+      const id = 'synthetic/telegram-approval@1.0.0';
+      const fixed = (value: unknown) => ({ source: 'fixed', value });
+      const manifest = { metadata: { identity: id }, description: 'Confirm and record a synthetic log entry.',
+        parameters: [{ name: 'value', kind: 'text', label: 'Synthetic value', required: true }],
+        steps: [
+          { capability: targets.checkpoint, inputs: { prompt: fixed('Review before recording'),
+            fields: fixed([{ name: 'consent', kind: 'boolean', label: 'Confirm entry', required: true }]) } },
+          { capability: targets.write, when: { source: 'step', step_index: 0, path: ['consent'] },
+            inputs: { name: fixed('telegram.txt'), content: { source: 'run', path: ['value'] } } },
+        ],
+      };
+      const api = await webAPI(app.pairURL());
+      const base = '/api/capabilities/workflows/';
+      const post = async (route: string, input: Record<string, unknown> = {}) => json(await api.post(base + route, { id, ...input }));
+      await json(await api.bytes(base + 'draft', 'workflow.json', encode(JSON.stringify(manifest))));
+      const trial = await post('preview', { parameters: { value: 'WEB-CHECK' } });
+      const waitStatus = () => until(async () => {
+        const state = await post('status', { run: trial.id });
+        return state.status === 'running' ? undefined : state;
+      }, 40_000);
+      const prompt = (await waitStatus()).checkpoint.id;
+      await post('resume', { run: trial.id, prompt, parameters: { consent: true } });
+      assert.equal((await waitStatus()).status, 'succeeded');
+      await post('approve', { preview: trial.id });
+      await post('enable', { assistant: 'main', enabled: true });
+      const send = async (message: string, expected: RegExp) => {
+        const before = replies.length;
+        inbound = message;
+        update++;
+        await until(async () => replies.slice(before).some(text => expected.test(text)) || undefined, 30_000);
+      };
+      await send('/run ' + id, /Synthetic value/u);
+      await send('TELEGRAM-17', /TELEGRAM-17[\s\S]*\/run confirm/u);
+      await send('/run confirm', /Review before recording[\s\S]*Confirm entry/u);
+      await send('yes', /\/run confirm/u);
+      await send('/run confirm', /工作流程已完成|Workflow completed/u);
+      const { history } = await post('inspect');
+      const completed = history.find((run: { mode: string; status: string }) => run.mode === 'run' && run.status === 'succeeded');
+      assert.ok(completed);
+      assert.equal(readFileSync(join(root, 'workflow-output', completed.id, 'telegram.txt'), 'utf8'), 'TELEGRAM-17');
+    } finally { await app.close(); }
+  } finally {
+    await runtime.stop();
+    await new Promise<void>(resolve => { provider.close(() => resolve()); });
+  }
+});
+
+test('persists Workflow settings and a typed checkpoint across adapter restart and resumes exactly once', { timeout: 135_000 }, async () => {
+  const root = mkdtempSync(join(dataDirectory(), 'workflow-checkpoint-'));
+  const profile = join(root, 'profile');
+  mkdirSync(profile);
+  const id = 'synthetic/review-checkpoint@1.0.0';
+  const fixed = (value: unknown) => ({ source: 'fixed', value });
+  const draft = { metadata: { identity: id }, description: 'Review a synthetic measurement before recording it.',
+    parameters: [{ name: 'site', kind: 'text', scope: 'static', required: true, label: 'Site' },
+      { name: 'sample', kind: 'integer', default: 17, minimum: 1, label: 'Sample' }],
+    steps: [
+      { capability: targets.model, inputs: { prompt: fixed('Review the synthetic value.'), input: { source: 'run' } } },
+      { capability: targets.checkpoint, inputs: { prompt: fixed('Review the measurement'),
+        fields: fixed([{ name: 'ok', label: 'Record measurement', kind: 'boolean', required: true }]) } },
+      { capability: targets.write, when: { source: 'step', step_index: 1, path: ['ok'] },
+        inputs: { name: fixed('record.txt'), content: { source: 'step', step_index: 0, path: ['text'] } } },
+    ],
+  };
+  let calls = 0;
+  const runtime = await startRuntime(root, { ...common, key: randomUUID(), fetch: checkedGateway(async (_url, init) => {
+    const { messages } = JSON.parse(String(init?.body)) as WireRequest;
+    assert.deepEqual(JSON.parse(String(messages.at(-1)?.content)), { site: 'Synthetic site', sample: 17 });
+    calls++;
+    return Response.json({ choices: [{ message: { content: 'Record sample 17' }, finish_reason: 'stop' }] });
+  }) }, profile);
+  let app: Awaited<ReturnType<typeof startAdapter>> | undefined;
+  try {
+    app = await startAdapter(root, runtime, () => {});
+    const base = '/api/capabilities/workflows/';
+    let api = await webAPI(app.pairURL());
+    const post = async (route: string, body: Record<string, unknown> = {}, status = 200) => json(await api.post(base + route, { id, ...body }), status);
+    const wait = (run: string) => until(async () => {
+      const state = await post('status', { run });
+      return state.status === 'running' ? undefined : state;
+    }, 45_000);
+    await json(await api.bytes(base + 'draft', 'workflow.json', encode(JSON.stringify(draft))));
+    assert.deepEqual((await post('inspect')).missingSettings, ['site']);
+    assert.equal((await post('preview', {}, 422)).errorDetail.code, 'workflow-parameters-invalid');
+    await post('settings', { values: { site: 'Synthetic site' } });
+    assert.equal((await post('preview', { parameters: { site: 'unauthorized' } }, 422)).errorDetail.code, 'workflow-parameters-invalid');
+    const trial = await post('preview');
+    const pending = await wait(trial.id);
+    assert.equal(pending.status, 'awaiting-input');
+    assert.equal(pending.checkpoint.fields[0].kind, 'boolean');
+    await app.close();
+    app = undefined;
+    app = await startAdapter(root, runtime, () => {});
+    api = await webAPI(app.pairURL());
+    assert.equal((await post('status', { run: trial.id })).checkpoint.id, pending.checkpoint.id);
+    assert.deepEqual((await post('inspect')).settings, { site: 'Synthetic site' });
+    assert.equal((await post('resume', { run: trial.id, prompt: pending.checkpoint.id, parameters: { ok: 'yes' } }, 422)).errorDetail.code,
+      'workflow-parameters-invalid');
+    await post('resume', { run: trial.id, prompt: pending.checkpoint.id, parameters: { ok: true } });
+    const previewed = await wait(trial.id);
+    assert.equal(previewed.status, 'succeeded', JSON.stringify(previewed));
+    assert.equal(previewed.log.at(-1).state, 'planned');
+    assert.equal((await post('resume', { run: trial.id, prompt: pending.checkpoint.id, parameters: { ok: true } }, 409)).errorDetail.code,
+      'workflow-checkpoint-stale');
+    assert.equal(calls, 1);
+    await post('approve', { preview: trial.id });
+    const started = await post('run');
+    const live = await wait(started.id);
+    assert.equal(live.status, 'awaiting-input');
+    await post('resume', { run: started.id, prompt: live.checkpoint.id, parameters: { ok: true } });
+    const finished = await wait(started.id);
+    assert.equal(finished.status, 'succeeded', JSON.stringify(finished));
+    assert.equal(readFileSync(join(root, 'workflow-output', started.id, 'record.txt'), 'utf8'), 'Record sample 17');
+    assert.equal(calls, 2);
+  } finally {
+    await app?.close();
+    await runtime.stop();
+  }
+});
+
+test('imports AEP Run Python and confines execution to copied inputs and disposable output', { timeout: 140_000 }, async t => {
+  const root = mkdtempSync(join(dataDirectory(), 'engineering-python-'));
+  const profile = join(root, 'profile');
+  mkdirSync(profile);
+  const source = mkdtempSync(join(tmpdir(), 'oep-python-synthetic-source-'));
+  const input = join(source, 'measurement.txt');
+  const outside = join(source, 'must-not-write.txt');
+  writeFileSync(input, 'ALDER-17');
+  t.after(() => {
+    for (const path of [input, outside]) if (existsSync(path)) unlinkSync(path);
+    rmdirSync(source);
+  });
+  let connections = 0;
+  const network = createServer((_request, response) => { connections++; response.end(); });
+  await new Promise<void>(resolve => { network.listen(0, '127.0.0.1', resolve); });
+  t.after(() => new Promise<void>(resolve => { network.close(() => resolve()); }));
+  const address = network.address();
+  assert.ok(address && typeof address !== 'string');
+  const script = [
+    'from pathlib import Path', 'import json, socket',
+    'def denied(action):', '    try:', '        action()', '    except OSError:', '        return',
+    '    raise AssertionError("Unexpected access")',
+    `denied(lambda: Path(${JSON.stringify(input)}).read_bytes())`,
+    `denied(lambda: Path(${JSON.stringify(outside)}).write_text("denied"))`,
+    `denied(lambda: socket.create_connection(("127.0.0.1", ${address.port}), timeout=1).close())`,
+    'denied(lambda: Path("input/measurement.txt").write_text("denied"))',
+    'value = Path("input/measurement.txt").read_text()',
+    'Path("output/result.txt").write_bytes(value.encode("utf-8"))',
+    'print(json.dumps({"value": value}))',
+  ].join('\n');
+  const runtime = await startRuntime(root, { ...common, key: randomUUID(), fetch: checkedGateway(async () => assert.fail('Unexpected Gateway request')) }, profile);
+  try {
+    const app = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined,
+      async (kind) => { assert.equal(kind, 'folder'); return [source]; });
+    try {
+      const api = await webAPI(app.pairURL());
+      const base = '/api/capabilities/workflows/';
+      const id = 'engineering/run-python@1.0.0';
+      const post = async (action: string, input: Record<string, unknown> = {}) =>
+        json(await api.post(base + action, { id, ...input }));
+      assert.ok((await post('import-aep-engineering')).some((item: { id: string }) => item.id === id));
+      assert.equal((await post('check')).effects[0].target, targets.python);
+      const folder = await post('workspace', { locale: 'en' });
+      const parameters = { workspace: folder.id, script };
+      const status = (run: string) => until(async () => {
+        const value = await post('status', { run });
+        return value.status === 'running' ? undefined : value;
+      }, 45_000);
+      const trial = await post('preview', { parameters });
+      const preview = await status(trial.id);
+      assert.equal(preview.status, 'succeeded', JSON.stringify(preview));
+      assert.equal(preview.log.at(-1).state, 'planned');
+      assert.equal(preview.outputs.data.value, 'ALDER-17');
+      assert.equal(existsSync(join(root, 'workflow-output', trial.id)), false);
+      assert.equal((await post('approve', { preview: trial.id })).approved, true);
+      const started = await post('run', { parameters });
+      const run = await status(started.id);
+      assert.equal(run.status, 'succeeded', JSON.stringify(run));
+      assert.equal(readFileSync(join(root, 'workflow-output', started.id, 'result.txt'), 'utf8'), 'ALDER-17');
+      const downloaded = await api.get(base + 'files/' + started.id + '/result.txt');
+      assert.equal(downloaded.status, 200);
+      assert.equal(await downloaded.text(), 'ALDER-17');
+      assert.equal((await api.get(base + 'files/' + trial.id + '/result.txt')).status, 404);
+      assert.equal(readFileSync(input, 'utf8'), 'ALDER-17');
+      assert.equal(existsSync(outside), false);
+      assert.equal(connections, 0);
+    } finally { await app.close(); }
+  } finally { await runtime.stop(); }
+});
+
+test('imports AEP Coding Change, repairs a staged change against existing tests and exports matching hashes', { timeout: 160_000 }, async t => {
+  const root = mkdtempSync(join(dataDirectory(), 'engineering-change-'));
+  const profile = join(root, 'profile');
+  mkdirSync(profile);
+  const source = mkdtempSync(join(tmpdir(), 'oep-coding-synthetic-source-'));
+  const tests = join(source, 'tests');
+  mkdirSync(tests);
+  const sourceFile = join(source, 'measure.py');
+  const testFile = join(tests, 'test_measure.py');
+  const unchanged = 'def measure():\n    return 16\n';
+  const corrected = 'def measure():\n    return 18\n';
+  writeFileSync(sourceFile, unchanged);
+  writeFileSync(testFile, 'import unittest\nfrom measure import measure\n\nclass Measurement(unittest.TestCase):\n    def test_value(self):\n        self.assertEqual(measure(), 18)\n');
+  t.after(() => { unlinkSync(testFile); rmdirSync(tests); unlinkSync(sourceFile); rmdirSync(source); });
+  let modelCalls = 0;
+  const synthetic: typeof fetch = async (_target, init) => {
+    const { messages, tools, stream } = JSON.parse(String(init?.body)) as WireRequest & { stream: boolean };
+    assert.equal(stream, false);
+    assert.equal(tools, undefined);
+    const data = JSON.parse(String(messages.at(-1)?.content));
+    assert.equal(data.sources[0].path, 'measure.py');
+    assert.equal(data.sources[0].content, unchanged);
+    assert.equal(data.checks[0].path, 'tests/test_measure.py');
+    if (data.failures) assert.match(JSON.stringify(data.failures), /17 != 18/);
+    modelCalls++;
+    return Response.json({ choices: [{ message: { content: JSON.stringify({
+      summary: 'Use the verified measurement.',
+      files: [{ path: 'measure.py', content: data.failures ? corrected : 'def measure():\n    return 17\n' }],
+    }) }, finish_reason: 'stop' }] });
+  };
+  const runtime = await startRuntime(root, { ...common, key: randomUUID(), fetch: checkedGateway(synthetic) }, profile);
+  try {
+    const app = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined, async () => [source]);
+    try {
+      const api = await webAPI(app.pairURL());
+      const base = '/api/capabilities/workflows/';
+      const id = 'engineering/coding-change@1.1.0';
+      const post = async (action: string, input: Record<string, unknown> = {}) =>
+        json(await api.post(base + action, { id, ...input }));
+      assert.ok((await post('import-aep-engineering')).some((item: { id: string }) => item.id === id));
+      assert.equal((await post('check')).effects[0].target, targets.coding);
+      const folder = await post('workspace', { locale: 'zh-TW' });
+      const parameters = { repository: folder.id, requirement: 'Return 18.', file: 'measure.py',
+        tests: ['tests/test_measure.py'], max_repairs: 1 };
+      const wait = (run: string) => until(async () => {
+        const value = await post('status', { run });
+        return value.status === 'running' ? undefined : value;
+      }, 45_000);
+      const preview = await wait((await post('preview', { parameters })).id);
+      assert.equal(preview.status, 'succeeded', JSON.stringify(preview));
+      assert.equal(preview.outputs.attempts, 2);
+      assert.equal(preview.outputs.commands.length, 2);
+      assert.equal(existsSync(join(root, 'workflow-output', preview.id)), false);
+      await post('approve', { preview: preview.id });
+      const run = await wait((await post('run', { parameters })).id);
+      assert.equal(run.status, 'succeeded', JSON.stringify(run));
+      assert.equal(run.outputs.attempts, 2);
+      assert.equal(modelCalls, 4);
+      const archive = await api.get(base + 'files/' + run.id + '/coding-change.json');
+      assert.equal(archive.status, 200);
+      const change = await archive.json();
+      assert.equal(change.committed, false);
+      assert.equal(change.changes[0].content, corrected);
+      assert.equal(change.changes[0].before, createHash('sha256').update(unchanged).digest('hex'));
+      assert.equal(change.changes[0].after, createHash('sha256').update(corrected).digest('hex'));
+      assert.equal(readFileSync(sourceFile, 'utf8'), unchanged);
+    } finally { await app.close(); }
+  } finally { await runtime.stop(); }
+});
+
+test('generates editable Workflow drafts from a synthetic text, PDF and OCR SOP', { timeout: 180_000 }, async () => {
+  const root = mkdtempSync(join(dataDirectory(), 'workflow-sop-'));
+  const profile = join(root, 'profile');
+  mkdirSync(profile);
+  const procedure = 'First verify the ALPHA module. Record the value 13 mm in the inspection log.';
+  const document = pdf([stream('An engineering inspection example.'), stream(procedure), stream('A7')]);
+  writeFileSync(join(root, 'original.pdf'), document);
+  execFileSync(process.env.OEP_PYTHON || 'python', ['-I', '-B', 'tests/fixtures/knowledge/ocr.py', root], { windowsHide: true });
+  let proposals = 0;
+  const synthetic: typeof fetch = async (_target, init) => {
+    const { messages, tools, stream } = JSON.parse(String(init?.body)) as WireRequest & { stream: boolean };
+    assert.equal(stream, false);
+    assert.equal(tools, undefined);
+    const content = JSON.parse(String(messages.at(-1)?.content));
+    assert.match(content.source.map(({ text }: { text: string }) => text).join(' '), /ALPHA module.*13 mm/);
+    assert.ok(content.catalog.some(({ target }: { target: string }) => target === targets.value));
+    proposals++;
+    return Response.json({ choices: [{ message: { content: JSON.stringify({
+      name: 'alpha-inspection', description: 'Record the inspection as a synthetic result.',
+      parameters: [{ name: 'measurement', label: 'Measurement', kind: 'text', required: true }],
+      steps: [{ capability: targets.value, inputs: { value: { source: 'run', path: ['measurement'] } } }],
+    }) }, finish_reason: 'stop' }] });
+  };
+  const runtime = await startRuntime(root, { ...common, key: randomUUID(), fetch: checkedGateway(synthetic) }, profile);
+  try {
+    const app = await startAdapter(root, runtime, () => {});
+    try {
+      const api = await webAPI(app.pairURL());
+      const base = '/api/capabilities/workflows/';
+      const inputs = [['inspection.txt', encode(procedure)], ['inspection.pdf', document],
+        ['inspection.png', readFileSync(join(root, 'scan.png'))]] as const;
+      for (const [name, bytes] of inputs) {
+        const { id } = await json(await api.bytes(base + 'from-sop', name, bytes));
+        const inspected = await json(await api.post(base + 'inspect', { id }));
+        assert.equal(inspected.approved, false);
+        assert.equal(inspected.definition.metadata.source.file, name);
+        assert.equal(inspected.definition.metadata.source.sha256, createHash('sha256').update(bytes).digest('hex'));
+        assert.equal((await json(await api.post(base + 'check', { id }))).effects[0].target, targets.value);
+        const { id: run } = await json(await api.post(base + 'preview', { id, parameters: { measurement: '13 mm' } }));
+        const preview = await until(async () => {
+          const result = await json(await api.post(base + 'status', { run }));
+          return result.status === 'running' ? undefined : result;
+        }, 35_000);
+        assert.equal(preview.status, 'succeeded', JSON.stringify(preview));
+        assert.equal(preview.outputs, '13 mm');
+      }
+      assert.equal(proposals, 3);
+    } finally { await app.close(); }
+  } finally { await runtime.stop(); }
+});
+
+test('checks and approves a Workflow after safe preview, runs it in chat and enforces cancellation and budgets', { timeout: 180_000 }, async () => {
+  const root = mkdtempSync(join(dataDirectory(), 'workflow-'));
+  const profile = join(root, 'profile');
+  mkdirSync(profile);
+  const fixed = (value: unknown) => ({ source: 'fixed', value });
+  const id = 'synthetic/record@1.0.0';
+  const workflow = { metadata: { identity: id }, description: 'Record the synthetic inspection result.',
+    parameters: [{ name: 'value', kind: 'text', label: 'Inspection result', required: true },
+      { name: 'summarize', kind: 'boolean', label: 'Summarize', default: false }],
+    steps: [
+      { capability: targets.value, inputs: { value: { source: 'run', path: ['value'] } } },
+      { capability: targets.write, inputs: { name: fixed('record.txt'), content: { source: 'step', step_index: 0 } } },
+      { capability: targets.model, when: { source: 'run', path: ['summarize'] },
+        inputs: { prompt: fixed('Summarize the synthetic record.'), input: { source: 'step', step_index: 0 } } },
+    ],
+    checks: [{ check_id: 'record', step_index: 1, kind: 'files_nonempty', pattern: '*.txt' }],
+    outputs: { value: { source: 'step', step_index: 0 }, receipt: { source: 'step', step_index: 1 } },
+  };
+  let modelSteps = 0;
+  let toolEnabled = false;
+  const synthetic: typeof fetch = async (_target, init) => {
+    const { model, messages, tools, stream } = JSON.parse(String(init?.body)) as WireRequest & { stream: boolean };
+    if (!stream) {
+      assert.match(JSON.stringify(messages), /Summarize the synthetic record/);
+      assert.match(JSON.stringify(messages), /ALDER-17/);
+      assert.equal(tools, undefined);
+      modelSteps++;
+      return Response.json({ choices: [{ message: { content: 'Synthetic workflow summary' }, finish_reason: 'stop' }] });
+    }
+    assert.equal(tools?.some(({ function: fn }) => fn?.name === workflowTool) ?? false, toolEnabled);
+    if (!toolEnabled) return completion(model, [{ role: 'assistant', content: 'No Workflow tool' }], 'stop');
+    if (JSON.stringify(messages).includes('SYNTHETIC-FORM-OFFER')) {
+      if (messages.at(-1)?.role !== 'tool') {
+        return completion(model, toolCall(0, 'workflow-form-offer', workflowTool, { id, parameters: { summarize: false } }), 'tool_calls');
+      }
+      assert.match(JSON.stringify(messages.at(-1)?.content), /workflow_form/);
+      return completion(model, [{ role: 'assistant', content: 'Open the Workflow form' }], 'stop');
+    }
+    if (messages.at(-1)?.role !== 'tool') {
+      assert.match(JSON.stringify(messages), /synthetic\/record@1\.0\.0/);
+      return completion(model, toolCall(0, 'workflow-call', workflowTool, { id, parameters: { value: 'ALDER-17', summarize: true } }), 'tool_calls');
+    }
+    assert.match(JSON.stringify(messages.at(-1)?.content), /ALDER-17/);
+    assert.match(JSON.stringify(messages.at(-1)?.content), /succeeded/);
+    return completion(model, [{ role: 'assistant', content: 'Workflow verified in chat' }], 'stop');
+  };
+  const runtime = await startRuntime(root, { ...common, key: randomUUID(), fetch: checkedGateway(synthetic) }, profile);
+  try {
+    const app = await startAdapter(root, runtime, () => {});
+    try {
+      const api = await webAPI(app.pairURL());
+      const base = '/api/capabilities/workflows/';
+      const post = async (route: string, input: Record<string, unknown> = {}, status = 200) => json(await api.post(base + route, { id, ...input }), status);
+      const draft = async (definition = workflow) => json(await api.bytes(base + 'draft', 'workflow.json', encode(JSON.stringify(definition))));
+      const status = (run: string) => until(async () => {
+        const current = await post('status', { run });
+        return current.status === 'running' ? undefined : current;
+      }, 45_000);
+      await draft();
+      await turn(api, await session(api), 'Check workflow availability.', 'No Workflow tool');
+      assert.equal((await post('check')).effects.length, 3);
+      assert.equal((await post('run', { parameters: { value: 'ALDER-17' } }, 409)).errorDetail.code, 'workflow-not-approved');
+      assert.equal((await post('approve', { preview: randomUUID() }, 409)).errorDetail.code, 'workflow-preview-required');
+      assert.equal((await post('preview', { parameters: { value: 42 } }, 422)).errorDetail.code, 'workflow-parameters-invalid');
+      assert.equal((await post('preview', { parameters: { value: 'ALDER-17' }, budget: { steps: 2 } }, 422)).errorDetail.code, 'workflow-budget-exceeded');
+      const first = await post('preview', { parameters: { value: 'ALDER-17' } });
+      const preview = await status(first.id);
+      assert.equal(preview.status, 'succeeded', JSON.stringify(preview));
+      assert.deepEqual(preview.log.map(({ state }: { state: string }) => state), ['running', 'succeeded', 'running', 'planned', 'skipped']);
+      assert.equal(preview.outputs.receipt.name, 'record.txt');
+      assert.equal(existsSync(join(root, 'workflow-output')), false);
+      await draft({ ...workflow, description: 'Record the updated synthetic inspection result.' });
+      assert.equal((await post('approve', { preview: first.id }, 409)).errorDetail.code, 'workflow-preview-required');
+      const second = await post('preview', { parameters: { value: 'ALDER-17', summarize: true } });
+      assert.equal((await status(second.id)).status, 'succeeded');
+      assert.equal(modelSteps, 1);
+      assert.equal((await post('approve', { preview: second.id })).approved, true);
+      const run = await post('run', { parameters: { value: 'ALDER-17' } });
+      const success = await status(run.id);
+      assert.equal(success.status, 'succeeded', JSON.stringify(success));
+      assert.equal(readFileSync(join(root, 'workflow-output', run.id, 'record.txt'), 'utf8'), 'ALDER-17');
+      assert.deepEqual(success.outputs, preview.outputs);
+      const abort = await post('run', { parameters: { value: 'ALDER-17' } });
+      await post('cancel', { run: abort.id });
+      assert.equal((await status(abort.id)).status, 'cancelled');
+      assert.equal(existsSync(join(root, 'workflow-output', abort.id)), false);
+      await post('enable', { assistant: 'main', enabled: true });
+      toolEnabled = true;
+      await turn(api, await session(api), 'Run the synthetic record workflow.', 'Workflow verified in chat');
+      assert.equal(modelSteps, 2);
+      const offer = await session(api);
+      await turn(api, offer, 'SYNTHETIC-FORM-OFFER', 'Open the Workflow form');
+      const transcript = await json(await api.get(offer + '/state'));
+      const card = transcript.messages.flatMap((message: { tools?: { workflow?: unknown }[] }) => message.tools ?? [])
+        .find((tool: { workflow?: unknown }) => tool.workflow);
+      assert.deepEqual(card?.workflow, { id, assistant: 'main', prefill: { summarize: false } });
+      const history = (await post('inspect')).history;
+      assert.ok(history.some(({ origin, status }: { origin: string; status: string }) => origin === 'chat' && status === 'succeeded'));
+      await post('enable', { assistant: 'main', enabled: false });
+      toolEnabled = false;
+      await turn(api, await session(api), 'Check workflow availability again.', 'No Workflow tool');
+    } finally { await app.close(); }
+  } finally { await runtime.stop(); }
+});
 
 async function session(api: Awaited<ReturnType<typeof webAPI>>, route = '/api/sessions') {
   const { id } = await json(await api.post(route, { agent: 'inspector' }), 201);

@@ -1,5 +1,6 @@
 import { errorText, request } from './api.js';
 import { getLocale, message, setText, t } from './i18n.js';
+import { renderWorkflowFields } from './workflow-form.js';
 
 const find = (id) => document.getElementById(id);
 const endpoint = '/api/capabilities/';
@@ -33,7 +34,7 @@ function upload(button, input, send) {
   });
 }
 
-export function bindCapabilityTabs(view, loadMcp) {
+export function bindCapabilityTabs(view, loadMcp, openPanel) {
   const tabs = [...find('capability-tabs').querySelectorAll('[role="tab"]')];
   const assistant = find('skill-assistant');
   const skillList = find('skills-list');
@@ -96,9 +97,347 @@ export function bindCapabilityTabs(view, loadMcp) {
         element('h3', message('capabilities.workflow-parameters')), element('pre', JSON.stringify(parameters, null, 2)),
         element('h3', message('capabilities.workflow-steps')), element('pre', JSON.stringify(steps, null, 2)));
       const row = element('li');
-      row.append(details);
+      const manage = action(message('capabilities.workflow-manage'), () => void manageWorkflow(id, manage));
+      manage.dataset.featureFocus = 'workflow-' + id;
+      row.append(details, manage);
       return row;
     }), message('capabilities.workflow-empty'));
+  }
+
+  async function manageWorkflow(id, opener, offer) {
+    const { body, signal } = openPanel('workflow-' + id + (offer ? '-chat-' + offer.assistant : ''), id, opener);
+    if (body.classList.contains('workflow-preview')) return;
+    body.classList.add('workflow-preview');
+    const send = (operation, data = {}) => request(`${endpoint}workflows/${operation}`, { data: { id, ...data }, signal });
+    const status = element('p');
+    status.setAttribute('role', 'status');
+    const definition = element('textarea');
+    definition.rows = 12;
+    const definitionLabel = labeledDefinition();
+    const input = element('fieldset', undefined, 'workflow-fields');
+    const settings = element('fieldset', undefined, 'workflow-fields');
+    const checkpoint = element('fieldset', undefined, 'workflow-fields');
+    checkpoint.hidden = true;
+    let readParameters = () => offer?.prefill ?? {};
+    let readSettings = () => ({});
+    const chooser = element('select');
+    const enabled = element('input');
+    enabled.type = 'checkbox';
+    const history = element('ol');
+    const log = element('ol');
+    const output = element('pre');
+    const files = element('ul');
+    const outputLabel = element('h3', message('capabilities.workflow-outputs'));
+    output.hidden = outputLabel.hidden = true;
+    const result = element('p');
+    result.setAttribute('role', 'status');
+    const installed = element('p');
+    const catalog = element('details');
+    const capabilities = element('ul');
+    catalog.append(element('summary', message('capabilities.workflow-support')), capabilities);
+    let state;
+    let preview;
+    let activeRun;
+    let taskBusy = false;
+    let watcher;
+    const stateLabels = {
+      draft: message('capabilities.workflow-state-draft'),
+      approved: message('capabilities.workflow-state-approved'),
+      running: message('capabilities.workflow-state-running'),
+      'awaiting-input': message('capabilities.workflow-state-awaiting-input'),
+      succeeded: message('capabilities.workflow-state-succeeded'),
+      planned: message('capabilities.workflow-state-planned'),
+      skipped: message('capabilities.workflow-state-skipped'),
+      failed: message('capabilities.workflow-state-failed'),
+      cancelled: message('capabilities.workflow-state-cancelled'),
+      'timed-out': message('capabilities.workflow-state-timed-out'),
+      interrupted: message('capabilities.workflow-state-interrupted'),
+    };
+    const modeLabels = { preview: message('capabilities.workflow-mode-preview'), run: message('capabilities.workflow-mode-run') };
+    const effectLabels = { read: message('capabilities.workflow-effect-read'), write: message('capabilities.workflow-effect-write'),
+      model: message('capabilities.workflow-effect-model') };
+    const labeled = (labelText, control) => {
+      const label = element('label');
+      label.append(element('span', labelText), control);
+      return label;
+    };
+    const hideWhen = () => {
+      save.hidden = state?.approved === true;
+      approve.hidden = state?.approved === true;
+      run.hidden = state?.approved !== true;
+      permission.hidden = state?.approved !== true;
+      cancel.hidden = !activeRun || !['running', 'awaiting-input'].includes(activeRun.status);
+      approve.disabled = !preview || taskBusy || Boolean(watcher);
+      for (const control of [save, check, dryRun, run, enabled, saveSettings]) control.disabled = !state || taskBusy || Boolean(watcher);
+      if (state?.missingSettings?.length) dryRun.disabled = run.disabled = true;
+      if (offer) {
+        for (const element of [definitionLabel, save, check, dryRun, approve, permission, settings, catalog]) element.hidden = true;
+        chooser.disabled = true;
+      }
+    };
+    const work = async fn => {
+      if (taskBusy || signal.aborted) return;
+      taskBusy = true;
+      hideWhen();
+      status.replaceChildren();
+      try { await fn(); }
+      catch (error) { if (!signal.aborted) setText(status, errorText(error)); }
+      finally { taskBusy = false; hideWhen(); }
+    };
+    const putDefinition = async () => {
+      if (definition.readOnly) return true;
+      let edited;
+      try {
+        edited = JSON.parse(definition.value);
+        const identity = edited?.metadata?.identity;
+        if ((typeof identity === 'string' ? identity : `${identity?.namespace}/${identity?.name}@${identity?.version}`) !== id) throw new Error();
+      } catch {
+        setText(status, message('capabilities.workflow-edit-invalid'));
+        return false;
+      }
+      if (JSON.stringify(edited) === JSON.stringify(state.definition)) return true;
+      await request(endpoint + 'workflows/draft', { bytes: new TextEncoder().encode(definition.value), signal });
+      await refresh();
+      return true;
+    };
+    const tryRun = (operation) => work(async () => {
+      if (!await putDefinition()) return;
+      const parameters = readParameters(true);
+      if (!parameters) return;
+      if (operation === 'run' && !window.confirm(t('capabilities.workflow-run-confirm', { id }))) return;
+      const job = await send(operation, { assistant: chooser.value, parameters, ...(offer && { fromChat: true }) });
+      preview = undefined;
+      showRun(job.id);
+    });
+    const save = action(message('capabilities.workflow-save-draft'), () => void work(async () => {
+      if (await putDefinition()) setText(status, message('capabilities.saved'));
+    }));
+    const check = action(message('capabilities.workflow-check'), () => void work(async () => {
+      if (!await putDefinition()) return;
+      await send('check');
+      setText(status, message('capabilities.workflow-checked'));
+    }));
+    const dryRun = action(message('capabilities.workflow-preview'), () => void tryRun('preview'));
+    const run = action(message('capabilities.workflow-run'), () => void tryRun('run'));
+    const chooseWorkspace = (put, kind) => void work(async () => {
+      const selected = await send('workspace', { kind, locale: getLocale() });
+      if (!selected) return;
+      put(selected.id);
+      setText(status, message('capabilities.workflow-workspace-selected', { name: selected.name }));
+    });
+    const saveSettings = action(message('capabilities.workflow-save-settings'), () => void work(async () => {
+      const values = readSettings();
+      await send('settings', { values });
+      await refresh();
+      setText(status, message('capabilities.saved'));
+    }));
+    saveSettings.dataset.workflowAction = 'settings';
+    const approve = action(message('capabilities.workflow-approve'), () => void work(async () => {
+      if (!preview || !window.confirm(t('capabilities.workflow-approve-confirm', { id }))) return;
+      const previewID = preview;
+      if (!await putDefinition()) return;
+      await send('approve', { preview: previewID });
+      await refresh();
+    }));
+    const cancel = action(message('capabilities.workflow-cancel'), () => void work(async () => {
+      await send('cancel', { run: activeRun.id });
+      showRun(activeRun.id);
+    }));
+    const permission = labeled(message('capabilities.workflow-enable-chat'), enabled);
+    const controls = element('div', undefined, 'plugin-actions');
+    check.dataset.workflowAction = 'check';
+    dryRun.dataset.workflowAction = 'preview';
+    approve.dataset.workflowAction = 'approve';
+    run.dataset.workflowAction = 'run';
+    installed.dataset.workflowState = '';
+    result.dataset.workflowResult = '';
+    controls.append(save, check, dryRun, approve, run);
+    body.replaceChildren(installed, definitionLabel, catalog,
+      settings, input, labeled(message('capabilities.workflow-assistant'), chooser),
+      permission, controls, status, element('h3', message('capabilities.workflow-history')), history,
+      element('h3', message('capabilities.workflow-log')), result, checkpoint, cancel, log, outputLabel, output, files);
+
+    function labeledDefinition() {
+      const label = element('label');
+      label.append(element('span', message('capabilities.workflow-definition')), definition);
+      return label;
+    }
+
+    function refreshPermission() {
+      enabled.checked = Boolean(state?.assistants.find(item => item.id === chooser.value)?.enabled);
+    }
+    enabled.addEventListener('change', () => {
+      const next = enabled.checked;
+      refreshPermission();
+      void work(async () => {
+        await send('enable', { assistant: chooser.value, enabled: next });
+        await refresh();
+      });
+    });
+    chooser.addEventListener('change', refreshPermission);
+    definition.addEventListener('input', () => { preview = undefined; hideWhen(); });
+
+    async function refresh() {
+      state = await send('inspect');
+      definition.readOnly = state.approved;
+      definition.value = JSON.stringify(state.definition, null, 2);
+      const fields = state.fields ?? [];
+      const runtimeFields = fields.filter(field => field.scope === 'runtime' && field.channels.includes('web'));
+      const staticFields = fields.filter(field => field.scope === 'static');
+      readParameters = renderWorkflowFields(input, runtimeFields, readParameters(), chooseWorkspace);
+      input.prepend(element('legend', message('capabilities.workflow-input')));
+      input.hidden = runtimeFields.length === 0;
+      readSettings = renderWorkflowFields(settings, staticFields, state.settings, chooseWorkspace);
+      settings.prepend(element('legend', message('capabilities.workflow-settings')));
+      settings.append(saveSettings);
+      settings.hidden = staticFields.length === 0;
+      setText(installed, state.approved ? stateLabels.approved : stateLabels.draft);
+      const previous = offer?.assistant ?? (chooser.value || 'main');
+      chooser.replaceChildren(...state.assistants.map(item => {
+        const option = element('option', item.name);
+        option.setAttribute('data-ui-content', '');
+        option.value = item.id;
+        return option;
+      }));
+      if (state.assistants.some(item => item.id === previous)) chooser.value = previous;
+      refreshPermission();
+      capabilities.replaceChildren(...state.catalog.map(({ target, effect, required, optional }) => {
+        const item = element('li');
+        const code = element('code', target);
+        const fields = element('code', [...required, ...optional].join(', '));
+        code.setAttribute('data-ui-content', '');
+        fields.setAttribute('data-ui-content', '');
+        item.append(code, document.createTextNode(' · '), element('span', effectLabels[effect]),
+          document.createTextNode(' · '), fields);
+        return item;
+      }));
+      preview = state.history.find(item => item.mode === 'preview' && item.status === 'succeeded' && item.digest === state.digest)?.id;
+      renderHistory();
+      hideWhen();
+    }
+
+    function renderHistory() {
+      replaceList(history, state.history.map(item => {
+        const row = element('li');
+        const open = action(modeLabels[item.mode], () => showRun(item.id));
+        const time = element('time', new Date(item.started_at).toLocaleString(getLocale()));
+        time.setAttribute('data-ui-content', '');
+        row.append(open, document.createTextNode(' · '), element('span', stateLabels[item.status]), document.createTextNode(' · '), time);
+        return row;
+      }), message('capabilities.workflow-no-history'));
+    }
+
+    function showRun(runID) {
+      const token = Symbol();
+      watcher = token;
+      hideWhen();
+      const update = async () => {
+        if (signal.aborted || watcher !== token) return;
+        try {
+          const job = await send('status', { run: runID });
+          if (signal.aborted || watcher !== token) return;
+          activeRun = job;
+          checkpoint.hidden = job.status !== 'awaiting-input';
+          if (job.checkpoint) {
+            const { fields, title, id: prompt } = job.checkpoint;
+            const readAnswer = renderWorkflowFields(checkpoint, fields, {}, chooseWorkspace);
+            const headline = element('legend', title);
+            headline.setAttribute('data-ui-content', '');
+            const resume = action(message('capabilities.workflow-resume'), () => void work(async () => {
+              const parameters = readAnswer(true);
+              if (!parameters) return;
+              await send('resume', { run: job.id, prompt, parameters, ...(offer && { fromChat: true }) });
+              showRun(job.id);
+            }));
+            resume.dataset.workflowAction = 'resume';
+            checkpoint.prepend(headline);
+            checkpoint.append(resume);
+          }
+          result.dataset.workflowResult = job.status;
+          setText(result, stateLabels[job.status]);
+          if (job.error) result.append(document.createTextNode(' · '), element('span', message('server.' + job.error)));
+          log.replaceChildren(...job.log.map(item => {
+            const line = element('li');
+            const target = element('code', item.target);
+            target.setAttribute('data-ui-content', '');
+            line.append(element('span', message('capabilities.workflow-step', { step: item.step })),
+              document.createTextNode(' · '), target, document.createTextNode(' · '),
+              element('span', stateLabels[item.state]));
+            return line;
+          }));
+          output.hidden = outputLabel.hidden = job.outputs === undefined;
+          output.textContent = job.outputs === undefined ? '' : JSON.stringify(job.outputs, null, 2);
+          const availableFiles = job.status === 'succeeded' && job.mode === 'run' ? job.log.flatMap(item => item.files ?? []) : [];
+          files.replaceChildren(...availableFiles.map(({ name }) => {
+            const anchor = element('a', name);
+            anchor.setAttribute('data-ui-content', '');
+            anchor.href = `${endpoint}workflows/files/${job.id}/${encodeURIComponent(name)}`;
+            anchor.download = name;
+            const row = element('li');
+            row.append(anchor);
+            return row;
+          }));
+          if (job.status === 'running') {
+            hideWhen();
+            setTimeout(update, 350);
+            return;
+          }
+          const data = await send('inspect');
+          if (watcher !== token || signal.aborted) return;
+          watcher = undefined;
+          state = { ...state, history: data.history };
+          if (job.status === 'succeeded' && job.mode === 'preview' && job.digest === state.digest &&
+              definition.value === JSON.stringify(state.definition, null, 2)) preview = job.id;
+          renderHistory();
+        } catch (error) {
+          if (!signal.aborted && watcher === token) { watcher = undefined; setText(status, errorText(error)); }
+        } finally { hideWhen(); }
+      };
+      void update();
+    }
+
+    hideWhen();
+    await work(refresh);
+  }
+
+  function createFromSop(opener) {
+    const { body, signal } = openPanel('workflow-sop', message('capabilities.workflow-from-sop'), opener);
+    if (body.classList.contains('workflow-preview')) return;
+    body.classList.add('workflow-preview');
+    const text = element('textarea');
+    text.rows = 12;
+    const file = element('input');
+    file.type = 'file';
+    file.accept = '.txt,.md,.markdown,.pdf,.png,.jpg,.jpeg';
+    const label = (labelText, control) => {
+      const wrapper = element('label');
+      wrapper.append(element('span', labelText), control);
+      return wrapper;
+    };
+    const status = element('p');
+    status.setAttribute('role', 'status');
+    const generate = action(message('capabilities.workflow-sop-generate'), async () => {
+      const source = file.files[0];
+      const pasted = text.value.trim();
+      if (Boolean(source) === Boolean(pasted)) { setText(status, message('capabilities.workflow-sop-pick-one')); return; }
+      if (!window.confirm(t('capabilities.workflow-sop-consent'))) return;
+      generate.disabled = true;
+      setText(status, message('capabilities.working'));
+      try {
+        const { id } = await request(endpoint + 'workflows/from-sop', {
+          bytes: source ?? new TextEncoder().encode(pasted), pluginFile: source?.name ?? 'sop.txt', signal,
+        });
+        await refresh('workflows');
+        text.value = '';
+        file.value = '';
+        setText(status, message('capabilities.saved'));
+        const entry = workflowList.querySelector(`[data-feature-focus="${CSS.escape('workflow-' + id)}"]`);
+        if (!signal.aborted) await manageWorkflow(id, entry ?? opener);
+      } catch (error) { if (!signal.aborted) setText(status, errorText(error)); }
+      finally { generate.disabled = false; }
+    });
+    body.append(label(message('capabilities.workflow-sop-text'), text),
+      label(message('capabilities.workflow-sop-file'), file), generate, status);
   }
 
   function renderKnowledge(vaults) {
@@ -184,6 +523,8 @@ export function bindCapabilityTabs(view, loadMcp) {
   assistant.addEventListener('change', () => { if (states.has('skills')) renderSkills(states.get('skills')); });
   upload('install-skill', 'skill-file', (file) => mutate('skills', 'zip', { bytes: file, pluginFile: file.name }));
   upload('import-workflow', 'workflow-file', (file) => mutate('workflows', 'import', { bytes: file, pluginFile: file.name }));
+  find('import-aep-engineering').addEventListener('click', () => void mutate('workflows', 'import-aep-engineering', { data: {} }));
+  find('create-workflow-sop').addEventListener('click', event => createFromSop(event.currentTarget));
   upload('import-published-knowledge', 'published-knowledge-file', (file) => mutate('knowledge',
     find('published-knowledge-consent').checked ? 'package-model' : 'package', { bytes: file, pluginFile: file.name }));
   find('pick-skill-folder').addEventListener('click', () => void pick('skills', 'folder'));
@@ -202,6 +543,7 @@ export function bindCapabilityTabs(view, loadMcp) {
 
   return {
     open: (section = 'plugins') => select(find('capability-' + section)),
+    openWorkflow: manageWorkflow,
     plugins: () => select(tabs[0]),
     showWorkflows(enabled) {
       find('capability-workflows').hidden = !enabled;

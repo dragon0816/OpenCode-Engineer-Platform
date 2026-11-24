@@ -870,3 +870,19 @@ summary { cursor: pointer; }
 #external-helper-settings code[data-ui-content] { display: block; overflow-wrap: anywhere; }
 .external-dialog li small { margin-inline-start: .4rem; }
 #external-helper-settings fieldset { min-inline-size: 0; margin-block: .75rem; }
+.workflow-preview > label,
+.workflow-fields > label {
+  display: grid;
+  gap: .35rem;
+}
+.workflow-fields {
+  min-inline-size: 0;
+}
+.workflow-fields > label + label {
+  margin-block-start: .5rem;
+}
+.workflow-preview textarea {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: monospace;
+}
