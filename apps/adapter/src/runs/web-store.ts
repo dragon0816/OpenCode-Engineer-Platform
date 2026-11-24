@@ -317,6 +317,7 @@ export class WebStore extends Ledger {
         .run(Date.now(), account.accountId);
       this.db.prepare(`INSERT INTO telegram_account_settings (account_id,removed) VALUES (?,1)
         ON CONFLICT(account_id) DO UPDATE SET removed=1`).run(account.accountId);
+      this.auditSettings('assistant-channel-removed:' + account.agentId);
     });
   }
 
@@ -347,6 +348,7 @@ export class WebStore extends Ledger {
       if (botName) this.saveTelegramBotName(account.accountId, botName);
       this.db.prepare('UPDATE telegram_account_settings SET removed=0 WHERE account_id=? AND removed=1').run(account.accountId);
       sealOwner();
+      this.auditSettings('assistant-channel-bound:' + account.agentId + ':' + account.state);
     });
   }
 

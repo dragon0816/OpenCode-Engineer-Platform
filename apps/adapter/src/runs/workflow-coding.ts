@@ -20,7 +20,7 @@ export const codingWorkflow = {
   kind: 'workflow',
   description: 'Change selected Python files in a staged repository copy, run the chosen tests and the full unittest suite, and export changes for review.',
   parameters: [
-    { name: 'repository', label: 'Selected repository folder ID or assistant-project', kind: 'text', required: true },
+    { name: 'repository', label: 'Selected repository folder ID', kind: 'text', required: true },
     { name: 'requirement', label: 'Requested change', kind: 'text', required: true },
     { name: 'file', label: 'Python file to change', kind: 'text', required: true },
     { name: 'more_files', label: 'Additional Python files', kind: 'text_list' },

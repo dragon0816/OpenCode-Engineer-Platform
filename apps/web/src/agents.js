@@ -230,6 +230,9 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
         confirm: confirmed.control.checked, ...(mode.value === 'direct' && { confirmDirect: direct.control.checked }) };
     } });
     if (current) {
+      const help = node('small', message('project.coding-workflow-help', { repository: 'assistant-project' }));
+      help.setAttribute('data-ui-content', '');
+      group.append(help);
       const review = agentButton(message('project.changes'), () => openProjectChanges(entry.id, review));
       review.id = 'agent-project-changes';
       group.append(review);

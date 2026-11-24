@@ -284,7 +284,9 @@ export class ProjectFolders {
       };
       return { path, before: decode(before), after: decode(after) };
     });
-    return { id, state: row.state, source: row.source, origin: row.origin, files };
+    const binding = this.get(agent);
+    const writable = binding?.access === 'write' && binding.revision === row.binding_revision && binding.identity === row.binding_identity;
+    return { id, state: row.state, source: row.source, origin: row.origin, writable, files };
   }
 
   stage(agent: string, id: string, source: Source, origin: Origin, proposed: readonly ChangeFile[], bindingRevision?: number) {
@@ -293,8 +295,17 @@ export class ProjectFolders {
       throw conflict();
     }
     if (!proposed.length || proposed.length > 48) throw invalid();
-    const prior = this.db.prepare('SELECT state FROM assistant_project_changes WHERE agent_id=? AND id=?').get(agent, id);
-    if (prior) return this.detail(agent, id);
+    const prior = this.db.prepare('SELECT * FROM assistant_project_changes WHERE agent_id=? AND id=?').get(agent, id) as Proposal | undefined;
+    if (prior) {
+      const files = JSON.parse(prior.files) as ProjectFile[];
+      if (prior.source !== source || prior.origin !== origin || prior.binding_revision !== binding.revision ||
+          prior.binding_identity !== binding.identity || files.length !== proposed.length ||
+          proposed.some(({ path, before, after }, index) => path !== files[index].path ||
+            before !== (files[index].before?.sha256 ?? null) || (after === null ? null : digest(after)) !== (files[index].after?.sha256 ?? null))) {
+        throw conflict();
+      }
+      return this.detail(agent, id);
+    }
     const root = this.checked(binding);
     const seen = new Set<string>();
     let size = 0;

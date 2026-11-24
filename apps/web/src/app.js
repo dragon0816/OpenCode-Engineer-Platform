@@ -1790,7 +1790,8 @@ function openProjectChanges(agentId, opener) {
       content.append(summary, diff);
     }
     const name = change.state === 'pending' ? 'apply' : ['applied', 'interrupted'].includes(change.state) ? 'revert' : '';
-    if (name) {
+    if (name && !change.writable) content.append(node('p', message('project.write-unavailable')));
+    if (name && change.writable) {
       const button = action(name === 'apply' ? message('project.apply') : message('project.revert'), async () => {
         button.disabled = true;
         try {
