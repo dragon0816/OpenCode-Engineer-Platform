@@ -230,14 +230,22 @@ export function bindReview(anchor, onPublish, openPreview) {
       if (source) heading.after(source);
       body.append(domainEditor, comparison);
 
-      const action = (name, label, extra = () => ({}), parent = controls) => button(parent, label, async () => {
-        await submit({ action: name, id, edit: row.edit, ...extra() });
-        await refresh();
-        if (['publish', 'rollback', 'reactivate'].includes(name)) await onPublish();
-        if (!signal.aborted && !feedback.isConnected && !document.activeElement.closest('#chat-files')) {
-          body.firstElementChild?.focus({ preventScroll: true });
-        }
-      }, feedback);
+      const mutationButtons = [];
+      const action = (name, label, extra = () => ({}), parent = controls) => {
+        const control = button(parent, label, async () => {
+          for (const item of mutationButtons) item.disabled = true;
+          try {
+            await submit({ action: name, id, edit: row.edit, ...extra() });
+            await refresh();
+            if (['publish', 'rollback', 'reactivate'].includes(name)) await onPublish();
+            if (!signal.aborted && !feedback.isConnected && !document.activeElement.closest('#chat-files')) {
+              body.firstElementChild?.focus({ preventScroll: true });
+            }
+          } finally { for (const item of mutationButtons) item.disabled = false; }
+        }, feedback);
+        mutationButtons.push(control);
+        return control;
+      };
 
       let comparisonRequest = 0;
       function drawDomains({ previous, candidate, domains, cardDomainIds }) {

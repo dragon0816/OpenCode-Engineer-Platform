@@ -228,7 +228,7 @@ async function stage(browser: Browser, api: API) {
 
 async function reviewAction(browser: Browser, label: string) {
   const expression = '[...document.querySelectorAll("#chat-files .feature-preview button")].find(button => button.textContent === ' +
-    JSON.stringify(label) + ' && button.checkVisibility())';
+    JSON.stringify(label) + ' && button.checkVisibility() && !button.disabled)';
   await browser.ready('Boolean(' + expression + ')');
   await browser.evaluate(expression + '.click()');
 }
@@ -238,7 +238,13 @@ async function finish(browser: Browser, api: API, locale: Locale, review: { id: 
   await click(browser, '#bi-builder-review');
   if (domain) {
     await chooseOption(browser, '#bi-review-domain', domain);
-    await click(browser, '#bi-review-domain-save');
+    assert.equal(await browser.evaluate(`(() => {
+      const save = document.querySelector('#bi-review-domain-save');
+      const approve = [...save.closest('.feature-preview').querySelectorAll('.review-actions button')]
+        .find(button => button.textContent === ${JSON.stringify(labelInLocale('核准', locale))});
+      save.click();
+      return approve.disabled;
+    })()`), true, 'Review decisions must wait for the domain edit to finish');
     await browser.ready('document.querySelector("#bi-review-domain")?.value === ' + JSON.stringify(domain) +
       ' && document.querySelector(".review-domains")?.innerText.includes(' +
       JSON.stringify(locale === 'zh-TW' ? '由擁有者指派' : 'Assigned by the owner') + ')');
