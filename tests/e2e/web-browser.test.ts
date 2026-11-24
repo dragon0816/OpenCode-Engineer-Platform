@@ -29,7 +29,7 @@ import { mappingChecks } from './gui-mapping.ts';
 import { completion, toolCall } from './synthetic-completion.ts';
 import type { WireRequest } from './synthetic-completion.ts';
 import { webAPI } from './web-api.ts';
-import { delegateTool, writeFileTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { brokerMcpName, delegateTool, writeFileTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { memoryHelper } from '../fixtures/external-helpers/memory-cli.ts';
 import { subscriptionHelper } from '../fixtures/external-helpers/subscription.ts';
 
@@ -225,6 +225,12 @@ console.log(JSON.stringify({ browser: real ? 'real' : 'synthetic', audit }));
 const runtime = await startRuntime(audit, real ? undefined : {
   url: syntheticURL, key: syntheticKey, alias: aliases[0], aliases, fetch: synthetic, isolatedJob: true,
 }, profile);
+const fixtureBrokerReady = (sessionId: string) => until(async signal => {
+  // A fresh OpenCode workspace connects its MCP catalog on demand. The synthetic model deliberately calls
+  // the workbook and delegation tools on its first request, so wait for that catalog before sending.
+  const { data } = await runtime.client.mcp.list({ location: { directory: join(root, 'model-work', sessionId) } }, { signal });
+  return data.some(server => server.name === brokerMcpName && server.status.status === 'connected') ? true : undefined;
+});
 try {
   const stopping = Promise.withResolvers<void>();
   const syntheticBotToken = '83:' + randomUUID();
@@ -503,6 +509,7 @@ try {
           await page.ready(`document.querySelector('[aria-current=true]')?.dataset.session !== ${JSON.stringify(previous)} &&
             !document.querySelector('#pick').disabled`);
           sessionID = await page.evaluate<string>("document.querySelector('[aria-current=true]')?.dataset.session");
+          if (!real && item.agent === 'workbook') await fixtureBrokerReady(sessionID);
           if (item.name === 'marker.pdf') {
             const source = readFileSync(asset(item.name)).toString('base64');
             await page.evaluate(`(() => {
@@ -1700,7 +1707,7 @@ try {
             db.exec('DELETE FROM delegation_budget_choice; UPDATE delegation_budget_settings SET queue_ms=720123');
           } });
         await verifyDelegationWorkbench({ page, api: await webAPI(web.pairURL()), targets: delegationTargets,
-          fileId: (id) => { biAttachment = id; }, click, key, reload, captures: process.env.OEP_CAPTURE_SLICE6 === '1' });
+          fileId: (id) => { biAttachment = id; }, click, key, reload, brokerReady: fixtureBrokerReady, captures: process.env.OEP_CAPTURE_SLICE6 === '1' });
         await verifyExternalHelpersInBrowser({ page, api: await webAPI(web.pairURL()), key, reload, selectSetting,
           signOut: () => { helperSignedIn = false; }, referencePicker: Boolean(referenceFixtures),
           startSubscriptionTests: () => { subscriptionLogin = true; return subscription!; } });

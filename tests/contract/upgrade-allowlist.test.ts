@@ -274,6 +274,33 @@ test('Web v18 rolls back partial card table creation and upgrades cleanly from t
   run(snapshot, ['reconcile-upgrade', data, copy]);
 });
 
+test('Web v18 upgrades with existing capability definitions and no pre-created revisions', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'oep-capability-upgrade-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = join(root, 'data');
+  const copy = join(root, 'backup');
+  const file = seedV8(data);
+  migrate(data);
+  {
+    using db = new DatabaseSync(file);
+    db.exec('DROP TABLE skill_revisions; DROP TABLE workflow_revisions; PRAGMA user_version=18');
+    const id = 'fixture/inspection@1.0.0';
+    const description = 'Synthetic inspection.';
+    const steps = [{ capability: 'oep/value@1.0.0', inputs: { value: { source: 'fixed', value: 'INSPECTION-17' } } }];
+    db.prepare('INSERT INTO imported_workflows VALUES (?,?)').run(id,
+      JSON.stringify({ id, description, steps, parameters: [], definition: { metadata: { identity: id }, description, steps } }));
+  }
+  backup(data, copy);
+  const { before, after } = JSON.parse(migrate(data))['web/web.sqlite'];
+  assert.deepEqual([before.userVersion, after.userVersion], [18, 19]);
+  assert.deepEqual([before.counts.imported_workflows, after.counts.imported_workflows], [1, 1]);
+  for (const table of allowedEmptyTables('webV19Empty')) {
+    assert.equal(Object.hasOwn(before.counts, table), false);
+    assert.equal(after.counts[table], 0);
+  }
+  run(snapshot, ['reconcile-upgrade', data, copy]);
+});
+
 test('OAuth credential references and protected token files follow the snapshot rules during migration', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'oep-oauth-snapshot-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
