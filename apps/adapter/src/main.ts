@@ -154,7 +154,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   requestRestart?: () => void, channelEnvironment?: TelegramEnvironment, externalOptions?: ExternalWorkerOptions,
   mcpCredentials?: CredentialEnvironment, referencePicker?: ReferencePicker,
   pluginOptions?: { dataRoot?: string; version?: string; fetchBiPage?: ConstructorParameters<typeof DocumentExtraction>[3];
-    biScheduleClock?: () => number; colleaguePreview?: boolean; gatewayCredentials?: CredentialEnvironment; fetchGateway?: typeof fetch }) {
+    biScheduleClock?: () => number; colleaguePreview?: boolean; gatewayCredentials?: CredentialEnvironment; gatewayCurrent?: { url?: string; key?: string }; fetchGateway?: typeof fetch }) {
   const root = canonicalWorkspaceDirectory(dataRoot);
   const pluginRoot = pluginOptions?.dataRoot ? canonicalWorkspaceDirectory(pluginOptions.dataRoot) : root;
   for (const project of projects) {
@@ -174,8 +174,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     store.capabilityLibrary().seed();
   }
   catch (error) { store.close(); throw error; }
-  const setup = !runtime.credentialsConfigured && pluginOptions?.gatewayCredentials
-    ? gatewaySetup(store, pluginOptions.gatewayCredentials, pluginOptions.fetchGateway) : undefined;
+  const gateway = pluginOptions?.gatewayCredentials
+    ? gatewaySetup(store, pluginOptions.gatewayCredentials, pluginOptions.fetchGateway, pluginOptions.gatewayCurrent) : undefined;
+  const setup = !runtime.credentialsConfigured ? gateway : undefined;
   let setupSaved = false;
   const enabledPreviews = () => store.previewSettings(pluginOptions?.colleaguePreview ? ['workflows'] : ['externalAgents', 'workflows']);
   const agentModels = <T extends { externalModels: unknown[] }>(detail: T) =>
@@ -253,11 +254,29 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       selected: selection.ids, configuredDefaultAlias: selection.defaultAlias, choices,
       ...(Object.keys(modelNotes).length ? { modelNotes } : {}),
       discoveredAt: store.modelCatalog()?.discoveredAt ?? null, maxSelected: maxSelectedModels,
-      restartRequired: !sameModels(selection.ids), canRestart: Boolean(requestRestart) };
+      restartRequired: !sameModels(selection.ids), canRestart: Boolean(requestRestart),
+      ...(store.gatewayDefaultNeedsReview() && { gatewayDefaultNeedsReview: true }) };
   };
   let auth: LocalAuth;
 
   let restarting = false;
+  function restartRuntime(response: ServerResponse, save?: () => void) {
+    if (!requestRestart) throw new HttpError(503, 'restart-unavailable');
+    if (restarting || active.size > 1 || chat.busy() || dispatcher.busy() || extraction?.busy() || !telegram.pauseForRestart()) {
+      throw new HttpError(409, 'restart-busy');
+    }
+    try { save?.(); }
+    catch (error) { telegram.resumeAfterRestartFailure(); throw error; }
+    restarting = true;
+    const restart = () => {
+      response.off('finish', restart);
+      response.off('close', restart);
+      requestRestart();
+    };
+    response.once('finish', restart);
+    response.once('close', restart);
+    send(response, 202, { state: 'restarting' });
+  }
   let testingMcp = false;
   let refreshingModels = false;
   const trustworthy = monitorMcpTrust(runtime.mcpFingerprint);
@@ -301,7 +320,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const projectChanges = /^\/api\/agents\/([a-z\d_-]{1,80})\/project-changes(?:\/([a-f\d-]+))?$/.exec(path);
     const telegramHistory = /^\/api\/agents\/([a-z\d_-]{1,80})\/telegram-history(?:\/([\da-f-]+))?$/.exec(path);
     const { csrf } = auth.authorize(request,
-      path === '/api/settings/channels' || path === '/api/settings/delegation-budgets' || agentControl || Boolean(telegramHistory || projectChanges));
+      path === '/api/settings/model/gateway' || path === '/api/settings/channels' || path === '/api/settings/delegation-budgets' ||
+      agentControl || Boolean(telegramHistory || projectChanges));
     if (path === '/api/plugins' || path.startsWith('/api/plugins/')) {
       await servePlugins(plugins, pluginRuntime, path, request, response, csrf, () => body(request, 256 * 1024));
       return;
@@ -592,6 +612,19 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       response.writeHead(200, { 'Content-Type': appearance.mime }).end(appearance.avatar);
       return;
     }
+    if (path === '/api/settings/model/gateway' && method === 'GET') {
+      if (!gateway) throw new HttpError(503, 'credential-access');
+      return send(response, 200, gateway.state());
+    }
+    if (['/api/settings/model/gateway/test', '/api/settings/model/gateway/save'].includes(path) && method === 'POST') {
+      if (!gateway) throw new HttpError(503, 'credential-access');
+      if (setupSaved) throw new HttpError(409, 'gateway-setup-closed');
+      const input = await body(request, 16 * 1024);
+      const { defaultAlias } = modelSelection();
+      if (path.endsWith('/test')) return send(response, 200, await gateway.testEdit(csrf, input, defaultAlias));
+      gateway.saveEdit(csrf, input, runtime.builtInAliases, defaultAlias, (save) => restartRuntime(response, save));
+      return;
+    }
     if (path === '/api/settings/model') {
       if (method === 'POST') {
         const input = await body(request, 256 * 1024);
@@ -707,19 +740,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     if (['/api/settings/mcp/restart', '/api/settings/model/restart'].includes(path) && method === 'POST') {
       const input = await body(request);
       if (Object.keys(input).length) throw new HttpError(400, 'restart-has-input');
-      if (!requestRestart) throw new HttpError(503, 'restart-unavailable');
-      if (restarting || active.size > 1 || chat.busy() || dispatcher.busy() || extraction?.busy() || !telegram.pauseForRestart()) {
-        throw new HttpError(409, 'restart-busy');
-      }
-      restarting = true;
-      const restart = () => {
-        response.off('finish', restart);
-        response.off('close', restart);
-        requestRestart();
-      };
-      response.once('finish', restart);
-      response.once('close', restart);
-      send(response, 202, { state: 'restarting' });
+      restartRuntime(response);
       return;
     }
     if (path === '/api/settings/mcp/oauth' && method === 'GET') {

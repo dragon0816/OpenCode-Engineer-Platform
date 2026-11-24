@@ -863,6 +863,7 @@ export class WebStore extends Ledger {
     this.transaction(() => {
       this.db.prepare('INSERT INTO web_model_settings VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET alias = excluded.alias').run(alias);
       this.auditSettings('model');
+      this.confirmGatewayDefault();
     });
   }
 
@@ -897,6 +898,7 @@ export class WebStore extends Ledger {
     this.transaction(() => {
       this.writeModelNotes(choices, notes);
       this.writeModelSelection(ids, alias);
+      this.confirmGatewayDefault();
     });
     return true;
   }
@@ -916,16 +918,72 @@ export class WebStore extends Ledger {
     });
   }
 
-  saveModelCatalog(catalog: GatewayModelCatalog, builtIns: readonly string[]) {
-    this.transaction(() => this.writeModelCatalog(catalog, builtIns));
+  gatewayConnectionChanged() {
+    return Boolean(this.db.prepare("SELECT 1 FROM web_settings_audit WHERE section='gateway-connection' LIMIT 1").get());
   }
 
-  private writeModelCatalog(catalog: GatewayModelCatalog, builtIns: readonly string[]) {
-    this.db.prepare('INSERT OR REPLACE INTO web_model_catalog VALUES (1, ?, ?)').run(JSON.stringify(catalog.ids), catalog.discoveredAt);
+  gatewayDefaultNeedsReview() {
+    return this.db.prepare("SELECT section FROM web_settings_audit WHERE section IN ('gateway-default-review', 'gateway-default-confirmed') " +
+      'ORDER BY id DESC LIMIT 1').get()?.section === 'gateway-default-review';
+  }
+
+  private confirmGatewayDefault() {
+    if (this.gatewayDefaultNeedsReview()) this.auditSettings('gateway-default-confirmed');
+  }
+
+  saveGatewayConnection(catalog: GatewayModelCatalog | undefined, builtIns: readonly string[], alias?: string) {
+    this.transaction(() => {
+      if (catalog && alias) {
+        this.replaceGatewayCatalog(catalog, builtIns, alias);
+        this.confirmGatewayDefault();
+      } else {
+        this.db.exec('DELETE FROM web_model_catalog');
+        this.clearGatewayModelMappings();
+      }
+      this.auditSettings('gateway-connection');
+    });
+  }
+
+  saveModelCatalog(catalog: GatewayModelCatalog, builtIns: readonly string[], fallback?: string) {
+    this.transaction(() => {
+      const pending = this.db.prepare("SELECT section FROM web_settings_audit WHERE section IN ('gateway-connection', 'gateway-catalog-refreshed') " +
+        'ORDER BY id DESC LIMIT 1').get()?.section === 'gateway-connection';
+      if (!pending) return this.writeModelCatalog(catalog, builtIns);
+      const { defaultAlias } = this.modelSelection(builtIns, fallback);
+      const available = catalog.ids.includes(defaultAlias);
+      this.replaceGatewayCatalog(catalog, builtIns, available ? defaultAlias : catalog.ids[0]);
+      if (!available) this.auditSettings('gateway-default-review');
+      this.auditSettings('gateway-catalog-refreshed');
+    });
+  }
+
+  private replaceGatewayCatalog(catalog: GatewayModelCatalog, builtIns: readonly string[], alias: string) {
+    const { ids, defaultAlias } = this.modelSelection(builtIns);
+    const selected = ids.filter((id) => catalog.ids.includes(id));
+    if (!selected.includes(alias)) {
+      if (selected.length === maxSelectedModels) selected.pop();
+      selected.push(alias);
+    }
+    this.writeCatalog(catalog);
+    if (alias !== defaultAlias || selected.length !== ids.length || selected.some((id, index) => id !== ids[index])) {
+      this.writeModelSelection(selected, alias);
+    }
+  }
+
+  private clearGatewayModelMappings() {
     this.db.exec('DELETE FROM web_model_notes WHERE note IS NULL; UPDATE web_model_notes SET mapped_model = NULL WHERE mapped_model IS NOT NULL');
+  }
+
+  private writeCatalog(catalog: GatewayModelCatalog) {
+    this.db.prepare('INSERT OR REPLACE INTO web_model_catalog VALUES (1, ?, ?)').run(JSON.stringify(catalog.ids), catalog.discoveredAt);
+    this.clearGatewayModelMappings();
     const map = this.db.prepare(`INSERT INTO web_model_notes (alias, mapped_model) VALUES (?, ?)
       ON CONFLICT(alias) DO UPDATE SET mapped_model = excluded.mapped_model`);
     for (const [alias, model] of Object.entries(catalog.mappedModels ?? {})) map.run(alias, model);
+  }
+
+  private writeModelCatalog(catalog: GatewayModelCatalog, builtIns: readonly string[]) {
+    this.writeCatalog(catalog);
     const selection = this.modelSelection(builtIns);
     const choices = new Set([...catalog.ids, ...builtIns]);
     const remaining = selection.ids.filter((id) => choices.has(id));

@@ -164,6 +164,12 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     await click('[data-section=model]');
     await page.ready(`document.querySelector('#default-alias').value === ${JSON.stringify(aliases[1])}`);
     assert.equal(await page.evaluate(shown('#open-gateway-setup')), false);
+    await click('#open-gateway-settings');
+    await page.ready(shown('#chat-files #gateway-editor'));
+    await page.ready("document.querySelector('#gateway-editor-key-status').textContent.includes('Key set')");
+    assert.ok(await page.evaluate('document.querySelector("#gateway-editor-url").value === ' + JSON.stringify(url)));
+    await click('#gateway-editor-cancel');
+    await page.ready('!' + shown('#gateway-editor'));
     assert.equal(await page.evaluate(`document.body.innerText.includes(${JSON.stringify(key)})`), false);
     await page.evaluate('window.__beforeReload = true');
     await page.command('Page.reload');

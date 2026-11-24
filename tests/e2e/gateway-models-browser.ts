@@ -278,16 +278,17 @@ export async function verifyGatewayModelsInBrowser(root: string, capture: boolea
     await click('#model-restart');
     await status(deferred);
     releaseBusy.resolve();
+    await status('正在重新啟動');
+    await restart.promise;
+    await closeRuntime();
+    await openRuntime();
+    // The old origin can begin restarting as soon as the busy turn is verified.
     await ready(`(async () => {
       const response = await fetch('/api/sessions/' + ${JSON.stringify(oldSession)} + '/state');
       if (!response.ok) return false;
       const session = await response.json();
       return session.runs.at(-1)?.state === 'verified';
     })()`);
-    await status('正在重新啟動');
-    await restart.promise;
-    await closeRuntime();
-    await openRuntime();
     await ready("document.querySelector('#session-model-status').textContent === '已套用'");
     assert.equal(discoveries, 4);
     assert.deepEqual(runtime!.aliases, [a, c]);

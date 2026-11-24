@@ -10,7 +10,7 @@ import { agentAvatar, agentIntroduction, agentName, bindAgents } from './agents.
 import { bindChannels, channelName } from './channels.js';
 import { bindDelegationResults } from './delegations.js';
 import { bindPlugins } from './plugins.js';
-import { bindGatewaySetup } from './gateway-setup.js';
+import { bindGatewaySetup, bindGatewaySettings, confirmGatewayApply } from './gateway-setup.js';
 import { classificationControl, confirmExternalTurn, externalModelBlock, gatewayModelOption, groupModelOptions, loadExternalSettings, modelChoice,
   openExternalLogin } from './external-helpers.js';
 import { pastedLocalPaths } from './local-paths.js';
@@ -2056,6 +2056,7 @@ function modelControls() {
   for (const id of ['default-alias', 'recheck-model', 'refresh-models']) find(id).disabled = disabled;
   find('save-model').disabled = disabled || !dirty || !selectedModels.size || selectedModels.size > modelSettings.maxSelected;
   modelRestart.disabled = disabled || !modelSettings.canRestart || dirty;
+  find('gateway-confirm-default').disabled = disabled || dirty;
 }
 function modelDraftChanged() {
   if (!modelRetry) setText(modelStatus, '');
@@ -2129,14 +2130,15 @@ function applyModel(value, draft) {
     return row;
   }));
   find('model-restart-bar').hidden = !value.restartRequired;
+  find('gateway-default-review').hidden = !value.gatewayDefaultNeedsReview;
   updateSessionAlias();
   modelControls();
 }
 async function updateModel(action) {
   if (modelBusy) return;
   const draft = { alias: defaultAlias.value, selected: [...selectedModels], notes: Object.fromEntries(modelNoteEdits) };
-  const save = action === 'save';
-  const applySelection = save && modelSelectionDirty();
+  const save = action === 'save' || action === 'confirm';
+  const applySelection = save && (action === 'confirm' || modelSelectionDirty());
   let applySaved = false;
   if (save) {
     if (applySelection) cancelModelRetry();
@@ -2164,6 +2166,7 @@ async function updateModel(action) {
   }
   if (applySaved) void restartModels(modelSettings);
 }
+find('gateway-confirm-default').addEventListener('click', () => void updateModel('confirm'));
 find('model-settings').addEventListener('submit', (event) => {
   event.preventDefault();
   modelControls();
@@ -2183,6 +2186,7 @@ function cancelModelRetry() {
   modelRetry = undefined;
 }
 function leaveModelSection() {
+  if (panelTabs.has('gateway-settings')) closeTab('gateway-settings');
   if (modelRetry) setText(modelStatus, '');
   cancelModelRetry();
 }
@@ -2999,6 +3003,7 @@ try {
   applyPreviews(bootstrap.previewFeatures);
   gatewayConfigured = !bootstrap.gatewaySetup;
   bindGatewaySetup(bootstrap.gatewaySetup);
+  bindGatewaySettings(openFeaturePreview, closeTab);
   plugins.connect();
   setText(connection, message('chat.connected'));
   setText(model, bootstrap.alias);
@@ -3064,6 +3069,12 @@ try {
   const recent = assistantSessions('main').at(-1);
   renderSessions();
   select(knownSessions.has(saved) ? saved : recent?.id);
+  if (pairedLaunch && confirmGatewayApply()) {
+    find('menu-locale').value = getLocale();
+    switchSettingsSection('model');
+    showSettings();
+    void modelBootstrap.then((value) => { if (value) setText(modelStatus, message('gateway.applied')); });
+  }
   if (pairedLaunch) void modelBootstrap.then((value) => value && confirmModelApply(value))
     .catch(() => { setText(modelStatus, message('chat.could-not-load-model-settings-refresh-the')); });
   agent.disabled = stop.disabled = find('new-agent').disabled = false;

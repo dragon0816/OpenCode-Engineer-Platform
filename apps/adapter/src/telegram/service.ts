@@ -88,8 +88,8 @@ export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: 
     }
   }
 
-  const timer = setInterval(tick, 1000);
-  timer.unref();
+  const startTimer = () => setInterval(tick, 1000).unref();
+  let timer = startTimer();
   tick();
   return {
     delegationBi: router.bi,
@@ -98,6 +98,7 @@ export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: 
       clearInterval(timer);
       return true;
     },
+    resumeAfterRestartFailure() { timer = startTimer(); },
     configured: () => accounts.connections.size > 0,
     approvedBiOrigins: (): string[] => JSON.parse(router.bi.config('origins') || '[]'),
     runBi: (id: string, candidate?: Candidate, signal?: AbortSignal) => bi.run(id, candidate, signal),

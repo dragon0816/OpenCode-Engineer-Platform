@@ -205,6 +205,8 @@ const messages = {
   'gateway-setup-redirect': "Gateway 回傳轉址。請向公司索取可直接連線的 HTTPS 網址。",
   'gateway-setup-models': "已連到伺服器，但讀不到模型清單。請確認使用的是 Gateway 網址且帳號有權限。",
   'gateway-setup-retest': "請重新測試連線，再儲存模型設定。",
+  'gateway-setup-completion': "已讀取 Gateway 模型清單，但測試模型沒有傳回可用的回覆。",
+  'gateway-settings-default': "請先選擇一個可用的預設模型，再儲存設定。",
   'gateway-setup-closed': "Gateway 設定已儲存。請重新啟動 OEP。",
   'default-avatar': "目前使用預設頭像。",
   'denied-tool-limit': "每台伺服器最多可停用 {count} 個工具。",

@@ -46,7 +46,7 @@ export async function request(path, { data, file, bytes, sha256, signal, pluginT
   if (pluginToken) headers['X-OEP-Plugin'] = pluginToken;
   if (pluginFile) headers['X-OEP-Filename'] = encodeURIComponent(pluginFile);
   if (csrf && (body !== undefined || /^\/api\/agents(?:\/|$)/.test(path) ||
-      ['/api/settings/channels', '/api/settings/delegation-budgets'].includes(path))) headers['X-OEP-CSRF'] = csrf;
+      ['/api/settings/channels', '/api/settings/delegation-budgets', '/api/settings/model/gateway'].includes(path))) headers['X-OEP-CSRF'] = csrf;
   let response;
   let result;
   try {

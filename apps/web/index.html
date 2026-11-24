@@ -220,7 +220,17 @@
           </section>
           <section id="settings-model" aria-labelledby="settings-model-title" hidden>
             <h2 id="settings-model-title" data-i18n="ui.model"></h2>
-            <button id="open-gateway-setup" type="button" data-i18n="gateway.title" hidden></button>
+            <section class="model-gateway" aria-labelledby="model-gateway-title">
+              <h3 id="model-gateway-title" data-i18n="gateway.settings-title"></h3>
+              <div class="settings-actions">
+                <button id="open-gateway-settings" type="button" data-i18n="gateway.edit-connection"></button>
+                <button id="open-gateway-setup" type="button" data-i18n="gateway.title" hidden></button>
+              </div>
+            </section>
+            <div id="gateway-default-review" class="mcp-restart" hidden>
+              <p data-i18n="gateway.review-default"></p>
+              <button type="button" id="gateway-confirm-default" data-i18n="gateway.confirm-default"></button>
+            </div>
             <p id="model-unsaved" role="status"></p>
             <p class="settings-help" data-i18n="ui.choose-the-default-model-for-new-sessions"></p>
             <p id="model-credentials"></p>
@@ -246,10 +256,6 @@
               <p data-i18n="model.restart-required"></p>
               <button id="model-restart" type="button" data-i18n="model.apply-now"></button>
             </div>
-            <details class="settings-advanced">
-              <summary data-i18n="ui.explanation"></summary>
-              <p data-i18n="ui.external-operators-manage-the-model-gateway-and"></p>
-            </details>
           </section>
           <section id="settings-limits" aria-labelledby="settings-limits-title" hidden>
             <h2 id="settings-limits-title" data-i18n="ui.turn-limits"></h2>
@@ -1007,6 +1013,33 @@
       </div>
     </dialog>
     </main>
+    <div id="gateway-editor-home" hidden>
+      <form id="gateway-editor" class="settings-form" novalidate>
+        <div>
+          <label for="gateway-editor-url" data-i18n="gateway.url"></label>
+          <input id="gateway-editor-url" type="url" maxlength="2048" autocomplete="off" spellcheck="false">
+        </div>
+        <p id="gateway-editor-key-status"></p>
+        <button id="gateway-editor-replace" type="button" aria-controls="gateway-editor-replacement" aria-expanded="false"
+          data-i18n="gateway.replace-key"></button>
+        <div id="gateway-editor-replacement" hidden>
+          <label for="gateway-editor-key" data-i18n="gateway.new-key"></label>
+          <input id="gateway-editor-key" type="password" maxlength="4096" autocomplete="new-password" spellcheck="false">
+        </div>
+        <div id="gateway-editor-default-choice" hidden>
+          <label for="gateway-editor-default" data-i18n="gateway.choose-default"></label>
+          <select id="gateway-editor-default"></select>
+        </div>
+        <p id="gateway-editor-status" role="status"></p>
+        <p id="gateway-editor-warning" data-i18n="gateway.force-warning" hidden></p>
+        <div class="settings-actions">
+          <button id="gateway-editor-test" type="submit" data-i18n="gateway.test"></button>
+          <button id="gateway-editor-save" type="button" data-i18n="model.save-and-apply" disabled></button>
+          <button id="gateway-editor-force" type="button" aria-describedby="gateway-editor-warning" data-i18n="gateway.force-save" hidden></button>
+          <button id="gateway-editor-cancel" type="button" data-i18n="ui.cancel"></button>
+        </div>
+      </form>
+    </div>
     <div id="panel-splitter" role="separator" aria-orientation="vertical" aria-controls="chat-files"
       data-i18n-aria-label="ui.resize-side-panel" tabindex="0" hidden></div>
     <aside class="sidebar files" id="chat-files" data-i18n-aria-label="ui.details" hidden>

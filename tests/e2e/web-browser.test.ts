@@ -22,6 +22,7 @@ import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
 import { chromium } from './chromium.ts';
 import { verifyGatewayModelsInBrowser } from './gateway-models-browser.ts';
+import { verifyGatewaySettingsInBrowser } from './gateway-settings-browser.ts';
 import { assertNativeDialogTextInThemes, assertUiTextInThemes } from './forbidden-shell-text.ts';
 import { assertContrastInThemes } from './gui-contrast.ts';
 import { assertWorkbenchFits, inLocales, selectLocale } from './gui-locales.ts';
@@ -97,7 +98,7 @@ const settingsRows: Record<string, Record<string, string[]>> = {
   model: {
     'model-controls': ['#default-alias option', '#save-model', '#recheck-model', '#model-settings-status'],
     'model-status': ['#model-credentials', '#model-health li'],
-    'model-advanced': ['details summary', 'details p'],
+    'model-gateway': ['#model-gateway-title', '#open-gateway-settings'],
   },
   limits: { limits: ['#limit-recentMessages', '#limit-historyBytes', '#limit-toolCalls', '#limit-timeoutSeconds', '#limit-fields small', '#save-limits', '#limits-status'] },
   projects: { projects: ['#folder-project option', '#project-working-root', '#project-folder-list'] },
@@ -1831,6 +1832,7 @@ try {
 }
 if (!real) {
   await verifyGatewayModelsInBrowser(join(root, 'gateway-models'), process.env.OEP_CAPTURE_GATEWAY_MODELS === '1');
+  await verifyGatewaySettingsInBrowser(join(root, 'gateway-settings'), process.env.OEP_CAPTURE_GATEWAY_SETTINGS === '1');
   const { verifyColleaguePreviewInBrowser } = await import('./colleague-preview-browser.ts');
   await verifyColleaguePreviewInBrowser(join(root, 'colleague-preview'));
 }

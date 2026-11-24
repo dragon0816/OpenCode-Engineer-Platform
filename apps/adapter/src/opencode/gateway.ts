@@ -25,7 +25,7 @@ export const gatewayCredentialEnvironment: CredentialEnvironment = {
   readCredentials: readUserCredentials, writeCredential: writeUserCredential,
 };
 
-export function configuredGateway(credentials?: CredentialEnvironment) {
+export function gatewayCredentialValues(credentials?: CredentialEnvironment) {
   const [urlName, keyName] = gatewayCredentialNames;
   const processSettings: NodeJS.ProcessEnv = credentials ? {} : process.env;
   let url = processSettings[urlName];
@@ -35,6 +35,11 @@ export function configuredGateway(credentials?: CredentialEnvironment) {
     url ||= values[urlName];
     key ||= values[keyName];
   }
+  return { url, key };
+}
+
+export function configuredGateway(credentials?: CredentialEnvironment) {
+  const { url, key } = gatewayCredentialValues(credentials);
   if (url && key) return { url, key };
 }
 

@@ -1,92 +1,157 @@
 import { createHash } from 'node:crypto';
 import { validateHeaderValue } from 'node:http';
-import { discoverGatewayModels, gatewayAliases, gatewayCredentialNames, maxSelectedModels } from '../opencode/gateway.ts';
-import type { GatewayModelCatalog } from '../opencode/gateway.ts';
+import { discoverGatewayModels, gatewayAliases, gatewayCredentialNames, gatewayPing, maxSelectedModels } from '../opencode/gateway.ts';
+import type { GatewayConnection, GatewayModelCatalog } from '../opencode/gateway.ts';
 import type { CredentialEnvironment } from '../runs/custom-mcp-credentials.ts';
 import type { WebStore } from '../runs/web-store.ts';
 import { HttpError } from './errors.ts';
 
+function gatewayAddress(url: unknown) {
+  const raw = typeof url === 'string' && url.length <= 2048 ? url.trim() : '';
+  const address = /^https?:\/\//i.test(raw) && !/[\u0000-\u0020\u007f\\?#]/.test(raw) ? URL.parse(raw) : null;
+  return address && !address.username && !address.password ? address.href : undefined;
+}
+
 function gatewayInput(input: Record<string, unknown>) {
-  const { url, key } = input;
-  const address = typeof url === 'string' && url.length <= 2048 ? URL.parse(url.trim()) : null;
-  if (!address || !['http:', 'https:'].includes(address.protocol) || address.username || address.password ||
-      address.search || address.hash) throw new HttpError(400, 'gateway-setup-address');
-  // The company gateway runs on the internal network over plain HTTP; the runtime already accepts http and https.
+  const url = gatewayAddress(input.url);
+  if (!url) throw new HttpError(400, 'gateway-setup-address');
+  const { key } = input;
   if (typeof key !== 'string' || !key.trim() || key.length > 4096 || /\s/.test(key)) throw new HttpError(400, 'gateway-setup-key');
   try { validateHeaderValue('authorization', key); }
   catch { throw new HttpError(400, 'gateway-setup-key'); }
-  return { url: address.href, key };
+  return { url, key };
 }
 
-const fingerprint = ({ url, key }: ReturnType<typeof gatewayInput>) =>
+const fingerprint = ({ url, key }: GatewayConnection) =>
   createHash('sha256').update(JSON.stringify([url, key])).digest('hex');
 
-export function gatewaySetup(store: WebStore, credentials: CredentialEnvironment, fetchGateway = fetch) {
-  const tested = new Map<string, { hash: string; expires: number; catalog: GatewayModelCatalog }>();
+async function checkConnection(connection: GatewayConnection, fetchGateway: typeof fetch, preferred?: string) {
+  let first = true;
+  let issue: HttpError | undefined;
+  const probe: typeof fetch = async (target, options) => {
+    const required = first || options?.method === 'POST';
+    first = false;
+    try {
+      const response = await fetchGateway(target, options);
+      if (required) {
+        if ([400, 401, 403].includes(response.status)) issue = new HttpError(400, 'gateway-setup-denied');
+        else if (response.status >= 300 && response.status < 400) issue = new HttpError(400, 'gateway-setup-redirect');
+        else if (response.status >= 500) issue = new HttpError(400, 'gateway-setup-unreachable');
+      }
+      return response;
+    } catch (error) {
+      if (required) {
+        const code = (error as { cause?: { code?: string } } | null)?.cause?.code ?? '';
+        issue = new HttpError(400, /CERT|TLS|SSL/.test(code) ? 'gateway-setup-tls' : 'gateway-setup-unreachable');
+      }
+      throw error;
+    }
+  };
+  const options = { ...connection, fetch: probe };
+  const catalog = await discoverGatewayModels(options);
+  if (!catalog) throw issue ?? new HttpError(400, 'gateway-setup-models');
+  if (preferred !== undefined && !await gatewayPing(options)(catalog.ids.includes(preferred) ? preferred : catalog.ids[0])) {
+    throw issue ?? new HttpError(400, 'gateway-setup-completion');
+  }
+  return catalog;
+}
+
+export function gatewaySetup(store: WebStore, credentials: CredentialEnvironment, fetchGateway = fetch,
+  effective?: { url?: string; key?: string }) {
+  const names = [...gatewayCredentialNames];
+  const tested = new Map<string, { hash: string; expires: number; catalog?: GatewayModelCatalog }>();
   const testing = new Set<string>();
-  return {
-    async test(session: string, input: Record<string, unknown>) {
-      const connection = gatewayInput(input);
-      if (testing.has(session)) throw new HttpError(409, 'model-check-busy');
-      tested.delete(session);
-      testing.add(session);
-      let first = true;
-      let issue: HttpError | undefined;
-      try {
-        const catalog = await discoverGatewayModels({ ...connection, fetch: async (target, options) => {
-          const models = first;
-          first = false;
-          try {
-            const response = await fetchGateway(target, options);
-            if (models) {
-              if ([400, 401, 403].includes(response.status)) issue = new HttpError(400, 'gateway-setup-denied');
-              else if (response.status >= 300 && response.status < 400) issue = new HttpError(400, 'gateway-setup-redirect');
-              else if (response.status >= 500) issue = new HttpError(400, 'gateway-setup-unreachable');
-            }
-            return response;
-          } catch (error) {
-            if (models) {
-              const code = (error as { cause?: { code?: string } }).cause?.code ?? '';
-              issue = new HttpError(400, /CERT|TLS|SSL/.test(code) ? 'gateway-setup-tls' : 'gateway-setup-unreachable');
-            }
-            throw error;
-          }
-        } });
-        if (!catalog) throw issue ?? new HttpError(400, 'gateway-setup-models');
+  const current = () => {
+    if (effective) return effective;
+    try {
+      const values = credentials.readCredentials(names);
+      return { url: values[names[0]], key: values[names[1]] };
+    } catch { throw new HttpError(503, 'credential-access'); }
+  };
+  function edit(input: Record<string, unknown>, save = false) {
+    const fields = save ? ['url', 'key', 'alias', 'force'] : ['url', 'key'];
+    if (Object.keys(input).some((name) => !fields.includes(name)) ||
+        ('force' in input && input.force !== true) || ('alias' in input && typeof input.alias !== 'string')) {
+      throw new HttpError(400, 'invalid-json');
+    }
+    const previous = current();
+    return gatewayInput({ ...previous, ...input });
+  }
+  function match(session: string, connection: GatewayConnection) {
+    const result = tested.get(session);
+    if (result && result.expires >= Date.now() && result.hash === fingerprint(connection)) return result;
+  }
+  async function test(session: string, connection: GatewayConnection, preferred?: string) {
+    if (testing.has(session)) throw new HttpError(409, 'model-check-busy');
+    tested.delete(session);
+    testing.add(session);
+    let catalog: GatewayModelCatalog | undefined;
+    try {
+      catalog = await checkConnection(connection, fetchGateway, preferred);
+      return catalog;
+    } finally {
+      if (catalog || preferred !== undefined) {
         if (tested.size >= 32) tested.delete(tested.keys().next().value!);
         tested.set(session, { hash: fingerprint(connection), expires: Date.now() + 10 * 60_000, catalog });
-        return { models: catalog.ids, maxSelected: maxSelectedModels };
-      } finally { testing.delete(session); }
+      }
+      testing.delete(session);
+    }
+  }
+  function persist({ url, key }: GatewayConnection, save: () => void) {
+    let previous: ReturnType<CredentialEnvironment['readCredentials']> = {};
+    const written: string[] = [];
+    try {
+      previous = credentials.readCredentials(names);
+      for (const [name, value] of [[names[0], url], [names[1], key]]) {
+        if (previous[name] === value) continue;
+        written.push(name);
+        credentials.writeCredential(name, value);
+      }
+      save();
+    } catch {
+      for (const name of written.reverse()) {
+        try { credentials.writeCredential(name, previous[name] ?? null); }
+        catch { /* Keep credential values out of the error response. */ }
+      }
+      throw new HttpError(503, 'credential-save-failed');
+    }
+    tested.clear();
+  }
+  return {
+    state() {
+      const { url, key } = current();
+      return { url: gatewayAddress(url) ?? null, keyConfigured: Boolean(key) };
+    },
+    async testEdit(session: string, input: Record<string, unknown>, defaultAlias: string) {
+      const catalog = await test('edit:' + session, edit(input), defaultAlias);
+      return { models: catalog.ids, needsDefault: !catalog.ids.includes(defaultAlias) };
+    },
+    saveEdit(session: string, input: Record<string, unknown>, builtIns: readonly string[], defaultAlias: string,
+      apply: (save: () => void) => void) {
+      const connection = edit(input, true);
+      const result = match('edit:' + session, connection);
+      if (!result || (!result.catalog && input.force !== true)) throw new HttpError(400, 'gateway-setup-retest');
+      if (result.catalog && !result.catalog.ids.includes(defaultAlias) &&
+          (typeof input.alias !== 'string' || !result.catalog.ids.includes(input.alias))) {
+        throw new HttpError(400, 'gateway-settings-default');
+      }
+      const alias = result.catalog?.ids.includes(defaultAlias) ? defaultAlias : input.alias as string | undefined;
+      apply(() => persist(connection, () => store.saveGatewayConnection(result.catalog, builtIns, alias)));
+    },
+    async test(session: string, input: Record<string, unknown>) {
+      const catalog = await test(session, gatewayInput(input));
+      return { models: catalog.ids, maxSelected: maxSelectedModels };
     },
     save(session: string, input: Record<string, unknown>) {
       const connection = gatewayInput(input);
-      const match = tested.get(session);
-      if (!match || match.expires < Date.now() || match.hash !== fingerprint(connection)) {
-        throw new HttpError(400, 'gateway-setup-retest');
-      }
+      const catalog = match(session, connection)?.catalog;
+      if (!catalog) throw new HttpError(400, 'gateway-setup-retest');
       const { selected, alias, locale } = input;
       if (!Array.isArray(selected) || !selected.length || selected.length > maxSelectedModels ||
-          new Set(selected).size !== selected.length || !selected.every((id) => match.catalog.ids.includes(id)) ||
+          new Set(selected).size !== selected.length || !selected.every((id) => catalog.ids.includes(id)) ||
           typeof alias !== 'string' || !selected.includes(alias)) throw new HttpError(400, 'invalid-model-selection', { max: maxSelectedModels });
       if (locale !== 'zh-TW' && locale !== 'en') throw new HttpError(400, 'invalid-json');
-      const names = [...gatewayCredentialNames];
-      let previous: ReturnType<CredentialEnvironment['readCredentials']>;
-      const written: string[] = [];
-      try {
-        previous = credentials.readCredentials(names);
-        for (const [name, value] of [[names[0], connection.url], [names[1], connection.key]]) {
-          credentials.writeCredential(name, value);
-          written.push(name);
-        }
-        store.saveSetupModels(match.catalog, gatewayAliases, selected, alias, locale);
-      } catch {
-        for (const name of written.reverse()) {
-          try { credentials.writeCredential(name, previous![name] ?? null); }
-          catch { /* Report the original failure without credential values. */ }
-        }
-        throw new HttpError(503, 'credential-save-failed');
-      }
-      tested.clear();
+      persist(connection, () => store.saveSetupModels(catalog, gatewayAliases, selected, alias, locale));
     },
   };
 }
