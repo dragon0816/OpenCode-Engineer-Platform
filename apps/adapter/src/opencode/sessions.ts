@@ -1,9 +1,10 @@
 import type { OpenCodeClient, SessionPromptInput } from '@opencode/client';
 import { randomBytes } from 'node:crypto';
+import { until } from '../../../../scripts/phase0/probe-http.ts';
 import { call } from './client.ts';
 import { providerID } from './gateway.ts';
 import { submissionCount } from './reconcile.ts';
-import { nativeContractPermissions } from './permissions.ts';
+import { brokerMcpName, nativeContractPermissions } from './permissions.ts';
 import type { Permission } from './permissions.ts';
 
 export type Agent = 'workbook' | 'inspector';
@@ -24,6 +25,19 @@ export function validateSessionProfile(session: Awaited<ReturnType<OpenCodeClien
       session.model?.id !== alias || session.model.providerID !== providerID) {
     throw new Error('Session profile mismatch');
   }
+}
+
+export async function awaitBrokerReady(client: Pick<OpenCodeClient, 'mcp'>, directory: string, signal: AbortSignal) {
+  // OpenCode registers and connects MCP servers asynchronously for each location.
+  await until(async (deadline) => {
+    const requestSignal = AbortSignal.any([deadline, signal]);
+    requestSignal.throwIfAborted();
+    const { data, location } = await client.mcp.list({ location: { directory } }, { signal: requestSignal });
+    if (location.directory !== directory) throw new Error('Broker location mismatch');
+    const status = data.find(({ name }) => name === brokerMcpName)?.status.status;
+    if (status === 'connected') return true;
+    if (status !== undefined && status !== 'pending') throw new Error('Tool broker unavailable');
+  });
 }
 
 export async function submitOnce(client: OpenCodeClient, input: SessionPromptInput & { id: string }) {
