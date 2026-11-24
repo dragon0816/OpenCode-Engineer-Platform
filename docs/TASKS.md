@@ -43,6 +43,7 @@
 
 ### 後續（P2，依序）
 
+- [ ] 設定 → 模型可隨時檢視與修改 Gateway 位址與金鑰（金鑰遮罩、測試連線、儲存並套用），移除「由資訊部門管理」文字（分支 `feat/gateway-settings-editable`，進行中）。
 - [ ] 審核卡片逐張／全選套用或刪除、主功能「外掛」區（移除獨立知識庫項目）、能力頁 Marketplace 分頁（分支 `ux/review-plugins-marketplace`，進行中）。
 - [ ] 主助理與所有助理可修改設定、助理專案資料夾、移除日常／獨立資料夾並自動命名會話（分支 `feat/assistant-settings-workspace`，進行中）。
 - [ ] BI 擷取 Skill、基準測試題組、Dashboard 的「AI 協助」產生與修改（DECISIONS 2026-11-25）。
