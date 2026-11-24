@@ -159,6 +159,7 @@ export function bindReview(anchor, onPublish, openPreview) {
         const state = { selected: new Set(), filters: {}, page: 0 };
         const workspace = document.getElementById('review-card-workspace');
         const draw = () => drawReview(tab, reviewRows.get(id), id, state, workspace);
+        if (kind === 'bi') tab.onActivate = () => { if (workspace.dataset.reviewId !== id) draw(); };
         if (kind === 'bi') tab.signal.addEventListener('abort', () => {
           if (workspace.dataset.reviewId !== id) return;
           workspace.hidden = true;
@@ -242,7 +243,7 @@ export function bindReview(anchor, onPublish, openPreview) {
         const sequence = ++comparisonRequest;
         const result = await request(endpoint, { data: { action: 'compare', id, ...(kind === 'bi' && { domains: true }) }, signal });
         if (signal.aborted || !comparison.isConnected || sequence !== comparisonRequest) return;
-        if (kind === 'bi' && cardControls.saving?.()) return;
+        if (kind === 'bi' && (!tab.isActive() || cardControls.saving?.())) return;
         if (kind === 'bi') drawCardReview(workspace, comparison, result, row, state, tab, draft.vault.title, cardControls);
         else showArticleComparison(comparison, result);
       }

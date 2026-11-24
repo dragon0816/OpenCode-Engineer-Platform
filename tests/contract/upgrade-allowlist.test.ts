@@ -223,7 +223,7 @@ test('0.7.0 and the intermediate ledgers reconcile to v20 and remain stable on t
     backup(data, copy);
     const first = JSON.parse(migrate(data));
     const second = JSON.parse(migrate(data));
-    const versions = { web: [prior, 20], 'telegram-chat': [3, 3], knowledge: [3, 4], telegram: [2, 2], runs: [1, 1] };
+    const versions = { web: [prior, 20], 'telegram-chat': [3, 3], knowledge: [3, 5], telegram: [2, 2], runs: [1, 1] };
     for (const [store, expected] of Object.entries(versions)) {
       const name = `web/${store}.sqlite`;
       const { before, after } = first[name];
@@ -608,7 +608,7 @@ test('Phase 3B reconciles all pre-slice ledgers twice and rejects changed data',
     backup(data, copy);
     const result = JSON.parse(migrate(data));
     const reconcile = (failure?: RegExp) => run(snapshot, ['reconcile-upgrade', data, copy], failure);
-    const expectedVersions = { web: [2, 20], 'telegram-chat': [2, 3], knowledge: [1, 4], telegram: [1, 2] };
+    const expectedVersions = { web: [2, 20], 'telegram-chat': [2, 3], knowledge: [1, 5], telegram: [1, 2] };
     for (const [name, versions] of Object.entries(expectedVersions)) {
       const { before, after } = result['web/' + name + '.sqlite'];
       assert.deepEqual([before.userVersion, after.userVersion], versions);

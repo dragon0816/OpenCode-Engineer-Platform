@@ -11,7 +11,7 @@ import { openBrowser } from '../../launcher/src/browser.ts';
 import type { Runtime } from '../../launcher/src/runtime.ts';
 import { goldFixture } from '../../../tests/fixtures/knowledge/gold.ts';
 import { benchmarkQuestions } from '../../../packages/knowledge/src/benchmark.ts';
-import { canonical, sha256 } from '../../../packages/knowledge/src/snapshot.ts';
+import { canonical, identifier, sha256 } from '../../../packages/knowledge/src/snapshot.ts';
 import { parseAsk } from '../../../packages/knowledge/src/ask.ts';
 import { repositoryErrorReport } from '../../../packages/knowledge/src/repository.ts';
 import { isLocalAbsoluteFolder, RepositoryError } from '../../../packages/knowledge/src/repository-files.ts';
@@ -1118,7 +1118,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
     if (runtime.knowledge && path === '/api/knowledge/model-consent' && method === 'POST') {
       const { vault, revision, enabled } = await body(request, 4096);
-      if (typeof vault !== 'string' || typeof revision !== 'string' || typeof enabled !== 'boolean' ||
+      if (typeof vault !== 'string' || !identifier.test(vault) || typeof revision !== 'string' || typeof enabled !== 'boolean' ||
           !runtime.knowledge.reviewStore.setModelConsent(vault, revision, enabled)) {
         throw new HttpError(409, 'knowledge-import-changed');
       }

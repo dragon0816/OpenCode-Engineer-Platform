@@ -112,7 +112,8 @@ export function drawCardReview(workspace, right, comparison, row, state, tab, dr
     counts.fields += fieldChanges(item.before, item.after).length;
   }
   const pending = row.status === 'pending';
-  const statusOf = id => saved.get(id) ?? 'pending';
+  const defaultDecision = row.status === 'approved' && !saved.size ? 'accepted' : 'pending';
+  const statusOf = id => saved.get(id) ?? defaultDecision;
   const itemById = new Map(items.map(item => [item.id, item]));
   for (const id of state.selected) if (!itemById.has(id)) state.selected.delete(id);
 
@@ -328,13 +329,13 @@ export function drawCardReview(workspace, right, comparison, row, state, tab, dr
       picker.id = 'bi-review-domain';
       picker.append(...domainOptions(domains));
       picker.value = item.assigned[0];
-      picker.disabled = !pending;
+      picker.disabled = busy || !pending;
       box.append(field(message('biBuilder.domain'), picker), element('p', assignmentReason(card.domainAssignment)));
       if (item.assigned.length > 1) box.append(element('p', joinText(item.assigned.map(key => domainName(domainNames.get(key)))), true));
       if (pending) {
         const saveDomain = button(message('biBuilder.saveDomain'), () => controls.saveDomain(id, picker.value));
         saveDomain.id = 'bi-review-domain-save';
-        saveDomain.disabled = !picker.value;
+        saveDomain.disabled = busy || !picker.value;
         box.append(saveDomain);
       }
       right.append(box);

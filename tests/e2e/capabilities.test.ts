@@ -72,7 +72,7 @@ test('Chromium reviews capability cards, runs workflows and revises local capabi
         assert.deepEqual(await page.evaluate("import('/api.js').then(async ({ request }) => (await request('/api/settings/preview')).enabled)"),
           ['workflows']);
         assert.equal(await page.evaluate("document.querySelector('#capability-workflows').hidden"), false);
-        assert.equal(await page.evaluate("document.querySelector('#capability-share').hidden"), true);
+        assert.equal(await page.evaluate("document.querySelector('#capability-share').hidden"), false);
         await verifyCapabilityWorkbench(page, root, true);
       } finally { await page.close(); }
     } finally { await app.close(); }

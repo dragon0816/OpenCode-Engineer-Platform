@@ -1112,6 +1112,7 @@ function showTab(key, opener) {
   panelToggle.setAttribute('aria-expanded', 'true');
   updatePanelLayout();
   panelTabs.get(key).button.focus({ preventScroll: true });
+  target.preview?.onActivate?.();
   if (key === 'work') void loadJobSummary();
 }
 
@@ -1141,6 +1142,7 @@ function openFeaturePreview(key, title, opener) {
     body,
     signal: abort.signal,
     close: () => closeTab(key),
+    isActive: () => activeTab === key,
     setTitle(value) {
       for (const element of [heading, tab.button]) {
         setText(element, value);
