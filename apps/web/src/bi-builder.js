@@ -888,7 +888,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   }
 
   function matchingInput() {
-    if (!current?.conversion || current.vault !== selectedTarget()?.vault) return;
+    if (!current?.conversion || !matchingRuns().some(({ id }) => id === current.id)) return;
     const link = url.value.trim();
     const selectedFile = file.files[0];
     if (selectedFile) return !current.source.url && selectedFile.name === current.source.ref ? current : undefined;
@@ -982,12 +982,12 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   function draw(result, follow = true) {
     const previous = current;
     current = result;
-    syncSourceHint();
     if (result.id !== previous?.id) {
       previewSource = result.id;
       candidateIndex = 0;
     }
     ledger.set(result.id, result);
+    syncSourceHint();
     const state = result.reviewState || result.state;
     if (follow || previous?.id !== result.id || (previous.reviewState || previous.state) !== state) selectStep(runStage(result));
     if (result.state === 'extracting' && result.totalChunks > 0) {

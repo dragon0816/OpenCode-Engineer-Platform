@@ -41,7 +41,7 @@ export type ExtractionStatus = { id: string; source: Source; schema: string; sta
   baseRevision?: string | null; reviewState?: string; vault?: string; title?: string; publication?: string;
   summary?: Counts;
   mode?: PipelineMode; stage?: 'convert' | 'ingest' | 'testing'; benchmark?: BenchmarkReport;
-  benchmarkCurrent?: boolean; canBenchmark?: boolean; dashboard?: PipelineSettings['dashboard'];
+  benchmarkCurrent?: boolean; canBenchmark?: boolean;
   scheduled?: boolean;
   events?: { state: State; at: string }[];
   conversion?: { segments: number; preview: Projection['segments']; extractor?: string; legacy?: boolean };
@@ -533,7 +533,6 @@ export class DocumentExtraction {
     if (!scheduled) {
       const settings = this.reviewSettings(stored);
       if (!this.currentBenchmark(stored, settings.testing)) throw new Error('Run the active BI benchmark before submitting');
-      status.dashboard = settings.dashboard;
       if ('repositorySnapshot' in pending.draft) {
         pending.draft.repositorySnapshot.biDashboard = settings.dashboard;
       } else pending.draft.biDashboard = settings.dashboard;
