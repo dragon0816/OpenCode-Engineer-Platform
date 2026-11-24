@@ -50,4 +50,9 @@ test('only a reviewed proposal changes contacts and stale approvals and reportin
   approve(removal.id);
   assert.equal(cards.people({ query: 'Mira' })[0].manager, undefined);
   assert.equal(cards.history(person.id).length, 5);
+  const batch = cards.stage('mail-batch', 'store-candidates', {
+    candidates: Array.from({ length: 20 }, (_, i) => ({ email: 'fixture-' + i + '@example.org' })),
+  }, false);
+  assert.equal(cards.proposal(batch.id).changes.length, 20);
+  assert.equal(cards.people({ query: 'fixture' }).length, 0);
 });

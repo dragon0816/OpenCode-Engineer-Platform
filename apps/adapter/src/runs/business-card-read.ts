@@ -8,7 +8,7 @@ import type { Runtime } from '../../../launcher/src/runtime.ts';
 import { documentOcr, workflowImageMode } from '../bi/document-ocr.ts';
 import { objectRecord } from '../opencode/tool-transport.ts';
 import { runPythonJob } from '../plugins/python.ts';
-import { cardFields, cardInputError } from './business-card-store.ts';
+import { cardFields, cardInputError, maxCardCandidates } from './business-card-store.ts';
 
 export type SelectedFile = { name: string; bytes: Buffer };
 const labels = new Map(Object.entries({
@@ -63,7 +63,7 @@ export async function harvestCardSignatures(workerRoot: string, files: SelectedF
   for (const file of files) {
     const suffix = extname(file.name).toLowerCase();
     if (!['.eml', '.msg'].includes(suffix)) continue;
-    if (file.bytes.length > 1024 * 1024 || selected.size >= 20) throw cardInputError();
+    if (file.bytes.length > 1024 * 1024 || selected.size >= maxCardCandidates) throw cardInputError();
     selected.set(String(selected.size + 1) + suffix, file.bytes);
   }
   if (!selected.size) throw cardInputError();

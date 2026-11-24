@@ -11,6 +11,7 @@ export const cardFields = [
   'name', 'romanised_name', 'company', 'company_tax_id', 'business_group', 'division', 'department',
   'title', 'honorific', 'phone', 'ext', 'mobile', 'fax', 'email', 'address', 'website', 'notes',
 ] as const;
+export const maxCardCandidates = 20;
 type LineEvidence = 'user' | 'signature' | 'email_content' | 'title_inference';
 type Person = Partial<Record<typeof cardFields[number], string>> & { status: 'active' | 'left'; status_date?: string;
   status_reason?: string; manager?: string; manager_evidence?: LineEvidence; manager_reference?: string };
@@ -113,7 +114,7 @@ export class BusinessCards {
   }
 
   private add(items: unknown) {
-    if (!Array.isArray(items) || !items.length || items.length > 12) throw cardInputError();
+    if (!Array.isArray(items) || !items.length || items.length > maxCardCandidates) throw cardInputError();
     const people = this.rows();
     const changes = new Map<string, Change>();
     for (const item of items) {
