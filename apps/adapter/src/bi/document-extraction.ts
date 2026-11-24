@@ -207,11 +207,11 @@ export class DocumentExtraction {
       settings = { ...settings, ingest };
     }
     const panels = domainPanels(workspace?.packs, scope?.id ?? '', settings.analysisDefinitions);
-    return { settings, sets, skills, panels, key, rulesKey, schema: selected.schema, scope, selected, workspace };
+    return { settings, sets, skills, panels, basePanels, key, rulesKey, schema: selected.schema, scope, selected, workspace };
   }
 
   private assistContext(target: unknown, domain: unknown, stage: AssistStage) {
-    const { settings, schema, scope, selected, workspace, panels, skills, key, rulesKey } = this.packSettings(target, domain);
+    const { settings, schema, scope, selected, workspace, panels, basePanels, skills, key, rulesKey } = this.packSettings(target, domain);
     const { vault } = selected;
     if (vault.startsWith('bi-document-')) throw new Error('Select a BI knowledge base');
     const published = this.knowledge.reviewStore.snapshot(vault);
@@ -235,7 +235,7 @@ export class DocumentExtraction {
       stage === 'testing' ? { stage, settings: settings.testing } :
       { stage, views: settings.dashboard, analyses: settings.analysisLayout ?? [], definitions: settings.analysisDefinitions ?? [] };
     return { scope: { vault, domain: scope?.id ?? '', schema: schema.sha256, stage }, schema, domain: scope, snapshot, current,
-      available: panels.available, skills, settings, key: stage === 'ingest' ? rulesKey : key,
+      available: panels.available, imported: basePanels.available, skills, settings, key: stage === 'ingest' ? rulesKey : key,
       classification: scope?.classification === 'confidential' || (!scope && source?.label === 'confidential') ?
         { ...classification, label: 'confidential' as const } : classification, sourceClassification,
       evidenceVersion: [workspace?.version ?? null, edition?.publication.revision ?? null, scope ?? null] };
