@@ -1,5 +1,6 @@
-import { bindFilePicker, joinText, LocalizedError, message, setText } from './i18n.js';
+import { bindFilePicker, joinText, LocalizedError, message, optionText, setText } from './i18n.js';
 import { errorText, request, sampleKnowledgeID } from './api.js';
+import { assignmentReason, domainName, domainOptions } from './bi-inspection.js';
 
 const element = (tag, text) => {
   const node = document.createElement(tag);
@@ -48,6 +49,7 @@ function showComparison(parent, { previous, candidate }) {
       counts.fields++;
     };
     compareField(changes, message('review.title'), old?.title, next?.title);
+    compareField(changes, message('biBuilder.domain'), old?.domainAssignment?.label, next?.domainAssignment?.label);
     compareField(technical, message('ui.type'), old?.type, next?.type);
     compareField(technical, message('cards.key'), old?.key, next?.key);
     compareField(technical, message('cards.version'), old?.version, next?.version);
@@ -222,10 +224,11 @@ export function bindReview(anchor, onPublish, openPreview) {
       const controls = element('div');
       controls.className = 'review-actions';
       const comparison = element('div');
+      const domainEditor = element('div');
       body.prepend(heading, feedback, controls);
       const source = agentSource(row);
       if (source) heading.after(source);
-      body.append(comparison);
+      body.append(domainEditor, comparison);
 
       const action = (name, label, extra = () => ({}), parent = controls) => button(parent, label, async () => {
         await submit({ action: name, id, edit: row.edit, ...extra() });
@@ -237,10 +240,51 @@ export function bindReview(anchor, onPublish, openPreview) {
       }, feedback);
 
       let comparisonRequest = 0;
+      function drawDomains({ previous, candidate, domains, cardDomainIds }) {
+        if (!domains?.length) return;
+        const existing = new Map(previous?.cards.map(card => [card.id, card]));
+        const cards = candidate.cards.filter(card => JSON.stringify(card) !== JSON.stringify(existing.get(card.id)));
+        if (!cards.length) return;
+        if (domainEditor.childElementCount) return;
+        domainEditor.className = 'review-domains';
+        const cardPicker = inputLabel(domainEditor, message('biBuilder.workspaceCard'), 'select');
+        cardPicker.id = 'bi-review-domain-card';
+        cardPicker.append(...cards.map(card => {
+          const option = optionText(card.title, card.id);
+          option.dataset.uiContent = '';
+          return option;
+        }));
+        const picker = inputLabel(domainEditor, message('biBuilder.domain'), 'select');
+        picker.id = 'bi-review-domain';
+        picker.append(...domainOptions(domains));
+        picker.disabled = row.status !== 'pending';
+        const reason = element('p');
+        const display = element('p');
+        display.dataset.uiContent = '';
+        function selectCard() {
+          const card = cards.find(item => item.id === cardPicker.value);
+          const assignment = card.domainAssignment;
+          const membership = domains.filter(item => cardDomainIds[card.id]?.includes(item.id));
+          picker.value = membership[0]?.id ?? '';
+          display.hidden = membership.length < 2;
+          setText(display, joinText(membership.map(domainName)));
+          setText(reason, assignmentReason(assignment));
+        }
+        cardPicker.addEventListener('change', selectCard);
+        selectCard();
+        domainEditor.append(display, reason);
+        if (row.status === 'pending') {
+          const save = action('card-domain', message('biBuilder.saveDomain'), () => ({ card: cardPicker.value, domain: picker.value }), domainEditor);
+          save.id = 'bi-review-domain-save';
+        }
+      }
+
       async function compare() {
         const sequence = ++comparisonRequest;
-        const result = await submit({ action: 'compare', id });
-        if (!signal.aborted && comparison.isConnected && sequence === comparisonRequest) showComparison(comparison, result);
+        const result = await submit({ action: 'compare', id, ...(kind === 'bi' && { domains: true }) });
+        if (signal.aborted || !comparison.isConnected || sequence !== comparisonRequest) return;
+        showComparison(comparison, result);
+        drawDomains(result);
       }
       if (row.status === 'pending' || row.status === 'approved') {
         button(controls, message('review.compare-versions-and-evidence'), compare, feedback);

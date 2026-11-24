@@ -21,6 +21,32 @@ function button(label, click) {
   return node;
 }
 
+const defaultLabels = {
+  aidc: ['AIDC', message('biBuilder.domainAidc')],
+  aerospace: ['Aerospace', message('biBuilder.domainAerospace')],
+  robotics: ['Robotics', message('biBuilder.domainRobotics')],
+  wireless: ['Wireless', message('biBuilder.domainWireless')],
+};
+export function domainName({ id, label }) {
+  if (id === 'unclassified') return message('biBuilder.unclassified');
+  const standard = Object.hasOwn(defaultLabels, id) ? defaultLabels[id] : undefined;
+  return standard?.[0] === label ? standard[1] : label;
+}
+export const domainOptions = (domains = []) => domains.map(domain => {
+  const name = domainName(domain);
+  const option = optionText(name, domain.id);
+  option.toggleAttribute('data-ui-content', typeof name === 'string');
+  return option;
+});
+export function assignmentReason(assignment) {
+  const reasons = {
+    hint: message('biBuilder.domainByHint'), evidence: message('biBuilder.domainByEvidence'),
+    ambiguous: message('biBuilder.domainAmbiguous', { matches: assignment?.matches?.join(', ') ?? '' }),
+    unclassified: message('biBuilder.domainNoEvidence'), owner: message('biBuilder.domainByOwner'),
+  };
+  return reasons[assignment?.basis] ?? message('biBuilder.domainLegacy');
+}
+
 export function biInspection(api, signal, target, showCards, editCards) {
   const dashboard = element('div');
   const cards = element('div');
@@ -28,6 +54,9 @@ export function biInspection(api, signal, target, showCards, editCards) {
   const edition = element('select');
   edition.id = 'bi-builder-edition';
   const editionField = field(message('biBuilder.edition'), edition);
+  const domain = element('select');
+  domain.id = 'bi-builder-domain-filter';
+  const domainField = field(message('biBuilder.domain'), domain);
   const search = element('input');
   search.id = 'bi-builder-card-search';
   search.type = 'search';
@@ -68,8 +97,12 @@ export function biInspection(api, signal, target, showCards, editCards) {
   let sequence = 0;
 
   edition.addEventListener('change', () => {
-    type.value = '';
+    type.value = domain.value = '';
     return load({ offset: 0 });
+  });
+  domain.addEventListener('change', () => {
+    type.value = '';
+    void load({ offset: 0 });
   });
   type.addEventListener('change', () => load({ offset: 0 }));
   filter.addEventListener('submit', event => { event.preventDefault(); void load({ offset: 0 }); });
@@ -79,13 +112,13 @@ export function biInspection(api, signal, target, showCards, editCards) {
     const current = target();
     if (current?.id !== selection) {
       selection = current?.id;
-      edition.value = type.value = search.value = '';
+      edition.value = type.value = search.value = domain.value = '';
     }
     if (!active) {
       ++sequence;
       return;
     }
-    (active === 'dashboard' ? dashboard : cards).firstElementChild.after(editionField);
+    (active === 'dashboard' ? dashboard : cards).firstElementChild.after(editionField, domainField);
     void load({ offset: 0 });
   }
 
@@ -96,7 +129,9 @@ export function biInspection(api, signal, target, showCards, editCards) {
     const status = active === 'dashboard' ? dashStatus : cardsStatus;
     setText(status, message('biBuilder.working'));
     try {
+      const chosenDomain = domain.value;
       const result = await api.call('bi.inspect', { schema: current.id, offset: page, edition: edition.value || undefined,
+        domain: chosenDomain || undefined,
         ...(active === 'cards' && { card, query: search.value.trim() || undefined, type: type.value || undefined }) });
       if (signal.aborted || read !== sequence) return;
       offset = page;
@@ -105,6 +140,8 @@ export function biInspection(api, signal, target, showCards, editCards) {
       edition.replaceChildren(...editions);
       edition.value = result.edition;
       editionField.hidden = editions.length === 0;
+      domain.replaceChildren(optionText(message('biBuilder.allDomains'), ''), ...domainOptions(result.domains));
+      domain.value = result.domains?.some(item => item.id === chosenDomain) ? chosenDomain : '';
       setText(status, result.summary ? '' : message('biBuilder.inspectionEmpty'));
       if (active === 'dashboard') drawDashboard(result);
       else drawCards(result, card);
@@ -114,7 +151,7 @@ export function biInspection(api, signal, target, showCards, editCards) {
   }
 
   function drawDashboard(result) {
-    const { summary, publication, types } = result;
+    const { summary, publication, types, domains } = result;
     dashboardBody.replaceChildren();
     if (!summary) return;
     const statistics = element('dl');
@@ -133,6 +170,13 @@ export function biInspection(api, signal, target, showCards, editCards) {
     dashboardBody.append(statistics, element('p', message('biBuilder.missingEvidence', { count: summary.withoutEvidence })));
     if (published) dashboardBody.append(element('p', published));
     if (types.length) dashboardBody.append(element('h4', message('biBuilder.byType')), typeList);
+    if (domains?.some(({ count }) => count)) {
+      const groups = element('ul');
+      groups.id = 'bi-builder-domain-counts';
+      groups.append(...domains.filter(({ count }) => count).map(item =>
+        element('li', joinText([domainName(item), String(item.count)]))));
+      dashboardBody.append(element('h4', message('biBuilder.byDomain')), groups);
+    }
     dashboardBody.append(button(message('biBuilder.cardsView'), showCards));
   }
 
@@ -149,7 +193,7 @@ export function biInspection(api, signal, target, showCards, editCards) {
     let focused;
     list.replaceChildren(...result.cards.map(card => {
       const item = element('li');
-      const show = button(joinText([card.title, card.type]), () => load({ offset, card: card.id }));
+      const show = button(joinText([card.title, card.type, ...(card.domains ?? []).map(domainName)]), () => load({ offset, card: card.id }));
       show.setAttribute('aria-pressed', String(card.id === selected));
       if (card.id === selected) focused = show;
       item.append(show);
@@ -174,7 +218,7 @@ export function biInspection(api, signal, target, showCards, editCards) {
     }
     const relations = element('ul');
     relations.append(...result.relationships.map(({ from, to, kind }) => element('li', joinText([from, kind, to]))));
-    detail.append(element('h4', result.card.title), values,
+    detail.append(element('h4', result.card.title), element('p', joinText((result.cardDomains ?? []).map(domainName))), values,
       element('h5', message('biBuilder.citationsCount', { count: result.citationCount })), citations,
       element('h5', message('biBuilder.relationsCount', { count: result.relationCount })), relations);
   }
