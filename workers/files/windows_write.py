@@ -77,7 +77,7 @@ def check(ok):
 
 
 @contextmanager
-def child(parent, name, directory, create=False, read=False):
+def child(parent, name, directory, create=False, read=False, modify=False):
     buffer = c.create_unicode_buffer(name)
     length = len(name.encode("utf-16-le"))
     text = UnicodeString(length, length + 2, c.cast(buffer, w.LPWSTR))
@@ -85,6 +85,8 @@ def child(parent, name, directory, create=False, read=False):
     attributes = ObjectAttributes(c.sizeof(ObjectAttributes), parent, c.pointer(text), 0x1040)
     handle = w.HANDLE()
     access = READ_ATTRIBUTES | SYNCHRONIZE | (TRAVERSE if directory else 1 if read else 0x10002)
+    if modify:
+        access |= 0x10003  # DELETE | FILE_READ_DATA | FILE_WRITE_DATA
     # FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT | directory/non-directory.
     options = 0x200020 | (1 if directory else 0x40)
     # Deny delete sharing on ancestors. Exclusive sharing on the staging file.

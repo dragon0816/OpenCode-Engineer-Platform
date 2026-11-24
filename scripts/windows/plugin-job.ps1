@@ -3,11 +3,22 @@ $job = $null
 $owner = $null
 $name = $null
 $profileCreated = $false
+$profileMutex = $null
+$profileLocked = $false
 $verifiedStop = $false
 $clean = $env:OEP_PLUGIN_CLEAN
 try {
     if ($env:OEP_PLUGIN_INSTANCE -cnotmatch '^[a-f0-9]{32}$') { throw 'Invalid plugin worker instance' }
     $name = 'OEP.Plugin.' + $env:OEP_PLUGIN_INSTANCE
+    if ($env:OEP_PLUGIN_PROJECT) {
+        if ($env:OEP_PLUGIN_PROJECT -cnotmatch '^[a-f0-9]{32}$') { throw 'Invalid project profile' }
+        $name = 'OEP.Project.' + $env:OEP_PLUGIN_PROJECT
+        $ownerSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $profileMutex = [Threading.Mutex]::new($false, "Global\$name.$ownerSid")
+        try { $profileLocked = $profileMutex.WaitOne(0) }
+        catch [Threading.AbandonedMutexException] { $profileLocked = $true }
+        if (!$profileLocked) { exit 2 }
+    }
     Add-Type -Path (Join-Path $PSScriptRoot '../phase0/windows-job.cs')
     if ($env:OEP_PLUGIN_RECOVER -eq '1') {
         $result = [PhaseZeroJob]::DeleteAppContainerProfile($name)
@@ -88,5 +99,7 @@ try {
         $deleted = [PhaseZeroJob]::DeleteAppContainerProfile($name)
         if ($deleted -ne 0) { exit 2 }
     }
+    if ($profileLocked) { $profileMutex.ReleaseMutex() }
+    if ($profileMutex) { $profileMutex.Dispose() }
     if ($clean) { [IO.File]::WriteAllText($clean, '') }
 }

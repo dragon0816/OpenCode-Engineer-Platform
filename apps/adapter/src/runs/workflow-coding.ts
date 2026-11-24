@@ -20,7 +20,7 @@ export const codingWorkflow = {
   kind: 'workflow',
   description: 'Change selected Python files in a staged repository copy, run the chosen tests and the full unittest suite, and export changes for review.',
   parameters: [
-    { name: 'repository', label: 'Selected repository folder ID', kind: 'text', required: true },
+    { name: 'repository', label: 'Selected repository folder ID or assistant-project', kind: 'text', required: true },
     { name: 'requirement', label: 'Requested change', kind: 'text', required: true },
     { name: 'file', label: 'Python file to change', kind: 'text', required: true },
     { name: 'more_files', label: 'Additional Python files', kind: 'text_list' },
@@ -36,7 +36,7 @@ export function codingArgs(value: unknown): value is CodingRequest {
   const input = objectRecord(value);
   if (!input || !Object.keys(input).every(key => ['repository', 'requirement', 'file', 'more_files', 'tests', 'max_repairs'].includes(key))) return false;
   const { repository, requirement, file, more_files = [], tests, max_repairs = 2 } = input;
-  return typeof repository === 'string' && uuid.test(repository) &&
+  return typeof repository === 'string' && (repository === 'assistant-project' || uuid.test(repository)) &&
     typeof requirement === 'string' && requirement.isWellFormed() && requirement.length <= 4000 && !!requirement.trim() &&
     typeof file === 'string' && sourcePath.test(file) && !file.startsWith('tests/') &&
     Array.isArray(more_files) && more_files.length <= 9 && more_files.every(path =>
@@ -53,7 +53,7 @@ Preserve the exact allowed paths. Keep existing behavior outside the requirement
 If check failures are supplied, correct the proposed files to address them.`;
 
 export async function stageCodingChange(root: string, request: CodingRequest, workspace: ReadonlyMap<string, Uint8Array>,
-  signal: AbortSignal, assertCurrent: () => void, complete: Complete) {
+  signal: AbortSignal, assertCurrent: () => void, complete: Complete, projectProfile?: string) {
   const { repository, requirement, file, more_files = [], tests, max_repairs = 2 } = request;
   const allowed = [file, ...more_files];
   if (![...allowed, ...tests].every(path => workspace.has(path))) throw new Error('Selected file is unavailable');
@@ -85,7 +85,7 @@ export async function stageCodingChange(root: string, request: CodingRequest, wo
       if (before !== after) receipts.push({ path, before, after, content });
     }
     if (!receipts.length || Buffer.byteLength(JSON.stringify(receipts)) > fileWriteLimit - 2048) throw new Error('No bounded change');
-    const tested = await runWorkflowPython(root, testHarness, { tests }, staged, signal, assertCurrent);
+    const tested = await runWorkflowPython(root, testHarness, { tests }, staged, signal, assertCurrent, projectProfile);
     const verification = objectRecord(tested.result.data);
     if (!verification || typeof verification.passed !== 'boolean' || !Array.isArray(verification.checks)) throw new Error('Invalid check result');
     if (verification.passed) return { repository, summary: change.summary, attempts: attempt, commands: verification.checks,

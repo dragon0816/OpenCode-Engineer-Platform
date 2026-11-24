@@ -47,7 +47,7 @@ import type { WorkflowService } from '../runs/workflow-service.ts';
 import { workflowPythonFiles } from '../runs/workflow-python.ts';
 import { parameterMatches, workflowFields, workflowId } from '../runs/workflow-definition.ts';
 
-export type Turn = { id: string; text: string; attachments: string[]; workbook: boolean; replyTo?: string; externalConfirmation?: string };
+export type Turn = { id: string; text: string; attachments: string[]; workbook: boolean; replyTo?: string; externalConfirmation?: string; projectFiles?: string[] };
 type DelegatedTurn = {
   id: string; toolCap: number;
   beforeRequest: () => void; beforeTool: () => void;
@@ -398,7 +398,7 @@ export class ChatService {
     const owner = this.store.sessionOwner(session);
     const knowledgeAllowed = Boolean(owner && this.ledger.agentModelSource(owner.agentID) === 'gateway' && this.runtime.toolTickets &&
       this.knowledgeVaults(owner.agentID, owner.workspaceID, session.knowledgeDisabled).length);
-    return { session: publicSession({ ...session, knowledgeAllowed }), messages, stateError: stateErrorDetail?.text, stateErrorDetail, runs: runs.map(publicRun),
+    return { session: publicSession({ ...session, title: this.store.sessions(true, session.id)[0]?.title, knowledgeAllowed }), messages, stateError: stateErrorDetail?.text, stateErrorDetail, runs: runs.map(publicRun),
       attachments: this.store.attachments(session.id).map(publicAttachment), annotations: this.store.annotations(session.id) };
   }
 
@@ -451,16 +451,16 @@ export class ChatService {
         worker!.requiresReady(source);
         const snapshot = externalTurnSnapshot(this.ledger, this.store, session, source, input, reply, this.attachments,
           this.workspace(session), this.references);
-        if (this.ledger.external.settings(source).confirmEachRun && input.externalConfirmation !== snapshot.digest) {
+        if ((this.ledger.external.settings(source).confirmEachRun || input.projectFiles?.length) && input.externalConfirmation !== snapshot.digest) {
           throw new HttpError(409, 'external-confirm-turn', { digest: snapshot.digest });
         }
         const run = this.acceptTurn(session, input, hash, reply, channel, lease, { provider: source, digest: snapshot.digest,
-          text: input.text, includesSources: Boolean(reply || input.attachments.length) });
+          text: input.text, includesSources: Boolean(reply || input.attachments.length || input.projectFiles?.length) });
         if (lease) await this.runTurn(session, run, input, lease.id, lease.start, lease.signal, channel, lease.delegation);
         return publicRun(lease ? this.store.get(run.id) : run);
       } catch (error) { throw error instanceof DelegationError ? externalError(error) : error; }
     }
-    if (input.externalConfirmation) throw new HttpError(409, 'external-settings-changed');
+    if (input.externalConfirmation || input.projectFiles?.length) throw new HttpError(409, 'external-settings-changed');
     const modelFallback = this.runtime.aliases.includes(session.alias) ? undefined : this.runtime.alias;
     const accept = () => {
       if (this.store.hasTurn(input.id)) throw new HttpError(409, 'message-id-unavailable');
@@ -500,7 +500,7 @@ export class ChatService {
       payload: { kind: this.workKind, serialKey: this.store.runStore + ':' + session.id, sessionId: session.id, input, channel },
     };
     if (work && this.store.runStore === 'channel') this.dispatcher.items.enqueue(work, run.createdAt);
-    this.store.saveTurn(session.id, run, hash, reply, this.store.runStore === 'web' ? work : undefined, lease?.delegation?.id);
+    this.store.saveTurn(session.id, run, hash, reply, this.store.runStore === 'web' ? work : undefined, lease?.delegation?.id, this.runtime.redact(input.text));
     if (this.standalone) void this.dispatcher.start();
     this.dispatcher.kick();
     this.notify(session.id);
@@ -593,9 +593,10 @@ export class ChatService {
       return snapshot;
     };
     try {
+      const initial = collect();
       const worker = this.delegations?.externalWorker();
       if (!worker) throw new DelegationError('external-isolation-unavailable');
-      const result = await worker.executeTurn(collect(), run.id, limits.toolCalls, signal, check, () => {
+      const result = await worker.executeTurn(initial, run.id, limits.toolCalls, signal, check, () => {
         collect();
         delegation?.beforeRequest();
         start();
@@ -605,6 +606,13 @@ export class ChatService {
       const { copyDirectory, changes } = result;
       const files = verifiedExternalChanges(copyDirectory, changes.manifestSha256);
       const reply = stripTransportText(this.runtime.redact(result.reply)).slice(0, 24_000).toWellFormed();
+      if (initial.manifest.project && files.length) {
+        const { assistant, revision } = initial.manifest.project;
+        this.ledger.assistantProjects!.stage(assistant, run.id, 'helper', channel ? 'remote' : 'local',
+          files.map(({ path, before, after }, index) => ({
+            path, before, after: after === null ? null : verifiedExternalOutput(copyDirectory, changes.manifestSha256, index)!.data,
+          })), revision);
+      }
       this.store.change(run.id, 'verified', { finishedAt: Date.now(),
         external: { ...item, reply, copyDirectory, manifestSha256: changes.manifestSha256,
           files: files.map(({ path, after }, index) => ({ index, name: path, deleted: after === null })) } });
@@ -613,7 +621,8 @@ export class ChatService {
       const state = error instanceof ExternalExecutionUnknown ? 'indeterminate' : signal.aborted ? 'cancelled' : 'failed';
       const issue = error instanceof ExternalExecutionUnknown ? { code: 'external-stop-unverified' } :
         error instanceof DelegationError ? { code: error.code, item: error.item } :
-          { code: timeout.aborted ? 'turn-time-limit' : 'external-cli-failed' };
+          { code: error instanceof HttpError && error.detail.code.startsWith('project-') ? error.detail.code :
+            timeout.aborted ? 'turn-time-limit' : 'external-cli-failed' };
       this.store.change(run.id, state, { finishedAt: Date.now(), external: { ...item, issue } });
     }
     return timeout.aborted;

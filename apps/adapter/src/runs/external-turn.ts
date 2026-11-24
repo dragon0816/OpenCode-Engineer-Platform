@@ -65,8 +65,27 @@ export function externalTurnSnapshot(ledger: WebStore, store: WebStore, session:
   const selected = collectExternalReferences(references, session.id, referenceIds, workspaceLabel, policy.strictMode, maxExternalInput - total);
   for (const { file, data } of selected.entries) { files.push(file); buffers.push(data); }
   labels.push(...selected.revisions);
+  let project;
+  if (input.projectFiles?.length) {
+    const binding = ledger.assistantProjects?.get(owner.agentID);
+    if (!binding || binding.classification === 'confidential' || owner.origin !== 'web') {
+      throw new DelegationError('external-confidential', 'project folder');
+    }
+    if (input.projectFiles.some((path) => path.split('/').some((part) => blockedExternalName.test(part)))) {
+      throw new DelegationError('external-confidential', 'project file');
+    }
+    const content = ledger.assistantProjects!.input(owner.agentID, input.projectFiles);
+    for (const [name, data] of content) {
+      qualify(binding.classification, name, data);
+      total += data.length;
+      if (total > maxExternalInput) throw new DelegationError('external-input-limit');
+      files.push({ sourceId: name, name, kind: 'workspace', sha256: sha256(data), bytes: data.length, provenance: {}, parents: [] });
+      buffers.push(data);
+    }
+    project = { assistant: owner.agentID, revision: binding.revision };
+  }
   const manifest = { task: { sourceId: session.id, kind: 'owner_text' as const, name: 'message.txt', sha256: sha256(prompt),
-    bytes: prompt.length, provenance: {}, parents: [] }, inputs: files, ...(referenceIds.length && { referenceIds }) };
+    bytes: prompt.length, provenance: {}, parents: [] }, inputs: files, ...(referenceIds.length && { referenceIds }), ...(project && { project }) };
   const digest = sha256(canonical({ manifest, provider, settings: settings.revision, policy: policy.revision, owner: owner.agentID,
     session: session.id, workspace: owner.workspaceID, workspaceLabel, labels, target, targetRevision: ledger.external.workspaceRevision(target),
     workspaceRevision: ledger.external.workspaceRevision(owner.workspaceID) }));

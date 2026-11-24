@@ -1,10 +1,11 @@
 import { readFileSync } from 'node:fs';
-import { basename } from 'node:path';
+import { basename, dirname } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { atRepo } from '../../../launcher/src/paths.ts';
 import { CapabilityLibrary } from './capability-library.ts';
 import { WorkflowStore } from './workflow-store.ts';
 import { BusinessCards } from './business-card-store.ts';
+import { ProjectFolders } from './assistant-project-folders.ts';
 import type { FileIdentity, RunRecord } from '../../../../packages/contracts/src/run.ts';
 import type { Agent } from '../opencode/sessions.ts';
 import { maxSelectedModels } from '../opencode/gateway.ts';
@@ -12,7 +13,7 @@ import type { GatewayModelCatalog } from '../opencode/gateway.ts';
 import { parseTurnLimits, turnLimitDefaults } from '../opencode/turn-limits.ts';
 import type { TurnLimits } from '../opencode/turn-limits.ts';
 import type { SessionOrigin } from '../opencode/permissions.ts';
-import { businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, cursorAgentVersion, Ledger, modelNotesVersion, shareInstallationsVersion, telegramChatLedgerVersion, webLedgerVersion, workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
+import { assistantSettingsVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, cursorAgentVersion, Ledger, modelNotesVersion, projectFoldersVersion, shareInstallationsVersion, telegramChatLedgerVersion, webLedgerVersion, workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
 import { migrateWorkItems, verifyWorkItems, WorkItems } from './work-items.ts';
 import { migrateDelegations, verifyDelegations } from './delegation-schema.ts';
 import { DelegationLedger, migrateBudgetChoice, verifyBudgetChoice } from './delegation-ledger.ts';
@@ -41,6 +42,7 @@ export type AgentSettings = {
   name?: string; introduction?: string; instructions?: string; defaultModel?: string | null; replyLocale?: 'zh-TW' | 'en';
   modelSource?: ModelSource;
   avatar?: { bytes: Buffer; mime: string } | null; knowledgeReads?: string[]; mcpGrants?: string[];
+  skills?: string[]; workflows?: string[]; messageTrigger?: boolean; delegationEnabled?: boolean;
 };
 type WebOwner = { agentId: string; workspaceID: string; origin?: 'delegation' };
 export const previewFeatures = ['externalAgents', 'sharePlatform', 'workflows', 'selfGrowth'] as const;
@@ -156,6 +158,7 @@ export class WebStore extends Ledger {
   private readonly centralDelegations?: DelegationLedger;
   private readonly centralExternal?: ExternalLedger;
   readonly references?: ReferenceLedger;
+  readonly assistantProjects?: ProjectFolders;
 
   constructor(file: string) {
     const telegram = basename(file).toLowerCase() === 'telegram-chat.sqlite';
@@ -189,6 +192,8 @@ export class WebStore extends Ledger {
         if (version < businessCardsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/018_business_cards.sql'), 'utf8'));
         if (version < capabilityRevisionsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/019_capability_revisions.sql'), 'utf8'));
         if (version < cursorAgentVersion) migrateCursorAgent(db);
+        if (version < assistantSettingsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/021_assistant_settings.sql'), 'utf8'));
+        if (version < projectFoldersVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/022_assistant_project_folders.sql'), 'utf8'));
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
@@ -207,6 +212,10 @@ export class WebStore extends Ledger {
           verifyShareInstallations(db);
           BusinessCards.verify(db);
           verifyCapabilityRevisions(db);
+          db.prepare('SELECT agent_id, enabled FROM agent_delegation_settings LIMIT 0');
+          db.prepare('SELECT path_key, identity, access, revision FROM assistant_project_folders LIMIT 0');
+          db.prepare('SELECT profile, runtime_sid, helper_sid, helper_access FROM assistant_project_grants LIMIT 0');
+          db.prepare('SELECT binding_revision, binding_identity, state, files FROM assistant_project_changes LIMIT 0');
         }
       },
     });
@@ -216,6 +225,7 @@ export class WebStore extends Ledger {
       this.centralDelegations = new DelegationLedger(this.db, this.centralWorkItems);
       this.centralExternal = new ExternalLedger(this.db);
       this.references = new ReferenceLedger(this.db, (work) => this.transaction(work));
+      this.assistantProjects = new ProjectFolders(this.db, dirname(file), (work) => this.transaction(work), (event) => this.auditSettings(event));
     }
   }
 
@@ -236,6 +246,15 @@ export class WebStore extends Ledger {
   }
 
   capabilitiesChanged() { this.executionChanges.forEach((check) => check()); }
+
+  updateAgentCapability(id: string, write: () => void) {
+    this.transaction(() => {
+      write();
+      this.db.prepare('UPDATE agents SET config_revision=config_revision+1,updated_at=? WHERE id=?').run(Date.now(), id);
+      this.auditSettings('assistant-capability:' + id);
+    });
+    this.capabilitiesChanged();
+  }
 
   removeKnowledgeRead(vault: string) {
     this.db.prepare('DELETE FROM agent_knowledge_reads WHERE vault_id=?').run(vault);
@@ -367,8 +386,16 @@ export class WebStore extends Ledger {
       { avatar: Uint8Array; mime: string } | undefined;
   }
 
+  messageTrigger(id: string) {
+    return this.db.prepare('SELECT message_enabled FROM agent_trigger_settings WHERE agent_id=?').get(id)?.message_enabled !== 0;
+  }
+
   agentBindings(id: string) {
     return {
+      messageTrigger: this.messageTrigger(id),
+      delegationEnabled: this.db.prepare('SELECT enabled FROM agent_delegation_settings WHERE agent_id=?').get(id)?.enabled !== 0,
+      skills: this.capabilityLibrary().grants(id).map(({ name }) => name),
+      workflows: this.workflowStore().grants(id),
       knowledgeReads: this.db.prepare('SELECT vault_id AS id FROM agent_knowledge_reads WHERE agent_id=? ORDER BY id')
         .all(id).map(({ id }) => String(id)),
       mcpGrants: this.db.prepare("SELECT capability_id AS id FROM agent_capabilities WHERE agent_id=? AND kind='mcp' AND enabled=1 ORDER BY id")
@@ -379,6 +406,16 @@ export class WebStore extends Ledger {
   }
 
   private saveAgentBindings(id: string, settings: AgentSettings) {
+    if (settings.messageTrigger !== undefined) this.db.prepare(`INSERT INTO agent_trigger_settings VALUES (?,?)
+      ON CONFLICT(agent_id) DO UPDATE SET message_enabled=excluded.message_enabled`).run(id, Number(settings.messageTrigger));
+    if (settings.delegationEnabled !== undefined) this.db.prepare(`INSERT INTO agent_delegation_settings VALUES (?,?)
+      ON CONFLICT(agent_id) DO UPDATE SET enabled=excluded.enabled`).run(id, Number(settings.delegationEnabled));
+    for (const [kind, grants] of [['skill', settings.skills], ['workflow', settings.workflows]] as const) {
+      if (!grants) continue;
+      this.db.prepare('DELETE FROM agent_capabilities WHERE agent_id=? AND kind=?').run(id, kind);
+      const insert = this.db.prepare('INSERT INTO agent_capabilities VALUES (?,?,?,1)');
+      for (const capability of grants) insert.run(id, kind, capability);
+    }
     if (settings.modelSource === 'gateway') this.db.prepare('DELETE FROM agent_model_sources WHERE agent_id=?').run(id);
     else if (settings.modelSource) this.db.prepare(`INSERT INTO agent_model_sources (agent_id,source) VALUES (?,?)
       ON CONFLICT(agent_id) DO UPDATE SET source=excluded.source`).run(id, settings.modelSource);
@@ -406,7 +443,7 @@ export class WebStore extends Ledger {
   }
 
   // The channel registry supplies its transaction when the wizard binds a bot.
-  agentCreation(id: string, settings: AgentSettings, validate: () => void) {
+  agentCreation(id: string, settings: AgentSettings, validate: () => void, prepareProject?: () => void) {
     return () => {
       validate();
       const now = Date.now();
@@ -417,12 +454,15 @@ export class WebStore extends Ledger {
         .run(id, id, 'web/agents/' + id, now);
       this.db.prepare('INSERT INTO agent_trigger_settings VALUES (?,1)').run(id);
       this.saveAgentBindings(id, settings);
+      prepareProject?.();
+      this.auditSettings('assistant-created:' + id);
     };
   }
 
   createAgent(create: () => void) { this.transaction(create); }
 
-  updateAgent(id: string, revision: number, settings: AgentSettings | null, channelStatus: string, unbindChannels = false) {
+  updateAgent(id: string, revision: number, settings: AgentSettings | null, channelStatus: string, unbindChannels = false,
+    prepareProject?: () => void) {
     this.transaction(() => {
       const agent = this.agents().find((agent) => agent.id === id);
       if (!agent) throw new HttpError(404, 'agent-not-found');
@@ -444,6 +484,8 @@ export class WebStore extends Ledger {
           WHERE agent_id=? AND state<>'disabled'`).run(Date.now(), id);
         this.db.prepare("UPDATE agents SET state='archived',config_revision=config_revision+1,updated_at=? WHERE id=?")
           .run(Date.now(), id);
+        prepareProject?.();
+        this.auditSettings('assistant-archived:' + id);
         return;
       }
       const name = settings.name ?? agent.name;
@@ -459,7 +501,9 @@ export class WebStore extends Ledger {
         this.writePreferences(name, intro, instructions);
         if (settings.avatar !== undefined) this.writeAppearanceAvatar(settings.avatar);
       }
+      prepareProject?.();
       this.auditSettings('assistant');
+      this.auditSettings('assistant-edited:' + id + ':' + Object.keys(settings).sort().join(','));
     });
     this.executionChanges.forEach((check) => check());
   }
@@ -472,6 +516,7 @@ export class WebStore extends Ledger {
       if (agent.builtin || agent.state !== 'archived') throw new HttpError(409, 'agent-inactive');
       this.db.prepare("UPDATE agents SET state='active',config_revision=config_revision+1,updated_at=? WHERE id=?")
         .run(Date.now(), id);
+      this.auditSettings('assistant-restored:' + id);
     });
     this.executionChanges.forEach((check) => check());
   }
@@ -991,9 +1036,18 @@ export class WebStore extends Ledger {
   }
 
   saveTurn(sessionID: string, run: RunRecord, hash: string, reply?: { id: string; text: string }, work?: WorkRequest,
-    delegationId?: string) {
+    delegationId?: string, firstMessage?: string) {
     this.transaction(() => {
       this.insert(run);
+      if (firstMessage && !this.telegram && !delegationId) {
+        const text = firstMessage.trim().replace(/\s+/gu, ' ');
+        const chars = [...text];
+        const title = chars.length > 60 ? chars.slice(0, 59).join('') + '\u2026' : text;
+        if (title) this.db.prepare(`INSERT INTO web_session_display (id,title)
+          SELECT ?,? WHERE NOT EXISTS (SELECT 1 FROM web_turns WHERE session_id=?)
+          ON CONFLICT(id) DO UPDATE SET title=excluded.title WHERE web_session_display.title IS NULL`)
+          .run(sessionID, title, sessionID);
+      }
       this.db.prepare('INSERT INTO web_turns VALUES (?, ?, ?)').run(sessionID, run.id, hash);
       if (reply) this.db.prepare('INSERT INTO web_turn_replies VALUES (?, ?, ?)').run(run.id, reply.id, reply.text);
       if (work) this.workItems.enqueue(work, run.createdAt);

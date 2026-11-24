@@ -146,11 +146,11 @@ export class TelegramAccounts {
     this.states.delete(accountId);
   }
 
-  archiveAgent(id: string, revision: number, channelStatus: string) {
+  archiveAgent(id: string, revision: number, channelStatus: string, removeProject?: () => void) {
     this.admission(() => {
       const bound = this.ledger.telegramAccounts().filter((account) => account.agentId === id && account.state !== 'disabled');
       const waiting = bound.some(({ accountId }) => this.busy(accountId));
-      this.ledger.updateAgent(id, revision, null, waiting ? 'busy' : channelStatus, true);
+      this.ledger.updateAgent(id, revision, null, waiting ? 'busy' : channelStatus, true, removeProject);
       for (const { accountId } of bound) this.disconnect(accountId);
     });
   }
