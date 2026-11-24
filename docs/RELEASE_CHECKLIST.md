@@ -1,13 +1,13 @@
 
 # Release candidate checklist
 
-## 同事預覽版 1.0.0-preview
+## 同事預覽版 1.0.1-preview
 
-- [ ] 依序執行 lint、typecheck、npm test、標準 ZIP、bundled ZIP、BI 外掛、Chromium 兩次、兩種 ZIP 的 determinism、bundled release 測試、scan。每次執行使用新的暫存資料根及程序專用的 Python 環境。保留真實輸出和 SHA-256。
-- [ ] 以 `npm run build:release -- 1.0.0` 和 `npm run build:release -- 1.0.0 --bundled` 建置。交付 bundled ZIP、可信的 SHA-256 核對值與快速開始指南。外掛和完整指南均在 ZIP 內。 [快速開始](guides/OEP_快速開始.md) · [發行說明](releases/1.0.0-preview.md)
+- [ ] 依序執行 lint、typecheck、npm test、Chromium、plugins、capabilities、compliance、標準 ZIP、bundled ZIP、兩種 ZIP 的 determinism 與 scan。每次執行使用新的暫存資料根。測試程序使用驗證用 Python 環境。保留實際輸出和 SHA-256。
+- [ ] 以 `npm run build:release -- 1.0.1` 和 `npm run build:release -- 1.0.1 --bundled` 建置。建置腳本會將三段數字版本 `1.0.x` 自動標為 `colleague-preview` 頻道，介面顯示 `1.0.1-preview`。交付 bundled ZIP、可信的 SHA-256 核對值與快速開始指南。外掛、完整指南及發行說明均在 ZIP 內。 [快速開始](guides/OEP_快速開始.md) · [發行說明](releases/1.0.1-preview.md)
 - [ ] 週三在乾淨 Windows 11 x64 電腦核對 ZIP 後，以一般權限執行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows\Check-OEP-Prereqs.ps1`。核對磁碟空間、Edge／WebView2、OCR 語言及公司 Gateway 連接埠。
 - [ ] 在同一台乾淨電腦核對 ZIP 雜湊、解壓、雙擊 **Install OEP.cmd**。確認桌面和開始功能表捷徑、公司 Gateway 設定、選模型、對話及本機附檔。確認四項預覽功能在新資料下預設關閉，並核對所需的 BI 外掛、OCR、知識庫及 Telegram。
-- [ ] 停止服務，用開始功能表的 **Uninstall OEP** 確認程式與捷徑移除、資料保留。審查者另跑 install、upgrade、backup、web、Excel gate。以上完成後由擁有者確認週四交付。
+- [ ] 停止服務，用開始功能表的 **Uninstall OEP** 確認程式與捷徑移除、資料保留。審查者另跑 install、upgrade、backup、web、Excel 與 bundled release gate。以上完成後由擁有者確認週四交付。
 
 ## Technical Lead
 

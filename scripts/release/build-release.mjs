@@ -40,7 +40,7 @@ const exact = new Set([
   'tests/fixtures/knowledge/gold.ts', 'tests/fixtures/knowledge/gold.v1.json', 'tests/fixtures/knowledge/gold.v2.json',
   'workers/office/xlsx_to_text.py', 'workers/files/windows_write.py', 'workers/files/windows_probe.py', 'docs/OPERATIONS.md', 'docs/validation/p2-windows-web.md', 'workers/office/reference_extractors.py', 'workers/files/windows_reference.py', 'workers/bi/worker.py',
   'scripts/plugins/bi.mjs', 'scripts/plugins/package.mjs',
-  'docs/guides/OEP_同事安裝與使用指南.md', 'docs/guides/OEP_快速開始.md', 'docs/releases/1.0.0-preview.md',
+  'docs/guides/OEP_同事安裝與使用指南.md', 'docs/guides/OEP_快速開始.md', 'docs/releases/1.0.1-preview.md',
 ]);
 
 function verified(bytes, expected) {
@@ -160,7 +160,7 @@ async function main() {
 
     const manifestPath = 'config/release.manifest.json';
     files[manifestPath] = json({ format: 1, version, platform: 'windows-x64', ...(bundled ? { variant: 'bundled' } : {}),
-      ...(version === '1.0.0' ? { channel: 'colleague-preview' } : {}),
+      ...(/^1\.0\.\d+$/.test(version) ? { channel: 'colleague-preview' } : {}),
       components: components.map(({ text, ...component }) => component),
       files: Object.keys(files).sort().map((path) => ({ path, size: files[path].byteLength, sha256: sha256(files[path]) })) });
     const zip = zipSync(Object.fromEntries(Object.keys(files).sort().map((path) =>
