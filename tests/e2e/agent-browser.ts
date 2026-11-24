@@ -426,6 +426,8 @@ export async function verifyAgentWorkbench({ page, runtime, click, key, reload, 
   await page.evaluate(`document.querySelector('${specialistRow} summary').focus()`);
   await press();
   await key('ArrowDown', 'ArrowDown', 40);
+  await key('ArrowDown', 'ArrowDown', 40);
+  await page.ready("document.activeElement.hasAttribute('data-delete-agent')");
   await press();
   await visible('#delete-agent-dialog[open]');
   await click('#confirm-delete-agent');

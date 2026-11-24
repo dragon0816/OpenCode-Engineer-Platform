@@ -1773,7 +1773,7 @@ function openProjectChanges(agentId, opener) {
     content.replaceChildren(entries.length ? list : node('p', message('project.no-changes')));
   }
   function renderProjectChange(change) {
-    const back = action(message('project.changes'), () => { void load().catch((error) => setText(status, errorText(error))); });
+    const back = action(message('agents.back'), () => { void load().catch((error) => setText(status, errorText(error))); });
     content.replaceChildren(back);
     if (change.origin === 'remote') content.append(node('p', message('project.remote-review')));
     for (const { path, before, after } of change.files) {
