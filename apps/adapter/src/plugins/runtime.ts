@@ -323,6 +323,16 @@ export class PluginRuntime {
         requirePlugin(typeof offset === 'number' && Number.isSafeInteger(offset) && offset >= 0, 'runtime-input');
         return extraction.workspace(text(params.vault, 192), offset, params.card === undefined ? undefined : text(params.card, 192));
       }
+      case 'bi.inspect': {
+        const offset = params.offset ?? 0;
+        requirePlugin(typeof offset === 'number' && Number.isSafeInteger(offset) && offset >= 0, 'runtime-input');
+        const edition = params.edition;
+        requirePlugin(edition === undefined || edition === 'working' || edition === 'published', 'runtime-input');
+        return extraction.inspect(text(params.schema, 64), { edition, offset,
+          query: params.query === undefined ? undefined : text(params.query, 200),
+          type: params.type === undefined ? undefined : text(params.type, 192),
+          card: params.card === undefined ? undefined : text(params.card, 192) });
+      }
       case 'bi.editworkspace': return extraction.editWorkspace(text(params.vault, 192), params.version, params.card, params.title, params.fields);
       case 'bi.prepareworkspace': return extraction.prepareWorkspace(text(params.vault, 192), params.version);
       case 'bi.repository': {
