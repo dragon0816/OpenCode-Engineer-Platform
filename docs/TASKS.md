@@ -33,12 +33,13 @@
 
 ### 進行中與待合併（2026-11-24，依序）
 
-- [ ] 找出瀏覽器測試「Excel 卡片／交辦 422」不穩定的根本原因（分支 `fix/browser-relay-422-flake`）。修好後才合併下列 UI 分支。
-- [ ] BI 知識庫頁照 AEP 改版，外掛 1.2.3、滿版（分支 `ux/bi-knowledge-aep-parity`，已完成待合併）。
-- [ ] 中間／右側可拖拉分隔線（分支 `ux/resizable-side-panel`，已完成待合併）。
-- [ ] 能力頁照 AEP 改版（分支 `ux/capabilities-aep-parity`，進行中）。
-- [ ] 外部幫手加入 Cursor Agent（分支 `phase-3i/cursor-agent`，進行中）。
-- [ ] 以上合併後重建同事版、完整檢查、升級擁有者並驗收。
+- [x] 找出瀏覽器測試「Excel 卡片／交辦 422」不穩定的根本原因（分支 `fix/browser-relay-422-flake`）。修好後才合併下列 UI 分支。 已合併 main `8822bc8`。
+- [x] BI 知識庫頁照 AEP 改版，外掛 1.2.3、滿版（分支 `ux/bi-knowledge-aep-parity`，已完成待合併）。 已合併 main `8822bc8`。
+- [x] 中間／右側可拖拉分隔線（分支 `ux/resizable-side-panel`，已完成待合併）。 已合併 main `8822bc8`。
+- [x] 能力頁照 AEP 改版（分支 `ux/capabilities-aep-parity`，進行中）。 已合併 main `8822bc8`。
+- [x] 外部幫手加入 Cursor Agent（分支 `phase-3i/cursor-agent`，進行中）。 已合併 main `8822bc8`。
+- [x] 以上合併後重建同事版（1.0.2）、完整檢查通過、擁有者已升級至 1.0.2。
+- [ ] 擁有者驗收 1.0.2（BI 知識庫頁、能力頁、分隔線、Cursor Agent 設定）；調查「助理新增後無法調整設定」回饋。
 
 ### 後續（P2，依序）
 

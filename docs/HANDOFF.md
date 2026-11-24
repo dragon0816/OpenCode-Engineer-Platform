@@ -97,3 +97,10 @@
 - 任務清單已復盤，`docs/TASKS.md` 開頭「目前有效任務」為準；復盤全文 `docs/reviews/TASKS_RETROSPECTIVE_2026-11-24.md`。
 - TP401555（公司電腦）已以 T3 連結（Auto 權限，經 SSH 反向通道 127.0.0.1:3774）。公司 Workflow 分支 `phase-3e/aep-company-workflows`（HEAD `2e5cd8f`）已依盤點修正，週四後合併並實測。
 - Share Platform：platform.json 已加入 `leo-admin`（管理員）與 `oep-test`（成員）啟動邀請（備份 `platform.json.bak-20261124-133141-before-oep-test`），但 aep-platform 以系統管理員權限執行，需擁有者以管理員身分重開服務後才會產生邀請連結。
+
+## 2026-11-24 傍晚：1.0.2
+
+- main `8822bc8` = 1.0.1 + 瀏覽器 422 不穩定根因修正（等 MCP broker 連上才送出回合）+ BI 知識庫頁照 AEP（外掛 1.2.3、滿版）+ 可拖拉分隔線 + 能力頁照 AEP（多欄卡片）+ Cursor Agent 外部幫手（Web migration 020；能力修訂為 019）。完整檢查、guard 關卡、bundled 安裝測試全部通過。
+- 擁有者安裝版已升級至 **1.0.2**（遷移前以資料複本試跑：Web schema 18→20）。發行檔 `dist/OEP-1.0.2-windows-x64*.zip`，桌面 `BI-Knowledge.oepplugin` 為 1.2.3。
+- 同事版不設期限（品質優先），擁有者驗收後再定發布。Share Platform 測試帳號 `oep-test` 已建立並登入驗證，密碼存於 OpenLab01 的 Windows 認證管理員 `OEP-SharePlatform-oep-test`。
+- 待辦順序見 `docs/TASKS.md`「目前有效任務」。工作守則草稿：`C:\Users\OpenLab\.codex\AGENTS.draft.md`（Codex）、`C:\Users\OpenLab\.claude\CLAUDE.draft.md`（Claude）。
