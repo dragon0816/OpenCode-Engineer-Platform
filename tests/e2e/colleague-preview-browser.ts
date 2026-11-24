@@ -9,7 +9,7 @@ import { chromium } from './chromium.ts';
 export async function verifyColleaguePreviewInBrowser(root: string) {
   const credentialValues = new Map<string, string>();
   const key = randomUUID();
-  const url = 'https://gateway.example/v1';
+  const url = 'http://gateway.example/v1';
   const aliases = ['synthetic-preview-a', 'synthetic-preview-b'];
   const tabs: string[] = [];
   const page = await chromium(join(root, 'chromium'));
@@ -58,10 +58,10 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     await page.ready(shown('#gateway-setup[open]'));
     assert.equal(await page.evaluate("document.querySelector('#gateway-setup-title').textContent"), '設定公司 Gateway');
     assert.equal(await page.evaluate("document.querySelector('#gateway-key').type"), 'password');
-    await value('#gateway-url', 'http://gateway.example/v1');
+    await value('#gateway-url', 'ftp://gateway.example/v1');
     await value('#gateway-key', randomUUID());
     await click('#gateway-test');
-    await status('請使用 https://');
+    await status('包含 http:// 或 https://');
     await value('#gateway-url', url);
     await click('#gateway-test');
     await status('Gateway 拒絕連線');

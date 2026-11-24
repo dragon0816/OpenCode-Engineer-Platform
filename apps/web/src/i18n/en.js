@@ -22,7 +22,7 @@ export default {
   'preview.share-note': "Share Platform is planned.",
   'preview.growth-note': "Self-growth is unavailable.",
   'server.invalid-preview': "The preview settings are invalid.",
-  'server.gateway-setup-address': "Enter the full gateway address from your company, including https://.",
+  'server.gateway-setup-address': "Enter the full gateway address from your company, including http:// or https://.",
   'server.gateway-setup-key': "Enter a valid gateway key.",
   'server.gateway-setup-denied': "The gateway rejected the connection. Check your key and model access.",
   'server.gateway-setup-unreachable': "Could not reach the gateway. Check the address and your company network or VPN, then try again.",

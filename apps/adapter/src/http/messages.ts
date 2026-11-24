@@ -159,7 +159,7 @@ const messages = {
   'credential-not-found': "找不到憑證欄位。",
   'credential-save-failed': "無法儲存憑證。",
   'invalid-preview': "預覽功能的設定無效。",
-  'gateway-setup-address': "請輸入公司提供的完整 Gateway 網址，包含 https://。",
+  'gateway-setup-address': "請輸入公司提供的完整 Gateway 網址，包含 http:// 或 https://。",
   'gateway-setup-key': "請輸入有效的 Gateway 金鑰。",
   'gateway-setup-denied': "Gateway 拒絕連線。請確認金鑰正確且有模型使用權限。",
   'gateway-setup-unreachable': "目前連不到 Gateway。請確認網址、公司網路或 VPN，再試一次。",
