@@ -1081,6 +1081,7 @@ function updatePanelLayout() {
   const overlay = !rightPanel.hidden && panelNarrow.matches;
   const splitterHadFocus = document.activeElement === panelSplitter;
   panelSplitter.hidden = rightPanel.hidden || overlay;
+  if (!panelSplitter.hidden) updatePanelWidth();
   document.querySelector('.navigation').inert = find('work-area').inert = overlay;
   rightPanel.setAttribute('role', overlay ? 'dialog' : 'complementary');
   if (overlay) rightPanel.setAttribute('aria-modal', 'true');
