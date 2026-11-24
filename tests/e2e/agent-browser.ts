@@ -367,7 +367,7 @@ export async function verifyAgentWorkbench({ page, runtime, click, key, reload, 
   await click('#channel-dialog details summary');
   await page.ready("/^OEP_TELEGRAM_BOT_[A-F0-9]{32}_BOT_TOKEN$/.test(document.querySelector('#channel-dialog details code').textContent)");
   await click('#channel-recheck');
-  await page.ready("document.querySelector('#channel-dialog-status').textContent.includes('已向 Telegram 檢查')");
+  await page.ready("document.querySelector('#channel-dialog-status').textContent.includes('已向 Telegram 檢查') && !document.querySelector('#channel-recheck').disabled");
   await key('Escape', 'Escape', 27);
   await page.ready(`!document.querySelector('#channel-dialog').open && !document.querySelector('#channel-dialog').firstElementChild &&
     document.activeElement.matches('${manage}')`);
