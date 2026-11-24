@@ -195,11 +195,9 @@ const synthetic: typeof fetch = async (target, init) => {
   }
   if (user.includes('SYNTHETIC_SLOW_TURN')) {
     slowStarted = true;
-    await new Promise<void>((resolve) => {
-      const signal = init?.signal;
-      const timeout = setTimeout(resolve, 12_000);
-      signal?.addEventListener('abort', () => { clearTimeout(timeout); resolve(); }, { once: true });
-    });
+    const signal = init?.signal;
+    assert.ok(signal);
+    if (!signal.aborted) await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
     return completion(model, [{ role: 'assistant', content: '合成慢速回覆' }], 'stop');
   }
   const item = cases.find((item) => user.includes(item.prompt));
@@ -1144,7 +1142,7 @@ try {
         })()`);
         await until(async () => slowStarted || undefined, 8_000);
         await page.ready("!document.querySelector('#cancel-turn').hidden && document.querySelector('#send').hidden");
-        await page.ready("/已等候 [1-9] 秒/.test(document.querySelector('#progress').textContent)");
+        await page.ready(String.raw`/已等候 [1-9]\d* 秒/.test(document.querySelector('#progress').textContent)`);
         await captureLayouts(true);
         await page.evaluate("document.querySelector('#cancel-turn').click(); document.querySelector('#cancel-turn').click()");
         await page.ready("document.querySelector('#progress').textContent === '已停止這次處理' && !document.querySelector('#send').disabled");
