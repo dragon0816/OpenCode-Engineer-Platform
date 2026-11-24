@@ -257,35 +257,48 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp) {
     render();
   }
 
-  function openDialog(title, content, actionText, required, complete) {
+  function openDialog(title, content, actionText, required, complete, selectAgain) {
     const opener = document.activeElement;
     const heading = element('h2', title);
     heading.id = 'plugin-dialog-title';
-    const help = element('p');
-    help.setAttribute('role', 'status');
+    const alert = element('p', undefined, 'plugin-dialog-error');
+    alert.setAttribute('role', 'alert');
     const controls = element('div', undefined, 'settings-actions');
     const cancel = button(message('ui.cancel'), () => dialog.close());
     cancel.autofocus = true;
+    const retry = button(message('plugins.choose-again'), () => {
+      dialog.close();
+      selectAgain();
+    });
+    retry.hidden = true;
+    let expired = false;
     const confirm = button(actionText, async () => {
       confirm.disabled = cancel.disabled = true;
       for (const input of required) input.disabled = true;
+      alert.replaceChildren();
       busy = true;
       try {
         await complete();
         dialog.close();
-      } catch (error) { setText(help, errorText(error)); }
-      finally {
+      } catch (error) {
+        setText(alert, errorText(error));
+        if (selectAgain && error.detail?.code === 'plugin-preview-expired') {
+          expired = true;
+          retry.hidden = false;
+          retry.focus();
+        }
+      } finally {
         busy = false;
-        for (const input of required) input.disabled = false;
+        for (const input of required) input.disabled = expired;
         cancel.disabled = false;
         update();
       }
     });
-    const update = () => { confirm.disabled = required.some((box) => !box.checked); };
+    const update = () => { confirm.disabled = expired || required.some((box) => !box.checked); };
     for (const input of required) input.addEventListener('change', update);
     update();
-    controls.append(cancel, confirm);
-    dialog.replaceChildren(heading, ...content, help, controls);
+    controls.append(cancel, retry, confirm);
+    dialog.replaceChildren(heading, ...content, alert, controls);
     dialog.addEventListener('close', () => (opener?.isConnected && opener.checkVisibility() ? opener : installFile).focus(), { once: true });
     dialog.showModal();
   }
@@ -296,10 +309,10 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp) {
     setText(status, result.cleanupPending ? message('plugins.cleanup-pending') : message('plugins.saved'));
   }
 
-  function review(preview) {
+  function review(preview, target) {
     const sections = [element('p', localized(preview.name)), element('p', message('plugins.package-info', {
       publisher: preview.publisher, version: preview.version, current: preview.currentVersion ?? '—',
-    })), element('p', message('plugins.local-trust'))];
+    })), element('p', message('plugins.local-trust')), element('p', message('plugins.preview-validity'))];
     const declared = element('ul');
     const previous = new Set(preview.previousPermissions ? permissionRows(preview.previousPermissions).map(([key]) => key) : []);
     for (const [key, label] of permissionRows(preview.permissions)) {
@@ -318,7 +331,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp) {
       preview.compatible ? [consent.box] : [consent.box, override.box], async () => {
         apply(await request('/api/plugins/install', { data: { token: preview.token, consent: consent.box.checked,
           allowIncompatible: override.box.checked } }));
-      });
+      }, () => chooseFile(target));
   }
 
   async function change(plugin, action, allowIncompatible = false) {
@@ -326,7 +339,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp) {
     try {
       const result = await request(`/api/plugins/${plugin.id}/${action}`, { data: { allowIncompatible } });
       apply(result);
-      if (result.preview) review(result.preview);
+      if (result.preview) review(result.preview, plugin.id);
       else if (!dialog.open && !opener?.isConnected) installFile.focus();
     } catch (error) {
       if (dialog.open) throw error;
@@ -369,7 +382,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp) {
       const preview = await request('/api/plugins/preview', { bytes: input });
       status.replaceChildren();
       if (target && target !== preview.id) setText(status, message('plugins.wrong-file'));
-      else if (!capabilityView.hidden) { tabs.plugins(); review(preview); }
+      else if (!capabilityView.hidden) { tabs.plugins(); review(preview, target); }
     } catch (error) { setText(status, errorText(error)); }
     finally { busy = false; }
   }

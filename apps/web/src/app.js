@@ -2298,6 +2298,7 @@ function applyPreviews(enabled) {
   document.documentElement.classList.toggle('external-agents-hidden', !external);
   if (!external && activeSettingsSection === 'external-helpers') switchSettingsSection('about');
   plugins.showPreviews(enabled);
+  for (const section of document.querySelectorAll('[data-workflow-review]')) section.hidden = !enabled.includes('workflows');
   find('preview-share-platform').hidden = !enabled.includes('sharePlatform');
   find('preview-self-growth').hidden = !enabled.includes('selfGrowth');
 }

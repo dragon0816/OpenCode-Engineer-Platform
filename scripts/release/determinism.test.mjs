@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, posix } from 'node:path';
 import { test } from 'node:test';
 import { unzipSync } from 'fflate';
 import { biArtifact } from '../plugins/bi.mjs';
@@ -39,6 +39,7 @@ test('兩次建置的 ZIP 完全相同，且清單涵蓋每個發行檔案', () 
     assert.match(Buffer.from(files['NOTICE']).toString('utf8'), /pypdfium2 5\.15\.2/);
     assert.ok(JSON.parse(Buffer.from(files['sbom.cdx.json'])).components.some(({ purl }) => purl === 'pkg:pypi/pypdfium2@5.15.2'));
     assert.ok(files['scripts/windows/bi-ocr.ps1']?.length);
+    const releaseDocs = ['docs/guides/OEP_同事安裝與使用指南.md', 'docs/guides/OEP_快速開始.md', 'docs/releases/1.0.1-preview.md'];
     for (const path of [
       'apps/adapter/migrations/013_model_notes.sql', 'apps/adapter/migrations/014_capabilities.sql',
       'apps/adapter/migrations/015_workflow_runs.sql', 'workers/workflows/runner.py', 'workers/workflows/run_python.py',
@@ -50,9 +51,16 @@ test('兩次建置的 ZIP 完全相同，且清單涵蓋每個發行檔案', () 
       'workers/workflows/ncc_plan.py', 'workers/workflows/ncc_document.py', 'workers/workflows/ncc_rules.py',
       'apps/web/src/capabilities.js', 'scripts/windows/Get-OEPMcpFingerprint.ps1', 'scripts/windows/custom-mcp-bridge.mjs',
       'scripts/windows/external-helper-job.ps1', 'scripts/windows/external-helper-native.cs',
-      'workers/bi/worker.py', 'tests/oracles/requirements.txt',
+      'workers/bi/worker.py', 'tests/oracles/requirements.txt', ...releaseDocs,
     ]) {
       assert.deepEqual(Buffer.from(files[path]), readFileSync(path), path);
+    }
+    for (const path of releaseDocs) {
+      for (const [, link] of Buffer.from(files[path]).toString('utf8').matchAll(/\]\(([^)]+)\)/g)) {
+        if (/^(?:https?:|#)/.test(link)) continue;
+        const target = posix.join(posix.dirname(path), link.split('#', 1)[0]);
+        assert.ok(files[target]?.length, path + ' links to ' + target);
+      }
     }
     if (bundled) {
       assert.deepEqual(Buffer.from(files['Install OEP.cmd']), readFileSync('scripts/release/Install OEP.cmd'));
@@ -72,7 +80,8 @@ test('兩次建置的 ZIP 完全相同，且清單涵蓋每個發行檔案', () 
     }
     const manifestPath = 'config/release.manifest.json';
     const manifest = JSON.parse(Buffer.from(files[manifestPath]));
-    if (releaseVersion === '1.0.0') assert.equal(manifest.channel, 'colleague-preview');
+    assert.equal(manifest.version, releaseVersion);
+    assert.equal(manifest.channel, /^1\.0\.\d+$/.test(releaseVersion) ? 'colleague-preview' : undefined);
     assert.deepEqual(Object.keys(files), Object.keys(files).sort());
     assert.deepEqual(manifest.files, Object.keys(files).filter((path) => path !== manifestPath).map((path) => ({
       path, size: files[path].byteLength, sha256: sha256(files[path]),

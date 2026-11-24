@@ -7,7 +7,7 @@
     "zh-TW": "BI 知識庫"
   },
   "publisher": "OEP",
-  "oepCompatibility": ">=0.0.0 <=1.0.0",
+  "oepCompatibility": ">=0.0.0 <=1.0.1",
   "permissions": {
     "operations": [
       "worker.run",

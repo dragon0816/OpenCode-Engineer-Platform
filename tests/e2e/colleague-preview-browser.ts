@@ -88,19 +88,31 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     await page.ready("!document.querySelector('#new-agent').disabled");
     await click('#open-capabilities');
     await page.ready(shown('#capability-plugins'));
-    assert.equal(await page.evaluate(shown('#capability-workflows')), false);
+    assert.equal(await page.evaluate(shown('#capability-workflows')), true);
     assert.equal(await page.evaluate(shown('#capability-share')), false);
     const capabilityStatus = (section: string) => page.evaluate(`fetch('/api/capabilities/${section}').then(response => response.status)`);
+    const cardReviewStatus = () => page.evaluate("fetch('/api/business-cards/reviews').then(response => response.status)");
+    const hiddenCardReviews = () => page.evaluate("document.querySelectorAll('[data-workflow-review][hidden]').length");
     assert.equal(await capabilityStatus('share'), 404);
-    assert.equal(await capabilityStatus('workflows'), 404);
+    assert.equal(await capabilityStatus('workflows'), 200);
+    assert.equal(await cardReviewStatus(), 200);
     for (const name of ['skills', 'knowledge', 'mcp']) assert.equal(await page.evaluate(shown('#capability-' + name)), true);
+    await click('#capability-workflows');
+    await page.ready(shown('#import-aep-cards'));
+    assert.equal(await page.evaluate(shown('#import-aep-engineering')), true);
+    await click('#open-review');
+    await page.ready(shown('#review-view'));
+    assert.equal(await hiddenCardReviews(), 0);
     await click('#open-settings');
     await page.ready(shown('[data-section=about]'));
     assert.equal(await page.evaluate(shown('[data-section=external-helpers]')), false);
     assert.equal(await page.evaluate(shown('[data-section=channels]')), true);
     await click('[data-section=about]');
-    assert.equal(await page.evaluate("document.querySelectorAll('#preview-features input:checked').length"), 0);
-    for (const name of ['externalAgents', 'sharePlatform', 'workflows', 'selfGrowth']) await click(`#preview-features input[value=${name}]`);
+    assert.equal(await page.evaluate(shown('#preview-share-platform')), false);
+    assert.equal(await page.evaluate(shown('#preview-self-growth')), false);
+    const checkedFeatures = () => page.evaluate("[...document.querySelectorAll('#preview-features input:checked')].map(input => input.value)");
+    assert.deepEqual(await checkedFeatures(), ['workflows']);
+    for (const name of ['externalAgents', 'sharePlatform', 'selfGrowth']) await click(`#preview-features input[value=${name}]`);
     await click('#preview-features button');
     await page.ready(shown('[data-section=external-helpers]'));
     assert.equal(await page.evaluate(shown('#preview-share-platform')), true);
@@ -112,6 +124,8 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     await page.ready(shown('#share-connection-pane'));
     assert.equal(await capabilityStatus('share'), 200);
     assert.equal(await capabilityStatus('workflows'), 200);
+    assert.equal(await cardReviewStatus(), 200);
+    assert.equal(await hiddenCardReviews(), 0);
     await click('#open-settings');
     await click('[data-section=model]');
     await click('#open-gateway-setup');
@@ -136,7 +150,7 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     assert.equal(await page.evaluate(shown('#gateway-setup[open]')), false);
     await click('#open-settings');
     await click('[data-section=about]');
-    assert.equal(await page.evaluate("document.querySelectorAll('#preview-features input:checked').length"), 4);
+    assert.deepEqual(await checkedFeatures(), ['externalAgents', 'sharePlatform', 'workflows', 'selfGrowth']);
     await click('#preview-features input[value=workflows]');
     await click('#preview-features button');
     await page.ready("document.querySelector('#preview-status').textContent === 'Saved'");
@@ -144,12 +158,21 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     await click('#open-capabilities');
     assert.equal(await page.evaluate(shown('#capability-workflows')), false);
     assert.equal(await page.evaluate(shown('#capability-share')), true);
+    assert.equal(await cardReviewStatus(), 404);
+    assert.equal(await hiddenCardReviews(), 2);
     await click('#open-settings');
     await click('[data-section=model]');
     await page.ready(`document.querySelector('#default-alias').value === ${JSON.stringify(aliases[1])}`);
     assert.equal(await page.evaluate(shown('#open-gateway-setup')), false);
     assert.equal(await page.evaluate(`document.body.innerText.includes(${JSON.stringify(key)})`), false);
-    console.log('Colleague preview Chromium setup, model selection, and persisted previews passed in zh-TW and en.');
+    await page.command('Page.reload');
+    await page.ready("document.querySelector('#new-agent')?.disabled === false");
+    await click('#open-settings');
+    await click('[data-section=about]');
+    assert.deepEqual(await checkedFeatures(), ['externalAgents', 'sharePlatform', 'selfGrowth']);
+    assert.equal(await capabilityStatus('workflows'), 404);
+    assert.equal(await cardReviewStatus(), 404);
+    console.log('Colleague preview Chromium setup, default Workflows, model selection, and persisted previews passed in zh-TW and en.');
   } finally {
     if (navigated && !done) {
       // The browser pairing is scoped to the latest OEP origin after a restart.

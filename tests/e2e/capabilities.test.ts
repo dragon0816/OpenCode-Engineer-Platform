@@ -74,7 +74,7 @@ test('Chromium runs card upload and review and the NCC plan with typed forms and
       async kind => {
         assert.equal(kind, pick.length > 2 ? 'file' : 'folder');
         return [pick.shift()!];
-      });
+      }, { colleaguePreview: true });
     try {
       const page = await chromium(join(root, 'chromium'));
       try {
