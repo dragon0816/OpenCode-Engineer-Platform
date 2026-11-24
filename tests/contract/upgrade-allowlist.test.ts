@@ -118,7 +118,7 @@ test('0.9.0 and Web v13 reconcile Web and Knowledge with data intact and migrati
   }
 });
 
-test('standalone Share v15 and Workflow v16 reconcile to v17 and preserve existing data', (t) => {
+test('standalone Share v15 and Workflow v16 reconcile to v18 and preserve existing data', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'oep-preview-upgrade-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const prior of [15, 16]) {
@@ -143,11 +143,11 @@ test('standalone Share v15 and Workflow v16 reconcile to v17 and preserve existi
     }
     backup(data, copy);
     const { before, after } = JSON.parse(migrate(data))['web/web.sqlite'];
-    assert.deepEqual([before.userVersion, after.userVersion], [prior, 17]);
+    assert.deepEqual([before.userVersion, after.userVersion], [prior, 18]);
     const preserved = prior === 15 ? 'share_installations' : 'workflow_settings';
     assert.deepEqual([before.counts[preserved], after.counts[preserved]], [1, 1]);
-    const additions = prior === 15 ? [...allowedEmptyTables('webV15Empty'), ...allowedEmptyTables('webV16Empty')]
-      : allowedEmptyTables('webV17Empty');
+    const additions = [...(prior === 15 ? [...allowedEmptyTables('webV15Empty'), ...allowedEmptyTables('webV16Empty')]
+      : allowedEmptyTables('webV17Empty')), ...allowedEmptyTables('webV18Empty')];
     for (const table of additions) {
       assert.equal(Object.hasOwn(before.counts, table), false);
       assert.equal(after.counts[table], 0);
