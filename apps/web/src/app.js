@@ -959,6 +959,84 @@ for (const picker of localePickers) {
 }
 
 const panelNarrow = matchMedia('(max-width: 900px)');
+const panelSplitter = find('panel-splitter');
+const panelShell = panelSplitter.parentElement;
+const panelStyles = getComputedStyle(panelShell);
+const minPanelWidth = parseFloat(panelStyles.getPropertyValue('--side-panel-min-width'));
+const defaultPanelWidth = parseFloat(panelStyles.getPropertyValue('--side-panel-width'));
+const reservedPanelWidth = ['--navigation-width', '--work-area-min-width', '--panel-splitter-width']
+  .reduce((total, name) => total + parseFloat(panelStyles.getPropertyValue(name)), 0);
+const panelWidthKey = 'oep.sidePanelWidth';
+const panelWidthStep = 24;
+let preferredPanelWidth = defaultPanelWidth;
+let panelWidth;
+let maxPanelWidth;
+let panelDrag;
+try {
+  const storedWidth = Number(localStorage.getItem(panelWidthKey));
+  if (Number.isSafeInteger(storedWidth) && storedWidth >= minPanelWidth) preferredPanelWidth = storedWidth;
+} catch { /* Storage can be unavailable in the browser. */ }
+
+function clampPanelWidth(width) {
+  return Math.max(minPanelWidth, Math.min(maxPanelWidth, width));
+}
+
+function updatePanelWidth() {
+  maxPanelWidth = Math.max(minPanelWidth, panelShell.clientWidth - reservedPanelWidth);
+  panelWidth = clampPanelWidth(preferredPanelWidth);
+  panelSplitter.setAttribute('aria-valuemax', String(maxPanelWidth));
+  panelSplitter.setAttribute('aria-valuenow', String(panelWidth));
+}
+
+function setPanelWidth(width) {
+  preferredPanelWidth = width;
+  panelShell.style.setProperty('--side-panel-width', `${width}px`);
+  updatePanelWidth();
+}
+
+function savePanelWidth() {
+  try { localStorage.setItem(panelWidthKey, String(preferredPanelWidth)); }
+  catch { /* The chosen width still applies on this page. */ }
+}
+
+panelSplitter.setAttribute('aria-valuemin', String(minPanelWidth));
+setPanelWidth(preferredPanelWidth);
+new ResizeObserver(updatePanelWidth).observe(panelShell);
+
+panelSplitter.addEventListener('pointerdown', (event) => {
+  if (!event.isPrimary || event.button !== 0 || panelDrag) return;
+  event.preventDefault();
+  panelSplitter.focus({ preventScroll: true });
+  panelSplitter.setPointerCapture(event.pointerId);
+  panelDrag = { id: event.pointerId, x: event.clientX, width: panelWidth, preferred: preferredPanelWidth };
+});
+window.addEventListener('pointermove', (event) => {
+  if (panelSplitter.hidden || panelDrag?.id !== event.pointerId) return;
+  const width = clampPanelWidth(Math.round(panelDrag.width + panelDrag.x - event.clientX));
+  if (width !== panelWidth) setPanelWidth(width);
+});
+
+function finishPanelDrag(event) {
+  if (panelDrag?.id !== event.pointerId) return;
+  if (panelDrag.preferred !== preferredPanelWidth) savePanelWidth();
+  panelDrag = undefined;
+}
+
+window.addEventListener('pointerup', finishPanelDrag);
+window.addEventListener('pointercancel', finishPanelDrag);
+panelSplitter.addEventListener('lostpointercapture', finishPanelDrag);
+panelSplitter.addEventListener('dblclick', () => {
+  setPanelWidth(defaultPanelWidth);
+  savePanelWidth();
+});
+panelSplitter.addEventListener('keydown', (event) => {
+  const widths = { ArrowLeft: panelWidth + panelWidthStep, ArrowRight: panelWidth - panelWidthStep, Home: minPanelWidth, End: maxPanelWidth };
+  if (!Object.hasOwn(widths, event.key)) return;
+  event.preventDefault();
+  setPanelWidth(clampPanelWidth(widths[event.key]));
+  savePanelWidth();
+});
+
 const panelTabs = new Map();
 const panelSections = { files: message('ui.files'), work: message('ui.work'), diff: message('ui.change-comparison'), notes: message('ui.notes') };
 const closeFiles = find('close-files');
@@ -1001,11 +1079,14 @@ function addTab(key, title, panel, dispose) {
 
 function updatePanelLayout() {
   const overlay = !rightPanel.hidden && panelNarrow.matches;
+  const splitterHadFocus = document.activeElement === panelSplitter;
+  panelSplitter.hidden = rightPanel.hidden || overlay;
   document.querySelector('.navigation').inert = find('work-area').inert = overlay;
   rightPanel.setAttribute('role', overlay ? 'dialog' : 'complementary');
   if (overlay) rightPanel.setAttribute('aria-modal', 'true');
   else rightPanel.removeAttribute('aria-modal');
   setText(closeFiles, !panelNarrow.matches ? message('ui.close-details') : find('chat-view').hidden ? message('chat.back-to-page') : message('ui.back-to-chat'));
+  if (overlay && splitterHadFocus) panelTabs.get(activeTab)?.button.focus({ preventScroll: true });
 }
 
 function showTab(key, opener) {

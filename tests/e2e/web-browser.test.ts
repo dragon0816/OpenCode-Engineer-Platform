@@ -24,7 +24,7 @@ import { chromium } from './chromium.ts';
 import { verifyGatewayModelsInBrowser } from './gateway-models-browser.ts';
 import { assertNativeDialogTextInThemes, assertUiTextInThemes } from './forbidden-shell-text.ts';
 import { assertContrastInThemes } from './gui-contrast.ts';
-import { assertWorkbenchFits, selectLocale } from './gui-locales.ts';
+import { assertWorkbenchFits, inLocales, selectLocale } from './gui-locales.ts';
 import { mappingChecks } from './gui-mapping.ts';
 import { completion, toolCall } from './synthetic-completion.ts';
 import type { WireRequest } from './synthetic-completion.ts';
@@ -282,15 +282,16 @@ try {
         await page.command('Page.reload');
         await page.ready(`window.__beforeReload !== true && document.querySelector('#connection').textContent === ${JSON.stringify(connection)}`);
       };
-      const click = async (selector: string) => {
-        const point = await page.evaluate<{ x: number; y: number }>(`(() => {
-          const element = document.querySelector(${JSON.stringify(selector)});
-          element.scrollIntoView({ block: 'nearest' });
-          const { left, top, width, height } = element.getBoundingClientRect();
-          return { x: left + width / 2, y: top + height / 2 };
-        })()`);
+      const mousePoint = (selector: string) => page.evaluate<{ x: number; y: number }>(`(() => {
+        const element = document.querySelector(${JSON.stringify(selector)});
+        element.scrollIntoView({ block: 'nearest' });
+        const { left, top, width, height } = element.getBoundingClientRect();
+        return { x: left + width / 2, y: top + height / 2 };
+      })()`);
+      const click = async (selector: string, clickCount = 1) => {
+        const point = await mousePoint(selector);
         for (const type of ['mousePressed', 'mouseReleased']) {
-          await page.command('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
+          await page.command('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount });
         }
       };
       const selectSetting = (section: string) => page.evaluate(`(() => {
@@ -403,6 +404,90 @@ try {
           assert.ok(reached.has('open-knowledge') && reached.has('open-review'));
         }
         await verifyCapabilityWorkbench(page, root);
+        const splitter = '#panel-splitter';
+        const setViewport = async (width: number, height: number) => {
+          await page.command('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+          await page.ready(`innerWidth === ${width}`);
+        };
+        const panelWidth = () => page.evaluate<number>("document.querySelector('#chat-files').getBoundingClientRect().width");
+        const splitterLimit = (end: 'min' | 'max') => page.evaluate<number>(
+          `Number(document.querySelector('${splitter}').getAttribute('aria-value${end}'))`);
+        const assertPanelWidth = async (width: number) => {
+          assert.equal(await panelWidth(), width);
+          assert.equal(await page.evaluate<number>(`Number(document.querySelector('${splitter}').getAttribute('aria-valuenow'))`), width);
+        };
+        const dragSplitter = async (endX: (startX: number) => number, width: number) => {
+          const point = await mousePoint(splitter);
+          const end = { ...point, x: endX(point.x) };
+          assert.equal(await page.evaluate(`document.elementFromPoint(${point.x}, ${point.y})?.id`), 'panel-splitter');
+          await page.command('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', buttons: 1, clickCount: 1 });
+          await page.command('Input.dispatchMouseEvent', { type: 'mouseMoved', ...end, buttons: 1 });
+          await page.ready(`Number(document.querySelector('${splitter}').getAttribute('aria-valuenow')) === ${width}`);
+          await assertPanelWidth(width);
+          await page.command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...end, button: 'left', clickCount: 1 });
+        };
+        await setViewport(1440, 900);
+        assert.equal(await page.evaluate(`document.querySelector('${splitter}').checkVisibility()`), false);
+        await openPanel('toggle-files');
+        await page.ready(`document.querySelector('${splitter}').checkVisibility()`);
+        assert.deepEqual(await page.evaluate(`(() => {
+          const splitter = document.querySelector('${splitter}');
+          return [splitter.getAttribute('role'), splitter.getAttribute('aria-orientation'),
+            splitter.getAttribute('aria-label'), splitter.tabIndex, getComputedStyle(splitter).cursor];
+        })()`), ['separator', 'vertical', '調整附加資料寬度', 0, 'col-resize']);
+        const defaultWidth = await panelWidth();
+        const minimumWidth = await splitterLimit('min');
+        const maximumWidth = await splitterLimit('max');
+        await dragSplitter((x) => x - 96, defaultWidth + 96);
+        await dragSplitter(() => 1, maximumWidth);
+        await dragSplitter(() => 1439, minimumWidth);
+        assert.equal(await page.evaluate('document.activeElement.id'), 'panel-splitter');
+        await key('ArrowLeft', 'ArrowLeft', 37);
+        const steppedWidth = await panelWidth();
+        assert.ok(steppedWidth > minimumWidth);
+        await assertPanelWidth(steppedWidth);
+        await key('ArrowRight', 'ArrowRight', 39);
+        await assertPanelWidth(minimumWidth);
+        await key('End', 'End', 35);
+        await assertPanelWidth(maximumWidth);
+        await key('Home', 'Home', 36);
+        await assertPanelWidth(minimumWidth);
+        await key('End', 'End', 35);
+        await setViewport(901, 900);
+        await page.ready(`Number(document.querySelector('${splitter}').getAttribute('aria-valuemax')) < ${maximumWidth}`);
+        await assertPanelWidth(await splitterLimit('max'));
+        assert.ok(await page.evaluate<number>("document.querySelector('#work-area').getBoundingClientRect().width") >= 360);
+        await assertWorkbenchFits(page, '901px clamped side panel');
+        await setViewport(1440, 900);
+        await page.ready(`Number(document.querySelector('${splitter}').getAttribute('aria-valuemax')) === ${maximumWidth}`);
+        await assertPanelWidth(maximumWidth);
+        await click(splitter);
+        await click(splitter, 2);
+        await assertPanelWidth(defaultWidth);
+        const savedPanelWidth = defaultWidth + 96;
+        await dragSplitter((x) => x - 96, savedPanelWidth);
+        for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+          await setViewport(width, height);
+          await page.ready(`document.querySelector('${splitter}').hidden === ${width <= 900}`);
+          assert.equal(await page.evaluate(`document.querySelector('${splitter}').checkVisibility()`), width > 900);
+          if (width > 900) await assertPanelWidth(savedPanelWidth);
+          await assertWorkbenchFits(page, `${width}px with side panel open`);
+        }
+        await escape();
+        await reload();
+        await openPanel('toggle-files');
+        await page.ready(`document.querySelector('${splitter}').checkVisibility()`);
+        await assertPanelWidth(savedPanelWidth);
+        await inLocales(page, async (locale) => {
+          assert.equal(await page.evaluate(`document.querySelector('${splitter}').getAttribute('aria-label')`),
+            locale === 'en' ? 'Resize side panel' : '調整附加資料寬度');
+        });
+        await click(splitter);
+        await click(splitter, 2);
+        await assertPanelWidth(defaultWidth);
+        await escape();
+        await page.command('Emulation.clearDeviceMetricsOverride');
+        console.log('Verified side panel resizing, viewport limits, keyboard controls and reload persistence.');
         const audit = async (selector: string, scope = 'body') => {
           await page.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
           await assertUiTextInThemes(page, scope);

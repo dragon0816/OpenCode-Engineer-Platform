@@ -1768,6 +1768,7 @@ export default {
   'ui.deleting-this-session-removes-it-from-the': "刪除後，會話將從清單移除。",
   'ui.details': "附加資料",
   'ui.details-tabs': "附加資料分頁",
+  'ui.resize-side-panel': "調整附加資料寬度",
   'ui.display-density': "顯示密度",
   'ui.domain-folder': "領域／資料夾",
   'ui.edit-question': "編輯題目",
