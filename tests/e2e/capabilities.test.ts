@@ -17,7 +17,7 @@ import { customMcpName } from '../../apps/adapter/src/runs/custom-mcp.ts';
 import { readMcpFingerprint } from '../../apps/adapter/src/runs/mcp-trust.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { TelegramApi } from '../../apps/adapter/src/telegram/poller.ts';
-import { until } from '../../scripts/phase0/probe-http.ts';
+import { sse, until } from '../../scripts/phase0/probe-http.ts';
 import { goldFixture } from '../fixtures/knowledge/gold.ts';
 import { pdf, stream } from '../fixtures/knowledge/pdf.ts';
 import { syntheticRepository } from '../fixtures/knowledge/repository.ts';
@@ -763,13 +763,27 @@ async function session(api: Awaited<ReturnType<typeof webAPI>>, route = '/api/se
 }
 
 async function turn(api: Awaited<ReturnType<typeof webAPI>>, route: string, text: string, answer: string) {
-  await json(await api.post(route + '/turns', { id: randomUUID(), text, attachments: [], workbook: false }), 202);
-  const state = await until(async () => {
-    const result = await json(await api.get(route + '/state'));
-    return ['verified', 'failed', 'indeterminate', 'cancelled'].includes(result.runs.at(-1)?.state) ? result : undefined;
-  }, 38_000);
-  assert.equal(state.runs.at(-1).state, 'verified', JSON.stringify(state.runs.at(-1)));
-  assert.ok(state.messages.some(({ text }: { text: string }) => text?.includes(answer)), JSON.stringify(state.messages));
+  const events = new AbortController();
+  try {
+    const response = await api.get(route + '/events', events.signal);
+    assert.equal(response.status, 200);
+    assert.ok(response.body);
+    const id = randomUUID();
+    await json(await api.post(route + '/turns', { id, text, attachments: [], workbook: false }), 202);
+    const deadline = AbortSignal.any([events.signal, AbortSignal.timeout(38_000)]);
+    for await (const frame of sse(response.body, deadline)) {
+      // The adapter sends a refresh after recording the terminal run state.
+      if (JSON.parse(frame).kind !== 'refresh') continue;
+      const state = await json(await api.get(route + '/state', deadline));
+      const run = state.runs.at(-1);
+      if (run?.id !== id || !['verified', 'failed', 'indeterminate', 'cancelled'].includes(run.state)) continue;
+      assert.equal(run.state, 'verified', JSON.stringify(run));
+      assert.ok(state.messages.some(({ text }: { text: string }) => text?.includes(answer)), JSON.stringify(state.messages));
+      return;
+    }
+    deadline.throwIfAborted();
+    assert.fail('Session events ended before the turn reached a terminal state');
+  } finally { events.abort(); }
 }
 
 test('imports Skills and AEP Workflows, loads only enabled Skill text, and binds and asks a published Knowledge import', { timeout: 160_000 }, async () => {
