@@ -33,6 +33,7 @@
 
 ### 後續（P2）
 
+- [ ] 加速 secret-scan 的 reference-transaction hook：同一個 tree 已掃過就跳過（以 tree OID 與掃描器版本做快取）。目前每次建立分支都全樹掃描，負載高時約 35 秒，導致 T3 建立 worktree 逾時（2026-11-24）。
 - [ ] 主功能「外掛」區：已安裝外掛依分類分組（知識庫建置、Dashboard、對外通道…）；「知識庫」頁只列已發布知識庫並有「建置新知識庫」捷徑（下一版，見 DECISIONS 2026-11-24 修訂）。
 - [ ] 能力頁依 AEP 設計改版（分支 `ux/capabilities-aep-parity`；趕不上週四則下一版）。
 - [ ] R23 對話中的模型選擇視窗。
