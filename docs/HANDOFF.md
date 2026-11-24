@@ -80,3 +80,11 @@
 - 擁有者指示：問答在真實資料上修好後再升級 0.10（已授權升級）。今晚非破壞性操作皆已核准；推送 GitHub 留待早上詢問。
 - 進行中：`fix/knowledge-ask-real-data`（真實 market-intel＋live Gateway 問答回 abstain/unsupported）、`release/colleague-preview`（週四給同事：PS5.1 相容安裝、首次設定 Gateway、預覽功能開關、同事指南、先決條件檢查腳本）。
 - 擁有者待辦：請 chatrs 管理員為 gpt-5.x 開啟 Vision；週三準備乾淨電腦做安裝驗收。
+
+## 2026-11-24 上午：1.0.0 預覽版
+
+- main `23974df`（含 `fix/knowledge-ask-real-data`、`release/colleague-preview`），完整檢查全過（BI 與一般測試的逾時為機器負載，單獨重跑通過）。
+- 擁有者安裝版已升級至 **1.0.0**（colleague-preview 通道；Workflow、Share Platform 等預覽功能預設隱藏，可在「設定 > 關於」開啟）。升級前已用資料複本試跑遷移（Web schema 12→14），複本已刪除。
+- 發行檔：`dist/OEP-1.0.0-windows-x64.zip`、`dist/OEP-1.0.0-windows-x64-bundled.zip`（給同事）、`dist/plugins/BI-Knowledge.oepplugin`。
+- 整合中：`integ/3e-3f`（worktree `integ-3e-3f`）= main + `phase-3e/capabilities-v2` + `phase-3f/share-platform`（Share 遷移改編號 017）。`phase-3e/aep-cards-ncc` 進行中（名片、NCC，新遷移從 018 起）。
+- 擁有者待辦：週二驗證、週三乾淨電腦安裝驗收、建立 Share Platform 測試帳號邀請、請 chatrs 管理員開啟 Vision。
