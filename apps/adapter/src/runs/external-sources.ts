@@ -32,7 +32,7 @@ const maxReferences = 64;
 export const externalExtension = (name: string) => /\.[a-z0-9]{1,8}$/i.exec(name)?.[0] ?? '.txt';
 
 export function collectExternalReferences(references: LocalReferences | undefined, session: string, ids: string[],
-  workspaceLabel: Classification, strictMode: boolean, room: number) {
+  workspaceLabel: Classification, strictMode: boolean, room: number, projectLabel?: (path: string) => Classification | undefined) {
   const entries: Resolved[] = [];
   const revisions: string[] = [];
   for (const id of ids) {
@@ -41,7 +41,8 @@ export function collectExternalReferences(references: LocalReferences | undefine
     if (blockedExternalName.test(reference.name) || references.confidential(reference.path, reference)) {
       throw new DelegationError('external-confidential', reference.name);
     }
-    const label = strictest([workspaceLabel, reference.classification]);
+    const classification = projectLabel?.(reference.path);
+    const label = strictest([workspaceLabel, reference.classification, ...(classification ? [classification] : [])]);
     checkExternalLabel(label, strictMode, reference.name);
     const selection = references.externalSelection(reference, room, maxUpload, maxReferences - entries.length);
     if ('error' in selection) throw new DelegationError(selection.error === 'external-input-limit' ? selection.error : 'external-changed', reference.name);
@@ -210,7 +211,8 @@ export class ExternalSources {
     const remaining = maxExternalInput - buffers.reduce((size, data) => size + data.length, 0);
     if (remaining < 0) throw new DelegationError('external-input-limit');
     const originLabel = this.store.external.workspace(this.workspace(session)) ?? 'unclassified';
-    const references = collectExternalReferences(this.chat.references, session.id, referenceIds, originLabel, policy.strictMode, remaining);
+    const references = collectExternalReferences(this.chat.references, session.id, referenceIds, originLabel, policy.strictMode, remaining,
+      (path) => this.store.assistantProjects?.classificationForPath(path));
     for (const { file, data } of references.entries) { files.push(file); buffers.push(data); }
     if (taskFile.bytes > 16_000 || new Set(files.map(({ name }) => name.toLowerCase())).size !== files.length) {
       throw new DelegationError('external-invalid-input');
@@ -255,7 +257,8 @@ export class ExternalSources {
       let path: string;
       try { path = scopedPath(folder, descriptor.path); }
       catch { throw new DelegationError('external-changed'); }
-      if (this.chat.references?.confidential(path)) throw new DelegationError('external-confidential');
+      rootLabel = this.store.assistantProjects?.classificationForPath(path) ?? 'public';
+      if (this.chat.references?.confidential(path) || rootLabel === 'confidential') throw new DelegationError('external-confidential');
       try {
         checkDirectory(folder);
         if (isInside(this.root, path)) throw new Error('Private path');

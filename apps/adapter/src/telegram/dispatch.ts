@@ -13,7 +13,8 @@ type IntakeKey = { bot: Intake['bot']; id: number; topic: number; destination: D
 const kind = 'telegram-inbound';
 
 export function dispatchTelegram(dispatcher: Dispatcher, inbox: TelegramInbox, chat: ChatService, router: TelegramRouter,
-  accounts: TelegramAccounts, locale: (agentId: string) => ChannelLocale, redact: (text: string) => string) {
+  accounts: TelegramAccounts, locale: (agentId: string) => ChannelLocale, redact: (text: string) => string,
+  messageTrigger: (agentId: string) => boolean = () => true) {
   const envelope = (item: WorkItem) => item.payload.intake as IntakeKey;
   const receipt = (item: WorkItem) => {
     const { destination, id } = envelope(item);
@@ -45,6 +46,10 @@ export function dispatchTelegram(dispatcher: Dispatcher, inbox: TelegramInbox, c
       const saved = receipt(item);
       const live = connection(item);
       if (!saved || !live) return { state: 'failed', reason: 'channel-unavailable' };
+      if (!messageTrigger(item.agentId)) {
+        finish(item, locale(item.agentId) === 'en' ? 'This assistant has paused incoming messages.' : '這位助理已暫停接收訊息。', true);
+        return { state: 'failed', reason: 'channel-unavailable' };
+      }
       const budget = AbortSignal.timeout(Math.max(0, item.expiresAt! - Date.now()));
       const signal = AbortSignal.any([budget, stop, live.stop.signal]);
       if (!item.runId) start();

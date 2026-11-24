@@ -51,7 +51,7 @@ export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: 
       const model = ledger.executionProfile('bi', 'bi')?.defaultModel;
       return model && runtime.aliases.includes(model) ? model : undefined;
     }, (id) => ledger.agentModelSource(id) !== 'gateway', workflowForms);
-  const inbound = dispatchTelegram(dispatcher, inbox, chat, router, accounts, (id) => ledger.channelLocale(id), runtime.redact);
+  const inbound = dispatchTelegram(dispatcher, inbox, chat, router, accounts, (id) => ledger.channelLocale(id), runtime.redact, (id) => ledger.messageTrigger(id));
   const knowledge = runtime.knowledge?.reviewStore;
   const notices = delegationNotices(inbox, ledger, sessions, runtime.redact);
   const bi = dispatchBi(dispatcher, router.bi, knowledge, runtime.knowledge?.propose, pipeline);
@@ -119,7 +119,7 @@ export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: 
     },
     channels: () => accounts.list(),
     configureChannel: (input: Record<string, unknown>, browser: string, createAgent?: () => void) => accounts.configure(input, browser, createAgent),
-    archiveAgent: (id: string, revision: number, status: string) => accounts.archiveAgent(id, revision, status),
+    archiveAgent: (id: string, revision: number, status: string, removeProject?: () => void) => accounts.archiveAgent(id, revision, status, removeProject),
     async archivedHistory(agentId: string, sessionId?: string) {
       const owned = sessions.sessions(false, sessionId).filter((session) => {
         const owner = sessions.sessionOwner(session);

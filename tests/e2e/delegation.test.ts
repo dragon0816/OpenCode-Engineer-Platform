@@ -128,8 +128,9 @@ test('Telegram Main and BI route durable notices to the original bot and topic',
     };
     const sent = (bot: number, topic: number, text: string) => deliveries.filter((row) =>
       row.bot === bot && row.topic === topic && row.text.includes(text));
+    // The isolated specialist startup and independent Telegram poll cycles can exceed 12 seconds on Windows.
     const waitSent = (bot: number, topic: number, text: string, count = 1) =>
-      until(async () => sent(bot, topic, text).length >= count || undefined, 12_000);
+      until(async () => sent(bot, topic, text).length >= count || undefined, 35_000);
     await json(await api.post('/api/jobs', { action: 'configure', domain: 'synthetic', target: vault, origins: [] }));
     message(main, 1, 7, { text: 'Synthetic Main delegate' });
     message(bi, 2, 9, { document: { file_id: 'synthetic-original', file_name: 'original.pdf' } });

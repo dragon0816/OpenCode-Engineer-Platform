@@ -23,7 +23,7 @@ export type ExternalSource = { id: string; sessionId: string; workspaceId: strin
 export type SnapshotFile = { sourceId: string; kind: SourceDescriptor['kind'] | 'local_reference'; name: string;
   displayName?: string; sha256: string; bytes: number;
   provenance: unknown; parents: SnapshotFile[]; projection?: { sha256: string; bytes: number } };
-export type SnapshotManifest = { task: SnapshotFile; inputs: SnapshotFile[]; referenceIds?: string[] };
+export type SnapshotManifest = { task: SnapshotFile; inputs: SnapshotFile[]; referenceIds?: string[]; project?: { assistant: string; revision: number } };
 export type Snapshot = { id: string; sessionId: string; parentRunId: string; provider: Provider; settingsRevision: number;
   digest: string; manifest: SnapshotManifest; content: Uint8Array };
 type Confirmation = { snapshotId: string; expiresAt: number; challenge: string;

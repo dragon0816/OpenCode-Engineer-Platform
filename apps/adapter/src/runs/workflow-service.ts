@@ -70,6 +70,7 @@ export class WorkflowService {
   private readonly folders = new Map<string, LocalReference>();
   private readonly outputFolders = new Map<string, LocalReference>();
   private readonly cards;
+  private readonly assistantProjects;
   readonly uploads = new WorkflowUploads();
   private closed = false;
 
@@ -77,6 +78,7 @@ export class WorkflowService {
     this.library = store.capabilityLibrary();
     this.store = store.workflowStore();
     this.cards = store.businessCards();
+    this.assistantProjects = store.assistantProjects;
     this.runtime = runtime;
     this.root = join(root, 'workflow-output');
     this.workerRoot = workerRoot;
@@ -439,6 +441,7 @@ export class WorkflowService {
     let running: WorkflowLog | undefined;
     let failure = 'workflow-run-failed';
     let files: ControlledFiles | undefined;
+    let projectChange: { revision: number; files: { path: string; before: string; after: Buffer }[] } | undefined;
     const ownFiles = () => {
       if (!files) {
         mkdirSync(this.root, { recursive: true });
@@ -548,8 +551,14 @@ export class WorkflowService {
                 throw new Error(failure);
               }
               const request = inputs.request as CodingRequest;
-              const workspace = originWorkspace(context, request.repository, key => this.workspace(key));
-              const change = await stageCodingChange(this.workerRoot, request, workspace, signal, assertCurrent, complete);
+              const targetProject = request.repository === 'assistant-project';
+              const binding = targetProject && this.assistantProjects?.get(context.assistant);
+              if (targetProject && !binding) throw new HttpError(400, 'project-folder-invalid');
+              const workspace = binding ? this.assistantProjects!.input(context.assistant,
+                [...new Set([request.file, ...request.more_files ?? [], ...request.tests])]) :
+                originWorkspace(context, request.repository, key => this.workspace(key));
+              const profile = binding && this.assistantProjects!.runtimeProfile(context.assistant);
+              const change = await stageCodingChange(this.workerRoot, request, workspace, signal, assertCurrent, complete, profile || undefined);
               const { changes, ...summary } = change;
               result = { ...summary, changes: changes.map(({ path, before, after }) => ({ path, before, after })) };
               if (!boundedWorkflowValue(result, limits.bytes - bytes)) {
@@ -560,6 +569,11 @@ export class WorkflowService {
               else {
                 assertCurrent();
                 exported.push(ownFiles().write('coding-change.json', JSON.stringify(change)));
+                if (binding) {
+                  if (projectChange) throw new HttpError(400, 'project-change-invalid');
+                  projectChange = { revision: binding.revision,
+                    files: changes.map(({ path, before, content }) => ({ path, before, after: Buffer.from(content) })) };
+                }
               }
               break;
             }
@@ -679,11 +693,14 @@ export class WorkflowService {
         failure = 'workflow-output-invalid';
         throw new Error(failure);
       }
+      if (projectChange) this.assistantProjects!.stage(context.assistant, id, 'workflow', context.channel ? 'remote' : 'local',
+        projectChange.files, projectChange.revision);
       this.store.finish(id, 'succeeded', undefined, JSON.parse(this.runtime.redact(JSON.stringify(outputs))));
     } catch (error) {
       if (running) this.store.append(id, { ...running, state: 'failed' });
       if (error instanceof PluginError && error.code === 'isolation-unavailable') failure = 'workflow-isolation-unavailable';
-      if (error instanceof HttpError && ['business-card-input', 'business-card-stale', 'workflow-upload-invalid', 'ncc-plan-input'].includes(error.detail.code)) {
+      if (error instanceof HttpError && ['business-card-input', 'business-card-stale', 'workflow-upload-invalid', 'ncc-plan-input', 'project-folder-invalid', 'project-folder-conflict',
+        'project-change-invalid', 'project-folder-git-required'].includes(error.detail.code)) {
         failure = error.detail.code;
       }
       const status = timeout.aborted ? 'timed-out' : signal.aborted ? 'cancelled' : 'failed';

@@ -103,7 +103,7 @@ export async function verifyAgentWorkbench({ page, runtime, click, key, reload, 
   await step(4);
   await mapping.check('agent-wizard', '#agent-view', { selectors: ['.agent-steps [aria-current=step]', '.agent-choices', '#agent-next', '#agent-cancel'],
     labels: ['上一步', '下一步', '取消'] });
-  assert.match(await page.evaluate<string>("document.querySelector('#agent-fields').textContent"), /建立助理後，可在「能力」為它啟用技能。/);
+  assert.equal(await page.evaluate("document.querySelectorAll('#agent-fields .agent-choices').length"), 3);
   await step(5);
   await setValue('#agent-reply-locale', 'en');
   await activate('#agent-wizard-add-channel');
@@ -165,9 +165,11 @@ export async function verifyAgentWorkbench({ page, runtime, click, key, reload, 
   await page.ready(`document.querySelector('#top-agent').textContent === ${JSON.stringify(name)} &&
     document.querySelector('#sessions [aria-current=true]').dataset.session !== ${JSON.stringify(mainSession)}`);
   const specialistSession = await sessionID();
+  assert.equal(await page.evaluate("document.querySelector('#session-title').textContent"), '新對話');
   await setValue('#prompt', 'SYNTHETIC_SPECIALIST_CHAT');
   await click('#send');
   await page.ready("document.querySelector('#messages .message.assistant')?.textContent.includes('已核對合成資料') && !document.querySelector('#send').disabled", 30_000);
+  await page.ready("document.querySelector('#session-title').textContent === 'SYNTHETIC_SPECIALIST_CHAT'");
   await reload();
   await page.ready(`document.querySelector('#sessions [aria-current=true]')?.dataset.session === ${JSON.stringify(specialistSession)}`);
   await click(`[data-session="${mainSession}"]`);
@@ -178,6 +180,8 @@ export async function verifyAgentWorkbench({ page, runtime, click, key, reload, 
   await page.evaluate(`document.querySelector('${specialistRow} summary').focus()`);
   await press();
   await page.ready(`document.activeElement.closest('${specialistRow}') && document.activeElement.tagName === 'BUTTON'`);
+  await page.ready("document.activeElement.hasAttribute('data-agent-settings')");
+  await key('ArrowDown', 'ArrowDown', 40);
   await press();
   await page.ready(`document.querySelector('#assistant-name')?.value === ${JSON.stringify(name + ' 副本')}`);
   for (let index = 2; index <= 7; index++) {
@@ -422,6 +426,8 @@ export async function verifyAgentWorkbench({ page, runtime, click, key, reload, 
   await page.evaluate(`document.querySelector('${specialistRow} summary').focus()`);
   await press();
   await key('ArrowDown', 'ArrowDown', 40);
+  await key('ArrowDown', 'ArrowDown', 40);
+  await page.ready("document.activeElement.hasAttribute('data-delete-agent')");
   await press();
   await visible('#delete-agent-dialog[open]');
   await click('#confirm-delete-agent');

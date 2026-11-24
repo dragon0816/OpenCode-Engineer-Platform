@@ -28,7 +28,7 @@ export function workflowPythonFiles(references: LocalReferences, grant: LocalRef
 }
 
 export async function runWorkflowPython(root: string, script: string, params: unknown, workspace: ReadonlyMap<string, Uint8Array>,
-  signal: AbortSignal, current: () => void) {
+  signal: AbortSignal, current: () => void, projectProfile?: string) {
   const worker = new Map([
     ['payload/run_python.py', readFileSync(atRepo('workers/workflows/run_python.py'))],
     ['payload/parameters.json', Buffer.from(JSON.stringify(params ?? {}))],
@@ -48,7 +48,7 @@ export async function runWorkflowPython(root: string, script: string, params: un
       if (total > fileWriteLimit || bytes.toString('base64') !== base64) throw new Error('Invalid workflow output');
       files.set(name, bytes);
       return null;
-    }, undefined, undefined, workspace);
+    }, undefined, undefined, workspace, projectProfile);
   current();
   const receipt = objectRecord(result);
   if (typeof receipt?.output !== 'string' || receipt.output.length > 12_000 ||

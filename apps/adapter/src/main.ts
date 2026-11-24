@@ -122,8 +122,11 @@ async function body(request: IncomingMessage, limit = 128 * 1024) {
 }
 
 function parseTurn(input: Record<string, unknown>): Turn {
-  const { id, text, attachments, workbook, replyTo, externalConfirmation } = input;
-  if (Object.keys(input).some((key) => !['id', 'text', 'attachments', 'workbook', 'replyTo', 'externalConfirmation'].includes(key)) ||
+  const { id, text, attachments, workbook, replyTo, externalConfirmation, projectFiles } = input;
+  if (Object.keys(input).some((key) => !['id', 'text', 'attachments', 'workbook', 'replyTo', 'externalConfirmation', 'projectFiles'].includes(key)) ||
+      (projectFiles !== undefined && (!Array.isArray(projectFiles) || projectFiles.length > 30 ||
+        !projectFiles.every((file) => typeof file === 'string' && file.length > 0 && file.length <= 240) ||
+        new Set(projectFiles.map((file: string) => file.toLowerCase())).size !== projectFiles.length)) ||
       (externalConfirmation !== undefined && !hashInput(externalConfirmation)) ||
       (replyTo !== undefined && (typeof replyTo !== 'string' || !replyTo || replyTo.length > 128)) || typeof id !== 'string' || !uuid.test(id) ||
       typeof text !== 'string' || !text.trim() || text.length > 16_000 ||
@@ -132,7 +135,7 @@ function parseTurn(input: Record<string, unknown>): Turn {
     throw new HttpError(400, 'invalid-message');
   }
   return { id, text, attachments, workbook, ...(replyTo === undefined ? {} : { replyTo }),
-    ...(typeof externalConfirmation === 'string' && { externalConfirmation }) };
+    ...(typeof externalConfirmation === 'string' && { externalConfirmation }), ...(Array.isArray(projectFiles) && projectFiles.length && { projectFiles }) };
 }
 
 function secureHeaders(response: ServerResponse) {
@@ -166,7 +169,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   }
   prepareBiWorkspace(root);
   const store = new WebStore(join(root, 'web.sqlite'));
-  try { store.capabilityLibrary().seed(); }
+  try {
+    store.assistantProjects!.recover();
+    store.capabilityLibrary().seed();
+  }
   catch (error) { store.close(); throw error; }
   const setup = !runtime.credentialsConfigured && pluginOptions?.gatewayCredentials
     ? gatewaySetup(store, pluginOptions.gatewayCredentials, pluginOptions.fetchGateway) : undefined;
@@ -292,9 +298,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const agentPath = /^\/api\/agents(?:\/|$)/.test(path);
     const avatarRoute = /^\/api\/agents\/([a-z\d_-]{1,80})\/avatar$/.exec(path);
     const agentControl = /^\/api\/agents(?:\/[a-z\d_-]{1,80}(?:\/workspaces\/[a-z\d_-]{1,80}\/sessions)?)?$/.test(path);
+    const projectChanges = /^\/api\/agents\/([a-z\d_-]{1,80})\/project-changes(?:\/([a-f\d-]+))?$/.exec(path);
     const telegramHistory = /^\/api\/agents\/([a-z\d_-]{1,80})\/telegram-history(?:\/([\da-f-]+))?$/.exec(path);
     const { csrf } = auth.authorize(request,
-      path === '/api/settings/channels' || path === '/api/settings/delegation-budgets' || agentControl || Boolean(telegramHistory));
+      path === '/api/settings/channels' || path === '/api/settings/delegation-budgets' || agentControl || Boolean(telegramHistory || projectChanges));
     if (path === '/api/plugins' || path.startsWith('/api/plugins/')) {
       await servePlugins(plugins, pluginRuntime, path, request, response, csrf, () => body(request, 256 * 1024));
       return;
@@ -319,6 +326,17 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const limit = path === '/api/capabilities/skills/save' ? 2 * 1024 * 1024 : undefined;
       send(response, 200, await capabilities(path, request, () => body(request, limit), caller.signal));
       return;
+    }
+    if (projectChanges) {
+      const [, assistant, id] = projectChanges;
+      if (!store.agents().some((agent) => agent.id === assistant) || id && !uuid.test(id)) throw new HttpError(404, 'agent-not-found');
+      const folders = store.assistantProjects!;
+      if (method === 'GET') return send(response, 200, id ? folders.detail(assistant, id) : folders.list(assistant));
+      const { action, ...extra } = await body(request, 1024);
+      if (method !== 'POST' || !id || action !== 'apply' && action !== 'revert' || Object.keys(extra).length) {
+        throw new HttpError(400, 'project-change-invalid');
+      }
+      return send(response, 200, folders.apply(assistant, id, action));
     }
     if (telegramHistory) {
       const [, agentId, sessionId] = telegramHistory;
@@ -1456,7 +1474,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         (await chat.state(session)).messages?.find((message) => message.id === input.replyTo));
       if (input.replyTo && !reference) throw new HttpError(404, 'reply-not-found');
       if (!sessions.has(id)) throw new HttpError(404, 'session-not-found');
-      send(response, 202, await chat.submit(session, input, reference ? { id: reference.id, text: reference.text.slice(0, 8000) } : undefined));
+      const result = await chat.submit(session, input, reference ? { id: reference.id, text: reference.text.slice(0, 8000) } : undefined);
+      session.title = store.sessions(true, id)[0]?.title;
+      send(response, 202, result);
     }
     else if (method === 'POST' && resource === 'cancel-turn') {
       const input = await body(request);

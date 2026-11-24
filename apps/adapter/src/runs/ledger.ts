@@ -24,7 +24,9 @@ export const shareInstallationsVersion = 17;
 export const businessCardsVersion = 18;
 export const capabilityRevisionsVersion = 19;
 export const cursorAgentVersion = 20;
-export const webLedgerVersion = cursorAgentVersion;
+export const assistantSettingsVersion = 21;
+export const projectFoldersVersion = 22;
+export const webLedgerVersion = projectFoldersVersion;
 type WebMigration = { version: number; migrate: (db: DatabaseSync, version: number) => void; verify: (db: DatabaseSync) => void };
 
 export class Ledger {

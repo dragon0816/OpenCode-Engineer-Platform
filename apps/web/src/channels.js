@@ -357,7 +357,11 @@ export function bindChannels(getAgents, refreshAgents) {
     if (!list.closest('[hidden]') && !dialog.open) void load();
   }, 5000);
 
-  return { load: () => Promise.all([load(), loadBudgets()]), open, async replace(accountId, opener, onSaved) {
+  return { load: () => Promise.all([load(), loadBudgets()]), open, async manage(accountId, opener, onSaved) {
+    await load();
+    const account = entries.find((item) => item.accountId === accountId);
+    if (account && opener.isConnected && !opener.closest('[hidden]')) open({ account, opener, onSaved });
+  }, async replace(accountId, opener, onSaved) {
     await load();
     const account = entries.find((item) => item.accountId === accountId);
     if (account && opener.isConnected && !opener.closest('[hidden]')) open({ account, replace: true, opener, onSaved });

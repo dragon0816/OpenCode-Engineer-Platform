@@ -6,7 +6,7 @@ import { bindCommands } from './commands.js';
 import { bindKnowledge } from './knowledge.js';
 import { bindMcpSettings } from './mcp-settings.js';
 import { bindJobs, loadJobSummary } from './jobs.js';
-import { agentAvatar, agentIntroduction, agentName, bindAgents, workspaceName } from './agents.js';
+import { agentAvatar, agentIntroduction, agentName, bindAgents } from './agents.js';
 import { bindChannels, channelName } from './channels.js';
 import { bindDelegationResults } from './delegations.js';
 import { bindPlugins } from './plugins.js';
@@ -135,6 +135,12 @@ function setControls() {
   prompt.disabled = !current || stopped || inactive;
   find('session-alias').disabled = !current || !modelSettings || Boolean(current.aliasUpdating) || stopped || inactive;
   voice.update();
+  const projectInputs = find('composer-project-input');
+  const previous = projectInputs.dataset.session;
+  if (previous !== (current?.id ?? '')) find('composer-project-files').value = '';
+  projectInputs.dataset.session = current?.id ?? '';
+  projectInputs.hidden = !current || !assistant?.projectFolder || assistant.projectFolder.classification === 'confidential' ||
+    assistant.modelSource === 'gateway' || stopped || inactive;
   find('project-read').hidden = !current || !find('project-read-folder').options.length || stopped || inactive;
   find('project-read-button').disabled = uploadBusy;
   referencePicker.hidden = !current || stopped || inactive;
@@ -174,7 +180,7 @@ function formatRelativeTime(timestamp) {
 }
 
 function sessionLabel(session) {
-  return session.title || joinText([labels[session.agent], relativeTime(session.createdAt)]);
+  return session.title || message('chat.untitled-session');
 }
 
 function bindRowMenu(menu, trigger, actions) {
@@ -379,8 +385,11 @@ const delegationResults = bindDelegationResults({ node, action, openPreview, ope
 
 function render(context) {
   const { state, id } = context;
-  if (state.session.alias !== knownSessions.get(id)?.alias) {
+  const listed = knownSessions.get(id);
+  if (state.session.alias !== listed?.alias || state.session.title !== listed?.title) {
     knownSessions.set(id, state.session);
+    setText(sessionTitle, sessionLabel(state.session));
+    if (state.session.title !== listed?.title) renderSessions();
     updateSessionAlias();
   }
   if (state.messages) {
@@ -1121,7 +1130,7 @@ function openSection(key, opener) {
   showTab(key, opener);
 }
 
-function openFeaturePreview(key, title, opener) {
+function openFeaturePreview(key, title, opener, onClose) {
   if (panelTabs.has(key)) {
     showTab(key, opener);
     return panelTabs.get(key).preview;
@@ -1135,11 +1144,13 @@ function openFeaturePreview(key, title, opener) {
   find('file-preview').append(panel);
   addTab(key, title, panel, () => {
     abort.abort();
+    onClose?.();
     panel.remove();
   });
   const tab = panelTabs.get(key);
   const preview = {
     body,
+    heading,
     signal: abort.signal,
     close: () => closeTab(key),
     isActive: () => activeTab === key,
@@ -1175,6 +1186,7 @@ function visibleOpener(opener) {
 }
 
 function closeTab(key) {
+  if (key === agentSettingsTab && !agentEditor.leave()) return;
   const keys = [...panelTabs.keys()];
   const index = keys.indexOf(key);
   if (keys.length === 1) {
@@ -1189,6 +1201,7 @@ function closeTab(key) {
 }
 
 function closePanel(restoreFocus = true) {
+  if (restoreFocus && panelTabs.has(agentSettingsTab) && !agentEditor.leave()) return;
   const tab = panelTabs.get(activeTab);
   const opener = tab?.preview ? tab.externalOpener ?? panelOpener : panelOpener;
   for (const key of panelTabs.keys()) removeTab(key);
@@ -1350,6 +1363,10 @@ function sessionButton(label, action) {
 }
 
 const collapsedGroups = new Set();
+function assistantSessions(id) {
+  return [...knownSessions.values()].filter((session) => sessionScopes.get(session.id)?.agentId === id)
+    .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+}
 function renderSessions() {
   setText(find('session-count'), [...knownSessions.keys()].filter((id) => sessionAgent(id)?.state !== 'archived').length);
   const query = find('session-search').value.trim().toLocaleLowerCase(getLocale());
@@ -1360,7 +1377,7 @@ function renderSessions() {
       const history = find('archived-agent-list').querySelector(`[data-agent-history="${CSS.escape(entry.id)}"]`);
       if (history) {
         history.replaceChildren(node('p', message('agents.read-only-history')));
-        for (const workspace of entry.workspaces) renderWorkspace(history, entry, workspace, '');
+        renderAssistantSessions(history, entry, '');
         history.append(deletedTelegramHistory(entry));
       }
       continue;
@@ -1371,7 +1388,7 @@ function renderSessions() {
     heading.firstElementChild.toggleAttribute('data-ui-content', typeof agentName(entry) === 'string');
     group.append(heading);
     sessions.append(group);
-    for (const workspace of entry.workspaces) renderWorkspace(group, entry, workspace, query);
+    renderAssistantSessions(group, entry, query);
   }
 }
 
@@ -1427,43 +1444,40 @@ function deletedTelegramHistory(entry) {
   return details;
 }
 
-function renderWorkspace(group, entry, workspace, query) {
-    const legacy = entry.builtin === 'main';
-    const legacyProject = workspace.layout === 'legacy_secondary' ? 'secondary' : 'default';
-    const activeWorkspace = sessionScopes.get(current?.id)?.workspaceId;
+function renderAssistantSessions(group, entry, query) {
+    const workspace = entry.workspaces.find(({ isDefault }) => isDefault);
+    if (!workspace) return;
     const section = node('section', undefined, 'project');
     const heading = node('h2', '', 'project-heading');
-    const expanded = Boolean(query) || !collapsedGroups.has(workspace.id) &&
-      (legacy ? legacyProject === project || activeWorkspace === workspace.id : true);
-    const projectButton = sessionButton(legacy ? workspaceName(workspace) : message('agents.sessions'), () => {
-      if (legacy && legacyProject !== project) { changeProject(legacyProject); return; }
-      if (expanded) collapsedGroups.add(workspace.id);
-      else collapsedGroups.delete(workspace.id);
+    const expanded = Boolean(query) || !collapsedGroups.has(entry.id);
+    const projectButton = sessionButton(message('agents.sessions'), () => {
+      if (expanded) collapsedGroups.add(entry.id);
+      else collapsedGroups.delete(entry.id);
       renderSessions();
       const scope = entry.state === 'archived' ? find('archived-agent-list') : sessions;
-      scope.querySelector(`[data-project="${workspace.id}"]`)?.focus();
+      scope.querySelector('[data-project="' + workspace.id + '"]')?.focus();
     });
     projectButton.setAttribute('aria-expanded', String(expanded));
     projectButton.dataset.project = workspace.id;
     heading.append(projectButton);
     section.append(heading);
     if (entry.state === 'active') {
-      const create = sessionButton('+', () => createAgentSession(entry.id, workspace.id));
-      if (legacy) create.id = legacyProject === 'default' ? 'new-session' : 'new-session-secondary';
+      const create = sessionButton('+', () => createAgentSession(entry.id));
+      if (entry.id === 'main') create.id = 'new-session';
       else create.setAttribute('data-agent-start', '');
-      setAttribute(create, 'aria-label', legacy ? message('chat.new-session-in-project', { project: workspaceName(workspace) }) :
+      setAttribute(create, 'aria-label', entry.id === 'main' ? message('chat.untitled-session') :
         message('agents.start-named', { name: agentName(entry) }));
       heading.append(create);
     }
     group.append(section);
     if (!expanded) return;
     const list = node('ul', undefined, 'session-list');
-    for (const session of knownSessions.values()) {
-      if (sessionScopes.get(session.id)?.workspaceId !== workspace.id) continue;
+    for (const session of assistantSessions(entry.id)) {
       const label = sessionLabel(session);
       if (!resolveText(label).toLocaleLowerCase(getLocale()).includes(query)) continue;
       const row = node('li');
       const link = sessionButton(undefined, () => {
+        if (!agentEditor.leave()) return;
         find('open-chat').click();
         if (find('chat-view').hidden) return;
         select(session.id);
@@ -1471,7 +1485,7 @@ function renderWorkspace(group, entry, workspace, query) {
         (entry.state === 'archived' ? sessionTitle : prompt).focus();
       });
       setAttribute(link, 'title', label);
-      const name = node('span', session.title || labels[session.agent], 'session-name');
+      const name = node('span', label, 'session-name');
       name.classList.toggle('session-name-default', !session.title);
       link.append(name, node('time', relativeTime(session.createdAt)));
       link.dataset.session = session.id;
@@ -1502,16 +1516,6 @@ function renderWorkspace(group, entry, workspace, query) {
     if (!list.children.length) section.append(node('p', query ? message('chat.no-matching-sessions') : message('chat.no-sessions-yet')));
 }
 
-function switchProject(id) {
-  project = id;
-  localStorage.setItem('oep.activeProject', id);
-  const workspace = 'legacy-' + id;
-  collapsedGroups.delete(workspace);
-  const entries = [...knownSessions.keys()].filter((id) => sessionScopes.get(id)?.workspaceId === workspace);
-  const saved = localStorage.getItem(`oep.activeSession.${project}`);
-  select(entries.includes(saved) ? saved : entries.at(-1));
-  updateProjectRead();
-}
 
 async function upload(files) {
   const context = current;
@@ -1678,12 +1682,21 @@ function updateTopAgent(id) {
 
 let agentOpener;
 const agentView = find('agent-view');
-const agentEditor = bindAgents({ onChange: refreshAgents, close: () => find('close-agent').click(),
+const agentHome = agentView.parentNode;
+const agentSettingsTab = 'assistant-settings';
+const agentEditor = bindAgents({ onChange: refreshAgents, openProjectChanges, close: () => find('close-agent').click(),
+  afterCreate: () => {
+    find('chat-view').hidden = false;
+    find('open-chat').setAttribute('aria-current', 'page');
+    presentAssistantSettings(agentOpener);
+  },
   openChannels: ({ accountId, ...options }) => {
     if (accountId) void channelSettings.replace(accountId, options.opener, options.onSaved);
     else channelSettings.open(options);
   },
-  openMcp: () => plugins.open('mcp'), openSkills: () => plugins.open('skills'), deleteAgent, restoreAgent });
+  manageChannel: (accountId, opener, onSaved) => channelSettings.manage(accountId, opener, onSaved),
+  openMcp: () => plugins.open('mcp'), openSkills: () => plugins.open('skills'),
+  openDelegationBudgets: () => openAgentSettings('channels'), deleteAgent, restoreAgent });
 const channelSettings = bindChannels(() => assistantEntries, refreshAgents);
 const deleteAgentDialog = find('delete-agent-dialog');
 let deletion;
@@ -1735,9 +1748,96 @@ deleteAgentDialog.querySelector('form').addEventListener('submit', async (event)
   } finally { for (const button of buttons) button.disabled = false; }
 });
 
+function openProjectChanges(agentId, opener) {
+  const key = 'project-changes-' + agentId;
+  const preview = openFeaturePreview(key, message('project.changes'), opener);
+  const path = '/api/agents/' + agentId + '/project-changes';
+  const states = { pending: message('project.state-pending'), applying: message('project.state-applying'),
+    applied: message('project.state-applied'), reverting: message('project.state-reverting'),
+    reverted: message('project.state-reverted'), interrupted: message('project.state-interrupted') };
+  const body = preview.body;
+  const status = node('p');
+  status.setAttribute('role', 'status');
+  const content = node('div');
+  body.replaceChildren(status, content);
+  async function load() {
+    const entries = await request(path, { signal: preview.signal });
+    const list = node('ul', undefined, 'project-changes');
+    for (const entry of entries) {
+      const text = message('project.change-label', { date: formatDate(entry.createdAt), count: entry.paths.length,
+        state: states[entry.state] });
+      const button = action(text, async () => {
+        try { renderProjectChange(await request(path + '/' + entry.id, { signal: preview.signal })); }
+        catch (error) { setText(status, errorText(error)); }
+      });
+      button.dataset.projectChange = entry.id;
+      const item = node('li');
+      item.append(button);
+      list.append(item);
+    }
+    content.replaceChildren(entries.length ? list : node('p', message('project.no-changes')));
+  }
+  function renderProjectChange(change) {
+    const back = action(message('agents.back'), () => { void load().catch((error) => setText(status, errorText(error))); });
+    content.replaceChildren(back);
+    if (change.origin === 'remote') content.append(node('p', message('project.remote-review')));
+    for (const { path, before, after } of change.files) {
+      const summary = node('h3', path);
+      summary.setAttribute('data-ui-content', '');
+      const diff = node('div', undefined, 'project-file-diff');
+      const add = (label, value) => {
+        const part = node('section');
+        const text = typeof value === 'string' ? value : value ? message('project.binary', value) : message('project.absent');
+        const pre = node('pre', text);
+        pre.toggleAttribute('data-ui-content', typeof value === 'string');
+        part.append(node('h4', label), pre);
+        diff.append(part);
+      };
+      add(message('project.before'), before);
+      add(message('project.after'), after);
+      content.append(summary, diff);
+    }
+    const name = change.state === 'pending' ? 'apply' : ['applied', 'interrupted'].includes(change.state) ? 'revert' : '';
+    if (name && !change.writable) content.append(node('p', message('project.write-unavailable')));
+    if (name && change.writable) {
+      const button = action(name === 'apply' ? message('project.apply') : message('project.revert'), async () => {
+        button.disabled = true;
+        try {
+          const next = await request(path + '/' + change.id, { data: { action: name }, signal: preview.signal });
+          renderProjectChange(next);
+          setText(status, states[next.state]);
+          content.querySelector('button')?.focus();
+        } catch (error) { setText(status, errorText(error)); }
+        finally { button.disabled = false; }
+      });
+      button.id = 'project-change-' + name;
+      content.append(button);
+    }
+  }
+  void load().catch((error) => { if (!preview.signal.aborted) setText(status, errorText(error)); });
+}
+
+function presentAssistantSettings(opener) {
+  const preview = openFeaturePreview(agentSettingsTab, message('ui.settings'), opener, () => {
+    agentEditor.reset();
+    agentHome.append(agentView);
+  });
+  preview.heading.hidden = true;
+  preview.body.append(agentView);
+  agentView.hidden = false;
+}
+
 function openAgent(id, copy, opener) {
-  if (stopped || !settingsView.hidden && !discardSettings() || !agentEditor.leave()) return;
+  if (stopped || !agentEditor.leave()) return;
+  if (panelTabs.has(agentSettingsTab)) closeTab(agentSettingsTab);
   agentOpener = opener;
+  if (id && !copy) {
+    if (narrowNavigation.matches) setSidebar(false);
+    presentAssistantSettings(opener);
+    void agentEditor.open(id);
+    return;
+  }
+  if (!settingsView.hidden && !discardSettings()) return;
   leaveModelSection();
   closePanel(false);
   plugins.hide();
@@ -1757,6 +1857,7 @@ function openAgentSettings(section) {
 find('new-agent').addEventListener('click', (event) => openAgent(undefined, false, event.currentTarget));
 find('open-main-agent').addEventListener('click', (event) => openAgent('main', false, event.currentTarget));
 find('close-agent').addEventListener('click', () => {
+  if (panelTabs.has(agentSettingsTab)) { closeTab(agentSettingsTab); return; }
   if (!agentEditor.leave()) return;
   if (agentOpener?.id === 'open-main-agent') showSettings();
   else find('open-chat').click();
@@ -1794,15 +1895,24 @@ function renderAgents() {
       info.append(bot);
     }
     open.append(avatar(entry), info);
-    const start = sessionButton(message('agents.start'), () => createAgentSession(entry.id,
-      entry.id === 'main' ? 'legacy-' + project : entry.workspaces.find(({ isDefault }) => isDefault)?.id));
+    const start = sessionButton(message('agents.start'), () => createAgentSession(entry.id));
     start.className = 'agent-row-start';
     start.hidden = entry.state === 'archived';
     const menu = node('details');
     const trigger = node('summary', '⋯', 'menu-trigger');
     setAttribute(trigger, 'aria-label', message('agents.more-named', { name: agentName(entry) }));
+    const settings = sessionButton(message('ui.settings'), () => openAgent(entry.id, false, settings));
+    settings.className = 'agent-row-settings';
+    settings.dataset.featureFocus = 'agent-settings-' + entry.id;
+    setAttribute(settings, 'aria-label', message('agents.settings-named', { name: agentName(entry) }));
+    settings.toggleAttribute('data-ui-content', typeof agentName(entry) === 'string');
+    const menuSettings = sessionButton(message('ui.settings'), () => {
+      menu.open = false;
+      queueMicrotask(() => openAgent(entry.id, false, trigger));
+    });
+    menuSettings.dataset.agentSettings = '';
     const copy = sessionButton(message('agents.copy'), () => openAgent(entry.id, true, open));
-    const actions = [copy];
+    const actions = [menuSettings, copy];
     if (!entry.builtin && entry.state === 'active') {
       const remove = sessionButton(message('agents.delete'), () => deleteAgent(entry, trigger));
       remove.className = 'danger-action';
@@ -1816,7 +1926,7 @@ function renderAgents() {
     options.append(...actions);
     menu.append(trigger, options);
     bindRowMenu(menu, trigger, actions);
-    row.append(open, start, menu);
+    row.append(open, start, settings, menu);
     return row;
   };
   find('agent-list').replaceChildren(...active.map(rowFor));
@@ -2514,11 +2624,8 @@ const plugins = bindPlugins((view, title, entry) => {
   if (!knowledge) throw new LocalizedError(message('review.could-not-open-this-review-item-refresh'));
   return knowledge.openBiReview(id, opener, signal);
 }, loadCustomMcp, id => knowledge?.openVault(id), async (name, assistantId) => {
-  const assistant = assistantEntries.find(item => item.id === assistantId);
-  const currentWorkspace = sessionScopes.get(current?.id)?.workspaceId;
-  const workspace = assistant?.workspaces.find(item => item.id === currentWorkspace) ?? assistant?.workspaces[0];
   const previous = current?.id;
-  const session = await createAgentSession(assistantId, workspace?.id);
+  const session = await createAgentSession(assistantId);
   if (!session || session.id === previous) return;
   prompt.value = t('capabilities.skill-use-prompt', { name });
   prompt.dispatchEvent(new Event('input', { bubbles: true }));
@@ -2577,32 +2684,19 @@ async function removeSession(session, opener) {
     replies.delete(session.id);
     selections.delete(session.id);
     submitted.delete(session.id);
-    const workspace = sessionScopes.get(session.id)?.workspaceId;
+    const assistant = sessionScopes.get(session.id)?.agentId;
     sessionScopes.delete(session.id);
     knownSessions.delete(session.id);
-    if (current?.id === session.id) select([...knownSessions.keys()].filter((id) => sessionScopes.get(id)?.workspaceId === workspace).at(-1));
+    if (current?.id === session.id) select(assistantSessions(assistant).at(-1)?.id);
     renderSessions();
     (sessions.querySelector('[aria-current="true"]') ?? find('session-search')).focus();
     setText(find('command-toast'), message('chat.session-deleted'));
   } catch (error) { showError(error); }
 }
 
-async function changeProject(id) {
-  if (projectBusy || stopped) return;
-  find('open-chat').click();
-  if (find('chat-view').hidden) return;
-  projectBusy = true;
-  try { switchProject(id); }
-  catch (error) { showError(error); }
-  finally {
-    projectBusy = false;
-    renderSessions();
-    find('session-search').focus();
-  }
-}
-
-async function createAgentSession(agentId, workspaceId) {
-  if (projectBusy || stopped || !workspaceId) return;
+async function createAgentSession(agentId) {
+  const workspaceId = assistantEntries.find(({ id }) => id === agentId)?.workspaces.find(({ isDefault }) => isDefault)?.id;
+  if (projectBusy || stopped || !workspaceId || !agentEditor.leave()) return;
   find('open-chat').click();
   if (find('chat-view').hidden) return;
   projectBusy = true;
@@ -2703,8 +2797,7 @@ prompt.addEventListener('input', () => {
 const executeCommand = bindCommands(prompt, find('slash-palette'), find('command-toast'), {
   async '/new'() {
     const previous = current?.id;
-    const scope = sessionScopes.get(current?.id) ?? { agentId: 'main', workspaceId: 'legacy-' + project };
-    const created = await createAgentSession(scope.agentId, scope.workspaceId);
+    const created = await createAgentSession(sessionScopes.get(current?.id)?.agentId ?? 'main');
     if (created && created.id !== previous) return { text: message('chat.session-created') };
   },
   async '/stop'() {
@@ -2780,7 +2873,10 @@ find('composer').addEventListener('submit', async (event) => {
   if (send.disabled || !prompt.value.trim()) return;
   const context = current;
   const reference = replies.get(context.id);
-  const data = { text: prompt.value, attachments: [...context.selected], workbook: workbook.checked, replyTo: reference?.id };
+  const projectInput = find('composer-project-files');
+  const projectFiles = !projectInput.closest('[hidden]') ? projectInput.value.split(/\r?\n/).map((path) => path.trim()).filter(Boolean) : [];
+  const data = { text: prompt.value, attachments: [...context.selected], workbook: workbook.checked, replyTo: reference?.id,
+    ...(projectFiles.length && { projectFiles }) };
   const previous = submitted.get(context.id);
   const signature = JSON.stringify(data);
   const id = previous?.signature === signature ? previous.id : crypto.randomUUID();
@@ -2817,6 +2913,7 @@ find('composer').addEventListener('submit', async (event) => {
     context.fileKey = undefined;
     if (current === context) {
       prompt.value = '';
+      projectInput.value = '';
       updateProgress();
     }
   } catch (error) {
@@ -2912,8 +3009,7 @@ try {
   }).catch(() => { setText(modelStatus, message('chat.could-not-load-model-settings-refresh-the')); });
   request('/api/settings/projects').then((entries) => {
     projectFolders = entries;
-    folderProject.replaceChildren(...entries.map(entry => optionText(projectLabel(entry), entry.id)));
-    folderProject.value = project;
+    folderProject.replaceChildren(...entries.filter(({ id }) => id === 'default').map(entry => optionText(projectLabel(entry), entry.id)));
     displayProjectFolders();
     updateProjectRead();
   }).catch(() => { setText(folderStatus, message('chat.could-not-load-project-folders-refresh-the')); });
@@ -2965,7 +3061,7 @@ try {
     for (const session of entries) addSession(session, assistant.id, workspace.id);
   })));
   const saved = localStorage.getItem('oep.activeSession') ?? localStorage.getItem(`oep.activeSession.${project}`);
-  const recent = [...knownSessions.values()].filter((entry) => sessionScopes.get(entry.id)?.workspaceId === 'legacy-' + project).at(-1);
+  const recent = assistantSessions('main').at(-1);
   renderSessions();
   select(knownSessions.has(saved) ? saved : recent?.id);
   if (pairedLaunch) void modelBootstrap.then((value) => value && confirmModelApply(value))

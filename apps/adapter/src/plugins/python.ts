@@ -111,8 +111,11 @@ const jobEnvironment = (scratch: string, instance: string) => ({
 
 function removeProfile(scratch: string, instance: string) {
   if (existsSync(join(scratch, 'clean'))) return;
+  const record = join(scratch, 'project-profile');
+  const profile = existsSync(record) ? openWorkspaceFile(scratch, 'project-profile', 32).data.toString() : undefined;
+  if (profile && !/^[a-f\d]{32}$/.test(profile)) throw new PluginError('isolation-unavailable');
   execFileSync(powershell(), argumentsToJob(), { cwd: scratch, windowsHide: true, stdio: 'ignore',
-    env: { ...jobEnvironment(scratch, instance), OEP_PLUGIN_RECOVER: '1' }, timeout: 10_000 });
+    env: { ...jobEnvironment(scratch, instance), OEP_PLUGIN_RECOVER: '1', ...(profile && { OEP_PLUGIN_PROJECT: profile }) }, timeout: 10_000 });
 }
 
 export async function recoverPythonJobs(root: string) {
@@ -144,8 +147,9 @@ export function runPython(root: string, plugin: VerifiedPlugin, worker: Worker, 
 // Payloads come from the verified plugin archive or the host's built-in workers.
 export async function runPythonJob(root: string, payload: ReadonlyMap<string, Uint8Array>, worker: Pick<Worker, 'entry' | 'timeoutMs' | 'dependencies'>,
   input: unknown, signal: AbortSignal, ready: () => void, rpc: RPC, resultLimit = frameLimit, ocrFrameLimit = frameLimit,
-  workspace?: ReadonlyMap<string, Uint8Array>) {
+  workspace?: ReadonlyMap<string, Uint8Array>, projectProfile?: string) {
   requirePlugin(process.platform === 'win32' && process.env.SystemRoot, 'isolation-unavailable');
+  if (projectProfile && !/^[a-f\d]{32}$/.test(projectProfile)) throw new PluginError('isolation-unavailable');
   const parent = join(root, 'plugin-workers');
   mkdirSync(parent, { recursive: true });
   checkDirectory(parent);
@@ -160,6 +164,7 @@ export async function runPythonJob(root: string, payload: ReadonlyMap<string, Ui
   let launched = false;
   try {
     await writeFile(join(scratch, 'owner'), String(process.pid), { flag: 'wx' });
+    if (projectProfile) await writeFile(join(scratch, 'project-profile'), projectProfile, { flag: 'wx' });
     await mkdir(stage);
     await writeFile(sentinel, 'private', { flag: 'wx' });
     const files = pythonFiles(worker.dependencies);
@@ -186,7 +191,7 @@ export async function runPythonJob(root: string, payload: ReadonlyMap<string, Ui
         cwd: scratch, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
         env: { ...jobEnvironment(scratch, instance), OEP_PLUGIN_STAGE: stage, OEP_PLUGIN_STOP: stop, OEP_PLUGIN_CLEAN: clean,
           OEP_PLUGIN_TIMEOUT: String(worker.timeoutMs + 5_000), OEP_PLUGIN_OWNER: String(process.pid),
-          ...(workspace && { OEP_PLUGIN_WORKSPACE: '1' }) },
+          ...(workspace && { OEP_PLUGIN_WORKSPACE: '1' }), ...(projectProfile && { OEP_PLUGIN_PROJECT: projectProfile }) },
       });
     launched = true;
     const finished = new Promise<number | null>((resolve) => {
