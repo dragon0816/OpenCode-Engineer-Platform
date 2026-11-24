@@ -29,8 +29,8 @@ def tag(name):
     return f"{{{NS[prefix]}}}{local}"
 
 
-def add(node, name, **attributes):
-    return xml.SubElement(node, tag(name), attributes)
+def add(node, element_name, **attributes):
+    return xml.SubElement(node, tag(element_name), attributes)
 
 
 def text(paragraph):

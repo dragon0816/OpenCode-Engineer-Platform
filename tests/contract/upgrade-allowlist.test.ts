@@ -300,6 +300,7 @@ test('every web store table is accepted by the upgrade reconciliation allowlist'
       ...allowedEmptyTables('webV9Empty'), ...allowedEmptyTables('webV10Empty'), ...allowedEmptyTables('webV12Empty'),
       ...allowedEmptyTables('webV13Empty'), ...allowedEmptyTables('webV14Empty'), ...allowedEmptyTables('webV15Empty'),
       ...allowedEmptyTables('webV16Empty'),
+      ...allowedEmptyTables('webV17Empty'),
       'channel_accounts', ...Object.keys(legacyAgentRows(undefined, root, false))]);
     const missing = tables.filter((name) => !original.has(name) && !allowed.has(name));
     assert.deepEqual(missing, [], 'Register new Web tables for empty-table or seeded-data reconciliation');
