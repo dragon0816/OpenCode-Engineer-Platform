@@ -5,6 +5,7 @@ import { canonical, identifier, record, rows, sha256, snapshotFormat, string, va
 import type { Card, Snapshot, Source } from '../../../../packages/knowledge/src/snapshot.ts';
 import type { documentWorker } from './document-worker.ts';
 import { domainList, type Domain } from '../../../../packages/knowledge/src/bi/domains.ts';
+import { applicationHomes, exportPacks } from './domain-packs.ts';
 
 type Replay = { units: Record<string, unknown>; clock: number; digest: string; commits: number; conflicts: number };
 const sequence = /^([1-9][0-9]{0,8})\.json$/;
@@ -21,14 +22,15 @@ function homes(units: Record<string, unknown>) {
   };
   const segments = jsonValue(units['meta:vault_segments']);
   const domains = Array.isArray(segments) ? segments.flatMap(segment =>
-    segment?.folder ? [{ id: segment.folder, label: segment.label || segment.folder }] : []) : [];
+    segment?.folder ? [{ ...segment, id: segment.folder, label: segment.label || segment.folder }] : []) : [];
+  domains.push(...domainList(jsonValue(units['meta:domains'])));
   for (const [key, raw] of Object.entries(units)) {
     if (!key.startsWith('meta:home:')) continue;
     const value = jsonValue(raw);
     if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
     const home = value as Partial<Domain> & { domain?: unknown };
     const id = home.domain || key.slice('meta:home:'.length);
-    domains.push({ id, label: home.label || id });
+    domains.push({ ...home, id, label: home.label || id });
   }
   return domainList(domains);
 }
@@ -39,7 +41,7 @@ function project({ units, clock, digest, commits, conflicts }: Replay, vault: Sn
   const raw = typeof reference === 'string' ? reference : '';
   const separator = raw.lastIndexOf('@');
   const schemaId = raw.slice(0, separator);
-  const domains = domainList([...exportDomains(folder, raw), ...homes(units)]);
+  const domains = domainList([...applicationHomes(folder), ...exportDomains(folder, raw), ...homes(units)]);
   const document = { schemaReference: reference ?? null, source: 'aep-working-copy', ...(domains.length && { domains }) };
   const repository: NonNullable<Snapshot['repository']> = { tag: 'working-copy', commit: digest, clock,
     author: 'local-import', seq: Math.max(1, commits), history: [], evidence: [], relationEvidence: [] };
@@ -116,7 +118,7 @@ function project({ units, clock, digest, commits, conflicts }: Replay, vault: Sn
   snapshot.cards = [...cards.values()];
   snapshot.sources = [...sources.values()];
   snapshot.relationships = [...edges.values()];
-  return { snapshot: validateSnapshot(snapshot), conflicts };
+  return { snapshot: validateSnapshot(snapshot), conflicts, packs: exportPacks(folder, units, domains) };
 }
 
 export function workingRepositoryVault(folder: RepositoryFolder) {
@@ -162,18 +164,27 @@ export async function readWorkingRepository(path: string, destination: string, w
   const folder = new RepositoryFolder(path);
   if (folder.contains(destination)) throw new RepositoryError('.', 'BI workspace must be outside the source repository.');
   const vault = workingRepositoryVault(folder);
-  if (folder.list('.').some(entry => entry.name === 'bi.sqlite')) {
-    return folder.sqlite('bi.sqlite', (db, _, digest) => {
-      const snapshot = readBiSnapshot(db, 'bi.sqlite', { vault,
+  const root = folder.list('.');
+  const published = folder.list('published', true).filter(entry => entry.isFile() && entry.name.endsWith('.sqlite'));
+  // A published export can carry a materialized copy without its commit log.
+  const sqlite = root.some(entry => entry.name === 'bi.sqlite') ? 'bi.sqlite' :
+    published.length === 1 ? 'published/' + published[0].name : undefined;
+  if (sqlite && !root.some(entry => ['commits', 'work'].includes(entry.name))) {
+    return folder.sqlite(sqlite, (db, _, digest) => {
+      const snapshot = readBiSnapshot(db, sqlite, { vault,
         publication: { revision: 'working-' + digest, publishedAt: new Date(0).toISOString(), publisher: 'local-import' },
         repository: { tag: 'working-copy', commit: digest, author: 'local-import', seq: 1, clock: 0 } });
       const reference = snapshot.schema.document.schemaReference;
-      const domains = exportDomains(folder, typeof reference === 'string' ? reference : undefined);
+      const units: Record<string, unknown> = Object.create(null);
+      if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='meta'").get()) {
+        for (const { key, value } of db.prepare('SELECT key,value FROM meta LIMIT 1000').all()) units['meta:' + key] = value;
+      }
+      const domains = domainList([...applicationHomes(folder), ...exportDomains(folder, typeof reference === 'string' ? reference : undefined), ...homes(units)]);
       if (domains.length) {
         const document = { ...snapshot.schema.document, domains };
         snapshot.schema = { ...snapshot.schema, document, sha256: sha256(canonical(document)) };
       }
-      return { conflicts: 0, snapshot };
+      return { conflicts: 0, snapshot, packs: exportPacks(folder, units, domains) };
     });
   }
   let size = 0;

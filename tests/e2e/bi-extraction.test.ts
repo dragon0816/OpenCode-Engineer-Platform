@@ -60,13 +60,23 @@ test('projects AEP export schemas and uses their labels and aliases in a text re
     assert.deepEqual(structure.domains, ['Bench']);
     assert.deepEqual(structure.template, { file: 'schemas/' + paths[index], reference: 'synthetic/measurement@1.0.0',
       version: '1.0.0', cardType: 'Measurement', label: 'Synthetic measurement',
-      required: ['reading'], rules: { reading: 'Bench reading, str; aliases: Reading', status: 'Test status, enum; allowed: Complete, Pending' } });
+      required: ['reading'], rules: { reading: 'Bench reading, str; aliases: Reading', status: 'Test status, enum; allowed: Complete, Pending' },
+      definitions: { reading: { kind: 'str', class: 'sourced' }, status: { kind: 'enum', class: 'sourced', options: ['Complete', 'Pending'] } } });
   }
   const input = { fields: schemas[0].fields, labels: schemas[0].template!.rules, chunk: [
     { id: '1.1', text: 'Name: SYNTHETIC-1\nReading: 12 mm' },
   ] };
   const result = await documentWorker(['rules'], Buffer.from(JSON.stringify(input)), signal);
   assert.deepEqual(result, [{ name: 'SYNTHETIC-1', fields: { reading: { value: '12 mm', quote: 'Reading: 12 mm', segment: '1.1' } } }]);
+});
+
+test('runs imported analysis SQL against the bounded card projection with read-only access', async () => {
+  const analysis = (id: string, code: string) => ({ id, code, params: {} });
+  const input = { cards: [['flight', 'Trend', 'flight', 'Synthetic flight', '1', { domain: 'aerospace' }]], domain: 'aerospace',
+    queries: [analysis('write', 'UPDATE cards SET name = :domain'), analysis('read',
+      "SELECT name FROM cards c JOIN fields f ON f.card_id=c.id WHERE json_extract(f.value, '$')=:domain")] };
+  assert.deepEqual(await documentWorker(['dashboard'], Buffer.from(JSON.stringify(input)), AbortSignal.timeout(10_000)),
+    { write: {}, read: { columns: ['name'], rows: [['Synthetic flight']] } });
 });
 
 test('extracts, verifies, reviews, publishes and cites synthetic documents', { timeout: 150_000 }, async () => {

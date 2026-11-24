@@ -7,9 +7,10 @@ import { canonical, record, string, validateSnapshot, type Snapshot } from '../.
 import { checkDirectory } from '../runs/workspace.ts';
 import { defaults, type PipelineSettings } from './pipeline-settings.ts';
 import { domainList, normalizeDomain, unclassified, validDomainLabel, type Domain } from '../../../../packages/knowledge/src/bi/domains.ts';
+import type { DomainPacks } from './domain-packs.ts';
 
 export type Workspace = { id: string; title: string; allowModel: boolean; schema: Snapshot['schema']; version: number;
-  conflicts: number; snapshot?: Snapshot; sourceFolder?: string; domains?: Domain[] };
+  conflicts: number; snapshot?: Snapshot; sourceFolder?: string; domains?: Domain[]; packs?: DomainPacks };
 
 export class BiWorkspaces {
   readonly root: string;
@@ -69,11 +70,11 @@ export class BiWorkspaces {
     } catch (error) { db.exec('ROLLBACK'); throw error; }
   }
 
-  settings(target: string, rules?: Record<string, string>): PipelineSettings {
+  settings(target: string, base = defaults): PipelineSettings {
     const row = this.db().prepare('SELECT body FROM stage_settings WHERE target=?').get(target);
-    if (!row) return rules ? { ...defaults, ingest: { ...defaults.ingest, labels: rules } } : defaults;
+    if (!row) return base;
     const stored = JSON.parse(String(row.body)) as Partial<PipelineSettings>;
-    return { ...defaults, ...stored, convert: { ...defaults.convert, ...stored.convert } };
+    return { ...base, ...stored, ingest: { ...base.ingest, ...stored.ingest }, convert: { ...base.convert, ...stored.convert } };
   }
 
   configure(target: string, settings: PipelineSettings, saveQuestions = false) {
@@ -93,12 +94,14 @@ export class BiWorkspaces {
   }
 
   adopt(workspace: Workspace, schema: Workspace['schema'], sourceFolder: string | undefined, before: string, after: string,
-    settings: PipelineSettings) {
+    settings: PipelineSettings, packs = workspace.packs) {
     const db = this.db();
     db.exec('BEGIN IMMEDIATE');
     try {
       db.prepare('UPDATE workspaces SET body=? WHERE id=?')
-        .run(JSON.stringify({ ...workspace, schema, sourceFolder }), workspace.id);
+        .run(JSON.stringify({ ...workspace, schema, sourceFolder, packs, domains: domainList([
+          ...workspace.domains ?? [], ...packs?.domains ?? [],
+        ]) }), workspace.id);
       if (before !== after) {
         this.writeSettings(after, settings);
         db.prepare('INSERT OR IGNORE INTO question_sets SELECT ?,name,body FROM question_sets WHERE target=?').run(after, before);
@@ -113,12 +116,11 @@ export class BiWorkspaces {
 
   testing(target: string, name: string) {
     const row = this.db().prepare('SELECT body FROM question_sets WHERE target=? AND name=?').get(target, name);
-    if (!row) throw new Error('Unknown benchmark question set');
-    return JSON.parse(String(row.body)) as PipelineSettings['testing'];
+    return row ? JSON.parse(String(row.body)) as PipelineSettings['testing'] : undefined;
   }
 
   list() {
-    return this.db().prepare(`SELECT json_remove(body,'$.snapshot') AS body,
+    return this.db().prepare(`SELECT json_remove(body,'$.snapshot','$.packs') AS body,
       coalesce(json_array_length(body,'$.snapshot.cards'),0) AS cardCount FROM workspaces ORDER BY rowid DESC`).all()
       .map(({ body, cardCount }) => ({ ...JSON.parse(String(body)) as Omit<Workspace, 'snapshot'>, cardCount: Number(cardCount) }));
   }
@@ -129,8 +131,8 @@ export class BiWorkspaces {
   }
 
   create(title: string, schema: Snapshot['schema'], allowModel: boolean, snapshot?: Snapshot, conflicts = 0, sourceFolder?: string,
-    domains?: Domain[], id = 'bi-work-' + randomUUID()) {
-    const item: Workspace = { id, title, schema, allowModel, version: 0, conflicts, sourceFolder, domains,
+    domains?: Domain[], id = 'bi-work-' + randomUUID(), packs?: DomainPacks) {
+    const item: Workspace = { id, title, schema, allowModel, version: 0, conflicts, sourceFolder, domains, packs,
       ...(snapshot && { snapshot: { ...snapshot, vault: { ...snapshot.vault, id, title } } }) };
     this.db().prepare('INSERT INTO workspaces VALUES (?,?)').run(id, JSON.stringify(item));
     return item;

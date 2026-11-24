@@ -26,6 +26,12 @@ _CHROME = re.compile(
     r"recommended(?:-posts|-articles)?|pagination|cookie-banner|comments|sidebar)(?:$|[\s_-])",
     re.IGNORECASE,
 )
+_PROMOTION = re.compile(
+    r"(?:\b(?:ads|adslot|adsbygoogle|advert|advertisement|advertising|"
+    r"advertorial|sponsor|sponsored|sponsorship|promo|promotion|promotional)(?:$|[\s_-])"
+    r"|(?:^|\s)ad(?:$|\s|[-_](?:banner|block|card|container|label|placement|slot|unit|wrapper)\b))",
+    re.IGNORECASE,
+)
 _CHARSET_RE = re.compile(rb"<meta[^>]+charset=[\"']?([A-Za-z0-9_-]+)", re.IGNORECASE)
 _ANCHOR_TEXT = re.compile(r"^(?:#[\w.:%-]*|[¶§]+)$", re.UNICODE)
 
@@ -72,6 +78,10 @@ class _Reader(HTMLParser):
         hidden = (
             tag in _SKIP or role in _ROLES or values.get("aria-hidden", "").lower() == "true"
             or "hidden" in values or bool(_CHROME.search(anchor + " " + values.get("class", "")))
+            or any(values.get(key, "false").strip().lower() not in ("false", "0", "no")
+                   for key in ("data-ad", "data-ad-slot", "data-sponsored", "data-promo"))
+            or bool(_PROMOTION.search(" ".join(values.get(key, "") for key in ("id", "class", "aria-label"))))
+            or "sponsored" in values.get("rel", "").lower().split()
             or (tag == "header" and not any(frame["article"] or frame["main"] for frame in self.stack))
         )
         if tag in _HEADINGS or tag in _BLOCKS or article or main:

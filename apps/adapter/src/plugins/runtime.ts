@@ -294,9 +294,9 @@ export class PluginRuntime {
         const aliases = [...this.knowledge!.benchmarks.keys()];
         return { choices: extraction.choices(true), runs: extraction.recent(true), aliases, modelNotes: modelNotes(aliases) };
       }
-      case 'bi.configure': return extraction.configure(params.schema, params.stage, params.value, [...this.knowledge!.benchmarks.keys()]);
+      case 'bi.configure': return extraction.configure(params.schema, params.stage, params.value, [...this.knowledge!.benchmarks.keys()], params.domain);
       case 'bi.questions': return extraction.questionSets(text(params.schema, 64),
-        params.name === undefined ? undefined : text(params.name, 80));
+        params.name === undefined ? undefined : text(params.name, 80), params.domain);
       case 'bi.inbox': return inbox?.status() ?? null;
       case 'bi.inboxschedule': {
         const vault = text(params.vault, 192);
@@ -347,7 +347,7 @@ export class PluginRuntime {
           query: params.query === undefined ? undefined : text(params.query, 200),
           type: params.type === undefined ? undefined : text(params.type, 192),
           domain: params.domain === undefined ? undefined : text(params.domain, 100),
-          card: params.card === undefined ? undefined : text(params.card, 192) });
+          card: params.card === undefined ? undefined : text(params.card, 192), dashboard: params.dashboard === true }, run, signal);
       }
       case 'bi.domain': return extraction.setDomain(text(params.schema, 64), params.id, params.label);
       case 'bi.editworkspace': return extraction.editWorkspace(text(params.vault, 192), params.version, params.card, params.title, params.fields);
@@ -367,7 +367,7 @@ export class PluginRuntime {
         const title = params.title === undefined ? undefined : text(params.title, 100);
         const ocr = parseOcr(params.ocr);
         requirePlugin(params.ocr === undefined || ocr, 'runtime-input');
-        const options = { worker: run, signal, title, mode, ocr, domain: params.domain } as const;
+        const options = { worker: run, signal, title, mode, ocr, domain: params.domain, packDomain: params.packDomain } as const;
         if (params.url !== undefined) {
           requirePlugin(params.source === undefined, 'runtime-input');
           return extraction.start({ url: text(params.url, 2048) }, params.schema, params.allowModel, options);
@@ -383,6 +383,9 @@ export class PluginRuntime {
       case 'bi.benchmark':
       case 'bi.sourcedomain':
       case 'bi.reconvert':
+      case 'bi.candidatepassage':
+      case 'bi.correctcandidate':
+      case 'bi.reviewdomain':
       case 'bi.assigndomain':
       case 'bi.submit': {
         const key = id(params.id);
@@ -390,6 +393,10 @@ export class PluginRuntime {
         requirePlugin(status?.vault, 'runtime-forbidden');
         if (method === 'bi.submit') return extraction.submit(key);
         if (method === 'bi.assigndomain') return extraction.overrideDomain(key, params.candidate, params.domain);
+        if (method === 'bi.candidatepassage') return extraction.candidatePassage(key, params.segment);
+        if (method === 'bi.reviewdomain') return extraction.reviewDomain(key, params.domain);
+        if (method === 'bi.correctcandidate') return extraction.correctCandidate(key, params.candidate, params.action,
+          params.field, params.value, params.quote, params.segment, params.version, params.start);
         if (method === 'bi.sourcedomain') return extraction.sourceDomain(key, params.domain);
         if (method === 'bi.benchmark') return extraction.benchmark(key, { worker: run, signal });
         if (method === 'bi.reconvert') {

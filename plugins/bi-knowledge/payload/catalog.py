@@ -30,6 +30,22 @@ def _rule(field):
     return (rule + (f"; {note}" if note else ""))[:500]
 
 
+def _definition(document, field):
+    kind = field.get("kind")
+    klass = field.get("class")
+    if not isinstance(kind, str) or kind not in KINDS:
+        return None
+    result = {"kind": kind, "class": klass if klass in ("sourced", "judgement") else "sourced"}
+    options = field.get("enum")
+    aliases = document.get("enum_aliases")
+    aliases = aliases.get(field["name"]) if isinstance(aliases, dict) else None
+    if isinstance(options, list):
+        result["options"] = [value for value in options if isinstance(value, str)]
+    if isinstance(aliases, dict):
+        result["aliases"] = {key: value for key, value in aliases.items() if isinstance(value, str)}
+    return result
+
+
 def project(path, document):
     if not isinstance(document, dict):
         return []
@@ -61,11 +77,13 @@ def project(path, document):
         fields = [field for field in fields if field.get("class") != "derived"]
         names = [field.get("name") for field in fields]
         if names and all(isinstance(field, str) and FIELD_RE.fullmatch(field) for field in names):
+            definitions = {field["name"]: definition for field in fields if (definition := _definition(document, field))}
             result.append({"id": f"{schema_id}/{name}", "version": version.replace("+", "-"), "fields": names,
                            "domains": document.get("domains"), "template": {
                                "file": "schemas/" + path, "reference": f"{schema_id}@{version}", "version": version,
                                "cardType": name, "label": _text(entity.get("label"), 100) or name,
                                "rules": {field["name"]: _rule(field) for field in fields},
                                "required": [field["name"] for field in fields if field.get("required", "kind" not in field)],
+                               **({"definitions": definitions} if definitions else {}),
                            }})
     return result
