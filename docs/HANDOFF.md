@@ -88,3 +88,12 @@
 - 發行檔：`dist/OEP-1.0.0-windows-x64.zip`、`dist/OEP-1.0.0-windows-x64-bundled.zip`（給同事）、`dist/plugins/BI-Knowledge.oepplugin`。
 - 整合中：`integ/3e-3f`（worktree `integ-3e-3f`）= main + `phase-3e/capabilities-v2` + `phase-3f/share-platform`（Share 遷移改編號 017）。`phase-3e/aep-cards-ncc` 進行中（名片、NCC，新遷移從 018 起）。
 - 擁有者待辦：週二驗證、週三乾淨電腦安裝驗收、建立 Share Platform 測試帳號邀請、請 chatrs 管理員開啟 Vision。
+
+## 2026-11-24 下午：1.0.1 同事預覽版
+
+- main `37b092e` = 1.0.0 + Workflow 引擎／表單／檢查點 + Share Platform 用戶端 + 名片／NCC + BI 外掛 1.2.2（來源區簡化）+ 1.0.1 發行調整（Workflow 預設開啟、外掛預覽過期提示、Gateway http 說明）。完整檢查、guard 關卡與 bundled 安裝測試全部通過。
+- 擁有者安裝版已升級至 **1.0.1**（遷移前以資料複本試跑：Web schema 14→18）。擁有者 OEP_PYTHON 已補裝 `pypdfium2` 5.15.2（含 hash）。
+- 發行檔：`dist/OEP-1.0.1-windows-x64.zip`、`dist/OEP-1.0.1-windows-x64-bundled.zip`（給同事）、`dist/plugins/BI-Knowledge.oepplugin`（1.2.2，桌面亦有一份）。
+- 任務清單已復盤，`docs/TASKS.md` 開頭「目前有效任務」為準；復盤全文 `docs/reviews/TASKS_RETROSPECTIVE_2026-11-24.md`。
+- TP401555（公司電腦）已以 T3 連結（Auto 權限，經 SSH 反向通道 127.0.0.1:3774）。公司 Workflow 分支 `phase-3e/aep-company-workflows`（HEAD `2e5cd8f`）已依盤點修正，週四後合併並實測。
+- Share Platform：platform.json 已加入 `leo-admin`（管理員）與 `oep-test`（成員）啟動邀請（備份 `platform.json.bak-20261124-133141-before-oep-test`），但 aep-platform 以系統管理員權限執行，需擁有者以管理員身分重開服務後才會產生邀請連結。
