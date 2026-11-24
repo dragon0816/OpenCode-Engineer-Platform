@@ -188,6 +188,8 @@ export function writePortable(snapshot: Snapshot, options: {
     bi: options.biBenchmarks ?? snapshot.biEdition?.biBenchmarks ?? [],
   }, clean);
   const version = snapshot.biEdition?.pluginVersion ?? options.pluginVersion ?? null;
+  const exportedAt = options.exportedAt ?? new Date().toISOString();
+  if (!timestamp(exportedAt) || version !== null && !pluginVersion(version)) invalid('export provenance');
   const values = [clean, benchmarks, domains];
   values.forEach(value => safeValue(value, options.secret));
   const parts: { name: string; data: Buffer }[] = names.map((name, index) => ({ name, data: Buffer.from(canonical(values[index])) }));
@@ -196,7 +198,7 @@ export function writePortable(snapshot: Snapshot, options: {
     safeValue(decoder.decode(data), options.secret);
     parts.push({ name: 'original/' + hash, data });
   }
-  const manifest: Manifest = { format: portableFormat, exportedAt: options.exportedAt ?? new Date().toISOString(),
+  const manifest: Manifest = { format: portableFormat, exportedAt,
     revision: clean.publication.revision, pluginVersion: version, classification, vaultClassification: options.classification,
     entries: parts.map(({ name, data }) => ({ name, bytes: data.length, sha256: sha256(data) })) };
   return frame(Buffer.from(canonical(manifest)), parts.map(({ data }) => data));

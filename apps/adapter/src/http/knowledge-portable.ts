@@ -7,8 +7,14 @@ import { HttpError } from './errors.ts';
 export type PortableContext = { domains: (vault: string) => Domain[]; secret: (text: string) => boolean };
 
 export function portableFailure(error: unknown): never {
-  const code = error instanceof PortableError ? error.code : 'knowledge-package-invalid';
-  throw new HttpError(code === 'knowledge-import-changed' || code === 'knowledge-export-confidential' ? 409 : 422, code);
+  if (error instanceof PortableError) {
+    switch (error.code) {
+      case 'knowledge-import-changed': throw new HttpError(409, 'knowledge-import-changed');
+      case 'knowledge-export-confidential': throw new HttpError(409, 'knowledge-export-confidential');
+      case 'knowledge-package-sensitive': throw new HttpError(422, 'knowledge-package-sensitive');
+    }
+  }
+  throw new HttpError(422, 'knowledge-package-invalid');
 }
 
 export function editionInput(input: Record<string, unknown>) {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
@@ -14,6 +14,11 @@ import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
 import type { Candidate } from '../../packages/knowledge/src/ingest.ts';
 import { canonical } from '../../packages/knowledge/src/snapshot.ts';
+import { KnowledgeAsk } from '../../packages/knowledge/src/ask.ts';
+import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
+import { readPortable, writePortable } from '../../packages/knowledge/src/portable.ts';
+import { portableFixture } from '../fixtures/knowledge/portable.ts';
+import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { largeKnowledgeFixture } from '../fixtures/knowledge/large.ts';
 import { goldFixture } from '../fixtures/knowledge/gold.ts';
 import { syntheticRepository } from '../fixtures/knowledge/repository.ts';
@@ -25,6 +30,100 @@ import { mappingChecks } from './gui-mapping.ts';
 import { completion, toolCall } from './synthetic-completion.ts';
 import type { WireRequest } from './synthetic-completion.ts';
 import { webAPI } from './web-api.ts';
+
+test('downloads a confidential .oepkb in both Chromium locales and imports it in core without BI', { timeout: 80_000 }, async () => {
+  const root = dataDirectory();
+  const sender = join(root, 'sender');
+  const recipient = join(root, 'recipient');
+  mkdirSync(sender);
+  mkdirSync(recipient);
+  const { snapshot } = portableFixture();
+  const senderStore = new KnowledgeStore(join(sender, 'knowledge-fixture.sqlite'));
+  const recipientStore = new KnowledgeStore(join(recipient, 'knowledge-fixture.sqlite'));
+  const question = 'SYN-48B 零點校正容差是多少？';
+  const makeRuntime = (area: string, reviewStore: KnowledgeStore) => ({
+    root: area, version: '2.3.2', alias: 'synthetic-knowledge', aliases: ['synthetic-knowledge'], builtInAliases: ['synthetic-knowledge'],
+    aliasHealth: () => [], redact: (value: string) => value,
+    knowledge: { reviewStore, overview: () => reviewStore.overview(), ask: new KnowledgeAsk(reviewStore, async (_query, passages) => {
+      assert.ok(passages.some(passage => passage.id === 'calibration'));
+      return { content: JSON.stringify({ state: 'answer', citations: [{ passageID: 'calibration', quote: '±0.8 dB' }] }) };
+    }) }, endpoint: { request: async () => new Response(null, { status: 503 }) },
+  }) as unknown as Runtime;
+  senderStore.import(snapshot, Buffer.from(canonical(snapshot)));
+  const { id: vault } = snapshot.vault;
+  const { revision } = snapshot.publication;
+  senderStore.classifyVault(vault, revision, 'confidential');
+  const server = await startAdapter(sender, makeRuntime(sender, senderStore), () => {});
+  try {
+    const api = await webAPI(server.pairURL());
+    const blocked = await api.post('/api/capabilities/knowledge/export', { vault, revision });
+    assert.equal(blocked.status, 409);
+    assert.equal((await blocked.json()).errorDetail.code, 'knowledge-export-confidential');
+    const profile = join(root, 'browser-kb');
+    const browser = await chromium(profile);
+    try {
+      await browser.command('Page.navigate', { url: server.pairURL() });
+      await browser.ready('document.querySelector("#connection")?.textContent === "已連線"');
+      await browser.evaluate('document.querySelector("#open-capabilities").click(); document.querySelector("#capability-knowledge").click()');
+      await browser.ready('document.querySelector("#knowledge-export")?.checkVisibility()');
+      await inLocales(browser, async locale => {
+        assert.equal(await browser.evaluate('document.querySelector("#knowledge-export").textContent'),
+          locale === 'en' ? 'Export .oepkb' : '匯出 .oepkb');
+        await browser.evaluate('document.querySelector("#knowledge-export").click()');
+        await browser.ready('document.querySelector("#knowledge-export-confirm-confidential")?.checkVisibility()');
+        assert.equal(await browser.evaluate('document.querySelector("#knowledge-export-download").disabled'), true);
+        await browser.evaluate('document.querySelector("#knowledge-export-confirm-confidential").click()');
+        assert.equal(await browser.evaluate('document.querySelector("#knowledge-export-download").disabled'), false);
+        if (locale === 'en') await browser.evaluate('document.querySelector("#knowledge-export-download").click()');
+      });
+      const downloads = join(profile, 'downloads');
+      const file = await until(async () => readdirSync(downloads).find(name => name.endsWith('.oepkb')), 15_000);
+      const bytes = readFileSync(join(downloads, file));
+      assert.equal(readPortable(bytes).manifest.classification, 'confidential');
+      const target = await startAdapter(recipient, makeRuntime(recipient, recipientStore), () => {});
+      try {
+        const recipientAPI = await webAPI(target.pairURL());
+        assert.deepEqual(await (await recipientAPI.get('/api/plugins')).json(), []);
+        await browser.command('Page.navigate', { url: target.pairURL() });
+        await browser.ready('document.querySelector("#connection")?.textContent === "已連線"');
+        await browser.evaluate('document.querySelector("#open-capabilities").click(); document.querySelector("#capability-knowledge").click()');
+        const { root: node } = await browser.command<{ root: { nodeId: number } }>('DOM.getDocument');
+        const { nodeId } = await browser.command<{ nodeId: number }>('DOM.querySelector',
+          { nodeId: node.nodeId, selector: '#published-knowledge-file' });
+        await browser.command('DOM.setFileInputFiles', { nodeId, files: [join(downloads, file)] });
+        await browser.ready('document.querySelector("#published-knowledge-list")?.textContent.includes("Synthetic portable knowledge")');
+        const imported = recipientStore.overview()[0];
+        assert.equal(imported.portable, true);
+        assert.equal(imported.modelEnabled, false);
+        const ask = () => recipientAPI.post('/api/knowledge/ask', { vault: imported.id, question }).then(response => response.json());
+        assert.equal((await ask()).reason, 'model-disabled');
+        assert.equal((await recipientAPI.post('/api/knowledge/model-consent', { vault: imported.id, revision, enabled: true })).status, 200);
+        const answer = await ask();
+        assert.equal(answer.state, 'verified');
+        assert.equal(answer.citations[0].quote, '±0.8 dB');
+        assert.equal(answer.citations[0].sha256, snapshot.passages[0].sha256);
+        const assistant = async () => (await (await recipientAPI.get('/api/agents/main')).json()).agent;
+        assert.deepEqual((await assistant()).knowledgeReads, []);
+        assert.equal((await recipientAPI.post('/api/agents/main', { action: 'edit', revision: (await assistant()).revision,
+          knowledgeReads: [imported.id] })).status, 200);
+        assert.deepEqual((await assistant()).knowledgeReads, [imported.id]);
+        const update = portableFixture('portable-2', '2026-11-22T12:00:00Z').snapshot;
+        assert.equal((await recipientAPI.bytes('/api/capabilities/knowledge/portable', 'update.oepkb',
+          Uint8Array.from(writePortable(update, { classification: 'confidential', confirmConfidential: true })))).status, 200);
+        assert.equal(recipientStore.snapshot(imported.id)?.publication.revision, 'portable-2');
+        assert.deepEqual((await assistant()).knowledgeReads, []);
+        assert.equal((await ask()).reason, 'model-disabled');
+        assert.equal((await recipientAPI.post('/api/capabilities/knowledge/remove', { id: imported.id, revision: 'portable-2' })).status, 200);
+        assert.equal((await ask()).reason, 'vault-unavailable');
+        assert.ok(recipientStore.snapshot(imported.id, revision));
+      } finally { await target.close(); }
+    } finally { await browser.close(); }
+  } finally {
+    await server.close();
+    senderStore.close();
+    recipientStore.close();
+  }
+});
 
 test('uses the same validated knowledge service from Chromium and OpenCode chat MCP', { timeout: 120_000 }, async (context) => {
   const root = dataDirectory();

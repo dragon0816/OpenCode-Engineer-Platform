@@ -13,6 +13,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { unzipSync } from 'fflate';
 import { verifyPackage } from '../../apps/adapter/src/plugins/package.ts';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
+import { readPortable } from '../../packages/knowledge/src/portable.ts';
 import { TelegramApi } from '../../apps/adapter/src/telegram/poller.ts';
 import { gatewayAliases, gatewayCredentialNames, gatewaySettings } from '../../apps/adapter/src/opencode/gateway.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
@@ -778,6 +779,20 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
             } else assert.equal(review.vault, documents!);
             const finalDomain = locale === 'zh-TW' ? 'lab' : 'wireless';
             await finish(browser, api, locale, review, finalDomain, () => capture(locale, 5));
+            await browser.ready('document.querySelector("#bi-builder-export-knowledge")?.checkVisibility()');
+            await click(browser, '#bi-builder-export-knowledge');
+            await browser.ready('document.querySelector("#knowledge-export-download")?.checkVisibility()');
+            assert.equal(await browser.evaluate('document.querySelector("#knowledge-export-download").textContent'),
+              locale === 'zh-TW' ? '下載知識庫檔案' : 'Download knowledge file');
+            await closePreview(browser);
+            const state = (await (await api.get(endpoint)).json()).reviews.find(({ id }: { id: string }) => id === review.id);
+            const exported = await api.post('/api/capabilities/knowledge/export', { vault: review.vault, revision: state.publication });
+            assert.equal(exported.status, 200);
+            const archive = readPortable(Buffer.from(await exported.arrayBuffer()));
+            assert.equal(archive.manifest.pluginVersion, '1.5.0');
+            assert.equal(archive.snapshot.cards.some(card => card.domainAssignment?.id === finalDomain), true);
+            assert.ok(archive.snapshot.biDashboard?.length);
+            assert.ok(archive.benchmarks.bi.length);
             await capture(locale, 6);
             const cardName = locale === 'zh-TW' ? 'SYN-ALPHA' : 'SYN-BETA';
             const domainName = locale === 'zh-TW' ? 'Lab' : 'Wireless';

@@ -7,7 +7,7 @@ import { payloadPath } from '../plugins/zip.ts';
 import type { WebStore } from '../runs/web-store.ts';
 import { array, assetKey, familyKey, identity, identityFromKey, record } from './catalog.ts';
 import type { CatalogItem, Identity } from './catalog.ts';
-import { portableFromDataset, portableDatasetItem } from './portable-dataset.ts';
+import { portableFromDataset } from './portable-dataset.ts';
 
 const prefix = (binding: string) => 'marketplace:' + binding + ':';
 const vaultId = (binding: string, name: string) => 'share/' + createHash('sha256').update(binding + '/' + name).digest('hex');
@@ -67,7 +67,7 @@ export class ShareKnowledge {
     const scope = prefix(binding);
     return this.knowledge.shareImports(scope).map(({ id, revision, sha256, source, modelEnabled }) => {
       const asset = identityFromKey(source.slice(scope.length));
-      return { asset, sha256, kind: portableDatasetItem({ asset, kind: 'bi_dataset' }) ? 'bi_dataset' : 'knowledge',
+      return { asset, sha256, kind: id.startsWith('oepkb/') ? 'bi_dataset' : 'knowledge',
         localId: id, revision, modelEnabled: modelEnabled === 1 };
     });
   }
