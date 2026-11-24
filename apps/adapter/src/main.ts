@@ -166,7 +166,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const setup = !runtime.credentialsConfigured && pluginOptions?.gatewayCredentials
     ? gatewaySetup(store, pluginOptions.gatewayCredentials, pluginOptions.fetchGateway) : undefined;
   let setupSaved = false;
-  const enabledPreviews = () => store.previewSettings(pluginOptions?.colleaguePreview ? [] : ['externalAgents', 'workflows', 'sharePlatform']);
+  const enabledPreviews = () => store.previewSettings(pluginOptions?.colleaguePreview ? ['workflows'] : ['externalAgents', 'workflows', 'sharePlatform']);
   const agentModels = <T extends { externalModels: unknown[] }>(detail: T) =>
     enabledPreviews().includes('externalAgents') ? detail : { ...detail, externalModels: [] };
   const mcpOAuth = runtime.mcpOAuth ?? new McpOAuth(root, openBrowser, mcpCredentials);
