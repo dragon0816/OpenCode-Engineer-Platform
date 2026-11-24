@@ -14,7 +14,7 @@ import { unzipSync } from 'fflate';
 import { verifyPackage } from '../../apps/adapter/src/plugins/package.ts';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { TelegramApi } from '../../apps/adapter/src/telegram/poller.ts';
-import { gatewayAliases, gatewaySettings } from '../../apps/adapter/src/opencode/gateway.ts';
+import { gatewayAliases, gatewayCredentialNames, gatewaySettings } from '../../apps/adapter/src/opencode/gateway.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { readApprovedPage } from '../../packages/knowledge/src/bi/link-intake.ts';
 import { fieldLabel } from '../../packages/knowledge/src/retrieval.ts';
@@ -1599,11 +1599,17 @@ test('reviews 1,100 cards in both locales, keeps decisions on reload and publish
   mkdirSync(profile);
   const audit = join(root, 'runtime');
   mkdirSync(audit);
-  const runtime = await startRuntime(audit, { url: 'http://example.invalid/v1', key: randomUUID(),
+  const gateway = { url: 'http://example.invalid/v1', key: randomUUID() };
+  const [urlName, keyName] = gatewayCredentialNames;
+  const credentials = new Map<string, string>([[urlName, gateway.url], [keyName, gateway.key]]);
+  const runtime = await startRuntime(audit, { ...gateway,
     alias: 'synthetic-card-review', fetch: syntheticGateway, isolatedJob: true }, profile);
   context.after(() => runtime.stop());
   const app = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined, undefined,
-    { colleaguePreview: true });
+    { colleaguePreview: true, gatewayCurrent: gateway, gatewayCredentials: {
+      readCredentials: (names) => Object.fromEntries(names.map((name) => [name, credentials.get(name)])),
+      writeCredential: () => { throw new Error('Opening and cancelling Gateway settings must not write credentials'); },
+    } });
   context.after(() => app.close());
   const browser = await chromium(join(root, 'chromium'));
   context.after(() => browser.close());
@@ -1663,6 +1669,12 @@ test('reviews 1,100 cards in both locales, keeps decisions on reload and publish
   await fit(1480);
   await install(browser, app.pairURL());
   await browser.ready('document.querySelector("#rail-plugins summary").textContent === "外掛"');
+  await browser.ready('document.querySelector("#new-session")?.checkVisibility()');
+  await click(browser, '#new-session');
+  await browser.ready('document.querySelector("#sessions [aria-current=true]")?.checkVisibility()');
+  const session = await browser.evaluate<string>('document.querySelector("#sessions [aria-current=true]").dataset.session');
+  const sessionSelector = '#sessions [data-session="' + session + '"]';
+  assert.equal(await browser.evaluate('document.querySelector("#new-session").closest(".agent-session-group").querySelectorAll(".project").length'), 1);
   assert.equal(await browser.evaluate('document.querySelector("#main-features #open-knowledge")'), null);
   const pluginLink = '#rail-plugins [data-plugin-category=knowledge-building] ' + entry;
   await browser.ready(`document.querySelector(${JSON.stringify(pluginLink)})?.checkVisibility()`);
@@ -1671,6 +1683,7 @@ test('reviews 1,100 cards in both locales, keeps decisions on reload and publish
   await click(browser, '#rail-plugins summary');
   await click(browser, pluginLink);
   await browser.ready('document.querySelector("#plugin-page-title").textContent === "BI 知識庫"');
+  assert.ok(await browser.evaluate('document.querySelector(' + JSON.stringify(sessionSelector) + ')?.checkVisibility()'));
   await capture('zh-TW-plugins-wide');
 
   await browser.evaluate("location.hash = '#view=knowledge'");
@@ -1718,7 +1731,26 @@ test('reviews 1,100 cards in both locales, keeps decisions on reload and publish
   await counts('已選取 2');
   await click(browser, '#review-cards-apply-selected');
   await counts('已採用 3');
-  await select('#review-cards-domain', '');
+
+  const assistantSettings = '#agent-list [data-agent=main] .agent-row-settings';
+  await click(browser, assistantSettings);
+  await browser.ready('document.querySelector("#chat-files #agent-tab-basic")?.checkVisibility()');
+  await click(browser, '#close-agent');
+  await browser.ready('document.querySelector("#chat-files .review-card-fields")?.checkVisibility()');
+
+  await click(browser, '#open-settings');
+  await click(browser, '#settings-nav [data-section=model]');
+  await click(browser, '#open-gateway-settings');
+  await browser.ready('document.querySelector("#chat-files #gateway-editor")?.checkVisibility() && !document.querySelector("#gateway-editor-url").disabled');
+  assert.equal(await browser.evaluate('document.querySelector("#gateway-editor-url").value'), gateway.url);
+  assert.equal(await browser.evaluate('document.querySelector("#gateway-editor-key").value'), '');
+  await click(browser, '#gateway-editor-cancel');
+  await click(browser, sessionSelector);
+  await browser.ready('document.querySelector("#chat-view")?.checkVisibility() && document.querySelector(' +
+    JSON.stringify(sessionSelector + '[aria-current=true]') + ')?.checkVisibility()');
+  await review();
+  await counts('已採用 3');
+  await select('#review-cards-change', 'added');
   await select('#review-cards-type', 'account');
   await click(browser, '#review-cards-attention');
   await counts('顯示 1／1102');

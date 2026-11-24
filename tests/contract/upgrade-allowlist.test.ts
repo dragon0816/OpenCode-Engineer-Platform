@@ -12,7 +12,7 @@ import { migrateDelegations } from '../../apps/adapter/src/runs/delegation-schem
 import { historicalKnowledgeStore, knowledgeStorePath } from '../fixtures/upgrade/historical-knowledge.ts';
 import { artifactPath, attachmentPath, fixtureMcpId, seedPhase3bFixture } from '../fixtures/upgrade/phase3b.ts';
 import { TelegramInbox } from '../../apps/adapter/src/telegram/inbox.ts';
-import { migrateAgentModelSources, migrateExternalHelpers } from '../../apps/adapter/src/runs/external-schema.ts';
+import { migrateAgentModelSources, migrateCursorAgent, migrateExternalHelpers } from '../../apps/adapter/src/runs/external-schema.ts';
 import { migrateReferences, ReferenceLedger } from '../../apps/adapter/src/runs/reference-ledger.ts';
 import { mcpOAuthCredentialName } from '../../apps/adapter/src/runs/custom-mcp-credentials.ts';
 import { migratePlugins } from '../../apps/adapter/src/plugins/schema.ts';
@@ -369,6 +369,64 @@ test('Web v22 preserves legacy helper rows from release schemas and the capabili
       db.exec("UPDATE external_snapshots SET content=X'CD' WHERE id='old-snapshot'");
       run(snapshot, ['reconcile-upgrade', data, copy], /external_snapshots.*既有欄位、資料列或工作狀態不符/);
     }
+  }
+});
+
+test('1.0.1 through 1.0.5 migrate and restore exact Web and Knowledge schemas', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'oep-release-schema-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const migrations = ['013_model_notes', '014_capabilities', '015_workflow_runs', '016_workflow_forms',
+    '017_share_installations', '018_business_cards'];
+  const newWebTables = ['agent_delegation_settings', 'assistant_project_folders',
+    'assistant_project_grants', 'assistant_project_changes'];
+  for (const [release, priorWeb] of [['1.0.1', 18], ['1.0.2', 20], ['1.0.3', 20], ['1.0.4', 20], ['1.0.5', 20]] as const) {
+    const data = join(root, release, 'data');
+    const copy = join(root, release, 'backup');
+    const { central, knowledge } = seedV090(data);
+    {
+      using db = new DatabaseSync(central);
+      for (const migration of migrations) {
+        db.exec(readFileSync('apps/adapter/migrations/' + migration + '.sql', 'utf8'));
+      }
+      if (priorWeb === 20) {
+        db.exec(readFileSync('apps/adapter/migrations/019_capability_revisions.sql', 'utf8'));
+        migrateCursorAgent(db);
+      }
+      db.exec('PRAGMA user_version=' + priorWeb);
+    }
+    {
+      using db = new DatabaseSync(knowledge);
+      db.exec(`CREATE TABLE published_imports (
+        publication INTEGER PRIMARY KEY REFERENCES publications(id), source TEXT NOT NULL
+      ) STRICT;
+      INSERT INTO published_imports SELECT id, 'synthetic-release-import' FROM publications;
+      PRAGMA user_version=4;`);
+    }
+    backup(data, copy);
+    const name = 'web/web.sqlite';
+    const knowledgeName = 'web/knowledge.sqlite';
+    const first = JSON.parse(migrate(data));
+    const web = first[name];
+    const kb = first[knowledgeName];
+    assert.deepEqual([web.before.userVersion, web.after.userVersion], [priorWeb, 22], release);
+    assert.deepEqual([kb.before.userVersion, kb.after.userVersion], [4, 5], release);
+    for (const table of newWebTables) {
+      assert.equal(Object.hasOwn(web.before.counts, table), false, release);
+      assert.equal(web.after.counts[table], 0, release);
+    }
+    assert.equal(Object.hasOwn(kb.before.counts, 'review_card_decisions'), false, release);
+    assert.equal(kb.after.counts.review_card_decisions, 0, release);
+    assert.deepEqual([kb.before.counts.published_imports, kb.after.counts.published_imports], [1, 1], release);
+    assert.deepEqual(JSON.parse(migrate(data)), {
+      [name]: { before: web.after, after: web.after },
+      [knowledgeName]: { before: kb.after, after: kb.after },
+    });
+    run(snapshot, ['reconcile-upgrade', data, copy]);
+
+    run(snapshot, ['reconcile-restore', data, join(copy, 'backup.manifest.json')], /回復比對失敗/);
+    cpSync(join(copy, 'web'), join(data, 'web'), { recursive: true });
+    run(snapshot, ['reconcile-restore', data, join(copy, 'backup.manifest.json')]);
+    assert.deepEqual(JSON.parse(migrate(data)), first, release);
   }
 });
 
