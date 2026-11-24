@@ -279,7 +279,8 @@ try {
       const reload = async (connection = '已連線') => {
         await page.evaluate('window.__beforeReload = true');
         await page.command('Page.reload');
-        await page.ready(`window.__beforeReload !== true && document.querySelector('#connection').textContent === ${JSON.stringify(connection)}`);
+        await page.ready(`window.__beforeReload !== true && document.querySelector('#connection').textContent === ${JSON.stringify(connection)} &&
+          document.querySelector('#new-agent').disabled === false`);
       };
       const mousePoint = (selector: string) => page.evaluate<{ x: number; y: number }>(`(() => {
         const element = document.querySelector(${JSON.stringify(selector)});
