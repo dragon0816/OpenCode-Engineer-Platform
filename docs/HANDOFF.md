@@ -104,3 +104,10 @@
 - 擁有者安裝版已升級至 **1.0.2**（遷移前以資料複本試跑：Web schema 18→20）。發行檔 `dist/OEP-1.0.2-windows-x64*.zip`，桌面 `BI-Knowledge.oepplugin` 為 1.2.3。
 - 同事版不設期限（品質優先），擁有者驗收後再定發布。Share Platform 測試帳號 `oep-test` 已建立並登入驗證，密碼存於 OpenLab01 的 Windows 認證管理員 `OEP-SharePlatform-oep-test`。
 - 待辦順序見 `docs/TASKS.md`「目前有效任務」。工作守則草稿：`C:\Users\OpenLab\.codex\AGENTS.draft.md`（Codex）、`C:\Users\OpenLab\.claude\CLAUDE.draft.md`（Claude）。
+
+## 2026-11-24 晚：1.0.3
+
+- main `530aad6` = 1.0.2 + BI Knowledge 1.3.0（知識領域：每知識庫領域清單、來源指定或自動分配並附理由、擷取與審核可改、Dashboard／卡片依領域篩選；BI 匯出 schema 自動成為預設卡片結構與欄位規則；匯入卡片結構接受匯出根目錄或 `schemas`；網頁只擷取本文；Windows worker 支援長路徑；審核／發布拒絕過期 schema 與舊版本）。完整檢查、guard 關卡、bundled 安裝測試全部通過。
+- 擁有者安裝版已升級至 **1.0.3**；桌面 `BI-Knowledge.oepplugin` 為 1.3.0（需在「能力 → Plugin」更新）。
+- 已知：瀏覽器測試 `gateway-models-browser.ts:281` 偶發逾時一次，已列入 TASKS 追查。
+- TP401555 上測公司 workflow 時優先用 Cursor provider，失敗才改 Codex（擁有者 2026-11-24）。
