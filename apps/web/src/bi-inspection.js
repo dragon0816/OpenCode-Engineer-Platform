@@ -67,7 +67,10 @@ export function biInspection(api, signal, target, showCards, editCards) {
   let offset = 0;
   let sequence = 0;
 
-  edition.addEventListener('change', () => load({ offset: 0 }));
+  edition.addEventListener('change', () => {
+    type.value = '';
+    return load({ offset: 0 });
+  });
   type.addEventListener('change', () => load({ offset: 0 }));
   filter.addEventListener('submit', event => { event.preventDefault(); void load({ offset: 0 }); });
 
@@ -93,8 +96,8 @@ export function biInspection(api, signal, target, showCards, editCards) {
     const status = active === 'dashboard' ? dashStatus : cardsStatus;
     setText(status, message('biBuilder.working'));
     try {
-      const result = await api.call('bi.inspect', { schema: current.id, offset: page, card,
-        edition: edition.value || undefined, query: search.value.trim() || undefined, type: type.value || undefined });
+      const result = await api.call('bi.inspect', { schema: current.id, offset: page, edition: edition.value || undefined,
+        ...(active === 'cards' && { card, query: search.value.trim() || undefined, type: type.value || undefined }) });
       if (signal.aborted || read !== sequence) return;
       offset = page;
       const editions = [result.editions.working && optionText(message('biBuilder.workingEdition'), 'working'),
