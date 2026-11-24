@@ -451,7 +451,10 @@ export class KnowledgeStore {
     const newer = current && (publishedAt > current.published_at ||
       publishedAt === current.published_at && revisionOrder > 0);
     midCommit?.();
-    if (activate && (reviewID || (snapshot.repository ? activateRepository : !current || newer))) this.activate(vault.id, id);
+    if (activate && (reviewID || (snapshot.repository ? activateRepository : !current || newer))) {
+      this.activate(vault.id, id);
+      if (packageClassification('unclassified', editionDomains(snapshot)) === 'confidential') this.markConfidential(vault.id);
+    }
     return { state: 'imported', ...manifest(snapshot, inputHash) } as const;
   }
 

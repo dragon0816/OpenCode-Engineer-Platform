@@ -111,6 +111,10 @@ test('a confidential domain requires a second export confirmation and is sticky 
   assert.deepEqual(domains.find(({ id }) => id === domain.id), domain);
   const store = new KnowledgeStore(':memory:');
   try {
+    const classified = { ...snapshot, biEdition: { ...snapshot.biEdition, domains: [domain] } };
+    store.import(classified, Buffer.from(canonical(classified)));
+    assert.equal(store.vaultClassification(snapshot.vault.id)?.label, 'confidential');
+    assert.throws(() => store.exportPortable(snapshot.vault.id, snapshot.publication.revision, {}), /knowledge-export-confidential/);
     const { id, revision } = store.importPortable(bytes, 'classified.oepkb');
     assert.equal(store.vaultClassification(id)?.label, 'confidential');
     assert.equal(store.classifyVault(id, revision, 'public'), 'confidential');

@@ -277,8 +277,12 @@ export function bindSharePlatform(canReviewWorkflow) {
 
   function publishing(view) {
     const selected = publishSource.value;
-    const sources = view.sources.map(({ kind, id, title, revision }) =>
-      optionText(() => resolveText(kindLabel(kind)) + ' · ' + (title ?? id), JSON.stringify({ kind, id, revision })));
+    const counts = new Map();
+    for (const { title } of view.sources) if (title) counts.set(title, (counts.get(title) ?? 0) + 1);
+    const sources = view.sources.map(({ kind, id, title, revision }) => {
+      const label = title ? [title, revision, ...(counts.get(title) > 1 ? [id] : [])].join(' · ') : id;
+      return optionText(() => resolveText(kindLabel(kind)) + ' · ' + label, JSON.stringify({ kind, id, revision }));
+    });
     publishSource.replaceChildren(optionText(message('share.choose-source'), ''), ...sources);
     if (sources.some(({ value }) => value === selected)) publishSource.value = selected;
     publishForm.hidden = !view.ready || !sources.length;

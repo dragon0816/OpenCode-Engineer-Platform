@@ -579,7 +579,7 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
   const datasetBrowser = await chromium(join(root, 'dataset-browser'));
   try {
     await datasetBrowser.command('Page.navigate', { url: app.pairURL() });
-    await datasetBrowser.ready('document.querySelector("#connection")?.textContent === "已連線"');
+    await datasetBrowser.ready('!document.querySelector("#new-agent")?.disabled');
     await datasetBrowser.evaluate('document.querySelector("#open-capabilities").click(); document.querySelector("#capability-share").click()');
     await datasetBrowser.ready('document.querySelector("#share-settings [name=portal]").value.startsWith("https:")');
     await datasetBrowser.evaluate('document.querySelector("#share-open-publish").click()');
@@ -588,7 +588,7 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
       await datasetBrowser.evaluate(`(() => {
         const form = document.querySelector('#share-publish-form');
         const source = document.querySelector('#share-publish-source');
-        source.value = [...source.options].find(option => option.textContent.includes('Synthetic portable knowledge')).value;
+        source.value = [...source.options].find(option => option.value && JSON.parse(option.value).id === ${JSON.stringify(dataset.id)}).value;
         source.dispatchEvent(new Event('change', { bubbles: true }));
         form.elements.namespace.value = 'synthetic';
         form.elements.team.value = 'synthetic-team';
@@ -600,7 +600,11 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
         form.elements.visibility.dispatchEvent(new Event('input', { bubbles: true }));
         form.requestSubmit();
       })()`);
-      await datasetBrowser.ready('document.querySelector("#share-classification-confirm")?.checkVisibility()');
+      try { await datasetBrowser.ready('document.querySelector("#share-classification-confirm")?.checkVisibility()'); }
+      catch (error) {
+        const status = await datasetBrowser.evaluate<string>('document.querySelector("#share-status").textContent');
+        throw new Error('Knowledge submission preview failed: ' + status, { cause: error });
+      }
       assert.equal(await datasetBrowser.evaluate('document.querySelector("#share-publish-info dd:nth-of-type(3)").textContent'),
         locale === 'zh-TW' ? '團隊' : 'Team');
       await datasetBrowser.evaluate('document.querySelector("#share-publish-authorization").click()');

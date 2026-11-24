@@ -63,9 +63,10 @@ test('downloads a confidential .oepkb in both Chromium locales and imports it in
     const browser = await chromium(profile);
     try {
       await browser.command('Page.navigate', { url: server.pairURL() });
-      await browser.ready('document.querySelector("#connection")?.textContent === "已連線"');
+      await browser.ready('document.querySelector("#open-review")?.checkVisibility()');
       await browser.evaluate('document.querySelector("#open-capabilities").click(); document.querySelector("#capability-knowledge").click()');
-      await browser.ready('document.querySelector("#knowledge-export")?.checkVisibility()');
+      await browser.ready('document.querySelector("#knowledge-export")?.checkVisibility() && document.querySelector("#vault").value === ' +
+        JSON.stringify(vault));
       await inLocales(browser, async locale => {
         assert.equal(await browser.evaluate('document.querySelector("#knowledge-export").textContent'),
           locale === 'en' ? 'Export .oepkb' : '匯出 .oepkb');
@@ -85,7 +86,7 @@ test('downloads a confidential .oepkb in both Chromium locales and imports it in
         const recipientAPI = await webAPI(target.pairURL());
         assert.deepEqual(await (await recipientAPI.get('/api/plugins')).json(), []);
         await browser.command('Page.navigate', { url: target.pairURL() });
-        await browser.ready('document.querySelector("#connection")?.textContent === "已連線"');
+        await browser.ready('document.querySelector("#open-review")?.checkVisibility()');
         await browser.evaluate('document.querySelector("#open-capabilities").click(); document.querySelector("#capability-knowledge").click()');
         const { root: node } = await browser.command<{ root: { nodeId: number } }>('DOM.getDocument');
         const { nodeId } = await browser.command<{ nodeId: number }>('DOM.querySelector',
