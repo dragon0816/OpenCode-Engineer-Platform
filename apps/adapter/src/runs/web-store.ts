@@ -11,7 +11,7 @@ import type { GatewayModelCatalog } from '../opencode/gateway.ts';
 import { parseTurnLimits, turnLimitDefaults } from '../opencode/turn-limits.ts';
 import type { TurnLimits } from '../opencode/turn-limits.ts';
 import type { SessionOrigin } from '../opencode/permissions.ts';
-import { capabilitiesVersion, Ledger, modelNotesVersion, telegramChatLedgerVersion, webLedgerVersion, workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
+import { capabilitiesVersion, Ledger, modelNotesVersion, shareInstallationsVersion, telegramChatLedgerVersion, webLedgerVersion, workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
 import { migrateWorkItems, verifyWorkItems, WorkItems } from './work-items.ts';
 import { migrateDelegations, verifyDelegations } from './delegation-schema.ts';
 import { DelegationLedger, migrateBudgetChoice, verifyBudgetChoice } from './delegation-ledger.ts';
@@ -139,6 +139,10 @@ export function verifyCapabilities(db: DatabaseSync) {
   db.prepare('SELECT workspace_id, server_id, enabled FROM workspace_mcp_overrides LIMIT 0');
 }
 
+export function verifyShareInstallations(db: DatabaseSync) {
+  db.prepare('SELECT binding,family,identity,kind,source_sha,local_id,local_sha,active FROM share_installations LIMIT 0');
+}
+
 export class WebStore extends Ledger {
   private readonly telegram: boolean;
   private readonly executionChanges = new Set<() => void>();
@@ -172,6 +176,7 @@ export class WebStore extends Ledger {
         if (!telegram && version < capabilitiesVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/014_capabilities.sql'), 'utf8'));
         if (!telegram && version < workflowRunsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/015_workflow_runs.sql'), 'utf8'));
         if (!telegram && version < workflowFormsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/016_workflow_forms.sql'), 'utf8'));
+        if (!telegram && version < shareInstallationsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/017_share_installations.sql'), 'utf8'));
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
@@ -187,6 +192,7 @@ export class WebStore extends Ledger {
           verifyModelNotes(db);
           verifyCapabilities(db);
           WorkflowStore.verify(db);
+          verifyShareInstallations(db);
         }
       },
     });

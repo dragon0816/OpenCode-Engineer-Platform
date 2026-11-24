@@ -85,6 +85,7 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     await click('#open-capabilities');
     await page.ready(shown('#capability-plugins'));
     assert.equal(await page.evaluate(shown('#capability-workflows')), false);
+    assert.equal(await page.evaluate(shown('#capability-share')), false);
     for (const name of ['skills', 'knowledge', 'mcp']) assert.equal(await page.evaluate(shown('#capability-' + name)), true);
     await click('#open-settings');
     await page.ready(shown('[data-section=about]'));
@@ -99,6 +100,9 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     assert.equal(await page.evaluate(shown('#preview-self-growth')), true);
     await click('#open-capabilities');
     await page.ready(shown('#capability-workflows'));
+    await page.ready(shown('#capability-share'));
+    await click('#capability-share');
+    await page.ready(shown('#share-connection-pane'));
     await click('#open-settings');
     await click('[data-section=model]');
     await click('#open-gateway-setup');
@@ -130,6 +134,7 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     assert.equal(await page.evaluate('document.documentElement.lang'), 'en');
     await click('#open-capabilities');
     assert.equal(await page.evaluate(shown('#capability-workflows')), false);
+    assert.equal(await page.evaluate(shown('#capability-share')), true);
     await click('#open-settings');
     await click('[data-section=model]');
     await page.ready(`document.querySelector('#default-alias').value === ${JSON.stringify(aliases[1])}`);

@@ -1,5 +1,5 @@
 import { unzipSync } from 'fflate';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -22,6 +22,10 @@ const decoder = new TextDecoder('utf-8', { fatal: true });
 type Files = Map<string, Uint8Array>;
 type Skill = { name: string; description: string; instructions: string };
 type StoredSkill = Skill & { source: string; bundled: number };
+export type ShareOrigin = { binding: string; family: string; identity: string; sha256: string };
+export type ShareContent = { kind: 'skill'; name: string; files: Files } | { kind: 'workflow'; bytes: Uint8Array };
+export type ShareReceipt = { family: string; identity: string; kind: ShareContent['kind']; source_sha: string; local_id: string; local_sha: string };
+const shareConflict = () => new HttpError(409, 'share-install-conflict');
 const invalidSkill = () => new HttpError(400, 'skill-package-invalid');
 const readableResource = (name: string) => payloadPath(name) && name !== 'SKILL.md' && /\.(?:md|txt|json|csv|tsv|ya?ml|toml)$/i.test(name);
 
@@ -189,8 +193,74 @@ export class CapabilityLibrary {
 
   remove(name: string) {
     this.transaction(() => {
-      if (!this.db.prepare('DELETE FROM installed_skills WHERE name=?').run(name).changes) throw new HttpError(404, 'skill-or-assistant-missing');
-      this.db.prepare("DELETE FROM agent_capabilities WHERE kind='skill' AND capability_id=?").run(name);
+      this.deleteSkill(name);
+      this.db.prepare("UPDATE share_installations SET active=0 WHERE kind='skill' AND local_id=? AND active=1").run(name);
+    });
+  }
+
+  private deleteSkill(name: string) {
+    if (!this.db.prepare('DELETE FROM installed_skills WHERE name=?').run(name).changes) throw new HttpError(404, 'skill-or-assistant-missing');
+    this.db.prepare("DELETE FROM agent_capabilities WHERE kind='skill' AND capability_id=?").run(name);
+  }
+
+  private localDigest(kind: ShareContent['kind'], id: string) {
+    const row = kind === 'skill'
+      ? this.db.prepare('SELECT description,source,bundled,instructions,files FROM installed_skills WHERE name=?').get(id)
+      : this.db.prepare('SELECT definition FROM imported_workflows WHERE id=?').get(id);
+    return row ? createHash('sha256').update(JSON.stringify(row)).digest('hex') : undefined;
+  }
+
+  shareReceipts(binding: string) {
+    return (this.db.prepare('SELECT family,identity,kind,source_sha,local_id,local_sha FROM share_installations WHERE binding=? AND active=1')
+      .all(binding) as ShareReceipt[]).filter((item) => this.localDigest(item.kind, item.local_id) === item.local_sha);
+  }
+
+  shareSeenDigest(binding: string, identity: string) {
+    return this.db.prepare('SELECT source_sha FROM share_installations WHERE binding=? AND identity=?').get(binding, identity)?.source_sha;
+  }
+
+  private deleteShareLocal(item: ShareReceipt) {
+    if (this.localDigest(item.kind, item.local_id) !== item.local_sha) throw shareConflict();
+    if (item.kind === 'skill') this.deleteSkill(item.local_id);
+    else this.db.prepare('DELETE FROM imported_workflows WHERE id=?').run(item.local_id);
+  }
+
+  installShare(origin: ShareOrigin, content: ShareContent) {
+    const { binding, family, identity, sha256 } = origin;
+    const id = content.kind === 'skill' ? content.name : readWorkflow(content.bytes).id;
+    return this.transaction(() => {
+      const seen = this.shareSeenDigest(binding, identity);
+      if (seen !== undefined && seen !== sha256) throw shareConflict();
+      const current = this.db.prepare('SELECT * FROM share_installations WHERE binding=? AND family=? AND active=1')
+        .get(binding, family) as ShareReceipt | undefined;
+      if (current?.identity === identity) {
+        if (this.localDigest(current.kind, current.local_id) !== current.local_sha) throw shareConflict();
+        return current.local_id;
+      }
+      const previousTarget = current?.kind === content.kind && current.local_id === id;
+      if (!previousTarget && this.localDigest(content.kind, id)) throw shareConflict();
+      if (current) {
+        this.deleteShareLocal(current);
+        this.db.prepare('UPDATE share_installations SET active=0 WHERE binding=? AND family=? AND active=1').run(binding, family);
+      }
+      if (content.kind === 'skill') this.install(content.files, 'Share Platform · ' + identity);
+      else this.importWorkflow(content.bytes);
+      const local = this.localDigest(content.kind, id);
+      if (!local) throw shareConflict();
+      this.db.prepare(`INSERT INTO share_installations VALUES (?,?,?,?,?,?,?,1)
+        ON CONFLICT(binding,identity) DO UPDATE SET local_id=excluded.local_id,local_sha=excluded.local_sha,active=1`)
+        .run(binding, family, identity, content.kind, sha256, id, local);
+      return id;
+    });
+  }
+
+  removeShare(binding: string, identity: string) {
+    return this.transaction(() => {
+      const item = this.db.prepare('SELECT * FROM share_installations WHERE binding=? AND identity=? AND active=1')
+        .get(binding, identity) as ShareReceipt | undefined;
+      if (!item) throw new HttpError(404, 'share-platform-refused');
+      this.deleteShareLocal(item);
+      this.db.prepare('UPDATE share_installations SET active=0 WHERE binding=? AND identity=?').run(binding, identity);
     });
   }
 
@@ -217,6 +287,26 @@ export class CapabilityLibrary {
         const { definition: _manifest, ...preview } = JSON.parse(String(definition)) as ReturnType<typeof readWorkflow>;
         return preview;
       });
+  }
+
+  sharePublicationSources() {
+    const skills = this.db.prepare(`SELECT name AS id,'skill' AS kind FROM installed_skills
+      WHERE bundled=0 AND json_array_length(files)=1 AND source NOT LIKE 'Share Platform · %' ORDER BY name`).all();
+    const workflows = this.db.prepare(`SELECT id,'workflow' AS kind FROM imported_workflows w WHERE NOT EXISTS (
+      SELECT 1 FROM share_installations s WHERE s.kind='workflow' AND s.local_id=w.id) ORDER BY id`).all();
+    return [...skills, ...workflows];
+  }
+
+  sharePublicationSource(kind: 'skill' | 'workflow', id: string) {
+    if (kind === 'skill') {
+      const skill = this.db.prepare(`SELECT name, description, instructions FROM installed_skills
+        WHERE name=? AND bundled=0 AND json_array_length(files)=1 AND source NOT LIKE 'Share Platform · %'`).get(id) as Skill | undefined;
+      if (!skill) return;
+      return { kind, ...skill, instructions: skill.instructions.replace(/^---\n[\s\S]*?\n---\n/, '').trim() } as const;
+    }
+    const flow = this.db.prepare(`SELECT definition FROM imported_workflows w WHERE id=? AND NOT EXISTS (
+      SELECT 1 FROM share_installations s WHERE s.kind='workflow' AND s.local_id=w.id)`).get(id);
+    if (flow) return { kind, manifest: (JSON.parse(String(flow.definition)) as ReturnType<typeof readWorkflow>).definition } as const;
   }
 
   importWorkflow(bytes: Uint8Array) {

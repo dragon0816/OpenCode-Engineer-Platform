@@ -1,6 +1,7 @@
 import { errorText, request } from './api.js';
 import { getLocale, message, setText, t } from './i18n.js';
 import { renderWorkflowFields } from './workflow-form.js';
+import { bindSharePlatform } from './share-platform.js';
 
 const find = (id) => document.getElementById(id);
 const endpoint = '/api/capabilities/';
@@ -35,6 +36,7 @@ function upload(button, input, send) {
 }
 
 export function bindCapabilityTabs(view, loadMcp, openPanel) {
+  const openShare = bindSharePlatform();
   const tabs = [...find('capability-tabs').querySelectorAll('[role="tab"]')];
   const assistant = find('skill-assistant');
   const skillList = find('skills-list');
@@ -505,6 +507,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
       find(item.getAttribute('aria-controls')).hidden = !active;
     }
     if (connected && selected === 'mcp') void loadMcp();
+    if (connected && selected === 'share') void openShare();
     if (connected) void refresh(selected);
     if (focus) tab.focus();
   }
@@ -545,9 +548,10 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
     open: (section = 'plugins') => select(find('capability-' + section)),
     openWorkflow: manageWorkflow,
     plugins: () => select(tabs[0]),
-    showWorkflows(enabled) {
-      find('capability-workflows').hidden = !enabled;
-      if (!enabled && selected === 'workflows') select(tabs[0]);
+    showPreviews(enabled) {
+      find('capability-workflows').hidden = !enabled.includes('workflows');
+      find('capability-share').hidden = !enabled.includes('sharePlatform');
+      if (find('capability-' + selected).hidden) select(tabs[0]);
     },
     connect() {
       connected = true;

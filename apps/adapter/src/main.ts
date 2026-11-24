@@ -60,6 +60,7 @@ import { agentManagement } from './http/agents.ts';
 import { capabilityManagement } from './http/capabilities.ts';
 import { WorkflowService } from './runs/workflow-service.ts';
 import { WorkflowAuthoring } from './runs/workflow-authoring.ts';
+import { sharePlatformManagement } from './http/share-platform.ts';
 import { DocumentExtraction } from './bi/document-extraction.ts';
 import { receiveBiDocument } from './http/bi-documents.ts';
 import { servePlugins } from './plugins/http.ts';
@@ -78,6 +79,7 @@ const assets = new Map([
   ['/plugins.js', ['src/plugins.js', 'text/javascript; charset=utf-8']],
   ['/capabilities.js', ['src/capabilities.js', 'text/javascript; charset=utf-8']],
   ['/workflow-form.js', ['src/workflow-form.js', 'text/javascript; charset=utf-8']],
+  ['/share-platform.js', ['src/share-platform.js', 'text/javascript; charset=utf-8']],
   ['/agents.js', ['src/agents.js', 'text/javascript; charset=utf-8']],
   ['/channels.js', ['src/channels.js', 'text/javascript; charset=utf-8']],
   ['/telegram-setup.js', ['src/telegram-setup.js', 'text/javascript; charset=utf-8']],
@@ -164,7 +166,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const setup = !runtime.credentialsConfigured && pluginOptions?.gatewayCredentials
     ? gatewaySetup(store, pluginOptions.gatewayCredentials, pluginOptions.fetchGateway) : undefined;
   let setupSaved = false;
-  const enabledPreviews = () => store.previewSettings(pluginOptions?.colleaguePreview ? [] : ['externalAgents', 'workflows']);
+  const enabledPreviews = () => store.previewSettings(pluginOptions?.colleaguePreview ? [] : ['externalAgents', 'workflows', 'sharePlatform']);
   const agentModels = <T extends { externalModels: unknown[] }>(detail: T) =>
     enabledPreviews().includes('externalAgents') ? detail : { ...detail, externalModels: [] };
   const mcpOAuth = runtime.mcpOAuth ?? new McpOAuth(root, openBrowser, mcpCredentials);
@@ -220,6 +222,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const management = agentManagement(root, store, runtime, telegram, external);
   const loginExchanges = new Map<string, { owner: string; relay: LoginExchange }>();
   const capabilities = capabilityManagement(store, runtime.knowledge, referencePicker ?? pickLocalReference, workflows, workflowAuthoring, () => runtime.alias);
+  const sharePlatform = sharePlatformManagement(root, store, knowledgeStore);
   const sessionOwner = (session: Parameters<typeof publicSession>[0], agentID: string, workspaceID: string) => {
     const owner = store.sessionOwner(session);
     return owner?.origin === 'web' && owner.agentID === agentID && owner.workspaceID === workspaceID;
@@ -291,7 +294,15 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       await servePlugins(plugins, pluginRuntime, path, request, response, csrf, () => body(request, 256 * 1024));
       return;
     }
+    const sharePath = '/api/capabilities/share';
+    if (path === sharePath || path.startsWith(sharePath + '/')) {
+      if (!enabledPreviews().includes('sharePlatform')) throw new HttpError(404, 'route-not-found');
+      send(response, 200, await sharePlatform(path.slice(sharePath.length), method, () => body(request, 8192)));
+      return;
+    }
     if (path.startsWith('/api/capabilities/')) {
+      if ((path === '/api/capabilities/workflows' || path.startsWith('/api/capabilities/workflows/')) &&
+          !enabledPreviews().includes('workflows')) throw new HttpError(404, 'route-not-found');
       const workflowFile = /^\/api\/capabilities\/workflows\/files\/([a-f\d-]+)\/([a-z\d._-]+)$/.exec(path);
       if (method === 'GET' && workflowFile) {
         const bytes = workflows.download(workflowFile[1], workflowFile[2]);

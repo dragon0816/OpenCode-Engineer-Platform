@@ -14,13 +14,14 @@ import { legacyChannelRows, legacyTelegramTables, migratedChannelTables, telegra
 import { openBiReviewStore, verifyBiSourceOwners, verifyBiSourceReceipts } from '../../apps/adapter/src/bi/source-ownership.ts';
 import { biOwnershipTables, legacyBiOwnership, openBiChannelStore, verifyBiOwnership } from '../../packages/knowledge/src/bi/ownership.ts';
 import { dataMigrations } from './data-migrations.ts';
-import { capabilitiesVersion, modelNotesVersion, workflowFormsVersion, workflowRunsVersion } from '../../apps/adapter/src/runs/ledger.ts';
-import { verifyCapabilities, verifyModelNotes } from '../../apps/adapter/src/runs/web-store.ts';
+import { capabilitiesVersion, modelNotesVersion, shareInstallationsVersion, workflowFormsVersion, workflowRunsVersion } from '../../apps/adapter/src/runs/ledger.ts';
+import { verifyCapabilities, verifyModelNotes, verifyShareInstallations } from '../../apps/adapter/src/runs/web-store.ts';
 import { WorkflowStore } from '../../apps/adapter/src/runs/workflow-store.ts';
 import { importedKnowledgeVersion, verifyPublishedImports } from '../../packages/knowledge/src/store.ts';
 import { pluginRegistryVersion, verifyPluginRegistry } from '../../apps/adapter/src/plugins/schema.ts';
 import { diagnosticPath, isOepDatabase } from './snapshot-paths.mjs';
 import { mcpOAuthFolder } from '../../apps/adapter/src/opencode/mcp-oauth-storage.ts';
+import { sharePlatformFolder } from '../../apps/adapter/src/share-platform/storage.ts';
 import { mcpOAuthCredentialName } from '../../apps/adapter/src/runs/custom-mcp-credentials.ts';
 
 const [mode, root, destination] = process.argv.slice(2);
@@ -102,7 +103,8 @@ function useDatabase(path, operation) {
 function excluded(name) {
   const parts = name.split('/');
   return parts[0] === 'maintenance.log' || parts[0] === 'backup.manifest.json' ||
-    (parts[0] === 'web' && (parts[1] === mcpOAuthFolder || /^launch-/.test(parts[1]) || /^open-.*\.request$/.test(parts[1]))) ||
+    (parts[0] === 'web' && (parts[1] === mcpOAuthFolder || parts[1] === sharePlatformFolder ||
+      /^launch-/.test(parts[1]) || /^open-.*\.request$/.test(parts[1]))) ||
     basename(name).toLowerCase() === 'auth.json';
 }
 
@@ -207,6 +209,7 @@ const webV13Empty = new Set(['web_model_notes']);
 const webV14Empty = new Set(['installed_skills', 'capability_defaults', 'imported_workflows', 'workspace_mcp_overrides']);
 const webV15Empty = new Set(['workflow_runs', 'workflow_approvals']);
 const webV16Empty = new Set(['workflow_settings', 'workflow_inputs', 'workflow_channel_forms']);
+const webV17Empty = new Set(['share_installations']);
 const knowledgeV2Empty = new Set(['vault_classifications']);
 const knowledgeV4Empty = new Set(['published_imports']);
 const emptyTables = new Set();
@@ -283,7 +286,7 @@ async function verifyNewCentralStore(name, next, before) {
     verifySeedRows(name, db, next.counts, 'channel_accounts', legacyChannelAccounts());
     const empty = new Set(['runs', 'run_events', ...webAdditions, ...webV3Empty, ...webV5Empty, ...webV6Empty,
       ...webV7Empty, ...webV8Empty, ...webV9Empty, ...webV10Empty, ...webV12Empty, ...webV13Empty, ...webV14Empty, ...webV15Empty,
-      ...webV16Empty]);
+      ...webV16Empty, ...webV17Empty]);
     verifyEmptyAdditions(name, next.counts, empty);
     if (Object.keys(next.counts).some((table) => table !== 'channel_accounts' && !empty.has(table) && !Object.hasOwn(seeds, table))) {
       throw new SnapshotError(name, '升級比對失敗。新建的中央工作台資料庫包含未知資料表。');
@@ -299,6 +302,7 @@ async function verifyNewCentralStore(name, next, before) {
     verifyModelNotes(db);
     verifyCapabilities(db);
     WorkflowStore.verify(db);
+    verifyShareInstallations(db);
   }));
 }
 
@@ -352,6 +356,7 @@ async function reconcileUpgrade() {
     const addCapabilities = file === 'web.sqlite' && prior.userVersion < capabilitiesVersion && next.userVersion >= capabilitiesVersion;
     const addWorkflows = file === 'web.sqlite' && prior.userVersion < workflowRunsVersion && next.userVersion >= workflowRunsVersion;
     const addForms = file === 'web.sqlite' && prior.userVersion < workflowFormsVersion && next.userVersion >= workflowFormsVersion;
+    const addShareInstallations = file === 'web.sqlite' && prior.userVersion < shareInstallationsVersion && next.userVersion >= shareInstallationsVersion;
     const seedKnowledge = knowledge && [0, 1].includes(prior.userVersion) && next.userVersion >= 2;
     const seedBi = knowledge && [0, 1, 2].includes(prior.userVersion) && next.userVersion >= 3;
     const addPublishedImports = knowledge && prior.userVersion < importedKnowledgeVersion && next.userVersion >= importedKnowledgeVersion;
@@ -380,6 +385,7 @@ async function reconcileUpgrade() {
         if (addCapabilities) verifyEmptyAdditions(name, next.counts, webV14Empty);
         if (addWorkflows) verifyEmptyAdditions(name, next.counts, webV15Empty);
         if (addForms) verifyEmptyAdditions(name, next.counts, webV16Empty);
+        if (addShareInstallations) verifyEmptyAdditions(name, next.counts, webV17Empty);
         if (addPublishedImports) verifyEmptyAdditions(name, next.counts, knowledgeV4Empty);
         for (const [table, count] of Object.entries(next.counts)) {
           if (Object.hasOwn(prior.counts, table) || Object.hasOwn(seeded, table) ||
@@ -392,7 +398,8 @@ async function reconcileUpgrade() {
               !(addModelSources && webV9Empty.has(table)) && !(addReferences && webV10Empty.has(table)) &&
               !(addPlugins && webV12Empty.has(table)) && !(addModelNotes && webV13Empty.has(table)) &&
               !(addCapabilities && webV14Empty.has(table)) && !(addWorkflows && webV15Empty.has(table)) &&
-              !(addForms && webV16Empty.has(table)) && !(addPublishedImports && knowledgeV4Empty.has(table))) {
+              !(addForms && webV16Empty.has(table)) && !(addShareInstallations && webV17Empty.has(table)) &&
+              !(addPublishedImports && knowledgeV4Empty.has(table))) {
             throw new SnapshotError(name, '升級比對失敗。新增的資料表含有資料或未列入允許清單。');
           }
         }
@@ -421,6 +428,7 @@ async function reconcileUpgrade() {
           verifyModelNotes(newDb);
           verifyCapabilities(newDb);
           WorkflowStore.verify(newDb);
+          verifyShareInstallations(newDb);
         }
         if (knowledge && next.userVersion >= 3) verifyBiOwnership(newDb);
         if (knowledge && next.userVersion >= importedKnowledgeVersion) verifyPublishedImports(newDb);
