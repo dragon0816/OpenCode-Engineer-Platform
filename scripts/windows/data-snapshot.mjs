@@ -285,7 +285,7 @@ async function verifyNewCentralStore(name, next, before) {
     verifySeedRows(name, db, next.counts, 'channel_accounts', legacyChannelAccounts());
     const empty = new Set(['runs', 'run_events', ...webAdditions, ...webV3Empty, ...webV5Empty, ...webV6Empty,
       ...webV7Empty, ...webV8Empty, ...webV9Empty, ...webV10Empty, ...webV12Empty, ...webV13Empty, ...webV14Empty, ...webV15Empty,
-      ...webV16Empty]);
+      ...webV16Empty, ...webV17Empty]);
     verifyEmptyAdditions(name, next.counts, empty);
     if (Object.keys(next.counts).some((table) => table !== 'channel_accounts' && !empty.has(table) && !Object.hasOwn(seeds, table))) {
       throw new SnapshotError(name, '升級比對失敗。新建的中央工作台資料庫包含未知資料表。');

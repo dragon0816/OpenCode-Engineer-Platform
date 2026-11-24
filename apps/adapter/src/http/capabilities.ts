@@ -16,6 +16,7 @@ import { pythonWorkflow } from '../runs/workflow-python.ts';
 import { codingWorkflow } from '../runs/workflow-coding.ts';
 import { cardWorkflows } from '../runs/business-card-workflows.ts';
 import { workflowUploadLimit } from '../runs/workflow-uploads.ts';
+import { nccWorkflow } from '../runs/ncc-workflow.ts';
 import { header } from './auth.ts';
 import { HttpError } from './errors.ts';
 import type { WebMessageCode } from './messages.ts';
@@ -106,7 +107,7 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
       }
       else if (action === 'import-aep-engineering') {
         await body();
-        library.importWorkflows([pythonWorkflow, codingWorkflow]);
+        library.importWorkflows([pythonWorkflow, codingWorkflow, nccWorkflow]);
       }
       else if (!get) {
         if (action === 'from-sop') {
@@ -122,6 +123,7 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
         const input = await body();
         const { id, run, preview, assistant = 'main', enabled, parameters = {}, budget } = input;
         if (action === 'workspace') return workflows.chooseSource(input.kind ?? 'folder', input.locale, signal);
+        if (action === 'choices') return workflows.formChoices(id, parameters);
         if (action === 'status') return workflows.run(run);
         if (action === 'cancel') return workflows.cancel(run);
         if (action === 'resume') {

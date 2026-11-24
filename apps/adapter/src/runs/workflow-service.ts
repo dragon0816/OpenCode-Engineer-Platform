@@ -15,26 +15,29 @@ import { bindWorkflowParameters, boundedWorkflowValue, checkpointForm, checkWork
 import type { WorkflowLog, WorkflowRun } from './workflow-store.ts';
 import { runWorkflowPython, workflowPythonFiles } from './workflow-python.ts';
 import { stageCodingChange, type CodingRequest } from './workflow-coding.ts';
-import { LocalReferences } from './local-references.ts';
+import { LocalReferences, type ReferenceSelectionFilter } from './local-references.ts';
 import type { ReferencePicker } from './reference-picker.ts';
 import type { LocalReference } from './reference-ledger.ts';
 import { uuid } from './attachments.ts';
-import type { WorkflowContinuation } from './workflow-checkpoint.ts';
+import type { WorkflowContinuation, WorkflowSource } from './workflow-checkpoint.ts';
 import { objectRecord } from '../opencode/tool-transport.ts';
 import { cardFields, cardInputError } from './business-card-store.ts';
 import { cardOperations, cardTargets, cardWrites } from './business-card-workflows.ts';
 import { businessCardChart } from './business-card-chart.ts';
 import { harvestCardSignatures, readCardPhoto, readContact, type SelectedFile } from './business-card-read.ts';
 import { WorkflowUploads, workflowUploadLimit } from './workflow-uploads.ts';
+import { fileDigest, nccFileLimit, nccInput, nccPhotos, nccPrepare, nccRender, runNccWorker, stationOptions } from './ncc-workflow.ts';
+import { writeWorkspaceFile } from './workspace-write.ts';
 
 type Args = Record<string, unknown>;
 type Context = { assistant: string; model: string; signal?: AbortSignal; current?: () => boolean;
   beforeModel?: () => void; beforeStep?: () => void; read?: (args: Args, signal: AbortSignal) => Promise<unknown> | unknown;
   write?: (name: string, content: string) => ReturnType<ControlledFiles['write']>;
-  workspace?: (id: string) => ReadonlyMap<string, Uint8Array>; gateway?: boolean; channel?: string; inTurn?: boolean };
+  workspace?: (id: string) => ReadonlyMap<string, Uint8Array>; gateway?: boolean; channel?: string; inTurn?: boolean;
+  sources?: WorkflowSource[] };
 const standard = { timeoutMs: 90_000, steps: 32, models: 3, bytes: workflowValueLimit };
 const limitKeys = Object.keys(standard) as (keyof typeof standard)[];
-const workflowFileLimit = 2 * 1024 * 1024;
+const workflowFileLimit = nccFileLimit;
 const unavailable = () => new HttpError(404, 'workflow-unavailable');
 
 function budgets(input: unknown) {
@@ -65,6 +68,7 @@ export class WorkflowService {
   private readonly runtime: Pick<Runtime, 'redact' | 'knowledge'>;
   private readonly references?: LocalReferences;
   private readonly folders = new Map<string, LocalReference>();
+  private readonly outputFolders = new Map<string, LocalReference>();
   private readonly cards;
   readonly uploads = new WorkflowUploads();
   private closed = false;
@@ -81,11 +85,12 @@ export class WorkflowService {
   }
 
   async chooseSource(kind: unknown, locale: unknown, signal: AbortSignal) {
-    if (!this.references || locale !== 'en' && locale !== 'zh-TW' || kind !== 'file' && kind !== 'folder') throw unavailable();
-    const source = await this.references.workflowSource(kind, locale, signal);
+    if (!this.references || locale !== 'en' && locale !== 'zh-TW' || !['file', 'folder', 'output-folder'].includes(String(kind))) throw unavailable();
+    const source = await this.references.workflowSource(kind === 'file' ? 'file' : 'folder', locale, signal);
     if (!source) return null;
-    if (this.folders.size >= 16) this.folders.delete(this.folders.keys().next().value!);
-    this.folders.set(source.id, source);
+    const sources = kind === 'output-folder' ? this.outputFolders : this.folders;
+    if (sources.size >= 16) sources.delete(sources.keys().next().value!);
+    sources.set(source.id, source);
     return { id: source.id, name: source.name };
   }
 
@@ -105,10 +110,15 @@ export class WorkflowService {
     return readFileResult(file.name, data, result.files[0].identity.sha256, file.mime.startsWith('text/') || file.mime === 'application/json');
   }
 
-  private selectedFiles(id: unknown, directory: boolean, maxBytes: number, maxFileBytes: number, maxFiles: number): SelectedFile[] {
-    const grant = typeof id === 'string' ? this.folders.get(id) : undefined;
-    if (!this.references || !grant || grant.directory !== directory || Date.now() - grant.createdAt > 15 * 60_000) throw unavailable();
-    const selection = this.references.externalSelection(grant, maxBytes, maxFileBytes, maxFiles);
+  private granted(id: unknown, write = false) {
+    const grant = typeof id === 'string' ? (write ? this.outputFolders : this.folders).get(id) : undefined;
+    if (grant && Date.now() - grant.createdAt <= 15 * 60_000) return grant;
+  }
+
+  private selectedFiles(grant: LocalReference | undefined, directory: boolean, maxBytes: number, maxFileBytes: number,
+    maxFiles: number, filter?: ReferenceSelectionFilter): SelectedFile[] {
+    if (!this.references || !grant || grant.directory !== directory) throw unavailable();
+    const selection = this.references.externalSelection(grant, maxBytes, maxFileBytes, maxFiles, filter);
     if (!('files' in selection)) throw unavailable();
     return selection.files.map(file => ({ name: directory ? file.path : grant.name, bytes: Buffer.from(file.data, 'base64') }));
   }
@@ -119,19 +129,95 @@ export class WorkflowService {
       if (value === undefined) continue;
       for (const id of Array.isArray(value) ? value : [value]) {
         const file = this.uploads.get(id, channel);
-        if (field.accept.length && !field.accept.includes(extname(file.name).toLowerCase())) throw cardInputError();
+        if (field.accept?.length && !field.accept.includes(extname(file.name).toLowerCase())) throw cardInputError();
       }
     }
   }
 
-  private resolvedFields(fields: Parameter[], _values: Args = {}) {
+  private resolvedFields(fields: Parameter[], values: Args = {}) {
+    let stations: ReturnType<typeof stationOptions> | undefined;
     return fields.map(field => {
+      if (field.choicesSource === 'fn:ncc-plan.stations') {
+        if (!values.catalogue_file) return field;
+        const source = this.granted(values.catalogue_file);
+        if (!source) return field;
+        const files = this.selectedFiles(source, false, 512 * 1024, 512 * 1024, 1);
+        if (files.length !== 1) throw nccInput();
+        stations ??= stationOptions(files[0]);
+        return { ...field, choices: stations };
+      }
       if (field.choicesSource !== 'fn:business-cards.people') return field;
       const choices = this.cards.people({}, 100).map(person => ({
         value: person.id, label: [person.name || person.romanised_name || person.email, person.company].filter(Boolean).join(' · '),
       }));
       return { ...field, choices };
     });
+  }
+
+  formChoices(id: unknown, values: unknown) {
+    const input = objectRecord(values);
+    if (!input || !boundedWorkflowValue(input, 24_000)) throw new HttpError(422, 'workflow-parameters-invalid');
+    const fields = this.resolvedFields(workflowFields(this.get(id)), input);
+    return Object.fromEntries(fields.filter(field => field.choicesSource).map(field => [field.name, field.choices]));
+  }
+
+  private requiredNccSource(context: Context, id: unknown, directory: boolean, write = false) {
+    const source = context.sources?.find(item => item.grant.id === id && item.write === write)?.grant;
+    if (!source || source.directory !== directory) throw nccInput();
+    return source;
+  }
+
+  private readNccFile(context: Context, id: unknown, ext: string, limit: number) {
+    const source = this.requiredNccSource(context, id, false);
+    const file = this.selectedFiles(source, false, limit, limit, 1)[0];
+    if (!file || extname(file.name).toLowerCase() !== ext) throw nccInput();
+    return file;
+  }
+
+  private nccImages(context: Context, id: unknown, station: string) {
+    if (id === undefined) return new Map<string, SelectedFile>();
+    const source = this.requiredNccSource(context, id, true);
+    return nccPhotos(station, this.selectedFiles(source, true, nccFileLimit, 3 * 1024 * 1024, 80,
+      { suffixes: ['.png', '.jpg', '.jpeg'], station }));
+  }
+
+  private async prepareNcc(request: Args, context: Context, signal: AbortSignal, current: () => void) {
+    const { catalogue_file, template_file, photo_dir, output_dir, station, dry_run } = request;
+    const catalogue = this.readNccFile(context, catalogue_file, '.json', 512 * 1024);
+    const template = this.readNccFile(context, template_file, '.docx', nccFileLimit);
+    this.requiredNccSource(context, output_dir, true, true);
+    if (typeof station !== 'string' || !stationOptions(catalogue).some(item => item.value === station)) throw nccInput();
+    const photos = this.nccImages(context, photo_dir, station);
+    const { proof } = await runNccWorker(this.workerRoot, 'prepare', { request, photos: [...photos.keys()] },
+      new Map([['catalogue.json', catalogue.bytes]]), signal, current);
+    if (!objectRecord(proof.summary) || !objectRecord(proof.document) || !Array.isArray(proof.photos)) throw nccInput();
+    const images = proof.photos.map(name => {
+      const image = typeof name === 'string' ? photos.get(name) : undefined;
+      if (!image) throw nccInput();
+      return { name, hash: fileDigest(image) };
+    });
+    return { summary: proof.summary, document: proof.document, will_render: dry_run !== true, station,
+      template_file, templateHash: fileDigest(template), photo_dir, output_dir, images };
+  }
+
+  private async renderNcc(plan: Args, context: Context, signal: AbortSignal, current: () => void) {
+    const template = this.readNccFile(context, plan.template_file, '.docx', nccFileLimit);
+    const destination = this.requiredNccSource(context, plan.output_dir, true, true);
+    if (plan.templateHash !== fileDigest(template) || typeof plan.station !== 'string' || !objectRecord(plan.document) ||
+        !Array.isArray(plan.images) || plan.images.length > 41) throw nccInput();
+    const photos = this.nccImages(context, plan.photo_dir, plan.station);
+    const workspace = new Map<string, Uint8Array>([['template.docx', template.bytes]]);
+    const selections = plan.images.map((ref, index) => {
+      const item = objectRecord(ref);
+      const image = typeof item?.name === 'string' ? photos.get(item.name) : undefined;
+      if (!image || item?.hash !== fileDigest(image)) throw nccInput();
+      const file = 'photo-' + index + extname(image.name).toLowerCase();
+      workspace.set(file, image.bytes);
+      return { name: item.name, file };
+    });
+    const { proof, data } = await runNccWorker(this.workerRoot, 'render', { document: plan.document, photos: selections },
+      workspace, signal, current);
+    return { destination, data, warnings: proof.warnings };
   }
 
   private async stageCard(target: string, input: Args, runKey: string, mode: WorkflowRun['mode'], context: Context, signal: AbortSignal) {
@@ -151,6 +237,7 @@ export class WorkflowService {
       case cardTargets.store: {
         const harvest = typeof input.harvest === 'string' ? this.store.run(input.harvest) : undefined;
         if (harvest?.workflow_id !== cardTargets.harvest || harvest.status !== 'succeeded' || harvest.assistant !== context.assistant ||
+            !harvest.finished_at || Date.now() - harvest.finished_at > 60 * 60_000 ||
             !Array.isArray(input.selection) || !input.selection.length) throw cardInputError();
         const items = objectRecord(harvest.outputs)?.candidates;
         if (!Array.isArray(items)) throw cardInputError();
@@ -250,6 +337,17 @@ export class WorkflowService {
     this.bindUploads(fields, bound, context.channel);
     if (checked.plan.length > limits.steps) throw new HttpError(422, 'workflow-budget-exceeded');
     if (origin !== 'owner' && checked.plan.some(step => step.target === targets.checkpoint)) throw new HttpError(422, 'workflow-checkpoint-channel');
+    if (checked.plan.some(step => step.target === nccPrepare || step.target === nccRender)) {
+      if (origin !== 'owner' || context.channel) throw nccInput();
+      const sources = fields.flatMap(field => {
+        if (!['file', 'folder'].includes(field.kind) || !Object.hasOwn(bound, field.name)) return [];
+        const write = field.access === 'output';
+        const grant = this.granted(bound[field.name], write);
+        if (!grant || grant.directory !== (field.kind === 'folder')) throw nccInput();
+        return [{ grant, write }];
+      });
+      context = { ...context, sources };
+    }
     const id = randomUUID();
     context.signal?.throwIfAborted();
     this.store.start(id, workflow, mode, context.assistant, origin);
@@ -278,7 +376,7 @@ export class WorkflowService {
     if (!this.store.claim(run.id, waiting.prompt.id)) throw new HttpError(409, 'workflow-checkpoint-stale');
     this.store.append(run.id, { step: waiting.prompt.step, target: targets.checkpoint, state: 'succeeded' });
     return this.launch(run.id, checked, waiting.arguments, run.mode, waiting.limits,
-      { assistant: run.assistant, model: waiting.model, gateway: waiting.gateway, channel, signal,
+      { assistant: run.assistant, model: waiting.model, gateway: waiting.gateway, channel, signal, sources: waiting.sources,
         current: () => current(run.assistant, waiting.gateway) },
       waiting.manifest, waiting);
   }
@@ -437,8 +535,12 @@ export class WorkflowService {
             }
             case targets.checkpoint: {
               const form = checkpointForm(inputs);
-              pending = { id: randomUUID(), step: index + 1, title: form.prompt, fields: this.resolvedFields(form.fields, values),
-                ...(typeof inputs.proposal === 'string' && { proposal: inputs.proposal }) };
+              const summary = objectRecord(inputs.summary);
+              const title = typeof inputs.proposal === 'string' && mode === 'preview'
+                ? '確認試跑中的名片提案 / Continue previewing this card proposal' : form.prompt;
+              pending = { id: randomUUID(), step: index + 1, title, fields: this.resolvedFields(form.fields, values),
+                ...(typeof inputs.proposal === 'string' && { proposal: inputs.proposal }),
+                ...(summary && { summary: JSON.parse(this.runtime.redact(JSON.stringify(summary))) }) };
               running = undefined;
               return 'awaiting-input';
             }
@@ -473,7 +575,8 @@ export class WorkflowService {
               const request = inputs.request as Args;
               const selected: SelectedFile[] = Array.isArray(request.messages) ? request.messages.map(id => this.uploads.get(id, context.channel)) : [];
               if (request.folder != null && !context.channel && !context.inTurn) selected.push(
-                ...this.selectedFiles(request.folder, true, workflowUploadLimit, 1024 * 1024, 40));
+                ...this.selectedFiles(this.granted(request.folder), true, workflowUploadLimit, 1024 * 1024, 40,
+                  { suffixes: ['.eml', '.msg'] }));
               result = await harvestCardSignatures(this.workerRoot, selected, request.domain, signal, assertCurrent);
               break;
             }
@@ -487,6 +590,25 @@ export class WorkflowService {
                 exported.push(ownFiles().writeBytes(name, data));
               }
               result = { contacts: people.length, formats: [...chart.keys()] };
+              break;
+            }
+            case nccPrepare:
+              result = await this.prepareNcc(inputs.request as Args, context, signal, assertCurrent);
+              break;
+            case nccRender: {
+              result = { written: false };
+              if (inputs.consent !== true) break;
+              const rendered = await this.renderNcc(inputs.plan as Args, context, signal, assertCurrent);
+              const name = 'ncc-plan-' + id + '.docx';
+              if (mode === 'preview') state = 'planned';
+              else {
+                assertCurrent();
+                const artifact = ownFiles().writeBytes(name, rendered.data);
+                writeWorkspaceFile({ root: rendered.destination.path, inode: rendered.destination.identity.key[1] },
+                  name, rendered.data, nccFileLimit, 'external-copy');
+                exported.push(artifact);
+              }
+              result = { written: mode === 'run', name, warnings: rendered.warnings };
               break;
             }
             default:
@@ -507,7 +629,8 @@ export class WorkflowService {
         if (objectRecord(proof)?.next !== pending.step - 1) throw new Error('Incomplete checkpoint handshake');
         const timeoutMs = Math.max(1, Math.floor(limits.timeoutMs - (performance.now() - started)));
         this.store.pause(id, { version: 1, prompt: pending, manifest, arguments: values, results: [...results],
-          limits: { ...limits, timeoutMs }, models, bytes, model: context.model, gateway: context.gateway, channel: context.channel });
+          limits: { ...limits, timeoutMs }, models, bytes, model: context.model, gateway: context.gateway, channel: context.channel,
+          sources: context.sources });
         return this.run(id);
       }
       if (next !== checked.plan.length) throw new Error('Incomplete workflow worker job');
@@ -530,7 +653,7 @@ export class WorkflowService {
     } catch (error) {
       if (running) this.store.append(id, { ...running, state: 'failed' });
       if (error instanceof PluginError && error.code === 'isolation-unavailable') failure = 'workflow-isolation-unavailable';
-      if (error instanceof HttpError && ['business-card-input', 'business-card-stale', 'workflow-upload-invalid'].includes(error.detail.code)) {
+      if (error instanceof HttpError && ['business-card-input', 'business-card-stale', 'workflow-upload-invalid', 'ncc-plan-input'].includes(error.detail.code)) {
         failure = error.detail.code;
       }
       const status = timeout.aborted ? 'timed-out' : signal.aborted ? 'cancelled' : 'failed';

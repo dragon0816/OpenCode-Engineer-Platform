@@ -233,6 +233,10 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
         })));
       } catch (error) { if (!signal.aborted) setText(status, errorText(error)); }
     };
+    const resolveChoices = async (parameters) => {
+      try { return await send('choices', { parameters }); }
+      catch (error) { if (!signal.aborted) setText(status, errorText(error)); }
+    };
     const saveSettings = action(message('capabilities.workflow-save-settings'), () => void work(async () => {
       const values = readSettings();
       await send('settings', { values });
@@ -292,7 +296,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
       const fields = state.fields ?? [];
       const runtimeFields = fields.filter(field => field.scope === 'runtime' && field.channels.includes('web'));
       const staticFields = fields.filter(field => field.scope === 'static');
-      readParameters = renderWorkflowFields(input, runtimeFields, readParameters(), chooseWorkspace, uploadFiles);
+      readParameters = renderWorkflowFields(input, runtimeFields, readParameters(), chooseWorkspace, uploadFiles, resolveChoices);
       input.prepend(element('legend', message('capabilities.workflow-input')));
       input.hidden = runtimeFields.length === 0;
       readSettings = renderWorkflowFields(settings, staticFields, state.settings, chooseWorkspace, uploadFiles);
@@ -347,7 +351,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
           activeRun = job;
           checkpoint.hidden = job.status !== 'awaiting-input';
           if (job.checkpoint) {
-            const { fields, title, proposal, id: prompt } = job.checkpoint;
+            const { fields, title, proposal, summary, id: prompt } = job.checkpoint;
             const readAnswer = renderWorkflowFields(checkpoint, fields, {}, chooseWorkspace, uploadFiles);
             const headline = element('legend', title);
             headline.setAttribute('data-ui-content', '');
@@ -359,6 +363,12 @@ export function bindCapabilityTabs(view, loadMcp, openPanel) {
             }));
             resume.dataset.workflowAction = 'resume';
             checkpoint.prepend(headline);
+            if (summary) {
+              const details = element('pre', JSON.stringify(summary, null, 2));
+              details.dataset.uiContent = '';
+              details.dataset.workflowSummary = '';
+              checkpoint.append(details);
+            }
             if (proposal && job.mode === 'run') {
               const openReview = action(message('capabilities.workflow-open-review'), () => document.getElementById('open-review').click());
               checkpoint.append(openReview);

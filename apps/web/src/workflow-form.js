@@ -28,11 +28,12 @@ export function renderWorkflowFields(container, fields, values, chooseFolder, up
     if (chooseFolder && (field.kind === 'file' || field.kind === 'folder' || ['workspace', 'repository'].includes(field.name))) {
       const button = document.createElement('button');
       button.type = 'button';
-      setText(button, field.kind === 'file' ? message('capabilities.workflow-select-file') : message('capabilities.workflow-select-workspace'));
+      setText(button, field.access === 'output' ? message('capabilities.workflow-select-output') :
+        field.kind === 'file' ? message('capabilities.workflow-select-file') : message('capabilities.workflow-select-workspace'));
       button.addEventListener('click', () => chooseFolder(value => {
         put(field.multiple ? [...(read() ?? []), value] : value);
         void refreshChoices();
-      }, field.kind === 'file' ? 'file' : 'folder'));
+      }, field.access === 'output' ? 'output-folder' : field.kind === 'file' ? 'file' : 'folder'));
       container.append(button);
     }
     controls.set(field.name, { field, control, read, updateChoices, loading });
@@ -59,6 +60,7 @@ export function renderWorkflowFields(container, fields, values, chooseFolder, up
     if (!choices || attempt !== revision) return;
     for (const [name, options] of Object.entries(choices)) controls.get(name)?.updateChoices?.(options);
   }
+  if (Object.keys(values).length) void refreshChoices();
   return readValues;
 }
 
@@ -90,6 +92,7 @@ function controlFor(field, uploadFiles) {
   }
   if (field.kind === 'boolean' || field.kind === 'select' && !field.allowOther) {
     const control = document.createElement('select');
+    let pendingChoice;
     control.multiple = field.multiple;
     if (!control.multiple) control.append(new Option('', ''));
     if (field.kind === 'boolean') {
@@ -101,13 +104,15 @@ function controlFor(field, uploadFiles) {
     } else for (const choice of field.choices) control.append(new Option(choice.label, choice.value));
     return {
       control, updateChoices(choices) {
-        const previous = control.multiple ? [...control.selectedOptions].map(option => option.value) : control.value;
+        const previous = pendingChoice ?? (control.multiple ? [...control.selectedOptions].map(option => option.value) : control.value);
+        pendingChoice = undefined;
         control.replaceChildren(...(control.multiple ? [] : [new Option('', '')]),
           ...choices.map(choice => new Option(choice.label, choice.value)));
         if (control.multiple) {
           for (const option of control.options) option.selected = previous.includes(option.value);
         } else control.value = previous;
       }, put(value) {
+        if (field.choicesSource && value != null && !field.choices.length) pendingChoice = value;
         if (control.multiple) {
           for (const option of control.options) option.selected = Array.isArray(value) && value.includes(option.value);
         } else control.value = value === undefined || value === null ? '' : String(value);

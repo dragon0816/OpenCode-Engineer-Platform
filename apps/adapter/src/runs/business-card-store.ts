@@ -11,7 +11,9 @@ export const cardFields = [
   'name', 'romanised_name', 'company', 'company_tax_id', 'business_group', 'division', 'department',
   'title', 'honorific', 'phone', 'ext', 'mobile', 'fax', 'email', 'address', 'website', 'notes',
 ] as const;
-type Person = Partial<Record<typeof cardFields[number], string>> & { status: 'active' | 'left'; manager?: string };
+type LineEvidence = 'user' | 'signature' | 'email_content' | 'title_inference';
+type Person = Partial<Record<typeof cardFields[number], string>> & { status: 'active' | 'left'; status_date?: string;
+  status_reason?: string; manager?: string; manager_evidence?: LineEvidence; manager_reference?: string };
 type PersonRow = { id: string; revision: number; data: string | null };
 type Change = { id: string; revision: number; before: Person | null; after: Person | null };
 type Proposal = { id: string; operation: string; status: 'pending' | 'approved' | 'rejected'; changes: string; created_at: number };
@@ -42,6 +44,12 @@ function fields(input: unknown, edit = false) {
 function view(row: Proposal) {
   const { changes, ...rest } = row;
   return { ...rest, changes: JSON.parse(changes) as Change[] };
+}
+
+function optionalText(value: unknown, max: number) {
+  if (value == null || value === '') return undefined;
+  if (typeof value !== 'string' || value.length > max || !value.isWellFormed()) throw cardInputError();
+  return value.trim() || undefined;
 }
 
 export class BusinessCards {
@@ -142,12 +150,33 @@ export class BusinessCards {
     const after = { ...current.before };
     switch (operation) {
       case 'edit-person': Object.assign(after, fields(input.fields, true)); break;
-      case 'set-status':
+      case 'set-status': {
         if (input.status !== 'active' && input.status !== 'left') throw cardInputError();
         after.status = input.status;
+        const date = optionalText(input.effective_date, 10);
+        if (date) {
+          const parsed = new Date(date);
+          if (!/^\d{4}-\d\d-\d\d$/.test(date) || !Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date) {
+            throw cardInputError();
+          }
+        }
+        after.status_date = date;
+        after.status_reason = optionalText(input.reason, 200);
         break;
-      case 'set-reporting-line': after.manager = this.person(input.manager).id; break;
-      case 'remove-reporting-line': delete after.manager; break;
+      }
+      case 'set-reporting-line': {
+        const evidence = input.evidence_kind ?? 'user';
+        if (!['user', 'signature', 'email_content', 'title_inference'].some(value => evidence === value)) throw cardInputError();
+        after.manager = this.person(input.manager).id;
+        after.manager_evidence = evidence as LineEvidence;
+        after.manager_reference = optionalText(input.evidence_ref, 400);
+        break;
+      }
+      case 'remove-reporting-line':
+        delete after.manager;
+        delete after.manager_evidence;
+        delete after.manager_reference;
+        break;
       default: throw cardInputError();
     }
     return [{ ...current, after }];

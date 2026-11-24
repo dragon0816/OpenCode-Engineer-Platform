@@ -10,6 +10,7 @@ import { codingArgs, codingTarget } from './workflow-coding.ts';
 import { pythonTarget } from './workflow-python.ts';
 import { cardTargets, cardWrites } from './business-card-workflows.ts';
 import { workflowUploadTypes } from './workflow-uploads.ts';
+import { nccPrepare, nccRender } from './ncc-workflow.ts';
 
 export type Workflow = ReturnType<typeof readWorkflow>;
 const symbol = /^[a-z][a-z\d_-]{0,63}$/;
@@ -39,7 +40,7 @@ export const targets = {
   coding: codingTarget,
   checkpoint: 'oep/request-input@1.0.0',
 } as const;
-type Target = typeof targets[keyof typeof targets] | typeof cardTargets[keyof typeof cardTargets];
+type Target = typeof targets[keyof typeof targets] | typeof cardTargets[keyof typeof cardTargets] | typeof nccPrepare | typeof nccRender;
 type Capability = { effect: 'read' | 'write' | 'model' | 'stage'; required: string[]; optional: string[];
   validates: (args: Record<string, unknown>) => boolean };
 const cardCapabilities = Object.fromEntries(Object.values(cardTargets).map(target => [target, {
@@ -64,11 +65,18 @@ const capabilities: Record<string, Capability> = {
         (args.arguments == null || !!objectRecord(args.arguments) && boundedWorkflowValue(args.arguments, 48 * 1024));
     } },
   [targets.coding]: { effect: 'write', required: ['request'], optional: [], validates: (args: Record<string, unknown>) => codingArgs(args.request) },
-  [targets.checkpoint]: { effect: 'read', required: ['prompt', 'fields'], optional: ['proposal'],
+  [targets.checkpoint]: { effect: 'read', required: ['prompt', 'fields'], optional: ['proposal', 'summary'],
     validates: (args: Record<string, unknown>) => {
-      try { checkpointForm(args); return args.proposal === undefined || typeof args.proposal === 'string' && uuid.test(args.proposal); }
+      try {
+        checkpointForm(args);
+        return (args.proposal === undefined || typeof args.proposal === 'string' && uuid.test(args.proposal)) &&
+          (args.summary === undefined || !!objectRecord(args.summary) && boundedWorkflowValue(args.summary, 16 * 1024));
+      }
       catch { return false; }
     } },
+  [nccPrepare]: { effect: 'read', required: ['request'], optional: [], validates: args => !!objectRecord(args.request) },
+  [nccRender]: { effect: 'write', required: ['plan', 'consent'], optional: [],
+    validates: args => !!objectRecord(args.plan) && typeof args.consent === 'boolean' },
   ...cardCapabilities,
 } as const;
 
@@ -95,6 +103,7 @@ function parseParameter(value: unknown) {
       field.channels != null && (!Array.isArray(field.channels) || field.channels.some(channel =>
         !['web', 'telegram', 'schedule', 'agent'].includes(channel))) ||
       field.pattern != null || field.confirm === true ||
+      field.access !== undefined && (field.access !== 'output' || (field.kind ?? field.type) !== 'folder') ||
       field.choices_source != null && ((field.kind ?? field.type) !== 'select' ||
         !['fn:business-cards.people', 'fn:ncc-plan.stations'].includes(String(field.choices_source))) ||
       ['minimum', 'maximum'].some(key => field[key] != null && (typeof field[key] !== 'number' || !Number.isFinite(field[key]))) ||
@@ -119,6 +128,7 @@ function parseParameter(value: unknown) {
     required: field.required === true, default: field.default,
     minimum: field.minimum, maximum: field.maximum, minLength: Number(field.min_length ?? 0), multiple: field.multiple === true,
     allowOther: field.allow_other === true, choices: labels, accept: accept as string[],
+    access: field.access === 'output' ? 'output' : undefined,
     choicesSource: typeof field.choices_source === 'string' ? field.choices_source : undefined };
 }
 

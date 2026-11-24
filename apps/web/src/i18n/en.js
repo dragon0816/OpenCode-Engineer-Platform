@@ -116,6 +116,8 @@ export default {
   'server.business-card-stale': "The card proposal changed or conflicts with another change. Refresh the list.",
   'server.business-card-review-pending': "Decide this card proposal in Review before continuing.",
   'server.workflow-upload-invalid': "The attachment type is unsupported, the file is too large, or the upload expired. Select it again.",
+  'server.ncc-plan-input': "Check the station catalogue, Word template, photos, output folder and selected systems.",
+  'capabilities.workflow-select-output': "Select output folder",
   'capabilities.workflow-empty': "No Workflows imported.",
   'capabilities.workflow-steps': "Steps",
   'capabilities.workflow-parameters': "Parameters",

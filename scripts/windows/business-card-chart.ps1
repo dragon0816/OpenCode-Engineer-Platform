@@ -23,6 +23,7 @@ try {
         if ($row.manager) { $parent = $positions[$row.manager] }
         $x = if ($parent) { [Math]::Min(220, $parent.x + 24) } else { 26 }
         if ($parent) {
+            $line.DashStyle = if ($row.inferred) { [Drawing.Drawing2D.DashStyle]::Dash } else { [Drawing.Drawing2D.DashStyle]::Solid }
             $graphics.DrawLine($line, $parent.x + 9, $parent.y + 54, $parent.x + 9, $y + 17)
             $graphics.DrawLine($line, $parent.x + 9, $y + 17, $x, $y + 17)
         }

@@ -67,12 +67,16 @@ export const cardWorkflows = [
   workflow(cardTargets.list, 'List approved contacts.', [company]),
   workflow(cardTargets.history, 'Show approved contact changes and their undo IDs.', [{ ...person, required: false }]),
   workflow(cardTargets.proposals, 'List card proposals in the owner review queue.', []),
-  mutation(cardTargets.line, 'Submit a reporting line for review.', [person, { ...person, name: 'manager', label: '主管 / Manager' }]),
+  mutation(cardTargets.line, 'Submit a reporting line for review.', [person, { ...person, name: 'manager', label: '主管 / Manager' },
+    field('evidence_kind', '根據 / Evidence', { kind: 'select', default: 'user', choices: [
+      { value: 'user', label: '擁有者 / Owner' }, { value: 'signature', label: '簽名檔 / Signature' },
+      { value: 'email_content', label: '郵件內容 / Email' }, { value: 'title_inference', label: '職稱推論 / Title inference' },
+    ] }), field('evidence_ref', '根據說明 / Evidence note')]),
   mutation(cardTargets.removeLine, 'Submit removal of a reporting line for review.', [person]),
   mutation(cardTargets.status, 'Submit a change to a contact’s employment status for review.', [person,
     field('status', '在職狀態 / Employment status', { kind: 'select', required: true, choices: [
       { value: 'active', label: '在職 / Active' }, { value: 'left', label: '已離職 / Left' },
-    ] })]),
+    ] }), field('effective_date', '生效日期 / Effective date', { kind: 'date' }), field('reason', '原因 / Reason')]),
   mutation(cardTargets.undo, 'Submit reversal of the latest approved change for review.', [
     { ...person, required: false }, field('change', '異動 ID / Change ID'),
   ]),

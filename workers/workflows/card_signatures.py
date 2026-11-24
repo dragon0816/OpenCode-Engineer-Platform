@@ -116,7 +116,7 @@ class CompoundFile:
             name, kind, left, right, _child, start, size = self.entry(index)
             stack.extend((left, right))
             if kind == 2:
-                self.streams[name] = (start, size)
+                self.streams[name.casefold()] = (start, size)
 
     @staticmethod
     def words(data):
@@ -159,7 +159,7 @@ class CompoundFile:
         return name, kind, *links, sector, size
 
     def stream(self, code):
-        stream = self.streams.get("__substg1.0_" + code)
+        stream = self.streams.get(("__substg1.0_" + code).casefold())
         if stream is None:
             return b""
         start, size = stream
