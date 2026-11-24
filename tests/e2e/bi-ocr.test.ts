@@ -194,6 +194,15 @@ test('shows per-page OCR in the installed BI plugin in zh-TW and en, then review
         await click('#bi-builder-step-' + stage);
         await browser.ready(`document.querySelector('#bi-builder-${stage}-panel')?.checkVisibility()`);
       };
+      const openSettings = async () => {
+        await click('#bi-builder-convert-settings');
+        await browser.ready('document.querySelector("#chat-files #bi-builder-convert-configuration")?.checkVisibility()');
+      };
+      const closeSettings = async () => {
+        await browser.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+        await browser.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+        await browser.ready('document.querySelector("#chat-files").hidden');
+      };
       try {
         await browser.command('Page.navigate', { url: adapter.pairURL() });
         await browser.ready('document.querySelector("#open-capabilities")?.disabled === false');
@@ -206,15 +215,17 @@ test('shows per-page OCR in the installed BI plugin in zh-TW and en, then review
         await browser.ready(`!document.querySelector('#plugin-dialog').open && Boolean(document.querySelector(${JSON.stringify(entry)}))`, 25_000);
         await open();
         await showStage('convert');
-        await click('#bi-builder-convert-settings summary');
+        await openSettings();
         assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-ocr-mode").selectedOptions[0].textContent'), /必要時使用模型辨識/);
         assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-ocr-language").textContent'), /繁體中文/);
-        assert.equal(await browser.evaluate('document.querySelector("#bi-builder-convert-panel").contains(document.querySelector("#bi-builder-ocr-mode"))'), true);
+        assert.equal(await browser.evaluate('document.querySelector("#bi-builder-convert-panel #bi-builder-convert-settings").getAttribute("aria-expanded")'), 'true');
+        assert.equal(await browser.evaluate('document.querySelector("#chat-files #bi-builder-convert-configuration").contains(document.querySelector("#bi-builder-ocr-mode"))'), true);
+        await closeSettings();
         await showStage('sources');
         await click('#bi-builder-consent');
         await showStage('convert');
         await choose('#bi-builder-file', mixed);
-        await click('#bi-builder-run');
+        await click('#bi-builder-auto');
         await browser.ready('document.querySelector("#bi-builder-next-review")?.checkVisibility() && !document.querySelector("#bi-builder-next-review").disabled', 60_000);
         await showStage('convert');
         assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-pages").innerText'), /第 1 頁 · 文字層.*第 2 頁 · 本機 OCR/s);
@@ -240,7 +251,7 @@ test('shows per-page OCR in the installed BI plugin in zh-TW and en, then review
         await selectLocale(browser, 'en', '#menu-locale');
         await open();
         await showStage('convert');
-        await click('#bi-builder-convert-settings summary');
+        await openSettings();
         assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-ocr-mode").textContent'), /Use model recognition when needed/);
         await browser.evaluate(`(() => {
           document.querySelector("#bi-builder-reader").value = "image";
@@ -249,16 +260,12 @@ test('shows per-page OCR in the installed BI plugin in zh-TW and en, then review
         })()`);
         await click('#bi-builder-save-convert');
         await browser.ready('document.querySelector("#bi-builder-status").textContent === "Stage settings saved"');
+        await closeSettings();
         await open();
         await showStage('convert');
         assert.deepEqual(await browser.evaluate(`
           ["reader", "ocr-language", "ocr-mode"].map(id => document.querySelector("#bi-builder-" + id).value)`
         ), ['image', 'en-US', 'model']);
-        await browser.evaluate(`(() => {
-          const mode = document.querySelector("#bi-builder-mode");
-          mode.value = "step";
-          mode.dispatchEvent(new Event("change"));
-        })()`);
         await choose('#bi-builder-file', png);
         await click('#bi-builder-run');
         await browser.ready('document.querySelector("#bi-builder-run-ingest")?.checkVisibility() && !document.querySelector("#bi-builder-run-ingest").disabled', 60_000);

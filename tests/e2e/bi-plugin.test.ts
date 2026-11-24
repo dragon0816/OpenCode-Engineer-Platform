@@ -48,7 +48,20 @@ async function showStage(browser: Browser, stage: string) {
 }
 
 async function openSettings(browser: Browser, stage: string) {
-  await browser.evaluate(`document.querySelector('#bi-builder-${stage}-settings:not([open]) summary')?.click()`);
+  await click(browser, '#bi-builder-' + stage + '-settings');
+  await browser.ready(`document.querySelector('#chat-files #bi-builder-${stage}-configuration')?.checkVisibility()`);
+}
+
+async function closePreview(browser: Browser) {
+  await browser.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await browser.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await browser.ready('document.querySelector("#chat-files").hidden');
+}
+
+async function showView(browser: Browser, view: string) {
+  await click(browser, '#bi-builder-view-' + view);
+  await browser.ready(`document.querySelector('#bi-builder-viewbody-${view}')?.checkVisibility() &&
+    document.querySelector('#bi-builder-view-${view}')?.getAttribute('aria-selected') === 'true'`);
 }
 
 function builderText(browser: Browser, id: string) {
@@ -205,9 +218,8 @@ async function finish(browser: Browser, api: API, locale: Locale, review: { id: 
   await reviewAction(browser, labelInLocale('發布', locale));
   await browser.ready('[...document.querySelectorAll("#chat-files .feature-preview")].some(el => el.checkVisibility() && el.innerText.includes(' +
     JSON.stringify(labelInLocale('已發布', locale)) + '))');
-  await browser.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-  await browser.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-  await browser.ready('document.querySelector("#chat-files").hidden && document.querySelector("#bi-builder-publish-panel")?.checkVisibility()');
+  await closePreview(browser);
+  await browser.ready('document.querySelector("#bi-builder-publish-panel")?.checkVisibility()');
   await browser.ready('document.querySelector("#bi-builder-summary")?.textContent.includes(' +
     JSON.stringify(locale === 'en' ? 'published' : '已發布') + ')');
 }
@@ -247,11 +259,14 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
         let documents: string;
         let imported: string;
         const output = process.env.OEP_BI_SCREENSHOTS;
-        async function capture(locale: Locale, step: number) {
-          await browser.ready('Boolean(document.querySelector("#bi-builder-steps li:nth-child(' + step + ') button[aria-current=step]"))', 60_000);
+        async function capture(locale: Locale, step: number | 'dashboard' | 'cards') {
+          if (typeof step === 'number') {
+            const stage = ['sources', 'convert', 'ingest', 'testing', 'review', 'publish'][step - 1];
+            await browser.ready(`document.querySelector('#bi-builder-step-${stage}')?.getAttribute('aria-current') === 'step'`, 60_000);
+          }
           if (!output) return;
           mkdirSync(output, { recursive: true });
-          await browser.evaluate('window.scrollTo(0, 0); document.querySelector("#work-area").scrollTop = 0');
+          await browser.evaluate('document.activeElement.blur(); window.scrollTo(0, 0); document.querySelector("#work-area").scrollTop = 0');
           const { data } = await browser.command<{ data: string }>('Page.captureScreenshot', { format: 'png' });
           writeFileSync(join(output, locale + '-' + step + '.png'), Buffer.from(data, 'base64'));
         }
@@ -263,7 +278,6 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
           await click(browser, '#bi-builder-create-workspace');
           await sourceFeedback(browser, '已建立「Synthetic pre-update workspace」');
           await showStage(browser, 'convert');
-          await browser.evaluate('(() => { const mode = document.querySelector("#bi-builder-mode"); mode.value = "step"; mode.dispatchEvent(new Event("change")); })()');
           await selectFile(browser, '#bi-builder-file', file);
           await click(browser, '#bi-builder-run');
           await browser.ready('document.querySelector("#bi-builder-run-ingest")?.checkVisibility() && !document.querySelector("#bi-builder-run-ingest").disabled', 60_000);
@@ -306,8 +320,9 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
             const title = locale === 'en' ? 'BI Knowledge' : 'BI 知識庫';
             assert.equal(await browser.evaluate('document.querySelector("#plugin-page-title").textContent'), title);
             assert.equal(await browser.evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
-            assert.equal(await browser.evaluate('document.querySelectorAll("#bi-builder-steps button[aria-controls]").length'), 6);
-            assert.equal(await browser.evaluate('document.querySelectorAll(".bi-builder > section:not([hidden])").length'), 1);
+            assert.equal(await browser.evaluate('document.querySelectorAll("#bi-builder-steps button[aria-controls]").length'), 3);
+            assert.equal(await browser.evaluate('document.querySelectorAll("#bi-builder-views [role=tab]").length'), 3);
+            assert.equal(await browser.evaluate('[...document.querySelectorAll(".bi-builder section")].filter(section => section.checkVisibility()).length'), 1);
             if (locale === 'zh-TW') {
               assert.equal(await browser.evaluate('document.querySelector("#bi-builder-repository").hidden'), true);
               await click(browser, '#bi-builder-folder');
@@ -323,7 +338,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
               await openSettings(browser, 'ingest');
               await click(browser, '#bi-builder-schemas');
               await browser.ready('Array.from(document.querySelector("#bi-builder-schema").options).some(option => option.label.includes("synthetic/measurement"))');
-              await click(browser, '#bi-builder-ingest-settings summary');
+              await closePreview(browser);
               await browser.evaluate('(() => { const schema = document.querySelector("#bi-builder-schema"); schema.value = ' +
                 '[...schema.options].find(option => option.label.includes("synthetic/measurement")).value; schema.dispatchEvent(new Event("change")); })()');
               await browser.ready('!document.querySelector("#bi-builder-schema").disabled');
@@ -349,19 +364,22 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
               ? 'What is the SYN-ALPHA calibration limit? = 13 mm' : 'What is the SYN-BETA calibration limit? = 19 mm');
             await click(browser, '#bi-builder-save-testing');
             await browser.ready('!document.querySelector("#bi-builder-save-testing").disabled');
-            await click(browser, '#bi-builder-testing-settings summary');
+            await closePreview(browser);
             await showStage(browser, 'convert');
-            await browser.evaluate(`(() => { const mode = document.querySelector("#bi-builder-mode"); mode.value = "${locale === 'zh-TW' ? 'step' : 'automatic'}";
-              mode.dispatchEvent(new Event("change")); })()`);
             if (locale === 'zh-TW') await selectFile(browser, '#bi-builder-file', file);
             else await fill(browser, '#bi-builder-url', url);
-            await click(browser, '#bi-builder-run');
+            await click(browser, locale === 'zh-TW' ? '#bi-builder-run' : '#bi-builder-auto');
             if (locale === 'zh-TW') await browser.ready('document.querySelector("#bi-builder-run-ingest")?.checkVisibility() && !document.querySelector("#bi-builder-run-ingest").disabled', 60_000);
-            await capture(locale, 2);
             if (locale === 'zh-TW') {
               assert.match(await builderText(browser, 'report'), /已轉換 2 段/);
+              await click(browser, '#bi-builder-source-preview details:nth-of-type(2) summary');
+              assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-source-preview").innerText'), /SYN-ALPHA calibration limit is 13 mm/);
+            }
+            await capture(locale, 2);
+            if (locale === 'zh-TW') {
               await click(browser, '#bi-builder-run-ingest');
               await browser.ready('document.querySelector("#bi-builder-run-testing")?.checkVisibility() && !document.querySelector("#bi-builder-run-testing").disabled', 60_000);
+              assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-candidate-evidence").innerText'), /page:2.*13 mm/s);
             }
             await capture(locale, 3);
             if (locale === 'zh-TW') await click(browser, '#bi-builder-run-testing');
@@ -378,6 +396,21 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
             await capture(locale, 5);
             await finish(browser, api, locale, review);
             await capture(locale, 6);
+            if (locale === 'zh-TW') {
+              await showView(browser, 'dashboard');
+              await browser.ready('document.querySelector("#bi-builder-edition option[value=published]")');
+              await browser.evaluate('(() => { const edition = document.querySelector("#bi-builder-edition"); edition.value = "published"; edition.dispatchEvent(new Event("change")); })()');
+              await browser.ready('document.querySelector("#bi-builder-dashboard-summary")?.innerText.includes("發布版本")');
+              await capture(locale, 'dashboard');
+              await showView(browser, 'cards');
+              await fill(browser, '#bi-builder-card-search', 'SYN-ALPHA');
+              await click(browser, '#bi-builder-viewbody-cards form button');
+              await browser.ready('document.querySelector("#bi-builder-inspection-cards button")?.innerText.includes("SYN-ALPHA")');
+              await click(browser, '#bi-builder-inspection-cards button');
+              await browser.ready('/calibration.pdf.*page:2/s.test(document.querySelector("#bi-builder-inspection-card")?.innerText)');
+              assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-inspection-card").innerText'), /13 mm/);
+              await capture(locale, 'cards');
+            }
           }
 
           await showStage(browser, 'sources');
@@ -511,6 +544,7 @@ test('runs BI stage checkpoints and benchmark thresholds, edits a working export
       const save = async (stage: string) => {
         await click(browser, '#bi-builder-save-' + stage);
         await ready('save-' + stage);
+        await closePreview(browser);
       };
       try {
         await install(browser, adapter.pairURL());
@@ -550,7 +584,6 @@ test('runs BI stage checkpoints and benchmark thresholds, edits a working export
           assert.equal(await browser.evaluate(`document.querySelector('#bi-builder-${selector}').value`), expected);
         }
         await showStage(browser, 'convert');
-        await change('mode', 'step');
         await selectFile(browser, '#bi-builder-file', file);
         assert.equal(await browser.evaluate('document.querySelector("#bi-builder-run").focus(); document.activeElement.id'), 'bi-builder-run');
         await browser.command('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space', text: ' ', windowsVirtualKeyCode: 32 });
@@ -578,21 +611,26 @@ test('runs BI stage checkpoints and benchmark thresholds, edits a working export
         await fill(browser, '#bi-builder-threshold', '100');
         await save('testing');
         await showStage(browser, 'convert');
-        await change('mode', 'automatic');
         await selectFile(browser, '#bi-builder-file', file);
-        await click(browser, '#bi-builder-run');
+        await click(browser, '#bi-builder-auto');
         await browser.ready('document.querySelector("#bi-builder-report").textContent.includes("100%")', 60_000);
         assert.equal(await browser.evaluate('document.querySelector("#bi-builder-submit").hidden'), true);
         await visible('retry-stage');
         assert.match(await builderText(browser, 'step-testing'), /需處理/);
+        await openSettings(browser, 'testing');
         await change('saved-questions', 'Synthetic checks');
         await ready('save-testing');
         assert.equal(await browser.evaluate('document.querySelector("#bi-builder-threshold").value'), '50');
+        await closePreview(browser);
 
         await showStage(browser, 'sources');
         await click(browser, '#bi-builder-import-workspace');
         await sourceFeedback(browser, '正在開啟 Windows 資料夾選擇視窗');
         await sourceFeedback(browser, '已將「Synthetic calibration vault」匯入為工作草稿。', 60_000);
+        await showView(browser, 'cards');
+        await browser.ready('document.querySelector("#bi-builder-edition")?.value === "working" && document.querySelector("#bi-builder-inspection-cards button")?.checkVisibility()');
+        await browser.evaluate('[...document.querySelectorAll("#bi-builder-inspection-cards button")].find(button => button.textContent.includes("SYN-GAMMA Working Draft")).click()');
+        await browser.ready('/synthetic-draft.md.*#L2-L2/s.test(document.querySelector("#bi-builder-inspection-card")?.innerText)');
         await showStage(browser, 'ingest');
         await visible('workspace-cards');
         await showStage(browser, 'testing');
@@ -709,6 +747,7 @@ test('schedules BI Telegram intake through the installed Convert and Ingest work
           await click(browser, '#bi-builder-create-workspace');
           await browser.ready('document.querySelector("#bi-builder-inbox-save").disabled === false');
           await showStage(browser, 'convert');
+          await openSettings(browser, 'convert');
           await click(browser, '#bi-builder-inbox summary');
           await fill(browser, '#bi-builder-inbox-time', '09:00');
           await fill(browser, '#bi-builder-inbox-zone', 'Asia/Taipei');
