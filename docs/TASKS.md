@@ -33,6 +33,7 @@
 
 ### 後續（P2）
 
+- [ ] 助理知識庫工具新增 `oep_knowledge_search`、`oep_knowledge_read`（保留 `ask`，引用仍由 OEP 驗證），以真實問題比較前後完整度與拒答率（DECISIONS 2026-11-24）。
 - [ ] 助理的專案資料夾（可寫入）：預設審核後套用、git 專案可選直接寫入＋還原點、單一寫入者、ACL 授予與收回、機密標記（DECISIONS 2026-11-24）。先出設計文件再實作。
 - [ ] 移除日常／獨立資料夾拆分（舊會話併入、檔案不動），未命名會話依第一則訊息自動命名（DECISIONS 2026-11-24）。
 - [ ] 加速 secret-scan 的 reference-transaction hook：同一個 tree 已掃過就跳過（以 tree OID 與掃描器版本做快取）。目前每次建立分支都全樹掃描，負載高時約 35 秒，導致 T3 建立 worktree 逾時（2026-11-24）。
