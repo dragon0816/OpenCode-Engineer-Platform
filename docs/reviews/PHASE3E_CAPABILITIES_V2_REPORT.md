@@ -38,6 +38,30 @@ Both focused engineering tests passed. Run Python read the selected folder copy 
 
 The focused checkpoint test reopened the same data root and submitted the stored prompt. It verified durable settings, typed answer validation, one-time continuation and no replay of the completed model step. The fake Telegram Bot API test verified a guided pre-run form, a confirmation before execution, an in-run prompt, and resumed file output using synthetic input.
 
+### Ordered release gates
+
+The ordered run used source commit `e70b8f6952cc260e70d65924170313bd64efb5ce` and a fresh `OEP_DATA_DIR` for each command. Unedited command logs are in `.phase0/phase3e-final/` in the worktree.
+
+| Gate | Result |
+| --- | --- |
+| `npm run lint` | Passed. Checked 430 source and configuration files. |
+| `npm run typecheck` | Passed. `tsc --noEmit` exited 0. |
+| `npm test` | The default run passed 118, failed 9 and cancelled 1. It recorded Windows subprocess timeouts and related failures. The same command reran with four logical processors available to the test process and passed all 128 tests without edits to the assertions. |
+| `npm run build:release` | Passed, including the archive scan. |
+| `npm run test:e2e:browser` run 1 | Failed at the workbook tool result after the bilingual Workflow checks. The Gateway relay rejected the synthetic workbook completion and Chromium timed out waiting for a finished tool card. Supervisor and child exited 0 with zero orphans. |
+| `npm run test:e2e:browser` run 2 | Failed later at Chromium `Runtime.evaluate`, after the Workflow checks, workbook case, dictation and attachment checks. Supervisor and child exited 0 with zero orphans. |
+| `npm run test:e2e:capabilities` | 8 passed. Covered Workflow and chat grants, the chat form offer, the Web checkpoint restart, fake Telegram, both engineering workflows, SOP conversion, the existing Skill and Knowledge import, and stdio MCP trust. |
+| `npm run test:plugins` | 9 passed. |
+| `npm run test:e2e:knowledge` | 1 passed. Chromium rendered cited retrieval and OpenCode MCP produced verified and rejected results. |
+| `npm run test:e2e:mcp` | Passed. Isolated MCP probes, pinned HTTPS transport, OAuth, and bilingual Chromium MCP coverage. |
+| `npm run test:contract:native:isolation` | 5 passed. Supervisor and child exited 0 with zero orphans. |
+| `npm run test:release:determinism` | 1 passed. Both builds matched the release archive SHA-256. |
+| `npm run scan` | Passed. 978 files, zero hits. |
+
+Two subsequent full Chromium runs passed in fresh data roots in 256.5 and 264.8 seconds. Both covered zh-TW and en and exited with zero supervisor orphans. The tests and application source were identical across those retries.
+
+Release archive SHA-256 is `54c0cd888b5c84080037c14061a163b299deb32cb96e72cc0e1309d8e1e5e062`.
+
 ## Assertion changes
 
 - Web migration assertions now require v16 and verify that the run, approval, settings, checkpoint and Telegram form tables are empty after migration and absent after rollback. The prior upgrade assertions about content and counts remain in place.
