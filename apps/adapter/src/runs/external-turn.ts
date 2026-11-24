@@ -62,7 +62,8 @@ export function externalTurnSnapshot(ledger: WebStore, store: WebStore, session:
     buffers.push(data);
     if (projection) buffers.push(projection);
   }
-  const selected = collectExternalReferences(references, session.id, referenceIds, workspaceLabel, policy.strictMode, maxExternalInput - total);
+  const selected = collectExternalReferences(references, session.id, referenceIds, workspaceLabel, policy.strictMode, maxExternalInput - total,
+    (path) => ledger.assistantProjects?.classificationForPath(path));
   for (const { file, data } of selected.entries) { files.push(file); buffers.push(data); }
   labels.push(...selected.revisions);
   let project;

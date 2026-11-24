@@ -41,22 +41,29 @@ public static class OepProjectSid {
     exit
 }
 
-function New-ProjectRule($Sid, $Access) {
+function New-ProjectRule($Sid, $Access, $Rights = 'ReadAndExecute') {
     if (!$Sid) { return }
     $principal = [Security.Principal.SecurityIdentifier]::new([string]$Sid)
     $type = if ($Access -eq 'deny') { 'Deny' } else { 'Allow' }
-    [Security.AccessControl.FileSystemAccessRule]::new($principal, 'ReadAndExecute', 'ContainerInherit,ObjectInherit', 'None', $type)
+    [Security.AccessControl.FileSystemAccessRule]::new($principal, $Rights, 'ContainerInherit,ObjectInherit', 'None', $type)
 }
 
 function ProjectRules($Grant) {
     if (!$Grant) { return }
     if ($Grant.runtime_sid -notmatch '^S-1-15-2-(?:[0-9]+-){6}[0-9]+$') { throw 'Invalid project runtime SID' }
+    $write = 'Write,Delete,DeleteSubdirectoriesAndFiles,ChangePermissions,TakeOwnership'
+    New-ProjectRule $Grant.runtime_sid 'deny' $write
     New-ProjectRule $Grant.runtime_sid 'read'
     if ($Grant.helper_sid) {
         if ($Grant.helper_sid -notmatch '^S-1-5-21-(?:[0-9]+-){3}[0-9]+$' -or $Grant.helper_access -notin 'read','deny') {
             throw 'Invalid external-helper grant'
         }
-        New-ProjectRule $Grant.helper_sid $Grant.helper_access
+        if ($Grant.helper_access -eq 'deny') {
+            New-ProjectRule $Grant.helper_sid 'deny' ($write + ',ReadAndExecute')
+        } else {
+            New-ProjectRule $Grant.helper_sid 'deny' $write
+            New-ProjectRule $Grant.helper_sid 'read'
+        }
     }
 }
 

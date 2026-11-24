@@ -244,6 +244,15 @@ export class ProjectFolders {
     return binding.path;
   }
 
+  classificationForPath(path: string): Classification | undefined {
+    const key = pathKey(resolve(path));
+    const labels = this.db.prepare('SELECT path_key, classification FROM assistant_project_folders')
+      .all().filter((row) => overlaps(String(row.path_key), key)).map(({ classification }) => classification);
+    if (labels.includes('confidential')) return 'confidential';
+    if (labels.includes('unclassified')) return 'unclassified';
+    if (labels.includes('public')) return 'public';
+  }
+
   runtimeProfile(agent: string) {
     const binding = this.get(agent);
     const profile = binding && this.grant(binding.path_key)?.profile;

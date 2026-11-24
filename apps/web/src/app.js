@@ -1358,6 +1358,10 @@ function sessionButton(label, action) {
 }
 
 const collapsedGroups = new Set();
+function assistantSessions(id) {
+  return [...knownSessions.values()].filter((session) => sessionScopes.get(session.id)?.agentId === id)
+    .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+}
 function renderSessions() {
   setText(find('session-count'), [...knownSessions.keys()].filter((id) => sessionAgent(id)?.state !== 'archived').length);
   const query = find('session-search').value.trim().toLocaleLowerCase(getLocale());
@@ -1453,7 +1457,7 @@ function renderAssistantSessions(group, entry, query) {
     heading.append(projectButton);
     section.append(heading);
     if (entry.state === 'active') {
-      const create = sessionButton('+', () => createAgentSession(entry.id, workspace.id));
+      const create = sessionButton('+', () => createAgentSession(entry.id));
       if (entry.id === 'main') create.id = 'new-session';
       else create.setAttribute('data-agent-start', '');
       setAttribute(create, 'aria-label', entry.id === 'main' ? message('chat.untitled-session') :
@@ -1463,8 +1467,7 @@ function renderAssistantSessions(group, entry, query) {
     group.append(section);
     if (!expanded) return;
     const list = node('ul', undefined, 'session-list');
-    for (const session of [...knownSessions.values()].sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))) {
-      if (sessionScopes.get(session.id)?.agentId !== entry.id) continue;
+    for (const session of assistantSessions(entry.id)) {
       const label = sessionLabel(session);
       if (!resolveText(label).toLocaleLowerCase(getLocale()).includes(query)) continue;
       const row = node('li');
@@ -1887,8 +1890,7 @@ function renderAgents() {
       info.append(bot);
     }
     open.append(avatar(entry), info);
-    const start = sessionButton(message('agents.start'), () => createAgentSession(entry.id,
-      entry.workspaces.find(({ isDefault }) => isDefault)?.id));
+    const start = sessionButton(message('agents.start'), () => createAgentSession(entry.id));
     start.className = 'agent-row-start';
     start.hidden = entry.state === 'archived';
     const menu = node('details');
@@ -2618,11 +2620,8 @@ const plugins = bindPlugins((view, title, entry) => {
   if (!knowledge) throw new LocalizedError(message('review.could-not-open-this-review-item-refresh'));
   return knowledge.openBiReview(id, opener, signal);
 }, loadCustomMcp, id => knowledge?.openVault(id), async (name, assistantId) => {
-  const assistant = assistantEntries.find(item => item.id === assistantId);
-  const currentWorkspace = sessionScopes.get(current?.id)?.workspaceId;
-  const workspace = assistant?.workspaces.find(item => item.id === currentWorkspace) ?? assistant?.workspaces[0];
   const previous = current?.id;
-  const session = await createAgentSession(assistantId, workspace?.id);
+  const session = await createAgentSession(assistantId);
   if (!session || session.id === previous) return;
   prompt.value = t('capabilities.skill-use-prompt', { name });
   prompt.dispatchEvent(new Event('input', { bubbles: true }));
@@ -2684,14 +2683,15 @@ async function removeSession(session, opener) {
     const assistant = sessionScopes.get(session.id)?.agentId;
     sessionScopes.delete(session.id);
     knownSessions.delete(session.id);
-    if (current?.id === session.id) select([...knownSessions.keys()].filter((id) => sessionScopes.get(id)?.agentId === assistant).at(-1));
+    if (current?.id === session.id) select(assistantSessions(assistant).at(-1)?.id);
     renderSessions();
     (sessions.querySelector('[aria-current="true"]') ?? find('session-search')).focus();
     setText(find('command-toast'), message('chat.session-deleted'));
   } catch (error) { showError(error); }
 }
 
-async function createAgentSession(agentId, workspaceId) {
+async function createAgentSession(agentId) {
+  const workspaceId = assistantEntries.find(({ id }) => id === agentId)?.workspaces.find(({ isDefault }) => isDefault)?.id;
   if (projectBusy || stopped || !workspaceId || !agentEditor.leave()) return;
   find('open-chat').click();
   if (find('chat-view').hidden) return;
@@ -2793,8 +2793,7 @@ prompt.addEventListener('input', () => {
 const executeCommand = bindCommands(prompt, find('slash-palette'), find('command-toast'), {
   async '/new'() {
     const previous = current?.id;
-    const scope = sessionScopes.get(current?.id) ?? { agentId: 'main', workspaceId: 'legacy-' + project };
-    const created = await createAgentSession(scope.agentId, scope.workspaceId);
+    const created = await createAgentSession(sessionScopes.get(current?.id)?.agentId ?? 'main');
     if (created && created.id !== previous) return { text: message('chat.session-created') };
   },
   async '/stop'() {
@@ -3046,7 +3045,7 @@ try {
     for (const session of entries) addSession(session, assistant.id, workspace.id);
   })));
   const saved = localStorage.getItem('oep.activeSession') ?? localStorage.getItem(`oep.activeSession.${project}`);
-  const recent = [...knownSessions.values()].filter((entry) => sessionScopes.get(entry.id)?.agentId === 'main').at(-1);
+  const recent = assistantSessions('main').at(-1);
   renderSessions();
   select(knownSessions.has(saved) ? saved : recent?.id);
   if (pairedLaunch) void modelBootstrap.then((value) => value && confirmModelApply(value))

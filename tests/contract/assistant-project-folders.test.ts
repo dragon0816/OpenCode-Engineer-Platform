@@ -96,6 +96,9 @@ test('project permissions, writer reservation, explicit apply, remote staging an
     configure('main', null);
     assert.ok(dacl().includes(String(grant.sid)), 'a shared reader keeps the ACL');
     configure('bi', { ...consent, classification: 'confidential' });
+    assert.equal(settings.classificationForPath(folder), 'confidential');
+    assert.equal(settings.classificationForPath(content), 'confidential');
+    assert.equal(settings.classificationForPath(data), undefined);
     assert.throws(() => stage(randomUUID(), 'local', 'remote proposal', 'prohibited', 'bi', 'helper'),
       error('project-folder-conflict'));
     configure('bi', null);

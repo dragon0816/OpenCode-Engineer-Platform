@@ -1749,7 +1749,8 @@ try {
           .some((option) => option.dataset.session === ${JSON.stringify(selected)})`);
         assert.equal(await page.evaluate(`fetch('/api/sessions/' + ${JSON.stringify(selected)} + '/state')
           .then((response) => response.status)`), 404);
-        assert.equal(await page.evaluate("document.querySelectorAll('#sessions [data-session]').length"), cases.length - 1);
+        assert.equal(await page.evaluate("document.querySelectorAll('#sessions [data-session]').length"), cases.length);
+        assert.equal(await page.evaluate('Boolean(document.querySelector(' + JSON.stringify(otherRow) + '))'), true);
         assert.equal(await page.evaluate("fetch('/api/projects/secondary/sessions').then(r => r.json()).then(rows => rows.length)"), 1);
         const decisions = new DatabaseSync(join(root, 'web.sqlite'), { readOnly: true });
         try {
