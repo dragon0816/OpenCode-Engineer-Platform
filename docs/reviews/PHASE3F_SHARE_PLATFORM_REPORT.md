@@ -58,7 +58,7 @@ The Windows runs used Node 24.14.1, a fresh temporary `OEP_DATA_DIR` for each co
 | `npm run test:share-platform` | Final fixture retry exit 0, 2 passed in 33.6 s. |
 | `npm run smoke:share-platform` | 0 responses. The run skipped because `OEP_SHARE_PLATFORM_URL` was unset. |
 
-The release ZIP SHA-256 was `9fb9de4462cf5cfb5ca4e5fd8f2d96d2d54fd4bed5d80199dc97e59f1f8a3a22`. The single-worker unit replay used `node --test --test-concurrency=1 'scripts/phase0/*.test.ts' 'tests/contract/*.test.ts'`.
+The release ZIP SHA-256 was `653bff0e5b2f437c96a27da30d397255a9d7883927b75b4e8a7e7c063f18f8eb`. The single-worker unit replay used `node --test --test-concurrency=1 'scripts/phase0/*.test.ts' 'tests/contract/*.test.ts'`.
 
 The live smoke command is `npm run smoke:share-platform`. When configured via `OEP_SHARE_PLATFORM_URL` and optional `OEP_SHARE_PLATFORM_FINGERPRINT`, it sends unauthenticated GETs to landing and Member health and outputs only status codes and counts. Catalog access on the inspected contract requires an authenticated POST. Authenticated deployment behavior requires the owner's dedicated test account.
 

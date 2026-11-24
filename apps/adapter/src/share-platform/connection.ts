@@ -371,4 +371,3 @@ export class ShareConnection {
     return this.status();
   }
 }
-
