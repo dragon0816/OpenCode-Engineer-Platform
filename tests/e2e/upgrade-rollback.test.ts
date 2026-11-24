@@ -85,7 +85,7 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
       finally { inbox.db.close(); }
     };
     const newWebTables = ['workflow_runs', 'workflow_approvals', 'workflow_settings', 'workflow_inputs',
-      'workflow_channel_forms', 'share_installations'];
+      'workflow_channel_forms', 'share_installations', 'business_card_people', 'business_card_proposals', 'business_card_history'];
     const pointer = join(fixture.install, 'current.json');
     const journalPath = join(fixture.install, 'upgrade.journal.json');
     const upgrade = (...args: string[]) => fixture.run('Upgrade-OEP', ['-Source', v2, ...args]);
@@ -131,7 +131,7 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
       for (const name of ['web/web.sqlite', 'web/telegram-chat.sqlite']) {
         const { before, after } = read(journalPath).migration[name];
         assert.equal(before.userVersion, 2);
-        assert.equal(after.userVersion, name === 'web/web.sqlite' ? 17 : 3);
+        assert.equal(after.userVersion, name === 'web/web.sqlite' ? 18 : 3);
         assert.equal(after.counts.session_ownership, 2);
         if (name === 'web/web.sqlite') {
           assert.equal(Object.hasOwn(before.counts, 'agent_work_items'), false);
