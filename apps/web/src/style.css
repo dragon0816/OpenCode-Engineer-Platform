@@ -204,6 +204,9 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
 .bi-builder-details { display: grid; gap: .75rem; overflow-wrap: anywhere; }
 .bi-builder-details details p { white-space: pre-wrap; }
 .bi-builder button { justify-self: start; max-width: 100%; white-space: normal; }
+#bi-builder-folder-field { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+#bi-builder-folder { flex: 1 1 15rem; min-width: 0; text-align: start; overflow-wrap: anywhere; }
+#bi-builder-source-status:empty { display: none; }
 .bi-builder progress { width: 100%; }
 #bi-builder-steps { display: flex; flex-wrap: wrap; gap: .65rem 2rem; margin: 0; padding-left: 1.7rem; }
 #bi-builder-steps [aria-current="step"] { font-weight: 700; text-decoration: underline; text-underline-offset: .22em; }

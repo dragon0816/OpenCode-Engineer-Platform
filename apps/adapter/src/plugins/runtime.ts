@@ -313,7 +313,8 @@ export class PluginRuntime {
         requirePlugin(!extraction.busy(), 'runtime-busy');
         requirePlugin(typeof params.allowModel === 'boolean', 'runtime-input');
         const title = params.title === undefined ? undefined : text(params.title, 100);
-        const workspace = method === 'bi.create' ? extraction.createWorkspace(text(title, 100), params.schema, params.allowModel) :
+        const workspace = method === 'bi.create' ? extraction.createWorkspace(title, params.schema, params.allowModel,
+          params.folder === undefined ? undefined : text(params.folder, 2048)) :
           await extraction.importWorkspace(text(params.folder, 2048), title, params.schema, params.allowModel, signal, run);
         return { workspace, choices: extraction.choices(true) };
       }
@@ -327,8 +328,9 @@ export class PluginRuntime {
       case 'bi.repository': {
         requirePlugin(!extraction.busy(), 'runtime-busy');
         requirePlugin(typeof params.allowModel === 'boolean', 'runtime-input');
-        return extraction.importRepository(text(params.folder, 2048), params.allowModel,
-          params.title === undefined ? undefined : text(params.title, 100));
+        return extraction.importRepository(params.folder === undefined ? undefined : text(params.folder, 2048), params.allowModel,
+          params.title === undefined ? undefined : text(params.title, 100),
+          params.vault === undefined ? undefined : text(params.vault, 192));
       }
       case 'bi.start': {
         requirePlugin(!extraction.busy(), 'runtime-busy');
