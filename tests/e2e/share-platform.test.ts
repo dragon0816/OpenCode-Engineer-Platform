@@ -224,6 +224,214 @@ test('keeps connection drafts on error and confirms a shared certificate once in
   assert.equal((await settings()).portal.origin, portal.origin);
 });
 
+test('reports both sign-in methods inline and keeps credentials available for retry in Chromium', { timeout: 90_000 }, async (t) => {
+  const root = dataDirectory();
+  const web = join(root, 'web');
+  mkdirSync(web);
+  const password = privateValue();
+  const code = 'synthetic-login:' + privateValue();
+  const session = 'synthetic-session:' + privateValue();
+  const login = (id: string) => ({ login_id: id, login: id + ':' + privateValue(), expires_at: future() });
+  const busyCheck = Promise.withResolvers<void>();
+  const pendingSignIn = Promise.withResolvers<void>();
+  let holdCheck = false;
+  let holdSignIn = false;
+  let attempts = 0;
+  let refusal: { status: number; code: string } | undefined;
+  const portal = await listen(certificate(root, 'sign-in-tls'), async (req, res) => {
+    const reply = (status: number, data: object) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(data));
+    if (req.url === portalRoutes.health) {
+      if (holdCheck) await busyCheck.promise;
+      return reply(200, { ok: true });
+    }
+    if (req.url === portalRoutes.password || req.url === portalRoutes.session) {
+      attempts++;
+      if (refusal) return reply(refusal.status, { code: refusal.code });
+      if (req.url === portalRoutes.session) {
+        return req.headers.authorization === 'Login ' + code ? reply(200, { session, expires_at: future() })
+          : reply(401, { code: 'authentication_failed' });
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (body.account !== actor || body.password !== password) return reply(401, { code: 'authentication_failed' });
+      if (holdSignIn) await pendingSignIn.promise;
+      return reply(200, { session, ...login('synthetic-browser') });
+    }
+    if (req.url === portalRoutes.me) return reply(200, { actor });
+    if (req.url === portalRoutes.issue) return reply(200, login('synthetic-agent'));
+    if (req.url === portalRoutes.revokeLogin) return reply(200, {});
+    return reply(404, {});
+  });
+  let portalClosed = false;
+  t.after(async () => {
+    busyCheck.resolve();
+    pendingSignIn.resolve();
+    if (!portalClosed) await portal.close();
+  });
+  const runtime = { root, version: '2.3.2', alias: 'synthetic-share', aliases: ['synthetic-share'], builtInAliases: ['synthetic-share'],
+    aliasHealth: () => [], redact: (value: string) => value,
+    endpoint: { request: async () => new Response(null, { status: 503 }) } } as unknown as Runtime;
+  const app = await startAdapter(web, runtime, () => {});
+  t.after(() => app.close());
+  const api = await webAPI(app.pairURL());
+  assert.equal((await api.post(base + '/configure', { portal: portal.origin, bridge: '' })).status, 200);
+  const page = await chromium(join(root, 'sign-in-browser'));
+  t.after(page.close);
+  await page.command('Page.navigate', { url: app.pairURL() });
+  await page.ready('document.querySelector("#connection")?.textContent === "已連線"');
+
+  const el = (selector: string) => 'document.querySelector(' + JSON.stringify(selector) + ')';
+  const click = (selector: string) => page.evaluate(el(selector) + '.click()');
+  const readyText = (selector: string, text: string) => page.ready(
+    `${el(selector)}?.checkVisibility() && ${el(selector)}.textContent.includes(${JSON.stringify(text)})`);
+  const input = (name: string) => el('#share-connection-pane input[name=' + name + ']');
+  const set = (name: string, value: string) => page.evaluate(`{
+    const field = ${input(name)};
+    field.value = ${JSON.stringify(value)};
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  }`);
+  const value = (name: string) => page.evaluate<string>(input(name) + '.value');
+  const submit = (mode: string) => '#share-' + mode + ' button[type=submit]';
+  const status = (mode: string) => '#share-' + mode + '-status';
+  const disabled = (mode: string) => el(submit(mode)) + '.disabled';
+  const capture = async (state: string, selector: string, labels: { 'zh-TW': string; en: string }) => {
+    await inLocales(page, async (locale) => {
+      await readyText(selector, labels[locale]);
+      const directory = process.env.OEP_SHARE_SIGN_IN_CAPTURE;
+      if (directory) {
+        mkdirSync(directory, { recursive: true });
+        await page.command('Emulation.setDeviceMetricsOverride', { width: 1280, height: 950, deviceScaleFactor: 1, mobile: false });
+        await page.evaluate(el(selector) + '.scrollIntoView({ block: "nearest" })');
+        const { data } = await page.command<{ data: string }>('Page.captureScreenshot', { format: 'png' });
+        writeFileSync(join(directory, state + '-' + locale + '.png'), Buffer.from(data, 'base64'));
+      }
+    });
+  };
+  const showConnection = async () => {
+    await click('#share-open-connection');
+    await page.ready('!' + disabled('password'));
+  };
+  const signOut = async () => {
+    await page.evaluate('window.confirm = () => true');
+    await click('#share-sign-out');
+    await page.ready(el('#share-password') + '.checkVisibility() && !' + disabled('password'));
+    assert.equal(await page.evaluate(el('#share-signed-in') + '.textContent'), '');
+  };
+
+  await click('#open-capabilities');
+  await click('#capability-share');
+  await page.ready(el('#share-password') + '.checkVisibility() && !' + disabled('password'));
+  await click('#share-code-option > summary');
+  await set('account', actor);
+  await set('password', password);
+  await set('code', code);
+  for (const mode of ['password', 'code']) {
+    await click(submit(mode));
+    await readyText(status(mode), '會員入口憑證未受信任。請到「檢查連線」');
+    assert.equal(await value(mode), mode === 'password' ? password : code);
+  }
+  assert.equal(await value('account'), actor);
+  assert.equal(attempts, 0, 'Untrusted TLS never receives a credential');
+  assert.equal((await api.post(base + '/trust', { endpoint: 'portal', origin: portal.origin, fingerprint: portal.pin })).status, 200);
+  await showConnection();
+
+  holdCheck = true;
+  await click('#share-check');
+  await page.ready(disabled('password') + ' && ' + disabled('code'));
+  for (const mode of ['password', 'code']) {
+    await click(submit(mode));
+    await page.evaluate(el('#share-' + mode) + '.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }))');
+    await readyText(status(mode), '市集操作正在進行');
+    assert.equal(await value(mode), mode === 'password' ? password : code);
+  }
+  assert.equal(await value('account'), actor);
+  assert.equal(attempts, 0);
+  busyCheck.resolve();
+  await page.ready('!' + disabled('password') + ' && !' + disabled('code'));
+  holdCheck = false;
+  await showConnection();
+
+  await click('#share-code-option > summary');
+  await set('password', 'wrong password');
+  await click(submit('password'));
+  await capture('error', status('password'), {
+    'zh-TW': '帳號或密碼不正確。', en: 'The account or password is incorrect.',
+  });
+  assert.equal(await value('account'), actor);
+  assert.equal(await value('password'), '');
+  assert.equal(await page.evaluate(el('#share-sign-out') + '.checkVisibility()'), false);
+  await click('#share-code-option > summary');
+
+  const refusals = [
+    { mode: 'password', status: 403, code: 'actor_disabled', text: '此市集帳號已停用或鎖定', clear: true },
+    { mode: 'password', status: 409, code: 'password_not_set', text: '此帳號尚未設定密碼', clear: true },
+    { mode: 'password', status: 401, code: 'invitation_expired', text: '邀請已過期', clear: true },
+    { mode: 'password', status: 500, code: 'internal_error', text: '會員入口暫時無法完成登入', clear: false },
+    { mode: 'code', status: 401, code: 'session_expired', text: '個人 Agent 登入碼已過期', clear: true },
+  ];
+  for (const test of refusals) {
+    refusal = test;
+    const credential = test.mode === 'password' ? password : code;
+    await set(test.mode, credential);
+    await click(submit(test.mode));
+    await readyText(status(test.mode), test.text);
+    assert.equal(await value(test.mode), test.clear ? '' : credential);
+    assert.equal(await value('account'), actor);
+  }
+  refusal = undefined;
+
+  holdSignIn = true;
+  await set('password', password);
+  await click(submit('password'));
+  await readyText(status('password'), '登入中…');
+  await selectLocale(page, 'en');
+  await readyText(status('password'), 'Signing in…');
+  assert.equal(await value('account'), actor);
+  assert.equal(await value('password'), password);
+  assert.equal(await page.evaluate(disabled('password') + ' && ' + disabled('code')), true);
+  pendingSignIn.resolve();
+  await capture('success', '#share-signed-in', { 'zh-TW': '已登入：' + actor, en: 'Signed in as ' + actor });
+  assert.equal(await value('account'), actor);
+  assert.equal(await value('password'), '');
+  await readyText('#share-status', actor);
+  await readyText('#share-sign-out', 'Sign out');
+  await click('#share-check');
+  await page.ready('!' + disabled('password'));
+  await readyText('#share-signed-in', 'Signed in as ' + actor);
+  await readyText('#share-status', actor);
+  await signOut();
+
+  await set('code', 'synthetic-login:incorrect');
+  await click(submit('code'));
+  await readyText(status('code'), 'The Personal Agent code is invalid.');
+  assert.equal(await value('code'), '');
+  await set('code', code);
+  await click(submit('code'));
+  await readyText('#share-signed-in', 'Signed in as ' + actor);
+  assert.equal(await value('code'), '');
+  assert.equal(await value('account'), actor);
+  await signOut();
+
+  await portal.close();
+  portalClosed = true;
+  await set('password', password);
+  await set('code', code);
+  for (const mode of ['password', 'code']) {
+    await click(submit(mode));
+    await readyText(status(mode), 'OEP couldn’t reach the Member Portal.');
+    assert.equal(await value(mode), mode === 'password' ? password : code);
+  }
+  assert.equal(await value('account'), actor);
+
+  // A second window can remove the saved portal while this form is open.
+  assert.equal((await api.post(base + '/configure', { portal: '', bridge: '' })).status, 200);
+  await click(submit('password'));
+  await readyText(status('password'), 'Configure the Member Portal URL first.');
+  assert.equal(await value('account'), actor);
+  assert.equal(await value('password'), password);
+});
+
 test('pairs the owner, pins both listeners, stores only protected login data, enrolls, and signs out offline',
   { timeout: 120_000 }, async (t) => {
   const root = dataDirectory();

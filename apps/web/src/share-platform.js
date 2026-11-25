@@ -62,6 +62,26 @@ const reviewLabels = {
   pending: message('share.review.pending'), approved: message('share.review.approved'),
   rejected: message('share.review.rejected'), withdrawn: message('share.review.withdrawn'),
 };
+const signInRejections = new Set([
+  'share-sign-in-required', 'share-denied', 'share-sign-in-account-disabled', 'share-sign-in-password-not-set',
+  'share-sign-in-code-expired', 'share-sign-in-invitation-expired', 'share-sign-in-invitation-unavailable',
+]);
+
+function signInError(error, mode) {
+  switch (error.detail?.code) {
+    case 'share-sign-in-required':
+      return mode === 'code' ? message('share.sign-in-code-rejected') : message('share.sign-in-password-rejected');
+    case 'share-offline': return message('share.sign-in-unreachable');
+    case 'share-certificate-untrusted': return message('share.sign-in-untrusted');
+    case 'share-certificate-changed': return message('share.sign-in-certificate-changed');
+    case 'share-platform-refused':
+    case 'share-invalid-reply':
+    case 'internal-error': return message('share.sign-in-server-error');
+    default: return errorText(error);
+  }
+}
+
+const signedInActor = (state) => state?.member?.needsSignIn ? undefined : state?.member?.actor;
 
 export function bindSharePlatform(canReviewWorkflow) {
   const workspace = find('workspace');
@@ -69,11 +89,15 @@ export function bindSharePlatform(canReviewWorkflow) {
   const detail = find('detail');
   const feedback = find('feedback');
   const input = (name) => settings.elements.namedItem(name);
+  const signInModes = ['password', 'code'];
+  const signInButtons = signInModes.map((mode) => find(mode).querySelector('button[type="submit"]'));
+  const signInStatuses = signInModes.map((mode) => find(mode + '-status'));
   let draftDirty = false;
   let draftRevision = 0;
   let connectionState;
   let certificate;
   let busy = false;
+  let signingIn;
   let pane = 'connection';
   let listing;
   let publishInput;
@@ -81,10 +105,17 @@ export function bindSharePlatform(canReviewWorkflow) {
   let unresolvedSubmissions = [];
   let publishRevision = 0;
 
+  function setBusy(value, action) {
+    busy = value;
+    for (const submit of signInButtons) submit.disabled = value;
+    // The sign-in live regions should announce progress while the request is pending.
+    if (value && action !== '/sign-in') workspace.setAttribute('aria-busy', 'true');
+    else workspace.removeAttribute('aria-busy');
+  }
+
   async function run(action = '', data, render = connection, onError) {
     if (busy) return;
-    busy = true;
-    workspace.setAttribute('aria-busy', 'true');
+    setBusy(true, action);
     feedback.replaceChildren();
     try { render(await request(endpoint + action, { data })); }
     catch (error) {
@@ -102,8 +133,7 @@ export function bindSharePlatform(canReviewWorkflow) {
         catch { /* Preserve the original error. */ }
       }
     } finally {
-      busy = false;
-      workspace.removeAttribute('aria-busy');
+      setBusy(false, action);
     }
   }
 
@@ -115,16 +145,22 @@ export function bindSharePlatform(canReviewWorkflow) {
   }
 
   function connection(state) {
+    const previousActor = signedInActor(connectionState);
+    const actor = signedInActor(state);
     connectionState = state;
     if (!draftDirty) fillSettings(state);
     connectionHealth(state);
     const canSignIn = Boolean(!draftDirty && state.portal && (!state.member || state.member.needsSignIn));
     find('password').hidden = find('code-option').hidden = !canSignIn;
     find('sign-out').hidden = !state.member;
+    if (actor !== previousActor) setText(find('signed-in'), actor ? message('share.signed-in', { account: actor }) : '');
     find('enroll').hidden = draftDirty || !state.member || state.member.needsSignIn || !state.bridge ||
       Boolean(state.device && !state.device.needsEnrollment);
     const account = element('div');
-    if (state.member) field(account, message('share.account'), state.member.needsSignIn ? message('share.expired') : state.member.actor);
+    if (state.member) {
+      const member = field(account, message('share.account'), actor ?? message('share.expired'));
+      if (actor) member.setAttribute('data-ui-content', '');
+    }
     if (state.device) field(account, message('share.device'), state.device.needsEnrollment ? message('share.enroll-again') : state.device.id);
     if (account.childElementCount) find('status').append(account);
     if (state.revocationConfirmed === false) setText(feedback, message('share.revoke-unconfirmed'));
@@ -576,13 +612,42 @@ export function bindSharePlatform(canReviewWorkflow) {
   find('enroll').addEventListener('click', () => {
     if (window.confirm(t('share.enroll-confirm'))) void run('/enroll', { confirmed: true });
   });
-  for (const mode of ['password', 'code']) {
+  function showSignInStatus(status, text, error = false) {
+    status.classList.toggle('share-error', error);
+    setText(status, text);
+  }
+
+  for (const mode of signInModes) {
     const form = find(mode);
-    form.addEventListener('submit', (event) => {
+    const credential = form.elements.namedItem(mode);
+    const fields = [...form.querySelectorAll('input')];
+    const status = find(mode + '-status');
+    form.addEventListener('input', () => {
+      if (!signingIn) showSignInStatus(status, '');
+    });
+    form.addEventListener('submit', async (event) => {
       event.preventDefault();
+      if (busy) {
+        if (signingIn !== mode) showSignInStatus(status, message('server.share-busy'), true);
+        return;
+      }
       const data = Object.fromEntries(new FormData(form));
-      form.reset();
-      void run('/sign-in', { mode, ...data });
+      signingIn = mode;
+      for (const field of fields) field.readOnly = true;
+      for (const region of signInStatuses) showSignInStatus(region, region === status ? message('share.signing-in') : '');
+      try {
+        await run('/sign-in', { mode, ...data }, (state) => {
+          credential.value = '';
+          showSignInStatus(status, '');
+          connection(state);
+        }, (error) => {
+          if (signInRejections.has(error.detail?.code)) credential.value = '';
+          showSignInStatus(status, signInError(error, mode), true);
+        });
+      } finally {
+        signingIn = undefined;
+        for (const field of fields) field.readOnly = false;
+      }
     });
   }
   const trust = find('trust');

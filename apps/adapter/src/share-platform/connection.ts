@@ -225,11 +225,11 @@ export class ShareConnection {
     this.health[name] = status;
   }
 
-  private async portal(route: PortalRoute, body: object, authorization?: string) {
+  private async portal(route: PortalRoute, body: object, authorization?: string, readSignInRefusal = false) {
     const endpoint = this.endpoint('portal');
     try {
-      const result = await this.transport.json(endpoint, route, body, authorization, route === portalRoutes.datasetDownload
-        ? 28 * 1024 * 1024 : undefined);
+      const limit = route === portalRoutes.datasetDownload ? 28 * 1024 * 1024 : undefined;
+      const result = await this.transport.json(endpoint, route, body, authorization, limit, readSignInRefusal);
       this.health.portal = 'online';
       return result;
     } catch (error) {
@@ -252,13 +252,13 @@ export class ShareConnection {
     if (input.mode === 'code') {
       try { login = token(typeof input.code === 'string' ? input.code.trim() : undefined); }
       catch { throw invalidInput(); }
-      session = sessionFrom(await this.portal(portalRoutes.session, {}, 'Login ' + login));
+      session = sessionFrom(await this.portal(portalRoutes.session, {}, 'Login ' + login, true));
       actor = await this.memberIdentity(session);
     } else {
       const { account, password } = input;
       if (input.mode !== 'password' || typeof account !== 'string' || !account.trim() || account.length > 256 ||
           typeof password !== 'string' || !password.length || password.length > 4096) throw invalidInput();
-      const response = await this.portal(portalRoutes.password, { account: account.trim(), password });
+      const response = await this.portal(portalRoutes.password, { account: account.trim(), password }, undefined, true);
       session = sessionFrom(response);
       const browser = token(response.login);
       try {
