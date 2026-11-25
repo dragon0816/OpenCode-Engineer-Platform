@@ -424,7 +424,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       if (method !== 'POST' || !id || action !== 'apply' && action !== 'revert' || Object.keys(extra).length) {
         throw new HttpError(400, 'project-change-invalid');
       }
-      return send(response, 200, folders.apply(assistant, id, action));
+      const client = new AbortController();
+      response.once('close', () => client.abort());
+      return send(response, 200, await folders.apply(assistant, id, action, AbortSignal.any([client.signal, AbortSignal.timeout(60_000)])));
     }
     if (telegramHistory) {
       const [, agentId, sessionId] = telegramHistory;
@@ -1369,7 +1371,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const agent = input.agent ?? (agentScoped ? 'inspector' : undefined);
       if (agent !== 'inspector' && agent !== 'workbook') throw new HttpError(400, 'invalid-assistant');
       if (!store.executionProfile(agentID, workspaceID)) throw new HttpError(409, 'agent-inactive');
-      const session = await chat.create(agent, project, undefined, undefined, agentScoped ? { agentId: agentID, workspaceID } : undefined);
+      const client = new AbortController();
+      response.once('close', () => client.abort());
+      const session = await chat.create(agent, project, undefined, undefined, agentScoped ? { agentId: agentID, workspaceID } : undefined,
+        AbortSignal.any([client.signal, AbortSignal.timeout(30_000)]));
       sessions.set(session.id, session);
       upstreamIDs.set(session.upstreamID, session.id);
       send(response, 201, publicSession(session));
@@ -1628,7 +1633,11 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         (await chat.state(session)).messages?.find((message) => message.id === input.replyTo));
       if (input.replyTo && !reference) throw new HttpError(404, 'reply-not-found');
       if (!sessions.has(id)) throw new HttpError(404, 'session-not-found');
-      const result = await chat.submit(session, input, reference ? { id: reference.id, text: reference.text.slice(0, 8000) } : undefined);
+      const client = new AbortController();
+      response.once('close', () => client.abort());
+      const timeout = AbortSignal.timeout(30_000);
+      const result = await chat.submit(session, input, reference ? { id: reference.id, text: reference.text.slice(0, 8000) } : undefined,
+        undefined, undefined, AbortSignal.any([client.signal, timeout]));
       session.title = store.sessions(true, id)[0]?.title;
       send(response, 202, result);
     }

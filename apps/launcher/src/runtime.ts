@@ -116,7 +116,7 @@ export async function startRuntime(root: string, synthetic?: SyntheticGateway, p
   const { client } = supervisor.endpoint;
   try {
     const initial = { event: 'ready', version: supervisor.version, unauthenticated: supervisor.unauthorized,
-      ipv4: supervisor.endpoint.listeners().length, jobMembers: supervisor.members };
+      ipv4: (await supervisor.endpoint.listeners()).length, jobMembers: supervisor.members };
     audit('lifecycle.jsonl', initial);
     async function checkHealth(retries: number) {
       const started = Date.now();

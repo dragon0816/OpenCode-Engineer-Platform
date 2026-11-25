@@ -1,11 +1,13 @@
 import { DelegationError } from './delegation-ledger.ts';
 import { checkCliResult, cliArgs, cliAuthArgs, cliLoginDetails, cliVersion, helperReady, unavailableHelper, type CliVersion, type HelperAuthAction,
   type HelperStatus } from './external-cli.ts';
-import { createExternalCopy } from './external-copy.ts';
 import type { Provider, Snapshot } from './external-ledger.ts';
 import type { LoginRelay } from './external-login.ts';
+import { UnverifiedWorkspaceCleanup, workspaceTask } from './workspace-task.ts';
+import type { WorkspaceTask } from './workspace-task-worker.ts';
+import type { OutputDirectory } from './workspace-write.ts';
 
-type Copy = ReturnType<ReturnType<typeof createExternalCopy>['stage']>;
+type Copy = WorkspaceTask['stageCopy']['result']['staged'];
 export type CliReceipt = {
   exit: number | null; stdout: string; members: number; orphans: number;
   stderr?: string;
@@ -19,7 +21,7 @@ export type VerifiedCli = {
   probe(args: string[], signal: AbortSignal): Promise<CliReceipt>;
   authenticate?(args: string[], action: HelperAuthAction, signal: AbortSignal, relay?: LoginRelay): Promise<void>;
   run(args: string[], copy: Pick<Copy, 'work' | 'inputs' | 'scratch' | 'prompt'>, signal: AbortSignal,
-    release: () => void): Promise<CliReceipt>;
+    release: () => void | Promise<void>): Promise<CliReceipt>;
 };
 export interface ExternalIsolation {
   // Connect only after verifying the dedicated OS identity, effective ACLs and binary.
@@ -109,7 +111,8 @@ export class ExternalExecutor {
   }
 
   async execute(snapshot: Snapshot, runId: string, turns: number, signal: AbortSignal, check: () => void,
-    start: (version: CliVersion) => void, audit: (reason: string, members?: number) => void, validate: () => void, discardResult = false) {
+    start: (version: CliVersion) => void | Promise<void>, audit: (reason: string, members?: number) => void,
+    validate: () => void | Promise<unknown>, discardResult = false) {
     const provider = snapshot.provider;
     if (this.#authenticating) throw new DelegationError('external-auth-busy');
     const candidate = await this.#probe(provider, signal);
@@ -119,19 +122,23 @@ export class ExternalExecutor {
       throw new DelegationError(status.isolation !== 'verified' ? 'external-isolation-unavailable' :
         status.installation !== 'detected' ? 'external-cli-unsupported' : 'external-cli-login-unavailable');
     }
-    if (discardResult) validate();
+    if (discardResult) await validate();
     const args = cliArgs(provider, 'run', turns);
-    const copy = createExternalCopy(candidate.copyRoot ?? this.#root, runId, provider, candidate.copyRoot !== undefined);
+    let run: OutputDirectory | undefined;
     let released = false;
     let zero = false;
     try {
-      const { work, inputs, scratch, prompt, ...baseline } = copy.stage(snapshot, check);
-      const receipt = await candidate.run(args, { work, inputs, scratch, prompt }, signal, () => {
+      const copy = await workspaceTask('stageCopy', [candidate.copyRoot ?? this.#root, runId, snapshot, candidate.copyRoot !== undefined], signal);
+      run = copy.run;
+      const { work, inputs, scratch, prompt } = copy.staged;
+      check();
+      const receipt = await candidate.run(args, { work, inputs, scratch, prompt }, signal, async () => {
         if (released || this.#authenticating || !helperReady(this.status(provider))) {
           throw new DelegationError('external-isolation-unavailable');
         }
         check();
-        start(candidate.pin.version);
+        await start(candidate.pin.version);
+        check();
         released = true;
       });
       stopped(receipt);
@@ -141,24 +148,25 @@ export class ExternalExecutor {
       if (receipt.reason) throw new DelegationError(receipt.reason);
       if (!released || receipt.exit !== 0) throw new DelegationError('external-cli-failed');
       const reply = checkCliResult(provider, receipt.stdout);
-      copy.clearScratch(scratch, check);
-      const changes = (() => {
-        try { return copy.collect({ work, inputs, scratch, prompt, ...baseline }, check); }
+      const changes = await (async () => {
+        try { return await workspaceTask('collectCopy', [copy.run, copy.staged], signal); }
         catch (error) {
           check();
           throw error instanceof DelegationError ? error : new DelegationError('external-copy-unsafe');
         }
       })();
-      validate();
+      await validate();
       check();
-      if (discardResult) copy.discard(check);
+      if (discardResult) await workspaceTask('discardCopy', [run], signal);
       return { summary: `${changes.count} ${changes.count === 1 ? 'file changed' : 'files changed'}.`,
-        reply, changes, copyDirectory: copy.run.root };
+        reply, changes, copyDirectory: run.root };
     } catch (error) {
-      if (released && !zero) throw new ExternalExecutionUnknown();
+      if (released && !zero || error instanceof UnverifiedWorkspaceCleanup) throw new ExternalExecutionUnknown();
       try {
-        copy.discard(() => {});
-        audit('external-copy-discarded');
+        if (run) {
+          await workspaceTask('discardCopy', [run], AbortSignal.timeout(30_000));
+          audit('external-copy-discarded');
+        }
       } catch { throw new ExternalExecutionUnknown(); }
       throw error;
     }

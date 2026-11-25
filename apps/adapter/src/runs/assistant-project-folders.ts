@@ -8,6 +8,7 @@ import { atRepo } from '../../../launcher/src/paths.ts';
 import { HttpError } from '../http/errors.ts';
 import type { Classification } from './delegation-ledger.ts';
 import { canonicalWorkspaceDirectory, checkDirectory, openWorkspaceFile, scopedPath } from './workspace.ts';
+import { workspaceTask } from './workspace-task.ts';
 
 type ProjectMode = 'review' | 'direct';
 type Binding = { path: string; path_key: string; identity: string; mode: ProjectMode; classification: Classification;
@@ -118,6 +119,84 @@ function readImage(root: string, name: string): Image | null {
     }
     return image(openWorkspaceFile(root, name, fileLimit, undefined, true).data);
   } catch { throw conflict(); }
+}
+
+function checkedProject(binding: Binding, dataRoot: string, grant: Grant, check: () => void) {
+  check();
+  if (projectDirectory(binding.path, dataRoot) !== binding.path || fileIdentity(binding.path) !== binding.identity) throw conflict();
+  check();
+  acl(binding.path, binding.identity, 'verify', grant);
+  check();
+  return binding.path;
+}
+
+export function readProjectInputs(binding: Binding, dataRoot: string, grant: Grant, names: readonly string[], check: () => void) {
+  const root = checkedProject(binding, dataRoot, grant, check);
+  return names.map(name => {
+    check();
+    projectPath(root, name);
+    return [name, openWorkspaceFile(root, name, fileLimit, undefined, true).data] as const;
+  });
+}
+
+export function verifyProjectProposal(binding: Binding, dataRoot: string, grant: Grant, proposed: readonly ChangeFile[], check: () => void) {
+  const root = checkedProject(binding, dataRoot, grant, check);
+  const seen = new Set<string>();
+  let size = 0;
+  return proposed.map(({ path, before, after }) => {
+    check();
+    if (seen.has(pathKey(path)) || after && after.byteLength > fileLimit) throw invalid();
+    seen.add(pathKey(path));
+    const previous = readImage(root, path);
+    if ((previous?.sha256 ?? null) !== before) throw conflict();
+    size += (previous?.content.length ?? 0) + (after?.byteLength ?? 0) * 4 / 3;
+    if (size > changeLimit) throw invalid();
+    return { path, before: previous, after: after === null ? null : image(after) };
+  });
+}
+
+export function prepareProjectEdit(binding: Binding, dataRoot: string, grant: Grant, files: ProjectFile[],
+  action: 'apply' | 'revert', interrupted: boolean, check: () => void) {
+  const root = checkedProject(binding, dataRoot, grant, check);
+  if (binding.mode === 'direct' && !gitRoot(root)) throw new HttpError(400, 'project-folder-git-required');
+  const before = action === 'apply' ? 'before' : 'after';
+  const after = action === 'apply' ? 'after' : 'before';
+  return files.filter((file) => {
+    check();
+    const current = readImage(root, file.path)?.sha256 ?? null;
+    if (interrupted && current === (file[after]?.sha256 ?? null)) return false;
+    if (current !== (file[before]?.sha256 ?? null)) throw new HttpError(409, 'project-file-conflict', { path: file.path });
+    return true;
+  });
+}
+
+export function writeProjectEdit(binding: Binding, files: ProjectFile[], action: 'apply' | 'revert', check: () => void) {
+  const before = action === 'apply' ? 'before' : 'after';
+  const after = action === 'apply' ? 'after' : 'before';
+  const done: ProjectFile[] = [];
+  const write = (file: ProjectFile, from: Image | null, to: Image | null) => {
+    if ((from?.sha256 ?? null) === (to?.sha256 ?? null)) return;
+    worker(['write', binding.path, binding.identity, file.path], JSON.stringify({ before: from?.sha256 ?? null, after: to?.content ?? null }));
+  };
+  try {
+    for (const file of files) {
+      check();
+      write(file, file[before], file[after]);
+      done.push(file);
+    }
+    check();
+    return 'written' as const;
+  } catch {
+    let restored = true;
+    for (const file of done.reverse()) {
+      try { write(file, file[after], file[before]); } catch { restored = false; }
+    }
+    // A partially written file needs owner recovery.
+    try {
+      restored &&= files.every(file => (readImage(binding.path, file.path)?.sha256 ?? null) === (file[before]?.sha256 ?? null));
+    } catch { restored = false; }
+    return restored ? 'restored' as const : 'interrupted' as const;
+  }
 }
 
 export class ProjectFolders {
@@ -237,11 +316,20 @@ export class ProjectFolders {
   }
 
   private checked(binding: Binding) {
-    if (projectDirectory(binding.path, this.root) !== binding.path || fileIdentity(binding.path) !== binding.identity) throw conflict();
+    return checkedProject(binding, this.root, this.requireGrant(binding), () => {});
+  }
+
+  private requireGrant(binding: Binding) {
     const grant = this.grant(binding.path_key);
     if (!grant) throw conflict();
-    acl(binding.path, binding.identity, 'verify', grant);
-    return binding.path;
+    return grant;
+  }
+
+  private requireBinding(agent: string, expected: Binding) {
+    const current = this.get(agent);
+    if (!current || current.revision !== expected.revision || current.identity !== expected.identity ||
+        current.path !== expected.path || current.access !== expected.access || current.mode !== expected.mode ||
+        current.classification !== expected.classification) throw conflict();
   }
 
   classificationForPath(path: string): Classification | undefined {
@@ -260,14 +348,13 @@ export class ProjectFolders {
     return profile;
   }
 
-  input(agent: string, names: readonly string[]) {
+  async input(agent: string, names: readonly string[], signal: AbortSignal) {
     const binding = this.get(agent);
     if (!binding) throw invalid();
-    const root = this.checked(binding);
-    return new Map(names.map((name) => {
-      projectPath(root, name);
-      return [name, openWorkspaceFile(root, name, fileLimit, undefined, true).data] as const;
-    }));
+    const files = await workspaceTask('projectInputs', [binding, this.root, this.requireGrant(binding), names], signal);
+    signal.throwIfAborted();
+    this.requireBinding(agent, binding);
+    return new Map(files.map(([name, data]) => [name, Buffer.from(data)]));
   }
 
   list(agent: string) {
@@ -298,7 +385,8 @@ export class ProjectFolders {
     return { id, state: row.state, source: row.source, origin: row.origin, writable, files };
   }
 
-  stage(agent: string, id: string, source: Source, origin: Origin, proposed: readonly ChangeFile[], bindingRevision?: number) {
+  async stage(agent: string, id: string, source: Source, origin: Origin, proposed: readonly ChangeFile[], bindingRevision?: number,
+    signal = AbortSignal.timeout(30_000)) {
     const binding = this.get(agent);
     if (!binding || bindingRevision !== undefined && binding.revision !== bindingRevision || source === 'helper' && binding.classification === 'confidential') {
       throw conflict();
@@ -315,19 +403,10 @@ export class ProjectFolders {
       }
       return this.detail(agent, id);
     }
-    const root = this.checked(binding);
-    const seen = new Set<string>();
-    let size = 0;
-    const files = proposed.map(({ path, before, after }) => {
-      if (seen.has(pathKey(path)) || after && after.byteLength > fileLimit) throw invalid();
-      seen.add(pathKey(path));
-      const previous = readImage(root, path);
-      if ((previous?.sha256 ?? null) !== before) throw conflict();
-      size += (previous?.content.length ?? 0) + (after?.byteLength ?? 0) * 4 / 3;
-      if (size > changeLimit) throw invalid();
-      return { path, before: previous, after: after === null ? null : image(after) };
-    });
+    const files = await workspaceTask('projectProposal', [binding, this.root, this.requireGrant(binding), proposed], signal);
+    signal.throwIfAborted();
     this.transaction(() => {
+      this.requireBinding(agent, binding);
       this.db.prepare('INSERT OR IGNORE INTO assistant_project_changes VALUES (?,?,?,?,?,?,?, ?,?)')
         .run(id, agent, binding.revision, binding.identity, source, origin, 'pending', JSON.stringify(files), Date.now());
       const row = this.find(agent, id);
@@ -335,11 +414,11 @@ export class ProjectFolders {
           row.binding_revision !== binding.revision || row.binding_identity !== binding.identity) throw conflict();
       this.audit('project-change-staged:' + agent + ':' + id);
     });
-    if (binding.access === 'write' && binding.mode === 'direct' && origin === 'local') this.apply(agent, id, 'apply');
+    if (binding.access === 'write' && binding.mode === 'direct' && origin === 'local') await this.apply(agent, id, 'apply', signal);
     return this.detail(agent, id);
   }
 
-  apply(agent: string, id: string, action: 'apply' | 'revert') {
+  async apply(agent: string, id: string, action: 'apply' | 'revert', signal = AbortSignal.timeout(60_000)) {
     const row = this.find(agent, id);
     const binding = this.get(agent);
     const expected = action === 'apply' ? 'pending' : row.state === 'interrupted' ? 'interrupted' : 'applied';
@@ -347,51 +426,30 @@ export class ProjectFolders {
     if (row.state === finished) return this.detail(agent, id);
     if (!binding || binding.access !== 'write' || binding.revision !== row.binding_revision ||
         binding.identity !== row.binding_identity || row.state !== expected) throw conflict();
-    const root = this.checked(binding);
-    if (binding.mode === 'direct' && !gitRoot(root)) throw new HttpError(400, 'project-folder-git-required');
     const files = JSON.parse(row.files) as ProjectFile[];
-    const before = action === 'apply' ? 'before' : 'after';
-    const after = action === 'apply' ? 'after' : 'before';
-    const remaining = files.filter((file) => {
-      const current = readImage(root, file.path)?.sha256 ?? null;
-      if (expected === 'interrupted' && current === (file[after]?.sha256 ?? null)) return false;
-      if (current !== (file[before]?.sha256 ?? null)) throw new HttpError(409, 'project-file-conflict', { path: file.path });
-      return true;
-    });
+    const remaining = await workspaceTask('prepareProjectEdit',
+      [binding, this.root, this.requireGrant(binding), files, action, expected === 'interrupted'], signal);
+    signal.throwIfAborted();
     const running = action === 'apply' ? 'applying' : 'reverting';
     this.transaction(() => {
-      if (this.busy(binding.identity) || this.get(agent)?.revision !== binding.revision ||
+      this.requireBinding(agent, binding);
+      if (this.busy(binding.identity) ||
           !this.db.prepare('UPDATE assistant_project_changes SET state=? WHERE id=? AND state=?').run(running, id, expected).changes) {
         throw conflict();
       }
       this.audit('project-change-' + running + ':' + agent + ':' + id);
     });
-    const done: ProjectFile[] = [];
-    const write = (file: ProjectFile, from: Image | null, to: Image | null) => {
-      if ((from?.sha256 ?? null) === (to?.sha256 ?? null)) return;
-      worker(['write', root, binding.identity, file.path], JSON.stringify({ before: from?.sha256 ?? null, after: to?.content ?? null }));
-    };
+    let next: State = 'interrupted';
     try {
-      for (const file of remaining) {
-        write(file, file[before], file[after]);
-        done.push(file);
-      }
-    } catch (error) {
-      let restored = true;
-      for (const file of done.reverse()) {
-        try { write(file, file[after], file[before]); } catch { restored = false; }
-      }
-      // Check the current file as well. A partially written file needs owner recovery.
-      try {
-        restored &&= remaining.every((file) => (readImage(root, file.path)?.sha256 ?? null) === (file[before]?.sha256 ?? null));
-      } catch { restored = false; }
-      this.db.prepare('UPDATE assistant_project_changes SET state=? WHERE id=?').run(restored ? expected : 'interrupted', id);
-      throw error;
+      const state = await workspaceTask('writeProjectEdit', [binding, remaining, action], signal);
+      next = state === 'written' ? finished : state === 'restored' ? expected : 'interrupted';
+      if (next !== finished) { signal.throwIfAborted(); throw conflict(); }
+    } finally {
+      this.transaction(() => {
+        this.db.prepare('UPDATE assistant_project_changes SET state=? WHERE id=? AND state=?').run(next, id, running);
+        if (next === finished) this.audit('project-change-' + finished + ':' + agent + ':' + id);
+      });
     }
-    this.transaction(() => {
-      this.db.prepare('UPDATE assistant_project_changes SET state=? WHERE id=?').run(finished, id);
-      this.audit('project-change-' + finished + ':' + agent + ':' + id);
-    });
     return this.detail(agent, id);
   }
 }

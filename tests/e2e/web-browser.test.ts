@@ -1842,8 +1842,17 @@ try {
             document.querySelector('#composer').requestSubmit();
           `);
         }
+        await page.ready(`document.querySelector('#command-toast').textContent.includes('已刪除會話') &&
+          !document.querySelector('#prompt').disabled`);
+        const previousSession = await page.evaluate<string>("document.querySelector('#sessions [aria-current=true]').dataset.session");
         await slash('/new');
-        await page.ready("document.querySelector('#command-toast').textContent.includes('已新增會話')");
+        await page.ready(`document.querySelector('#command-toast').textContent.includes('已新增會話') &&
+          !!document.querySelector('#sessions [aria-current=true]')?.dataset.session &&
+          document.querySelector('#sessions [aria-current=true]').dataset.session !== ${JSON.stringify(previousSession)}`)
+          .catch(async cause => {
+            const notice = await page.evaluate<string>("document.querySelector('#error').textContent");
+            throw new Error(notice || 'The /new command did not create and select a session', { cause });
+          });
         const benchmarkSession = await page.evaluate<string>("document.querySelector('#sessions [aria-current=true]').dataset.session");
         const benchmarkWorkspace = join(root, 'sessions', benchmarkSession);
         // Simulate a file-only restore of an existing session that had no attachments.

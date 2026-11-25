@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { get } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { startAdapter } from '../../apps/adapter/src/main.ts';
+import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { AttachmentService } from '../../apps/adapter/src/runs/attachments.ts';
 import { DelegationService } from '../../apps/adapter/src/runs/delegation.ts';
 import { Dispatcher } from '../../apps/adapter/src/runs/dispatcher.ts';
@@ -19,6 +24,8 @@ import { restrictedJobFixture } from '../fixtures/external-helpers/isolation.ts'
 import { memoryHelper } from '../fixtures/external-helpers/memory-cli.ts';
 import { externalTurnSnapshot } from '../../apps/adapter/src/runs/external-turn.ts';
 import { LocalReferences } from '../../apps/adapter/src/runs/local-references.ts';
+import { dataDirectory } from './test-data.ts';
+import { webAPI } from './web-api.ts';
 
 async function assertDirectPolicy(provider: Provider) {
   const folder = canonicalWorkspaceDirectory(mkdtempSync(join(process.env.OEP_DATA_DIR!, 'direct-helper-')));
@@ -41,18 +48,18 @@ async function assertDirectPolicy(provider: Provider) {
     const secret = await attachments.upload(session.id, directory, 'restricted.txt', 'text/plain', data.length, async () => data);
     sources.classify(session, store.external.attachmentSource(session.id, secret.id)!, secret.sha256, 'confidential');
     const input = { id: randomUUID(), text: 'Synthetic message', attachments: [file.id], workbook: false };
-    const capture = () => externalTurnSnapshot(store, store, session, provider, input, undefined, attachments, directory);
-    assert.equal(capture().manifest.inputs[0].sha256, file.sha256);
+    const capture = () => externalTurnSnapshot(store, store, session, provider, input, undefined, attachments, directory, AbortSignal.timeout(30_000));
+    assert.equal((await capture()).manifest.inputs[0].sha256, file.sha256);
     input.attachments = [secret.id];
-    assert.throws(capture, { code: 'external-confidential', item: 'restricted.txt' });
+    await assert.rejects(capture, { code: 'external-confidential', item: 'restricted.txt' });
     input.attachments = [file.id];
     store.external.savePolicy(true, store.external.policy().revision);
-    assert.throws(capture, { code: 'external-unclassified', item: 'notes.txt' });
+    await assert.rejects(capture, { code: 'external-unclassified', item: 'notes.txt' });
     store.external.savePolicy(false, store.external.policy().revision);
-    const confirmed = capture();
+    const confirmed = await capture();
     const helper = memoryHelper(folder, () => writeFileSync(join(directory, 'attachments', file.id + '.source'), 'Synthetic mutation'));
     await assert.rejects(helper.executor.execute(confirmed, input.id, 2, new AbortController().signal, () => {},
-      () => capture(), () => {}, () => capture()), { code: 'external-changed', item: 'notes.txt' });
+      async () => { await capture(); }, () => {}, capture), { code: 'external-changed', item: 'notes.txt' });
     assert.equal(helper.launched.length, 0);
   } finally {
     store.close();
@@ -62,6 +69,84 @@ async function assertDirectPolicy(provider: Provider) {
 
 test('Codex direct input policy names blocked attachments and rejects changes at release', () => assertDirectPolicy('codex_cli'));
 test('Cursor direct input policy names blocked attachments and rejects changes at release', () => assertDirectPolicy('cursor_agent'));
+
+test('the adapter answers health requests during confirmed external project work', { timeout: 120_000 }, async (t) => {
+  const root = dataDirectory();
+  const project = canonicalWorkspaceDirectory(mkdtempSync(join(tmpdir(), 'oep-responsive-project-')));
+  const launch = join(root, 'launch');
+  const profile = join(root, 'profile');
+  mkdirSync(launch);
+  mkdirSync(profile);
+  writeFileSync(join(project, 'example.txt'), 'Synthetic project input');
+  const runtime = await startRuntime(launch, { url: 'http://example.invalid/v1', key: randomUUID(), alias: 'synthetic-project',
+    aliases: ['synthetic-project'], isolatedJob: true, fetch: async () => Response.json({ data: [] }) }, profile);
+  let adapter: Awaited<ReturnType<typeof startAdapter>> | undefined;
+  try {
+    adapter = await startAdapter(root, runtime, () => {}, true, undefined, undefined, {
+      executor: memoryHelper(root).executor,
+      intakeFixture: () => ({ installation: 'detected', isolation: 'verified', login: 'signedIn', version: '1.2.3' }),
+    });
+    const api = await webAPI(adapter.pairURL());
+    const json = async (response: Response, status = 200) => {
+      assert.equal(response.status, status);
+      return response.json();
+    };
+    const { revision, provider } = (await json(await api.get('/api/settings/external-helpers')))[0];
+    await json(await api.post('/api/settings/external-helpers', { provider, revision, enabled: true, termsConfirmed: false,
+      warningAccepted: true, confirmEachRun: false }));
+    const { agent } = await json(await api.get('/api/agents/main'));
+    await json(await api.post('/api/agents/main', { revision: agent.revision, action: 'edit', modelSource: provider,
+      projectFolder: { path: project, confirm: true } }));
+    const { id } = await json(await api.post('/api/sessions', { agent: 'inspector' }), 201);
+    const route = '/api/sessions/' + id;
+    const input = { id: randomUUID(), text: 'Synthetic project review', attachments: [], workbook: false, projectFiles: ['example.txt'] };
+    const { errorDetail } = await json(await api.post(route + '/turns', input), 409);
+    assert.equal(errorDetail.code, 'external-confirm-turn');
+    const probe = () => new Promise<number>((resolve, reject) => {
+      get(api.origin, { agent: false, signal: AbortSignal.timeout(15_000) }, response => {
+        response.resume();
+        response.once('error', reject);
+        response.once('end', () => resolve(response.statusCode!));
+      }).once('error', reject);
+    });
+    assert.equal(await probe(), 200);
+    using ledger = new DatabaseSync(join(root, 'web.sqlite'), { readOnly: true });
+    const read = ledger.prepare('SELECT record FROM runs WHERE id=?');
+
+    let finished = false;
+    const started = performance.now();
+    const turn = (async () => {
+      await json(await api.post(route + '/turns', { ...input, externalConfirmation: errorDetail.params.digest }), 202);
+      return await until(async () => {
+        const record = read.get(input.id)?.record;
+        const run = typeof record === 'string' && JSON.parse(record);
+        if (run && ['verified', 'failed', 'cancelled', 'indeterminate'].includes(run.state)) return run;
+      }, 40_000);
+    })().finally(() => { finished = true; });
+    const probes = async () => {
+      const timings: number[] = [];
+      while (!finished) {
+        const due = performance.now() + 25;
+        await delay(25);
+        const status = await probe();
+        timings.push(performance.now() - due);
+        assert.equal(status, 200);
+      }
+      return timings;
+    };
+    const [run, timings] = await Promise.all([turn, probes()]);
+    assert.equal(run.state, 'verified', JSON.stringify(run.external?.issue));
+    const slowest = Math.max(...timings);
+    t.diagnostic(`${timings.length} health probes, slowest ${slowest.toFixed(1)} ms during a ${(performance.now() - started).toFixed(0)} ms turn`);
+    assert.ok(timings.length > 1, 'health requests must overlap the turn');
+    assert.ok(slowest < 500, `health request took ${slowest.toFixed(1)} ms`);
+    assert.equal((await json(await api.get('/api/agents/main/project-changes/' + input.id))).state, 'pending');
+  } finally {
+    await adapter?.close();
+    await runtime.stop();
+    rmSync(project, { recursive: true, force: true });
+  }
+});
 
 test('external helpers stage only selected pinned references and fail closed on classification changes', async (t) => {
   const root = canonicalWorkspaceDirectory(mkdtempSync(join(process.env.OEP_DATA_DIR!, 'reference-helper-')));
@@ -89,8 +174,8 @@ test('external helpers stage only selected pinned references and fail closed on 
   const [folder, file] = await references.attach(session.id, [directory, sample], () => true);
   const input = { id: randomUUID(), text: 'Synthetic question', attachments: [folder.id], workbook: false };
   const snapshot = () => externalTurnSnapshot(store, store, session, provider, input, undefined,
-    new AttachmentService(store), root, references);
-  const approved = snapshot();
+    new AttachmentService(store), root, AbortSignal.timeout(30_000), references);
+  const approved = await snapshot();
   assert.deepEqual(approved.manifest.inputs.map(({ displayName }) => displayName), ['selected/sample.txt']);
   assert.equal(approved.manifest.inputs[0].sha256, sha256('Synthetic selected content'));
   const helper = memoryHelper(root);
@@ -104,18 +189,18 @@ test('external helpers stage only selected pinned references and fail closed on 
   store.external.classifyWorkspace(helpers[provider].id, 'public');
   store.external.classifyWorkspace('legacy-default', 'public');
   store.external.savePolicy(true, store.external.policy().revision);
-  assert.throws(snapshot, { code: 'external-unclassified', item: 'selected' });
+  await assert.rejects(snapshot, { code: 'external-unclassified', item: 'selected' });
   references.classify(session.id, folder, 'public');
-  assert.equal(snapshot().manifest.inputs.length, 1);
+  assert.equal((await snapshot()).manifest.inputs.length, 1);
   input.id = randomUUID();
-  const beforeRelease = snapshot();
+  const beforeRelease = await snapshot();
   const blocked = memoryHelper(root, () => references.classify(session.id, file, 'confidential'));
   await assert.rejects(blocked.executor.execute(beforeRelease, input.id, 2, new AbortController().signal, () => {},
-    () => snapshot(), () => {}, () => {}), { code: 'external-confidential', item: 'selected' });
+    async () => { await snapshot(); }, () => {}, () => {}), { code: 'external-confidential', item: 'selected' });
   assert.equal(blocked.launched.length, 0);
   assert.equal(existsSync(join(root, 'agents', helpers[provider].id, 'external', input.id)), false);
   input.attachments = [file.id];
-  assert.throws(snapshot, { code: 'external-confidential', item: 'sample.txt' });
+  await assert.rejects(snapshot, { code: 'external-confidential', item: 'sample.txt' });
 });
 
 test('external CLI jobs use synthetic Windows restricted tokens and settle the delegation lease', { timeout: 240_000 }, async (t) => {

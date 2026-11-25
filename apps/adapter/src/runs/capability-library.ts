@@ -518,12 +518,13 @@ export class CapabilityLibrary {
   }
 }
 
-export function projectSkills(workspace: string, skills: readonly Pick<Skill, 'name' | 'instructions'>[]) {
+export function projectSkills(workspace: string, skills: readonly Pick<Skill, 'name' | 'instructions'>[], check = () => {}) {
   const root = join(workspace, skillDiscovery);
   mkdirSync(root, { recursive: true });
   checkDirectory(root);
   let changed = false;
   for (const skill of skills) {
+    check();
     const folder = join(root, skill.name);
     mkdirSync(folder, { recursive: true });
     checkDirectory(folder);
@@ -537,6 +538,7 @@ export function projectSkills(workspace: string, skills: readonly Pick<Skill, 'n
     } finally { rmSync(temporary, { force: true }); }
   }
   for (const entry of readdirSync(root, { withFileTypes: true })) {
+    check();
     if (entry.isDirectory() && skillName.test(entry.name) && !skills.some(({ name }) => name === entry.name)) {
       const folder = join(root, entry.name);
       checkDirectory(folder);

@@ -8,15 +8,31 @@ import { blockedExternalName, blockedExternalText, checkExternalLabel, collectEx
 import type { LocalReferences } from './local-references.ts';
 import type { WebSession, WebStore } from './web-store.ts';
 
-export function externalTurnSnapshot(ledger: WebStore, store: WebStore, session: WebSession, provider: Provider,
+export async function externalTurnSnapshot(ledger: WebStore, store: WebStore, session: WebSession, provider: Provider,
   input: Turn, reply: { id: string; text: string } | undefined, attachments: AttachmentService, directory: string,
-  references?: LocalReferences): Snapshot {
+  signal: AbortSignal, references?: LocalReferences): Promise<Snapshot> {
+  const original = store.sessionOwner(session);
+  if (!original || ledger.agentModelSource(original.agentID) !== provider) throw new DelegationError('external-settings-changed');
+  if (!ledger.external.settings(provider).enabled) throw new DelegationError('external-disabled');
+  if (input.workbook) throw new DelegationError('external-workbook-unavailable');
+  const binding = input.projectFiles?.length ? ledger.assistantProjects?.get(original.agentID) : undefined;
+  let content: Map<string, Buffer> | undefined;
+  if (input.projectFiles?.length) {
+    if (!binding || binding.classification === 'confidential' || original.origin !== 'web') {
+      throw new DelegationError('external-confidential', 'project folder');
+    }
+    if (input.projectFiles.some((path) => path.split('/').some((part) => blockedExternalName.test(part)))) {
+      throw new DelegationError('external-confidential', 'project file');
+    }
+    content = await ledger.assistantProjects!.input(original.agentID, input.projectFiles, signal);
+  }
+  signal.throwIfAborted();
   const owner = store.sessionOwner(session);
-  if (!owner || ledger.agentModelSource(owner.agentID) !== provider) throw new DelegationError('external-settings-changed');
+  if (!owner || owner.agentID !== original.agentID || owner.workspaceID !== original.workspaceID ||
+      ledger.agentModelSource(owner.agentID) !== provider) throw new DelegationError('external-settings-changed');
   const settings = ledger.external.settings(provider);
   const policy = ledger.external.policy();
   if (!settings.enabled) throw new DelegationError('external-disabled');
-  if (input.workbook) throw new DelegationError('external-workbook-unavailable');
   const target = helpers[provider].id;
   const workspaceLabel = ledger.external.workspace(owner.workspaceID) ?? 'unclassified';
   const qualify = (label: typeof workspaceLabel, name: string, ...buffers: Buffer[]) => {
@@ -67,15 +83,8 @@ export function externalTurnSnapshot(ledger: WebStore, store: WebStore, session:
   for (const { file, data } of selected.entries) { files.push(file); buffers.push(data); }
   labels.push(...selected.revisions);
   let project;
-  if (input.projectFiles?.length) {
-    const binding = ledger.assistantProjects?.get(owner.agentID);
-    if (!binding || binding.classification === 'confidential' || owner.origin !== 'web') {
-      throw new DelegationError('external-confidential', 'project folder');
-    }
-    if (input.projectFiles.some((path) => path.split('/').some((part) => blockedExternalName.test(part)))) {
-      throw new DelegationError('external-confidential', 'project file');
-    }
-    const content = ledger.assistantProjects!.input(owner.agentID, input.projectFiles);
+  if (binding && content) {
+    if (ledger.assistantProjects?.get(owner.agentID)?.revision !== binding.revision) throw new DelegationError('external-changed');
     for (const [name, data] of content) {
       qualify(binding.classification, name, data);
       total += data.length;

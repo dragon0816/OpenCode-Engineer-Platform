@@ -23,12 +23,23 @@ export function verifiedExternalChanges(directory: string, sha: string) {
 
 export function verifiedExternalOutput(directory: string, sha: string, index: number) {
   const selection = verifiedExternalChanges(directory, sha)[index];
+  return selection && readChangedFile(directory, selection);
+}
+
+function readChangedFile(directory: string, selection: Change) {
   if (!selection?.after) return;
   const work = scopedPath(directory, 'work');
   checkedPath(work, selection.path);
   const file = openWorkspaceFile(work, selection.path, maxUpload, undefined, true);
   if (file.identity.sha256 !== selection.after) throw new DelegationError('external-changed', selection.path);
   return { name: selection.path.split('/').at(-1)!, ...file, sha256: selection.after };
+}
+
+export function readExternalProjectChanges(directory: string, sha: string, check: () => void) {
+  return verifiedExternalChanges(directory, sha).map(({ path, before, after }) => {
+    check();
+    return { path, before, after: after === null ? null : readChangedFile(directory, { path, before, after })!.data };
+  });
 }
 
 function checkedPath(root: string, path: string) {
@@ -76,12 +87,13 @@ function removeTree(folder: OutputDirectory, check: () => void) {
   };
   inspect(folder.root, 0);
   for (const { path, folder: directory } of entries.reverse()) {
+    check();
     if (directory) { verifyDirectory(directory); rmdirSync(path); }
     else unlinkSync(path);
   }
 }
 
-class ExternalCopy {
+export class ExternalCopy {
   readonly run: OutputDirectory;
   constructor(run: OutputDirectory) { this.run = run; }
 
