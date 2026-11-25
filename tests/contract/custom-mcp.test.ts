@@ -106,12 +106,14 @@ test('imports a direct configuration and maps entry timeout while rejecting inva
 
 test('routes credential-like header names and values, keeps normal headers with OAuth, and rejects reserved headers', () => {
   const headers = { 'Use-Case-Name': 'usecase', Authorization: 'fixture', 'X-Project-Key': 'fixture',
-    'X-Token-Name': 'fixture', Cookie: 'fixture', 'X-Forwarded-Value': 'Bearer fixture', 'X-Other': '${env:FIXTURE}' };
+    'X-Token-Name': 'fixture', Cookie: 'fixture', 'X-Forwarded-Value': 'Bearer fixture',
+    'X-Other': 'Bearer ${env:FIXTURE}.fixture-private-suffix' };
   const parsed = serverSnippet(vendor({ url: vendorUrl, headers }), { discardSecrets: true });
   assert.ok(!parsed.error && parsed.definition.transport === 'remote');
   assert.deepEqual(parsed.definition.plainHeaders, [{ name: 'Use-Case-Name', value: 'usecase' }]);
   assert.deepEqual(parsed.definition.credentials.map(({ name, value }) => [name, value]),
     Object.keys(headers).slice(1).map((name) => [name, '']));
+  assert.equal(parsed.definition.credentials.at(-1)?.placeholder, '${env:FIXTURE}');
   assert.ok(!serverSnippet(vendor({ url: vendorUrl, oauth: {}, headers: { 'Use-Case-Name': 'usecase' } })).error);
   assert.equal(serverSnippet(vendor({ url: vendorUrl, oauth: {}, headers })).error?.code, 'oauth-headers');
   assert.equal(serverSnippet(vendor({ url: vendorUrl, headers: { 'MCP-Session-Id': 'unsupported' } })).error?.code, 'headers');

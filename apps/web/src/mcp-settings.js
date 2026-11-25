@@ -1,7 +1,7 @@
 import { joinText, message, setAttribute, setText, textNode, t } from './i18n.js';
 import { errorText, projectLabel, request, serverText } from './api.js';
 import { bindCapabilitySearch, capabilityBadge } from './capability-cards.js';
-import { credentialPlaceholder, formatMcpConfig, missingCredential, placeholder, serverSnippet } from './mcp-config.js';
+import { credentialPlaceholder, formatMcpConfig, missingCredential, serverSnippet } from './mcp-config.js';
 
 const endpoint = '/api/settings/mcp';
 const find = (id) => document.getElementById(id);

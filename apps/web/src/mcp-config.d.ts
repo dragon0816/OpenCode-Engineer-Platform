@@ -1,6 +1,5 @@
 export const credentialPlaceholder: string;
 export const missingCredential: string;
-export function placeholder(value: string): boolean;
 
 type Header = { name: string; value: string };
 type Secret = Header & { placeholder?: string; configured?: boolean };

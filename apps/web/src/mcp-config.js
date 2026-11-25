@@ -2,8 +2,9 @@ import { managedMcpHeader, mcpHeaderName, secretMcpHeader } from '../../../packa
 
 export const credentialPlaceholder = '<Stored in Windows credentials>';
 export const missingCredential = '<Enter credential>';
-export const placeholder = (value) => [credentialPlaceholder, missingCredential].includes(value) ||
-  /\{env:[A-Za-z_][\w]*\}|\$\{(?:env:)?[A-Za-z_][\w]*\}/.test(value);
+const placeholderHint = (value) => [credentialPlaceholder, missingCredential].includes(value) ? value :
+  /\$\{(?:env:)?[A-Za-z_][\w]*\}|\{env:[A-Za-z_][\w]*\}/.exec(value)?.[0] ?? '';
+const placeholder = (value) => Boolean(placeholderHint(value));
 
 const record = (value) => value && typeof value === 'object' && !Array.isArray(value);
 const pathKey = (path) => JSON.stringify(path);
@@ -130,8 +131,10 @@ export function serverSnippet(text, { secretNames = [], discardSecrets = false, 
     const definition = { name, transport: local ? 'stdio' : 'remote', enabled: entry.enabled ?? defaults.enabled ?? true,
       localService: options.localService ?? defaults.localService ?? false, timeouts,
       appliesToProjects: options.appliesToProjects ?? defaults.appliesToProjects ?? [], dataScope: options.dataScope ?? defaults.dataScope ?? '' };
-    const credential = (name, value) => ({ name, value: discardSecrets || placeholder(value) ? '' : value,
-      placeholder: placeholder(value) ? value : '' });
+    const credential = (name, value) => {
+      const hint = placeholderHint(value);
+      return { name, value: discardSecrets || hint ? '' : value, placeholder: hint };
+    };
     if (local) {
       if (entry.args !== undefined && !Array.isArray(entry.args)) problem('args');
       const command = Array.isArray(entry.command) ? entry.command : [entry.command, ...(entry.args ?? [])];
@@ -176,9 +179,11 @@ export function serverSnippet(text, { secretNames = [], discardSecrets = false, 
         }
         const client = settings.client ?? (id || secret ? 'static' : 'dynamic');
         if (!['static', 'dynamic'].includes(client)) problem('oauth', 'oauth');
-        oauth = { client, id: placeholder(id) ? '' : id, idPlaceholder: placeholder(id) ? id : '',
-          secret: discardSecrets || placeholder(secret) ? '' : secret,
-          secretPlaceholder: placeholder(secret) ? secret : discardSecrets && secret ? missingCredential : '',
+        const idPlaceholder = placeholderHint(id);
+        const secretPlaceholder = placeholderHint(secret);
+        oauth = { client, id: idPlaceholder ? '' : id, idPlaceholder,
+          secret: discardSecrets || secretPlaceholder ? '' : secret,
+          secretPlaceholder: secretPlaceholder || (discardSecrets && secret ? missingCredential : ''),
           scopes: Array.isArray(scopes) ? scopes.join('\n') : scopes };
       }
       Object.assign(definition, { url: entry.url, plainHeaders, credentials, oauth });
