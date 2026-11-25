@@ -404,6 +404,9 @@ export class PluginRuntime {
       case 'bi.reconvert':
       case 'bi.candidatepassage':
       case 'bi.correctcandidate':
+      case 'bi.savecandidatemarkdown':
+      case 'bi.conversionmarkdown':
+      case 'bi.reviseconversion':
       case 'bi.reviewdomain':
       case 'bi.assigndomain':
       case 'bi.submit': {
@@ -412,10 +415,14 @@ export class PluginRuntime {
         requirePlugin(status?.vault, 'runtime-forbidden');
         if (method === 'bi.submit') return extraction.submit(key, undefined, grant.plugin.manifest.version);
         if (method === 'bi.assigndomain') return extraction.overrideDomain(key, params.candidate, params.domain);
-        if (method === 'bi.candidatepassage') return extraction.candidatePassage(key, params.segment);
+        if (method === 'bi.candidatepassage') return extraction.candidatePassage(key, params.segment, params.conversion);
+        if (method === 'bi.conversionmarkdown') return extraction.conversionMarkdown(key);
+        if (method === 'bi.reviseconversion') return extraction.reviseConversion(key, params.revision, params.markdown);
+        if (method === 'bi.savecandidatemarkdown') return extraction.saveCandidateMarkdown(key, params.candidate, params.version,
+          params.conversion, params.markdown);
         if (method === 'bi.reviewdomain') return extraction.reviewDomain(key, params.domain);
         if (method === 'bi.correctcandidate') return extraction.correctCandidate(key, params.candidate, params.action,
-          params.field, params.value, params.quote, params.segment, params.version, params.start);
+          params.field, params.value, params.quote, params.segment, params.version, params.start, params.conversion);
         if (method === 'bi.sourcedomain') return extraction.sourceDomain(key, params.domain);
         if (method === 'bi.benchmark') return extraction.benchmark(key, { worker: run, signal });
         if (method === 'bi.reconvert') {

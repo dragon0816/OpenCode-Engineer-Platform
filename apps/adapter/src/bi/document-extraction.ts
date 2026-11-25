@@ -24,12 +24,16 @@ import { documentWorker, DocumentWorkerError } from './document-worker.ts';
 import type { Chunk, PageStatus, Plan, Projection, SchemaStructure, WorkerIssue } from './document-worker.ts';
 import { defaults, stageSettings, type PipelineMode, type PipelineSettings } from './pipeline-settings.ts';
 import { runBenchmark, type BenchmarkReport } from './pipeline-benchmark.ts';
-import { BiWorkspaces } from './workspaces.ts';
+import { BiWorkspaces, type Workspace } from './workspaces.ts';
 import { availableSkills, domainPanels, domainQuestions } from './domain-packs.ts';
 import { BiAssist, type AssistModel } from './assist.ts';
 import type { AssistStage, AssistDraft } from './assist-types.ts';
 import { analysisResults, domainSnapshot } from './domain-dashboard.ts';
 import { exportSchemaReference, readWorkingRepository, schemaDefinitions, workingRepositoryVault } from './working-repository.ts';
+import { conversionMarkdownLimit, convertedMarkdown, editedSegments } from './conversion-markdown.ts';
+import { parseCardMarkdown, verifyCardMarkdown } from './card-markdown.ts';
+import type { MarkdownIssue } from './card-markdown.ts';
+import { editReviewCard, reviewCardDocument } from './review-card-markdown.ts';
 
 type Knowledge = NonNullable<Runtime['knowledge']>;
 type FileKind = 'pdf' | 'html' | 'text' | 'image';
@@ -48,10 +52,11 @@ export type ExtractionStatus = { id: string; source: Source; schema: string; sta
   benchmarkCurrent?: boolean; benchmarkDomain?: string; canBenchmark?: boolean;
   reviewDomain?: string;
   sourceCardDomains?: string[];
-  sourceFields?: { fields: string[]; required: string[] };
+  sourceFields?: { fields: string[]; required: string[]; type: string };
   scheduled?: boolean;
   events?: { state: State; at: string }[];
-  conversion?: { segments: number; preview: Projection['segments']; extractor?: string; legacy?: boolean };
+  conversion?: { segments: number; preview: Projection['segments']; extractor?: string; legacy?: boolean;
+    revision?: number; edited?: boolean; stale?: boolean };
   repository?: Counts & { tag: string; withoutEvidence: number; digestVerified: boolean; sizeVerified: boolean } };
 type Counts = { cards: number; sources: number; passages: number; relationships: number };
 type RepositoryDraft = Parameters<Knowledge['reviewStore']['stageRepository']>[1];
@@ -59,7 +64,8 @@ type Pending = { id: string; receipt: string; draft: ChangeSet | RepositoryDraft
 type ScheduledReview = { id: string; provenance: BiProvenance; pluginVersion?: string };
 type Checkpoint = { target: SchemaTarget; consent: boolean; settings: PipelineSettings; workingVersion?: number;
   packDomain?: string; scheduled?: ScheduledReview };
-type StoredStatus = ExtractionStatus & { pending?: Pending; checkpoint?: Checkpoint; settingsKey?: string; testedWith?: string };
+type StoredStatus = ExtractionStatus & { pending?: Pending; checkpoint?: Checkpoint; settingsKey?: string; testedWith?: string;
+  conversionVersion?: number; reingesting?: string[]; reviewTesting?: PipelineSettings['testing'] };
 type BuildOptions = { worker: typeof documentWorker; signal: AbortSignal; title?: string; mode?: PipelineMode;
   scheduled?: ScheduledReview; ocr?: OcrOptions; domain?: unknown; packDomain?: unknown; reconvert?: boolean };
 
@@ -74,6 +80,10 @@ const htmlExtractorVersion = 'v3';
 const htmlExtractor = 'html-' + htmlExtractorVersion;
 const choiceId = ({ vault, schema }: SchemaTarget) => sha256(canonical([vault, schema.sha256]));
 const json = (value: unknown) => Buffer.from(JSON.stringify(value));
+const conversionPreview = (segments: Projection['segments']) => ({
+  segments: segments.length, preview: segments.slice(0, 5).map(({ locator, text, ocr, title }) =>
+    ({ locator, text: text.slice(0, 1500).toWellFormed(), ocr, title })),
+});
 const counts = (snapshot: Snapshot): Counts => ({ cards: snapshot.cards.length, sources: snapshot.sources.length,
   passages: snapshot.passages.length, relationships: snapshot.relationships.length });
 const withoutEvidence = (snapshot: Snapshot) => {
@@ -339,7 +349,7 @@ export class DocumentExtraction {
   overrideDomain(id: string, candidateId: unknown, domain: unknown) {
     const status = this.load(id);
     const { checkpoint, pending } = status;
-    if (this.running || !status.vault || !checkpoint || !pending ||
+    if (this.running || !status.vault || !checkpoint || !pending || !this.conversionCurrent(status) ||
         !['ingested', 'validated'].includes(status.state) || status.scheduled) {
       throw new Error('BI candidates cannot be changed at this stage');
     }
@@ -403,7 +413,8 @@ export class DocumentExtraction {
   workspace(id: string, offset = 0, cardId?: string, domain?: string) {
     const item = this.workspaces.get(id);
     if (!item) throw new Error('Unknown BI working draft');
-    const { snapshot, schema, sourceFolder: _sourceFolder, packs: _packs, ...data } = item;
+    const { snapshot: _savedSnapshot, schema, sourceFolder: _sourceFolder, packs: _packs, ...data } = item;
+    const snapshot = this.workingSnapshot(item);
     const matches = snapshot && domain ? domainSnapshot(snapshot, domain).cards : snapshot?.cards ?? [];
     const cards = matches.slice(offset, offset + 100).map(({ id, title, type }) => ({ id, title, type }));
     return { ...data, choice: choiceId({ vault: id, title: item.title, schema, install: true }), cards, offset,
@@ -412,12 +423,31 @@ export class DocumentExtraction {
       ...(cardId && { card: matches.find(({ id }) => id === cardId) }) };
   }
 
+  private workingSnapshot(workspace?: Workspace) {
+    const draft = workspace?.snapshot;
+    if (!draft) return;
+    const store = this.knowledge.reviewStore;
+    const stale = store.staleConversionSources(draft.passages);
+    if (!stale.size) return draft;
+    const outdated = new Set(draft.passages.filter(({ sourceId }) => stale.has(sourceId)).map(({ cardId }) => cardId));
+    const published = store.snapshot(workspace.id);
+    const cards = draft.cards.filter(({ id }) => !outdated.has(id)).concat(published?.cards.filter(({ id }) => outdated.has(id)) ?? []);
+    const passages = draft.passages.filter(({ cardId }) => !outdated.has(cardId));
+    const restored = published?.passages.filter(({ cardId }) => outdated.has(cardId)) ?? [];
+    const restoredSourceIds = new Set(restored.map(({ sourceId }) => sourceId));
+    const sources = new Map(draft.sources.filter(({ id }) => !stale.has(id)).map(source => [source.id, source]));
+    for (const source of published?.sources ?? []) if (restoredSourceIds.has(source.id)) sources.set(source.id, source);
+    const cardIds = new Set(cards.map(({ id }) => id));
+    return { ...draft, cards, sources: [...sources.values()], passages: passages.concat(restored),
+      relationships: draft.relationships.filter(({ from, to }) => cardIds.has(from) && cardIds.has(to)) };
+  }
+
   async inspect(targetId: string, options: { edition?: 'working' | 'published'; offset: number; query?: string; type?: string; card?: string;
     domain?: string; dashboard?: boolean }, worker: typeof documentWorker, signal: AbortSignal) {
     const target = this.targets().get(targetId);
     if (!target) throw new Error('Unknown BI knowledge base');
     const workspace = this.workspaces.get(target.vault);
-    const draft = workspace?.snapshot;
+    const draft = this.workingSnapshot(workspace);
     const published = this.knowledge.reviewStore.snapshot(target.vault);
     const edition = options.edition ?? (draft ? 'working' : 'published');
     const editions = { working: Boolean(draft), published: published?.vault.kind === 'bi' };
@@ -463,7 +493,7 @@ export class DocumentExtraction {
     const relationships = snapshot.relationships.filter(({ from, to }) => from === card.id || to === card.id);
     return { ...result, card, cardDomains: assignedTo(card.id), citationCount: passages.length, relationCount: relationships.length,
       citations: passages.slice(0, 50).map(({ sourceId, locator, text }) =>
-        ({ source: sources.get(sourceId), locator, quote: text.slice(0, 1800).toWellFormed() })),
+        ({ source: sources.get(sourceId), sourceId, locator, quote: text.slice(0, 1800).toWellFormed() })),
       relationships: relationships.slice(0, 50).map(({ from, to, kind }) =>
         ({ from: titles.get(from) ?? from, to: titles.get(to) ?? to, kind })) };
   }
@@ -487,15 +517,16 @@ export class DocumentExtraction {
 
   prepareWorkspace(id: string, version: unknown) {
     const item = this.workspaces.get(id);
-    if (!item?.snapshot?.cards.length || item.version !== version) throw new Error('BI working draft is empty or changed');
+    const snapshot = this.workingSnapshot(item);
+    if (!item || !snapshot?.cards.length || item.version !== version) throw new Error('BI working draft is empty or changed');
     const parent = this.knowledge.reviewStore.snapshot(id)?.publication.revision ?? null;
     const receipt = sha256(canonical([id, version, parent]));
-    const repository = { ...counts(item.snapshot), tag: item.snapshot.repository!.tag, digestVerified: false, sizeVerified: false,
-      withoutEvidence: withoutEvidence(item.snapshot) };
+    const repository = { ...counts(snapshot), tag: snapshot.repository!.tag, digestVerified: false, sizeVerified: false,
+      withoutEvidence: withoutEvidence(snapshot) };
     const status: StoredStatus = { id: randomUUID(), source: { ref: item.title }, schema: item.schema.id, vault: id, title: item.title,
       settingsKey: choiceId({ vault: id, title: item.title, schema: item.schema, install: true }),
       state: 'validated', completedChunks: 0, totalChunks: 0, candidates: [], repository, baseRevision: parent,
-      pending: { id: 'working-' + receipt, receipt, workspaceVersion: item.version, draft: { vault: item.snapshot.vault, repositorySnapshot: item.snapshot,
+      pending: { id: 'working-' + receipt, receipt, workspaceVersion: item.version, draft: { vault: snapshot.vault, repositorySnapshot: snapshot,
         allowModel: item.allowModel, parent } } };
     this.save(status, receipt);
     return this.status(status.id)!;
@@ -621,7 +652,8 @@ export class DocumentExtraction {
 
   private withReviewState(body: string): ExtractionStatus {
     const stored = JSON.parse(body) as StoredStatus;
-    const { pending, checkpoint, settingsKey: _settingsKey, testedWith, ...status } = stored;
+    const { pending, checkpoint, settingsKey: _settingsKey, testedWith, conversionVersion: _conversionVersion,
+      reingesting: _reingesting, reviewTesting: _reviewTesting, ...status } = stored;
     if (pending && !status.scheduled) {
       status.canBenchmark = true;
       status.benchmarkCurrent = this.currentBenchmark(stored, this.reviewSettings(stored).testing);
@@ -633,7 +665,8 @@ export class DocumentExtraction {
     if (checkpoint && status.candidates.length) {
       const schema = checkpoint.target.schema;
       const fields = schema.document.fields as string[];
-      status.sourceFields = { fields, required: biTemplate(schema)?.required ?? fields };
+      const template = biTemplate(schema);
+      status.sourceFields = { fields, required: template?.required ?? fields, type: template?.cardType ?? 'record' };
     }
     if (status.conversion && (status.source.url || biDocumentFile(status.source.ref) === 'html')) {
       const extractor = status.conversion.extractor;
@@ -650,7 +683,109 @@ export class DocumentExtraction {
     if (review && review.sourceDomains?.length) status.sourceCardDomains = review.sourceDomains;
     if (review) status.reviewState = review.publication ? 'published' : review.status;
     if (review && review.publication) status.publication = review.publication;
+    const source = this.conversionKey(stored);
+    const revision = source && this.knowledge.reviewStore.conversionRevision(source);
+    if (status.conversion && source && revision) {
+      const stale = revision.revision !== (stored.conversionVersion ?? 0) && stored.stage !== 'convert';
+      status.conversion = { ...status.conversion, revision: revision.revision, edited: revision.markdown !== null, stale,
+        ...(revision.markdown !== null && conversionPreview(editedSegments(revision.markdown, source, revision.revision))) };
+      if (stale && !status.scheduled) {
+        status.state = 'converted';
+        status.stage = 'convert';
+        delete status.reviewState;
+        delete status.reviewId;
+        delete status.publication;
+        delete status.canBenchmark;
+        delete status.benchmarkCurrent;
+        delete status.benchmark;
+      }
+    }
     return status;
+  }
+
+  private conversionKey(status: StoredStatus) {
+    const { vault, source, conversion, scheduled } = status;
+    if (vault && source.documentId && conversion && !scheduled) return sha256(canonical([vault, source.ref, source.documentId]));
+  }
+
+  private conversionCurrent(status: StoredStatus) {
+    const source = this.conversionKey(status);
+    return !source || (this.knowledge.reviewStore.conversionRevision(source)?.revision ?? 0) === (status.conversionVersion ?? 0);
+  }
+
+  conversionMarkdown(id: string) {
+    const status = this.load(id);
+    const scope = this.conversionKey(status);
+    if (!scope) throw new Error('Converted source is unavailable');
+    const original = convertedMarkdown(this.originalSegments(status));
+    const revision = this.knowledge.reviewStore.conversionRevision(scope);
+    return { original, markdown: revision?.markdown ?? original, revision: revision?.revision ?? 0,
+      edited: revision?.markdown != null, actor: revision?.actor, at: revision?.at };
+  }
+
+  editedPassage(locator: unknown) {
+    const match = typeof locator === 'string' && /^owner-markdown:([a-f0-9]{64}):(\d+):\d+-\d+$/.exec(locator);
+    if (!match || !Number.isSafeInteger(Number(match[2]))) throw new Error('Unknown conversion locator');
+    const version = Number(match[2]);
+    const revision = this.knowledge.reviewStore.conversionRevision(match[1], version);
+    if (!revision?.markdown) return {};
+    const passages = editedSegments(revision.markdown, match[1], version);
+    const index = passages.findIndex(item => item.locator === locator);
+    return index >= 0 ? { text: passages[index].text, segment: index + 1 } : {};
+  }
+
+  async reviewMarkdown(input: Record<string, unknown>, signal: AbortSignal) {
+    const store = this.knowledge.reviewStore;
+    const id = String(input.id);
+    const idOfCard = String(input.card);
+    const write = input.action === 'card-markdown-save';
+    if (!write && input.action !== 'card-markdown') throw new Error('Unknown review card action');
+    const context = store.reviewCardEdit(id, input.edit, idOfCard, write);
+    const { snapshot } = context;
+    const domains = this.domains(snapshot.vault.id, undefined, snapshot.biEdition?.domains, snapshot);
+    const { sources, document, editable } = reviewCardDocument(store, context);
+    if (!write) return { document: { ...document, domain: document.domain ?? unclassified.id }, editable, domains,
+      sources: [...sources].map(([id, source]) => ({ id, ...source })) };
+    const withDomain = (id: string) => {
+      const domain = domains.find(item => item.id === id);
+      return domain && { ...domain, basis: 'owner' as const };
+    };
+    const result = editReviewCard(context, sources, input.markdown, withDomain, snapshot.schema);
+    if ('errors' in result) return result;
+    const row = this.database().prepare("SELECT status FROM runs WHERE json_extract(status,'$.reviewId')=? ORDER BY rowid DESC LIMIT 1").get(id);
+    const status = row && JSON.parse(String(row.status)) as StoredStatus;
+    const minEvidence = status?.checkpoint?.settings.ingest.minEvidence;
+    if (minEvidence !== undefined && new Set(result.snapshot.passages.filter(passage => passage.cardId === idOfCard)
+      .map(({ sourceId, locator, text }) => canonical([sourceId, locator, text]))).size < minEvidence) {
+      return { errors: [{ line: 5, code: 'missing-evidence' }] };
+    }
+    if (status && canonical(result.draft) !== canonical(context.original)) {
+      const settings = status.reviewTesting ?? this.reviewSettings(status).testing;
+      const benchmark = await runBenchmark(domainSnapshot(result.snapshot, status.reviewDomain ?? ''), settings,
+        result.draft.allowModel === true ? this.knowledge.propose : undefined, signal);
+      if (benchmark.state === 'failed') return { benchmarkFailed: true };
+    }
+    signal.throwIfAborted();
+    return store.saveReviewCard(id, input.edit, idOfCard, result.draft);
+  }
+
+  reviseConversion(id: string, version: unknown, value: unknown) {
+    const status = this.load(id);
+    const scope = this.conversionKey(status);
+    if (!scope || this.running) throw new Error('Converted source cannot be edited');
+    const original = convertedMarkdown(this.originalSegments(status));
+    const markdown = value === null ? null : string(value, 'conversion Markdown', conversionMarkdownLimit).replace(/\r\n?/g, '\n');
+    if (markdown !== null && (Buffer.byteLength(markdown) > conversionMarkdownLimit ||
+        editedSegments(markdown, scope, 0).length > 1500)) throw new Error('Conversion Markdown exceeds the source limit');
+    const reviews = this.database().prepare(`SELECT status FROM runs
+      WHERE json_extract(status,'$.vault')=? AND json_extract(status,'$.source.documentId')=? AND json_extract(status,'$.source.ref')=?`)
+      .all(status.vault!, status.source.documentId!, status.source.ref).flatMap(({ status: body }) => {
+        const { reviewId, pending } = JSON.parse(String(body)) as StoredStatus;
+        // Pending receipts also cover an interruption between staging and recording the review.
+        return [reviewId, pending?.id].filter((id): id is string => Boolean(id));
+      });
+    this.knowledge.reviewStore.reviseConversion(scope, version, markdown === original ? null : markdown, new Set(reviews));
+    return { conversion: this.conversionMarkdown(id), run: this.status(id)! };
   }
 
   private save(status: StoredStatus, receipt?: string) {
@@ -682,14 +817,16 @@ export class DocumentExtraction {
 
   reviewDomain(id: string, value: unknown) {
     const status = this.load(id);
-    if (this.running || status.reviewId || status.scheduled || !status.vault) throw new Error('BI review domain cannot be changed');
+    if (this.running || status.reviewId && this.conversionCurrent(status) || status.scheduled || !status.vault) {
+      throw new Error('BI review domain cannot be changed');
+    }
     if (value === '' || value === undefined) delete status.reviewDomain;
     else {
       const domain = this.domains(status.vault, status.checkpoint?.target.schema).find(item => item.id === value);
       if (!domain) throw new Error('Unknown BI domain');
       status.reviewDomain = domain.id;
     }
-    if (status.state === 'converted' && status.checkpoint) {
+    if ((status.state === 'converted' || !this.conversionCurrent(status)) && status.checkpoint) {
       if (status.reviewDomain) status.checkpoint.packDomain = status.reviewDomain;
       else delete status.checkpoint.packDomain;
     }
@@ -712,13 +849,15 @@ export class DocumentExtraction {
 
   submit(id: string, scheduled?: ScheduledReview, pluginVersion?: string) {
     const stored = this.load(id);
-    const { pending, checkpoint, settingsKey: _settingsKey, testedWith: _testedWith, ...status } = stored;
-    if (status.reviewId) return this.status(id)!;
-    if (status.state !== 'validated' || !pending) throw new Error('Validate the BI build first');
-    if (Boolean(status.scheduled) !== Boolean(scheduled)) throw new Error('Scheduled run authorization required');
+    const { pending, checkpoint } = stored;
+    if (!this.conversionCurrent(stored)) throw new Error('BI source changed; re-ingest before submitting');
+    if (stored.reviewId) return this.status(id)!;
+    if (stored.state !== 'validated' || !pending) throw new Error('Validate the BI build first');
+    if (Boolean(stored.scheduled) !== Boolean(scheduled)) throw new Error('Scheduled run authorization required');
     if (!scheduled) {
       const settings = this.reviewSettings(stored);
       if (!this.currentBenchmark(stored, settings.testing)) throw new Error('Run the active BI benchmark before submitting');
+      stored.reviewTesting = settings.testing;
       if ('repositorySnapshot' in pending.draft) {
         pending.draft.repositorySnapshot.biDashboard = settings.dashboard;
       } else pending.draft.biDashboard = settings.dashboard;
@@ -752,13 +891,16 @@ export class DocumentExtraction {
       if ('repositorySnapshot' in pending.draft) pending.draft.repositorySnapshot.biEdition = edition;
       else pending.draft.biEdition = edition;
       if (version !== undefined && working?.version !== version) throw new Error('BI working draft changed');
-      if ('repositorySnapshot' in pending.draft) store.stageRepository(pending.id, pending.draft, provenance);
-      else stageReviewProposal(store, pending.id, pending.draft, provenance);
+      const source = this.conversionKey(stored);
+      const dependency = source ? { source, revision: stored.conversionVersion ?? 0 } : undefined;
+      if ('repositorySnapshot' in pending.draft) store.stageRepository(pending.id, pending.draft, provenance, dependency);
+      else stageReviewProposal(store, pending.id, pending.draft, provenance, dependency);
     }
-    if (status.mode && working && working.version === version && 'repositorySnapshot' in pending.draft) {
+    if (stored.mode && working && working.version === version && 'repositorySnapshot' in pending.draft) {
       this.workspaces.save({ ...working, snapshot: pending.draft.repositorySnapshot }, working.version);
     }
-    this.recordReview(status, pending.id, pending.receipt);
+    delete stored.pending;
+    this.recordReview(stored, pending.id, pending.receipt);
     return this.status(id)!;
   }
 
@@ -844,19 +986,44 @@ export class DocumentExtraction {
       const { segments, extractor } = await this.convert(input, status, signal, worker, Boolean(options && !options.scheduled),
         checkpoint.settings.convert, options?.reconvert);
       signal.throwIfAborted();
-      status.conversion = { extractor, segments: segments.length, preview: segments.slice(0, 5).map(({ locator, text, ocr, title }) =>
-        ({ locator, text: text.slice(0, 1500).toWellFormed(), ocr, title })) };
+      status.conversion = { extractor, ...conversionPreview(segments) };
+      const scope = this.conversionKey(status);
+      if (scope) status.conversionVersion = this.knowledge.reviewStore.conversionRevision(scope)?.revision;
       if (status.mode === 'step') {
         status.state = 'converted';
         this.save(status);
-      } else await this.ingest(segments, checkpoint, status, signal, worker);
+      } else await this.ingest(this.convertedSegments(status), checkpoint, status, signal, worker);
     });
     return this.status(status.id)!;
   }
 
   resume(id: string, options: BuildOptions) {
     const status = this.load(id);
+    const stale = Boolean(this.conversionKey(status)) && !this.conversionCurrent(status);
+    if (stale && !status.checkpoint && status.vault) {
+      const existing = [...this.targets()].find(([, target]) => target.vault === status.vault && target.schema.id === status.schema);
+      const base = this.knowledge.reviewStore.reviewBase(status.vault);
+      const target = existing?.[1] ?? { vault: status.vault, schema: base.schema, title: status.title ?? status.source.ref, install: false };
+      status.settingsKey = existing?.[0];
+      status.checkpoint = { target, consent: base.allowModel, settings: this.reviewSettings(status), packDomain: status.reviewDomain };
+    }
     const checkpoint = status.checkpoint;
+    if (!this.running && checkpoint && stale) {
+      status.state = 'converted';
+      status.mode = 'step';
+      status.stage = 'convert';
+      status.reingesting = status.candidates.map(({ id }) => id);
+      status.candidates = [];
+      status.completedChunks = status.totalChunks = 0;
+      delete status.pending;
+      delete status.reviewId;
+      delete status.benchmark;
+      delete status.testedWith;
+      delete status.issue;
+      delete status.reused;
+      const workspace = this.workspaces.get(checkpoint.target.vault);
+      checkpoint.workingVersion = workspace?.version;
+    }
     if (!this.running && checkpoint && this.editableCandidates(status) && status.stage === 'ingest' && status.state === 'needs-attention' &&
         status.candidates.some(({ state }) => state === 'pass') && !status.pending) {
       const segments = this.convertedSegments(status);
@@ -868,20 +1035,30 @@ export class DocumentExtraction {
       throw new Error('BI run cannot resume');
     }
     if (status.state === 'converted') {
+      const scope = this.conversionKey(status);
+      if (scope) status.conversionVersion = this.knowledge.reviewStore.conversionRevision(scope)?.revision;
       const segments = this.convertedSegments(status);
       this.run(status, options, (signal, worker) => this.ingest(segments, checkpoint, status, signal, worker));
     } else return this.benchmark(id, options);
     return this.status(id)!;
   }
 
-  private convertedSegments(status: StoredStatus) {
+  private originalSegments(status: StoredStatus) {
     const row = this.database().prepare('SELECT projection FROM documents WHERE id=?').get(status.source.documentId ?? '');
     if (!row) throw new Error('Converted source unavailable');
     return (JSON.parse(String(row.projection)) as Projection).segments;
   }
 
-  candidatePassage(id: string, index: unknown) {
+  private convertedSegments(status: StoredStatus) {
+    const scope = this.conversionKey(status);
+    const version = status.conversionVersion;
+    const revision = scope && version && this.knowledge.reviewStore.conversionRevision(scope, version);
+    return revision && revision.markdown !== null ? editedSegments(revision.markdown, scope, version) : this.originalSegments(status);
+  }
+
+  candidatePassage(id: string, index: unknown, version?: unknown) {
     const status = this.load(id);
+    if (version !== undefined && (status.conversionVersion ?? 0) !== version) throw new Error('BI conversion changed');
     const segments = this.convertedSegments(status);
     if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 || index >= segments.length) {
       throw new Error('Unknown converted source passage');
@@ -891,17 +1068,75 @@ export class DocumentExtraction {
   }
 
   private editableCandidates(status: StoredStatus) {
-    return Boolean(status.mode && status.checkpoint && !status.reviewId && !status.scheduled &&
+    return Boolean(status.mode && status.checkpoint && !status.reviewId && !status.scheduled && this.conversionCurrent(status) &&
       ['ingested', 'validated', 'needs-attention'].includes(status.state));
   }
 
-  correctCandidate(id: string, candidateId: unknown, action: unknown, field: unknown, value: unknown, quote: unknown, index: unknown,
-    version: unknown, start: unknown) {
+  saveCandidateMarkdown(id: string, candidateId: unknown, version: unknown, conversion: unknown, input: unknown) {
     const status = this.load(id);
     const checkpoint = status.checkpoint;
     const candidate = status.candidates.find(item => item.id === candidateId);
     if (this.running || !checkpoint || !this.editableCandidates(status) || !candidate || candidate.state === 'discarded' ||
-        (candidate.decisions?.length ?? 0) !== version) throw new Error('BI candidate changed or cannot be edited');
+        (candidate.decisions?.length ?? 0) !== version || (status.conversionVersion ?? 0) !== conversion) {
+      throw new Error('BI candidate changed or cannot be edited');
+    }
+    const parsed = parseCardMarkdown(input);
+    if ('errors' in parsed) return parsed;
+    const { card } = parsed;
+    for (const [field, value] of Object.entries(card.fields)) {
+      if (typeof value === 'object') return { errors: [{ line: card.fieldLines.get(field)!, field, code: 'parse' }] };
+    }
+    const { schema, vault } = checkpoint.target;
+    const type = biTemplate(schema)?.cardType ?? 'record';
+    const sources = new Map(this.convertedSegments(status).map((segment, index) => [String(index), { ...segment, ref: status.source.ref }]));
+    const { errors, verified } = verifyCardMarkdown(card, schema, type, candidate.name, sources, id);
+    const domains = this.domains(vault, schema);
+    const domain = domains.find(({ id }) => id === card.domain);
+    if (!domain) errors.push({ line: card.domainLine, code: 'parse' });
+    const evidence = new Map<string, typeof verified[number]['evidence']>();
+    for (const { anchor, evidence: quote } of verified) {
+      if (evidence.has(anchor.field)) errors.push({ line: anchor.line, code: 'parse', field: anchor.field });
+      evidence.set(anchor.field, { ...quote, segment: Number(anchor.source) });
+    }
+    if (errors.length) return { errors };
+    const next: DocumentCandidate = { ...candidate, name: card.title, fields: Object.fromEntries([...evidence].map(([key, value]) => [key, value.value])),
+      evidence: Object.fromEntries(evidence), proposals: Object.fromEntries([...evidence].map(([key, value]) => [key, [value]])), issues: [] };
+    if (card.body.trim()) next.markdownBody = card.body;
+    else delete next.markdownBody;
+    if (domain!.id !== (candidate.domainAssignment?.id ?? unclassified.id)) next.domainAssignment = { ...domain!, basis: 'owner' };
+    else if (next.domainAssignment?.basis !== 'owner') next.domainAssignment = assignDomain(domains,
+      status.source.domainHint, [...evidence.values()], true);
+    const snapshot = this.workingSnapshot(this.workspaces.get(vault)) ?? this.knowledge.reviewStore.snapshot(vault);
+    const base = snapshot?.cards ?? [];
+    this.checkCandidate(next, status.reingesting?.includes(candidate.id) ? base.filter(item => item.key !== candidate.id) : base,
+      type, checkpoint.settings.ingest);
+    if (next.issues.length) return { errors: next.issues.map(({ code, field }): MarkdownIssue =>
+      ({ code, field, line: card.fieldLines.get(field ?? '') ?? card.titleLine })) };
+    status.candidates[status.candidates.indexOf(candidate)] = next;
+    next.decisions = [...candidate.decisions ?? [], { action: 'markdown', at: new Date().toISOString() }];
+    this.invalidateCandidateDraft(status);
+    return this.status(id)!;
+  }
+
+  private invalidateCandidateDraft(status: StoredStatus) {
+    delete status.issue;
+    delete status.pending;
+    delete status.benchmark;
+    delete status.testedWith;
+    status.stage = 'ingest';
+    status.state = 'needs-attention';
+    this.save(status);
+  }
+
+  correctCandidate(id: string, candidateId: unknown, action: unknown, field: unknown, value: unknown, quote: unknown, index: unknown,
+    version: unknown, start: unknown, conversion?: unknown) {
+    const status = this.load(id);
+    const checkpoint = status.checkpoint;
+    const candidate = status.candidates.find(item => item.id === candidateId);
+    if (this.running || !checkpoint || !this.editableCandidates(status) || !candidate || candidate.state === 'discarded' ||
+        (candidate.decisions?.length ?? 0) !== version || conversion !== undefined && conversion !== (status.conversionVersion ?? 0)) {
+      throw new Error('BI candidate changed or cannot be edited');
+    }
     const { schema, vault } = checkpoint.target;
     const segments = this.convertedSegments(status);
     const decisions = candidate.decisions ??= [];
@@ -940,18 +1175,12 @@ export class DocumentExtraction {
           candidate.issues.push({ code: 'missing-evidence', field: required });
         }
       }
-      const snapshot = this.workspaces.get(vault)?.snapshot ?? this.knowledge.reviewStore.snapshot(vault);
+      const snapshot = this.workingSnapshot(this.workspaces.get(vault)) ?? this.knowledge.reviewStore.snapshot(vault);
       if (candidate.domainAssignment?.basis !== 'owner') candidate.domainAssignment = assignDomain(this.domains(vault, schema),
         status.source.domainHint, Object.values(candidate.evidence), true);
       this.checkCandidate(candidate, snapshot?.cards ?? [], biTemplate(schema)?.cardType ?? 'record', checkpoint.settings.ingest);
     }
-    delete status.issue;
-    delete status.pending;
-    delete status.benchmark;
-    delete status.testedWith;
-    status.stage = 'ingest';
-    status.state = 'needs-attention';
-    this.save(status);
+    this.invalidateCandidateDraft(status);
     return this.status(id)!;
   }
 
@@ -998,7 +1227,7 @@ export class DocumentExtraction {
 
   benchmark(id: string, options: BuildOptions) {
     const status = this.load(id);
-    if (this.running || !status.pending || status.scheduled ||
+    if (this.running || !status.pending || status.scheduled || !this.conversionCurrent(status) ||
         !['ingested', 'validated', 'needs-attention', 'failed'].includes(status.state)) {
       throw new Error('BI draft cannot be tested at this stage');
     }
@@ -1076,7 +1305,7 @@ export class DocumentExtraction {
     if (cached && !recognized && reconvert && String(existing.projection) !== body) {
       source.documentId = sha256(canonical([id, sha256(body)]));
     }
-    if (!reuse) db.prepare('INSERT OR REPLACE INTO documents VALUES (?,?)').run(source.documentId, body);
+    if (!reuse) db.prepare('INSERT OR IGNORE INTO documents VALUES (?,?)').run(source.documentId, body);
     return { segments: projection.segments, extractor };
   }
 
@@ -1117,7 +1346,7 @@ export class DocumentExtraction {
     if (base.schema.sha256 !== schema.sha256 || base.vault && base.vault.kind !== 'bi') throw new ExtractionError('base-changed');
     const working = checkpoint.workingVersion === undefined ? undefined : this.workspaces.get(vault);
     if (checkpoint.workingVersion !== undefined && working?.version !== checkpoint.workingVersion) throw new ExtractionError('base-changed');
-    const snapshotBase = working?.snapshot ?? (base.parent ? store.snapshot(vault, base.parent) : undefined);
+    const snapshotBase = this.workingSnapshot(working) ?? (base.parent ? store.snapshot(vault, base.parent) : undefined);
     const baseCards = snapshotBase?.cards ?? [];
     const domains = this.domains(vault, schema, undefined, snapshotBase);
     const sourceHome = status.source.domainHint?.id ?? checkpoint.packDomain ??
@@ -1131,6 +1360,7 @@ export class DocumentExtraction {
     status.baseRevision = base.parent;
     const changedRules = canonical(config) !== canonical(defaults.ingest);
     const receipt = sha256(canonical([vault, schema.sha256, status.source.documentId, status.source.ref,
+      ...(status.conversionVersion ? [{ conversionRevision: status.conversionVersion }] : []),
       ...(status.source.domainHint ? [{ domain: status.source.domainHint.id }] : []),
       ...(changedRules ? [config] : []), ...(skill ? [sha256(skill.instructions)] : []),
       ...(checkpoint.workingVersion === undefined ? [] : [checkpoint.workingVersion]),
@@ -1184,7 +1414,8 @@ export class DocumentExtraction {
     for (const candidate of status.candidates) {
       if (pluginBuild) candidate.domainAssignment = assignDomain(domains, status.source.domainHint,
         Object.values(candidate.evidence), true);
-      this.checkCandidate(candidate, baseCards, cardType, config);
+      const refreshEvidence = status.reingesting?.includes(candidate.id);
+      this.checkCandidate(candidate, refreshEvidence ? baseCards.filter(card => card.key !== candidate.id) : baseCards, cardType, config);
     }
     await this.prepareCandidates(status, segments, receipt, reviewId, signal);
   }
@@ -1207,7 +1438,7 @@ export class DocumentExtraction {
     const store = this.knowledge.reviewStore;
     const base = store.reviewBase(vault);
     const working = checkpoint.workingVersion === undefined ? undefined : this.workspaces.get(vault);
-    const snapshotBase = working?.snapshot ?? (base.parent ? store.snapshot(vault, base.parent) : undefined);
+    const snapshotBase = this.workingSnapshot(working) ?? (base.parent ? store.snapshot(vault, base.parent) : undefined);
     const baseCards = snapshotBase?.cards ?? [];
     const provenance = checkpoint.scheduled?.provenance ?? { origin: 'owner', sourceKey: receipt } as const;
     const accepted = status.candidates.filter(({ state }) => state === 'pass');
@@ -1239,6 +1470,7 @@ export class DocumentExtraction {
       const destination = previousCard ? draft.updateCards : draft.addCards;
       destination.push({ id: cardId, key: candidate.id, type: cardType, title: candidate.name,
         version: previousCard ? String(Number(previousCard.version) + 1) : '1', fields: candidate.fields,
+        ...(candidate.markdownBody && { markdownBody: candidate.markdownBody }),
         ...(candidate.domainAssignment && { domainAssignment: candidate.domainAssignment }) });
       for (const [field, { segment, locator, start, quote, ocr }] of Object.entries(candidate.evidence)) {
         let sourceId = uploads.get(segment);

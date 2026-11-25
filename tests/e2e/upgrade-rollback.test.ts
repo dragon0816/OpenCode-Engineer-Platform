@@ -125,7 +125,7 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
       assert.equal(read(pointer).version, version);
       const knowledgeMigration = read(journalPath).migration['web/knowledge.sqlite'];
       assert.equal(knowledgeMigration.before.userVersion, 1);
-      assert.equal(knowledgeMigration.after.userVersion, 5);
+      assert.equal(knowledgeMigration.after.userVersion, 6);
       assert.equal(Object.hasOwn(knowledgeMigration.before.counts, 'review_card_decisions'), false);
       assert.equal(knowledgeMigration.after.counts.review_card_decisions, 0);
       const webMigration = read(journalPath).migration['web.sqlite'];
@@ -248,7 +248,7 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
     assert.match(fixture.run('Upgrade-OEP', ['-Source', wrongSchema.path],
       /【web\/knowledge.sqlite】.*SQLite user_version 與新版不符/), /已回退至/);
     restored();
-    assert.equal(read(journalPath).migration['web/knowledge.sqlite'].after.userVersion, 5);
+    assert.equal(read(journalPath).migration['web/knowledge.sqlite'].after.userVersion, 6);
     assert.ok(!existsSync(join(fixture.install, wrongSchemaVersion)));
 
     const damaged = currentLicense;

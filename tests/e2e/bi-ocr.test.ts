@@ -236,6 +236,9 @@ test('shows per-page OCR in the installed BI plugin in zh-TW and en, then review
         await click('#bi-builder-submit');
         await browser.ready('document.querySelector("#bi-builder-review")?.checkVisibility() && !document.querySelector("#bi-builder-review").disabled');
         await click('#bi-builder-review');
+        const formMode = '#chat-files .feature-preview:not([hidden]) [data-bi-markdown="toggle-form"]';
+        await browser.ready(`document.querySelector(${JSON.stringify(formMode)})?.checkVisibility()`);
+        await click(formMode);
         await browser.ready('document.querySelector("#chat-files .feature-preview")?.innerText.includes("OCR 辨識引擎：Windows.Media.Ocr")');
         const reviewPath = '/api/knowledge/reviews';
         const { reviews: [review] } = await (await api.get(reviewPath)).json();

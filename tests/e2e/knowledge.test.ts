@@ -432,7 +432,7 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
           document.querySelector('#knowledge-ask').click();
         }`);
         await ready("document.querySelector('#knowledge-answer')?.textContent.includes('±0.8 dB')");
-        assert.match(await browser.evaluate<string>("document.querySelector('#knowledge-answer button.knowledge-reference').textContent"), /合成量測手冊#row=1/);
+        assert.match(await browser.evaluate<string>("document.querySelector('#knowledge-answer button.knowledge-reference').textContent"), /合成量測手冊 · 第 1 列/);
         await mapping.check('feature-knowledge-ask', '#knowledge-ask-panel', { selectors: ['#knowledge-question', '#knowledge-ask', '#knowledge-status', '#knowledge-answer h2', '#knowledge-answer details p', 'button.knowledge-reference'] });
         await featureText('#knowledge-view');
         await mouse('#knowledge-answer .knowledge-reference');
@@ -514,7 +514,7 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
           document.querySelector('#composer').requestSubmit();
         }`);
         await ready("document.querySelector('#knowledge-status').textContent.includes('引用已通過驗證')");
-        assert.match(await browser.evaluate<string>("document.querySelector('#knowledge-answer button.knowledge-reference').textContent"), /合成量測手冊#row=1/);
+        assert.match(await browser.evaluate<string>("document.querySelector('#knowledge-answer button.knowledge-reference').textContent"), /合成量測手冊 · 第 1 列/);
         await ready("document.querySelector('#vault').value === 'synthetic-bench' && !document.querySelector('#quality-actions').hidden && !document.querySelector('#vault').disabled");
         await browser.evaluate(`{
           document.querySelector('#knowledge-tab-quality').click();

@@ -251,6 +251,8 @@ async function reviewAction(browser: Browser, label: string) {
 
 async function finish(browser: Browser, api: API, locale: Locale, review: { id: string; vault: string },
   domain?: string, captureReview?: () => Promise<void>) {
+  // Closing a review refreshes the builder run before the button can reopen it.
+  await browser.ready('document.querySelector("#bi-builder-review:enabled")?.checkVisibility()');
   await click(browser, '#bi-builder-review');
   await browser.ready('document.querySelector("#review-cards-select-all")?.checkVisibility()');
   if (domain) {
@@ -294,6 +296,254 @@ async function bind(api: API, vaults: string[]) {
   const { agent } = await (await api.get('/api/agents/main')).json();
   return api.post('/api/agents/main', { action: 'edit', revision: agent.revision, knowledgeReads: vaults });
 }
+
+test('edits conversion and card Markdown, revalidates evidence and opens immutable citations in both locales',
+  { timeout: 300_000 }, async () => {
+    const root = dataDirectory();
+    const profile = join(root, 'profile');
+    const audit = join(root, 'audit');
+    mkdirSync(profile);
+    mkdirSync(audit);
+    const file = join(root, 'synthetic-markdown.md');
+    const originalQuote = 'SYN-MARKDOWN calibration uses 13 mm.';
+    const editedQuote = 'SYN-MARKDOWN calibration uses 29 mm.';
+    const context = 'Synthetic edited passage with **verified context**.';
+    writeFileSync(file, '# Calibration\n\n' + originalQuote);
+    const gateway: typeof fetch = async (_target, init) => {
+      const wire = JSON.parse(String(init?.body)) as WireRequest;
+      const input = JSON.parse(String(wire.messages.find(({ role }) => role === 'user')?.content));
+      const segments = input.segments as { id: string; text: string }[] | undefined;
+      if (!segments) return reply({ state: 'abstain' });
+      const segment = segments.find(item => [originalQuote, editedQuote].some(quote => item.text.includes(quote)));
+      const quote = segment?.text.includes(editedQuote) ? editedQuote : originalQuote;
+      return reply({ candidates: segment ? [{ name: 'SYN-MARKDOWN', fields: { [input.fields[0]]: {
+        value: quote.match(/\d+ mm/)![0], quote, segment: segment.id,
+      } } }] : [] });
+    };
+    const runtime = await startRuntime(audit, { url: 'http://example.invalid/v1', key: randomUUID(), alias: 'synthetic-markdown',
+      fetch: gateway, isolatedJob: true }, profile);
+    const adapter = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined, undefined,
+      { version: '1.0.8' });
+    const browser = await chromium(join(root, 'markdown-chromium'));
+    const panel = (id: string) => `#chat-files .feature-preview:not([hidden]) [data-bi-markdown="${id}"]`;
+    const visible = (selector: string) => browser.ready(`document.querySelector(${JSON.stringify(selector)})?.checkVisibility() &&
+      !document.querySelector(${JSON.stringify(selector)}).matches(':disabled')`, 45_000);
+    const clickEditor = async (id: string) => { await visible(panel(id)); await click(browser, panel(id)); };
+    const editorValue = (id: string) => browser.evaluate<string>(`document.querySelector(${JSON.stringify(panel(id))}).value`);
+    const activePanel = '#chat-files .feature-preview:not([hidden])';
+    const noIdentifiers = /owner-markdown:|[a-f0-9]{40,}/i;
+    async function assertReadable(selector: string, location: RegExp) {
+      await visible(selector);
+      const text = await browser.evaluate<string>(`document.querySelector(${JSON.stringify(selector)}).innerText`);
+      assert.match(text, location, selector);
+      assert.doesNotMatch(text, noIdentifiers, selector);
+    }
+    async function assertEditorRoom(id: string) {
+      const metrics = await browser.evaluate<{ tall: boolean; wraps: boolean }>(`(() => {
+        const input = document.querySelector(${JSON.stringify(panel(id))});
+        return { tall: input.getBoundingClientRect().height >= innerHeight * .59,
+          wraps: input.wrap === 'soft' && input.scrollWidth <= input.clientWidth + 1 };
+      })()`);
+      assert.deepEqual(metrics, { tall: true, wraps: true });
+    }
+    const capture = async (locale: Locale, view: string) => {
+      const output = process.env.OEP_BI_MARKDOWN_SCREENSHOTS;
+      if (!output) return;
+      mkdirSync(output, { recursive: true });
+      if (view === 'review') await browser.evaluate(`document.querySelector('.feature-preview:not([hidden]) .bi-review-card-title')
+        .scrollIntoView({ block: 'start', inline: 'nearest' })`);
+      const { data } = await browser.command<{ data: string }>('Page.captureScreenshot', { format: 'png' });
+      writeFileSync(join(output, `${locale}-${view}-markdown.png`), Buffer.from(data, 'base64'));
+    };
+    async function validateDraft() {
+      await visible('#bi-builder-run-testing');
+      await click(browser, '#bi-builder-run-testing');
+      await visible('#bi-builder-next-review');
+    }
+    async function expectError(text: string, code: string) {
+      await fill(browser, panel('card'), text);
+      await clickEditor('save-card');
+      const error = `#chat-files .bi-markdown-issues [data-error="${code}"]`;
+      await visible(error);
+      await click(browser, error);
+      const line = await browser.evaluate<number>(`Number(document.querySelector(${JSON.stringify(error)}).dataset.line)`);
+      const caret = await browser.evaluate(`(() => {
+        const editor = document.activeElement;
+        return { focused: editor.matches(${JSON.stringify(panel('card'))}), line: editor.value.slice(0, editor.selectionStart).split('\\n').length,
+          collapsed: editor.selectionStart === editor.selectionEnd };
+      })()`);
+      assert.deepEqual(caret, { focused: true, line, collapsed: true });
+      assert.ok(await browser.evaluate(`parseFloat(document.querySelector('.bi-markdown-markers span')
+        .style.getPropertyValue('--markdown-line-top')) >= 0`));
+    }
+    try {
+      await install(browser, adapter.pairURL());
+      const api = await webAPI(adapter.pairURL());
+      await browser.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 980, deviceScaleFactor: 1, mobile: false });
+      for (const locale of ['zh-TW', 'en'] as const) {
+        const zh = locale === 'zh-TW';
+        const editedLocation = zh ? /修改版 · 第 2 段 · 第 \d+–\d+ 字/ : /Edited version · Paragraph 2 · Characters \d+–\d+/;
+        const originalLocation = zh ? /原始轉檔 · 第 2 段/ : /Original conversion · Paragraph 2/;
+        const title = 'Synthetic Markdown ' + locale;
+        await selectLocale(browser, locale, '#menu-locale');
+        await openBuilder(browser);
+        await fill(browser, '#bi-builder-title', title);
+        if (!await browser.evaluate('document.querySelector("#bi-builder-consent").checked')) await click(browser, '#bi-builder-consent');
+        await click(browser, '#bi-builder-create-workspace');
+        await sourceFeedback(browser, title);
+        await showStage(browser, 'convert');
+        await selectFile(browser, '#bi-builder-file', file);
+        await click(browser, '#bi-builder-run');
+        await visible('#bi-builder-run-ingest');
+        await click(browser, '#bi-builder-run-ingest');
+        await validateDraft();
+        const stale = await stage(browser, api);
+
+        await showStage(browser, 'convert');
+        await click(browser, '#bi-builder-edit-conversion');
+        await visible(panel('source'));
+        await assertEditorRoom('source');
+        assert.equal(await browser.evaluate(`document.querySelector(${JSON.stringify(activePanel + ' > h2')}).textContent`), 'synthetic-markdown.md');
+        assert.match(await editorValue('source'), /13 mm/);
+        await fill(browser, panel('source'), '# Calibration\n\n' + editedQuote + '\n' + context);
+        await clickEditor('preview');
+        assert.equal(await browser.evaluate('document.querySelector("#chat-files .bi-markdown-preview strong")?.textContent'), 'verified context');
+        await clickEditor('save-source');
+        await visible(panel('revert'));
+        await browser.ready('document.querySelector("#chat-files .bi-markdown-diff ins")?.textContent.includes("29 mm")');
+        await capture(locale, 'conversion');
+        await assertReadable('#bi-builder-source-preview', editedLocation);
+        assert.match(await builderText(browser, 'source-preview'), zh ? /重新擷取後再送審/ : /Run ingest again/);
+        const oldRow = (await (await api.get(endpoint)).json()).reviews.find((row: { id: string }) => row.id === stale.id);
+        assert.equal(oldRow.staleSource, 1);
+        assert.equal((await api.post(endpoint, { action: 'approve', id: stale.id, edit: stale.edit })).status, 422);
+        const oldCard = (JSON.parse(oldRow.draft).addCards ?? JSON.parse(oldRow.draft).repositorySnapshot.cards)[0].id;
+        assert.equal((await api.post(endpoint + '/card-decisions', { id: stale.id, edit: stale.edit, cards: [oldCard], decision: 'accepted' })).status, 422);
+        await closePreview(browser);
+        await visible('#bi-builder-run-ingest');
+        await click(browser, '#bi-builder-run-ingest');
+        await visible('#bi-builder-candidate-list button');
+        await browser.ready('document.querySelector("#bi-builder-run-testing")?.checkVisibility()');
+        await click(browser, '#bi-builder-candidate-list button');
+        await visible(panel('card'));
+        await assertEditorRoom('card');
+        await assertReadable('#bi-builder-candidate-evidence', editedLocation);
+        assert.equal(await browser.evaluate(`document.querySelector(${JSON.stringify(panel('edit'))}).getAttribute('aria-selected')`), 'true');
+        assert.equal(await browser.evaluate(`document.querySelector(${JSON.stringify(panel('edit'))}).parentElement.getAttribute('role')`), 'tablist');
+        assert.equal(await browser.evaluate(`document.querySelector(${JSON.stringify(panel('toggle-form'))}).parentElement
+          .matches('.bi-markdown-tabs')`), true);
+        const valid = await editorValue('card');
+        assert.match(valid, editedLocation);
+        assert.doesNotMatch(valid, noIdentifiers);
+        assert.match(valid, /29 mm/);
+        await expectError(valid.replace(/^---/, '---broken'), 'parse');
+        await expectError(valid.replace(editedQuote, 'Invented calibration statement.'), 'invalid-quote');
+        await expectError(valid.replace('"29 mm"', '"not in the quote"'), 'unsupported-value');
+        await expectError(valid.replace(/fields:\n  .+\n/, 'fields: {}\n'), 'missing-evidence');
+        await capture(locale, 'card-errors');
+
+        const noQuote = valid.slice(0, valid.indexOf('\n### ')) + '\n';
+        await fill(browser, panel('card'), noQuote);
+        await clickEditor('select-source');
+        await browser.ready('document.querySelector("#chat-files .bi-markdown-source mark")?.textContent === ' + JSON.stringify(editedQuote));
+        await assertReadable(activePanel + ' .bi-markdown-source', editedLocation);
+        await browser.evaluate(`(() => {
+          const range = new Range();
+          range.selectNodeContents(document.querySelector('#chat-files .bi-markdown-source mark'));
+          const selection = getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+        })()`);
+        await clickEditor('insert-quote');
+        const inserted = await editorValue('card');
+        assert.match(inserted, new RegExp('> ' + editedQuote.replace('.', '\\.')));
+        assert.match(inserted, /Locator: \d+ · /);
+        assert.match(inserted, editedLocation);
+        assert.doesNotMatch(inserted, noIdentifiers);
+        const notes = inserted.replace('<!-- oep:evidence -->', '## Candidate notes\n\nSynthetic observation.\n\n<!-- oep:evidence -->');
+        await fill(browser, panel('card'), notes);
+        await clickEditor('toggle-form');
+        assert.match(await browser.evaluate<string>('document.querySelector("#chat-files .bi-markdown-card > [role=status]").textContent'),
+          zh ? /尚未儲存/ : /unsaved/);
+        await clickEditor('toggle-form');
+        assert.equal(await editorValue('card'), notes);
+        await clickEditor('preview');
+        await browser.ready('document.querySelector("#chat-files .bi-markdown-preview h3")?.textContent === "Candidate notes"');
+        await assertReadable(activePanel + ' .bi-markdown-preview', editedLocation);
+        await clickEditor('edit');
+        await clickEditor('save-card');
+        await visible('#bi-builder-continue-ingest');
+        assert.match(await editorValue('card'), /Candidate notes/);
+        await closePreview(browser);
+        await click(browser, '#bi-builder-continue-ingest');
+        await validateDraft();
+        const review = await stage(browser, api);
+        assert.notEqual(review.id, stale.id);
+        await click(browser, '#bi-builder-review');
+        await visible('#review-cards-list [data-review-card] button');
+        assert.equal(await browser.evaluate('document.querySelector(".bi-source-edited").textContent'),
+          zh ? '來源已由擁有者修改' : 'Source edited by owner');
+        await click(browser, '#review-cards-list [data-review-card] button');
+        await visible(panel('card'));
+        assert.match(await editorValue('card'), /Candidate notes/);
+        assert.equal(await browser.evaluate(`document.querySelector(${JSON.stringify(panel('edit'))}).getAttribute('aria-selected')`), 'true');
+        await fill(browser, panel('card'), (await editorValue('card')).replace('Candidate notes', 'Reviewed notes'));
+        await clickEditor('save-card');
+        await browser.ready(`document.querySelector(${JSON.stringify(panel('card'))})?.value.includes("Reviewed notes") &&
+          !document.querySelector(${JSON.stringify(panel('save-card'))})?.disabled`);
+        const comparison = await api.post(endpoint, { action: 'compare', id: review.id });
+        assert.equal(comparison.status, 200);
+        const snapshot = (await comparison.json()).candidate as Snapshot;
+        assert.match(snapshot.cards[0].markdownBody!, /Reviewed notes/);
+        const [{ locator }] = snapshot.passages;
+        await clickEditor('preview');
+        await browser.ready('document.querySelector("#chat-files .bi-card-preview-fields dd")?.textContent === "29 mm"');
+        assert.equal(await browser.evaluate('document.querySelector("#chat-files .bi-card-preview-quotes blockquote")?.textContent'), editedQuote);
+        await assertReadable(activePanel, editedLocation);
+        assert.doesNotMatch(await browser.evaluate<string>('document.querySelector("#chat-files .bi-markdown-preview").innerText'),
+          /Locator:|(?:type|title|fields):/);
+        await capture(locale, 'review');
+        await closePreview(browser);
+        await finish(browser, api, locale, review);
+        await showView(browser, 'cards');
+        await chooseOption(browser, '#bi-builder-edition', 'published');
+        await visible('#bi-builder-inspection-cards button');
+        await click(browser, '#bi-builder-inspection-cards button');
+        await visible('#bi-builder-inspection-card button');
+        await click(browser, '#bi-builder-inspection-card button');
+        await browser.ready('document.querySelector("#chat-files pre mark")?.textContent === ' + JSON.stringify(editedQuote) +
+          ' && document.querySelector("#chat-files pre").textContent.includes("verified context")');
+        await assertReadable(activePanel, editedLocation);
+        await closePreview(browser);
+        await showStage(browser, 'convert');
+        await click(browser, '#bi-builder-edit-conversion');
+        await clickEditor('revert');
+        await browser.ready(`document.querySelector(${JSON.stringify(panel('source'))})?.value.includes("13 mm")`);
+        assert.doesNotMatch(await editorValue('source'), /29 mm/);
+        const persisted = await api.post('/api/knowledge/conversion-passage', { locator });
+        assert.match((await persisted.json()).text, /29 mm.*\n.*verified context/);
+        const published = (await (await api.get(endpoint)).json()).reviews.find((row: { id: string }) => row.id === review.id);
+        assert.ok(published.publication);
+        assert.equal(published.staleSource, 0);
+        await closePreview(browser);
+        await visible('#bi-builder-run-ingest');
+        await click(browser, '#bi-builder-run-ingest');
+        await visible('#bi-builder-run-testing');
+        await click(browser, '#bi-builder-candidate-list button');
+        await visible(panel('card'));
+        assert.match(await editorValue('card'), /13 mm/);
+        assert.match(await editorValue('card'), originalLocation);
+        assert.doesNotMatch(await editorValue('card'), noIdentifiers);
+        await clickEditor('discard');
+        await browser.ready('document.querySelector("#bi-builder-candidate-list").textContent.includes(' + JSON.stringify(zh ? '已捨棄' : 'Discarded') + ')');
+        await closePreview(browser);
+      }
+    } finally {
+      await browser.close();
+      await adapter.close();
+      await runtime.stop();
+    }
+  });
 
 test('preserves explicit HTTPS source domains, legacy conversions and review settings through a BI upgrade', { timeout: 300_000 }, async () => {
   const root = dataDirectory();
@@ -423,7 +673,8 @@ test('preserves explicit HTTPS source domains, legacy conversions and review set
     await verifyVisible('run-ingest');
     assert.match(await builderText(browser, 'source-preview'), /來源領域提示.*testing/);
     await verifyCandidates();
-    assert.match(await builderText(browser, 'candidate-evidence'), /#post-1654446/);
+    assert.match(await builderText(browser, 'candidate-evidence'), /原始轉檔 · 第 2 段.*19 mm/s);
+    assert.doesNotMatch(await builderText(browser, 'candidate-evidence'), /#post-1654446/);
     await click(browser, '#bi-builder-run-testing');
     await verifyVisible('next-review');
     await click(browser, '#bi-builder-next-review');
@@ -480,9 +731,9 @@ test('preserves explicit HTTPS source domains, legacy conversions and review set
     await verifyVisible('run-ingest');
     assert.equal(await browser.evaluate('document.querySelector("#bi-builder-legacy-conversion")'), null);
     await click(browser, '#bi-builder-run-ingest');
-    await browser.ready('document.querySelector("#bi-builder-candidate-evidence")?.textContent.includes("#limit")', 60_000);
+    await browser.ready('document.querySelector("#bi-builder-candidate-evidence")?.textContent.includes("章節 limit")', 60_000);
     assert.match(await builderText(browser, 'domain-reason'), /依來源.*testing/);
-    assert.match(await builderText(browser, 'candidate-evidence'), /#limit/);
+    assert.match(await builderText(browser, 'candidate-evidence'), /章節 limit/);
     assert.doesNotMatch(await builderText(browser, 'candidate-evidence'), /#post-1654446/);
     assert.deepEqual(store.snapshot(review.vault, published.publication.revision), published);
   } finally {
@@ -801,7 +1052,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
             if (locale === 'zh-TW') {
               await click(browser, '#bi-builder-run-ingest');
               await browser.ready('document.querySelector("#bi-builder-run-testing")?.checkVisibility() && !document.querySelector("#bi-builder-run-testing").disabled', 60_000);
-              assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-candidate-evidence").innerText'), /page:2.*13 mm/s);
+              assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-candidate-evidence").innerText'), /第 2 頁.*13 mm/s);
               assert.match(await builderText(browser, 'domain-reason'), /依來源的領域提示/);
               await click(browser, '#bi-builder-candidate-domain-edit');
               await browser.ready('document.querySelector("#chat-files #bi-builder-candidate-domain")?.checkVisibility()');
@@ -823,7 +1074,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
             await click(browser, '#bi-builder-run-testing');
             await browser.ready('document.querySelector("#bi-builder-next-review")?.checkVisibility() && !document.querySelector("#bi-builder-next-review").disabled', 60_000);
             assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-report").textContent'),
-              locale === 'zh-TW' ? /page:2.*13 mm/s : /#limit.*19 mm/s);
+              locale === 'zh-TW' ? /第 2 頁.*13 mm/s : /Section limit.*19 mm/s);
             assert.match(await builderText(browser, 'report'), /1\/1.*100%/s);
             await capture(locale, 4);
             if (output) {
@@ -879,7 +1130,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
             await click(browser, '#bi-builder-viewbody-cards form button');
             await browser.ready('document.querySelector("#bi-builder-inspection-cards button")?.innerText.includes(' + JSON.stringify(cardName) + ')');
             await click(browser, '#bi-builder-inspection-cards button');
-            const locator = locale === 'zh-TW' ? 'page:2' : '#limit';
+            const locator = locale === 'zh-TW' ? '第 2 頁' : 'Section limit';
             await browser.ready('document.querySelector("#bi-builder-inspection-card")?.innerText.includes(' + JSON.stringify(locator) + ')');
             const card = await browser.evaluate<string>('document.querySelector("#bi-builder-inspection-card").innerText');
             assert.match(card, new RegExp(domainName));
@@ -1148,8 +1399,9 @@ test('loads imported domain packs and repairs candidate evidence in both Chromiu
         assert.match(await builderText(browser, 'candidate-evidence'), /avionics/);
         assert.equal(await browser.evaluate('document.querySelector("#bi-builder-retry-stage").hidden'), true);
         await click(browser, '#bi-builder-open-candidate');
+        await click(browser, '#chat-files [data-bi-markdown="toggle-form"]');
         await browser.ready('document.querySelector("#chat-files").textContent.includes("This sentence was invented.")');
-        assert.match(await browser.evaluate<string>('document.querySelector("#chat-files").textContent'), /flight\.html.*#flight.*SYN-FLIGHT/s);
+        assert.match(await browser.evaluate<string>('document.querySelector("#chat-files").textContent'), /flight\.html.*(?:章節|Section) flight.*SYN-FLIGHT/s);
         assert.match(await browser.evaluate<string>('document.querySelector("#chat-files").textContent'), new RegExp(flightSummary));
         const stageField = '#chat-files details[data-field="stage"]';
         await panelClick(stageField, zh ? '開啟引用段落' : 'Open cited passage');
@@ -1346,7 +1598,7 @@ test('runs BI stage checkpoints and benchmark thresholds, edits a working export
         await ready('run-ingest');
         assert.equal((await (await api.get(endpoint)).json()).reviews.length, 0);
         await click(browser, '#bi-builder-details');
-        await browser.ready('[...document.querySelectorAll("#chat-files summary")].some(element => element.textContent === "paragraph:1")');
+        await browser.ready('[...document.querySelectorAll("#chat-files summary")].some(element => element.textContent === "原始轉檔 · 第 1 段")');
         await browser.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
         await browser.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
         await browser.ready('document.querySelector("#chat-files").hidden');
@@ -1384,7 +1636,7 @@ test('runs BI stage checkpoints and benchmark thresholds, edits a working export
         await showView(browser, 'cards');
         await browser.ready('document.querySelector("#bi-builder-edition")?.value === "working" && document.querySelector("#bi-builder-inspection-cards button")?.checkVisibility()');
         await browser.evaluate('[...document.querySelectorAll("#bi-builder-inspection-cards button")].find(button => button.textContent.includes("SYN-GAMMA Working Draft")).click()');
-        await browser.ready('/synthetic-draft.md.*#L2-L2/s.test(document.querySelector("#bi-builder-inspection-card")?.innerText)');
+        await browser.ready('/synthetic-draft.md.*第 2 行/s.test(document.querySelector("#bi-builder-inspection-card")?.innerText)');
         assert.match(await builderText(browser, 'inspection-card'), /未分類/);
         await browser.ready(`Array.from(document.querySelector('${domainScope}').options).some(option => option.label === 'Bench testing')`);
         await showStage(browser, 'ingest');
@@ -1854,8 +2106,10 @@ test('reviews 1,100 cards in both locales, keeps decisions on reload and publish
   await select('#review-cards-change', 'changed');
   assert.deepEqual(await browser.evaluate('[...document.querySelectorAll("#review-cards-list [data-review-card]")].map(item => item.dataset.reviewCard)'), ['existing']);
   await click(browser, '[data-review-card=existing] button');
+  await browser.ready('document.querySelector("#chat-files [data-bi-markdown=toggle-form]")?.checkVisibility()');
+  await click(browser, '#chat-files [data-bi-markdown="toggle-form"]');
   assert.match(await browser.evaluate<string>('document.querySelector(".review-card-fields").innerText'), /Prospect[\s\S]*Won/);
-  assert.match(await browser.evaluate<string>('document.querySelector(".review-card-evidence").innerText'), /Synthetic-market\.md[\s\S]*page:7/);
+  assert.match(await browser.evaluate<string>('document.querySelector(".review-card-evidence").innerText'), /Synthetic-market\.md[\s\S]*第 7 頁/);
   assert.equal(await browser.evaluate('document.querySelector(".review-card-fields").innerText.includes("{")'), false);
   await click(browser, '#review-cards-accepted');
   await counts('已採用 1');

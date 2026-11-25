@@ -18,7 +18,8 @@ import { assistantSettingsVersion, projectFoldersVersion, businessCardsVersion, 
 import { BusinessCards } from '../../apps/adapter/src/runs/business-card-store.ts';
 import { verifyCapabilities, verifyCapabilityRevisions, verifyModelNotes, verifyShareInstallations } from '../../apps/adapter/src/runs/web-store.ts';
 import { WorkflowStore } from '../../apps/adapter/src/runs/workflow-store.ts';
-import { cardReviewVersion, importedKnowledgeVersion, verifyCardDecisions, verifyPublishedImports } from '../../packages/knowledge/src/store.ts';
+import { cardReviewVersion, conversionReviewVersion, importedKnowledgeVersion, verifyCardDecisions,
+  verifyConversionReviews, verifyPublishedImports } from '../../packages/knowledge/src/store.ts';
 import { pluginRegistryVersion, verifyPluginRegistry } from '../../apps/adapter/src/plugins/schema.ts';
 import { diagnosticPath, isOepDatabase } from './snapshot-paths.mjs';
 import { mcpOAuthFolder } from '../../apps/adapter/src/opencode/mcp-oauth-storage.ts';
@@ -218,6 +219,7 @@ const webV22Empty = new Set(['assistant_project_folders', 'assistant_project_gra
 const knowledgeV2Empty = new Set(['vault_classifications']);
 const knowledgeV4Empty = new Set(['published_imports']);
 const knowledgeV5Empty = new Set(['review_card_decisions']);
+const knowledgeV6Empty = new Set(['bi_conversion_revisions', 'stale_bi_reviews']);
 const emptyTables = new Set();
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -374,6 +376,7 @@ async function reconcileUpgrade() {
     const seedBi = knowledge && [0, 1, 2].includes(prior.userVersion) && next.userVersion >= 3;
     const addPublishedImports = knowledge && prior.userVersion < importedKnowledgeVersion && next.userVersion >= importedKnowledgeVersion;
     const addCardDecisions = knowledge && prior.userVersion < cardReviewVersion && next.userVersion >= cardReviewVersion;
+    const addConversionReviews = knowledge && prior.userVersion < conversionReviewVersion && next.userVersion >= conversionReviewVersion;
     const seedTelegram = telegram && [0, 1].includes(prior.userVersion) && next.userVersion === 2;
     const expectedEmpty = seedWeb && !channel ? webV3Empty : seedKnowledge ? knowledgeV2Empty :
       seedTelegram ? new Set(legacyTelegramTables.filter((table) => !Object.hasOwn(prior.counts, table))) : emptyTables;
@@ -406,6 +409,7 @@ async function reconcileUpgrade() {
         if (addProjectFolders) verifyEmptyAdditions(name, next.counts, webV22Empty);
         if (addPublishedImports) verifyEmptyAdditions(name, next.counts, knowledgeV4Empty);
         if (addCardDecisions) verifyEmptyAdditions(name, next.counts, knowledgeV5Empty);
+        if (addConversionReviews) verifyEmptyAdditions(name, next.counts, knowledgeV6Empty);
         for (const [table, count] of Object.entries(next.counts)) {
           if (Object.hasOwn(prior.counts, table) || Object.hasOwn(seeded, table) ||
               seedAccounts && table === 'channel_accounts' ||
@@ -421,7 +425,8 @@ async function reconcileUpgrade() {
               !(addCards && webV18Empty.has(table)) &&
               !(addCapabilityRevisions && webV19Empty.has(table)) &&
               !(addAssistantSettings && webV21Empty.has(table)) && !(addProjectFolders && webV22Empty.has(table)) &&
-              !(addPublishedImports && knowledgeV4Empty.has(table)) && !(addCardDecisions && knowledgeV5Empty.has(table))) {
+              !(addPublishedImports && knowledgeV4Empty.has(table)) && !(addCardDecisions && knowledgeV5Empty.has(table)) &&
+              !(addConversionReviews && knowledgeV6Empty.has(table))) {
             throw new SnapshotError(name, '升級比對失敗。新增的資料表含有資料或未列入允許清單。');
           }
         }
@@ -458,6 +463,7 @@ async function reconcileUpgrade() {
         if (knowledge && next.userVersion >= 3) verifyBiOwnership(newDb);
         if (knowledge && next.userVersion >= importedKnowledgeVersion) verifyPublishedImports(newDb);
         if (knowledge && next.userVersion >= cardReviewVersion) verifyCardDecisions(newDb);
+        if (knowledge && next.userVersion >= conversionReviewVersion) verifyConversionReviews(newDb);
         if (telegram && next.userVersion === telegramInboxVersion) {
           verifyChannelOwners(name, newDb);
           verifyBiSourceOwners(newDb);

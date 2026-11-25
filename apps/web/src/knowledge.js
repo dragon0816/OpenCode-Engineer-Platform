@@ -4,6 +4,7 @@ import { openKnowledgeExport } from './knowledge-export.js';
 import { bindKnowledgeBrowser } from './knowledge-browser.js';
 import { bindReview } from './review.js';
 import { bindBiDocuments } from './bi-documents.js';
+import { sourceLocation } from './bi-source-passage.js';
 import { errorText, request, RequestError, sampleKnowledgeID, serverText } from './api.js';
 import { agentName } from './agents.js';
 import { classificationControl } from './external-helpers.js';
@@ -344,7 +345,7 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
       release.append(label('summary', message('ui.advanced')), label('p', message('knowledge.release-version', { version: result.revision })));
       answer.append(box, label('small', joinText([vaultTitle(selected), selected?.tag])));
       for (const citation of result.citations) {
-        const trigger = label('button', `${citation.source} · ${citation.locator}`);
+        const trigger = label('button', joinText([citation.source, sourceLocation(citation.locator, citation)]));
         trigger.type = 'button';
         trigger.className = 'knowledge-reference';
         trigger.addEventListener('click', () =>

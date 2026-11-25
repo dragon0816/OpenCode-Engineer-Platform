@@ -25,7 +25,11 @@ const vaultClassificationsVersion = 2;
 const biOwnershipVersion = 3;
 export const importedKnowledgeVersion = 4;
 export const cardReviewVersion = 5;
-export const knowledgeSchemaVersion = cardReviewVersion;
+export const conversionReviewVersion = 6;
+export const knowledgeSchemaVersion = conversionReviewVersion;
+
+type ConversionRevision = { revision: number; markdown: string | null; actor: string; at: string };
+export type ConversionDependency = { source: string; revision: number };
 
 export function verifyPublishedImports(db: DatabaseSync) {
   db.prepare('SELECT publication, source FROM published_imports LIMIT 0');
@@ -33,6 +37,11 @@ export function verifyPublishedImports(db: DatabaseSync) {
 
 export function verifyCardDecisions(db: DatabaseSync) {
   db.prepare('SELECT review, edit, card, decision, at FROM review_card_decisions LIMIT 0');
+}
+
+export function verifyConversionReviews(db: DatabaseSync) {
+  db.prepare('SELECT source,revision,markdown,actor,at FROM bi_conversion_revisions LIMIT 0');
+  db.prepare('SELECT review FROM stale_bi_reviews LIMIT 0');
 }
 
 const benchmarksMigration = `
@@ -140,11 +149,22 @@ export class KnowledgeStore {
             this.db.exec(`PRAGMA user_version=${cardReviewVersion}`);
           }
           verifyCardDecisions(this.db);
+          if (version < conversionReviewVersion) {
+            this.db.exec(`CREATE TABLE bi_conversion_revisions (
+              source TEXT NOT NULL, revision INTEGER NOT NULL, markdown TEXT, actor TEXT NOT NULL, at TEXT NOT NULL,
+              PRIMARY KEY(source, revision)
+            ) STRICT;
+            CREATE TABLE stale_bi_reviews (
+              review TEXT PRIMARY KEY REFERENCES reviews(id)
+            ) STRICT;
+            PRAGMA user_version=${conversionReviewVersion};`);
+          }
         });
       }
       if (readOnly && version >= importedKnowledgeVersion) verifyPublishedImports(this.db);
       if (readOnly && version >= cardReviewVersion) verifyCardDecisions(this.db);
       const currentVersion = this.version(readOnly);
+      if (currentVersion >= conversionReviewVersion) verifyConversionReviews(this.db);
       this.ownsBi = currentVersion >= biOwnershipVersion;
       this.hasCardDecisions = currentVersion >= cardReviewVersion;
       this.activeFilter = this.db.prepare("SELECT 1 FROM sqlite_master WHERE name='inactive_vaults'").get()
@@ -156,6 +176,60 @@ export class KnowledgeStore {
   }
 
   close() { this.db.close(); }
+
+  conversionRevision(source: string, revision?: number): ConversionRevision | undefined {
+    return (revision === undefined ?
+      this.db.prepare('SELECT revision,markdown,actor,at FROM bi_conversion_revisions WHERE source=? ORDER BY revision DESC LIMIT 1').get(source) :
+      this.db.prepare('SELECT revision,markdown,actor,at FROM bi_conversion_revisions WHERE source=? AND revision=?').get(source, revision)
+    ) as ConversionRevision | undefined;
+  }
+
+  reviseConversion(source: string, expected: unknown, markdown: string | null, reviews: Iterable<string>) {
+    return this.transaction(() => {
+      const current = this.conversionRevision(source);
+      const revision = current?.revision ?? 0;
+      if (expected !== revision) throw new Error('BI conversion changed');
+      if ((current?.markdown ?? null) === markdown) return current;
+      const actor = 'local-owner';
+      const at = new Date().toISOString();
+      this.db.prepare('INSERT INTO bi_conversion_revisions VALUES (?,?,?,?,?)').run(source, revision + 1, markdown, actor, at);
+      const invalidate = this.db.prepare(`INSERT OR IGNORE INTO stale_bi_reviews
+        SELECT id FROM reviews WHERE id=? AND publication IS NULL AND status IN ('pending','approved')`);
+      const inherited = this.db.prepare(`INSERT OR IGNORE INTO stale_bi_reviews
+        SELECT id FROM reviews AS r WHERE r.vault=(SELECT vault FROM reviews WHERE id=?)
+        AND r.publication IS NULL AND r.status IN ('pending','approved')
+        AND EXISTS (SELECT 1 FROM json_each(r.draft, '$.repositorySnapshot.passages') AS p
+          WHERE substr(json_extract(p.value,'$.sourceId'),1,length(?))=?)`);
+      for (const id of reviews) {
+        const changed = invalidate.run(id).changes;
+        if (changed) {
+          const prefix = 'source-' + id + '-';
+          inherited.run(id, prefix, prefix);
+        }
+      }
+      return { revision: revision + 1, markdown, actor, at };
+    });
+  }
+
+  private currentReview(id: string) {
+    if (this.db.prepare('SELECT 1 FROM stale_bi_reviews WHERE review=?').get(id)) {
+      throw new Error('BI source changed; re-ingest before submitting a new review');
+    }
+  }
+
+  staleConversionSources(passages: Snapshot['passages']) {
+    const stale = this.db.prepare('SELECT 1 FROM stale_bi_reviews WHERE review=?');
+    return new Set([...new Set(passages.map(({ sourceId }) => sourceId))].filter(sourceId => {
+      const match = /^source-(extract-[a-f0-9]{64})-\d+$/.exec(sourceId);
+      return match && stale.get(match[1]);
+    }));
+  }
+
+  private verifyConversionDependency(dependency?: ConversionDependency) {
+    if (dependency && (this.conversionRevision(dependency.source)?.revision ?? 0) !== dependency.revision) {
+      throw new Error('BI source changed; re-ingest before submitting');
+    }
+  }
 
   private version(readOnly: boolean) {
     const { user_version: version } = this.db.prepare('PRAGMA user_version').get() as { user_version: number };
@@ -636,15 +710,22 @@ const schema = this.reviewSchema(vault, base);
       .run(...reviewProvenanceRow(id, provenance));
   }
 
-  stage(id: string, input: Candidate | ChangeSet, provenance: BiProvenance = { origin: 'owner' }) {
-    return this.transaction(() => this.stageCandidate(id, input, provenance));
+  stage(id: string, input: Candidate | ChangeSet, provenance: BiProvenance = { origin: 'owner' }, dependency?: ConversionDependency) {
+    return this.transaction(() => {
+      this.verifyConversionDependency(dependency);
+      return this.stageCandidate(id, input, provenance);
+    });
   }
 
-  stageRepository(id: string, input: RepositoryReview, provenance: BiProvenance) {
+  stageRepository(id: string, input: RepositoryReview, provenance: BiProvenance, dependency?: ConversionDependency) {
     if (input.vault.kind !== 'bi' || input.repositorySnapshot.vault.kind !== 'bi' || !input.repositorySnapshot.repository) {
       throw new Error('Expected a BI repository publication');
     }
-    return this.transaction(() => this.stageCandidate(id, input, provenance, true));
+    return this.transaction(() => {
+      this.verifyConversionDependency(dependency);
+      if (this.staleConversionSources(input.repositorySnapshot.passages).size) throw new Error('The BI draft contains stale source evidence');
+      return this.stageCandidate(id, input, provenance, true);
+    });
   }
 
   enqueueBi(id: string, input: Candidate, origin: BiProvenance['origin'] = 'owner', workId?: string) {
@@ -739,7 +820,9 @@ const schema = this.reviewSchema(vault, base);
     const provenance = this.ownsBi ? `LEFT JOIN review_provenance AS owner ON owner.review_id=r.id` : '';
     const source = this.ownsBi ? `,owner.agent_id AS agentId,owner.origin AS origin,
       CASE WHEN owner.origin='telegram' OR owner.run_id IS NOT NULL THEN 'BI 資料處理' END AS agentSource` : '';
-    return this.db.prepare(`SELECT r.id,r.vault,r.parent,r.edit,r.status,r.publication,r.draft,
+    const stale = this.version(true) >= conversionReviewVersion
+      ? 'EXISTS (SELECT 1 FROM stale_bi_reviews WHERE review=r.id)' : '0';
+    return this.db.prepare(`SELECT r.id,r.vault,r.parent,r.edit,r.status,r.publication,r.draft,${stale} AS staleSource,
       p.revision=r.publication AND i.vault IS NULL AS active,
       p.revision=r.publication AND i.vault IS NOT NULL AS inactive ${source}
       FROM reviews r LEFT JOIN vaults v ON v.id=r.vault LEFT JOIN publications p ON p.id=v.publication
@@ -768,6 +851,44 @@ const schema = this.reviewSchema(vault, base);
     const review = this.db.prepare('SELECT * FROM reviews WHERE id=?').get(key(id));
     if (!review) throw new Error('Review does not exist');
     return review;
+  }
+
+  reviewCardEdit(id: string, edit: unknown, cardId: string, write = false) {
+    const review = this.review(id);
+    const draft = JSON.parse(String(review.draft)) as ReviewDraft;
+    const parent = review.parent === null ? undefined : String(review.parent);
+    const previous = parent ? this.snapshot(draft.vault.id, parent) : undefined;
+    const revision = 'review-' + sha256(id);
+    if (draft.vault.kind !== 'bi' || review.edit !== edit) throw new Error('Review has changed');
+    if (write) {
+      this.currentReview(id);
+      if (review.status !== 'pending' || (this.publication(draft.vault.id)?.revision ?? undefined) !== parent) {
+        throw new Error('Published review base has changed');
+      }
+    }
+    const preview = () => this.reviewSnapshot(draft, revision, parent, write ? 'decision' : 'historical');
+    const snapshot = preview();
+    const card = snapshot.cards.find(({ id }) => id === cardId);
+    if (!card || !reviewCardIds(previous, snapshot).has(cardId)) throw new Error('Unknown review card change');
+    const original = JSON.parse(String(review.original)) as ReviewDraft;
+    return { draft, snapshot, card, preview, original,
+      editable: review.status === 'pending' && !review.publication &&
+        !this.db.prepare('SELECT 1 FROM stale_bi_reviews WHERE review=?').get(id) };
+  }
+
+  saveReviewCard(id: string, edit: unknown, card: string, draft: ReviewDraft) {
+    return this.transaction(() => {
+      const context = this.reviewCardEdit(id, edit, card, true);
+      const parent = context.snapshot.publication.parent;
+      this.reviewSnapshot(draft, 'review-' + sha256(id), parent, 'decision');
+      const body = canonical(draft);
+      if (body === canonical(context.draft)) return { edit };
+      const next = Number(edit) + 1;
+      this.recordCardDecisions(id, next, [...this.cardDecisions(id)].filter(([, value]) => value !== 'pending').map(([card]) => card), 'pending');
+      this.db.prepare('INSERT INTO review_edits VALUES (?,?,?)').run(id, next, body);
+      this.db.prepare('UPDATE reviews SET draft=?,edit=? WHERE id=?').run(body, next, id);
+      return { edit: next };
+    });
   }
 
   reviewStatus(id: string) {
@@ -823,6 +944,7 @@ const schema = this.reviewSchema(vault, base);
     return this.transaction(() => {
       const review = this.review(id);
       if (review.edit !== edit || review.status !== 'pending') throw new Error('Review has changed');
+      this.currentReview(id);
       const draft = JSON.parse(String(review.draft)) as ReviewDraft;
       if (draft.vault.kind !== 'bi') throw new Error('Expected a card review');
       const previous = this.snapshot(draft.vault.id);
@@ -840,6 +962,7 @@ const schema = this.reviewSchema(vault, base);
     this.transaction(() => {
       const review = this.review(id);
       if (review.status !== 'pending' || review.edit !== edit) throw new Error('Review has changed');
+      this.currentReview(id);
       const original = JSON.parse(String(review.original)) as ReviewDraft;
       if ('repositorySnapshot' in original || Object.hasOwn(draft, 'repositorySnapshot')) {
         throw new Error('Repository drafts are immutable');
@@ -876,6 +999,7 @@ const schema = this.reviewSchema(vault, base);
     this.transaction(() => {
       const review = this.review(id);
       if (review.status !== 'pending' || review.edit !== edit) throw new Error('Review has changed');
+      this.currentReview(id);
       const draft = JSON.parse(String(review.draft)) as ReviewDraft;
       draft.domainOverrides = { ...draft.domainOverrides, [key(card)]: assignment };
       this.reviewSnapshot(draft, 'review-' + sha256(id), review.parent === null ? undefined : String(review.parent), 'historical');
@@ -890,6 +1014,7 @@ const schema = this.reviewSchema(vault, base);
     this.transaction(() => {
       const review = this.review(id);
       if (review.edit !== edit || review.status !== 'pending') throw new Error('Review has changed');
+      if (decision === 'approved') this.currentReview(id);
       const vault = String(review.vault);
       const parent = this.publication(vault)?.revision ?? null;
       if (parent !== review.parent) throw new Error('Published base has changed');
@@ -930,6 +1055,7 @@ const schema = this.reviewSchema(vault, base);
       const review = this.review(id);
       if (review.publication) return { revision: String(review.publication), replay: true };
       if (review.status !== 'approved') throw new Error('Human approval is required');
+      this.currentReview(id);
       const vault = String(review.vault);
       const parent = this.publication(vault)?.revision;
       if ((parent ?? null) !== review.parent) throw new Error('Published base has changed');

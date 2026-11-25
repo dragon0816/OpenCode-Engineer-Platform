@@ -1,6 +1,7 @@
 import { bindFilePicker, joinText, LocalizedError, message, optionText, setText } from './i18n.js';
 import { errorText, request, sampleKnowledgeID } from './api.js';
 import { drawCardReview } from './card-review.js';
+import { sourceLocation } from './bi-source-passage.js';
 
 const element = (tag, text) => {
   const node = document.createElement(tag);
@@ -34,9 +35,7 @@ function showArticleComparison(parent, { previous, candidate }) {
   for (const item of candidate.passages) {
     if (JSON.stringify(item) === JSON.stringify(oldPassages.get(item.id))) continue;
     const document = item.sourceId.startsWith('source-extract-');
-    const ocr = document && /^(page:\d+) \[OCR: (.+)\]$/.exec(item.locator);
-    const label = document ? joinText([sources.get(item.sourceId), ocr ? ocr[1] : item.locator,
-      ocr ? message('biOcr.evidence', { engine: ocr[2] }) : undefined]) : sources.get(item.sourceId);
+    const label = document ? joinText([sources.get(item.sourceId), sourceLocation(item.locator, item)]) : sources.get(item.sourceId);
     evidence.append(element('p', label), element('blockquote', item.text));
     if (item.locator && !document) advanced(evidence).append(element('p', item.locator));
   }
@@ -155,6 +154,7 @@ export function bindReview(anchor, onPublish, openPreview) {
       const row = reviewRows.get(id);
       if (!row) return;
       const tab = openPreview((kind === 'bi' ? 'review-bi-' : 'review-') + id, title ?? row.vault, opener);
+      if (kind === 'bi') tab.heading.hidden = true;
       const existing = previews.get(id);
       if (existing) {
         if (existing.state.scope !== scope) {
@@ -198,7 +198,7 @@ export function bindReview(anchor, onPublish, openPreview) {
           editor.dataset.initialized = '';
         }
       });
-      editor.readOnly = row.status !== 'pending' || Boolean(draft.repositorySnapshot);
+      editor.readOnly = row.status !== 'pending' || Boolean(draft.repositorySnapshot) || Boolean(row.staleSource);
       const feedback = element('p');
       feedback.setAttribute('role', 'status');
       const controls = element('div');
@@ -207,7 +207,8 @@ export function bindReview(anchor, onPublish, openPreview) {
       body.prepend(heading, feedback, controls);
       const source = agentSource(row);
       if (source) heading.after(source);
-      body.append(comparison);
+      if (kind === 'bi') body.prepend(comparison);
+      else body.append(comparison);
 
       const mutationButtons = [];
       let mutating = false;
@@ -224,7 +225,7 @@ export function bindReview(anchor, onPublish, openPreview) {
           await refresh();
           if (['publish', 'rollback', 'reactivate'].includes(name)) await onPublish();
           if (!signal.aborted && !feedback.isConnected && !document.activeElement.closest('#chat-files')) {
-            body.firstElementChild?.focus({ preventScroll: true });
+            body.querySelector('[tabindex="-1"]')?.focus({ preventScroll: true });
           }
         } finally {
           mutating = false;
@@ -239,6 +240,16 @@ export function bindReview(anchor, onPublish, openPreview) {
       const cardControls = {
         buttons: mutationButtons,
         busy: () => mutating,
+        cardMarkdown: (card, edit) => request(endpoint + '/card-markdown', { data: { action: 'card-markdown', id, edit, card }, signal }),
+        saveMarkdown: async (card, edit, markdown) => {
+          if (mutating) return;
+          mutating = true;
+          try {
+            const result = await request(endpoint + '/card-markdown', { data: { action: 'card-markdown-save', id, edit, card, markdown }, signal });
+            if (!result.errors && !result.benchmarkFailed) await refresh();
+            return result;
+          } finally { mutating = false; }
+        },
         saveDomain: async (card, domain) => {
           feedback.replaceChildren();
           try { await mutate('card-domain', () => ({ card, domain })); }
@@ -248,8 +259,9 @@ export function bindReview(anchor, onPublish, openPreview) {
       let comparisonRequest = 0;
       async function compare() {
         const sequence = ++comparisonRequest;
+        const edit = row.edit;
         const result = await request(endpoint, { data: { action: 'compare', id, ...(kind === 'bi' && { domains: true }) }, signal });
-        if (signal.aborted || !comparison.isConnected || sequence !== comparisonRequest) return;
+        if (signal.aborted || !comparison.isConnected || sequence !== comparisonRequest || edit !== row.edit) return;
         if (kind === 'bi' && (!tab.isActive() || cardControls.saving?.())) return;
         if (kind === 'bi') drawCardReview(workspace, comparison, result, row, state, tab, draft.vault.title, cardControls);
         else showArticleComparison(comparison, result);
@@ -270,7 +282,7 @@ export function bindReview(anchor, onPublish, openPreview) {
             const hits = candidate.passages.filter(({ text }) => text.toLowerCase().includes(query));
             comparison.replaceChildren(...hits.map(({ locator, text }) => {
               const passage = element('div');
-              passage.append(element('p', locator), element('blockquote', text));
+              passage.append(element('p', sourceLocation(locator)), element('blockquote', text));
               return passage;
             }));
             if (!hits.length) setText(comparison, message('review.no-matching-evidence-in-the-draft'));
@@ -279,13 +291,13 @@ export function bindReview(anchor, onPublish, openPreview) {
       }
       if (row.status === 'pending') {
         if (!editor.readOnly) action('edit', message('review.save-edits'), () => ({ draft: JSON.parse(editor.value) }), metadata);
-        const approve = action(kind === 'bi' ? 'approve-cards' : 'approve', message('jobs.approve'), () => {
+        const approve = !row.staleSource && action(kind === 'bi' ? 'approve-cards' : 'approve', message('jobs.approve'), () => {
           if (editor.dataset.initialized && JSON.stringify(JSON.parse(editor.value)) !== JSON.stringify(draft)) {
             throw new LocalizedError(message('review.save-the-draft-first'));
           }
           return {};
         });
-        if (kind === 'bi') {
+        if (kind === 'bi' && approve) {
           approve.disabled = true;
           approve.dataset.reviewApprove = '';
           cardControls.approve = approve;
@@ -300,11 +312,12 @@ export function bindReview(anchor, onPublish, openPreview) {
         controls.append(more);
         if (row.active) action('rollback', message('review.restore-previous-release'), undefined, more);
         if (row.inactive) action('reactivate', message('review.re-enable'), undefined, more);
-      } else if (row.status === 'approved' && !row.publication) action('publish', message('review.publish'));
+      } else if (row.status === 'approved' && !row.publication && !row.staleSource) action('publish', message('review.publish'));
     }
 
     function displayedState(row) {
-      return row.inactive ? message('chat.disabled') : row.publication ? message('jobs.published') : statuses[row.status];
+      return row.inactive ? message('chat.disabled') : row.publication ? message('jobs.published') :
+        row.staleSource ? message('biMarkdown.stale') : statuses[row.status];
     }
 
     let refreshSequence = 0;
@@ -333,7 +346,7 @@ export function bindReview(anchor, onPublish, openPreview) {
         item.append(element('small', joinText([displayedState(row), subject])));
         const source = agentSource(row);
         if (source) item.append(source);
-        (row.status === 'pending' || row.status === 'approved' && !row.publication ? pending : history).append(item);
+        (!row.staleSource && (row.status === 'pending' || row.status === 'approved' && !row.publication) ? pending : history).append(item);
       }
       if (!pending.childElementCount) pending.append(element('li', message('review.no-drafts-awaiting-review')));
       if (!history.childElementCount) history.append(element('li', message('review.no-review-history-yet')));
