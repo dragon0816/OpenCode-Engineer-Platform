@@ -41,6 +41,14 @@
 - [x] 以上合併後重建同事版（1.0.2）、完整檢查通過、擁有者已升級至 1.0.2。
 - [ ] 擁有者驗收 1.0.2（BI 知識庫頁、能力頁、分隔線、Cursor Agent 設定）；調查「助理新增後無法調整設定」回饋。
 
+### 下一批（2026-11-25 擁有者要求，依序）
+
+- [x] BI 頂部知識領域整頁切換、AI 協助聊天置頂、右側面板分頁（1.0.8，main `7101a31`）。
+- [ ] 轉檔 Markdown 可編輯（擁有者修改版、保留原始、差異／還原、已擷取來源標記需重新擷取）。
+- [ ] 卡片 Markdown 編輯：點卡片 → 右側補充欄位顯示 Markdown「編輯／預覽」分頁；表單模式保留；引文逐行驗證；「插入引文」。
+- [ ] 未安裝 BI 外掛時 Telegram BI 收件：bot 明確回覆、安裝後可續處理、外掛移除時排程中的資料要提醒、全情境 e2e。
+- [ ] 找出 `test:telegram`「paired channel settings … third bot」偶發 Probe deadline expired 的根本原因（1.0.8 檢查時出現 1 次）。
+
 ### 後續（P2，依序）
 
 - [x] 將頂部的 BI 知識領域套用到轉檔、擷取、基準測試、審核、Dashboard 和卡片。領域管理與證據規則沿用右側附加資料區，各設定面板顯示目前領域，並在手動編輯器上方提供可儲存紀錄的 AI 協助聊天。 [繁中畫面](validation/bi-ux/zh-TW-domain-top-bar.png) · [英文窄版畫面](validation/bi-ux/en-domain-top-bar.png) · [AI 協助](validation/bi-ux/zh-TW-ai-ingest.png)

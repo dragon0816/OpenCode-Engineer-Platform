@@ -136,3 +136,17 @@
 
 - main `783c187` = 1.0.6 + BI Knowledge 1.6.0（擷取 Skill／基準題組／Dashboard 的 AI 協助，差異預覽、可退回、機密閘門）+ 知識庫 `.oepkb` 匯出／匯入與 Marketplace 送審（AEP 市集不接受私人 BI dataset，送審需切換「團隊」並另行確認分類與再散布權；機密不可送審）+ secret-scan hook 快取（46.55 s → 0.20 s）與兩項偶發逾時根因修正 + Telegram 交辦等待改用量測里程碑。整合時修正 3 項回歸（審核核准時序、Edge 分隔線拖拉、BI 匯出版本斷言）。完整 25 項＋guard 6 項通過，資料複本試跑通過；依擁有者授權直接升級至 **1.0.7**。
 - 注意：本次 merge-check 因舊版 install-hooks 不會複製新的 `ref-scan-cache.mjs` 而在合併提交時失敗（hook 讀不到 helper）。已手動將來源 ref 的 helper 放入目前 hook 快照後完成合併；新版 install-hooks 已會複製，之後不會再發生。
+
+## 2026-11-25：1.0.8
+
+- main `7101a31` = 1.0.7 plus the following (BI Knowledge 1.6.0 is unchanged; the delivery is a host upgrade):
+  - The top 「知識領域」 selector in the BI page scopes the whole page: sources, preview, ingest Skill and rules, benchmark, review, Dashboard and cards. Per-stage domain pickers are removed, and switching is disabled while a run is busy.
+  - AI assist moves to the top of each settings panel as a chat.
+  - The shared right panel becomes a single-row tab strip.
+- Verification:
+  - Full 23-item gate list, my independent run: 22 passed on the first run.
+  - `test:telegram` had 1 intermittent `Probe deadline expired` failure in "paired channel settings … third bot". Re-runs passed 3/3 on the branch and 3/3 on main. The branch does not touch Telegram. The root cause is not found yet and is listed in TASKS.
+  - Guard gates passed 7/7, including determinism and bundled.
+  - Data-copy dry run passed: web 22→22, knowledge 5→5, 7 databases, 0 errors.
+- Upgrade: the owner approved this upgrade in advance (「請直接升級」). Upgraded to **1.0.8** and restarted.
+- Dry-run script: `/tmp/oep-dryrun.sh <ver>`. Upgrade-OEP.ps1 must be run with `pwsh` (PowerShell 7).
