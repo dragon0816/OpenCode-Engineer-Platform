@@ -7,7 +7,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { atRepo } from '../../../launcher/src/paths.ts';
 import { HttpError } from '../http/errors.ts';
 import type { Classification } from './delegation-ledger.ts';
-import { canonicalWorkspaceDirectory, checkDirectory, openWorkspaceFile, scopedPath } from './workspace.ts';
+import { checkDirectory, inspectWorkspaceDirectory, openWorkspaceFile, scopedPath } from './workspace.ts';
 import { workspaceTask } from './workspace-task.ts';
 
 type ProjectMode = 'review' | 'direct';
@@ -33,10 +33,6 @@ const missing = () => new HttpError(404, 'project-change-not-found');
 const pathKey = (path: string) => path.normalize('NFC').toLowerCase();
 const contains = (parent: string, child: string) => child === parent || child.startsWith(parent + sep);
 const overlaps = (a: string, b: string) => contains(a, b) || contains(b, a);
-const fileIdentity = (path: string) => {
-  const { dev, ino, birthtimeNs } = checkDirectory(path);
-  return [dev, ino, birthtimeNs].join(':');
-};
 
 export function parseProjectFolder(value: unknown): ProjectSelection | null {
   if (value === null) return null;
@@ -78,11 +74,12 @@ function gitRoot(path: string) {
   return result.status === 0 && pathKey(resolve(result.stdout.trim())) === pathKey(path);
 }
 
-export function projectDirectory(input: string, dataRoot: string) {
+function inspectProjectDirectory(input: string, dataRoot: string) {
   if (process.platform !== 'win32' || !/^[a-z]:\\/i.test(input)) throw invalid();
-  let path: string;
-  try { path = canonicalWorkspaceDirectory(input); }
+  let directory: ReturnType<typeof inspectWorkspaceDirectory>;
+  try { directory = inspectWorkspaceDirectory(input); }
   catch { throw invalid(); }
+  const { path, info: { dev, ino, birthtimeNs } } = directory;
   const key = pathKey(path);
   const drive = parse(path).root;
   const localApp = process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local');
@@ -92,10 +89,17 @@ export function projectDirectory(input: string, dataRoot: string) {
     join(drive, 'System Volume Information')].filter((item): item is string => Boolean(item));
   if (path === drive ||
       contains(key, pathKey(homedir())) || forbidden.some((item) => overlaps(key, pathKey(resolve(item))))) throw invalid();
-  try { worker(['validate', path, fileIdentity(path)]); }
-  catch { throw invalid(); }
-  return path;
+  return { path, key, identity: [dev, ino, birthtimeNs].join(':') };
 }
+
+function validateProjectDirectory(input: string, dataRoot: string) {
+  const directory = inspectProjectDirectory(input, dataRoot);
+  try { worker(['validate', directory.path, directory.identity]); }
+  catch { throw invalid(); }
+  return directory;
+}
+
+export const projectDirectory = (input: string, dataRoot: string) => validateProjectDirectory(input, dataRoot).path;
 
 function projectPath(root: string, name: string) {
   if (name.length > 240 || name.split('/').length > 16 ||
@@ -111,10 +115,12 @@ function image(bytes: Uint8Array): Image {
 function readImage(root: string, name: string): Image | null {
   const path = projectPath(root, name);
   try {
-    checkDirectory(dirname(path));
     try { lstatSync(path); }
     catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        checkDirectory(dirname(path));
+        return null;
+      }
       throw error;
     }
     return image(openWorkspaceFile(root, name, fileLimit, undefined, true).data);
@@ -123,11 +129,13 @@ function readImage(root: string, name: string): Image | null {
 
 function checkedProject(binding: Binding, dataRoot: string, grant: Grant, check: () => void) {
   check();
-  if (projectDirectory(binding.path, dataRoot) !== binding.path || fileIdentity(binding.path) !== binding.identity) throw conflict();
+  const { path, identity } = inspectProjectDirectory(binding.path, dataRoot);
+  if (path !== binding.path || identity !== binding.identity) throw conflict();
   check();
-  acl(binding.path, binding.identity, 'verify', grant);
+  // The ACL worker also verifies fixed NTFS and pins the directory by inode.
+  acl(path, identity, 'verify', grant);
   check();
-  return binding.path;
+  return path;
 }
 
 export function readProjectInputs(binding: Binding, dataRoot: string, grant: Grant, names: readonly string[], check: () => void) {
@@ -233,9 +241,7 @@ export class ProjectFolders {
       this.detach(agent, current!, undo);
       return;
     }
-    const path = projectDirectory(selection.path, this.root);
-    const key = pathKey(path);
-    const identity = fileIdentity(path);
+    const { path, key, identity } = validateProjectDirectory(selection.path, this.root);
     if (this.busy(identity)) throw conflict();
     const others = this.db.prepare('SELECT * FROM assistant_project_folders WHERE agent_id<>?').all(agent) as Binding[];
     if (others.some((folder) => overlaps(folder.path_key, key) &&
