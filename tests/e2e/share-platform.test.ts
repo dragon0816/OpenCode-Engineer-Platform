@@ -79,6 +79,151 @@ test('verifies system-style CA trust, checks a same-origin leaf pin, and never f
   }
 });
 
+test('keeps connection drafts on error and confirms a shared certificate once in Chromium', { timeout: 90_000 }, async (t) => {
+  const root = dataDirectory();
+  const web = join(root, 'web');
+  mkdirSync(web);
+  const tls = certificate(root, 'setup-tls');
+  const rotated = certificate(root, 'setup-rotated-tls');
+  const session = 'setup-session:' + privateValue();
+  const portal = await listen(tls, (req, res) => {
+    if (req.url === portalRoutes.health) res.end(JSON.stringify({ ok: true }));
+    else if (req.url === portalRoutes.session) res.end(JSON.stringify({ session, expires_at: future() }));
+    else if (req.url === portalRoutes.me) res.end(JSON.stringify({ actor }));
+    else res.writeHead(404).end();
+  });
+  t.after(portal.close);
+  const bridge = await listen(tls, (req, res) => {
+    if (req.url === bridgeRoutes.health) res.end(JSON.stringify({ ok: true }));
+    else res.writeHead(404).end();
+  });
+  t.after(bridge.close);
+  const runtime = { root, version: '2.3.2', alias: 'synthetic-share', aliases: ['synthetic-share'], builtInAliases: ['synthetic-share'],
+    aliasHealth: () => [], redact: (value: string) => value,
+    endpoint: { request: async () => new Response(null, { status: 503 }) } } as unknown as Runtime;
+  const app = await startAdapter(web, runtime, () => {});
+  t.after(() => app.close());
+  const api = await webAPI(app.pairURL());
+  const settings = async () => (await api.get(base)).json();
+  const page = await chromium(join(root, 'setup-browser'));
+  t.after(page.close);
+  const input = (name: string) => 'document.querySelector("#share-settings input[name=' + name + ']")';
+  const set = (name: string, value: string) => page.evaluate(`{
+    const field = ${input(name)};
+    field.value = ${JSON.stringify(value)};
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  }`);
+  const click = (selector: string) => page.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  const readyText = (selector: string, value: string) => page.ready(`document.querySelector(${JSON.stringify(selector)})
+    ?.checkVisibility() && document.querySelector(${JSON.stringify(selector)}).textContent.includes(${JSON.stringify(value)})`);
+  const check = '#share-check';
+  const save = '#share-settings button[type=submit]';
+  const draft = () => page.evaluate(`[${input('host')}.value, ${input('portal')}.value, ${input('bridge')}.value]`);
+  const assertFieldError = async (name: string, text: string, values: string[]) => {
+    await readyText('#share-' + name + '-error', text);
+    assert.equal(await page.evaluate(`${input(name)}.getAttribute('aria-invalid')`), 'true');
+    assert.deepEqual(await draft(), values);
+  };
+
+  // Pre-existing installations already store separate URL fields.
+  const legacyBridge = bridge.origin.replace('127.0.0.1', 'localhost');
+  assert.equal((await api.post(base + '/configure', { portal: portal.origin, bridge: legacyBridge })).status, 200);
+  await page.command('Page.navigate', { url: app.pairURL() });
+  await page.ready('document.querySelector("#connection")?.textContent === "已連線"');
+  await click('#open-capabilities');
+  await click('#capability-share');
+  await page.ready(`${input('portal')}.value === ${JSON.stringify(portal.origin)}`);
+  assert.deepEqual(await draft(), ['', portal.origin, legacyBridge]);
+  assert.equal(await page.evaluate('document.querySelector("#share-advanced").open'), false);
+
+  await set('host', '127.0.0.1');
+  assert.deepEqual(await draft(), ['127.0.0.1', 'https://127.0.0.1:8776', 'https://127.0.0.1:8775']);
+  await click('#share-advanced > summary');
+  await set('portal', '');
+  await set('bridge', bridge.origin);
+  await click(save);
+  await assertFieldError('portal', '請先設定會員入口網址。', ['127.0.0.1', '', bridge.origin]);
+
+  await selectLocale(page, 'en');
+  await set('portal', portal.origin);
+  const invalidBridge = bridge.origin + '/unexpected-path';
+  await set('bridge', invalidBridge);
+  await click(check);
+  await assertFieldError('bridge', 'Enter an HTTPS origin with only a host and optional port.', ['127.0.0.1', portal.origin, invalidBridge]);
+  await set('host', 'https://127.0.0.1');
+  await click(save);
+  await assertFieldError('host', 'Enter a hostname or IP address without a URL or port.', ['https://127.0.0.1', portal.origin, invalidBridge]);
+  await set('host', '127.0.0.1');
+  await set('portal', portal.origin);
+  await set('bridge', bridge.origin);
+  await click(check);
+  await readyText('#share-trust-options', 'Verify the certificate for both connections');
+  assert.equal((await settings()).bridge.origin, legacyBridge, 'Checking edited URLs does not save them');
+  assert.deepEqual(await page.evaluate('[...document.querySelectorAll(".share-fingerprint code")].map((node) => node.textContent)'),
+    [portal.pin, bridge.pin]);
+  assert.equal(await page.evaluate('document.querySelectorAll("#share-trust-options button").length'), 1);
+
+  const confirmTrust = async (fingerprint: string) => {
+    await click('#share-trust-options button');
+    await page.evaluate(`document.querySelector("#share-trust input").value = ${JSON.stringify(fingerprint)}`);
+    await click('#share-trust-submit');
+  };
+  bridge.server.setSecureContext(rotated);
+  await confirmTrust(portal.pin);
+  await readyText('#share-trust-error', 'The marketplace certificate fingerprint changed.');
+  assert.equal((await settings()).portal.fingerprint, undefined, 'Both endpoints must pass before either is pinned');
+  assert.equal((await settings()).bridge.origin, legacyBridge);
+  assert.deepEqual(await draft(), ['127.0.0.1', portal.origin, bridge.origin]);
+  await click(check);
+  await readyText('#share-trust-options', 'Verify the sync certificate');
+  assert.deepEqual(await page.evaluate('[...document.querySelectorAll("#share-trust-options button")].map((node) => node.textContent)'),
+    ['Verify the member portal certificate', 'Verify the sync certificate']);
+  bridge.server.setSecureContext(tls);
+  await click(check);
+  await readyText('#share-trust-options', 'Verify the certificate for both connections');
+  await confirmTrust(portal.pin);
+  await readyText('#share-saved', 'Saved');
+  await readyText('#share-status', 'Sync (Bridge): Connected');
+  await readyText('#share-status', 'Member portal: Connected');
+  assert.equal((await settings()).portal.fingerprint, portal.pin);
+  assert.equal((await settings()).bridge.fingerprint, bridge.pin);
+  assert.equal(await page.evaluate('document.querySelectorAll("#share-trust-options button").length'), 0);
+
+  const capture = process.env.OEP_SHARE_SETUP_CAPTURE;
+  if (capture) {
+    mkdirSync(capture, { recursive: true });
+    await page.command('Emulation.setDeviceMetricsOverride', { width: 1280, height: 950, deviceScaleFactor: 1, mobile: false });
+    await inLocales(page, async (locale) => {
+      const { data } = await page.command<{ data: string }>('Page.captureScreenshot', { format: 'png' });
+      writeFileSync(join(capture, 'connection-' + locale + '.png'), Buffer.from(data, 'base64'));
+    });
+  }
+
+  await click(save);
+  await readyText('#share-saved', 'Saved');
+  assert.deepEqual(await draft(), ['127.0.0.1', portal.origin, bridge.origin]);
+  await page.evaluate('window.__beforeReload = true; location.reload()');
+  await page.ready('!window.__beforeReload && document.querySelector("#connection")?.textContent === "Connected"');
+  await click('#open-capabilities');
+  await click('#capability-share');
+  await page.ready(`${input('host')}.value === "127.0.0.1"`);
+  assert.deepEqual(await draft(), ['127.0.0.1', portal.origin, bridge.origin]);
+
+  const code = 'synthetic-login:' + privateValue();
+  assert.equal((await api.post(base + '/sign-in', { mode: 'code', code })).status, 200);
+  await click('#share-open-connection');
+  await page.ready('document.querySelector("#share-sign-out").checkVisibility()');
+  const changedPortal = portal.origin.replace('127.0.0.1', 'localhost');
+  await set('portal', changedPortal);
+  await click(save);
+  await assertFieldError('portal', 'Sign out of the marketplace before changing the member portal URL.',
+    ['127.0.0.1', changedPortal, bridge.origin]);
+  await selectLocale(page, 'zh-TW');
+  await click(check);
+  await assertFieldError('portal', '請先登出市集，再變更會員入口網址。', ['127.0.0.1', changedPortal, bridge.origin]);
+  assert.equal((await settings()).portal.origin, portal.origin);
+});
+
 test('pairs the owner, pins both listeners, stores only protected login data, enrolls, and signs out offline',
   { timeout: 120_000 }, async (t) => {
   const root = dataDirectory();

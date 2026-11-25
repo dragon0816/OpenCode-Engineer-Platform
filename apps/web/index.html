@@ -863,15 +863,29 @@
             <div id="share-workspace">
               <div id="share-connection-pane">
               <h2 data-i18n="share.connection"></h2>
-              <form id="share-settings" class="share-form" autocomplete="off">
-                <label><span data-i18n="share.portal"></span> <input name="portal" type="url" maxlength="1024"></label>
-                <label><span data-i18n="share.bridge"></span> <input name="bridge" type="url" maxlength="1024"></label>
+              <form id="share-settings" class="share-form" autocomplete="off" novalidate>
+                <label><span data-i18n="share.host"></span> <input name="host" maxlength="253" spellcheck="false" aria-describedby="share-host-error"></label>
+                <p id="share-host-error" class="share-error" role="alert" hidden></p>
+                <details id="share-advanced">
+                  <summary data-i18n="share.advanced"></summary>
+                  <div class="share-form">
+                    <label><span data-i18n="share.portal"></span> <input name="portal" type="url" maxlength="1024" aria-describedby="share-portal-error"></label>
+                    <p id="share-portal-error" class="share-error" role="alert" hidden></p>
+                    <label><span data-i18n="share.bridge"></span> <input name="bridge" type="url" maxlength="1024" aria-describedby="share-bridge-error"></label>
+                    <p id="share-bridge-error" class="share-error" role="alert" hidden></p>
+                  </div>
+                </details>
+                <p class="share-bridge-help" data-i18n="share.bridge-help"></p>
                 <div class="capability-toolbar">
                   <button type="submit" data-i18n="share.save"></button>
                   <button id="share-check" type="button" data-i18n="share.check"></button>
+                  <span id="share-saved" role="status"></span>
                 </div>
+                <p id="share-setup-error" class="share-error" role="alert" hidden></p>
               </form>
+              <h3 id="share-check-heading" data-i18n="share.check-results" hidden></h3>
               <dl id="share-status"></dl>
+              <div id="share-trust-options" class="capability-toolbar"></div>
               <form id="share-password" class="share-form" autocomplete="off" hidden>
                 <label><span data-i18n="share.account"></span> <input name="account" maxlength="256" required></label>
                 <label><span data-i18n="share.password"></span> <input name="password" type="password" autocomplete="off" maxlength="4096" required></label>
@@ -958,8 +972,9 @@
               <dl id="share-certificate-info"></dl>
               <p data-i18n="share.fingerprint-instructions"></p>
               <form id="share-trust" class="share-form" autocomplete="off">
-                <label><span data-i18n="share.fingerprint"></span> <input name="fingerprint" maxlength="95" spellcheck="false" required></label>
-                <div class="capability-toolbar"><button type="submit" data-i18n="share.trust"></button></div>
+                <label><span data-i18n="share.fingerprint"></span> <input name="fingerprint" maxlength="95" spellcheck="false" aria-describedby="share-trust-error" required></label>
+                <p id="share-trust-error" class="share-error" role="alert" hidden></p>
+                <div class="capability-toolbar"><button id="share-trust-submit" type="submit" data-i18n="share.trust"></button></div>
               </form>
             </aside>
             <aside id="share-asset-detail" class="share-detail" aria-labelledby="share-asset-title" hidden>

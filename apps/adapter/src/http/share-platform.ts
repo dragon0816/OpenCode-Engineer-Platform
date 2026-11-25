@@ -23,7 +23,8 @@ export function sharePlatformManagement(root: string, store: WebStore, knowledge
     return connection.operate<unknown>(() => {
       switch (action) {
         case '/configure': return connection.configure(input);
-        case '/check': return connection.check();
+        case '/check': return Object.keys(input).length ? connection.checkSetup(input) : connection.check();
+        case '/trust-setup': return connection.trustSetup(input);
         case '/sign-in': return connection.signIn(input);
         case '/sign-out': return connection.signOut();
         case '/enroll': return connection.enroll(input.confirmed);

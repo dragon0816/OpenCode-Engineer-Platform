@@ -61,6 +61,7 @@
 - [x] 已發布知識庫匯出成 `.oepkb` 檔（可在其他 OEP 匯入問答）與上傳到 Share Platform（依 AEP 市集發佈與審核流程；機密不可上傳）（DECISIONS 2026-11-25）。 （分支 `feat/kb-export-share`，進行中） 已整合至 1.0.7（main `783c187`），擁有者已升級。
 - [x] BI 領域套件（分支 `feat/bi-domain-packs`，進行中）：類別與規則可選領域對應的擷取 Skill、schema 預設只顯示最新版、候選卡片可編輯／捨棄並過濾廣告、自動分類依領域定義並附理由、每個領域帶基準測試題組與 Dashboard（自匯出匯入或 AEP 預設）、「需處理」卡片可就地修正（逐欄顯示引文與來源位置、可開啟原文段落、可改選引文；欄位驗證規則依 AEP 區分事實欄位與敘述欄位，不放寬）。 已完成：外掛 1.5.0、OEP 1.0.5（main `42018de`），擁有者已升級，待驗收。
 - [x] 修正 BI 來源指定領域無效、重新轉檔、送審時設定基準測試與 Dashboard（外掛 1.4.0，OEP 1.0.4，main `66411d8`）；擁有者已升級至 1.0.4，待驗收。
+- [x] 市集連線設定支援單一主機、各端點網址覆寫、欄位錯誤保留輸入、連線結果與共用憑證一次核對。使用本機合成 HTTPS 驗證。 [繁中畫面](validation/share-connection/connection-zh-TW.png) · [英文畫面](validation/share-connection/connection-en.png)
 - [ ] 分享平台分頁：用 oep-test 實測連線與安裝 Skill／Workflow／知識庫；MCP 安裝需 AEP 市集提供 MCP 發佈路線（目前沒有），先確認市集支援方式。
 - [x] 查明瀏覽器測試 `gateway-models-browser.ts:281`（切換模型後等待回合 verified）偶發逾時的原因（2026-11-24 在 `feat/bi-knowledge-domains` 出現 1 次，之後連續 2 次通過；與已修的 MCP broker 時序問題不同處）。 已於 `fix/hook-cache-and-flakes` 修正（1.0.7）。
 - [x] BI 知識庫「知識領域」、網頁本文擷取、schema 範本預設（外掛 1.3.0，OEP 1.0.3，main `530aad6`），擁有者已升級至 1.0.3，待驗收。
