@@ -3,10 +3,13 @@ import { sse, until } from '../../../../scripts/phase0/probe-http.ts';
 import { call } from './client.ts';
 import type { Endpoint } from './client.ts';
 
-export async function submissionCount(client: OpenCodeClient, sessionID: string, id: string) {
+export async function submissionCount(client: OpenCodeClient, sessionID: string, id: string, stop?: AbortSignal) {
+  const timeout = call().signal;
+  const signal = stop ? AbortSignal.any([stop, timeout]) : timeout;
+  signal.throwIfAborted();
   const [inbox, messages] = await Promise.all([
-    client.session.inbox.list({ sessionID }, call()),
-    client.message.list({ sessionID, type: 'user' }, call()),
+    client.session.inbox.list({ sessionID }, { signal }),
+    client.message.list({ sessionID, type: 'user' }, { signal }),
   ]);
   return {
     inbox: inbox.filter((entry) => entry.id === id && entry.type === 'user').length,
@@ -27,7 +30,7 @@ export async function waitForOutcome(client: OpenCodeClient, sessionID: string,
       onActivity?.('running');
     }
     if (!delivered && submissionID) {
-      const { inbox, messages } = await submissionCount(client, sessionID, submissionID);
+      const { inbox, messages } = await submissionCount(client, sessionID, submissionID, signal);
       if (inbox || messages !== 1) return;
       delivered = true;
     }

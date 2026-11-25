@@ -992,7 +992,7 @@ export class ChatService {
       if (admission === 'indeterminate') throw new Error('Uncertain admission');
       const outcome = await waitForOutcome(client, sessionID, update, timeoutMs + 1000, signal, run.submissionID);
       closeTickets?.();
-      const count = await submissionCount(client, sessionID, run.submissionID!);
+      const count = await submissionCount(client, sessionID, run.submissionID!, signal);
       if (count.inbox !== 0 || count.messages !== 1) throw new Error('Unexpected durable submission count');
       signal.throwIfAborted();
       sent = false;
@@ -1049,8 +1049,9 @@ export class ChatService {
       if (sent) {
         try {
           await client.session.interrupt({ sessionID }, call());
-          const count = await submissionCount(client, sessionID, run.submissionID!);
-          if (count.inbox) await client.session.inbox.cancel({ sessionID, inboxID: run.submissionID! }, call());
+          const inbox = await client.session.inbox.list({ sessionID }, call());
+          const queued = inbox.find(({ id, type }) => id === run.submissionID && type === 'user');
+          if (queued) await client.session.inbox.cancel({ sessionID, inboxID: queued.id }, call());
           await until(async (signal) => (await client.session.active({ signal }))[sessionID] ? undefined : true, 5_000);
         } catch {
           state = 'indeterminate';
