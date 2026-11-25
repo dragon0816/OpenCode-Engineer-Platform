@@ -342,7 +342,7 @@
               <h3 data-i18n="ui.custom-servers"></h3>
               <div class="settings-actions">
                 <button type="button" id="mcp-add" data-i18n="ui.add-server"></button>
-                <button type="button" id="mcp-import" data-i18n="tools.mcp-import"></button>
+                <button type="button" class="button-primary" id="mcp-import" data-i18n="tools.mcp-import"></button>
               </div>
             </div>
             <input id="mcp-search" class="capability-search" type="search" autocomplete="off" data-i18n-placeholder="capabilities.search" data-i18n-aria-label="capabilities.search-mcp">
@@ -364,6 +364,23 @@
             <dialog id="mcp-editor" aria-labelledby="mcp-editor-title">
               <form id="mcp-form">
                 <h3 id="mcp-editor-title"></h3>
+                <div id="mcp-editor-tabs" class="knowledge-tabs" role="tablist" data-i18n-aria-label="tools.mcp-editor-mode">
+                  <button id="mcp-form-tab" type="button" role="tab" aria-selected="true" aria-controls="mcp-form-panel" data-i18n="tools.mcp-form-tab"></button>
+                  <button id="mcp-json-tab" type="button" role="tab" aria-selected="false" aria-controls="mcp-json-panel" tabindex="-1">JSON</button>
+                </div>
+                <p id="mcp-form-status" role="status"></p>
+                <p id="mcp-form-diagnostic" hidden></p>
+                <div id="mcp-json-panel" role="tabpanel" aria-labelledby="mcp-json-tab" hidden>
+                  <label><span data-i18n="tools.mcp-import-json"></span> <textarea name="snippet" rows="19" maxlength="160000" wrap="soft" aria-describedby="mcp-import-help" autocomplete="off" spellcheck="false"></textarea></label>
+                  <p id="mcp-import-help" data-i18n="tools.mcp-import-help"></p>
+                  <div class="settings-actions">
+                    <button type="button" id="mcp-import-apply" data-i18n="tools.mcp-import-apply"></button>
+                    <button type="button" id="mcp-json-format" data-i18n="tools.mcp-json-format"></button>
+                    <button type="button" id="mcp-json-copy" data-i18n="tools.mcp-json-copy"></button>
+                  </div>
+                  <ul id="mcp-json-diagnostics" aria-live="polite" hidden></ul>
+                </div>
+                <fieldset id="mcp-form-panel" role="tabpanel" aria-labelledby="mcp-form-tab">
                 <label><span data-i18n="ui.name"></span> <input name="name" required maxlength="80" autofocus></label>
                 <label><span data-i18n="ui.connection-method"></span>
                   <select name="transport"><option value="stdio" data-i18n="ui.local-program"></option><option value="remote" data-i18n="ui.remote-service"></option></select>
@@ -375,6 +392,7 @@
                 </div>
                 <div id="mcp-remote-fields" hidden>
                   <label><span data-i18n="ui.secure-connection-url"></span> <input name="url" type="url" maxlength="2048"></label>
+                  <p class="settings-help" data-i18n="tools.mcp-url-help"></p>
                   <label><span data-i18n="tools.mcp-authentication"></span>
                     <select name="authentication">
                       <option value="none" data-i18n="tools.mcp-auth-none"></option>
@@ -382,7 +400,6 @@
                       <option value="oauth" data-i18n="tools.mcp-auth-oauth"></option>
                     </select>
                   </label>
-                  <label><input name="localService" type="checkbox"> <span data-i18n="ui.allow-connections-to-local-or-private-network"></span></label>
                 </div>
                 <fieldset id="mcp-oauth-fields" hidden>
                   <legend data-i18n="tools.mcp-auth-oauth"></legend>
@@ -407,29 +424,38 @@
                   <div id="mcp-credential-rows"></div>
                   <button type="button" id="mcp-add-credential" data-i18n="ui.add-credential-field"></button>
                 </fieldset>
-                <fieldset>
-                  <legend data-i18n="ui.allowed-projects"></legend>
-                  <div id="mcp-projects"></div>
+                <fieldset id="mcp-plain-headers" hidden>
+                  <legend data-i18n="tools.mcp-plain-headers"></legend>
+                  <p data-i18n="tools.mcp-plain-help"></p>
+                  <div id="mcp-plain-rows"></div>
+                  <button type="button" id="mcp-add-plain-header" data-i18n="tools.mcp-add-header"></button>
                 </fieldset>
-                <label><span data-i18n="ui.data-scope"></span> <textarea name="dataScope" rows="2" maxlength="2000"></textarea></label>
-                <details class="settings-advanced mcp-timeout-details">
+                <div id="mcp-timeout-home">
+                  <div id="mcp-execution-timeout">
+                    <label><span data-i18n="tools.mcp-execution-seconds"></span> <input name="execution" type="number" min="0.100" max="600" step="0.001" required></label>
+                    <p class="settings-help" data-i18n="tools.mcp-execution-help"></p>
+                  </div>
+                </div>
+                <details id="mcp-advanced" class="settings-advanced mcp-timeout-details">
                   <summary data-i18n="ui.advanced"></summary>
                   <p data-i18n="ui.external-tools-use-mcp-local-programs-connect"></p>
-                  <p data-i18n="ui.timeouts-ms"></p>
+                  <p id="mcp-remote-setup-help" data-i18n="tools.mcp-remote-setup-help" hidden></p>
+                  <label id="mcp-private-network" hidden><input name="localService" type="checkbox"> <span data-i18n="ui.allow-connections-to-local-or-private-network"></span></label>
+                  <fieldset>
+                    <legend data-i18n="ui.allowed-projects"></legend>
+                    <div id="mcp-projects"></div>
+                  </fieldset>
+                  <label><span data-i18n="ui.data-scope"></span> <textarea name="dataScope" rows="2" maxlength="2000"></textarea></label>
                   <div class="mcp-timeouts">
-                    <label><span data-i18n="ui.startup"></span> <input name="startup" type="number" min="100" max="120000" required></label>
-                    <label><span data-i18n="ui.tool-list"></span> <input name="catalog" type="number" min="100" max="120000" required></label>
-                    <label><span data-i18n="ui.execution"></span> <input name="execution" type="number" min="100" max="120000" required></label>
+                    <label><span data-i18n="tools.mcp-startup-seconds"></span> <input name="startup" type="number" min="0.100" max="120" step="0.001" required></label>
+                    <label><span data-i18n="tools.mcp-catalog-seconds"></span> <input name="catalog" type="number" min="0.100" max="120" step="0.001" required></label>
                   </div>
-                  <p id="mcp-form-diagnostic" hidden></p>
-                  <label><span data-i18n="tools.mcp-import-json"></span> <textarea name="snippet" rows="4" maxlength="16000" aria-describedby="mcp-import-help" autocomplete="off" spellcheck="false"></textarea></label>
-                  <p id="mcp-import-help" data-i18n="tools.mcp-import-help"></p>
-                  <button type="button" id="mcp-import-apply" data-i18n="tools.mcp-import-apply"></button>
+                  <div id="mcp-local-timeout"></div>
+                  <label><input name="enabled" type="checkbox"> <span data-i18n="ui.enable-server"></span></label>
                 </details>
-                <label><input name="enabled" type="checkbox"> <span data-i18n="ui.enable-server"></span></label>
-                <p id="mcp-form-status" role="status"></p>
+                </fieldset>
                 <div class="settings-actions">
-                  <button type="submit" data-i18n="ui.save"></button>
+                  <button type="submit" class="button-primary" data-i18n="ui.save"></button>
                   <button type="button" id="mcp-cancel" data-i18n="ui.cancel"></button>
                 </div>
               </form>
@@ -863,15 +889,29 @@
             <div id="share-workspace">
               <div id="share-connection-pane">
               <h2 data-i18n="share.connection"></h2>
-              <form id="share-settings" class="share-form" autocomplete="off">
-                <label><span data-i18n="share.portal"></span> <input name="portal" type="url" maxlength="1024"></label>
-                <label><span data-i18n="share.bridge"></span> <input name="bridge" type="url" maxlength="1024"></label>
+              <form id="share-settings" class="share-form" autocomplete="off" novalidate>
+                <label><span data-i18n="share.host"></span> <input name="host" maxlength="253" spellcheck="false" aria-describedby="share-host-error"></label>
+                <p id="share-host-error" class="share-error" role="alert" hidden></p>
+                <details id="share-advanced">
+                  <summary data-i18n="share.advanced"></summary>
+                  <div class="share-form">
+                    <label><span data-i18n="share.portal"></span> <input name="portal" type="url" maxlength="1024" aria-describedby="share-portal-error"></label>
+                    <p id="share-portal-error" class="share-error" role="alert" hidden></p>
+                    <label><span data-i18n="share.bridge"></span> <input name="bridge" type="url" maxlength="1024" aria-describedby="share-bridge-error"></label>
+                    <p id="share-bridge-error" class="share-error" role="alert" hidden></p>
+                  </div>
+                </details>
+                <p class="share-bridge-help" data-i18n="share.bridge-help"></p>
                 <div class="capability-toolbar">
                   <button type="submit" data-i18n="share.save"></button>
                   <button id="share-check" type="button" data-i18n="share.check"></button>
+                  <span id="share-saved" role="status"></span>
                 </div>
+                <p id="share-setup-error" class="share-error" role="alert" hidden></p>
               </form>
+              <h3 id="share-check-heading" data-i18n="share.check-results" hidden></h3>
               <dl id="share-status"></dl>
+              <div id="share-trust-options" class="capability-toolbar"></div>
               <form id="share-password" class="share-form" autocomplete="off" hidden>
                 <label><span data-i18n="share.account"></span> <input name="account" maxlength="256" required></label>
                 <label><span data-i18n="share.password"></span> <input name="password" type="password" autocomplete="off" maxlength="4096" required></label>
@@ -958,8 +998,9 @@
               <dl id="share-certificate-info"></dl>
               <p data-i18n="share.fingerprint-instructions"></p>
               <form id="share-trust" class="share-form" autocomplete="off">
-                <label><span data-i18n="share.fingerprint"></span> <input name="fingerprint" maxlength="95" spellcheck="false" required></label>
-                <div class="capability-toolbar"><button type="submit" data-i18n="share.trust"></button></div>
+                <label><span data-i18n="share.fingerprint"></span> <input name="fingerprint" maxlength="95" spellcheck="false" aria-describedby="share-trust-error" required></label>
+                <p id="share-trust-error" class="share-error" role="alert" hidden></p>
+                <div class="capability-toolbar"><button id="share-trust-submit" type="submit" data-i18n="share.trust"></button></div>
               </form>
             </aside>
             <aside id="share-asset-detail" class="share-detail" aria-labelledby="share-asset-title" hidden>

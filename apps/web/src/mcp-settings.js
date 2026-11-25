@@ -1,6 +1,7 @@
 import { joinText, message, setAttribute, setText, textNode, t } from './i18n.js';
 import { errorText, projectLabel, request, serverText } from './api.js';
 import { bindCapabilitySearch, capabilityBadge } from './capability-cards.js';
+import { credentialPlaceholder, formatMcpConfig, missingCredential, serverSnippet } from './mcp-config.js';
 
 const endpoint = '/api/settings/mcp';
 const find = (id) => document.getElementById(id);
@@ -21,46 +22,28 @@ const labels = { connected: message('chat.connected'), disabled: message('chat.d
 const connectionDetails = /\b(?:HTTPS|TLS|stdio|MCP)\b/i;
 const oauthLabels = { 'signed-in': message('tools.mcp-oauth-signed-in'), 'signed-out': message('tools.mcp-oauth-signed-out'),
   reauth: message('tools.mcp-oauth-reauth'), pending: message('tools.mcp-oauth-pending') };
-const placeholder = (value) => /\{env:[A-Za-z_][A-Za-z0-9_]*\}/.test(value);
-
-function serverSnippet(text) {
-  const record = (value) => value && typeof value === 'object' && !Array.isArray(value);
-  const parsed = JSON.parse(text);
-  if (!record(parsed)) throw new Error();
-  const entries = parsed.type ? [[parsed.name, parsed]] : Object.entries(parsed.mcp ?? parsed.mcpServers ?? parsed);
-  if (entries.length !== 1) throw new Error();
-  const [name, entry] = entries[0];
-  if (record(entry) && ['local', 'stdio', undefined].includes(entry.type) && entry.command) {
-    if (entry.args !== undefined && !Array.isArray(entry.args)) throw new Error();
-    const command = Array.isArray(entry.command) ? entry.command : [entry.command, ...(entry.args ?? [])];
-    const variables = entry.environment ?? entry.env ?? {};
-    if (!command.length || !command.every((argument) => typeof argument === 'string' && !placeholder(argument)) ||
-        typeof entry.cwd !== 'undefined' && typeof entry.cwd !== 'string' ||
-        !record(variables) || !Object.values(variables).every((value) => typeof value === 'string')) throw new Error();
-    const cwd = entry.cwd ?? command[0].replace(/[\\/][^\\/]+$/, '');
-    return { name, transport: 'stdio', command, cwd, enabled: entry.enabled !== false, variables };
-  }
-  if (!record(entry) || entry.type !== 'remote' || typeof entry.url !== 'string' || placeholder(entry.url)) throw new Error();
-  const oauth = entry.oauth;
-  if (oauth !== undefined && oauth !== false && !record(oauth)) throw new Error();
-  const headers = entry.headers ?? {};
-  if (!record(headers) || Object.values(headers).some((value) => typeof value !== 'string') ||
-      (oauth && Object.keys(headers).length)) throw new Error();
-  const id = oauth?.client_id ?? oauth?.clientId;
-  const secret = oauth?.client_secret ?? oauth?.clientSecret;
-  if ([id, secret].some((value) => value !== undefined && typeof value !== 'string')) throw new Error();
-  const scopes = oauth?.scopes ?? oauth?.scope ?? entry.scopes ?? [];
-  if ((typeof scopes !== 'string' && (!Array.isArray(scopes) || !scopes.every((scope) => typeof scope === 'string'))) ||
-      placeholder(String(scopes))) throw new Error();
-  return { name: typeof name === 'string' ? name : '', transport: 'remote', url: entry.url, enabled: entry.enabled !== false, oauth,
-    id: id ?? '', secret: secret ?? '', scopes: Array.isArray(scopes) ? scopes.join('\n') : scopes, headers };
-}
+const phases = ['startup', 'catalog', 'execution'];
+const credentialKey = (name) => name.toUpperCase().replaceAll('-', '_');
+const jsonIssues = {
+  invalid: message('tools.mcp-json-invalid'), duplicate: message('tools.mcp-json-duplicate'),
+  name: message('tools.mcp-json-name'), sse: message('tools.mcp-json-sse'), url: message('tools.mcp-json-url'),
+  timeout: message('tools.mcp-json-timeout'), headers: message('tools.mcp-json-headers'), oauth: message('tools.mcp-json-oauth'),
+  'oauth-headers': message('tools.mcp-json-oauth-headers'), unknown: message('tools.mcp-json-unknown'),
+  credential: message('tools.mcp-json-credential'),
+};
 
 export function bindMcpSettings(projects) {
   const editor = find('mcp-editor');
   const form = find('mcp-form');
   const field = (name) => form.elements.namedItem(name);
   const rows = find('mcp-credential-rows');
+  const plainRows = find('mcp-plain-rows');
+  const formPanel = find('mcp-form-panel');
+  const jsonPanel = find('mcp-json-panel');
+  const jsonTab = find('mcp-json-tab');
+  const formTab = find('mcp-form-tab');
+  const advanced = find('mcp-advanced');
+  const diagnostics = find('mcp-json-diagnostics');
   const formStatus = find('mcp-form-status');
   const formDiagnostic = find('mcp-form-diagnostic');
   const status = find('mcp-status');
@@ -72,6 +55,10 @@ export function bindMcpSettings(projects) {
   let opener;
   let saved;
   let saving = false;
+  let importing = false;
+  let syncedJson = '';
+  let commandArgs = [];
+  let jsonValidation;
   let revision = 0;
   let oauthPoll;
   let trustPoll;
@@ -79,7 +66,7 @@ export function bindMcpSettings(projects) {
   const oauthCards = new Map();
   const results = new Map();
 
-  function credential(entry = {}) {
+  function headerFields(entry, secretValue) {
     const row = element('div', '', 'mcp-credential');
     const name = element('input');
     name.maxLength = 64;
@@ -87,27 +74,49 @@ export function bindMcpSettings(projects) {
     name.required = true;
     name.dataset.mcpName = '';
     const value = element('input');
-    value.type = 'password';
-    if (entry.value && placeholder(entry.value)) { value.placeholder = entry.value; value.required = true; }
-    else value.value = entry.value ?? '';
+    value.type = secretValue ? 'password' : 'text';
+    value.value = entry.value ?? '';
     value.dataset.mcpValue = '';
+    value.maxLength = 4096;
+    const nameLabel = element('label', secretValue && field('transport').value === 'stdio' ? message('ui.name') : message('tools.mcp-header-name'));
+    nameLabel.append(name);
+    return { row, name, value, nameLabel };
+  }
+
+  function plainHeader(entry = {}) {
+    const { row, name, value, nameLabel } = headerFields(entry, false);
+    const valueLabel = element('label', message('tools.mcp-header-value'));
+    valueLabel.append(value);
+    row.append(nameLabel, valueLabel, control(message('tools.remove-field'), () => {
+      row.remove();
+      find('mcp-add-plain-header').focus();
+    }));
+    plainRows.append(row);
+    return name;
+  }
+
+  function credential(entry = {}) {
+    const { row, name, value, nameLabel } = headerFields(entry, true);
+    if (entry.configured) row.dataset.configuredName = entry.name;
+    value.placeholder = entry.placeholder && ![credentialPlaceholder, missingCredential].includes(entry.placeholder) ? entry.placeholder : '';
+    const needed = Boolean(entry.required || value.placeholder);
+    value.required = needed && !entry.configured;
     const secret = element('input');
     secret.type = 'checkbox';
-    secret.checked = !entry.configured;
+    secret.checked = !entry.configured || Boolean(entry.value);
     value.disabled = !secret.checked;
+    secret.disabled = needed && !entry.configured;
     secret.addEventListener('change', () => {
       value.disabled = !secret.checked;
       valueLabel.hidden = !secret.checked;
       if (!secret.checked) value.value = '';
     });
     value.autocomplete = 'new-password';
-    value.maxLength = 4096;
-    const nameLabel = element('label', message('ui.name'));
     const valueLabel = element('label', entry.configured ? message('tools.new-credential-configured') : message('tools.credential-unconfigured'));
-    nameLabel.append(name);
     valueLabel.append(value);
     valueLabel.hidden = !secret.checked;
     const secretLabel = element('label', '', 'mcp-secret');
+    secretLabel.hidden = needed && !entry.configured;
     secretLabel.append(secret, textNode(entry.configured ? message('tools.enter-new-credential-configured') : message('tools.enter-credential')));
     row.append(nameLabel, secretLabel, valueLabel, control(message('tools.remove-field'), () => {
       row.remove();
@@ -124,6 +133,14 @@ export function bindMcpSettings(projects) {
     const authentication = field('authentication').value;
     const oauth = remote && authentication === 'oauth';
     const manual = oauth && field('oauthClient').value === 'static';
+    find('mcp-plain-headers').hidden = !remote;
+    find('mcp-plain-headers').disabled = !remote;
+    find('mcp-private-network').hidden = !remote;
+    find('mcp-remote-setup-help').hidden = !remote;
+    const timeout = find('mcp-execution-timeout');
+    const timeoutHome = find(remote ? 'mcp-timeout-home' : 'mcp-local-timeout');
+    if (timeout.parentElement !== timeoutHome) timeoutHome.append(timeout);
+    field('execution').max = remote ? '600' : '120';
     find('mcp-credentials').hidden = remote && authentication !== 'headers';
     find('mcp-credentials').disabled = find('mcp-credentials').hidden;
     find('mcp-oauth-fields').hidden = !oauth;
@@ -131,7 +148,7 @@ export function bindMcpSettings(projects) {
     const stored = current?.oauth?.client === 'static';
     find('mcp-oauth-saved').hidden = !stored;
     field('oauthClientId').required = manual && (!stored || Boolean(field('oauthClientSecret').value));
-    field('oauthClientSecret').required = manual && Boolean(field('oauthClientSecret').placeholder);
+    field('oauthClientSecret').required = manual && !stored && Boolean(field('oauthClientSecret').placeholder);
     field('url').required = remote;
     field('executable').required = !remote;
     field('cwd').required = !remote;
@@ -140,7 +157,7 @@ export function bindMcpSettings(projects) {
 
   function open(server, trigger) {
     form.reset();
-    form.querySelector('details').open = false;
+    advanced.open = false;
     formStatus.textContent = '';
     formDiagnostic.hidden = true;
     formDiagnostic.textContent = '';
@@ -148,6 +165,10 @@ export function bindMcpSettings(projects) {
     changed = server?.id;
     opener = trigger;
     saved = false;
+    importing = false;
+    syncedJson = '';
+    showTab('form');
+    showDiagnostics();
     setText(find('mcp-editor-title'), server ? message('tools.edit-server') : message('ui.add-server'));
     for (const name of ['name', 'transport', 'cwd', 'url', 'dataScope']) {
       field(name).value = server?.[name] ?? (name === 'transport' ? 'stdio' : '');
@@ -159,10 +180,13 @@ export function bindMcpSettings(projects) {
     field('oauthScopes').value = server?.oauth?.scopes.join('\n') ?? '';
     for (const name of ['oauthClientId', 'oauthClientSecret']) field(name).placeholder = '';
     field('executable').value = server?.command?.[0] ?? '';
-    field('args').value = server?.command?.slice(1).join('\n') ?? '';
-    for (const name of ['startup', 'catalog', 'execution']) field(name).value = server?.timeouts[name] ?? 15000;
+    commandArgs = server?.command?.slice(1) ?? [];
+    field('args').value = commandArgs.join('\n');
+    for (const name of phases) field(name).value = (server?.timeouts[name] ?? 15000) / 1000;
     rows.replaceChildren();
+    plainRows.replaceChildren();
     for (const entry of server?.environment ?? []) credential(entry);
+    for (const [name, value] of Object.entries(server?.plainHeaders ?? {})) plainHeader({ name, value });
     const choices = projects().map((project) => {
       const { id } = project;
       const label = element('label');
@@ -182,11 +206,9 @@ export function bindMcpSettings(projects) {
   function renderResult(panel, result, server, apply) {
     panel.replaceChildren();
     if (!result) return;
-    if (result.ok) panel.append(element('p', message('tools.connection-test-passed-tool-settings-apply-to')));
-    else if (connectionDetails.test(result.reason)) {
-      const diagnostic = element('details', '', 'settings-advanced');
-      diagnostic.append(element('summary', message('ui.advanced')), element('p', serverText(result.reasonDetail, errorText(result.reason))));
-      panel.append(element('p', message('tools.connection-test-failed-check-the-service-url')), diagnostic);
+    if (result.ok) {
+      panel.append(element('p', message('tools.mcp-connected-tool-count', { count: result.tools.length })));
+      if (result.tools.length) panel.append(element('p', message('tools.connection-test-passed-tool-settings-apply-to')));
     } else panel.append(element('p', serverText(result.reasonDetail, errorText(result.reason))));
     if (!result.ok || !result.tools.length) return;
     const tools = element('ul');
@@ -206,41 +228,132 @@ export function bindMcpSettings(projects) {
     panel.append(tools);
   }
 
-  function importSnippet() {
-    let imported;
-    try { imported = serverSnippet(field('snippet').value); }
-    catch { setText(formStatus, message('tools.mcp-import-invalid')); return; }
-    field('snippet').value = '';
-    field('transport').value = imported.transport;
-    if (imported.name) field('name').value = imported.name;
-    field('enabled').checked = imported.enabled;
-    rows.replaceChildren();
-    if (imported.transport === 'stdio') {
-      field('executable').value = imported.command[0];
-      field('args').value = imported.command.slice(1).join('\n');
-      field('cwd').value = imported.cwd;
-      for (const [name, value] of Object.entries(imported.variables)) credential({ name, value });
-      transport();
-      form.querySelector('details').open = false;
-      setText(formStatus, message('tools.mcp-import-ready'));
-      (field('name').value ? field('executable') : field('name')).focus();
-      return;
+  function entries(container) {
+    return [...container.children].map((row) => {
+      const name = row.querySelector('[data-mcp-name]').value.trim();
+      const value = row.querySelector('[data-mcp-value]');
+      return { name, value: value.disabled ? '' : value.value, configured: row.dataset.configuredName !== undefined &&
+        credentialKey(name) === credentialKey(row.dataset.configuredName), required: value.required };
+    });
+  }
+
+  function draft() {
+    const kind = field('transport').value;
+    const args = field('args').value;
+    const auth = field('authentication').value;
+    const oauth = kind === 'remote' && auth === 'oauth' ? {
+      client: field('oauthClient').value, scopes: field('oauthScopes').value,
+      id: field('oauthClientId').value, secret: field('oauthClientSecret').value,
+      idPlaceholder: field('oauthClientId').placeholder, secretPlaceholder: field('oauthClientSecret').placeholder,
+      configured: current?.oauth?.client === 'static',
+    } : undefined;
+    return {
+      transport: kind, name: field('name').value, url: field('url').value, cwd: field('cwd').value, oauth,
+      command: [field('executable').value, ...(args === commandArgs.join('\n').replace(/\r\n?/g, '\n')
+        ? commandArgs : args ? args.split('\n') : [])],
+      enabled: field('enabled').checked,
+      dataScope: field('dataScope').value, localService: kind === 'remote' && field('localService').checked,
+      appliesToProjects: [...find('mcp-projects').querySelectorAll('input:checked')].map((input) => input.value),
+      timeouts: Object.fromEntries(phases.map((name) => [name, Math.round(field(name).valueAsNumber * 1000)])),
+      plainHeaders: kind === 'remote' ? entries(plainRows) : [], credentials: find('mcp-credentials').hidden ? [] : entries(rows),
+    };
+  }
+
+  function showTab(tab) {
+    const json = tab === 'json';
+    if (!json) clearTimeout(jsonValidation);
+    jsonPanel.hidden = !json;
+    formPanel.hidden = json;
+    formPanel.disabled = json;
+    for (const [button, selected] of [[jsonTab, json], [formTab, !json]]) {
+      button.setAttribute('aria-selected', String(selected));
+      button.tabIndex = selected ? 0 : -1;
     }
-    field('url').value = imported.url;
-    field('localService').checked = false;
-    field('authentication').value = imported.oauth ? 'oauth' : Object.keys(imported.headers).length ? 'headers' : 'none';
-    field('oauthClient').value = imported.id || imported.secret ? 'static' : 'dynamic';
-    field('oauthScopes').value = imported.scopes;
-    for (const [name, value] of [['oauthClientId', imported.id], ['oauthClientSecret', imported.secret]]) {
-      field(name).placeholder = placeholder(value) ? value : '';
-      field(name).value = placeholder(value) ? '' : value;
+  }
+
+  function showDiagnostics(issues = []) {
+    const snippet = field('snippet');
+    diagnostics.hidden = !issues.length;
+    diagnostics.replaceChildren(...issues.map(({ code, line, text }) => {
+      const item = element('li');
+      item.append(control(message('tools.mcp-json-line', { line, text: text ?? jsonIssues[code] }), () => {
+        const positions = snippet.value.split('\n');
+        const start = positions.slice(0, line - 1).reduce((offset, row) => offset + row.length + 1, 0);
+        snippet.scrollTop = (line - 1) * parseFloat(getComputedStyle(snippet).lineHeight);
+        snippet.focus();
+        snippet.setSelectionRange(start, start);
+      }));
+      return item;
+    }));
+    snippet.setAttribute('aria-invalid', String(issues.some(({ code }) => code !== 'unknown')));
+  }
+
+  function parseJson(discardSecrets = importing) {
+    const defaults = draft();
+    return serverSnippet(field('snippet').value, { defaults, discardSecrets,
+      secretNames: defaults.transport === 'remote' ? defaults.credentials.map(({ name }) => name) : [] });
+  }
+
+  function writeJson() {
+    field('snippet').value = syncedJson = formatMcpConfig(draft());
+  }
+
+  function useDraft(next, fromImport) {
+    const before = draft();
+    for (const key of ['name', 'transport', 'cwd', 'url', 'dataScope']) field(key).value = next[key] ?? '';
+    field('enabled').checked = next.enabled;
+    field('localService').checked = next.localService;
+    field('executable').value = next.command?.[0] ?? '';
+    commandArgs = next.command?.slice(1) ?? [];
+    field('args').value = commandArgs.join('\n');
+    field('authentication').value = next.oauth ? 'oauth' : next.credentials.length ? 'headers' : 'none';
+    field('oauthClient').value = next.oauth?.client ?? 'dynamic';
+    field('oauthScopes').value = next.oauth?.scopes ?? '';
+    for (const [key, value, substitute] of [['oauthClientId', next.oauth?.id, next.oauth?.idPlaceholder],
+      ['oauthClientSecret', next.oauth?.secret, next.oauth?.secretPlaceholder]]) {
+      const input = field(key);
+      const pending = key === 'oauthClientId' ? before.oauth?.id : before.oauth?.secret;
+      input.value = value || (!fromImport && substitute && pending) || '';
+      input.placeholder = substitute === credentialPlaceholder ? '' : substitute ?? '';
     }
+    for (const input of find('mcp-projects').querySelectorAll('input')) input.checked = next.appliesToProjects.includes(input.value);
+    for (const phase of phases) field(phase).value = next.timeouts[phase] / 1000;
     rows.replaceChildren();
-    for (const [name, value] of Object.entries(imported.headers)) credential({ name, value });
+    plainRows.replaceChildren();
+    for (const { name, value, placeholder: hint } of next.credentials) {
+      const previous = before.transport === next.transport && before.credentials.find((entry) => credentialKey(entry.name) === credentialKey(name));
+      const configured = Boolean(previous?.configured || current?.transport === next.transport &&
+        current.environment.some((entry) => entry.configured && credentialKey(entry.name) === credentialKey(name)));
+      const pending = value || (!fromImport && hint && previous?.value) || '';
+      credential({ name, value: pending, placeholder: hint, configured, required: fromImport || !pending && !configured });
+    }
+    for (const entry of next.plainHeaders ?? []) plainHeader(entry);
     transport();
-    form.querySelector('details').open = false;
-    setText(formStatus, message('tools.mcp-import-ready'));
-    (field('name').value ? field('url') : field('name')).focus();
+  }
+
+  function applyJson() {
+    clearTimeout(jsonValidation);
+    const parsed = parseJson();
+    const issues = [...(parsed.warnings ?? []), ...(parsed.error ? [parsed.error] : [])];
+    if (parsed.error) { showDiagnostics(issues); return; }
+    if (field('snippet').value !== syncedJson) useDraft(parsed.definition, importing);
+    showDiagnostics(issues);
+    return parsed;
+  }
+
+  function showImportPreview(parsed) {
+    importing = false;
+    field('snippet').value = syncedJson = '';
+    showTab('form');
+    const next = draft();
+    setText(formStatus, parsed.warnings.length ? message('tools.mcp-import-warnings') : message('tools.mcp-import-ready'));
+    if (next.credentials.some((entry) => entry.required && !entry.value) ||
+        next.oauth?.client === 'static' && !next.oauth.configured && (!next.oauth.id || field('oauthClientSecret').required)) {
+      const needed = next.oauth ? message('tools.mcp-import-oauth-needed') : next.transport === 'remote'
+        ? message('tools.mcp-import-token-needed') : message('tools.mcp-import-env-needed');
+      formStatus.append(' ', textNode(needed));
+    }
+    (next.name ? field(next.transport === 'remote' ? 'url' : 'executable') : field('name')).focus();
   }
 
   function showOAuth(card, value) {
@@ -435,14 +548,78 @@ export function bindMcpSettings(projects) {
   find('mcp-add').addEventListener('click', (event) => open(undefined, event.currentTarget));
   find('mcp-import').addEventListener('click', (event) => {
     open(undefined, event.currentTarget);
-    form.querySelector('details').open = true;
+    importing = true;
+    showTab('json');
     field('snippet').focus();
   });
-  find('mcp-import-apply').addEventListener('click', importSnippet);
+  function selectTab(button) {
+    if (button.getAttribute('aria-selected') === 'true') return;
+    if (button === jsonTab) {
+      writeJson();
+      showDiagnostics();
+      showTab('json');
+    } else {
+      const parsed = !field('snippet').value && importing ? undefined : applyJson();
+      if (parsed) showImportPreview(parsed);
+      else if (!field('snippet').value && importing) { importing = false; showTab('form'); }
+    }
+    if (button.getAttribute('aria-selected') === 'true') button.focus();
+  }
+  for (const button of [formTab, jsonTab]) {
+    button.addEventListener('click', () => selectTab(button));
+    button.addEventListener('keydown', (event) => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault();
+      selectTab(event.key === 'Home' ? formTab : event.key === 'End' ? jsonTab : button === formTab ? jsonTab : formTab);
+    });
+  }
+  field('snippet').addEventListener('input', () => {
+    clearTimeout(jsonValidation);
+    jsonValidation = setTimeout(() => {
+      const parsed = parseJson(true);
+      showDiagnostics([...(parsed.warnings ?? []), ...(parsed.error ? [parsed.error] : [])]);
+    }, 250);
+  });
+  field('snippet').addEventListener('paste', (event) => {
+    const input = field('snippet');
+    if ((!input.value.trim() || input.selectionEnd - input.selectionStart === input.value.length) &&
+        /^\s*\{/.test(event.clipboardData?.getData('text/plain') ?? '')) importing = true;
+  });
+  find('mcp-import-apply').addEventListener('click', () => {
+    const parsed = applyJson();
+    if (parsed) showImportPreview(parsed);
+  });
+  find('mcp-json-format').addEventListener('click', () => {
+    const parsed = applyJson();
+    if (!parsed) return;
+    importing = false;
+    writeJson();
+    showDiagnostics();
+    setText(formStatus, parsed.warnings.length ? message('tools.mcp-import-warnings') : message('tools.mcp-json-formatted'));
+  });
+  find('mcp-json-copy').addEventListener('click', async () => {
+    const parsed = parseJson(true);
+    showDiagnostics([...(parsed.warnings ?? []), ...(parsed.error ? [parsed.error] : [])]);
+    if (parsed.error) return;
+    const definition = parsed.definition;
+    const stored = draft();
+    for (const entry of definition.credentials) {
+      entry.configured = stored.credentials.some(({ name, configured }) => configured && credentialKey(name) === credentialKey(entry.name));
+    }
+    if (definition.oauth) definition.oauth.configured = stored.oauth?.configured;
+    try {
+      await navigator.clipboard.writeText(formatMcpConfig(definition));
+      setText(formStatus, message('tools.mcp-json-copied'));
+    } catch { setText(formStatus, message('tools.mcp-json-copy-failed')); }
+  });
   find('mcp-cancel').addEventListener('click', () => editor.close());
   editor.addEventListener('cancel', (event) => { if (saving) event.preventDefault(); });
   editor.addEventListener('close', () => {
+    if (editor.open) return;
+    clearTimeout(jsonValidation);
     rows.replaceChildren();
+    plainRows.replaceChildren();
+    syncedJson = '';
     for (const name of ['snippet', 'oauthClientId', 'oauthClientSecret']) field(name).value = '';
     if (!saved) (opener?.isConnected ? opener : find('mcp-add')).focus({ preventScroll: true });
     opener = undefined;
@@ -452,48 +629,74 @@ export function bindMcpSettings(projects) {
   field('oauthClient').addEventListener('change', transport);
   field('oauthClientSecret').addEventListener('input', transport);
   find('mcp-add-credential').addEventListener('click', () => credential().focus());
+  find('mcp-add-plain-header').addEventListener('click', () => plainHeader().focus());
+  form.noValidate = true;
+  form.addEventListener('invalid', (event) => {
+    if (advanced.contains(event.target)) advanced.open = true;
+  }, true);
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (saving) return;
+    const inJson = !jsonPanel.hidden;
+    const parsed = inJson ? applyJson() : undefined;
+    if (inJson && !parsed) return;
+    if (importing) { showImportPreview(parsed); return; }
+    if (!inJson && !form.reportValidity()) return;
+    const definition = draft();
+    const { transport: kind, name, enabled, dataScope, appliesToProjects, timeouts, command, cwd, url, localService,
+      plainHeaders, credentials, oauth } = definition;
+    if (inJson && credentials.some((entry) => entry.required && !entry.value)) {
+      showDiagnostics([...parsed.warnings, { code: 'credential', line: parsed.lineFor(kind === 'remote' ? 'headers' : 'env') }]);
+      return;
+    }
     saving = true;
     const buttons = [...form.querySelectorAll('button')];
     for (const button of buttons) button.disabled = true;
     setText(formStatus, message('chat.saving'));
     formDiagnostic.hidden = true;
     formDiagnostic.textContent = '';
-    const kind = field('transport').value;
-    const authentication = field('authentication').value;
-    const oauth = kind === 'remote' && authentication === 'oauth';
-    const credentials = find('mcp-credentials').hidden ? [] : [...rows.children].map((row) =>
-      [row.querySelector('[data-mcp-name]'), row.querySelector('[data-mcp-value]')]);
-    const names = credentials.map(([name]) => name.value.trim());
-    const args = field('args').value;
     try {
+      const names = credentials.map(({ name }) => name);
+      const plain = new Set();
+      for (const { name } of plainHeaders) {
+        const key = credentialKey(name);
+        if (plain.has(key)) throw new Error(t('server.mcp-header-invalid'));
+        plain.add(key);
+      }
       const snapshot = await request(endpoint + '/custom', { data: {
-        action: changed ? 'update' : 'create', id: changed, transport: kind, name: field('name').value,
-        enabled: field('enabled').checked, dataScope: field('dataScope').value,
-        appliesToProjects: new FormData(form).getAll('project'),
-        timeouts: Object.fromEntries(['startup', 'catalog', 'execution'].map((name) => [name, field(name).valueAsNumber])),
-        ...(kind === 'stdio' ? { command: [field('executable').value, ...(args ? args.split('\n') : [])],
-          cwd: field('cwd').value, environment: names } : { url: field('url').value, localService: field('localService').checked, headers: names }),
-        ...(oauth && { oauth: { client: field('oauthClient').value, scopes: field('oauthScopes').value.trim().split(/\s+/).filter(Boolean) },
-          ...(field('oauthClient').value === 'static' && { oauthClientId: field('oauthClientId').value || undefined,
-            oauthClientSecret: field('oauthClientSecret').value || undefined }) }),
+        action: changed ? 'update' : 'create', id: changed, transport: kind, name, enabled, dataScope, appliesToProjects, timeouts,
+        ...(kind === 'stdio' ? { command, cwd, environment: names } : {
+          url, localService, headers: names, plainHeaders: Object.fromEntries(plainHeaders.map(({ name, value }) => [name, value])),
+        }),
+        ...(oauth && { oauth: { client: oauth.client, scopes: oauth.scopes.trim().split(/\s+/).filter(Boolean) },
+          ...(oauth.client === 'static' && { oauthClientId: oauth.id || undefined, oauthClientSecret: oauth.secret || undefined }) }),
       } });
       changed = snapshot.changedId;
       if (current) results.delete(current.id);
       render(snapshot);
-      for (const [name, value] of credentials) {
-        if (!value.value) continue;
-        await request(endpoint + '/custom', { data: { action: 'credential', id: changed, name: name.value.trim(), value: value.value } });
-        value.value = '';
+      for (const [index, { name, value }] of credentials.entries()) {
+        if (!value) continue;
+        await request(endpoint + '/custom', { data: { action: 'credential', id: changed, name, value } });
+        rows.children[index].querySelector('[data-mcp-value]').value = '';
+        rows.children[index].dataset.configuredName = name;
       }
       render(await request(endpoint + '/custom'));
+      if (parsed?.warnings.length) setText(status, message('tools.mcp-json-saved-warnings'));
       saved = true;
       editor.close();
       (find('mcp-server-' + changed) ?? find('mcp-add')).focus();
     } catch (error) {
-      if (connectionDetails.test(error.message)) {
+      if (inJson) {
+        const locations = {
+          'mcp-invalid-name': ['name'], 'mcp-url-invalid': ['url'], 'mcp-network-address': ['url'],
+          'mcp-header-invalid': ['headers'], 'mcp-header-value': ['headers'], 'mcp-header-secret': ['headers'],
+          'invalid-header-credential': ['headers'], 'mcp-credential-size': [kind === 'remote' ? 'headers' : 'env'],
+          'mcp-invalid-timeouts': ['requestOptions', 'timeout'], 'mcp-oauth-settings': ['oauth'],
+          'mcp-executable-path': ['command'], 'mcp-working-folder': ['cwd'], 'mcp-invalid-arguments': ['args'],
+        };
+        showDiagnostics([...parsed.warnings, { code: 'server', line: parsed.lineFor(...(locations[error.detail?.code] ?? [])), text: errorText(error) }]);
+        formStatus.textContent = '';
+      } else if (connectionDetails.test(error.message)) {
         setText(formStatus, message('tools.could-not-save-the-server-check-that'));
         setText(formDiagnostic, errorText(error));
         formDiagnostic.hidden = false;

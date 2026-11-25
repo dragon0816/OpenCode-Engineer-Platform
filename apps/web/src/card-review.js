@@ -1,6 +1,8 @@
 import { errorText, request } from './api.js';
 import { assignmentReason, domainName, domainOptions } from './bi-inspection.js';
 import { formatDate, joinText, message, optionText, setText } from './i18n.js';
+import { reviewMarkdownEditor } from './bi-review-markdown.js';
+import { sourceLocation } from './bi-source-passage.js';
 
 const pageSize = 50;
 const changeLabels = new Map([
@@ -104,7 +106,8 @@ export function drawCardReview(workspace, right, comparison, row, state, tab, dr
     const attention = change === 'removed' || assigned.includes('unclassified') ||
       ['ambiguous', 'unclassified'].includes(card.domainAssignment?.basis) || !evidence.length;
     const terms = searchText([card.title, card.key, card.type, ...assigned, card.domainAssignment?.label].join(' '));
-    return { id, before, after, card, change, assigned, evidence, attention, terms };
+    const editedSource = evidence.some(({ locator }) => locator.startsWith('owner-markdown:'));
+    return { id, before, after, card, change, assigned, evidence, attention, terms, editedSource };
   });
   const scopedItems = state.scope ? items.filter(item => item.assigned.includes(state.scope)) : items;
   const counts = { added: 0, changed: 0, removed: 0, fields: 0 };
@@ -112,7 +115,7 @@ export function drawCardReview(workspace, right, comparison, row, state, tab, dr
     counts[item.change]++;
     counts.fields += fieldChanges(item.before, item.after).length;
   }
-  const pending = row.status === 'pending';
+  const pending = row.status === 'pending' && !row.staleSource;
   const defaultDecision = row.status === 'approved' && !saved.size ? 'accepted' : 'pending';
   const statusOf = id => saved.get(id) ?? defaultDecision;
   const itemById = new Map(scopedItems.map(item => [item.id, item]));
@@ -241,6 +244,11 @@ export function drawCardReview(workspace, right, comparison, row, state, tab, dr
         element('span', joinText(item.assigned.map(id => domainName(domainNames.get(id) ?? { id, label: id }))), true),
         element('span', decisions.get(statusOf(item.id))));
       if (item.attention) descriptions.append(element('span', message('review.card-attention')));
+      if (item.editedSource) {
+        const badge = element('span', message('biMarkdown.editedSource'));
+        badge.className = 'bi-source-edited';
+        descriptions.append(badge);
+      }
       info.append(title, descriptions);
       if (pending) {
         const checkbox = element('input');
@@ -310,42 +318,15 @@ export function drawCardReview(workspace, right, comparison, row, state, tab, dr
     }
     const { id, before, after, card, evidence } = item;
     detailHeading = element('h3', card.title, true);
+    detailHeading.className = 'bi-review-card-title';
     detailHeading.tabIndex = -1;
-    right.append(detailHeading, element('p', joinText([changeLabels.get(item.change), decisions.get(statusOf(id))])));
+    right.append(detailHeading);
+    const notice = joinText([changeLabels.get(item.change), decisions.get(statusOf(id)),
+      item.editedSource ? message('biMarkdown.editedSource') : undefined,
+      row.staleSource ? message('biMarkdown.stale') : undefined]);
     const backToList = button(message('review.card-back-to-list'), () => search.focus());
     backToList.className = 'review-card-back-to-list';
     right.append(backToList);
-    if (pending) {
-      const actions = element('div');
-      actions.className = 'review-cards-toolbar';
-      for (const [decision, label] of [['accepted', message('review.card-apply')], ['rejected', message('review.card-delete')],
-        ['pending', message('review.card-reset')]]) {
-        const action = button(label, () => void save([id], decision), decision);
-        action.dataset.cardDecision = decision;
-        action.disabled = busy || statusOf(id) === decision;
-        actions.append(action);
-      }
-      right.append(actions);
-    }
-
-    if (after && domains.length) {
-      const box = element('div');
-      box.className = 'review-domains';
-      const picker = element('select');
-      picker.id = 'bi-review-domain';
-      picker.append(...domainOptions(domains));
-      picker.value = item.assigned[0];
-      picker.disabled = busy || !pending;
-      box.append(field(message('biBuilder.domain'), picker), element('p', assignmentReason(card.domainAssignment)));
-      if (item.assigned.length > 1) box.append(element('p', joinText(item.assigned.map(key => domainName(domainNames.get(key)))), true));
-      if (pending) {
-        const saveDomain = button(message('biBuilder.saveDomain'), () => controls.saveDomain(id, picker.value));
-        saveDomain.id = 'bi-review-domain-save';
-        saveDomain.disabled = busy || !picker.value;
-        box.append(saveDomain);
-      }
-      right.append(box);
-    }
     const fields = element('dl');
     fields.className = 'review-card-fields';
     function appendField(name, previous, next, changed, content) {
@@ -365,7 +346,8 @@ export function drawCardReview(workspace, right, comparison, row, state, tab, dr
     for (const key of new Set([...Object.keys(card.fields), ...changed])) {
       appendField(key.replaceAll('_', ' '), before?.fields[key], after?.fields[key], changed.has(key), true);
     }
-    right.append(fields, element('h4', message('review.evidence-count', { count: evidence.length })));
+    const form = element('section');
+    form.append(fields, element('h4', message('review.evidence-count', { count: evidence.length })));
     const source = after ? sourcesAfter : sourcesBefore;
     const evidenceList = element('ol');
     evidenceList.className = 'review-card-evidence';
@@ -373,16 +355,52 @@ export function drawCardReview(workspace, right, comparison, row, state, tab, dr
       const next = evidenceList.childElementCount;
       for (const entry of evidence.slice(next, next + 40)) {
         const citation = element('li');
-        const ocr = /^(page:\d+) \[OCR: (.+)\]$/.exec(entry.locator);
-        citation.append(element('cite', joinText([source.get(entry.sourceId), ocr?.[1] ?? entry.locator,
-          ocr && message('biOcr.evidence', { engine: ocr[2] })]), true), element('blockquote', entry.text, true));
+        citation.append(element('cite', joinText([source.get(entry.sourceId), sourceLocation(entry.locator,
+          { sourceId: entry.sourceId })]), true), element('blockquote', entry.text, true));
         evidenceList.append(citation);
       }
       more.hidden = evidenceList.childElementCount >= evidence.length;
     }
     const more = button(message('review.card-more-evidence'), moreEvidence);
     moreEvidence();
-    right.append(evidenceList, more);
+    form.append(evidenceList, more);
+    if (after) {
+      const editor = element('div');
+      editor.append(element('p', message('cards.loading-card')));
+      right.append(editor);
+      void reviewMarkdownEditor(editor, form, item, row, tab, controls, state, detailHeading, notice);
+    } else right.append(element('p', notice), form);
+    if (pending) {
+      const actions = element('div');
+      actions.className = 'review-cards-toolbar';
+      for (const [decision, label] of [['accepted', message('review.card-apply')], ['rejected', message('review.card-delete')],
+        ['pending', message('review.card-reset')]]) {
+        const action = button(label, () => void save([id], decision), decision);
+        action.dataset.cardDecision = decision;
+        if (decision === 'rejected') action.dataset.biMarkdown = 'discard-review';
+        action.disabled = busy || statusOf(id) === decision;
+        actions.append(action);
+      }
+      right.append(actions);
+    }
+    if (after && domains.length) {
+      const box = element('div');
+      box.className = 'review-domains';
+      const picker = element('select');
+      picker.id = 'bi-review-domain';
+      picker.append(...domainOptions(domains));
+      picker.value = item.assigned[0];
+      picker.disabled = busy || !pending;
+      box.append(field(message('biBuilder.domain'), picker), element('p', assignmentReason(card.domainAssignment)));
+      if (item.assigned.length > 1) box.append(element('p', joinText(item.assigned.map(key => domainName(domainNames.get(key)))), true));
+      if (pending) {
+        const saveDomain = button(message('biBuilder.saveDomain'), () => controls.saveDomain(id, picker.value));
+        saveDomain.id = 'bi-review-domain-save';
+        saveDomain.disabled = busy || !picker.value;
+        box.append(saveDomain);
+      }
+      right.append(box);
+    }
     const advanced = element('details');
     const raw = element('pre');
     raw.dataset.uiContent = '';

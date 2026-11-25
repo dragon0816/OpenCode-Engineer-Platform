@@ -1,3 +1,4 @@
+import { appendMarkdown } from './markdown.js';
 import { formatDate, formatNumber, getLocale, initializeLocale, joinText, LocalizedError, message, optionText, resolveText, setAttribute, setLocale, setText, t } from './i18n.js';
 import { connect, errorText, projectLabel, request, RequestError, serverText, uploadAttachment } from './api.js';
 import { bindVoice } from './voice.js';
@@ -222,122 +223,6 @@ const atBottom = () => messages.scrollHeight - messages.clientHeight - messages.
 messages.addEventListener('scroll', () => { jump.hidden = atBottom(); });
 jump.addEventListener('click', () => { messages.scrollTop = messages.scrollHeight; jump.hidden = true; });
 
-function inlineMarkdown(target, text, allowLinks = true) {
-  const stack = [];
-  const parent = () => stack.at(-1)?.element ?? target;
-  let offset = 0;
-  for (const match of text.matchAll(/\\[\\`*_[\]()!]|(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)|\[([^\[\]\n]+)\]\(([^\s()]+(?:\([^\s()]*\)[^\s()]*)*)\)|\*+|_+/g)) {
-    const [token, ticks, code, label, href] = match;
-    parent().append(text.slice(offset, match.index));
-    offset = match.index + token.length;
-    if (token.startsWith('\\')) parent().append(token.slice(1));
-    else if (ticks) parent().append(node('code', /^ .*\S.* $/.test(code) ? code.slice(1, -1) : code));
-    else if (label) {
-      let url;
-      try { url = new URL(href); }
-      catch { /* An invalid destination is displayed as source text. */ }
-      if (allowLinks && ['http:', 'https:'].includes(url?.protocol)) {
-        const link = node('a');
-        link.href = url.href;
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
-        inlineMarkdown(link, label, false);
-        parent().append(link);
-      } else parent().append(token);
-    } else {
-      const before = text[match.index - 1] ?? ' ';
-      const after = text[offset] ?? ' ';
-      const intraword = token[0] === '_' && /[\p{L}\p{N}]/u.test(before) && /[\p{L}\p{N}]/u.test(after);
-      if (intraword || token.length > 3) { parent().append(token); continue; }
-      let remaining = token;
-      while (/\S/u.test(before) && stack.length &&
-          (remaining === stack.at(-1).marker || token.length === 3 && remaining.startsWith(stack.at(-1).marker))) {
-        const { marker, element } = stack.pop();
-        remaining = remaining.slice(marker.length);
-        parent().append(element);
-      }
-      if (/\S/u.test(after) && remaining) {
-        const markers = remaining.length === 3 ? [remaining.slice(0, 2), remaining[0]] : [remaining];
-        for (const marker of markers) stack.push({ marker, element: node(marker.length === 2 ? 'strong' : 'em') });
-      } else parent().append(remaining);
-    }
-  }
-  parent().append(text.slice(offset));
-  while (stack.length) {
-    const { marker, element } = stack.pop();
-    parent().append(marker);
-    while (element.firstChild) parent().append(element.firstChild);
-  }
-  return target;
-}
-
-const markdownItem = (line) => /^([ \t]*)([-*+]|\d+\.)[ \t]+(.*)$/.exec(line);
-const listIndent = (indent) => indent.replaceAll('\t', '    ').length;
-
-function appendMarkdownList(target, lines, start) {
-  const levels = [];
-  const base = listIndent(markdownItem(lines[start])[1]);
-  let index = start;
-  for (; index < lines.length; index++) {
-    const match = markdownItem(lines[index]);
-    if (!match || listIndent(match[1]) < base) break;
-    const indent = listIndent(match[1]);
-    const ordered = match[2].endsWith('.');
-    while (levels.length && (levels.at(-1).indent > indent ||
-        levels.at(-1).indent === indent && levels.at(-1).ordered !== ordered)) levels.pop();
-    if (levels.at(-1)?.indent !== indent) {
-      const list = node(ordered ? 'ol' : 'ul');
-      if (ordered) list.start = Number.parseInt(match[2], 10);
-      (levels.at(-1)?.list.lastElementChild ?? target).append(list);
-      levels.push({ indent, ordered, list });
-    }
-    levels.at(-1).list.append(inlineMarkdown(node('li'), match[3]));
-  }
-  return index;
-}
-
-function appendMarkdown(target, text) {
-  const lines = text.replaceAll('\r\n', '\n').split('\n');
-  const cells = (line) => line.trim().replace(/^\||\|$/g, '').split('|').map((value) => value.trim());
-  for (let i = 0; i < lines.length;) {
-    const line = lines[i++];
-    if (line.startsWith('```')) {
-      const block = [];
-      while (i < lines.length && !lines[i].startsWith('```')) block.push(lines[i++]);
-      if (i < lines.length) i++;
-      const value = block.join('\n');
-      const section = node('div', '', 'code-block');
-      const copy = sessionButton(message('chat.copy-code'), async () => {
-        try { await navigator.clipboard.writeText(value); setText(copy, message('chat.copied')); }
-        catch { setText(copy, message('chat.could-not-copy')); }
-      });
-      const pre = node('pre');
-      pre.append(node('code', value));
-      section.append(copy, pre);
-      target.append(section);
-    } else if (/^#{1,6} /.test(line)) {
-      const count = line.indexOf(' ');
-      target.append(inlineMarkdown(node(`h${Math.min(count + 1, 6)}`), line.slice(count + 1)));
-    } else if (markdownItem(line)) {
-      i = appendMarkdownList(target, lines, i - 1);
-    } else if (line.includes('|') && i < lines.length && /^\s*\|?\s*:?-{3,}/.test(lines[i]) && cells(lines[i]).every((value) => /^:?-{3,}:?$/.test(value))) {
-      i++;
-      const wrapper = node('div', '', 'message-table');
-      const table = node('table');
-      const head = table.createTHead().insertRow();
-      head.append(...cells(line).map((value) => inlineMarkdown(node('th'), value)));
-      const body = table.createTBody();
-      while (i < lines.length && lines[i].includes('|')) {
-        body.insertRow().append(...cells(lines[i++]).map((value) => inlineMarkdown(node('td'), value)));
-      }
-      wrapper.append(table);
-      target.append(wrapper);
-    } else if (line.trim()) {
-      target.append(inlineMarkdown(node('p'), line));
-    }
-  }
-}
-
 function toolCard(tool, previous) {
   const card = previous ?? node('details', '', 'tool-card');
   if (!previous) {
@@ -424,7 +309,7 @@ function render(context) {
       entry.append(role);
       if (item.reply) entry.append(node('blockquote', item.reply.text, 'message-quote'));
       const content = node('div');
-      if (item.role === 'assistant') appendMarkdown(content, item.text);
+      if (item.role === 'assistant') appendMarkdown(content, item.text, sessionButton);
       else content.append(node('p', item.text));
       entry.append(content);
       for (const tool of item.tools ?? []) entry.append(toolCard(tool, previous.get(tool.id)));
@@ -721,7 +606,7 @@ async function openPreview(file, url, context, opener, { plainText = false } = {
       body.append(image);
     } else if (extension === 'csv' || extension === 'xlsx') {
       renderSheets(body, readSheets(data, extension === 'xlsx'));
-    } else if (extension === 'md') appendMarkdown(body, data);
+    } else if (extension === 'md') appendMarkdown(body, data, sessionButton);
     else body.append(node('pre', data));
   } catch {
     if (!abort.signal.aborted && current === context) setText(body, message('chat.could-not-preview-this-file-download-it'));

@@ -15,9 +15,10 @@ type VerifiedField = { value: string; quote: string; locator: string; segment: n
 type Proposal = { value: string; quote: string; locator?: string; segment?: number; start?: number };
 export type DocumentCandidate = { id: string; name: string; state: 'pass' | 'needs-attention' | 'awaiting-review' | 'discarded';
   domainAssignment?: DomainAssignment;
+  markdownBody?: string;
   fields: Record<string, string>; evidence: Record<string, VerifiedField>; issues: Finding[];
   proposals?: Record<string, Proposal[]>;
-  decisions?: { action: 'edit' | 'drop' | 'discard'; field?: string; at: string; before?: Proposal[] }[] };
+  decisions?: { action: 'edit' | 'drop' | 'discard' | 'markdown'; field?: string; at: string; before?: Proposal[] }[] };
 type PartialCandidate = { name: string; fields: Map<string, VerifiedField>; failures: Map<string, CandidateIssue>;
   issues: Finding[]; proposals: Map<string, Proposal[]> };
 

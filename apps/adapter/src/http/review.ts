@@ -4,7 +4,7 @@ import { header } from './auth.ts';
 import { HttpError } from './errors.ts';
 import { key, sourceUploadLimit } from '../../../../packages/knowledge/src/ingest.ts';
 import type { Candidate, ChangeSet } from '../../../../packages/knowledge/src/ingest.ts';
-import type { KnowledgeStore } from '../../../../packages/knowledge/src/store.ts';
+import type { ConversionDependency, KnowledgeStore } from '../../../../packages/knowledge/src/store.ts';
 import type { BiProvenance } from '../../../../packages/knowledge/src/bi/ownership.ts';
 
 export function reviewAction(store: KnowledgeStore, input: Record<string, unknown>) {
@@ -61,11 +61,11 @@ const proposalInstructions = 'Propose one engineering card from the supplied sou
   'Supply every requested field. Preserve exact spacing and punctuation in each quote. If a field lacks evidence, return {}.';
 
 export function stageReviewProposal(store: Pick<KnowledgeStore, 'reviewBase' | 'stage'>, id: string,
-  draft: ChangeSet, provenance?: BiProvenance) {
+  draft: ChangeSet, provenance?: BiProvenance, dependency?: ConversionDependency) {
   const current = store.reviewBase(draft.vault.id);
   if (current.parent !== draft.parent || current.schema.sha256 !== draft.schema ||
       current.vault && current.vault.kind !== 'bi') throw new Error('BI review base changed');
-  store.stage(id, draft, provenance);
+  store.stage(id, draft, provenance, dependency);
   return { id };
 }
 

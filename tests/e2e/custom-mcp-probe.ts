@@ -18,5 +18,5 @@ assert.deepEqual(await test([process.execPath, '-e', 'process.exit(1)']),
 assert.deepEqual(await test([process.execPath, '-e', 'setInterval(() => {}, 1000)']),
   { ok: false, reason: '伺服器握手或工具清單讀取逾時。' });
 assert.deepEqual(await test([process.execPath], ['SYNTHETIC_ABSENT']),
-  { ok: false, reason: '需要憑證，請檢查憑證是否已設定且有效。' });
+  { ok: false, reason: '驗證失敗。請確認已設定憑證，且憑證仍有效。' });
 console.log('Isolated MCP probes passed with verified Job cleanup.');

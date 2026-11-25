@@ -43,9 +43,10 @@
 
 ### 下一批（2026-11-25 擁有者要求，依序）
 
+- [x] 能力 → MCP 支援匯入單一遠端 MCP 設定，保留原名、提供雙語右側表單與 JSON、分開一般標頭與 Windows 認證管理員機密，顯示具體連線結果。遠端工具最長可等 600 秒。 [繁中表單](validation/gui/mcp-remote-form-zh-TW.png) · [繁中 JSON](validation/gui/mcp-remote-json-zh-TW.png) · [英文表單](validation/gui/mcp-remote-form-en.png) · [英文 JSON](validation/gui/mcp-remote-json-en.png)
 - [x] BI 頂部知識領域整頁切換、AI 協助聊天置頂、右側面板分頁（1.0.8，main `7101a31`）。
-- [ ] 轉檔 Markdown 可編輯（擁有者修改版、保留原始、差異／還原、已擷取來源標記需重新擷取）。
-- [ ] 卡片 Markdown 編輯：點卡片 → 右側補充欄位顯示 Markdown「編輯／預覽」分頁；表單模式保留；引文逐行驗證；「插入引文」。
+- [x] 轉檔 Markdown 可編輯，保留原始轉檔與版本稽核，支援差異、還原及重新擷取。 [繁中](validation/bi-ux/zh-TW-conversion-markdown.png) · [英文](validation/bi-ux/en-conversion-markdown.png)
+- [x] 候選與審核卡片在右側以 Markdown 編輯及預覽，支援表單模式、逐行驗證、插入引文與捨棄。 [繁中](validation/bi-ux/zh-TW-review-markdown.png) · [英文](validation/bi-ux/en-review-markdown.png)
 - [ ] 未安裝 BI 外掛時 Telegram BI 收件：bot 明確回覆、安裝後可續處理、外掛移除時排程中的資料要提醒、全情境 e2e。
 - [ ] 找出 `test:telegram`「paired channel settings … third bot」偶發 Probe deadline expired 的根本原因（1.0.8 檢查時出現 1 次）。
 
@@ -61,6 +62,7 @@
 - [x] 已發布知識庫匯出成 `.oepkb` 檔（可在其他 OEP 匯入問答）與上傳到 Share Platform（依 AEP 市集發佈與審核流程；機密不可上傳）（DECISIONS 2026-11-25）。 （分支 `feat/kb-export-share`，進行中） 已整合至 1.0.7（main `783c187`），擁有者已升級。
 - [x] BI 領域套件（分支 `feat/bi-domain-packs`，進行中）：類別與規則可選領域對應的擷取 Skill、schema 預設只顯示最新版、候選卡片可編輯／捨棄並過濾廣告、自動分類依領域定義並附理由、每個領域帶基準測試題組與 Dashboard（自匯出匯入或 AEP 預設）、「需處理」卡片可就地修正（逐欄顯示引文與來源位置、可開啟原文段落、可改選引文；欄位驗證規則依 AEP 區分事實欄位與敘述欄位，不放寬）。 已完成：外掛 1.5.0、OEP 1.0.5（main `42018de`），擁有者已升級，待驗收。
 - [x] 修正 BI 來源指定領域無效、重新轉檔、送審時設定基準測試與 Dashboard（外掛 1.4.0，OEP 1.0.4，main `66411d8`）；擁有者已升級至 1.0.4，待驗收。
+- [x] 市集連線設定支援單一主機、各端點網址覆寫、欄位錯誤保留輸入、連線結果與共用憑證一次核對。使用本機合成 HTTPS 驗證。 [繁中畫面](validation/share-connection/connection-zh-TW.png) · [英文畫面](validation/share-connection/connection-en.png)
 - [ ] 分享平台分頁：用 oep-test 實測連線與安裝 Skill／Workflow／知識庫；MCP 安裝需 AEP 市集提供 MCP 發佈路線（目前沒有），先確認市集支援方式。
 - [x] 查明瀏覽器測試 `gateway-models-browser.ts:281`（切換模型後等待回合 verified）偶發逾時的原因（2026-11-24 在 `feat/bi-knowledge-domains` 出現 1 次，之後連續 2 次通過；與已修的 MCP broker 時序問題不同處）。 已於 `fix/hook-cache-and-flakes` 修正（1.0.7）。
 - [x] BI 知識庫「知識領域」、網頁本文擷取、schema 範本預設（外掛 1.3.0，OEP 1.0.3，main `530aad6`），擁有者已升級至 1.0.3，待驗收。

@@ -134,8 +134,9 @@ function projected(snapshot: Snapshot): Snapshot {
     format, status, vault: { id: vault.id, title: vault.title, kind: vault.kind },
     publication: { revision, publisher, publishedAt, ...(parent && { parent }) },
     schema: { id: schema.id, version: schema.version, document: schema.document, sha256: schema.sha256 },
-    cards: cards.map(({ id, type, key, title, version, fields, fieldStates, fieldProvenance, domainAssignment }) => ({
+    cards: cards.map(({ id, type, key, title, version, fields, fieldStates, fieldProvenance, domainAssignment, markdownBody }) => ({
       id, type, key, title, version, fields, ...(fieldStates && { fieldStates }), ...(fieldProvenance && { fieldProvenance }),
+      ...(markdownBody && { markdownBody }),
       ...(domainAssignment && { domainAssignment: {
         id: domainAssignment.id, label: domainAssignment.label, basis: domainAssignment.basis,
         ...(domainAssignment.classification && { classification: domainAssignment.classification }),

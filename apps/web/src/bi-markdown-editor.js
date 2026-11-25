@@ -1,0 +1,456 @@
+import { errorText, request } from './api.js';
+import { biDocumentIssues } from './bi-documents.js';
+import { domainName } from './bi-inspection.js';
+import { sourceLocation } from './bi-source-passage.js';
+import { formatDate, joinText, message, resolveText, setText } from './i18n.js';
+import { appendMarkdown } from './markdown.js';
+
+export function element(tag, content) {
+  const node = document.createElement(tag);
+  if (content !== undefined) setText(node, content);
+  return node;
+}
+
+export function button(label, action, name) {
+  const node = element('button', label);
+  node.type = 'button';
+  if (name) node.dataset.biMarkdown = name;
+  node.addEventListener('click', action);
+  return node;
+}
+
+function actions(...buttons) {
+  const row = element('div');
+  row.className = 'bi-actions';
+  row.append(...buttons);
+  return row;
+}
+
+let nextEditor = 0;
+function editorTabs(edit, preview, render, readOnly) {
+  const strip = element('div');
+  strip.className = 'bi-markdown-tabs';
+  const tabs = element('div');
+  tabs.setAttribute('role', 'tablist');
+  tabs.setAttribute('aria-label', 'Markdown');
+  strip.append(tabs);
+  const editTab = button(message('biMarkdown.edit'), () => select(false), 'edit');
+  const previewTab = button(message('biMarkdown.preview'), () => select(true), 'preview');
+  const id = 'bi-markdown-' + ++nextEditor;
+  for (const [name, control, content] of [['edit', editTab, edit], ['preview', previewTab, preview]]) {
+    control.id = id + '-' + name;
+    content.id = control.id + '-body';
+    control.setAttribute('role', 'tab');
+    control.setAttribute('aria-controls', content.id);
+    content.setAttribute('role', 'tabpanel');
+    content.setAttribute('aria-labelledby', control.id);
+    tabs.append(control);
+  }
+  function select(showPreview) {
+    edit.hidden = showPreview;
+    preview.hidden = !showPreview;
+    editTab.setAttribute('aria-selected', String(!showPreview));
+    previewTab.setAttribute('aria-selected', String(showPreview));
+    editTab.tabIndex = showPreview ? -1 : 0;
+    previewTab.tabIndex = showPreview ? 0 : -1;
+    render(showPreview);
+  }
+  tabs.addEventListener('keydown', event => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const showPreview = event.key === 'End' || event.key !== 'Home' && document.activeElement === editTab;
+    select(showPreview);
+    (showPreview ? previewTab : editTab).focus();
+  });
+  select(readOnly);
+  return { strip, tabs, select };
+}
+
+function diff(original, edited) {
+  const before = original.split('\n');
+  const after = edited.split('\n');
+  let start = 0;
+  let end = 0;
+  while (start < before.length && start < after.length && before[start] === after[start]) start++;
+  while (end < before.length - start && end < after.length - start && before.at(-end - 1) === after.at(-end - 1)) end++;
+  if (start === before.length && start === after.length) return element('p', message('biMarkdown.sameOriginal'));
+  const result = element('pre');
+  result.className = 'bi-markdown-diff';
+  for (const [tag, lines, prefix] of [['del', before, '− '], ['ins', after, '+ ']]) {
+    const block = lines.slice(start, lines.length - end);
+    if (block.length) result.append(element(tag, block.map(line => prefix + line).join('\n')));
+  }
+  return result;
+}
+
+export async function conversionEditor(api, panel, title, id, updated, active) {
+  const { body, signal } = panel;
+  if (body.childElementCount) return;
+  setText(panel.heading, title);
+  const status = element('p');
+  status.setAttribute('role', 'status');
+  body.append(status);
+  try {
+    let saved = await api.call('bi.conversionmarkdown', { id });
+    if (signal.aborted) return;
+    setText(status, saved.edited ? message('biMarkdown.editedVersion') : message('biMarkdown.originalVersion'));
+    const edit = element('div');
+    const preview = element('div');
+    preview.className = 'bi-markdown-preview';
+    const input = element('textarea');
+    input.className = 'bi-markdown-input';
+    input.wrap = 'soft';
+    input.setAttribute('aria-label', resolveText(message('biMarkdown.source')));
+    input.dataset.biMarkdown = 'source';
+    input.value = saved.markdown;
+    edit.append(input);
+    const comparison = element('details');
+    comparison.open = saved.edited;
+    const content = element('div');
+    comparison.append(element('summary', message('biMarkdown.diff')), content);
+    const audit = element('p');
+    const { strip } = editorTabs(edit, preview, showPreview => {
+      if (!showPreview) return;
+      preview.replaceChildren();
+      appendMarkdown(preview, input.value);
+    }, false);
+    let saving = false;
+    const save = button(message('ui.save'), () => revise(input.value), 'save-source');
+    save.classList.add('bi-primary');
+    const revert = button(message('biMarkdown.revert'), () => revise(null), 'revert');
+    function render() {
+      save.disabled = saving || input.value === saved.markdown;
+      revert.disabled = saving || !saved.edited;
+      setText(audit, saved.at ? message('biMarkdown.audit', { actor: message('biMarkdown.owner'), date: formatDate(saved.at) }) : '');
+      if (comparison.open) content.replaceChildren(diff(saved.original, input.value));
+    }
+    async function revise(markdown) {
+      if (saving || signal.aborted || !active()) return;
+      if (markdown === null && input.value !== saved.markdown && !revert.dataset.confirm) {
+        revert.dataset.confirm = 'true';
+        setText(status, message('biMarkdown.discardWarning'));
+        return;
+      }
+      saving = input.readOnly = true;
+      render();
+      try {
+        const result = await api.call('bi.reviseconversion', { id, revision: saved.revision, markdown });
+        if (signal.aborted) return;
+        saved = result.conversion;
+        input.value = saved.markdown;
+        comparison.open = saved.edited;
+        if (!preview.hidden) { preview.replaceChildren(); appendMarkdown(preview, input.value); }
+        setText(status, result.run.conversion.stale ? message('biMarkdown.stale') : message('biMarkdown.saved'));
+        updated(result.run);
+      } catch (error) { if (!signal.aborted) setText(status, errorText(error)); }
+      finally { saving = input.readOnly = false; render(); }
+    }
+    comparison.addEventListener('toggle', render);
+    input.addEventListener('input', () => { delete revert.dataset.confirm; render(); });
+    body.append(strip, edit, preview, comparison, actions(save, revert), audit);
+    render();
+  } catch (error) {
+    if (!signal.aborted) setText(status, errorText(error));
+  }
+}
+
+function quoteMarkdown({ field, quote }, location) {
+  return [`### ${field}`, ...quote.split('\n').map(line => '> ' + line), 'Locator: ' + location].join('\n');
+}
+
+function cardMarkdown({ type, title, domain, fields, body, quotes }, reference) {
+  const values = Object.entries(fields);
+  const metadata = ['---', `type: ${JSON.stringify(type)}`, `title: ${JSON.stringify(title)}`, `domain: ${JSON.stringify(domain)}`,
+    ...(values.length ? ['fields:', ...values.map(([key, value]) => `  ${JSON.stringify(key)}: ${JSON.stringify(value)}`)] : ['fields: {}']), '---'];
+  return [...metadata, '', ...(body ? [body, ''] : []), '<!-- oep:evidence -->',
+    ...quotes.flatMap(quote => ['', quoteMarkdown(quote, reference(quote))]), ''].join('\n');
+}
+
+function showCard(preview, card, domains, location) {
+  const labels = element('p');
+  labels.className = 'bi-card-labels';
+  const domain = domains.find(({ id }) => id === card.domain) ?? { id: card.domain, label: card.domain };
+  labels.append(element('small', joinText([message('biBuilder.domain'), domainName(domain)])),
+    element('small', joinText([message('biBuilder.cardType'), card.type])));
+  const fields = element('dl');
+  fields.className = 'bi-card-preview-fields';
+  const valueText = value => Array.isArray(value) ? value.map(valueText).join(', ') :
+    value && typeof value === 'object' ? Object.entries(value).map(([key, item]) => key + ' · ' + valueText(item)).join(', ') : String(value ?? '');
+  for (const [name, value] of Object.entries(card.fields)) {
+    fields.append(element('dt', name.replaceAll('_', ' ')), element('dd', valueText(value)));
+  }
+  preview.replaceChildren(labels, fields);
+  if (card.body) appendMarkdown(preview, card.body);
+  if (card.quotes.length) {
+    preview.append(element('h4', message('biMarkdown.evidence')));
+    const list = element('ul');
+    list.className = 'bi-card-preview-quotes';
+    for (const quote of card.quotes) {
+      const row = element('li');
+      const excerpt = element('blockquote', quote.quote);
+      row.append(element('strong', quote.field.replaceAll('_', ' ')), excerpt, element('small', location(quote)));
+      list.append(row);
+    }
+    preview.append(list);
+  }
+}
+
+export function cardEditor({ initial, fields, domains = [], title, editable, panel, saveCard, getPassage, form, discard, actionPending,
+  status = element('p'), notice, modeChanged }) {
+  const references = [];
+  const evidenceMarker = '<!-- oep:evidence -->';
+  const sameAnchor = (before, after) => before.source === after.source && before.locator === after.locator && before.start === after.start;
+  const location = anchor => sourceLocation(anchor.locator, {
+    segment: anchor.segment ?? references.find(item => sameAnchor(item, anchor))?.segment, sourceId: anchor.source,
+  });
+  function reference(anchor) {
+    let index = references.findIndex(item => sameAnchor(item, anchor));
+    if (index < 0) index = references.push(anchor) - 1;
+    return `${index + 1} · ${resolveText(location(anchor))}`;
+  }
+  function wireMarkdown(markdown) {
+    const lines = markdown.split('\n');
+    const marker = lines.indexOf(evidenceMarker);
+    if (marker < 0) return markdown;
+    for (let index = marker + 1; index < lines.length; index++) {
+      const label = /^Locator: (\d+)(?: · .*)?$/.exec(lines[index]);
+      if (!label) continue;
+      const anchor = references[Number(label[1]) - 1];
+      if (anchor) {
+        const { source, locator, start } = anchor;
+        lines[index] = 'Locator: ' + JSON.stringify({ source, locator, ...(start >= 0 && { start }) });
+      }
+    }
+    return lines.join('\n');
+  }
+  const base = cardMarkdown(initial, reference);
+  const root = element('section');
+  root.className = 'bi-markdown-card';
+  const edit = element('div');
+  const preview = element('div');
+  preview.className = 'bi-markdown-preview';
+  const input = element('textarea');
+  input.className = 'bi-markdown-input';
+  input.setAttribute('aria-label', 'Markdown');
+  input.wrap = 'soft';
+  input.readOnly = !editable;
+  input.value = base;
+  input.setSelectionRange(base.length, base.length);
+  input.dataset.biMarkdown = 'card';
+  const markers = element('div');
+  markers.className = 'bi-markdown-markers';
+  markers.setAttribute('aria-hidden', 'true');
+  const mirror = element('div');
+  mirror.className = 'bi-markdown-mirror';
+  mirror.setAttribute('aria-hidden', 'true');
+  const inputRow = element('div');
+  inputRow.className = 'bi-markdown-input-row';
+  inputRow.append(markers, input, mirror);
+  const issues = element('div');
+  issues.className = 'bi-markdown-issues';
+  issues.setAttribute('role', 'alert');
+  edit.append(issues, inputRow);
+  const source = element('div');
+  source.className = 'bi-markdown-source';
+  status.setAttribute('role', 'status');
+  setText(status, notice ?? '');
+  let saving = false;
+  let sequence = 0;
+  let formMode = false;
+  let formDirty = false;
+  let confirm = false;
+  let previewSequence = 0;
+  function renderDocument(card) {
+    if (title) setText(title, card.title || initial.title || message('biDocument.unnamed'));
+    showCard(preview, card, domains, location);
+  }
+  const show = editorTabs(edit, preview, async showPreview => {
+    const serial = ++previewSequence;
+    if (title) setText(title, initial.title || message('biDocument.unnamed'));
+    if (!showPreview) return;
+    if (input.value === base) { renderDocument(initial); return; }
+    preview.replaceChildren(element('p', message('cards.loading-card')));
+    try {
+      const result = await request('/api/knowledge/card-markdown/preview',
+        { data: { markdown: wireMarkdown(input.value) }, signal: panel.signal });
+      if (serial !== previewSequence || panel.signal.aborted) return;
+      if (result.errors) preview.replaceChildren(element('p', message('biMarkdown.parse')));
+      else renderDocument(result.card);
+    } catch (error) {
+      if (serial === previewSequence && !panel.signal.aborted) setText(preview, errorText(error));
+    }
+  }, !editable);
+  const save = button(message('biMarkdown.verify'), () => commit(input.value), 'save-card');
+  save.classList.add('bi-primary');
+  const selectSource = button(message('biBuilder.selectPassage'), () => {
+    const first = initial.quotes[0];
+    openPassage(first?.source, first?.quote, first?.start);
+  }, 'select-source');
+  const discardButton = discard && button(discard.label, discard.run, 'discard');
+  const toggle = button(message('biMarkdown.form'), () => {
+    formMode = !formMode;
+    show.tabs.hidden = save.hidden = selectSource.hidden = formMode;
+    markdownBody.hidden = formMode;
+    form.hidden = !formMode;
+    setText(toggle, formMode ? message('biMarkdown.mode') : message('biMarkdown.form'));
+    setText(status, input.value !== base || formDirty ? message('biMarkdown.switchWarning') : notice ?? '');
+    confirm = false;
+    modeChanged?.(formMode);
+  }, 'toggle-form');
+  const markdownBody = element('div');
+  markdownBody.append(edit, preview, source);
+  const markdownActions = actions(...(editable ? [save, selectSource] : initial.quotes.length ? [selectSource] : []));
+  if (form) {
+    form.hidden = true;
+    form.addEventListener('input', () => { formDirty = true; confirm = false; });
+    show.strip.append(toggle);
+  }
+  if (discardButton) markdownActions.append(discardButton);
+  root.append(status, show.strip, markdownBody, ...(form ? [form] : []), markdownActions);
+
+  const syncMarkers = () => { markers.style.setProperty('--markdown-scroll', -input.scrollTop + 'px'); };
+  const marks = new Map();
+  function layoutMarkers() {
+    if (!marks.size || !input.clientWidth) return;
+    mirror.style.inlineSize = input.clientWidth + 'px';
+    mirror.textContent = input.value + '\u200b';
+    const textNode = mirror.firstChild;
+    const range = document.createRange();
+    const top = mirror.getBoundingClientRect().top;
+    for (const [offset, marker] of marks) {
+      range.setStart(textNode, offset);
+      range.setEnd(textNode, offset + 1);
+      marker.style.setProperty('--markdown-line-top', range.getBoundingClientRect().top - top + 'px');
+    }
+    syncMarkers();
+  }
+  const resize = new ResizeObserver(layoutMarkers);
+  resize.observe(input);
+  panel.signal.addEventListener('abort', () => resize.disconnect(), { once: true });
+  input.addEventListener('scroll', syncMarkers);
+  input.addEventListener('input', () => {
+    marks.clear();
+    markers.replaceChildren();
+    issues.replaceChildren();
+    confirm = false;
+  });
+
+  function displayErrors(errors) {
+    const lines = input.value.split('\n');
+    const offsets = [0];
+    for (const line of lines) offsets.push(offsets.at(-1) + line.length + 1);
+    marks.clear();
+    markers.replaceChildren();
+    issues.replaceChildren();
+    for (const { line, code, field } of errors) {
+      const label = code === 'parse' ? message('biMarkdown.parse') :
+        code === 'missing-evidence' ? message('biMarkdown.required') : biDocumentIssues[code];
+      const offset = offsets[Math.min(Math.max(0, line - 1), lines.length - 1)];
+      if (!marks.has(offset)) {
+        const marker = element('span');
+        marks.set(offset, marker);
+        markers.append(marker);
+      }
+      const jump = button(message('biMarkdown.line', { line, detail: label, field: field ? ` (${field})` : '' }), () => {
+        show.select(false);
+        layoutMarkers();
+        input.focus({ preventScroll: true });
+        input.setSelectionRange(offset, offset);
+        const position = parseFloat(marks.get(offset).style.getPropertyValue('--markdown-line-top'));
+        input.scrollTop = Math.max(0, position - input.clientHeight / 2);
+        input.scrollIntoView({ block: 'nearest' });
+      });
+      jump.dataset.line = line;
+      jump.dataset.error = code;
+      issues.append(jump);
+    }
+    layoutMarkers();
+  }
+
+  function mayCommit(fromForm) {
+    if (saving || panel.signal.aborted || actionPending?.()) return false;
+    if ((fromForm ? input.value !== base : formDirty) && !confirm) {
+      confirm = true;
+      setText(status, message('biMarkdown.discardWarning'));
+      return false;
+    }
+    return true;
+  }
+
+  async function commit(draft, fromForm = false) {
+    if (!mayCommit(fromForm)) return;
+    const markdown = fromForm ? cardMarkdown(draft, reference) : draft;
+    saving = input.readOnly = save.disabled = true;
+    setText(status, message('biMarkdown.verifying'));
+    try {
+      const result = await saveCard(wireMarkdown(markdown));
+      if (panel.signal.aborted) return;
+      if (result?.errors) {
+        if (fromForm) { input.value = markdown; toggle.click(); }
+        show.select(false);
+        displayErrors(result.errors);
+        setText(status, message('biMarkdown.invalid'));
+      } else if (result?.benchmarkFailed) setText(status, message('biMarkdown.benchmarkFailed'));
+      else setText(status, message('biMarkdown.saved'));
+    } catch (error) { if (!panel.signal.aborted) setText(status, errorText(error)); }
+    finally { saving = input.readOnly = save.disabled = false; }
+  }
+
+  function insertQuote(data) {
+    show.select(false);
+    const marker = input.value.indexOf(evidenceMarker);
+    const inEvidence = marker >= 0 && input.selectionStart >= marker + evidenceMarker.length;
+    const start = inEvidence ? input.selectionStart : input.value.length;
+    const end = inEvidence ? input.selectionEnd : start;
+    input.setRangeText('\n\n' + quoteMarkdown(data, reference(data)) + '\n\n', start, end, 'end');
+    input.focus();
+    input.dispatchEvent(new Event('input'));
+    setText(status, message('biBuilder.quoteAttached'));
+  }
+
+  async function openPassage(key, quote = '', offset) {
+    const request = ++sequence;
+    try {
+      const passage = await getPassage(key);
+      if (request !== sequence || panel.signal.aborted || !passage) return;
+      const excerpt = element('pre');
+      excerpt.className = 'bi-candidate-passage';
+      excerpt.tabIndex = 0;
+      const at = offset >= 0 && passage.text.slice(offset, offset + quote.length) === quote ? offset : passage.text.indexOf(quote);
+      if (quote && at >= 0) excerpt.append(passage.text.slice(0, at), element('mark', quote), passage.text.slice(at + quote.length));
+      else excerpt.textContent = passage.text;
+      const fieldPicker = element('select');
+      fieldPicker.setAttribute('aria-label', resolveText(message('biMarkdown.evidenceField')));
+      for (const field of fields) fieldPicker.append(new Option(field, field));
+      const focused = initial.quotes.find(item => item.source === passage.id && item.quote === quote);
+      if (focused) fieldPicker.value = focused.field;
+      const insert = button(message('biMarkdown.insert'), () => {
+        const selection = window.getSelection();
+        if (!selection?.rangeCount || !excerpt.contains(selection.anchorNode) || !excerpt.contains(selection.focusNode) ||
+            !selection.toString().trim() || selection.toString().length > 1200 || !fieldPicker.value) {
+          setText(status, message('biBuilder.selectQuote'));
+          return;
+        }
+        const prefix = document.createRange();
+        prefix.selectNodeContents(excerpt);
+        const range = selection.getRangeAt(0);
+        prefix.setEnd(range.startContainer, range.startOffset);
+        insertQuote({ field: fieldPicker.value, quote: selection.toString(), source: passage.id,
+          locator: passage.locator, segment: passage.segment, start: prefix.toString().length });
+      }, 'insert-quote');
+      const previous = button(message('biBuilder.previousPassage'), () => openPassage(passage.previous));
+      const next = button(message('biBuilder.nextPassage'), () => openPassage(passage.next));
+      previous.disabled = passage.previous === undefined;
+      next.disabled = passage.next === undefined;
+      source.replaceChildren(element('h4', message('biBuilder.convertedPassage')), element('p', joinText([passage.ref, location({
+        ...passage, source: passage.id,
+      })])),
+        actions(previous, next), excerpt, ...(editable ? [actions(fieldPicker, insert)] : []));
+      excerpt.focus();
+      const mark = excerpt.querySelector('mark');
+      if (mark) excerpt.scrollTop = Math.max(0, mark.offsetTop - excerpt.offsetTop - 32);
+    } catch (error) { if (!panel.signal.aborted && request === sequence) setText(status, errorText(error)); }
+  }
+
+  return { root, commit, openPassage, mayCommit };
+}

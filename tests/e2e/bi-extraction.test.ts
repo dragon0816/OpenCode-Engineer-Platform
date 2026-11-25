@@ -224,6 +224,9 @@ test('extracts, verifies, reviews, publishes and cites synthetic documents', { t
           await browser.ready(`document.querySelector('#bi-document-status').textContent.includes(${JSON.stringify(success)}) &&
             !document.querySelector('#bi-document-review').hidden`, 30_000);
           await browser.evaluate("document.querySelector('#bi-document-review').click()");
+          const formMode = '#chat-files .feature-preview:not([hidden]) [data-bi-markdown="toggle-form"]';
+          await browser.ready(`document.querySelector(${JSON.stringify(formMode)})?.checkVisibility()`);
+          await browser.evaluate(`document.querySelector(${JSON.stringify(formMode)}).click()`);
           await browser.ready(`!document.querySelector('#review-view').hidden &&
             document.body.innerText.includes(${JSON.stringify(pdfQuote)})`);
         }

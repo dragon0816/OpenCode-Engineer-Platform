@@ -1,7 +1,9 @@
 import { WebMessageError } from '../http/errors.ts';
 import { pinIpv4 } from '../../../../packages/knowledge/src/bi/link-intake.ts';
 import { statSync } from 'node:fs';
+import { validateHeaderValue } from 'node:http';
 import { win32 } from 'node:path';
+import { managedMcpHeader, mcpHeaderName, secretMcpHeader } from '../../../../packages/mcp/header-policy.js';
 import type { ProjectID } from './web-store.ts';
 import type { McpTrust } from './mcp-trust.ts';
 
@@ -13,6 +15,8 @@ const blockedEnvironment = /^(?:PATH|PATHEXT|COMSPEC|SYSTEMROOT|SYSTEMDRIVE|WIND
 export const customMcpTool = /^[a-z0-9_]{1,120}$/;
 export const oauthMcpTool = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,119}$/;
 export const customMcpName = (id: string) => `oep_custom_${id}`;
+const localTimeoutMax = 120_000;
+const remoteExecutionMax = 600_000;
 
 export type CustomStdioMcp = ReturnType<typeof validateCustomStdioMcp> & { trust?: McpTrust };
 export type CustomRemoteMcp = ReturnType<typeof validateCustomRemoteMcp>;
@@ -29,9 +33,9 @@ function validateCommon(id: string, input: Record<string, unknown>, projects: re
   }
   if (typeof enabled !== 'boolean') throw new WebMessageError('mcp-invalid-enabled');
   if (!timeouts || typeof timeouts !== 'object') throw new WebMessageError('mcp-timeouts-required');
-  const milliseconds = (value: unknown) => {
-    if (typeof value !== 'number' || !Number.isInteger(value) || value < 100 || value > 120_000) {
-      throw new WebMessageError('mcp-invalid-timeouts');
+  const milliseconds = (value: unknown, max = localTimeoutMax) => {
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 100 || value > max) {
+      throw new WebMessageError('mcp-invalid-timeouts', { max: max / 1000 });
     }
     return value;
   };
@@ -49,7 +53,7 @@ function validateCommon(id: string, input: Record<string, unknown>, projects: re
   }
   return { id, name: name.trim(), enabled, timeouts: {
     startup: milliseconds(timing.startup), catalog: milliseconds(timing.catalog),
-    execution: milliseconds(timing.execution),
+    execution: milliseconds(timing.execution, input.transport === 'remote' ? remoteExecutionMax : localTimeoutMax),
   }, dataScope, appliesToProjects, deniedTools };
 }
 
@@ -83,9 +87,6 @@ export function validateCustomStdioMcp(id: string, input: Record<string, unknown
   return { ...common, transport: transport as 'stdio', command: [executable, ...args], cwd, environment: references };
 }
 
-const headerName = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
-const managedHeader = /^(?:host|connection|transfer-encoding|content-length|content-type|accept|accept-encoding|upgrade|te|trailer|expect|proxy-.+|mcp-.+)$/i;
-
 export type McpOAuthSettings = { client: 'static' | 'dynamic'; scopes: string[] };
 
 export function oauthScopes(value: unknown): string[] | undefined {
@@ -105,13 +106,14 @@ export function oauthBinding(server: CustomMcp) {
 
 export function validateCustomRemoteMcp(id: string, input: Record<string, unknown>, projects: readonly ProjectID[]) {
   const common = validateCommon(id, input, projects);
-  const { transport, url: rawUrl, headers, localService } = input;
+  const { transport, url: rawUrl, headers, localService, plainHeaders: plain = {} } = input;
   const url = typeof rawUrl === 'string' && rawUrl.length <= 2048 && !/[\\\s]/.test(rawUrl) ? URL.parse(rawUrl) : null;
   if (transport !== 'remote' || !url || url.protocol !== 'https:' || url.username || url.password ||
       url.hash || url.search || url.hostname.startsWith('[') || typeof localService !== 'boolean') {
     throw new WebMessageError('mcp-url-invalid');
   }
-  if (!Array.isArray(headers) || headers.length > 30) throw new WebMessageError('mcp-header-limit');
+  if (!plain || typeof plain !== 'object' || Array.isArray(plain)) throw new WebMessageError('mcp-header-invalid');
+  if (!Array.isArray(headers) || headers.length + Object.keys(plain).length > 30) throw new WebMessageError('mcp-header-limit');
   let oauth: McpOAuthSettings | undefined;
   if (input.oauth !== undefined) {
     const settings = input.oauth as Partial<McpOAuthSettings> | null;
@@ -122,15 +124,30 @@ export function validateCustomRemoteMcp(id: string, input: Record<string, unknow
     oauth = { client: settings.client, scopes };
   }
   const names = new Set<string>();
-  const environment = headers.map((name: unknown) => {
+  const validateName = (name: unknown) => {
     const suffix = typeof name === 'string' ? name.toUpperCase().replaceAll('-', '_') : '';
-    if (typeof name !== 'string' || !headerName.test(name) || managedHeader.test(name) || names.has(suffix)) {
+    if (typeof name !== 'string' || !mcpHeaderName.test(name) || managedMcpHeader.test(name) || names.has(suffix)) {
       throw new WebMessageError('mcp-header-invalid');
     }
     names.add(suffix);
+    return { name, suffix };
+  };
+  const environment = headers.map((entry: unknown) => {
+    const { name, suffix } = validateName(entry);
     return { name, reference: `OEP_MCP_${id.toUpperCase()}_${suffix}` };
   });
-  return { ...common, transport: transport as 'remote', url: url.href, localService, environment, ...(oauth && { oauth }) };
+  const plainHeaders = Object.fromEntries(Object.entries(plain).map(([entry, value]: [string, unknown]) => {
+    const { name } = validateName(entry);
+    if (typeof value !== 'string' || value.length > 4096 || /[\u0000-\u001f\u007f]/.test(value)) {
+      throw new WebMessageError('mcp-header-value');
+    }
+    if (secretMcpHeader(name, value)) throw new WebMessageError('mcp-header-secret');
+    try { validateHeaderValue(name, value); }
+    catch { throw new WebMessageError('mcp-header-value'); }
+    return [name, value];
+  }));
+  return { ...common, transport: transport as 'remote', url: url.href, localService, environment,
+    ...(Object.keys(plainHeaders).length && { plainHeaders }), ...(oauth && { oauth }) };
 }
 
 export async function pinCustomRemoteMcp(server: CustomRemoteMcp, signal: AbortSignal) {

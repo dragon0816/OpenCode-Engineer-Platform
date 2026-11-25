@@ -13,12 +13,13 @@ const responseLimit = 2 * 1024 * 1024;
 const sha256 = /^[a-f0-9]{64}$/;
 let systemCAs: string[] | undefined;
 
-export function endpointOrigin(input: unknown) {
+export function endpointOrigin(input: unknown, field?: 'portal' | 'bridge') {
+  const invalidOrigin = () => new HttpError(400, 'share-invalid-url', field && { field });
   if (typeof input !== 'string' || input.length > 1024 || !/^https:\/\/[^/?#\\@\s]+\/?$/i.test(input)) {
-    throw new HttpError(400, 'share-invalid-url');
+    throw invalidOrigin();
   }
   try { return new URL(input).origin; }
-  catch { throw new HttpError(400, 'share-invalid-url'); }
+  catch { throw invalidOrigin(); }
 }
 
 export function certificateFingerprint(input: unknown) {

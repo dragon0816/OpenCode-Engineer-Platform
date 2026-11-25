@@ -10,7 +10,7 @@ export const sha256 = (value: string | Uint8Array) => createHash('sha256').updat
 
 export type Source = { id: string; ref: string; version: string; sha256?: string };
 export type Card = { id: string; type: string; key: string; title: string; version: string; fields: Record<string, unknown>;
-  fieldStates?: Record<string, unknown>; fieldProvenance?: Record<string, unknown>; domainAssignment?: DomainAssignment };
+  fieldStates?: Record<string, unknown>; fieldProvenance?: Record<string, unknown>; domainAssignment?: DomainAssignment; markdownBody?: string };
 export type Relationship = { from: string; to: string; kind: string; provenance?: Record<string, unknown> };
 export type SnapshotPassage = { id: string; sourceId: string; cardId?: string; locator: string; text: string; sha256: string };
 export type Snapshot = {
@@ -139,6 +139,7 @@ export function validateSnapshot(value: unknown): Snapshot {
     unique(cardIds, id(card.id, at), at);
     unique(cardKeys, JSON.stringify([string(card.type, at), string(card.key, at)]), at);
     string(card.title, at);
+    if (card.markdownBody !== undefined) string(card.markdownBody, at + '.markdownBody', 16_000);
     string(card.version, at);
     record(card.fields, at);
     if (card.domainAssignment !== undefined) {

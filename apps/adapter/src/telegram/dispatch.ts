@@ -120,7 +120,8 @@ export function dispatchTelegram(dispatcher: Dispatcher, inbox: TelegramInbox, c
       ? { store: 'channel' as const, id: turnId(destination.accountId, id) } : undefined;
     const item = dispatcher.enqueue({
       agentId: destination.agentId, source: 'direct', sourceKey: JSON.stringify(['telegram', destination.accountId, id]),
-      effectClass: ask || status ? 'verified_read' : 'write', expiresAt, run,
+      effectClass: ask || status ? 'verified_read' : 'write',
+      expiresAt: run ? Math.max(expiresAt, now + chat.channelMcpTurnBudget(destination.agentId)) : expiresAt, run,
       payload: { kind, intake: { bot, id, topic, destination }, sourceId: Number.isSafeInteger(sourceId) ? sourceId : undefined,
         serialKey: JSON.stringify(['telegram', destination.accountId, destination.conversationKey, destination.bindingRevision]) },
     });
