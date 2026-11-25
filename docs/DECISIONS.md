@@ -644,3 +644,8 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 - 「設定 → 模型 → 搜尋」預設使用 Bing，可改為 DuckDuckGo 或 Google，並顯示本機搜尋字詞會送至選定的搜尋引擎。啟用搜尋的助理在同一回合使用一種服務。選定的 Gateway 工具送出失敗後，該查詢不會轉送給另一個服務。
 - 沿用 AEP 透過 CDP 操作 Edge 的方式，使用每次查詢獨立的無頭 Edge 設定檔。AEP 可使用 `*` 允許任意來源。OEP 只允許選定引擎的固定 HTTPS 結果頁，封鎖轉址、子資源、頁面腳本和登入挑戰，且不載入搜尋結果的連結。引擎的 DNS 答案須全部為公開位址。直接連線使用已核對的位址，Windows 系統代理仍依原有設定處理固定的 TLS 來源。既有任意網址讀取維持逐跳驗證及 DNS 固定，未加入 JavaScript 網頁讀取模式。 [AEP 瀏覽器整合](https://github.com/dragon0816/agentic-engineering-platform/blob/861d0c0ca0813073f3944d4aff88818980beff2a/src/integrations/browser.py) · [AEP 來源規則](https://github.com/dragon0816/agentic-engineering-platform/blob/861d0c0ca0813073f3944d4aff88818980beff2a/src/integrations/web_script.py#L680) · [Chromium 系統代理](https://chromium.googlesource.com/chromium/src/+/refs/tags/127.0.6515.1/net/docs/proxy.md)
 - Web 和 Telegram 共同限速，每五秒最多一次，且同時只執行一次。查詢有 15 秒和 2 MiB HTML 上限，只摘取自然搜尋結果。日期取自搜尋結果提供的時間標記，缺日期時交由助理讀取來源確認。沿用逐助理授權、機密分級及查詢紀錄，暫存瀏覽器設定檔隨查詢清理。
+
+## 2026-11-26 Edge 外部幫手確認的鍵盤測試
+
+- 在 1.0.10 整合前的 `a2dc281` 與本機 `main`（`2a071e3`）均重現。Edge 將 Enter 送達已聚焦的按鈕，表單送出後關閉 HTML 對話框並還原焦點。追蹤期間沒有原生 JavaScript 對話框或頁面導覽。
+- 測試工具與合成測試用的 adapter 共用 Node.js 事件迴圈。確認送出後，同步 Windows 專案路徑、權限與檔案驗證曾阻塞該迴圈 12.2 秒，10 秒的 CDP 計時器先於待處理的 Edge 回覆執行。測試工具將 CDP 連線與命令計時器移到獨立 worker thread，保留 Enter、Edge 與既有測試斷言。
