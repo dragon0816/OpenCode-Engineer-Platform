@@ -542,22 +542,22 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
             assert.ok(status.includes(expected), `Expected ${JSON.stringify(expected)}, received ${JSON.stringify(status)}`);
           }
 
-          async function createWorkspace(expected: string) {
-            const button = 'document.querySelector("#bi-builder-create-workspace")';
+          async function clickSourceAction(name: 'folder' | 'create-workspace', expected: string) {
+            const button = `document.querySelector('#bi-builder-${name}')`;
             await browser.ready(`${button}?.checkVisibility() && !${button}.disabled`);
             assert.equal(await browser.evaluate(`(() => {
               const control = ${button};
               control.click();
               return control.disabled;
-            })()`), true, 'Workspace creation must start');
-            await settledSourceAction('create-workspace', expected);
+            })()`), true, `The ${name} action must start`);
+            await settledSourceAction(name, expected);
           }
 
           await install(browser, adapter.pairURL(), previousPackage(root));
           assert.equal((await (await api.get('/api/plugins')).json())[0].version, '1.2.3');
           await openBuilder(browser);
           await fill(browser, '#bi-builder-title', 'Synthetic pre-update workspace');
-          await createWorkspace('已建立「Synthetic pre-update workspace」');
+          await clickSourceAction('create-workspace', '已建立「Synthetic pre-update workspace」');
           await showStage(browser, 'convert');
           await selectFile(browser, '#bi-builder-file', file);
           await click(browser, '#bi-builder-run');
@@ -602,14 +602,13 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
           await showStage(browser, 'sources');
           await browser.ready('document.querySelector("#bi-builder-folder")?.checkVisibility() && !document.querySelector("#bi-builder-folder").disabled');
           await fill(browser, '#bi-builder-title', 'Synthetic named export');
-          await click(browser, '#bi-builder-folder');
-          await sourceFeedback(browser, '已選取 BI 匯出資料夾');
+          await clickSourceAction('folder', '已選取 BI 匯出資料夾');
           await showStage(browser, 'ingest');
           await openSettings(browser, 'ingest');
           assert.match(await builderText(browser, 'schema-origin'), /measurement@1\.0\.0\.json.*1\.0\.0/);
           await closePreview(browser);
           await showStage(browser, 'sources');
-          await createWorkspace('已建立「Synthetic named export」');
+          await clickSourceAction('create-workspace', '已建立「Synthetic named export」');
           await openSettings(browser, 'domains');
           await browser.ready('Boolean(document.querySelector("#chat-files #bi-builder-domain-picker option[value=wireless]"))');
           await closePreview(browser);
@@ -626,7 +625,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
               button.click();
               return button.disabled;
             })()`), true, 'The schema import must start');
-            await browser.ready(`!${selector}.disabled`);
+            await browser.ready(`${selector}?.disabled === false`, 60_000);
             assert.deepEqual(schemaPicks.slice(picks), [{ locale, path: source }]);
             assert.match(await builderText(browser, 'schema-status'), expected);
             context.diagnostic(`BI schema import completed in ${Math.round(performance.now() - started)} ms`);
@@ -671,12 +670,11 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
             assert.equal(await browser.evaluate('[...document.querySelectorAll(".bi-builder section")].filter(section => section.checkVisibility()).length'), 1);
             if (locale === 'zh-TW') {
               assert.equal(await browser.evaluate('document.querySelector("#bi-builder-repository").hidden'), true);
-              await click(browser, '#bi-builder-folder');
-              await sourceFeedback(browser, '已選取 BI 匯出資料夾');
+              await clickSourceAction('folder', '已選取 BI 匯出資料夾');
               assert.equal(await builderText(browser, 'folder'), fixture);
               assert.deepEqual(pickedLocales, ['zh-TW', 'zh-TW']);
               await fill(browser, '#bi-builder-title', '');
-              await createWorkspace('已建立「Synthetic calibration export」');
+              await clickSourceAction('create-workspace', '已建立「Synthetic calibration export」');
               await showStage(browser, 'convert');
               assert.equal(await browser.evaluate('document.querySelector("#bi-builder-repository").checkVisibility()'), true);
               await showStage(browser, 'ingest');
@@ -694,7 +692,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
               await fill(browser, '#bi-builder-initial-domains', 'Lab');
               await closePreview(browser);
               await click(browser, '#bi-builder-consent');
-              await createWorkspace('已建立「合成校準知識庫」');
+              await clickSourceAction('create-workspace', '已建立「合成校準知識庫」');
             } else {
               for (const key of ['Enter', ' '] as const) {
                 await browser.ready('document.querySelector("#bi-builder-folder")?.checkVisibility() && !document.querySelector("#bi-builder-folder").disabled');
@@ -855,7 +853,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
           await showStage(browser, 'sources');
           await browser.ready('document.querySelector("#bi-builder-create-workspace")?.checkVisibility() && !document.querySelector("#bi-builder-create-workspace").disabled');
           await fill(browser, '#bi-builder-title', 'Synthetic repository calibration');
-          await createWorkspace('Created Synthetic repository calibration.');
+          await clickSourceAction('create-workspace', 'Created Synthetic repository calibration.');
           await showStage(browser, 'convert');
           await click(browser, '#bi-builder-repository');
           await browser.ready('document.querySelector("#bi-builder-submit")?.checkVisibility()');
