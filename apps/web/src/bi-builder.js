@@ -4,6 +4,7 @@ import { biDocumentIssues } from './bi-documents.js';
 import { biAiAssist } from './bi-ai-assist.js';
 import { candidatePanel } from './bi-candidate.js';
 import { conversionEditor } from './bi-markdown-editor.js';
+import { sourceLocation } from './bi-source-passage.js';
 import { analysisTitle, assignmentReason, biInspection, dashboardLabels, domainName, domainOptions } from './bi-inspection.js';
 import { gatewayModelOption } from './external-helpers.js';
 import { bindFilePicker, formatDate, getLocale, joinText, message, optionText, resolveText, setText } from './i18n.js';
@@ -1267,9 +1268,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       }));
     }
     const excerpts = selected.conversion?.preview ?? [];
-    for (const { locator, text, title } of excerpts) {
+    for (const [index, { locator, text, title, ocr }] of excerpts.entries()) {
       const excerpt = element('details');
-      excerpt.append(element('summary', title || locator), element('p', text));
+      excerpt.append(element('summary', title || sourceLocation(locator, { segment: index + 1, ocr })), element('p', text));
       sourcePreview.append(excerpt);
     }
     if (selected.conversion?.segments > excerpts.length) sourcePreview.append(element('p',
@@ -1312,7 +1313,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       findings.append(finding);
     }
     for (const evidence of Object.values(candidate.evidence)) {
-      findings.append(element('li', joinText([evidence.locator,
+      findings.append(element('li', joinText([sourceLocation(evidence.locator, { segment: evidence.segment + 1 }),
         evidence.ocr && message('biOcr.evidence', { engine: evidence.ocr.engine }), evidence.quote])));
     }
     return findings;
@@ -1346,7 +1347,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       element('p', joinText([message('biBuilder.domain'), assignment ? domainName(assignment) : message('biBuilder.unclassified')])),
       element('p', assignmentReason(assignment), 'domain-reason'), candidateFindings(selected));
     for (const evidence of assignment?.evidence ?? []) candidateEvidence.append(element('p', joinText([
-      evidence.domain, evidence.term, evidence.locator, evidence.quote,
+      evidence.domain, evidence.term, sourceLocation(evidence.locator), evidence.quote,
     ])));
     candidateEvidence.append(button(message('biBuilder.openCandidate'), 'open-candidate', event => openCandidate(selected, event.currentTarget)));
     if (['ingested', 'validated'].includes(current.state) && selected.state === 'pass' && !current.scheduled) {
@@ -1378,12 +1379,12 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   function openCandidate(item, opener) {
     const run = current;
     const scope = packDomain;
-    const preview = openPanel('bi-candidate-' + run.id + ':' + item.id, item.name || message('biBuilder.candidateEvidence'), opener);
+    const preview = openPanel('bi-candidate-' + run.id + ':' + item.id, message('biBuilder.candidateEvidence'), opener);
     if (preview.body.childElementCount) return;
     const target = settingsSchema ?? selectedTarget();
     const fields = run.sourceFields?.fields ?? target?.fields ?? [];
     const required = run.sourceFields?.required ?? target?.template?.required ?? fields;
-    candidatePanel(api, preview, run, item, fields, required, draw, () => !busy && scope === packDomain && current?.id === run.id &&
+    candidatePanel(api, preview, run, item, fields, required, target?.domains, draw, () => !busy && scope === packDomain && current?.id === run.id &&
       scopedCandidates(current).some(candidate => candidate.id === item.id));
   }
 
@@ -1402,9 +1403,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
         `${formatDate(new Date(at))()} · ${resolveText(states[state] ?? state)}`));
       panel.body.append(element('h3', message('jobs.run-history')), log);
     }
-    for (const { locator, text, ocr, title } of sourceInScope(current) ? current.conversion?.preview ?? [] : []) {
+    const excerpts = sourceInScope(current) ? current.conversion?.preview ?? [] : [];
+    for (const [index, { locator, text, ocr, title }] of excerpts.entries()) {
       const excerpt = element('details');
-      excerpt.append(element('summary', joinText([title || locator, ocr && message('biOcr.evidence', { engine: ocr.engine })])), element('p', text));
+      excerpt.append(element('summary', title || sourceLocation(locator, { segment: index + 1, ocr })), element('p', text));
       panel.body.append(excerpt);
     }
     if ((current.benchmarkDomain ?? '') === packDomain) panel.body.append(...benchmarkRows(current.benchmark));
@@ -1415,7 +1417,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       const question = element('details');
       question.append(element('summary', row.question), element('p', row.passed ?
         message('biBuilder.questionPassed') : message('biBuilder.questionFailed')));
-      for (const citation of row.citations ?? []) question.append(element('p', citation.locator + ' · ' + citation.quote));
+      for (const citation of row.citations ?? []) question.append(element('p', joinText([sourceLocation(citation.locator), citation.quote])));
       return question;
     });
   }

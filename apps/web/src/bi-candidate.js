@@ -2,6 +2,7 @@ import { errorText } from './api.js';
 import { biDocumentIssues } from './bi-documents.js';
 import { joinText, message, resolveText, setText } from './i18n.js';
 import { cardEditor } from './bi-markdown-editor.js';
+import { sourceLocation } from './bi-source-passage.js';
 
 function element(tag, content) {
   const node = document.createElement(tag);
@@ -16,8 +17,7 @@ function button(label, action) {
   return node;
 }
 
-export function candidatePanel(api, panel, run, item, fields, required, draw, active, fromForm = false) {
-  const heading = element('h3', item.name || message('biDocument.unnamed'));
+export function candidatePanel(api, panel, run, item, fields, required, domains, draw, active, fromForm = false) {
   const status = element('p');
   status.setAttribute('role', 'status');
   const source = element('div');
@@ -29,8 +29,8 @@ export function candidatePanel(api, panel, run, item, fields, required, draw, ac
   const conversion = run.conversion?.revision ?? 0;
   let sequence = 0;
   let saving = false;
-  const describe = evidence => joinText([run.source.ref, evidence.locator, evidence.ocr &&
-    message('biOcr.evidence', { engine: evidence.ocr.engine })]);
+  const describe = evidence => joinText([run.source.ref, sourceLocation(evidence.locator,
+    { segment: Number.isInteger(evidence.segment) ? evidence.segment + 1 : undefined, ocr: evidence.ocr })]);
 
   async function revise(action, field, value, quote, segment, start) {
     if (saving || panel.signal.aborted || !active() || action !== 'discard' && !editor.mayCommit(true)) return;
@@ -41,7 +41,8 @@ export function candidatePanel(api, panel, run, item, fields, required, draw, ac
       if (panel.signal.aborted) return;
       if (result.correctionIssue) { setText(status, biDocumentIssues[result.correctionIssue]); return; }
       draw(result, false);
-      candidatePanel(api, panel, result, result.candidates.find(candidate => candidate.id === item.id), fields, required, draw, active, action !== 'discard');
+      candidatePanel(api, panel, result, result.candidates.find(candidate => candidate.id === item.id),
+        fields, required, domains, draw, active, action !== 'discard');
     } catch (error) { if (!panel.signal.aborted) setText(status, errorText(error)); }
     finally { saving = false; }
   }
@@ -65,7 +66,8 @@ export function candidatePanel(api, panel, run, item, fields, required, draw, ac
       actions.className = 'bi-actions';
       actions.append(previous, next);
       source.replaceChildren(element('h4', message('biBuilder.convertedPassage')),
-        element('p', joinText([converted.source, converted.locator, `${index + 1}/${converted.total}`])), actions);
+        element('p', joinText([converted.source, sourceLocation(converted.locator, { segment: index + 1 }),
+          `${index + 1}/${converted.total}`])), actions);
       if (attach) {
         const use = button(message('biBuilder.attachQuote'), () => {
           const selection = window.getSelection();
@@ -110,13 +112,13 @@ export function candidatePanel(api, panel, run, item, fields, required, draw, ac
     let quote = active?.quote ?? '';
     let quoteStart = active?.start >= 0 ? active.start : undefined;
     const replacement = element('blockquote', quote);
-    const replacementSource = element('p', active?.locator ?? '');
+    const replacementSource = element('p', active?.locator ? sourceLocation(active.locator, { segment: segment + 1, ocr: active.ocr }) : '');
     const attach = editable ? (selection, index, start, locator) => {
       quote = selection;
       segment = index;
       quoteStart = start;
       setText(replacement, quote);
-      setText(replacementSource, locator);
+      setText(replacementSource, sourceLocation(locator, { segment: index + 1 }));
       value.dispatchEvent(new Event('input', { bubbles: true }));
     } : undefined;
     for (const citation of citations) {
@@ -144,7 +146,7 @@ export function candidatePanel(api, panel, run, item, fields, required, draw, ac
     details.append(group);
   }
   const form = element('div');
-  form.append(details, source);
+  form.append(element('p', message('biBuilder.evidencePolicy')), details, source);
   const citations = Object.fromEntries([...fieldNames].flatMap(name => {
     const quote = Object.hasOwn(item.evidence, name) ? item.evidence[name] : item.proposals?.[name]?.[0];
     return quote ? [[name, quote]] : [];
@@ -152,14 +154,15 @@ export function candidatePanel(api, panel, run, item, fields, required, draw, ac
   const initial = { type: run.sourceFields?.type ?? 'record', title: item.name, domain: item.domainAssignment?.id ?? 'unclassified',
     fields: { ...Object.fromEntries(Object.entries(citations).map(([key, value]) => [key, value.value])), ...item.fields },
     body: item.markdownBody ?? '', quotes: Object.entries(citations).filter(([, value]) => value.segment !== undefined).map(([field, value]) =>
-      ({ field, quote: value.quote, source: String(value.segment), locator: value.locator, start: value.start })) };
+      ({ field, quote: value.quote, source: String(value.segment), locator: value.locator, segment: value.segment + 1, start: value.start })) };
+  const notice = confirmation || (item.state === 'needs-attention' ? message('biBuilder.stageAttention') : message('biBuilder.candidateReady'));
   const editor = cardEditor({
-    initial, fields, editable, panel, form, actionPending: () => saving || !active(),
+    initial, fields, domains, title: panel.heading, editable, panel, form, status, notice, actionPending: () => saving || !active(),
     discard: editable && { label: message('biBuilder.discardCandidate'), run: () => revise('discard') },
     getPassage: async (key = '0') => {
       const index = Number(key);
       const entry = await api.call('bi.candidatepassage', { id: run.id, segment: index, ...(!run.conversion?.stale && { conversion }) });
-      return { ...entry, id: key, ref: entry.source, previous: index ? String(index - 1) : undefined,
+      return { ...entry, id: key, ref: entry.source, segment: index + 1, previous: index ? String(index - 1) : undefined,
         next: index + 1 < entry.total ? String(index + 1) : undefined };
     },
     saveCard: async markdown => {
@@ -167,10 +170,10 @@ export function candidatePanel(api, panel, run, item, fields, required, draw, ac
         version: item.decisions?.length ?? 0, conversion, markdown });
       if (panel.signal.aborted || result.errors) return result;
       draw(result, false);
-      candidatePanel(api, panel, result, result.candidates.find(candidate => candidate.id === item.id), fields, required, draw, active);
+      candidatePanel(api, panel, result, result.candidates.find(candidate => candidate.id === item.id), fields, required, domains, draw, active);
       setText(panel.body.querySelector('.bi-markdown-card > [role="status"]'), message('biMarkdown.saved'));
     },
   });
-  panel.body.replaceChildren(heading, element('p', confirmation || message('biBuilder.evidencePolicy')), status, editor.root);
+  panel.body.replaceChildren(editor.root);
   if (fromForm) editor.root.querySelector('[data-bi-markdown="toggle-form"]').click();
 }

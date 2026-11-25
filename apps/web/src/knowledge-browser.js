@@ -1,7 +1,7 @@
 import { joinText, message, optionText, setText, t } from './i18n.js';
 import { request } from './api.js';
 import { classificationControl } from './external-helpers.js';
-import { loadEditedPassage } from './bi-source-passage.js';
+import { loadEditedPassage, sourceLocation } from './bi-source-passage.js';
 import { appendMarkdown } from './markdown.js';
 
 const find = (id) => document.getElementById(id);
@@ -83,7 +83,8 @@ export function bindKnowledgeBrowser(refreshVaults, openPreview, externalCitatio
     const key = JSON.stringify(['passage', active, passage.sourceVersion, passage.id, passage.locator, query]);
     const { body, signal } = openPreview(key, message('cards.source-passage'), opener);
     const quote = node('blockquote', passage.text);
-    body.replaceChildren(content('p', `${passage.source} · ${passage.locator}`), quote);
+    const place = content('p', joinText([passage.source, sourceLocation(passage.locator, passage)]));
+    body.replaceChildren(place, quote);
     if (passage.sourceVersion) {
       const details = node('details');
       details.append(node('summary', message('ui.advanced')), node('p', message('cards.source-version-version', { version: passage.sourceVersion })));
@@ -95,8 +96,9 @@ export function bindKnowledgeBrowser(refreshVaults, openPreview, externalCitatio
       body.prepend(excerpt);
     }
     if (passage.locator.startsWith('owner-markdown:')) {
-      void loadEditedPassage(passage.locator, passage.text, signal).then(text => {
+      void loadEditedPassage(passage.locator, passage.text, signal).then(({ text, segment }) => {
         if (signal.aborted || !quote.isConnected) return;
+        if (segment) setText(place, joinText([passage.source, sourceLocation(passage.locator, { segment })]));
         const start = text.indexOf(passage.text);
         quote.replaceChildren(text.slice(0, start), node('mark', passage.text), text.slice(start + passage.text.length));
       });
@@ -140,7 +142,7 @@ export function bindKnowledgeBrowser(refreshVaults, openPreview, externalCitatio
       if (!passages.length) body.append(node('p', message('cards.no-data')));
       for (const passage of passages) {
         const record = evidence?.find((item) => item.passageIds.includes(passage.id));
-        const reference = [record?.field, passage.source, passage.locator].filter(Boolean).join(' · ');
+        const reference = joinText([record?.field, passage.source, sourceLocation(passage.locator, passage)]);
         body.append(button(reference, (event) => openPassage(passage, '', event.currentTarget)),
           node('blockquote', passage.text));
       }
@@ -244,7 +246,8 @@ export function bindKnowledgeBrowser(refreshVaults, openPreview, externalCitatio
         const row = node('article');
         const snippet = content('p');
         highlight(snippet, passage.text, query);
-        row.append(button(`${passage.source} · ${passage.locator}`, (event) => openPassage(passage, query, event.currentTarget)), snippet);
+        row.append(button(joinText([passage.source, sourceLocation(passage.locator, passage)]),
+          (event) => openPassage(passage, query, event.currentTarget)), snippet);
         matches.append(row);
       }
     } catch {

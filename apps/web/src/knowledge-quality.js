@@ -1,5 +1,6 @@
-import { bindFilePicker, message, optionText, setText, t } from './i18n.js';
+import { bindFilePicker, joinText, message, optionText, setText, t } from './i18n.js';
 import { errorText, request, sampleKnowledgeID } from './api.js';
+import { sourceLocation } from './bi-source-passage.js';
 
 const find = (id) => document.getElementById(id);
 const kinds = { answerable: message('ui.answerable'), 'no-evidence': message('ui.missing-evidence'), conflict: message('ui.conflicting-evidence'), injection: message('ui.contains-injected-instructions') };
@@ -186,7 +187,8 @@ export function bindKnowledgeQuality(openPassage, messages) {
         row.append(button(message('quality.select-evidence'), () => {
           if (!picked.includes(passage.id) && picked.length < 10) picked.push(passage.id);
           renderEvidence();
-        }), ' ', button(passage.source + ' · ' + passage.locator, (event) => openPassage(passage, '', event.currentTarget)), node('p', passage.text.slice(0, 200)));
+        }), ' ', button(joinText([passage.source, sourceLocation(passage.locator, passage)]),
+          (event) => openPassage(passage, '', event.currentTarget)), node('p', passage.text.slice(0, 200)));
         matches.append(row);
       }
     } catch { setText(status, message('quality.could-not-search-passages-try-again')); }
@@ -263,7 +265,7 @@ export function bindKnowledgeQuality(openPassage, messages) {
           if (result.reason) details.append(node('p', messages[result.reason] ?? message('quality.could-not-complete-this-query')));
           if (question.answer) details.append(node('p', message('quality.expected-answer', { answer: question.answer })));
           if (result.answer) details.append(node('p', message('quality.actual-answer', { answer: result.answer })));
-          for (const citation of result.citations ?? []) details.append(button(citation.source + ' · ' + citation.locator,
+          for (const citation of result.citations ?? []) details.append(button(joinText([citation.source, sourceLocation(citation.locator, citation)]),
             (event) => openPassage({ ...citation, text: citation.context }, citation.quote, event.currentTarget)));
           row.cells[1].replaceChildren(details);
           setText(row.insertCell(), usable || abstained ? message('cards.yes') : message('cards.no'));

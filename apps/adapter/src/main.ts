@@ -63,6 +63,7 @@ import { WorkflowService } from './runs/workflow-service.ts';
 import { WorkflowAuthoring } from './runs/workflow-authoring.ts';
 import { sharePlatformManagement } from './http/share-platform.ts';
 import { DocumentExtraction } from './bi/document-extraction.ts';
+import { parseCardMarkdown } from './bi/card-markdown.ts';
 import { receiveBiDocument } from './http/bi-documents.ts';
 import { servePlugins } from './plugins/http.ts';
 import { PluginRuntime } from './plugins/runtime.ts';
@@ -1038,6 +1039,16 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     if (extraction && path === '/api/knowledge/conversion-passage' && method === 'POST') {
       try { send(response, 200, extraction.editedPassage((await body(request, 4096)).locator)); }
       catch { throw new HttpError(422, 'review-failed'); }
+      return;
+    }
+    if (extraction && path === '/api/knowledge/card-markdown/preview' && method === 'POST') {
+      const { markdown } = await body(request, 1024 * 1024);
+      const parsed = parseCardMarkdown(markdown);
+      if ('errors' in parsed) send(response, 200, parsed);
+      else {
+        const { type, title, domain, fields, body, quotes } = parsed.card;
+        send(response, 200, { card: { type, title, domain, fields, body, quotes } });
+      }
       return;
     }
     if (extraction && path === '/api/knowledge/reviews/card-markdown' && method === 'POST') {

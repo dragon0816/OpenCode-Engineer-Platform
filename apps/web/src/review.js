@@ -1,6 +1,7 @@
 import { bindFilePicker, joinText, LocalizedError, message, optionText, setText } from './i18n.js';
 import { errorText, request, sampleKnowledgeID } from './api.js';
 import { drawCardReview } from './card-review.js';
+import { sourceLocation } from './bi-source-passage.js';
 
 const element = (tag, text) => {
   const node = document.createElement(tag);
@@ -34,9 +35,7 @@ function showArticleComparison(parent, { previous, candidate }) {
   for (const item of candidate.passages) {
     if (JSON.stringify(item) === JSON.stringify(oldPassages.get(item.id))) continue;
     const document = item.sourceId.startsWith('source-extract-');
-    const ocr = document && /^(page:\d+) \[OCR: (.+)\]$/.exec(item.locator);
-    const label = document ? joinText([sources.get(item.sourceId), ocr ? ocr[1] : item.locator,
-      ocr ? message('biOcr.evidence', { engine: ocr[2] }) : undefined]) : sources.get(item.sourceId);
+    const label = document ? joinText([sources.get(item.sourceId), sourceLocation(item.locator, item)]) : sources.get(item.sourceId);
     evidence.append(element('p', label), element('blockquote', item.text));
     if (item.locator && !document) advanced(evidence).append(element('p', item.locator));
   }
@@ -155,6 +154,7 @@ export function bindReview(anchor, onPublish, openPreview) {
       const row = reviewRows.get(id);
       if (!row) return;
       const tab = openPreview((kind === 'bi' ? 'review-bi-' : 'review-') + id, title ?? row.vault, opener);
+      if (kind === 'bi') tab.heading.hidden = true;
       const existing = previews.get(id);
       if (existing) {
         if (existing.state.scope !== scope) {
@@ -207,7 +207,8 @@ export function bindReview(anchor, onPublish, openPreview) {
       body.prepend(heading, feedback, controls);
       const source = agentSource(row);
       if (source) heading.after(source);
-      body.append(comparison);
+      if (kind === 'bi') body.prepend(comparison);
+      else body.append(comparison);
 
       const mutationButtons = [];
       let mutating = false;
@@ -224,7 +225,7 @@ export function bindReview(anchor, onPublish, openPreview) {
           await refresh();
           if (['publish', 'rollback', 'reactivate'].includes(name)) await onPublish();
           if (!signal.aborted && !feedback.isConnected && !document.activeElement.closest('#chat-files')) {
-            body.firstElementChild?.focus({ preventScroll: true });
+            body.querySelector('[tabindex="-1"]')?.focus({ preventScroll: true });
           }
         } finally {
           mutating = false;
@@ -280,7 +281,7 @@ export function bindReview(anchor, onPublish, openPreview) {
             const hits = candidate.passages.filter(({ text }) => text.toLowerCase().includes(query));
             comparison.replaceChildren(...hits.map(({ locator, text }) => {
               const passage = element('div');
-              passage.append(element('p', locator), element('blockquote', text));
+              passage.append(element('p', sourceLocation(locator)), element('blockquote', text));
               return passage;
             }));
             if (!hits.length) setText(comparison, message('review.no-matching-evidence-in-the-draft'));

@@ -330,11 +330,27 @@ test('edits conversion and card Markdown, revalidates evidence and opens immutab
       !document.querySelector(${JSON.stringify(selector)}).matches(':disabled')`, 45_000);
     const clickEditor = async (id: string) => { await visible(panel(id)); await click(browser, panel(id)); };
     const editorValue = (id: string) => browser.evaluate<string>(`document.querySelector(${JSON.stringify(panel(id))}).value`);
+    const activePanel = '#chat-files .feature-preview:not([hidden])';
+    const noIdentifiers = /owner-markdown:|[a-f0-9]{40,}/i;
+    async function assertReadable(selector: string, location: RegExp) {
+      await visible(selector);
+      const text = await browser.evaluate<string>(`document.querySelector(${JSON.stringify(selector)}).innerText`);
+      assert.match(text, location, selector);
+      assert.doesNotMatch(text, noIdentifiers, selector);
+    }
+    async function assertEditorRoom(id: string) {
+      const metrics = await browser.evaluate<{ tall: boolean; wraps: boolean }>(`(() => {
+        const input = document.querySelector(${JSON.stringify(panel(id))});
+        return { tall: input.getBoundingClientRect().height >= innerHeight * .59,
+          wraps: input.wrap === 'soft' && input.scrollWidth <= input.clientWidth + 1 };
+      })()`);
+      assert.deepEqual(metrics, { tall: true, wraps: true });
+    }
     const capture = async (locale: Locale, view: string) => {
       const output = process.env.OEP_BI_MARKDOWN_SCREENSHOTS;
       if (!output) return;
       mkdirSync(output, { recursive: true });
-      if (view === 'review') await browser.evaluate(`document.querySelector('.feature-preview:not([hidden]) .bi-markdown-card')
+      if (view === 'review') await browser.evaluate(`document.querySelector('.feature-preview:not([hidden]) .bi-review-card-title')
         .scrollIntoView({ block: 'start', inline: 'nearest' })`);
       const { data } = await browser.command<{ data: string }>('Page.captureScreenshot', { format: 'png' });
       writeFileSync(join(output, `${locale}-${view}-markdown.png`), Buffer.from(data, 'base64'));
@@ -350,8 +366,15 @@ test('edits conversion and card Markdown, revalidates evidence and opens immutab
       const error = `#chat-files .bi-markdown-issues [data-error="${code}"]`;
       await visible(error);
       await click(browser, error);
-      assert.ok(await browser.evaluate<number>(`Number(document.querySelector(${JSON.stringify(error)}).dataset.line)`) >= 1);
-      assert.equal(await browser.evaluate(`document.activeElement.matches(${JSON.stringify(panel('card'))})`), true);
+      const line = await browser.evaluate<number>(`Number(document.querySelector(${JSON.stringify(error)}).dataset.line)`);
+      const caret = await browser.evaluate(`(() => {
+        const editor = document.activeElement;
+        return { focused: editor.matches(${JSON.stringify(panel('card'))}), line: editor.value.slice(0, editor.selectionStart).split('\\n').length,
+          collapsed: editor.selectionStart === editor.selectionEnd };
+      })()`);
+      assert.deepEqual(caret, { focused: true, line, collapsed: true });
+      assert.ok(await browser.evaluate(`parseFloat(document.querySelector('.bi-markdown-markers span')
+        .style.getPropertyValue('--markdown-line-top')) >= 0`));
     }
     try {
       await install(browser, adapter.pairURL());
@@ -359,6 +382,8 @@ test('edits conversion and card Markdown, revalidates evidence and opens immutab
       await browser.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 980, deviceScaleFactor: 1, mobile: false });
       for (const locale of ['zh-TW', 'en'] as const) {
         const zh = locale === 'zh-TW';
+        const editedLocation = zh ? /修改版 · 第 2 段 · 第 \d+–\d+ 字/ : /Edited version · Paragraph 2 · Characters \d+–\d+/;
+        const originalLocation = zh ? /原始轉檔 · 第 2 段/ : /Original conversion · Paragraph 2/;
         const title = 'Synthetic Markdown ' + locale;
         await selectLocale(browser, locale, '#menu-locale');
         await openBuilder(browser);
@@ -377,6 +402,8 @@ test('edits conversion and card Markdown, revalidates evidence and opens immutab
         await showStage(browser, 'convert');
         await click(browser, '#bi-builder-edit-conversion');
         await visible(panel('source'));
+        await assertEditorRoom('source');
+        assert.equal(await browser.evaluate(`document.querySelector(${JSON.stringify(activePanel + ' > h2')}).textContent`), 'synthetic-markdown.md');
         assert.match(await editorValue('source'), /13 mm/);
         await fill(browser, panel('source'), '# Calibration\n\n' + editedQuote + '\n' + context);
         await clickEditor('preview');
@@ -385,6 +412,7 @@ test('edits conversion and card Markdown, revalidates evidence and opens immutab
         await visible(panel('revert'));
         await browser.ready('document.querySelector("#chat-files .bi-markdown-diff ins")?.textContent.includes("29 mm")');
         await capture(locale, 'conversion');
+        await assertReadable('#bi-builder-source-preview', editedLocation);
         assert.match(await builderText(browser, 'source-preview'), zh ? /重新擷取後再送審/ : /Run ingest again/);
         const oldRow = (await (await api.get(endpoint)).json()).reviews.find((row: { id: string }) => row.id === stale.id);
         assert.equal(oldRow.staleSource, 1);
@@ -398,9 +426,15 @@ test('edits conversion and card Markdown, revalidates evidence and opens immutab
         await browser.ready('document.querySelector("#bi-builder-run-testing")?.checkVisibility()');
         await click(browser, '#bi-builder-candidate-list button');
         await visible(panel('card'));
+        await assertEditorRoom('card');
+        await assertReadable('#bi-builder-candidate-evidence', editedLocation);
         assert.equal(await browser.evaluate(`document.querySelector(${JSON.stringify(panel('edit'))}).getAttribute('aria-selected')`), 'true');
+        assert.equal(await browser.evaluate(`document.querySelector(${JSON.stringify(panel('edit'))}).parentElement.getAttribute('role')`), 'tablist');
+        assert.equal(await browser.evaluate(`document.querySelector(${JSON.stringify(panel('toggle-form'))}).parentElement
+          .matches('.bi-markdown-tabs')`), true);
         const valid = await editorValue('card');
-        assert.match(valid, /owner-markdown:[a-f0-9]{64}:1:\d+-\d+/);
+        assert.match(valid, editedLocation);
+        assert.doesNotMatch(valid, noIdentifiers);
         assert.match(valid, /29 mm/);
         await expectError(valid.replace(/^---/, '---broken'), 'parse');
         await expectError(valid.replace(editedQuote, 'Invented calibration statement.'), 'invalid-quote');
@@ -412,6 +446,7 @@ test('edits conversion and card Markdown, revalidates evidence and opens immutab
         await fill(browser, panel('card'), noQuote);
         await clickEditor('select-source');
         await browser.ready('document.querySelector("#chat-files .bi-markdown-source mark")?.textContent === ' + JSON.stringify(editedQuote));
+        await assertReadable(activePanel + ' .bi-markdown-source', editedLocation);
         await browser.evaluate(`(() => {
           const range = new Range();
           range.selectNodeContents(document.querySelector('#chat-files .bi-markdown-source mark'));
@@ -422,7 +457,9 @@ test('edits conversion and card Markdown, revalidates evidence and opens immutab
         await clickEditor('insert-quote');
         const inserted = await editorValue('card');
         assert.match(inserted, new RegExp('> ' + editedQuote.replace('.', '\\.')));
-        assert.match(inserted, /Locator: \{"source":".+","locator":"owner-markdown:.+","start":0\}/);
+        assert.match(inserted, /Locator: \d+ · /);
+        assert.match(inserted, editedLocation);
+        assert.doesNotMatch(inserted, noIdentifiers);
         const notes = inserted.replace('<!-- oep:evidence -->', '## Candidate notes\n\nSynthetic observation.\n\n<!-- oep:evidence -->');
         await fill(browser, panel('card'), notes);
         await clickEditor('toggle-form');
@@ -430,6 +467,10 @@ test('edits conversion and card Markdown, revalidates evidence and opens immutab
           zh ? /尚未儲存/ : /unsaved/);
         await clickEditor('toggle-form');
         assert.equal(await editorValue('card'), notes);
+        await clickEditor('preview');
+        await browser.ready('document.querySelector("#chat-files .bi-markdown-preview h3")?.textContent === "Candidate notes"');
+        await assertReadable(activePanel + ' .bi-markdown-preview', editedLocation);
+        await clickEditor('edit');
         await clickEditor('save-card');
         await visible('#bi-builder-continue-ingest');
         assert.match(await editorValue('card'), /Candidate notes/);
@@ -456,6 +497,11 @@ test('edits conversion and card Markdown, revalidates evidence and opens immutab
         assert.match(snapshot.cards[0].markdownBody!, /Reviewed notes/);
         const [{ locator }] = snapshot.passages;
         await clickEditor('preview');
+        await browser.ready('document.querySelector("#chat-files .bi-card-preview-fields dd")?.textContent === "29 mm"');
+        assert.equal(await browser.evaluate('document.querySelector("#chat-files .bi-card-preview-quotes blockquote")?.textContent'), editedQuote);
+        await assertReadable(activePanel, editedLocation);
+        assert.doesNotMatch(await browser.evaluate<string>('document.querySelector("#chat-files .bi-markdown-preview").innerText'),
+          /Locator:|(?:type|title|fields):/);
         await capture(locale, 'review');
         await closePreview(browser);
         await finish(browser, api, locale, review);
@@ -467,6 +513,7 @@ test('edits conversion and card Markdown, revalidates evidence and opens immutab
         await click(browser, '#bi-builder-inspection-card button');
         await browser.ready('document.querySelector("#chat-files pre mark")?.textContent === ' + JSON.stringify(editedQuote) +
           ' && document.querySelector("#chat-files pre").textContent.includes("verified context")');
+        await assertReadable(activePanel, editedLocation);
         await closePreview(browser);
         await showStage(browser, 'convert');
         await click(browser, '#bi-builder-edit-conversion');
@@ -485,7 +532,8 @@ test('edits conversion and card Markdown, revalidates evidence and opens immutab
         await click(browser, '#bi-builder-candidate-list button');
         await visible(panel('card'));
         assert.match(await editorValue('card'), /13 mm/);
-        assert.doesNotMatch(await editorValue('card'), /owner-markdown:/);
+        assert.match(await editorValue('card'), originalLocation);
+        assert.doesNotMatch(await editorValue('card'), noIdentifiers);
         await clickEditor('discard');
         await browser.ready('document.querySelector("#bi-builder-candidate-list").textContent.includes(' + JSON.stringify(zh ? '已捨棄' : 'Discarded') + ')');
         await closePreview(browser);
@@ -682,9 +730,9 @@ test('preserves explicit HTTPS source domains, legacy conversions and review set
     await verifyVisible('run-ingest');
     assert.equal(await browser.evaluate('document.querySelector("#bi-builder-legacy-conversion")'), null);
     await click(browser, '#bi-builder-run-ingest');
-    await browser.ready('document.querySelector("#bi-builder-candidate-evidence")?.textContent.includes("#limit")', 60_000);
+    await browser.ready('document.querySelector("#bi-builder-candidate-evidence")?.textContent.includes("章節 limit")', 60_000);
     assert.match(await builderText(browser, 'domain-reason'), /依來源.*testing/);
-    assert.match(await builderText(browser, 'candidate-evidence'), /#limit/);
+    assert.match(await builderText(browser, 'candidate-evidence'), /章節 limit/);
     assert.doesNotMatch(await builderText(browser, 'candidate-evidence'), /#post-1654446/);
     assert.deepEqual(store.snapshot(review.vault, published.publication.revision), published);
   } finally {
@@ -1003,7 +1051,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
             if (locale === 'zh-TW') {
               await click(browser, '#bi-builder-run-ingest');
               await browser.ready('document.querySelector("#bi-builder-run-testing")?.checkVisibility() && !document.querySelector("#bi-builder-run-testing").disabled', 60_000);
-              assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-candidate-evidence").innerText'), /page:2.*13 mm/s);
+              assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-candidate-evidence").innerText'), /第 2 頁.*13 mm/s);
               assert.match(await builderText(browser, 'domain-reason'), /依來源的領域提示/);
               await click(browser, '#bi-builder-candidate-domain-edit');
               await browser.ready('document.querySelector("#chat-files #bi-builder-candidate-domain")?.checkVisibility()');
@@ -1025,7 +1073,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
             await click(browser, '#bi-builder-run-testing');
             await browser.ready('document.querySelector("#bi-builder-next-review")?.checkVisibility() && !document.querySelector("#bi-builder-next-review").disabled', 60_000);
             assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-report").textContent'),
-              locale === 'zh-TW' ? /page:2.*13 mm/s : /#limit.*19 mm/s);
+              locale === 'zh-TW' ? /第 2 頁.*13 mm/s : /Section limit.*19 mm/s);
             assert.match(await builderText(browser, 'report'), /1\/1.*100%/s);
             await capture(locale, 4);
             if (output) {
@@ -1081,7 +1129,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
             await click(browser, '#bi-builder-viewbody-cards form button');
             await browser.ready('document.querySelector("#bi-builder-inspection-cards button")?.innerText.includes(' + JSON.stringify(cardName) + ')');
             await click(browser, '#bi-builder-inspection-cards button');
-            const locator = locale === 'zh-TW' ? 'page:2' : '#limit';
+            const locator = locale === 'zh-TW' ? '第 2 頁' : 'Section limit';
             await browser.ready('document.querySelector("#bi-builder-inspection-card")?.innerText.includes(' + JSON.stringify(locator) + ')');
             const card = await browser.evaluate<string>('document.querySelector("#bi-builder-inspection-card").innerText');
             assert.match(card, new RegExp(domainName));
@@ -1352,7 +1400,7 @@ test('loads imported domain packs and repairs candidate evidence in both Chromiu
         await click(browser, '#bi-builder-open-candidate');
         await click(browser, '#chat-files [data-bi-markdown="toggle-form"]');
         await browser.ready('document.querySelector("#chat-files").textContent.includes("This sentence was invented.")');
-        assert.match(await browser.evaluate<string>('document.querySelector("#chat-files").textContent'), /flight\.html.*#flight.*SYN-FLIGHT/s);
+        assert.match(await browser.evaluate<string>('document.querySelector("#chat-files").textContent'), /flight\.html.*(?:章節|Section) flight.*SYN-FLIGHT/s);
         assert.match(await browser.evaluate<string>('document.querySelector("#chat-files").textContent'), new RegExp(flightSummary));
         const stageField = '#chat-files details[data-field="stage"]';
         await panelClick(stageField, zh ? '開啟引用段落' : 'Open cited passage');
@@ -1549,7 +1597,7 @@ test('runs BI stage checkpoints and benchmark thresholds, edits a working export
         await ready('run-ingest');
         assert.equal((await (await api.get(endpoint)).json()).reviews.length, 0);
         await click(browser, '#bi-builder-details');
-        await browser.ready('[...document.querySelectorAll("#chat-files summary")].some(element => element.textContent === "paragraph:1")');
+        await browser.ready('[...document.querySelectorAll("#chat-files summary")].some(element => element.textContent === "原始轉檔 · 第 1 段")');
         await browser.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
         await browser.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
         await browser.ready('document.querySelector("#chat-files").hidden');
@@ -1587,7 +1635,7 @@ test('runs BI stage checkpoints and benchmark thresholds, edits a working export
         await showView(browser, 'cards');
         await browser.ready('document.querySelector("#bi-builder-edition")?.value === "working" && document.querySelector("#bi-builder-inspection-cards button")?.checkVisibility()');
         await browser.evaluate('[...document.querySelectorAll("#bi-builder-inspection-cards button")].find(button => button.textContent.includes("SYN-GAMMA Working Draft")).click()');
-        await browser.ready('/synthetic-draft.md.*#L2-L2/s.test(document.querySelector("#bi-builder-inspection-card")?.innerText)');
+        await browser.ready('/synthetic-draft.md.*第 2 行/s.test(document.querySelector("#bi-builder-inspection-card")?.innerText)');
         assert.match(await builderText(browser, 'inspection-card'), /未分類/);
         await browser.ready(`Array.from(document.querySelector('${domainScope}').options).some(option => option.label === 'Bench testing')`);
         await showStage(browser, 'ingest');
@@ -2060,7 +2108,7 @@ test('reviews 1,100 cards in both locales, keeps decisions on reload and publish
   await browser.ready('document.querySelector("#chat-files [data-bi-markdown=toggle-form]")?.checkVisibility()');
   await click(browser, '#chat-files [data-bi-markdown="toggle-form"]');
   assert.match(await browser.evaluate<string>('document.querySelector(".review-card-fields").innerText'), /Prospect[\s\S]*Won/);
-  assert.match(await browser.evaluate<string>('document.querySelector(".review-card-evidence").innerText'), /Synthetic-market\.md[\s\S]*page:7/);
+  assert.match(await browser.evaluate<string>('document.querySelector(".review-card-evidence").innerText'), /Synthetic-market\.md[\s\S]*第 7 頁/);
   assert.equal(await browser.evaluate('document.querySelector(".review-card-fields").innerText.includes("{")'), false);
   await click(browser, '#review-cards-accepted');
   await counts('已採用 1');

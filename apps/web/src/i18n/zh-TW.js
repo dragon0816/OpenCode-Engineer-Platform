@@ -1,4 +1,13 @@
 export default {
+  'biMarkdown.editedVersion': "修改版",
+  'biMarkdown.originalVersion': "原始轉檔",
+  'biMarkdown.paragraph': "第 {number} 段",
+  'biMarkdown.page': "第 {number} 頁",
+  'biMarkdown.characters': "第 {first}–{last} 字",
+  'biMarkdown.lineNumber': "第 {number} 行",
+  'biMarkdown.rowNumber': "第 {number} 列",
+  'biMarkdown.lines': "第 {first}–{last} 行",
+  'biMarkdown.section': "章節 {title}",
   'biMarkdown.editSource': "編輯內容",
   'biMarkdown.source': "轉檔 Markdown",
   'biMarkdown.edit': "編輯",

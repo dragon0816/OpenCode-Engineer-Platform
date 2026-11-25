@@ -1,5 +1,5 @@
 import { errorText } from './api.js';
-import { loadEditedPassage } from './bi-source-passage.js';
+import { loadEditedPassage, sourceLocation } from './bi-source-passage.js';
 import { appendMarkdown } from './markdown.js';
 import { formatDate, joinText, message, optionText, setText } from './i18n.js';
 
@@ -263,15 +263,17 @@ export function biInspection(api, signal, target, showCards, editCards, scope, o
       values.append(element('dt', name), element('dd', typeof value === 'string' ? value : JSON.stringify(value)));
     }
     const citations = element('ul');
-    for (const { source, locator, quote } of result.citations) {
+    for (const { source, sourceId, locator, quote } of result.citations) {
       const item = element('li');
-      const reference = button(joinText([source, locator]), async event => {
+      const reference = button(joinText([source, sourceLocation(locator, { sourceId })]), async event => {
         const panel = openPanel('bi-passage-' + JSON.stringify([locator, quote]), message('cards.source-passage'), event.currentTarget);
         const passage = element('pre', quote);
         passage.className = 'bi-candidate-passage';
-        panel.body.replaceChildren(element('p', joinText([source, locator])), passage);
-        const text = await loadEditedPassage(locator, quote, panel.signal);
+        const place = element('p', joinText([source, sourceLocation(locator, { sourceId })]));
+        panel.body.replaceChildren(place, passage);
+        const { text, segment } = await loadEditedPassage(locator, quote, panel.signal);
         if (!passage.isConnected || panel.signal.aborted) return;
+        if (segment) setText(place, joinText([source, sourceLocation(locator, { segment })]));
         const start = text.indexOf(quote);
         passage.replaceChildren(text.slice(0, start), element('mark', quote), text.slice(start + quote.length));
       });

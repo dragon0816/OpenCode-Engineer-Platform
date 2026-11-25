@@ -493,7 +493,7 @@ export class DocumentExtraction {
     const relationships = snapshot.relationships.filter(({ from, to }) => from === card.id || to === card.id);
     return { ...result, card, cardDomains: assignedTo(card.id), citationCount: passages.length, relationCount: relationships.length,
       citations: passages.slice(0, 50).map(({ sourceId, locator, text }) =>
-        ({ source: sources.get(sourceId), locator, quote: text.slice(0, 1800).toWellFormed() })),
+        ({ source: sources.get(sourceId), sourceId, locator, quote: text.slice(0, 1800).toWellFormed() })),
       relationships: relationships.slice(0, 50).map(({ from, to, kind }) =>
         ({ from: titles.get(from) ?? from, to: titles.get(to) ?? to, kind })) };
   }
@@ -728,8 +728,10 @@ export class DocumentExtraction {
     if (!match || !Number.isSafeInteger(Number(match[2]))) throw new Error('Unknown conversion locator');
     const version = Number(match[2]);
     const revision = this.knowledge.reviewStore.conversionRevision(match[1], version);
-    const passage = revision?.markdown && editedSegments(revision.markdown, match[1], version).find(item => item.locator === locator);
-    return passage ? { text: passage.text } : {};
+    if (!revision?.markdown) return {};
+    const passages = editedSegments(revision.markdown, match[1], version);
+    const index = passages.findIndex(item => item.locator === locator);
+    return index >= 0 ? { text: passages[index].text, segment: index + 1 } : {};
   }
 
   async reviewMarkdown(input: Record<string, unknown>, signal: AbortSignal) {

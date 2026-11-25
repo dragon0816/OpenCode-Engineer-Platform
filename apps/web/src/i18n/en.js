@@ -1,4 +1,13 @@
 export default {
+  'biMarkdown.editedVersion': "Edited version",
+  'biMarkdown.originalVersion': "Original conversion",
+  'biMarkdown.paragraph': "Paragraph {number}",
+  'biMarkdown.page': "Page {number}",
+  'biMarkdown.characters': "Characters {first}–{last}",
+  'biMarkdown.lineNumber': "Line {number}",
+  'biMarkdown.rowNumber': "Row {number}",
+  'biMarkdown.lines': "Lines {first}–{last}",
+  'biMarkdown.section': "Section {title}",
   'biMarkdown.editSource': "Edit content",
   'biMarkdown.source': "Converted Markdown",
   'biMarkdown.edit': "Edit",
