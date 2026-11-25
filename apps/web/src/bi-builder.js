@@ -466,8 +466,15 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const pauseInbox = button(message('biBuilder.pauseInbox'), 'inbox-pause', () => perform(async () => {
     drawInbox(await api.call('bi.inboxstate', { state: inboxSchedule?.state === 'paused' ? 'active' : 'paused' }));
   }));
+  const resumeInbox = button(message('biBuilder.resumeSavedInbox'), 'inbox-resume', () => perform(async () => {
+    drawInbox(await api.call('bi.inboxresume', { vault: selectedTarget()?.vault }));
+    setText(resumeFeedback, message('biBuilder.savedInboxQueued'));
+  }, { status: resumeFeedback }));
+  const savedInbox = element('p', undefined, 'inbox-saved');
+  const resumeFeedback = element('p', undefined, 'inbox-resume-feedback');
+  resumeFeedback.setAttribute('role', 'status');
   inbox.append(element('summary', message('biBuilder.inboxSchedule')), element('p', message('biBuilder.inboxHint')), field(message('biBuilder.inboxTime'), inboxTime),
-    field(message('biBuilder.inboxZone'), inboxZone), saveInbox, pauseInbox, inboxStatus);
+    field(message('biBuilder.inboxZone'), inboxZone), saveInbox, pauseInbox, inboxStatus, savedInbox, resumeInbox, resumeFeedback);
   const details = button(message('biBuilder.details'), 'details', event => {
     panel = openPanel('bi-build-details', message('biBuilder.details'), event.currentTarget);
     panel.body.classList.add('bi-builder-details');
@@ -656,7 +663,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   let settings;
   let settingsSchema;
   let choices = [];
-  let inboxSchedule;
+  let inboxSchedule, resumableIntakes = [];
   let startedAt;
   let progressTimer;
   const ledger = new Map();
@@ -741,8 +748,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     refreshInspection();
   }
 
-  function drawInbox(value) {
+  function drawInbox(state) {
+    const { schedule: value, resumable } = state ?? {};
     inboxSchedule = value;
+    resumableIntakes = resumable ?? [];
     if (value) {
       inboxTime.value = value.time;
       inboxZone.value = value.zone;
@@ -1081,6 +1090,11 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     saveInbox.disabled = busy || !selectedTarget() || selectedTarget().vault.startsWith('bi-document-');
     pauseInbox.disabled = busy;
     pauseInbox.hidden = !inboxSchedule;
+    const vault = selectedTarget()?.vault;
+    const savedCount = resumableIntakes.reduce((total, { target, count }) => total + (!target || target === vault ? count : 0), 0);
+    resumeInbox.hidden = savedInbox.hidden = !savedCount || !vault || vault.startsWith('bi-document-');
+    resumeInbox.disabled = busy;
+    setText(savedInbox, message('biBuilder.savedInboxCount', { count: savedCount }));
     testingRun.hidden = current?.state !== 'ingested';
     continueIngest.disabled = busy;
     continueIngest.hidden = current?.state !== 'needs-attention' || current.stage !== 'ingest' || current.canBenchmark ||

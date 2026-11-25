@@ -1,4 +1,4 @@
-import { channelText, intakeStatus } from '../channels/catalog.ts';
+import { channelText } from '../channels/catalog.ts';
 import type { ChannelLocale, ChannelReply, Destination } from '../channels/transport.ts';
 import type { ChatService } from '../http/chat.ts';
 import type { Dispatcher } from '../runs/dispatcher.ts';
@@ -91,7 +91,7 @@ export function dispatchTelegram(dispatcher: Dispatcher, inbox: TelegramInbox, c
       } else if (item.state === 'running' && typeof item.payload.sourceId === 'number') {
         const state = router.bi.recover(item.payload.sourceId, item.id);
         if (state) {
-          finish(item, intakeStatus(locale(item.agentId), item.payload.sourceId, state));
+          finish(item, router.biReply(locale(item.agentId), item.payload.sourceId, state));
           return { state: 'succeeded' };
         }
       }
