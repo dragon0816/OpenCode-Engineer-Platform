@@ -251,6 +251,8 @@ async function reviewAction(browser: Browser, label: string) {
 
 async function finish(browser: Browser, api: API, locale: Locale, review: { id: string; vault: string },
   domain?: string, captureReview?: () => Promise<void>) {
+  // Closing a review refreshes the builder run before the button can reopen it.
+  await browser.ready('document.querySelector("#bi-builder-review:enabled")?.checkVisibility()');
   await click(browser, '#bi-builder-review');
   await browser.ready('document.querySelector("#review-cards-select-all")?.checkVisibility()');
   if (domain) {
