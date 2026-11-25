@@ -1650,6 +1650,7 @@ try {
           return results;
         })()`);
         assert.deepEqual(folderChecks, [400, 400, 400, 400, 400, 400, 200, 409, 201, 404]);
+        await page.ready("!document.querySelector('#send').disabled");
         await page.evaluate(`
           document.querySelector('#prompt').value = 'SYNTHETIC_FOLDER_WRITE';
           document.querySelector('#composer').requestSubmit();
