@@ -150,3 +150,29 @@
   - Data-copy dry run passed: web 22→22, knowledge 5→5, 7 databases, 0 errors.
 - Upgrade: the owner approved this upgrade in advance (「請直接升級」). Upgraded to **1.0.8** and restarted.
 - Dry-run script: `/tmp/oep-dryrun.sh <ver>`. Upgrade-OEP.ps1 must be run with `pwsh` (PowerShell 7).
+
+## 2026-11-25：1.0.9
+
+- main `39abfd0` contains 1.0.8 plus three merged branches:
+  - `feat/bi-markdown-editing` `cb72f56`:
+    - Converted Markdown is editable, keeps the original, has diff and revert, and marks edited sources for re-ingest.
+    - Cards have a Markdown edit/preview mode and keep a form mode.
+    - Locators display in a readable form.
+    - Knowledge schema goes from 5 to 6.
+  - `fix/share-connection-setup` `acc1182`:
+    - Marketplace needs only a host; member 8776 and Bridge 8775 are derived.
+    - Input is kept when a save or check fails.
+  - `feat/mcp-remote-config` `be3368e`:
+    - MCP has form and JSON tabs.
+    - It imports the `mcpServers` / `servers` / `mcp` / `type:http` formats.
+    - Plain headers and secret headers are stored separately; secrets stay only in Windows credentials.
+    - The execution timeout limit is 600 s.
+- Verification:
+  - On the integrated version, 23 of 23 gates pass and 7 of 7 guard gates pass, including determinism and bundled.
+  - The data-copy dry run passes: web 22→22, knowledge 5→6, 7 databases, 0 errors.
+  - The owner agreed to the upgrade. OEP is now **1.0.9** and has been restarted.
+- Note: a manually created integration worktree must copy `.phase0/assets` and `.phase0/source` from the main checkout; otherwise the e2e tests fail with ENOENT.
+- Queued tasks, in order:
+  1. Telegram BI intake when the BI plugin is not installed.
+  2. Right-panel PDF/HTML preview: PDF displayed directly; HTML in a sandboxed iframe; external URLs as a reader view plus a browser button.
+  3. The root cause of the intermittent `test:telegram` failure.
