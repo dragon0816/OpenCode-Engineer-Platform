@@ -3,6 +3,7 @@ import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, renameSync, rm
 import { dirname, join, relative, resolve } from 'node:path';
 
 const hooks = ['pre-commit', 'pre-merge-commit', 'reference-transaction'];
+const cacheHelper = 'scripts/phase0/ref-scan-cache.mjs';
 const gitBytes = (...args) => execFileSync('git', args, { stdio: ['ignore', 'pipe', 'ignore'] });
 const git = (...args) => gitBytes(...args).toString('utf8').trim();
 const config = (...args) => {
@@ -47,8 +48,12 @@ function install(args) {
     hooksPath = mkdtempSync(join(snapshots, 'phase0-')).replaceAll('\\', '/');
     for (const hook of hooks) writeFileSync(join(hooksPath, hook), gitBytes('show', `${source}:.githooks/${hook}`), { mode: 0o755 });
     writeFileSync(join(hooksPath, 'secret-scan.mjs'), gitBytes('show', `${source}:scripts/phase0/secret-scan.mjs`));
+    // Older reviewed scanner snapshots are self-contained.
+    if (git('ls-tree', source, '--', cacheHelper)) {
+      writeFileSync(join(hooksPath, 'ref-scan-cache.mjs'), gitBytes('show', `${source}:${cacheHelper}`));
+    }
   } else {
-    for (const file of [...hooks.map((hook) => `.githooks/${hook}`), 'scripts/phase0/secret-scan.mjs']) {
+    for (const file of [...hooks.map((hook) => `.githooks/${hook}`), 'scripts/phase0/secret-scan.mjs', cacheHelper]) {
       if (!existsSync(join(root, file))) throw new Error('Missing hook or scanner');
     }
   }

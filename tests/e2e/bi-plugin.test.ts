@@ -476,7 +476,7 @@ test('preserves explicit HTTPS source domains, legacy conversions and review set
   }
 });
 
-test('installs BI Knowledge and publishes cited PDF, HTTPS and repository evidence through owner review', { timeout: 300_000 }, async () => {
+test('installs BI Knowledge and publishes cited PDF, HTTPS and repository evidence through owner review', { timeout: 300_000 }, async (context) => {
   assert.ok(existsSync(archive), 'Build the BI plugin before this test');
   const root = dataDirectory();
   const profile = join(root, 'profile');
@@ -598,15 +598,31 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
           await closePreview(browser);
           await showStage(browser, 'ingest');
           await openSettings(browser, 'ingest');
-          for (const source of [fixture, join(fixture, 'schemas')]) {
+          async function importSchemas(source: string, expected: RegExp, locale: Locale = 'zh-TW') {
+            const selector = 'document.querySelector("#bi-builder-schemas")';
+            await browser.ready(`${selector}?.checkVisibility() && !${selector}.disabled`);
             schemaFolder = source;
-            await click(browser, '#bi-builder-schemas');
-            await browser.ready('document.querySelector("#bi-builder-schema-status")?.textContent.includes("已匯入 2 個卡片結構")');
+            const picks = schemaPicks.length;
+            const started = performance.now();
+            assert.equal(await browser.evaluate(`(() => {
+              const button = ${selector};
+              button.click();
+              return button.disabled;
+            })()`), true, 'The schema import must start');
+            await browser.ready(`!${selector}.disabled`);
+            assert.deepEqual(schemaPicks.slice(picks), [{ locale, path: source }]);
+            assert.match(await builderText(browser, 'schema-status'), expected);
+            context.diagnostic(`BI schema import completed in ${Math.round(performance.now() - started)} ms`);
           }
-          schemaFolder = emptySchemas;
-          await click(browser, '#bi-builder-schemas');
-          await browser.ready('document.querySelector("#bi-builder-schema-status")?.textContent.includes("請選擇 BI 匯出根目錄或其 schemas 資料夾")');
-          assert.deepEqual(schemaPicks.slice(0, 3), [fixture, join(fixture, 'schemas'), emptySchemas].map(path => ({ locale: 'zh-TW', path })));
+          await importSchemas(fixture, /已匯入 2 個卡片結構/);
+          await importSchemas(join(fixture, 'schemas'), /已匯入 2 個卡片結構/);
+          await importSchemas(emptySchemas, /請選擇 BI 匯出根目錄或其 schemas 資料夾/);
+          const schemaFile = join(fixture, 'schemas', 'synthetic', 'measurement@1.0.0.json');
+          const originalSchema = readFileSync(schemaFile, 'utf8');
+          const { types, ...structure } = JSON.parse(originalSchema);
+          writeFileSync(schemaFile, JSON.stringify({ ...structure, types: types.slice(0, 1) }));
+          try { await importSchemas(fixture, /已匯入 1 個卡片結構/); }
+          finally { writeFileSync(schemaFile, originalSchema); }
           schemaFolder = fixture;
           await chooseTemplate(browser, 'Calibration assessment');
           assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-field-rules").value'), /reading: Bench reading, str/);
@@ -649,7 +665,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
               assert.equal(await browser.evaluate('document.querySelector("#bi-builder-repository").checkVisibility()'), true);
               await showStage(browser, 'ingest');
               await openSettings(browser, 'ingest');
-              await click(browser, '#bi-builder-schemas');
+              await importSchemas(fixture, /已匯入 2 個卡片結構/);
               await browser.ready('Array.from(document.querySelector("#bi-builder-schema").options).some(option => option.label === "synthetic/measurement/Measurement")');
               await closePreview(browser);
               await browser.evaluate('(() => { const schema = document.querySelector("#bi-builder-schema"); schema.value = ' +
@@ -666,7 +682,11 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
               await sourceFeedback(browser, '已建立「合成校準知識庫」');
             } else {
               for (const key of ['Enter', ' '] as const) {
+                await browser.ready('document.querySelector("#bi-builder-folder")?.checkVisibility() && !document.querySelector("#bi-builder-folder").disabled');
+                const picks = pickedLocales.length;
                 await pressFolder(browser, key);
+                await until(async () => pickedLocales.length > picks || undefined);
+                await browser.ready('!document.querySelector("#bi-builder-folder")?.disabled');
                 await sourceFeedback(browser, 'BI export folder selected.');
                 assert.equal(await builderText(browser, 'folder'), fixture);
               }
@@ -686,10 +706,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
             await showStage(browser, 'ingest');
             await openSettings(browser, 'ingest');
             if (locale === 'en') {
-              schemaFolder = invalid;
-              await click(browser, '#bi-builder-schemas');
-              await browser.ready('document.querySelector("#bi-builder-schema-status")?.textContent.includes("Choose the BI export root or its schemas folder")');
-              assert.deepEqual(schemaPicks.at(-1), { locale: 'en', path: invalid });
+              await importSchemas(invalid, /Choose the BI export root or its schemas folder/, 'en');
               schemaFolder = fixture;
             }
             const fieldRules = await browser.evaluate<string>('document.querySelector("#chat-files #bi-builder-field-rules").value');

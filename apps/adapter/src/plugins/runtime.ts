@@ -79,6 +79,7 @@ function safeWrite(root: string, name: string, bytes: Uint8Array) {
 export class PluginRuntime {
   private readonly grants = new Map<string, Grant>();
   private readonly jobs = new Map<string, Job>();
+  private schemaProjection?: { grant: Grant; inputHash: string; result: unknown };
   private closed = false;
   private readonly registry: PluginRegistry;
   private readonly root: string;
@@ -119,6 +120,7 @@ export class PluginRuntime {
   }
 
   private retire(token: string) {
+    if (this.schemaProjection?.grant === this.grants.get(token)) this.schemaProjection = undefined;
     this.grants.get(token)?.stop.abort('cancelled');
     this.grants.delete(token);
   }
@@ -257,14 +259,23 @@ export class PluginRuntime {
     const run = async <T>([operation, ...args]: string[], bytes: Buffer, parent: AbortSignal, recognize?: DocumentOcr) => {
       this.active(grant);
       parent.throwIfAborted();
-      const source = { id: randomUUID(), sha256: sha256(bytes), bytes, name: operation, confidential: false };
+      const inputHash = sha256(bytes);
+      const projection = operation === 'schema' && args.length === 0;
+      // Export selection, workspace creation, and schema import can project the same bytes.
+      // Reuse one successful result within the active page grant.
+      if (projection && this.schemaProjection?.grant === grant && this.schemaProjection.inputHash === inputHash) {
+        return documentResult<T>(this.schemaProjection.result);
+      }
+      const source = { id: randomUUID(), sha256: inputHash, bytes, name: operation, confidential: false };
       const resultLimit = operation === 'worktree' ? workingRepositoryLimit : operation === 'schema' ? 2 * 1024 * 1024 : undefined;
       const job = this.launch(grant, worker, { operation, args, source: source.id }, new Map([[source.id, source]]), parent, resultLimit, recognize);
       try {
         await job.done;
         parent.throwIfAborted();
         requirePlugin(job.update.state === 'succeeded', job.update.error ?? 'worker-failed');
-        return documentResult<T>(job.update.result);
+        const result = documentResult<T>(job.update.result);
+        if (projection) this.schemaProjection = { grant, inputHash, result: job.update.result };
+        return result;
       } finally { this.jobs.delete(job.update.id); }
     };
     return { ...this.bi, run };

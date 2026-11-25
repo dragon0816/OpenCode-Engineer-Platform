@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { isIPv4, isIPv6 } from 'node:net';
 import { pathToFileURL } from 'node:url';
@@ -90,24 +91,44 @@ if (process.argv[1] && process.argv[2] && import.meta.url === pathToFileURL(proc
   try {
     const mode = process.argv[2];
     const staged = mode === '--staged';
-    if (!staged && mode !== '--tree' && mode !== '--ref') throw new Error('mode');
+    const cached = mode === '--ref-cached';
+    const byRef = cached || mode === '--ref';
+    if (!staged && mode !== '--tree' && !byRef) throw new Error('mode');
     const git = (...args) => execFileSync('git', args, { stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 32 * 1024 * 1024 });
-    const ref = mode === '--ref' && process.argv[3] ? git('rev-parse', '--verify', '--end-of-options', `${process.argv[3]}^{commit}`).toString().trim() : undefined;
-    if (mode === '--ref' && !ref) throw new Error('ref');
-    const paths = (ref ? git('ls-tree', '-r', '--name-only', '-z', ref)
-      : staged ? git('diff', '--cached', '--name-only', '--diff-filter=ACMRT', '-z') : git('ls-files', '-z'))
-      .toString('utf8').split('\0').filter(Boolean);
+    // A receipt applies to real Git objects independently of local replacement refs.
+    const original = (...args) => git('--no-replace-objects', ...args);
+    if (byRef && !process.argv[3]) throw new Error('ref');
+    const ref = byRef ? original('rev-parse', '--verify', '--end-of-options', `${process.argv[3]}^{commit}^{tree}`).toString().trim() : undefined;
+    if (ref && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(ref)) throw new Error('tree');
     const known = ['OEP_LITELLM_BASE_URL', 'OEP_LITELLM_API_KEY', 'OEP_LITELLM_TEST_API_KEY'].map((name) => process.env[name]);
-    const counts = new Map();
-    for (const path of paths) {
-      const bytes = staged || ref ? git('show', `${ref ?? ''}:${path}`) : readFileSync(path);
-      for (const match of new Set([...detect(path, known), ...detect(decodeText(bytes), known)])) {
-        counts.set(match, (counts.get(match) ?? 0) + 1);
-      }
+    let receipt;
+    if (cached) {
+      const { refScanReceipt } = await import('./ref-scan-cache.mjs');
+      const commonDir = git('rev-parse', '--path-format=absolute', '--git-common-dir').toString('utf8').replace(/\r?\n$/, '');
+      const scannerHash = createHash('sha256').update(readFileSync(import.meta.filename)).digest('hex');
+      receipt = refScanReceipt(commonDir, ref, scannerHash, rules.map(([name, rule]) => [name, rule.source, rule.flags]), known);
     }
-    const hits = [...counts.values()].reduce((total, count) => total + count, 0);
-    console.log(JSON.stringify({ mode: mode.slice(2), files: paths.length, hits, rules: Object.fromEntries(counts) }));
-    process.exitCode = hits ? 1 : 0;
+    const summary = (files, hits, counts, cache) => console.log(JSON.stringify({
+      mode: byRef ? 'ref' : mode.slice(2), files, hits, rules: Object.fromEntries(counts), cache,
+    }));
+    if (receipt?.hit()) {
+      summary(0, 0, [], 'hit');
+    } else {
+      const paths = (ref ? original('ls-tree', '-r', '--name-only', '-z', ref)
+        : staged ? git('diff', '--cached', '--name-only', '--diff-filter=ACMRT', '-z') : git('ls-files', '-z'))
+        .toString('utf8').split('\0').filter(Boolean);
+      const counts = new Map();
+      for (const path of paths) {
+        const bytes = ref ? original('show', `${ref}:${path}`) : staged ? git('show', `:${path}`) : readFileSync(path);
+        for (const match of new Set([...detect(path, known), ...detect(decodeText(bytes), known)])) {
+          counts.set(match, (counts.get(match) ?? 0) + 1);
+        }
+      }
+      const hits = [...counts.values()].reduce((total, count) => total + count, 0);
+      if (!hits) receipt?.markClean();
+      summary(paths.length, hits, counts, cached ? 'miss' : undefined);
+      process.exitCode = hits ? 1 : 0;
+    }
   } catch {
     console.error('Secret scan could not read the requested Git content.');
     process.exitCode = 1;
