@@ -691,7 +691,8 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
         await clickLabel(preview, '比較版本與證據');
         await ready(`document.querySelector('#review-card-workspace').textContent.includes('新增 1 · 變更 0 · 移除 0')`);
         await clickLabel(preview, '套用卡片');
-        await ready(`document.querySelector('#review-cards-accepted')?.disabled === true`);
+        await ready(`document.querySelector('${preview} [data-review-approve]')?.disabled === false &&
+          document.querySelector('#review-cards-accepted')?.disabled === true`);
         await clickLabel(preview, '核准');
         await ready(`document.querySelector('${preview}').textContent.includes('已核准')`);
         await clickLabel(preview, '發布');
