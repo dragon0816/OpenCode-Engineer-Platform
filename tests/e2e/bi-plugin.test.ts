@@ -807,7 +807,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
             const exported = await api.post('/api/capabilities/knowledge/export', { vault: review.vault, revision: state.publication });
             assert.equal(exported.status, 200);
             const archive = readPortable(Buffer.from(await exported.arrayBuffer()));
-            assert.equal(archive.manifest.pluginVersion, '1.5.0');
+            assert.equal(archive.manifest.pluginVersion, upgraded.version);
             assert.equal(archive.snapshot.cards.some(card => card.domainAssignment?.id === finalDomain), true);
             assert.ok(archive.snapshot.biDashboard?.length);
             assert.ok(archive.benchmarks.bi.length);
