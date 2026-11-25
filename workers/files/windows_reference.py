@@ -22,6 +22,7 @@ from windows_write import (
 
 MAX_CHUNK = 16 * 1024
 FULL_HASH_LIMIT = 16 * 1024 * 1024
+DOCUMENT_LIMIT = 20 * 1024 * 1024
 DRIVE = re.compile(r"[a-z]:\\", re.I)
 SPECIAL = re.compile(
     r"^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])(?:\.|$)"
@@ -267,7 +268,17 @@ def run(request):
             else:
                 try:
                     with open_stream(opened) as source:
-                        result = extract(source, request)
+                        if action == "document":
+                            source.seek(0)
+                            if not 0 < member["size"] <= DOCUMENT_LIMIT:
+                                return {"error": "reference-range"}
+                            data = source.read(member["size"] + 1)
+                            digest = hashlib.sha256(data).hexdigest()
+                            if len(data) != member["size"] or member.get("sha256", digest) != digest:
+                                return {"error": "reference-changed"}
+                            result = {"base64": base64.b64encode(data).decode("ascii"), "chunkSha256": digest, "next": None}
+                        else:
+                            result = extract(source, request)
                 except Exception:
                     return {"error": "reference-extraction"}
             if metadata(opened, location, is_dir) != {k: v for k, v in member.items() if k != "sha256"}:

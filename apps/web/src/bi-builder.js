@@ -1,4 +1,5 @@
 import { errorText } from './api.js';
+import { openReader } from './document-preview.js';
 import { openKnowledgeExport } from './knowledge-export.js';
 import { biDocumentIssues } from './bi-documents.js';
 import { biAiAssist } from './bi-ai-assist.js';
@@ -1215,7 +1216,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       return;
     }
     const selected = sources.find(({ id }) => id === previewSource) ?? sources[0];
-    const key = JSON.stringify([packDomain, current?.id, selected.id, selected.state, selected.source.domainHint,
+    const key = JSON.stringify([packDomain, current?.id, selected.id, selected.state, selected.source.domainHint, selected.source.originalPDF,
       selected.conversion?.revision, selected.conversion?.stale, selected.conversion?.segments,
       selected.pages?.length, sources.map(({ id, source }) => [id, Boolean(source.domainHint)])]);
     if (sourceRenderKey === key) return;
@@ -1242,6 +1243,17 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     sourcePreview.replaceChildren(element('h4', sourceName(selected)),
       element('p', joinText([message('biBuilder.sourceDomain'), selected.source.domainHint ? domainName(selected.source.domainHint) :
         message('biBuilder.autoDomain')])), pageReport);
+    if (selected.source.originalPDF) sourcePreview.append(button(message('preview.pdfDocument'), 'original-pdf', async (event) => {
+      const panel = openPanel('bi-original-pdf-' + selected.id, sourceName(selected), event.currentTarget);
+      if (panel.body.childElementCount) return;
+      panel.body.append(element('p', message('chat.loading-preview')));
+      try {
+        const [{ renderPDF }, response] = await Promise.all([import('./pdf-preview.js'), api.pdf(selected.id, panel.signal)]);
+        await renderPDF(panel.body, await response.arrayBuffer(), panel.signal);
+      } catch { if (!panel.signal.aborted) setText(panel.body, message('chat.could-not-load-the-preview')); }
+    }));
+    if (selected.source.url) sourcePreview.append(button(message('preview.reader'), 'source-reader',
+      (event) => openReader(openPanel, selected.source.url, event.currentTarget)));
     if (selected.state === 'converted' && !selected.scheduled) {
       sourcePreview.append(button(message('biBuilder.editSourceHint'), 'edit-source-hint', event => editSourceHint(selected, event.currentTarget)));
     }

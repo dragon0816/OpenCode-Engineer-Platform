@@ -1,0 +1,153 @@
+import { message, setAttribute, setText, t } from './i18n.js';
+import { request } from './api.js';
+import { appendMarkdown } from './markdown.js';
+
+const documentElements = new Set(`a abbr address article aside b bdi bdo blockquote br caption cite code col colgroup dd del
+  details dfn div dl dt em figcaption figure footer h1 h2 h3 h4 h5 h6 header hr i img ins kbd li main mark nav ol p picture
+  pre q rp rt ruby s samp section small span strong sub summary sup table tbody td th thead tfoot time tr u ul var wbr`.split(/\s+/));
+const documentAttributes = new Set('class id title lang dir colspan rowspan scope start width height alt open role aria-label'.split(' '));
+const raster = /^data:image\/(?:png|jpeg|gif|webp);base64,[\w+/]+=*$/i;
+
+export const htmlFile = (name) => /\.html?$/i.test(name);
+
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text !== undefined) setText(node, text);
+  if (className) node.className = className;
+  return node;
+}
+
+export function externalURL(value) {
+  try {
+    const url = new URL(value);
+    if (url.href.length <= 2048 && ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password) return url.href;
+  } catch { /* Relative paths and other schemes stay inactive. */ }
+}
+
+function confirmLink(url, label, body, signal) {
+  const button = element('button', label);
+  button.type = 'button';
+  button.className = 'preview-browser';
+  const status = element('span');
+  status.setAttribute('role', 'status');
+  button.addEventListener('click', async () => {
+    if (!confirm(t('preview.confirmExternal', { url }))) return;
+    try { await request('/api/preview/open', { data: { url }, signal }); }
+    catch { if (!signal?.aborted) setText(status, message('preview.openFailed')); }
+  });
+  body.append(button, status);
+  return button;
+}
+
+export function standaloneHTML(path) {
+  const link = element('a', message('chat.open-in-browser'));
+  link.href = '/document-preview.html#' + path;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  return link;
+}
+
+export async function renderHTML(body, response, title, signal) {
+  if (Number(response.headers.get('Content-Length')) > 2 * 1024 * 1024) throw new Error('HTML preview size');
+  const source = await response.text();
+  signal.throwIfAborted();
+  if (source.length > 2 * 1024 * 1024) throw new Error('HTML preview size');
+  const nonce = document.querySelector('meta[name="oep-preview-style"]')?.content;
+  if (!nonce) throw new Error('HTML preview CSP');
+  const template = document.createElement('template');
+  template.innerHTML = source;
+  const links = new Map();
+  const styles = [`body{margin:1.25rem;font:16px/1.55 system-ui,sans-serif;color:#1b2630;background:white;overflow-wrap:anywhere}
+    img{max-width:100%;height:auto}table{max-width:100%;border-collapse:collapse}th,td{padding:.3em .55em;border:1px solid #cbd5e1}
+    pre{white-space:pre-wrap}`];
+  let rule = 0;
+  for (const node of template.content.querySelectorAll('*')) {
+    if (!template.content.contains(node)) continue;
+    const tag = node.localName;
+    if (node.namespaceURI !== 'http://www.w3.org/1999/xhtml' || !documentElements.has(tag)) {
+      if (tag === 'style' && node.namespaceURI === 'http://www.w3.org/1999/xhtml') styles.push(node.textContent);
+      node.remove();
+      continue;
+    }
+    const url = tag === 'a' && externalURL(node.getAttribute('href'));
+    if (url && links.size < 50 && !links.has(url)) links.set(url, node.textContent.trim().slice(0, 160) || url);
+    const inline = node.style.cssText;
+    const image = tag === 'img' && node.getAttribute('src');
+    for (const attr of [...node.attributes]) if (!documentAttributes.has(attr.name)) node.removeAttributeNode(attr);
+    if (image && raster.test(image)) node.setAttribute('src', image);
+    if (inline) {
+      node.setAttribute('data-preview-style', ++rule);
+      styles.push(`[data-preview-style="${rule}"]{${inline}}`);
+    }
+  }
+  const frame = element('iframe', undefined, 'html-preview');
+  frame.title = title;
+  frame.setAttribute('sandbox', '');
+  frame.referrerPolicy = 'no-referrer';
+  frame.addEventListener('load', () => { frame.dataset.loaded = 'true'; }, { once: true });
+  const policy = `default-src 'none'; script-src 'none'; style-src 'nonce-${nonce}'; img-src data:; base-uri 'none'; form-action 'none'`;
+  // A fresh document starts with our policy. The source never supplies its head, active elements or navigation attributes.
+  frame.srcdoc = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}">` +
+    `<style nonce="${nonce}">${styles.join('\n').replaceAll('<', '\\3c ')}</style><body>${template.innerHTML}</body>`;
+  body.replaceChildren(frame);
+  if (links.size) {
+    const details = element('details', undefined, 'preview-links');
+    details.append(element('summary', message('preview.links')));
+    const list = element('ul');
+    for (const [url, label] of links) {
+      const row = element('li');
+      const button = confirmLink(url, label, row, signal);
+      button.dataset.uiContent = '';
+      list.append(row);
+    }
+    details.append(list);
+    body.append(details);
+  }
+}
+
+export function bindReaderLinks(body, openPanel) {
+  for (const link of body.querySelectorAll('a')) {
+    const url = externalURL(link.href);
+    if (!url) continue;
+    const button = element('button', undefined, 'reader-link');
+    button.type = 'button';
+    button.dataset.readerUrl = url;
+    button.append(...link.childNodes);
+    button.addEventListener('click', () => openReader(openPanel, url, button));
+    link.replaceWith(button);
+  }
+}
+
+export function openReader(openPanel, value, opener) {
+  const url = externalURL(value);
+  if (!url) return;
+  const { body, signal, setTitle } = openPanel(JSON.stringify(['web-reader', url]), message('preview.reader'), opener);
+  if (body.childElementCount) return;
+  const actions = element('div', undefined, 'file-actions');
+  confirmLink(url, message('chat.open-in-browser'), actions, signal);
+  body.append(actions);
+  const status = element('p', message('chat.loading-preview'));
+  status.setAttribute('role', 'status');
+  body.append(status);
+  void request('/api/preview/reader', { data: { url }, signal }).then(({ source, title, markdown }) => {
+    if (signal.aborted || !markdown) return;
+    if (title) setTitle(title);
+    const article = element('article', undefined, 'external-reader');
+    const origin = new URL(source);
+    const address = element('p', message('preview.source', { url: origin.host + origin.pathname }));
+    address.dataset.uiContent = '';
+    const text = element('div');
+    text.dataset.uiContent = '';
+    appendMarkdown(text, markdown);
+    if (text.firstElementChild?.matches('h2') && text.firstElementChild.textContent === title) text.firstElementChild.remove();
+    for (const link of text.querySelectorAll('a')) {
+      const value = externalURL(link.href);
+      const controls = element('span');
+      if (value) confirmLink(value, link.textContent, controls, signal);
+      else controls.textContent = link.textContent;
+      link.replaceWith(controls);
+    }
+    article.append(address, text);
+    body.insertBefore(article, actions);
+  }).catch(() => {}).finally(() => status.remove());
+}

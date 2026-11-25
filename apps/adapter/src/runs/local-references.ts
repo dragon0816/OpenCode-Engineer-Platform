@@ -5,7 +5,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } 
 import { atRepo, repo } from '../../../launcher/src/paths.ts';
 import { HttpError } from '../http/errors.ts';
 import type { WebMessageCode } from '../http/messages.ts';
-import { uploadType, uuid } from './attachments.ts';
+import { maxUpload, uploadType, uuid } from './attachments.ts';
 import type { Classification } from './delegation-ledger.ts';
 import type { LocalReference, ReferenceIdentity, ReferenceLedger } from './reference-ledger.ts';
 import { pickLocalReference } from './reference-picker.ts';
@@ -76,7 +76,7 @@ function absolutePath(value: string) {
   return value.replaceAll('/', '\\').replace(/\\$/, '');
 }
 
-type ReferenceResult = { text?: string; chunkSha256?: string; entries?: { name: string; kind: string }[]; next: number | string | null };
+type ReferenceResult = { text?: string; base64?: string; chunkSha256?: string; entries?: { name: string; kind: string }[]; next: number | string | null };
 type Inspection = { identity: ReferenceIdentity; directory: boolean };
 type WorkerReply = { error: WebMessageCode } | Inspection | { result: ReferenceResult | { error: WebMessageCode }; member: ReferenceIdentity };
 type ExternalSelection = { files: { path: string; data: string; identity: ReferenceIdentity }[] } |
@@ -100,12 +100,12 @@ export class LocalReferences {
     this.picker = picker;
   }
 
-  private worker(path: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<WorkerReply> {
+  private worker(path: string, input: Record<string, unknown>, signal?: AbortSignal, maxBuffer = 160 * 1024): Promise<WorkerReply> {
     if (process.platform !== 'win32') throw failure('reference-unavailable');
     return new Promise((resolve, reject) => {
       const worker = execFile(process.env.OEP_PYTHON || 'python',
         ['-I', '-B', atRepo('workers/files/windows_reference.py')], {
-          windowsHide: true, timeout: 12_000, maxBuffer: 160 * 1024, signal,
+          windowsHide: true, timeout: 12_000, maxBuffer, signal,
           env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, PATH: process.env.PATH },
         }, (error, output) => {
           if (!error) {
@@ -252,6 +252,24 @@ export class LocalReferences {
       throw failure('reference-changed', 409);
     }
     return { reference: file.id, name: args.path ?? file.name, identityHash: hash, ...result.result };
+  }
+
+  async readDocument(session: string, file: LocalReference, signal: AbortSignal) {
+    if (file.directory || !/\.(?:pdf|html?)$/i.test(file.name)) throw failure('reference-format');
+    if (!file.identity.size || file.identity.size > maxUpload) throw failure('reference-range');
+    const reply = await this.worker(file.path, { action: 'document', expected: file.identity, directory: false }, signal,
+      Math.ceil(file.identity.size / 3) * 4 + 4096);
+    if ('error' in reply) throw workerFailure(reply.error);
+    if (!('result' in reply)) throw failure('reference-unavailable');
+    const { result } = reply;
+    if ('error' in result) throw workerFailure(result.error);
+    signal.throwIfAborted();
+    if (!result.base64 || !result.chunkSha256) throw failure('reference-unavailable');
+    const bytes = Buffer.from(result.base64, 'base64');
+    if (bytes.length !== file.identity.size || !this.ledger.recordAccess(session, file, 'read', undefined, result.chunkSha256)) {
+      throw failure('reference-changed', 409);
+    }
+    return bytes;
   }
 }
 

@@ -40,6 +40,8 @@ import { HttpError, WebMessageError } from './http/errors.ts';
 import { codeForFallback, describeRepositoryIssue, webMessage } from './http/messages.ts';
 import { WebEvents } from './http/events.ts';
 import { download, reportClientUpload, sendDownload, upload, uploadFailure } from './http/files.ts';
+import { browserURL, readExternalPreview, sendDocumentPreview } from './http/document-preview.ts';
+import { pdfAssetType, pdfPackage } from './http/pdf-assets.ts';
 import { convertWorkbook, isAttachmentImage, uploadType, uuid } from './runs/attachments.ts';
 import { previewFeatures, projects, WebStore } from './runs/web-store.ts';
 import { gatewaySetup } from './http/gateway-setup.ts';
@@ -78,6 +80,10 @@ const assets = new Map([
   ['/commands.js', ['src/commands.js', 'text/javascript; charset=utf-8']],
   ['/message-operations.js', ['src/message-operations.js', 'text/javascript; charset=utf-8']],
   ['/app.js', ['src/app.js', 'text/javascript; charset=utf-8']],
+  ['/document-preview.html', ['document-preview.html', 'text/html; charset=utf-8']],
+  ['/document-preview.js', ['src/document-preview.js', 'text/javascript; charset=utf-8']],
+  ['/document-preview-page.js', ['src/document-preview-page.js', 'text/javascript; charset=utf-8']],
+  ['/pdf-preview.js', ['src/pdf-preview.js', 'text/javascript; charset=utf-8']],
   ['/local-paths.js', ['src/local-paths.js', 'text/javascript; charset=utf-8']],
   ['/plugins.js', ['src/plugins.js', 'text/javascript; charset=utf-8']],
   ['/capabilities.js', ['src/capabilities.js', 'text/javascript; charset=utf-8']],
@@ -149,15 +155,16 @@ function parseTurn(input: Record<string, unknown>): Turn {
     ...(typeof externalConfirmation === 'string' && { externalConfirmation }), ...(Array.isArray(projectFiles) && projectFiles.length && { projectFiles }) };
 }
 
-function secureHeaders(response: ServerResponse) {
+function secureHeaders(response: ServerResponse, styleNonce?: string) {
   response.setHeader('Cache-Control', 'no-store');
   response.setHeader('Referrer-Policy', 'no-referrer');
   response.setHeader('X-Content-Type-Options', 'nosniff');
   response.setHeader('X-Frame-Options', 'DENY');
   response.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   response.setHeader('Content-Security-Policy', [
-    "default-src 'none'", "script-src 'self'", "style-src 'self'", "connect-src 'self'",
-    "img-src 'self' blob:", "frame-src 'self' about:", "object-src 'none'", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'none'",
+    "default-src 'none'", "script-src 'self'", "style-src 'self'" + (styleNonce ? ` 'nonce-${styleNonce}'` : ''), "connect-src 'self'",
+    "img-src 'self' blob:" + (styleNonce ? ' data:' : ''), "worker-src 'self'", "frame-src 'self' about:",
+    "object-src 'none'", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'none'",
   ].join('; '));
 }
 
@@ -165,7 +172,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   requestRestart?: () => void, channelEnvironment?: TelegramEnvironment, externalOptions?: ExternalWorkerOptions,
   mcpCredentials?: CredentialEnvironment, referencePicker?: ReferencePicker,
   pluginOptions?: { dataRoot?: string; version?: string; fetchBiPage?: ConstructorParameters<typeof DocumentExtraction>[3];
-    biScheduleClock?: () => number; colleaguePreview?: boolean; gatewayCredentials?: CredentialEnvironment; gatewayCurrent?: { url?: string; key?: string }; fetchGateway?: typeof fetch }) {
+    biScheduleClock?: () => number; colleaguePreview?: boolean; gatewayCredentials?: CredentialEnvironment; gatewayCurrent?: { url?: string; key?: string };
+    fetchGateway?: typeof fetch; openPreviewBrowser?: typeof openBrowser }) {
   const root = canonicalWorkspaceDirectory(dataRoot);
   const pluginRoot = pluginOptions?.dataRoot ? canonicalWorkspaceDirectory(pluginOptions.dataRoot) : root;
   for (const project of projects) {
@@ -321,9 +329,23 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     if (!path.startsWith('/') || path.startsWith('//') || /[?#\\%]/.test(path)) throw new HttpError(400, 'invalid-request-path');
     const method = request.method;
     if (method !== 'GET' && method !== 'POST') throw new HttpError(405, 'method-not-allowed');
+    const pdfAsset = path.startsWith('/pdfjs/') && path.slice('/pdfjs/'.length);
+    const pdfAssetMime = pdfAsset && pdfAssetType(pdfAsset);
+    if (method === 'GET' && pdfAsset && pdfAssetMime) {
+      if (pdfAsset === 'build/pdf.worker.mjs') response.setHeader('Content-Security-Policy',
+        "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; frame-ancestors 'none'");
+      response.writeHead(200, { 'Content-Type': pdfAssetMime }).end(readFileSync(atRepo(pdfPackage, pdfAsset)));
+      return;
+    }
     const asset = assets.get(path);
     if (asset && method === 'GET') {
-      response.writeHead(200, { 'Content-Type': asset[1] }).end(readFileSync(atRepo('apps/web', asset[0])));
+      let content: Buffer | string = readFileSync(atRepo('apps/web', asset[0]));
+      if (asset[1].startsWith('text/html')) {
+        const styleNonce = randomBytes(18).toString('base64');
+        secureHeaders(response, styleNonce);
+        content = content.toString('utf8').replace('<head>', `<head><meta name="oep-preview-style" content="${styleNonce}">`);
+      }
+      response.writeHead(200, { 'Content-Type': asset[1] }).end(content);
       return;
     }
     if (path === '/api/pair' && method === 'POST') {
@@ -339,6 +361,21 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const { csrf } = auth.authorize(request,
       path === '/api/settings/model/gateway' || path === '/api/settings/channels' || path === '/api/settings/delegation-budgets' ||
       agentControl || Boolean(telegramHistory || projectChanges));
+    if (method === 'POST' && (path === '/api/preview/reader' || path === '/api/preview/open')) {
+      const input = await body(request, 8192);
+      const url = browserURL(input.url);
+      if (!url || Object.keys(input).length !== 1) throw new HttpError(400, 'invalid-json');
+      if (path === '/api/preview/open') {
+        await (pluginOptions?.openPreviewBrowser ?? openBrowser)(url.href);
+        send(response, 200, {});
+      } else {
+        const stop = new AbortController();
+        response.once('close', () => stop.abort());
+        const extract = await readExternalPreview(url, new Set(telegram.approvedBiOrigins()), stop.signal, pluginOptions?.fetchBiPage);
+        if (!response.destroyed) send(response, 200, extract);
+      }
+      return;
+    }
     if (path === '/api/plugins' || path.startsWith('/api/plugins/')) {
       const limit = path === '/api/plugins/oep.bi-knowledge/runtime' ? 1024 * 1024 : 256 * 1024;
       await servePlugins(plugins, pluginRuntime, path, request, response, csrf, () => body(request, limit));
@@ -553,9 +590,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         try { file = delegations.exportFile(id, fileId); }
         catch { throw new HttpError(409, 'delegation-export-changed'); }
         if (!file) throw new HttpError(404, 'delegation-not-found');
-        if (preview) response.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8',
-          'X-OEP-SHA256': file.sha256 }).end(file.data);
-        else sendDownload(response, file, file.mime);
+        if (preview) {
+          response.setHeader('X-OEP-SHA256', file.sha256);
+          sendDocumentPreview(response, file.data, file.mime === 'application/pdf');
+        } else sendDownload(response, file, file.mime === 'application/pdf' ? 'application/octet-stream' : file.mime);
       } else if (method === 'POST' && action === 'cancel') {
         const detail = await delegations.cancel(id);
         if (!detail) throw new HttpError(404, 'delegation-not-found');
@@ -1305,7 +1343,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const [, key, group, id, resource, item, extra, trailing] = path.split('/');
     const session = key === 'api' && group === 'sessions' && uuid.test(id ?? '') ? sessions.get(id) : undefined;
     if (!session || !sessionOwner(session, agentID, workspaceID) || trailing !== undefined ||
-        (extra !== undefined && extra !== 'preview' && (resource !== 'external-files' || !/^\d{1,3}$/.test(extra)))) {
+        (extra !== undefined && extra !== 'preview' && !(resource === 'references' && extra === 'document') &&
+          (resource !== 'external-files' || !/^\d{1,3}$/.test(extra)))) {
       throw new HttpError(404, 'session-route-not-found');
     }
     const execution = store.executionProfile(agentID, workspaceID);
@@ -1319,6 +1358,13 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       if (item && uuid.test(item)) {
         const file = references.get(id, item);
         if (!file) throw new HttpError(404, 'reference-not-found');
+        if (method === 'GET' && extra === 'document') {
+          const stop = new AbortController();
+          response.once('close', () => stop.abort());
+          const data = await references.readDocument(id, file, stop.signal);
+          if (!response.destroyed) sendDocumentPreview(response, data, file.mime === 'application/pdf');
+          return;
+        }
         if (method === 'GET' && extra === 'preview') {
           const signal = new AbortController();
           response.once('close', () => signal.abort());
@@ -1402,15 +1448,15 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       try { output = chat.externalFile(session, item, Number(extra)); }
       catch { throw new HttpError(409, 'external-changed'); }
       if (!output) throw new HttpError(404, 'file-not-found');
-      sendDownload(response, output, 'text/plain; charset=utf-8');
+      sendDownload(response, output, /\.pdf$/i.test(output.name) ? 'application/octet-stream' : 'text/plain; charset=utf-8');
       return;
     }
     if (resource === 'attachments' && item && uuid.test(item)) {
       if (method === 'GET') {
         const output = chat.attachments.read(id, chat.workspace(session), item, extra === 'preview');
         if (extra === 'preview') {
-          const mime = isAttachmentImage(output.mime) ? output.mime : 'text/plain; charset=utf-8';
-          response.writeHead(200, { 'Content-Type': mime }).end(output.data);
+          if (isAttachmentImage(output.mime)) response.writeHead(200, { 'Content-Type': output.mime }).end(output.data);
+          else sendDocumentPreview(response, output.data, output.mime === 'application/pdf');
         } else sendDownload(response, output);
         return;
       }

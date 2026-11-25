@@ -28,7 +28,7 @@ export function errorText(error, fallback = message('api.could-not-complete-the-
   return typeof text === 'string' && /\p{Script=Han}/u.test(text) ? () => getLocale() === 'zh-TW' ? text : resolveText(fallback) : fallback;
 }
 
-export async function request(path, { data, file, bytes, sha256, signal, pluginToken, pluginFile, download } = {}) {
+export async function request(path, { data, file, bytes, sha256, signal, pluginToken, pluginFile, download, raw } = {}) {
   const headers = {};
   let body;
   if (data !== undefined) {
@@ -51,6 +51,7 @@ export async function request(path, { data, file, bytes, sha256, signal, pluginT
   let result;
   try {
     response = await fetch(path, { method: body === undefined ? 'GET' : 'POST', headers, body, signal });
+    if (raw && response.ok) return response;
     if (download && response.ok) {
       const name = /filename\*=UTF-8''(.+)$/.exec(response.headers.get('Content-Disposition') ?? '')?.[1];
       return { name: name ? decodeURIComponent(name) : 'knowledge.oepkb', blob: await response.blob() };
@@ -105,6 +106,10 @@ export async function connect() {
     try { await request('/api/pair', { data: { ticket } }); }
     catch (error) { if (!(error instanceof RequestError) || error.status !== 403) throw error; }
   }
+  return loadBootstrap();
+}
+
+export async function loadBootstrap() {
   const bootstrap = await request('/api/bootstrap');
   csrf = bootstrap.csrf;
   return bootstrap;
