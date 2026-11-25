@@ -87,7 +87,9 @@ export function assertLanguage(text: string, locale: Locale, scope: string) {
   const capability = /(?:#capability-(?:skills|workflows)|#share-kind)$/.test(scope) ? mcp.replace(/\b(?:Skill|Workflow)\b/g, '') : mcp;
   // The requested Traditional Chinese model settings heading retains the product term Gateway.
   const model = / h3#model-gateway-title$/.test(scope) ? capability.replace(/\bGateway\b/g, '') :
-    / p#gateway-search-status$/.test(scope) ? capability.replace(/\b(?:Gateway|LiteLLM|search tool)\b/g, '') : capability;
+    / p#gateway-search-status$/.test(scope) ? capability.replace(/\b(?:Gateway|LiteLLM|search tool)\b/g, '') :
+    /#settings-model\s+(?:p#browser-search-(?:status|privacy)|select#browser-search-engine|option)$/.test(scope) ?
+      capability.replace(/\b(?:Microsoft Edge|Bing|DuckDuckGo|Google)\b/g, '') : capability;
   const word = model.match(/\b[A-Za-z]{2,}\b/);
   assert.ok(!word, scope + ' contains English UI text: ' + word?.[0]);
 }

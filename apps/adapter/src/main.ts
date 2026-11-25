@@ -19,6 +19,7 @@ import { call } from './opencode/client.ts';
 import { knowledgeMcpName, knowledgeToolName } from './opencode/knowledge-mcp.ts';
 import { brokerMcpName } from './opencode/permissions.ts';
 import { searchToolName } from './opencode/web-tools.ts';
+import { searchEngine } from './opencode/search-engines.ts';
 import { McpOAuth } from './opencode/mcp-oauth.ts';
 import { probeOAuthMcp, remoteMcpProbeError } from './opencode/remote-mcp-broker.ts';
 import { parseTurnLimits, turnLimitFields } from './opencode/turn-limits.ts';
@@ -333,7 +334,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const projectChanges = /^\/api\/agents\/([a-z\d_-]{1,80})\/project-changes(?:\/([a-f\d-]+))?$/.exec(path);
     const telegramHistory = /^\/api\/agents\/([a-z\d_-]{1,80})\/telegram-history(?:\/([\da-f-]+))?$/.exec(path);
     const { csrf } = auth.authorize(request,
-      path === '/api/settings/model/gateway' || path === '/api/settings/model/gateway/search' || path === '/api/settings/web-audit' ||
+      path === '/api/settings/model/gateway' || path === '/api/settings/model/gateway/search' ||
+      path === '/api/settings/model/search' || path === '/api/settings/web-audit' ||
       path === '/api/settings/channels' || path === '/api/settings/delegation-budgets' ||
       agentControl || Boolean(telegramHistory || projectChanges));
     if (path === '/api/plugins' || path.startsWith('/api/plugins/')) {
@@ -653,6 +655,14 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       }
       const selected = store.gatewaySearchDefault();
       return send(response, 200, { tools: tools ?? [], selected: selected ?? null, available: tools !== undefined });
+    }
+    if (path === '/api/settings/model/search') {
+      if (method === 'POST') {
+        const { engine, ...extra } = await body(request, 4096);
+        if (Object.keys(extra).length || !searchEngine(engine)) throw new HttpError(400, 'browser-search-engine');
+        store.saveBrowserSearchEngine(engine);
+      }
+      return send(response, 200, { engine: store.browserSearchEngine(), available: runtime.browserSearch?.available() ?? false });
     }
     if (path === '/api/settings/web-audit' && method === 'POST') {
       const { before = null, ...extra } = await body(request, 4096);

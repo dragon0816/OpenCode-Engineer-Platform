@@ -33,14 +33,14 @@ export const webTools = [{
   properties: { url: { type: 'string', maxLength: 2048 } }, required: ['url'],
 }, {
   name: webSearchTool, validate: searchArgs,
-  description: 'Search the public web through the configured Gateway. Use short, public search terms. Results contain source URLs and dates when available.',
+  description: 'Search the public web. Use short, public search terms. Results contain source URLs and dates when available.',
   properties: { query: { type: 'string', maxLength: queryLimit },
     max_results: { type: 'integer', minimum: 1, maximum: resultLimit },
     domains: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'string', maxLength: 254 } },
     recency: { type: 'string', enum: Object.keys(days) } }, required: ['query'],
 }];
 
-export function searchResults(rows: unknown[], args: SearchArgs, redact: (value: string) => string, now = Date.now()) {
+export function searchResults(rows: unknown[], args: SearchArgs, redact: (value: string) => string, now = Date.now(), allowUndated = false) {
   const domains = args.domains?.map(domain => domain.toLowerCase().replace(/\.$/, ''));
   const cutoff = args.recency && now - days[args.recency] * 86_400_000;
   const seen = new Set<string>();
@@ -53,7 +53,7 @@ export function searchResults(rows: unknown[], args: SearchArgs, redact: (value:
     if (!url || !host || seen.has(url.href) || domains && !domains.some(domain => host === domain || host.endsWith('.' + domain))) continue;
     const date = typeof row.date === 'string' && Number.isFinite(Date.parse(row.date)) ? row.date.slice(0, 48) : null;
     // Providers differ in recency support. Apply the requested window to published dates here too.
-    if (cutoff && (!date || Date.parse(date) < cutoff)) continue;
+    if (cutoff && (date ? Date.parse(date) < cutoff : !allowUndated)) continue;
     seen.add(url.href);
     const clean = (value: unknown, limit: number) => typeof value === 'string' ? redact(value).slice(0, limit).toWellFormed() : '';
     results.push({ title: clean(row.title, 300) || host, url: url.href, snippet: clean(row.snippet, 1200), date });

@@ -614,6 +614,12 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 
 ## 2026-11-26 助理網路查詢
 
-- 主助理預設開啟「讀取網頁」與「網路搜尋」，其他助理預設關閉。Web 和 Telegram 沿用拒絕一切的 OpenCode 權限、OEP relay 與一次性工具票券。網頁讀取由 OEP broker 發出。搜尋沿用既有 Gateway 連線與金鑰，透過 LiteLLM `GET /v1/search/tools` 取得清單，再以選定的 `search_tool_name` 呼叫 `POST /v1/search`。未選擇、未發現或無法連線時，模型工具清單會省略網路搜尋。變更 Gateway 連線會清除搜尋工具的預設選擇。 [LiteLLM Search API](https://docs.litellm.ai/docs/search)
+- 主助理預設開啟「讀取網頁」與「網路搜尋」，其他助理預設關閉。Web 和 Telegram 沿用拒絕一切的 OpenCode 權限、OEP relay 與一次性工具票券。網頁讀取由 OEP broker 發出。搜尋優先使用既有 Gateway 連線與金鑰，透過 LiteLLM `GET /v1/search/tools` 確認選定工具，再以 `search_tool_name` 呼叫 `POST /v1/search`。沒有可用的已選工具時，使用本機瀏覽器搜尋。兩者都不可用時，模型工具清單省略網路搜尋。變更 Gateway 連線會清除 Gateway 搜尋工具的預設選擇。 [LiteLLM Search API](https://docs.litellm.ai/docs/search)
 - 網頁讀取限公開 HTTP(S)。每一跳解析並檢查 DNS，再以核對過的位址連線。請求不帶 Cookie 或驗證資訊。上限為 4 次重導、2 MiB、15 秒，以及 12,000 字元的摘錄。HTML 沿用 BI 文章擷取。PDF 使用文字層，最多檢查 30 頁。
-- 會話沿用工作區、附件、參照、知識庫及衍生資料分級。含機密資料的會話封鎖搜尋與讀取，並保留機密標記，避免移除附件後仍把歷史會話中的內容送出。工具呼叫前再檢查分級。原始工具摘錄保留於當次回合記憶體。模型回覆中的摘要與引文屬於對話內容。「設定 → 模型 → Gateway」的查詢紀錄儲存助理、時間、查詢字詞或網址。Web 資料庫升至 schema 23。
+- 會話沿用工作區、附件、參照、知識庫及衍生資料分級。含機密資料的會話封鎖搜尋與讀取，並保留機密標記，避免移除附件後仍把歷史會話中的內容送出。工具呼叫前再檢查分級。原始工具摘錄保留於當次回合記憶體。模型回覆中的摘要與引文屬於對話內容。「設定 → 模型 → 搜尋」的查詢紀錄儲存助理、時間、查詢字詞或網址。Web 資料庫升至 schema 23。
+
+## 2026-11-26 本機瀏覽器搜尋
+
+- 「設定 → 模型 → 搜尋」預設使用 Bing，可改為 DuckDuckGo 或 Google，並顯示本機搜尋字詞會送至選定的搜尋引擎。啟用搜尋的助理在同一回合使用一種服務。選定的 Gateway 工具送出失敗後，該查詢不會轉送給另一個服務。
+- 沿用 AEP 透過 CDP 操作 Edge 的方式，使用每次查詢獨立的無頭 Edge 設定檔。AEP 可使用 `*` 允許任意來源。OEP 只允許選定引擎的固定 HTTPS 結果頁，封鎖轉址、子資源、頁面腳本和登入挑戰，且不載入搜尋結果的連結。引擎的 DNS 答案須全部為公開位址。直接連線使用已核對的位址，Windows 系統代理仍依原有設定處理固定的 TLS 來源。既有任意網址讀取維持逐跳驗證及 DNS 固定，未加入 JavaScript 網頁讀取模式。 [AEP 瀏覽器整合](https://github.com/dragon0816/agentic-engineering-platform/blob/861d0c0ca0813073f3944d4aff88818980beff2a/src/integrations/browser.py) · [AEP 來源規則](https://github.com/dragon0816/agentic-engineering-platform/blob/861d0c0ca0813073f3944d4aff88818980beff2a/src/integrations/web_script.py#L680) · [Chromium 系統代理](https://chromium.googlesource.com/chromium/src/+/refs/tags/127.0.6515.1/net/docs/proxy.md)
+- Web 和 Telegram 共同限速，每五秒最多一次，且同時只執行一次。查詢有 15 秒和 2 MiB HTML 上限，只摘取自然搜尋結果。日期取自搜尋結果提供的時間標記，缺日期時交由助理讀取來源確認。沿用逐助理授權、機密分級及查詢紀錄，暫存瀏覽器設定檔隨查詢清理。

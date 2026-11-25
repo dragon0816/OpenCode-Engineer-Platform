@@ -13,6 +13,7 @@ import type { GatewayModelCatalog } from '../opencode/gateway.ts';
 import { parseTurnLimits, turnLimitDefaults } from '../opencode/turn-limits.ts';
 import type { TurnLimits } from '../opencode/turn-limits.ts';
 import type { SessionOrigin } from '../opencode/permissions.ts';
+import { defaultSearchEngine, searchEngine, type SearchEngine } from '../opencode/search-engines.ts';
 import { assistantSettingsVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, cursorAgentVersion, Ledger, modelNotesVersion, projectFoldersVersion, shareInstallationsVersion, telegramChatLedgerVersion, webLedgerVersion, webToolsVersion, workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
 import { migrateWorkItems, verifyWorkItems, WorkItems } from './work-items.ts';
 import { migrateDelegations, verifyDelegations } from './delegation-schema.ts';
@@ -401,6 +402,16 @@ export class WebStore extends Ledger {
 
   gatewaySearchDefault() {
     return this.db.prepare('SELECT tool FROM gateway_search_settings WHERE id=1').get()?.tool as string | undefined;
+  }
+
+  browserSearchEngine() {
+    const row = this.db.prepare("SELECT section FROM web_settings_audit WHERE section LIKE 'browser-search:%' ORDER BY id DESC LIMIT 1").get();
+    const engine = String(row?.section ?? '').slice('browser-search:'.length);
+    return searchEngine(engine) ? engine : defaultSearchEngine;
+  }
+
+  saveBrowserSearchEngine(engine: SearchEngine) {
+    if (engine !== this.browserSearchEngine()) this.auditSettings('browser-search:' + engine);
   }
 
   webSessionConfidential(id: string) {

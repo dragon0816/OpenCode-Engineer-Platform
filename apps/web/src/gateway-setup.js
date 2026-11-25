@@ -310,6 +310,39 @@ export function bindGatewaySearch() {
   return () => void load();
 }
 
+export function bindBrowserSearch() {
+  const find = id => document.getElementById(id);
+  const select = find('browser-search-engine');
+  const save = find('browser-search-save');
+  const status = find('browser-search-status');
+  const privacy = find('browser-search-privacy');
+  let saved;
+  let busy = false;
+
+  function controls() {
+    select.disabled = busy || saved === undefined;
+    save.disabled = select.disabled || select.value === saved;
+  }
+  async function load(data) {
+    if (busy) return;
+    busy = true;
+    controls();
+    try {
+      const { engine, available } = await request('/api/settings/model/search', { data });
+      saved = select.value = engine;
+      setText(privacy, message('web.browser-privacy', { engine: select.selectedOptions[0].textContent }));
+      setText(status, !available ? message('web.browser-unavailable') : data ? message('web.browser-saved') : '');
+    } catch (error) { setText(status, errorText(error)); }
+    finally { busy = false; controls(); }
+  }
+  select.addEventListener('change', controls);
+  find('browser-search-settings').addEventListener('submit', event => {
+    event.preventDefault();
+    if (!save.disabled) void load({ engine: select.value });
+  });
+  return () => void load();
+}
+
 export function bindWebLookupAudit() {
   const find = id => document.getElementById(id);
   const view = find('web-lookup-audit');

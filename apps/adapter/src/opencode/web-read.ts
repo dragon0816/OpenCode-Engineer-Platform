@@ -53,7 +53,7 @@ export class WebReadError extends Error {}
 type Lookup = (host: string, signal: AbortSignal) => Promise<string[]>;
 type Request = (url: URL, address: string, signal: AbortSignal) => Promise<import('node:http').IncomingMessage>;
 
-async function resolvePublic(host: string, signal: AbortSignal) {
+export async function resolvePublic(host: string, signal: AbortSignal) {
   const resolver = new Resolver();
   const cancel = () => resolver.cancel();
   signal.addEventListener('abort', cancel, { once: true });

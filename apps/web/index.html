@@ -235,6 +235,23 @@
                 </div>
                 <p id="gateway-search-status" role="status"></p>
               </form>
+            </section>
+            <section class="model-gateway" aria-labelledby="model-search-title">
+              <h3 id="model-search-title" data-i18n="web.search-settings"></h3>
+              <form id="browser-search-settings">
+                <label for="browser-search-engine" data-i18n="web.browser-search"></label>
+                <div class="settings-actions">
+                  <select id="browser-search-engine" aria-describedby="browser-search-privacy" disabled>
+                    <option value="bing">Bing</option>
+                    <option value="duckduckgo">DuckDuckGo</option>
+                    <option value="google">Google</option>
+                  </select>
+                  <button id="browser-search-save" type="submit" data-i18n="ui.save" disabled></button>
+                </div>
+                <p class="settings-help" data-i18n="web.browser-preference"></p>
+                <p class="settings-help" id="browser-search-privacy"></p>
+                <p id="browser-search-status" role="status"></p>
+              </form>
               <details id="web-lookup-audit">
                 <summary data-i18n="web.audit"></summary>
                 <div class="settings-actions">

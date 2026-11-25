@@ -22,6 +22,7 @@ import { startCustomMcpBridge } from './custom-mcp-bridge.ts';
 
 import type { CustomMcp } from '../../adapter/src/runs/custom-mcp.ts';
 import { webReader } from '../../adapter/src/opencode/web-read.ts';
+import { browserSearch } from './browser-search.ts';
 
 export type Runtime = Awaited<ReturnType<typeof startRuntime>>;
 
@@ -29,6 +30,7 @@ type SyntheticGateway = Omit<Parameters<typeof startGateway>[0], 'trace' | 'web'
   isolatedJob?: boolean; remoteMcpTransport?: RemoteMcpTransport;
   mcpCredentials?: CredentialEnvironment; openMcpBrowser?: (url: string) => Promise<void>; mcpFingerprint?: ReadMcpFingerprint;
   readWebPage?: ReturnType<typeof webReader>;
+  browserSearch?: ReturnType<typeof browserSearch>;
 };
 
 export async function startRuntime(root: string, synthetic?: SyntheticGateway, profile?: string, customMcp: readonly CustomMcp[] = [],
@@ -181,6 +183,11 @@ export async function startRuntime(root: string, synthetic?: SyntheticGateway, p
       await checkAliases();
       nextCheck = 0;
     }
+    let localSearch: ReturnType<typeof browserSearch> | undefined;
+    if (profile) {
+      if (synthetic?.isolatedJob) localSearch = synthetic.browserSearch;
+      else if (!synthetic && !web?.isolatedJob && !process.env.NODE_TEST_CONTEXT) localSearch = browserSearch(relay.redact);
+    }
     return { ...initial, root, credentialsConfigured, get alias() { return alias; }, aliases, builtInAliases, aliasHealth, checkAliases, checkModel, refreshModels,
       setDefaultAlias(name: string) {
         if (!aliases.includes(name)) throw new Error('Model alias is not approved');
@@ -189,6 +196,7 @@ export async function startRuntime(root: string, synthetic?: SyntheticGateway, p
       endpoint: supervisor.endpoint, client, stop, finished: supervisor.finished, redact: relay.redact, knowledge, customMcp, remoteMcp, mcpOAuth, mcpFingerprint,
       gatewayCursor: relay.requestCursor, setTurnBoundary: relay.setTurnBoundary, gatewaySince, modelSeat, toolTickets,
       webSearch: credentialsConfigured ? gatewaySearch(settings) : undefined,
+      browserSearch: localSearch,
       readWebPage: profile ? synthetic?.isolatedJob && synthetic.readWebPage || webReader() : undefined };
   } catch (error) {
     try { await stop(); }

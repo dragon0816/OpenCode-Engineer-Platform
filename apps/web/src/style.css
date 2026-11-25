@@ -720,7 +720,7 @@ summary { cursor: pointer; }
 .settings-dialog::backdrop { background: var(--backdrop); }
 .model-gateway { margin-block: var(--space-3); }
 .model-gateway h3 { margin-block: 0 var(--space-2); }
-#gateway-search-settings, #web-lookup-audit { margin-block: var(--space-3); }
+#gateway-search-settings, #browser-search-settings, #web-lookup-audit { margin-block: var(--space-3); }
 #gateway-search-default { max-width: 100%; }
 .web-audit-scroll { overflow-x: auto; }
 #web-audit-table { width: 100%; border-collapse: collapse; text-align: start; }

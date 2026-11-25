@@ -15,6 +15,8 @@ import type { Agent } from '../opencode/sessions.ts';
 import { allowedModelTool, biQueryTool, delegateTool, knowledgeTool, readFileTool, retainsPermissions, sessionPermissions, webReadTool, webSearchTool, workflowTool, writeFileTool } from '../opencode/permissions.ts';
 import { hideWebEvidence, readArgs, searchArgs, webConfidential, webEvidence, webGuidance } from '../opencode/web-tools.ts';
 import { WebReadError, webURL } from '../opencode/web-read.ts';
+import type { SearchEngine } from '../opencode/search-engines.ts';
+import { BrowserSearchRateLimit } from '../../../launcher/src/browser-search.ts';
 import { biQuerySkill } from '../opencode/bi-query-skill.ts';
 import type { SessionOrigin } from '../opencode/permissions.ts';
 import { projectSkills, skillResourceArgs } from '../runs/capability-library.ts';
@@ -112,7 +114,9 @@ export function publicSession({ id, agent, alias, createdAt, title, project, kno
 }
 
 type RuntimeConnection = Pick<Runtime, 'client' | 'alias' | 'aliases' | 'setTurnBoundary' | 'gatewayCursor' | 'gatewaySince' | 'redact'> &
-  Partial<Pick<Runtime, 'remoteMcp' | 'knowledge' | 'modelSeat' | 'toolTickets' | 'webSearch' | 'readWebPage'>>;
+  Partial<Pick<Runtime, 'remoteMcp' | 'knowledge' | 'modelSeat' | 'toolTickets' | 'webSearch' | 'browserSearch' | 'readWebPage'>>;
+type SearchProvider = { kind: 'gateway'; selected: string } |
+  { kind: 'browser'; selected?: string; engine: SearchEngine };
 const standaloneDispatchers = new WeakMap<WebStore, { dispatcher: Dispatcher; users: number }>();
 
 export class ChatService {
@@ -246,7 +250,7 @@ export class ChatService {
   }
 
   private executionScope(session: WebSession, channel?: Destination, turnId?: string, delegated = false,
-    searchDefault?: string, confidential = false) {
+    search?: SearchProvider, confidential = false) {
     const { owner, profile, origin } = this.executionOwner(session, channel, delegated);
     this.requireGateway(owner.agentID);
     if (!this.runtime.aliases.includes(session.alias)) throw new HttpError(400, 'unapproved-model');
@@ -257,7 +261,8 @@ export class ChatService {
     const webSettings = this.runtime.toolTickets && this.ledger.agentWebSettings(owner.agentID);
     const webRead = !confidential && Boolean(webSettings && webSettings.webRead && this.runtime.readWebPage);
     const webSearch = !confidential && Boolean(webSettings && webSettings.webSearch &&
-      searchDefault && this.ledger.gatewaySearchDefault() === searchDefault);
+      search && this.ledger.gatewaySearchDefault() === search.selected &&
+      (search.kind === 'gateway' || this.runtime.browserSearch?.available() && this.ledger.browserSearchEngine() === search.engine));
     const permissions = this.permissions(session, owner.agentID, owner.workspaceID, origin, vaults,
       Boolean(turnId && this.runtime.toolTickets && this.delegations?.allows(turnId, this.store.runStore)),
       skills.map(({ name }) => name), bi.length > 0, workflows.length > 0, webRead, webSearch);
@@ -768,11 +773,13 @@ export class ChatService {
       const webSettings = this.runtime.toolTickets && this.ledger.agentWebSettings(owner.agentID);
       const confidential = () => Boolean(webSettings && this.confidentialWebContext(session, owner.workspaceID, owner.agentID, delegation));
       const initiallyConfidential = confidential();
-      let searchDefault: string | undefined;
-      const selectedSearch = webSettings?.webSearch ? this.ledger.gatewaySearchDefault() : undefined;
-      if (!initiallyConfidential && selectedSearch &&
-          (await this.runtime.webSearch?.discover(signal))?.includes(selectedSearch)) searchDefault = selectedSearch;
-      const readScope = () => this.executionScope(session, channel, run.id, Boolean(delegation), searchDefault, initiallyConfidential);
+      let search: SearchProvider | undefined;
+      if (!initiallyConfidential && webSettings?.webSearch) {
+        const selected = this.ledger.gatewaySearchDefault();
+        if (selected && (await this.runtime.webSearch?.discover(signal))?.includes(selected)) search = { kind: 'gateway', selected };
+        else if (this.runtime.browserSearch?.available()) search = { kind: 'browser', selected, engine: this.ledger.browserSearchEngine() };
+      }
+      const readScope = () => this.executionScope(session, channel, run.id, Boolean(delegation), search, initiallyConfidential);
       const upstream = await client.session.get({ sessionID }, call());
       if (upstream.id !== sessionID) throw new Error('Session ID mismatch');
       validateSessionProfile(upstream, run.workspace, session.agent, session.alias);
@@ -879,17 +886,26 @@ export class ChatService {
               return evidence.hold({ ...result, text: this.runtime.redact(result.text), title: this.runtime.redact(result.title),
                 url: this.runtime.redact(result.url) });
             }
-            if (!reading && searchArgs(args) && searchDefault && this.runtime.webSearch) {
-              this.ledger.recordWebLookup(scope.agentID, 'search', args.query.trim());
-              const results = await this.runtime.webSearch.search(searchDefault, args, toolSignal);
+            if (!reading && searchArgs(args) && search) {
+              const record = () => this.ledger.recordWebLookup(scope.agentID, 'search', args.query.trim());
+              if (search.kind === 'gateway') record();
+              const results = search.kind === 'gateway' ? await this.runtime.webSearch!.search(search.selected, args, toolSignal) :
+                await this.runtime.browserSearch!.search(search.engine, args, toolSignal, () => {
+                  authorizeWeb(name, toolSignal);
+                  record();
+                });
               authorizeWeb(name, toolSignal);
               return evidence.hold({ results });
             }
           } catch (error) {
             if (error instanceof WebReadError) return { isError: true, error: error.message,
               ...(error.message === 'web-confidential' && { message: webConfidential }) };
+            if (error instanceof BrowserSearchRateLimit) return { isError: true, error: 'web-search-rate-limit',
+              message: 'Local browser search allows one search at a time and at most one every five seconds.' };
             return { isError: true, error: reading ? 'web-read-unavailable' : 'web-search-unavailable',
-              ...(!reading && { message: 'Ask the Gateway administrator to check the configured LiteLLM search tool.' }) };
+              ...(!reading && { message: search?.kind === 'browser' ?
+                'Check that Microsoft Edge can reach the selected search engine, or choose another in Settings → Model → Search.' :
+                'Ask the Gateway administrator to check the configured LiteLLM search tool.' }) };
           }
           return { isError: true, error: 'web-unavailable' };
         }
