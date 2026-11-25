@@ -915,18 +915,25 @@
               <form id="share-password" class="share-form" autocomplete="off" hidden>
                 <label><span data-i18n="share.account"></span> <input name="account" maxlength="256" required></label>
                 <label><span data-i18n="share.password"></span> <input name="password" type="password" autocomplete="off" maxlength="4096" required></label>
-                <div class="capability-toolbar"><button type="submit" data-i18n="share.sign-in"></button></div>
+                <div class="capability-toolbar">
+                  <button type="submit" data-i18n="share.sign-in" aria-describedby="share-password-status"></button>
+                  <p id="share-password-status" class="share-sign-in-status" role="status"></p>
+                </div>
               </form>
               <details id="share-code-option" hidden>
                 <summary data-i18n="share.code-option"></summary>
                 <form id="share-code" class="share-form" autocomplete="off">
                   <label><span data-i18n="share.code"></span> <input name="code" type="password" autocomplete="off" maxlength="385" required></label>
-                  <div class="capability-toolbar"><button type="submit" data-i18n="share.sign-in"></button></div>
+                  <div class="capability-toolbar">
+                    <button type="submit" data-i18n="share.sign-in" aria-describedby="share-code-status"></button>
+                    <p id="share-code-status" class="share-sign-in-status" role="status"></p>
+                  </div>
                 </form>
               </details>
               <div class="capability-toolbar">
-                <button id="share-enroll" type="button" data-i18n="share.enroll" hidden></button>
+                <p id="share-signed-in" class="share-sign-in-status" role="status" data-ui-content></p>
                 <button id="share-sign-out" type="button" data-i18n="share.sign-out" hidden></button>
+                <button id="share-enroll" type="button" data-i18n="share.enroll" hidden></button>
               </div>
               </div>
               <div id="share-catalog-pane" hidden>

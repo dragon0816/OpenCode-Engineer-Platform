@@ -48,6 +48,7 @@
 - [x] 轉檔 Markdown 可編輯，保留原始轉檔與版本稽核，支援差異、還原及重新擷取。 [繁中](validation/bi-ux/zh-TW-conversion-markdown.png) · [英文](validation/bi-ux/en-conversion-markdown.png)
 - [x] 候選與審核卡片在右側以 Markdown 編輯及預覽，支援表單模式、逐行驗證、插入引文與捨棄。 [繁中](validation/bi-ux/zh-TW-review-markdown.png) · [英文](validation/bi-ux/en-review-markdown.png)
 - [x] Marketplace 連線只填主機、錯誤保留輸入（1.0.9）。
+- [x] 修正 1.0.9 回報的 Marketplace 登入無回饋問題。帳號密碼和個人 Agent 登入碼均顯示雙語進度、結果與重試資訊，並在合成 HTTPS 市集驗證忙碌、成功及失敗時的欄位保留行為（待整合至 1.0.10）。 [繁中成功](validation/share-sign-in/success-zh-TW.png) · [英文成功](validation/share-sign-in/success-en.png) · [繁中錯誤](validation/share-sign-in/error-zh-TW.png) · [英文錯誤](validation/share-sign-in/error-en.png)
 - [x] MCP 遠端設定：表單／JSON 分頁、匯入常見格式、一般與機密標頭分開、逾時上限 600 秒（1.0.9）。
 - [ ] 未安裝 BI 外掛時 Telegram BI 收件：bot 明確回覆、安裝後可續處理、外掛移除時排程中的資料要提醒、全情境 e2e。
 - [ ] 找出 `test:telegram`「paired channel settings … third bot」偶發 Probe deadline expired 的根本原因（1.0.8 檢查時出現 1 次）。

@@ -958,6 +958,8 @@ summary { cursor: pointer; }
 .share-form details > summary { cursor: pointer; }
 .share-form details > .share-form { margin-block-start: var(--space-2); }
 .share-error { color: var(--danger); margin: 0; }
+.share-sign-in-status { margin: 0; overflow-wrap: anywhere; }
+#share-signed-in { font-weight: 600; }
 .share-bridge-help { margin: 0; }
 #share-status { display: flex; flex-wrap: wrap; gap: var(--space-3); }
 #share-status > div { flex: 1 1 20rem; min-width: 0; }

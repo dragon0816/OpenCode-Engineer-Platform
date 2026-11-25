@@ -611,3 +611,8 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 - `requestOptions.timeout` 優先於同層 `timeout`。JSON 以毫秒表示，表單以秒表示。遠端工具執行上限為 600 秒，本機維持 120 秒。Broker 探測每次握手及工具清單請求最多等 8 秒。OpenCode 為遠端工具保留 5 秒轉送餘裕。授權給助理的遠端工具逾時超過 80 秒時，直接回合增加單次最長工具的預算，並同步延長 Telegram 直接聊天的排程期限。交辦仍依交辦時限。
 - 一般標頭隨設定儲存，可與 OAuth 共用。OAuth 自行提供驗證，機密標頭與 OAuth 互斥。已知的驗證標頭和看起來像憑證的值移入機密欄位。新寫入的機密標頭及本機環境值使用 Windows 認證管理員，舊版 Windows 使用者範圍環境值仍可讀取。OAuth 的既有登入及憑證流程沿用。
 - 匯入預覽會清掉貼入的機密值並提示補填。JSON 編輯與複製以占位文字表示機密，保留原占位文字會繼續使用已儲存的值。可在 JSON 輸入替換值，儲存後再開啟時還原為占位文字。OEP 專用設定放在 `oep` 區塊，不支援欄位顯示所在行與略過提示。
+
+## 2026-11-26 市集登入表單顯示進度與結果
+
+- 能力 → Marketplace 的帳號密碼與個人 Agent 登入碼表單在市集操作期間停用登入按鈕。送出後保留輸入並就地顯示登入進度，成功時顯示帳號與登出按鈕。登入成功或認證遭拒時清除該次使用的密碼或登入碼。帳號欄保留，連線、憑證及伺服器錯誤也保留登入憑證以便重試。
+- 會員入口明確回傳的停用、密碼未設定及邀請或登入碼過期等狀況各有繁中與英文提示。AEP 的密碼登入對密碼錯誤、帳號鎖定和未設定密碼共用同一回應，因此 OEP 提示可能原因及聯絡管道。憑證驗證失敗時引導至「檢查連線」，核對後再選「信任此憑證」。 [AEP 登入路由](https://github.com/dragon0816/agentic-engineering-platform/blob/861d0c0ca0813073f3944d4aff88818980beff2a/src/control_plane/member_http.py#L817) · [AEP 密碼驗證](https://github.com/dragon0816/agentic-engineering-platform/blob/861d0c0ca0813073f3944d4aff88818980beff2a/src/control_plane/member_password.py#L394)
