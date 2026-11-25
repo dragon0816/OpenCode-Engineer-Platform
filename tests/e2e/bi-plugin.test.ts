@@ -535,12 +535,29 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
           writeFileSync(join(output, locale + '-' + step + '.png'), Buffer.from(data, 'base64'));
         }
         try {
+          async function settledSourceAction(control: 'folder' | 'create-workspace', expected: string) {
+            // Selecting a folder and creating its workspace can both launch an isolated Python worker.
+            await browser.ready(`document.querySelector('#bi-builder-${control}')?.disabled === false`, 60_000);
+            const status = await builderText(browser, 'source-status');
+            assert.ok(status.includes(expected), `Expected ${JSON.stringify(expected)}, received ${JSON.stringify(status)}`);
+          }
+
+          async function createWorkspace(expected: string) {
+            const button = 'document.querySelector("#bi-builder-create-workspace")';
+            await browser.ready(`${button}?.checkVisibility() && !${button}.disabled`);
+            assert.equal(await browser.evaluate(`(() => {
+              const control = ${button};
+              control.click();
+              return control.disabled;
+            })()`), true, 'Workspace creation must start');
+            await settledSourceAction('create-workspace', expected);
+          }
+
           await install(browser, adapter.pairURL(), previousPackage(root));
           assert.equal((await (await api.get('/api/plugins')).json())[0].version, '1.2.3');
           await openBuilder(browser);
           await fill(browser, '#bi-builder-title', 'Synthetic pre-update workspace');
-          await click(browser, '#bi-builder-create-workspace');
-          await sourceFeedback(browser, '已建立「Synthetic pre-update workspace」');
+          await createWorkspace('已建立「Synthetic pre-update workspace」');
           await showStage(browser, 'convert');
           await selectFile(browser, '#bi-builder-file', file);
           await click(browser, '#bi-builder-run');
@@ -592,9 +609,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
           assert.match(await builderText(browser, 'schema-origin'), /measurement@1\.0\.0\.json.*1\.0\.0/);
           await closePreview(browser);
           await showStage(browser, 'sources');
-          await browser.ready('document.querySelector("#bi-builder-create-workspace")?.checkVisibility() && !document.querySelector("#bi-builder-create-workspace").disabled');
-          await click(browser, '#bi-builder-create-workspace');
-          await sourceFeedback(browser, '已建立「Synthetic named export」');
+          await createWorkspace('已建立「Synthetic named export」');
           await openSettings(browser, 'domains');
           await browser.ready('Boolean(document.querySelector("#chat-files #bi-builder-domain-picker option[value=wireless]"))');
           await closePreview(browser);
@@ -661,8 +676,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
               assert.equal(await builderText(browser, 'folder'), fixture);
               assert.deepEqual(pickedLocales, ['zh-TW', 'zh-TW']);
               await fill(browser, '#bi-builder-title', '');
-              await click(browser, '#bi-builder-create-workspace');
-              await sourceFeedback(browser, '已建立「Synthetic calibration export」');
+              await createWorkspace('已建立「Synthetic calibration export」');
               await showStage(browser, 'convert');
               assert.equal(await browser.evaluate('document.querySelector("#bi-builder-repository").checkVisibility()'), true);
               await showStage(browser, 'ingest');
@@ -680,16 +694,14 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
               await fill(browser, '#bi-builder-initial-domains', 'Lab');
               await closePreview(browser);
               await click(browser, '#bi-builder-consent');
-              await click(browser, '#bi-builder-create-workspace');
-              await sourceFeedback(browser, '已建立「合成校準知識庫」');
+              await createWorkspace('已建立「合成校準知識庫」');
             } else {
               for (const key of ['Enter', ' '] as const) {
                 await browser.ready('document.querySelector("#bi-builder-folder")?.checkVisibility() && !document.querySelector("#bi-builder-folder").disabled');
                 const picks = pickedLocales.length;
                 await pressFolder(browser, key);
                 await until(async () => pickedLocales.length > picks || undefined);
-                await browser.ready('!document.querySelector("#bi-builder-folder")?.disabled');
-                await sourceFeedback(browser, 'BI export folder selected.');
+                await settledSourceAction('folder', 'BI export folder selected.');
                 assert.equal(await builderText(browser, 'folder'), fixture);
               }
               assert.deepEqual(pickedLocales, ['zh-TW', 'zh-TW', 'en', 'en']);
@@ -843,8 +855,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
           await showStage(browser, 'sources');
           await browser.ready('document.querySelector("#bi-builder-create-workspace")?.checkVisibility() && !document.querySelector("#bi-builder-create-workspace").disabled');
           await fill(browser, '#bi-builder-title', 'Synthetic repository calibration');
-          await click(browser, '#bi-builder-create-workspace');
-          await sourceFeedback(browser, 'Created Synthetic repository calibration.');
+          await createWorkspace('Created Synthetic repository calibration.');
           await showStage(browser, 'convert');
           await click(browser, '#bi-builder-repository');
           await browser.ready('document.querySelector("#bi-builder-submit")?.checkVisibility()');
