@@ -14,6 +14,7 @@ import { migrateBiOwnership, recoverBiTelegramSource, reviewProvenanceRow, verif
 import type { BiProvenance } from './bi/ownership.ts';
 import { cardDomains, domainList, unclassified, type DomainAssignment } from './bi/domains.ts';
 import { biTemplate, type BiSchemaTemplate } from './bi/schema-template.ts';
+import { editionDomains, packageClassification, PortableError, readPortable, writePortable } from './portable.ts';
 
 type RepositoryReview = { vault: Snapshot['vault']; repositorySnapshot: Snapshot; allowModel: boolean; parent: string | null };
 type DomainOverrides = Record<string, DomainAssignment>;
@@ -84,6 +85,7 @@ export type Evidence = Provenance & { text: string; provenance: readonly Provena
 // UTF-8 byte ceiling for passage text, a conservative bound for byte-based model tokenizers.
 const evidenceByteLimit = 20_000;
 const evidenceCountLimit = 5;
+const compareRevision = (a: string, b: string) => a.localeCompare(b, 'en', { numeric: true }) || (a < b ? -1 : Number(a > b));
 
 export function manifest(snapshot: Snapshot, inputHash: string) {
   return {
@@ -236,7 +238,7 @@ export class KnowledgeStore {
 
   import(snapshot: Snapshot, input: Uint8Array, allowModel = false, source?: string) {
     return this.transaction(() => {
-      if (this.managedVault(snapshot.vault.id)) {
+      if (snapshot.portableImport || /^(?:oepkb|share)\//.test(snapshot.vault.id) || this.managedVault(snapshot.vault.id)) {
         throw new Error('This vault requires a reviewed publication');
       }
       const result = this.writeSnapshot(snapshot, input, allowModel);
@@ -257,7 +259,8 @@ export class KnowledgeStore {
 
   publishedImports() {
     return this.db.prepare(`SELECT v.id, p.title, p.revision,
-      CASE WHEN substr(i.source,1,12)='marketplace:' THEN 'Share Platform · ' || substr(i.source,78) ELSE i.source END AS source,
+      CASE WHEN substr(i.source,1,12)='marketplace:' THEN 'Share Platform · ' || substr(i.source,78)
+           WHEN substr(i.source,1,6)='oepkb:' THEN substr(i.source,7) ELSE i.source END AS source,
       p.allow_model AS modelEnabled
       FROM vaults v JOIN publications p ON p.id=v.publication JOIN published_imports i ON i.publication=p.id
       WHERE ${this.activeFilter} AND NOT EXISTS (SELECT 1 FROM review_schema_heads WHERE vault=v.id)
@@ -271,8 +274,89 @@ export class KnowledgeStore {
       { id: string; revision: string; sha256: string; source: string; modelEnabled: number }[];
   }
 
-  shareImportDigest(vault: string, revision: string) {
-    return this.publication(vault, revision)?.input_hash;
+  shareImportDigest(source: string) {
+    const row = this.db.prepare('SELECT p.input_hash AS hash FROM published_imports i JOIN publications p ON p.id=i.publication WHERE i.source=?')
+      .get(source);
+    return typeof row?.hash === 'string' ? row.hash : undefined;
+  }
+
+  portableEdition(vault: string, revision: string, extraDomains: Parameters<typeof editionDomains>[1] = []) {
+    const publication = this.publication(vault);
+    if (!publication || publication.revision !== revision) throw new PortableError('knowledge-import-changed');
+    const indexed = this.readSnapshot(publication);
+    const portable = indexed.portableImport ? readPortable(this.blob(indexed.portableImport.fileHash)) : undefined;
+    const snapshot = portable?.snapshot ?? indexed;
+    const domains = editionDomains(snapshot, [...portable?.domains ?? [], ...extraDomains]);
+    const stored = this.vaultClassification(vault)?.label ?? 'unclassified';
+    const classification = stored === 'unclassified' && portable ? portable.manifest.vaultClassification : stored;
+    const cited = new Set(snapshot.passages.map(({ sourceId }) => sourceId));
+    const uploaded = this.db.prepare('SELECT 1 FROM review_uploads WHERE hash=?');
+    const originalHashes = [...new Set(snapshot.sources.flatMap(({ id, sha256 }) => sha256 && cited.has(id) ? [sha256] : []))]
+      .filter(hash => portable?.originals.has(hash) || Boolean(uploaded.get(hash)));
+    return { snapshot, portable, domains, classification, originalHashes };
+  }
+
+  exportPortable(vault: string, revision: string, options: {
+    confirmConfidential?: boolean; includeOriginals?: boolean; domains?: Parameters<typeof editionDomains>[1];
+    pluginVersion?: string; exportedAt?: string; secret?: (value: string) => boolean;
+  }) {
+    const { snapshot, portable, classification, originalHashes, domains } = this.portableEdition(vault, revision, options.domains);
+    const originals = new Map<string, Buffer>();
+    if (options.includeOriginals) {
+      for (const hash of originalHashes) originals.set(hash, portable?.originals.get(hash) ?? this.blob(hash));
+    }
+    return writePortable(snapshot, { ...options, domains, classification, originals,
+      pluginVersion: portable ? portable.manifest.pluginVersion ?? undefined : options.pluginVersion,
+      benchmarks: portable?.benchmarks.core ?? this.benchmarkSets(vault), biBenchmarks: portable?.benchmarks.bi });
+  }
+
+  importPortable(bytes: Buffer, name: string, marketplace?: { binding: string; namespace: string; source: string; artifact: Buffer }) {
+    const { manifest, snapshot, editionHash, domains, benchmarks } = readPortable(bytes);
+    if (marketplace && manifest.classification === 'confidential') throw new PortableError('knowledge-export-confidential');
+    const scope = marketplace ? ['marketplace', marketplace.binding, marketplace.namespace] : ['file'];
+    const id = 'oepkb/' + sha256(canonical([...scope, snapshot.vault.id]));
+    const source = marketplace?.source ?? 'oepkb:' + name;
+    const prefix = marketplace ? 'marketplace:' + marketplace.binding + ':' : 'oepkb:';
+    const fileHash = sha256(bytes);
+    const revision = snapshot.publication.revision;
+    return this.transaction(() => {
+      const foreign = this.db.prepare(`SELECT 1 FROM publications p LEFT JOIN published_imports i ON p.id=i.publication
+        WHERE p.vault=? AND (i.source IS NULL OR substr(i.source,1,length(?))<>?) LIMIT 1`).get(id, prefix, prefix);
+      if (foreign || this.managedVault(id)) throw new PortableError('knowledge-import-changed');
+      const current = this.publication(id);
+      const last = current ?? this.db.prepare('SELECT p.* FROM vaults v JOIN publications p ON p.id=v.publication WHERE v.id=?')
+        .get(id) as Publication | undefined;
+      const known = this.publication(id, revision);
+      if (known) {
+        const recorded = this.readSnapshot(known).portableImport;
+        if (recorded?.editionHash !== editionHash || marketplace && known.input_hash !== sha256(marketplace.artifact)) {
+          throw new PortableError('knowledge-import-changed');
+        }
+        if (!current && last?.id === known.id && known.index_hash === known.manifest_hash) this.activate(id, known.id);
+      } else {
+        const indexed: Snapshot = { ...snapshot, vault: { ...snapshot.vault, id },
+          biEdition: { ...(manifest.pluginVersion && { pluginVersion: manifest.pluginVersion }), domains, biBenchmarks: benchmarks.bi },
+          portableImport: { fileHash, editionHash } };
+        this.putBlob(fileHash, bytes);
+        this.writeSnapshot(indexed, marketplace?.artifact ?? bytes, false, undefined, undefined, false);
+        const stored = this.publication(id, revision)!;
+        this.db.prepare('INSERT INTO published_imports VALUES (?,?)').run(stored.id, source);
+        const newer = !last || stored.published_at > last.published_at ||
+          stored.published_at === last.published_at && compareRevision(revision, last.revision) > 0;
+        if (newer) {
+          this.db.prepare('UPDATE publications SET allow_model=0 WHERE vault=?').run(id);
+          this.activate(id, stored.id);
+        }
+      }
+      if (manifest.classification === 'confidential') this.markConfidential(id);
+      return { id, revision, changed: this.publication(id)?.id !== current?.id };
+    });
+  }
+
+  private markConfidential(vault: string) {
+    this.db.prepare(`INSERT INTO vault_classifications VALUES (?,'confidential',?)
+      ON CONFLICT(vault_id) DO UPDATE SET classification='confidential',updated_at=max(excluded.updated_at,vault_classifications.updated_at+1)
+      WHERE vault_classifications.classification<>'confidential'`).run(vault, Date.now());
   }
 
   importShare(snapshot: Snapshot, input: Uint8Array, prefix: string, source: string) {
@@ -288,7 +372,7 @@ export class KnowledgeStore {
       if (!imported || imported.index_hash !== imported.manifest_hash) throw new Error('Publication index is unavailable');
       this.db.prepare('INSERT OR IGNORE INTO published_imports VALUES (?,?)').run(imported.id, source);
       this.db.prepare('UPDATE publications SET allow_model=0 WHERE vault=?').run(vault.id);
-      this.db.prepare("INSERT OR REPLACE INTO vault_classifications VALUES (?,'confidential',?)").run(vault.id, Date.now());
+      this.markConfidential(vault.id);
       this.activate(vault.id, imported.id);
       return result;
     });
@@ -298,7 +382,7 @@ export class KnowledgeStore {
     return this.transaction(() => {
       const publication = this.publication(key(vault));
       if (!publication || publication.revision !== revision || publication.index_hash !== publication.manifest_hash ||
-          enabled && this.marketplacePublication(publication.id)) return false;
+          enabled && this.marketplacePublication(publication.id) && !this.readSnapshot(publication).portableImport) return false;
       this.db.prepare('UPDATE publications SET allow_model=? WHERE id=?').run(Number(enabled), publication.id);
       return true;
     });
@@ -325,7 +409,7 @@ export class KnowledgeStore {
     });
   }
 
-  private writeSnapshot(snapshot: Snapshot, input: Uint8Array, allowModel: boolean, reviewID?: string, midCommit?: () => void) {
+  private writeSnapshot(snapshot: Snapshot, input: Uint8Array, allowModel: boolean, reviewID?: string, midCommit?: () => void, activate = true) {
     validateSnapshot(snapshot);
     const bytes = Buffer.from(canonical(snapshot));
     const hash = sha256(bytes);
@@ -363,16 +447,19 @@ export class KnowledgeStore {
     if (this.ownsBi && vault.kind === 'bi') this.db.prepare("INSERT INTO bi_publication_ownership VALUES (?,'bi',?)")
       .run(id, reviewID ?? null);
     this.index(id, hash, snapshot);
-    const revisionOrder = current ? publication.revision.localeCompare(current.revision, 'en', { numeric: true }) ||
-      (publication.revision < current.revision ? -1 : 1) : 0;
+    const revisionOrder = current ? compareRevision(publication.revision, current.revision) : 0;
     const newer = current && (publishedAt > current.published_at ||
       publishedAt === current.published_at && revisionOrder > 0);
     midCommit?.();
-    if (reviewID || (snapshot.repository ? activateRepository : !current || newer)) this.activate(vault.id, id);
+    if (activate && (reviewID || (snapshot.repository ? activateRepository : !current || newer))) {
+      this.activate(vault.id, id);
+      if (packageClassification('unclassified', editionDomains(snapshot)) === 'confidential') this.markConfidential(vault.id);
+    }
     return { state: 'imported', ...manifest(snapshot, inputHash) } as const;
   }
 
   installReviewSchema(vault: string, id: unknown, version: unknown, fields: unknown, domains?: unknown, template?: BiSchemaTemplate) {
+    if (/^(?:oepkb|share)\//.test(vault)) throw new Error('Imported knowledge is read-only');
     key(vault);
     const benchmarksMigration = `
   CREATE TABLE IF NOT EXISTS benchmark_sets (
@@ -526,6 +613,7 @@ const schema = this.reviewSchema(vault, base);
       return;
     }
     const vault = key(input.vault.id);
+    if (/^(?:oepkb|share)\//.test(vault)) throw new Error('Imported knowledge is read-only');
     const parent = this.publication(vault);
     if (parent && parent.kind !== input.vault.kind) throw new Error('Vault kind cannot change');
     this.reviewSnapshot(input, 'review-' + sha256(id), parent?.revision);
@@ -754,9 +842,10 @@ const schema = this.reviewSchema(vault, base);
       const revision = 'review-' + sha256(id);
       const parent = review.parent === null ? undefined : String(review.parent);
       const candidate = this.reviewSnapshot(draft, revision, parent, original.schema === draft.schema ? 'historical' : 'current');
-      if ('parent' in original && original.biDashboard !== undefined) {
+      if ('parent' in original && (original.biDashboard !== undefined || original.biEdition !== undefined)) {
         const submitted = this.reviewSnapshot(original, revision, parent, 'historical');
-        if (canonical(candidate.biDashboard ?? null) !== canonical(submitted.biDashboard) ||
+        if (canonical(candidate.biDashboard ?? null) !== canonical(submitted.biDashboard ?? null) ||
+            canonical(candidate.biEdition ?? null) !== canonical(submitted.biEdition ?? null) ||
             canonical(candidate.passages) !== canonical(submitted.passages)) {
           throw new Error('Submit a new BI review to change its Dashboard or benchmarked evidence');
         }
@@ -896,6 +985,9 @@ const schema = this.reviewSchema(vault, base);
         cards: snapshot.cards.length, sources: snapshot.sources.length, passages: snapshot.passages.length,
         relationships: snapshot.relationships.length, modelEnabled: Boolean(publication.allow_model),
         ...(imported && this.marketplacePublication(publication.id) && { marketplace: true }),
+        ...(snapshot.portableImport && { portable: true }),
+        ...(packageClassification(this.vaultClassification(publication.vault)?.label ?? 'unclassified', editionDomains(snapshot)) === 'confidential' &&
+          { confidential: true }),
         ...(snapshot.repository && { tag: snapshot.repository.tag }),
         ready: publication.index_hash === publication.manifest_hash };
     });
@@ -909,7 +1001,7 @@ const schema = this.reviewSchema(vault, base);
   }
 
   vaultClassification(vault: string) {
-    if (!this.publication(vault)) return;
+    if (this.version(true) < vaultClassificationsVersion || !this.publication(vault)) return;
     const row = this.db.prepare('SELECT classification,updated_at AS revision FROM vault_classifications WHERE vault_id=?').get(vault);
     return { label: (row?.classification ?? 'unclassified') as 'public' | 'confidential' | 'unclassified', revision: Number(row?.revision ?? 0) };
   }
@@ -939,14 +1031,18 @@ const schema = this.reviewSchema(vault, base);
   }
 
   benchmarkSets(vault: string) {
-    if (!this.publication(vault)) return;
+    const active = this.snapshot(vault);
+    if (!active) return;
+    if (active.portableImport) return readPortable(this.blob(active.portableImport.fileHash)).benchmarks.core
+      .map(item => ({ ...item, builtIn: false }));
     return this.db.prepare('SELECT name, questions FROM benchmark_sets WHERE vault=? ORDER BY name').all(vault)
       .map(({ name, questions }) => ({ name: String(name), questions: JSON.parse(String(questions)) as BenchmarkQuestion[], builtIn: false }));
   }
 
   saveBenchmark(vault: string, name: string, questions: BenchmarkQuestion[] | null) {
     return this.transaction(() => {
-      if (!this.publication(vault)) throw new Error('Vault unavailable');
+      const snapshot = this.snapshot(vault);
+      if (!snapshot || snapshot.portableImport) throw new Error('Vault unavailable or read-only');
       if (questions === null) this.db.prepare('DELETE FROM benchmark_sets WHERE vault=? AND name=?').run(vault, name);
       else this.db.prepare('INSERT OR REPLACE INTO benchmark_sets VALUES (?, ?, ?)').run(vault, name, JSON.stringify(questions));
     });

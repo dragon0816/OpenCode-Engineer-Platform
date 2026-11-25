@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { verifyKnowledgePath } from '../../../launcher/src/knowledge.ts';
@@ -41,11 +41,13 @@ export class BiWorkspaces {
   close() { this.database?.close(); }
 
   domains(vault: string): Domain[] {
+    if (!this.database && !existsSync(join(this.root, 'workspaces.sqlite'))) return [];
     const row = this.db().prepare('SELECT body FROM domains WHERE vault=?').get(vault);
     return row ? JSON.parse(String(row.body)) as Domain[] : [];
   }
 
-  setDomain(vault: string, current: () => Domain[], id: unknown, value: unknown) {
+  setDomain(vault: string, current: () => Domain[], id: unknown, value: unknown, confidential?: unknown) {
+    if (confidential !== undefined && typeof confidential !== 'boolean') throw new Error('Invalid domain classification');
     if (!validDomainLabel(value)) throw new Error('Invalid domain name');
     const label = value.trim();
     const db = this.db();
@@ -58,11 +60,13 @@ export class BiWorkspaces {
       if (id === undefined) {
         if (domains.length >= 100) throw new Error('Domain limit reached');
         const slug = domainList(label)[0]?.id;
-        domains.push({ id: slug && !domains.some(domain => domain.id === slug) ? slug : 'domain-' + randomUUID(), label });
+        domains.push({ id: slug && !domains.some(domain => domain.id === slug) ? slug : 'domain-' + randomUUID(), label,
+          ...(confidential === true && { classification: 'confidential' }) });
       } else {
         const match = domains.find(domain => domain.id === id);
         if (!match) throw new Error('Unknown BI domain');
         match.label = label;
+        if (confidential === true) match.classification = 'confidential';
       }
       db.prepare('INSERT INTO domains VALUES (?,?) ON CONFLICT(vault) DO UPDATE SET body=excluded.body')
         .run(vault, JSON.stringify(domains));

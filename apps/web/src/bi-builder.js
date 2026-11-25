@@ -1,4 +1,5 @@
 import { errorText } from './api.js';
+import { openKnowledgeExport } from './knowledge-export.js';
 import { biDocumentIssues } from './bi-documents.js';
 import { candidatePanel } from './bi-candidate.js';
 import { analysisTitle, assignmentReason, biInspection, dashboardLabels, domainName, domainOptions } from './bi-inspection.js';
@@ -276,22 +277,32 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const domainPicker = element('select', undefined, 'domain-picker');
   const domainLabel = element('input', undefined, 'domain-label');
   domainLabel.maxLength = 100;
+  const domainConfidential = element('input', undefined, 'domain-confidential');
+  domainConfidential.type = 'checkbox';
   const domainStatus = element('p', undefined, 'domain-status');
   domainStatus.setAttribute('role', 'status');
   const saveDomain = button(message('biBuilder.saveDomain'), 'save-domain', () => perform(async () => {
     const item = selectedTarget();
-    const { domains } = await api.call('bi.domain', { schema: item.id, id: domainPicker.value || undefined, label: domainLabel.value });
+    const { domains } = await api.call('bi.domain', { schema: item.id, id: domainPicker.value || undefined,
+      label: domainLabel.value, confidential: domainConfidential.checked });
     item.domains = domains;
     drawDomains();
-    if (!domainPicker.value) domainLabel.value = '';
+    if (!domainPicker.value) {
+      domainLabel.value = '';
+      domainConfidential.checked = false;
+    }
     if (activeView !== 'build') inspection.open(activeView);
     setText(domainStatus, message('biBuilder.domainSaved'));
   }, { status: domainStatus }));
-  domainPicker.addEventListener('change', () => {
-    domainLabel.value = selectedTarget()?.domains?.find(({ id }) => id === domainPicker.value)?.label ?? '';
-  });
+  const loadDomain = () => {
+    const selected = selectedTarget()?.domains?.find(({ id }) => id === domainPicker.value);
+    domainLabel.value = selected?.label ?? '';
+    domainConfidential.checked = selected?.classification === 'confidential';
+    domainConfidential.disabled = domainConfidential.checked;
+  };
+  domainPicker.addEventListener('change', loadDomain);
   domainManager.append(field(message('biBuilder.domain'), domainPicker),
-    field(message('biBuilder.domainName'), domainLabel), saveDomain, domainStatus);
+    field(message('biBuilder.domainName'), domainLabel), field(message('knowledge.domain-confidential'), domainConfidential), saveDomain, domainStatus);
   const progress = element('progress', undefined, 'progress');
   progress.max = 100;
   progress.value = 0;
@@ -543,6 +554,13 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const publishArea = element('section', undefined, 'publish-panel');
   const publishActions = element('div');
   publishActions.className = 'bi-actions';
+  const exportFile = button(message('knowledge.export'), 'export-knowledge', event => {
+    if (current?.vault && current.publication) {
+      void openKnowledgeExport(openPanel, { vault: current.vault, revision: current.publication }, event.currentTarget);
+    }
+  });
+  exportFile.hidden = true;
+  publishActions.append(exportFile);
   publishArea.append(element('h3', steps[5]), element('p', message('biBuilder.publishHint')), produced, publishActions);
   const panels = [library, ...areas, reviewArea, publishArea];
   panels.forEach((section, index) => {
@@ -983,6 +1001,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     }
     domainPicker.replaceChildren(optionText(message('biBuilder.newDomain'), ''), ...domainOptions(editable));
     domainPicker.value = editable.some(({ id }) => id === edit) ? edit : '';
+    loadDomain();
     domainManager.hidden = !item || item.vault.startsWith('bi-document-');
     syncSourceHint();
   }
@@ -1060,6 +1079,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     submit.hidden = current?.state !== 'validated' || current?.scheduled || current.benchmarkCurrent === false;
     review.hidden = !current?.reviewId || (activeStep === 5 && current.reviewState !== 'approved' && current.reviewState !== 'published');
     review.disabled = busy;
+    exportFile.hidden = current?.reviewState !== 'published' || !current.publication;
+    exportFile.disabled = busy;
     const reconvert = sourcePreview.querySelector('#bi-builder-reconvert');
     if (reconvert) reconvert.disabled = busy;
   }

@@ -96,6 +96,7 @@ export type ChangeSet = {
   relationships: Candidate['relationships'];
   allowModel?: boolean;
   biDashboard?: Snapshot['biDashboard'];
+  biEdition?: Snapshot['biEdition'];
 };
 
 export const sourceUploadLimit = 1024 * 1024;
@@ -134,9 +135,11 @@ export function materializeChange(change: ChangeSet, parent: Snapshot | undefine
   const passages = (parent?.passages ?? []).filter(({ cardId }) => !cardId || !replaced.has(cardId)).concat(delta.passages);
   if (!cards.length || !passages.length) throw new Error('Cards and evidence are required');
   const biDashboard = change.biDashboard ?? parent?.biDashboard;
+  const biEdition = change.biEdition ?? parent?.biEdition;
   return validateSnapshot({
     ...delta, cards, passages,
     ...(biDashboard !== undefined && { biDashboard }),
+    ...(biEdition !== undefined && { biEdition }),
     sources: [...parent?.sources ?? [], ...delta.sources],
     relationships: [
       ...(parent?.relationships ?? []).filter(({ from, to }) => !removed.has(from) && !removed.has(to)),

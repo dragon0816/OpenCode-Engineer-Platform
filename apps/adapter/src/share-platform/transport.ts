@@ -77,6 +77,8 @@ export const portalRoutes = {
   select: '/v1/member/select', replace: '/v1/member/replace', revokeAsset: '/v1/member/revoke',
   nextVersion: '/v1/member/assets/next-version', submit: '/v1/member/assets/submit',
   submissions: '/v1/member/assets/submissions', withdraw: '/v1/member/assets/submissions/withdraw',
+  datasetPublish: '/v1/member/bi-datasets/publish', datasetStatus: '/v1/member/bi-datasets/status',
+  datasetDownload: '/v1/member/bi-datasets/download',
 } as const;
 
 export const bridgeRoutes = { health: '/v1/health', probe: '/v1/probe', sync: '/v1/sync' } as const;
@@ -150,6 +152,7 @@ export class ShareTransport {
     if (status === 401) throw new HttpError(401, 'share-sign-in-required');
     if (status === 403) throw new HttpError(403, 'share-denied');
     if (status === 404 || status === 409 || status === 413) throw new HttpError(status, 'share-platform-refused');
+    if (route === portalRoutes.datasetPublish && (status === 400 || status === 422)) throw new HttpError(422, 'share-platform-refused');
     if (status < 200 || status >= 300) throw new HttpError(502, 'share-platform-refused');
     try {
       const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));

@@ -58,6 +58,7 @@ import type { Candidate } from '../../../packages/knowledge/src/ingest.ts';
 import { legacyWorkspace, prepareBiWorkspace } from './runs/agent-ledger.ts';
 import { agentManagement } from './http/agents.ts';
 import { capabilityManagement } from './http/capabilities.ts';
+import { knowledgeExport, type PortableContext } from './http/knowledge-portable.ts';
 import { WorkflowService } from './runs/workflow-service.ts';
 import { WorkflowAuthoring } from './runs/workflow-authoring.ts';
 import { sharePlatformManagement } from './http/share-platform.ts';
@@ -95,6 +96,7 @@ const assets = new Map([
   ['/knowledge-quality.js', ['src/knowledge-quality.js', 'text/javascript; charset=utf-8']],
   ['/knowledge-browser.js', ['src/knowledge-browser.js', 'text/javascript; charset=utf-8']],
   ['/knowledge.js', ['src/knowledge.js', 'text/javascript; charset=utf-8']],
+  ['/knowledge-export.js', ['src/knowledge-export.js', 'text/javascript; charset=utf-8']],
   ['/bi-documents.js', ['src/bi-documents.js', 'text/javascript; charset=utf-8']],
   ['/bi-builder.js', ['src/bi-builder.js', 'text/javascript; charset=utf-8']],
   ['/bi-candidate.js', ['src/bi-candidate.js', 'text/javascript; charset=utf-8']],
@@ -234,7 +236,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const management = agentManagement(root, store, runtime, telegram, external);
   const loginExchanges = new Map<string, { owner: string; relay: LoginExchange }>();
   const capabilities = capabilityManagement(store, runtime.knowledge, referencePicker ?? pickLocalReference, workflows, workflowAuthoring, () => runtime.alias);
-  const sharePlatform = sharePlatformManagement(root, store, knowledgeStore);
+  const portableContext: PortableContext = { domains: (vault) => extraction?.exportDomains(vault) ?? [],
+    secret: (value) => runtime.redact(value) !== value };
+  const sharePlatform = sharePlatformManagement(root, store, knowledgeStore, portableContext);
   const sessionOwner = (session: Parameters<typeof publicSession>[0], agentID: string, workspaceID: string) => {
     const owner = store.sessionOwner(session);
     return owner?.origin === 'web' && owner.agentID === agentID && owner.workspaceID === workspaceID;
@@ -329,6 +333,15 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const sharePath = '/api/capabilities/share';
     if (path === sharePath || path.startsWith(sharePath + '/')) {
       send(response, 200, await sharePlatform(path.slice(sharePath.length), method, () => body(request, 8192)));
+      return;
+    }
+    if (knowledgeStore && method === 'POST' &&
+        (path === '/api/capabilities/knowledge/export' || path === '/api/capabilities/knowledge/export-preview')) {
+      const result = knowledgeExport(knowledgeStore, portableContext, await body(request, 4096), path.endsWith('/export-preview'));
+      if (result.download) {
+        response.setHeader('Cache-Control', 'no-store');
+        sendDownload(response, result.download);
+      } else send(response, 200, result.preview);
       return;
     }
     if (path.startsWith('/api/capabilities/')) {
@@ -1074,6 +1087,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         if (typeof name !== 'string' || !name.trim() || name.length > 80 || name === '合成標準題集' || parsed === undefined) {
           throw new HttpError(400, 'invalid-question-set');
         }
+        if (knowledge.snapshot(vault)?.portableImport) throw new HttpError(409, 'knowledge-import-changed');
         knowledge.saveBenchmark(vault, name, parsed);
       }
       const sets = knowledge.benchmarkSets(vault);

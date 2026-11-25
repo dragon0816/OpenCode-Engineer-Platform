@@ -1,5 +1,6 @@
 import { formatDate, joinText, LocalizedError, message, optionText, resolveText, setText } from './i18n.js';
 import { bindKnowledgeQuality } from './knowledge-quality.js';
+import { openKnowledgeExport } from './knowledge-export.js';
 import { bindKnowledgeBrowser } from './knowledge-browser.js';
 import { bindReview } from './review.js';
 import { bindBiDocuments } from './bi-documents.js';
@@ -115,6 +116,13 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
       manage.type = 'button';
       manage.addEventListener('click', () => void showAccess(selected, manage));
       access.append(manage);
+      if (selected.id !== sampleKnowledgeID) {
+        const exportFile = label('button', message('knowledge.export'));
+        exportFile.id = 'knowledge-export';
+        exportFile.type = 'button';
+        exportFile.addEventListener('click', () => void openKnowledgeExport(openPreview, { vault: selected.id, revision: selected.revision }, exportFile));
+        access.append(exportFile);
+      }
     }
     const classification = find('vault-classification');
     classification.replaceChildren();
@@ -160,10 +168,10 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
     body.firstElementChild.dataset.uiContent = '';
     const consent = label('button', selected.modelEnabled ? message('knowledge.access-revoke') : message('knowledge.access-allow'));
     consent.type = 'button';
-    consent.disabled = !selected.ready || selected.marketplace && !selected.modelEnabled;
+    consent.disabled = !selected.ready || selected.marketplace && !selected.portable && !selected.modelEnabled;
     actions.append(label('p', selected.modelEnabled ? message('capabilities.knowledge-model-access') :
       message('capabilities.knowledge-local-access')), consent);
-    if (selected.marketplace && !selected.modelEnabled) {
+    if (selected.marketplace && !selected.portable && !selected.modelEnabled) {
       actions.append(label('p', message('knowledge.access-marketplace')));
     }
     consent.addEventListener('click', async () => {

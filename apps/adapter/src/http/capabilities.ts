@@ -4,6 +4,8 @@ import { atRepo } from '../../../launcher/src/paths.ts';
 import { maxSnapshotBytes, publishedBytes } from '../../../../packages/knowledge/src/convert-aep.ts';
 import { isLocalAbsoluteFolder } from '../../../../packages/knowledge/src/repository-files.ts';
 import { identifier } from '../../../../packages/knowledge/src/snapshot.ts';
+import { portableLimit } from '../../../../packages/knowledge/src/portable.ts';
+import { portableFailure } from './knowledge-portable.ts';
 import type { Runtime } from '../../../launcher/src/runtime.ts';
 import { readSkillFolder, readSkillZip, skillZipLimit } from '../runs/capability-library.ts';
 import type { ReferencePicker } from '../runs/reference-picker.ts';
@@ -193,6 +195,13 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
       if (folder === undefined) return null;
       try { knowledge.importRepository(folder, input.allowModel === true, basename(folder)); }
       catch { throw new HttpError(422, 'repository-import-failed'); }
+    } else if (action === 'portable') {
+      const name = sourceName(request, 'knowledge-package-invalid');
+      const bytes = await upload(request, portableLimit, 'knowledge-package-invalid');
+      try {
+        const imported = knowledge.reviewStore.importPortable(bytes, name);
+        if (imported.changed) store.removeKnowledgeRead(imported.id);
+      } catch (error) { portableFailure(error); }
     } else if (action === 'package' || action === 'package-model') {
       const source = sourceName(request, 'knowledge-package-invalid');
       const bytes = await upload(request, maxSnapshotBytes, 'knowledge-package-invalid');

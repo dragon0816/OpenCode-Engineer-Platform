@@ -7,12 +7,13 @@ import { ShareStorage } from '../share-platform/storage.ts';
 import type { WebStore } from '../runs/web-store.ts';
 import type { KnowledgeStore } from '../../../../packages/knowledge/src/store.ts';
 import { HttpError } from './errors.ts';
+import type { PortableContext } from './knowledge-portable.ts';
 
-export function sharePlatformManagement(root: string, store: WebStore, knowledge?: KnowledgeStore) {
+export function sharePlatformManagement(root: string, store: WebStore, knowledge?: KnowledgeStore, portable?: PortableContext) {
   const connection = new ShareConnection(new ShareStorage(root));
   const catalog = new ShareCatalog(connection);
   const installations = new ShareInstallations(store, catalog, knowledge && new ShareKnowledge(knowledge, store));
-  const publishing = new SharePublishing(connection, store.capabilityLibrary());
+  const publishing = new SharePublishing(connection, store.capabilityLibrary(), knowledge, portable);
   return async (action: string, method: string, body: () => Promise<Record<string, unknown>>) => {
     if (method === 'GET' && action === '') return connection.status();
     if (method === 'GET' && action === '/catalog') return installations.view();
