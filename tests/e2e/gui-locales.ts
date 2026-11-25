@@ -81,7 +81,7 @@ export function assertLanguage(text: string, locale: Locale, scope: string) {
   const localized = /^#(?:settings-channels|agent-view|channel-dialog)(?:\s|$)/.test(scope)
     ? clean.replace(/\b(?:bot|token|BotFather)\b|\/start\b|@[A-Za-z0-9_]+/g, '') : clean;
   const mcp = /^#(?:settings-mcp|mcp-editor|capability-mcp-panel)(?:\s|$)/.test(scope)
-    ? localized.replace(/\b(?:OAuth|API key|ID)\b/g, '') : localized;
+    ? localized.replace(/\b(?:OAuth|Token|API key|ID|Use-Case-Name|Streamable HTTP)\b/g, '') : localized;
   const capability = /(?:#capability-(?:skills|workflows)|#share-kind)$/.test(scope) ? mcp.replace(/\b(?:Skill|Workflow)\b/g, '') : mcp;
   // The requested Traditional Chinese model settings heading retains the product term Gateway.
   const model = / h3#model-gateway-title$/.test(scope) ? capability.replace(/\bGateway\b/g, '') : capability;

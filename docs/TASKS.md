@@ -43,6 +43,7 @@
 
 ### 下一批（2026-11-25 擁有者要求，依序）
 
+- [x] 能力 → MCP 支援匯入單一遠端 MCP 設定，保留原名、提供雙語右側表單與 JSON、分開一般標頭與 Windows 認證管理員機密，顯示具體連線結果。遠端工具最長可等 600 秒。 [繁中表單](validation/gui/mcp-remote-form-zh-TW.png) · [繁中 JSON](validation/gui/mcp-remote-json-zh-TW.png) · [英文表單](validation/gui/mcp-remote-form-en.png) · [英文 JSON](validation/gui/mcp-remote-json-en.png)
 - [x] BI 頂部知識領域整頁切換、AI 協助聊天置頂、右側面板分頁（1.0.8，main `7101a31`）。
 - [ ] 轉檔 Markdown 可編輯（擁有者修改版、保留原始、差異／還原、已擷取來源標記需重新擷取）。
 - [ ] 卡片 Markdown 編輯：點卡片 → 右側補充欄位顯示 Markdown「編輯／預覽」分頁；表單模式保留；引文逐行驗證；「插入引文」。

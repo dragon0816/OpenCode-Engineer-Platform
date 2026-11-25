@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:https';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { setDefaultCACertificates, getCACertificates } from 'node:tls';
 import { dataDirectory } from './test-data.ts';
 import { testCustomMcp } from '../../apps/launcher/src/custom-mcp-probe.ts';
 import { validateCustomRemoteMcp } from '../../apps/adapter/src/runs/custom-mcp.ts';
+import { readCustomMcpCredentials, saveCustomMcpCredential } from '../../apps/adapter/src/runs/custom-mcp-credentials.ts';
 import { sendRemoteMcp } from '../../scripts/windows/custom-mcp-remote.mjs';
 
 import { syntheticMcpCertificate } from '../fixtures/mcp/tls.ts';
@@ -42,5 +45,19 @@ try {
   console.log('Pinned HTTPS MCP transport verified for TLS rejection, URL rejection, SSE, auth and redirect refusal.');
 } finally {
   await new Promise((resolve) => stub.close(() => resolve()));
+}
+
+if (process.platform === 'win32') {
+  const reference = `OEP_MCP_${randomUUID().replaceAll('-', '').toUpperCase()}_SYNTHETIC_AUTH`;
+  const secret = randomUUID();
+  assert.deepEqual(readCustomMcpCredentials([reference]), {});
+  saveCustomMcpCredential(reference, secret);
+  try {
+    assert.equal(readCustomMcpCredentials([reference])[reference] === secret, true);
+    const vault = execFileSync('cmdkey.exe', [`/list:OEP/MCP/${reference}`], { windowsHide: true, encoding: 'utf8' });
+    assert.ok(vault.includes(reference));
+    assert.ok(!vault.includes(secret));
+  } finally { execFileSync('cmdkey.exe', [`/delete:OEP/MCP/${reference}`], { windowsHide: true, stdio: 'ignore' }); }
+  console.log('Windows Credential Manager stored and removed the synthetic MCP credential.');
 }
 

@@ -123,6 +123,7 @@ export async function syntheticOAuthMcp(root: string) {
         }
         case '/mcp':
         case '/fallback': {
+          assert.equal(request.headers['use-case-name'], 'usecase');
           const stateless = request.headers['mcp-protocol-version'] === '2026-07-28';
           if (stateless !== (url.pathname === '/mcp')) return response.writeHead(400).end();
           const bearer = request.headers.authorization?.slice(7);

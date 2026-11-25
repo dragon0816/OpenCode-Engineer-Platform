@@ -208,11 +208,23 @@ export class ChatService {
   private permissions(session: Pick<WebSession, 'project' | 'knowledgeDisabled'>, agentID: string,
     workspaceID: string, origin: SessionOrigin, vaults: readonly string[], delegation: boolean, skills: readonly string[], biQuery: boolean,
     workflow = false) {
-    const custom = this.runtime.remoteMcp?.tools.length
-      ? this.runtime.remoteMcp.names(this.ledger.executionMcpGrants(agentID, workspaceID), session.project) : [];
+    const custom = this.customMcpTools(agentID, workspaceID, session.project);
     return sessionPermissions({ agentID, origin, custom, delegation, skills, workflow,
       status: Boolean(this.runtime.toolTickets), files: Boolean(this.runtime.toolTickets),
       knowledge: Boolean(this.runtime.toolTickets && vaults.length), biQuery: Boolean(this.runtime.toolTickets && biQuery) });
+  }
+
+  private customMcpTools(agentID: string, workspaceID: string, project: ProjectID) {
+    return this.runtime.remoteMcp?.tools.length
+      ? this.runtime.remoteMcp.names(this.ledger.executionMcpGrants(agentID, workspaceID), project) : [];
+  }
+
+  channelMcpTurnBudget(agentID: string) {
+    const workspaceID = this.ledger.defaultWorkspace(agentID);
+    if (!workspaceID || this.ledger.agentModelSource(agentID) !== 'gateway') return 0;
+    const tools = this.customMcpTools(agentID, workspaceID, 'default');
+    const remote = this.runtime.remoteMcp?.longExecutionBudget(tools) ?? 0;
+    return remote ? this.store.turnLimits().timeoutSeconds * 1000 + remote + 15_000 : 0;
   }
 
   private knowledgeVaults(agentID: string, workspaceID: string, disabled?: number) {
@@ -702,10 +714,13 @@ export class ChatService {
       boundary.abort();
     };
     let timedOut = false;
-    const timeout = setTimeout(() => {
+    const expire = () => {
       timedOut = true;
       stopAtLimit('已停止：達到回合時限。');
-    }, limits.timeoutSeconds * 1000);
+    };
+    const startedAt = Date.now();
+    let timeoutMs = limits.timeoutSeconds * 1000;
+    let timeout = setTimeout(expire, timeoutMs);
     const signal = AbortSignal.any([this.stop.signal, cancelled, boundary.signal]);
     let state: 'verified' | 'failed' | 'indeterminate' | 'cancelled' = 'failed';
     let error: string | undefined;
@@ -722,6 +737,13 @@ export class ChatService {
       if (upstream.id !== sessionID) throw new Error('Session ID mismatch');
       validateSessionProfile(upstream, run.workspace, session.agent, session.alias);
       const scope = readScope();
+      const remoteBudget = delegation ? 0 : this.runtime.remoteMcp?.longExecutionBudget(
+        scope.permissions.filter(({ effect }) => effect === 'allow').map(({ action }) => action)) ?? 0;
+      if (remoteBudget) {
+        timeoutMs += remoteBudget;
+        clearTimeout(timeout);
+        timeout = setTimeout(expire, Math.max(0, timeoutMs - (Date.now() - startedAt)));
+      }
       if (scope.model !== run.alias || run.workspace !== this.modelWorkspace(session)) throw new Error('Dispatch scope mismatch');
       if (projectSkills(run.workspace, scope.skills)) {
         await until(async (deadline) => {
@@ -889,7 +911,7 @@ export class ChatService {
       const admission = await submitOnce(client, { sessionID, id: run.submissionID!, text, files: parts.files });
       signal.throwIfAborted();
       if (admission === 'indeterminate') throw new Error('Uncertain admission');
-      const outcome = await waitForOutcome(client, sessionID, update, limits.timeoutSeconds * 1000 + 1000, signal, run.submissionID);
+      const outcome = await waitForOutcome(client, sessionID, update, timeoutMs + 1000, signal, run.submissionID);
       closeTickets?.();
       const count = await submissionCount(client, sessionID, run.submissionID!);
       if (count.inbox !== 0 || count.messages !== 1) throw new Error('Unexpected durable submission count');

@@ -23,6 +23,63 @@ function run(script: string, input: object) {
 
 const readInput = "$ErrorActionPreference='Stop'; [Console]::InputEncoding=[Text.UTF8Encoding]::new($false); $inputData=[Console]::In.ReadToEnd() | ConvertFrom-Json; ";
 
+const credentialManager = readInput + `
+[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class OepMcpCredentials {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct Credential {
+        public uint Flags, Type;
+        public string Target, Comment;
+        public System.Runtime.InteropServices.ComTypes.FILETIME Written;
+        public uint Size;
+        public IntPtr Blob;
+        public uint Persist, AttributeCount;
+        public IntPtr Attributes;
+        public string Alias, User;
+    }
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CredRead(string target, uint type, uint flags, out IntPtr pointer);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CredWrite(ref Credential credential, uint flags);
+    [DllImport("advapi32.dll")]
+    private static extern void CredFree(IntPtr pointer);
+
+    public static string Read(string name) {
+        IntPtr pointer;
+        if (!CredRead("OEP/MCP/" + name, 1, 0, out pointer)) {
+            if (Marshal.GetLastWin32Error() == 1168) return null;
+            throw new Win32Exception();
+        }
+        try {
+            var credential = (Credential)Marshal.PtrToStructure(pointer, typeof(Credential));
+            var bytes = new byte[credential.Size];
+            try {
+                Marshal.Copy(credential.Blob, bytes, 0, bytes.Length);
+                return Encoding.UTF8.GetString(bytes);
+            } finally { Array.Clear(bytes, 0, bytes.Length); }
+        } finally { CredFree(pointer); }
+    }
+
+    public static void Write(string name, string value) {
+        var bytes = Encoding.UTF8.GetBytes(value);
+        var pinned = GCHandle.Alloc(bytes, GCHandleType.Pinned);
+        try {
+            var credential = new Credential { Type = 1, Target = "OEP/MCP/" + name, Persist = 2,
+                Blob = pinned.AddrOfPinnedObject(), Size = (uint)bytes.Length };
+            if (!CredWrite(ref credential, 0)) throw new Win32Exception();
+        } finally { Array.Clear(bytes, 0, bytes.Length); pinned.Free(); }
+    }
+}
+'@
+`;
+
 export function protectMcpOAuthData(direction: 'Protect' | 'Unprotect', value: string): string {
   return run(readInput + 'Add-Type -AssemblyName System.Security; ' +
     `$bytes=[Security.Cryptography.ProtectedData]::${direction}([Convert]::FromBase64String($inputData.value), $null, ` +
@@ -32,18 +89,17 @@ export function protectMcpOAuthData(direction: 'Protect' | 'Unprotect', value: s
 export function configuredCustomMcpCredentials(names: string[], read?: CredentialEnvironment['readCredentials']): Set<string> {
   if (names.some((name) => !referenceName.test(name))) throw new WebMessageError('credential-name');
   if (!names.length) return new Set();
-  if (read) {
-    const values = read(names);
-    return new Set(names.filter((name) => Boolean(values[name])));
-  }
-  const output = run(readInput + "foreach ($name in $inputData.names) { if ([Environment]::GetEnvironmentVariable($name,'User')) { $name } }", { names });
-  return new Set(output.split(/\s+/).filter((name) => names.includes(name)));
+  const values = (read ?? readCustomMcpCredentials)(names);
+  return new Set(names.filter((name) => Boolean(values[name])));
 }
 
-export function saveCustomMcpCredential(name: string, value: unknown, write = writeUserCredential) {
+export function saveCustomMcpCredential(name: string, value: unknown, write?: CredentialEnvironment['writeCredential']) {
   if (!referenceName.test(name) || typeof value !== 'string' || !value || value.length > 4096 ||
       /[\u0000-\u001f\u007f]/.test(value) || !value.trim()) throw new WebMessageError('credential-value');
-  write(name, value);
+  const oauth = name.startsWith('OEP_MCP_OAUTH_');
+  if (!oauth && Buffer.byteLength(value) > 2560) throw new WebMessageError('mcp-credential-size');
+  if (write || oauth) (write ?? writeUserCredential)(name, value);
+  else run(credentialManager + '[OepMcpCredentials]::Write($inputData.name, $inputData.value)', { name, value });
 }
 
 export function writeUserCredential(name: string, value: string | null) {
@@ -52,7 +108,13 @@ export function writeUserCredential(name: string, value: string | null) {
 
 export function readCustomMcpCredentials(names: string[]): Record<string, string> {
   if (names.some((name) => !referenceName.test(name))) throw new WebMessageError('credential-name');
-  return readUserCredentials(names);
+  if (!names.length) return {};
+  if (names.every((name) => name.startsWith('OEP_MCP_OAUTH_'))) return readUserCredentials(names);
+  const script = credentialManager + "$values=@{}; foreach ($name in $inputData.names) { " +
+    "$value=if ($name -notlike 'OEP_MCP_OAUTH_*') { [OepMcpCredentials]::Read($name) }; " +
+    "if (!$value) { $value=[Environment]::GetEnvironmentVariable($name,'User') }; " +
+    'if ($value) { $values[$name]=$value } }; $values | ConvertTo-Json -Compress';
+  return JSON.parse(run(script, { names }));
 }
 
 export function readUserCredentials(names: string[]): Record<string, string> {

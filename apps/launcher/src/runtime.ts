@@ -88,7 +88,8 @@ export async function startRuntime(root: string, synthetic?: SyntheticGateway, p
     if (toolTickets) {
       remoteMcp = await discoverRemoteMcp(customMcp, relay.redact,
         synthetic?.isolatedJob && synthetic.fetch ? synthetic.remoteMcpTransport : undefined, mcpOAuth,
-        { trusted: monitorMcpTrust(mcpFingerprint), open: (definition) => startCustomMcpBridge(definition, synthetic?.mcpCredentials?.readCredentials) });
+        { trusted: monitorMcpTrust(mcpFingerprint), open: (definition) => startCustomMcpBridge(definition, synthetic?.mcpCredentials?.readCredentials) },
+        synthetic?.mcpCredentials?.readCredentials);
       broker = await startBrokerMcp(toolTickets, remoteMcp);
     }
     supervisor = await supervise(root, relay, aliases, profile, synthetic?.isolatedJob ?? web?.isolatedJob,
