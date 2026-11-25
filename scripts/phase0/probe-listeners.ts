@@ -64,13 +64,14 @@ export function ownerCheckedFetch(origin: string, ownsListener: () => boolean, o
   beforeSend?: (request: Request, body: Buffer) => void): typeof fetch {
   return async (input, options) => {
     const request = new Request(input, options);
+    const signal = request.signal;
+    signal.throwIfAborted();
     const url = new URL(request.url);
     const serverPort = Number(url.port);
     if (url.origin !== origin || url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !serverPort || !ownsListener()) {
       throw new ProbeTransportError('OpenCode listener ownership not verified');
     }
     const body = Buffer.from(await request.arrayBuffer());
-    const signal = request.signal;
     signal.throwIfAborted();
     const socket = createConnection({ host: '127.0.0.1', port: serverPort, family: 4 });
     let socketError: Error | undefined;

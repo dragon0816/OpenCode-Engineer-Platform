@@ -26,7 +26,8 @@ export const capabilityRevisionsVersion = 19;
 export const cursorAgentVersion = 20;
 export const assistantSettingsVersion = 21;
 export const projectFoldersVersion = 22;
-export const webLedgerVersion = projectFoldersVersion;
+export const webToolsVersion = 23;
+export const webLedgerVersion = webToolsVersion;
 type WebMigration = { version: number; migrate: (db: DatabaseSync, version: number) => void; verify: (db: DatabaseSync) => void };
 
 export class Ledger {

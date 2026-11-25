@@ -67,5 +67,7 @@ export type TurnBoundary = {
   signal: AbortSignal;
   addTools: (count: number) => void;
   beforeRequest?: () => void;
+  webEvidence?: (content: unknown, current: boolean) => unknown;
+  webGuidance?: string;
   scope?: RelayScope;
 };

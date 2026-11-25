@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
+import { webLedgerVersion } from '../../apps/adapter/src/runs/ledger.ts';
 import { TelegramInbox } from '../../apps/adapter/src/telegram/inbox.ts';
 import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
 import { canonical, sha256 } from '../../packages/knowledge/src/snapshot.ts';
@@ -136,7 +137,7 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
       for (const name of ['web/web.sqlite', 'web/telegram-chat.sqlite']) {
         const { before, after } = read(journalPath).migration[name];
         assert.equal(before.userVersion, 2);
-        assert.equal(after.userVersion, name === 'web/web.sqlite' ? 22 : 3);
+        assert.equal(after.userVersion, name === 'web/web.sqlite' ? webLedgerVersion : 3);
         assert.equal(after.counts.session_ownership, 2);
         if (name === 'web/web.sqlite') {
           assert.equal(Object.hasOwn(before.counts, 'agent_work_items'), false);
