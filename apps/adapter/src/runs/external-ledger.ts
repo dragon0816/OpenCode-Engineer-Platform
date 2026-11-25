@@ -129,6 +129,14 @@ export class ExternalLedger {
       .all(sessionId).map(({ id }) => String(id));
   }
 
+  sessionHasConfidentialSource(sessionId: string) {
+    return Boolean(this.db.prepare(`SELECT 1 FROM external_sources s JOIN file_classifications f
+      ON f.workspace_id=s.workspace_id AND f.classification='confidential' AND
+        f.file_kind=CASE s.kind WHEN 'attachment' THEN 'attachment' WHEN 'workspace' THEN 'workspace' ELSE 'artifact' END AND
+        f.file_id=CASE WHEN s.kind='attachment' THEN json_extract(s.descriptor,'$.attachmentId') ELSE s.id END
+      WHERE s.session_id=? LIMIT 1`).get(sessionId));
+  }
+
   label(source: ExternalSource, sha256: string) {
     const [kind, id] = this.labelKey(source);
     return this.db.prepare('SELECT classification FROM file_classifications WHERE file_kind=? AND file_id=? AND workspace_id=? AND sha256=?')

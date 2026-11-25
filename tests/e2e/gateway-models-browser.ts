@@ -31,6 +31,9 @@ export async function verifyGatewayModelsInBrowser(root: string, capture: boolea
   const releaseBusy = Promise.withResolvers<void>();
   const gateway = await listen(async (request, response) => {
     assert.equal(request.headers.authorization, `Bearer ${key}`);
+    if (request.method === 'GET' && request.url === '/v1/search/tools') {
+      return send(response, 200, { object: 'list', data: [] });
+    }
     if (request.method === 'GET' && request.url === '/v1/models') {
       discoveries++;
       if (failDiscovery) send(response, 503, { detail: key });

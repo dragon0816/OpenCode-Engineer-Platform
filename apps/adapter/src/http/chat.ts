@@ -12,7 +12,9 @@ import { providerID } from '../opencode/gateway.ts';
 import { submissionCount, waitForOutcome } from '../opencode/reconcile.ts';
 import { awaitBrokerReady, createSession, promptID, submitOnce, validateSessionProfile } from '../opencode/sessions.ts';
 import type { Agent } from '../opencode/sessions.ts';
-import { biQueryTool, knowledgeTool, readFileTool, retainsPermissions, sessionPermissions, workflowTool, writeFileTool } from '../opencode/permissions.ts';
+import { allowedModelTool, biQueryTool, delegateTool, knowledgeTool, readFileTool, retainsPermissions, sessionPermissions, webReadTool, webSearchTool, workflowTool, writeFileTool } from '../opencode/permissions.ts';
+import { hideWebEvidence, readArgs, searchArgs, webConfidential, webEvidence, webGuidance } from '../opencode/web-tools.ts';
+import { WebReadError, webURL } from '../opencode/web-read.ts';
 import { biQuerySkill } from '../opencode/bi-query-skill.ts';
 import type { SessionOrigin } from '../opencode/permissions.ts';
 import { projectSkills, skillResourceArgs } from '../runs/capability-library.ts';
@@ -43,6 +45,7 @@ import { verifiedExternalChanges, verifiedExternalOutput } from '../runs/externa
 import { ExternalExecutionUnknown } from '../runs/external-executor.ts';
 import { externalTurnSnapshot } from '../runs/external-turn.ts';
 import { externalError } from './external-helpers.ts';
+import { blockedExternalText } from '../runs/external-sources.ts';
 import type { WorkflowService } from '../runs/workflow-service.ts';
 import { workflowPythonFiles } from '../runs/workflow-python.ts';
 import { parameterMatches, workflowFields, workflowId } from '../runs/workflow-definition.ts';
@@ -85,7 +88,7 @@ function toolText(value: unknown, redact: (text: string) => string): string {
         ? '已遮蔽' : toolText(key, redact) + ' · ' + toolText(entry, redact)).join('\n');
     return String(value);
   }
-  return stripTransportText(redact(value))
+  return hideWebEvidence(stripTransportText(redact(value)))
     .replace(/\b(?:https?|wss?|file):[^\s"'<>]+/gi, '〔網址已遮蔽〕')
     .replace(/\b(?:bearer\s+|(?:api[-_ ]?key|access[-_ ]?token|token|secret|password|authorization)[\"']?\s*[:=]\s*)[^\r\n]+/gi, '〔憑證已遮蔽〕')
     .replace(/\b(?:sk[-_]|gh[pousr]_|xox[baprs]-)[a-z0-9_-]+\b|\beyJ[\w-]+\.[\w-]+\.[\w-]+\b/gi, '〔憑證已遮蔽〕')
@@ -109,7 +112,7 @@ export function publicSession({ id, agent, alias, createdAt, title, project, kno
 }
 
 type RuntimeConnection = Pick<Runtime, 'client' | 'alias' | 'aliases' | 'setTurnBoundary' | 'gatewayCursor' | 'gatewaySince' | 'redact'> &
-  Partial<Pick<Runtime, 'remoteMcp' | 'knowledge' | 'modelSeat' | 'toolTickets'>>;
+  Partial<Pick<Runtime, 'remoteMcp' | 'knowledge' | 'modelSeat' | 'toolTickets' | 'webSearch' | 'readWebPage'>>;
 const standaloneDispatchers = new WeakMap<WebStore, { dispatcher: Dispatcher; users: number }>();
 
 export class ChatService {
@@ -207,9 +210,9 @@ export class ChatService {
 
   private permissions(session: Pick<WebSession, 'project' | 'knowledgeDisabled'>, agentID: string,
     workspaceID: string, origin: SessionOrigin, vaults: readonly string[], delegation: boolean, skills: readonly string[], biQuery: boolean,
-    workflow = false) {
+    workflow = false, webRead = false, webSearch = false) {
     const custom = this.customMcpTools(agentID, workspaceID, session.project);
-    return sessionPermissions({ agentID, origin, custom, delegation, skills, workflow,
+    return sessionPermissions({ agentID, origin, custom, delegation, skills, workflow, webRead, webSearch,
       status: Boolean(this.runtime.toolTickets), files: Boolean(this.runtime.toolTickets),
       knowledge: Boolean(this.runtime.toolTickets && vaults.length), biQuery: Boolean(this.runtime.toolTickets && biQuery) });
   }
@@ -242,7 +245,8 @@ export class ChatService {
     return { owner, profile: this.profile(owner.agentID, owner.workspaceID, session.project), origin };
   }
 
-  private executionScope(session: WebSession, channel?: Destination, turnId?: string, delegated = false) {
+  private executionScope(session: WebSession, channel?: Destination, turnId?: string, delegated = false,
+    searchDefault?: string, confidential = false) {
     const { owner, profile, origin } = this.executionOwner(session, channel, delegated);
     this.requireGateway(owner.agentID);
     if (!this.runtime.aliases.includes(session.alias)) throw new HttpError(400, 'unapproved-model');
@@ -250,10 +254,38 @@ export class ChatService {
     const skills = this.ledger.capabilityLibrary().grants(owner.agentID);
     const workflows = this.workflows && this.runtime.toolTickets ? this.ledger.workflowStore().grants(owner.agentID) : [];
     const bi = this.runtime.knowledge?.biBindings(vaults) ?? [];
+    const webSettings = this.runtime.toolTickets && this.ledger.agentWebSettings(owner.agentID);
+    const webRead = !confidential && Boolean(webSettings && webSettings.webRead && this.runtime.readWebPage);
+    const webSearch = !confidential && Boolean(webSettings && webSettings.webSearch &&
+      searchDefault && this.ledger.gatewaySearchDefault() === searchDefault);
     const permissions = this.permissions(session, owner.agentID, owner.workspaceID, origin, vaults,
       Boolean(turnId && this.runtime.toolTickets && this.delegations?.allows(turnId, this.store.runStore)),
-      skills.map(({ name }) => name), bi.length > 0, workflows.length > 0);
+      skills.map(({ name }) => name), bi.length > 0, workflows.length > 0, webRead, webSearch);
     return { ...owner, ...profile, model: session.alias, permissions, vaults, skills, bi, workflows };
+  }
+
+  private confidentialWebContext(session: WebSession, workspace: string, agent: string, delegation?: DelegatedTurn) {
+    if (this.ledger.webSessionConfidential(session.id)) return true;
+    const parent = delegation && this.ledger.delegations.get(delegation.id);
+    const webParent = parent?.parentStore === 'web' ? this.ledger.sessions(true, parent.parentSessionId)[0] : undefined;
+    const parentWorkspace = webParent ? this.ledger.sessionOwner(webParent)?.workspaceID :
+      parent?.parentStore === 'channel' ? this.ledger.defaultWorkspace('main') : undefined;
+    const confidentialVault = this.knowledgeVaults(agent, workspace, session.knowledgeDisabled)
+      .some(id => this.runtime.knowledge?.reviewStore.vaultClassification(id)?.label === 'confidential');
+    const confidential = this.ledger.external.workspace(workspace) === 'confidential' || confidentialVault ||
+      Boolean(parentWorkspace && this.ledger.external.workspace(parentWorkspace) === 'confidential') ||
+      Boolean(parent && (this.ledger.webSessionConfidential(parent.parentSessionId) ||
+        this.ledger.external.sessionHasConfidentialSource(parent.parentSessionId))) ||
+      this.ledger.external.sessionHasConfidentialSource(session.id) ||
+      this.store.attachments(session.id).some(file =>
+        this.ledger.delegations.attachmentClassification(workspace, file.id, file.original.sha256) === 'confidential') ||
+      this.references?.list(session.id, true).some(file => file.classification === 'confidential' ||
+        this.references!.confidential(file.path, file) || this.ledger.assistantProjects?.classificationForPath(file.path) === 'confidential');
+    if (confidential) {
+      this.ledger.markWebSessionConfidential(session.id);
+      if (parent) this.ledger.markWebSessionConfidential(parent.parentSessionId);
+    }
+    return Boolean(confidential);
   }
 
   async askKnowledge(input: AskRequest, signal: AbortSignal, session?: WebSession, channel?: Destination) {
@@ -732,7 +764,15 @@ export class ChatService {
     const update = (state: RunState) => { this.store.change(run.id, state); this.notify(session.id); };
     try {
       this.stop.signal.throwIfAborted();
-      const readScope = () => this.executionScope(session, channel, run.id, Boolean(delegation));
+      const { owner } = this.executionOwner(session, channel, Boolean(delegation));
+      const webSettings = this.runtime.toolTickets && this.ledger.agentWebSettings(owner.agentID);
+      const confidential = () => Boolean(webSettings && this.confidentialWebContext(session, owner.workspaceID, owner.agentID, delegation));
+      const initiallyConfidential = confidential();
+      let searchDefault: string | undefined;
+      const selectedSearch = webSettings?.webSearch ? this.ledger.gatewaySearchDefault() : undefined;
+      if (!initiallyConfidential && selectedSearch &&
+          (await this.runtime.webSearch?.discover(signal))?.includes(selectedSearch)) searchDefault = selectedSearch;
+      const readScope = () => this.executionScope(session, channel, run.id, Boolean(delegation), searchDefault, initiallyConfidential);
       const upstream = await client.session.get({ sessionID }, call());
       if (upstream.id !== sessionID) throw new Error('Session ID mismatch');
       validateSessionProfile(upstream, run.workspace, session.agent, session.alias);
@@ -817,7 +857,42 @@ export class ChatService {
         tools += count;
         if (tools > limits.toolCalls) stopAtLimit('已停止：達到工具呼叫次數上限。');
       };
+      const evidence = webEvidence();
+      const authorizeWeb = (name: string, toolSignal: AbortSignal) => {
+        toolSignal.throwIfAborted();
+        if (confidential()) throw new WebReadError('web-confidential');
+        const current = liveScope();
+        if (!current || !allowedModelTool(current.permissions, name)) throw new WebReadError('web-unavailable');
+      };
       const invoke: import('../opencode/tool-tickets.ts').RunTools = async (name, args, toolSignal) => {
+        if (name === webReadTool || name === webSearchTool) {
+          const reading = name === webReadTool;
+          try {
+            authorizeWeb(name, toolSignal);
+            const raw = (reading ? args.url : args.query) as string;
+            if (this.runtime.redact(raw) !== raw || blockedExternalText.test(raw)) throw new WebReadError('web-credentials');
+            if (reading && readArgs(args) && this.runtime.readWebPage) {
+              const url = webURL(args.url);
+              if (!url) throw new WebReadError('web-read-public-url-required');
+              this.ledger.recordWebLookup(scope.agentID, 'read', url.href);
+              const result = await this.runtime.readWebPage(url.href, toolSignal, () => authorizeWeb(name, toolSignal));
+              return evidence.hold({ ...result, text: this.runtime.redact(result.text), title: this.runtime.redact(result.title),
+                url: this.runtime.redact(result.url) });
+            }
+            if (!reading && searchArgs(args) && searchDefault && this.runtime.webSearch) {
+              this.ledger.recordWebLookup(scope.agentID, 'search', args.query.trim());
+              const results = await this.runtime.webSearch.search(searchDefault, args, toolSignal);
+              authorizeWeb(name, toolSignal);
+              return evidence.hold({ results });
+            }
+          } catch (error) {
+            if (error instanceof WebReadError) return { isError: true, error: error.message,
+              ...(error.message === 'web-confidential' && { message: webConfidential }) };
+            return { isError: true, error: reading ? 'web-read-unavailable' : 'web-search-unavailable',
+              ...(!reading && { message: 'Ask the Gateway administrator to check the configured LiteLLM search tool.' }) };
+          }
+          return { isError: true, error: 'web-unavailable' };
+        }
         if (name === biQueryTool) {
           const query = parseBiQuery(args);
           if (!query) throw new Error('Invalid BI knowledge request');
@@ -864,6 +939,7 @@ export class ChatService {
             return { isError: true, error: error instanceof HttpError ? error.detail.code : 'workflow-run-failed' };
           }
         }
+        if (name === delegateTool) confidential();
         if (name !== readFileTool) return this.delegations?.invoke(name, args, {
           store: this.store, session, input, channel, attachments: this.attachments, workspace: () => this.workspace(session),
         }, toolSignal);
@@ -899,6 +975,9 @@ export class ChatService {
       const marker = turnMarker(run.id);
       this.runtime.setTurnBoundary({ marker, limits, signal,
         beforeRequest: delegation?.beforeRequest,
+        webEvidence: evidence.project,
+        webGuidance: webSettings && webGuidance(allowedModelTool(scope.permissions, webReadTool),
+          allowedModelTool(scope.permissions, webSearchTool), webSettings.webSearch, initiallyConfidential),
         scope: { nonce, model: scope.model, permissions: scope.permissions, live: checkScope, issue: attempt?.issue,
           brokered: this.runtime.toolTickets?.brokered },
         addTools,

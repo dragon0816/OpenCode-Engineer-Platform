@@ -5,13 +5,14 @@ import { cancelTelegramSetup, setupReady, telegramSetup } from './telegram-setup
 
 const steps = ['basic', 'model', 'knowledge', 'ability', 'channel', 'trigger', 'confirm'];
 const detailTabs = ['basic', 'model', 'knowledge', 'channel', 'trigger', 'ability', 'project'];
-const detailFields = ['name', 'introduction', 'instructions', 'avatar', 'defaultModel', 'modelSource', 'replyLocale', 'knowledgeReads', 'mcpGrants', 'skills', 'workflows', 'messageTrigger', 'delegationEnabled', 'projectFolder'];
+const detailFields = ['name', 'introduction', 'instructions', 'avatar', 'defaultModel', 'modelSource', 'replyLocale', 'knowledgeReads', 'mcpGrants', 'skills', 'workflows', 'messageTrigger', 'delegationEnabled', 'webRead', 'webSearch', 'projectFolder'];
 const stepLabels = { basic: message('agents.step-basic'), model: message('agents.tab-model'), knowledge: message('agents.tab-knowledge'),
   ability: message('agents.tab-ability'), channel: message('agents.tab-channel'), trigger: message('agents.tab-trigger'), confirm: message('agents.step-confirm') };
 const tabLabels = { ...stepLabels, basic: message('agents.tab-basic'), project: message('project.folder') };
 const fieldLabels = { defaultModel: message('agents.defaultModel'), replyLocale: message('agents.replyLocale') };
 export const newAgentValues = () => ({ name: '', introduction: '', instructions: '', defaultModel: null, modelSource: 'gateway',
-  replyLocale: 'zh-TW', knowledgeReads: [], mcpGrants: [], skills: [], workflows: [], messageTrigger: true, delegationEnabled: true, projectFolder: null });
+  replyLocale: 'zh-TW', knowledgeReads: [], mcpGrants: [], skills: [], workflows: [], messageTrigger: true, delegationEnabled: true,
+  webRead: false, webSearch: false, projectFolder: null });
 
 function builtinText(agent, field, label, original = '') {
   return agent?.builtin && (!agent[field] || agent[field] === original) ? label : agent?.[field] || '';
@@ -291,6 +292,11 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
   }
 
   function ability(parent) {
+    const web = node('fieldset');
+    web.append(node('legend', message('web.lookup')));
+    checkbox(web, 'webRead', 'assistant-web-read', message('web.read'));
+    checkbox(web, 'webSearch', 'assistant-web-search', message('web.search'));
+    parent.append(web);
     selections(parent, 'skills', snapshot.skills, message('agents.skills'), message('agents.no-skills'));
     selections(parent, 'workflows', snapshot.workflows, message('agents.workflows'), message('agents.no-workflows'));
     selections(parent, 'mcpGrants', snapshot.tools.map((tool) => {

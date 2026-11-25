@@ -11,7 +11,7 @@ import { agentAvatar, agentIntroduction, agentName, bindAgents } from './agents.
 import { bindChannels, channelName } from './channels.js';
 import { bindDelegationResults } from './delegations.js';
 import { bindPlugins } from './plugins.js';
-import { bindGatewaySetup, bindGatewaySettings, confirmGatewayApply } from './gateway-setup.js';
+import { bindGatewaySetup, bindGatewaySettings, bindGatewaySearch, bindWebLookupAudit, confirmGatewayApply } from './gateway-setup.js';
 import { classificationControl, confirmExternalTurn, externalModelBlock, gatewayModelOption, groupModelOptions, loadExternalSettings, modelChoice,
   openExternalLogin } from './external-helpers.js';
 import { pastedLocalPaths } from './local-paths.js';
@@ -2364,7 +2364,11 @@ async function loadMcpSettings() {
   } catch { setText(status, message('chat.could-not-check-the-connection-refresh-the')); }
 }
 
+const loadGatewaySearch = bindGatewaySearch();
+bindWebLookupAudit();
+
 function loadActiveSettingsSection() {
+  if (activeSettingsSection === 'model') loadGatewaySearch();
   if (activeSettingsSection === 'channels') void channelSettings.load();
   if (activeSettingsSection === 'mcp') void loadMcpSettings();
   if (activeSettingsSection === 'integrations') void loadTelegramStatus();

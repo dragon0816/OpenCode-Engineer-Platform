@@ -53,6 +53,8 @@ export const contentText = [
   '#knowledge-answer h2 + p', '#knowledge-cards td', '#knowledge-matches p:not(:only-child)',
   '#quality-sets', '#quality-questions .question-content', '#quality-results td:first-child',
   '.mcp-result li strong', '.mcp-result li p',
+  '#gateway-search-default option[value]:not([value=""])', '#web-audit-entries td:first-child', '#web-audit-entries td:nth-child(2)',
+  '#web-audit-entries td:last-child',
   '.feature-preview blockquote', '.feature-preview pre', '.feature-preview textarea', '.feature-preview input',
   '#review-view li > button', '#review-view li > small:not(.review-agent-source)', '#review-import-jobs details p',
 ].join(', ');
@@ -84,7 +86,8 @@ export function assertLanguage(text: string, locale: Locale, scope: string) {
     ? localized.replace(/\b(?:OAuth|Token|API key|ID|Use-Case-Name|Streamable HTTP)\b/g, '') : localized;
   const capability = /(?:#capability-(?:skills|workflows)|#share-kind)$/.test(scope) ? mcp.replace(/\b(?:Skill|Workflow)\b/g, '') : mcp;
   // The requested Traditional Chinese model settings heading retains the product term Gateway.
-  const model = / h3#model-gateway-title$/.test(scope) ? capability.replace(/\bGateway\b/g, '') : capability;
+  const model = / h3#model-gateway-title$/.test(scope) ? capability.replace(/\bGateway\b/g, '') :
+    / p#gateway-search-status$/.test(scope) ? capability.replace(/\b(?:Gateway|LiteLLM|search tool)\b/g, '') : capability;
   const word = model.match(/\b[A-Za-z]{2,}\b/);
   assert.ok(!word, scope + ' contains English UI text: ' + word?.[0]);
 }

@@ -18,6 +18,7 @@ import { isLocalAbsoluteFolder, RepositoryError } from '../../../packages/knowle
 import { call } from './opencode/client.ts';
 import { knowledgeMcpName, knowledgeToolName } from './opencode/knowledge-mcp.ts';
 import { brokerMcpName } from './opencode/permissions.ts';
+import { searchToolName } from './opencode/web-tools.ts';
 import { McpOAuth } from './opencode/mcp-oauth.ts';
 import { probeOAuthMcp, remoteMcpProbeError } from './opencode/remote-mcp-broker.ts';
 import { parseTurnLimits, turnLimitFields } from './opencode/turn-limits.ts';
@@ -332,7 +333,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const projectChanges = /^\/api\/agents\/([a-z\d_-]{1,80})\/project-changes(?:\/([a-f\d-]+))?$/.exec(path);
     const telegramHistory = /^\/api\/agents\/([a-z\d_-]{1,80})\/telegram-history(?:\/([\da-f-]+))?$/.exec(path);
     const { csrf } = auth.authorize(request,
-      path === '/api/settings/model/gateway' || path === '/api/settings/channels' || path === '/api/settings/delegation-budgets' ||
+      path === '/api/settings/model/gateway' || path === '/api/settings/model/gateway/search' || path === '/api/settings/web-audit' ||
+      path === '/api/settings/channels' || path === '/api/settings/delegation-budgets' ||
       agentControl || Boolean(telegramHistory || projectChanges));
     if (path === '/api/plugins' || path.startsWith('/api/plugins/')) {
       const limit = path === '/api/plugins/oep.bi-knowledge/runtime' ? 1024 * 1024 : 256 * 1024;
@@ -637,6 +639,29 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     if (path === '/api/settings/model/gateway' && method === 'GET') {
       if (!gateway) throw new HttpError(503, 'credential-access');
       return send(response, 200, gateway.state());
+    }
+    if (path === '/api/settings/model/gateway/search') {
+      const input = method === 'POST' ? await body(request, 4096) : undefined;
+      const tools = runtime.webSearch ? await runtime.webSearch.discover() : [];
+      if (input) {
+        const { tool, ...extra } = input;
+        if (Object.keys(extra).length || tool !== null && (!searchToolName(tool) || !tools?.includes(tool))) {
+          throw new HttpError(409, 'gateway-search-selection');
+        }
+        if (setupSaved) throw new HttpError(409, 'gateway-setup-closed');
+        store.saveGatewaySearchDefault(tool);
+      }
+      const selected = store.gatewaySearchDefault();
+      return send(response, 200, { tools: tools ?? [], selected: selected ?? null, available: tools !== undefined });
+    }
+    if (path === '/api/settings/web-audit' && method === 'POST') {
+      const { before = null, ...extra } = await body(request, 4096);
+      if (Object.keys(extra).length || before !== null && (typeof before !== 'number' || !Number.isSafeInteger(before) || before <= 0)) {
+        throw new HttpError(400, 'web-audit-invalid');
+      }
+      const entries = store.webLookupAudit(before).map(({ target, name, ...row }) =>
+        ({ ...row, target: runtime.redact(String(target)), name: name && runtime.redact(String(name)) }));
+      return send(response, 200, { entries, next: entries.length === 50 ? entries.at(-1)?.id : null });
     }
     if (['/api/settings/model/gateway/test', '/api/settings/model/gateway/save'].includes(path) && method === 'POST') {
       if (!gateway) throw new HttpError(503, 'credential-access');

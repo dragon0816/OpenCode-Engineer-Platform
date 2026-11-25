@@ -169,7 +169,7 @@ export class LocalReferences {
 
   get(session: string, id: string) { return this.ledger.get(session, id); }
 
-  list(session: string) { return this.ledger.list(session); }
+  list(session: string, includeRevoked = false) { return this.ledger.list(session, includeRevoked); }
 
   confidential(path: string, selection?: LocalReference) {
     return this.ledger.protectedLocations().some((file) => covers(file, path) || selection && covers(selection, file.path));

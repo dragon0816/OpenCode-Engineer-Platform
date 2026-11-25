@@ -1068,8 +1068,9 @@ try {
           await page.evaluate(`
             document.querySelector('#prompt').value = ${JSON.stringify(prompt)};
             document.querySelector('#composer').requestSubmit();
-          `);
-          await page.ready(`document.querySelector('#error').textContent.includes(${JSON.stringify(status)})`);
+          `, AbortSignal.timeout(30_000));
+          // The UI reports the limit after OpenCode acknowledges cancellation and OEP reconciles the turn.
+          await page.ready(`document.querySelector('#error').textContent.includes(${JSON.stringify(status)})`, 30_000);
           assert.match(await page.evaluate<string>("document.querySelector('#error').textContent"), /在設定調整.*後重送/);
         }
         slowStarted = false;

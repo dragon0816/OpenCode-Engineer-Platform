@@ -7,6 +7,7 @@ import { join, parse } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
+import { webLedgerVersion } from '../../apps/adapter/src/runs/ledger.ts';
 import { projectDirectory } from '../../apps/adapter/src/runs/assistant-project-folders.ts';
 import { HttpError } from '../../apps/adapter/src/http/errors.ts';
 
@@ -112,6 +113,10 @@ test('v20 assistant settings migration preserves legacy ownership and rolls back
   new WebStore(file).close();
   const fixture = new DatabaseSync(file);
   fixture.exec(`
+    DROP TABLE web_confidential_sessions;
+    DROP TABLE web_tool_audit;
+    DROP TABLE gateway_search_settings;
+    DROP TABLE agent_web_settings;
     DROP TABLE assistant_project_changes;
     DROP TABLE assistant_project_grants;
     DROP TABLE assistant_project_folders;
@@ -125,7 +130,7 @@ test('v20 assistant settings migration preserves legacy ownership and rolls back
   assert.equal(fixture.prepare("SELECT 1 FROM sqlite_schema WHERE name='agent_delegation_settings'").get(), undefined);
   fixture.exec('DROP TABLE assistant_project_folders;');
   new WebStore(file).close();
-  assert.equal(fixture.prepare('PRAGMA user_version').get()?.user_version, 22);
+  assert.equal(fixture.prepare('PRAGMA user_version').get()?.user_version, webLedgerVersion);
   assert.deepEqual(fixture.prepare('SELECT * FROM agent_workspaces ORDER BY id').all(), existing);
   assert.equal(fixture.prepare('SELECT COUNT(*) AS count FROM assistant_project_folders').get()?.count, 0);
   fixture.close();

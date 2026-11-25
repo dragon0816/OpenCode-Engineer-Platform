@@ -1,5 +1,5 @@
 import { errorText, request, RequestError } from './api.js';
-import { getLocale, message, optionText, setLocale, setText, textNode } from './i18n.js';
+import { formatDate, getLocale, message, optionText, setLocale, setText, textNode } from './i18n.js';
 
 export function bindGatewaySetup(state) {
   const find = (id) => document.getElementById(id);
@@ -270,4 +270,80 @@ export function bindGatewaySettings(openPanel, closePanel) {
       if (!signal.aborted) { busy = undefined; controls(); }
     }
   });
+}
+
+export function bindGatewaySearch() {
+  const find = id => document.getElementById(id);
+  const select = find('gateway-search-default');
+  const save = find('gateway-search-save');
+  const refresh = find('gateway-search-refresh');
+  const status = find('gateway-search-status');
+  let saved = null;
+  let busy = false;
+
+  function controls() {
+    refresh.disabled = busy;
+    select.disabled = busy || select.options.length < 2;
+    save.disabled = busy || (select.value || null) === saved;
+  }
+  async function load(data) {
+    if (busy) return;
+    busy = true;
+    controls();
+    setText(status, message('web.loading-tools'));
+    try {
+      const { tools, selected, available } = await request(gatewaySettingsPath + '/search', { data });
+      saved = tools.includes(selected) ? selected : null;
+      select.replaceChildren(optionText(message('web.pick-tool'), ''), ...tools.map(tool => optionText(tool, tool)));
+      select.value = saved ?? '';
+      setText(status, !available ? message('web.discovery-unavailable') : !tools.length ? message('web.no-tools') :
+        data ? message('web.default-saved') : !saved ? message('web.select-default') : '');
+    } catch (error) { setText(status, errorText(error)); }
+    finally { busy = false; controls(); }
+  }
+  find('gateway-search-settings').addEventListener('submit', event => {
+    event.preventDefault();
+    if (!save.disabled) void load({ tool: select.value || null });
+  });
+  select.addEventListener('change', controls);
+  refresh.addEventListener('click', () => void load());
+  return () => void load();
+}
+
+export function bindWebLookupAudit() {
+  const find = id => document.getElementById(id);
+  const view = find('web-lookup-audit');
+  const refresh = find('web-audit-refresh');
+  const more = find('web-audit-more');
+  const status = find('web-audit-status');
+  const list = find('web-audit-entries');
+  let next = null;
+  let busy = false;
+  async function load(before = null) {
+    if (busy) return;
+    busy = refresh.disabled = more.disabled = true;
+    setText(status, message('web.loading-audit'));
+    try {
+      const { entries, next: cursor } = await request('/api/settings/web-audit', { data: { before } });
+      const rows = entries.map(({ name, assistant, kind, target, time }) => {
+        const row = document.createElement('tr');
+        for (const value of [() => formatDate(time, { dateStyle: 'medium', timeStyle: 'medium' }),
+          name || (assistant === 'main' ? message('agents.main') : assistant === 'bi' ? message('agents.bi') : assistant),
+          message(kind === 'read' ? 'web.read' : 'web.search'), target]) {
+          setText(row.insertCell(), value);
+        }
+        return row;
+      });
+      if (before === null) list.replaceChildren();
+      list.append(...rows);
+      next = cursor;
+      more.hidden = next === null;
+      find('web-audit-table').hidden = !list.children.length;
+      setText(status, list.children.length ? '' : message('web.no-audit'));
+    } catch (error) { setText(status, errorText(error)); }
+    finally { busy = refresh.disabled = more.disabled = false; }
+  }
+  view.addEventListener('toggle', () => { if (view.open) void load(); });
+  refresh.addEventListener('click', () => void load());
+  more.addEventListener('click', () => { if (next !== null) void load(next); });
 }

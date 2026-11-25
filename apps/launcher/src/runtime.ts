@@ -1,7 +1,7 @@
 import { appendFileSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
-import { discoverGatewayModels, gatewayAliases, gatewayPing, gatewaySettings, startGateway } from '../../adapter/src/opencode/gateway.ts';
+import { discoverGatewayModels, gatewayAliases, gatewayPing, gatewaySearch, gatewaySettings, startGateway } from '../../adapter/src/opencode/gateway.ts';
 import type { GatewayConnection, GatewayTrace } from '../../adapter/src/opencode/gateway.ts';
 import { assistantMessages, createSession, promptID, submitOnce } from '../../adapter/src/opencode/sessions.ts';
 import { waitForOutcome } from '../../adapter/src/opencode/reconcile.ts';
@@ -21,12 +21,14 @@ import { monitorMcpTrust, readMcpFingerprint, type ReadMcpFingerprint } from '..
 import { startCustomMcpBridge } from './custom-mcp-bridge.ts';
 
 import type { CustomMcp } from '../../adapter/src/runs/custom-mcp.ts';
+import { webReader } from '../../adapter/src/opencode/web-read.ts';
 
 export type Runtime = Awaited<ReturnType<typeof startRuntime>>;
 
 type SyntheticGateway = Omit<Parameters<typeof startGateway>[0], 'trace' | 'web' | 'managed' | 'scoped'> & {
   isolatedJob?: boolean; remoteMcpTransport?: RemoteMcpTransport;
   mcpCredentials?: CredentialEnvironment; openMcpBrowser?: (url: string) => Promise<void>; mcpFingerprint?: ReadMcpFingerprint;
+  readWebPage?: ReturnType<typeof webReader>;
 };
 
 export async function startRuntime(root: string, synthetic?: SyntheticGateway, profile?: string, customMcp: readonly CustomMcp[] = [],
@@ -185,7 +187,9 @@ export async function startRuntime(root: string, synthetic?: SyntheticGateway, p
         alias = name;
       },
       endpoint: supervisor.endpoint, client, stop, finished: supervisor.finished, redact: relay.redact, knowledge, customMcp, remoteMcp, mcpOAuth, mcpFingerprint,
-      gatewayCursor: relay.requestCursor, setTurnBoundary: relay.setTurnBoundary, gatewaySince, modelSeat, toolTickets };
+      gatewayCursor: relay.requestCursor, setTurnBoundary: relay.setTurnBoundary, gatewaySince, modelSeat, toolTickets,
+      webSearch: credentialsConfigured ? gatewaySearch(settings) : undefined,
+      readWebPage: profile ? synthetic?.isolatedJob && synthetic.readWebPage || webReader() : undefined };
   } catch (error) {
     try { await stop(); }
     catch (cleanup) { throw new AggregateError([error, cleanup], 'Health check and runtime cleanup failed'); }

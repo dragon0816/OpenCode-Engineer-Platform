@@ -13,7 +13,7 @@ import type { GatewayModelCatalog } from '../opencode/gateway.ts';
 import { parseTurnLimits, turnLimitDefaults } from '../opencode/turn-limits.ts';
 import type { TurnLimits } from '../opencode/turn-limits.ts';
 import type { SessionOrigin } from '../opencode/permissions.ts';
-import { assistantSettingsVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, cursorAgentVersion, Ledger, modelNotesVersion, projectFoldersVersion, shareInstallationsVersion, telegramChatLedgerVersion, webLedgerVersion, workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
+import { assistantSettingsVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, cursorAgentVersion, Ledger, modelNotesVersion, projectFoldersVersion, shareInstallationsVersion, telegramChatLedgerVersion, webLedgerVersion, webToolsVersion, workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
 import { migrateWorkItems, verifyWorkItems, WorkItems } from './work-items.ts';
 import { migrateDelegations, verifyDelegations } from './delegation-schema.ts';
 import { DelegationLedger, migrateBudgetChoice, verifyBudgetChoice } from './delegation-ledger.ts';
@@ -43,6 +43,7 @@ export type AgentSettings = {
   modelSource?: ModelSource;
   avatar?: { bytes: Buffer; mime: string } | null; knowledgeReads?: string[]; mcpGrants?: string[];
   skills?: string[]; workflows?: string[]; messageTrigger?: boolean; delegationEnabled?: boolean;
+  webRead?: boolean; webSearch?: boolean;
 };
 type WebOwner = { agentId: string; workspaceID: string; origin?: 'delegation' };
 export const previewFeatures = ['externalAgents', 'workflows', 'selfGrowth'] as const;
@@ -194,6 +195,7 @@ export class WebStore extends Ledger {
         if (version < cursorAgentVersion) migrateCursorAgent(db);
         if (version < assistantSettingsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/021_assistant_settings.sql'), 'utf8'));
         if (version < projectFoldersVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/022_assistant_project_folders.sql'), 'utf8'));
+        if (version < webToolsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/023_web_tools.sql'), 'utf8'));
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
@@ -392,9 +394,47 @@ export class WebStore extends Ledger {
     return this.db.prepare('SELECT message_enabled FROM agent_trigger_settings WHERE agent_id=?').get(id)?.message_enabled !== 0;
   }
 
+  agentWebSettings(id: string) {
+    const row = this.db.prepare('SELECT read_enabled, search_enabled FROM agent_web_settings WHERE agent_id=?').get(id);
+    return { webRead: row ? row.read_enabled === 1 : id === 'main', webSearch: row ? row.search_enabled === 1 : id === 'main' };
+  }
+
+  gatewaySearchDefault() {
+    return this.db.prepare('SELECT tool FROM gateway_search_settings WHERE id=1').get()?.tool as string | undefined;
+  }
+
+  webSessionConfidential(id: string) {
+    return Boolean(this.db.prepare('SELECT 1 FROM web_confidential_sessions WHERE session_id=?').get(id));
+  }
+
+  markWebSessionConfidential(id: string) {
+    this.db.prepare('INSERT OR IGNORE INTO web_confidential_sessions VALUES (?)').run(id);
+  }
+
+  saveGatewaySearchDefault(tool: string | null) {
+    this.transaction(() => {
+      if (tool === null) this.db.exec('DELETE FROM gateway_search_settings');
+      else this.db.prepare('INSERT OR REPLACE INTO gateway_search_settings VALUES (1,?)').run(tool);
+      this.auditSettings('gateway-search');
+    });
+  }
+
+  recordWebLookup(agent: string, kind: 'read' | 'search', target: string) {
+    this.db.prepare('INSERT INTO web_tool_audit (agent_id,kind,target,attempted_at) VALUES (?,?,?,?)')
+      .run(agent, kind, target, Date.now());
+  }
+
+  webLookupAudit(before: number | null) {
+    return this.db.prepare(`SELECT w.id, w.agent_id AS assistant, a.name, w.kind, w.target, w.attempted_at AS time
+      FROM web_tool_audit w LEFT JOIN agents a ON a.id=w.agent_id
+      WHERE (? IS NULL OR w.id < ?) ORDER BY w.id DESC LIMIT 50`).all(before, before) as
+      { id: number; assistant: string; name: string | null; kind: 'read' | 'search'; target: string; time: number }[];
+  }
+
   agentBindings(id: string) {
     return {
       messageTrigger: this.messageTrigger(id),
+      ...this.agentWebSettings(id),
       delegationEnabled: this.db.prepare('SELECT enabled FROM agent_delegation_settings WHERE agent_id=?').get(id)?.enabled !== 0,
       skills: this.capabilityLibrary().grants(id).map(({ name }) => name),
       workflows: this.workflowStore().grants(id),
@@ -408,6 +448,12 @@ export class WebStore extends Ledger {
   }
 
   private saveAgentBindings(id: string, settings: AgentSettings) {
+    if (settings.webRead !== undefined || settings.webSearch !== undefined) {
+      const current = this.agentWebSettings(id);
+      this.db.prepare(`INSERT INTO agent_web_settings VALUES (?,?,?)
+        ON CONFLICT(agent_id) DO UPDATE SET read_enabled=excluded.read_enabled,search_enabled=excluded.search_enabled`)
+        .run(id, Number(settings.webRead ?? current.webRead), Number(settings.webSearch ?? current.webSearch));
+    }
     if (settings.messageTrigger !== undefined) this.db.prepare(`INSERT INTO agent_trigger_settings VALUES (?,?)
       ON CONFLICT(agent_id) DO UPDATE SET message_enabled=excluded.message_enabled`).run(id, Number(settings.messageTrigger));
     if (settings.delegationEnabled !== undefined) this.db.prepare(`INSERT INTO agent_delegation_settings VALUES (?,?)
@@ -941,6 +987,7 @@ export class WebStore extends Ledger {
         this.clearGatewayModelMappings();
       }
       this.auditSettings('gateway-connection');
+      this.db.exec('DELETE FROM gateway_search_settings');
     });
   }
 
