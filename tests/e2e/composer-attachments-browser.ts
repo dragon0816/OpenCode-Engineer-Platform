@@ -13,7 +13,7 @@ const prompt = "document.querySelector('#prompt')";
 const status = "document.querySelector('#upload-status')";
 const picker = "document.querySelector('#file-input')";
 
-export async function verifyLocalReferences(page: Page, files: { picked: string; pasted: string; folder: string },
+export async function verifyLocalReferences(page: Page, files: { picked: string; pasted: string; folder: string; pdf: string; html: string },
   click: (selector: string) => Promise<void>) {
   const label = () => page.evaluate<string>("document.querySelector('#reference-picker summary').textContent");
   assert.equal(await label(), '附加本機檔案／資料夾');
@@ -27,7 +27,7 @@ export async function verifyLocalReferences(page: Page, files: { picked: string;
   await click('#reference-picker summary');
   await click('#pick-reference-folder');
   await page.ready("document.querySelector('#chat-resources .reference-chip[title$=\"synthetic folder\"]')");
-  const clip = '"' + files.pasted + '"\r\n' + files.picked;
+  const clip = [files.pasted, files.picked, files.pdf, files.html].map(path => `"${path}"`).join('\r\n');
   assert.equal(await page.evaluate(`(() => {
     ${prompt}.value = 'Synthetic instructions\\n';
     ${prompt}.setSelectionRange(${prompt}.value.length, ${prompt}.value.length);
@@ -41,6 +41,12 @@ export async function verifyLocalReferences(page: Page, files: { picked: string;
   assert.equal(await page.evaluate(`${prompt}.value`), 'Synthetic instructions\n');
   await click('#chat-resources .reference-chip[title$="pasted-reference.json"]');
   await page.ready("document.querySelector('#file-preview pre')?.textContent.includes('Synthetic JSON preview')");
+  await click('#chat-resources .reference-chip[title$="reference-pdf.pdf"]');
+  await page.ready("document.querySelector('#file-preview > div:not([hidden]) .pdf-paper')?.dataset.rendered === '1'");
+  await click('#chat-resources .reference-chip[title$="reference-report.html"]');
+  await page.ready("document.querySelector('#file-preview > div:not([hidden]) iframe.html-preview')?.dataset.loaded === 'true'");
+  await click('#chat-resources .reference-chip[title$="synthetic folder"]');
+  await page.ready("document.querySelector('#file-preview > div:not([hidden]) .preview-body p')?.textContent === 'No available entries in this folder.'");
   await click('#close-files');
   for (const locale of ['en', 'zh-TW'] as const) {
     await selectLocale(page, locale);

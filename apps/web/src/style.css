@@ -590,6 +590,28 @@ summary { cursor: pointer; }
 .preview-body { margin-block: var(--space-2); overflow-wrap: anywhere; }
 .preview-body img { display: block; max-width: 100%; max-height: 55vh; object-fit: contain; }
 .preview-body pre { color: var(--text); background: var(--code-surface); padding: .75rem; font-family: monospace; white-space: pre-wrap; max-height: 50vh; overflow: auto; }
+.html-preview { display: block; width: 100%; height: min(62vh, 48rem); border: 1px solid var(--line); border-radius: var(--radius-control); background: white; }
+.standalone-preview { max-width: 72rem; margin: auto; padding: var(--space-4); }
+.standalone-preview .html-preview { height: 80vh; }
+.preview-links { padding-block: var(--space-2); }
+.preview-links li + li { margin-block-start: var(--space-1); }
+.reader-link { color: var(--link); border: 0; background: transparent; padding: 0; text-align: start; text-decoration: underline; }
+.external-reader > p:first-child { color: var(--muted); }
+.pdf-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
+.pdf-controls > .pdf-controls { margin-block-end: var(--space-1); }
+.pdf-controls button { min-width: 2rem; padding: var(--space-1) var(--space-2); }
+.pdf-controls [aria-pressed="true"] { background: var(--selected); }
+.pdf-page-index { width: 4rem; padding: var(--space-1); }
+.pdf-page-count, .pdf-zoom-value { min-width: 2rem; text-align: center; font-variant-numeric: tabular-nums; }
+.pdf-scroll { max-height: 68vh; overflow: auto; padding: 8px; background: var(--code-surface); border: 1px solid var(--line); }
+.pdf-paper { position: relative; width: max-content; margin-inline: auto; background: white; }
+.pdf-paper canvas { display: block; }
+/* PDF.js TextLayer geometry. Mozilla PDF.js is Apache-2.0. */
+.pdf-text-layer { position: absolute; inset: 0; overflow: clip; line-height: 1; color: transparent; text-size-adjust: none; }
+.pdf-text-layer :is(span, br) { position: absolute; white-space: pre; cursor: text; transform-origin: 0 0; }
+.pdf-text-layer span { font-size: calc(var(--total-scale-factor) * var(--min-font-size, 1) * var(--font-height, 0px));
+  transform: rotate(var(--rotate, 0deg)) scaleX(var(--scale-x, 1)) scale(calc(1 / var(--min-font-size, 1))); }
+.pdf-text-layer ::selection { background: #6297ef66; color: transparent; }
 .table-scroll { max-height: 45vh; overflow: auto; margin-block: var(--space-1); }
 .files table { border-collapse: collapse; width: 100%; }
 .files :is(th, td) { border: 1px solid var(--control-border); padding: var(--space-1) var(--space-2); min-width: 2rem; }

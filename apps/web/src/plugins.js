@@ -79,6 +79,7 @@ function pageAPI(plugin, token, signal) {
     call: (method, params) => request(path, { data: { method, params }, pluginToken: token, signal }),
     source: (file) => request(path + '/sources', { bytes: file, pluginToken: token, pluginFile: file.name, signal }),
     panel: (id) => request(path + '/panels/' + id, { pluginToken: token }),
+    pdf: (id, stop) => request(path + '/pdf/' + id, { pluginToken: token, raw: true, signal: AbortSignal.any([signal, stop]) }),
     async stream(id, signal, update) {
       const response = await fetch(path + '/events/' + id, { headers: { 'X-OEP-Plugin': token }, signal });
       if (!response.ok || !response.body) throw new Error('Plugin stream unavailable');

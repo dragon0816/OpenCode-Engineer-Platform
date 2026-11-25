@@ -46,7 +46,12 @@ const url = 'https://synthetic-bi.invalid/calibration';
 const pdfFact = 'SYN-ALPHA calibration limit is 13 mm.';
 const webFact = 'SYN-BETA Wireless calibration limit is 19 mm.';
 const secondWebFact = 'SYN-ZETA Robotics calibration limit is 31 mm.';
-const sourceFacts = [pdfFact, webFact, secondWebFact, biPluginRepositoryQuote];
+const intakeText = 'SYN-GAMMA calibration limit is 17 mm.';
+const intakeMarkdown = 'SYN-DELTA calibration limit is 23 mm.';
+const intakeImageText = 'SYN-ETA calibration limit is 29 mm.';
+const intakeDisabled = 'SYN-IOTA calibration limit is 37 mm.';
+const sourceFacts = [pdfFact, webFact, secondWebFact, biPluginRepositoryQuote,
+  intakeText, intakeMarkdown, intakeImageText, intakeDisabled];
 type Browser = Awaited<ReturnType<typeof chromium>>;
 type API = Awaited<ReturnType<typeof webAPI>>;
 const click = (browser: Browser, selector: string) => browser.evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
@@ -215,6 +220,13 @@ async function consentPlugin(browser: Browser, path: string) {
   await click(browser, '#plugin-dialog input');
   await click(browser, '#plugin-dialog button:last-child');
   await browser.ready('!document.querySelector("#plugin-dialog").open && Boolean(document.querySelector(' + JSON.stringify(entry) + '))', 25_000);
+}
+
+async function reinstallBi(api: API) {
+  const preview = await api.bytes('/api/plugins/preview', 'BI-Knowledge.oepplugin', Uint8Array.from(readFileSync(archive)));
+  assert.equal(preview.status, 200);
+  const { token } = await preview.json();
+  assert.equal((await api.post('/api/plugins/install', { token, consent: true })).status, 200);
 }
 
 function previousPackage(root: string, version: '1.2.3' | '1.3.0' | '1.4.1' | '1.5.0' = '1.2.3') {
@@ -434,6 +446,11 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
       assert.equal(usedSkills.at(-1), customSkill);
       assert.equal(await browser.evaluate('document.querySelector("#bi-builder-open-candidate")'), null);
       const trendRow = '#bi-builder-candidate-list li:first-child';
+      const quoteGroups = await browser.evaluate<{ fields: string; text: string }[]>(
+        '[...document.querySelectorAll("#bi-builder-candidate-evidence li")].map(row => ({ fields: row.querySelector("strong")?.textContent, text: row.textContent }))');
+      const sharedQuote = quoteGroups.filter(({ text }) => text.includes(trendQuote));
+      assert.equal(sharedQuote.length, 1);
+      assert.match(sharedQuote[0].fields, /name.*stage.*summary/);
       assert.equal(await browser.evaluate('(() => { const row = document.querySelector("' + trendRow + ' button"); ' +
         'row.focus(); return document.activeElement === row && row.tabIndex === 0; })()'), true);
       await click(browser, trendRow);
@@ -1269,6 +1286,10 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
             if (locale === 'zh-TW') await browser.ready('document.querySelector("#bi-builder-run-ingest")?.checkVisibility() && !document.querySelector("#bi-builder-run-ingest").disabled', 60_000);
             if (locale === 'zh-TW') {
               assert.match(await builderText(browser, 'report'), /已轉換 2 段/);
+              await click(browser, '#bi-builder-original-pdf');
+              await browser.ready("document.querySelector('#file-preview > div:not([hidden]) .pdf-paper')?.dataset.rendered === '1'");
+              assert.equal(await browser.evaluate("document.querySelector('#file-preview .pdf-page-count')?.textContent"), '/ 2');
+              await closePreview(browser);
               await click(browser, '#bi-builder-source-preview details:nth-of-type(2) summary');
               assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-source-preview").innerText'), /SYN-ALPHA calibration limit is 13 mm/);
               assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-source-preview").innerText'), /來源領域提示.*Lab/);
@@ -2000,7 +2021,22 @@ test('schedules BI Telegram intake through the installed Convert and Ingest work
           }, 25_000);
           assert.equal(reads, 1);
           assert.equal((await (await api.get(endpoint)).json()).reviews.length, 0);
+          assert.equal((await api.post('/api/plugins/' + plugin + '/uninstall', {})).status, 200);
           now = Date.UTC(2026, 0, 6, 1);
+          await until(async signal => {
+            const status = await (await api.get('/api/jobs', signal)).json();
+            return status.occurrences.some((row: { schedule: string; state: string }) =>
+              row.schedule === 'bi-inbox-pipeline' && row.state === 'queued') &&
+              replies.some(text => /2 筆已排程的 Telegram 收件已暫停/.test(text)) || undefined;
+          }, 25_000);
+          await click(browser, '#open-jobs');
+          await browser.ready('document.querySelector("#jobs-bi-inbox-notice")?.textContent.includes("plugin is not installed")');
+          const paused = await (await api.get('/api/jobs')).json();
+          assert.deepEqual(paused.pausedBiInbox, { plugin: 'missing', count: 2 });
+          assert.ok(paused.sources.every(({ state }: { state: string }) => state === 'scheduled'));
+          assert.deepEqual(Buffer.from(await (await api.get('/api/jobs/source/708')).arrayBuffer()), file);
+          assert.equal((await (await api.get(endpoint)).json()).reviews.length, 0);
+          await reinstallBi(api);
           const scheduled = await until(async () => {
             const status = await (await api.get('/api/jobs')).json();
             return status.occurrences.find((row: { schedule: string; state: string }) =>
@@ -2020,7 +2056,156 @@ test('schedules BI Telegram intake through the installed Convert and Ingest work
           await click(browser, '#open-review');
           await browser.ready('document.querySelector("#review-view")?.checkVisibility()');
           assert.equal((await (await api.get('/api/jobs')).json()).occurrences.length, 1);
+          assert.equal((await (await api.get('/api/jobs')).json()).pausedBiInbox, null);
+          assert.equal(replies.filter(text => text.includes('已暫停')).length, 1);
           assert.ok(replies.length >= 2);
+        } finally { await browser.close(); }
+      } finally { await adapter.close(); }
+    } finally { await runtime.stop(); }
+  } finally { await web.close(); }
+});
+
+test('keeps Telegram originals while BI Knowledge is missing or disabled and resumes them from the BI page', { timeout: 180_000 }, async () => {
+  const root = dataDirectory();
+  const profile = join(root, 'profile');
+  const audit = join(root, 'audit');
+  mkdirSync(profile);
+  mkdirSync(audit);
+  const markdown = Buffer.from('# Synthetic fixture\n\n' + intakeMarkdown);
+  const document = pdf([stream(pdfFact)]);
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZ1cAAAAASUVORK5CYII=', 'base64');
+  const files = new Map([['markdown', markdown], ['pdf', document], ['photo', png]]);
+  const chat = { type: 'private', id: 42 };
+  const from = { id: 42 };
+  const updates: { update_id: number; message: Record<string, unknown> }[] = [];
+  const add = (id: number, payload: Record<string, unknown>, topic = 7) => updates.push({
+    update_id: id, message: { chat, from, message_thread_id: topic, ...payload },
+  });
+  const attach = (id: number, file: string, name: string, size?: number) => add(id, {
+    document: { file_id: file, file_name: name, file_size: size ?? files.get(file)?.length },
+  });
+  const replies: { text: string; topic: number }[] = [];
+  const downloads: string[] = [];
+  class SyntheticBot extends TelegramApi {
+    override async call<T>(method: string, body: { offset?: number; text?: string; message_thread_id?: number; chat_id?: string },
+      signal: AbortSignal): Promise<T> {
+      signal.throwIfAborted();
+      if (method === 'getMe') return { id: 72, is_bot: true } as T;
+      if (method === 'getUpdates') return updates.filter(({ update_id }) => update_id >= (body.offset ?? 0)) as T;
+      assert.equal(method, 'sendMessage');
+      assert.equal(body.chat_id, '42');
+      replies.push({ text: body.text!, topic: body.message_thread_id! });
+      return { message_id: replies.length } as T;
+    }
+    override async file(id: string, limit: number, signal: AbortSignal) {
+      signal.throwIfAborted();
+      const bytes = files.get(id);
+      assert.ok(bytes && bytes.length <= limit, `Unexpected download: ${id}`);
+      downloads.push(id);
+      return bytes;
+    }
+  }
+  const web = await fixturePage(root);
+  try {
+    const runtime = await startRuntime(audit, { url: 'http://example.invalid/v1', key: randomUUID(), alias: 'synthetic-bi-missing',
+      fetch: syntheticGateway, isolatedJob: true }, profile);
+    try {
+      let linkReads = 0;
+      const adapter = await startAdapter(root, runtime, () => {}, true, undefined, {
+        readCredentials: names => Object.fromEntries(names.flatMap(name => name === 'OEP_TELEGRAM_ALLOWED_USER_ID' ? [[name, '42']] :
+          name === 'OEP_TELEGRAM_BI_BOT_TOKEN' ? [[name, '72:fixture-bi']] : [])),
+        createApi: value => new SyntheticBot(value),
+      }, undefined, undefined, undefined, { fetchBiPage: (...args) => {
+        linkReads++;
+        return web.fetchBiPage(...args);
+      } });
+      try {
+        const api = await webAPI(adapter.pairURL());
+        const jobs = async (signal?: AbortSignal) => (await (await api.get('/api/jobs', signal)).json()).sources as
+          { id: number; ref: string; state: string; hasFile: number; needsSupplement?: string }[];
+        const received = (id: number, topic = 7) => until(async () =>
+          replies.find(reply => reply.topic === topic && reply.text.includes(String(id)))?.text, 25_000);
+        assert.equal((await api.post('/api/jobs', { action: 'configure', domain: 'synthetic', origins: ['https://synthetic-bi.invalid'] })).status, 200);
+        add(801, { text: intakeText });
+        attach(802, 'markdown', 'synthetic.md');
+        attach(803, 'pdf', 'synthetic.pdf');
+        add(804, { photo: [{ file_id: 'photo', file_size: png.length }] });
+        add(805, { text: url });
+        add(806, { text: 'https://unapproved.invalid/synthetic' });
+        attach(807, 'unsupported', 'synthetic.exe', 16);
+        attach(808, 'oversized', 'oversized.pdf', 21 * 1024 * 1024);
+        for (const id of [801, 802, 805]) assert.match(await received(id), /外掛未安裝.*已保存/);
+        for (const id of [803, 804]) assert.match(await received(id), /外掛未安裝.*原始檔已保存.*補充 UTF-8/);
+        for (const id of [806, 807, 808]) assert.match(await received(id), /外掛未安裝.*已拒絕/);
+        assert.deepEqual(downloads, ['markdown', 'pdf', 'photo']);
+        assert.equal(linkReads, 0);
+        assert.equal((await (await api.get(endpoint)).json()).reviews.length, 0);
+        const sources = new Map((await jobs()).map(source => [source.id, source]));
+        assert.equal(sources.get(805)?.ref, url);
+        assert.equal(sources.get(805)?.hasFile, 0);
+        for (const id of [806, 807, 808]) {
+          assert.equal(sources.get(id)?.state, 'rejected');
+          assert.equal((await api.get('/api/jobs/source/' + id)).status, 404);
+        }
+        add(809, { text: '/supplement 804 Unrelated synthetic topic' }, 8);
+        await until(async () => replies.find(reply => reply.topic === 8 && reply.text.includes('無法存取')), 25_000);
+        assert.equal((await jobs()).find(({ id }) => id === 804)?.needsSupplement, 'optional');
+        add(810, { text: '/supplement 804 ' + intakeImageText });
+        const supplemented = await until(async () => replies.filter(reply => reply.topic === 7 && reply.text.includes('804')).at(1)?.text, 25_000);
+        assert.match(supplemented, /外掛未安裝.*已保存/);
+        assert.equal((await jobs()).find(({ id }) => id === 804)?.needsSupplement, undefined);
+        const browser = await chromium(join(root, 'saved-inbox-chromium'));
+        try {
+          await install(browser, adapter.pairURL());
+          await openBuilder(browser);
+          await fill(browser, '#bi-builder-title', 'Synthetic saved Telegram vault');
+          await click(browser, '#bi-builder-create-workspace');
+          await browser.ready('document.querySelector("#bi-builder-inbox-save").disabled === false');
+          const disable = await api.post('/api/plugins/' + plugin + '/disable', {});
+          assert.equal(disable.status, 200);
+          {
+            using db = new DatabaseSync(join(root, 'web.sqlite'));
+            db.exec("UPDATE agents SET reply_locale='en' WHERE id='bi'");
+          }
+          add(811, { text: intakeDisabled });
+          assert.match(await received(811), /plugin is disabled.*was saved/);
+          assert.equal((await api.post('/api/plugins/' + plugin + '/enable', {})).status, 200);
+          await openBuilder(browser);
+          await showStage(browser, 'convert');
+          await openSettings(browser, 'convert');
+          await click(browser, '#bi-builder-inbox summary');
+          await browser.ready('document.querySelector("#bi-builder-inbox-saved").textContent.includes("6 筆")');
+          await click(browser, '#bi-builder-inbox-resume');
+          await browser.ready('document.querySelector("#bi-builder-inbox-resume-feedback").textContent.includes("已排入處理")');
+          // Repeating the operation while running must reuse the same work and original sources.
+          await click(browser, '#bi-builder-inbox-resume');
+          const accepted = [801, 802, 803, 804, 805, 811];
+          let reviewed = 0;
+          while (reviewed < accepted.length) {
+            reviewed = await until(async signal => {
+              const sources = (await jobs(signal)).filter(({ id }) => accepted.includes(id));
+              assert.deepEqual(sources.filter(({ state }) => state === 'blocked'), [], 'resumed sources must reach review');
+              const complete = sources.filter(({ state }) => state === 'awaiting_review').length;
+              return complete > reviewed ? complete : undefined;
+            }, 35_000);
+          }
+          const { reviews } = await (await api.get(endpoint)).json();
+          assert.deepEqual(reviews.map(({ id }: { id: string }) => id).sort(), accepted.map(id => 'telegram-bi-' + id));
+          assert.ok(reviews.every(({ status, publication }: { status: string; publication: unknown }) => status === 'pending' && publication === null));
+          assert.equal(linkReads, 1);
+          for (const [id, bytes] of [[801, Buffer.from(intakeText)], [802, markdown], [803, document], [804, png]] as const) {
+            assert.deepEqual(Buffer.from(await (await api.get('/api/jobs/source/' + id)).arrayBuffer()), bytes);
+          }
+          using db = new DatabaseSync(join(root, 'knowledge.sqlite'), { readOnly: true });
+          const provenance = db.prepare('SELECT * FROM review_provenance').all();
+          assert.equal(provenance.length, accepted.length);
+          for (const { origin, source_key, delivery_destination, review_id } of provenance) {
+            assert.equal(origin, 'telegram');
+            assert.equal(source_key, review_id);
+            assert.deepEqual(JSON.parse(String(delivery_destination)), {
+              accountId: 'telegram-bi', conversationKey: 'topic:7', bindingRevision: 1, agentId: 'bi',
+            });
+          }
         } finally { await browser.close(); }
       } finally { await adapter.close(); }
     } finally { await runtime.stop(); }

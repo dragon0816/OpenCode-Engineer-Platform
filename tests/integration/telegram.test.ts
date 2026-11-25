@@ -59,6 +59,9 @@ test('paired channel settings verify a third bot, route specialist sessions and 
   const receives = new Map<number, number[]>();
   const sends: { bot: number; text: string; topic: number }[] = [];
   const provider = createServer(async (req, res) => {
+    // The fixture aborts an in-flight poll during rebinding. Keep each simulated
+    // provider call on its own connection so that transition cannot affect a later request.
+    res.setHeader('connection', 'close');
     let raw = '';
     try {
       for await (const chunk of req) raw += chunk;
@@ -136,22 +139,35 @@ test('paired channel settings verify a third bot, route specialist sessions and 
     createApi: (value) => new TelegramApi(value, 'http://127.0.0.1:' + address.port),
   }, { executor: helper.executor, intakeFixture: () => ({ installation: 'detected', isolation: 'verified', login: 'signedIn' }) });
   let adapter: Awaited<ReturnType<typeof start>> | undefined;
-  const ready = (check: () => unknown) => until(async () => check() ? true : undefined, 16_000);
+  const ready = async (stage: string, check: (signal: AbortSignal) => unknown, timeout = 16_000) => {
+    const started = performance.now();
+    let attempts = 0;
+    try {
+      await until(async (signal) => {
+        attempts++;
+        return await check(signal) ? true : undefined;
+      }, timeout);
+    } catch (cause) {
+      throw new Error(`Waiting for ${stage} after ${Math.round(performance.now() - started)} ms (${attempts} checks)`, { cause });
+    }
+  };
   try {
     adapter = await start();
     const url = new URL(adapter.pairURL());
     const { origin } = url;
     const endpoint = origin + '/api/settings/channels';
-    const requestHeaders = { origin, 'content-type': 'application/json' };
+    const requestHeaders = { origin, 'content-type': 'application/json', connection: 'close' };
     const pair = await fetch(origin + '/api/pair', { method: 'POST', headers: requestHeaders,
       body: JSON.stringify({ ticket: new URLSearchParams(url.hash.slice(1)).get('pair') }) });
     assert.equal(pair.status, 200);
     const cookie = pair.headers.get('set-cookie')!.split(';')[0];
     const { csrf } = await pair.json();
     const headers = { ...requestHeaders, cookie, 'x-oep-csrf': csrf };
-    const post = (input: object, authorized = headers) =>
-      fetch(endpoint, { method: 'POST', headers: authorized, body: JSON.stringify(input) });
-    const list = async () => (await (await fetch(endpoint, { headers })).json()).accounts as {
+    const post = async <T extends { action: string }>(input: T, authorized = headers) => {
+      try { return await fetch(endpoint, { method: 'POST', headers: authorized, body: JSON.stringify(input) }); }
+      catch (cause) { throw new Error(`Channel fixture request failed during ${input.action}`, { cause }); }
+    };
+    const list = async (signal?: AbortSignal) => (await (await fetch(endpoint, { headers, signal })).json()).accounts as {
       accountId: string; agentId: string; bindingRevision: number; pollState: string; replyLocale: string;
     }[];
     const expect = async (response: Response, status: number, code: string) => {
@@ -180,12 +196,15 @@ test('paired channel settings verify a third bot, route specialist sessions and 
     assert.deepEqual(duplicate.errorDetail.params, { accountId: account.accountId, agentId: 'analysis' });
     await expect(await post({ action: 'verify', credentialRef: availableRef }), 409, 'CHANNEL_ACCOUNT_IN_USE');
     assert(!(await (await fetch(endpoint, { headers })).text()).includes(credentials[currentRef]));
-    await ready(() => prompts.some(({ text }) => text.startsWith('Synthetic input 73 event 1')));
+    await ready('the held specialist prompt', () => prompts.some(({ text }) => text.startsWith('Synthetic input 73 event 1')));
     const rebind = { action: 'rebind', accountId: account.accountId, agentId: 'main', credentialRef: availableRef,
       bindingRevision: account.bindingRevision, confirmed: true };
     await expect(await post(rebind), 409, 'channel-binding-busy');
     firstPrompt.resolve();
-    await ready(() => [71, 72, 73].every((bot) => sends.some((send) => send.bot === bot)));
+    using spoolState = new DatabaseSync(join(root, 'telegram.sqlite'), { readOnly: true });
+    const sent = (effect: string, accountId?: string) => spoolState.prepare(`SELECT count(*) AS count FROM channel_outbound
+      WHERE effect_key=? AND state='sent' AND (? IS NULL OR account_id=?)`).get(effect, accountId ?? null, accountId ?? null)?.count;
+    await ready('all three initial replies to commit', () => sent('update-1') === 3);
     assert.deepEqual(sends.find(({ bot }) => bot === 73), { bot: 73, text: 'English synthetic answer', topic: 7 });
     assert.deepEqual(sends.find(({ bot }) => bot === 71), { bot: 71, text: '合成回答', topic: 7 });
     assert.match(sends.find(({ bot }) => bot === 72)?.text ?? '', /BI 工作/);
@@ -193,7 +212,7 @@ test('paired channel settings verify a third bot, route specialist sessions and 
     assert.equal(specialist.model.id, 'synthetic-specialist');
     assert.equal(dirname(specialist.location.directory), join(root, 'agents/analysis/model-work'));
     holdPoll = true;
-    await ready(() => stalePollPending);
+    await ready('the held old-binding poll', () => stalePollPending);
     assert.equal((await post(rebind)).status, 200);
     releaseStalePoll.resolve();
     await expect(await post(rebind), 409, 'channel-binding-stale');
@@ -210,7 +229,10 @@ test('paired channel settings verify a third bot, route specialist sessions and 
       } finally { spool.db.close(); }
     }
     thirdEvent = 2;
-    await ready(() => sends.some(({ text }) => text === 'Late original reply') && sends.filter(({ bot }) => bot === 73).length === 3);
+    await ready('the late old-binding reply and new-binding reply to commit',
+      () => sent('late-original-reply', account.accountId) === 1 && sent('update-2', account.accountId) === 1);
+    assert.equal(sends.filter(({ bot }) => bot === 73).length, 3);
+    assert(sends.some(({ text }) => text === 'Late original reply'));
     {
       using db = new DatabaseSync(join(root, 'telegram-chat.sqlite'), { readOnly: true });
       const owners = db.prepare(`SELECT agent_id,workspace_id,origin,channel_account_id,conversation_key,binding_revision
@@ -231,8 +253,8 @@ test('paired channel settings verify a third bot, route specialist sessions and 
       assert.equal(db.prepare('SELECT checkpoint FROM channel_cursors WHERE account_id=?').get(account.accountId)?.checkpoint, '3');
     }
     conflicted = true;
-    await until(async () => (await list()).some(({ accountId, pollState }) =>
-      accountId === account.accountId && pollState === 'poll-conflict') ? true : undefined, 4_000);
+    await ready('the poll conflict', async (signal) => (await list(signal)).some(({ accountId, pollState }) =>
+      accountId === account.accountId && pollState === 'poll-conflict'), 4_000);
     const unbind = { action: 'unbind', accountId: account.accountId, bindingRevision: 2, confirmed: true };
     assert.equal((await post(unbind)).status, 200);
     assert.equal((await list()).find(({ accountId }) => accountId === account.accountId)?.pollState, 'disabled');
@@ -242,7 +264,7 @@ test('paired channel settings verify a third bot, route specialist sessions and 
     adapter = undefined;
     const polls = receives.get(73)!.length;
     adapter = await start();
-    await ready(() => (receives.get(73)?.length ?? 0) > polls);
+    await ready('the first poll after restart', () => (receives.get(73)?.length ?? 0) > polls);
     assert.equal(receives.get(73)!.at(-1), 3);
     assert.equal(prompts.length, 3);
     assert.equal(sends.length, 5);
@@ -251,22 +273,23 @@ test('paired channel settings verify a third bot, route specialist sessions and 
       db.prepare('INSERT INTO agent_model_sources (agent_id,source) VALUES (?,?)').run('main', 'codex_cli');
     }
     thirdEvent = 3;
-    await ready(() => sends.some(({ bot, text }) => bot === 73 && text.includes('尚未啟用')));
+    await ready('the external-source disabled reply', () => sends.some(({ bot, text }) => bot === 73 && text.includes('尚未啟用')));
     assert.equal(prompts.length, 3, 'an external-source Telegram message must not reach Gateway');
     const settings = new WebStore(join(root, 'web.sqlite'));
     try {
       settings.external.ensureTarget('codex_cli');
       settings.external.saveSettings({ ...settings.external.settings('codex_cli'), enabled: true });
       thirdEvent = 4;
-      await ready(() => sends.some(({ bot, text }) => bot === 73 && text === 'Synthetic external reply'));
+      await ready('the first external reply', () => sends.some(({ bot, text }) => bot === 73 && text === 'Synthetic external reply'));
       assert.deepEqual(helper.launched, ['Synthetic input 73 event 4']);
       settings.external.saveSettings({ ...settings.external.settings('codex_cli'), confirmEachRun: true });
       thirdEvent = 5;
-      await ready(() => sends.some(({ bot, text }) => bot === 73 && text.includes('/confirm')));
+      await ready('the external confirmation prompt', () => sends.some(({ bot, text }) => bot === 73 && text.includes('/confirm')));
       assert.equal(helper.launched.length, 1);
       thirdText = '/confirm';
       thirdEvent = 6;
-      await ready(() => sends.filter(({ bot, text }) => bot === 73 && text === 'Synthetic external reply').length === 2);
+      await ready('the confirmed external reply to commit', () => sent('update-6', account.accountId) === 1);
+      assert.equal(sends.filter(({ bot, text }) => bot === 73 && text === 'Synthetic external reply').length, 2);
       assert.deepEqual(helper.launched, ['Synthetic input 73 event 4', 'Synthetic input 73 event 5']);
       assert.equal(prompts.length, 3, 'verified external-source Telegram messages must not reach Gateway');
     } finally { settings.close(); }

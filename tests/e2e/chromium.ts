@@ -65,7 +65,7 @@ export async function chromium(profile: string) {
       for (const request of pending.values()) request.reject(new Error('Chromium debugger closed'));
       pending.clear();
     });
-    async function command<T>(method: string, params: object = {}, deadline?: AbortSignal) {
+    async function command<T>(method: string, params: object = {}, deadline?: AbortSignal, sessionId?: string) {
       deadline?.throwIfAborted();
       const id = ++sequence;
       const result = Promise.withResolvers<unknown>();
@@ -75,7 +75,7 @@ export async function chromium(profile: string) {
       const timeout = deadline ? undefined : setTimeout(abort, 10_000);
       deadline?.addEventListener('abort', abort, { once: true });
       try {
-        socket.send(JSON.stringify({ id, method, params }));
+        socket.send(JSON.stringify({ id, method, params, sessionId }));
         return await result.promise as T;
       } finally {
         pending.delete(id);

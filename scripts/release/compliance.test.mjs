@@ -3,6 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 import { detect } from '../phase0/secret-scan.mjs';
 import { complianceArtifacts, npmComponent, openCodeComponent, productionPackages, pythonComponents } from './compliance.mjs';
+import { collectPDFAssets } from './pdf-assets.mjs';
 
 const read = (path) => readFileSync(new URL('../../' + path, import.meta.url));
 const pin = JSON.parse(read('config/opencode.pin.json'));
@@ -14,7 +15,7 @@ function inventory() {
       .filter((file) => file.isFile()).map((file) => [path + '/' + file.name, read(path + '/' + file.name)]));
     return npmComponent(path, entry, files, pin);
   });
-  return [...npm, ...pythonComponents(read('tests/oracles/requirements.txt').toString('utf8')),
+  return [...npm, ...collectPDFAssets({}, lock), ...pythonComponents(read('tests/oracles/requirements.txt').toString('utf8')),
     openCodeComponent({ name: 'OpenCode', version: pin.tag, source: 'https://github.com/anomalyco/opencode',
       license: 'MIT', sha256: pin.windowsX64.sha256, binarySha256: pin.windowsX64.binarySha256 }, pin)];
 }
@@ -30,6 +31,7 @@ test('CycloneDX fields, production coverage, license texts, and repeatable artif
   const refs = sbom.components.map((component) => component['bom-ref']);
   assert.equal(new Set(refs).size, refs.length);
   const expected = Object.entries(lock.packages).filter(([path, entry]) => path && !entry.dev).map(([path]) => path);
+  expected.push('node_modules/pdfjs-dist');
   assert.deepEqual(refs.filter((ref) => ref.startsWith('node_modules/')).sort(), expected.sort());
   for (const [index, component] of sbom.components.entries()) {
     assert.match(component.type, /^(application|library|framework)$/);
@@ -44,6 +46,18 @@ test('CycloneDX fields, production coverage, license texts, and repeatable artif
     assert.ok(artifacts['THIRD_PARTY_LICENSES.md'].toString().includes(text.split('\n').map((line) => line ? '    ' + line : '').join('\n')));
   }
   for (const bytes of Object.values(artifacts)) assert.deepEqual(detect(bytes.toString(), []), []);
+});
+
+test('the offline PDF renderer packages the browser worker and licensed data without native canvas or scripting', () => {
+  const files = {};
+  const [renderer, ...resources] = collectPDFAssets(files, lock);
+  assert.equal(renderer.license, 'Apache-2.0');
+  assert.equal(renderer.version, lock.packages[''].devDependencies['pdfjs-dist']);
+  assert.equal(resources.length, 5);
+  for (const name of ['build/pdf.mjs', 'build/pdf.worker.mjs', 'wasm/openjpeg.wasm', 'cmaps/UniCNS-UTF16-H.bcmap']) {
+    assert.ok(files['node_modules/pdfjs-dist/' + name]?.length, name);
+  }
+  assert.ok(Object.keys(files).every((path) => !/canvas|quickjs|LiberationSans|\.node$/.test(path)));
 });
 
 test('an unknown license in a synthetic production lock fails the artifact build', () => {

@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { send } from '../../../../scripts/phase0/probe-http.ts';
 import { header } from '../http/auth.ts';
+import { sendDocumentPreview } from '../http/document-preview.ts';
 import { HttpError } from '../http/errors.ts';
 import type { WebMessageCode } from '../http/messages.ts';
 import { pluginID } from './package.ts';
@@ -80,6 +81,11 @@ export async function servePlugins(registry: PluginRegistry, runtime: PluginRunt
       const grant = runtime.authorize(id, owner, header(request, 'x-oep-plugin'));
       if (get && page === 'events' && digest) runtime.stream(grant, digest, response);
       else if (get && page === 'panels' && digest) send(response, 200, runtime.panel(grant, digest));
+      else if (get && page === 'pdf' && digest) {
+        const data = runtime.originalPDF(grant, digest);
+        if (!data) throw new HttpError(404, 'file-not-found');
+        sendDocumentPreview(response, data, true);
+      }
       else if (!get && page === 'sources' && digest === undefined) {
         const length = Number(header(request, 'content-length'));
         const file = header(request, 'x-oep-filename');

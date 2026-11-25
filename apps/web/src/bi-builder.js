@@ -1,4 +1,5 @@
 import { errorText } from './api.js';
+import { openReader } from './document-preview.js';
 import { openKnowledgeExport } from './knowledge-export.js';
 import { biDocumentIssues } from './bi-documents.js';
 import { biAiAssist } from './bi-ai-assist.js';
@@ -7,7 +8,7 @@ import { appendConversionMarkdown, conversionEditor } from './bi-markdown-editor
 import { sourceLocation } from './bi-source-passage.js';
 import { analysisTitle, assignmentReason, biInspection, dashboardLabels, domainName, domainOptions } from './bi-inspection.js';
 import { gatewayModelOption } from './external-helpers.js';
-import { bindFilePicker, formatDate, getLocale, joinText, message, optionText, resolveText, setText } from './i18n.js';
+import { bindFilePicker, formatDate, formatList, getLocale, joinText, message, optionText, resolveText, setText } from './i18n.js';
 
 // Stage navigation and shared progress adapted from AEP aep_bi/host/bi_page.py at 861d0c0ca0813073f3944d4aff88818980beff2a.
 const working = new Set(['converting', 'extracting', 'validating', 'testing']);
@@ -522,8 +523,15 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const pauseInbox = button(message('biBuilder.pauseInbox'), 'inbox-pause', () => perform(async () => {
     drawInbox(await api.call('bi.inboxstate', { state: inboxSchedule?.state === 'paused' ? 'active' : 'paused' }));
   }));
+  const resumeInbox = button(message('biBuilder.resumeSavedInbox'), 'inbox-resume', () => perform(async () => {
+    drawInbox(await api.call('bi.inboxresume', { vault: selectedTarget()?.vault }));
+    setText(resumeFeedback, message('biBuilder.savedInboxQueued'));
+  }, { status: resumeFeedback }));
+  const savedInbox = element('p', undefined, 'inbox-saved');
+  const resumeFeedback = element('p', undefined, 'inbox-resume-feedback');
+  resumeFeedback.setAttribute('role', 'status');
   inbox.append(element('summary', message('biBuilder.inboxSchedule')), element('p', message('biBuilder.inboxHint')), field(message('biBuilder.inboxTime'), inboxTime),
-    field(message('biBuilder.inboxZone'), inboxZone), saveInbox, pauseInbox, inboxStatus);
+    field(message('biBuilder.inboxZone'), inboxZone), saveInbox, pauseInbox, inboxStatus, savedInbox, resumeInbox, resumeFeedback);
   const details = button(message('biBuilder.details'), 'details', event => {
     panel = openPanel('bi-build-details', message('biBuilder.details'), event.currentTarget);
     panel.body.classList.add('bi-builder-details');
@@ -729,7 +737,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   let settings;
   let settingsSchema;
   let choices = [];
-  let inboxSchedule;
+  let inboxSchedule, resumableIntakes = [];
   let startedAt;
   let progressTimer;
   const ledger = new Map();
@@ -815,8 +823,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     refreshInspection();
   }
 
-  function drawInbox(value) {
+  function drawInbox(state) {
+    const { schedule: value, resumable } = state ?? {};
     inboxSchedule = value;
+    resumableIntakes = resumable ?? [];
     if (value) {
       inboxTime.value = value.time;
       inboxZone.value = value.zone;
@@ -1166,6 +1176,11 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     saveInbox.disabled = busy || !selectedTarget() || selectedTarget().vault.startsWith('bi-document-');
     pauseInbox.disabled = busy;
     pauseInbox.hidden = !inboxSchedule;
+    const vault = selectedTarget()?.vault;
+    const savedCount = resumableIntakes.reduce((total, { target, count }) => total + (!target || target === vault ? count : 0), 0);
+    resumeInbox.hidden = savedInbox.hidden = !savedCount || !vault || vault.startsWith('bi-document-');
+    resumeInbox.disabled = busy;
+    setText(savedInbox, message('biBuilder.savedInboxCount', { count: savedCount }));
     testingRun.hidden = current?.state !== 'ingested';
     continueIngest.disabled = busy;
     continueIngest.hidden = current?.state !== 'needs-attention' || current.stage !== 'ingest' || current.canBenchmark ||
@@ -1291,7 +1306,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       return;
     }
     const selected = sources.find(({ id }) => id === previewSource) ?? sources[0];
-    const key = JSON.stringify([packDomain, current?.id, selected.id, selected.state, selected.source.domainHint,
+    const key = JSON.stringify([packDomain, current?.id, selected.id, selected.state, selected.source.domainHint, selected.source.originalPDF,
       selected.conversion?.revision, selected.conversion?.stale, selected.conversion?.segments,
       selected.pages?.length, sources.map(({ id, source }) => [id, Boolean(source.domainHint)])]);
     if (sourceRenderKey === key) return;
@@ -1319,6 +1334,17 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     sourcePreview.replaceChildren(element('h4', sourceName(selected)),
       element('p', joinText([message('biBuilder.sourceDomain'), selected.source.domainHint ? domainName(selected.source.domainHint) :
         message('biBuilder.autoDomain')])), pageReport);
+    if (selected.source.originalPDF) sourcePreview.append(button(message('preview.pdfDocument'), 'original-pdf', async (event) => {
+      const panel = openPanel('bi-original-pdf-' + selected.id, sourceName(selected), event.currentTarget);
+      if (panel.body.childElementCount) return;
+      panel.body.append(element('p', message('chat.loading-preview')));
+      try {
+        const [{ renderPDF }, response] = await Promise.all([import('./pdf-preview.js'), api.pdf(selected.id, panel.signal)]);
+        await renderPDF(panel.body, await response.arrayBuffer(), panel.signal);
+      } catch { if (!panel.signal.aborted) setText(panel.body, message('chat.could-not-load-the-preview')); }
+    }));
+    if (selected.source.url) sourcePreview.append(button(message('preview.reader'), 'source-reader',
+      (event) => openReader(openPanel, selected.source.url, event.currentTarget)));
     if (selected.state === 'converted' && !selected.scheduled) {
       sourcePreview.append(button(message('biBuilder.editSourceHint'), 'edit-source-hint', event => editSourceHint(selected, event.currentTarget)));
     }
@@ -1406,9 +1432,19 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       finding.append(element('span', biDocumentIssues[issue.code]));
       findings.append(finding);
     }
-    for (const evidence of Object.values(candidate.evidence)) {
-      findings.append(element('li', joinText([sourceLocation(evidence.locator, { segment: evidence.segment + 1 }),
-        evidence.ocr && message('biOcr.evidence', { engine: evidence.ocr.engine }), evidence.quote])));
+    const quotes = new Map();
+    for (const [field, evidence] of Object.entries(candidate.evidence)) {
+      const { segment, locator, start, quote, ocr } = evidence;
+      const key = JSON.stringify([segment, locator, start, quote]);
+      const group = quotes.get(key) ?? { fields: [], segment, locator, quote, ocr };
+      group.fields.push(field);
+      quotes.set(key, group);
+    }
+    for (const { fields, segment, locator, quote, ocr } of quotes.values()) {
+      const finding = element('li');
+      finding.append(element('strong', formatList(fields)), ' · ',
+        element('span', joinText([sourceLocation(locator, { segment: segment + 1, ocr }), quote])));
+      findings.append(finding);
     }
     return findings;
   }
