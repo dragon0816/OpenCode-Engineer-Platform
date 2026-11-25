@@ -3,6 +3,18 @@ import { formatDate, message, optionText, resolveText, setText, t } from './i18n
 
 const endpoint = '/api/capabilities/share';
 const find = (id) => document.getElementById('share-' + id);
+// Defaults for the Share Platform test deployment. Advanced URLs can use other ports.
+const ports = { portal: 8776, bridge: 8775 };
+const endpointNames = Object.keys(ports);
+
+function platformHost(value) {
+  if (!value || /[/?#\\@%\s]/.test(value)) return '';
+  const address = value.includes(':') && !value.startsWith('[') ? '[' + value + ']' : value;
+  try {
+    const url = new URL('https://' + address);
+    return address.startsWith('[') && !address.endsWith(']') ? '' : url.hostname;
+  } catch { return ''; }
+}
 
 function element(tag, content) {
   const node = document.createElement(tag);
@@ -28,7 +40,12 @@ const exactIdentity = (asset) => identity(asset) + '@' + asset.version;
 const kinds = { skill: message('capabilities.skills'), workflow: message('capabilities.workflows'),
   knowledge: message('ui.knowledge-base'), bi_dataset: message('ui.knowledge-base'), plugin: message('capabilities.plugins'), mcp: 'MCP' };
 const kindLabel = (kind) => Object.hasOwn(kinds, kind) ? kinds[kind] : kind;
-const endpointLabel = (name) => name === 'portal' ? message('share.portal') : message('share.bridge');
+const endpointLabels = { portal: message('share.endpoint.portal'), bridge: message('share.endpoint.bridge') };
+const trustLabels = {
+  portal: message('share.confirm-trust.portal'),
+  bridge: message('share.confirm-trust.bridge'),
+  both: message('share.confirm-trust.both'),
+};
 const healthLabels = {
   unchecked: message('share.health.unchecked'),
   online: message('share.health.online'),
@@ -51,6 +68,10 @@ export function bindSharePlatform(canReviewWorkflow) {
   const settings = find('settings');
   const detail = find('detail');
   const feedback = find('feedback');
+  const input = (name) => settings.elements.namedItem(name);
+  let draftDirty = false;
+  let draftRevision = 0;
+  let connectionState;
   let certificate;
   let busy = false;
   let pane = 'connection';
@@ -60,13 +81,17 @@ export function bindSharePlatform(canReviewWorkflow) {
   let unresolvedSubmissions = [];
   let publishRevision = 0;
 
-  async function run(action = '', data, render = connection) {
+  async function run(action = '', data, render = connection, onError) {
     if (busy) return;
     busy = true;
     workspace.setAttribute('aria-busy', 'true');
     feedback.replaceChildren();
     try { render(await request(endpoint + action, { data })); }
     catch (error) {
+      if (onError) {
+        onError(error);
+        return;
+      }
       setText(feedback, errorText(error));
       if (action !== '' && action !== '/detail') {
         try {
@@ -82,33 +107,81 @@ export function bindSharePlatform(canReviewWorkflow) {
     }
   }
 
+  function fillSettings(state) {
+    for (const name of endpointNames) input(name).value = state[name]?.origin ?? '';
+    const portal = state.portal && new URL(state.portal.origin).hostname;
+    const bridge = state.bridge && new URL(state.bridge.origin).hostname;
+    input('host').value = portal && portal === bridge ? portal : '';
+  }
+
   function connection(state) {
+    connectionState = state;
+    if (!draftDirty) fillSettings(state);
+    connectionHealth(state);
+    const canSignIn = Boolean(!draftDirty && state.portal && (!state.member || state.member.needsSignIn));
+    find('password').hidden = find('code-option').hidden = !canSignIn;
+    find('sign-out').hidden = !state.member;
+    find('enroll').hidden = draftDirty || !state.member || state.member.needsSignIn || !state.bridge ||
+      Boolean(state.device && !state.device.needsEnrollment);
+    const account = element('div');
+    if (state.member) field(account, message('share.account'), state.member.needsSignIn ? message('share.expired') : state.member.actor);
+    if (state.device) field(account, message('share.device'), state.device.needsEnrollment ? message('share.enroll-again') : state.device.id);
+    if (account.childElementCount) find('status').append(account);
+    if (state.revocationConfirmed === false) setText(feedback, message('share.revoke-unconfirmed'));
+    else if (state.deviceDetached) setText(feedback, message('share.device-detached'));
+    if (certificate && !certificate.setup && certificate.entries.some(({ name, origin }) => state[name]?.origin !== origin)) hideCertificate();
+  }
+
+  function connectionHealth(state) {
     const status = find('status');
+    const options = find('trust-options');
     status.replaceChildren();
-    for (const name of ['portal', 'bridge']) {
-      const value = state[name];
-      settings.elements.namedItem(name).value = value?.origin ?? '';
-      const summary = field(status, endpointLabel(name), value ? healthLabels[value.health] : message('share.unconfigured'));
+    options.replaceChildren();
+    find('check-heading').hidden = !state.checked;
+    const groups = new Map();
+    for (const name of endpointNames) {
+      const checked = state.checked?.find((item) => item.name === name);
+      const value = state.checked ? checked : state[name];
+      const health = value ? healthLabels[value.health] : message('share.unconfigured');
+      const row = element('div');
+      row.className = 'share-health-row';
+      row.append(element('dt', () => t('share.endpoint-prefix', { endpoint: resolveText(endpointLabels[name]) })), element('dd', health));
+      status.append(row);
       if (!value) continue;
-      if (value.fingerprint) summary.append(element('div', value.fingerprint));
+      const fingerprint = checked?.certificate?.fingerprint ?? value.fingerprint;
+      if (checked) row.append(element('dd', checked.origin));
+      if (fingerprint) {
+        const text = element('dd');
+        text.className = 'share-fingerprint';
+        text.append('SHA-256 ', element('code', fingerprint));
+        row.append(text);
+      }
+      if (checked?.certificate && fingerprint !== value.fingerprint) {
+        if (!groups.has(fingerprint)) groups.set(fingerprint, []);
+        groups.get(fingerprint).push({ name, origin: checked.origin, ...checked.certificate });
+      }
+      if (value.origin !== state[name]?.origin) continue;
       const tools = element('div');
       tools.className = 'capability-toolbar';
-      tools.append(button(message('share.inspect'), () => void run('/certificate', { endpoint: name }, (result) => showCertificate(name, result))));
+      if (!checked?.certificate) {
+        tools.append(button(message('share.inspect'), () => void run('/certificate', { endpoint: name },
+          (result) => showCertificate([{ name, ...result }]))));
+      }
       if (value.fingerprint) tools.append(button(message('share.clear-trust'), () => {
         if (window.confirm(t('share.clear-confirm'))) void run('/clear-trust', { endpoint: name });
       }));
-      summary.append(tools);
+      if (tools.childElementCount) {
+        const actions = element('dd');
+        actions.append(tools);
+        row.append(actions);
+      }
     }
-    const canSignIn = Boolean(state.portal && (!state.member || state.member.needsSignIn));
-    find('password').hidden = find('code-option').hidden = !canSignIn;
-    find('sign-out').hidden = !state.member;
-    find('enroll').hidden = !state.member || state.member.needsSignIn || !state.bridge ||
-      Boolean(state.device && !state.device.needsEnrollment);
-    if (state.member) field(status, message('share.account'), state.member.needsSignIn ? message('share.expired') : state.member.actor);
-    if (state.device) field(status, message('share.device'), state.device.needsEnrollment ? message('share.enroll-again') : state.device.id);
-    if (state.revocationConfirmed === false) setText(feedback, message('share.revoke-unconfirmed'));
-    else if (state.deviceDetached) setText(feedback, message('share.device-detached'));
-    if (certificate && state[certificate.name]?.origin !== certificate.origin) hideCertificate();
+    const urls = Object.fromEntries(endpointNames.map((name) => [name, state.checked?.find((item) => item.name === name)?.origin ?? '']));
+    const saves = endpointNames.some((name) => urls[name] !== (state[name]?.origin ?? ''));
+    for (const entries of groups.values()) {
+      const target = entries.length === 2 ? 'both' : entries[0].name;
+      options.append(button(trustLabels[target], () => showCertificate(entries, { urls, saves })));
+    }
   }
 
   function hideCertificate() {
@@ -117,14 +190,71 @@ export function bindSharePlatform(canReviewWorkflow) {
     find('trust').reset();
   }
 
-  function showCertificate(name, value) {
-    certificate = { name, ...value };
+  function showError(field, text) {
+    const error = find(field + '-error');
+    setText(error, text ?? '');
+    error.hidden = !text;
+    const control = field === 'trust' ? find('trust').elements.namedItem('fingerprint') : input(field);
+    if (!control) return;
+    if (!text) {
+      control.removeAttribute('aria-invalid');
+      return;
+    }
+    control.setAttribute('aria-invalid', 'true');
+    if (field === 'portal' || field === 'bridge') find('advanced').open = true;
+    control.focus();
+  }
+
+  function clearSetupErrors() {
+    for (const field of ['host', ...endpointNames, 'setup']) showError(field, undefined);
+  }
+
+  function setupError(error, urls) {
+    const { code, params } = error.detail ?? {};
+    if (code === 'share-invalid-url' && endpointNames.includes(params?.field)) {
+      showError(params.field, errorText(error));
+    } else if (code === 'share-sign-out-first' || code === 'share-portal-required') {
+      const host = platformHost(input('host').value.trim());
+      const useHost = (!urls.portal && !urls.bridge) || (host && urls.portal === 'https://' + host + ':' + ports.portal);
+      showError(useHost ? 'host' : 'portal', code === 'share-sign-out-first' ? message('share.change-portal-sign-out') : errorText(error));
+    } else {
+      showError('setup', errorText(error));
+    }
+  }
+
+  function setup(action) {
+    if (busy) return;
+    clearSetupErrors();
+    hideCertificate();
+    const host = input('host').value.trim();
+    if (host && !platformHost(host)) {
+      showError('host', message('share.invalid-host'));
+      return;
+    }
+    const urls = Object.fromEntries(endpointNames.map((name) => [name, input(name).value.trim()]));
+    const revision = draftRevision;
+    void run(action, urls, (state) => {
+      const currentDraft = revision === draftRevision;
+      if (currentDraft && action === '/configure') {
+        draftDirty = false;
+        setText(find('saved'), message('share.saved'));
+      }
+      connection(currentDraft ? state : { ...state, checked: undefined });
+    }, (error) => {
+      if (revision === draftRevision) setupError(error, urls);
+    });
+  }
+
+  function showCertificate(entries, setup) {
+    certificate = { entries, setup };
     const info = find('certificate-info');
     info.replaceChildren();
-    field(info, endpointLabel(name), value.origin);
-    field(info, message('share.presented-fingerprint'), value.fingerprint);
-    field(info, message('share.certificate-expiry'), formatDate(Date.parse(value.expiresAt)));
+    for (const { name, origin } of entries) field(info, endpointLabels[name], origin);
+    field(info, message('share.presented-fingerprint'), entries[0].fingerprint);
+    field(info, message('share.certificate-expiry'), formatDate(Date.parse(entries[0].expiresAt)));
     find('trust').reset();
+    showError('trust', undefined);
+    setText(find('trust-submit'), setup?.saves ? message('share.save-and-trust') : message('share.trust'));
     detail.hidden = false;
     find('trust').elements.namedItem('fingerprint').focus();
   }
@@ -412,12 +542,25 @@ export function bindSharePlatform(canReviewWorkflow) {
     }
   });
 
+  settings.addEventListener('input', (event) => {
+    const wasDirty = draftDirty;
+    draftDirty = true;
+    draftRevision++;
+    clearSetupErrors();
+    setText(find('saved'), '');
+    hideCertificate();
+    if (connectionState && (!wasDirty || connectionState.checked)) connection({ ...connectionState, checked: undefined });
+    if (event.target !== input('host')) return;
+    const value = input('host').value.trim();
+    const host = platformHost(value);
+    if (value && !host) return;
+    for (const name of endpointNames) input(name).value = host ? 'https://' + host + ':' + ports[name] : '';
+  });
   settings.addEventListener('submit', (event) => {
     event.preventDefault();
-    const { portal = '', bridge = '' } = Object.fromEntries(new FormData(settings));
-    void run('/configure', { portal: portal.trim(), bridge: bridge.trim() });
+    setup('/configure');
   });
-  find('check').addEventListener('click', () => void run('/check', {}));
+  find('check').addEventListener('click', () => setup('/check'));
   find('open-connection').addEventListener('click', () => void display('connection'));
   find('open-catalog').addEventListener('click', () => void display('catalog'));
   find('open-publish').addEventListener('click', () => void display('publish'));
@@ -445,12 +588,24 @@ export function bindSharePlatform(canReviewWorkflow) {
   const trust = find('trust');
   trust.addEventListener('submit', (event) => {
     event.preventDefault();
-    if (!certificate) return;
-    const { name, origin } = certificate;
+    if (busy || !certificate) return;
+    const { entries, setup } = certificate;
     const { fingerprint } = Object.fromEntries(new FormData(trust));
-    void run('/trust', { endpoint: name, origin, fingerprint }, (state) => {
+    const revision = draftRevision;
+    showError('trust', undefined);
+    const { name, origin } = entries[0];
+    const action = setup ? '/trust-setup' : '/trust';
+    const data = setup ? { ...setup.urls, names: entries.map(({ name }) => name), fingerprint } : { endpoint: name, origin, fingerprint };
+    void run(action, data, (state) => {
       hideCertificate();
-      connection(state);
+      const currentDraft = revision === draftRevision;
+      if (currentDraft && setup?.saves) {
+        draftDirty = false;
+        setText(find('saved'), message('share.saved'));
+      }
+      connection(currentDraft ? state : { ...state, checked: undefined });
+    }, (error) => {
+      if (revision === draftRevision) showError('trust', errorText(error));
     });
   });
   return () => display(pane);

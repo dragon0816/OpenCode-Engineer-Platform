@@ -2,12 +2,15 @@ import { createHash, randomBytes } from 'node:crypto';
 import { HttpError } from '../http/errors.ts';
 import type { EndpointName, Settings } from './storage.ts';
 import { ShareStorage } from './storage.ts';
+import type { Endpoint } from './transport.ts';
 import { bridgeRoutes, certificateFingerprint, endpointOrigin, invalidReply, portalRoutes, ShareTransport } from './transport.ts';
 
 // AEP wire contract at dragon0816/agentic-engineering-platform@861d0c0,
 // src/control_plane/member_http.py and src/common/member.py.
 type PortalRoute = typeof portalRoutes[keyof typeof portalRoutes];
 type Session = { value: string; expiresAt: string };
+type Origins = Record<EndpointName, string | undefined>;
+const endpointNames = ['portal', 'bridge'] as const;
 const identifier = /^[a-zA-Z_][a-zA-Z0-9_.-]{0,127}$/;
 const secret = /^[a-zA-Z0-9_-]{1,256}$/;
 const ref = () => randomBytes(16).toString('hex');
@@ -87,28 +90,40 @@ export class ShareConnection {
     };
   }
 
-  configure(input: Record<string, unknown>) {
-    const portal = input.portal === '' ? undefined : endpointOrigin(input.portal);
-    const bridge = input.bridge === '' ? undefined : endpointOrigin(input.bridge);
+  private origins(input: Record<string, unknown>): Origins {
+    const portal = input.portal === '' ? undefined : endpointOrigin(input.portal, 'portal');
+    const bridge = input.bridge === '' ? undefined : endpointOrigin(input.bridge, 'bridge');
     if (bridge && !portal) throw new HttpError(409, 'share-portal-required');
+    if (portal !== this.current.portal?.origin && this.current.member) throw new HttpError(409, 'share-sign-out-first');
+    return { portal, bridge };
+  }
+
+  private endpoints(origins: Origins) {
+    const resolve = (name: EndpointName): Endpoint | undefined => {
+      const saved = this.current[name];
+      const origin = origins[name];
+      return origin === saved?.origin ? saved : origin ? { origin } : undefined;
+    };
+    return { portal: resolve('portal'), bridge: resolve('bridge') };
+  }
+
+  private saveEndpoints(endpoints: Record<EndpointName, Endpoint | undefined>) {
     const previous = this.current;
-    if (portal !== previous.portal?.origin && previous.member) throw new HttpError(409, 'share-sign-out-first');
-    const next = { ...previous };
-    if (portal !== previous.portal?.origin) {
-      next.portal = portal ? { origin: portal } : undefined;
-      delete this.health.portal;
-    }
-    if (bridge !== previous.bridge?.origin) {
-      next.bridge = bridge ? { origin: bridge } : undefined;
-      next.device = undefined;
-      delete this.health.bridge;
-    }
+    const bridgeChanged = endpoints.bridge?.origin !== previous.bridge?.origin;
+    const next = { ...previous, ...endpoints, device: bridgeChanged ? undefined : previous.device };
     this.save(next);
+    for (const name of endpointNames) {
+      if (endpoints[name] !== previous[name]) delete this.health[name];
+    }
     if (previous.device && !next.device) {
       this.storage.write('catalog.json');
       this.storage.saveCredential(previous.device.ref);
     }
     return this.status();
+  }
+
+  configure(input: Record<string, unknown>) {
+    return this.saveEndpoints(this.endpoints(this.origins(input)));
   }
 
   async certificate(name: EndpointName) {
@@ -127,6 +142,24 @@ export class ShareConnection {
     return this.status();
   }
 
+  async trustSetup(input: Record<string, unknown>) {
+    const endpoints = this.endpoints(this.origins(input));
+    const { names } = input;
+    if (!Array.isArray(names) || !names.length || names.length > endpointNames.length ||
+      new Set(names).size !== names.length) throw invalidInput();
+    const pin = certificateFingerprint(input.fingerprint);
+    await Promise.all(names.map(async (name: unknown) => {
+      if (name !== 'portal' && name !== 'bridge') throw invalidInput();
+      const endpoint = endpoints[name];
+      if (!endpoint) throw invalidInput();
+      await this.transport.certificate(endpoint, pin);
+      endpoints[name] = { origin: endpoint.origin, fingerprint: pin };
+    }));
+    this.saveEndpoints(endpoints);
+    this.session = undefined;
+    return this.checkSetup(input);
+  }
+
   clearTrust(name: EndpointName) {
     const { origin } = this.endpoint(name);
     this.save({ ...this.current, [name]: { origin, awaitingPin: true } });
@@ -136,13 +169,9 @@ export class ShareConnection {
   }
 
   async check() {
-    await Promise.all((['portal', 'bridge'] as const).map(async (name) => {
-      if (!this.current[name]) return;
-      try {
-        const reply = await this.transport.json(this.endpoint(name), name === 'portal' ? portalRoutes.health : bridgeRoutes.health);
-        if (reply.ok !== true) throw invalidReply();
-        this.health[name] = 'online';
-      } catch (error) { this.recordFailure(name, error); }
+    await Promise.all(endpointNames.map(async (name) => {
+      const endpoint = this.current[name];
+      if (endpoint) this.setHealth(name, await this.checkHealth(name, endpoint));
     }));
     if (this.current.member && this.health.portal === 'online') {
       try { await this.memberRequest(portalRoutes.me); }
@@ -158,8 +187,40 @@ export class ShareConnection {
     return this.status();
   }
 
+  async checkSetup(input: Record<string, unknown>) {
+    const origins = this.origins(input);
+    if (!origins.portal) throw new HttpError(409, 'share-portal-required');
+    const endpoints = this.endpoints(origins);
+    const saved = endpointNames.every((name) => endpoints[name] === this.current[name]);
+    const [state, checked] = await Promise.all([
+      saved ? this.check() : this.status(),
+      Promise.all(endpointNames.flatMap((name) => {
+        const endpoint = endpoints[name];
+        if (!endpoint) return [];
+        return [Promise.all([
+          saved ? undefined : this.checkHealth(name, endpoint),
+          this.transport.certificate(endpoint).catch(() => undefined),
+        ]).then(([health, certificate]) => ({ name, ...endpoint, health, certificate }))];
+      })),
+    ]);
+    return { ...state, checked: checked.map((item) => ({ ...item, health: item.health ?? state[item.name]?.health })) };
+  }
+
+  private async checkHealth(name: EndpointName, endpoint: Endpoint) {
+    try {
+      const reply = await this.transport.json(endpoint, name === 'portal' ? portalRoutes.health : bridgeRoutes.health);
+      if (reply.ok !== true) throw invalidReply();
+      return 'online';
+    } catch (error) {
+      return reachable(error);
+    }
+  }
+
   private recordFailure(name: EndpointName, error: unknown) {
-    const status = reachable(error);
+    this.setHealth(name, reachable(error));
+  }
+
+  private setHealth(name: EndpointName, status: string) {
     if (status === 'share-certificate-untrusted' || status === 'share-certificate-changed') this.session = undefined;
     this.health[name] = status;
   }

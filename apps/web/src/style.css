@@ -955,6 +955,15 @@ summary { cursor: pointer; }
 .share-form { display: grid; gap: var(--space-2); }
 .share-form label { display: grid; gap: var(--space-1); }
 .share-form input { width: 100%; }
+.share-form details > summary { cursor: pointer; }
+.share-form details > .share-form { margin-block-start: var(--space-2); }
+.share-error { color: var(--danger); margin: 0; }
+.share-bridge-help { margin: 0; }
+#share-status { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+#share-status > div { flex: 1 1 20rem; min-width: 0; }
+.share-health-row dt, .share-health-row dd:first-of-type { display: inline; }
+.share-health-row dd { margin-inline: 0; }
+.share-fingerprint code { display: block; overflow-wrap: anywhere; }
 .share-detail, #share-status { overflow-wrap: anywhere; }
 .share-detail { padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-control); }
 @media (max-width: 850px) {

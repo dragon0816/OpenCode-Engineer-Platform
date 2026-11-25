@@ -598,3 +598,9 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 - AEP 產生的唯讀卡片頁面以 YAML 記錄類型與識別資料，以標題、段落和逐欄來源呈現卡片。OEP 的工作稿用 YAML 的 `type`、`title`、`domain` 及 `fields` 對應卡片類型、標題、知識領域及欄位。檔頭後可寫 Markdown 正文，正文是卡片備註。引文從 `<!-- oep:evidence -->` 開始，每筆由 `### <欄位名>`、一行或多行 `> 引文` 及 `Locator: {"source":"…","locator":"…","start":0}` 組成。定位中的來源識別碼由編輯器帶入，可省略 `start` 以搜尋段落內的相同引文。同一張卡片可以用 Markdown 或表單編輯。 [AEP 卡片 renderer](https://github.com/dragon0816/agentic-engineering-platform/blob/9ee7532d10095911bcf8955933911967abf90faa/feature_plugins/bi_knowledge/python/aep_bi/cards/card_markdown.py)
 - 卡片類型由結構決定。欄位仍以相同的逐字引文驗證及結構規則核對，包括事實值、正規化與敘述欄位規則。審核卡片修改後重跑適用的基準測試，重設卡片採用決定。備註可顯示於卡片與匯出檔，搜尋與問答只使用既有的結構欄位與證據。此功能由 OEP 主程式升級交付，沿用 BI Knowledge 1.6.0。
 - 編輯器以短編號和可讀的版本、段落及字元範圍呈現引文定位。送出草稿前以編號取回完整定位。卡片預覽以類型、領域、欄位、正文及引文呈現，並以本機語言顯示定位。
+
+## 2026-11-25 市集連線設定使用單一主機
+
+- AEP 的會員入口與 Bridge 健康檢查只回傳服務狀態。OEP 依測試部署的預設值，以 HTTPS 會員入口 8776 和同步 8775 從主機名稱或 IP 產生網址。「進階」可分別覆寫兩個網址，並顯示既有設定。既有網址使用同一主機時，OEP 自動顯示該主機。 [AEP 會員入口路由](https://github.com/dragon0816/agentic-engineering-platform/blob/861d0c0ca0813073f3944d4aff88818980beff2a/src/control_plane/member_http.py) · [AEP Bridge 路由](https://github.com/dragon0816/agentic-engineering-platform/blob/861d0c0ca0813073f3944d4aff88818980beff2a/src/control_plane/http.py)
+- 「檢查連線」可檢查表單內的網址，儲存設定須由使用者主動按「儲存網址」，或核對憑證後按「儲存網址並信任此憑證」。錯誤顯示在對應欄位旁，保留編輯中的值。
+- 連線結果分別列出會員入口與同步的健康狀態及可取得的 SHA-256 憑證指紋。同一指紋只需核對一次。儲存指紋前，每個端點都須通過相同的指紋、有效期、伺服器用途與 SAN 驗證。
