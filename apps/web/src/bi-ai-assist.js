@@ -49,10 +49,12 @@ function changedLines(before, after) {
 
 export function biAiAssist({ stage, api, element, button, field, scope, draft, perform, saved }) {
   const el = (tag, text, id) => element(tag, text, id && 'ai-' + stage + '-' + id);
-  const section = el('details', undefined, 'assist');
+  const section = el('section', undefined, 'assist');
   section.className = 'bi-ai-assist';
   section.hidden = true;
   const fields = el('fieldset');
+  const composer = el('fieldset');
+  composer.className = 'bi-ai-composer';
   const provider = el('select', undefined, 'provider');
   const confirm = el('input', undefined, 'confirm');
   confirm.type = 'checkbox';
@@ -68,8 +70,8 @@ export function biAiAssist({ stage, api, element, button, field, scope, draft, p
   const status = el('p', undefined, 'status');
   status.setAttribute('role', 'status');
   const transcript = el('ol', undefined, 'turns');
-  const diff = el('div', undefined, 'diff');
-  diff.className = 'bi-ai-diff';
+  transcript.className = 'bi-ai-transcript';
+  transcript.setAttribute('role', 'log');
   const history = el('details', undefined, 'history');
   const revisions = el('ul');
   const audit = el('ul');
@@ -88,34 +90,19 @@ export function biAiAssist({ stage, api, element, button, field, scope, draft, p
   const call = (action, params) => api.call('bi.assist', { stage, ...scope(), action, ...params });
   const act = action => perform(action, { status, pending: message('biAssist.working'), fallback: message('biAssist.issue-invalid-output') });
   const action = (name, text, work) => button(text, 'ai-' + stage + '-' + name, () => act(work));
-  const send = action('generate', message('biAssist.generate'), async () => {
+  const send = action('generate', message('biAssist.send'), async () => {
     if (!instruction.value.trim() || provider.value !== 'gateway' && !confirm.checked) return;
-    const editor = draft();
-    const base = JSON.stringify(editor);
     const response = await call('turn', { provider: provider.value, ...(confirm.checked && { confirm: true }),
-      instruction: instruction.value.trim(), conversation, ...(!conversation && { draft: editor }) });
+      instruction: instruction.value.trim(), conversation, ...(!conversation && { draft: draft() }) });
     if (response.conversation) {
-      if (!conversation) {
-        editorBase = base;
-        conversationProvider = provider.value;
-      }
-      conversation = response.conversation;
-      proposal = response.proposal;
       instruction.value = '';
       confirm.checked = false;
-      transcript.replaceChildren(...response.turns.map(({ instruction, reply }) => {
-        const row = el('li');
-        row.append(el('p', instruction));
-        if (reply) row.append(el('p', reply));
-        return row;
-      }));
-      drawDiff(response.before, response.after);
     }
     setText(status, response.issue ? failureLabels[response.issue] : message('biAssist.ready'));
     await refresh();
   });
   const accept = action('accept', message('biAssist.accept'), async () => {
-    if (editorBase !== JSON.stringify(draft())) {
+    if (editorBase !== undefined && editorBase !== JSON.stringify(draft())) {
       setText(status, message('biAssist.issue-stale'));
       return;
     }
@@ -125,18 +112,18 @@ export function biAiAssist({ stage, api, element, button, field, scope, draft, p
       await refresh();
       return;
     }
-    clear();
     renderHistory(result);
     await saved(stage);
     setText(status, message('biAssist.accepted'));
   });
   const reject = action('reject', message('biAssist.reject'), async () => {
     const result = await call('reject', { conversation, proposal });
-    clear();
-    if (!result.issue) renderHistory(result);
+    if (result.issue) await refresh();
+    else renderHistory(result);
     setText(status, result.issue ? failureLabels[result.issue] : message('biAssist.rejected'));
   });
-  actions.append(send, accept, reject);
+  const refine = button(message('biAssist.refine'), 'ai-' + stage + '-refine', () => instruction.focus());
+  actions.append(accept, reject, refine);
   const classify = action('classify', message('biAssist.classify'), async () => {
     renderHistory(await call('classify', { label: classification.value }));
     setText(status, message('biAssist.classificationSaved'));
@@ -151,16 +138,13 @@ export function biAiAssist({ stage, api, element, button, field, scope, draft, p
   for (const input of [provider, confirm]) input.addEventListener('change', controls);
   history.append(el('summary', message('biAssist.history')), revisions, el('h4', message('biAssist.audit')), audit);
   classificationPanel.append(el('summary', message('biAssist.dataHandling')), field(message('biAssist.classification'), classification), classify);
-  fields.append(field(message('biAssist.provider'), provider), confirmField, protection,
-    field(message('biAssist.instruction'), instruction), actions, classificationPanel);
-  section.append(el('summary', message('biAssist.title')), fields, status, transcript, diff, history);
-  section.addEventListener('toggle', () => {
-    if (section.open) void refresh();
-  });
+  fields.append(field(message('biAssist.provider'), provider), confirmField, protection, classificationPanel);
+  composer.append(field(message('biAssist.instruction'), instruction), send);
+  section.append(el('h4', message('biAssist.title')), fields, history, transcript, status, composer, actions);
 
-  function drawDiff(before, after) {
-    diff.replaceChildren();
-    if (!before || !after) return;
+  function drawDiff(before, after, active) {
+    const diff = el('div', undefined, active ? 'diff' : undefined);
+    diff.className = 'bi-ai-diff';
     diff.append(el('h4', message('biAssist.diff')));
     for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
       const [removed, added] = changedLines(before[key], after[key]);
@@ -173,18 +157,34 @@ export function biAiAssist({ stage, api, element, button, field, scope, draft, p
       group.append(lines);
       diff.append(group);
     }
+    return diff;
   }
 
-  function clear() {
-    conversation = conversationProvider = proposal = editorBase = undefined;
-    transcript.replaceChildren();
-    diff.replaceChildren();
-    controls();
+  function drawTranscript(turns) {
+    const latest = turns.findLastIndex(({ conversation: id, proposal: turnProposal }) => id === conversation && turnProposal === proposal);
+    const rows = turns.map(({ instruction, reply, before, after, issue }, index) => {
+      const row = el('li');
+      const user = el('p', instruction);
+      user.className = 'bi-ai-user';
+      const response = el('div');
+      response.className = 'bi-ai-reply';
+      if (reply) response.append(el('p', reply));
+      if (issue && failureLabels[issue]) response.append(el('p', failureLabels[issue]));
+      if (before && after) response.append(drawDiff(before, after, index === latest));
+      if (index === latest) response.append(actions);
+      row.append(user, response);
+      return row;
+    });
+    if (latest === -1) composer.after(actions);
+    transcript.replaceChildren(...rows);
+    transcript.scrollTop = transcript.scrollHeight;
   }
 
   function renderHistory(next) {
     const selected = provider.value;
     info = next;
+    ({ id: conversation, provider: conversationProvider, proposal, editorBase } = info.active ?? {});
+    drawTranscript(info.transcript ?? []);
     classification.replaceChildren(...Object.entries(classifications).map(([value, text]) => optionText(text, value)));
     classification.value = info.classification;
     const providers = ['gateway', ...(info.externalAllowed ? info.providers : [])];
@@ -199,7 +199,6 @@ export function biAiAssist({ stage, api, element, button, field, scope, draft, p
           setText(status, failureLabels[result.issue]);
           return;
         }
-        clear();
         renderHistory(result);
         await saved(stage);
         setText(status, message('biAssist.reverted'));
@@ -214,7 +213,7 @@ export function biAiAssist({ stage, api, element, button, field, scope, draft, p
   }
 
   async function refresh() {
-    if (!section.open || !enabled) return;
+    if (!enabled || !section.checkVisibility()) return;
     const request = pendingHistory = Symbol();
     try {
       const next = await call('history');
@@ -225,21 +224,23 @@ export function biAiAssist({ stage, api, element, button, field, scope, draft, p
   }
 
   function controls() {
-    fields.disabled = busy || !enabled || !info;
+    fields.disabled = composer.disabled = busy || !enabled || !info;
     const external = provider.value !== 'gateway' && Boolean(provider.value);
     protection.hidden = info?.externalAllowed !== false;
     confirmField.hidden = !external;
     provider.disabled = Boolean(conversation);
     classification.disabled = classify.disabled = info?.classification === 'confidential';
     send.disabled = !instruction.value.trim() || external && (!confirm.checked || !info?.externalAllowed || !info.providers.includes(provider.value));
-    setText(send, conversation ? message('biAssist.refine') : message('biAssist.generate'));
     accept.hidden = !proposal;
     reject.hidden = !conversation;
+    refine.hidden = !proposal;
+    accept.disabled = reject.disabled = refine.disabled = busy;
     for (const revert of revisions.querySelectorAll('button')) revert.disabled = busy;
   }
 
   return {
     section,
+    open: refresh,
     update(allowed, waiting) {
       enabled = allowed;
       busy = waiting;
@@ -254,7 +255,8 @@ export function biAiAssist({ stage, api, element, button, field, scope, draft, p
         confirm.checked = false;
         revisions.replaceChildren();
         audit.replaceChildren();
-        clear();
+        conversation = conversationProvider = proposal = editorBase = undefined;
+        drawTranscript([]);
         void refresh();
       }
       controls();

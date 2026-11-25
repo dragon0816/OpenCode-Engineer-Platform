@@ -13,6 +13,7 @@ export type PipelineSettings = {
   dashboard: DashboardView[];
   analysisLayout?: string[];
   analysisDefinitions?: Analysis[];
+  schemaTemplate?: string;
 };
 export type PipelineMode = 'automatic' | 'step';
 export const defaults: PipelineSettings = {

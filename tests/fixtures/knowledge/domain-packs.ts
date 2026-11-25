@@ -14,7 +14,7 @@ export const packSource = `<!doctype html><html><head><title>Synthetic flight no
 <p id="hold">${discardedQuote}</p><p id="context">A separate gripper controller appears in the equipment inventory.</p>
 </article></main></body></html>`;
 
-export function syntheticDomainPacks(root: string) {
+export function syntheticDomainPacks(root: string, extraRoboticsCard = false) {
   const write = (path: string, body: string) => {
     const file = join(root, path);
     mkdirSync(dirname(file), { recursive: true });
@@ -58,6 +58,11 @@ export function syntheticDomainPacks(root: string) {
     units[`field:${card}:stage`] = { value: 'trial' };
     units[`evidence:${card}:stage`] = [{ source_name: card + '.md', source_id: card,
       locator: { line_start: 1, line_end: 1 }, excerpt: evidence, basis: 'fact' }];
+  }
+  if (extraRoboticsCard) {
+    units['card:robot-secondary'] = { type: 'Machine', name: 'robot-secondary', key: 'robot-secondary' };
+    units['field:robot-secondary:domain'] = { value: 'robotics' };
+    units['field:robot-secondary:stage'] = { value: 'launch' };
   }
   const commit = { format: 'aep.knowledge.commit/v1', repo, author: 'fixture', seq: 1, clock: 1,
     kind: 'change', purpose: 'Synthetic domain packs', base: null, created: '2026-01-01T00:00:00Z', files: [],

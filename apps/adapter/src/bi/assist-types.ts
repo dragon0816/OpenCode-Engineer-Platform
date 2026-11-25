@@ -12,5 +12,8 @@ export type AssistDraft =
 export type AssistScope = { stage: AssistStage; vault: string; domain: string; schema: string };
 export type AssistAction = 'proposed' | 'refined' | 'invalid' | 'failed' | 'blocked' | 'rejected' | 'accepted' | 'reverted';
 export type AssistRevision = { revision: number; action: 'baseline' | 'accepted' | 'reverted'; at: number; draft: AssistDraft };
-export type AssistAudit = { action: AssistAction; at: number; provider?: AssistProvider; revision?: number; issue?: string };
+export type AssistMessage = { conversation: string; instruction: string; reply: string; proposal?: string;
+  before?: unknown; after?: unknown };
+export type AssistAudit = { action: AssistAction; at: number; provider?: AssistProvider; revision?: number; issue?: string;
+  message?: AssistMessage };
 export type AssistClassification = { label: Classification; revision: number };

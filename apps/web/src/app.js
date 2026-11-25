@@ -1049,6 +1049,7 @@ panelSplitter.addEventListener('keydown', (event) => {
 const panelTabs = new Map();
 const panelSections = { files: message('ui.files'), work: message('ui.work'), diff: message('ui.change-comparison'), notes: message('ui.notes') };
 const closeFiles = find('close-files');
+const panelTabStrip = find('panel-tabs');
 let activeTab;
 let panelOpener;
 let nextPreview = 0;
@@ -1070,7 +1071,7 @@ function addTab(key, title, panel, dispose) {
   close.className = 'close-tab';
   setAttribute(close, 'aria-label', message('chat.close-title-tab', { title }));
   item.append(button, close);
-  find('panel-tabs').append(item);
+  panelTabStrip.append(item);
   panelTabs.set(key, { button, item, panel, dispose });
   button.addEventListener('keydown', (event) => {
     const keys = [...panelTabs.keys()];
@@ -1097,7 +1098,12 @@ function updatePanelLayout() {
   rightPanel.setAttribute('role', overlay ? 'dialog' : 'complementary');
   if (overlay) rightPanel.setAttribute('aria-modal', 'true');
   else rightPanel.removeAttribute('aria-modal');
-  setText(closeFiles, cards ? message('review.card-back') : !panelNarrow.matches ? message('ui.close-details') : find('chat-view').hidden ? message('chat.back-to-page') : message('ui.back-to-chat'));
+  const iconOnly = !cards && !panelNarrow.matches;
+  const closeLabel = cards ? message('review.card-back') : iconOnly ? message('ui.close-details') :
+    find('chat-view').hidden ? message('chat.back-to-page') : message('ui.back-to-chat');
+  closeFiles.classList.toggle('panel-close-icon', iconOnly);
+  setText(closeFiles, iconOnly ? '×' : closeLabel);
+  setAttribute(closeFiles, 'aria-label', closeLabel);
   if (overlay && splitterHadFocus) panelTabs.get(activeTab)?.button.focus({ preventScroll: true });
 }
 
@@ -1120,7 +1126,11 @@ function showTab(key, opener) {
   rightPanel.hidden = false;
   panelToggle.setAttribute('aria-expanded', 'true');
   updatePanelLayout();
-  panelTabs.get(key).button.focus({ preventScroll: true });
+  target.button.focus({ preventScroll: true });
+  const strip = panelTabStrip.getBoundingClientRect();
+  const tab = target.item.getBoundingClientRect();
+  if (tab.left < strip.left) panelTabStrip.scrollLeft += tab.left - strip.left;
+  else if (tab.right > strip.right) panelTabStrip.scrollLeft += tab.right - strip.right;
   target.preview?.onActivate?.();
   if (key === 'work') void loadJobSummary();
 }
@@ -2624,9 +2634,9 @@ const plugins = bindPlugins((view, title, entry) => {
   if (narrowNavigation.matches) setSidebar(false);
   title.focus();
   return true;
-}, openFeaturePreview, async (id, opener, signal) => {
+}, openFeaturePreview, async (id, opener, signal, scope) => {
   if (!knowledge) throw new LocalizedError(message('review.could-not-open-this-review-item-refresh'));
-  return knowledge.openBiReview(id, opener, signal);
+  return knowledge.openBiReview(id, opener, signal, scope);
 }, loadCustomMcp, id => knowledge?.openVault(id), async (name, assistantId) => {
   const previous = current?.id;
   const session = await createAgentSession(assistantId);

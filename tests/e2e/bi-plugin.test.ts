@@ -40,6 +40,7 @@ const plugin = 'oep.bi-knowledge';
 const entry = '[data-plugin-page="oep.bi-knowledge.build"]';
 const archive = resolve('dist/plugins/BI-Knowledge.oepplugin');
 const endpoint = '/api/knowledge/reviews';
+const domainScope = '.bi-command-bar #bi-builder-domain-scope';
 const url = 'https://synthetic-bi.invalid/calibration';
 const pdfFact = 'SYN-ALPHA calibration limit is 13 mm.';
 const webFact = 'SYN-BETA Wireless calibration limit is 19 mm.';
@@ -108,6 +109,12 @@ async function chooseOption(browser: Browser, selector: string, value: string) {
   const input = 'document.querySelector(' + JSON.stringify(selector) + ')';
   await browser.ready(`[...(${input}?.options ?? [])].some(option => option.value === ${JSON.stringify(value)})`);
   await browser.evaluate(`(() => { const field = ${input}; field.value = ${JSON.stringify(value)}; field.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+}
+
+async function chooseScope(browser: Browser, domain: string) {
+  await browser.ready(`Boolean(document.querySelector('${domainScope}:enabled'))`);
+  await chooseOption(browser, domainScope, domain);
+  await browser.ready(`document.querySelector('${domainScope}:enabled')?.value === ${JSON.stringify(domain)}`);
 }
 
 async function chooseTemplate(browser: Browser, label: string) {
@@ -309,6 +316,8 @@ test('preserves explicit HTTPS source domains, legacy conversions and review set
     if (!await browser.evaluate('document.querySelector("#bi-builder-consent").checked')) await click(browser, '#bi-builder-consent');
     await click(browser, '#bi-builder-create-workspace');
     await sourceFeedback(browser, `已建立「${title}」`);
+    assert.equal(await browser.evaluate(`document.querySelector('${domainScope}').value`), '');
+    assert.equal(await browser.evaluate(`document.querySelector('${domainScope} option[value=testing]')`), null);
     await openSettings(browser, 'domains');
     await chooseOption(browser, '#bi-builder-domain-picker', '');
     await fill(browser, '#bi-builder-domain-label', 'testing');
@@ -316,12 +325,6 @@ test('preserves explicit HTTPS source domains, legacy conversions and review set
     await browser.ready('[...document.querySelector("#bi-builder-domain-picker").options].some(option => option.value === "testing")');
     await closePreview(browser);
     await showStage(browser, 'convert');
-  }
-  async function setHint() {
-    await openSettings(browser, 'source-domain');
-    await chooseOption(browser, '#bi-builder-source-domain', 'testing');
-    await browser.ready('document.querySelector("#bi-builder-source-domain-summary").textContent === "testing"');
-    await closePreview(browser);
   }
   async function verifyCandidates() {
     await click(browser, '#bi-builder-run-ingest');
@@ -354,12 +357,13 @@ test('preserves explicit HTTPS source domains, legacy conversions and review set
     await openBuilder(browser);
     await createBase('Synthetic testing before conversion');
     await fill(browser, '#bi-builder-url', url);
-    await setHint();
+    await chooseScope(browser, 'testing');
     await openBuilder(browser);
     await showStage(browser, 'convert');
-    assert.equal(await builderText(browser, 'source-domain-summary'), 'testing');
+    assert.equal(await browser.evaluate(`document.querySelector('${domainScope}').selectedOptions[0].label`), 'testing');
     await click(browser, '#bi-builder-run');
     await verifyVisible('run-ingest');
+    assert.match(await builderText(browser, 'source-preview'), /來源領域提示.*testing/);
     await verifyCandidates();
     await click(browser, '#bi-builder-run-testing');
     await verifyVisible('next-review');
@@ -409,9 +413,15 @@ test('preserves explicit HTTPS source domains, legacy conversions and review set
     await chooseOption(browser, '#bi-builder-schema', workspace);
     await verifyVisible('run-ingest');
     await verifyVisible('legacy-conversion');
-    await setHint();
+    await click(browser, '#bi-builder-edit-source-hint');
+    await chooseOption(browser, '#chat-files #bi-builder-source-hint', 'testing');
+    await click(browser, '#bi-builder-save-source-hint');
+    await browser.ready('document.querySelector("#bi-builder-source-preview").textContent.includes("testing")');
+    await closePreview(browser);
+    await chooseScope(browser, 'testing');
     await openBuilder(browser);
     await verifyVisible('run-ingest');
+    assert.match(await builderText(browser, 'source-preview'), /來源領域提示.*testing/);
     await verifyCandidates();
     assert.match(await builderText(browser, 'candidate-evidence'), /#post-1654446/);
     await click(browser, '#bi-builder-run-testing');
@@ -432,10 +442,15 @@ test('preserves explicit HTTPS source domains, legacy conversions and review set
     await click(browser, '#bi-builder-dashboard-domains-up');
     await click(browser, '#bi-builder-dashboard-domains-up');
     await click(browser, '#bi-builder-dashboard-domains-up');
+    for (const item of ['recent-signals', 'funnel', 'trend-priority', 'evidence-coverage']) {
+      const selector = '#bi-builder-dashboard-analysis-' + item;
+      if (await browser.evaluate(`document.querySelector('${selector}')?.checked`)) await click(browser, selector);
+    }
     await click(browser, '#bi-builder-save-dashboard');
     await verifyVisible('save-dashboard');
     await closePreview(browser);
     const review = await stage(browser, api);
+    assert.match(await builderText(browser, 'report'), /Approved source checks.*1\/1.*100%/);
     await verifyReviewDomain(api, review.id);
     {
       using db = new DatabaseSync(join(root, 'knowledge.sqlite'), { readOnly: true });
@@ -519,7 +534,8 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
         let documents: string;
         let imported: string;
         const output = process.env.OEP_BI_SCREENSHOTS;
-        async function capture(locale: Locale, step: number | 'dashboard' | 'cards' | 'schema' | 'review-benchmark' | 'review-dashboard') {
+        async function capture(locale: Locale,
+          step: number | 'dashboard' | 'cards' | 'schema' | 'review-benchmark' | 'review-dashboard' | 'domain-top-bar') {
           if (typeof step === 'number') {
             const stage = ['sources', 'convert', 'ingest', 'testing', 'review', 'publish'][step - 1];
             await browser.ready(`document.querySelector('#bi-builder-step-${stage}')?.getAttribute('aria-current') === 'step'`, 60_000);
@@ -592,9 +608,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
           await closePreview(browser);
           await showStage(browser, 'convert');
           await selectFile(browser, '#bi-builder-file', file);
-          await openSettings(browser, 'source-domain');
-          await chooseOption(browser, '#bi-builder-source-domain', 'testing');
-          await closePreview(browser);
+          await chooseScope(browser, 'testing');
           await click(browser, '#bi-builder-run');
           await browser.ready('document.querySelector("#bi-builder-run-ingest")?.checkVisibility() && !document.querySelector("#bi-builder-run-ingest").disabled', 60_000);
           await click(browser, '#bi-builder-run-ingest');
@@ -660,6 +674,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
               await browser.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 1180, deviceScaleFactor: 1, mobile: false });
             }
             await openBuilder(browser);
+            if (locale === 'en') await chooseScope(browser, '');
             await showStage(browser, 'sources');
             await assertSourceActions(browser, locale);
             const title = locale === 'en' ? 'BI Knowledge' : 'BI 知識庫';
@@ -705,16 +720,39 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
               assert.deepEqual(pickedLocales, ['zh-TW', 'zh-TW', 'en', 'en']);
             }
             await openSettings(browser, 'domains');
+            const domainPanel = await builderText(browser, 'domains-configuration');
+            assert.match(domainPanel, locale === 'zh-TW' ? /來源的領域提示優先/ : /A source domain hint takes precedence/);
             const added = locale === 'zh-TW' ? 'QA' : 'Field';
             const renamed = locale === 'zh-TW' ? 'Quality' : 'Field inspection';
             await fill(browser, '#bi-builder-domain-label', added);
             await click(browser, '#bi-builder-save-domain');
             await chooseOption(browser, '#bi-builder-domain-picker', added.toLowerCase());
+            assert.equal(await browser.evaluate(`document.querySelector('${domainScope} option[value=${added.toLowerCase()}]').label`), added);
             await fill(browser, '#bi-builder-domain-label', renamed);
             await click(browser, '#bi-builder-save-domain');
             await browser.ready('document.querySelector("#bi-builder-domain-picker").selectedOptions[0]?.label === ' + JSON.stringify(renamed));
             await capture(locale, 1);
             await closePreview(browser);
+            const domainControl = await browser.evaluate<{ visible: boolean; fits: boolean; label: string; manage: string;
+              options: Record<string, string> }>(`(() => {
+              const select = document.querySelector('${domainScope}');
+              const manage = select.closest('.bi-command-bar').querySelector('#bi-builder-domains-settings');
+              const row = select.closest('.bi-domain-row');
+              return {
+                visible: select.checkVisibility() && manage.checkVisibility(),
+                fits: row.scrollWidth <= row.clientWidth,
+                label: select.labels[0].querySelector('span').innerText,
+                manage: manage.innerText,
+                options: Object.fromEntries([...select.options].map(option => [option.value, option.label]))
+              };
+            })()`);
+            assert.ok(domainControl.visible);
+            assert.ok(domainControl.fits);
+            assert.equal(domainControl.label, locale === 'zh-TW' ? '知識領域' : 'Knowledge domain');
+            assert.equal(domainControl.manage, locale === 'zh-TW' ? '管理領域' : 'Manage domains');
+            assert.equal(domainControl.options[''], locale === 'zh-TW' ? '全部領域' : 'All domains');
+            assert.equal(domainControl.options.unclassified, locale === 'zh-TW' ? '未分類' : 'Unclassified');
+            assert.equal(domainControl.options[added.toLowerCase()], renamed);
             await showStage(browser, 'ingest');
             await openSettings(browser, 'ingest');
             if (locale === 'en') {
@@ -738,13 +776,12 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
             await browser.ready('!document.querySelector("#bi-builder-save-testing").disabled');
             await closePreview(browser);
             await showStage(browser, 'convert');
-            if (locale === 'zh-TW') {
-              await selectFile(browser, '#bi-builder-file', file);
-              await openSettings(browser, 'source-domain');
-              await chooseOption(browser, '#bi-builder-source-domain', 'lab');
-              await closePreview(browser);
-            }
+            assert.equal(await browser.evaluate('Boolean(document.querySelector("#bi-builder-source-domain-settings, #bi-builder-source-domain-summary"))'), false);
+            if (locale === 'zh-TW') await selectFile(browser, '#bi-builder-file', file);
             else await fill(browser, '#bi-builder-url', url);
+            assert.equal(await browser.evaluate(`document.querySelector('${domainScope}').value`), '');
+            if (locale === 'zh-TW') await chooseScope(browser, 'lab');
+            await capture(locale, 'domain-top-bar');
             await click(browser, locale === 'zh-TW' ? '#bi-builder-run' : '#bi-builder-auto');
             if (locale === 'zh-TW') await browser.ready('document.querySelector("#bi-builder-run-ingest")?.checkVisibility() && !document.querySelector("#bi-builder-run-ingest").disabled', 60_000);
             if (locale === 'zh-TW') {
@@ -770,6 +807,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
               await browser.ready('document.querySelector("#chat-files #bi-builder-candidate-domain")?.checkVisibility()');
               await chooseOption(browser, '#bi-builder-candidate-domain', 'qa');
               await click(browser, '#bi-builder-candidate-domain-save');
+              await chooseScope(browser, '');
               await browser.ready('document.querySelector("#bi-builder-candidate-evidence")?.innerText.includes("Quality") && document.querySelector("#bi-builder-domain-reason")?.innerText.includes("由擁有者指派")');
             } else {
               await showStage(browser, 'ingest');
@@ -828,15 +866,15 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
             await chooseOption(browser, '#bi-builder-edition', 'published');
             await browser.ready('document.querySelector("#bi-builder-domain-counts")?.innerText.includes(' + JSON.stringify(domainName) + ')');
             if (locale === 'zh-TW') assert.match(await builderText(browser, 'dashboard-summary'), /發布版本/);
-            await chooseOption(browser, '#bi-builder-domain-filter', 'qa');
+            await chooseScope(browser, 'qa');
             await browser.ready('document.querySelector("#bi-builder-dashboard-summary .bi-statistics dd")?.textContent === "0"');
-            await chooseOption(browser, '#bi-builder-domain-filter', finalDomain);
+            await chooseScope(browser, finalDomain);
             await browser.ready('document.querySelector("#bi-builder-dashboard-summary .bi-statistics dd")?.textContent === "1"');
             await capture(locale, 'dashboard');
             await showView(browser, 'cards');
-            await chooseOption(browser, '#bi-builder-domain-filter', 'qa');
+            await chooseScope(browser, 'qa');
             await browser.ready('document.querySelector("#bi-builder-inspection-cards")?.children.length === 0');
-            await chooseOption(browser, '#bi-builder-domain-filter', finalDomain);
+            await chooseScope(browser, finalDomain);
             await fill(browser, '#bi-builder-card-search', cardName);
             await click(browser, '#bi-builder-viewbody-cards form button');
             await browser.ready('document.querySelector("#bi-builder-inspection-cards button")?.innerText.includes(' + JSON.stringify(cardName) + ')');
@@ -848,6 +886,10 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
             assert.ok(card.includes(locale === 'zh-TW' ? 'calibration.pdf' : url));
             assert.ok(card.includes(locale === 'zh-TW' ? pdfFact : webFact));
             await capture(locale, 'cards');
+            if (locale === 'en') {
+              await showStage(browser, 'convert');
+              assert.match(await builderText(browser, 'converted-sources'), /Synthetic calibration.*Automatically classified/);
+            }
           }
 
           await showStage(browser, 'sources');
@@ -914,12 +956,15 @@ test('loads imported domain packs and repairs candidate evidence in both Chromiu
     const root = dataDirectory();
     const profile = join(root, 'profile');
     const audit = join(root, 'audit');
-    const fixture = syntheticDomainPacks(join(root, 'domain-packs'));
+    const fixture = syntheticDomainPacks(join(root, 'domain-packs'), true);
     mkdirSync(profile);
     mkdirSync(audit);
     const html = join(root, 'flight.html');
+    const robot = join(root, 'robot-source.txt');
     const legacySource = join(root, 'legacy-review.txt');
-    writeFileSync(html, packSource);
+    writeFileSync(html, packSource.replace('gripper controller', 'actuator controller'));
+    const robotQuote = 'SYN-ROBOT gripper controller entered trial.';
+    writeFileSync(robot, robotQuote);
     writeFileSync(legacySource, pdfFact);
     let skillCalls = 0;
     const gateway: typeof fetch = async (target, init) => {
@@ -942,6 +987,13 @@ test('loads imported domain packs and repairs candidate evidence in both Chromiu
           } },
           { name: 'SYN-HOLD', fields: { stage: cited('launch', discardedQuote) } },
         ] });
+      }
+      const robotSegment = input.segments?.find(({ text }: { text: string }) => text.includes(robotQuote));
+      if (robotSegment) {
+        assert.match(input.extractionSkill, /Synthetic robots extraction instructions/);
+        return reply({ candidates: [{ name: 'SYN-ROBOT', fields: {
+          stage: { value: 'trial', quote: robotQuote, segment: robotSegment.id },
+        } }] });
       }
       if (input.question === 'What stage is SYN-FLIGHT in?') {
         const match = input.evidence.find(({ text }: { text: string }) => text.includes(stageQuote));
@@ -1007,7 +1059,7 @@ test('loads imported domain packs and repairs candidate evidence in both Chromiu
       assert.match(await builderText(browser, 'source-preview'), /SYN-ALPHA/);
       await showStage(browser, 'testing');
       await openSettings(browser, 'testing');
-      await chooseOption(browser, '#bi-builder-testing-pack-domain', 'aerospace');
+      await chooseScope(browser, 'aerospace');
       await browser.ready('document.querySelector("#bi-builder-saved-questions").value === "Aerospace · BI"');
       assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-questions").value'), /source-backed cards/);
       await closePreview(browser);
@@ -1024,7 +1076,7 @@ test('loads imported domain packs and repairs candidate evidence in both Chromiu
         await sourceFeedback(browser, 'Synthetic domain packs', 60_000);
         await showStage(browser, 'ingest');
         await openSettings(browser, 'ingest');
-        await chooseOption(browser, '#bi-builder-ingest-pack-domain', 'aerospace');
+        await chooseScope(browser, 'aerospace');
         await browser.ready('[...document.querySelector("#bi-builder-extraction-skill").options].some(option => option.label === "flight-extract")');
         assert.match(await builderText(browser, 'schema-template'), /Flight trend.*2\.0\.0/s);
         assert.doesNotMatch(await builderText(browser, 'schema-template'), /1\.0\.0|Robot machine/);
@@ -1036,31 +1088,50 @@ test('loads imported domain packs and repairs candidate evidence in both Chromiu
         await capture(locale, 'domain-pack');
         await click(browser, '#bi-builder-save-ingest');
         await visible('save-ingest');
+        await chooseScope(browser, 'robotics');
+        assert.match(await builderText(browser, 'extraction-skill'), /robots-extract/);
+        assert.doesNotMatch(await builderText(browser, 'extraction-skill'), /flight-extract/);
+        assert.match(await builderText(browser, 'schema-origin'), /Robot machine.*2\.0\.0/);
+        const robotSkill = await browser.evaluate<string>('[...document.querySelector("#bi-builder-extraction-skill").options].find(option => option.label === "robots-extract").value');
+        await chooseOption(browser, '#bi-builder-extraction-skill', robotSkill);
+        await click(browser, '#bi-builder-save-ingest');
+        await visible('save-ingest');
+        await chooseScope(browser, 'aerospace');
+        assert.equal(await browser.evaluate(`document.querySelector('#bi-builder-extraction-skill').value`), skill);
         await closePreview(browser);
 
         await showStage(browser, 'testing');
         await openSettings(browser, 'testing');
         assert.match(await builderText(browser, 'saved-questions'), /Aerospace-checks/);
-        await chooseOption(browser, '#bi-builder-testing-pack-domain', 'robotics');
+        await chooseScope(browser, 'robotics');
         await browser.ready('document.querySelector("#bi-builder-questions").value.includes("SYN-MACHINE")');
         assert.match(await builderText(browser, 'saved-questions'), /Robotics-checks/);
-        await chooseOption(browser, '#bi-builder-testing-pack-domain', 'aerospace');
+        await chooseScope(browser, 'aerospace');
         await browser.ready('document.querySelector("#bi-builder-questions").value.includes("SYN-FLIGHT")');
         await fill(browser, '#bi-builder-benchmark-name', 'Edited aerospace questions');
         await click(browser, '#bi-builder-save-testing');
         await browser.ready('document.querySelector("#bi-builder-saved-questions").value === "Edited aerospace questions"');
         await closePreview(browser);
         await showView(browser, 'dashboard');
-        await chooseOption(browser, '#bi-builder-domain-filter', 'robotics');
+        await chooseScope(browser, 'robotics');
         await browser.ready('document.querySelector("[data-dashboard-view=analysis-robotics-stage] td")?.textContent === "robot-baseline"', 60_000);
+        assert.equal(await browser.evaluate('document.querySelector(".bi-statistics dd").textContent'), '2');
         assert.equal(await browser.evaluate('document.querySelector("[data-dashboard-view=analysis-aerospace-stage]")'), null);
-        await chooseOption(browser, '#bi-builder-domain-filter', 'aerospace');
+        await chooseScope(browser, 'aerospace');
         await browser.ready('document.querySelector("[data-dashboard-view=analysis-aerospace-stage] td")?.textContent === "flight-baseline"', 60_000);
+        assert.equal(await browser.evaluate('document.querySelector(".bi-statistics dd").textContent'), '1');
         await capture(locale, 'domain-dashboard');
+        await showView(browser, 'cards');
+        await browser.ready('document.querySelector("#bi-builder-inspection-cards").textContent.includes("flight-baseline")');
+        assert.doesNotMatch(await builderText(browser, 'inspection-cards'), /robot-baseline/);
+        await chooseScope(browser, 'robotics');
+        await browser.ready('document.querySelector("#bi-builder-inspection-cards").textContent.includes("robot-secondary")');
+        assert.doesNotMatch(await builderText(browser, 'inspection-cards'), /flight-baseline/);
+        assert.equal(await browser.evaluate('document.querySelector("#bi-builder-domain-filter").value'), 'robotics');
 
         await showStage(browser, 'ingest');
         await openSettings(browser, 'ingest');
-        await chooseOption(browser, '#bi-builder-ingest-pack-domain', '');
+        await chooseScope(browser, '');
         await browser.ready('document.querySelector("#bi-builder-extraction-skill").options.length === 1');
         await closePreview(browser);
         await showStage(browser, 'convert');
@@ -1068,14 +1139,12 @@ test('loads imported domain packs and repairs candidate evidence in both Chromiu
         await click(browser, '#bi-builder-run');
         await visible('run-ingest');
         assert.doesNotMatch(await builderText(browser, 'source-preview'), /SYN-PROMO/);
-        await showStage(browser, 'ingest');
-        await openSettings(browser, 'ingest');
-        await chooseOption(browser, '#bi-builder-ingest-pack-domain', 'aerospace');
-        await browser.ready(`document.querySelector('#bi-builder-extraction-skill').value === ${JSON.stringify(skill)}`);
-        await closePreview(browser);
-        await showStage(browser, 'convert');
         await click(browser, '#bi-builder-run-ingest');
         await visible('open-candidate');
+        await chooseScope(browser, 'aerospace');
+        await visible('open-candidate');
+        assert.match(await builderText(browser, 'candidate-list'), /SYN-FLIGHT/);
+        assert.doesNotMatch(await builderText(browser, 'candidate-list'), /SYN-HOLD/);
         assert.match(await builderText(browser, 'candidate-evidence'), /avionics/);
         assert.equal(await browser.evaluate('document.querySelector("#bi-builder-retry-stage").hidden'), true);
         await click(browser, '#bi-builder-open-candidate');
@@ -1100,11 +1169,13 @@ test('loads imported domain packs and repairs candidate evidence in both Chromiu
         await panelClick('#chat-files details[open]', zh ? '移除欄位' : 'Drop field');
         await browser.ready('!document.querySelector("#chat-files").textContent.includes("This sentence was invented.")');
         await closePreview(browser);
+        await chooseScope(browser, '');
         await browser.evaluate('document.querySelector("#bi-builder-candidate-list li:nth-child(2) button").click()');
         await click(browser, '#bi-builder-open-candidate');
         await panelClick('#chat-files', zh ? '捨棄候選卡片' : 'Discard candidate');
         await browser.ready(`document.querySelector('#bi-builder-candidate-list li:nth-child(2)').textContent.includes(${JSON.stringify(zh ? '已捨棄' : 'Discarded')})`);
         await closePreview(browser);
+        await chooseScope(browser, 'aerospace');
         await visible('continue-ingest');
         await click(browser, '#bi-builder-continue-ingest');
         await visible('run-testing');
@@ -1118,6 +1189,33 @@ test('loads imported domain packs and repairs candidate evidence in both Chromiu
         assert.deepEqual(card?.fields, { stage: 'trial', summary: flightSummary, time_to_demand: '0-6m' });
         assert.ok(candidate.passages.some(({ text, locator }: { text: string; locator: string }) => text === stageQuote && locator === '#trial'));
         assert.doesNotMatch(JSON.stringify(candidate.cards), /SYN-HOLD|SYN-PROMO/);
+        await click(browser, '#bi-builder-review');
+        await browser.ready('document.querySelector("#review-cards-list")?.textContent.includes("SYN-FLIGHT")');
+        assert.doesNotMatch(await browser.evaluate<string>('document.querySelector("#review-cards-list").textContent'), /robot-baseline|robot-secondary/);
+        await closePreview(browser);
+        await chooseScope(browser, 'robotics');
+        await showStage(browser, 'convert');
+        await selectFile(browser, '#bi-builder-file', robot);
+        assert.equal(await browser.evaluate(`(() => {
+          document.querySelector('#bi-builder-run').click();
+          return document.querySelector('${domainScope}').disabled;
+        })()`), true);
+        await visible('run-ingest');
+        assert.match(await builderText(browser, 'source-preview'), zh ? /來源領域提示.*機器人/ : /Source domain hint.*Robotics/);
+        assert.match(await builderText(browser, 'converted-sources'), /robot-source\.txt/);
+        assert.doesNotMatch(await builderText(browser, 'converted-sources'), /Synthetic flight notes/);
+        await click(browser, '#bi-builder-run-ingest');
+        await visible('run-testing');
+        assert.match(await builderText(browser, 'candidate-list'), /SYN-ROBOT/);
+        await chooseScope(browser, 'aerospace');
+        await showStage(browser, 'convert');
+        assert.match(await builderText(browser, 'converted-sources'), zh ? /Synthetic flight notes.*自動分類/ : /Synthetic flight notes.*Automatically classified/);
+        assert.doesNotMatch(await builderText(browser, 'converted-sources'), /robot-source\.txt/);
+        assert.match(await builderText(browser, 'source-preview'), /Synthetic flight notes/);
+        await chooseScope(browser, '');
+        await showStage(browser, 'convert');
+        assert.match(await builderText(browser, 'converted-sources'), /robot-source\.txt/);
+        assert.match(await builderText(browser, 'converted-sources'), /Synthetic flight notes/);
       }
       assert.equal(skillCalls, 2);
     } finally {
@@ -1288,7 +1386,7 @@ test('runs BI stage checkpoints and benchmark thresholds, edits a working export
         await browser.evaluate('[...document.querySelectorAll("#bi-builder-inspection-cards button")].find(button => button.textContent.includes("SYN-GAMMA Working Draft")).click()');
         await browser.ready('/synthetic-draft.md.*#L2-L2/s.test(document.querySelector("#bi-builder-inspection-card")?.innerText)');
         assert.match(await builderText(browser, 'inspection-card'), /未分類/);
-        await browser.ready('[...document.querySelector("#bi-builder-domain-filter").options].some(option => option.label === "Bench testing")');
+        await browser.ready(`Array.from(document.querySelector('${domainScope}').options).some(option => option.label === 'Bench testing')`);
         await showStage(browser, 'ingest');
         await visible('workspace-cards');
         await showStage(browser, 'testing');
@@ -1850,6 +1948,14 @@ test('authors BI Skill, benchmark and Dashboard proposals with review, revisions
   mkdirSync(profile);
   mkdirSync(audit);
   const fixture = syntheticDomainPacks(join(root, 'synthetic-export'));
+  const workspaceData = join(root, 'plugin-data', plugin);
+  mkdirSync(workspaceData, { recursive: true });
+  {
+    // Open a pre-chat audit database so the host also exercises the additive migration.
+    using db = new DatabaseSync(join(workspaceData, 'workspaces.sqlite'));
+    db.exec(`CREATE TABLE assist_audit (id INTEGER PRIMARY KEY, scope TEXT NOT NULL,
+      at INTEGER NOT NULL, action TEXT NOT NULL, provider TEXT, revision INTEGER, issue TEXT) STRICT`);
+  }
   const quote = 'Baseline avionics trial was scheduled.';
   let completions = 0;
   const gateway: typeof fetch = async (target, init) => {
@@ -1901,7 +2007,12 @@ test('authors BI Skill, benchmark and Dashboard proposals with review, revisions
     const output = process.env.OEP_BI_SCREENSHOTS;
     if (!output) return;
     mkdirSync(output, { recursive: true });
-    await browser.evaluate(`document.querySelector('#bi-builder-ai-${stage}-assist').scrollIntoView({ block: 'start' })`);
+    await browser.evaluate(`(() => {
+      document.activeElement.blur();
+      for (let panel = document.querySelector('#bi-builder-ai-${stage}-assist').parentElement; panel; panel = panel.parentElement) {
+        panel.scrollTop = 0;
+      }
+    })()`);
     const { data } = await browser.command<{ data: string }>('Page.captureScreenshot', { format: 'png' });
     writeFileSync(join(output, `${locale}-ai-${stage}.png`), Buffer.from(data, 'base64'));
   };
@@ -1969,14 +2080,17 @@ test('authors BI Skill, benchmark and Dashboard proposals with review, revisions
       for (const stage of ['ingest', 'testing', 'dashboard'] as const) {
         const panel = stage === 'dashboard' ? 'review-dashboard' : stage;
         const prefix = '#bi-builder-ai-' + stage + '-';
+        await chooseScope(browser, scope.domain);
         await showStage(browser, stage === 'dashboard' ? 'review' : stage);
         await openSettings(browser, panel);
-        await chooseOption(browser, '#bi-builder-' + stage + '-pack-domain', scope.domain);
-        await visible(prefix + 'assist > summary');
-        await browser.evaluate(`document.querySelector('${prefix}assist').open = true`);
+        await visible(prefix + 'assist > h4');
         await visible(prefix + 'instruction');
-        assert.equal(await browser.evaluate(`document.querySelector('${prefix}assist > summary').textContent`),
+        assert.equal(await browser.evaluate(`document.querySelector('${prefix}assist > h4').textContent`),
           locale === 'zh-TW' ? 'AI 協助' : 'AI assistance');
+        assert.equal(await browser.evaluate(`document.querySelector('${prefix}assist').previousElementSibling.classList.contains('bi-current-domain')`), true);
+        assert.equal(await browser.evaluate(`document.querySelector('${prefix}assist').closest('.bi-settings').querySelector('select[id$="pack-domain"]')`), null);
+        assert.match(await browser.evaluate<string>(`document.querySelector('${prefix}assist').previousElementSibling.textContent`),
+          locale === 'zh-TW' ? /目前領域：航太（在上方切換）/ : /Current domain: Aerospace \(change above\)/);
         assert.equal(await browser.evaluate(`document.querySelector('${prefix}provider').value`), 'gateway');
         const expectStatus = (text: string) => browser.ready(`document.querySelector('${prefix}status')?.textContent.includes(${JSON.stringify(text)}) &&
           !document.querySelector('${prefix}instruction').matches(':disabled')`, 50_000);
@@ -1992,7 +2106,15 @@ test('authors BI Skill, benchmark and Dashboard proposals with review, revisions
         assert.equal(await browser.evaluate(`document.querySelector('${prefix}accept').hidden`), true);
         const ready = locale === 'zh-TW' ? '請核對差異' : 'ready for review';
         await turn('first', ready);
+        await click(browser, prefix + 'refine');
+        assert.equal(await browser.evaluate(`document.activeElement.id`), prefix.slice(1) + 'instruction');
         await turn('refine', ready);
+        await closePreview(browser);
+        await openSettings(browser, panel);
+        await visible(prefix + 'accept');
+        const transcript = await browser.evaluate<string>(`document.querySelector('${prefix}turns').textContent`);
+        assert.ok(transcript.includes(stage + ' ' + locale + ' first'));
+        assert.ok(transcript.includes(stage + ' ' + locale + ' refine'));
         assert.match(await browser.evaluate<string>(`document.querySelector('${prefix}diff ins').textContent +
           document.querySelector('${prefix}diff').textContent`), /refine-/);
         assert.ok(await browser.evaluate(`Boolean(document.querySelector('${prefix}diff del'))`));
@@ -2026,6 +2148,13 @@ test('authors BI Skill, benchmark and Dashboard proposals with review, revisions
             new Set(['reverted', 'accepted', 'proposed', 'rejected', 'refined', 'invalid']));
         }
         await closePreview(browser);
+        if (stage === 'ingest' && locale === 'zh-TW') {
+          await chooseScope(browser, 'robotics');
+          await openSettings(browser, panel);
+          await visible(prefix + 'instruction');
+          assert.equal(await browser.evaluate(`document.querySelector('${prefix}turns').childElementCount`), 0);
+          await closePreview(browser);
+        }
       }
     }
 

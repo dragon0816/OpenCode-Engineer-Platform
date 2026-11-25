@@ -7,7 +7,7 @@ import { canonical, record, string, validateSnapshot, type Snapshot } from '../.
 import { checkDirectory } from '../runs/workspace.ts';
 import { defaults, type PipelineSettings } from './pipeline-settings.ts';
 import { domainList, normalizeDomain, unclassified, validDomainLabel, type Domain } from '../../../../packages/knowledge/src/bi/domains.ts';
-import type { AssistAudit, AssistClassification, AssistDraft, AssistRevision } from './assist-types.ts';
+import type { AssistAudit, AssistClassification, AssistDraft, AssistMessage, AssistRevision, AssistScope } from './assist-types.ts';
 import type { Classification } from '../runs/delegation-ledger.ts';
 import type { DomainPacks } from './domain-packs.ts';
 
@@ -41,8 +41,14 @@ export class BiWorkspaces {
         CREATE TABLE IF NOT EXISTS assist_revisions (scope TEXT NOT NULL, revision INTEGER NOT NULL,
           action TEXT NOT NULL, at INTEGER NOT NULL, draft TEXT NOT NULL, PRIMARY KEY(scope, revision)) STRICT;
         CREATE TABLE IF NOT EXISTS assist_audit (id INTEGER PRIMARY KEY, scope TEXT NOT NULL,
-          at INTEGER NOT NULL, action TEXT NOT NULL, provider TEXT, revision INTEGER, issue TEXT) STRICT;
+          at INTEGER NOT NULL, action TEXT NOT NULL, provider TEXT, revision INTEGER, issue TEXT, message TEXT) STRICT;
         CREATE INDEX IF NOT EXISTS assist_audit_scope ON assist_audit(scope,id);`);
+      if (!database.prepare("SELECT 1 FROM pragma_table_info('assist_audit') WHERE name='message'").get()) {
+        database.exec('ALTER TABLE assist_audit ADD COLUMN message TEXT');
+      }
+      database.exec(`CREATE INDEX IF NOT EXISTS assist_chat_scope ON assist_audit(
+        json_extract(scope,'$.vault'), json_extract(scope,'$.domain'), json_extract(scope,'$.stage'), id)
+        WHERE message IS NOT NULL`);
     } catch (error) { database.close(); throw error; }
     return this.database = database;
   }
@@ -132,19 +138,23 @@ export class BiWorkspaces {
     if (row) return { ...row, draft: JSON.parse(String(row.draft)) } as AssistRevision;
   }
 
-  assistHistory(scope: string) {
+  assistHistory(scope: string, { vault, domain, stage }: AssistScope) {
     const db = this.db();
     return {
       revisions: db.prepare(`SELECT revision,action,at FROM assist_revisions WHERE scope=?
         ORDER BY revision DESC LIMIT 100`).all(scope) as Omit<AssistRevision, 'draft'>[],
       audit: db.prepare(`SELECT action,at,provider,revision,issue FROM assist_audit WHERE scope=?
-        ORDER BY id DESC LIMIT 50`).all(scope) as AssistAudit[],
+        ORDER BY id DESC LIMIT 50`).all(scope) as Omit<AssistAudit, 'message'>[],
+      transcript: db.prepare(`SELECT issue,message FROM assist_audit WHERE message IS NOT NULL
+        AND json_extract(scope,'$.vault')=? AND json_extract(scope,'$.domain')=? AND json_extract(scope,'$.stage')=?
+        ORDER BY id DESC LIMIT 50`).all(vault, domain, stage).reverse()
+        .map(({ issue, message }) => ({ ...JSON.parse(String(message)) as AssistMessage, issue })),
     };
   }
 
-  auditAssist(scope: string, { action, at, provider, revision, issue }: AssistAudit) {
-    this.db().prepare('INSERT INTO assist_audit(scope,at,action,provider,revision,issue) VALUES (?,?,?,?,?,?)')
-      .run(scope, at, action, provider ?? null, revision ?? null, issue ?? null);
+  auditAssist(scope: string, { action, at, provider, revision, issue, message }: AssistAudit) {
+    this.db().prepare('INSERT INTO assist_audit(scope,at,action,provider,revision,issue,message) VALUES (?,?,?,?,?,?,?)')
+      .run(scope, at, action, provider ?? null, revision ?? null, issue ?? null, message ? JSON.stringify(message) : null);
   }
 
   saveAssist(scope: string, key: string, settings: PipelineSettings, before: AssistDraft, after: AssistDraft,

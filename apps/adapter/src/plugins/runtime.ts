@@ -350,11 +350,12 @@ export class PluginRuntime {
         return extraction.selectExport(text(params.folder, 2048), text(params.schema, 64), run, signal);
       case 'bi.useschema':
         requirePlugin(!extraction.busy(), 'runtime-busy');
-        return extraction.useSchema(text(params.schema, 64), text(params.template, 64));
+        return extraction.useSchema(text(params.schema, 64), text(params.template, 64), params.domain);
       case 'bi.workspace': {
         const offset = params.offset ?? 0;
         requirePlugin(typeof offset === 'number' && Number.isSafeInteger(offset) && offset >= 0, 'runtime-input');
-        return extraction.workspace(text(params.vault, 192), offset, params.card === undefined ? undefined : text(params.card, 192));
+        return extraction.workspace(text(params.vault, 192), offset, params.card === undefined ? undefined : text(params.card, 192),
+          params.domain === undefined ? undefined : text(params.domain, 100));
       }
       case 'bi.inspect': {
         const offset = params.offset ?? 0;

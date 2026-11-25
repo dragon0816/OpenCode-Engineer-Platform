@@ -319,7 +319,9 @@ try {
       })()`);
       const capture = async (name: string) => {
         const englishShot = captureEnglish && /^(conversation(?:-artifact)?|settings-appearance)-(?:light|dark)-(?:wide|narrow)$/.test(name);
-        if (captureGallery || englishShot) await page.evaluate(`document.querySelectorAll('#messages .message :is(p, .message-quote)').forEach(paragraph => {
+        const attachmentTabs = name.startsWith('attachment-tabs-');
+        if (attachmentTabs) await page.evaluate('document.activeElement.blur()');
+        if (captureGallery || englishShot || attachmentTabs) await page.evaluate(`document.querySelectorAll('#messages .message :is(p, .message-quote)').forEach(paragraph => {
           if (!paragraph.hidden && paragraph.textContent.includes('window.injected=1')) {
             paragraph.dataset.galleryText = paragraph.textContent;
             paragraph.textContent = paragraph.textContent.split('\\n').filter(line => !line.includes('window.injected=1')).join('\\n');
@@ -353,7 +355,7 @@ try {
           }
         } finally {
           if (englishShot) await selectLocale(page, 'zh-TW');
-          if (captureGallery || englishShot) await page.evaluate(`document.querySelectorAll('[data-gallery-text]').forEach(paragraph => {
+          if (captureGallery || englishShot || attachmentTabs) await page.evaluate(`document.querySelectorAll('[data-gallery-text]').forEach(paragraph => {
             paragraph.textContent = paragraph.dataset.galleryText;
             paragraph.hidden = false;
             delete paragraph.dataset.galleryText;
@@ -739,6 +741,17 @@ try {
         await openPanel('toggle-files');
         await clickArtifact();
         await page.ready(`document.querySelector('${visiblePreview} table')`);
+        assert.deepEqual(await page.evaluate(`(() => {
+          const close = document.querySelector('#close-files');
+          const tab = document.querySelector('${artifactTab}');
+          const strip = tab.closest('#panel-tabs');
+          return { text: close.textContent, label: close.getAttribute('aria-label'),
+            sameRow: Math.abs(close.getBoundingClientRect().top - strip.getBoundingClientRect().top) < 1,
+            columns: strip.querySelectorAll('[role=tab]').length, border: getComputedStyle(tab).borderTopWidth,
+            indicator: getComputedStyle(tab.parentElement).borderBottomWidth,
+            closeOpacity: getComputedStyle(tab.nextElementSibling).opacity };
+        })()`), { text: '×', label: '關閉附加資料', sameRow: true, columns: 2, border: '0px', indicator: '2px', closeOpacity: '1' });
+        await capture('attachment-tabs-zh-TW');
         await page.evaluate(`(() => {
           const editor = document.querySelector('#prompt');
           editor.value = 'Draft with 合成資料';
@@ -760,6 +773,34 @@ try {
             tabs[0].textContent === 'Files' && tabs[1].getAttribute('aria-selected') === 'true' &&
             document.querySelector('#connection').textContent === 'Connected';
         })()`), true, 'Language switch preserves the view, tabs, draft, focus and selection');
+        assert.equal(await page.evaluate("document.querySelector('#close-files').getAttribute('aria-label')"), 'Close details');
+        await capture('attachment-tabs-en');
+        await openPanel('open-notes');
+        await openPanel('open-diff');
+        await page.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 840, deviceScaleFactor: 1, mobile: false });
+        await page.ready(`(() => {
+          const strip = document.querySelector('#panel-tabs');
+          return innerWidth === 390 && strip.scrollWidth > strip.clientWidth && document.querySelector('#chat-files').matches('[aria-modal=true]');
+        })()`);
+        assert.equal(await page.evaluate("document.querySelector('#close-files').textContent"), 'Back to chat');
+        assert.equal(await page.evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
+        await key('Home', 'Home', 36);
+        await page.ready("document.activeElement.matches('#tab-files[aria-selected=true]') && document.querySelector('#panel-tabs').scrollLeft === 0");
+        await key('ArrowRight', 'ArrowRight', 39);
+        await page.ready(`document.activeElement.matches('${artifactTab}[id^=tab-preview-]')`);
+        await key('ArrowLeft', 'ArrowLeft', 37);
+        await page.ready("document.activeElement.matches('#tab-files[aria-selected=true]')");
+        await key('End', 'End', 35);
+        await page.ready(`(() => {
+          const strip = document.querySelector('#panel-tabs');
+          const tab = document.querySelector('#tab-diff[aria-selected=true]');
+          return document.activeElement === tab && strip.scrollLeft > 0 &&
+            tab.parentElement.getBoundingClientRect().right <= strip.getBoundingClientRect().right + 1;
+        })()`);
+        await key('Delete', 'Delete', 46);
+        await page.ready("!document.querySelector('#tab-diff') && document.activeElement.matches('#tab-notes[aria-selected=true]')");
+        await page.command('Emulation.clearDeviceMetricsOverride');
+        await page.ready('innerWidth === ' + browserWidth);
         const errorLocales = await page.evaluate<string[]>(`import('/api.js').then(async ({ request, errorText }) => {
           try { await request('/api/projects/unknown/sessions'); }
           catch (error) {

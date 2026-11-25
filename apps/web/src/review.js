@@ -151,12 +151,19 @@ export function bindReview(anchor, onPublish, openPreview) {
       return label;
     }
 
-    function openReview(id, opener, title) {
+    function openReview(id, opener, title, scope) {
       const row = reviewRows.get(id);
       if (!row) return;
       const tab = openPreview((kind === 'bi' ? 'review-bi-' : 'review-') + id, title ?? row.vault, opener);
-      if (!previews.has(id)) {
-        const state = { selected: new Set(), filters: {}, page: 0 };
+      const existing = previews.get(id);
+      if (existing) {
+        if (existing.state.scope !== scope) {
+          existing.state.scope = scope;
+          existing.state.page = 0;
+          existing.draw();
+        }
+      } else {
+        const state = { selected: new Set(), filters: {}, page: 0, scope };
         const workspace = document.getElementById('review-card-workspace');
         const draw = () => drawReview(tab, reviewRows.get(id), id, state, workspace);
         if (kind === 'bi') tab.onActivate = () => { if (workspace.dataset.reviewId !== id) draw(); };
@@ -166,7 +173,7 @@ export function bindReview(anchor, onPublish, openPreview) {
           workspace.replaceChildren();
           delete workspace.dataset.reviewId;
         }, { once: true });
-        previews.set(id, draw);
+        previews.set(id, { draw, state });
         tab.signal.addEventListener('abort', () => previews.delete(id), { once: true });
         draw();
       }
@@ -347,16 +354,16 @@ export function bindReview(anchor, onPublish, openPreview) {
         }
         work.parentElement.hidden = !jobs.length;
       }
-      for (const [id, draw] of previews) {
+      for (const [id, { draw }] of previews) {
         if (JSON.stringify(before.get(id)) !== JSON.stringify(reviewRows.get(id))) draw();
       }
     }
     refreshers.push(refresh);
-    if (kind === 'bi') openBiReview = async (id, opener, signal) => {
+    if (kind === 'bi') openBiReview = async (id, opener, signal, scope) => {
       await refresh();
       if (signal.aborted) return;
       if (!reviewRows.has(id)) throw new LocalizedError(message('review.could-not-open-this-review-item-refresh'));
-      return openReview(id, opener, message('review.submitted-draft'));
+      return openReview(id, opener, message('review.submitted-draft'), scope);
     };
 
     button(schemaOptions, message('review.install-schema-and-create-a-draft-template'), async () => {

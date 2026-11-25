@@ -43,6 +43,8 @@
 
 ### 後續（P2，依序）
 
+- [x] 將頂部的 BI 知識領域套用到轉檔、擷取、基準測試、審核、Dashboard 和卡片。領域管理與證據規則沿用右側附加資料區，各設定面板顯示目前領域，並在手動編輯器上方提供可儲存紀錄的 AI 協助聊天。 [繁中畫面](validation/bi-ux/zh-TW-domain-top-bar.png) · [英文窄版畫面](validation/bi-ux/en-domain-top-bar.png) · [AI 協助](validation/bi-ux/zh-TW-ai-ingest.png)
+- [x] 更新共用附加資料面板的分頁列及關閉按鈕，驗證多分頁溢出、鍵盤操作、雙語無障礙標籤與窄版返回。 [繁中畫面](validation/gui/attachment-tabs-zh-TW.png) · [英文畫面](validation/gui/attachment-tabs-en.png)
 - [x] 查明 `test:e2e:bi-plugin` 等待「已匯入 2 個卡片結構」偶發逾時（2026-11-25 在 `integ/wave-106` 出現 1 次，之後連續 2 次通過）。 已於 `fix/hook-cache-and-flakes` 修正（1.0.7）。
 - [x] 設定 → 模型可隨時檢視與修改 Gateway 位址與金鑰（金鑰遮罩、測試連線、儲存並套用），移除「由資訊部門管理」文字（分支 `feat/gateway-settings-editable`，進行中）。 已整合至 1.0.6（main `a51fe19`），擁有者已升級，待驗收。
 - [x] 審核卡片逐張／全選套用或刪除、主功能「外掛」區（移除獨立知識庫項目）、能力頁 Marketplace 分頁（分支 `ux/review-plugins-marketplace`，進行中）。 已整合至 1.0.6（main `a51fe19`），擁有者已升級，待驗收。
