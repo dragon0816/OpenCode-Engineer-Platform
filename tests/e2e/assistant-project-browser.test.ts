@@ -103,7 +103,7 @@ try {
   try {
     const proposal = randomUUID();
     const before = createHash('sha256').update('Synthetic before').digest('hex');
-    db.assistantProjects!.stage(specialist, proposal, 'workflow', 'remote',
+    await db.assistantProjects!.stage(specialist, proposal, 'workflow', 'remote',
       [{ path: 'sample.txt', before, after: Buffer.from('Synthetic after') }]);
     await click('#agent-tab-project');
     await click('#agent-project-changes');
