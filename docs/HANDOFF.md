@@ -131,3 +131,8 @@
 ## 2026-11-25：下一版升級授權
 
 - 擁有者授權：下一版（含 `feat/bi-ai-assist`、`feat/kb-export-share`、`fix/hook-cache-and-flakes` 的整合版，預計 1.0.7）在完整檢查、guard 關卡、bundled 安裝測試與資料複本試跑全部通過後，**直接升級，不必再詢問**。任一項未通過則不升級並回報原因。此授權僅限這一版。
+
+## 2026-11-25：1.0.7
+
+- main `783c187` = 1.0.6 + BI Knowledge 1.6.0（擷取 Skill／基準題組／Dashboard 的 AI 協助，差異預覽、可退回、機密閘門）+ 知識庫 `.oepkb` 匯出／匯入與 Marketplace 送審（AEP 市集不接受私人 BI dataset，送審需切換「團隊」並另行確認分類與再散布權；機密不可送審）+ secret-scan hook 快取（46.55 s → 0.20 s）與兩項偶發逾時根因修正 + Telegram 交辦等待改用量測里程碑。整合時修正 3 項回歸（審核核准時序、Edge 分隔線拖拉、BI 匯出版本斷言）。完整 25 項＋guard 6 項通過，資料複本試跑通過；依擁有者授權直接升級至 **1.0.7**。
+- 注意：本次 merge-check 因舊版 install-hooks 不會複製新的 `ref-scan-cache.mjs` 而在合併提交時失敗（hook 讀不到 helper）。已手動將來源 ref 的 helper 放入目前 hook 快照後完成合併；新版 install-hooks 已會複製，之後不會再發生。

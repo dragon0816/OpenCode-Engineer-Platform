@@ -43,22 +43,22 @@
 
 ### 後續（P2，依序）
 
-- [ ] 查明 `test:e2e:bi-plugin` 等待「已匯入 2 個卡片結構」偶發逾時（2026-11-25 在 `integ/wave-106` 出現 1 次，之後連續 2 次通過）。
+- [x] 查明 `test:e2e:bi-plugin` 等待「已匯入 2 個卡片結構」偶發逾時（2026-11-25 在 `integ/wave-106` 出現 1 次，之後連續 2 次通過）。 已於 `fix/hook-cache-and-flakes` 修正（1.0.7）。
 - [x] 設定 → 模型可隨時檢視與修改 Gateway 位址與金鑰（金鑰遮罩、測試連線、儲存並套用），移除「由資訊部門管理」文字（分支 `feat/gateway-settings-editable`，進行中）。 已整合至 1.0.6（main `a51fe19`），擁有者已升級，待驗收。
 - [x] 審核卡片逐張／全選套用或刪除、主功能「外掛」區（移除獨立知識庫項目）、能力頁 Marketplace 分頁（分支 `ux/review-plugins-marketplace`，進行中）。 已整合至 1.0.6（main `a51fe19`），擁有者已升級，待驗收。
 - [x] 主助理與所有助理可修改設定、助理專案資料夾、移除日常／獨立資料夾並自動命名會話（分支 `feat/assistant-settings-workspace`，進行中）。 已整合至 1.0.6（main `a51fe19`），擁有者已升級，待驗收。
-- [ ] BI 擷取 Skill、基準測試題組、Dashboard 的「AI 協助」產生與修改（DECISIONS 2026-11-25）。 （分支 `feat/bi-ai-assist`，進行中）
-- [ ] 已發布知識庫匯出成 `.oepkb` 檔（可在其他 OEP 匯入問答）與上傳到 Share Platform（依 AEP 市集發佈與審核流程；機密不可上傳）（DECISIONS 2026-11-25）。 （分支 `feat/kb-export-share`，進行中）
+- [x] BI 擷取 Skill、基準測試題組、Dashboard 的「AI 協助」產生與修改（DECISIONS 2026-11-25）。 （分支 `feat/bi-ai-assist`，進行中） 已整合至 1.0.7（main `783c187`），擁有者已升級。
+- [x] 已發布知識庫匯出成 `.oepkb` 檔（可在其他 OEP 匯入問答）與上傳到 Share Platform（依 AEP 市集發佈與審核流程；機密不可上傳）（DECISIONS 2026-11-25）。 （分支 `feat/kb-export-share`，進行中） 已整合至 1.0.7（main `783c187`），擁有者已升級。
 - [x] BI 領域套件（分支 `feat/bi-domain-packs`，進行中）：類別與規則可選領域對應的擷取 Skill、schema 預設只顯示最新版、候選卡片可編輯／捨棄並過濾廣告、自動分類依領域定義並附理由、每個領域帶基準測試題組與 Dashboard（自匯出匯入或 AEP 預設）、「需處理」卡片可就地修正（逐欄顯示引文與來源位置、可開啟原文段落、可改選引文；欄位驗證規則依 AEP 區分事實欄位與敘述欄位，不放寬）。 已完成：外掛 1.5.0、OEP 1.0.5（main `42018de`），擁有者已升級，待驗收。
 - [x] 修正 BI 來源指定領域無效、重新轉檔、送審時設定基準測試與 Dashboard（外掛 1.4.0，OEP 1.0.4，main `66411d8`）；擁有者已升級至 1.0.4，待驗收。
 - [ ] 分享平台分頁：用 oep-test 實測連線與安裝 Skill／Workflow／知識庫；MCP 安裝需 AEP 市集提供 MCP 發佈路線（目前沒有），先確認市集支援方式。
-- [ ] 查明瀏覽器測試 `gateway-models-browser.ts:281`（切換模型後等待回合 verified）偶發逾時的原因（2026-11-24 在 `feat/bi-knowledge-domains` 出現 1 次，之後連續 2 次通過；與已修的 MCP broker 時序問題不同處）。
+- [x] 查明瀏覽器測試 `gateway-models-browser.ts:281`（切換模型後等待回合 verified）偶發逾時的原因（2026-11-24 在 `feat/bi-knowledge-domains` 出現 1 次，之後連續 2 次通過；與已修的 MCP broker 時序問題不同處）。 已於 `fix/hook-cache-and-flakes` 修正（1.0.7）。
 - [x] BI 知識庫「知識領域」、網頁本文擷取、schema 範本預設（外掛 1.3.0，OEP 1.0.3，main `530aad6`），擁有者已升級至 1.0.3，待驗收。
 - [ ] 知識庫建置與分析可依知識庫／領域選用外部幫手，預設 Gateway，機密只用 Gateway（DECISIONS 2026-11-24）。
 - [ ] 助理知識庫工具新增 `oep_knowledge_search`、`oep_knowledge_read`（保留 `ask`，引用仍由 OEP 驗證），以真實問題比較前後完整度與拒答率（DECISIONS 2026-11-24）。
 - [ ] 助理的專案資料夾（可寫入）：預設審核後套用、git 專案可選直接寫入＋還原點、單一寫入者、ACL 授予與收回、機密標記（DECISIONS 2026-11-24）。先出設計文件再實作。
 - [ ] 移除日常／獨立資料夾拆分（舊會話併入、檔案不動），未命名會話依第一則訊息自動命名（DECISIONS 2026-11-24）。
-- [ ] 加速 secret-scan 的 reference-transaction hook：同一個 tree 已掃過就跳過（以 tree OID 與掃描器版本做快取）。目前每次建立分支都全樹掃描，負載高時約 35 秒，導致 T3 建立 worktree 逾時（2026-11-24）。 （分支 `fix/hook-cache-and-flakes`，進行中，含兩項偶發逾時與 Telegram 等待時間量測）
+- [x] 加速 secret-scan 的 reference-transaction hook：同一個 tree 已掃過就跳過（以 tree OID 與掃描器版本做快取）。目前每次建立分支都全樹掃描，負載高時約 35 秒，導致 T3 建立 worktree 逾時（2026-11-24）。 （分支 `fix/hook-cache-and-flakes`，進行中，含兩項偶發逾時與 Telegram 等待時間量測） 已整合至 1.0.7（main `783c187`），擁有者已升級。
 - [ ] 主功能「外掛」區：已安裝外掛依分類分組（知識庫建置、Dashboard、對外通道…）；「知識庫」頁只列已發布知識庫並有「建置新知識庫」捷徑（見 DECISIONS 2026-11-24 修訂；同事版發布前完成）。
 - [ ] R23 對話中的模型選擇視窗。
 - [ ] Workflow 剩餘對等功能、外掛／MCP 能力目錄（L391、L393）；Skill 腳本隔離與 R20 產生 Skill（L394）；`.oepkb`（L365）。
