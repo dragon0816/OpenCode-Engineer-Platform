@@ -35,7 +35,9 @@ def _definition(document, field):
     klass = field.get("class")
     if not isinstance(kind, str) or kind not in KINDS:
         return None
-    result = {"kind": kind, "class": klass if klass in ("sourced", "judgement") else "sourced"}
+    result = {"kind": kind, "class": klass if klass in ("sourced", "judgement", "derived") else "sourced"}
+    if field.get("basis") == "inference":
+        result["basis"] = "inference"
     options = field.get("enum")
     aliases = document.get("enum_aliases")
     aliases = aliases.get(field["name"]) if isinstance(aliases, dict) else None
@@ -43,6 +45,9 @@ def _definition(document, field):
         result["options"] = [value for value in options if isinstance(value, str)]
     if isinstance(aliases, dict):
         result["aliases"] = {key: value for key, value in aliases.items() if isinstance(value, str)}
+    bounds = field.get("range")
+    if isinstance(bounds, list) and len(bounds) == 2 and all(type(value) in (int, float) for value in bounds):
+        result["range"] = bounds
     return result
 
 

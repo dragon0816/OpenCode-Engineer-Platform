@@ -27,6 +27,7 @@ export function candidatePanel(api, panel, run, item, fields, required, domains,
   const editable = !run.reviewId && !run.scheduled && !run.conversion?.stale && !confirmation &&
     ['ingested', 'validated', 'needs-attention'].includes(run.state);
   const conversion = run.conversion?.revision ?? 0;
+  const metadata = new Set(run.sourceFields?.metadata ?? []);
   let sequence = 0;
   let saving = false;
   const describe = evidence => joinText([run.source.ref, sourceLocation(evidence.locator,
@@ -131,15 +132,16 @@ export function candidatePanel(api, panel, run, item, fields, required, domains,
       group.append(block);
     }
     if (accepted?.basis === 'inference') group.append(element('p', message('biBuilder.inferredValue')));
-    if (!citations.length) group.append(element('p', message('biBuilder.noQuote')));
+    if (!citations.length && !metadata.has(name)) group.append(element('p', message('biBuilder.noQuote')));
     if (editable) {
       const edit = element('div');
       edit.className = 'bi-settings';
       const label = element('label', message('biBuilder.proposedValue'));
       label.append(value);
-      edit.append(label, replacementSource, replacement,
-        button(message('biBuilder.selectPassage'), () => passage(segment ?? 0, quote, quoteStart ?? -1, attach)),
-        button(message('biBuilder.saveCandidateField'), () => revise('edit', name, value.value, quote, segment, quoteStart)));
+      edit.append(label);
+      if (!metadata.has(name)) edit.append(replacementSource, replacement,
+        button(message('biBuilder.selectPassage'), () => passage(segment ?? 0, quote, quoteStart ?? -1, attach)));
+      edit.append(button(message('biBuilder.saveCandidateField'), () => revise('edit', name, value.value, quote, segment, quoteStart)));
       if (!required.includes(name)) edit.append(button(message('biBuilder.dropCandidateField'), () => revise('drop', name)));
       group.append(edit);
     }
@@ -157,7 +159,8 @@ export function candidatePanel(api, panel, run, item, fields, required, domains,
       ({ field, quote: value.quote, source: String(value.segment), locator: value.locator, segment: value.segment + 1, start: value.start })) };
   const notice = confirmation || (item.state === 'needs-attention' ? message('biBuilder.stageAttention') : message('biBuilder.candidateReady'));
   const editor = cardEditor({
-    initial, fields, domains, title: panel.heading, editable, panel, form, status, notice, actionPending: () => saving || !active(),
+    initial, fields: fields.filter(field => !metadata.has(field)), domains, title: panel.heading, editable, panel, form, status, notice,
+    replaceEvidence: true, actionPending: () => saving || !active(),
     discard: editable && { label: message('biBuilder.discardCandidate'), run: () => revise('discard') },
     getPassage: async (key = '0') => {
       const index = Number(key);

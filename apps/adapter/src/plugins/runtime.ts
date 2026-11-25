@@ -32,6 +32,7 @@ type Proposal = { draft: string; source: string; proposal: string };
 type State = 'starting' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'timed-out';
 type Update = { id: string; state: State; percent: number; error?: string; result?: unknown; review?: string };
 type Job = { plugin: string; owner: string; generation: string; sources: Map<string, Source>; controller: AbortController;
+  dashboardRead?: true;
   update: Update; done: Promise<void>; streams: Set<ServerResponse>; proposal?: Proposal; models: number; writes: number; drafts: number };
 type Draft = { id: string; title: string; reviewType: string };
 export const sourceLimit = 8 * 1024 * 1024;
@@ -207,16 +208,16 @@ export class PluginRuntime {
   }
 
   private launch(grant: Grant, worker: VerifiedPlugin['manifest']['components']['pythonWorkers'][number], input: unknown,
-    sources: Map<string, Source>, documentSignal?: AbortSignal, resultLimit?: number, recognize?: DocumentOcr) {
+    sources: Map<string, Source>, documentSignal?: AbortSignal, resultLimit?: number, recognize?: DocumentOcr, dashboardRead?: true) {
     const active = [...this.jobs.values()].filter(({ update }) => !terminal(update.state));
-    requirePlugin(active.length < 3 && !active.some((job) => job.plugin === grant.id), 'runtime-busy');
+    requirePlugin(active.length < 3 && !active.some(job => job.plugin === grant.id && job.dashboardRead === dashboardRead), 'runtime-busy');
     if (this.jobs.size >= 32) {
       const oldest = [...this.jobs].find(([, job]) => terminal(job.update.state));
       if (oldest) this.jobs.delete(oldest[0]);
     }
     const controller = new AbortController();
     const update: Update = { id: randomUUID(), state: 'starting', percent: 0 };
-    const job: Job = { plugin: grant.id, owner: grant.owner, generation: grant.generation, sources, controller, update,
+    const job: Job = { plugin: grant.id, owner: grant.owner, generation: grant.generation, sources, controller, update, dashboardRead,
       done: Promise.resolve(), streams: new Set(), models: 0, writes: 0, drafts: 0 };
     this.jobs.set(update.id, job);
     let timer = setTimeout(() => controller.abort('timed-out'), 30_000);
@@ -269,7 +270,10 @@ export class PluginRuntime {
       }
       const source = { id: randomUUID(), sha256: inputHash, bytes, name: operation, confidential: false };
       const resultLimit = operation === 'worktree' ? workingRepositoryLimit : operation === 'schema' ? 2 * 1024 * 1024 : undefined;
-      const job = this.launch(grant, worker, { operation, args, source: source.id }, new Map([[source.id, source]]), parent, resultLimit, recognize);
+      // Preview analytics only reads a bounded snapshot. It has its own slot so
+      // the live Verify panel cannot block a conversion, schema import or ingest.
+      const job = this.launch(grant, worker, { operation, args, source: source.id }, new Map([[source.id, source]]), parent, resultLimit,
+        recognize, operation === 'dashboard' ? true : undefined);
       try {
         await job.done;
         parent.throwIfAborted();
@@ -366,7 +370,8 @@ export class PluginRuntime {
           query: params.query === undefined ? undefined : text(params.query, 200),
           type: params.type === undefined ? undefined : text(params.type, 192),
           domain: params.domain === undefined ? undefined : text(params.domain, 100),
-          card: params.card === undefined ? undefined : text(params.card, 192), dashboard: params.dashboard === true }, run, signal);
+          card: params.card === undefined ? undefined : text(params.card, 192), dashboard: params.dashboard === true,
+          preview: params.preview === true, run: params.run === undefined ? undefined : id(params.run) }, run, signal);
       }
       case 'bi.domain': return extraction.setDomain(text(params.schema, 64), params.id, params.label, params.confidential);
       case 'bi.editworkspace': return extraction.editWorkspace(text(params.vault, 192), params.version, params.card, params.title, params.fields);
@@ -404,8 +409,10 @@ export class PluginRuntime {
       case 'bi.reconvert':
       case 'bi.candidatepassage':
       case 'bi.correctcandidate':
+      case 'bi.selectcandidates':
       case 'bi.savecandidatemarkdown':
       case 'bi.conversionmarkdown':
+      case 'bi.conversionasset':
       case 'bi.reviseconversion':
       case 'bi.reviewdomain':
       case 'bi.assigndomain':
@@ -417,10 +424,13 @@ export class PluginRuntime {
         if (method === 'bi.assigndomain') return extraction.overrideDomain(key, params.candidate, params.domain);
         if (method === 'bi.candidatepassage') return extraction.candidatePassage(key, params.segment, params.conversion);
         if (method === 'bi.conversionmarkdown') return extraction.conversionMarkdown(key);
+        if (method === 'bi.conversionasset') return extraction.conversionAsset(key, params.asset);
         if (method === 'bi.reviseconversion') return extraction.reviseConversion(key, params.revision, params.markdown);
         if (method === 'bi.savecandidatemarkdown') return extraction.saveCandidateMarkdown(key, params.candidate, params.version,
           params.conversion, params.markdown);
         if (method === 'bi.reviewdomain') return extraction.reviewDomain(key, params.domain);
+        if (method === 'bi.selectcandidates') return extraction.selectCandidates(key, params.action, params.selection,
+          params.domain, params.conversion, { worker: run, signal });
         if (method === 'bi.correctcandidate') return extraction.correctCandidate(key, params.candidate, params.action,
           params.field, params.value, params.quote, params.segment, params.version, params.start, params.conversion);
         if (method === 'bi.sourcedomain') return extraction.sourceDomain(key, params.domain);

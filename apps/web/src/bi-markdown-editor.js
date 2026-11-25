@@ -2,7 +2,7 @@ import { errorText, request } from './api.js';
 import { biDocumentIssues } from './bi-documents.js';
 import { domainName } from './bi-inspection.js';
 import { sourceLocation } from './bi-source-passage.js';
-import { formatDate, joinText, message, resolveText, setText } from './i18n.js';
+import { formatDate, joinText, message, resolveText, setAttribute, setText } from './i18n.js';
 import { appendMarkdown } from './markdown.js';
 
 export function element(tag, content) {
@@ -83,6 +83,36 @@ function diff(original, edited) {
   return result;
 }
 
+export function appendConversionMarkdown(target, markdown, api, id, signal) {
+  const text = [];
+  const flush = () => {
+    if (text.length) appendMarkdown(target, text.splice(0).join('\n'));
+  };
+  let fenced = false;
+  for (const line of markdown.split('\n')) {
+    if (line.startsWith('```')) fenced = !fenced;
+    const reference = !fenced && /^!\[((?:\\.|[^\\\]])*)\]\(bi-asset:(image:\d{1,3})\)$/.exec(line);
+    if (!reference) { text.push(line); continue; }
+    flush();
+    const [, label, asset] = reference;
+    const alt = label.replace(/\\([\\[\]])/g, '$1');
+    const placeholder = element('p', alt);
+    target.append(placeholder);
+    void api.call('bi.conversionasset', { id, asset }).then(({ mime, base64 }) => {
+      if (signal.aborted || !placeholder.isConnected) return;
+      const image = element('img');
+      image.alt = alt;
+      image.className = 'bi-conversion-image';
+      const url = URL.createObjectURL(new Blob([Uint8Array.fromBase64(base64)], { type: mime }));
+      image.addEventListener('load', () => URL.revokeObjectURL(url), { once: true });
+      image.addEventListener('error', () => { URL.revokeObjectURL(url); image.replaceWith(placeholder); }, { once: true });
+      image.src = url;
+      placeholder.replaceWith(image);
+    }).catch(() => { /* A locally uploaded or unavailable image retains its alternative text. */ });
+  }
+  flush();
+}
+
 export async function conversionEditor(api, panel, title, id, updated, active) {
   const { body, signal } = panel;
   if (body.childElementCount) return;
@@ -112,7 +142,7 @@ export async function conversionEditor(api, panel, title, id, updated, active) {
     const { strip } = editorTabs(edit, preview, showPreview => {
       if (!showPreview) return;
       preview.replaceChildren();
-      appendMarkdown(preview, input.value);
+      appendConversionMarkdown(preview, input.value, api, id, signal);
     }, false);
     let saving = false;
     const save = button(message('ui.save'), () => revise(input.value), 'save-source');
@@ -139,7 +169,7 @@ export async function conversionEditor(api, panel, title, id, updated, active) {
         saved = result.conversion;
         input.value = saved.markdown;
         comparison.open = saved.edited;
-        if (!preview.hidden) { preview.replaceChildren(); appendMarkdown(preview, input.value); }
+        if (!preview.hidden) { preview.replaceChildren(); appendConversionMarkdown(preview, input.value, api, id, signal); }
         setText(status, result.run.conversion.stale ? message('biMarkdown.stale') : message('biMarkdown.saved'));
         updated(result.run);
       } catch (error) { if (!signal.aborted) setText(status, errorText(error)); }
@@ -166,7 +196,7 @@ function cardMarkdown({ type, title, domain, fields, body, quotes }, reference) 
     ...quotes.flatMap(quote => ['', quoteMarkdown(quote, reference(quote))]), ''].join('\n');
 }
 
-function showCard(preview, card, domains, location) {
+function showCard(preview, card, domains, location, openPassage) {
   const labels = element('p');
   labels.className = 'bi-card-labels';
   const domain = domains.find(({ id }) => id === card.domain) ?? { id: card.domain, label: card.domain };
@@ -188,7 +218,8 @@ function showCard(preview, card, domains, location) {
     for (const quote of card.quotes) {
       const row = element('li');
       const excerpt = element('blockquote', quote.quote);
-      row.append(element('strong', quote.field.replaceAll('_', ' ')), excerpt, element('small', location(quote)));
+      row.append(element('strong', quote.field.replaceAll('_', ' ')), excerpt,
+        button(location(quote), () => openPassage(quote.source, quote.quote, quote.start)));
       list.append(row);
     }
     preview.append(list);
@@ -196,7 +227,7 @@ function showCard(preview, card, domains, location) {
 }
 
 export function cardEditor({ initial, fields, domains = [], title, editable, panel, saveCard, getPassage, form, discard, actionPending,
-  status = element('p'), notice, modeChanged }) {
+  status = element('p'), notice, modeChanged, replaceEvidence = false }) {
   const references = [];
   const evidenceMarker = '<!-- oep:evidence -->';
   const sameAnchor = (before, after) => before.source === after.source && before.locator === after.locator && before.start === after.start;
@@ -262,7 +293,7 @@ export function cardEditor({ initial, fields, domains = [], title, editable, pan
   let previewSequence = 0;
   function renderDocument(card) {
     if (title) setText(title, card.title || initial.title || message('biDocument.unnamed'));
-    showCard(preview, card, domains, location);
+    showCard(preview, card, domains, location, openPassage);
   }
   const show = editorTabs(edit, preview, async showPreview => {
     const serial = ++previewSequence;
@@ -282,14 +313,29 @@ export function cardEditor({ initial, fields, domains = [], title, editable, pan
   }, !editable);
   const save = button(message('biMarkdown.verify'), () => commit(input.value), 'save-card');
   save.classList.add('bi-primary');
-  const selectSource = button(message('biBuilder.selectPassage'), () => {
-    const first = initial.quotes[0];
-    openPassage(first?.source, first?.quote, first?.start);
-  }, 'select-source');
+  const evidenceField = element('select');
+  setAttribute(evidenceField, 'aria-label', message('biMarkdown.evidenceField'));
+  function fieldOptions(input) {
+    for (const field of fields) {
+      const option = new Option(field, field);
+      option.dataset.uiContent = '';
+      input.append(option);
+    }
+  }
+  fieldOptions(evidenceField);
+  evidenceField.value = fields.find(field => Object.hasOwn(initial.fields, field) && !initial.quotes.some(quote => quote.field === field)) ??
+    initial.quotes[0]?.field ?? fields[0] ?? '';
+  const quoteAction = field => {
+    const existing = initial.quotes.find(quote => quote.field === field);
+    openPassage(existing?.source, existing?.quote, existing?.start, field);
+  };
+  const selectSource = button(message('biBuilder.selectPassage'), () => quoteAction(evidenceField.value), 'select-source');
+  const evidenceActions = actions(evidenceField, selectSource);
+  const hint = element('p', message('biBuilder.selectQuote'));
   const discardButton = discard && button(discard.label, discard.run, 'discard');
   const toggle = button(message('biMarkdown.form'), () => {
     formMode = !formMode;
-    show.tabs.hidden = save.hidden = selectSource.hidden = formMode;
+    show.tabs.hidden = save.hidden = formMode;
     markdownBody.hidden = formMode;
     form.hidden = !formMode;
     setText(toggle, formMode ? message('biMarkdown.mode') : message('biMarkdown.form'));
@@ -298,8 +344,8 @@ export function cardEditor({ initial, fields, domains = [], title, editable, pan
     modeChanged?.(formMode);
   }, 'toggle-form');
   const markdownBody = element('div');
-  markdownBody.append(edit, preview, source);
-  const markdownActions = actions(...(editable ? [save, selectSource] : initial.quotes.length ? [selectSource] : []));
+  markdownBody.append(edit, preview, ...(editable && fields.length ? [evidenceActions, hint] : []), source);
+  const markdownActions = actions(...(editable ? [save] : []));
   if (form) {
     form.hidden = true;
     form.addEventListener('input', () => { formDirty = true; confirm = false; });
@@ -343,8 +389,7 @@ export function cardEditor({ initial, fields, domains = [], title, editable, pan
     markers.replaceChildren();
     issues.replaceChildren();
     for (const { line, code, field } of errors) {
-      const label = code === 'parse' ? message('biMarkdown.parse') :
-        code === 'missing-evidence' ? message('biMarkdown.required') : biDocumentIssues[code];
+      const label = code === 'parse' ? message('biMarkdown.parse') : biDocumentIssues[code];
       const offset = offsets[Math.min(Math.max(0, line - 1), lines.length - 1)];
       if (!marks.has(offset)) {
         const marker = element('span');
@@ -363,6 +408,9 @@ export function cardEditor({ initial, fields, domains = [], title, editable, pan
       jump.dataset.line = line;
       jump.dataset.error = code;
       issues.append(jump);
+      if (field && fields.includes(field) && ['missing-evidence', 'missing-inference-evidence', 'invalid-quote', 'unsupported-value'].includes(code)) {
+        issues.append(button(message('biBuilder.selectPassage'), () => quoteAction(field), 'repair-evidence'));
+      }
     }
     layoutMarkers();
   }
@@ -399,16 +447,20 @@ export function cardEditor({ initial, fields, domains = [], title, editable, pan
   function insertQuote(data) {
     show.select(false);
     const marker = input.value.indexOf(evidenceMarker);
-    const inEvidence = marker >= 0 && input.selectionStart >= marker + evidenceMarker.length;
-    const start = inEvidence ? input.selectionStart : input.value.length;
-    const end = inEvidence ? input.selectionEnd : start;
-    input.setRangeText('\n\n' + quoteMarkdown(data, reference(data)) + '\n\n', start, end, 'end');
+    const block = quoteMarkdown(data, reference(data));
+    const sections = marker < 0 ? [] : input.value.slice(marker + evidenceMarker.length).split(/(?=^### )/m);
+    const existing = replaceEvidence ? sections.findIndex(section => section.startsWith('### ' + data.field + '\n')) : -1;
+    if (existing >= 0) {
+      sections[existing] = block + '\n\n';
+      const start = marker + evidenceMarker.length;
+      input.setRangeText(sections.join(''), start, input.value.length, 'end');
+    } else input.setRangeText('\n\n' + block + '\n\n', input.value.length, input.value.length, 'end');
     input.focus();
     input.dispatchEvent(new Event('input'));
     setText(status, message('biBuilder.quoteAttached'));
   }
 
-  async function openPassage(key, quote = '', offset) {
+  async function openPassage(key, quote = '', offset, field) {
     const request = ++sequence;
     try {
       const passage = await getPassage(key);
@@ -420,10 +472,10 @@ export function cardEditor({ initial, fields, domains = [], title, editable, pan
       if (quote && at >= 0) excerpt.append(passage.text.slice(0, at), element('mark', quote), passage.text.slice(at + quote.length));
       else excerpt.textContent = passage.text;
       const fieldPicker = element('select');
-      fieldPicker.setAttribute('aria-label', resolveText(message('biMarkdown.evidenceField')));
-      for (const field of fields) fieldPicker.append(new Option(field, field));
+      setAttribute(fieldPicker, 'aria-label', message('biMarkdown.evidenceField'));
+      fieldOptions(fieldPicker);
       const focused = initial.quotes.find(item => item.source === passage.id && item.quote === quote);
-      if (focused) fieldPicker.value = focused.field;
+      fieldPicker.value = field ?? focused?.field ?? evidenceField.value;
       const insert = button(message('biMarkdown.insert'), () => {
         const selection = window.getSelection();
         if (!selection?.rangeCount || !excerpt.contains(selection.anchorNode) || !excerpt.contains(selection.focusNode) ||
@@ -438,8 +490,8 @@ export function cardEditor({ initial, fields, domains = [], title, editable, pan
         insertQuote({ field: fieldPicker.value, quote: selection.toString(), source: passage.id,
           locator: passage.locator, segment: passage.segment, start: prefix.toString().length });
       }, 'insert-quote');
-      const previous = button(message('biBuilder.previousPassage'), () => openPassage(passage.previous));
-      const next = button(message('biBuilder.nextPassage'), () => openPassage(passage.next));
+      const previous = button(message('biBuilder.previousPassage'), () => openPassage(passage.previous, '', undefined, fieldPicker.value));
+      const next = button(message('biBuilder.nextPassage'), () => openPassage(passage.next, '', undefined, fieldPicker.value));
       previous.disabled = passage.previous === undefined;
       next.disabled = passage.next === undefined;
       source.replaceChildren(element('h4', message('biBuilder.convertedPassage')), element('p', joinText([passage.ref, location({

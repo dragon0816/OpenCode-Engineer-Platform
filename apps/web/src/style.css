@@ -308,6 +308,14 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
 .bi-split ul { padding-inline-start: var(--space-4); }
 .bi-split > ul, #bi-builder-inspection-cards { display: grid; align-content: start; gap: var(--space-1); list-style: none; margin: 0; padding: 0; }
 .bi-split button { text-align: start; }
+#bi-builder-candidate-list > li { display: flex; align-items: center; gap: var(--space-2); cursor: pointer; }
+#bi-builder-candidate-list > li > button { flex: 1; }
+.bi-conversion-image { display: block; max-width: 100%; max-height: 24rem; object-fit: contain; }
+#bi-builder-source-preview .bi-conversion-image { max-height: 12rem; }
+#bi-builder-verify-questions { display: grid; gap: var(--space-2); padding-inline-start: var(--space-4); }
+#bi-builder-verify-questions > li { border: 1px solid var(--line); border-radius: var(--radius-control); padding: var(--space-2); }
+#bi-builder-verify-questions h4, #bi-builder-verify-questions p { margin: 0 0 var(--space-1); white-space: pre-line; }
+#bi-builder-verify-questions button { margin-inline-end: var(--space-1); }
 .bi-split [aria-pressed="true"] { background: var(--selected); border-color: var(--focus); }
 .bi-split h4, .bi-split h5 { margin: 0 0 var(--space-1); }
 #bi-builder-source-preview details p { white-space: pre-wrap; }

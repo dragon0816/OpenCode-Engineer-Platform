@@ -34,6 +34,11 @@ _PROMOTION = re.compile(
 )
 _CHARSET_RE = re.compile(rb"<meta[^>]+charset=[\"']?([A-Za-z0-9_-]+)", re.IGNORECASE)
 _ANCHOR_TEXT = re.compile(r"^(?:#[\w.:%-]*|[¶§]+)$", re.UNICODE)
+_CHART = re.compile(r"chart|graph|plot|diagram|圖表|曲線|趨勢圖", re.IGNORECASE)
+
+
+def _srcset(value):
+    return re.findall(r"(?:^|,)\s*(data:[^\s]+|[^\s,]+)(?:\s+[^,]*)?", value)
 
 
 class _Reader(HTMLParser):
@@ -42,6 +47,7 @@ class _Reader(HTMLParser):
         self.title_parts = []
         self.meta_title = ""
         self.blocks = []
+        self.images = []
         self.stack = []
         self._line = []
         self._in_title = False
@@ -58,6 +64,11 @@ class _Reader(HTMLParser):
             row = (article, main, _HEADINGS.get(tag, 0), tag == "li", block.get("anchor", ""), text)
             if not self.blocks or self.blocks[-1] != row:
                 self.blocks.append(row)
+            if tag == "figcaption" and _CHART.search(text):
+                figure = next((frame for frame in reversed(self.stack) if frame["tag"] == "figure"), None)
+                if figure:
+                    for image in figure["images"]:
+                        image["chart"] = True
         self._line.clear()
 
     def handle_starttag(self, tag, attrs):
@@ -67,11 +78,6 @@ class _Reader(HTMLParser):
             self.meta_title = self.meta_title or values.get("content", "")
         if tag == "title":
             self._in_title = True
-        if tag in _VOID:
-            if tag in ("br", "hr"):
-                self._flush()
-            return
-
         article = tag == "article" or role == "article"
         main = tag == "main" or role == "main"
         anchor = values.get("id", "")
@@ -84,17 +90,54 @@ class _Reader(HTMLParser):
             or "sponsored" in values.get("rel", "").lower().split()
             or (tag == "header" and not any(frame["article"] or frame["main"] for frame in self.stack))
         )
+        hidden = hidden or bool(self.stack and self.stack[-1]["hidden"])
+        if tag in _VOID:
+            if not hidden and tag in ("br", "hr"):
+                self._flush()
+            if not hidden and tag in ("img", "source"):
+                self._image(tag, values)
+            return
         if tag in _HEADINGS or tag in _BLOCKS or article or main:
             self._flush()
         if article or main:
             self._regions += 1
         self.stack.append({
-            "tag": tag, "hidden": hidden or bool(self.stack and self.stack[-1]["hidden"]),
+            "tag": tag, "hidden": hidden,
             "article": article, "main": main, "region": self._regions,
             "anchor": anchor if len(anchor) <= 120 and tag in {*_HEADINGS, "p", "li", "blockquote", "tr", "pre"} else "",
         })
+        if tag == "picture":
+            self.stack[-1]["sources"] = []
+        if tag == "figure":
+            self.stack[-1]["images"] = []
         if tag in ("td", "th") and self._line:
             self._line.append(" | ")
+
+    def _image(self, tag, attrs):
+        picture = next((frame for frame in reversed(self.stack) if frame["tag"] == "picture"), None)
+        responsive = _srcset(attrs.get("data-srcset", "")) + _srcset(attrs.get("srcset", ""))
+        if tag == "source":
+            if picture:
+                picture["sources"].extend(responsive[:8 - len(picture["sources"])])
+            return
+        if len(self.images) >= 100:
+            return
+        alt = re.sub(r"\s+", " ", attrs.get("alt", "") or attrs.get("title", "")).strip()[:300]
+        urls = [attrs.get(name, "") for name in ("data-src", "data-original", "data-lazy-src")]
+        urls += picture["sources"] if picture else []
+        urls += responsive + [attrs.get("src", "")]
+        urls = list(dict.fromkeys(url for url in urls if url and len(url) <= 2048 and not url.lower().startswith("data:")))[:8]
+        if not urls:
+            return
+        self._flush()
+        asset = f"image:{len(self.images) + 1}"
+        image = {"asset": asset, "urls": urls, "chart": bool(_CHART.search(" ".join([alt, attrs.get("class", ""), *urls])))}
+        self.images.append(image)
+        figure = next((frame for frame in reversed(self.stack) if frame["tag"] == "figure"), None)
+        if figure:
+            figure["images"].append(image)
+        self._line.append("![" + alt.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]") + f"](bi-asset:{asset})")
+        self._flush()
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
@@ -169,4 +212,6 @@ def read(data, declared=""):
         else:
             locator = f"#{quote(anchor, safe='')}" if anchor else f"paragraph:{len(segments) + 1}"
             segments.append({"locator": locator, "title": section[:300], "text": markdown})
-    return title[:300], segments
+    assets = [image for image in reader.images if any(
+        f"](bi-asset:{image['asset']})" in item["text"] for item in segments)][:12]
+    return title[:300], segments, assets

@@ -10,9 +10,9 @@ export type AskResult =
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
-function sourceQuote(text: string, quote: string) {
+export function sourceQuote(text: string, quote: string, position?: number) {
   if (!quote.trim() || !quote.isWellFormed()) return;
-  if (text.includes(quote)) return quote;
+  if (position === undefined ? text.includes(quote) : text.startsWith(quote, position)) return quote;
 
   const needle = quote.trim().normalize('NFC').replace(/\s+/gu, ' ');
   const starts = new Map<number, number>();
@@ -25,10 +25,10 @@ function sourceQuote(text: string, quote: string) {
     }
     ends.set(normalized.length, index + segment.length);
   }
-  for (let position = normalized.indexOf(needle); position !== -1; position = normalized.indexOf(needle, position + 1)) {
-    const start = starts.get(position);
-    const end = ends.get(position + needle.length);
-    if (start !== undefined && end !== undefined) return text.slice(start, end);
+  for (let match = normalized.indexOf(needle); match !== -1; match = normalized.indexOf(needle, match + 1)) {
+    const start = starts.get(match);
+    const end = ends.get(match + needle.length);
+    if (start !== undefined && end !== undefined && (position === undefined || start === position)) return text.slice(start, end);
   }
 }
 

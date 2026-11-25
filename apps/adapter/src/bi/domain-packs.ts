@@ -114,7 +114,12 @@ export function exportPacks(folder: RepositoryFolder, units: Record<string, unkn
 }
 
 export function availableSkills(packs: DomainPacks | undefined, domain: string, template?: BiSchemaTemplate, authored?: Skill) {
-  const builtin: Skill = { id: '', label: '', appliesTo: [], cardTypes: [], instructions: '' };
+  const builtin: Skill = { id: '', label: '', appliesTo: [], cardTypes: [], instructions: [
+    'Extract distinct, named entities that match the requested card type and field rules.',
+    'Quote the original passage for each value. Use schema aliases and normalized numbers or dates when the passage states them.',
+    'For assessments and narrative fields, cite a passage that supports the interpretation and mark the basis as inference.',
+    'Omit fields the passage cannot support. Skip promotional filler and repeated mentions that add no evidence.',
+  ].join('\n') };
   const folder = 'applications/' + domain + '/sources';
   return [builtin, ...[...(authored ? [authored] : []), ...(packs?.skills ?? [])].filter(skill => (!skill.home || skill.home === domain) &&
     (!skill.appliesTo.length || skill.appliesTo.some(prefix => folder === prefix || folder.startsWith(prefix + '/'))) &&

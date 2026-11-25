@@ -49,6 +49,7 @@
 - [x] 候選與審核卡片在右側以 Markdown 編輯及預覽，支援表單模式、逐行驗證、插入引文與捨棄。 [繁中](validation/bi-ux/zh-TW-review-markdown.png) · [英文](validation/bi-ux/en-review-markdown.png)
 - [x] Marketplace 連線只填主機、錯誤保留輸入（1.0.9）。
 - [x] MCP 遠端設定：表單／JSON 分頁、匯入常見格式、一般與機密標頭分開、逾時上限 600 秒（1.0.9）。
+- [x] BI 試用回饋：修正 Trend 欄位驗證、保留網頁圖片及圖表上的文字、顯示和編輯領域預設擷取指示、批次處理候選卡片，並在基準測試階段檢視全題組與 Dashboard。分支 `fix/bi-owner-feedback-1126`，主程式及 BI Knowledge 1.6.1。 [決策](DECISIONS.md#2026-11-26-bi-擁有者試用回饋) · [合成資料雙語驗收畫面](validation/bi-owner-feedback)
 - [ ] 未安裝 BI 外掛時 Telegram BI 收件：bot 明確回覆、安裝後可續處理、外掛移除時排程中的資料要提醒、全情境 e2e。
 - [ ] 找出 `test:telegram`「paired channel settings … third bot」偶發 Probe deadline expired 的根本原因（1.0.8 檢查時出現 1 次）。
 - [ ] 右側補充資料區預覽 PDF 與 HTML（HTML 以隔離 iframe；外部網址用閱讀版＋在瀏覽器開啟）。

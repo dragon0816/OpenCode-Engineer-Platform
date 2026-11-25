@@ -8,7 +8,7 @@ export type Question = { question: string; expect: string | null; must?: string[
 export type PipelineSettings = {
   convert: { reader: 'auto' | 'text' | 'html' | 'pdf' | 'image'; ocr: OcrOptions };
   ingest: { method: 'model' | 'rules'; model: string; labels: Record<string, string>;
-    duplicates: 'hold' | 'update'; minEvidence: number; skill?: string; authoredSkill?: Skill };
+    duplicates: 'hold' | 'update'; minEvidence: number; skill?: string; authoredSkill?: Skill; skillInstructions?: string };
   testing: { name: string; model: string; questions: Question[]; threshold: number; evidenceChecks: boolean };
   dashboard: DashboardView[];
   analysisLayout?: string[];
@@ -68,6 +68,7 @@ export function stageSettings(stage: unknown, value: unknown, fields: string[], 
       }
       return { ingest: { method: oneOf(input.method, ['model', 'rules']), model: model(),
         ...(input.skill ? { skill: oneOf(input.skill, skills) } : {}),
+        ...(input.skillInstructions ? { skillInstructions: string(input.skillInstructions, 'Skill instructions', 18_000).trim() } : {}),
         labels: Object.fromEntries(labels.map(([field, label]) => [field, string(label, 'rule', 500).trim()])),
         duplicates: oneOf(input.duplicates, ['hold', 'update']), minEvidence: integer(input.minEvidence, 1, fields.length) } };
     }
