@@ -106,15 +106,16 @@ export function drawCardReview(workspace, right, comparison, row, state, tab, dr
     const terms = searchText([card.title, card.key, card.type, ...assigned, card.domainAssignment?.label].join(' '));
     return { id, before, after, card, change, assigned, evidence, attention, terms };
   });
+  const scopedItems = state.scope ? items.filter(item => item.assigned.includes(state.scope)) : items;
   const counts = { added: 0, changed: 0, removed: 0, fields: 0 };
-  for (const item of items) {
+  for (const item of scopedItems) {
     counts[item.change]++;
     counts.fields += fieldChanges(item.before, item.after).length;
   }
   const pending = row.status === 'pending';
   const defaultDecision = row.status === 'approved' && !saved.size ? 'accepted' : 'pending';
   const statusOf = id => saved.get(id) ?? defaultDecision;
-  const itemById = new Map(items.map(item => [item.id, item]));
+  const itemById = new Map(scopedItems.map(item => [item.id, item]));
   for (const id of state.selected) if (!itemById.has(id)) state.selected.delete(id);
 
   const header = element('header');
@@ -141,7 +142,7 @@ export function drawCardReview(workspace, right, comparison, row, state, tab, dr
   const includedDomains = new Set(items.flatMap(item => item.assigned));
   const domain = filter('domain', domainOptions([...domains, ...(!domainNames.has('unclassified') ?
     [{ id: 'unclassified', label: '' }] : [])].filter(item => includedDomains.has(item.id))));
-  const type = filter('type', [...new Set(items.map(item => item.card.type))].sort().map(value => {
+  const type = filter('type', [...new Set(scopedItems.map(item => item.card.type))].sort().map(value => {
     const option = optionText(value, value);
     option.dataset.uiContent = '';
     return option;
@@ -150,8 +151,9 @@ export function drawCardReview(workspace, right, comparison, row, state, tab, dr
   const attention = element('input');
   attention.id = 'review-cards-attention';
   attention.type = 'checkbox';
-  filters.append(field(message('review.card-search'), search), field(message('review.card-change'), change),
-    field(message('biBuilder.domain'), domain), field(message('biBuilder.cardType'), type),
+  filters.append(field(message('review.card-search'), search), field(message('review.card-change'), change));
+  if (state.scope === undefined) filters.append(field(message('biBuilder.domain'), domain));
+  filters.append(field(message('biBuilder.cardType'), type),
     field(message('review.card-decision'), decision), field(message('review.card-attention'), attention));
   let shown = [];
   let detailHeading;
@@ -163,7 +165,7 @@ export function drawCardReview(workspace, right, comparison, row, state, tab, dr
     state.selected = new Set(list.map(item => item.id));
     drawList();
   };
-  const all = button(message('review.card-select-all'), () => selectGroup(items), 'select-all');
+  const all = button(message('review.card-select-all'), () => selectGroup(scopedItems), 'select-all');
   const filtered = button(message('review.card-select-filtered'), () => selectGroup(shown), 'select-filtered');
   const clear = button(message('review.card-clear-selection'), () => selectGroup([]), 'clear-selection');
   const apply = button(message('review.card-apply-selected'), () => void save([...state.selected], 'accepted'), 'apply-selected');
@@ -202,17 +204,18 @@ export function drawCardReview(workspace, right, comparison, row, state, tab, dr
 
   function drawList() {
     const term = searchText(search.value.trim());
-    shown = items.filter(item => (!term || item.terms.includes(term)) &&
-      (!change.value || item.change === change.value) && (!domain.value || item.assigned.includes(domain.value)) &&
+    shown = scopedItems.filter(item => (!term || item.terms.includes(term)) &&
+      (!change.value || item.change === change.value) &&
+      (state.scope !== undefined || !domain.value || item.assigned.includes(domain.value)) &&
       (!type.value || item.card.type === type.value) && (!decision.value || statusOf(item.id) === decision.value) &&
       (!attention.checked || item.attention));
-    const accepted = items.filter(item => statusOf(item.id) === 'accepted').length;
-    const rejected = items.filter(item => statusOf(item.id) === 'rejected').length;
-    setText(status, message('review.card-counts', { shown: shown.length, total: items.length, accepted, rejected,
-      pending: items.length - accepted - rejected, selected: state.selected.size }));
-    controls.approve && (controls.approve.disabled = busy || items.length > 0 && accepted === 0);
+    const accepted = scopedItems.filter(item => statusOf(item.id) === 'accepted').length;
+    const rejected = scopedItems.filter(item => statusOf(item.id) === 'rejected').length;
+    setText(status, message('review.card-counts', { shown: shown.length, total: scopedItems.length, accepted, rejected,
+      pending: scopedItems.length - accepted - rejected, selected: state.selected.size }));
+    controls.approve && (controls.approve.disabled = busy || items.length > 0 && !items.some(item => statusOf(item.id) === 'accepted'));
     for (const control of [apply, exclude, clear]) control.disabled = busy || !state.selected.size;
-    all.disabled = busy || !items.length;
+    all.disabled = busy || !scopedItems.length;
     filtered.disabled = busy || !shown.length;
     state.page = Math.min(state.page, Math.max(0, Math.ceil(shown.length / pageSize) - 1));
     const offset = state.page * pageSize;

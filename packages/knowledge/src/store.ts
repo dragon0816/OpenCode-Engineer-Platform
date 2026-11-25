@@ -540,9 +540,22 @@ const schema = this.reviewSchema(vault, base);
     });
   }
 
-  reviewReceipt(id: string) {
-    const row = this.db.prepare('SELECT parent,status,publication FROM reviews WHERE id=?').get(key(id));
-    return row as { parent: string | null; status: string; publication: string | null } | undefined;
+  reviewReceipt(id: string, includeSourceDomains = false):
+    { parent: string | null; status: string; publication: string | null; sourceDomains?: string[] } | undefined {
+    const columns = includeSourceDomains ? ", CASE WHEN json_type(draft,'$.domainOverrides')='object' THEN draft END AS sourceDraft" : '';
+    const row = this.db.prepare(`SELECT parent,status,publication${columns} FROM reviews WHERE id=?`).get(key(id));
+    if (!row) return;
+    const { sourceDraft, ...receipt } = row as { parent: string | null; status: string; publication: string | null; sourceDraft?: string | null };
+    if (!sourceDraft) return receipt;
+    const draft = JSON.parse(sourceDraft) as ReviewDraft;
+    const evidence = 'repositorySnapshot' in draft ? draft.repositorySnapshot.passages : draft.evidence;
+    const prefix = 'source-' + id + '-';
+    const domains = new Set<string>();
+    for (const { sourceId, cardId } of evidence) {
+      const assignment = cardId && draft.domainOverrides?.[cardId];
+      if (assignment && sourceId.startsWith(prefix)) domains.add(assignment.id);
+    }
+    return { ...receipt, sourceDomains: [...domains] };
   }
 
   private reviewSnapshot(input: ReviewDraft, revision: string, parent?: string, use: ReviewSchemaUse = 'current') {

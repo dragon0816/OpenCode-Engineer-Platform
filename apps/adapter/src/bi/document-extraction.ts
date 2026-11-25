@@ -45,8 +45,10 @@ export type ExtractionStatus = { id: string; source: Source; schema: string; sta
   baseRevision?: string | null; reviewState?: string; vault?: string; title?: string; publication?: string;
   summary?: Counts;
   mode?: PipelineMode; stage?: 'convert' | 'ingest' | 'testing'; benchmark?: BenchmarkReport;
-  benchmarkCurrent?: boolean; canBenchmark?: boolean;
+  benchmarkCurrent?: boolean; benchmarkDomain?: string; canBenchmark?: boolean;
   reviewDomain?: string;
+  sourceCardDomains?: string[];
+  sourceFields?: { fields: string[]; required: string[] };
   scheduled?: boolean;
   events?: { state: State; at: string }[];
   conversion?: { segments: number; preview: Projection['segments']; extractor?: string; legacy?: boolean };
@@ -178,28 +180,37 @@ export class DocumentExtraction {
       });
   }
 
-  private packSettings(target: unknown, domain?: unknown) {
-    const selected = typeof target === 'string' && this.targets().get(target);
+  private packSettings(target: unknown, domain?: unknown, schemaOverride?: Snapshot['schema']) {
+    const targets = this.targets();
+    const selected = typeof target === 'string' && targets.get(target);
     if (!selected) throw new Error('Schema unavailable');
     const scope = domain === undefined || domain === '' ? undefined :
-      this.domains(selected.vault, selected.schema).find(item => item.id === domain && item.id !== unclassified.id);
+      this.domains(selected.vault, selected.schema).find(item => item.id === domain);
     if (domain && !scope) throw new Error('Unknown BI domain');
     const workspace = this.workspaces.get(selected.vault);
-    const template = biTemplate(selected.schema);
     const base = this.workspaces.settings(String(target), this.withSchemaRules(defaults, selected.schema));
     const sets = domainQuestions(workspace?.packs, scope);
     const testing = sets.values().next().value;
     const basePanels = domainPanels(workspace?.packs, scope?.id ?? '');
     const key = scope ? this.scopeKey(selected.vault, scope.id) : String(target);
-    const rulesKey = scope ? this.scopeKey(String(target), scope.id) : key;
     const { analysisDefinitions: _globalDefinitions, ...common } = base;
     let settings = scope ? this.workspaces.settings(key, { ...common,
       ...(testing && { testing }), analysisLayout: basePanels.visible }) :
       { ...base, ...(testing && canonical(base.testing) === canonical(defaults.testing) && { testing }),
         analysisLayout: base.analysisLayout ?? basePanels.visible };
+    const schemas = scope ? [...targets.values()].filter(item => item.vault.startsWith('bi-document-') && biTemplate(item.schema))
+      .map(item => item.schema) : [];
+    const packSchemas = workspace?.packs && scope ? schemas.filter(schema => domainList(schema.document.domains).some(({ id }) => id === scope.id)) : [];
+    const schema = schemaOverride ?? schemas.find(item => item.sha256 === settings.schemaTemplate) ??
+      this.preferredSchema(packSchemas, '', selected.schema) ?? selected.schema;
+    const alternateSchema = schema.sha256 !== selected.schema.sha256;
+    const schemaKey = alternateSchema ? String(target) + ':' + schema.sha256 : String(target);
+    const rulesKey = scope ? this.scopeKey(schemaKey, scope.id) : key;
+    const template = biTemplate(schema);
     if (scope) {
       const { skill: _globalSkill, authoredSkill: _globalAuthoredSkill, ...ingest } = base.ingest;
-      settings = { ...settings, ingest: this.workspaces.settings(rulesKey, { ...base, ingest }).ingest };
+      const rules = alternateSchema ? this.withSchemaRules({ ...base, ingest }, schema) : { ...base, ingest };
+      settings = { ...settings, ingest: this.workspaces.settings(rulesKey, rules).ingest };
     }
     const skills = availableSkills(workspace?.packs, scope?.id ?? '', template, settings.ingest.authoredSkill);
     if (settings.ingest.skill && !skills.some(({ id }) => id === settings.ingest.skill)) {
@@ -207,7 +218,7 @@ export class DocumentExtraction {
       settings = { ...settings, ingest };
     }
     const panels = domainPanels(workspace?.packs, scope?.id ?? '', settings.analysisDefinitions);
-    return { settings, sets, skills, panels, basePanels, key, rulesKey, schema: selected.schema, scope, selected, workspace };
+    return { settings, sets, skills, panels, basePanels, key, rulesKey, schema, scope, selected, workspace };
   }
 
   private assistContext(target: unknown, domain: unknown, stage: AssistStage) {
@@ -269,14 +280,15 @@ export class DocumentExtraction {
   }
 
   questionSets(target: string, name?: string, domain?: unknown) {
-    const { settings, sets, key, skills, panels } = this.packSettings(target, domain);
+    const { settings, sets, key, skills, panels, schema } = this.packSettings(target, domain);
     if (name !== undefined) {
       const testing = this.workspaces.testing(key, name) ?? sets.get(name);
       if (!testing) throw new Error('Unknown benchmark question set');
       settings.testing = testing;
       this.workspaces.configure(key, settings);
     }
-    return { settings, names: [...new Set([...sets.keys(), ...this.workspaces.questionSets(key)])],
+    return { settings, schema: { fields: schema.document.fields, template: biTemplate(schema) },
+      names: [...new Set([...sets.keys(), ...this.workspaces.questionSets(key)])],
       skills: skills.map(({ id, label }) => ({ id, label })),
       analyses: panels.available.map(({ id, title, code, builtin }) => ({ id, title, ...(!code && { builtin }) })) };
   }
@@ -388,14 +400,16 @@ export class DocumentExtraction {
     return this.workspace(item.id);
   }
 
-  workspace(id: string, offset = 0, cardId?: string) {
+  workspace(id: string, offset = 0, cardId?: string, domain?: string) {
     const item = this.workspaces.get(id);
     if (!item) throw new Error('Unknown BI working draft');
     const { snapshot, schema, sourceFolder: _sourceFolder, packs: _packs, ...data } = item;
-    const cards = snapshot?.cards.slice(offset, offset + 100).map(({ id, title, type }) => ({ id, title, type })) ?? [];
+    const matches = snapshot && domain ? domainSnapshot(snapshot, domain).cards : snapshot?.cards ?? [];
+    const cards = matches.slice(offset, offset + 100).map(({ id, title, type }) => ({ id, title, type }));
     return { ...data, choice: choiceId({ vault: id, title: item.title, schema, install: true }), cards, offset,
+      ...(domain && { total: matches.length }),
       ...(snapshot && { summary: counts(snapshot), withoutEvidence: withoutEvidence(snapshot) }),
-      ...(cardId && { card: snapshot?.cards.find(({ id }) => id === cardId) }) };
+      ...(cardId && { card: matches.find(({ id }) => id === cardId) }) };
   }
 
   async inspect(targetId: string, options: { edition?: 'working' | 'published'; offset: number; query?: string; type?: string; card?: string;
@@ -409,7 +423,7 @@ export class DocumentExtraction {
     const editions = { working: Boolean(draft), published: published?.vault.kind === 'bi' };
     const snapshot = edition === 'working' ? draft : editions.published ? published : undefined;
     const domains = this.domains(target.vault, target.schema, undefined, snapshot);
-    const { panels, settings } = this.packSettings(targetId, options.domain === unclassified.id ? undefined : options.domain);
+    const { panels, settings } = this.packSettings(targetId, options.domain);
     const visible = (settings.analysisLayout ?? []).flatMap(id => panels.available.find(item => item.id === id) ?? []);
     const analysisViews = options.dashboard ? snapshot ? await this.readDashboard(visible, snapshot, options.domain ?? '', worker, signal) :
       visible.map(({ id, title, question, code, builtin }) => ({ id, title, question, rows: [], ...(!code && { builtin }) })) : [];
@@ -438,7 +452,7 @@ export class DocumentExtraction {
     const sourceIds = new Set(projection.passages.map(({ sourceId }) => sourceId));
     const summary = { ...counts(projection), ...(options.domain && { sources: sourceIds.size }), withoutEvidence: withoutEvidence(projection) };
     const result = { edition, editions, cards, total, types: [...types].sort(([left], [right]) => left.localeCompare(right)),
-      summary, dashboard: options.domain && options.domain !== unclassified.id || settings.analysisDefinitions !== undefined ?
+      summary, dashboard: options.domain || settings.analysisDefinitions !== undefined ?
         settings.dashboard : snapshot.biDashboard ?? defaults.dashboard, analysisViews,
       domains: domains.map(domain => ({ ...domain, count: domainCounts.get(domain.id) ?? 0 })),
       ...(edition === 'published' && { publication: snapshot.publication }) };
@@ -512,12 +526,19 @@ export class DocumentExtraction {
     return { count: templates.length, choice, choices: this.choices(true) };
   }
 
-  useSchema(targetId: string, templateId: string) {
+  useSchema(targetId: string, templateId: string, domain?: unknown) {
     const targets = this.targets();
     const target = targets.get(targetId);
     const template = targets.get(templateId);
     if (!target || !template || !template.vault.startsWith('bi-document-') || !biTemplate(template.schema)) {
       throw new Error('Unknown BI schema template');
+    }
+    if (domain) {
+      const { settings, key, scope } = this.packSettings(targetId, domain);
+      const homes = domainList(template.schema.document.domains);
+      if (!scope || homes.length && !homes.some(({ id }) => id === scope.id)) throw new Error('Unknown BI domain schema template');
+      this.workspaces.configure(key, { ...settings, schemaTemplate: template.schema.sha256 });
+      return { choice: targetId, choices: this.choices(true) };
     }
     const workspace = this.workspaceForSchema(target);
     const choice = workspace ? this.adoptSchema(workspace, template.schema, workspace.sourceFolder) : templateId;
@@ -600,10 +621,19 @@ export class DocumentExtraction {
 
   private withReviewState(body: string): ExtractionStatus {
     const stored = JSON.parse(body) as StoredStatus;
-    const { pending, checkpoint: _checkpoint, settingsKey: _settingsKey, testedWith: _testedWith, ...status } = stored;
+    const { pending, checkpoint, settingsKey: _settingsKey, testedWith, ...status } = stored;
     if (pending && !status.scheduled) {
       status.canBenchmark = true;
       status.benchmarkCurrent = this.currentBenchmark(stored, this.reviewSettings(stored).testing);
+    }
+    if (status.benchmark) {
+      const domain = testedWith ? (testedWith.startsWith('[') ? JSON.parse(testedWith)[0] : undefined) : status.reviewDomain;
+      if (domain) status.benchmarkDomain = domain;
+    }
+    if (checkpoint && status.candidates.length) {
+      const schema = checkpoint.target.schema;
+      const fields = schema.document.fields as string[];
+      status.sourceFields = { fields, required: biTemplate(schema)?.required ?? fields };
     }
     if (status.conversion && (status.source.url || biDocumentFile(status.source.ref) === 'html')) {
       const extractor = status.conversion.extractor;
@@ -616,7 +646,8 @@ export class DocumentExtraction {
       status.conversion.legacy = extractor === undefined ? !currentKeys.includes(source.documentId ?? '') :
         extractor.startsWith('html-') && extractor !== htmlExtractor;
     }
-    const review = status.reviewId && this.knowledge.reviewStore.reviewReceipt(status.reviewId);
+    const review = status.reviewId && this.knowledge.reviewStore.reviewReceipt(status.reviewId, Boolean(status.conversion && !status.source.domainHint));
+    if (review && review.sourceDomains?.length) status.sourceCardDomains = review.sourceDomains;
     if (review) status.reviewState = review.publication ? 'published' : review.status;
     if (review && review.publication) status.publication = review.publication;
     return status;
@@ -654,7 +685,7 @@ export class DocumentExtraction {
     if (this.running || status.reviewId || status.scheduled || !status.vault) throw new Error('BI review domain cannot be changed');
     if (value === '' || value === undefined) delete status.reviewDomain;
     else {
-      const domain = this.domains(status.vault, status.checkpoint?.target.schema).find(item => item.id === value && item.id !== unclassified.id);
+      const domain = this.domains(status.vault, status.checkpoint?.target.schema).find(item => item.id === value);
       if (!domain) throw new Error('Unknown BI domain');
       status.reviewDomain = domain.id;
     }
@@ -784,16 +815,20 @@ export class DocumentExtraction {
     if ('bytes' in input && (!biDocumentFile(ref) || !input.bytes.length || input.bytes.length > documentFileLimit)) {
       throw new Error('Unsupported input');
     }
+    const domains = options && this.domains(target.vault, target.schema);
+    const hint = domains && options?.domain !== undefined ? domains.find(item => item.id === options.domain) : undefined;
+    const packDomain = domains && options?.packDomain ? domains.find(item => item.id === options.packDomain) : undefined;
+    if (options?.domain !== undefined && !hint) throw new Error('Unknown BI domain');
+    if (options?.packDomain && !packDomain) throw new Error('Unknown BI pack domain');
+    if (packDomain && (!hint || hint.id === packDomain.id)) {
+      const scoped = this.packSettings(schema, packDomain.id).schema;
+      if (scoped.sha256 !== target.schema.sha256) target = { ...target, schema: scoped, install: true };
+    }
     const saved = options ? this.settings(schema) : defaults;
     const ocr = options ? options.ocr ?? saved.convert.ocr : { ...defaultOcr, mode: 'local' as const };
     const settings = { ...saved, convert: { ...saved.convert, ocr } };
     const checkpoint: Checkpoint = { target, consent: working?.allowModel ?? consent, settings,
       workingVersion: working?.version, scheduled: options?.scheduled };
-    const hint = options?.domain === undefined ? undefined : this.domains(target.vault, target.schema).find(item => item.id === options.domain);
-    if (options?.domain !== undefined && !hint) throw new Error('Unknown BI domain');
-    const packDomain = options?.packDomain ? this.domains(target.vault, target.schema)
-      .find(item => item.id === options.packDomain && item.id !== unclassified.id) : undefined;
-    if (options?.packDomain && !packDomain) throw new Error('Unknown BI pack domain');
     if (packDomain && (!hint || hint.id === packDomain.id)) {
       checkpoint.packDomain = packDomain.id;
     }
@@ -957,7 +992,8 @@ export class DocumentExtraction {
     }
     const consent = checkpoint?.consent ?? this.knowledge.reviewStore.reviewBase(status.vault).allowModel;
     return this.start(file ?? { url: status.source.requestedUrl ?? status.source.url! }, selection[0], consent,
-      { ...options, title: target ? undefined : status.title, mode: 'step', domain: status.source.domainHint?.id, reconvert: true });
+      { ...options, title: target ? undefined : status.title, mode: 'step', domain: status.source.domainHint?.id,
+        packDomain: checkpoint?.packDomain, reconvert: true });
   }
 
   benchmark(id: string, options: BuildOptions) {
@@ -1086,8 +1122,8 @@ export class DocumentExtraction {
     const domains = this.domains(vault, schema, undefined, snapshotBase);
     const sourceHome = status.source.domainHint?.id ?? checkpoint.packDomain ??
       assignDomain(domains, undefined, segments.map(({ text }) => text)).id;
-    const scoped = status.settingsKey && sourceHome !== unclassified.id &&
-      domains.some(({ id }) => id === sourceHome) ? this.packSettings(status.settingsKey, sourceHome) : undefined;
+    const scoped = status.settingsKey && (sourceHome !== unclassified.id || checkpoint.packDomain === unclassified.id) &&
+      domains.some(({ id }) => id === sourceHome) ? this.packSettings(status.settingsKey, sourceHome, schema) : undefined;
     if (scoped && (checkpoint.packDomain || working?.packs || scoped.settings.ingest.authoredSkill)) config = scoped.settings.ingest;
     const skills = availableSkills(working?.packs, config.authoredSkill?.home ?? sourceHome, template, config.authoredSkill);
     const skill = skills.find(({ id }) => id === config.skill);

@@ -9,7 +9,7 @@ import { canonical, record, sha256, string, type Snapshot } from '../../../../pa
 import { parseSkill } from '../runs/capability-library.ts';
 import type { Classification } from '../runs/delegation-ledger.ts';
 import { isProvider, type Provider } from '../runs/external-ledger.ts';
-import type { AssistDraft, AssistProvider, AssistScope, AssistStage, AssistAction, AssistClassification } from './assist-types.ts';
+import type { AssistDraft, AssistProvider, AssistScope, AssistStage, AssistAction, AssistClassification, AssistMessage } from './assist-types.ts';
 import { stageSettings, type PipelineSettings } from './pipeline-settings.ts';
 import type { Analysis, Skill } from './domain-packs.ts';
 import type { BiWorkspaces } from './workspaces.ts';
@@ -30,6 +30,7 @@ type Options = {
 };
 type Conversation = {
   binding: string; base: string; draft: AssistDraft; provider: AssistProvider;
+  editorBase?: string;
   turns: { instruction: string; reply: string }[]; prior?: AssistDraft; proposal?: { id: string; draft: AssistDraft };
 };
 
@@ -207,13 +208,20 @@ export class BiAssist {
     const scopeKey = canonical(scope);
     const { owner, signal, models, aliases } = options;
     const binding = canonical([owner, scopeKey]);
-    const audit = (action: AssistAction, provider?: AssistProvider, issue?: string) =>
-      this.workspaces.auditAssist(scopeKey, { action, provider, issue, at: Date.now() });
-    const history = (latest = read()) => ({ ...this.workspaces.assistHistory(scopeKey),
-      revision: this.workspaces.assistRevision(scopeKey), classification: latest.classification.label,
-      externalAllowed: latest.sourceClassification !== 'confidential', providers: models.available() });
+    const audit = (action: AssistAction, provider?: AssistProvider, issue?: string, message?: AssistMessage) =>
+      this.workspaces.auditAssist(scopeKey, { action, provider, issue, message, at: Date.now() });
     const fingerprint = (context: Context) => sha256(canonical([context.scope, context.current, context.evidenceVersion,
       importedSql(context.current, context).map(analysisDraft), this.workspaces.assistRevision(scopeKey)]));
+    const history = (latest = read()) => {
+      const saved = this.workspaces.assistHistory(scopeKey, scope);
+      const active = [...this.conversations].reverse().find(([, item]) => item.binding === binding);
+      const [id, chat] = active ?? [];
+      const resumable = chat && chat.base === fingerprint(latest);
+      return { ...saved,
+        ...(resumable && { active: { id, provider: chat.provider, proposal: chat.proposal?.id, editorBase: chat.editorBase } }),
+        revision: this.workspaces.assistRevision(scopeKey), classification: latest.classification.label,
+        externalAllowed: latest.sourceClassification !== 'confidential', providers: models.available() };
+    };
     signal.throwIfAborted();
     if (action === 'history') return history();
     if (action === 'classify') {
@@ -291,11 +299,11 @@ export class BiAssist {
       } catch (error) {
         signal.throwIfAborted();
         const reason = error instanceof Error && ['confidential', 'stale'].includes(error.message) ? error.message : 'model-unavailable';
-        audit(reason === 'confidential' ? 'blocked' : 'failed', requested, reason);
+        audit(reason === 'confidential' ? 'blocked' : 'failed', requested, reason, { conversation: id, instruction, reply: '' });
         return { issue: reason };
       }
       if ('failure' in response) {
-        audit('failed', requested, 'model-unavailable');
+        audit('failed', requested, 'model-unavailable', { conversation: id, instruction, reply: '' });
         return { issue: 'model-unavailable' };
       }
       let proposal: Conversation['proposal'];
@@ -318,12 +326,13 @@ export class BiAssist {
         issue = error instanceof InvalidProposal ? error.issue : 'invalid-output';
       }
       const next: Conversation = { binding, base, draft, provider: requested, turns: [...conversation?.turns ?? [], { instruction, reply }],
-        proposal, prior: proposal?.draft ?? conversation?.prior };
+        editorBase: conversation ? conversation.editorBase : JSON.stringify(params.draft), proposal, prior: proposal?.draft ?? conversation?.prior };
+      this.conversations.delete(id);
       this.conversations.set(id, next);
       if (this.conversations.size > 24) this.conversations.delete(this.conversations.keys().next().value!);
-      audit(issue ? 'invalid' : conversation ? 'refined' : 'proposed', requested, issue);
-      return { conversation: id, turns: next.turns, ...(proposal ? { proposal: proposal.id, before: diffBase(draft, proposal.draft, context), after: modelDraft(proposal.draft) } : {}),
-        issue };
+      const changes = proposal && { proposal: proposal.id, before: diffBase(draft, proposal.draft, context), after: modelDraft(proposal.draft) };
+      audit(issue ? 'invalid' : conversation ? 'refined' : 'proposed', requested, issue, { conversation: id, instruction, reply, ...changes });
+      return { conversation: id, turns: next.turns, ...changes, issue };
     } catch (error) {
       if (error instanceof InvalidProposal) {
         audit('invalid', conversation?.provider, error.issue);
