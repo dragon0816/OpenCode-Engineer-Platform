@@ -1,7 +1,7 @@
 {
   "format": "oep.plugin/v1",
   "id": "oep.bi-knowledge",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "name": {
     "en": "BI Knowledge",
     "zh-TW": "BI 知識庫"

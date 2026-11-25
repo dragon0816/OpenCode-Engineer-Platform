@@ -6,10 +6,10 @@ import type { BiSchemaTemplate } from '../../../../packages/knowledge/src/bi/sch
 import { sha256 } from '../../../../packages/knowledge/src/snapshot.ts';
 import { defaults, type PipelineSettings, type Question } from './pipeline-settings.ts';
 
-type Skill = { id: string; label: string; home?: string; appliesTo: string[]; cardTypes: string[]; instructions: string };
+export type Skill = { id: string; label: string; description?: string; home?: string; appliesTo: string[]; cardTypes: string[]; instructions: string };
 export type Analysis = { id: string; title: string; question: string; kind: 'sql' | 'python' | 'builtin'; code: string;
   scoped: boolean; params: Record<string, unknown>; chart?: Record<string, unknown>; requires?: Record<string, unknown>;
-  builtin?: string };
+  builtin?: string; authored?: true };
 export type DomainPacks = { domains: Domain[]; skills: Skill[]; questions: { home: string; name: string; questions: Question[] }[];
   analyses: Analysis[]; layouts: Record<string, { order: string[]; hidden: string[] }> };
 const plain = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === 'object' && !Array.isArray(value));
@@ -113,10 +113,10 @@ export function exportPacks(folder: RepositoryFolder, units: Record<string, unkn
   return { domains, skills: [...skills.values()], questions: [...questions.values()], analyses, layouts };
 }
 
-export function availableSkills(packs: DomainPacks | undefined, domain: string, template?: BiSchemaTemplate) {
+export function availableSkills(packs: DomainPacks | undefined, domain: string, template?: BiSchemaTemplate, authored?: Skill) {
   const builtin: Skill = { id: '', label: '', appliesTo: [], cardTypes: [], instructions: '' };
   const folder = 'applications/' + domain + '/sources';
-  return [builtin, ...(packs?.skills ?? []).filter(skill => (!skill.home || skill.home === domain) &&
+  return [builtin, ...[...(authored ? [authored] : []), ...(packs?.skills ?? [])].filter(skill => (!skill.home || skill.home === domain) &&
     (!skill.appliesTo.length || skill.appliesTo.some(prefix => folder === prefix || folder.startsWith(prefix + '/'))) &&
     (!skill.cardTypes.length || Boolean(template && skill.cardTypes.includes(template.cardType))))];
 }
@@ -145,14 +145,14 @@ const stockSections = new Map<string, [number, string]>([
   ['trend-priority', [780, '68c22efee3a649679d408dce3e8836b3139f81945cd495cfea0f4288d47f8ec4']],
 ]);
 
-export function domainPanels(packs: DomainPacks | undefined, domain: string) {
+export function domainPanels(packs: DomainPacks | undefined, domain: string, authored: Analysis[] = []) {
   const layout = packs?.layouts[domain];
   const hidden = new Set(layout?.hidden ?? []);
   const imported = (packs?.analyses ?? []).filter(item => !domain || item.scoped || layout?.order.includes(item.id));
   const available = imported.length ? imported : domain ? starterViews : [];
-  const byId = new Map(available.map(item => [item.id, item]));
+  const byId = new Map([...available, ...authored].map(item => [item.id, item]));
   const order = [...new Set([...(layout?.order ?? []), ...available.map(item => item.id)])];
-  return { available, visible: order.filter(id => byId.has(id) && !hidden.has(id)) };
+  return { available: [...byId.values()], visible: order.filter(id => byId.has(id) && !hidden.has(id)) };
 }
 
 export function domainQuestions(packs: DomainPacks | undefined, domain: Domain | undefined) {

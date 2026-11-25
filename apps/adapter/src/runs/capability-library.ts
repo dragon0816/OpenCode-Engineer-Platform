@@ -39,7 +39,7 @@ export function skillResourceArgs(args: Record<string, unknown>): args is { skil
     typeof args.resource === 'string' && readableResource(args.resource);
 }
 
-function parseSkill(files: Files): Skill {
+export function parseSkill(files: Files): Skill {
   const readme = files.get('SKILL.md');
   if (!readme || readme.byteLength > skillTextLimit) throw invalidSkill();
   let text: string;

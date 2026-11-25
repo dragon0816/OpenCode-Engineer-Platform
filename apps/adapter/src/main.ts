@@ -98,6 +98,7 @@ const assets = new Map([
   ['/knowledge.js', ['src/knowledge.js', 'text/javascript; charset=utf-8']],
   ['/knowledge-export.js', ['src/knowledge-export.js', 'text/javascript; charset=utf-8']],
   ['/bi-documents.js', ['src/bi-documents.js', 'text/javascript; charset=utf-8']],
+  ['/bi-ai-assist.js', ['src/bi-ai-assist.js', 'text/javascript; charset=utf-8']],
   ['/bi-builder.js', ['src/bi-builder.js', 'text/javascript; charset=utf-8']],
   ['/bi-candidate.js', ['src/bi-candidate.js', 'text/javascript; charset=utf-8']],
   ['/bi-inspection.js', ['src/bi-inspection.js', 'text/javascript; charset=utf-8']],
@@ -224,14 +225,14 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     () => store.executionProfile('bi', 'bi')?.defaultModel ?? undefined, pluginRoot);
   let receivingBiDocument = false;
   const externalSources = new ExternalSources(store, chat, root, knowledgeStore);
+  const external = new ExternalDelegations(store, dispatcher, externalSources, (id) => events.notify(id, 'delegation'), externalOptions,
+    (id, directory, digest) => delegations.exportExternalChanges(id, directory, digest), runtime.redact);
   pluginRuntime = new PluginRuntime(plugins, pluginRoot, runtime.knowledge, (sessionId, source, hash) => {
     const session = sessions.get(sessionId);
     if (!session || store.sessionOwner(session)?.origin !== 'web') throw new HttpError(404, 'plugin-not-installed');
     return externalSources.pluginFile(session, source, hash);
   }, extraction && { extraction, picker: referencePicker ?? pickLocalReference, inbox: telegram.inboxSchedule,
-    modelNotes: (aliases) => store.modelNotes(aliases) });
-  const external = new ExternalDelegations(store, dispatcher, externalSources, (id) => events.notify(id, 'delegation'), externalOptions,
-    (id, directory, digest) => delegations.exportExternalChanges(id, directory, digest), runtime.redact);
+    modelNotes: (aliases) => store.modelNotes(aliases), assistModel: external.biModel(runtime.redact) });
   delegations.registerExternal(external);
   const management = agentManagement(root, store, runtime, telegram, external);
   const loginExchanges = new Map<string, { owner: string; relay: LoginExchange }>();

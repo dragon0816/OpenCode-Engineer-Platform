@@ -26,6 +26,8 @@ import { defaults, stageSettings, type PipelineMode, type PipelineSettings } fro
 import { runBenchmark, type BenchmarkReport } from './pipeline-benchmark.ts';
 import { BiWorkspaces } from './workspaces.ts';
 import { availableSkills, domainPanels, domainQuestions } from './domain-packs.ts';
+import { BiAssist, type AssistModel } from './assist.ts';
+import type { AssistStage, AssistDraft } from './assist-types.ts';
 import { analysisResults, domainSnapshot } from './domain-dashboard.ts';
 import { exportSchemaReference, readWorkingRepository, schemaDefinitions, workingRepositoryVault } from './working-repository.ts';
 
@@ -95,6 +97,7 @@ export class DocumentExtraction {
   private readonly fetchPage: typeof readApprovedPage;
   private readonly model?: () => string | undefined;
   private readonly workspaces: BiWorkspaces;
+  private readonly assist: BiAssist;
 
   constructor(path: string, knowledge: Knowledge, origins: () => ReadonlySet<string>,
     fetchPage = readApprovedPage, model?: () => string | undefined, pluginRoot?: string) {
@@ -104,6 +107,7 @@ export class DocumentExtraction {
     this.fetchPage = fetchPage;
     this.model = model;
     this.workspaces = new BiWorkspaces(pluginRoot ?? dirname(path));
+    this.assist = new BiAssist(this.workspaces, (target, domain, stage) => this.assistContext(target, domain, stage));
   }
 
   private database() {
@@ -185,23 +189,70 @@ export class DocumentExtraction {
     const base = this.workspaces.settings(String(target), this.withSchemaRules(defaults, selected.schema));
     const sets = domainQuestions(workspace?.packs, scope);
     const testing = sets.values().next().value;
-    const skills = availableSkills(workspace?.packs, scope?.id ?? '', template);
-    const panels = domainPanels(workspace?.packs, scope?.id ?? '');
+    const basePanels = domainPanels(workspace?.packs, scope?.id ?? '');
     const key = scope ? this.scopeKey(selected.vault, scope.id) : String(target);
     const rulesKey = scope ? this.scopeKey(String(target), scope.id) : key;
-    let settings = scope ? this.workspaces.settings(key, { ...base,
-      ...(testing && { testing }), analysisLayout: panels.visible }) :
+    const { analysisDefinitions: _globalDefinitions, ...common } = base;
+    let settings = scope ? this.workspaces.settings(key, { ...common,
+      ...(testing && { testing }), analysisLayout: basePanels.visible }) :
       { ...base, ...(testing && canonical(base.testing) === canonical(defaults.testing) && { testing }),
-        analysisLayout: base.analysisLayout ?? panels.visible };
+        analysisLayout: base.analysisLayout ?? basePanels.visible };
     if (scope) {
-      const { skill: _globalSkill, ...ingest } = base.ingest;
+      const { skill: _globalSkill, authoredSkill: _globalAuthoredSkill, ...ingest } = base.ingest;
       settings = { ...settings, ingest: this.workspaces.settings(rulesKey, { ...base, ingest }).ingest };
     }
+    const skills = availableSkills(workspace?.packs, scope?.id ?? '', template, settings.ingest.authoredSkill);
     if (settings.ingest.skill && !skills.some(({ id }) => id === settings.ingest.skill)) {
       const { skill: _unavailableSkill, ...ingest } = settings.ingest;
       settings = { ...settings, ingest };
     }
-    return { settings, sets, skills, panels, key, rulesKey, schema: selected.schema };
+    const panels = domainPanels(workspace?.packs, scope?.id ?? '', settings.analysisDefinitions);
+    return { settings, sets, skills, panels, basePanels, key, rulesKey, schema: selected.schema, scope, selected, workspace };
+  }
+
+  private assistContext(target: unknown, domain: unknown, stage: AssistStage) {
+    const { settings, schema, scope, selected, workspace, panels, basePanels, skills, key, rulesKey } = this.packSettings(target, domain);
+    const { vault } = selected;
+    if (vault.startsWith('bi-document-')) throw new Error('Select a BI knowledge base');
+    const published = this.knowledge.reviewStore.snapshot(vault);
+    const edition = workspace?.snapshot ?? published;
+    const snapshot = edition && domainSnapshot(edition, scope?.id ?? '');
+    const source = this.knowledge.reviewStore.vaultClassification(vault);
+    const local = this.workspaces.assistClassification(vault, '');
+    const classification = scope ? this.workspaces.assistClassification(vault, scope.id) : local;
+    const domains = this.domains(vault, schema, workspace?.domains, edition);
+    const confidential = new Set(domains.filter(item => item.classification === 'confidential' ||
+      this.workspaces.assistClassification(vault, item.id).label === 'confidential').map(({ id }) => id));
+    const cardIds = new Set(edition?.cards.filter(card =>
+      cardDomains(card, edition.schema.document.domain).some(({ id }) => confidential.has(id))).map(({ id }) => id));
+    const sourceIds = new Set(edition?.passages.filter(({ cardId }) => cardId && cardIds.has(cardId)).map(({ sourceId }) => sourceId));
+    const blocked = source?.label === 'confidential' || local.label === 'confidential' ||
+      (scope ? confidential.has(scope.id) : confidential.size > 0) ||
+      snapshot?.cards.some(({ id }) => cardIds.has(id)) || snapshot?.sources.some(({ id }) => sourceIds.has(id));
+    const sourceClassification = blocked ? 'confidential' : (source?.label ?? local.label);
+    const current: AssistDraft = stage === 'ingest' ? { stage, settings: settings.ingest,
+      skill: skills.find(({ id }) => id && id === settings.ingest.skill) ?? null } :
+      stage === 'testing' ? { stage, settings: settings.testing } :
+      { stage, views: settings.dashboard, analyses: settings.analysisLayout ?? [], definitions: settings.analysisDefinitions ?? [] };
+    return { scope: { vault, domain: scope?.id ?? '', schema: schema.sha256, stage }, schema, domain: scope, snapshot, current,
+      available: panels.available, imported: basePanels.available, skills, settings, key: stage === 'ingest' ? rulesKey : key,
+      classification: scope?.classification === 'confidential' || (!scope && source?.label === 'confidential') ?
+        { ...classification, label: 'confidential' as const } : classification, sourceClassification,
+      evidenceVersion: [workspace?.version ?? null, edition?.publication.revision ?? null, scope ?? null] };
+  }
+
+  assistSettings(action: string, params: Record<string, unknown>, models: AssistModel, owner: string, worker: typeof documentWorker,
+    signal: AbortSignal, authorized: () => void) {
+    const active = AbortSignal.any([signal, this.stop.signal]);
+    return this.assist.call(action, params, { owner, models, signal: active, aliases: [...this.knowledge.benchmarks.keys()],
+      complete: (prompt, input, stop, check) => this.knowledge.propose(prompt, input, stop, this.model?.(), () => {
+        authorized();
+        check();
+      }, 6500),
+      validateSql: async (analyses, snapshot, stop) => {
+        const results = await this.readDashboard(analyses, snapshot, '', worker, stop);
+        return results.length === analyses.length && results.every(({ columns }) => Boolean(columns?.length));
+      } });
   }
 
   private scopeKey(vault: string, domain: string) { return 'bi-domain:' + vault + ':' + domain; }
@@ -212,6 +263,7 @@ export class DocumentExtraction {
     const { settings, schema, key, rulesKey, skills, panels } = this.packSettings(target, domain);
     const next = { ...settings, ...stageSettings(stage, value, schema.document.fields as string[], aliases,
       skills.map(({ id }) => id), panels.available.map(({ id }) => id)) };
+    if (stage === 'ingest' && settings.ingest.authoredSkill) next.ingest.authoredSkill = settings.ingest.authoredSkill;
     this.workspaces.configure(stage === 'ingest' ? rulesKey : key, next, stage === 'testing');
     return next;
   }
@@ -386,8 +438,8 @@ export class DocumentExtraction {
     const sourceIds = new Set(projection.passages.map(({ sourceId }) => sourceId));
     const summary = { ...counts(projection), ...(options.domain && { sources: sourceIds.size }), withoutEvidence: withoutEvidence(projection) };
     const result = { edition, editions, cards, total, types: [...types].sort(([left], [right]) => left.localeCompare(right)),
-      summary, dashboard: options.domain && options.domain !== unclassified.id ? settings.dashboard :
-        snapshot.biDashboard ?? defaults.dashboard, analysisViews,
+      summary, dashboard: options.domain && options.domain !== unclassified.id || settings.analysisDefinitions !== undefined ?
+        settings.dashboard : snapshot.biDashboard ?? defaults.dashboard, analysisViews,
       domains: domains.map(domain => ({ ...domain, count: domainCounts.get(domain.id) ?? 0 })),
       ...(edition === 'published' && { publication: snapshot.publication }) };
     if (!card) return result;
@@ -402,7 +454,7 @@ export class DocumentExtraction {
         ({ from: titles.get(from) ?? from, to: titles.get(to) ?? to, kind })) };
   }
 
-  private readDashboard(views: Parameters<typeof analysisResults>[0], snapshot: Snapshot, domain: string, worker: typeof documentWorker,
+  private readDashboard(views: Parameters<typeof analysisResults>[0], snapshot: Snapshot | undefined, domain: string, worker: typeof documentWorker,
     signal: AbortSignal) {
     if (!views.length) return [];
     const active = AbortSignal.any([signal, this.stop.signal]);
@@ -1034,10 +1086,10 @@ export class DocumentExtraction {
     const domains = this.domains(vault, schema, undefined, snapshotBase);
     const sourceHome = status.source.domainHint?.id ?? checkpoint.packDomain ??
       assignDomain(domains, undefined, segments.map(({ text }) => text)).id;
-    const skills = availableSkills(working?.packs, sourceHome, template);
-    if (status.settingsKey && sourceHome !== unclassified.id && (checkpoint.packDomain || working?.packs)) {
-      config = this.settings(status.settingsKey, sourceHome).ingest;
-    }
+    const scoped = status.settingsKey && sourceHome !== unclassified.id &&
+      domains.some(({ id }) => id === sourceHome) ? this.packSettings(status.settingsKey, sourceHome) : undefined;
+    if (scoped && (checkpoint.packDomain || working?.packs || scoped.settings.ingest.authoredSkill)) config = scoped.settings.ingest;
+    const skills = availableSkills(working?.packs, config.authoredSkill?.home ?? sourceHome, template, config.authoredSkill);
     const skill = skills.find(({ id }) => id === config.skill);
     checkpoint.settings = { ...settings, ingest: config };
     status.baseRevision = base.parent;
