@@ -26,7 +26,8 @@ import { PluginError, requirePlugin } from './zip.ts';
 type Grant = { id: string; page: string; owner: string; generation: string; plugin: VerifiedPlugin; expires: number;
   sources: Map<string, Source>; stop: AbortController };
 type BiBuilder = { extraction: DocumentExtraction; picker: ReferencePicker; modelNotes: WebStore['modelNotes']; assistModel: AssistModel;
-  inbox?: { status(): unknown; save(vault: string, zone: string, time: string): unknown; state(value: unknown): unknown } };
+  inbox?: { status(): unknown; save(vault: string, zone: string, time: string): unknown;
+    state(value: unknown): unknown; resume(vault: string): unknown } };
 type Source = { id: string; name: string; sha256: string; confidential: boolean; bytes: Buffer };
 type Proposal = { draft: string; source: string; proposal: string };
 type State = 'starting' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'timed-out';
@@ -41,7 +42,7 @@ const expiresAfter = 30 * 60_000;
 const terminal = (state: State) => state !== 'starting' && state !== 'running';
 const describeSource = ({ bytes, ...source }: Source) => ({ ...source, size: bytes.length });
 const failure = (error: unknown) => error instanceof PluginError ? error.code : 'operation-failed';
-const biPlugin = 'oep.bi-knowledge';
+export const biPlugin = 'oep.bi-knowledge';
 const biPage = biPlugin + '.build';
 const biWorker = biPlugin + '.document';
 
@@ -322,6 +323,11 @@ export class PluginRuntime {
         return inbox.save(vault, text(params.zone, 100), text(params.time, 5));
       }
       case 'bi.inboxstate': return inbox?.state(params.state) ?? null;
+      case 'bi.inboxresume': {
+        const vault = text(params.vault, 192);
+        requirePlugin(inbox && extraction.scheduleTarget(vault), 'runtime-input');
+        return inbox.resume(vault);
+      }
       case 'bi.pick': {
         requirePlugin(params.locale === 'en' || params.locale === 'zh-TW', 'runtime-input');
         const purpose = params.purpose ?? 'bi-export';

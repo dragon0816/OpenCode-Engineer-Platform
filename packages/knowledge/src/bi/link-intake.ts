@@ -38,12 +38,17 @@ export function readApprovedPage(value: string, approved: ReadonlySet<string>, s
   return readApprovedSource(value, approved, stop, true, io);
 }
 
-async function readApprovedSource(value: string, approved: ReadonlySet<string>, stop: AbortSignal,
-  page: boolean, io: LinkTransport = transport) {
+export function approvedLink(value: string, approved: ReadonlySet<string>) {
   const url = new URL(value);
   if (url.href.length > 2048 || url.protocol !== 'https:' || url.username || url.password || url.port || isIP(url.hostname) ||
       !approved.has(url.origin)) throw new Error('來源未核准');
   url.hash = '';
+  return url;
+}
+
+async function readApprovedSource(value: string, approved: ReadonlySet<string>, stop: AbortSignal,
+  page: boolean, io: LinkTransport = transport) {
+  const url = approvedLink(value, approved);
   const types = ['text/plain', 'text/markdown', ...(page ? ['text/html', 'application/xhtml+xml'] : [])];
   const signal = AbortSignal.any([stop, AbortSignal.timeout(8000)]);
   // Pin the address used by TLS to the public IPv4 result we validated.

@@ -52,6 +52,7 @@ import { publicReference } from './runs/local-references.ts';
 import { pickLocalReference, type ReferencePicker } from './runs/reference-picker.ts';
 import { canonicalWorkspaceDirectory, checkDirectory, openWorkspaceFile } from './runs/workspace.ts';
 import { startTelegram } from './telegram/service.ts';
+import { intakeReason } from './bi/service.ts';
 import type { TelegramEnvironment } from './telegram/accounts.ts';
 import { Dispatcher } from './runs/dispatcher.ts';
 import type { Candidate } from '../../../packages/knowledge/src/ingest.ts';
@@ -66,7 +67,7 @@ import { DocumentExtraction } from './bi/document-extraction.ts';
 import { parseCardMarkdown } from './bi/card-markdown.ts';
 import { receiveBiDocument } from './http/bi-documents.ts';
 import { servePlugins } from './plugins/http.ts';
-import { PluginRuntime } from './plugins/runtime.ts';
+import { biPlugin, PluginRuntime } from './plugins/runtime.ts';
 import { recoverPythonJobs } from './plugins/python.ts';
 import { monitorMcpTrust, sameStdioCommand } from './runs/mcp-trust.ts';
 import type { CustomStdioMcp } from './runs/custom-mcp.ts';
@@ -216,6 +217,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const workflows = new WorkflowService(store, root, pluginOptions?.dataRoot ?? root, runtime, referencePicker);
   const telegram = (() => {
     try { return startTelegram(root, runtime, telegramEnabled, store, dispatcher, channelEnvironment, delegations, {
+      status: () => {
+        const plugin = plugins.list().find(({ id }) => id === biPlugin);
+        return plugin?.status === 'enabled' ? 'enabled' : plugin ? 'disabled' : 'missing';
+      },
       available: () => Boolean(pluginRuntime?.scheduledAvailable()),
       run: (input, target, review, provenance, signal) => pluginRuntime.runScheduled(input, target, review, provenance, signal),
     }, pluginOptions?.biScheduleClock, workflows); }
@@ -974,8 +979,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const status = telegram.status();
       send(response, 200, { ...status, sources: status.sources.map(source => ({
         ...source,
-        reasonDetail: typeof source.reason === 'string' && source.reason
-          ? webMessage(codeForFallback(source.reason) ?? 'intake-blocked') : undefined,
+        reasonDetail: typeof source.reason === 'string' && source.reason ? intakeReason(source.reason) : undefined,
       })) });
       return;
     }

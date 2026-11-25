@@ -19,7 +19,8 @@ export function dispatchBi(dispatcher: Dispatcher, bi: BiService, store?: Knowle
     async execute(item, start, signal) {
       start();
       try {
-        const staged = await bi.scheduled(String(item.payload.target), pipeline!, signal);
+        const source = typeof item.payload.sourceId === 'number' ? item.payload.sourceId : undefined;
+        const staged = await bi.scheduled(String(item.payload.target), pipeline!, signal, source);
         return { state: 'succeeded', reason: staged ? 'bi-inbox-reviewed' : 'bi-inbox-drained' };
       } catch {
         return signal.aborted ? { state: 'cancelled' } : { state: 'failed', reason: 'bi-inbox-interrupted' };
@@ -113,12 +114,12 @@ export function dispatchBi(dispatcher: Dispatcher, bi: BiService, store?: Knowle
   });
 
   const jobKey = (job: string) => 'bi-job:' + job;
-  const nextAttempt = (base: string, retry: (item: WorkItem) => boolean) => {
+  const nextAttempt = (base: string, retry: (item: WorkItem) => boolean, source: WorkItem['source'] = 'direct') => {
     let sourceKey = base;
-    let prior = dispatcher.items.find('direct', sourceKey);
+    let prior = dispatcher.items.find(source, sourceKey);
     while (prior && retry(prior)) {
       sourceKey = base + ':' + prior.id;
-      prior = dispatcher.items.find('direct', sourceKey);
+      prior = dispatcher.items.find(source, sourceKey);
     }
     return { sourceKey, prior };
   };
@@ -138,6 +139,17 @@ export function dispatchBi(dispatcher: Dispatcher, bi: BiService, store?: Knowle
   };
 
   return {
+    resumeInbox(target: string) {
+      bi.prepareResume(target);
+      for (const sourceId of bi.scheduledIds(target)) {
+        const { sourceKey, prior } = nextAttempt('bi-inbox-resume:' + sourceId,
+          (item) => item.state !== 'queued' && item.state !== 'running', 'schedule');
+        if (prior) continue;
+        // Use schedule priority so new Telegram messages can be admitted between sources.
+        dispatcher.enqueue({ agentId: 'bi', source: 'schedule', sourceKey, effectClass: 'write',
+          payload: { kind: 'bi-inbox', target, sourceId } });
+      }
+    },
     occurrence({ job, schedule, candidate, inbox }: BiOccurrence) {
       const item = dispatcher.enqueue({ agentId: 'bi', source: 'schedule', sourceKey: jobKey(job), effectClass: 'write', scheduleRef: schedule,
         payload: inbox ? { kind: 'bi-inbox', job, target: inbox.target } : { kind: 'bi-job', job, candidate } });

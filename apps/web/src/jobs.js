@@ -10,6 +10,7 @@ const labels = {
   draft: message('jobs.awaiting-approval'), active: message('jobs.enabled'), paused: message('jobs.paused'), rejected: message('jobs.rejected'), removed: message('jobs.removed'),
   queued: message('jobs.queued'), missed: message('jobs.skipped'), expired: message('jobs.missed-retry-window'), ready: message('ui.pending'),
   scheduled: message('biBuilder.inboxPending'), succeeded: message('biBuilder.inboxProcessed'),
+  pending_plugin: message('jobs.waiting-for-bi-plugin'),
   awaiting_review: message('jobs.pending-review'), blocked: message('jobs.more-information-needed'),
   approved: message('jobs.approved'), published: message('jobs.published'), discarded: message('jobs.discarded'),
 };
@@ -205,7 +206,8 @@ export function bindJobs(openPreview) {
     }));
     const filter = node('select');
     setAttribute(filter, 'aria-label', message('jobs.filter-by-intake-status'));
-    filter.append(optionText(message('ui.all'), ''), ...['ready', 'blocked', 'awaiting_review'].map((value) => optionText(labels[value], value)));
+    filter.append(optionText(message('ui.all'), ''), ...['ready', 'blocked', 'scheduled', 'pending_plugin', 'rejected', 'awaiting_review']
+      .map((value) => optionText(labels[value], value)));
     filter.value = filterValue;
     const sources = node('div');
     const showSources = () => {
@@ -234,7 +236,7 @@ export function bindJobs(openPreview) {
       download.href = '/api/jobs/source/' + source.id;
       body.append(download);
     }
-    if (source.state === 'blocked') {
+    if (source.state === 'blocked' || source.needsSupplement) {
       const text = field(body, message('jobs.additional-information'), '', true);
       control(body, message('jobs.submit-for-review'), () => update({ action: 'supplement', id, text: text.value }));
     }
@@ -328,7 +330,15 @@ export function bindJobs(openPreview) {
       }
       list.append(item);
     }
-    panel.replaceChildren(toolbar, list.childElementCount ? list : node('p', message('jobs.no-schedules-or-jobs-yet')));
+    panel.replaceChildren(toolbar);
+    if (status.pausedBiInbox) {
+      const { plugin, count } = status.pausedBiInbox;
+      const notice = node('p', plugin === 'disabled' ? message('jobs.bi-inbox-disabled', { count }) : message('jobs.bi-inbox-missing', { count }));
+      notice.setAttribute('role', 'status');
+      notice.id = 'jobs-bi-inbox-notice';
+      panel.append(notice);
+    }
+    panel.append(list.childElementCount ? list : node('p', message('jobs.no-schedules-or-jobs-yet')));
   }
 
   open.addEventListener('click', () => {
