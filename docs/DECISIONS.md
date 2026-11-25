@@ -604,3 +604,10 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 - AEP 的會員入口與 Bridge 健康檢查只回傳服務狀態。OEP 依測試部署的預設值，以 HTTPS 會員入口 8776 和同步 8775 從主機名稱或 IP 產生網址。「進階」可分別覆寫兩個網址，並顯示既有設定。既有網址使用同一主機時，OEP 自動顯示該主機。 [AEP 會員入口路由](https://github.com/dragon0816/agentic-engineering-platform/blob/861d0c0ca0813073f3944d4aff88818980beff2a/src/control_plane/member_http.py) · [AEP Bridge 路由](https://github.com/dragon0816/agentic-engineering-platform/blob/861d0c0ca0813073f3944d4aff88818980beff2a/src/control_plane/http.py)
 - 「檢查連線」可檢查表單內的網址，儲存設定須由使用者主動按「儲存網址」，或核對憑證後按「儲存網址並信任此憑證」。錯誤顯示在對應欄位旁，保留編輯中的值。
 - 連線結果分別列出會員入口與同步的健康狀態及可取得的 SHA-256 憑證指紋。同一指紋只需核對一次。儲存指紋前，每個端點都須通過相同的指紋、有效期、伺服器用途與 SAN 驗證。
+
+## 2026-11-25 遠端 MCP 設定、憑證與工具逾時
+
+- 能力 → MCP 以右側編輯面板提供表單與 JSON。匯入接受 OpenCode `mcp`、通用 `mcpServers` 與 VS Code `servers` 的單一伺服器設定，並保留含空格與括號的顯示名稱。工具識別仍使用 OEP 的伺服器 ID。遠端傳輸採 HTTPS Streamable HTTP，允許其 SSE 回應。舊版獨立 SSE 端點會提示改用 Streamable HTTP。
+- `requestOptions.timeout` 優先於同層 `timeout`。JSON 以毫秒表示，表單以秒表示。遠端工具執行上限為 600 秒，本機維持 120 秒。Broker 探測每次握手及工具清單請求最多等 8 秒。OpenCode 為遠端工具保留 5 秒轉送餘裕。授權給助理的遠端工具逾時超過 80 秒時，直接回合增加單次最長工具的預算，並同步延長 Telegram 直接聊天的排程期限。交辦仍依交辦時限。
+- 一般標頭隨設定儲存，可與 OAuth 共用。OAuth 自行提供驗證，機密標頭與 OAuth 互斥。已知的驗證標頭和看起來像憑證的值移入機密欄位。新寫入的機密標頭及本機環境值使用 Windows 認證管理員，舊版 Windows 使用者範圍環境值仍可讀取。OAuth 的既有登入及憑證流程沿用。
+- 匯入預覽會清掉貼入的機密值並提示補填。JSON 編輯與複製以占位文字表示機密，保留原占位文字會繼續使用已儲存的值。可在 JSON 輸入替換值，儲存後再開啟時還原為占位文字。OEP 專用設定放在 `oep` 區塊，不支援欄位顯示所在行與略過提示。

@@ -10,6 +10,9 @@ import { customMcpName, validateCustomRemoteMcp, validateCustomStdioMcp } from '
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { completion, toolCall } from './synthetic-completion.ts';
 import type { WireRequest } from './synthetic-completion.ts';
+import { getCACertificates, setDefaultCACertificates } from 'node:tls';
+import { remoteMcpFixture } from '../fixtures/mcp/remote.ts';
+import { sendRemoteMcp } from '../../scripts/windows/custom-mcp-remote.mjs';
 
 const root = dataDirectory();
 const audit = join(root, 'launch');
@@ -24,8 +27,8 @@ const local = [true, false].map((enabled, index) => validateCustomStdioMcp(Strin
 }, ['default', 'secondary']));
 const remote = [false, true].map((localService, index) => validateCustomRemoteMcp(String(index + 2).repeat(32), {
   name: 'Synthetic remote catalog', transport: 'remote', enabled: true, localService,
-  url: localService ? 'https://127.0.0.1/mcp' : 'https://example.invalid/mcp', headers: [],
-  timeouts: { startup: 5000, catalog: 5000, execution: 5000 },
+  url: localService ? 'https://127.0.0.1/mcp' : 'https://example.invalid/mcp', headers: ['Authorization'],
+  plainHeaders: { 'Use-Case-Name': 'usecase' }, timeouts: { startup: 5000, catalog: 5000, execution: 360000 },
   dataScope: 'Synthetic', deniedTools: ['synthetic_restricted'], appliesToProjects: ['default'],
 }, ['default', 'secondary']));
 const definitions = [...local, ...remote];
@@ -36,30 +39,44 @@ const requests: { text: string; tools: string[] }[] = [];
 const used = new Set<string>();
 let resultReturned = false;
 const brokeredName = `${customMcpName(remote[0].id)}_synthetic_catalog`;
+const secret = randomUUID();
+let virtualElapsed = 0;
+let toolDeadline: { ms: number; abort: AbortController } | undefined;
+const fixture = await remoteMcpFixture(root, () => secret, () => {
+  // Advance only the MCP execution clock. Keep the real HTTPS and OpenCode exchanges.
+  virtualElapsed = 180_000;
+  assert.ok(toolDeadline);
+  if (toolDeadline.ms <= virtualElapsed) toolDeadline.abort.abort(new DOMException('Timed out', 'TimeoutError'));
+});
+setDefaultCACertificates([...getCACertificates('default'), fixture.certificate.cert]);
+const originalTimeout = AbortSignal.timeout;
+const originalSetTimeout = globalThis.setTimeout;
+const turnTimers = new Set<number>();
+globalThis.setTimeout = new Proxy(originalSetTimeout, {
+  apply(target, receiver, args) {
+    const ms = args[1];
+    if (typeof ms === 'number' && ms >= 465_000) turnTimers.add(ms);
+    return Reflect.apply(target, receiver, args);
+  },
+});
+AbortSignal.timeout = (ms) => {
+  if (ms !== 120_000 && ms !== 360_000) return originalTimeout(ms);
+  toolDeadline = { ms, abort: new AbortController() };
+  return toolDeadline.abort.signal;
+};
 const runtime = await startRuntime(audit, {
   url: 'http://example.invalid/v1', key: randomUUID(), alias: 'synthetic-mcp', isolatedJob: true,
-  remoteMcpTransport: async (definition, message, _session, _headers, signal) => {
+  mcpCredentials: { readCredentials: (names) => Object.fromEntries(names.map(name => [name, `Bearer ${secret}`])),
+    writeCredential() { assert.fail('Unexpected credential write'); } },
+  remoteMcpTransport: async (definition, message, session, headers, signal) => {
     signal.throwIfAborted();
     used.add(definition.id);
     assert.equal(definition.id, remote[0].id);
-    switch (message.method) {
-      case 'initialize': return { result: { protocolVersion: '2025-06-18' } };
-      case 'notifications/initialized': return;
-      case 'tools/list': return { result: { tools: [
-        { name: 'synthetic_catalog', inputSchema: { type: 'object', properties: { value: { type: 'number' } },
-          required: ['value'], additionalProperties: false } },
-        { name: 'synthetic_restricted', inputSchema: { type: 'object' } },
-        { name: '../unsafe', inputSchema: { type: 'object' } },
-        { name: 'invalid_schema', inputSchema: { type: 'object', properties: { value: { type: 'unknown' } } } },
-      ] } };
-      case 'tools/call':
-        assert.deepEqual(message.params, { name: 'synthetic_catalog', arguments: { value: 9 } });
-        return { result: { content: [{ type: 'text', text: 'Synthetic broker reply' }] } };
-      default: assert.fail('Unexpected remote MCP method');
-    }
+    return sendRemoteMcp({ ...definition, url: fixture.origin + '/mcp', localService: true }, message, session, headers, signal);
   },
   fetch: async (_url, init) => {
     const { model, messages, tools } = JSON.parse(String(init?.body)) as WireRequest;
+    assert.equal(JSON.stringify({ messages, tools }).includes(secret), false);
     requests.push({ text: JSON.stringify(messages), tools: tools?.map((tool) => tool.function?.name ?? '') ?? [] });
     const result = messages.find(({ role }) => role === 'tool');
     if (result) {
@@ -71,8 +88,14 @@ const runtime = await startRuntime(audit, {
     }
     return completion(model, [{ role: 'assistant', content: 'Synthetic reply' }], 'stop');
   },
-}, profile, definitions);
+}, profile, definitions).catch(async (error: unknown) => {
+  AbortSignal.timeout = originalTimeout;
+  globalThis.setTimeout = originalSetTimeout;
+  await fixture.close();
+  throw error;
+});
 try {
+  assert.equal(runtime.remoteMcp?.timeout, 365_000);
   const adapter = await startAdapter(root, runtime, () => undefined);
   try {
     const launch = new URL(adapter.pairURL());
@@ -119,11 +142,22 @@ try {
     }
     assert.deepEqual([...used], [remote[0].id]);
     assert.equal(resultReturned, true);
+    assert.equal(virtualElapsed, 180_000);
+    assert.equal(toolDeadline?.ms, 360_000);
+    assert.ok([...turnTimers].some((ms) => ms <= 470_000), 'Turn timer allows for the remote tool');
+    assert.ok(turnTimers.has(471_000), 'Session reconciliation waits for the extended turn');
+    assert.deepEqual(fixture.received, ['initialize', 'notifications/initialized', 'tools/list', 'tools/call']);
     const snapshot = await fetch(origin + '/api/settings/mcp/custom', { headers: { cookie } }).then((response) => response.json());
     for (const paused of [...local, remote[1]]) assert.equal(snapshot.servers.find(({ id }: { id: string }) => id === paused.id).status, 'paused');
     assert.equal(snapshot.servers.find(({ id }: { id: string }) => id === remote[0].id).status, 'connected');
   } finally { await adapter.close(); }
 } finally {
-  const cleanup = await runtime.stop();
-  assert.equal(cleanup.orphans, 0);
+  try {
+    const cleanup = await runtime.stop();
+    assert.equal(cleanup.orphans, 0);
+  } finally {
+    AbortSignal.timeout = originalTimeout;
+    globalThis.setTimeout = originalSetTimeout;
+    await fixture.close();
+  }
 }

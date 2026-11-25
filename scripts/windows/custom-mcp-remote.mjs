@@ -4,7 +4,7 @@ import { pinCustomRemoteMcp } from '../../apps/adapter/src/runs/custom-mcp.ts';
 export const statelessMcpVersion = '2026-07-28';
 
 export async function sendRemoteMcp(server, message, session, headers, signal) {
-  const address = await pinCustomRemoteMcp(server, signal).catch(() => { throw new Error('url'); });
+  const address = await pinCustomRemoteMcp(server, signal).catch(() => { throw new Error(signal.aborted ? 'timeout' : 'url'); });
   const stateless = session.version === statelessMcpVersion;
   const payload = JSON.stringify(stateless ? { ...message, params: { ...message.params, _meta: {
     'io.modelcontextprotocol/protocolVersion': statelessMcpVersion,
@@ -18,7 +18,7 @@ export async function sendRemoteMcp(server, message, session, headers, signal) {
         ? callback(null, [{ address, family: 4 }])
         : callback(null, address, 4),
       headers: {
-        ...headers, Accept: 'application/json, text/event-stream', 'Content-Type': 'application/json',
+        ...server.plainHeaders, ...headers, Accept: 'application/json, text/event-stream', 'Content-Type': 'application/json',
         'Content-Length': Buffer.byteLength(payload),
         ...(!stateless && session.id && { 'Mcp-Session-Id': session.id }),
         ...(session.version && { 'MCP-Protocol-Version': session.version }),
@@ -26,7 +26,7 @@ export async function sendRemoteMcp(server, message, session, headers, signal) {
           ...(message.method === 'tools/call' && { 'Mcp-Name': message.params.name }) }),
       },
     }, (response) => {
-      response.on('error', () => reject(new Error('exited')));
+      response.on('error', () => reject(new Error(signal.aborted ? 'timeout' : 'exited')));
       const code = response.statusCode;
       if (code >= 300 && code < 400 || code === 401 || code === 403 || code >= 400) {
         response.destroy();

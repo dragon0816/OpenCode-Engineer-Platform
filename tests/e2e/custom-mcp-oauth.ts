@@ -58,6 +58,7 @@ async function complete() {
 }
 
 const source = { name: 'Synthetic OAuth', transport: 'remote', enabled: true, headers: [], localService: true,
+  plainHeaders: { 'Use-Case-Name': 'usecase' },
   timeouts: { startup: 5000, catalog: 5000, execution: 5000 }, appliesToProjects: ['default'], dataScope: '' };
 const staticMcp = validateCustomRemoteMcp('a'.repeat(32), { ...source, url: fixture.origin + '/mcp',
   oauth: { client: 'static', scopes: ['messages.read'] }, deniedTools: ['write_message'] }, ['default']);
@@ -228,7 +229,7 @@ try {
       assert.equal(await browser.evaluate('window.oauthUiError ?? null'), null);
       assert.equal(await browser.evaluate('document.activeElement.name'), 'snippet');
       await browser.command('Input.insertText', { text: JSON.stringify({ mcp: { 'Synthetic Inbox': {
-        type: 'remote', url: fixture.origin + '/mcp', oauth: { client_id: '{env:LOCAL_CLIENT_ID}',
+        type: 'remote', url: fixture.origin + '/mcp', headers: { 'Use-Case-Name': 'usecase' }, oauth: { client_id: '{env:LOCAL_CLIENT_ID}',
           client_secret: '{env:LOCAL_CLIENT_SECRET}', scopes: ['messages.read'] },
       } } }) });
       await press('Tab', 9);

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { sendRemoteMcp, statelessMcpVersion } from '../../../../scripts/windows/custom-mcp-remote.mjs';
 import { assistantMcpPaused, customMcpName, customMcpTool, oauthBinding, oauthMcpTool, validateCustomRemoteMcp } from '../runs/custom-mcp.ts';
 import type { CustomMcp, CustomRemoteMcp, CustomStdioMcp } from '../runs/custom-mcp.ts';
-import { readCustomMcpCredentials } from '../runs/custom-mcp-credentials.ts';
+import { readCustomMcpCredentials, type CredentialEnvironment } from '../runs/custom-mcp-credentials.ts';
 import { projects } from '../runs/web-store.ts';
 import type { ProjectID } from '../runs/web-store.ts';
 import { containsTransport, objectRecord, stripTransport, transportField } from './tool-transport.ts';
@@ -15,6 +15,7 @@ import type { startCustomMcpBridge } from '../../../launcher/src/custom-mcp-brid
 
 export type RemoteMcpTransport = typeof sendRemoteMcp;
 type RemoteStatus = 'connected' | 'failed' | 'needs_auth';
+const openCodeTimeoutFloor = 80_000;
 type Tool = { name: string; description: string; inputSchema: Record<string, unknown>; validate: ToolValidator };
 type Connected = {
   definition: CustomMcp; tools: (Tool & { upstreamName: string })[];
@@ -65,7 +66,7 @@ async function initializeCatalog(send: Send, secrets: Set<string>) {
 function remoteSender(definition: CustomRemoteMcp, headers: Record<string, string>, transport: RemoteMcpTransport, oauth?: McpOAuth) {
   const session: { id?: string; version?: string } = {};
   const send: Send = async (method, phase, id, params, stop, secrets = new Set()) => {
-    const timeout = AbortSignal.timeout(Math.min(definition.timeouts[phase], phase === 'execution' ? 120_000 : 8_000));
+    const timeout = AbortSignal.timeout(phase === 'execution' ? definition.timeouts.execution : Math.min(definition.timeouts[phase], 8_000));
     const signal = stop ? AbortSignal.any([stop, timeout]) : timeout;
     signal.throwIfAborted();
     const message = { jsonrpc: '2.0' as const, id, method, params };
@@ -97,22 +98,54 @@ function remoteSender(definition: CustomRemoteMcp, headers: Record<string, strin
   } };
 }
 
-export async function probeOAuthMcp(definition: CustomRemoteMcp, oauth: McpOAuth, gatewayRedact: (value: string) => string) {
+function remoteCredentials(definition: CustomRemoteMcp, read: CredentialEnvironment['readCredentials']) {
+  const stored = read(definition.environment.map(({ reference }) => reference));
+  const headers: Record<string, string> = {};
   const secrets = new Set<string>();
-  const catalog = await remoteSender(definition, {}, sendRemoteMcp, oauth).catalog(secrets);
+  for (const { name, reference } of definition.environment) {
+    const value = stored[reference] || process.env[reference];
+    if (!value) throw new WebMessageError('mcp-probe-auth');
+    headers[name] = value;
+    secrets.add(value);
+    const payload = /^(?:Bearer|Basic)\s+(\S+)$/i.exec(value)?.[1];
+    if (payload) secrets.add(payload);
+  }
+  return { headers, secrets };
+}
+
+export async function probeRemoteMcp(definition: CustomRemoteMcp, gatewayRedact: (value: string) => string,
+  read: CredentialEnvironment['readCredentials'] = readCustomMcpCredentials, oauth?: McpOAuth) {
+  const { headers, secrets } = remoteCredentials(definition, read);
+  const catalog = await remoteSender(definition, headers, sendRemoteMcp, oauth).catalog(secrets);
   const hidden = [...secrets];
   return catalog.flatMap((tool) => {
     const entry = objectRecord(tool);
     if (typeof entry?.name !== 'string' || redact(entry.name, hidden, gatewayRedact) !== entry.name) return [];
-    return [{ name: entry.name.slice(0, 200), description: typeof entry.description === 'string'
-      ? String(redact(entry.description, hidden, gatewayRedact)).slice(0, 500) : '' }];
+    return [{ name: entry.name.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 120), description: typeof entry.description === 'string'
+      ? String(redact(entry.description, hidden, gatewayRedact)).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 300) : '' }];
   });
+}
+
+export function probeOAuthMcp(definition: CustomRemoteMcp, oauth: McpOAuth, gatewayRedact: (value: string) => string) {
+  return probeRemoteMcp(definition, gatewayRedact, undefined, oauth);
+}
+
+export function remoteMcpProbeError(error: unknown) {
+  if (error instanceof WebMessageError) return error.detail.code;
+  if (error instanceof Error) {
+    if (error.name === 'TimeoutError' || error.message === 'timeout') return 'mcp-probe-timeout';
+    if (error.message === 'tls') return 'mcp-probe-tls';
+    if (error.message === 'url') return 'mcp-probe-url';
+    if (error.message === 'auth') return 'mcp-probe-auth';
+  }
+  return 'mcp-probe-exited';
 }
 
 type LocalMcp = { trusted: (definition: CustomStdioMcp) => boolean; open: typeof startCustomMcpBridge };
 
 export async function discoverRemoteMcp(definitions: readonly CustomMcp[], gatewayRedact: (value: string) => string,
-  transport: RemoteMcpTransport = sendRemoteMcp, oauth?: McpOAuth, local?: LocalMcp) {
+  transport: RemoteMcpTransport = sendRemoteMcp, oauth?: McpOAuth, local?: LocalMcp,
+  readCredentials: CredentialEnvironment['readCredentials'] = readCustomMcpCredentials) {
   const validator = new Ajv({ strict: true, ownProperties: true, addUsedSchema: false });
   const status = new Map<string, RemoteStatus>();
   const servers: Connected[] = [];
@@ -139,15 +172,8 @@ export async function discoverRemoteMcp(definitions: readonly CustomMcp[], gatew
         if (!Array.isArray(list)) throw new Error('Local catalog unavailable');
         catalog = list.slice(0, 50);
       } else {
-        const missing = definition.environment.filter(({ reference }) => !process.env[reference]).map(({ reference }) => reference);
-        const user = readCustomMcpCredentials(missing);
-        const headers = Object.fromEntries(definition.environment.map(({ name, reference }) =>
-          [name, process.env[reference] || user[reference]]));
-        if (Object.values(headers).some((value) => !value)) {
-          status.set(server.id, 'needs_auth');
-          return;
-        }
-        for (const value of Object.values(headers)) secrets.add(value);
+        const { headers, secrets: storedSecrets } = remoteCredentials(definition, readCredentials);
+        for (const value of storedSecrets) secrets.add(value);
         const remote = remoteSender(definition, headers, transport, oauth);
         send = remote.send;
         catalog = await remote.catalog(secrets);
@@ -206,8 +232,8 @@ export async function discoverRemoteMcp(definitions: readonly CustomMcp[], gatew
       servers.push(connected);
     } catch (error) {
       await bridge?.close().catch(() => {});
-      status.set(server.id, remoteOAuth && error instanceof WebMessageError && error.detail.code === 'mcp-oauth-login-required'
-        ? 'needs_auth' : 'failed');
+      const failure = remoteMcpProbeError(error);
+      status.set(server.id, failure === 'mcp-oauth-login-required' || failure === 'mcp-probe-auth' ? 'needs_auth' : 'failed');
     }
   }));
   for (const server of servers.sort((a, b) => a.definition.id.localeCompare(b.definition.id))) {
@@ -219,7 +245,15 @@ export async function discoverRemoteMcp(definitions: readonly CustomMcp[], gatew
 
   return {
     status, tools,
-    timeout: Math.max(80_000, ...servers.map(({ definition }) => definition.timeouts.execution)),
+    timeout: Math.max(openCodeTimeoutFloor, ...servers.map(({ definition }) => definition.timeouts.execution +
+      (definition.transport === 'remote' ? 5_000 : 0))),
+    longExecutionBudget(names: readonly string[]) {
+      return Math.max(0, ...names.map((name) => {
+        const definition = invocations.get(name)?.server.definition;
+        return definition?.transport === 'remote' && definition.timeouts.execution > openCodeTimeoutFloor
+          ? definition.timeouts.execution + 5_000 : 0;
+      }));
+    },
     names(grants: readonly CustomMcp[], project: ProjectID) {
       return servers.flatMap(({ definition, tools: discovered, bridge }) => {
         const grant = grants.find(({ id }) => id === definition.id);
@@ -229,6 +263,7 @@ export async function discoverRemoteMcp(definitions: readonly CustomMcp[], gatew
           if (grant.transport !== 'stdio' || !grant.trust || !definition.trust || !sameMcpFingerprint(grant.trust, definition.trust) ||
               !sameStdioCommand(grant, definition) || !bridge?.current()) return [];
         } else if (grant.transport !== 'remote' || grant.url !== definition.url || oauthBinding(grant) !== oauthBinding(definition) ||
+          JSON.stringify(grant.plainHeaders) !== JSON.stringify(definition.plainHeaders) ||
           JSON.stringify(grant.environment) !== JSON.stringify(definition.environment)) return [];
         return discovered.filter(({ upstreamName }) => !definition.deniedTools.includes(upstreamName) && !grant.deniedTools.includes(upstreamName))
           .map(({ name }) => name);

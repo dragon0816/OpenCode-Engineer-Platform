@@ -36,6 +36,8 @@ export async function assertNoForbiddenShellText(page: Page, selector = 'body', 
     const closed = document.querySelectorAll('details:not([open])');
     if (!root || !visible(root)) return null;
     const insideAdvanced = element => {
+      // The MCP editor discloses configuration and connection diagnostics by name.
+      if (element.closest('#mcp-json-tab, #mcp-json-panel, #mcp-form-diagnostic, #mcp-remote-fields .settings-help, .mcp-result > p')) return true;
       for (let detail = element.closest('details'); detail; detail = detail.parentElement.closest('details')) {
         const summary = detail.querySelector(':scope > summary');
         if (summary?.textContent.trim().startsWith(document.documentElement.lang === 'en' ? 'Advanced' : '進階') &&

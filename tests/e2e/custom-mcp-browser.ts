@@ -15,15 +15,20 @@ import { mappingChecks } from './gui-mapping.ts';
 import { assertNativeDialogTextInThemes, assertUiTextInThemes } from './forbidden-shell-text.ts';
 import { completion } from './synthetic-completion.ts';
 import type { WireRequest } from './synthetic-completion.ts';
+import { getCACertificates, setDefaultCACertificates } from 'node:tls';
+import { remoteMcpFixture } from '../fixtures/mcp/remote.ts';
+import { inLocales } from './gui-locales.ts';
+import { credentialPlaceholder, missingCredential } from '../../apps/web/src/mcp-config.js';
 
 const root = dataDirectory();
 const marker = process.argv.includes('--leaks') ? 'synthetic-mcp-' + randomUUID() : '';
+const secretMarkers = marker ? [marker] : [];
 const pidFile = join(root, 'mcp-fixture-pid');
 const credentials = new Map<string, string>();
 const powershell = (script: string) => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script],
   { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
 const noMarker = (value: string | Buffer) => {
-  if (marker && value.includes(marker)) assert.fail('Synthetic credential reached an unexpected output');
+  if (secretMarkers.some((secret) => value.includes(secret))) assert.fail('Synthetic credential reached an unexpected output');
 };
 function scan(folder: string) {
   for (const entry of readdirSync(folder, { withFileTypes: true })) {
@@ -137,6 +142,132 @@ async function screenshots(state: string) {
   await page.command('Emulation.clearDeviceMetricsOverride');
   await evaluate("document.documentElement.dataset.theme = 'light'");
 }
+async function verifyRemoteImport() {
+  const first = randomUUID();
+  const second = randomUUID();
+  secretMarkers.push(first, second);
+  let accepted: string = first;
+  const fixture = await remoteMcpFixture(root, () => accepted);
+  const name = 'example-mcp (usecase)';
+  const endpoint = '/api/settings/mcp/custom';
+  const testPath = '/api/settings/mcp/test';
+  const importText = JSON.stringify({ mcpServers: { [name]: {
+    type: 'http', url: fixture.origin + '/mcp', unknownVendorSetting: true,
+    requestOptions: { timeout: 360000 }, headers: { 'Use-Case-Name': 'usecase', Authorization: `Bearer ${first}` },
+  } } }, null, 2);
+  const snippet = "document.querySelector('#mcp-form [name=snippet]')";
+  const put = (text: string) => evaluate(`${snippet}.value = ${JSON.stringify(text)}`);
+  const read = () => evaluate<string>(`${snippet}.value`);
+  const save = async () => {
+    await click('#mcp-form [type=submit]');
+    await page.ready("!document.querySelector('#mcp-editor').open");
+  };
+  try {
+    await evaluate('window.confirm = () => true');
+    await click('#mcp-servers .settings-actions button:last-child');
+    await page.ready("document.querySelector('#mcp-servers').textContent.includes('尚未新增')");
+    await click('#mcp-import');
+    await put('{\n  "bad": ]\n}');
+    await click('#mcp-import-apply');
+    await page.ready("document.querySelector('#mcp-json-diagnostics').textContent.includes('第 2 行')");
+    await click('#mcp-json-diagnostics button');
+    assert.equal(await evaluate(`${snippet}.selectionStart`), 2);
+    await click('#mcp-cancel');
+    await click('#mcp-add');
+    await click('#mcp-json-tab');
+    await evaluate(`(() => {
+      const input = ${snippet};
+      const clipboardData = new DataTransfer();
+      clipboardData.setData('text/plain', ${JSON.stringify(importText)});
+      input.select();
+      input.dispatchEvent(new ClipboardEvent('paste', { clipboardData }));
+    })()`);
+    await put(importText);
+    await evaluate("Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (value) => { window.copiedMcp = value; } } })");
+    await click('#mcp-json-copy');
+    await page.ready("typeof window.copiedMcp === 'string'");
+    assert.match(await evaluate<string>("document.querySelector('#mcp-json-diagnostics').textContent"), /OEP 不支援/);
+    noMarker(await evaluate<string>('window.copiedMcp'));
+    await click('#mcp-import-apply');
+    await page.ready("document.querySelector('#mcp-form-panel').checkVisibility() && document.querySelector('#mcp-plain-rows [data-mcp-value]')");
+    assert.deepEqual(await evaluate(`(() => {
+      const form = document.querySelector('#mcp-form').elements;
+      const plain = document.querySelector('#mcp-plain-rows');
+      const secret = document.querySelector('#mcp-credential-rows [data-mcp-value]');
+      return [form.name.value, form.url.value, form.execution.valueAsNumber, form.authentication.value,
+        plain.querySelector('[data-mcp-name]').value, plain.querySelector('[data-mcp-value]').value, secret.type, secret.value, secret.required];
+    })()`), [name, fixture.origin + '/mcp', 360, 'headers', 'Use-Case-Name', 'usecase', 'password', '', true]);
+    assert.match(await evaluate<string>("document.querySelector('#mcp-form-status').textContent"), /請.*Token/);
+    noMarker(await read());
+    if (process.argv.includes('--remote-screenshots')) {
+      await page.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1120, deviceScaleFactor: 1, mobile: false });
+    }
+    await inLocales(page, async (locale) => {
+      for (const mode of ['form', 'json'] as const) {
+        await click(`#mcp-${mode}-tab`);
+        await evaluate("document.querySelector('#mcp-editor').scrollTop = 0; new Promise(resolve => requestAnimationFrame(resolve))");
+        assert.equal(await evaluate(`document.querySelector('#mcp-${mode}-panel').checkVisibility()`), true);
+        if (process.argv.includes('--remote-screenshots')) {
+          const { data } = await page.command<{ data: string }>('Page.captureScreenshot', { format: 'png' });
+          writeFileSync(join('docs/validation/gui', `mcp-remote-${mode}-${locale}.png`), Buffer.from(data, 'base64'));
+        }
+      }
+    });
+    if (process.argv.includes('--remote-screenshots')) await page.command('Emulation.clearDeviceMetricsOverride');
+    const config = JSON.parse(await read());
+    const entry = config.mcpServers[name];
+    assert.equal(entry.headers.Authorization, missingCredential);
+    entry.headers.Authorization = `Bearer ${first}`;
+    entry.oep = { localService: true };
+    await put(JSON.stringify(config));
+    await click('#mcp-json-format');
+    noMarker(await read());
+    await click('#mcp-form-tab');
+    assert.equal(await evaluate("Boolean(document.querySelector('#mcp-credential-rows [type=password]').value)"), true);
+    await click('#mcp-json-tab');
+    await save();
+    const snapshot = await api(endpoint);
+    noMarker(snapshot);
+    const server = JSON.parse(snapshot).servers.find((value: { name: string }) => value.name === name);
+    assert.deepEqual(server.plainHeaders, { 'Use-Case-Name': 'usecase' });
+    assert.equal(server.timeouts.execution, 360000);
+    setDefaultCACertificates([...getCACertificates('default'), fixture.certificate.cert]);
+    const result = await api(testPath, { id: server.id });
+    noMarker(result);
+    assert.equal(JSON.parse(result).ok, true);
+    assert.match(result, /已隱藏/);
+    await click('#mcp-servers .settings-actions button:nth-child(3)');
+    await page.ready("document.querySelector('.mcp-result').textContent.includes('連線成功，找到 4 個工具')");
+    for (const rotate of [false, true]) {
+      await click('#mcp-servers .settings-actions button:first-child');
+      await click('#mcp-json-tab');
+      const text = await read();
+      noMarker(text);
+      const updated = JSON.parse(text);
+      const header = updated.mcpServers[name].headers;
+      assert.equal(header.Authorization, credentialPlaceholder);
+      if (rotate) {
+        header.Authorization = `Bearer ${second}`;
+        accepted = second;
+      }
+      await put(JSON.stringify(updated, null, 4));
+      await save();
+      const status = await api(testPath, { id: server.id });
+      noMarker(status);
+      assert.equal(JSON.parse(status).ok, true);
+    }
+    noMarker(await evaluate<string>('document.documentElement.outerHTML'));
+    accepted = '';
+    assert.equal(JSON.parse(await api(testPath, { id: server.id })).reasonDetail.code, 'mcp-probe-auth');
+    accepted = second;
+    const updated = await api(endpoint, { ...server, action: 'update', headers: ['Authorization'],
+      url: fixture.origin + '/timeout', timeouts: { ...server.timeouts, startup: 100 } });
+    noMarker(updated);
+    assert.equal(JSON.parse(await api(testPath, { id: server.id })).reasonDetail.code, 'mcp-probe-timeout');
+    assert.ok(fixture.received.includes('tools/list'));
+  } finally { await fixture.close(); }
+}
+
 try {
   await openRuntime();
   const mapping = mappingChecks(page, 'servers');
@@ -151,8 +282,9 @@ try {
     const form = document.querySelector('#mcp-form');
     const visible = selector => form.querySelector(selector)?.checkVisibility();
     return ['[name=name]', '[name=transport]', '[name=executable]', '[name=args]', '[name=cwd]',
-      '#mcp-add-credential', '#mcp-projects [name=project][value=default]', '#mcp-projects [name=project][value=secondary]',
-      '[name=dataScope]', '[name=enabled]', '[type=submit]', '#mcp-cancel', 'details summary'].every(visible)
+      '#mcp-add-credential', '[type=submit]', '#mcp-cancel', 'details summary'].every(visible)
+      && ['#mcp-projects [value=default]', '#mcp-projects [value=secondary]', '[name=dataScope]', '[name=enabled]']
+        .every(selector => form.querySelector('details ' + selector) && !visible(selector))
       && ['startup', 'catalog', 'execution'].every(name => form.querySelector('details [name=' + name + '][type=number]'))
       && Boolean(form.querySelector('#mcp-form-status[role=status]'));
   })()`), true);
@@ -174,6 +306,9 @@ try {
   await page.command('Input.insertText', { text: root });
   await press('Tab', 9);
   assert.equal(await evaluate('document.activeElement.id'), 'mcp-add-credential');
+  await press('Tab', 9);
+  assert.equal(await evaluate('document.activeElement.tagName'), 'SUMMARY');
+  await press(' ', 32);
   await press('Tab', 9);
   assert.equal(await evaluate('document.activeElement.value'), 'default');
   await press(' ', 32);
@@ -201,10 +336,10 @@ try {
   await click('#mcp-form button[type=submit]');
   await page.ready("document.querySelector('#mcp-form-status').textContent.includes('完整路徑')");
   await evaluate("document.querySelector('[name=executable]').value = window.syntheticExecutable");
-  await press('Tab', 9);
-  assert.equal(await evaluate('document.activeElement.tagName'), 'SUMMARY');
-  await press('Tab', 9);
-  assert.equal(await evaluate('document.activeElement.name'), 'enabled');
+  for (const field of ['startup', 'catalog', 'execution', 'enabled']) {
+    await press('Tab', 9);
+    assert.equal(await evaluate('document.activeElement.name'), field);
+  }
   await press('Tab', 9);
   assert.equal(await evaluate('document.activeElement.type'), 'submit');
   await press(' ', 32);
@@ -282,7 +417,14 @@ try {
   }
   await screenshots('list');
   await click('#mcp-servers .settings-actions button:first-child');
-  await evaluate("document.querySelector('#mcp-form [name=name]').value = '合成工具目錄（已更新）'");
+  if (marker) {
+    await click('#mcp-json-tab');
+    const config = await evaluate<string>("document.querySelector('[name=snippet]').value");
+    noMarker(config);
+    const parsed = JSON.parse(config).mcpServers['合成工具目錄'];
+    assert.equal(parsed.env.SYNTHETIC_MCP, credentialPlaceholder);
+    await evaluate(`document.querySelector('[name=snippet]').value = ${JSON.stringify(JSON.stringify({ mcpServers: { '合成工具目錄（已更新）': parsed } }))}`);
+  } else await evaluate("document.querySelector('#mcp-form [name=name]').value = '合成工具目錄（已更新）'");
   await click('#mcp-form button[type=submit]');
   await page.ready("document.querySelector('#mcp-servers h4')?.textContent.includes('已更新')");
   await click('#mcp-servers .settings-actions button:nth-child(2)');
@@ -316,7 +458,7 @@ try {
         form.elements.transport.dispatchEvent(new Event('change'));
         form.elements.url.value = 'http://127.0.0.1:${port}/mcp';`);
       assert.equal(await evaluate(`document.querySelector('#mcp-remote-fields [name=url]').checkVisibility() &&
-        document.querySelector('#mcp-remote-fields [name=localService]').checkVisibility() &&
+        document.querySelector('#mcp-advanced [name=localService]') !== null &&
         !document.querySelector('#mcp-stdio-fields [name=executable]').checkVisibility()`), true);
       await mapping.check('settings-mcp-connection', '#mcp-editor', {
         selectors: ['[name=name]', '[name=transport]', '[name=executable]', '[name=args]', '[name=cwd]', '[name=url]', '[name=localService]'],
@@ -337,6 +479,7 @@ try {
         "!document.querySelector('.mcp-result').textContent.includes('正在測試')", 22000);
       assert.match(await evaluate<string>("document.querySelector('.mcp-result').textContent"), /TLS/);
     } finally { await new Promise<void>((resolve) => stub.close(() => resolve())); }
+    await verifyRemoteImport();
   }
   if (marker) mapping.finish();
   console.log('Chromium MCP add, catalog test, apply, persistence, edit, disable, and remove verified.');

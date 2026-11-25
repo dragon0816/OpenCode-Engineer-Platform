@@ -19,7 +19,7 @@ import { call } from './opencode/client.ts';
 import { knowledgeMcpName, knowledgeToolName } from './opencode/knowledge-mcp.ts';
 import { brokerMcpName } from './opencode/permissions.ts';
 import { McpOAuth } from './opencode/mcp-oauth.ts';
-import { probeOAuthMcp } from './opencode/remote-mcp-broker.ts';
+import { probeOAuthMcp, remoteMcpProbeError } from './opencode/remote-mcp-broker.ts';
 import { parseTurnLimits, turnLimitFields } from './opencode/turn-limits.ts';
 import { budgetFields, DelegationError, delegationPresets, isDelegationPreset, parseDelegationBudgets } from './runs/delegation-ledger.ts';
 import { DelegationService } from './runs/delegation.ts';
@@ -90,6 +90,8 @@ const assets = new Map([
   ['/delegations.js', ['src/delegations.js', 'text/javascript; charset=utf-8']],
   ['/external-helpers.js', ['src/external-helpers.js', 'text/javascript; charset=utf-8']],
   ['/mcp-settings.js', ['src/mcp-settings.js', 'text/javascript; charset=utf-8']],
+  ['/mcp-config.js', ['src/mcp-config.js', 'text/javascript; charset=utf-8']],
+  ['/packages/mcp/header-policy.js', ['../../packages/mcp/header-policy.js', 'text/javascript; charset=utf-8']],
   ['/api.js', ['src/api.js', 'text/javascript; charset=utf-8']],
   ['/gateway-setup.js', ['src/gateway-setup.js', 'text/javascript; charset=utf-8']],
   ['/review.js', ['src/review.js', 'text/javascript; charset=utf-8']],
@@ -784,12 +786,12 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
           send(response, 200, { ok: true, tools });
           return;
         }
-        const results = await testCustomMcp(server, mcpCredentials?.readCredentials);
+        const results = await testCustomMcp(server, mcpCredentials?.readCredentials, runtime.redact);
         send(response, 200, results.ok ? results :
           { ...results, reasonDetail: webMessage(codeForFallback(results.reason) ?? 'mcp-probe-failed') });
       } catch (error) {
         if (server.transport === 'remote' && server.oauth) {
-          const reasonDetail = error instanceof WebMessageError ? error.detail : webMessage('mcp-probe-failed');
+          const reasonDetail = webMessage(remoteMcpProbeError(error));
           send(response, 200, { ok: false, reason: reasonDetail.text, reasonDetail });
           return;
         }

@@ -1006,12 +1006,14 @@ summary { cursor: pointer; }
 .mcp-result p { margin: var(--space-1) 0; }
 #mcp-editor {
   color: inherit; background: var(--surface); border: 1px solid var(--control-border);
-  border-radius: 10px; padding: var(--space-4); width: min(580px, calc(100vw - 24px));
-  max-height: calc(100dvh - 24px);
+  position: fixed; inset: 0 0 0 auto; margin: 0; border-radius: 0;
+  padding: var(--space-4); width: min(560px, 100%); max-width: 100%;
+  height: 100dvh; max-height: 100dvh;
 }
 #mcp-editor::backdrop { background: var(--backdrop); }
 #mcp-form h3 { margin-block: 0 var(--space-2); }
 #mcp-form fieldset { min-width: 0; border: 1px solid var(--line); border-radius: 6px; margin: var(--space-2) 0; }
+#mcp-form #mcp-form-panel { border: 0; padding: 0; }
 #mcp-form fieldset p { margin: 0 0 var(--space-2); }
 #mcp-form label { display: block; margin-block: var(--space-1); }
 #mcp-form :is(input:not([type="checkbox"]), textarea, select) {
@@ -1027,6 +1029,10 @@ summary { cursor: pointer; }
 }
 .mcp-secret { flex-basis: 100%; }
 .mcp-timeout-details { margin-block: var(--space-2); }
+#mcp-editor-tabs { margin-bottom: var(--space-3); }
+#mcp-json-panel textarea { min-height: 19rem; font-family: Consolas, monospace; line-height: 1.5; overflow-wrap: anywhere; }
+#mcp-json-diagnostics { padding-inline-start: var(--space-4); }
+#mcp-json-diagnostics button { text-align: start; }
 
 .review-list { margin-block-start: var(--space-4); }
 .review-list h3 { font-size: var(--text-sm); color: var(--muted); margin-block: var(--space-2); }
