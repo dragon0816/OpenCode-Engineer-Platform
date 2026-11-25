@@ -41,6 +41,8 @@ const tasks = {
     projectSkills(modelWorkspace, skills, check);
     return modelWorkspace;
   },
+  projectSkills: (workspace: string, skills: Parameters<typeof projectSkills>[1]) => projectSkills(workspace, skills, check),
+  checkDirectory: (directory: string) => { checkDirectory(directory); },
   projectInputs: (...args: WithoutCheck<Parameters<typeof readProjectInputs>>) => readProjectInputs(...args, check),
   projectProposal: (...args: WithoutCheck<Parameters<typeof verifyProjectProposal>>) => verifyProjectProposal(...args, check),
   prepareProjectEdit: (...args: WithoutCheck<Parameters<typeof prepareProjectEdit>>) => prepareProjectEdit(...args, check),

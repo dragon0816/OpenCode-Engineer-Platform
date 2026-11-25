@@ -19,7 +19,7 @@ import type { SearchEngine } from '../opencode/search-engines.ts';
 import { BrowserSearchRateLimit } from '../../../launcher/src/browser-search.ts';
 import { biQuerySkill } from '../opencode/bi-query-skill.ts';
 import type { SessionOrigin } from '../opencode/permissions.ts';
-import { projectSkills, skillResourceArgs } from '../runs/capability-library.ts';
+import { skillResourceArgs } from '../runs/capability-library.ts';
 import { legacyWorkspace } from '../runs/agent-ledger.ts';
 import { ModelSeat } from '../opencode/model-seat.ts';
 import { nonceMarker, objectRecord, stripTransportText, transportField } from '../opencode/tool-transport.ts';
@@ -27,7 +27,7 @@ import { AttachmentService, publicAttachment } from '../runs/attachments.ts';
 import { LocalReferences, referenceReadArgs } from '../runs/local-references.ts';
 import type { LocalReference } from '../runs/reference-ledger.ts';
 import type { ReferencePicker } from '../runs/reference-picker.ts';
-import { canonicalWorkspaceDirectory, checkDirectory, openWorkspaceFile, scopedPath } from '../runs/workspace.ts';
+import { canonicalWorkspaceDirectory, openWorkspaceFile, scopedPath } from '../runs/workspace.ts';
 import { channelText } from '../channels/catalog.ts';
 import type { Destination } from '../channels/transport.ts';
 import type { ProjectID, WebSession, WebStore } from '../runs/web-store.ts';
@@ -791,7 +791,7 @@ export class ChatService {
         timeout = setTimeout(expire, Math.max(0, timeoutMs - (Date.now() - startedAt)));
       }
       if (scope.model !== run.alias || run.workspace !== this.modelWorkspace(session)) throw new Error('Dispatch scope mismatch');
-      if (projectSkills(run.workspace, scope.skills)) {
+      if (await workspaceTask('projectSkills', [run.workspace, scope.skills], signal)) {
         await until(async (deadline) => {
           const { data } = await client.skill.list({ location: { directory: run.workspace } }, { signal: AbortSignal.any([deadline, signal]) });
           const names = new Set(data.map(({ id }) => id));
@@ -815,7 +815,7 @@ export class ChatService {
       checkScope();
       unsubscribe = this.ledger.onExecutionChange(checkScope);
       recheck = setInterval(checkScope, 250);
-      checkDirectory(run.workspace);
+      await workspaceTask('checkDirectory', [run.workspace], signal);
       if (this.runtime.toolTickets) await awaitBrokerReady(client, run.workspace, signal);
       const files = runFiles(run.workspace, run.id);
       const selected = this.pendingFiles(session, input.attachments, scope.origin === 'web');

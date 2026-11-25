@@ -140,7 +140,7 @@ export class DelegationService {
           throw new DelegationError('DELEGATION_ATTACHMENT_LIMIT');
         }
         const session = await chat.create('inspector', 'default', undefined, undefined,
-          { agentId: row.targetAgentId, workspaceID, origin: 'delegation' });
+          { agentId: row.targetAgentId, workspaceID, origin: 'delegation' }, signal);
         this.ledger.bindChild(id, session.id);
         const normalizePath = (text: string) => text.toLowerCase().replaceAll('\\', '/');
         const privateRoot = normalizePath(dirname(dirname(chat.workspace(session))));
