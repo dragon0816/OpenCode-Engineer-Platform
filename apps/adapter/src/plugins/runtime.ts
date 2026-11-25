@@ -287,6 +287,11 @@ export class PluginRuntime {
       id === biPlugin && status === 'enabled' && gte(version, '1.2.0')));
   }
 
+  originalPDF(grant: Grant, run: string) {
+    const { extraction } = this.biAccess(grant);
+    return extraction.originalPDF(id(run));
+  }
+
   runScheduled(input: DocumentInput, vault: string, reviewId: string, provenance: BiProvenance, signal: AbortSignal) {
     const active = this.registry.list().find(({ id, status, version }) => id === biPlugin && status === 'enabled' && gte(version, '1.2.0'));
     requirePlugin(active, 'runtime-forbidden');

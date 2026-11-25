@@ -1037,6 +1037,10 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
             if (locale === 'zh-TW') await browser.ready('document.querySelector("#bi-builder-run-ingest")?.checkVisibility() && !document.querySelector("#bi-builder-run-ingest").disabled', 60_000);
             if (locale === 'zh-TW') {
               assert.match(await builderText(browser, 'report'), /已轉換 2 段/);
+              await click(browser, '#bi-builder-original-pdf');
+              await browser.ready("document.querySelector('#file-preview > div:not([hidden]) .pdf-paper')?.dataset.rendered === '1'");
+              assert.equal(await browser.evaluate("document.querySelector('#file-preview .pdf-page-count')?.textContent"), '/ 2');
+              await closePreview(browser);
               await click(browser, '#bi-builder-source-preview details:nth-of-type(2) summary');
               assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-source-preview").innerText'), /SYN-ALPHA calibration limit is 13 mm/);
               assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-source-preview").innerText'), /來源領域提示.*Lab/);

@@ -198,7 +198,7 @@ export class AttachmentService {
     const identity = projection || record.original;
     try {
       const { data } = openWorkspaceFile(workspace, projection ? projectionName(id) : sourceName(id),
-        preview && !media(record.mime) ? maxProjection : maxUpload, identity);
+        preview && !media(record.mime) && !/\.html?$/i.test(record.name) ? maxProjection : maxUpload, identity);
       return { data, name: record.name, sha256: identity.sha256, mime: projection ? 'text/plain' : record.mime };
     } catch { throw new HttpError(409, 'attachment-preview-unavailable'); }
   }

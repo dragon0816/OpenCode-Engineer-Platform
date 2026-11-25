@@ -51,7 +51,7 @@
 - [x] MCP 遠端設定：表單／JSON 分頁、匯入常見格式、一般與機密標頭分開、逾時上限 600 秒（1.0.9）。
 - [ ] 未安裝 BI 外掛時 Telegram BI 收件：bot 明確回覆、安裝後可續處理、外掛移除時排程中的資料要提醒、全情境 e2e。
 - [ ] 找出 `test:telegram`「paired channel settings … third bot」偶發 Probe deadline expired 的根本原因（1.0.8 檢查時出現 1 次）。
-- [ ] 右側補充資料區預覽 PDF 與 HTML（HTML 以隔離 iframe；外部網址用閱讀版＋在瀏覽器開啟）。
+- [x] 右側補充資料區預覽 PDF 與 HTML，提供外部網址閱讀版及確認後開啟預設瀏覽器。 [雙語截圖](validation/document-previews)
 
 ### 後續（P2，依序）
 

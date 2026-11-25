@@ -15,6 +15,7 @@ import { verifyAgentWorkbench } from './agent-browser.ts';
 import { verifyCapabilityWorkbench } from './capabilities-browser.ts';
 import { verifyBenchmarkUploads, verifyComposerAttachments, verifyLocalReferences } from './composer-attachments-browser.ts';
 import { verifyDictation } from './dictation-browser.ts';
+import { htmlReady, previewPDF, readerFixture, verifyDocumentPreviews } from './document-previews-browser.ts';
 import { delegationExport, verifyDelegationWorkbench } from './delegation-browser.ts';
 import { verifyExternalHelpersInBrowser } from './external-helpers-browser.ts';
 import { dataDirectory } from './test-data.ts';
@@ -38,7 +39,8 @@ const real = process.argv.includes('--real');
 const referencesRoot = !real && process.platform === 'win32'
   ? canonicalWorkspaceDirectory(mkdtempSync(join(tmpdir(), 'oep-browser-reference-'))) : undefined;
 const referenceFixtures = referencesRoot && { picked: join(referencesRoot, 'picker-reference.csv'),
-  pasted: join(referencesRoot, 'pasted-reference.json'), folder: join(referencesRoot, 'synthetic folder') };
+  pasted: join(referencesRoot, 'pasted-reference.json'), folder: join(referencesRoot, 'synthetic folder'),
+  pdf: join(referencesRoot, 'reference-pdf.pdf'), html: join(referencesRoot, 'reference-report.html') };
 const captureGallery = process.env.OEP_CAPTURE_GUI_POLISH === '1';
 const captureEnglish = process.env.OEP_CAPTURE_GUI_EN === '1';
 const captureAgentManagement = process.env.OEP_CAPTURE_AGENT_MANAGEMENT === '1';
@@ -51,8 +53,10 @@ mkdirSync(root);
 const audit = mkdtempSync(join(root, 'launch-'));
 const profile = join(root, 'profile');
 const downloads = join(audit, 'downloads');
+const previewPdfPath = join(root, 'preview-report.pdf');
 mkdirSync(profile);
 mkdirSync(downloads);
+if (!real) writeFileSync(previewPdfPath, previewPDF());
 const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const asset = (name: string) => resolve('tests/fixtures/attachments', name);
 const cases = [
@@ -251,8 +255,12 @@ try {
     mkdirSync(referenceFixtures.folder);
     writeFileSync(referenceFixtures.picked, 'heading,column\nSynthetic,CSV\n');
     writeFileSync(referenceFixtures.pasted, '{"name":"Synthetic JSON preview"}');
+    writeFileSync(referenceFixtures.pdf, previewPDF());
+    copyFileSync(asset('preview-report.html'), referenceFixtures.html);
   }
   let helperSignedIn = true;
+  const previewLaunches: string[] = [];
+  const previewReads: string[] = [];
   let subscriptionLogin = false;
   const subscription = real ? undefined : subscriptionHelper(root, join(dirname(root), 'synthetic-subscription-profile'));
   const helper = real ? undefined : memoryHelper(root, undefined, () => subscriptionLogin ? subscription?.isolation : undefined);
@@ -265,7 +273,20 @@ try {
     createApi: (value) => new SyntheticTelegram(value, Number(value.split(':', 1)[0])),
   }, real ? undefined : { executor: helper!.executor, intakeFixture: (provider) => subscriptionLogin ? undefined : provider === 'codex_cli'
     ? { installation: 'detected', isolation: 'verified', login: helperSignedIn ? 'signedIn' : 'signedOut', version: '1.2.3', pinnedVersion: '1.2.3' }
-    : { installation: 'unknown', isolation: 'unavailable', login: 'unknown' } }, undefined, referenceFixtures ? async (kind) => [kind === 'file' ? referenceFixtures.picked : referenceFixtures.folder] : undefined);
+    : { installation: 'unknown', isolation: 'unavailable', login: 'unknown' } }, undefined,
+  referenceFixtures ? async (kind) => [kind === 'file' ? referenceFixtures.picked : referenceFixtures.folder] : undefined,
+  real ? undefined : {
+    openPreviewBrowser: async (url) => { previewLaunches.push(url); },
+    fetchBiPage: async (url, approved) => {
+      assert.equal(url, readerFixture);
+      assert.ok(approved.has(new URL(url).origin));
+      previewReads.push(url);
+      return { url, type: 'text/html', charset: 'utf-8', fetchedAt: new Date(0).toISOString(), bytes: Buffer.from(
+        '<title>Synthetic methods</title><nav>Navigation chrome</nav><article><h1>Synthetic measurement procedure</h1>' +
+        '<p>Use the reference sample and record readings from points A and B.</p>' +
+        '<h2>Acceptance criteria</h2><p>Confirm both readings fall between 12 and 13 dB.</p></article>') };
+    },
+  });
   try {
     const page = await chromium(join(root, 'chromium'));
     try {
@@ -846,11 +867,11 @@ try {
             await selectLocale(page, locale);
             assert.deepEqual(await page.evaluate(`(() => {
               const list = document.querySelector('.message.assistant > div > ul');
-              const link = list?.querySelector('ol > li > ul > li > a');
+              const link = list?.querySelector('ol > li > ul > li > .reader-link');
               return [list?.querySelector(':scope > li > strong')?.textContent, list?.querySelector('ol strong em')?.textContent,
                 list?.querySelector('ol code')?.textContent, link?.querySelector('strong')?.textContent,
-                link?.getAttribute('href'), link?.rel, list?.querySelector(':scope > li > em')?.textContent, list?.lastElementChild.textContent];
-            })()`), ['回答問題', '合成結果', '**SYN-48B**', '參考資料', 'https://docs.invalid/reference', 'noopener noreferrer', '核對格式', '核對格式，保留 * 字元']);
+                link?.dataset.readerUrl, link?.type, list?.querySelector(':scope > li > em')?.textContent, list?.lastElementChild.textContent];
+            })()`), ['回答問題', '合成結果', '**SYN-48B**', '參考資料', 'https://docs.invalid/reference', 'button', '核對格式', '核對格式，保留 * 字元']);
             assert.equal(await page.evaluate("getComputedStyle(document.querySelector('.message.assistant > div > ul')).listStyleType"), 'disc');
             if (captureOwnerRound2 && (layout === 'wide' && locale === 'zh-TW' || layout === 'narrow' && locale === 'en')) {
               await page.evaluate(`document.querySelector('.message.assistant > div > ul').scrollIntoView({ block: '${layout === 'narrow' ? 'start' : 'center'}' })`);
@@ -1321,7 +1342,7 @@ try {
           data.items.add(new File(['合成文字'], 'sample.txt', { type: 'text/plain' }));
           data.items.add(new File(['# 合成標題\n- 項目'], 'sample.md', { type: 'text/markdown' }));
           data.items.add(new File(['編號,備註\r\n' + Array.from({ length: 202 }, (_, i) => (i + 1) + ',"甲,乙"').join('\r\n')], 'sample.csv', { type: 'text/csv' }));
-          data.items.add(new File(['<p>合成 HTML</p><script>parent.postMessage("oep-preview-script", "*")</script>'], 'sample.html', { type: 'text/html' }));
+          data.items.add(new File([${JSON.stringify(readFileSync(asset('preview-report.html'), 'utf8'))}], 'sample.html', { type: 'text/html' }));
           window.addEventListener('message', event => { if (event.data === 'oep-preview-script') window.previewScript = true; });
           document.querySelector('#drop').dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: data }));
         })()`);
@@ -1373,10 +1394,9 @@ try {
         await page.evaluate("window.addEventListener('message', event => { if (event.data === 'oep-preview-script') window.previewScript = true; })");
         await page.ready("document.querySelector('#attachments').textContent.includes('sample.html')");
         await previewAttachment('sample.html');
-        const htmlSource = "document.querySelector('#file-preview > div:not([hidden]) pre')?.textContent.includes('<p>合成 HTML</p><script>')";
+        const htmlSource = htmlReady;
         await page.ready(htmlSource);
-        await page.evaluate("new Promise(resolve => setTimeout(resolve, 150))");
-        assert.equal(await page.evaluate("!window.previewScript && !document.querySelector('#file-preview :is(iframe, script)')"), true);
+        assert.equal(await page.evaluate("!window.previewScript && document.querySelector('#file-preview iframe').getAttribute('sandbox') === ''"), true);
         await previewAttachment('sample.md');
         await page.ready("document.querySelector('#file-preview .preview-body')?.textContent.includes('合成標題')");
         await previewAttachment('sample.csv');
@@ -1394,8 +1414,8 @@ try {
         const { root: uploadDocument } = await page.command<{ root: { nodeId: number } }>('DOM.getDocument');
         const { nodeId: uploadInput } = await page.command<{ nodeId: number }>('DOM.querySelector',
           { nodeId: uploadDocument.nodeId, selector: '#file-input' });
-        await page.command('DOM.setFileInputFiles', { nodeId: uploadInput, files: [asset('marker.png'), asset('marker.pdf')] });
-        await page.ready("document.querySelector('#upload-status').textContent.includes('已上傳 2')");
+        await page.command('DOM.setFileInputFiles', { nodeId: uploadInput, files: [asset('marker.png'), asset('marker.pdf'), previewPdfPath] });
+        await page.ready("document.querySelector('#upload-status').textContent.includes('已上傳 3')");
         await page.evaluate(`(async () => {
           const canvas = document.createElement('canvas');
           canvas.width = 240;
@@ -1419,13 +1439,24 @@ try {
           ['table.xlsx', 'xlsx', "document.querySelectorAll('#file-preview option').length === 2"],
           ['marker.png', 'png', "document.querySelector('#file-preview img')?.naturalWidth > 0"],
           ['sample.jpg', 'jpeg', "document.querySelector('#file-preview img')?.naturalWidth > 0"],
-          ['marker.pdf', 'pdf', "document.querySelector('#file-preview').textContent.includes('目前無法預覽 PDF')"],
+          ['marker.pdf', 'pdf', "document.querySelector('#file-preview .pdf-paper')?.dataset.rendered === '1'"],
           ['sample.html', 'html', htmlSource],
         ];
         for (const [name, , ready] of previews) {
           await previewAttachment(name);
           await page.ready(ready);
         }
+        const openSourceReader = () => page.evaluate("document.querySelector(`.reader-link[data-reader-url='https://docs.invalid/reference']`).click()");
+        await openSourceReader();
+        await page.ready("document.querySelector('#file-preview > div:not([hidden]) .preview-browser') && !document.querySelector('#file-preview > div:not([hidden]) [role=status]:is(p)')");
+        assert.deepEqual(previewReads, []);
+        assert.equal(await page.evaluate("!!document.querySelector('#file-preview > div:not([hidden]) :is(.external-reader,iframe)')"), false);
+        await page.evaluate("document.querySelector('#panel-tabs [aria-selected=true]').parentElement.querySelector('.close-tab').click()");
+        const api = await webAPI(web.pairURL());
+        const jobs = await (await api.get('/api/jobs')).json();
+        assert.equal((await api.post('/api/jobs', { action: 'configure', domain: jobs.domain || 'synthetic', origins: ['https://docs.invalid'], target: jobs.target })).status, 200);
+        await verifyDocumentPreviews(page, previewAttachment, openSourceReader, previewLaunches, previewReads);
+        assert.equal((await api.post('/api/jobs', { action: 'configure', domain: jobs.domain || 'synthetic', origins: jobs.origins, target: jobs.target })).status, 200);
         const panelLayouts = async (diff: boolean) => {
           for (const [width, height, layout] of screenshotViewports) {
             await page.command('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });

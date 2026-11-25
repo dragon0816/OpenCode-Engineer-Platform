@@ -3,6 +3,7 @@ import { request } from './api.js';
 import { classificationControl } from './external-helpers.js';
 import { loadEditedPassage, sourceLocation } from './bi-source-passage.js';
 import { appendMarkdown } from './markdown.js';
+import { externalURL, openReader } from './document-preview.js';
 
 const find = (id) => document.getElementById(id);
 function node(tag, text) {
@@ -104,6 +105,7 @@ export function bindKnowledgeBrowser(refreshVaults, openPreview, externalCitatio
       });
     }
     if (passage.cardId) body.append(button(message('cards.open-card'), (event) => void openCard(passage.cardId, event.currentTarget)));
+    if (externalURL(passage.source)) body.append(button(message('preview.reader'), (event) => openReader(openPreview, passage.source, event.currentTarget)));
     const save = externalCitation?.(passage, active);
     if (save) {
       const classification = node('div');

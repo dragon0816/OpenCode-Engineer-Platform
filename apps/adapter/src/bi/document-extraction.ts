@@ -39,7 +39,7 @@ type Knowledge = NonNullable<Runtime['knowledge']>;
 type FileKind = 'pdf' | 'html' | 'text' | 'image';
 export type DocumentInput = { ref: string; bytes: Buffer } | { url: string };
 type Source = { ref: string; title?: string; url?: string; requestedUrl?: string; fetchedAt?: string; sha256?: string;
-  documentId?: string; domainHint?: Domain };
+  documentId?: string; domainHint?: Domain; originalPDF?: boolean };
 type SchemaTarget = { vault: string; title: string; schema: Snapshot['schema']; install: boolean };
 type State = 'converting' | 'converted' | 'extracting' | 'validating' | 'ingested' | 'testing' | 'validated' |
   'awaiting-review' | 'needs-attention' | 'failed';
@@ -128,6 +128,7 @@ export class DocumentExtraction {
     const db = new DatabaseSync(this.path);
     try {
       db.exec(`CREATE TABLE IF NOT EXISTS documents (id TEXT PRIMARY KEY, projection TEXT NOT NULL) STRICT;
+        CREATE TABLE IF NOT EXISTS pdf_originals (digest TEXT PRIMARY KEY, bytes BLOB NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS schemas (digest TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, status TEXT NOT NULL, state TEXT NOT NULL, receipt TEXT) STRICT;
         CREATE INDEX IF NOT EXISTS run_receipts ON runs(receipt);
@@ -654,6 +655,10 @@ export class DocumentExtraction {
     const stored = JSON.parse(body) as StoredStatus;
     const { pending, checkpoint, settingsKey: _settingsKey, testedWith, conversionVersion: _conversionVersion,
       reingesting: _reingesting, reviewTesting: _reviewTesting, ...status } = stored;
+    const document = status.source;
+    if (status.vault && !status.scheduled && !document.url && document.sha256 && biDocumentFile(document.ref) === 'pdf') {
+      document.originalPDF = Boolean(this.database().prepare('SELECT 1 FROM pdf_originals WHERE digest=?').get(document.sha256));
+    }
     if (pending && !status.scheduled) {
       status.canBenchmark = true;
       status.benchmarkCurrent = this.currentBenchmark(stored, this.reviewSettings(stored).testing);
@@ -701,6 +706,13 @@ export class DocumentExtraction {
       }
     }
     return status;
+  }
+
+  originalPDF(id: string) {
+    const status = this.status(id);
+    if (!status?.source.originalPDF || !status.source.sha256) return;
+    const { bytes } = this.database().prepare('SELECT bytes FROM pdf_originals WHERE digest=?').get(status.source.sha256) ?? {};
+    if (bytes instanceof Uint8Array && sha256(bytes) === status.source.sha256) return bytes;
   }
 
   private conversionKey(status: StoredStatus) {
@@ -1255,7 +1267,7 @@ export class DocumentExtraction {
     return url.href;
   }
 
-  private async convert(input: DocumentInput, status: StoredStatus, signal: AbortSignal, worker: typeof documentWorker, explicitUrl: boolean,
+  private async convert(input: DocumentInput, status: StoredStatus, signal: AbortSignal, worker: typeof documentWorker, ownerSelected: boolean,
     settings: PipelineSettings['convert'], reconvert = false) {
     const { source } = status;
     let bytes: Buffer;
@@ -1264,7 +1276,7 @@ export class DocumentExtraction {
     if ('url' in input) {
       const url = this.publicUrl(input.url);
       source.requestedUrl = url;
-      const origins = explicitUrl ? new Set([new URL(url).origin]) : this.origins();
+      const origins = ownerSelected ? new Set([new URL(url).origin]) : this.origins();
       const fetched = await this.fetchPage(url, origins, signal).catch(() => { throw new ExtractionError('link'); });
       source.ref = source.url = fetched.url;
       source.fetchedAt = fetched.fetchedAt;
@@ -1306,6 +1318,7 @@ export class DocumentExtraction {
       source.documentId = sha256(canonical([id, sha256(body)]));
     }
     if (!reuse) db.prepare('INSERT OR IGNORE INTO documents VALUES (?,?)').run(source.documentId, body);
+    if (kind === 'pdf' && ownerSelected) db.prepare('INSERT OR IGNORE INTO pdf_originals VALUES (?,?)').run(source.sha256, bytes);
     return { segments: projection.segments, extractor };
   }
 
