@@ -259,8 +259,9 @@ export function bindReview(anchor, onPublish, openPreview) {
       let comparisonRequest = 0;
       async function compare() {
         const sequence = ++comparisonRequest;
+        const edit = row.edit;
         const result = await request(endpoint, { data: { action: 'compare', id, ...(kind === 'bi' && { domains: true }) }, signal });
-        if (signal.aborted || !comparison.isConnected || sequence !== comparisonRequest) return;
+        if (signal.aborted || !comparison.isConnected || sequence !== comparisonRequest || edit !== row.edit) return;
         if (kind === 'bi' && (!tab.isActive() || cardControls.saving?.())) return;
         if (kind === 'bi') drawCardReview(workspace, comparison, result, row, state, tab, draft.vault.title, cardControls);
         else showArticleComparison(comparison, result);

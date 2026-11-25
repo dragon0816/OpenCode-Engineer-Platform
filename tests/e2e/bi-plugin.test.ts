@@ -673,7 +673,8 @@ test('preserves explicit HTTPS source domains, legacy conversions and review set
     await verifyVisible('run-ingest');
     assert.match(await builderText(browser, 'source-preview'), /來源領域提示.*testing/);
     await verifyCandidates();
-    assert.match(await builderText(browser, 'candidate-evidence'), /#post-1654446/);
+    assert.match(await builderText(browser, 'candidate-evidence'), /原始轉檔 · 第 2 段.*19 mm/s);
+    assert.doesNotMatch(await builderText(browser, 'candidate-evidence'), /#post-1654446/);
     await click(browser, '#bi-builder-run-testing');
     await verifyVisible('next-review');
     await click(browser, '#bi-builder-next-review');
