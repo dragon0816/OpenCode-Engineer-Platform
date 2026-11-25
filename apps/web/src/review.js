@@ -198,7 +198,7 @@ export function bindReview(anchor, onPublish, openPreview) {
           editor.dataset.initialized = '';
         }
       });
-      editor.readOnly = row.status !== 'pending' || Boolean(draft.repositorySnapshot);
+      editor.readOnly = row.status !== 'pending' || Boolean(draft.repositorySnapshot) || Boolean(row.staleSource);
       const feedback = element('p');
       feedback.setAttribute('role', 'status');
       const controls = element('div');
@@ -239,6 +239,16 @@ export function bindReview(anchor, onPublish, openPreview) {
       const cardControls = {
         buttons: mutationButtons,
         busy: () => mutating,
+        cardMarkdown: (card, edit) => request(endpoint + '/card-markdown', { data: { action: 'card-markdown', id, edit, card }, signal }),
+        saveMarkdown: async (card, edit, markdown) => {
+          if (mutating) return;
+          mutating = true;
+          try {
+            const result = await request(endpoint + '/card-markdown', { data: { action: 'card-markdown-save', id, edit, card, markdown }, signal });
+            if (!result.errors && !result.benchmarkFailed) await refresh();
+            return result;
+          } finally { mutating = false; }
+        },
         saveDomain: async (card, domain) => {
           feedback.replaceChildren();
           try { await mutate('card-domain', () => ({ card, domain })); }
@@ -279,13 +289,13 @@ export function bindReview(anchor, onPublish, openPreview) {
       }
       if (row.status === 'pending') {
         if (!editor.readOnly) action('edit', message('review.save-edits'), () => ({ draft: JSON.parse(editor.value) }), metadata);
-        const approve = action(kind === 'bi' ? 'approve-cards' : 'approve', message('jobs.approve'), () => {
+        const approve = !row.staleSource && action(kind === 'bi' ? 'approve-cards' : 'approve', message('jobs.approve'), () => {
           if (editor.dataset.initialized && JSON.stringify(JSON.parse(editor.value)) !== JSON.stringify(draft)) {
             throw new LocalizedError(message('review.save-the-draft-first'));
           }
           return {};
         });
-        if (kind === 'bi') {
+        if (kind === 'bi' && approve) {
           approve.disabled = true;
           approve.dataset.reviewApprove = '';
           cardControls.approve = approve;
@@ -300,11 +310,12 @@ export function bindReview(anchor, onPublish, openPreview) {
         controls.append(more);
         if (row.active) action('rollback', message('review.restore-previous-release'), undefined, more);
         if (row.inactive) action('reactivate', message('review.re-enable'), undefined, more);
-      } else if (row.status === 'approved' && !row.publication) action('publish', message('review.publish'));
+      } else if (row.status === 'approved' && !row.publication && !row.staleSource) action('publish', message('review.publish'));
     }
 
     function displayedState(row) {
-      return row.inactive ? message('chat.disabled') : row.publication ? message('jobs.published') : statuses[row.status];
+      return row.inactive ? message('chat.disabled') : row.publication ? message('jobs.published') :
+        row.staleSource ? message('biMarkdown.stale') : statuses[row.status];
     }
 
     let refreshSequence = 0;
@@ -333,7 +344,7 @@ export function bindReview(anchor, onPublish, openPreview) {
         item.append(element('small', joinText([displayedState(row), subject])));
         const source = agentSource(row);
         if (source) item.append(source);
-        (row.status === 'pending' || row.status === 'approved' && !row.publication ? pending : history).append(item);
+        (!row.staleSource && (row.status === 'pending' || row.status === 'approved' && !row.publication) ? pending : history).append(item);
       }
       if (!pending.childElementCount) pending.append(element('li', message('review.no-drafts-awaiting-review')));
       if (!history.childElementCount) history.append(element('li', message('review.no-review-history-yet')));

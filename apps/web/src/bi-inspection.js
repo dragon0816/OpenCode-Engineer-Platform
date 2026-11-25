@@ -1,4 +1,6 @@
 import { errorText } from './api.js';
+import { loadEditedPassage } from './bi-source-passage.js';
+import { appendMarkdown } from './markdown.js';
 import { formatDate, joinText, message, optionText, setText } from './i18n.js';
 
 // Dashboard and Cards view structure adapted from AEP aep_bi/host/bi_page.py at 861d0c0ca0813073f3944d4aff88818980beff2a.
@@ -58,7 +60,7 @@ export function assignmentReason(assignment) {
   return reasons[assignment?.basis] ?? message('biBuilder.domainLegacy');
 }
 
-export function biInspection(api, signal, target, showCards, editCards, scope) {
+export function biInspection(api, signal, target, showCards, editCards, scope, openPanel) {
   const dashboard = element('div');
   const cards = element('div');
   dashboard.className = cards.className = 'bi-inspection';
@@ -263,12 +265,24 @@ export function biInspection(api, signal, target, showCards, editCards, scope) {
     const citations = element('ul');
     for (const { source, locator, quote } of result.citations) {
       const item = element('li');
-      item.append(element('strong', joinText([source, locator])), element('p', quote));
+      const reference = button(joinText([source, locator]), async event => {
+        const panel = openPanel('bi-passage-' + JSON.stringify([locator, quote]), message('cards.source-passage'), event.currentTarget);
+        const passage = element('pre', quote);
+        passage.className = 'bi-candidate-passage';
+        panel.body.replaceChildren(element('p', joinText([source, locator])), passage);
+        const text = await loadEditedPassage(locator, quote, panel.signal);
+        if (!passage.isConnected || panel.signal.aborted) return;
+        const start = text.indexOf(quote);
+        passage.replaceChildren(text.slice(0, start), element('mark', quote), text.slice(start + quote.length));
+      });
+      item.append(reference, element('p', quote));
       citations.append(item);
     }
     const relations = element('ul');
     relations.append(...result.relationships.map(({ from, to, kind }) => element('li', joinText([from, kind, to]))));
-    detail.append(element('h4', result.card.title), element('p', joinText((result.cardDomains ?? []).map(domainName))), values,
+    detail.append(element('h4', result.card.title), element('p', joinText((result.cardDomains ?? []).map(domainName))));
+    if (result.card.markdownBody) appendMarkdown(detail, result.card.markdownBody);
+    detail.append(values,
       element('h5', message('biBuilder.citationsCount', { count: result.citationCount })), citations,
       element('h5', message('biBuilder.relationsCount', { count: result.relationCount })), relations);
   }

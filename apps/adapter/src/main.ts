@@ -93,6 +93,10 @@ const assets = new Map([
   ['/gateway-setup.js', ['src/gateway-setup.js', 'text/javascript; charset=utf-8']],
   ['/review.js', ['src/review.js', 'text/javascript; charset=utf-8']],
   ['/card-review.js', ['src/card-review.js', 'text/javascript; charset=utf-8']],
+  ['/bi-review-markdown.js', ['src/bi-review-markdown.js', 'text/javascript; charset=utf-8']],
+  ['/bi-markdown-editor.js', ['src/bi-markdown-editor.js', 'text/javascript; charset=utf-8']],
+  ['/bi-source-passage.js', ['src/bi-source-passage.js', 'text/javascript; charset=utf-8']],
+  ['/markdown.js', ['src/markdown.js', 'text/javascript; charset=utf-8']],
   ['/knowledge-quality.js', ['src/knowledge-quality.js', 'text/javascript; charset=utf-8']],
   ['/knowledge-browser.js', ['src/knowledge-browser.js', 'text/javascript; charset=utf-8']],
   ['/knowledge.js', ['src/knowledge.js', 'text/javascript; charset=utf-8']],
@@ -328,7 +332,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       path === '/api/settings/model/gateway' || path === '/api/settings/channels' || path === '/api/settings/delegation-budgets' ||
       agentControl || Boolean(telegramHistory || projectChanges));
     if (path === '/api/plugins' || path.startsWith('/api/plugins/')) {
-      await servePlugins(plugins, pluginRuntime, path, request, response, csrf, () => body(request, 256 * 1024));
+      const limit = path === '/api/plugins/oep.bi-knowledge/runtime' ? 1024 * 1024 : 256 * 1024;
+      await servePlugins(plugins, pluginRuntime, path, request, response, csrf, () => body(request, limit));
       return;
     }
     const sharePath = '/api/capabilities/share';
@@ -1028,6 +1033,21 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
     if (runtime.knowledge && path === '/api/knowledge/review-sources' && method === 'POST') {
       send(response, 200, await uploadReviewSource(runtime.knowledge.reviewStore, request));
+      return;
+    }
+    if (extraction && path === '/api/knowledge/conversion-passage' && method === 'POST') {
+      try { send(response, 200, extraction.editedPassage((await body(request, 4096)).locator)); }
+      catch { throw new HttpError(422, 'review-failed'); }
+      return;
+    }
+    if (extraction && path === '/api/knowledge/reviews/card-markdown' && method === 'POST') {
+      const input = await body(request, 256 * 1024);
+      const client = new AbortController();
+      response.once('close', () => client.abort());
+      try {
+        const result = await extraction.reviewMarkdown(input, client.signal);
+        if (!response.destroyed) send(response, 200, result);
+      } catch { throw new HttpError(422, 'review-failed'); }
       return;
     }
     if (runtime.knowledge && path === '/api/knowledge/reviews/card-decisions' && method === 'POST') {

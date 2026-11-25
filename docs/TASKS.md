@@ -44,8 +44,8 @@
 ### 下一批（2026-11-25 擁有者要求，依序）
 
 - [x] BI 頂部知識領域整頁切換、AI 協助聊天置頂、右側面板分頁（1.0.8，main `7101a31`）。
-- [ ] 轉檔 Markdown 可編輯（擁有者修改版、保留原始、差異／還原、已擷取來源標記需重新擷取）。
-- [ ] 卡片 Markdown 編輯：點卡片 → 右側補充欄位顯示 Markdown「編輯／預覽」分頁；表單模式保留；引文逐行驗證；「插入引文」。
+- [x] 轉檔 Markdown 可編輯，保留原始轉檔與版本稽核，支援差異、還原及重新擷取。 [繁中](validation/bi-ux/zh-TW-conversion-markdown.png) · [英文](validation/bi-ux/en-conversion-markdown.png)
+- [x] 候選與審核卡片在右側以 Markdown 編輯及預覽，支援表單模式、逐行驗證、插入引文與捨棄。 [繁中](validation/bi-ux/zh-TW-review-markdown.png) · [英文](validation/bi-ux/en-review-markdown.png)
 - [ ] 未安裝 BI 外掛時 Telegram BI 收件：bot 明確回覆、安裝後可續處理、外掛移除時排程中的資料要提醒、全情境 e2e。
 - [ ] 找出 `test:telegram`「paired channel settings … third bot」偶發 Probe deadline expired 的根本原因（1.0.8 檢查時出現 1 次）。
 

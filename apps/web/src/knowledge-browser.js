@@ -1,6 +1,8 @@
 import { joinText, message, optionText, setText, t } from './i18n.js';
 import { request } from './api.js';
 import { classificationControl } from './external-helpers.js';
+import { loadEditedPassage } from './bi-source-passage.js';
+import { appendMarkdown } from './markdown.js';
 
 const find = (id) => document.getElementById(id);
 function node(tag, text) {
@@ -79,7 +81,7 @@ export function bindKnowledgeBrowser(refreshVaults, openPreview, externalCitatio
 
   function openPassage(passage, query = '', opener) {
     const key = JSON.stringify(['passage', active, passage.sourceVersion, passage.id, passage.locator, query]);
-    const { body } = openPreview(key, message('cards.source-passage'), opener);
+    const { body, signal } = openPreview(key, message('cards.source-passage'), opener);
     const quote = node('blockquote', passage.text);
     body.replaceChildren(content('p', `${passage.source} · ${passage.locator}`), quote);
     if (passage.sourceVersion) {
@@ -91,6 +93,13 @@ export function bindKnowledgeBrowser(refreshVaults, openPreview, externalCitatio
       const excerpt = content('p');
       highlight(excerpt, passage.text, query);
       body.prepend(excerpt);
+    }
+    if (passage.locator.startsWith('owner-markdown:')) {
+      void loadEditedPassage(passage.locator, passage.text, signal).then(text => {
+        if (signal.aborted || !quote.isConnected) return;
+        const start = text.indexOf(passage.text);
+        quote.replaceChildren(text.slice(0, start), node('mark', passage.text), text.slice(start + passage.text.length));
+      });
     }
     if (passage.cardId) body.append(button(message('cards.open-card'), (event) => void openCard(passage.cardId, event.currentTarget)));
     const save = externalCitation?.(passage, active);
@@ -112,6 +121,7 @@ export function bindKnowledgeBrowser(refreshVaults, openPreview, externalCitatio
       if (signal.aborted) return;
       setTitle(card.title);
       body.replaceChildren();
+      if (card.markdownBody) appendMarkdown(body, card.markdownBody);
       const details = node('details');
       details.append(node('summary', message('ui.advanced')), node('p', message('cards.type-key-version-version', { type: card.type, key: card.key, version: card.version })));
       const fields = node('dl');

@@ -1219,3 +1219,60 @@ summary { cursor: pointer; }
 @media (width <= 900px) {
   .review-card-back-to-list { display: inline-flex; margin-block-start: var(--space-2); }
 }
+.bi-markdown-tabs {
+  display: flex;
+  gap: 6px;
+  margin-block: 10px;
+}
+.bi-markdown-tabs [aria-selected="true"] {
+  border-color: var(--primary);
+  box-shadow: inset 0 -2px var(--primary);
+}
+.bi-markdown-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 230px;
+  padding: 8px;
+  font: 13px/21px ui-monospace, monospace;
+  tab-size: 2;
+}
+.bi-markdown-input-row {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+}
+.bi-markdown-markers {
+  overflow: hidden;
+  position: relative;
+  color: var(--danger);
+}
+.bi-markdown-markers span {
+  position: absolute;
+  inset-block-start: calc(9px + var(--markdown-line) * 21px + var(--markdown-scroll, 0px));
+  inset-inline-end: 5px;
+  line-height: 21px;
+}
+.bi-markdown-issues {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  margin-block: 6px;
+}
+.bi-markdown-issues button {
+  text-align: start;
+  white-space: normal;
+}
+.bi-markdown-diff, .bi-markdown-metadata {
+  overflow: auto;
+  max-height: 260px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.bi-markdown-diff :is(ins, del) {
+  display: block;
+  padding: 4px 8px;
+}
+.bi-markdown-diff ins { background: var(--addition-surface); color: var(--addition-text); text-decoration: none; }
+.bi-markdown-diff del { background: var(--error-surface); color: var(--error-text); }
+.bi-markdown-preview { overflow-wrap: anywhere; }
+.bi-markdown-card .bi-actions { margin-block: 6px; }
+.bi-source-edited { font-weight: 600; }

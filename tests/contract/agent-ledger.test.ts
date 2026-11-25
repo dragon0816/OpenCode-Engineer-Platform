@@ -85,7 +85,7 @@ test('fresh stores seed built-ins and enforce identity, default workspace, class
   using db = new DatabaseSync(file);
   using telegram = new DatabaseSync(chatPath);
   using knowledge = new DatabaseSync(knowledgePath);
-  assert.deepEqual([version(db), version(telegram), version(knowledge)], [22, 3, 5]);
+  assert.deepEqual([version(db), version(telegram), version(knowledge)], [22, 3, 6]);
   assert.deepEqual(values(db, 'SELECT id, role, state, name, default_model_id, reply_locale FROM agents ORDER BY id'), [
     ['bi', 'specialist', 'active', 'BI 資料處理', null, 'zh-TW'],
     ['main', 'orchestrator', 'active', '', null, 'zh-TW'],
@@ -236,7 +236,7 @@ test('a failed slice migration rolls back each owned DB and resumes earlier comm
   }
   migrate(root);
   using db = open('knowledge');
-  assert.equal(version(db), 5);
+  assert.equal(version(db), 6);
   assert.ok(table(db, 'review_card_decisions'));
   assert.ok(table(db, 'benchmark_sets'));
   assert.ok(table(db, 'vault_classifications'));
@@ -244,7 +244,7 @@ test('a failed slice migration rolls back each owned DB and resumes earlier comm
   assert.deepEqual(paths.map((name) => {
     using db = open(name);
     return version(db);
-  }), [22, 3, 5, 2]);
+  }), [22, 3, 6, 2]);
 });
 
 test('opening a current session ledger rejects absent owners and invalid central references', (t) => {

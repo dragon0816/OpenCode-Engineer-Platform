@@ -3,6 +3,7 @@ import { openKnowledgeExport } from './knowledge-export.js';
 import { biDocumentIssues } from './bi-documents.js';
 import { biAiAssist } from './bi-ai-assist.js';
 import { candidatePanel } from './bi-candidate.js';
+import { conversionEditor } from './bi-markdown-editor.js';
 import { analysisTitle, assignmentReason, biInspection, dashboardLabels, domainName, domainOptions } from './bi-inspection.js';
 import { gatewayModelOption } from './external-helpers.js';
 import { bindFilePicker, formatDate, getLocale, joinText, message, optionText, resolveText, setText } from './i18n.js';
@@ -599,7 +600,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   viewTabs.setAttribute('aria-label', resolveText(message('biBuilder.views')));
   const build = element('div', undefined, 'build');
   build.className = 'bi-build-view';
-  const inspection = biInspection(api, signal, selectedTarget, () => selectView('cards', true), openWorkingCards, () => packDomain);
+  const inspection = biInspection(api, signal, selectedTarget, () => selectView('cards', true), openWorkingCards, () => packDomain, openPanel);
   const views = [
     { id: 'build', label: message('biBuilder.buildView'), body: build },
     { id: 'dashboard', label: message('biBuilder.dashboard'), body: inspection.dashboard },
@@ -1090,10 +1091,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     review.disabled = busy;
     exportFile.hidden = current?.reviewState !== 'published' || !current.publication;
     exportFile.disabled = busy;
-    const reconvert = sourcePreview.querySelector('#bi-builder-reconvert');
-    if (reconvert) reconvert.disabled = busy;
-    const editHint = sourcePreview.querySelector('#bi-builder-edit-source-hint');
-    if (editHint) editHint.disabled = busy;
+    for (const control of sourcePreview.querySelectorAll('#bi-builder-reconvert, #bi-builder-edit-source-hint, #bi-builder-edit-conversion')) {
+      control.disabled = busy;
+    }
     const allowed = aiAvailable && Boolean(selectedTarget() && !selectedTarget().vault.startsWith('bi-document-'));
     for (const authoring of Object.values(aiPanels)) authoring.update(allowed, busy);
   }
@@ -1200,7 +1200,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       return;
     }
     const selected = sources.find(({ id }) => id === previewSource) ?? sources[0];
-    const key = JSON.stringify([packDomain, current?.id, selected.id, selected.state, selected.source.domainHint, selected.conversion?.segments,
+    const key = JSON.stringify([packDomain, current?.id, selected.id, selected.state, selected.source.domainHint,
+      selected.conversion?.revision, selected.conversion?.stale, selected.conversion?.segments,
       selected.pages?.length, sources.map(({ id, source }) => [id, Boolean(source.domainHint)])]);
     if (sourceRenderKey === key) return;
     sourceRenderKey = key;
@@ -1231,6 +1232,26 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     }
     if (selected.conversion?.legacy) sourcePreview.append(element('p', message('biBuilder.legacyConversion'), 'legacy-conversion'));
     if (selected.conversion && !selected.scheduled) {
+      if (selected.conversion.edited) sourcePreview.append(element('p', message('biMarkdown.editedSource')));
+      if (selected.conversion.stale) sourcePreview.append(element('p', message('biMarkdown.stale')));
+      sourcePreview.append(button(message('biMarkdown.editSource'), 'edit-conversion', event => {
+        const scope = packDomain;
+        const panel = openPanel('bi-conversion-' + selected.id, message('biMarkdown.editSource'), event.currentTarget);
+        void conversionEditor(api, panel, sourceName(selected), selected.id, result => {
+          for (const item of ledger.values()) {
+            if (item.id !== result.id && item.vault === result.vault && item.source.documentId === result.source.documentId &&
+                item.source.ref === result.source.ref) {
+              void api.call('bi.status', { id: item.id }).then(value => {
+                if (signal.aborted) return;
+                if (current?.id === value.id && scope === packDomain) draw(value, false);
+                else { ledger.set(item.id, value); drawSources(); }
+              }).catch(() => {});
+            }
+          }
+          if (current?.id === result.id) draw(result, false);
+          else { ledger.set(result.id, result); drawSources(); }
+        }, () => !busy && scope === packDomain && matchingRuns(true).some(item => item.id === selected.id && sourceInScope(item)));
+      }));
       sourcePreview.append(button(message('biBuilder.reconvert'), 'reconvert', () => {
         const local = selected.source.url ? undefined : file.files[0];
         if (!selected.source.url && local?.name !== selected.source.ref) {
@@ -1311,10 +1332,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       const label = item.name || message('biDocument.unnamed');
       const state = item.state === 'needs-attention' ? message('biBuilder.stageAttention') :
         item.state === 'discarded' ? message('biBuilder.candidateDiscarded') : message('biBuilder.candidateReady');
-      const pick = button(joinText([label, state, item.domainAssignment ? domainName(item.domainAssignment) : message('biBuilder.unclassified')]), undefined, () => {
+      const pick = button(joinText([label, state, item.domainAssignment ? domainName(item.domainAssignment) : message('biBuilder.unclassified')]), undefined, event => {
         candidateIndex = index;
+        openCandidate(item, event.currentTarget);
         drawCandidates();
-        candidateList.querySelector('[aria-pressed="true"]')?.focus();
       });
       pick.setAttribute('aria-pressed', String(item === selected));
       row.append(pick);
@@ -1327,13 +1348,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     for (const evidence of assignment?.evidence ?? []) candidateEvidence.append(element('p', joinText([
       evidence.domain, evidence.term, evidence.locator, evidence.quote,
     ])));
-    candidateEvidence.append(button(message('biBuilder.openCandidate'), 'open-candidate', event => {
-      const preview = openPanel('bi-candidate', message('biBuilder.candidateEvidence'), event.currentTarget);
-      const target = settingsSchema ?? selectedTarget();
-      const fields = current.sourceFields?.fields ?? target?.fields ?? [];
-      const required = current.sourceFields?.required ?? target?.template?.required ?? fields;
-      candidatePanel(api, preview, current, selected, fields, required, draw);
-    }));
+    candidateEvidence.append(button(message('biBuilder.openCandidate'), 'open-candidate', event => openCandidate(selected, event.currentTarget)));
     if (['ingested', 'validated'].includes(current.state) && selected.state === 'pass' && !current.scheduled) {
       const edit = button(message('biBuilder.changeDomain'), 'candidate-domain-edit', event => {
         const preview = openPanel('bi-candidate-domain', message('biBuilder.changeDomain'), event.currentTarget);
@@ -1358,6 +1373,18 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       });
       candidateEvidence.insertBefore(edit, candidateEvidence.lastElementChild);
     }
+  }
+
+  function openCandidate(item, opener) {
+    const run = current;
+    const scope = packDomain;
+    const preview = openPanel('bi-candidate-' + run.id + ':' + item.id, item.name || message('biBuilder.candidateEvidence'), opener);
+    if (preview.body.childElementCount) return;
+    const target = settingsSchema ?? selectedTarget();
+    const fields = run.sourceFields?.fields ?? target?.fields ?? [];
+    const required = run.sourceFields?.required ?? target?.template?.required ?? fields;
+    candidatePanel(api, preview, run, item, fields, required, draw, () => !busy && scope === packDomain && current?.id === run.id &&
+      scopedCandidates(current).some(candidate => candidate.id === item.id));
   }
 
   function drawPanel() {
