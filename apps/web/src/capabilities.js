@@ -738,7 +738,8 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
   find('import-aep-cards').addEventListener('click', () => void mutate('workflows', 'import-aep-cards', { data: {} }));
   find('create-workflow-sop').addEventListener('click', () => createFromSop(find('workflow-add').firstElementChild));
   upload('import-published-knowledge', 'published-knowledge-file', (file) => mutate('knowledge',
-    find('published-knowledge-consent').checked ? 'package-model' : 'package', { bytes: file, pluginFile: file.name }));
+    /\.oepkb$/i.test(file.name) ? 'portable' : find('published-knowledge-consent').checked ? 'package-model' : 'package',
+    { bytes: file, pluginFile: file.name }));
   find('pick-skill-folder').addEventListener('click', () => void pick('skills', 'folder'));
   find('pick-published-knowledge-folder').addEventListener('click', () => void pick('knowledge', 'repository', {
     allowModel: find('published-knowledge-consent').checked,

@@ -6,6 +6,7 @@ import { gte } from 'semver';
 import { readApprovedLink } from '../../../../packages/knowledge/src/bi/link-intake.ts';
 import { sourceUploadLimit } from '../../../../packages/knowledge/src/ingest.ts';
 import type { Runtime } from '../../../launcher/src/runtime.ts';
+import type { AssistModel } from '../bi/assist.ts';
 import type { DocumentExtraction, DocumentInput } from '../bi/document-extraction.ts';
 import { ocrFrameLimit, parseOcr } from '../bi/document-ocr.ts';
 import type { DocumentOcr } from '../bi/document-ocr.ts';
@@ -24,7 +25,7 @@ import { PluginError, requirePlugin } from './zip.ts';
 
 type Grant = { id: string; page: string; owner: string; generation: string; plugin: VerifiedPlugin; expires: number;
   sources: Map<string, Source>; stop: AbortController };
-type BiBuilder = { extraction: DocumentExtraction; picker: ReferencePicker; modelNotes: WebStore['modelNotes'];
+type BiBuilder = { extraction: DocumentExtraction; picker: ReferencePicker; modelNotes: WebStore['modelNotes']; assistModel: AssistModel;
   inbox?: { status(): unknown; save(vault: string, zone: string, time: string): unknown; state(value: unknown): unknown } };
 type Source = { id: string; name: string; sha256: string; confidential: boolean; bytes: Buffer };
 type Proposal = { draft: string; source: string; proposal: string };
@@ -79,6 +80,7 @@ function safeWrite(root: string, name: string, bytes: Uint8Array) {
 export class PluginRuntime {
   private readonly grants = new Map<string, Grant>();
   private readonly jobs = new Map<string, Job>();
+  private schemaProjection?: { grant: Grant; inputHash: string; result: unknown };
   private closed = false;
   private readonly registry: PluginRegistry;
   private readonly root: string;
@@ -119,6 +121,7 @@ export class PluginRuntime {
   }
 
   private retire(token: string) {
+    if (this.schemaProjection?.grant === this.grants.get(token)) this.schemaProjection = undefined;
     this.grants.get(token)?.stop.abort('cancelled');
     this.grants.delete(token);
   }
@@ -257,14 +260,23 @@ export class PluginRuntime {
     const run = async <T>([operation, ...args]: string[], bytes: Buffer, parent: AbortSignal, recognize?: DocumentOcr) => {
       this.active(grant);
       parent.throwIfAborted();
-      const source = { id: randomUUID(), sha256: sha256(bytes), bytes, name: operation, confidential: false };
+      const inputHash = sha256(bytes);
+      const projection = operation === 'schema' && args.length === 0;
+      // Export selection, workspace creation, and schema import can project the same bytes.
+      // Reuse one successful result within the active page grant.
+      if (projection && this.schemaProjection?.grant === grant && this.schemaProjection.inputHash === inputHash) {
+        return documentResult<T>(this.schemaProjection.result);
+      }
+      const source = { id: randomUUID(), sha256: inputHash, bytes, name: operation, confidential: false };
       const resultLimit = operation === 'worktree' ? workingRepositoryLimit : operation === 'schema' ? 2 * 1024 * 1024 : undefined;
       const job = this.launch(grant, worker, { operation, args, source: source.id }, new Map([[source.id, source]]), parent, resultLimit, recognize);
       try {
         await job.done;
         parent.throwIfAborted();
         requirePlugin(job.update.state === 'succeeded', job.update.error ?? 'worker-failed');
-        return documentResult<T>(job.update.result);
+        const result = documentResult<T>(job.update.result);
+        if (projection) this.schemaProjection = { grant, inputHash, result: job.update.result };
+        return result;
       } finally { this.jobs.delete(job.update.id); }
     };
     return { ...this.bi, run };
@@ -282,17 +294,23 @@ export class PluginRuntime {
     const grant: Grant = { id: biPlugin, page: biPage, owner: 'scheduled-bi-inbox', plugin, generation, expires: Date.now(),
       sources: new Map(), stop: new AbortController() };
     const { extraction, run } = this.biAccess(grant);
-    return extraction.runScheduled(input, vault, { id: reviewId, provenance }, { worker: run, signal }, () => this.active(grant));
+    return extraction.runScheduled(input, vault, { id: reviewId, provenance, pluginVersion: active.version }, { worker: run, signal }, () => this.active(grant));
   }
 
   private async build(grant: Grant, method: string, params: Record<string, unknown>) {
-    const { extraction, picker, inbox, modelNotes, run } = this.biAccess(grant);
+    const { extraction, picker, inbox, modelNotes, run, assistModel } = this.biAccess(grant);
     const { signal } = grant.stop;
     signal.throwIfAborted();
+    const aiAssist = gte(grant.plugin.manifest.version, '1.6.0');
     switch (method) {
+      case 'bi.assist': {
+        requirePlugin(aiAssist, 'runtime-forbidden');
+        return extraction.assistSettings(text(params.action, 12), params, assistModel, grant.owner, run, signal,
+          () => this.active(grant));
+      }
       case 'bi.catalog': {
         const aliases = [...this.knowledge!.benchmarks.keys()];
-        return { choices: extraction.choices(true), runs: extraction.recent(true), aliases, modelNotes: modelNotes(aliases) };
+        return { choices: extraction.choices(true), runs: extraction.recent(true), aliases, modelNotes: modelNotes(aliases), aiAssist };
       }
       case 'bi.configure': return extraction.configure(params.schema, params.stage, params.value, [...this.knowledge!.benchmarks.keys()], params.domain);
       case 'bi.questions': return extraction.questionSets(text(params.schema, 64),
@@ -349,7 +367,7 @@ export class PluginRuntime {
           domain: params.domain === undefined ? undefined : text(params.domain, 100),
           card: params.card === undefined ? undefined : text(params.card, 192), dashboard: params.dashboard === true }, run, signal);
       }
-      case 'bi.domain': return extraction.setDomain(text(params.schema, 64), params.id, params.label);
+      case 'bi.domain': return extraction.setDomain(text(params.schema, 64), params.id, params.label, params.confidential);
       case 'bi.editworkspace': return extraction.editWorkspace(text(params.vault, 192), params.version, params.card, params.title, params.fields);
       case 'bi.prepareworkspace': return extraction.prepareWorkspace(text(params.vault, 192), params.version);
       case 'bi.repository': {
@@ -391,7 +409,7 @@ export class PluginRuntime {
         const key = id(params.id);
         const status = extraction.status(key);
         requirePlugin(status?.vault, 'runtime-forbidden');
-        if (method === 'bi.submit') return extraction.submit(key);
+        if (method === 'bi.submit') return extraction.submit(key, undefined, grant.plugin.manifest.version);
         if (method === 'bi.assigndomain') return extraction.overrideDomain(key, params.candidate, params.domain);
         if (method === 'bi.candidatepassage') return extraction.candidatePassage(key, params.segment);
         if (method === 'bi.reviewdomain') return extraction.reviewDomain(key, params.domain);

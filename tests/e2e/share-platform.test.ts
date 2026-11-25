@@ -7,13 +7,17 @@ import type { RequestListener } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { gzipSync, gunzipSync } from 'node:zlib';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { ShareTransport, certificateFingerprint, endpointOrigin, portalRoutes, bridgeRoutes } from '../../apps/adapter/src/share-platform/transport.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
+import { KnowledgeAsk } from '../../packages/knowledge/src/ask.ts';
+import { canonical, sha256 as digest } from '../../packages/knowledge/src/snapshot.ts';
+import { portableFixture } from '../fixtures/knowledge/portable.ts';
 import { syntheticMcpCertificate } from '../fixtures/mcp/tls.ts';
 import { chromium } from './chromium.ts';
-import { selectLocale } from './gui-locales.ts';
+import { inLocales, selectLocale } from './gui-locales.ts';
 import { dataDirectory } from './test-data.ts';
 import { webAPI } from './web-api.ts';
 
@@ -117,6 +121,9 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
   let replacePosts = 0;
   let syncPosts = 0;
   let submitPosts = 0;
+  let datasetPosts = 0;
+  let datasetDownloads = 0;
+  const datasetArtifacts = new Map<string, { wire: { kind: string }; bytes: Buffer }>();
   let dropSubmission = false;
   let syncFault: 'hash' | 'actor' | undefined;
   const reviews: { submission_id: string; status: string; [key: string]: unknown }[] = [];
@@ -209,7 +216,7 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
         return reply(200, { session, expires_at: future() });
       }
       if (req.headers.authorization !== 'Bearer ' + session) return reply(401, {});
-      if (path === portalRoutes.me) return reply(200, { actor, role: 'member', groups: [], session_expires_at: future(), unexpected: session });
+      if (path === portalRoutes.me) return reply(200, { actor, role: 'member', groups: ['synthetic-team'], session_expires_at: future(), unexpected: session });
       if (path === portalRoutes.issue) return reply(200, { login: agentLogin, login_id: 'login-agent', expires_at: future() });
       if (path === portalRoutes.revokeLogin) {
         revoked.push(body.login_id);
@@ -231,6 +238,8 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
           ...['1.2.0', '1.10.0', '1.10.0-rc.1'].map((version) => ({ package: item(version), selected: version === '1.2.0' })),
           ...[v1, v2, wf, wiki, invalidWiki, agent].map(({ wire, identity }) =>
             ({ package: wire, selected: key(selections.get(identity.name)?.asset as typeof asset ?? asset) === key(identity) })),
+          ...[...datasetArtifacts.entries()].map(([reference, content]) => ({ package: content.wire,
+            selected: [...selections.values()].some(({ asset }) => key(asset as typeof v1.identity) === reference) })),
         ] });
       }
       if (path === portalRoutes.manifest) {
@@ -257,6 +266,47 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
         } else assert.equal(prior, undefined);
         selections.set(target.name, chosen);
         return reply(200, { previous: prior && selection(prior, 'revoked'), selection: selection(chosen) });
+      }
+      if (path === portalRoutes.datasetStatus) {
+        const { namespace, name } = body.names[0];
+        assert.equal(namespace, 'synthetic');
+        assert.match(name, /^oep-kb-[a-f0-9]{40}$/);
+        const published = datasetArtifacts.has(key({ namespace, name, version: '1.0.0' }));
+        return reply(200, { datasets: [{ namespace, name, entitled: published, latest_version: published ? '1.0.0' : null }] });
+      }
+      if (path === portalRoutes.datasetPublish) {
+        datasetPosts++;
+        assert.equal(body.readers, 'team');
+        assert.equal(body.team, 'synthetic-team');
+        assert.equal(body.base_version, null);
+        assert.equal(body.namespace, 'synthetic');
+        const { digest: claimed, publication, ...content } = JSON.parse(gunzipSync(Buffer.from(body.snapshot, 'base64')).toString());
+        assert.equal(publication, null);
+        assert.equal(content.format, 'aep-bi-dataset-snapshot/1');
+        assert.equal(content.classification, 'INTERNAL');
+        assert.equal(content.schema.source, 'installed');
+        assert.equal(claimed, digest(canonical(content)));
+        assert.equal(content.imports.length, 0);
+        const identity = { namespace: body.namespace, name: body.name, version: '1.0.0' };
+        const stamp = { ...identity, published_by: actor, published_at: new Date().toISOString(), base_version: null, note: body.note };
+        const bytes = gzipSync(canonical({ ...content, digest: claimed, publication: stamp }));
+        const sha256 = digest(bytes);
+        const reference = key(identity);
+        const metadata = { identity, lifecycle: 'published', visibility: 'team', owner: { type: 'team', id: 'synthetic-team' },
+          package: { artifact_ref: reference, sha256 } };
+        const submission = { submission_id: 'dataset-' + datasetPosts, submitter: actor, submitted_at: stamp.published_at,
+          status: 'pending', identity, kind: 'bi_dataset', sha256 };
+        reviews.push(submission);
+        packages.set(reference, { wire: { kind: 'bi_dataset', metadata, description: body.note } as { kind: string }, bytes });
+        return reply(200, { status: 'pending_review', asset: identity, sha256, digest: claimed, size: bytes.length,
+          submission_id: submission.submission_id });
+      }
+      if (path === portalRoutes.datasetDownload) {
+        const published = datasetArtifacts.get(key(body.asset));
+        if (!published) return reply(404, {});
+        datasetDownloads++;
+        return reply(200, { asset: body.asset, sha256: digest(published.bytes), size: published.bytes.length,
+          snapshot: published.bytes.toString('base64') });
       }
       if (path === portalRoutes.nextVersion) {
         assert.equal(body.namespace, 'synthetic');
@@ -298,8 +348,12 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
   cleanup.push(bridge.close);
   const reviewStore = new KnowledgeStore(join(root, 'share-knowledge.sqlite'));
   cleanup.push(() => reviewStore.close());
+  const ask = new KnowledgeAsk(reviewStore, async (_query, passages) => {
+    assert.ok(passages.some(({ id }) => id === 'calibration'));
+    return { content: JSON.stringify({ state: 'answer', citations: [{ passageID: 'calibration', quote: '±0.8 dB' }] }) };
+  });
   const runtime = { root, version: '2.3.2', alias: 'synthetic-share', aliases: ['synthetic-share'], builtInAliases: ['synthetic-share'],
-    aliasHealth: () => [], redact: (value: string) => value, knowledge: { reviewStore, overview: () => reviewStore.overview() },
+    aliasHealth: () => [], redact: (value: string) => value, knowledge: { reviewStore, overview: () => reviewStore.overview(), ask },
     endpoint: { request: async () => new Response(null, { status: 503 }) } } as unknown as Runtime;
   let app: Awaited<ReturnType<typeof startAdapter>> | undefined;
   const closeApp = async () => {
@@ -444,7 +498,7 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
   await post('remove', { asset: wiki.identity });
   assert.deepEqual(reviewStore.overview(), []);
   assert.equal(reviewStore.snapshot(wikiReceipt.localId, '1.0.0')?.publication.publisher, 'synthetic-reviewer');
-  const latestItems = (await clean(api.get(base + '/catalog'))).items;
+  let latestItems = (await clean(api.get(base + '/catalog'))).items;
   const local = join(root, 'local-skill');
   mkdirSync(local);
   writeFileSync(join(local, 'SKILL.md'), '---\nname: local-review\ndescription: A synthetic local review Skill.\n---\nReview the synthetic records.\n');
@@ -510,6 +564,94 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
   assert.deepEqual((await post('reconcile-submission', { family: 'synthetic/local-flow', id: found.id, confirmed: true })).unresolved, []);
   assert.equal((await submit(ambiguousDraft, ambiguous.digest)).id, found.id);
   assert.equal(submitPosts, 3);
+  const { snapshot } = portableFixture();
+  reviewStore.import(snapshot, Buffer.from(canonical(snapshot)));
+  const confidential = { ...snapshot, vault: { ...snapshot.vault, id: 'synthetic-locked-domain' },
+    biEdition: { domains: [{ id: 'test', label: 'Synthetic test', classification: 'confidential' as const }] } };
+  reviewStore.import(confidential, Buffer.from(canonical(confidential)));
+  const dataset = { kind: 'bi_dataset', id: snapshot.vault.id, revision: snapshot.publication.revision,
+    namespace: 'synthetic', team: 'synthetic-team', visibility: 'team', note: 'Synthetic calibration edition' };
+  assert.equal((await post('publish-preview', { ...dataset, visibility: 'private' }, 422)).errorDetail.code,
+    'share-knowledge-private-unavailable');
+  assert.equal((await post('publish-preview', { ...dataset, id: confidential.vault.id }, 422)).errorDetail.code,
+    'share-confidential-knowledge');
+  assert.equal(datasetPosts, 0);
+  const datasetBrowser = await chromium(join(root, 'dataset-browser'));
+  try {
+    await datasetBrowser.command('Page.navigate', { url: app.pairURL() });
+    await datasetBrowser.ready('!document.querySelector("#new-agent")?.disabled');
+    await datasetBrowser.evaluate('document.querySelector("#open-capabilities").click(); document.querySelector("#capability-share").click()');
+    await datasetBrowser.ready('document.querySelector("#share-settings [name=portal]").value.startsWith("https:")');
+    await datasetBrowser.evaluate('document.querySelector("#share-open-publish").click()');
+    await datasetBrowser.ready('document.querySelector("#share-publish-source")?.textContent.includes("Synthetic portable knowledge")');
+    await inLocales(datasetBrowser, async locale => {
+      await datasetBrowser.evaluate(`(() => {
+        const form = document.querySelector('#share-publish-form');
+        const source = document.querySelector('#share-publish-source');
+        source.value = [...source.options].find(option => option.value && JSON.parse(option.value).id === ${JSON.stringify(dataset.id)}).value;
+        source.dispatchEvent(new Event('change', { bubbles: true }));
+        form.elements.namespace.value = 'synthetic';
+        form.elements.team.value = 'synthetic-team';
+      })()`);
+      assert.equal(await datasetBrowser.evaluate('document.querySelector("#share-publish-form").elements.visibility.value'), 'private');
+      await datasetBrowser.evaluate(`(() => {
+        const form = document.querySelector('#share-publish-form');
+        form.elements.visibility.value = 'team';
+        form.elements.visibility.dispatchEvent(new Event('input', { bubbles: true }));
+        form.requestSubmit();
+      })()`);
+      try { await datasetBrowser.ready('document.querySelector("#share-classification-confirm")?.checkVisibility()'); }
+      catch (error) {
+        const status = await datasetBrowser.evaluate<string>('document.querySelector("#share-status").textContent');
+        throw new Error('Knowledge submission preview failed: ' + status, { cause: error });
+      }
+      assert.equal(await datasetBrowser.evaluate('document.querySelector("#share-publish-info dd:nth-of-type(3)").textContent'),
+        locale === 'zh-TW' ? '團隊' : 'Team');
+      await datasetBrowser.evaluate('document.querySelector("#share-publish-authorization").click()');
+      assert.equal(await datasetBrowser.evaluate('document.querySelector("#share-submit").disabled'), true);
+      await datasetBrowser.evaluate('document.querySelector("#share-classification-confirm").click()');
+      assert.equal(await datasetBrowser.evaluate('document.querySelector("#share-submit").disabled'), false);
+      await datasetBrowser.evaluate('document.querySelector("#share-publish-form").dispatchEvent(new Event("input", { bubbles: true }))');
+    });
+  } finally { await datasetBrowser.close(); }
+  assert.equal(datasetPosts, 0);
+  assert.ok((await clean(api.get(base + '/submissions'))).sources.some(({ kind, id }: { kind: string; id: string }) => kind === 'bi_dataset' && id === dataset.id));
+  const datasetPreview = await post('publish-preview', dataset);
+  assert.equal(datasetPreview.visibility, 'team');
+  assert.equal(datasetPreview.payload.excerpts, snapshot.passages.length);
+  assert.equal(Object.hasOwn(datasetPreview.payload, 'snapshot'), false);
+  const datasetSubmit = { ...dataset, digest: datasetPreview.digest, exportedAt: datasetPreview.exportedAt,
+    confirmed: true, authorized: true, classificationConfirmed: true };
+  assert.equal((await post('submit', { ...datasetSubmit, classificationConfirmed: false }, 400)).errorDetail.code, 'share-invalid-input');
+  const pending = await post('submit', datasetSubmit);
+  assert.equal(pending.status, 'pending');
+  assert.equal((await post('submit', datasetSubmit)).id, pending.id);
+  assert.equal(datasetPosts, 1);
+  assert.equal((await post('withdraw', { id: pending.id })).status, 'withdrawn');
+  const rejected = await post('submit', datasetSubmit);
+  reviews.find(({ submission_id }) => submission_id === rejected.id)!.status = 'rejected';
+  assert.ok((await post('submissions')).submissions.some(({ id, status }: { id: string; status: string }) => id === rejected.id && status === 'rejected'));
+  const approved = await post('submit', datasetSubmit);
+  reviews.find(({ submission_id }) => submission_id === approved.id)!.status = 'approved';
+  const artifact = packages.get(key(approved.asset))!;
+  datasetArtifacts.set(key(approved.asset), artifact);
+  assert.ok((await post('submissions')).submissions.some(({ id, status }: { id: string; status: string }) => id === approved.id && status === 'approved'));
+  const datasetCatalog = await post('catalog');
+  const listed = datasetCatalog.items.find(({ kind }: { kind: string }) => kind === 'bi_dataset');
+  assert.equal(listed.installable, true);
+  const requestInstall = { asset: listed.asset, sha256: listed.sha256, confirmed: true };
+  assert.equal((await post('install', { ...requestInstall, allowModel: true }, 422)).errorDetail.code, 'share-format-unsupported');
+  const installed = (await post('install', requestInstall)).installed.find(({ kind }: { kind: string }) => kind === 'bi_dataset');
+  assert.equal(installed.modelEnabled, false);
+  assert.equal(datasetDownloads, 1);
+  const askFixture = () => clean(api.post('/api/knowledge/ask', { vault: installed.localId, question: 'SYN-48B 零點校正容差是多少？' }));
+  assert.equal((await askFixture()).reason, 'model-disabled');
+  await clean(api.post('/api/knowledge/model-consent', { vault: installed.localId, revision: dataset.revision, enabled: true }));
+  assert.equal((await askFixture()).citations[0].quote, '±0.8 dB');
+  await post('remove', { asset: listed.asset });
+  assert.equal((await askFixture()).reason, 'vault-unavailable');
+  assert.ok(reviewStore.snapshot(installed.localId, dataset.revision));
+  latestItems = (await clean(api.get(base + '/catalog'))).items;
   portal.server.setSecureContext(certificate(root, 'rotated-tls'));
   assert.equal((await post('check')).portal.health, 'share-certificate-changed');
   assert.equal((await post('catalog', {}, 502)).errorDetail.code, 'share-certificate-changed');

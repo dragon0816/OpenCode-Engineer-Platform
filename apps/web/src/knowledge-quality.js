@@ -43,9 +43,12 @@ export function bindKnowledgeQuality(openPassage, messages) {
   function render() {
     const set = current();
     actions.hidden = !catalog.length;
-    editor.hidden = !set || set.builtIn;
-    find('quality-remove-set').disabled = !set || set.builtIn;
-    find('quality-import').disabled = !set || set.builtIn;
+    const editable = Boolean(set && !set.builtIn && !selected?.portable);
+    editor.hidden = !editable;
+    find('quality-add-set').hidden = Boolean(selected?.portable);
+    find('quality-remove-set').disabled = !editable;
+    find('quality-import').disabled = !editable;
+    find('quality-new-question').disabled = !editable;
     find('quality-builtin-note').hidden = !set?.builtIn || selected?.id === sampleKnowledgeID;
     run.disabled = !set?.questions.length || !selected?.modelEnabled || (set.builtIn && selected.id !== sampleKnowledgeID);
     rows.replaceChildren();
@@ -55,7 +58,7 @@ export function bindKnowledgeQuality(openPassage, messages) {
       const query = node('span', question.query);
       query.className = 'question-content';
       row.append(query, ' · ', node('span', kinds[question.class]));
-      if (!set.builtIn) {
+      if (editable) {
         row.append(' ', button(message('jobs.edit'), () => openEditor(question)), ' ', button(message('chat.delete'), () => {
           if (confirm(t('quality.delete-this-question'))) void save(set.questions.filter(({ id }) => id !== question.id));
         }));
@@ -106,7 +109,7 @@ export function bindKnowledgeQuality(openPassage, messages) {
   }
 
   async function save(questions, name = sets.value) {
-    if (!selected || !name || saving || running) return;
+    if (!selected || selected.portable || !name || saving || running) return;
     const vault = selected;
     saving = true;
     actions.inert = true;

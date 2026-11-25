@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { sha256 } from '../../../../packages/knowledge/src/snapshot.ts';
-import { DelegationError, type DelegationFile, type DelegationParent, type DelegationResult } from './delegation-ledger.ts';
+import { canonical, sha256 } from '../../../../packages/knowledge/src/snapshot.ts';
+import { DelegationError, type DelegationFile, type DelegationParent, type DelegationResult, type Classification } from './delegation-ledger.ts';
 import type { Dispatcher } from './dispatcher.ts';
 import { helperReady, unavailableHelper, type HelperAuthAction, type HelperStatus } from './external-cli.ts';
 import { ExternalExecutionUnknown, type ExternalExecutor } from './external-executor.ts';
 import type { LoginRelay } from './external-login.ts';
-import { externalProvider, type Provider, type Snapshot } from './external-ledger.ts';
-import type { ExternalSources } from './external-sources.ts';
+import { externalProvider, helpers, type Provider, type Snapshot } from './external-ledger.ts';
+import { blockedExternalText, checkExternalLabel, maxExternalInput, type ExternalSources } from './external-sources.ts';
+import type { AssistModel } from '../bi/assist.ts';
 import type { ExternalDelegationInput } from '../opencode/delegation-tools.ts';
 import type { DelegationInput } from '../opencode/delegation-tools.ts';
 import type { WebSession, WebStore } from './web-store.ts';
@@ -149,6 +150,39 @@ export class ExternalDelegations {
     this.requiresReady(snapshot.provider);
     if (!this.options.executor) throw new DelegationError('external-model-execution-unavailable');
     return this.options.executor.execute(snapshot, runId, turns, signal, check, start, () => {}, validate);
+  }
+
+  biModel(redact: (text: string) => string): AssistModel {
+    const available = () => (Object.keys(helpers) as Provider[]).filter(provider =>
+      Boolean(this.options.executor && this.store.external.settings(provider).enabled && helperReady(this.status(provider))));
+    return { available, external: async (provider, classification, text, parent, check) => {
+      const state = () => {
+        check();
+        const settings = this.store.external.settings(provider);
+        const policy = this.store.external.policy();
+        const label: Classification = this.store.external.workspace(helpers[provider].id) ?? 'unclassified';
+        checkExternalLabel(classification, policy.strictMode);
+        checkExternalLabel(label, policy.strictMode, helpers[provider].name);
+        if (!settings.enabled || !available().includes(provider)) throw new DelegationError('external-disabled');
+        return { settings, policy, label };
+      };
+      const initial = state();
+      const validate = () => {
+        if (canonical(initial) !== canonical(state())) throw new DelegationError('external-settings-changed');
+      };
+      if (blockedExternalText.test(text)) throw new DelegationError('external-confidential');
+      const id = randomUUID();
+      const content = Buffer.from(text);
+      if (content.length > maxExternalInput) throw new DelegationError('external-input-limit');
+      const manifest = { task: { sourceId: id, kind: 'owner_text' as const, name: 'message.txt',
+        sha256: sha256(content), bytes: content.length, provenance: { operation: 'bi-ai-assist' }, parents: [] }, inputs: [] };
+      const snapshot: Snapshot = { id, sessionId: id, parentRunId: id, provider, settingsRevision: initial.settings.revision,
+        digest: sha256(canonical({ manifest, provider, ...initial })), manifest, content };
+      const signal = AbortSignal.any([parent, AbortSignal.timeout(Math.min(90, this.store.turnLimits().timeoutSeconds) * 1000)]);
+      const result = await this.options.executor!.execute(snapshot, id, 1, signal, () => signal.throwIfAborted(),
+        validate, () => {}, validate, true);
+      return { content: redact(result.reply) };
+    } };
   }
 
   requiresInstalled(provider: Provider) {

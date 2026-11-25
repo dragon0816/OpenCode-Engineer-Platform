@@ -7,6 +7,7 @@ import { payloadPath } from '../plugins/zip.ts';
 import type { WebStore } from '../runs/web-store.ts';
 import { array, assetKey, familyKey, identity, identityFromKey, record } from './catalog.ts';
 import type { CatalogItem, Identity } from './catalog.ts';
+import { portableFromDataset } from './portable-dataset.ts';
 
 const prefix = (binding: string) => 'marketplace:' + binding + ':';
 const vaultId = (binding: string, name: string) => 'share/' + createHash('sha256').update(binding + '/' + name).digest('hex');
@@ -64,14 +65,15 @@ export class ShareKnowledge {
 
   receipts(binding: string) {
     const scope = prefix(binding);
-    return this.knowledge.shareImports(scope).map(({ id, sha256, source, modelEnabled }) => {
+    return this.knowledge.shareImports(scope).map(({ id, revision, sha256, source, modelEnabled }) => {
       const asset = identityFromKey(source.slice(scope.length));
-      return { asset, sha256, kind: 'knowledge' as const, localId: id, modelEnabled: modelEnabled === 1 };
+      return { asset, sha256, kind: id.startsWith('oepkb/') ? 'bi_dataset' : 'knowledge',
+        localId: id, revision, modelEnabled: modelEnabled === 1 };
     });
   }
 
   seen(item: CatalogItem, binding: string) {
-    return this.knowledge.shareImportDigest(vaultId(binding, familyKey(item)), item.asset.version);
+    return this.knowledge.shareImportDigest(prefix(binding) + assetKey(item.asset));
   }
 
   install(item: CatalogItem, binding: string, bytes: Buffer, envelope: Record<string, unknown>, allowModel: boolean) {
@@ -84,6 +86,15 @@ export class ShareKnowledge {
     if (allowModel) this.allowModel(binding, item.asset);
   }
 
+  installDataset(item: CatalogItem, binding: string, artifact: Buffer) {
+    const bytes = portableFromDataset(artifact, item.asset);
+    const source = prefix(binding) + assetKey(item.asset);
+    try {
+      const result = this.knowledge.importPortable(bytes, item.asset.name, { binding, namespace: item.asset.namespace, source, artifact });
+      if (result.changed) this.store.removeKnowledgeRead(result.id);
+    } catch { throw new HttpError(409, 'share-install-conflict'); }
+  }
+
   allowModel(binding: string, asset: Identity) {
     const installed = this.receipts(binding).find((item) => assetKey(item.asset) === assetKey(asset));
     if (!installed || !this.knowledge.allowShareModel(installed.localId, asset.version, prefix(binding) + assetKey(asset))) {
@@ -93,7 +104,7 @@ export class ShareKnowledge {
 
   remove(binding: string, asset: Identity) {
     const installed = this.receipts(binding).find((item) => assetKey(item.asset) === assetKey(asset));
-    if (!installed || !this.knowledge.removePublishedImport(installed.localId, asset.version)) throw new HttpError(404, 'share-platform-refused');
+    if (!installed || !this.knowledge.removePublishedImport(installed.localId, installed.revision)) throw new HttpError(404, 'share-platform-refused');
     this.store.removeKnowledgeRead(installed.localId);
   }
 }

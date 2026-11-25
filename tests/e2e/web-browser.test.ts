@@ -423,7 +423,8 @@ try {
           const end = { ...point, x: endX(point.x) };
           assert.equal(await page.evaluate(`document.elementFromPoint(${point.x}, ${point.y})?.id`), 'panel-splitter');
           await page.command('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', buttons: 1, clickCount: 1 });
-          await page.command('Input.dispatchMouseEvent', { type: 'mouseMoved', ...end, buttons: 1 });
+          // Chromium can release pointer capture during a move with the default button.
+          await page.command('Input.dispatchMouseEvent', { type: 'mouseMoved', ...end, button: 'left', buttons: 1 });
           await page.ready(`Number(document.querySelector('${splitter}').getAttribute('aria-valuenow')) === ${width}`);
           await assertPanelWidth(width);
           await page.command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...end, button: 'left', clickCount: 1 });

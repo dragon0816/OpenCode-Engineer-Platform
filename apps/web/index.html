@@ -837,10 +837,10 @@
       </div>
     </section>
           <h2 id="published-knowledge-import-title" data-i18n="capabilities.knowledge-import"></h2>
-          <label class="capability-consent"><input type="checkbox" id="published-knowledge-consent"> <span data-i18n="capabilities.knowledge-consent"></span></label>
+          <label class="capability-consent"><input type="checkbox" id="published-knowledge-consent"> <span data-i18n="capabilities.knowledge-legacy-consent"></span></label>
           <div class="capability-toolbar">
             <input id="published-knowledge-search" class="capability-search" type="search" autocomplete="off" data-i18n-placeholder="capabilities.search" data-i18n-aria-label="capabilities.search-knowledge">
-            <input id="published-knowledge-file" type="file" accept=".json,.gz,.gzip" hidden>
+            <input id="published-knowledge-file" type="file" accept=".oepkb,.json,.gz,.gzip" hidden>
             <button id="import-published-knowledge" class="button-primary" type="button" data-i18n="capabilities.import-package"></button>
             <button id="pick-published-knowledge-folder" type="button" data-i18n="capabilities.import-bi"></button>
           </div>
@@ -930,7 +930,18 @@
                   <h3 data-i18n="share.prepare-submission"></h3>
                   <label><span data-i18n="share.local-source"></span> <select id="share-publish-source" required></select></label>
                   <label id="share-namespace-field"><span data-i18n="share.namespace"></span> <input name="namespace" maxlength="128" pattern="[a-z0-9]+(-[a-z0-9]+)*"></label>
-                  <label><span data-i18n="share.change"></span>
+                  <section id="share-knowledge-submission" hidden>
+                    <label><span data-i18n="share.visibility"></span>
+                      <select name="visibility" disabled>
+                        <option value="private" data-i18n="share.private"></option>
+                        <option value="team" data-i18n="share.team"></option>
+                      </select>
+                    </label>
+                    <p data-i18n="share.knowledge-visibility-help"></p>
+                    <label><span data-i18n="share.knowledge-team"></span> <input name="team" maxlength="128"
+                      pattern="[A-Za-z_][A-Za-z0-9_.\-]*" disabled></label>
+                  </section>
+                  <label id="share-change-field"><span data-i18n="share.change"></span>
                     <select name="change">
                       <option value="patch" data-i18n="share.patch"></option>
                       <option value="minor" data-i18n="share.minor"></option>
@@ -961,8 +972,12 @@
               <h2 id="share-publish-preview-heading" tabindex="-1" data-i18n="share.preview-submission"></h2>
               <dl id="share-publish-info"></dl>
               <pre id="share-publish-payload"></pre>
+              <label id="share-classification-field" class="capability-consent" hidden>
+                <input id="share-classification-confirm" type="checkbox">
+                <span data-i18n="share.knowledge-classification-confirm"></span>
+              </label>
               <label class="capability-consent"><input id="share-publish-authorization" type="checkbox">
-                <span data-i18n="share.authorize-submission"></span>
+                <span id="share-authorization-label" data-i18n="share.authorize-submission"></span>
               </label>
               <button id="share-submit" type="button" data-i18n="share.submit-review" disabled></button>
             </aside>

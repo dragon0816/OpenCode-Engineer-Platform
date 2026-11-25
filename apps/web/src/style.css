@@ -235,6 +235,18 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
 .bi-settings { display: grid; gap: var(--space-3); }
 .bi-settings label { display: grid; gap: var(--space-1); }
 .bi-settings label > :is(select, textarea, input:not([type="checkbox"])) { width: 100%; }
+.bi-ai-assist { border-top: 1px solid var(--line); padding-top: var(--space-3); }
+.bi-ai-assist fieldset { display: grid; gap: var(--space-2); border: 0; padding: var(--space-3) 0 0; margin: 0; min-width: 0; }
+.bi-settings .bi-ai-confirm { display: flex; gap: var(--space-2); align-items: center; }
+.bi-settings .bi-ai-confirm[hidden] { display: none; }
+.bi-ai-assist :is(ol, ul) { padding-inline-start: var(--space-5); overflow-wrap: anywhere; }
+.bi-ai-assist li p { margin-block: var(--space-1); }
+.bi-ai-classification[open] > :not(summary) { margin-block-start: var(--space-2); }
+.bi-ai-assist li button { margin-inline-start: var(--space-2); }
+.bi-ai-diff pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.bi-ai-diff :is(del, ins) { display: block; text-decoration: none; padding: var(--space-1) var(--space-2); }
+.bi-ai-diff del { background: color-mix(in srgb, #c64040 16%, transparent); }
+.bi-ai-diff ins { background: color-mix(in srgb, #26854b 18%, transparent); }
 .bi-settings [role="status"]:empty { display: none; }
 .bi-candidate-passage { max-height: 20rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .bi-dashboard-views { display: grid; gap: var(--space-2); }

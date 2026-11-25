@@ -109,7 +109,7 @@ export class ExternalExecutor {
   }
 
   async execute(snapshot: Snapshot, runId: string, turns: number, signal: AbortSignal, check: () => void,
-    start: (version: CliVersion) => void, audit: (reason: string, members?: number) => void, validate: () => void) {
+    start: (version: CliVersion) => void, audit: (reason: string, members?: number) => void, validate: () => void, discardResult = false) {
     const provider = snapshot.provider;
     if (this.#authenticating) throw new DelegationError('external-auth-busy');
     const candidate = await this.#probe(provider, signal);
@@ -119,6 +119,7 @@ export class ExternalExecutor {
       throw new DelegationError(status.isolation !== 'verified' ? 'external-isolation-unavailable' :
         status.installation !== 'detected' ? 'external-cli-unsupported' : 'external-cli-login-unavailable');
     }
+    if (discardResult) validate();
     const args = cliArgs(provider, 'run', turns);
     const copy = createExternalCopy(candidate.copyRoot ?? this.#root, runId, provider, candidate.copyRoot !== undefined);
     let released = false;
@@ -150,6 +151,7 @@ export class ExternalExecutor {
       })();
       validate();
       check();
+      if (discardResult) copy.discard(check);
       return { summary: `${changes.count} ${changes.count === 1 ? 'file changed' : 'files changed'}.`,
         reply, changes, copyDirectory: copy.run.root };
     } catch (error) {

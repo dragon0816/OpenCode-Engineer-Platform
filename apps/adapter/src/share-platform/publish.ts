@@ -6,11 +6,15 @@ import { array, assetKey, identity, identityFromKey, record, text, version } fro
 import type { Identity } from './catalog.ts';
 import type { ShareConnection } from './connection.ts';
 import { invalidReply, portalRoutes } from './transport.ts';
+import { datasetArtifact } from './portable-dataset.ts';
+import { editionInput, portableFailure, type PortableContext } from '../http/knowledge-portable.ts';
+import { packageClassification } from '../../../../packages/knowledge/src/portable.ts';
+import type { KnowledgeStore } from '../../../../packages/knowledge/src/store.ts';
 
-type Kind = 'skill' | 'workflow';
+type Kind = 'skill' | 'workflow' | 'bi_dataset';
 type Change = 'patch' | 'minor' | 'major';
 type ReviewState = 'pending' | 'approved' | 'rejected' | 'withdrawn';
-type Submission = { id: string; kind: Kind | 'bi_dataset'; asset: Identity; status: ReviewState; submittedAt: string };
+type Submission = { id: string; kind: Kind; asset: Identity; status: ReviewState; submittedAt: string };
 type Attempt = { binding: string; family: string; digest: string; kind: Kind; baseline: string[];
   status: 'unknown' | 'received'; receipt?: Submission };
 const invalid = () => new HttpError(400, 'share-invalid-input');
@@ -36,9 +40,14 @@ export class SharePublishing {
   private readonly connection: ShareConnection;
   private readonly library: CapabilityLibrary;
 
-  constructor(connection: ShareConnection, library: CapabilityLibrary) {
+  private readonly knowledge?: KnowledgeStore;
+  private readonly portable?: PortableContext;
+
+  constructor(connection: ShareConnection, library: CapabilityLibrary, knowledge?: KnowledgeStore, portable?: PortableContext) {
     this.connection = connection;
     this.library = library;
+    this.knowledge = knowledge;
+    this.portable = portable;
   }
 
   private account() {
@@ -62,7 +71,9 @@ export class SharePublishing {
     if (!ready) return { ready, sources: [], unresolved: [] };
     const { key } = this.account();
     const unresolved = this.journal().filter((attempt) => attempt.binding === key && attempt.status === 'unknown').map(({ family }) => family);
-    return { ready, sources: this.library.sharePublicationSources(), unresolved };
+    const editions = this.knowledge?.overview().filter(({ id, ready, marketplace }) => ready && !marketplace && id !== 'oep-synthetic-demo')
+      .map(({ id, title, revision }) => ({ kind: 'bi_dataset' as const, id, title, revision })) ?? [];
+    return { ready, sources: [...this.library.sharePublicationSources(), ...editions], unresolved };
   }
 
   async list() {
@@ -115,7 +126,46 @@ export class SharePublishing {
     return { key, actor, origin, asset, payload, digest: sha256(JSON.stringify([origin, content])) };
   }
 
+  private draftDataset(input: Record<string, unknown>, exportedAt: string) {
+    const { origin, key, actor } = this.account();
+    const { namespace, team, note } = input;
+    const { vault, revision } = editionInput({ vault: input.id, revision: input.revision });
+    if (!this.knowledge || !this.portable || typeof namespace !== 'string' || !slug.test(namespace) || namespace.length > 128 ||
+        team !== undefined && (typeof team !== 'string' || team && !symbol.test(team)) ||
+        note !== undefined && (typeof note !== 'string' || [...note].length > 500)) throw invalid();
+    const domains = this.portable.domains(vault);
+    let edition: ReturnType<KnowledgeStore['portableEdition']>;
+    try { edition = this.knowledge.portableEdition(vault, revision, domains); }
+    catch (error) { portableFailure(error); }
+    if (packageClassification(edition.classification, edition.domains) === 'confidential') {
+      throw new HttpError(422, 'share-confidential-knowledge');
+    }
+    if (input.visibility !== 'team') throw new HttpError(422, 'share-knowledge-private-unavailable');
+    const credential = this.connection.credentialCheck();
+    let bytes: Buffer;
+    try {
+      bytes = this.knowledge.exportPortable(vault, revision, { domains, exportedAt,
+        secret: (value) => this.portable!.secret(value) || credential(value) });
+    } catch (error) { portableFailure(error); }
+    const { asset, artifact, edition: decoded, digest: contentDigest } = datasetArtifact(bytes, namespace);
+    const title = edition.snapshot.vault.title;
+    const description = typeof note === 'string' && note.trim() || [...title].slice(0, 500).join('');
+    if (detect(description).length || this.portable.secret(description) || credential(description)) {
+      throw new HttpError(422, 'share-publication-sensitive');
+    }
+    const payload = { namespace, name: asset.name, base_version: null, readers: 'team', note: description,
+      ...(team && { team }), snapshot: artifact.toString('base64') };
+    const digest = sha256(JSON.stringify([origin, actor, payload]));
+    return { key, actor, origin, asset, payload, digest, contentDigest, exportedAt,
+      summary: { title, revision, classification: decoded.manifest.classification, cards: decoded.snapshot.cards.length,
+        excerpts: decoded.snapshot.passages.length, size: artifact.length } };
+  }
+
   async preview(input: Record<string, unknown>) {
+    if (input.kind === 'bi_dataset') {
+      const { origin, asset, digest, summary, exportedAt } = this.draftDataset(input, new Date().toISOString());
+      return { origin, asset, payload: summary, digest, nextVersion: asset.version, visibility: 'team', exportedAt };
+    }
     const { key: _key, actor: _actor, origin, asset, payload, digest } = this.draft(input);
     const { namespace, name } = asset;
     const guessed = await this.connection.memberRequest(portalRoutes.nextVersion, { namespace, name, change: payload.change });
@@ -125,6 +175,7 @@ export class SharePublishing {
 
   async submit(input: Record<string, unknown>) {
     if (input.confirmed !== true || input.authorized !== true) throw invalid();
+    if (input.kind === 'bi_dataset') return this.submitDataset(input);
     const { key, actor, asset, payload, digest } = this.draft(input);
     if (input.digest !== digest) throw new HttpError(409, 'share-draft-changed');
     const journal = this.journal();
@@ -148,6 +199,46 @@ export class SharePublishing {
       if (error instanceof HttpError && (error.status < 500 ||
           error.detail.code === 'share-certificate-changed' || error.detail.code === 'share-certificate-untrusted')) {
         this.save(journal.slice(0, -1));
+        throw error;
+      }
+      throw uncertain();
+    }
+  }
+
+  private async submitDataset(input: Record<string, unknown>) {
+    const { exportedAt } = input;
+    if (input.classificationConfirmed !== true || typeof exportedAt !== 'string' ||
+        !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(exportedAt) || !Number.isFinite(Date.parse(exportedAt))) throw invalid();
+    const { key, actor, asset, digest, contentDigest } = this.draftDataset(input, exportedAt);
+    if (input.digest !== digest) throw new HttpError(409, 'share-draft-changed');
+    const journal = this.journal();
+    const family = familyOf(asset);
+    if (journal.some(attempt => attempt.binding === key && attempt.family === family && attempt.status === 'unknown')) throw uncertain();
+    const existing = (await this.remoteSubmissions(actor)).filter(item => familyOf(item.asset) === family);
+    const prior = existing.find(({ status }) => status === 'pending' || status === 'approved');
+    if (prior) return prior;
+    const { namespace, name } = asset;
+    const { datasets } = await this.connection.memberRequest(portalRoutes.datasetStatus, { names: [{ namespace, name }] });
+    const found = array(datasets, 1).map(record)[0];
+    if (found?.namespace !== namespace || found?.name !== name || typeof found.entitled !== 'boolean') throw invalidReply();
+    if (found.latest_version != null) throw new HttpError(409, 'share-knowledge-already-published');
+    const current = this.draftDataset(input, exportedAt);
+    if (current.digest !== digest) throw new HttpError(409, 'share-draft-changed');
+    const attempt: Attempt = { binding: key, family, digest, kind: 'bi_dataset', baseline: existing.map(({ id }) => id), status: 'unknown' };
+    this.save([...journal, attempt]);
+    try {
+      const result = await this.connection.memberRequest(portalRoutes.datasetPublish, current.payload);
+      const id = text(result.submission_id, 128);
+      if (!symbol.test(id) || result.status !== 'pending_review' || assetKey(identity(result.asset)) !== assetKey(asset) ||
+          result.digest !== contentDigest || !/^[a-f0-9]{64}$/.test(text(result.sha256, 64)) ||
+          typeof result.size !== 'number' || !Number.isSafeInteger(result.size) || result.size <= 0) throw invalidReply();
+      const receipt: Submission = { id, kind: 'bi_dataset', asset, status: 'pending', submittedAt: new Date().toISOString() };
+      this.save([...journal, { ...attempt, status: 'received', receipt }]);
+      return receipt;
+    } catch (error) {
+      if (error instanceof HttpError && (error.status < 500 ||
+          error.detail.code === 'share-certificate-changed' || error.detail.code === 'share-certificate-untrusted')) {
+        this.save(journal);
         throw error;
       }
       throw uncertain();

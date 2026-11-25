@@ -49,21 +49,24 @@ function builtin(analysis: Analysis, snapshot: Snapshot) {
   return { columns: ['type', 'count'], rows: [...counts].sort(([a], [b]) => a.localeCompare(b)) };
 }
 
-export async function analysisResults(analyses: Analysis[], snapshot: Snapshot, domain: string,
+export async function analysisResults(analyses: Analysis[], snapshot: Snapshot | undefined, domain: string,
   worker: typeof documentWorker, signal: AbortSignal) {
   const metadata = ({ id, title, question, chart, kind, code, builtin }: Analysis) => ({ id, title, question, chart,
     ...(kind === 'builtin' && !code && { builtin }) });
   const builtins = new Map(analyses.filter(item => item.kind === 'builtin').map((item) => [
-    item.id, { ...metadata(item), ...builtin(item, domainSnapshot(snapshot, domain)) },
+    item.id, { ...metadata(item), ...(snapshot && builtin(item, domainSnapshot(snapshot, domain))) },
   ]));
   const sql = analyses.filter(item => item.kind === 'sql').slice(0, 24);
-  let results: Record<string, { columns?: string[]; rows?: (string | number | null)[][] }> = {};
-  if (sql.length) {
-    const cardRows = snapshot.cards.map(({ id, key, title, type, version, fields, domainAssignment }) => [id, type, key, title, version,
+  const results: Record<string, { columns?: string[]; rows?: (string | number | null)[][] }> = {};
+  for (const authored of [false, true]) {
+    const selected = sql.filter(item => Boolean(item.authored) === authored);
+    if (!selected.length) continue;
+    const cards = snapshot && authored ? domainSnapshot(snapshot, domain).cards : snapshot?.cards ?? [];
+    const cardRows = cards.map(({ id, key, title, type, version, fields, domainAssignment }) => [id, type, key, title, version,
       domainAssignment ? { ...fields, domain: domainAssignment.id } : fields]);
-    const input = Buffer.from(JSON.stringify({ cards: cardRows, domain, queries: sql.map(({ id, code, params }) => ({ id, code, params })) }));
+    const input = Buffer.from(JSON.stringify({ cards: cardRows, domain, queries: selected.map(({ id, code, params }) => ({ id, code, params })) }));
     if (input.length <= 8 * 1024 * 1024) {
-      try { results = await worker(['dashboard'], input, AbortSignal.any([signal, AbortSignal.timeout(15_000)])); }
+      try { Object.assign(results, await worker(['dashboard'], input, AbortSignal.any([signal, AbortSignal.timeout(15_000)]))); }
       catch { signal.throwIfAborted(); }
     }
   }

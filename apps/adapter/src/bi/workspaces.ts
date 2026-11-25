@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { verifyKnowledgePath } from '../../../launcher/src/knowledge.ts';
@@ -7,6 +7,8 @@ import { canonical, record, string, validateSnapshot, type Snapshot } from '../.
 import { checkDirectory } from '../runs/workspace.ts';
 import { defaults, type PipelineSettings } from './pipeline-settings.ts';
 import { domainList, normalizeDomain, unclassified, validDomainLabel, type Domain } from '../../../../packages/knowledge/src/bi/domains.ts';
+import type { AssistAudit, AssistClassification, AssistDraft, AssistRevision } from './assist-types.ts';
+import type { Classification } from '../runs/delegation-ledger.ts';
 import type { DomainPacks } from './domain-packs.ts';
 
 export type Workspace = { id: string; title: string; allowModel: boolean; schema: Snapshot['schema']; version: number;
@@ -33,7 +35,14 @@ export class BiWorkspaces {
         CREATE TABLE IF NOT EXISTS stage_settings (target TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS domains (vault TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS question_sets (target TEXT NOT NULL, name TEXT NOT NULL, body TEXT NOT NULL,
-          PRIMARY KEY(target, name)) STRICT;`);
+          PRIMARY KEY(target, name)) STRICT;
+        CREATE TABLE IF NOT EXISTS assist_classifications (vault TEXT NOT NULL, domain TEXT NOT NULL,
+          label TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(vault, domain)) STRICT;
+        CREATE TABLE IF NOT EXISTS assist_revisions (scope TEXT NOT NULL, revision INTEGER NOT NULL,
+          action TEXT NOT NULL, at INTEGER NOT NULL, draft TEXT NOT NULL, PRIMARY KEY(scope, revision)) STRICT;
+        CREATE TABLE IF NOT EXISTS assist_audit (id INTEGER PRIMARY KEY, scope TEXT NOT NULL,
+          at INTEGER NOT NULL, action TEXT NOT NULL, provider TEXT, revision INTEGER, issue TEXT) STRICT;
+        CREATE INDEX IF NOT EXISTS assist_audit_scope ON assist_audit(scope,id);`);
     } catch (error) { database.close(); throw error; }
     return this.database = database;
   }
@@ -41,11 +50,13 @@ export class BiWorkspaces {
   close() { this.database?.close(); }
 
   domains(vault: string): Domain[] {
+    if (!this.database && !existsSync(join(this.root, 'workspaces.sqlite'))) return [];
     const row = this.db().prepare('SELECT body FROM domains WHERE vault=?').get(vault);
     return row ? JSON.parse(String(row.body)) as Domain[] : [];
   }
 
-  setDomain(vault: string, current: () => Domain[], id: unknown, value: unknown) {
+  setDomain(vault: string, current: () => Domain[], id: unknown, value: unknown, confidential?: unknown) {
+    if (confidential !== undefined && typeof confidential !== 'boolean') throw new Error('Invalid domain classification');
     if (!validDomainLabel(value)) throw new Error('Invalid domain name');
     const label = value.trim();
     const db = this.db();
@@ -58,11 +69,13 @@ export class BiWorkspaces {
       if (id === undefined) {
         if (domains.length >= 100) throw new Error('Domain limit reached');
         const slug = domainList(label)[0]?.id;
-        domains.push({ id: slug && !domains.some(domain => domain.id === slug) ? slug : 'domain-' + randomUUID(), label });
+        domains.push({ id: slug && !domains.some(domain => domain.id === slug) ? slug : 'domain-' + randomUUID(), label,
+          ...(confidential === true && { classification: 'confidential' }) });
       } else {
         const match = domains.find(domain => domain.id === id);
         if (!match) throw new Error('Unknown BI domain');
         match.label = label;
+        if (confidential === true) match.classification = 'confidential';
       }
       db.prepare('INSERT INTO domains VALUES (?,?) ON CONFLICT(vault) DO UPDATE SET body=excluded.body')
         .run(vault, JSON.stringify(domains));
@@ -82,8 +95,7 @@ export class BiWorkspaces {
     db.exec('BEGIN IMMEDIATE');
     try {
       this.writeSettings(target, settings);
-      if (saveQuestions) db.prepare(`INSERT INTO question_sets VALUES (?,?,?)
-        ON CONFLICT(target,name) DO UPDATE SET body=excluded.body`).run(target, settings.testing.name, JSON.stringify(settings.testing));
+      if (saveQuestions) this.writeQuestions(target, settings.testing);
       db.exec('COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
   }
@@ -91,6 +103,68 @@ export class BiWorkspaces {
   private writeSettings(target: string, settings: PipelineSettings) {
     this.db().prepare('INSERT INTO stage_settings VALUES (?,?) ON CONFLICT(target) DO UPDATE SET body=excluded.body')
       .run(target, JSON.stringify(settings));
+  }
+
+  private writeQuestions(target: string, testing: PipelineSettings['testing']) {
+    this.db().prepare(`INSERT INTO question_sets VALUES (?,?,?)
+      ON CONFLICT(target,name) DO UPDATE SET body=excluded.body`).run(target, testing.name, JSON.stringify(testing));
+  }
+
+  assistClassification(vault: string, domain: string): AssistClassification {
+    const row = this.db().prepare('SELECT label,revision FROM assist_classifications WHERE vault=? AND domain=?').get(vault, domain);
+    return { label: (row?.label ?? 'unclassified') as Classification, revision: Number(row?.revision ?? 0) };
+  }
+
+  classifyAssist(vault: string, domain: string, label: Classification) {
+    const current = this.assistClassification(vault, domain);
+    if (label === current.label || current.label === 'confidential') return;
+    this.db().prepare(`INSERT INTO assist_classifications VALUES (?,?,?,?)
+      ON CONFLICT(vault,domain) DO UPDATE SET label=excluded.label,revision=excluded.revision`)
+      .run(vault, domain, label, current.revision + 1);
+  }
+
+  assistRevision(scope: string) {
+    return Number(this.db().prepare('SELECT MAX(revision) AS revision FROM assist_revisions WHERE scope=?').get(scope)?.revision ?? 0);
+  }
+
+  assistVersion(scope: string, revision: number): AssistRevision | undefined {
+    const row = this.db().prepare('SELECT revision,action,at,draft FROM assist_revisions WHERE scope=? AND revision=?').get(scope, revision);
+    if (row) return { ...row, draft: JSON.parse(String(row.draft)) } as AssistRevision;
+  }
+
+  assistHistory(scope: string) {
+    const db = this.db();
+    return {
+      revisions: db.prepare(`SELECT revision,action,at FROM assist_revisions WHERE scope=?
+        ORDER BY revision DESC LIMIT 100`).all(scope) as Omit<AssistRevision, 'draft'>[],
+      audit: db.prepare(`SELECT action,at,provider,revision,issue FROM assist_audit WHERE scope=?
+        ORDER BY id DESC LIMIT 50`).all(scope) as AssistAudit[],
+    };
+  }
+
+  auditAssist(scope: string, { action, at, provider, revision, issue }: AssistAudit) {
+    this.db().prepare('INSERT INTO assist_audit(scope,at,action,provider,revision,issue) VALUES (?,?,?,?,?,?)')
+      .run(scope, at, action, provider ?? null, revision ?? null, issue ?? null);
+  }
+
+  saveAssist(scope: string, key: string, settings: PipelineSettings, before: AssistDraft, after: AssistDraft,
+    audit: Pick<AssistAudit, 'provider' | 'issue'> & { action: 'accepted' | 'reverted' }) {
+    const db = this.db();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      let revision = this.assistRevision(scope);
+      const record = db.prepare('INSERT INTO assist_revisions VALUES (?,?,?,?,?)');
+      const at = Date.now();
+      if (!revision || canonical(this.assistVersion(scope, revision)!.draft) !== canonical(before)) {
+        record.run(scope, ++revision, 'baseline', at, JSON.stringify(before));
+      }
+      record.run(scope, ++revision, audit.action, at, JSON.stringify(after));
+      this.writeSettings(key, settings);
+      if (after.stage === 'testing') this.writeQuestions(key, settings.testing);
+      this.auditAssist(scope, { ...audit, at, revision });
+      db.exec('COMMIT');
+      return revision;
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
   }
 
   adopt(workspace: Workspace, schema: Workspace['schema'], sourceFolder: string | undefined, before: string, after: string,

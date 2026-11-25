@@ -28,7 +28,7 @@ export function errorText(error, fallback = message('api.could-not-complete-the-
   return typeof text === 'string' && /\p{Script=Han}/u.test(text) ? () => getLocale() === 'zh-TW' ? text : resolveText(fallback) : fallback;
 }
 
-export async function request(path, { data, file, bytes, sha256, signal, pluginToken, pluginFile } = {}) {
+export async function request(path, { data, file, bytes, sha256, signal, pluginToken, pluginFile, download } = {}) {
   const headers = {};
   let body;
   if (data !== undefined) {
@@ -51,6 +51,10 @@ export async function request(path, { data, file, bytes, sha256, signal, pluginT
   let result;
   try {
     response = await fetch(path, { method: body === undefined ? 'GET' : 'POST', headers, body, signal });
+    if (download && response.ok) {
+      const name = /filename\*=UTF-8''(.+)$/.exec(response.headers.get('Content-Disposition') ?? '')?.[1];
+      return { name: name ? decodeURIComponent(name) : 'knowledge.oepkb', blob: await response.blob() };
+    }
     result = await response.json();
   } catch (error) {
     if (signal?.aborted) throw error;
