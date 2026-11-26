@@ -402,22 +402,21 @@ try {
           await page.ready(`document.activeElement === document.querySelector('#${id} > summary')`);
           await enter();
           await page.ready(`!document.getElementById('${id}').open`);
-          if (id === 'rail-functions') {
-            await tab();
-            await page.ready("document.activeElement.id === 'open-capabilities' && !document.activeElement.disabled");
-          }
+          if (id === 'rail-functions') assert.equal(await page.evaluate("document.querySelector('#open-capabilities').checkVisibility({ contentVisibilityAuto: true })"), false);
         }
         await page.ready(sections.map((id) => `localStorage.getItem('oep.${id}.open') === 'false'`).join(' && '));
         await reload();
         await page.ready("window.__beforeReload !== true && document.querySelector('#connection').textContent === '已連線'");
         assert.equal(await page.evaluate(collapsed), true);
-        assert.equal(await page.evaluate("document.querySelector('#open-capabilities').checkVisibility() && !document.querySelector('#open-capabilities').disabled"), true);
+        assert.equal(await page.evaluate("document.querySelector('#open-capabilities').checkVisibility({ contentVisibilityAuto: true })"), false);
         await tab();
         await page.ready("document.activeElement === document.querySelector('#rail-functions > summary')");
         await enter();
         await tab();
         await page.ready("document.activeElement.id === 'open-chat'");
-        const reached = new Set<string>();
+        await tab();
+        await page.ready("document.activeElement.id === 'open-capabilities' && !document.activeElement.disabled");
+        const reached = new Set<string>(['open-capabilities']);
         for (let index = 0; index < 32 && !reached.has('agent'); index++) {
           await tab();
           const focus = await page.evaluate<string>("document.activeElement.id || document.activeElement.parentElement.id");
