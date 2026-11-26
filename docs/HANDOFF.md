@@ -242,3 +242,4 @@
 - Verification on integ `5a3302f`: full 25-gate serial run, then targeted reruns after fixes — all pass, incl. browser ×2, native isolation, external helpers, capabilities, bi-plugin, determinism, windows, web, install, upgrade, live excel, release:bundled. Merged to main `ac33000`.
 - Package: `dist/OEP-1.0.12-windows-x64-bundled.zip` (bundled flavor, returns from the 1.0.11 standard install). Dry-run on a copy of real data: web 23→25, telegram 2→3, 7 DBs, 0 errors, no row-count changes.
 - Next version (not in 1.0.12): C9 Project (`f51882c`) + Project UI (`5bc9db0`); renumber its `024_project_settings.sql` to 026 and convert its Excel "chat mode" to the capability model on integration.
+- Upgraded 2026-11-27 (owner approved): `UPGRADE OK`, bundled flavor (vendor/node, vendor/python, vendor/opencode), 0 `.pyc` in the tree, OEP restarted, BI plugin 1.6.3 copied to the Desktop.
