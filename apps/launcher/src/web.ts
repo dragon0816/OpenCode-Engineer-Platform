@@ -35,7 +35,10 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
   const colleaguePreview = test?.colleaguePreview ?? (existsSync(manifest) &&
     JSON.parse(readFileSync(manifest, 'utf8')).channel === 'colleague-preview');
   const bundledPython = join(repo, 'vendor/python/python.exe');
-  if (existsSync(bundledPython)) process.env.OEP_PYTHON = bundledPython;
+  if (existsSync(bundledPython)) {
+    process.env.OEP_PYTHON = bundledPython;
+    process.env.PYTHONDONTWRITEBYTECODE = '1';
+  }
   const credentials = test?.credentials ?? gatewayCredentialEnvironment;
   const handoff = test?.handoff ?? openBrowser;
   const web = join(data, 'web');

@@ -26,7 +26,7 @@ export function validateProjectFolder(path: unknown, dataRoot: string) {
   }
   if (process.platform === 'win32') {
     const volume = parse(folder).root;
-    const result = spawnSync(process.env.OEP_PYTHON || 'python', ['-I', '-c',
+    const result = spawnSync(process.env.OEP_PYTHON || 'python', ['-I', '-B', '-c',
       'import ctypes, sys; sys.exit(0 if ctypes.windll.kernel32.GetDriveTypeW(sys.argv[1]) in (2, 3) else 1)', volume],
     { windowsHide: true, timeout: 2000, stdio: 'ignore' });
     if (result.status !== 0) throw new HttpError(400, 'local-folder-required');

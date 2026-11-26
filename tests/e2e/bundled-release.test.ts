@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
@@ -18,6 +18,10 @@ test('installed bundled runtimes run the synthetic Excel campaign and web launch
   const fixture = maintenanceFixture(true);
   try {
     const source = resolve(process.env.OEP_TEST_RELEASE ?? 'dist/OEP-0.0.0-windows-x64-bundled.zip');
+    const assertNoBytecode = (root: string) => {
+      assert.deepEqual(readdirSync(root, { recursive: true, withFileTypes: true })
+        .filter(({ name }) => /^__pycache__$|\.pyc$/i.test(name)).map(({ parentPath, name }) => join(parentPath, name)), []);
+    };
     const shortcuts = join(fixture.root, 'shortcuts');
     Object.assign(fixture.env, { OEP_TEST_SHORTCUTS: shortcuts });
     for (const folder of ['start', 'desktop']) mkdirSync(join(shortcuts, folder), { recursive: true });
@@ -37,26 +41,41 @@ test('installed bundled runtimes run the synthetic Excel campaign and web launch
     { windowsVerbatimArguments: true, input: '\r\n', encoding: 'utf8', env: fixture.env, timeout: 240_000 });
     assert.ifError(wizard.error);
     assert.equal(wizard.status, 0, wizard.stdout + wizard.stderr);
+    assertNoBytecode(extracted);
     fixture.run('Install-OEP', ['-Source', source, '-DesktopShortcut']);
     const { version } = JSON.parse(readFileSync(join(fixture.install, 'current.json'), 'utf8'));
     const installed = join(fixture.install, version);
+    assertNoBytecode(installed);
     const links = ['start/OEP.lnk', 'desktop/OEP.lnk', 'start/Uninstall OEP.lnk'].map((name) => join(shortcuts, name));
     for (const link of links) assert.ok(existsSync(link));
     const env = { ...fixture.env, OEP_REPO_ROOT: installed, OEP_DATA_DIR: fixture.data,
       OEP_PYTHON: join(installed, 'vendor/python/python.exe') };
-    for (const name of ['sop.md', 'sop.pdf']) {
-      copyFileSync(join('tests/fixtures/d08', name), join(installed, 'tests/fixtures/d08', name));
+    const node = join(installed, 'vendor/node/node.exe');
+    const campaignInputs = ['sop.md', 'sop.pdf'];
+    for (const name of campaignInputs) copyFileSync(join('tests/fixtures/d08', name), join(installed, 'tests/fixtures/d08', name));
+    try {
+      execFileSync(node, ['--disable-warning=ExperimentalWarning', resolve('tests/e2e/sop-to-xlsx.test.ts'), '--synthetic'],
+        { cwd: installed, env, timeout: 180_000, stdio: 'inherit' });
+    } finally {
+      for (const name of campaignInputs) unlinkSync(join(installed, 'tests/fixtures/d08', name));
     }
-    execFileSync(join(installed, 'vendor/node/node.exe'),
-      ['--disable-warning=ExperimentalWarning', resolve('tests/e2e/sop-to-xlsx.test.ts'), '--synthetic'],
-      { cwd: installed, env, timeout: 180_000, stdio: 'inherit' });
+    execFileSync(node, ['--input-type=module', '-e', `
+      import assert from 'node:assert/strict';
+      import { readFileSync } from 'node:fs';
+      import { convertWorkbook } from './apps/adapter/src/runs/attachments.ts';
+      import { documentWorker } from './apps/adapter/src/bi/document-worker.ts';
+      const [xlsx, pdf] = process.argv.slice(1).map((path) => readFileSync(path));
+      assert.match((await convertWorkbook(xlsx)).toString(), /SYN-D08-01/);
+      const projection = await documentWorker(['web-read', 'pdf', 'sop.pdf', '2000'], pdf, new AbortController().signal);
+      assert.match(projection.text, /SYN-D08-01/);
+    `, resolve('tests/fixtures/d08/expected.xlsx'), resolve('tests/fixtures/d08/sop.pdf')], { cwd: installed, env });
 
     const data = join(fixture.root, 'launcher-data');
     mkdirSync(data);
     const preload = pathToFileURL(resolve('tests/e2e/launch-bridge.ts')).href;
     const syntheticURL = 'http://example.invalid/v1';
-    const launcher = spawn(join(installed, 'vendor/node/node.exe'),
-      ['--disable-warning=ExperimentalWarning', join(installed, 'apps/launcher/src/web.ts')],
+    const launcher = spawn(fixture.powershell,
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', join(installed, 'scripts/windows/Start-OEP.ps1')],
       { cwd: installed, windowsHide: true, stdio: 'inherit', env: {
         ...env, OEP_DATA_DIR: data, NODE_OPTIONS: '--import=' + preload,
         OEP_PYTHON: '', OEP_TEST_PYTHON_BUNDLED: '1',
@@ -73,10 +92,14 @@ test('installed bundled runtimes run the synthetic Excel campaign and web launch
       assert.equal(await waitForExit(ended, 15_000), 0);
     } finally {
       if (launcher.exitCode === null && launcher.signalCode === null) {
-        launcher.kill();
+        if (launcher.pid) spawnSync(join(process.env.SystemRoot!, 'System32/taskkill.exe'), ['/pid', String(launcher.pid), '/t', '/f']);
         await waitForExit(ended, 15_000);
       }
     }
+    assertNoBytecode(installed);
+    execFileSync(fixture.powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command',
+      '. ./scripts/windows/OEP-Maintenance.ps1; [void](Read-ReleaseOEP $env:OEP_REPO_ROOT $null)'],
+    { cwd: installed, env });
     writeFileSync(join(fixture.data, 'keep.txt'), 'synthetic');
     fixture.run('Uninstall-OEP', ['-All', '-WhatIf'], undefined, join(installed, 'scripts/windows'));
     assert.ok(existsSync(installed));

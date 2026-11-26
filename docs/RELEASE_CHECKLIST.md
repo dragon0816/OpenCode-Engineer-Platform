@@ -12,6 +12,7 @@
 ## Technical Lead
 
 - [ ] Verify lint, typecheck, unit, contract, ingest, knowledge, Telegram, compliance, install, backup, upgrade, rollback, and both determinism gates on the candidate source.
+- [ ] Verify the bundled install after `Start-OEP.ps1` and XLSX/PDF worker runs. Check the full release manifest and confirm the version directory has no Python bytecode or cache directories. In the upgrade suite, verify that 1.0.10-style caches are cleaned from the previous version and that unexpected files still fail verification.
 - [ ] Verify the GitHub Windows CI run and the uploaded ZIP, SBOM and SHA256SUMS. Check both variants against their recorded hashes and confirm a zero-hit release scan.
 - [ ] Run the synthetic web, Chromium, SOP-to-Excel and knowledge flows. Confirm baseline Recall@5 of 24/24.
 - [ ] Confirm the owner has signed off on remaining gates and merge through `npm run merge-check`.

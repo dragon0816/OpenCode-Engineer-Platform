@@ -47,7 +47,7 @@ print(json.dumps({"base": str(base), "dependencies": [
 
 function pythonFiles(dependencies: Worker['dependencies']): PythonFiles {
   try {
-    const result = execFileSync(process.env.OEP_PYTHON || 'python.exe', ['-I', '-c', inspect, JSON.stringify(dependencies)], {
+    const result = execFileSync(process.env.OEP_PYTHON || 'python.exe', ['-I', '-B', '-c', inspect, JSON.stringify(dependencies)], {
       env: environment(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 12_000,
     });
     const files = JSON.parse(result) as PythonFiles;

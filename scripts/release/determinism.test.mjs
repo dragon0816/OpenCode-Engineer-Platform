@@ -104,7 +104,7 @@ test('兩次建置的 ZIP 完全相同，且清單涵蓋每個發行檔案', () 
       const upstream = execFileSync(join(unpacked, 'vendor/opencode/opencode.exe'), ['--version'], options).trim();
       const pin = JSON.parse(Buffer.from(files['config/opencode.pin.json']));
       assert.equal(upstream, 'opencode ' + pin.tag);
-      if (bundled) execFileSync(join(unpacked, 'vendor/python/python.exe'), ['-I', '-c',
+      if (bundled) execFileSync(join(unpacked, 'vendor/python/python.exe'), ['-I', '-B', '-c',
         'import openpyxl, defusedxml, et_xmlfile, pypdf, pypdfium2; assert openpyxl.__version__ == "3.1.5" and pypdf.__version__ == "6.21.4"; doc = pypdfium2.PdfDocument.new(); page = doc.new_page(72, 72); assert page.render().width == 72'], options);
       const node = bundled ? join(unpacked, 'vendor/node/node.exe') : process.execPath;
       execFileSync(node, ['--disable-warning=ExperimentalWarning', '--input-type=module', '-e',

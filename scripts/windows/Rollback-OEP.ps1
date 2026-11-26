@@ -34,7 +34,7 @@ try {
         $Backup = Root-OEP $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Backup)
         Separate-OEP $Backup $DataRoot
         $manifest = Read-Backup $Backup
-        $release = Read-InstalledRelease $InstallRoot @{ version = $manifest.oepVersion }
+        $release = Read-InstalledRelease $InstallRoot @{ version = $manifest.oepVersion } -PreviewPythonCache
         $journal = @{
             format = 1; id = [guid]::NewGuid().ToString('N'); state = 'prepared'; dataRoot = $DataRoot
             backup = $Backup; backupHash = Hash-OEP (Join-Path $Backup 'backup.manifest.json')

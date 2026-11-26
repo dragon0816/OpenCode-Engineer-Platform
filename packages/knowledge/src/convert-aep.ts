@@ -55,7 +55,7 @@ function addPassages(snapshot: Snapshot, card: Card, sourceId: string, locator: 
 }
 
 function convertBI(input: Record<string, unknown>, bytes: Buffer): Snapshot {
-  const verified = spawnSync(process.env.OEP_PYTHON || 'python', ['-I',
+  const verified = spawnSync(process.env.OEP_PYTHON || 'python', ['-I', '-B',
     fileURLToPath(new URL('../../../scripts/knowledge/verify-aep-bi.py', import.meta.url))],
   { input: bytes, stdio: ['pipe', 'ignore', 'ignore'], timeout: 15_000, windowsHide: true });
   if (verified.error) throw new Error('AEP BI checksum validation could not run (Python 3 is required)');
