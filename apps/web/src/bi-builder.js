@@ -1453,7 +1453,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       renderConversion(run, { ...panel, body }, true);
       return;
     }
-    const status = element('p', message(run.scheduled ? 'biSource.originalMissing' : 'biSource.originalReconvert'));
+    const status = element('p', run.scheduled ? message('biSource.originalMissing') : message('biSource.originalReconvert'));
     status.setAttribute('role', 'status');
     body.append(status);
     if (run.scheduled) return;

@@ -1449,7 +1449,8 @@ try {
         }
         const openSourceReader = () => page.evaluate("document.querySelector(`.reader-link[data-reader-url='https://docs.invalid/reference']`).click()");
         await openSourceReader();
-        await page.ready("document.querySelector('#file-preview > div:not([hidden]) .preview-browser') && !document.querySelector('#file-preview > div:not([hidden]) [role=status]:is(p)')");
+        await page.ready("document.querySelector('#file-preview > div:not([hidden]) .preview-browser') && " +
+          "document.querySelector('#file-preview > div:not([hidden]) p[role=status]')?.textContent.includes('此 HTTPS 來源尚未核准讀取')");
         assert.deepEqual(previewReads, []);
         assert.equal(await page.evaluate("!!document.querySelector('#file-preview > div:not([hidden]) :is(.external-reader,iframe)')"), false);
         await page.evaluate("document.querySelector('#panel-tabs [aria-selected=true]').parentElement.querySelector('.close-tab').click()");

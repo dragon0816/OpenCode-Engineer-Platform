@@ -190,13 +190,14 @@ export function openReader(openPanel, value, opener) {
   status.setAttribute('role', 'status');
   body.append(status);
   const issues = {
-    unapproved: 'preview.readerUnapproved', upstream: 'preview.readerUpstream', format: 'preview.readerFormat',
-    limit: 'preview.readerLimit', empty: 'preview.readerEmpty', extraction: 'preview.readerExtraction',
+    unapproved: message('preview.readerUnapproved'), upstream: message('preview.readerUpstream'),
+    format: message('preview.readerFormat'), limit: message('preview.readerLimit'),
+    empty: message('preview.readerEmpty'), extraction: message('preview.readerExtraction'),
   };
   void request('/api/preview/reader', { data: { url }, signal }).then(({ source, title, markdown, issue }) => {
     if (signal.aborted) return;
     if (typeof markdown !== 'string' || !markdown.trim()) {
-      setText(status, message(Object.hasOwn(issues, issue) ? issues[issue] : 'preview.readerEmpty'));
+      setText(status, Object.hasOwn(issues, issue) ? issues[issue] : issues.empty);
       return;
     }
     if (title) setTitle(title);
