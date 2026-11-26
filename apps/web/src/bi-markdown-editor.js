@@ -199,7 +199,7 @@ export function appendConversionMarkdown(target, markdown, api, id, signal) {
   });
 }
 
-export async function conversionEditor(api, panel, title, run, updated, active) {
+export async function conversionEditor(api, panel, title, run, updated, active, originalFirst = false) {
   const { body, signal } = panel;
   const { id } = run;
   if (body.childElementCount) return;
@@ -266,7 +266,7 @@ export async function conversionEditor(api, panel, title, run, updated, active) 
     input.addEventListener('input', () => { delete revert.dataset.confirm; render(); });
     const converted = element('div');
     converted.append(status, strip, edit, preview, comparison, actions(save, revert), audit);
-    sourceViews(api, panel, run, title, converted);
+    sourceViews(api, panel, run, title, converted, undefined, originalFirst);
     render();
   } catch (error) {
     if (!signal.aborted) setText(status, errorText(error));

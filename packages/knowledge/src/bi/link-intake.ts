@@ -32,6 +32,15 @@ export async function readApprovedLink(value: string, approved: ReadonlySet<stri
 
 type LinkTransport = { pin: typeof pinIpv4; request: typeof request };
 const transport = { pin: pinIpv4, request };
+export const htmlPageLimit = 2 * 1024 * 1024;
+
+export class ApprovedLinkError extends Error {
+  readonly issue: 'unapproved' | 'format' | 'limit' | 'upstream';
+  constructor(issue: ApprovedLinkError['issue'], message: string) {
+    super(message);
+    this.issue = issue;
+  }
+}
 
 // Use the host's pinned HTTPS transport for the adapted page media and bounded body read.
 export function readApprovedPage(value: string, approved: ReadonlySet<string>, stop: AbortSignal, io = transport, image = false) {
@@ -43,7 +52,7 @@ export function readApprovedPage(value: string, approved: ReadonlySet<string>, s
 export function approvedLink(value: string, approved: ReadonlySet<string>) {
   const url = new URL(value);
   if (url.href.length > 2048 || url.protocol !== 'https:' || url.username || url.password || url.port || isIP(url.hostname) ||
-      !approved.has(url.origin)) throw new Error('來源未核准');
+      !approved.has(url.origin)) throw new ApprovedLinkError('unapproved', '來源未核准');
   url.hash = '';
   return url;
 }
@@ -63,18 +72,23 @@ async function readApprovedSource(value: string, approved: ReadonlySet<string>, 
       const media = response.headers['content-type'] ?? '';
       const type = media.split(';')[0].trim().toLowerCase();
       if (response.statusCode !== 200 || !types.includes(type) ||
-          response.headers['content-encoding']) {
+          (response.headers['content-encoding'] && response.headers['content-encoding'] !== 'identity')) {
         response.destroy();
-        reject(new Error('來源無法讀取'));
+        reject(new ApprovedLinkError(response.statusCode !== 200 ? 'upstream' : 'format', '來源無法讀取'));
         return;
       }
+      const bodyLimit = type === 'text/html' || type === 'application/xhtml+xml' ? htmlPageLimit : limit;
       let size = 0;
       const chunks: Buffer[] = [];
       response.on('error', reject);
       response.on('aborted', () => reject(new Error('來源無法讀取')));
       response.on('data', (chunk: Buffer) => {
         size += chunk.length;
-        if (size > limit) { response.destroy(new Error('來源超過上限')); return; }
+        if (size > bodyLimit) {
+          reject(new ApprovedLinkError('limit', '來源超過上限'));
+          response.destroy();
+          return;
+        }
         chunks.push(chunk);
       });
       response.on('end', () => resolve({ bytes: Buffer.concat(chunks), url: url.href, type,

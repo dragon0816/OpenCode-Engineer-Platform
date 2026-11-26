@@ -174,7 +174,8 @@ async function fixturePage(root: string, extraFact?: string, media?: { html: str
   const tls = syntheticMcpCertificate(folder);
   const article = readFileSync(resolve('tests/fixtures/knowledge', media?.html ?? 'news-article.html'), 'utf8');
   const html = media ? article.replace('https://unapproved-cdn.invalid/preview-only.png', media.previewResource) :
-    extraFact ? article.replace('The test bench samples each reading twice.', extraFact) : article;
+    extraFact ? article.replace('The test bench samples each reading twice.', extraFact).replace('</article>',
+      '<figure><img alt="Calibration fixture" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGNQKFgARAwQCgAfTgTBJMfkDQAAAABJRU5ErkJggg=="></figure></article>') : article;
   const requests: string[] = [];
   const server = createServer(tls, (req, response) => {
     requests.push(req.url ?? '');
@@ -495,6 +496,10 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
 
       await showStage(browser, 'convert');
       await openSettings(browser, 'convert');
+      const clutter = '#bi-builder-remove-clutter';
+      assert.equal(await browser.evaluate(`document.querySelector('${clutter}').checked`), true);
+      assert.equal(await browser.evaluate(`document.querySelector('${clutter}').labels[0].textContent`),
+        zh ? '移除廣告與頁面雜訊' : 'Remove ads and page clutter');
       await chooseOption(browser, '#bi-builder-ocr-mode', 'model');
       await click(browser, '#bi-builder-save-convert');
       await visible('#bi-builder-save-convert');
@@ -502,6 +507,8 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
       await fill(browser, '#bi-builder-url', url);
       await click(browser, '#bi-builder-run');
       await visible('#bi-builder-run-ingest');
+      assert.match(await builderText(browser, 'report'),
+        zh ? /已移除 2 個廣告或頁面雜訊區塊/ : /Removed 2 ad or page clutter blocks/);
       await browser.ready('[...document.querySelectorAll("#bi-builder-source-preview img")].filter(img => img.naturalWidth).length === 7');
       assert.match(await builderText(browser, 'source-preview'), /Figure 1\. Flight laboratory readings/);
       assert.match(await builderText(browser, 'source-preview'), /Figure 2\. Optics deployment chart/);
@@ -1173,6 +1180,8 @@ test('preserves explicit HTTPS source domains, legacy conversions and review set
       }
       db.prepare('INSERT INTO documents VALUES (?,?)').run(legacyKey, JSON.stringify(projection));
       run.source.documentId = legacyKey;
+      delete run.source.originalHTML;
+      db.prepare('DELETE FROM html_originals WHERE digest=?').run(run.source.sha256);
       delete run.source.requestedUrl;
       delete run.conversion.extractor;
       delete run.settingsKey;
@@ -1188,7 +1197,7 @@ test('preserves explicit HTTPS source domains, legacy conversions and review set
     await consentPlugin(browser, archive);
     api = await webAPI(adapter.pairURL());
     const [updated] = await (await api.get('/api/plugins')).json();
-    assert.equal(updated.version, '1.6.2');
+    assert.equal(updated.version, '1.6.3');
     assert.equal(updated.previousVersion, '1.3.0');
     await verifyReviewDomain(api, previousReview.id);
     await openBuilder(browser);
@@ -1262,7 +1271,22 @@ test('preserves explicit HTTPS source domains, legacy conversions and review set
 
     await showStage(browser, 'convert');
     await verifyVisible('legacy-conversion');
-    await click(browser, '#bi-builder-reconvert');
+    const readerFrame = activePreview + ' iframe.html-preview';
+    const readerReload = activePreview + ' #bi-builder-reader-reconvert';
+    await click(browser, '#bi-builder-source-reader');
+    await browser.ready(`document.querySelector('${readerReload}')?.checkVisibility()`);
+    assert.match(await nodeText(browser, activePreview + ' p[role=status]'), /這次轉檔沒有儲存原始網頁。重新轉檔會再次讀取並儲存網頁/);
+    assert.equal(await nodeText(browser, readerReload), '重新轉檔');
+    const beforeReconvert = web.requests.length;
+    await click(browser, readerReload);
+    await browser.ready(`document.querySelector('${readerFrame}')?.dataset.loaded === 'true'`);
+    assert.equal(web.requests.length, beforeReconvert + 1);
+    assert.deepEqual(await evaluateHTMLPreview(browser, `[
+      document.querySelector('h1').textContent,
+      document.querySelector('img[alt="Calibration fixture"]').naturalWidth,
+      self.origin
+    ]`, readerFrame), ['Synthetic calibration', 2, 'null']);
+    await closePreview(browser);
     await verifyVisible('run-ingest');
     assert.equal(await browser.evaluate('document.querySelector("#bi-builder-legacy-conversion")'), null);
     await click(browser, '#bi-builder-run-ingest');
@@ -1272,6 +1296,15 @@ test('preserves explicit HTTPS source domains, legacy conversions and review set
     assert.match(await nodeText(browser, candidateDomain), /依來源.*testing/);
     assert.match(await nodeText(browser, candidateInfo), /章節 limit/);
     assert.doesNotMatch(await nodeText(browser, candidateInfo), /#post-1654446/);
+    await click(browser, activePreview + ' [data-bi-markdown=preview]');
+    const quoteLink = `[...document.querySelectorAll('${candidateInfo} .bi-card-preview-quotes li')]
+      .find(row => row.innerText.includes(${JSON.stringify(webFact)})).querySelector('button')`;
+    await browser.evaluate(quoteLink + '.click()');
+    await browser.ready(`document.querySelector('${activePreview} mark')?.textContent === ${JSON.stringify(webFact)}`);
+    await click(browser, activePreview + ' .bi-source-views button:first-child');
+    await browser.ready(`document.querySelector('${readerFrame}')?.dataset.loaded === 'true'`);
+    assert.equal(await evaluateHTMLPreview(browser,
+      "document.querySelector('#limit mark[data-preview-quote]').textContent", readerFrame), webFact);
     assert.deepEqual(store.snapshot(review.vault, published.publication.revision), published);
   } finally {
     await browser.close();
@@ -1372,7 +1405,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
           await browser.evaluate(`${update}.click()`);
           await consentPlugin(browser, archive);
           const [upgraded] = await (await api.get('/api/plugins')).json();
-          assert.equal(upgraded.version, '1.6.2');
+          assert.equal(upgraded.version, '1.6.3');
           assert.equal(upgraded.previousVersion, '1.2.3');
           assert.equal(await browser.evaluate('document.querySelector("#bi-document-panel").hidden'), true);
           await openBuilder(browser);
@@ -1865,7 +1898,7 @@ test('loads imported domain packs and repairs candidate evidence in both Chromiu
       await consentPlugin(browser, archive);
       const [installed] = await (await api.get('/api/plugins')).json();
       assert.equal(installed.previousVersion, '1.4.1');
-      assert.equal(installed.version, '1.6.2');
+      assert.equal(installed.version, '1.6.3');
       const kept = await (await api.post(endpoint, { action: 'compare', id: legacyReview.id })).json();
       assert.deepEqual(kept.candidate, oldDraft.candidate);
       await openBuilder(browser);
@@ -3191,7 +3224,7 @@ test('authors BI Skill, benchmark and Dashboard proposals with review, revisions
     await consentPlugin(browser, archive);
     const [upgraded] = await (await api.get('/api/plugins')).json();
     assert.equal(upgraded.previousVersion, '1.5.0');
-    assert.equal(upgraded.version, '1.6.2');
+    assert.equal(upgraded.version, '1.6.3');
     const after = await (await api.post(endpoint, { action: 'compare', id: review.id })).json();
     assert.deepEqual(after.candidate, before.candidate);
     await openBuilder(browser);

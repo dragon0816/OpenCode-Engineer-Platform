@@ -25,7 +25,7 @@ export function externalURL(value) {
   } catch { /* Relative paths and other schemes stay inactive. */ }
 }
 
-function confirmLink(url, label, body, signal) {
+export function confirmLink(url, label, body, signal) {
   const button = element('button', label);
   button.type = 'button';
   button.className = 'preview-browser';
@@ -189,8 +189,17 @@ export function openReader(openPanel, value, opener) {
   const status = element('p', message('chat.loading-preview'));
   status.setAttribute('role', 'status');
   body.append(status);
-  void request('/api/preview/reader', { data: { url }, signal }).then(({ source, title, markdown }) => {
-    if (signal.aborted || !markdown) return;
+  const issues = {
+    unapproved: message('preview.readerUnapproved'), upstream: message('preview.readerUpstream'),
+    format: message('preview.readerFormat'), limit: message('preview.readerLimit'),
+    empty: message('preview.readerEmpty'), extraction: message('preview.readerExtraction'),
+  };
+  void request('/api/preview/reader', { data: { url }, signal }).then(({ source, title, markdown, issue }) => {
+    if (signal.aborted) return;
+    if (typeof markdown !== 'string' || !markdown.trim()) {
+      setText(status, Object.hasOwn(issues, issue) ? issues[issue] : issues.empty);
+      return;
+    }
     if (title) setTitle(title);
     const article = element('article', undefined, 'external-reader');
     const origin = new URL(source);
@@ -209,5 +218,8 @@ export function openReader(openPanel, value, opener) {
     }
     article.append(address, text);
     body.insertBefore(article, actions);
-  }).catch(() => {}).finally(() => status.remove());
+    status.remove();
+  }).catch(() => {
+    if (!signal.aborted) setText(status, message('preview.readerFailed'));
+  });
 }

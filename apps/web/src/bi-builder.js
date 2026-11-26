@@ -1,5 +1,5 @@
 import { errorText } from './api.js';
-import { openReader } from './document-preview.js';
+import { confirmLink, externalURL, openReader } from './document-preview.js';
 import { openKnowledgeExport } from './knowledge-export.js';
 import { biDocumentIssues } from './bi-documents.js';
 import { biAiAssist } from './bi-ai-assist.js';
@@ -339,6 +339,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const nextTesting = button(message('biBuilder.nextTesting'), 'next-testing', () => selectStep(3, true));
   const reader = select('reader', { auto: message('biBuilder.autoReader'), text: message('biBuilder.textReader'),
     html: message('biBuilder.htmlReader'), pdf: message('biBuilder.pdfReader'), image: message('biBuilder.imageReader') });
+  const removeClutter = check('remove-clutter');
+  removeClutter.checked = true;
   const language = select('ocr-language', { auto: message('biOcr.language.auto'), 'en-US': message('biOcr.language.en-US'),
     'zh-Hant-TW': message('biOcr.language.zh-Hant-TW') });
   const ocrMode = select('ocr-mode', { auto: message('biOcr.mode.auto'), local: message('biOcr.mode.local-only'),
@@ -557,7 +559,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const threshold = integer('threshold', 1, 100);
   const evidenceChecks = check('evidence-checks');
   const inputs = {
-    convert: () => ({ reader: reader.value, ocr: { language: language.value, mode: ocrMode.value } }),
+    convert: () => ({ reader: reader.value, removeClutter: removeClutter.checked, ocr: { language: language.value, mode: ocrMode.value } }),
     ingest: () => ({ method: method.value, model: model.value, duplicates: duplicates.value, minEvidence: minEvidence.valueAsNumber,
       labels: parseRules(fieldRules.value), skill: skill.value,
       ...(skillOverride(skill.value) && { skillInstructions: skillOverride(skill.value) }) }),
@@ -681,7 +683,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     },
   })]));
   const convertSettings = stageSettings('convert', message('biBuilder.convertSettings'), [
-    field(message('biBuilder.reader'), reader), field(message('biOcr.language'), language), field(message('biOcr.mode'), ocrMode),
+    field(message('biBuilder.reader'), reader), field(message('biBuilder.removeClutter'), removeClutter),
+    field(message('biOcr.language'), language), field(message('biOcr.mode'), ocrMode),
     element('p', message('biOcr.gateway')), saveConvert, inbox]);
   const manageDomains = stageSettings('domains', message('biBuilder.manageDomains'), [
     element('p', message('biBuilder.domainEvidencePolicy')),
@@ -1116,6 +1119,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     settings = value;
     if (!stage || stage === 'convert') {
       reader.value = value.convert.reader;
+      removeClutter.checked = value.convert.removeClutter !== false;
       language.value = value.convert.ocr.language;
       ocrMode.value = value.convert.ocr.mode;
     }
@@ -1380,6 +1384,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       const converted = element('p', message('biBuilder.convertedSegments', { count: result.conversion.segments }));
       converted.dataset.finding = 'conversion';
       validation.append(converted);
+      if (Number.isSafeInteger(result.conversion.removedBlocks)) validation.append(
+        element('p', message('biBuilder.removedBlocks', { count: result.conversion.removedBlocks })));
     }
     const visibleCandidates = scopedCandidates(result).filter(item => item.state !== 'discarded');
     if (visibleCandidates.length) {
@@ -1443,9 +1449,12 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   }
 
   function openConversion(run, opener) {
-    const scope = packDomain;
     const label = run.source.originalHTML ? message('biSource.viewSource') : message('biMarkdown.editSource');
-    const panel = openPanel('bi-conversion-' + run.id, label, opener);
+    renderConversion(run, openPanel('bi-conversion-' + run.id, label, opener));
+  }
+
+  function renderConversion(run, panel, originalFirst = false) {
+    const scope = packDomain;
     void conversionEditor(api, panel, sourceName(run), run, result => {
       for (const item of ledger.values()) {
         if (item.id !== result.id && item.vault === result.vault && item.source.documentId === result.source.documentId &&
@@ -1459,7 +1468,67 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       }
       if (current?.id === result.id) draw(result, false);
       else { ledger.set(result.id, result); drawSources(); }
-    }, () => !busy && scope === packDomain && matchingRuns(true).some(item => item.id === run.id && sourceInScope(item)));
+    }, () => !busy && scope === packDomain && matchingRuns(true).some(item => item.id === run.id && sourceInScope(item)), originalFirst);
+  }
+
+  async function reconvertSource(run) {
+    const local = run.source.url ? undefined : file.files[0];
+    if (!run.source.url && local?.name !== run.source.ref) {
+      setText(feedback, message('biBuilder.reselectSource', { name: run.source.ref }));
+      pickerButton.focus();
+      pickerButton.click();
+      return;
+    }
+    let result;
+    await perform(async () => {
+      const source = local ? (await api.source(local)).id : undefined;
+      result = await watch(await api.call('bi.reconvert', { id: run.id, source }));
+    });
+    return result;
+  }
+
+  function openSourceReader(run, opener) {
+    const html = run.conversion?.extractor?.startsWith('html-') || run.conversion?.legacy;
+    if (!run.source.originalHTML && !html) {
+      openReader(openPanel, run.source.url, opener);
+      return;
+    }
+    const title = message('preview.reader');
+    const panel = openPanel('bi-source-reader-' + run.id, title, opener);
+    if (panel.body.childElementCount) return;
+    const actions = element('div');
+    actions.className = 'file-actions';
+    const address = externalURL(run.source.url);
+    if (address) confirmLink(address, message('chat.open-in-browser'), actions, panel.signal);
+    const body = element('div');
+    panel.body.append(actions, body);
+    if (run.source.originalHTML) {
+      renderConversion(run, { ...panel, body }, true);
+      return;
+    }
+    const status = element('p', run.scheduled ? message('biSource.originalMissing') : message('biSource.originalReconvert'));
+    status.setAttribute('role', 'status');
+    body.append(status);
+    if (run.scheduled) return;
+    const reload = button(message('biBuilder.reconvert'), 'reader-reconvert', async () => {
+      if (busy || panel.signal.aborted) return;
+      reload.disabled = true;
+      setText(status, states.converting);
+      const result = await reconvertSource(run);
+      if (panel.signal.aborted) return;
+      if (result?.source.originalHTML) {
+        body.replaceChildren();
+        if (panel.isActive()) {
+          panel.heading.tabIndex = -1;
+          panel.heading.focus();
+        }
+        renderConversion(result, { ...panel, body }, true);
+      } else {
+        setText(status, message('biSource.reconvertFailed'));
+        reload.disabled = false;
+      }
+    });
+    body.append(reload);
   }
 
   function drawSources() {
@@ -1510,7 +1579,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       } catch { if (!panel.signal.aborted) setText(panel.body, message('chat.could-not-load-the-preview')); }
     }));
     if (selected.source.url) sourcePreview.append(button(message('preview.reader'), 'source-reader',
-      (event) => openReader(openPanel, selected.source.url, event.currentTarget)));
+      event => openSourceReader(selected, event.currentTarget)));
     if (selected.state === 'converted' && !selected.scheduled) {
       sourcePreview.append(button(message('biBuilder.editSourceHint'), 'edit-source-hint', event => editSourceHint(selected, event.currentTarget)));
     }
@@ -1520,19 +1589,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       if (selected.conversion.stale) sourcePreview.append(element('p', message('biMarkdown.stale')));
       sourcePreview.append(button(selected.source.originalHTML ? message('biSource.viewSource') : message('biMarkdown.editSource'),
         'edit-conversion', event => openConversion(selected, event.currentTarget)));
-      sourcePreview.append(button(message('biBuilder.reconvert'), 'reconvert', () => {
-        const local = selected.source.url ? undefined : file.files[0];
-        if (!selected.source.url && local?.name !== selected.source.ref) {
-          setText(feedback, message('biBuilder.reselectSource', { name: selected.source.ref }));
-          pickerButton.focus();
-          pickerButton.click();
-          return;
-        }
-        return perform(async () => {
-          const source = local ? (await api.source(local)).id : undefined;
-          await watch(await api.call('bi.reconvert', { id: selected.id, source }));
-        });
-      }));
+      sourcePreview.append(button(message('biBuilder.reconvert'), 'reconvert', () => reconvertSource(selected)));
     }
     const excerpts = selected.conversion?.preview ?? [];
     for (const [index, { locator, text, title, ocr, segment }] of excerpts.entries()) {
@@ -1956,6 +2013,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
         draw(result, false);
         if (stayInReview && activeStep !== 4) selectStep(4);
       }
+      return result;
     } finally { clearInterval(progressTimer); }
   }
 

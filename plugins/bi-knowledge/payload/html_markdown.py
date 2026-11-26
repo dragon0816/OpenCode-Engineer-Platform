@@ -9,43 +9,70 @@ from urllib.parse import quote
 from html_media import MAX_INLINE_BYTES, MAX_ROWS, StaticSvg, Table, chart_table, inline_image
 
 _SKIP = frozenset({
-    "script", "style", "noscript", "template", "head", "nav", "footer",
-    "form", "button", "iframe", "select", "textarea", "object", "dialog", "aside",
+    "script", "style", "noscript", "template", "head",
+    "form", "button", "iframe", "select", "textarea", "object", "dialog",
 })
 _VOID = frozenset({
     "br", "hr", "img", "meta", "link", "input", "source", "area", "base", "col", "wbr", "track",
 })
 _BLOCKS = frozenset({
     "p", "div", "section", "article", "main", "header", "blockquote", "ul", "ol", "li",
-    "table", "tr", "pre", "figure", "figcaption", "dl", "dt", "dd", "address", "body",
+    "table", "tr", "pre", "figure", "figcaption", "dl", "dt", "dd", "address", "body", "nav", "footer", "aside",
 })
 _HEADINGS = {f"h{n}": n for n in range(1, 7)}
-_ROLES = frozenset({"navigation", "banner", "complementary", "contentinfo", "menu", "toolbar", "button"})
+_LANDMARKS = frozenset({"navigation", "banner", "complementary", "contentinfo"})
 _CHROME = re.compile(
     r"(?:^|[\s_-])(?:site-header|site-footer|site-nav|navbar|breadcrumb[s]?|"
-    r"share(?:-buttons|-links|-bar)?|sharing|social(?:-links|-icons)?|"
     r"translate(?:-btn|-button)?|edlink|skip-link|permalink|post-navigation|"
-    r"article-actions|related(?:-posts|-articles|-content)?|"
-    r"recommended(?:-posts|-articles)?|pagination|cookie-banner|comments|sidebar)(?:$|[\s_-])",
+    r"article-actions|pagination|comments|sidebar)(?:$|[\s_-])",
     re.IGNORECASE,
 )
-_PROMOTION = re.compile(
-    r"(?:\b(?:ads|adslot|adsbygoogle|advert|advertisement|advertising|"
-    r"advertorial|sponsor|sponsored|sponsorship|promo|promotion|promotional)(?:$|[\s_-])"
-    r"|(?:^|\s)ad(?:$|\s|[-_](?:banner|block|card|container|label|placement|slot|unit|wrapper)\b))",
-    re.IGNORECASE,
-)
+_AD_TOKENS = frozenset({
+    "ad", "ads", "adslot", "adsbygoogle", "advert", "advertisement", "advertising",
+    "sponsor", "sponsored", "sponsorship", "promo", "promotion", "promotional", "outbrain", "taboola",
+})
+_UI_TOKENS = frozenset({
+    "banner", "cookie", "cookies", "consent", "newsletter", "subscribe", "share", "sharing",
+    "social", "related", "recommend", "recommended", "recommendation", "recommendations",
+})
+_CLUTTER_TOKENS = _AD_TOKENS | _UI_TOKENS
+_MEDIA = frozenset({"table", "figure", "figcaption", "img", "picture", "svg", "canvas"})
+_MEDIA_DATA = frozenset({"data-src", "data-original", "data-lazy-src", "data-srcset", "data-image",
+                         "data-label", "data-value", "data-for"})
+_TOKEN = re.compile(r"[a-z0-9]+")
 _CHARSET_RE = re.compile(rb"<meta[^>]+charset=[\"']?([A-Za-z0-9_-]+)", re.IGNORECASE)
 _ANCHOR_TEXT = re.compile(r"^(?:#[\w.:%-]*|[¶§]+)$", re.UNICODE)
 _CHART = re.compile(r"chart|graph|plot|diagram|圖表|曲線|趨勢圖", re.IGNORECASE)
+_ASSET_REF = re.compile(r"\]\(bi-asset:(image:\d+)\)")
 
 
 def _srcset(value):
     return re.findall(r"(?:^|,)\s*(data:[^\s]+|[^\s,]+)(?:\s+[^,]*)?", value)
 
 
+def _clutter(tag, attrs, role, inside, media):
+    if (tag == "iframe" or role in {"menu", "toolbar", "button"} or
+            not inside and (tag in {"header", "nav", "footer", "aside"} or role in _LANDMARKS)):
+        return True
+    identity = attrs.get("id", "") + " " + attrs.get("class", "")
+    if _CHROME.search(identity) or "sponsored" in attrs.get("rel", "").lower().split():
+        return True
+    tokens = set(_TOKEN.findall(identity.lower()))
+    # Figure labels and chart data describe the evidence (for example, "Share price").
+    if not media:
+        tokens.update(_TOKEN.findall(attrs.get("aria-label", "").lower()))
+    for name, value in attrs.items():
+        if name.startswith("data-") and name not in _MEDIA_DATA and not name.startswith("data-chart"):
+            if value.strip().lower() in {"false", "0", "no"}:
+                continue
+            tokens.update(_TOKEN.findall(name[5:]))
+            if not media:
+                tokens.update(_TOKEN.findall(value.lower()))
+    return bool(tokens & (_AD_TOKENS if media else _CLUTTER_TOKENS))
+
+
 class _Reader(HTMLParser):
-    def __init__(self):
+    def __init__(self, remove_clutter):
         super().__init__(convert_charrefs=True)
         self.title_parts = []
         self.meta_title = ""
@@ -58,6 +85,13 @@ class _Reader(HTMLParser):
         self.table = None
         self.graph = None
         self.chart_json = {}
+        self.remove_clutter = remove_clutter
+        self.removed_blocks = 0
+        self.region_images = {}
+
+    def _scope(self):
+        frame = self.stack[-1] if self.stack else {}
+        return frame.get("article_id", 0), frame.get("main_id", 0)
 
     def _emit(self, text, tag=None, anchor=None):
         if not text or _ANCHOR_TEXT.fullmatch(text):
@@ -65,8 +99,7 @@ class _Reader(HTMLParser):
         frames = [frame for frame in self.stack if frame["tag"] in _HEADINGS or frame["tag"] in _BLOCKS]
         block = frames[-1] if frames else {}
         tag = tag or block.get("tag")
-        article = next((frame["region"] for frame in self.stack if frame["article"]), 0)
-        main = next((frame["region"] for frame in self.stack if frame["main"]), 0)
+        article, main = self._scope()
         row = (article, main, _HEADINGS.get(tag, 0), tag == "li", block.get("anchor", "") if anchor is None else anchor, text)
         if not self.blocks or self.blocks[-1] != row:
             self.blocks.append(row)
@@ -98,16 +131,13 @@ class _Reader(HTMLParser):
         article = tag == "article" or role == "article"
         main = tag == "main" or role == "main"
         anchor = values.get("id", "")
-        hidden = (
-            tag in _SKIP or role in _ROLES or values.get("aria-hidden", "").lower() == "true"
-            or "hidden" in values or bool(_CHROME.search(anchor + " " + values.get("class", "")))
-            or any(values.get(key, "false").strip().lower() not in ("false", "0", "no")
-                   for key in ("data-ad", "data-ad-slot", "data-sponsored", "data-promo"))
-            or bool(_PROMOTION.search(" ".join(values.get(key, "") for key in ("id", "class", "aria-label"))))
-            or "sponsored" in values.get("rel", "").lower().split()
-            or (tag == "header" and not any(frame["article"] or frame["main"] for frame in self.stack))
-        )
-        hidden = hidden or bool(self.stack and self.stack[-1]["hidden"])
+        parent = self.stack[-1] if self.stack else {}
+        inside = article or main or parent.get("inside")
+        media = tag in _MEDIA or parent.get("media")
+        clutter = not parent.get("hidden") and self.remove_clutter and _clutter(tag, values, role, inside, media)
+        if clutter:
+            self.removed_blocks += 1
+        hidden = parent.get("hidden") or clutter or tag in _SKIP or "hidden" in values or values.get("aria-hidden", "").lower() == "true"
         if not hidden and tag in ("svg", "canvas"):
             self._flush()
             self.graph = {"root": tag, "attrs": values, "svg": StaticSvg() if tag == "svg" else None,
@@ -120,16 +150,20 @@ class _Reader(HTMLParser):
             if not hidden and tag in ("img", "source"):
                 self._image(tag, values)
             return
-        if tag in _HEADINGS or tag in _BLOCKS or article or main:
+        if not hidden and (tag in _HEADINGS or tag in _BLOCKS or article or main):
             self._flush()
         if article or main:
             self._regions += 1
         self.stack.append({
             "tag": tag, "hidden": hidden,
-            "article": article, "main": main, "region": self._regions,
+            "inside": inside, "media": media,
+            "article": article, "main": main,
+            "article_id": parent.get("article_id", 0) or (self._regions if article else 0),
+            "main_id": parent.get("main_id", 0) or (self._regions if main else 0),
             "anchor": anchor if len(anchor) <= 120 and tag in {*_HEADINGS, "p", "li", "blockquote", "table", "pre"} else "",
         })
-        if tag == "script" and values.get("type", "").lower() == "application/json" and len(self.chart_json) < 100:
+        if (tag == "script" and not parent.get("hidden") and not clutter and
+                values.get("type", "").lower() == "application/json" and len(self.chart_json) < 100):
             key = values.get("id") or values.get("data-chart-for") or values.get("data-for")
             if key and len(key) <= 120:
                 self.stack[-1]["chart_json"] = {"key": key, "data": [], "size": 0}
@@ -159,15 +193,18 @@ class _Reader(HTMLParser):
         self._record_image(alt, urls, attrs)
 
     def _record_image(self, alt, urls, attrs, embedded=None, datasets=(), chart=False):
-        if len(self.images) >= 100:
+        scope = self._scope()
+        count = self.region_images.get(scope, 0)
+        if count >= 100:
             return
-        if not embedded:
-            embedded = next((image for url in urls if url.lower().startswith("data:") and (image := inline_image(url))), None)
+        self.region_images[scope] = count + 1
+        inline = [url for url in urls if url.lower().startswith("data:")]
         urls = list(dict.fromkeys(url for url in urls if url and len(url) <= 2048 and not url.lower().startswith("data:")))[:8]
         self._flush()
         asset = f"image:{len(self.images) + 1}"
         image = {"asset": asset, "urls": urls, "chart": chart or bool(_CHART.search(" ".join([alt, attrs.get("class", ""), *urls])))}
         image["embedded"] = embedded
+        image["inline"] = inline
         image["datasets"] = [attrs.get("data-chart-data"), attrs.get("data-chart"), *datasets]
         image["data_id"] = attrs.get("data-chart-source") or attrs.get("data-chart", "").removeprefix("#") or attrs.get("id", "")
         self.images.append(image)
@@ -279,8 +316,8 @@ def decode(data, declared=""):
     raise UnicodeError("HTML encoding")
 
 
-def read(data, declared=""):
-    reader = _Reader()
+def read(data, declared="", remove_clutter=True):
+    reader = _Reader(remove_clutter)
     reader.feed(decode(data, declared))
     reader.close()
     page_title = re.sub(r"\s+", " ", reader.meta_title or "".join(reader.title_parts)).strip()
@@ -292,10 +329,8 @@ def read(data, declared=""):
         articles[article] = (inside or bool(main), heading or (level == 1 and bool(page_title) and text in page_title),
                              length + (len(text) if not level else 0))
     # A heading in the page title is a strong signal. Body length breaks ties between articles.
-    chosen = max(articles, key=articles.get, default=0)
-    if chosen and not articles[chosen][-1]:
-        chosen = 0
-    use_main = any(main for _, main, *_ in reader.blocks)
+    chosen = max((key for key in articles if articles[key][-1]), key=articles.get, default=0) if remove_clutter else 0
+    use_main = remove_clutter and any(main for _, main, *_ in reader.blocks)
     kept = [row[2:] for row in reader.blocks if (row[0] == chosen if chosen else row[1] or not use_main)]
     title = next((text for level, _, _, text in kept if level == 1), page_title)
     section = title
@@ -303,9 +338,10 @@ def read(data, declared=""):
     assets = []
     embedded_limit = 4 * (MAX_INLINE_BYTES // 3 + 1)
     images = {image["asset"]: image for image in reader.images}
+    asset_ids = {}
     for level, bullet, anchor, text in kept:
         tables = []
-        for asset in dict.fromkeys(re.findall(r"\]\(bi-asset:(image:\d{1,3})\)", text)):
+        for asset in dict.fromkeys(_ASSET_REF.findall(text)):
             if asset not in images:
                 continue
             image = images.pop(asset)
@@ -315,11 +351,16 @@ def read(data, declared=""):
                 tables.append(table)
                 image["chart"] = False
             embedded = image.pop("embedded")
+            inline = image.pop("inline")
+            replacement = asset_ids.setdefault(asset, f"image:{min(len(asset_ids) + 1, 999)}")
             if len(assets) < 12:
+                if not embedded:
+                    embedded = next((decoded for url in inline if (decoded := inline_image(url))), None)
                 if embedded and len(embedded["base64"]) <= embedded_limit:
                     embedded_limit -= len(embedded["base64"])
                     image["embedded"] = embedded
-                assets.append(image)
+                assets.append({**image, "asset": replacement})
+        text = _ASSET_REF.sub(lambda match: f"](bi-asset:{asset_ids.get(match[1], match[1])})", text)
         if tables:
             text += "\n\n" + "\n\n".join(tables)
         if level:
@@ -331,4 +372,4 @@ def read(data, declared=""):
         else:
             locator = f"#{quote(anchor, safe='')}" if anchor else f"paragraph:{len(segments) + 1}"
             segments.append({"locator": locator, "title": section[:300], "text": markdown})
-    return title[:300], segments, assets
+    return title[:300], segments, assets, reader.removed_blocks + len(reader.blocks) - len(kept)

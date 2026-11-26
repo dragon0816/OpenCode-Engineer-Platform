@@ -37,7 +37,7 @@ async function showOriginal(api, target, title, id, signal, citation) {
   });
 }
 
-export function sourceViews(api, { body, signal }, run, title, converted, citation) {
+export function sourceViews(api, { body, signal }, run, title, converted, citation, originalFirst = false) {
   if (!run.source.originalHTML) {
     body.append(converted);
     return;
@@ -90,7 +90,8 @@ export function sourceViews(api, { body, signal }, run, title, converted, citati
   textTab.addEventListener('click', () => select(false));
   controls.append(htmlTab, textTab);
   body.append(controls, status, original, converted);
-  select(false);
+  if (originalFirst) openOriginal();
+  else select(false);
 }
 
 export function sourceSegment(sourceId) {

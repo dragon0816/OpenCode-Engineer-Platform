@@ -87,7 +87,7 @@ def image_kind(data):
     raise ConversionError("invalid")
 
 
-def convert(kind, data, charset, recognize):
+def convert(kind, data, charset, recognize, remove_clutter=True):
     title = ""
     pages = []
     images = []
@@ -106,7 +106,7 @@ def convert(kind, data, charset, recognize):
                 segments.append({"locator": locator, "text": body, **{key: result[key] for key in
                     ("ocr", "lines", "width", "height") if key in result}})
     elif kind == "html":
-        title, segments, images = html_markdown.read(data, charset)
+        title, segments, images, removed_blocks = html_markdown.read(data, charset, remove_clutter)
     elif kind == "text":
         body = _tidy(decode_text(data))
         segments = [
@@ -120,5 +120,5 @@ def convert(kind, data, charset, recognize):
     if len(segments) > MAX_SEGMENTS or sum(len(item["text"].encode("utf-8")) for item in segments) > TEXT_BYTES:
         raise ConversionError("limit")
     return {"sha256": source_digest(data), "title": title, "segments": segments, "pages": pages,
-            **({"htmlVersion": "v5"} if kind == "html" else {}),
+            **({"htmlVersion": "v6", "removedBlocks": removed_blocks} if kind == "html" else {}),
             **({"images": images} if images else {})}
