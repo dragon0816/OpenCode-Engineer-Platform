@@ -11,7 +11,7 @@ import { webReadTool, webSearchTool } from '../../apps/adapter/src/opencode/perm
 import { requestPinned, webReader } from '../../apps/adapter/src/opencode/web-read.ts';
 import { TelegramApi } from '../../apps/adapter/src/telegram/poller.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
-import { BrowserSearchRateLimit, browserSearch } from '../../apps/launcher/src/browser-search.ts';
+import { BrowserSearchBlocked, BrowserSearchRateLimit, browserSearch } from '../../apps/launcher/src/browser-search.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
 import { chromium } from './chromium.ts';
 import { selectLocale } from './gui-locales.ts';
@@ -394,13 +394,21 @@ test('Edge parses DuckDuckGo and Google results and blocks search-page redirects
   const authorize = () => {};
   try {
     const duck = provider('/duckduckgo');
-    const duckResults = duck.search('duckduckgo', { query: 'synthetic', domains: ['news.example.com'], recency: 'week' }, signal, authorize);
+    const args = { query: 'synthetic', domains: ['news.example.com'], recency: 'week' as const };
+    const duckResults = duck.search('duckduckgo', args, signal, authorize);
+    const cancelled = new AbortController();
+    const waiting = duck.search('duckduckgo', args, cancelled.signal, () => assert.fail('Cancelled queued search ran'));
     await assert.rejects(duck.search('duckduckgo', { query: 'synthetic' }, signal, authorize), BrowserSearchRateLimit);
-    assert.deepEqual(await duckResults, [{ title: 'Organic result', snippet: 'Snippet from DuckDuckGo', url: story, date: null }]);
+    cancelled.abort();
+    await assert.rejects(waiting, { name: 'AbortError' });
+    const queued = duck.search('duckduckgo', args, signal, authorize);
+    const expected = [{ title: 'Organic result', snippet: 'Snippet from DuckDuckGo', url: story, date: null }];
+    assert.deepEqual(await duckResults, expected);
+    assert.deepEqual(await queued, expected);
     const google = await provider('/google').search('google', { query: 'synthetic', recency: 'week' }, signal, authorize);
     assert.deepEqual(google, [{ title: 'Organic result', snippet: 'Snippet from Google', url: story, date: date + 'T00:00:00.000Z' }]);
-    await assert.rejects(provider('/redirect').search('bing', { query: 'synthetic' }, signal, authorize), /navigation failed/);
-    assert.deepEqual(outbound, ['/duckduckgo', '/google', '/redirect']);
+    await assert.rejects(provider('/redirect').search('bing', { query: 'synthetic' }, signal, authorize), BrowserSearchBlocked);
+    assert.deepEqual(outbound, ['/duckduckgo', '/duckduckgo', '/google', '/redirect']);
   } finally {
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
