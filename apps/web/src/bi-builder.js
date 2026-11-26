@@ -3,12 +3,14 @@ import { openReader } from './document-preview.js';
 import { openKnowledgeExport } from './knowledge-export.js';
 import { biDocumentIssues } from './bi-documents.js';
 import { biAiAssist } from './bi-ai-assist.js';
-import { candidatePanel } from './bi-candidate.js';
+import { candidatePanel, openCandidateReference } from './bi-candidate.js';
+import { chooseDiscardReason, discardReasonLabel, discardReasons, latestDiscard } from './bi-candidate-discard.js';
 import { appendConversionMarkdown, conversionEditor } from './bi-markdown-editor.js';
-import { sourceLocation } from './bi-source-passage.js';
+import { highlightQuote, sourceLocation } from './bi-source-passage.js';
+import { ratingSummary } from './bi-benchmark-review.js';
 import { analysisTitle, assignmentReason, biInspection, dashboardLabels, domainName, domainOptions } from './bi-inspection.js';
 import { gatewayModelOption } from './external-helpers.js';
-import { bindFilePicker, formatDate, formatList, getLocale, joinText, message, optionText, resolveText, setText } from './i18n.js';
+import { bindFilePicker, formatDate, getLocale, joinText, message, optionText, resolveText, setAttribute, setText } from './i18n.js';
 
 // Stage navigation and shared progress adapted from AEP aep_bi/host/bi_page.py at 861d0c0ca0813073f3944d4aff88818980beff2a.
 const working = new Set(['converting', 'extracting', 'validating', 'testing']);
@@ -240,14 +242,19 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     await selectWorkspace(workspace, choices);
     setText(sourceStatus, message('biBuilder.workspaceImported', { title: workspace.title }));
   }, { status: sourceStatus, pending: message('biBuilder.openingPicker'), fallback: message('biBuilder.importWorkspaceError') }));
-  const browseWorkspace = button(message('biBuilder.workspaceCards'), 'workspace-cards', openWorkingCards);
-  function openWorkingCards(event) {
-    const panel = openPanel('bi-working-draft', message('biBuilder.workspaceCards'), event.currentTarget);
-    const status = element('p');
+  async function openWorkingCard(card, opener) {
+    const vault = selectedWorkspace();
+    const panel = openPanel('bi-working-draft:' + vault + ':' + card.id, card.title, opener);
+    if (panel.body.childElementCount) return;
+    const status = element('p', message('biBuilder.working'));
     status.setAttribute('role', 'status');
     panel.body.replaceChildren(status);
     const domain = packDomain || undefined;
-    void perform(async () => drawWorkspace(panel, await api.call('bi.workspace', { vault: selectedWorkspace(), domain }), domain), { status });
+    try {
+      await drawWorkspace(panel, await api.call('bi.workspace', { vault, card: card.id, domain }), domain);
+    } catch (error) {
+      if (!panel.signal.aborted && !signal.aborted) setText(status, errorText(error));
+    }
   }
   const prepareWorkspace = button(message('biBuilder.prepareWorkspace'), 'prepare-workspace', () => perform(async () => {
     progress.removeAttribute('value');
@@ -344,11 +351,16 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   sourceList.setAttribute('aria-label', resolveText(message('biBuilder.convertedSources')));
   sourceSplit.append(sourceList, sourcePreview);
   const candidateList = element('ul', undefined, 'candidate-list');
-  const candidateEvidence = element('div', undefined, 'candidate-evidence');
-  const candidateSplit = element('div');
-  candidateSplit.className = 'bi-split';
   candidateList.setAttribute('aria-label', resolveText(message('biBuilder.candidates')));
-  candidateSplit.append(candidateList, candidateEvidence);
+  const discardedGroup = element('details', undefined, 'discarded-candidates');
+  const discardedSummary = element('summary');
+  const discardedList = element('ul', undefined, 'discarded-list');
+  discardedList.setAttribute('aria-labelledby', 'bi-builder-discarded-label');
+  discardedSummary.id = 'bi-builder-discarded-label';
+  const restoreAll = button(message('biBuilder.restoreAllCandidates'), 'candidate-restore-all', () =>
+    reviseCandidates('restore', scopedCandidates(current).filter(item => item.state === 'discarded')));
+  discardedGroup.append(discardedSummary, restoreAll, discardedList);
+  let discardedScope;
   const selectedCandidates = new Set();
   const candidateSelectAll = check('candidate-select-all');
   candidateSelectAll.addEventListener('change', () => {
@@ -356,23 +368,40 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     if (candidateSelectAll.checked) {
       for (const item of scopedCandidates(current)) if (item.state !== 'discarded') selectedCandidates.add(item.id);
     }
-    drawCandidates();
-    candidateSelectAll.focus();
+    candidateSelectionControls();
   });
-  const applyCandidates = button(message('biBuilder.applyCandidates'), 'candidate-apply', () => reviseCandidates('apply'));
-  const discardCandidates = button(message('biBuilder.discardCandidates'), 'candidate-discard', () => reviseCandidates('discard'));
+  const checkedCandidates = () => scopedCandidates(current).filter(item => item.state !== 'discarded' && selectedCandidates.has(item.id));
+  const applyCandidates = button(message('biBuilder.applyCandidates'), 'candidate-apply', () => reviseCandidates('apply', checkedCandidates()));
+  const applyAcceptedCandidates = button(message('biBuilder.applyAcceptedCandidates'), 'candidate-apply-accepted',
+    () => reviseCandidates('apply', scopedCandidates(current).filter(item => item.state === 'pass')));
+  const discardCandidates = button(message('biBuilder.discardCandidates'), 'candidate-discard',
+    () => reviseCandidates('discard', checkedCandidates()));
   const candidateActions = element('div', undefined, 'candidate-batch');
   candidateActions.className = 'bi-actions';
-  candidateActions.append(field(message('review.card-select-all'), candidateSelectAll), applyCandidates, discardCandidates);
-  function reviseCandidates(action) {
+  candidateActions.append(field(message('review.card-select-all'), candidateSelectAll), applyCandidates, applyAcceptedCandidates, discardCandidates);
+  async function reviseCandidates(action, items) {
+    if (!current || !items.length || busy) return;
+    const { id, conversion } = current;
+    const domain = packDomain;
+    const selection = items.map(item => ({ id: item.id, version: item.decisions?.length ?? 0 }));
+    let reason;
+    if (action === 'discard') {
+      if (!window.confirm(resolveText(message('biBuilder.confirmDiscardCandidates', { count: items.length })))) return;
+      reason = await chooseDiscardReason(signal);
+      if (!reason || current?.id !== id || packDomain !== domain) return;
+    }
     return perform(async () => {
-      const { id, conversion } = current;
-      const selection = scopedCandidates(current).filter(item => selectedCandidates.has(item.id))
-        .map(item => ({ id: item.id, version: item.decisions?.length ?? 0 }));
-      await watch(await api.call('bi.selectcandidates', { id, action, selection, domain: packDomain, conversion: conversion?.revision ?? 0 }));
-      selectedCandidates.clear();
-      drawCandidates();
-      if (action === 'apply' && current.state === 'ingested') selectStep(3, true);
+      const result = await api.call('bi.selectcandidates', { id, action, selection, domain, conversion: conversion?.revision ?? 0, ...reason });
+      for (const item of items) selectedCandidates.delete(item.id);
+      if (action === 'apply') {
+        selectedCandidates.clear();
+        await watch(result);
+        if (current.state === 'ingested') selectStep(3, true);
+      } else {
+        draw(result);
+        if (action === 'discard') discardedSummary.focus();
+        else candidateList.querySelector(`[data-feature-focus="bi-candidate:${CSS.escape(items[0].id)}"]`)?.focus();
+      }
     });
   }
   const method = select('method', { model: message('biBuilder.modelMethod'), rules: message('biBuilder.rulesMethod') });
@@ -456,6 +485,24 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const questionSet = element('textarea', undefined, 'questions');
   questionSet.rows = 4;
   questionSet.maxLength = 22_000;
+  const savedQuestionList = element('ol', undefined, 'saved-question-list');
+  function expectedAnswer(question) {
+    if (question.check) return message('biBuilder.expectedCoverage');
+    if (question.must?.length || question.mustNot?.length) return joinText([
+      question.must?.length ? message('biBuilder.expectedTerms', { terms: question.must.join(', ') }) : '',
+      question.mustNot?.length ? message('biBuilder.excludedTerms', { terms: question.mustNot.join(', ') }) : '',
+    ]);
+    return question.expect ?? benchmarkAnswers.abstain;
+  }
+  function drawQuestionList(questions) {
+    savedQuestionList.replaceChildren(...questions.map(question => {
+      const row = element('li');
+      row.append(element('strong', question.question), element('p', message('biBuilder.questionExpected', { value: expectedAnswer(question) })));
+      return row;
+    }));
+    if (!questions.length) savedQuestionList.append(element('li', aiAvailable ?
+      message('biBuilder.createQuestionsHint') : message('biBuilder.enterQuestionsHint')));
+  }
   const testModel = element('select', undefined, 'test-model');
   const threshold = integer('threshold', 1, 100);
   const evidenceChecks = check('evidence-checks');
@@ -532,38 +579,42 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   resumeFeedback.setAttribute('role', 'status');
   inbox.append(element('summary', message('biBuilder.inboxSchedule')), element('p', message('biBuilder.inboxHint')), field(message('biBuilder.inboxTime'), inboxTime),
     field(message('biBuilder.inboxZone'), inboxZone), saveInbox, pauseInbox, inboxStatus, savedInbox, resumeInbox, resumeFeedback);
-  const details = button(message('biBuilder.details'), 'details', event => {
-    panel = openPanel('bi-build-details', message('biBuilder.details'), event.currentTarget);
-    panel.body.classList.add('bi-builder-details');
+  const runSummary = button(message('biBuilder.runSummary'), 'run-summary', event => {
+    runPanel = openPanel('bi-build-summary', message('biBuilder.runSummary'), event.currentTarget);
+    runPanel.body.classList.add('bi-builder-details');
     drawPanel();
   });
-  let panel;
+  let runPanel;
   const consentLabel = element('label');
   consentLabel.append(consent, element('span', message('biDocument.allowModel')));
   sourceActions.before(consentLabel);
   const settingsRack = element('div');
   settingsRack.hidden = true;
   const settingsGroups = [];
+  const settingsByStage = new Map();
   function stageSettings(id, label, controls, onOpen) {
     const group = element('div', undefined, id + '-configuration');
     group.className = 'bi-settings';
     group.append(...controls);
     settingsGroups.push(group);
     settingsRack.append(group);
-    return settingsTrigger(id, label, group, onOpen);
+    settingsByStage.set(id, { group, onOpen, label, triggers: [] });
+    return settingsTrigger(id);
   }
-  function settingsTrigger(id, label, group, onOpen) {
-    const trigger = button(label, id + '-settings', event => {
-      const preview = openPanel('bi-settings-' + id, label, event.currentTarget);
+  function settingsTrigger(stage, id = stage, triggerLabel) {
+    const { group, onOpen, label, triggers } = settingsByStage.get(stage);
+    const trigger = button(triggerLabel ?? label, id + '-settings', event => {
+      const preview = openPanel('bi-settings-' + stage, label, event.currentTarget);
       if (preview.body.contains(group)) return;
       preview.body.replaceChildren(group);
-      trigger.setAttribute('aria-expanded', 'true');
+      for (const item of triggers) item.setAttribute('aria-expanded', 'true');
       void onOpen?.();
       preview.signal.addEventListener('abort', () => {
-        settingsRack.append(group);
-        trigger.setAttribute('aria-expanded', 'false');
+        if (group.parentNode === preview.body) settingsRack.append(group);
+        for (const item of triggers) item.setAttribute('aria-expanded', 'false');
       }, { once: true });
     });
+    triggers.push(trigger);
     trigger.setAttribute('aria-expanded', 'false');
     return trigger;
   }
@@ -606,11 +657,13 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     element('p', message('biDocument.gateway')), saveIngest], aiPanels.ingest.open);
   const ingestActions = element('div');
   ingestActions.className = 'bi-actions';
-  ingestActions.append(browseWorkspace, continueIngest, testingRun, nextTesting);
+  ingestActions.append(continueIngest, testingRun, nextTesting);
   stageHeading(areas[1], steps[2], ingestSettings);
-  areas[1].append(element('p', message('biBuilder.ingestHint')), candidateActions, candidateSplit, ingestActions);
+  const extractionReport = element('section', undefined, 'extraction-report');
+  areas[1].append(element('p', message('biBuilder.ingestHint')), candidateActions, candidateList, discardedGroup, extractionReport, ingestActions);
   const testingSettings = stageSettings('testing', message('biBuilder.testingSettings'), [
-    scopeLines[1], aiPanels.testing.section, field(message('biBuilder.savedQuestions'), savedQuestions),
+    scopeLines[1], field(message('biBuilder.savedQuestions'), savedQuestions),
+    element('h4', message('biBuilder.savedQuestionList')), savedQuestionList, aiPanels.testing.section,
     field(message('biBuilder.questionSet'), benchmarkName), field(message('biBuilder.questions'), questionSet),
     element('p', message('biBuilder.questionTermHelp')),
     field(message('biBuilder.model'), testModel), field(message('biBuilder.threshold'), threshold), field(message('biBuilder.evidenceChecks'), evidenceChecks),
@@ -624,13 +677,39 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const reviewArea = element('section', undefined, 'review-panel');
   const reviewActions = element('div');
   reviewActions.className = 'bi-actions';
-  const reviewTestingSettings = settingsTrigger('review-testing', message('biBuilder.testingSettings'), settingsGroups.at(-1), aiPanels.testing.open);
+  const reviewTestingSettings = settingsTrigger('testing', 'review-testing');
   const dashboardSettings = stageSettings('review-dashboard', message('biBuilder.dashboardSettings'), [
     scopeLines[2], aiPanels.dashboard.section, element('p', message('biBuilder.dashboardSettingsHint')), dashboardEditor, saveDashboard,
   ], aiPanels.dashboard.open);
-  const verifyDashboardSettings = settingsTrigger('verify-dashboard', message('biBuilder.verifyDashboardSettings'),
-    settingsGroups.at(-1), aiPanels.dashboard.open);
+  const verifyDashboardSettings = settingsTrigger('review-dashboard', 'verify-dashboard', message('biBuilder.verifyDashboardSettings'));
   const verifyQuestions = element('ol', undefined, 'verify-questions');
+  const ratingLabels = {
+    good: message('biBuilder.rating-good'),
+    fair: message('biBuilder.rating-fair'),
+    poor: message('biBuilder.rating-poor'),
+  };
+  const ratingActions = element('div', undefined, 'rating-actions');
+  ratingActions.className = 'bi-actions';
+  ratingActions.hidden = true;
+  const ratingStatus = element('p', undefined, 'rating-status');
+  ratingStatus.setAttribute('role', 'status');
+  const ratingScore = element('p', undefined, 'rating-score');
+  let ratingDraft;
+  const bulkRating = Object.entries(ratingLabels).map(([value, label]) =>
+    button(message('biBuilder.rateAll', { rating: label }), 'rate-all-' + value, () => {
+      ratingDraft.choices.fill(value);
+      for (const input of verifyQuestions.querySelectorAll('select[data-rating]')) input.value = value;
+      ratingControls();
+    }));
+  const saveRatings = button(message('biBuilder.submitRatings'), 'save-ratings', () => perform(async () => {
+    const run = current;
+    const ratings = await api.call('bi.ratebenchmark', { id: run.id, evaluation: ratingDraft.id, choices: ratingDraft.choices });
+    draw({ ...run, benchmarkRatings: ratings }, false);
+    verifyDashboardKey = '';
+    refreshInspection();
+    setText(ratingStatus, message('biBuilder.ratingsSaved'));
+  }, { status: ratingStatus }));
+  ratingActions.append(...bulkRating, saveRatings);
   const failedQuestions = check('failed-questions');
   failedQuestions.addEventListener('change', () => { verifyQuestionKey = ''; drawVerify(); });
   const dashboardPreview = element('div', undefined, 'verify-dashboard');
@@ -642,7 +721,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   let verifyQuestionKey = '';
   let verifyDashboardKey = '';
   let verifyRequest = 0;
-  areas[2].append(field(message('biBuilder.failedQuestions'), failedQuestions), verifyQuestions, verifyDashboard);
+  areas[2].append(field(message('biBuilder.failedQuestions'), failedQuestions), ratingActions, ratingScore, ratingStatus, verifyQuestions, verifyDashboard);
   const reviewSettings = element('div');
   reviewSettings.className = 'bi-actions';
   reviewSettings.append(reviewTestingSettings, dashboardSettings);
@@ -669,20 +748,20 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   });
   const report = element('div');
   report.className = 'bi-stage-report';
-  report.append(validation, details);
+  report.append(validation);
   const retryStage = button(message('biBuilder.retry'), 'retry-stage', () => selectStep(1, true));
   report.append(retryStage);
   for (const action of [createWorkspace, run, auto, ingestRun, testingRun, nextReview, submit, review]) action.classList.add('bi-primary');
   const statusRow = element('div');
   statusRow.className = 'bi-progress';
-  statusRow.append(progressTitle, progress, feedback, elapsed);
+  statusRow.append(progressTitle, progress, feedback, elapsed, runSummary);
   const viewTabs = element('div', undefined, 'views');
   viewTabs.className = 'bi-view-tabs';
   viewTabs.setAttribute('role', 'tablist');
   viewTabs.setAttribute('aria-label', resolveText(message('biBuilder.views')));
   const build = element('div', undefined, 'build');
   build.className = 'bi-build-view';
-  const inspection = biInspection(api, signal, selectedTarget, () => selectView('cards', true), openWorkingCards, () => packDomain, openPanel);
+  const inspection = biInspection(api, signal, selectedTarget, () => selectView('cards', true), openWorkingCard, () => packDomain, openPanel);
   const views = [
     { id: 'build', label: message('biBuilder.buildView'), body: build },
     { id: 'dashboard', label: message('biBuilder.dashboard'), body: inspection.dashboard },
@@ -733,7 +812,6 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   let activeView = 'build';
   let previewSource;
   let sourceRenderKey;
-  let candidateIndex = 0;
   let settings;
   let settingsSchema;
   let choices = [];
@@ -765,6 +843,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     buildBar.hidden = id !== 'build';
     markActiveStage();
     refreshInspection();
+    drawVerify();
   }
 
   function markActiveStage() {
@@ -871,10 +950,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     current = undefined;
     previewSource = undefined;
     sourceRenderKey = undefined;
-    candidateIndex = 0;
     selectedCandidates.clear();
     progress.value = 0;
     validation.replaceChildren();
+    extractionReport.replaceChildren();
     pageReport.replaceChildren();
     setText(produced, '');
     const target = selectedTarget();
@@ -922,6 +1001,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     const status = element('p');
     status.setAttribute('role', 'status');
     body.replaceChildren(element('h3', workspace.title), status);
+    if (workspace.card) panel.setTitle(workspace.card.title);
     if (!workspace.cards.length) body.append(element('p', message('biBuilder.emptyWorkspace')));
     if (workspace.conflicts) body.append(element('p', message('biBuilder.workspaceConflicts', { count: workspace.conflicts })));
     const load = async (offset, card) => drawWorkspace(panel, await api.call('bi.workspace', { vault: workspace.id, offset, card, domain }), domain);
@@ -930,7 +1010,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       body.append(button(message('biBuilder.nextCards'), undefined, () => perform(() => load(workspace.offset + 100), { status })));
     }
     const cards = element('select', undefined, 'workspace-card');
-    cards.append(optionText(message('biBuilder.chooseCard'), ''), ...workspace.cards.map(card => optionText(card.title + ' · ' + card.type, card.id)));
+    const available = workspace.cards.slice();
+    if (workspace.card && !available.some(card => card.id === workspace.card.id)) available.unshift(workspace.card);
+    cards.append(optionText(message('biBuilder.chooseCard'), ''), ...available.map(card => optionText(card.title + ' · ' + card.type, card.id)));
     cards.value = workspace.card?.id ?? '';
     cards.addEventListener('change', () => { void perform(() => load(workspace.offset, cards.value || undefined), { status }); });
     if (workspace.cards.length) body.append(field(message('biBuilder.workspaceCard'), cards));
@@ -998,6 +1080,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     }
     if (!stage || stage === 'testing') {
       benchmarkName.value = value.testing.name;
+      drawQuestionList(value.testing.questions);
       testModel.value = value.testing.model;
       threshold.value = value.testing.threshold;
       questionSet.value = value.testing.questions.map(row => {
@@ -1147,10 +1230,11 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     }
     for (const action of [folder, pickerButton, importSchemas, importRepository, ingestRun, testingRun]) action.disabled = busy;
     for (const save of [saveConvert, saveIngest, saveTesting, saveDashboard, run, auto]) save.disabled = busy || !schema.value || !settings;
-    for (const action of [createWorkspace, importWorkspace, browseWorkspace, prepareWorkspace]) action.disabled = busy || !schema.value || !settings;
+    for (const action of [createWorkspace, importWorkspace, prepareWorkspace]) action.disabled = busy || !schema.value || !settings;
     saveDomain.disabled = busy || domainManager.hidden;
     resetSkill.disabled = busy || !settings;
     candidateSelectionControls();
+    ratingControls();
     domainScope.disabled = manageDomains.disabled = busy || !schema.value;
     reviewTestingSettings.disabled = dashboardSettings.disabled = verifyDashboardSettings.disabled = busy || !settings;
     verifyRun.disabled = busy;
@@ -1169,7 +1253,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     ingestRun.hidden = current?.state !== 'converted';
     importRepository.classList.toggle('bi-primary', !current && !importRepository.hidden);
     run.classList.toggle('bi-primary', ingestRun.hidden && (importRepository.hidden || Boolean(current)));
-    browseWorkspace.hidden = prepareWorkspace.hidden = !selectedTarget()?.cardCount;
+    prepareWorkspace.hidden = !selectedTarget()?.cardCount;
+    runSummary.hidden = !current;
     nextTesting.disabled = nextReview.disabled = retryStage.disabled = busy;
     nextTesting.hidden = !selectedTarget()?.cardCount || current?.state === 'ingested';
     nextReview.hidden = current?.state !== 'validated' || Boolean(current?.reviewId) || current?.scheduled;
@@ -1185,7 +1270,6 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     continueIngest.disabled = busy;
     continueIngest.hidden = current?.state !== 'needs-attention' || current.stage !== 'ingest' || current.canBenchmark ||
       !scopedCandidates(current).some(item => item.state === 'pass');
-    details.disabled = !current;
     submit.disabled = busy;
     submit.hidden = current?.state !== 'validated' || current?.scheduled || current.benchmarkCurrent === false || !benchmarkInScope(current);
     review.hidden = !current?.reviewId || (activeStep === 5 && current.reviewState !== 'approved' && current.reviewState !== 'published');
@@ -1210,7 +1294,6 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     current = result;
     if (result.id !== previous?.id) {
       previewSource = result.id;
-      candidateIndex = 0;
       selectedCandidates.clear();
     }
     ledger.set(result.id, result);
@@ -1234,6 +1317,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       states[state] || states[result.state];
     if (feedback.textContent !== resolveText(detail)) setText(feedback, detail);
     validation.replaceChildren();
+    extractionReport.replaceChildren();
     if (result.repository) {
       const { digestVerified, sizeVerified, ...details } = result.repository;
       validation.append(element('p', message('biBuilder.repositoryReport', details)),
@@ -1244,7 +1328,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       converted.dataset.finding = 'conversion';
       validation.append(converted);
     }
-    const visibleCandidates = scopedCandidates(result);
+    const visibleCandidates = scopedCandidates(result).filter(item => item.state !== 'discarded');
     if (visibleCandidates.length) {
       const accepted = visibleCandidates.filter(candidate => ['pass', 'awaiting-review'].includes(candidate.state)).length;
       const held = visibleCandidates.filter(candidate => candidate.state === 'needs-attention').length;
@@ -1253,12 +1337,21 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       const candidates = element('ul');
       for (const candidate of visibleCandidates) {
         const row = element('li');
-        row.append(element('strong', candidate.name || message('biDocument.unnamed')));
-        row.append(candidateFindings(candidate));
+        row.append(cardLink(candidate));
+        if (candidate.issues.length) {
+          const issues = element('ul');
+          for (const issue of candidate.issues) {
+            const finding = element('li');
+            finding.append(cardLink(candidate, joinText([issue.field, biDocumentIssues[issue.code]])));
+            issues.append(finding);
+          }
+          row.append(issues);
+        }
         candidates.append(row);
       }
       candidates.dataset.finding = 'candidates';
-      validation.append(counts, candidates);
+      extractionReport.append(element('h4', message('biBuilder.extractionReport')),
+        element('p', message('biBuilder.extractionReportHint')), counts, candidates);
     }
     if (result.benchmark && (result.benchmarkDomain ?? '') === packDomain) {
       const benchmark = element('p', benchmarkLabels[result.benchmark.state](result.benchmark));
@@ -1296,6 +1389,26 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     return scopedCandidates(result).length > 0 || result.sourceCardDomains?.includes(packDomain);
   }
 
+  function openConversion(run, opener) {
+    const scope = packDomain;
+    const label = run.source.originalHTML ? message('biSource.viewSource') : message('biMarkdown.editSource');
+    const panel = openPanel('bi-conversion-' + run.id, label, opener);
+    void conversionEditor(api, panel, sourceName(run), run, result => {
+      for (const item of ledger.values()) {
+        if (item.id !== result.id && item.vault === result.vault && item.source.documentId === result.source.documentId &&
+            item.source.ref === result.source.ref) {
+          void api.call('bi.status', { id: item.id }).then(value => {
+            if (signal.aborted) return;
+            if (current?.id === value.id && scope === packDomain) draw(value, false);
+            else { ledger.set(item.id, value); drawSources(); }
+          }).catch(() => {});
+        }
+      }
+      if (current?.id === result.id) draw(result, false);
+      else { ledger.set(result.id, result); drawSources(); }
+    }, () => !busy && scope === packDomain && matchingRuns(true).some(item => item.id === run.id && sourceInScope(item)));
+  }
+
   function drawSources() {
     const sources = matchingRuns(true).filter(item => (item.conversion || item.pages?.length) && sourceInScope(item));
     sourceSplit.hidden = !sources.length;
@@ -1307,7 +1420,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     }
     const selected = sources.find(({ id }) => id === previewSource) ?? sources[0];
     const key = JSON.stringify([packDomain, current?.id, selected.id, selected.state, selected.source.domainHint, selected.source.originalPDF,
-      selected.conversion?.revision, selected.conversion?.stale, selected.conversion?.segments,
+      selected.source.originalHTML, selected.conversion?.revision, selected.conversion?.stale, selected.conversion?.segments,
       selected.pages?.length, sources.map(({ id, source }) => [id, Boolean(source.domainHint)])]);
     if (sourceRenderKey === key) return;
     sourceRenderKey = key;
@@ -1352,24 +1465,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     if (selected.conversion && !selected.scheduled) {
       if (selected.conversion.edited) sourcePreview.append(element('p', message('biMarkdown.editedSource')));
       if (selected.conversion.stale) sourcePreview.append(element('p', message('biMarkdown.stale')));
-      sourcePreview.append(button(message('biMarkdown.editSource'), 'edit-conversion', event => {
-        const scope = packDomain;
-        const panel = openPanel('bi-conversion-' + selected.id, message('biMarkdown.editSource'), event.currentTarget);
-        void conversionEditor(api, panel, sourceName(selected), selected.id, result => {
-          for (const item of ledger.values()) {
-            if (item.id !== result.id && item.vault === result.vault && item.source.documentId === result.source.documentId &&
-                item.source.ref === result.source.ref) {
-              void api.call('bi.status', { id: item.id }).then(value => {
-                if (signal.aborted) return;
-                if (current?.id === value.id && scope === packDomain) draw(value, false);
-                else { ledger.set(item.id, value); drawSources(); }
-              }).catch(() => {});
-            }
-          }
-          if (current?.id === result.id) draw(result, false);
-          else { ledger.set(result.id, result); drawSources(); }
-        }, () => !busy && scope === packDomain && matchingRuns(true).some(item => item.id === selected.id && sourceInScope(item)));
-      }));
+      sourcePreview.append(button(selected.source.originalHTML ? message('biSource.viewSource') : message('biMarkdown.editSource'),
+        'edit-conversion', event => openConversion(selected, event.currentTarget)));
       sourcePreview.append(button(message('biBuilder.reconvert'), 'reconvert', () => {
         const local = selected.source.url ? undefined : file.files[0];
         if (!selected.source.url && local?.name !== selected.source.ref) {
@@ -1388,7 +1485,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     for (const [index, { locator, text, title, ocr, segment }] of excerpts.entries()) {
       const excerpt = element('details');
       const markdown = element('div');
-      excerpt.open = text.includes('](bi-asset:');
+      excerpt.open = text.includes('](bi-asset:') || /^\|[ \t]*:?-{3,}/m.test(text);
       excerpt.append(element('summary', title || sourceLocation(locator, { segment: segment ?? index + 1, ocr })), markdown);
       sourcePreview.append(excerpt);
       appendConversionMarkdown(markdown, text, api, selected.id, signal);
@@ -1424,51 +1521,45 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     panel.body.replaceChildren(group);
   }
 
-  function candidateFindings(candidate) {
-    const findings = element('ul');
-    for (const issue of candidate.issues) {
-      const finding = element('li');
-      if (issue.field) finding.append(element('strong', issue.field + ' '));
-      finding.append(element('span', biDocumentIssues[issue.code]));
-      findings.append(finding);
-    }
-    const quotes = new Map();
-    for (const [field, evidence] of Object.entries(candidate.evidence)) {
-      const { segment, locator, start, quote, ocr } = evidence;
-      const key = JSON.stringify([segment, locator, start, quote]);
-      const group = quotes.get(key) ?? { fields: [], segment, locator, quote, ocr };
-      group.fields.push(field);
-      quotes.set(key, group);
-    }
-    for (const { fields, segment, locator, quote, ocr } of quotes.values()) {
-      const finding = element('li');
-      finding.append(element('strong', formatList(fields)), ' · ',
-        element('span', joinText([sourceLocation(locator, { segment: segment + 1, ocr }), quote])));
-      findings.append(finding);
-    }
-    return findings;
+  function cardLink(candidate, label = candidate.name || message('biDocument.unnamed')) {
+    const link = button(label, undefined, event => openCandidate(candidate, event.currentTarget));
+    link.className = 'bi-reference-link';
+    return link;
   }
 
   function drawCandidates() {
-    const items = scopedCandidates(current);
-    candidateSplit.hidden = !items.length;
-    if (!items.length) {
-      candidateList.replaceChildren();
-      candidateEvidence.replaceChildren();
-      return;
-    }
-    const selected = items[candidateIndex] ?? items[0];
-    candidateList.replaceChildren(...items.map((item, index) => {
+    const scoped = scopedCandidates(current);
+    const items = scoped.filter(item => item.state !== 'discarded');
+    const discarded = scoped.filter(item => item.state === 'discarded');
+    for (const item of discarded) selectedCandidates.delete(item.id);
+    const scope = JSON.stringify([current?.id, packDomain]);
+    if (scope !== discardedScope || !discarded.length) discardedGroup.open = false;
+    discardedScope = scope;
+    discardedGroup.hidden = !discarded.length;
+    setText(discardedSummary, message('biBuilder.discardedCandidates', { count: discarded.length }));
+    discardedList.replaceChildren(...discarded.map(item => {
       const row = element('li');
       const label = item.name || message('biDocument.unnamed');
-      const state = item.state === 'needs-attention' ? message('biBuilder.stageAttention') :
-        item.state === 'discarded' ? message('biBuilder.candidateDiscarded') : message('biBuilder.candidateReady');
-      const pick = button(joinText([label, state, item.domainAssignment ? domainName(item.domainAssignment) : message('biBuilder.unclassified')]), undefined, () => {
-        candidateIndex = index;
-        for (const control of candidateList.querySelectorAll('button')) control.setAttribute('aria-pressed', String(control === pick));
-        drawCandidateEvidence(item);
-        openCandidate(item, pick);
-      });
+      const discard = latestDiscard(item);
+      const detail = element('div');
+      detail.append(cardLink(item, label), element('p', joinText([discardReasonLabel(discard?.reason), discard?.note])));
+      if (discard?.at) {
+        const time = element('time', formatDate(discard.at));
+        time.dateTime = discard.at;
+        detail.append(time);
+      }
+      const restore = button(message('biBuilder.restoreCandidate'), undefined, () => reviseCandidates('restore', [item]));
+      setAttribute(restore, 'aria-label', message('biBuilder.restoreNamedCandidate', { name: label }));
+      row.append(detail, restore);
+      return row;
+    }));
+    candidateList.hidden = !items.length;
+    candidateList.replaceChildren(...items.map(item => {
+      const row = element('li');
+      const label = item.name || message('biDocument.unnamed');
+      const state = item.state === 'needs-attention' ? message('biBuilder.stageAttention') : message('biBuilder.candidateReady');
+      const pick = cardLink(item, joinText([label, state, item.domainAssignment ? domainName(item.domainAssignment) : message('biBuilder.unclassified')]));
+      pick.dataset.featureFocus = 'bi-candidate:' + item.id;
       const checkbox = check();
       checkbox.dataset.candidate = item.id;
       checkbox.setAttribute('aria-label', resolveText(message('biBuilder.selectCandidate', { name: label })));
@@ -1478,14 +1569,12 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
         else selectedCandidates.delete(item.id);
         candidateSelectionControls();
       });
-      pick.setAttribute('aria-pressed', String(item === selected));
       row.append(checkbox, pick);
       row.addEventListener('click', event => {
         if (event.target === row) pick.click();
       });
       return row;
     }));
-    drawCandidateEvidence(selected);
   }
 
   function candidateSelectionControls() {
@@ -1498,60 +1587,86 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     candidateSelectAll.checked = items.length > 0 && checked.length === items.length;
     candidateSelectAll.indeterminate = checked.length > 0 && checked.length < items.length;
     applyCandidates.disabled = busy || !checked.length || checked.some(item => item.state !== 'pass');
+    applyAcceptedCandidates.disabled = busy || !items.some(item => item.state === 'pass');
     discardCandidates.disabled = busy || !checked.length;
+    restoreAll.disabled = busy || !editable;
+    restoreAll.hidden = !editable || discardedList.childElementCount < 2;
+    for (const restore of discardedList.querySelectorAll('li > button')) restore.disabled = busy || !editable;
+    const eligible = new Set(items.map(item => item.id));
     for (const checkbox of candidateList.querySelectorAll('input[data-candidate]')) {
       checkbox.hidden = !editable;
-      checkbox.disabled = busy || !items.some(item => item.id === checkbox.dataset.candidate);
+      checkbox.disabled = busy || !eligible.has(checkbox.dataset.candidate);
+      checkbox.checked = eligible.has(checkbox.dataset.candidate) && selectedCandidates.has(checkbox.dataset.candidate);
     }
   }
 
-  function drawCandidateEvidence(selected) {
+  function candidateDetails(run, selected, details = element('section')) {
+    details.className = 'bi-candidate-details';
     const assignment = selected.domainAssignment;
-    candidateEvidence.replaceChildren(element('h4', message('biBuilder.candidateEvidence')),
+    const reasonText = element('p', assignmentReason(assignment));
+    reasonText.className = 'bi-candidate-domain-reason';
+    details.replaceChildren(
       element('p', joinText([message('biBuilder.domain'), assignment ? domainName(assignment) : message('biBuilder.unclassified')])),
-      element('p', assignmentReason(assignment), 'domain-reason'), candidateFindings(selected));
-    for (const evidence of assignment?.evidence ?? []) candidateEvidence.append(element('p', joinText([
-      evidence.domain, evidence.term, sourceLocation(evidence.locator), evidence.quote,
-    ])));
-    if (['ingested', 'validated'].includes(current.state) && selected.state === 'pass' && !current.scheduled) {
-      const edit = button(message('biBuilder.changeDomain'), 'candidate-domain-edit', event => {
-        const preview = openPanel('bi-candidate-domain', message('biBuilder.changeDomain'), event.currentTarget);
-        const run = current.id;
-        const domain = element('select', undefined, 'candidate-domain');
+      reasonText);
+    for (const evidence of assignment?.evidence ?? []) {
+      const paragraph = element('p', joinText([evidence.domain, evidence.term, sourceLocation(evidence.locator), evidence.quote]));
+      const anchor = Object.values(selected.evidence).find(item => item.locator === evidence.locator);
+      if (anchor?.segment !== undefined) {
+        const link = button(message('biBuilder.openOriginalParagraph', { segment: anchor.segment + 1 }), undefined,
+          event => openCandidateReference(api, openPanel, run, { ...anchor, quote: evidence.quote, start: undefined }, event.currentTarget));
+        link.className = 'bi-reference-link';
+        paragraph.append(' ', link);
+      }
+      details.append(paragraph);
+    }
+    if (['ingested', 'validated'].includes(run.state) && selected.state === 'pass' && !run.scheduled && !run.reviewId) {
+      const edit = button(message('biBuilder.changeDomain'), undefined, event => {
+        const preview = openPanel('bi-candidate-domain:' + run.id + ':' + selected.id, message('biBuilder.changeDomain'), event.currentTarget);
+        const domain = element('select');
+        domain.dataset.candidateDomain = '';
         domain.append(...domainOptions(selectedTarget()?.domains));
         domain.value = assignment?.id ?? 'unclassified';
         const reason = element('p', assignmentReason(assignment));
         const status = element('p');
         status.setAttribute('role', 'status');
-        const apply = button(message('biBuilder.saveDomain'), 'candidate-domain-save', () => perform(async () => {
-          if (current?.id !== run || preview.signal.aborted) return;
-          const updated = await api.call('bi.assigndomain', { id: run, candidate: selected.id, domain: domain.value });
+        const apply = button(message('biBuilder.saveDomain'), undefined, () => perform(async () => {
+          if (current?.id !== run.id || preview.signal.aborted) return;
+          const updated = await api.call('bi.assigndomain', { id: run.id, candidate: selected.id, domain: domain.value });
           draw(updated, false);
-          setText(reason, assignmentReason(updated.candidates.find(item => item.id === selected.id)?.domainAssignment));
+          const revised = updated.candidates.find(item => item.id === selected.id);
+          setText(reason, assignmentReason(revised?.domainAssignment));
+          if (revised) candidateDetails(updated, revised, details);
           setText(status, message('biBuilder.domainSaved'));
         }, { status }));
+        apply.dataset.candidateDomainSave = '';
         const group = element('div');
         group.className = 'bi-settings';
-        group.append(element('h3', selected.name), field(message('biBuilder.domain'), domain), reason, apply, status, candidateFindings(selected));
+        group.append(element('h3', selected.name), field(message('biBuilder.domain'), domain), reason, apply, status);
         preview.body.replaceChildren(group);
       });
-      candidateEvidence.append(edit);
+      edit.dataset.candidateDomainEdit = '';
+      details.append(edit);
     }
+    return details;
   }
 
   function openCandidate(item, opener) {
     const run = current;
+    if (!run) return;
+    item = scopedCandidates(run).find(candidate => candidate.id === item.id);
+    if (!item) return;
     const scope = packDomain;
-    const preview = openPanel('bi-candidate-' + run.id + ':' + item.id, message('biBuilder.candidateEvidence'), opener);
-    if (preview.body.childElementCount) return;
+    const preview = openPanel('bi-candidate-' + run.id + ':' + item.id, item.name || message('biDocument.unnamed'), opener);
     const target = settingsSchema ?? selectedTarget();
     const fields = run.sourceFields?.fields ?? target?.fields ?? [];
     const required = run.sourceFields?.required ?? target?.template?.required ?? fields;
-    candidatePanel(api, preview, run, item, fields, required, target?.domains, draw, () => !busy && scope === packDomain && current?.id === run.id &&
-      scopedCandidates(current).some(candidate => candidate.id === item.id));
+    candidatePanel({ api, panel: preview, run, item, fields, required, domains: target?.domains, draw, openPanel,
+      candidateDetails, active: () => !busy && scope === packDomain && current?.id === run.id &&
+        scopedCandidates(current).some(candidate => candidate.id === item.id) });
   }
 
   function drawPanel() {
+    const panel = runPanel;
     if (!panel || panel.signal.aborted) return;
     if (!current) {
       panel.body.replaceChildren(element('p', message('biBuilder.noRuns')));
@@ -1566,13 +1681,30 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
         `${formatDate(new Date(at))()} · ${resolveText(states[state] ?? state)}`));
       panel.body.append(element('h3', message('jobs.run-history')), log);
     }
-    const excerpts = sourceInScope(current) ? current.conversion?.preview ?? [] : [];
+    const reasons = new Map();
+    for (const item of current.candidates) {
+      if (item.state !== 'discarded') continue;
+      const reason = latestDiscard(item)?.reason;
+      reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
+    }
+    if (reasons.size) {
+      const counts = element('ul', undefined, 'discard-counts');
+      for (const reason of [...discardReasons.keys(), undefined]) {
+        if (reasons.has(reason)) counts.append(element('li', message('biBuilder.discardReasonCount',
+          { reason: discardReasonLabel(reason), count: reasons.get(reason) })));
+      }
+      panel.body.append(element('h3', message('biBuilder.discardReasons')), counts);
+    }
+    const inScope = sourceInScope(current);
+    const run = current;
+    if (inScope && run.source.originalHTML) panel.body.append(button(message('biSource.viewSource'), undefined,
+      event => openConversion(run, event.currentTarget)));
+    const excerpts = inScope ? run.conversion?.preview ?? [] : [];
     for (const [index, { locator, text, ocr, title, segment }] of excerpts.entries()) {
       const excerpt = element('details');
       excerpt.append(element('summary', title || sourceLocation(locator, { segment: segment ?? index + 1, ocr })), element('p', text));
       panel.body.append(excerpt);
     }
-    if ((current.benchmarkDomain ?? '') === packDomain) panel.body.append(...benchmarkRows(current.benchmark));
   }
 
   function benchmarkRows(benchmark) {
@@ -1585,12 +1717,43 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     });
   }
 
+  function ratingControls() {
+    for (const control of bulkRating) control.disabled = busy;
+    saveRatings.disabled = busy || !ratingDraft || ratingDraft.choices.some(choice => !choice);
+  }
+
+  function openBenchmarkCard(run, card, citations, opener) {
+    const candidate = scopedCandidates(run).find(item => item.id === card.key);
+    if (candidate) {
+      openCandidate(candidate, opener);
+      return;
+    }
+    const key = JSON.stringify([run.benchmark.id, card.id, citations.map(({ locator, quote }) => [locator, quote])]);
+    const tab = openPanel('bi-benchmark-card:' + key, card.title, opener);
+    if (tab.body.childElementCount) return;
+    for (const citation of citations) {
+      const excerpt = element('pre');
+      excerpt.className = 'bi-candidate-passage';
+      excerpt.tabIndex = 0;
+      highlightQuote(excerpt, citation.text ?? citation.quote, citation.quote);
+      tab.body.append(element('p', joinText([citation.source, sourceLocation(citation.locator)])), excerpt);
+    }
+  }
+
   function drawVerify() {
     if (activeStep !== 3 || activeView !== 'build' || !settings) return;
     const run = current;
     const report = (run?.benchmarkDomain ?? '') === packDomain && run?.benchmarkFresh !== false ? run?.benchmark : undefined;
-    const questions = settings.testing.questions;
-    const questionKey = JSON.stringify([packDomain, run?.id, questions, report, failedQuestions.checked]);
+    const questions = report?.results.length ? report.results : settings.testing.questions;
+    const evaluation = report?.results.length ? report.id : undefined;
+    if (ratingDraft?.id !== evaluation) {
+      ratingDraft = evaluation ? { id: evaluation, choices: run.benchmarkRatings?.choices.slice() ?? questions.map(() => '') } : undefined;
+      setText(ratingStatus, '');
+    }
+    ratingActions.hidden = !ratingDraft;
+    ratingControls();
+    setText(ratingScore, evaluation && run.benchmarkRatings ? ratingSummary(run.benchmarkRatings) : '');
+    const questionKey = JSON.stringify([packDomain, run?.id, questions, evaluation, failedQuestions.checked]);
     if (verifyQuestionKey !== questionKey) {
       verifyQuestionKey = questionKey;
       verifyQuestions.replaceChildren();
@@ -1601,31 +1764,42 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
         row.dataset.result = outcome ? outcome.passed ? 'passed' : 'failed' : 'pending';
         const state = outcome ? (outcome.passed ? message('biBuilder.questionPassed') : message('biBuilder.questionFailed')) :
           message('biBuilder.questionPending');
-        const expected = question.check ? message('biBuilder.expectedCoverage') : question.must || question.mustNot ?
-          joinText([question.must?.length ? message('biBuilder.expectedTerms', { terms: question.must.join(', ') }) : '',
-            question.mustNot?.length ? message('biBuilder.excludedTerms', { terms: question.mustNot.join(', ') }) : '']) :
-          question.expect ?? benchmarkAnswers.abstain;
-        const actual = outcome?.citations?.length ? outcome.citations.map(({ quote }) => quote).join('\n') :
-          benchmarkAnswers[outcome?.state ?? 'pending'];
-        row.append(element('h4', question.question), element('p', state),
-          element('p', message('biBuilder.questionExpected', { value: expected })),
+        const actual = outcome?.answer ?? (question.check ? message('biBuilder.answer-coverage') :
+          outcome?.state === 'verified' ? message('biBuilder.answer-legacy') : benchmarkAnswers[outcome?.state ?? 'pending']);
+        row.append(element('h4', message('biBuilder.reviewQuestion', { question: question.question })), element('p', state),
+          element('p', message('biBuilder.questionExpected', { value: expectedAnswer(question) })),
           element('p', message('biBuilder.questionActual', { value: actual })));
         const cited = new Map((outcome?.citations ?? []).filter(({ card }) => card).map(({ card }) => [card.id, card]));
-        for (const card of cited.values()) row.append(button(card.title, undefined, event => {
-          const candidate = scopedCandidates(current).find(item => item.id === card.key);
-          if (candidate) openCandidate(candidate, event.currentTarget);
-          else {
-            selectView('cards');
-            void inspection.selectCard(card.id);
+        if (outcome) {
+          row.append(element('p', outcome.harnessComplete && cited.size ? message('biBuilder.harnessYes') : message('biBuilder.harnessNo')));
+          for (const card of cited.values()) {
+            const link = button(card.title, undefined, event =>
+              openBenchmarkCard(run, card, outcome.citations.filter(citation => citation.card?.id === card.id), event.currentTarget));
+            link.className = 'bi-reference-link';
+            row.append(link);
           }
-        }));
-        row.append(button(message('biBuilder.editQuestion'), undefined, () => {
-          testingSettings.click();
-          const lines = questionSet.value.split('\n');
-          const start = lines.slice(0, index).reduce((sum, line) => sum + line.length + 1, 0);
-          questionSet.focus();
-          questionSet.setSelectionRange(start, start + (lines[index]?.length ?? 0));
-        }));
+          if (ratingDraft) {
+            const input = select(undefined, { '': message('biBuilder.chooseRating'), ...ratingLabels });
+            input.dataset.rating = String(index);
+            input.value = ratingDraft.choices[index];
+            input.disabled = busy;
+            input.setAttribute('aria-label', resolveText(message('biBuilder.rateQuestion', { question: question.question })));
+            input.addEventListener('change', () => {
+              ratingDraft.choices[index] = input.value;
+              ratingControls();
+            });
+            row.append(field(message('biBuilder.rating'), input));
+          }
+        }
+        if (settings.testing.questions[index]?.question === question.question) {
+          row.append(button(message('biBuilder.editQuestion'), undefined, () => {
+            testingSettings.click();
+            const lines = questionSet.value.split('\n');
+            const start = lines.slice(0, index).reduce((sum, line) => sum + line.length + 1, 0);
+            questionSet.focus();
+            questionSet.setSelectionRange(start, start + (lines[index]?.length ?? 0));
+          }));
+        }
         verifyQuestions.append(row);
       }
       if (!verifyQuestions.childElementCount) verifyQuestions.append(element('li', failedQuestions.checked ?

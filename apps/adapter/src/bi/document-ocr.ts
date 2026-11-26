@@ -24,7 +24,7 @@ export function ocrLocator(locator: string, ocr?: OcrProvenance) {
 
 type Vision = NonNullable<Runtime['knowledge']>['ocrVision'];
 type OcrPage = { status: 'local' | 'model' | 'failed'; warning?: string; ocr?: OcrProvenance;
-  text?: string; lines?: OcrLine[]; width?: number; height?: number };
+  text?: string; table?: string; lines?: OcrLine[]; width?: number; height?: number };
 export type DocumentOcr = (input: Record<string, unknown>, signal: AbortSignal) => Promise<OcrPage>;
 
 export const workflowImageMode = (allowVision: boolean): OcrOptions => ({ language: 'auto', mode: allowVision ? 'auto' : 'local' });
@@ -34,7 +34,7 @@ export function documentOcr(options: OcrOptions, vision: Vision | undefined, pre
   let lastPage = 0;
   let requests = 0;
   let visionBlocked: 'vision-unsupported' | 'vision-unavailable' | undefined;
-  return async ({ page, mime, base64 }, signal) => {
+  return async ({ page, mime, base64, chart }, signal) => {
     if (typeof page !== 'number' || !Number.isInteger(page) || page <= lastPage || page > 120 ||
         (mime !== 'image/png' && mime !== 'image/jpeg') || typeof base64 !== 'string' ||
         base64.length > ocrFrameLimit - 256) throw new Error('Invalid OCR input');
@@ -55,8 +55,9 @@ export function documentOcr(options: OcrOptions, vision: Vision | undefined, pre
     if (visionBlocked) return { ...localPage, warning: visionBlocked };
     if (requests >= 8) return { ...localPage, warning: 'vision-budget' };
     requests++;
-    const model = await vision.recognize(alias, image, mime, options.language, signal);
-    if ('text' in model && model.text) return { status: 'model', text: model.text, ocr: mark(alias) };
+    const model = await vision.recognize(alias, image, mime, options.language, signal, chart === true);
+    if ('text' in model && model.text) return { status: 'model', text: model.text,
+      ...(model.table && { table: model.table }), ocr: mark(alias) };
     if (model.warning === 'vision-unsupported' || model.warning === 'vision-unavailable') visionBlocked = model.warning;
     return { ...localPage, warning: model.warning };
   };

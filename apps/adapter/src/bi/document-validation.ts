@@ -12,12 +12,17 @@ type Finding = { code: CandidateIssue; field?: string };
 type VerifiedField = { value: string; quote: string; locator: string; segment: number; start: number; ocr?: OcrProvenance;
   basis?: 'inference' };
 type Proposal = { value: string; quote: string; locator?: string; segment?: number; start?: number };
+type DiscardReason = 'incorrect' | 'duplicate' | 'irrelevant' | 'other';
+export type CandidateDecision =
+  | { action: 'edit' | 'drop'; field: string; at: string; before: Proposal[] }
+  | { action: 'discard'; at: string; reason?: DiscardReason; note?: string }
+  | { action: 'markdown' | 'restore'; at: string };
 export type DocumentCandidate = { id: string; name: string; state: 'pass' | 'needs-attention' | 'awaiting-review' | 'discarded';
   domainAssignment?: DomainAssignment;
   markdownBody?: string;
   fields: Record<string, string>; evidence: Record<string, VerifiedField>; issues: Finding[];
   proposals?: Record<string, Proposal[]>;
-  decisions?: { action: 'edit' | 'drop' | 'discard' | 'markdown'; field?: string; at: string; before?: Proposal[] }[] };
+  decisions?: CandidateDecision[] };
 type PartialCandidate = { name: string; fields: Map<string, VerifiedField>; failures: Map<string, CandidateIssue>;
   issues: Finding[]; proposals: Map<string, Proposal[]> };
 
@@ -120,10 +125,22 @@ export function checkProposal(proposal: Proposal, segments: Segment[],
     ...(segment.ocr && { ocr: segment.ocr }) } };
 }
 
+const quotationMarks = new Map([['「', '」'], ['『', '』'], ['“', '”'], ['‘', '’'], ['"', '"'], ["'", "'"]]);
+
+function modelQuotation(text: string, proposed: string) {
+  const original = sourceQuote(text, proposed);
+  if (original) return original;
+  const trimmed = proposed.trim();
+  if (trimmed.length > 2 && quotationMarks.get(trimmed[0]) === trimmed.at(-1)) {
+    return sourceQuote(text, trimmed.slice(1, -1));
+  }
+}
+
 export function verifyCandidate(candidate: ReturnType<typeof modelCandidates>[number], chunk: Chunk, segments: Segment[],
   fields: string[], definitions: ReadonlyMap<string, FieldDefinition | undefined>): PartialCandidate {
-  const name = cleanText(candidate.name, 300) && chunk.some(({ text }) => text.includes(candidate.name as string))
-    ? candidate.name : '';
+  const proposedName = cleanText(candidate.name, 300) ? candidate.name : '';
+  const name = proposedName && (chunk.some(({ text }) => text.includes(proposedName)) ? proposedName :
+    chunk.map(({ text }) => modelQuotation(text, proposedName)).find(Boolean)) || '';
   const found: PartialCandidate = { name, fields: new Map(), failures: new Map(),
     issues: name ? [] : [{ code: 'invalid-name' }], proposals: new Map() };
   if (Object.keys(candidate.fields).some(field => !fields.includes(field) && definitions.get(field)?.basis !== 'metadata')) {
@@ -141,7 +158,9 @@ export function verifyCandidate(candidate: ReturnType<typeof modelCandidates>[nu
       (definition?.kind === 'int' || definition?.kind === 'float') || typeof entry.value === 'boolean' && definition?.kind === 'bool';
     const value = cleanText(entry.value, 1000) || structured ? String(entry.value) : '';
     if (readingField(definition) && (entry.basis === 'unknown' || normalized(value.trim()) === 'unknown')) continue;
-    const quote = cleanText(entry.quote, 1200) ? entry.quote : '';
+    const proposedQuote = cleanText(entry.quote, 1200) ? entry.quote : '';
+    // Remove model-added quotation marks only when the specified excerpt contains the exact interior.
+    const quote = part && proposedQuote ? modelQuotation(part.text, proposedQuote) ?? proposedQuote : proposedQuote;
     const segment = part ? Number(part.id.split('.')[0]) - 1 : undefined;
     const sourceSegment = segment === undefined ? undefined : segments[segment];
     const start = quote && sourceSegment ? sourceSegment.text.indexOf(quote) : -1;

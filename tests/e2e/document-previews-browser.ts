@@ -30,14 +30,9 @@ export function previewPDF() {
 
 export const htmlReady = "document.querySelector('#file-preview > div:not([hidden]) iframe.html-preview')?.dataset.loaded === 'true'";
 
-export async function assertHTMLSandbox(page: Page) {
-  await page.ready(htmlReady);
-  assert.deepEqual(await page.evaluate(`(() => {
-    const frame = document.querySelector('.html-preview');
-    return [frame.getAttribute('sandbox'), frame.contentDocument, window.previewScript ?? false];
-  })()`), ['', null, false]);
+export async function evaluateHTMLPreview<T>(page: Page, expression: string, selector = '.html-preview'): Promise<T> {
   const { root } = await page.command<{ root: { nodeId: number } }>('DOM.getDocument');
-  const { nodeId } = await page.command<{ nodeId: number }>('DOM.querySelector', { nodeId: root.nodeId, selector: '.html-preview' });
+  const { nodeId } = await page.command<{ nodeId: number }>('DOM.querySelector', { nodeId: root.nodeId, selector });
   const frameId = await until(async (signal) => {
     const { node } = await page.command<{ node: { frameId?: string } }>('DOM.describeNode', { nodeId }, signal);
     return node.frameId;
@@ -46,10 +41,26 @@ export async function assertHTMLSandbox(page: Page) {
   const remote = targetInfos.some(({ targetId, type }) => targetId === frameId && type === 'iframe');
   const attached = remote && await page.command<{ sessionId: string }>('Target.attachToTarget', { targetId: frameId, flatten: true });
   const session = attached ? attached.sessionId : undefined;
-  const { executionContextId } = await page.command<{ executionContextId: number }>('Page.createIsolatedWorld',
-    { frameId, worldName: 'preview-checks' }, undefined, session);
-  const { result, exceptionDetails } = await page.command<{ result: { value: unknown }; exceptionDetails?: unknown }>('Runtime.evaluate', {
-    contextId: executionContextId, returnByValue: true, awaitPromise: true, expression: `((async () => {
+  try {
+    const { executionContextId } = await page.command<{ executionContextId: number }>('Page.createIsolatedWorld',
+      { frameId, worldName: 'preview-checks' }, undefined, session);
+    const { result, exceptionDetails } = await page.command<{ result: { value: T }; exceptionDetails?: unknown }>('Runtime.evaluate', {
+      contextId: executionContextId, returnByValue: true, awaitPromise: true, expression,
+    }, undefined, session);
+    assert.equal(exceptionDetails, undefined);
+    return result.value;
+  } finally {
+    if (session) await page.command('Target.detachFromTarget', { sessionId: session });
+  }
+}
+
+export async function assertHTMLSandbox(page: Page) {
+  await page.ready(htmlReady);
+  assert.deepEqual(await page.evaluate(`(() => {
+    const frame = document.querySelector('.html-preview');
+    return [frame.getAttribute('sandbox'), frame.contentDocument, window.previewScript ?? false];
+  })()`), ['', null, false]);
+  const result = await evaluateHTMLPreview(page, `((async () => {
       const blocked = action => { try { action(); return false; } catch (error) { return error.name === 'SecurityError'; } };
       const owner = location.ancestorOrigins[0];
       const api = await fetch(owner + '/api/bootstrap', { mode: 'no-cors' }).then(() => false, () => true);
@@ -64,11 +75,8 @@ export async function assertHTMLSandbox(page: Page) {
         forms: document.forms.length,
         heading: document.querySelector('h1').textContent, style: getComputedStyle(document.querySelector('.metric')).fontSize,
       };
-    })())`,
-  }, undefined, session);
-  if (session) await page.command('Target.detachFromTarget', { sessionId: session });
-  assert.equal(exceptionDetails, undefined);
-  assert.deepEqual(result.value, { opaque: true, cookies: true, storage: true, topRead: true, topNavigate: true,
+    })())`);
+  assert.deepEqual(result, { opaque: true, cookies: true, storage: true, topRead: true, topNavigate: true,
     api: true, remote: true,
     popup: true, executable: 0, forms: 0, heading: 'Synthetic measurement report', style: '32px' });
   assert.equal(await page.evaluate('location.pathname'), '/');

@@ -71,11 +71,16 @@ Wave B：依擁有者決定（共識文件第 3 節 D1–D5）
 - [x] 候選與審核卡片在右側以 Markdown 編輯及預覽，支援表單模式、逐行驗證、插入引文與捨棄。 [繁中](validation/bi-ux/zh-TW-review-markdown.png) · [英文](validation/bi-ux/en-review-markdown.png)
 - [x] Marketplace 連線只填主機、錯誤保留輸入（1.0.9）。
 - [x] 修正 1.0.9 回報的 Marketplace 登入無回饋問題。帳號密碼和個人 Agent 登入碼均顯示雙語進度、結果與重試資訊，並在合成 HTTPS 市集驗證忙碌、成功及失敗時的欄位保留行為（1.0.10）。 [繁中成功](validation/share-sign-in/success-zh-TW.png) · [英文成功](validation/share-sign-in/success-en.png) · [繁中錯誤](validation/share-sign-in/error-zh-TW.png) · [英文錯誤](validation/share-sign-in/error-en.png)
+- [x] 以 17 段合成繁中 HTML 重現模型外加引號造成的 BI 擷取失敗。修正模型輸出處理，保留段落、原文偏移與捏造引文的拒絕測試。
+- [x] BI 轉檔與 Markdown 預覽支援 HTML 內嵌圖、靜態 SVG、合併儲存格及可讀取的圖表資料。沿用核准的媒體來源與 OCR 權限，保留既有轉檔引用。 [轉檔決策](DECISIONS.md#2026-11-26-bi-html-圖片表格與圖表資料)
 - [x] MCP 遠端設定：表單／JSON 分頁、匯入常見格式、一般與機密標頭分開、逾時上限 600 秒（1.0.9）。
 - [x] BI 試用回饋：修正 Trend 欄位驗證、保留網頁圖片及圖表上的文字、顯示和編輯領域預設擷取指示、批次處理候選卡片，並在基準測試階段檢視全題組與 Dashboard。分支 `fix/bi-owner-feedback-1126`，主程式及 BI Knowledge 1.6.1。 [決策](DECISIONS.md#2026-11-26-bi-擁有者試用回饋) · [合成資料雙語驗收畫面](validation/bi-owner-feedback)
+- [x] BI 卡片與基準測試：候選卡片與原文分頁、擷取欄位檢查、批次選擇與套用、側欄題組清單、逐題人工評分及 Dashboard 趨勢。加入合成資料瀏覽器測試，檢查步驟、頁面及右側設定分頁切換。 [決策](DECISIONS.md#2026-11-26-bi-卡片檢視與基準測試評分)
 - [x] Telegram BI 收件在外掛未安裝或停用時保留原始資料並回覆收件結果。安裝後可在 BI 頁面繼續處理，排程暫停顯示在 Telegram 和「排程與工作」。已加入合成收件、續行與來源歸屬端對端測試。
 - [ ] 持續觀察 `test:telegram`「paired channel settings … third bot」在 1.0.8 發生的 Probe deadline expired。本次改為等待已提交的送達收據，分開合成伺服器的連線，並讓每個探測失敗顯示等待階段、時間與次數。歷史逾時尚未重現。
 - [x] 右側補充資料區預覽 PDF 與 HTML，提供外部網址閱讀版及確認後開啟預設瀏覽器。 [雙語截圖](validation/document-previews)
+- [x] BI 轉檔及引文分頁可切換原始網頁與轉檔文字，並在原始網頁標記可定位的引文。 [決策](DECISIONS.md#2026-11-26-bi-原始網頁預覽)
+- [x] BI 擷取入庫支援逐張及批次捨棄原因、收合的已捨棄清單、還原與執行摘要統計。 [決策](DECISIONS.md#2026-11-26-bi-候選卡片捨棄原因與還原)
 
 ### 後續（P2，依序）
 

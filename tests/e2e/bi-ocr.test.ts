@@ -229,8 +229,9 @@ test('shows per-page OCR in the installed BI plugin in zh-TW and en, then review
         await browser.ready('document.querySelector("#bi-builder-next-review")?.checkVisibility() && !document.querySelector("#bi-builder-next-review").disabled', 60_000);
         await showStage('convert');
         assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-pages").innerText'), /第 1 頁 · 文字層.*第 2 頁 · 本機 OCR/s);
-        await showStage('testing');
-        assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-report").innerText'), /引文與指定段落的原文不符/);
+        // The owner moved per-card extraction checks from the testing stage to the ingest stage (2026-11-26).
+        await showStage('ingest');
+        assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-extraction-report").innerText'), /引文與指定段落的原文不符/);
         assert.equal(probes, 0, 'Readable local OCR must not probe or send an image');
         await click('#bi-builder-next-review');
         await click('#bi-builder-submit');
@@ -280,8 +281,12 @@ test('shows per-page OCR in the installed BI plugin in zh-TW and en, then review
         await browser.ready('document.querySelector("#bi-builder-next-review")?.checkVisibility() && !document.querySelector("#bi-builder-next-review").disabled', 60_000);
         await showStage('convert');
         assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-pages").innerText'), /Page 1 · Model recognition/);
-        await showStage('testing');
-        assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-report").innerText'), /OCR by gpt-5.4-synthetic.*MODEL setting is 23 mm/s);
+        // Per-card evidence moved from the testing report to the candidate tab (owner request, 2026-11-26).
+        await showStage('ingest');
+        await click('#bi-builder-candidate-list button');
+        const candidateInfo = '#chat-files .feature-preview:not([hidden]) .bi-candidate-information';
+        await browser.ready(`document.querySelector('${candidateInfo}')?.checkVisibility()`);
+        assert.match(await browser.evaluate<string>(`document.querySelector('${candidateInfo}').innerText`), /OCR by gpt-5.4-synthetic.*MODEL setting is 23 mm|MODEL setting is 23 mm.*OCR by gpt-5.4-synthetic/s);
         assert.equal(probes, 1);
         assert.equal(images, 1);
         const traffic = readFileSync(join(audit, 'knowledge-gateway.jsonl'), 'utf8');

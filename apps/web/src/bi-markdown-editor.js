@@ -1,7 +1,7 @@
 import { errorText, request } from './api.js';
 import { biDocumentIssues } from './bi-documents.js';
 import { domainName } from './bi-inspection.js';
-import { sourceLocation } from './bi-source-passage.js';
+import { sourceLocation, sourceViews } from './bi-source-passage.js';
 import { formatDate, joinText, message, resolveText, setAttribute, setText } from './i18n.js';
 import { appendMarkdown } from './markdown.js';
 
@@ -84,20 +84,8 @@ function diff(original, edited) {
 }
 
 export function appendConversionMarkdown(target, markdown, api, id, signal) {
-  const text = [];
-  const flush = () => {
-    if (text.length) appendMarkdown(target, text.splice(0).join('\n'));
-  };
-  let fenced = false;
-  for (const line of markdown.split('\n')) {
-    if (line.startsWith('```')) fenced = !fenced;
-    const reference = !fenced && /^!\[((?:\\.|[^\\\]])*)\]\(bi-asset:(image:\d{1,3})\)$/.exec(line);
-    if (!reference) { text.push(line); continue; }
-    flush();
-    const [, label, asset] = reference;
-    const alt = label.replace(/\\([\\[\]])/g, '$1');
-    const placeholder = element('p', alt);
-    target.append(placeholder);
+  appendMarkdown(target, markdown, undefined, (alt, asset) => {
+    const placeholder = element('span', alt);
     void api.call('bi.conversionasset', { id, asset }).then(({ mime, base64 }) => {
       if (signal.aborted || !placeholder.isConnected) return;
       const image = element('img');
@@ -108,13 +96,14 @@ export function appendConversionMarkdown(target, markdown, api, id, signal) {
       image.addEventListener('error', () => { URL.revokeObjectURL(url); image.replaceWith(placeholder); }, { once: true });
       image.src = url;
       placeholder.replaceWith(image);
-    }).catch(() => { /* A locally uploaded or unavailable image retains its alternative text. */ });
-  }
-  flush();
+    }).catch(() => { /* An unavailable image retains its alternative text. */ });
+    return placeholder;
+  });
 }
 
-export async function conversionEditor(api, panel, title, id, updated, active) {
+export async function conversionEditor(api, panel, title, run, updated, active) {
   const { body, signal } = panel;
+  const { id } = run;
   if (body.childElementCount) return;
   setText(panel.heading, title);
   const status = element('p');
@@ -177,7 +166,9 @@ export async function conversionEditor(api, panel, title, id, updated, active) {
     }
     comparison.addEventListener('toggle', render);
     input.addEventListener('input', () => { delete revert.dataset.confirm; render(); });
-    body.append(strip, edit, preview, comparison, actions(save, revert), audit);
+    const converted = element('div');
+    converted.append(status, strip, edit, preview, comparison, actions(save, revert), audit);
+    sourceViews(api, panel, run, title, converted);
     render();
   } catch (error) {
     if (!signal.aborted) setText(status, errorText(error));
@@ -196,7 +187,7 @@ function cardMarkdown({ type, title, domain, fields, body, quotes }, reference) 
     ...quotes.flatMap(quote => ['', quoteMarkdown(quote, reference(quote))]), ''].join('\n');
 }
 
-function showCard(preview, card, domains, location, openPassage) {
+function showCard(preview, card, domains, location, openPassage, openReference) {
   const labels = element('p');
   labels.className = 'bi-card-labels';
   const domain = domains.find(({ id }) => id === card.domain) ?? { id: card.domain, label: card.domain };
@@ -211,15 +202,21 @@ function showCard(preview, card, domains, location, openPassage) {
   }
   preview.replaceChildren(labels, fields);
   if (card.body) appendMarkdown(preview, card.body);
-  if (card.quotes.length) {
+  if (openPassage && card.quotes.length) {
     preview.append(element('h4', message('biMarkdown.evidence')));
+    if (openReference) preview.append(element('p', message('biBuilder.fieldEvidenceHint')));
     const list = element('ul');
     list.className = 'bi-card-preview-quotes';
     for (const quote of card.quotes) {
       const row = element('li');
       const excerpt = element('blockquote', quote.quote);
-      row.append(element('strong', quote.field.replaceAll('_', ' ')), excerpt,
-        button(location(quote), () => openPassage(quote.source, quote.quote, quote.start)));
+      const jump = openReference ? button(quote.segment ?
+        message('biBuilder.openOriginalParagraph', { segment: quote.segment }) : location(quote),
+      event => openReference(quote, event.currentTarget)) :
+        button(location(quote), () => openPassage(quote.source, quote.quote, quote.start));
+      if (openReference) jump.className = 'bi-reference-link';
+      row.append(element('strong', openReference ? message('biBuilder.fieldEvidence', { field: quote.field }) :
+        quote.field.replaceAll('_', ' ')), excerpt, jump);
       list.append(row);
     }
     preview.append(list);
@@ -227,7 +224,7 @@ function showCard(preview, card, domains, location, openPassage) {
 }
 
 export function cardEditor({ initial, fields, domains = [], title, editable, panel, saveCard, getPassage, form, discard, actionPending,
-  status = element('p'), notice, modeChanged, replaceEvidence = false }) {
+  status = element('p'), notice, modeChanged, replaceEvidence = false, openReference, showInitialEvidence = true }) {
   const references = [];
   const evidenceMarker = '<!-- oep:evidence -->';
   const sameAnchor = (before, after) => before.source === after.source && before.locator === after.locator && before.start === after.start;
@@ -293,7 +290,7 @@ export function cardEditor({ initial, fields, domains = [], title, editable, pan
   let previewSequence = 0;
   function renderDocument(card) {
     if (title) setText(title, card.title || initial.title || message('biDocument.unnamed'));
-    showCard(preview, card, domains, location, openPassage);
+    showCard(preview, card, domains, location, (showInitialEvidence || card !== initial) && openPassage, openReference);
   }
   const show = editorTabs(edit, preview, async showPreview => {
     const serial = ++previewSequence;

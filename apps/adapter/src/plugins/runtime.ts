@@ -416,6 +416,7 @@ export class PluginRuntime {
       case 'bi.status':
       case 'bi.resume':
       case 'bi.benchmark':
+      case 'bi.ratebenchmark':
       case 'bi.sourcedomain':
       case 'bi.reconvert':
       case 'bi.candidatepassage':
@@ -424,6 +425,7 @@ export class PluginRuntime {
       case 'bi.savecandidatemarkdown':
       case 'bi.conversionmarkdown':
       case 'bi.conversionasset':
+      case 'bi.originalhtml':
       case 'bi.reviseconversion':
       case 'bi.reviewdomain':
       case 'bi.assigndomain':
@@ -436,16 +438,18 @@ export class PluginRuntime {
         if (method === 'bi.candidatepassage') return extraction.candidatePassage(key, params.segment, params.conversion);
         if (method === 'bi.conversionmarkdown') return extraction.conversionMarkdown(key);
         if (method === 'bi.conversionasset') return extraction.conversionAsset(key, params.asset);
+        if (method === 'bi.originalhtml') return extraction.originalHTML(key);
         if (method === 'bi.reviseconversion') return extraction.reviseConversion(key, params.revision, params.markdown);
         if (method === 'bi.savecandidatemarkdown') return extraction.saveCandidateMarkdown(key, params.candidate, params.version,
           params.conversion, params.markdown);
         if (method === 'bi.reviewdomain') return extraction.reviewDomain(key, params.domain);
         if (method === 'bi.selectcandidates') return extraction.selectCandidates(key, params.action, params.selection,
-          params.domain, params.conversion, { worker: run, signal });
+          params.domain, params.conversion, { worker: run, signal }, params.reason, params.note);
         if (method === 'bi.correctcandidate') return extraction.correctCandidate(key, params.candidate, params.action,
-          params.field, params.value, params.quote, params.segment, params.version, params.start, params.conversion);
+          params.field, params.value, params.quote, params.segment, params.version, params.start, params.conversion, params.reason, params.note);
         if (method === 'bi.sourcedomain') return extraction.sourceDomain(key, params.domain);
         if (method === 'bi.benchmark') return extraction.benchmark(key, { worker: run, signal });
+        if (method === 'bi.ratebenchmark') return extraction.rateBenchmark(key, params.evaluation, params.choices);
         if (method === 'bi.reconvert') {
           const source = params.source === undefined ? undefined : grant.sources.get(id(params.source));
           requirePlugin(params.source === undefined || source && !source.confidential, 'runtime-forbidden');

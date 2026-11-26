@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { compare, valid } from 'semver';
 import { verifyKnowledgePath } from '../../../launcher/src/knowledge.ts';
 import type { Runtime } from '../../../launcher/src/runtime.ts';
-import { readApprovedPage } from '../../../../packages/knowledge/src/bi/link-intake.ts';
+import { approvedLink, readApprovedPage } from '../../../../packages/knowledge/src/bi/link-intake.ts';
 import type { BiProvenance } from '../../../../packages/knowledge/src/bi/ownership.ts';
 import { assignDomain, cardDomains, defaultDomains, domainList, normalizeDomain, unclassified, validDomainLabel,
   type Domain, type DomainAssignment } from '../../../../packages/knowledge/src/bi/domains.ts';
@@ -19,11 +19,11 @@ import { stageReviewProposal } from '../http/review.ts';
 import { defaultOcr, documentFileLimit, documentOcr, ocrLocator } from './document-ocr.ts';
 import type { OcrOptions } from './document-ocr.ts';
 import { checkProposal, consolidate, modelCandidates, readingField, verifyCandidate } from './document-validation.ts';
-import type { DocumentCandidate } from './document-validation.ts';
+import type { CandidateDecision, DocumentCandidate } from './document-validation.ts';
 import { documentWorker, DocumentWorkerError } from './document-worker.ts';
 import type { Chunk, PageStatus, Plan, Projection, SchemaStructure, WorkerIssue } from './document-worker.ts';
 import { defaults, stageSettings, type PipelineMode, type PipelineSettings } from './pipeline-settings.ts';
-import { runBenchmark, type BenchmarkReport } from './pipeline-benchmark.ts';
+import { runBenchmark, type BenchmarkRating, type BenchmarkRatings, type BenchmarkReport } from './pipeline-benchmark.ts';
 import { BiWorkspaces, type Workspace } from './workspaces.ts';
 import { availableSkills, domainPanels, domainQuestions } from './domain-packs.ts';
 import { BiAssist, type AssistModel } from './assist.ts';
@@ -39,7 +39,7 @@ type Knowledge = NonNullable<Runtime['knowledge']>;
 type FileKind = 'pdf' | 'html' | 'text' | 'image';
 export type DocumentInput = { ref: string; bytes: Buffer } | { url: string };
 type Source = { ref: string; title?: string; url?: string; requestedUrl?: string; fetchedAt?: string; sha256?: string;
-  documentId?: string; domainHint?: Domain; originalPDF?: boolean };
+  documentId?: string; domainHint?: Domain; originalPDF?: boolean; originalHTML?: boolean };
 type SchemaTarget = { vault: string; title: string; schema: Snapshot['schema']; install: boolean };
 type State = 'converting' | 'converted' | 'extracting' | 'validating' | 'ingested' | 'testing' | 'validated' |
   'awaiting-review' | 'needs-attention' | 'failed';
@@ -50,6 +50,7 @@ export type ExtractionStatus = { id: string; source: Source; schema: string; sta
   summary?: Counts;
   mode?: PipelineMode; stage?: 'convert' | 'ingest' | 'testing'; benchmark?: BenchmarkReport;
   benchmarkCurrent?: boolean; benchmarkFresh?: boolean; benchmarkDomain?: string; canBenchmark?: boolean;
+  benchmarkRatings?: BenchmarkRatings;
   appliedCandidates?: string[];
   reviewDomain?: string;
   sourceCardDomains?: string[];
@@ -66,7 +67,8 @@ type ScheduledReview = { id: string; provenance: BiProvenance; pluginVersion?: s
 type Checkpoint = { target: SchemaTarget; consent: boolean; settings: PipelineSettings; workingVersion?: number;
   packDomain?: string; scheduled?: ScheduledReview };
 type StoredStatus = ExtractionStatus & { pending?: Pending; checkpoint?: Checkpoint; settingsKey?: string; testedWith?: string;
-  conversionVersion?: number; reingesting?: string[]; reviewTesting?: PipelineSettings['testing']; selectedCandidates?: string[] };
+  conversionVersion?: number; reingesting?: string[]; reviewTesting?: PipelineSettings['testing']; selectedCandidates?: string[];
+  htmlCharset?: string };
 type BuildOptions = { worker: typeof documentWorker; signal: AbortSignal; title?: string; mode?: PipelineMode;
   scheduled?: ScheduledReview; ocr?: OcrOptions; domain?: unknown; packDomain?: unknown; reconvert?: boolean };
 
@@ -77,10 +79,20 @@ const typeForExtension = new Map<string, FileKind>([
 ]);
 export const biDocumentFile = (name: string) => typeForExtension.get(extname(name).toLowerCase());
 const fallback = reviewSchema('document-note', '1', ['content']);
-const htmlExtractorVersion = 'v4';
+const htmlExtractorVersion = 'v5';
 const htmlExtractor = 'html-' + htmlExtractorVersion;
+const htmlPreviewLimit = 2 * 1024 * 1024;
 const choiceId = ({ vault, schema }: SchemaTarget) => sha256(canonical([vault, schema.sha256]));
 const json = (value: unknown) => Buffer.from(JSON.stringify(value));
+function discardDecision(reason: unknown, input: unknown): CandidateDecision {
+  if (reason !== 'incorrect' && reason !== 'duplicate' && reason !== 'irrelevant' && reason !== 'other') {
+    throw new Error('Invalid BI discard reason');
+  }
+  if (input !== undefined && (reason !== 'other' || typeof input !== 'string')) throw new Error('Invalid BI discard note');
+  const note = typeof input === 'string' ? input.replace(/\s+/gu, ' ').replace(/[\p{Cc}\p{Bidi_Control}]/gu, '')
+    .trim().slice(0, 200).toWellFormed().trimEnd() : '';
+  return { action: 'discard', at: new Date().toISOString(), reason, ...(note && { note }) };
+}
 function validImage(type: string, bytes: Buffer) {
   if (bytes.length > 1024 * 1024) return false;
   if (type === 'image/png') return bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a';
@@ -89,10 +101,10 @@ function validImage(type: string, bytes: Buffer) {
   return type === 'image/webp' && bytes.subarray(0, 4).toString('ascii') === 'RIFF' && bytes.subarray(8, 12).toString('ascii') === 'WEBP';
 }
 const conversionPreview = (segments: Projection['segments']) => ({
-  segments: segments.length, preview: segments.flatMap(({ locator, text, ocr, title }, index) =>
-    index < 5 || text.includes('](bi-asset:image:') ? [{
-      locator, text: text.slice(0, 1500).toWellFormed(), ocr, title, segment: index + 1,
-    }] : []).slice(0, 17),
+  segments: segments.length, preview: segments.flatMap(({ locator, text, ocr, title }, index) => {
+    const media = text.includes('](bi-asset:image:') || /^\|[ \t]*:?-{3,}/m.test(text);
+    return index < 5 || media ? [{ locator, text: media ? text : text.slice(0, 1500).toWellFormed(), ocr, title, segment: index + 1 }] : [];
+  }),
 });
 const counts = (snapshot: Snapshot): Counts => ({ cards: snapshot.cards.length, sources: snapshot.sources.length,
   passages: snapshot.passages.length, relationships: snapshot.relationships.length });
@@ -140,9 +152,15 @@ export class DocumentExtraction {
       db.exec(`CREATE TABLE IF NOT EXISTS documents (id TEXT PRIMARY KEY, projection TEXT NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS document_assets (id TEXT PRIMARY KEY, mime TEXT NOT NULL, bytes BLOB NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS pdf_originals (digest TEXT PRIMARY KEY, bytes BLOB NOT NULL) STRICT;
+        CREATE TABLE IF NOT EXISTS html_originals (digest TEXT PRIMARY KEY, bytes BLOB NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS schemas (digest TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, status TEXT NOT NULL, state TEXT NOT NULL, receipt TEXT) STRICT;
         CREATE INDEX IF NOT EXISTS run_receipts ON runs(receipt);
+        CREATE TABLE IF NOT EXISTS benchmark_reviews (
+          evaluation TEXT PRIMARY KEY, run TEXT NOT NULL REFERENCES runs(id), vault TEXT NOT NULL,
+          domain TEXT NOT NULL, completed_at TEXT NOT NULL, question_set TEXT NOT NULL, ratings TEXT NOT NULL
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS benchmark_reviews_vault ON benchmark_reviews(vault, domain, completed_at);
         UPDATE runs SET state='failed',status=json_set(status,'$.state','failed','$.issue','interrupted')
           WHERE state IN ('converting','extracting','validating','testing');`);
     } catch (error) { db.close(); throw error; }
@@ -472,7 +490,8 @@ export class DocumentExtraction {
     const visible = (settings.analysisLayout ?? []).flatMap(id => panels.available.find(item => item.id === id) ?? []);
     const analysisViews = options.dashboard ? snapshot ? await this.readDashboard(visible, snapshot, options.domain ?? '', worker, signal) :
       visible.map(({ id, title, question, code, builtin }) => ({ id, title, question, rows: [], ...(!code && { builtin }) })) : [];
-    if (!snapshot) return { edition, editions, cards: [], total: 0, types: [], domains, analysisViews };
+    const benchmarkHistory = options.dashboard ? this.benchmarkHistory(target.vault, options.domain) : [];
+    if (!snapshot) return { edition, editions, cards: [], total: 0, types: [], domains, analysisViews, benchmarkHistory };
 
     const types = new Map<string, number>();
     const domainCounts = new Map(domains.map(({ id }) => [id, 0]));
@@ -498,17 +517,32 @@ export class DocumentExtraction {
     const summary = { ...counts(projection), ...(options.domain && { sources: sourceIds.size }), withoutEvidence: withoutEvidence(projection) };
     const result = { edition, editions, cards, total, types: [...types].sort(([left], [right]) => left.localeCompare(right)),
       summary, dashboard: options.preview || options.domain || settings.analysisDefinitions !== undefined ?
-        settings.dashboard : snapshot.biDashboard ?? defaults.dashboard, analysisViews,
+        settings.dashboard : snapshot.biDashboard ?? defaults.dashboard, analysisViews, benchmarkHistory,
       domains: domains.map(domain => ({ ...domain, count: domainCounts.get(domain.id) ?? 0 })),
       ...(!preview && edition === 'published' && { publication: snapshot.publication }) };
     if (!card) return result;
     const sources = new Map(snapshot.sources.map(({ id, ref }) => [id, ref]));
+    const originalRuns = new Map<string, string | undefined>();
+    const findOriginal = this.database().prepare(`SELECT id FROM runs WHERE json_extract(status,'$.vault')=?
+      AND json_extract(status,'$.source.ref')=? AND json_extract(status,'$.source.originalHTML')=1
+      AND (json_extract(status,'$.reviewId')=? OR json_extract(status,'$.pending.id')=?)
+      ORDER BY rowid LIMIT 1`);
+    const originalRun = (sourceId: string) => {
+      const review = /^source-(extract-[a-f0-9]{64})-\d+$/.exec(sourceId)?.[1];
+      const ref = sources.get(sourceId);
+      if (!review || !ref) return;
+      if (!originalRuns.has(review)) {
+        const run = findOriginal.get(target.vault, ref, review, review)?.id;
+        originalRuns.set(review, typeof run === 'string' ? run : undefined);
+      }
+      return originalRuns.get(review);
+    };
     const titles = new Map(snapshot.cards.map(({ id, title }) => [id, title]));
     const passages = snapshot.passages.filter(({ cardId }) => cardId === card.id);
     const relationships = snapshot.relationships.filter(({ from, to }) => from === card.id || to === card.id);
     return { ...result, card, cardDomains: assignedTo(card.id), citationCount: passages.length, relationCount: relationships.length,
       citations: passages.slice(0, 50).map(({ sourceId, locator, text }) =>
-        ({ source: sources.get(sourceId), sourceId, locator, quote: text.slice(0, 1800).toWellFormed() })),
+        ({ source: sources.get(sourceId), sourceId, locator, quote: text.slice(0, 1800).toWellFormed(), originalRun: originalRun(sourceId) })),
       relationships: relationships.slice(0, 50).map(({ from, to, kind }) =>
         ({ from: titles.get(from) ?? from, to: titles.get(to) ?? to, kind })) };
   }
@@ -700,7 +734,8 @@ export class DocumentExtraction {
   private withReviewState(body: string): ExtractionStatus {
     const stored = JSON.parse(body) as StoredStatus;
     const { pending, checkpoint, settingsKey: _settingsKey, testedWith, conversionVersion: _conversionVersion,
-      reingesting: _reingesting, reviewTesting: _reviewTesting, selectedCandidates: _selectedCandidates, ...status } = stored;
+      reingesting: _reingesting, reviewTesting: _reviewTesting, selectedCandidates: _selectedCandidates, htmlCharset: _htmlCharset,
+      ...status } = stored;
     const document = status.source;
     if (status.vault && !status.scheduled && !document.url && document.sha256 && biDocumentFile(document.ref) === 'pdf') {
       document.originalPDF = Boolean(this.database().prepare('SELECT 1 FROM pdf_originals WHERE digest=?').get(document.sha256));
@@ -715,6 +750,11 @@ export class DocumentExtraction {
     if (status.benchmark) {
       const domain = testedWith ? (testedWith.startsWith('[') ? JSON.parse(testedWith)[0] : undefined) : status.reviewDomain;
       if (domain) status.benchmarkDomain = domain;
+      if (status.benchmark.results.length) {
+        status.benchmark.id = this.evaluationId(stored, status.benchmark);
+        const saved = this.database().prepare('SELECT ratings FROM benchmark_reviews WHERE evaluation=?').get(status.benchmark.id);
+        if (saved) status.benchmarkRatings = JSON.parse(String(saved.ratings));
+      }
     }
     if (checkpoint && status.candidates.length) {
       const schema = checkpoint.target.schema;
@@ -726,12 +766,8 @@ export class DocumentExtraction {
     if (status.conversion && (status.source.url || biDocumentFile(status.source.ref) === 'html')) {
       const extractor = status.conversion.extractor;
       const { source } = status;
-      // Earlier HTML runs already used the current UTF-8 cache key, but never recorded an extractor.
-      const currentKeys = source.sha256 ? [
-        sha256(canonical([htmlExtractorVersion, 'html', '', source.sha256])),
-        sha256(canonical(['v1', 'text', '', source.sha256])),
-      ] : [];
-      status.conversion.legacy = extractor === undefined ? !currentKeys.includes(source.documentId ?? '') :
+      const textKey = source.sha256 && sha256(canonical(['v1', 'text', '', source.sha256]));
+      status.conversion.legacy = extractor === undefined ? textKey !== source.documentId :
         extractor.startsWith('html-') && extractor !== htmlExtractor;
     }
     const review = status.reviewId && this.knowledge.reviewStore.reviewReceipt(status.reviewId, Boolean(status.conversion && !status.source.domainHint));
@@ -793,6 +829,17 @@ export class DocumentExtraction {
     const row = digest && this.database().prepare('SELECT mime, bytes FROM document_assets WHERE id=?').get(digest);
     if (!row || !(row.bytes instanceof Uint8Array)) throw new Error('Unknown conversion asset');
     return { mime: String(row.mime), base64: Buffer.from(row.bytes).toString('base64') };
+  }
+
+  originalHTML(id: string) {
+    const status = this.load(id);
+    const { sha256: digest, originalHTML } = status.source;
+    if (!this.conversionKey(status) || !originalHTML || !digest) throw new Error('Original HTML is unavailable');
+    const { bytes } = this.database().prepare('SELECT bytes FROM html_originals WHERE digest=? AND length(bytes)<=?')
+      .get(digest, htmlPreviewLimit) ?? {};
+    if (!(bytes instanceof Uint8Array) || sha256(bytes) !== digest) throw new Error('Original HTML is unavailable');
+    const { imageSources } = this.originalProjection(status);
+    return { base64: Buffer.from(bytes).toString('base64'), charset: status.htmlCharset, images: imageSources ?? [] };
   }
 
   editedPassage(locator: unknown) {
@@ -929,6 +976,40 @@ export class DocumentExtraction {
 
   private benchmarkKey(status: StoredStatus, testing: PipelineSettings['testing']) {
     return canonical(status.reviewDomain ? [status.reviewDomain, testing] : testing);
+  }
+
+  private evaluationId(status: StoredStatus, report: BenchmarkReport) {
+    const started = status.events?.findLast(event => event.state === 'testing')?.at ?? null;
+    return report.id ?? sha256(canonical([status.id, status.testedWith ?? null, started, report]));
+  }
+
+  rateBenchmark(id: string, evaluation: unknown, choices: unknown) {
+    const stored = this.load(id);
+    const report = stored.benchmark;
+    const status = this.status(id);
+    if (!status?.vault || !report?.results.length || status.benchmark?.id !== evaluation || status.benchmark?.id === undefined ||
+        status.benchmarkFresh === false) throw new Error('Run the active BI benchmark before rating');
+    if (!Array.isArray(choices) || choices.length !== report.results.length ||
+        !choices.every(choice => ['good', 'fair', 'poor'].includes(choice))) throw new Error('A rating is required for every benchmark question');
+    const ratings: BenchmarkRatings = { choices: choices as BenchmarkRating[], good: 0, fair: 0, poor: 0, score: 0 };
+    for (const choice of ratings.choices) ratings[choice]++;
+    ratings.score = (ratings.good + ratings.fair / 2) * 100 / choices.length;
+    const completedAt = report.completedAt ?? stored.events?.at(-1)?.at ?? new Date().toISOString();
+    const questions = report.results.map(({ question, expect, must, mustNot, check }) => ({ question, expect, must, mustNot, check }));
+    this.database().prepare(`INSERT INTO benchmark_reviews VALUES (?,?,?,?,?,?,?)
+      ON CONFLICT(evaluation) DO UPDATE SET ratings=excluded.ratings`).run(status.benchmark.id, id, status.vault,
+      status.benchmarkDomain ?? '', completedAt, JSON.stringify({ name: report.name, questions }), JSON.stringify(ratings));
+    return ratings;
+  }
+
+  private benchmarkHistory(vault: string, domain?: string) {
+    return this.database().prepare(`SELECT evaluation, domain, completed_at, question_set, ratings FROM benchmark_reviews
+      WHERE vault=? AND (? IS NULL OR domain=?) ORDER BY completed_at DESC, rowid DESC LIMIT 100`)
+      .all(vault, domain ?? null, domain ?? null).reverse().map(row => {
+        const { good, fair, poor, score } = JSON.parse(String(row.ratings)) as BenchmarkRatings;
+        const { name } = JSON.parse(String(row.question_set)) as { name: string };
+        return { id: row.evaluation, domain: row.domain, completedAt: row.completed_at, name, good, fair, poor, score };
+      });
   }
 
   submit(id: string, scheduled?: ScheduledReview, pluginVersion?: string) {
@@ -1068,7 +1149,7 @@ export class DocumentExtraction {
     this.save(status);
     this.run(status, options, async (signal, worker) => {
       const { segments, extractor } = await this.convert(input, status, signal, worker, Boolean(options && !options.scheduled),
-        checkpoint.settings.convert, options?.reconvert);
+        checkpoint.settings.convert, options?.reconvert, checkpoint.consent);
       signal.throwIfAborted();
       status.conversion = { extractor, ...conversionPreview(segments) };
       const scope = this.conversionKey(status);
@@ -1218,26 +1299,47 @@ export class DocumentExtraction {
     this.save(status);
   }
 
-  selectCandidates(id: string, action: unknown, selection: unknown, domain: unknown, conversion: unknown, options: BuildOptions) {
+  private reviseCandidateSelection(status: StoredStatus, candidates: DocumentCandidate[], action: 'discard' | 'restore',
+    reason: unknown, note: unknown) {
+    if (action === 'discard') {
+      const decision = discardDecision(reason, note);
+      for (const candidate of candidates) {
+        candidate.state = 'discarded';
+        (candidate.decisions ??= []).push(decision);
+      }
+    } else {
+      const { target: { schema, vault }, settings } = status.checkpoint!;
+      const snapshot = this.workingSnapshot(this.workspaces.get(vault)) ?? this.knowledge.reviewStore.snapshot(vault);
+      const base = snapshot?.cards ?? [];
+      const cardType = biTemplate(schema)?.cardType ?? 'record';
+      const at = new Date().toISOString();
+      for (const candidate of candidates) {
+        // Keep field findings and recalculate checks that depend on the draft or knowledge base.
+        candidate.issues = candidate.issues.filter(({ code, field }) => code !== 'duplicate' && !(code === 'missing-evidence' && !field));
+        const cards = status.reingesting?.includes(candidate.id) ? base.filter(card => card.key !== candidate.id) : base;
+        this.checkCandidate(candidate, cards, cardType, settings.ingest);
+        (candidate.decisions ??= []).push({ action, at });
+      }
+    }
+    this.invalidateCandidateDraft(status);
+  }
+
+  selectCandidates(id: string, action: unknown, selection: unknown, domain: unknown, conversion: unknown, options: BuildOptions,
+    reason?: unknown, note?: unknown) {
     const status = this.load(id);
     const target = status.checkpoint?.target;
     if (this.running || !target || !this.editableCandidates(status) || conversion !== (status.conversionVersion ?? 0) ||
         !Array.isArray(selection) || !selection.length || selection.length > status.candidates.length ||
-        (action !== 'apply' && action !== 'discard') || typeof domain !== 'string' ||
+        (action !== 'apply' && action !== 'discard' && action !== 'restore') || typeof domain !== 'string' ||
         domain && !this.domains(target.vault, target.schema).some(({ id }) => id === domain)) throw new Error('Invalid BI candidate selection');
     const versions = new Map(selection.map(item => [item?.id, item?.version]));
     const candidates = status.candidates.filter(item => versions.has(item.id) && versions.get(item.id) === (item.decisions?.length ?? 0) &&
-      item.state !== 'discarded' && (!domain || (item.domainAssignment?.id ?? unclassified.id) === domain));
+      (item.state === 'discarded') === (action === 'restore') && (!domain || (item.domainAssignment?.id ?? unclassified.id) === domain));
     if (candidates.length !== selection.length || action === 'apply' && candidates.some(({ state }) => state !== 'pass')) {
       throw new Error('BI candidate selection changed or needs attention');
     }
-    if (action === 'discard') {
-      const at = new Date().toISOString();
-      for (const candidate of candidates) {
-        candidate.state = 'discarded';
-        (candidate.decisions ??= []).push({ action, at });
-      }
-      this.invalidateCandidateDraft(status);
+    if (action !== 'apply') {
+      this.reviseCandidateSelection(status, candidates, action, reason, note);
     } else {
       status.selectedCandidates = candidates.map(({ id }) => id);
       status.mode = 'step';
@@ -1253,22 +1355,22 @@ export class DocumentExtraction {
   }
 
   correctCandidate(id: string, candidateId: unknown, action: unknown, field: unknown, value: unknown, quote: unknown, index: unknown,
-    version: unknown, start: unknown, conversion?: unknown) {
+    version: unknown, start: unknown, conversion?: unknown, reason?: unknown, note?: unknown) {
     const status = this.load(id);
     const checkpoint = status.checkpoint;
     const candidate = status.candidates.find(item => item.id === candidateId);
-    if (this.running || !checkpoint || !this.editableCandidates(status) || !candidate || candidate.state === 'discarded' ||
-        (candidate.decisions?.length ?? 0) !== version || conversion !== undefined && conversion !== (status.conversionVersion ?? 0)) {
+    if (this.running || !checkpoint || !this.editableCandidates(status) || !candidate ||
+        (candidate.state === 'discarded') !== (action === 'restore') || (candidate.decisions?.length ?? 0) !== version ||
+        (action === 'restore' || conversion !== undefined) && conversion !== (status.conversionVersion ?? 0)) {
       throw new Error('BI candidate changed or cannot be edited');
     }
-    const { schema, vault } = checkpoint.target;
-    const segments = this.convertedSegments(status);
-    const decisions = candidate.decisions ??= [];
-    const at = new Date().toISOString();
-    if (action === 'discard') {
-      candidate.state = 'discarded';
-      decisions.push({ action, at });
+    if (action === 'discard' || action === 'restore') {
+      this.reviseCandidateSelection(status, [candidate], action, reason, note);
     } else {
+      const { schema, vault } = checkpoint.target;
+      const segments = this.convertedSegments(status);
+      const decisions = candidate.decisions ??= [];
+      const at = new Date().toISOString();
       if (typeof field !== 'string' || !(schema.document.fields as string[]).includes(field) ||
           (action !== 'edit' && action !== 'drop')) throw new Error('Unknown candidate field or action');
       const proposals = candidate.proposals ??= {};
@@ -1312,8 +1414,8 @@ export class DocumentExtraction {
       if (candidate.domainAssignment?.basis !== 'owner') candidate.domainAssignment = assignDomain(this.domains(vault, schema),
         status.source.domainHint, Object.values(candidate.evidence), true);
       this.checkCandidate(candidate, snapshot?.cards ?? [], biTemplate(schema)?.cardType ?? 'record', checkpoint.settings.ingest);
+      this.invalidateCandidateDraft(status);
     }
-    this.invalidateCandidateDraft(status);
     return this.status(id)!;
   }
 
@@ -1390,7 +1492,7 @@ export class DocumentExtraction {
   }
 
   private async convert(input: DocumentInput, status: StoredStatus, signal: AbortSignal, worker: typeof documentWorker, ownerSelected: boolean,
-    settings: PipelineSettings['convert'], reconvert = false) {
+    settings: PipelineSettings['convert'], reconvert = false, allowVision = false) {
     const { source } = status;
     let bytes: Buffer;
     let kind: FileKind;
@@ -1411,16 +1513,17 @@ export class DocumentExtraction {
     }
     if (settings.reader !== 'auto' && settings.reader !== kind) throw new ExtractionError('invalid');
     source.sha256 = sha256(bytes);
-    const extractor = kind === 'html' ? htmlExtractor : kind;
-    const imageOrigins = source.url ? new Set([new URL(source.url).origin, ...this.origins()]) : undefined;
+    const imageOrigins = kind === 'html' ? new Set(this.origins()) : new Set<string>();
+    if (kind === 'html' && source.url) imageOrigins.add(new URL(source.url).origin);
     const id = sha256(canonical([kind === 'html' ? htmlExtractorVersion : 'v1', kind, charset, source.sha256,
-      ...(kind === 'html' && imageOrigins ? [source.url, [...imageOrigins].sort(), settings.ocr] : [])]));
+      ...(kind === 'html' ? [source.url ?? '', [...imageOrigins].sort(), settings.ocr, allowVision] : [])]));
     const db = this.database();
     const existing = db.prepare('SELECT projection FROM documents WHERE id=?').get(id);
     const cached = existing && JSON.parse(String(existing.projection)) as Projection;
     const rasterCapable = kind === 'pdf' || kind === 'image';
     const recognize = rasterCapable ? documentOcr(settings.ocr, this.knowledge.ocrVision, this.model?.()) : undefined;
-    const reuse = !reconvert && cached && (!rasterCapable || (cached.pages?.length && cached.pages.every(({ status }) => status === 'text-layer')));
+    const reuse = !reconvert && cached && (kind !== 'html' || cached.htmlVersion === htmlExtractorVersion) &&
+      (!rasterCapable || (cached.pages?.length && cached.pages.every(({ status }) => status === 'text-layer')));
     const projection = reuse ? cached : await worker<Projection>(['convert', kind, charset], bytes, signal, recognize &&
       (async (params, workerSignal) => {
         const { status: pageStatus, warning, ocr, ...result } = await recognize(params, workerSignal);
@@ -1430,41 +1533,48 @@ export class DocumentExtraction {
         return { status: pageStatus, warning, ocr, ...result };
       }));
     if (projection.sha256 !== source.sha256) throw new ExtractionError('invalid');
-    if (kind === 'html' && !reuse) await this.convertImages(projection, source.url, imageOrigins, settings.ocr, signal);
+    if (kind === 'html' && !reuse) await this.convertImages(projection, source.url, imageOrigins, settings.ocr, allowVision, signal);
     status.pages = projection.pages?.length ? projection.pages : undefined;
     source.title = projection.title || source.ref;
     if (!projection.segments.length) throw new ExtractionError('ocr');
     const recognized = projection.pages?.some(({ status }) => status !== 'text-layer');
-    // Keep existing text receipts stable. A new recognition can change both the text and its evidence provenance.
-    source.documentId = recognized ? sha256(canonical(['ocr-v1', id,
-      projection.segments.map(({ locator, text, ocr }) => [locator, text, ocr ?? null]),
-      ...(projection.assets ? [projection.assets] : [])])) : id;
+    const legacyHtml = kind === 'html' && projection.htmlVersion !== htmlExtractorVersion;
+    const extractor = kind === 'html' ? (legacyHtml ? 'html-legacy' : htmlExtractor) : kind;
     const body = JSON.stringify(projection);
-    if (cached && !recognized && reconvert && String(existing.projection) !== body) {
+    // Older installed workers can still convert. Keep their projections out of the current cache.
+    const projectionKey = legacyHtml ? sha256(canonical(['legacy-html', id, sha256(body)])) : id;
+    // Keep existing text receipts stable. A new recognition can change both the text and its evidence provenance.
+    source.documentId = recognized ? sha256(canonical(['ocr-v1', projectionKey,
+      projection.segments.map(({ locator, text, ocr }) => [locator, text, ocr ?? null]),
+      ...(projection.assets ? [projection.assets] : [])])) : projectionKey;
+    if (cached && !legacyHtml && !recognized && reconvert && String(existing.projection) !== body) {
       source.documentId = sha256(canonical([id, sha256(body)]));
     }
     if (!reuse) db.prepare('INSERT OR IGNORE INTO documents VALUES (?,?)').run(source.documentId, body);
     if (kind === 'pdf' && ownerSelected) db.prepare('INSERT OR IGNORE INTO pdf_originals VALUES (?,?)').run(source.sha256, bytes);
+    if (kind === 'html' && ownerSelected && bytes.length <= htmlPreviewLimit) {
+      db.prepare('INSERT OR IGNORE INTO html_originals VALUES (?,?)').run(source.sha256, bytes);
+      source.originalHTML = true;
+      if (charset) status.htmlCharset = charset;
+    }
     return { segments: projection.segments, extractor };
   }
 
-  private async convertImages(projection: Projection, url: string | undefined, origins: ReadonlySet<string> | undefined,
-    options: OcrOptions, signal: AbortSignal) {
+  private async convertImages(projection: Projection, url: string | undefined, origins: ReadonlySet<string>,
+    options: OcrOptions, allowVision: boolean, signal: AbortSignal) {
     const images = projection.images ?? [];
     delete projection.images;
-    if (!url || !origins || !images.length) return;
+    if (!images.length) return;
     const assets = projection.assets = Object.create(null) as Record<string, string>;
     const download = AbortSignal.any([signal, AbortSignal.timeout(35_000)]);
-    const recognize = documentOcr(options, this.knowledge.ocrVision, this.model?.());
+    const recognize = documentOcr(options, allowVision ? this.knowledge.ocrVision : undefined, this.model?.());
     const fetched = new Map<string, Promise<{ bytes: Buffer; type: string } | undefined>>();
     const db = this.database();
-    const downloaded = await Promise.all(images.map(async ({ urls }) => {
+    const downloaded = await Promise.all(images.map(async ({ urls, embedded }) => {
       for (const ref of urls) {
         if (download.aborted) break;
         let href: URL;
-        try { href = new URL(ref, url); } catch { continue; }
-        if (!origins.has(href.origin)) continue;
-        href.hash = '';
+        try { href = approvedLink(new URL(ref, url).href, origins); } catch { continue; }
         let pending = fetched.get(href.href);
         if (!pending) {
           pending = this.fetchPage(href.href, origins, download, undefined, true)
@@ -1474,9 +1584,15 @@ export class DocumentExtraction {
         const image = await pending;
         if (image) return image;
       }
+      if (embedded) {
+        const { mime: type, base64 } = embedded;
+        const bytes = Buffer.from(base64, 'base64');
+        if (validImage(type, bytes) || type === 'image/svg+xml' && bytes.length <= 1024 * 1024 &&
+            bytes.subarray(0, 5).toString('ascii') === '<svg ') return { bytes, type };
+      }
     }));
     let textBytes = projection.segments.reduce((sum, segment) => sum + Buffer.byteLength(segment.text), 0);
-    for (const [index, { asset, chart }] of images.entries()) {
+    for (const [index, { asset, chart, urls }] of images.entries()) {
       signal.throwIfAborted();
       const image = downloaded[index];
       if (!image) continue;
@@ -1484,11 +1600,14 @@ export class DocumentExtraction {
       const digest = sha256(bytes);
       db.prepare('INSERT OR IGNORE INTO document_assets VALUES (?,?,?)').run(digest, type, bytes);
       assets[asset] = digest;
+      if (validImage(type, bytes) && urls.length) (projection.imageSources ??= []).push({ asset, urls });
       if (!chart || (type !== 'image/png' && type !== 'image/jpeg')) continue;
-      const { status, text, warning, ocr, ...geometry } = await recognize({ page: index + 1, mime: type, base64: bytes.toString('base64') }, signal);
+      const { status, text, table, warning, ocr, ...geometry } = await recognize({ page: index + 1, mime: type,
+        base64: bytes.toString('base64'), chart: true }, signal);
       (projection.pages ??= []).push({ locator: asset, status, warning, ocr });
-      if (text && (textBytes += Buffer.byteLength(text)) <= 160_000 && projection.segments.length < 1500) {
-        projection.segments.push({ locator: asset, text, ocr, ...geometry });
+      const transcription = text && table ? `${text}\n\n${table}` : text;
+      if (transcription && (textBytes += Buffer.byteLength(transcription)) <= 160_000 && projection.segments.length < 1500) {
+        projection.segments.push({ locator: asset, text: transcription, ocr, ...geometry });
       }
     }
   }

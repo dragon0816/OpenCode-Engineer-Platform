@@ -7,6 +7,7 @@ const documentElements = new Set(`a abbr address article aside b bdi bdo blockqu
   pre q rp rt ruby s samp section small span strong sub summary sup table tbody td th thead tfoot time tr u ul var wbr`.split(/\s+/));
 const documentAttributes = new Set('class id title lang dir colspan rowspan scope start width height alt open role aria-label'.split(' '));
 const raster = /^data:image\/(?:png|jpeg|gif|webp);base64,[\w+/]+=*$/i;
+const textBlocks = 'address,article,aside,blockquote,caption,dd,div,dt,figcaption,footer,h1,h2,h3,h4,h5,h6,header,li,main,nav,p,pre,section,summary,td,th';
 
 export const htmlFile = (name) => /\.html?$/i.test(name);
 
@@ -47,7 +48,53 @@ export function standaloneHTML(path) {
   return link;
 }
 
-export async function renderHTML(body, response, title, signal) {
+function markQuote(fragment, quote) {
+  const words = quote.trim().split(/\s+/).map(word => RegExp.escape(word));
+  if (!words[0]) return false;
+  const pattern = new RegExp(words.join('\\s+'));
+  const walker = document.createTreeWalker(fragment, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
+    acceptNode: node => node.nodeType === Node.TEXT_NODE || node.localName === 'br' ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP,
+  });
+  let block;
+  let text = '';
+  let parts = [];
+  function highlight() {
+    const match = pattern.exec(text);
+    if (!match) return false;
+    const end = match.index + match[0].length;
+    let first = true;
+    for (const { node, at } of parts) {
+      const start = Math.max(0, match.index - at);
+      const last = Math.min(node.length, end - at);
+      if (start >= last) continue;
+      const mark = element('mark');
+      mark.dataset.previewQuote = first ? 'start' : 'part';
+      first = false;
+      mark.textContent = node.data.slice(start, last);
+      for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+        if (parent.localName === 'details') parent.open = true;
+      }
+      node.replaceWith(node.data.slice(0, start), mark, node.data.slice(last));
+    }
+    return true;
+  }
+  for (let node; (node = walker.nextNode());) {
+    const parent = node.parentElement?.closest(textBlocks);
+    if (parent !== block) {
+      if (highlight()) return true;
+      block = parent;
+      text = '';
+      parts = [];
+    }
+    if (node.nodeType === Node.TEXT_NODE) {
+      parts.push({ node, at: text.length });
+      text += node.data;
+    } else text += ' ';
+  }
+  return highlight();
+}
+
+export async function renderHTML(body, response, title, signal, { quote, locator, imageSource, loadImage, showLinks = true } = {}) {
   if (Number(response.headers.get('Content-Length')) > 2 * 1024 * 1024) throw new Error('HTML preview size');
   const source = await response.text();
   signal.throwIfAborted();
@@ -57,6 +104,8 @@ export async function renderHTML(body, response, title, signal) {
   const template = document.createElement('template');
   template.innerHTML = source;
   const links = new Map();
+  const images = [...template.content.querySelectorAll('img')].map(node =>
+    ({ node, asset: imageSource?.(node), src: node.getAttribute('src') }));
   const styles = [`body{margin:1.25rem;font:16px/1.55 system-ui,sans-serif;color:#1b2630;background:white;overflow-wrap:anywhere}
     img{max-width:100%;height:auto}table{max-width:100%;border-collapse:collapse}th,td{padding:.3em .55em;border:1px solid #cbd5e1}
     pre{white-space:pre-wrap}`];
@@ -69,17 +118,27 @@ export async function renderHTML(body, response, title, signal) {
       node.remove();
       continue;
     }
-    const url = tag === 'a' && externalURL(node.getAttribute('href'));
+    const url = showLinks && tag === 'a' && externalURL(node.getAttribute('href'));
     if (url && links.size < 50 && !links.has(url)) links.set(url, node.textContent.trim().slice(0, 160) || url);
     const inline = node.style.cssText;
-    const image = tag === 'img' && node.getAttribute('src');
     for (const attr of [...node.attributes]) if (!documentAttributes.has(attr.name)) node.removeAttributeNode(attr);
-    if (image && raster.test(image)) node.setAttribute('src', image);
     if (inline) {
       node.setAttribute('data-preview-style', ++rule);
       styles.push(`[data-preview-style="${rule}"]{${inline}}`);
     }
   }
+  const anchor = locator?.startsWith('#') && template.content.getElementById(locator.slice(1));
+  if (quote && !(anchor && markQuote(anchor, quote)) && !markQuote(template.content, quote)) return false;
+  await Promise.all(images.map(async ({ node, src, asset }) => {
+    if (!template.content.contains(node) || node.namespaceURI !== 'http://www.w3.org/1999/xhtml') return;
+    const value = (asset && await loadImage(asset)) || src;
+    if (value && raster.test(value)) node.setAttribute('src', value);
+  }));
+  signal.throwIfAborted();
+  if (quote) styles.push(`
+    [data-preview-quote]{background:#ffe36e!important;color:#1b2630!important}
+    [data-preview-quote="start"]{scroll-initial-target:nearest!important;scroll-margin-block:1rem}
+  `);
   const frame = element('iframe', undefined, 'html-preview');
   frame.title = title;
   frame.setAttribute('sandbox', '');
@@ -103,6 +162,7 @@ export async function renderHTML(body, response, title, signal) {
     details.append(list);
     body.append(details);
   }
+  return true;
 }
 
 export function bindReaderLinks(body, openPanel) {

@@ -14,16 +14,17 @@ function button(label, action) {
   return item;
 }
 
-function inlineMarkdown(target, text, allowLinks = true) {
+function inlineMarkdown(target, text, allowLinks = true, renderImage) {
   const stack = [];
   const parent = () => stack.at(-1)?.element ?? target;
   let offset = 0;
-  for (const match of text.matchAll(/\\[\\`*_[\]()!]|(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)|\[([^\[\]\n]+)\]\(([^\s()]+(?:\([^\s()]*\)[^\s()]*)*)\)|\*+|_+/g)) {
-    const [token, ticks, code, label, href] = match;
+  for (const match of text.matchAll(/\\[\\`*_[\]()!|]|(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)|!\[((?:\\.|[^\\\]])*)\]\(bi-asset:(image:\d{1,3})\)|\[([^\[\]\n]+)\]\(([^\s()]+(?:\([^\s()]*\)[^\s()]*)*)\)|\*+|_+/g)) {
+    const [token, ticks, code, alt, asset, label, href] = match;
     parent().append(text.slice(offset, match.index));
     offset = match.index + token.length;
     if (token.startsWith('\\')) parent().append(token.slice(1));
     else if (ticks) parent().append(node('code', /^ .*\S.* $/.test(code) ? code.slice(1, -1) : code));
+    else if (asset) parent().append(renderImage?.(alt.replace(/\\([\\[\]|])/g, '$1'), asset) ?? token);
     else if (label) {
       let url;
       try { url = new URL(href); }
@@ -66,7 +67,7 @@ function inlineMarkdown(target, text, allowLinks = true) {
 const markdownItem = (line) => /^([ \t]*)([-*+]|\d+\.)[ \t]+(.*)$/.exec(line);
 const listIndent = (indent) => indent.replaceAll('\t', '    ').length;
 
-function appendMarkdownList(target, lines, start) {
+function appendMarkdownList(target, lines, start, renderImage) {
   const levels = [];
   const base = listIndent(markdownItem(lines[start])[1]);
   let index = start;
@@ -83,14 +84,25 @@ function appendMarkdownList(target, lines, start) {
       (levels.at(-1)?.list.lastElementChild ?? target).append(list);
       levels.push({ indent, ordered, list });
     }
-    levels.at(-1).list.append(inlineMarkdown(node('li'), match[3]));
+    levels.at(-1).list.append(inlineMarkdown(node('li'), match[3], true, renderImage));
   }
   return index;
 }
 
-export function appendMarkdown(target, text, makeButton = button) {
+function tableCells(line) {
+  const cells = [''];
+  for (const token of line.trim().match(/\\.|[^|\\]+|\\|\|/g) ?? []) {
+    if (token === '|') cells.push('');
+    else cells[cells.length - 1] += token;
+  }
+  if (line.trimStart().startsWith('|')) cells.shift();
+  if (cells.length > 1 && cells.at(-1) === '') cells.pop();
+  return cells.map(value => value.trim());
+}
+
+export function appendMarkdown(target, text, makeButton = button, renderImage) {
   const lines = text.replaceAll('\r\n', '\n').split('\n');
-  const cells = (line) => line.trim().replace(/^\||\|$/g, '').split('|').map((value) => value.trim());
+  const inline = (element, value) => inlineMarkdown(element, value, true, renderImage);
   for (let i = 0; i < lines.length;) {
     const line = lines[i++];
     if (line.startsWith('```')) {
@@ -109,18 +121,18 @@ export function appendMarkdown(target, text, makeButton = button) {
       target.append(section);
     } else if (/^#{1,6} /.test(line)) {
       const count = line.indexOf(' ');
-      target.append(inlineMarkdown(node(`h${Math.min(count + 1, 6)}`), line.slice(count + 1)));
+      target.append(inline(node(`h${Math.min(count + 1, 6)}`), line.slice(count + 1)));
     } else if (markdownItem(line)) {
-      i = appendMarkdownList(target, lines, i - 1);
-    } else if (line.includes('|') && i < lines.length && /^\s*\|?\s*:?-{3,}/.test(lines[i]) && cells(lines[i]).every((value) => /^:?-{3,}:?$/.test(value))) {
+      i = appendMarkdownList(target, lines, i - 1, renderImage);
+    } else if (line.includes('|') && i < lines.length && /^\s*\|?\s*:?-{3,}/.test(lines[i]) && tableCells(lines[i]).every((value) => /^:?-{3,}:?$/.test(value))) {
       i++;
       const wrapper = node('div', '', 'message-table');
       const table = node('table');
       const head = table.createTHead().insertRow();
-      head.append(...cells(line).map((value) => inlineMarkdown(node('th'), value)));
+      head.append(...tableCells(line).map((value) => inline(node('th'), value)));
       const body = table.createTBody();
       while (i < lines.length && lines[i].includes('|')) {
-        body.insertRow().append(...cells(lines[i++]).map((value) => inlineMarkdown(node('td'), value)));
+        body.insertRow().append(...tableCells(lines[i++]).map((value) => inline(node('td'), value)));
       }
       wrapper.append(table);
       target.append(wrapper);
@@ -129,9 +141,9 @@ export function appendMarkdown(target, text, makeButton = button) {
       const excerpts = [line.slice(2)];
       while (lines[i]?.startsWith('> ')) excerpts.push(lines[i++].slice(2));
       target.append(quote);
-      inlineMarkdown(quote, excerpts.join('\n'));
+      inline(quote, excerpts.join('\n'));
     } else if (line.trim()) {
-      target.append(inlineMarkdown(node('p'), line));
+      target.append(inline(node('p'), line));
     }
   }
 }
