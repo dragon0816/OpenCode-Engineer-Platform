@@ -618,7 +618,7 @@ try {
             !document.querySelector('#pick').disabled`);
           sessionID = await page.evaluate<string>("document.querySelector('[aria-current=true]')?.dataset.session");
           stage = 'prepare tools';
-          if (!real && item.agent === 'workbook') await fixtureBrokerReady(sessionID);
+          if (!real) await fixtureBrokerReady(sessionID);
           stage = 'upload fixture';
           if (item.name === 'marker.pdf') {
             const source = readFileSync(asset(item.name)).toString('base64');
