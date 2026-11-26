@@ -547,6 +547,12 @@ try {
         await audit('#mcp-add', '#mcp-editor');
         await escape();
         await page.ready("!document.querySelector('#mcp-editor').open && document.activeElement.id === 'mcp-add'");
+        await audit('#capability-share', '#capability-share-panel');
+        await page.ready("!document.querySelector('#share-workspace').hasAttribute('aria-busy')");
+        await click('#share-open-catalog');
+        await page.ready("document.querySelector('#share-catalog-empty').textContent.includes('連結本機')");
+        await assertUiTextInThemes(page, '#share-catalog-pane');
+        await assertContrastInThemes(page, [{ selector: '#share-catalog-empty' }, { selector: '.share-availability' }]);
         // Restore the first settings section for the later navigation and reload checks.
         await audit('#open-settings', '#settings-view');
         await selectSetting('assistant');

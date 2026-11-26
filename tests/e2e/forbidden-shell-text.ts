@@ -52,7 +52,7 @@ export async function assertNoForbiddenShellText(page: Page, selector = 'body', 
       const text = value.trim();
       const modelSurface = contentSource.matches('#model, #default-alias option, #session-alias option, #quality-aliases option, ' +
         '#model-health code, #model-health button, #model-health [role=switch], #session-model-fallback, #agent-model option, [data-agent-model]');
-      const marketplace = contentSource.matches('#capability-mcp, #share-kind option[value=mcp], .share-availability li:last-child');
+      const marketplace = contentSource.matches('#capability-mcp, #share-kind option[value=mcp], p.share-availability');
       const checked = marketplace ? text.replace(/\\bMCP\\b/g, '') : modelSurface ? text.replace(/\\bsynthetic-(?:browser|knowledge|mcp-browser)\\b/g, '') : text;
       parts[insideAdvanced(element) ? 'advanced' : 'normal'].push(checked);
       if (!contentSource.closest(${JSON.stringify(contentText)}) &&

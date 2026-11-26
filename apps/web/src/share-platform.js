@@ -1,5 +1,5 @@
-import { errorText, request } from './api.js';
-import { formatDate, message, optionText, resolveText, setText, t } from './i18n.js';
+import { errorText, request, serverText } from './api.js';
+import { formatDate, joinText, message, optionText, resolveText, setAttribute, setText, t } from './i18n.js';
 import { bindTabs } from './tabs.js';
 
 const endpoint = '/api/capabilities/share';
@@ -38,9 +38,14 @@ function field(list, label, value) {
 
 const identity = (asset) => asset.namespace + '/' + asset.name;
 const exactIdentity = (asset) => identity(asset) + '@' + asset.version;
-const kinds = { skill: message('capabilities.skills'), workflow: message('capabilities.workflows'),
+const displayName = (item) => item.displayName || item.asset.name.replace(/(^|-)([a-z])/g, (_, join, letter) =>
+  (join ? ' ' : '') + letter.toUpperCase()).replaceAll('-', ' ');
+const kinds = { skill: message('share.kind.skill'), workflow: message('share.kind.workflow'), agent: message('share.kind.agent'),
   knowledge: message('ui.knowledge-base'), bi_dataset: message('ui.knowledge-base'), plugin: message('capabilities.plugins'), mcp: 'MCP' };
 const kindLabel = (kind) => Object.hasOwn(kinds, kind) ? kinds[kind] : kind;
+const catalogStatuses = { available: 'share.not-installed', installed: 'share.installed', updates: 'share.updates',
+  incompatible: 'share.incompatible' };
+const installLabel = (item) => item.update ? message('share.update') : message('share.install');
 const endpointLabels = { portal: message('share.endpoint.portal'), bridge: message('share.endpoint.bridge') };
 const trustLabels = {
   portal: message('share.confirm-trust.portal'),
@@ -84,7 +89,7 @@ function signInError(error, mode) {
 
 const signedInActor = (state) => state?.member?.needsSignIn ? undefined : state?.member?.actor;
 
-export function bindSharePlatform(canReviewWorkflow) {
+export function bindSharePlatform(openPanel, canReviewWorkflow) {
   const workspace = find('workspace');
   const settings = find('settings');
   const detail = find('detail');
@@ -101,6 +106,7 @@ export function bindSharePlatform(canReviewWorkflow) {
   let signingIn;
   let pane = 'connection';
   let listing;
+  let assetPanel;
   let publishInput;
   let publishRows = [];
   let unresolvedSubmissions = [];
@@ -109,6 +115,8 @@ export function bindSharePlatform(canReviewWorkflow) {
   function setBusy(value, action) {
     busy = value;
     for (const submit of signInButtons) submit.disabled = value;
+    find('trust-submit').disabled = value;
+    find('enrollment-retry').disabled = value;
     // The sign-in live regions should announce progress while the request is pending.
     if (value && action !== '/sign-in') workspace.setAttribute('aria-busy', 'true');
     else workspace.removeAttribute('aria-busy');
@@ -151,22 +159,32 @@ export function bindSharePlatform(canReviewWorkflow) {
     connectionState = state;
     if (!draftDirty) fillSettings(state);
     connectionHealth(state);
-    const canSignIn = Boolean(!draftDirty && state.portal && (!state.member || state.member.needsSignIn));
+    const canSignIn = Boolean(!draftDirty && state.portal && (!actor || state.enrollmentError === 'share-enroll-token-expired'));
     find('password').hidden = find('code-option').hidden = !canSignIn;
     find('sign-out').hidden = !state.member;
     if (actor !== previousActor) setText(find('signed-in'), actor ? message('share.signed-in', { account: actor }) : '');
-    find('enroll').hidden = draftDirty || !state.member || state.member.needsSignIn || !state.bridge ||
-      Boolean(state.device && !state.device.needsEnrollment);
-    const account = element('div');
-    if (state.member) {
-      const member = field(account, message('share.account'), actor ?? message('share.expired'));
-      if (actor) member.setAttribute('data-ui-content', '');
-    }
-    if (state.device) field(account, message('share.device'), state.device.needsEnrollment ? message('share.enroll-again') : state.device.id);
-    if (account.childElementCount) find('status').append(account);
+    const linked = Boolean(actor && state.device && !state.device.needsEnrollment);
+    const trusted = endpointNames.every((name) => state[name]?.health === 'online' ||
+      (state[name]?.health === 'unchecked' && state[name]?.fingerprint));
+    const summary = [trusted && message('share.certificate-ok'), actor && message('share.sign-in-ok'),
+      linked && message('share.device-ok')].filter(Boolean);
+    setText(find('connection-summary'), joinText(summary));
+    const enrollment = find('enrollment');
+    const error = state.enrollmentError;
+    enrollment.hidden = draftDirty || !state.member || (!error && (!actor || linked));
+    find('enrollment-retry').hidden = !actor || (error === 'share-bridge-required' && !state.bridge);
+    const enrollmentStatus = find('enrollment-status');
+    enrollmentStatus.classList.toggle('share-error', Boolean(error));
+    setText(enrollmentStatus, error === 'share-bridge-required' ? message('share.link-configure-bridge')
+      : error ? serverText({ code: error }) : message('share.link-notice'));
     if (state.revocationConfirmed === false) setText(feedback, message('share.revoke-unconfirmed'));
     else if (state.deviceDetached) setText(feedback, message('share.device-detached'));
-    if (certificate && !certificate.setup && certificate.entries.some(({ name, origin }) => state[name]?.origin !== origin)) hideCertificate();
+  }
+
+  function afterEnrollment(state) {
+    connection(state);
+    if (state.catalog) catalog(state.catalog);
+    if (state.catalogError) setText(feedback, serverText({ code: state.catalogError }));
   }
 
   function connectionHealth(state) {
@@ -200,9 +218,24 @@ export function bindSharePlatform(canReviewWorkflow) {
       if (value.origin !== state[name]?.origin) continue;
       const tools = element('div');
       tools.className = 'capability-toolbar';
-      if (!checked?.certificate) {
-        tools.append(button(message('share.inspect'), () => void run('/certificate', { endpoint: name },
-          (result) => showCertificate([{ name, ...result }]))));
+      if (!state.checked) {
+        const label = value.health === 'share-certificate-changed' || value.health === 'share-certificate-untrusted'
+          ? message('share.trust') : message('share.inspect');
+        tools.append(button(label, () => {
+          const urls = Object.fromEntries(endpointNames.map((name) => [name, state[name]?.origin ?? '']));
+          const revision = draftRevision;
+          void run('/check', urls, (result) => {
+            if (revision !== draftRevision) return;
+            const presented = result.checked.find((item) => item.name === name)?.certificate;
+            if (!presented) {
+              connection(result);
+              return;
+            }
+            const entries = result.checked.filter((item) => item.certificate?.fingerprint === presented.fingerprint)
+              .map((item) => ({ name: item.name, origin: item.origin, ...item.certificate }));
+            showCertificate(entries, { urls, saves: false });
+          });
+        }));
       }
       if (value.fingerprint) tools.append(button(message('share.clear-trust'), () => {
         if (window.confirm(t('share.clear-confirm'))) void run('/clear-trust', { endpoint: name });
@@ -223,15 +256,14 @@ export function bindSharePlatform(canReviewWorkflow) {
 
   function hideCertificate() {
     certificate = undefined;
-    detail.hidden = true;
-    find('trust').reset();
+    if (detail.open) detail.close();
   }
 
   function showError(field, text) {
     const error = find(field + '-error');
     setText(error, text ?? '');
     error.hidden = !text;
-    const control = field === 'trust' ? find('trust').elements.namedItem('fingerprint') : input(field);
+    const control = input(field);
     if (!control) return;
     if (!text) {
       control.removeAttribute('aria-invalid');
@@ -283,24 +315,27 @@ export function bindSharePlatform(canReviewWorkflow) {
   }
 
   function showCertificate(entries, setup) {
-    certificate = { entries, setup };
+    certificate = { entries, setup, revision: draftRevision };
     const info = find('certificate-info');
     info.replaceChildren();
     for (const { name, origin } of entries) field(info, endpointLabels[name], origin);
-    field(info, message('share.presented-fingerprint'), entries[0].fingerprint);
+    const fingerprint = field(info, message('share.presented-fingerprint'));
+    fingerprint.className = 'share-fingerprint';
+    const groups = entries[0].fingerprint.toUpperCase().match(/.{4}/g);
+    const code = element('code');
+    code.append(element('strong', groups[0]), ':' + groups.slice(1, -1).join(':') + ':', element('strong', groups.at(-1)));
+    fingerprint.append(code);
     field(info, message('share.certificate-expiry'), formatDate(Date.parse(entries[0].expiresAt)));
-    find('trust').reset();
     showError('trust', undefined);
-    setText(find('trust-submit'), setup?.saves ? message('share.save-and-trust') : message('share.trust'));
-    detail.hidden = false;
-    find('trust').elements.namedItem('fingerprint').focus();
+    setText(find('trust-submit'), setup.saves ? message('share.save-and-trust') : message('share.trust'));
+    detail.showModal();
   }
 
   function display(next) {
     if (busy) return;
     pane = next;
     hideCertificate();
-    find('asset-detail').hidden = true;
+    assetPanel?.close();
     hidePreview();
     if (next === 'catalog') return run('/catalog', undefined, catalog);
     if (next === 'publish') {
@@ -319,63 +354,154 @@ export function bindSharePlatform(canReviewWorkflow) {
     category.replaceChildren(optionText(message('share.all-categories'), ''), ...categories.map((value) => optionText(value, value)));
     category.value = categories.includes(selected) ? selected : '';
     const time = formatDate(Date.parse(view.refreshed));
-    const summary = !view.ready ? message('server.share-bridge-required') : !view.refreshed ? message('share.catalog-unloaded')
+    const summary = !view.ready || !view.refreshed ? ''
       : view.fresh ? message('share.refreshed', { time }) : message('share.cached', { time });
     setText(find('catalog-status'), summary);
-    find('asset-detail').hidden = true;
     renderItems();
+    assetPanel?.close();
   }
 
   function renderItems() {
     const list = find('catalog-items');
     list.replaceChildren();
-    if (!listing?.refreshed && !listing?.installed?.length) return;
+    const empty = find('catalog-empty');
+    setText(empty, '');
+    if (!listing?.ready || !listing.refreshed && !listing.installed.length) {
+      setText(empty, listing?.ready ? message('share.catalog-unloaded') : message('share.catalog-disconnected'));
+      return;
+    }
     const query = find('search').value.trim().toLowerCase();
     const kind = find('kind').value;
     const category = find('category').value;
-    const state = find('filter-state').value;
+    const filter = find('filter-state').value;
     const families = new Map();
-    const visible = [...listing.items, ...listing.installed.filter((local) =>
-      !listing.items.some((item) => exactIdentity(item.asset) === exactIdentity(local.asset)))
+    const listed = new Set(listing.items.map((item) => exactIdentity(item.asset)));
+    const visible = [...listing.items, ...listing.installed.filter((local) => !listed.has(exactIdentity(local.asset)))
       .map((item) => ({ ...item, installed: true, categories: [], permissions: [], dependencies: [], localOnly: true }))];
     for (const item of visible) {
-      const id = identity(item.asset);
-      const search = [id, item.description, item.publisher, ...item.categories].join(' ').toLowerCase();
-      if ((query && !search.includes(query)) || (kind && item.kind !== kind && !(kind === 'knowledge' && item.kind === 'bi_dataset')) || (category && !item.categories.includes(category)) ||
-          (state === 'installed' && !item.installed) || (state === 'updates' && !item.update) || (state === 'selected' && !item.selected)) continue;
-      const key = item.kind + '/' + id;
+      const key = item.kind + '/' + identity(item.asset);
       if (!families.has(key)) families.set(key, []);
       families.get(key).push(item);
     }
-    for (const items of families.values()) {
+    let matchesType = false;
+    for (const [key, items] of families) {
       const item = items[0];
-      const row = element('li');
-      const group = element('details');
-      const versions = element('div');
-      versions.className = 'capability-toolbar';
-      for (const version of items) {
-        const select = element('button', version.asset.version);
-        select.type = 'button';
-        select.addEventListener('click', () => {
-          if (busy) return;
-          assetDetail(version);
-          find('asset-title').focus();
-          if (!version.localOnly) void run('/detail', { asset: version.asset }, (item) => assetDetail({ ...version, ...item }));
-        });
-        versions.append(select);
-      }
-      group.append(element('summary', identity(item.asset)), element('p', kindLabel(item.kind)), versions);
-      row.append(group);
-      list.append(row);
+      if (kind && item.kind !== kind && !(kind === 'knowledge' && item.kind === 'bi_dataset')) continue;
+      matchesType = true;
+      const installed = items.find((version) => version.installed);
+      const update = items.find((version) => version.update);
+      const target = update ?? installed ?? item;
+      const status = update ? 'updates' : installed ? 'installed' : item.installable ? 'available' : 'incompatible';
+      if (filter === 'selected' ? !items.some((version) => version.selected) : filter && status !== filter &&
+          !(filter === 'installed' && installed)) continue;
+      const categories = [...new Set(items.flatMap((version) => version.categories))];
+      if (category && !categories.includes(category)) continue;
+      const search = [identity(item.asset), ...items.flatMap((version) => [displayName(version), version.description, version.publisher]),
+        ...categories].join(' ').toLowerCase();
+      if (query && !search.includes(query)) continue;
+      list.append(catalogCard(key, item, items, categories, status, target));
     }
-    if (!families.size) list.append(element('li', message('share.catalog-empty')));
+    if (!list.childElementCount) setText(empty, kind && !matchesType ? message('share.catalog-type-empty', { type: kindLabel(kind) })
+      : families.size ? message('share.catalog-empty') : message('share.catalog-no-items'));
   }
 
-  function assetDetail(item) {
-    setText(find('asset-title'), exactIdentity(item.asset));
-    setText(find('asset-description'), item.description);
-    const info = find('asset-info');
-    info.replaceChildren();
+  function catalogCard(key, item, items, categories, status, target) {
+    const card = element('li');
+    card.className = 'share-catalog-card';
+    const name = displayName(item);
+    const heading = element('h3', name);
+    heading.setAttribute('data-ui-content', '');
+    const tags = element('div');
+    tags.className = 'share-card-tags';
+    const badge = (text) => {
+      const chip = element('span', text);
+      chip.className = 'share-card-badge';
+      return chip;
+    };
+    const statusBadge = badge(message(catalogStatuses[status]));
+    statusBadge.dataset.status = status;
+    tags.append(badge(kindLabel(item.kind)), statusBadge);
+    card.append(heading, tags);
+    if (item.description) {
+      const description = element('p', item.description);
+      description.className = 'share-card-description';
+      card.append(description);
+    }
+    if (categories.length) {
+      const chips = element('div');
+      chips.className = 'share-card-tags';
+      chips.append(...categories.map(badge));
+      card.append(chips);
+    }
+    const info = element('p', message('share.card-version', { version: item.asset.version, publisher: item.publisher ?? item.asset.namespace }));
+    info.className = 'share-muted';
+    card.append(info);
+    const actions = element('div');
+    actions.className = 'share-card-actions';
+    const open = button(message('share.details'), () => openAsset(item, items, open));
+    open.className = 'share-card-detail';
+    open.dataset.featureFocus = 'share-detail-' + key;
+    setAttribute(open, 'aria-label', message('share.card-details', { name }));
+    actions.append(open);
+    if (status !== 'incompatible') {
+      const action = button(status === 'installed' ? message('share.installed-ok') : installLabel(target), () => {
+        if (target.kind === 'knowledge') openAsset(target, items, open);
+        else installItem(target);
+      });
+      action.className = 'button-primary share-card-action';
+      action.disabled = status === 'installed';
+      action.dataset.featureFocus = 'share-action-' + key;
+      actions.prepend(action);
+    }
+    card.append(actions);
+    return card;
+  }
+
+  function openAsset(item, versions, opener) {
+    if (busy) return;
+    const panel = openPanel('marketplace-asset', displayName(item), opener, () => { assetPanel = undefined; });
+    assetPanel = panel;
+    showAssetVersion(panel, item, versions);
+  }
+
+  function showAssetVersion(panel, item, versions) {
+    if (busy) return;
+    assetDetail(panel, item, versions);
+    if (!item.localOnly) void run('/detail', { asset: item.asset }, (result) => {
+      if (!panel.signal.aborted) assetDetail(panel, { ...item, ...result }, versions);
+    });
+  }
+
+  function installItem(item, allowModel = false) {
+    if (busy) return;
+    const consent = t('share.install-confirm', { asset: exactIdentity(item.asset) });
+    const permissions = item.permissions.join(', ') || t('share.none');
+    const dependencies = item.dependencies.map(exactIdentity).join(', ') || t('share.none');
+    const review = [`${t('share.permissions')}: ${permissions}`, `${t('share.dependencies')}: ${dependencies}`];
+    if (item.risk) review.push(`${t('share.risk')}: ${item.risk}`);
+    if (window.confirm(consent + '\n\n' + review.join('\n'))) {
+      void run('/install', { asset: item.asset, sha256: item.sha256, confirmed: true, allowModel }, catalog);
+    }
+  }
+
+  function assetDetail(panel, item, versions) {
+    panel.setTitle(displayName(item));
+    const description = element('p', item.description);
+    const id = element('p', exactIdentity(item.asset));
+    id.className = 'share-muted';
+    const controls = element('div');
+    controls.className = 'capability-toolbar';
+    const info = element('dl');
+    info.className = 'share-asset-info';
+    info.id = 'share-asset-info';
+    const versionsLabel = element('h3', message('share.versions'));
+    const versionControls = element('div');
+    versionControls.className = 'capability-toolbar share-asset-versions';
+    for (const version of versions) {
+      const select = button(version.asset.version, () => showAssetVersion(panel, version, versions));
+      select.setAttribute('aria-pressed', String(exactIdentity(version.asset) === exactIdentity(item.asset)));
+      versionControls.append(select);
+    }
     field(info, message('share.kind'), kindLabel(item.kind));
     if (item.publisher) field(info, message('share.publisher'), item.publisher);
     if (item.visibility) field(info, message('share.visibility'), item.visibility);
@@ -389,8 +515,7 @@ export function bindSharePlatform(canReviewWorkflow) {
     else if (item.installed) field(info, message('share.state'), message('share.installed'));
     else if (item.update) field(info, message('share.state'), message('share.updates'));
     else if (item.selected) field(info, message('share.state'), message('share.selected'));
-    const controls = find('asset-actions');
-    controls.replaceChildren();
+    controls.id = 'share-asset-actions';
     if (item.hashConflict) controls.append(element('p', message('server.share-hash-mismatch')));
     if (item.installed) controls.append(button(message('share.uninstall'), () => {
       if (window.confirm(t('share.uninstall-confirm', { asset: exactIdentity(item.asset) }))) {
@@ -406,11 +531,9 @@ export function bindSharePlatform(canReviewWorkflow) {
         label.append(consent, element('span', message('capabilities.knowledge-consent')));
         controls.append(label);
       }
-      controls.append(button(item.update ? message('share.update') : message('share.install'), () => {
-        if (window.confirm(t('share.install-confirm', { asset: exactIdentity(item.asset) }))) {
-          void run('/install', { asset: item.asset, sha256: item.sha256, confirmed: true, allowModel: Boolean(consent?.checked) }, catalog);
-        }
-      }));
+      const action = button(installLabel(item), () => installItem(item, Boolean(consent?.checked)));
+      action.className = 'button-primary';
+      controls.append(action);
     } else if (!item.installed && !item.deprecated) controls.append(element('p', message('share.unsupported')));
     if (item.selected) controls.append(button(message('share.revoke-selection'), () => {
       if (window.confirm(t('share.revoke-selection-confirm', { asset: exactIdentity(item.asset) }))) {
@@ -429,7 +552,13 @@ export function bindSharePlatform(canReviewWorkflow) {
         }
       }));
     }
-    find('asset-detail').hidden = false;
+    const changelog = element('p', item.changelog || message('share.none'));
+    changelog.className = 'share-asset-changelog';
+    const focusedVersion = panel.body.querySelector('.share-asset-versions')?.contains(document.activeElement);
+    panel.body.id = 'share-asset-detail';
+    panel.body.replaceChildren(id, description, versionsLabel, versionControls, info,
+      element('h3', message('share.changelog')), changelog, controls);
+    if (focusedVersion) versionControls.querySelector('[aria-pressed="true"]').focus();
   }
 
   const publishForm = find('publish-form');
@@ -597,7 +726,12 @@ export function bindSharePlatform(canReviewWorkflow) {
   bindTabs(find('navigation'), {
     horizontalAt: '(max-width: 850px)',
     canSelect: () => !busy,
-    onSelect: (tab) => void display(tab.id.slice('share-open-'.length)),
+    onSelect: (tab) => {
+      const focused = document.activeElement === tab;
+      void display(tab.id.slice('share-open-'.length));
+      // Closing the asset panel can restore focus to its opener.
+      if (focused && document.activeElement !== tab) tab.focus({ preventScroll: true });
+    },
   });
   find('refresh-submissions').addEventListener('click', () => void run('/submissions', {}, publishing));
   find('refresh-catalog').addEventListener('click', () => void run('/catalog', {}, catalog));
@@ -608,9 +742,7 @@ export function bindSharePlatform(canReviewWorkflow) {
   find('sign-out').addEventListener('click', () => {
     if (window.confirm(t('share.sign-out-confirm'))) void run('/sign-out', {});
   });
-  find('enroll').addEventListener('click', () => {
-    if (window.confirm(t('share.enroll-confirm'))) void run('/enroll', { confirmed: true });
-  });
+  find('enrollment-retry').addEventListener('click', () => void run('/retry-enrollment', {}, afterEnrollment));
   function showSignInStatus(status, text, error = false) {
     status.classList.toggle('share-error', error);
     setText(status, text);
@@ -638,7 +770,7 @@ export function bindSharePlatform(canReviewWorkflow) {
         await run('/sign-in', { mode, ...data }, (state) => {
           credential.value = '';
           showSignInStatus(status, '');
-          connection(state);
+          afterEnrollment(state);
         }, (error) => {
           if (signInRejections.has(error.detail?.code)) credential.value = '';
           showSignInStatus(status, signInError(error, mode), true);
@@ -650,20 +782,18 @@ export function bindSharePlatform(canReviewWorkflow) {
     });
   }
   const trust = find('trust');
+  find('trust-cancel').addEventListener('click', hideCertificate);
+  detail.addEventListener('cancel', () => { certificate = undefined; });
   trust.addEventListener('submit', (event) => {
     event.preventDefault();
-    if (busy || !certificate) return;
-    const { entries, setup } = certificate;
-    const { fingerprint } = Object.fromEntries(new FormData(trust));
-    const revision = draftRevision;
+    if (busy || !certificate || !detail.open) return;
+    const { entries, setup, revision } = certificate;
     showError('trust', undefined);
-    const { name, origin } = entries[0];
-    const action = setup ? '/trust-setup' : '/trust';
-    const data = setup ? { ...setup.urls, names: entries.map(({ name }) => name), fingerprint } : { endpoint: name, origin, fingerprint };
-    void run(action, data, (state) => {
+    const data = { ...setup.urls, names: entries.map(({ name }) => name), fingerprint: entries[0].fingerprint };
+    void run('/trust-setup', data, (state) => {
       hideCertificate();
       const currentDraft = revision === draftRevision;
-      if (currentDraft && setup?.saves) {
+      if (currentDraft && setup.saves) {
         draftDirty = false;
         setText(find('saved'), message('share.saved'));
       }

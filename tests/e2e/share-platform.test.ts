@@ -157,31 +157,37 @@ test('keeps connection drafts on error and confirms a shared certificate once in
   await set('portal', portal.origin);
   await set('bridge', bridge.origin);
   await click(check);
-  await readyText('#share-trust-options', 'Verify the certificate for both connections');
+  await readyText('#share-trust-options', 'Trust this certificate (both connections)');
   assert.equal((await settings()).bridge.origin, legacyBridge, 'Checking edited URLs does not save them');
   assert.deepEqual(await page.evaluate('[...document.querySelectorAll(".share-fingerprint code")].map((node) => node.textContent)'),
     [portal.pin, bridge.pin]);
   assert.equal(await page.evaluate('document.querySelectorAll("#share-trust-options button").length'), 1);
 
-  const confirmTrust = async (fingerprint: string) => {
+  const openTrust = async () => {
     await click('#share-trust-options button');
-    await page.evaluate(`document.querySelector("#share-trust input").value = ${JSON.stringify(fingerprint)}`);
-    await click('#share-trust-submit');
+    assert.equal(await page.evaluate('document.querySelector("#share-detail").matches(":modal")'), true);
+    assert.equal(await page.evaluate('document.querySelector("#share-trust input")'), null);
+    assert.deepEqual(await page.evaluate('[...document.querySelectorAll("#share-certificate-info strong")].map(node => node.textContent)'),
+      [portal.pin.slice(0, 4).toUpperCase(), portal.pin.slice(-4).toUpperCase()]);
+    await readyText('#share-certificate-info', 'Expires');
   };
+  await openTrust();
   bridge.server.setSecureContext(rotated);
-  await confirmTrust(portal.pin);
+  await click('#share-trust-submit');
   await readyText('#share-trust-error', 'The marketplace certificate fingerprint changed.');
   assert.equal((await settings()).portal.fingerprint, undefined, 'Both endpoints must pass before either is pinned');
   assert.equal((await settings()).bridge.origin, legacyBridge);
   assert.deepEqual(await draft(), ['127.0.0.1', portal.origin, bridge.origin]);
+  await click('#share-trust-cancel');
   await click(check);
-  await readyText('#share-trust-options', 'Verify the sync certificate');
+  await readyText('#share-trust-options', 'Trust this certificate (sync)');
   assert.deepEqual(await page.evaluate('[...document.querySelectorAll("#share-trust-options button")].map((node) => node.textContent)'),
-    ['Verify the member portal certificate', 'Verify the sync certificate']);
+    ['Trust this certificate (member portal)', 'Trust this certificate (sync)']);
   bridge.server.setSecureContext(tls);
   await click(check);
-  await readyText('#share-trust-options', 'Verify the certificate for both connections');
-  await confirmTrust(portal.pin);
+  await readyText('#share-trust-options', 'Trust this certificate (both connections)');
+  await openTrust();
+  await click('#share-trust-submit');
   await readyText('#share-saved', 'Saved');
   await readyText('#share-status', 'Sync (Bridge): Connected');
   await readyText('#share-status', 'Member portal: Connected');
@@ -237,9 +243,13 @@ test('reports both sign-in methods inline and keeps credentials available for re
   let holdCheck = false;
   let holdSignIn = false;
   let attempts = 0;
+  let refuseEnrollment = true;
+  let bridgeID: string;
+  const bridgeToken = login('synthetic-bridge');
   let refusal: { status: number; code: string } | undefined;
   const portal = await listen(certificate(root, 'sign-in-tls'), async (req, res) => {
     const reply = (status: number, data: object) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(data));
+    if (req.url === bridgeRoutes.health) return reply(200, { ok: true });
     if (req.url === portalRoutes.health) {
       if (holdCheck) await busyCheck.promise;
       return reply(200, { ok: true });
@@ -261,6 +271,15 @@ test('reports both sign-in methods inline and keeps credentials available for re
     if (req.url === portalRoutes.me) return reply(200, { actor });
     if (req.url === portalRoutes.issue) return reply(200, login('synthetic-agent'));
     if (req.url === portalRoutes.revokeLogin) return reply(200, {});
+    if (req.url === portalRoutes.enroll) {
+      if (refuseEnrollment) return reply(423, { code: 'bridge_locked' });
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      bridgeID = JSON.parse(Buffer.concat(chunks).toString('utf8')).device.bridge_id;
+      return reply(200, { bridge_id: bridgeID, token_id: bridgeToken.login_id, secret: bridgeToken.login.split(':')[1], expires_at: future() });
+    }
+    if (req.url === bridgeRoutes.probe) return reply(200, { identity: { actor, bridge_id: bridgeID, expires_at: future() } });
+    if (req.url === portalRoutes.catalog) return reply(200, { bridge_id: bridgeID, entries: [] });
     return reply(404, {});
   });
   let portalClosed = false;
@@ -394,23 +413,35 @@ test('reports both sign-in methods inline and keeps credentials available for re
   await capture('success', '#share-signed-in', { 'zh-TW': '已登入：' + actor, en: 'Signed in as ' + actor });
   assert.equal(await value('account'), actor);
   assert.equal(await value('password'), '');
-  await readyText('#share-status', actor);
+  await readyText('#share-connection-summary', 'Signed in ✓');
+  await readyText('#share-enrollment-status', 'Set the Bridge API URL to link this device.');
   await readyText('#share-sign-out', 'Sign out');
   await click('#share-check');
   await page.ready('!' + disabled('password'));
   await readyText('#share-signed-in', 'Signed in as ' + actor);
-  await readyText('#share-status', actor);
+  await readyText('#share-connection-summary', 'Signed in ✓');
   await signOut();
 
   await set('code', 'synthetic-login:incorrect');
   await click(submit('code'));
   await readyText(status('code'), 'The Personal Agent code is invalid.');
   assert.equal(await value('code'), '');
+  assert.equal((await api.post(base + '/configure', { portal: portal.origin, bridge: portal.origin })).status, 200);
+  assert.equal((await api.post(base + '/trust', { endpoint: 'bridge', origin: portal.origin, fingerprint: portal.pin })).status, 200);
   await set('code', code);
   await click(submit('code'));
   await readyText('#share-signed-in', 'Signed in as ' + actor);
   assert.equal(await value('code'), '');
   assert.equal(await value('account'), actor);
+  await capture('enrollment-error', '#share-enrollment-status', {
+    'zh-TW': '此裝置已停用或鎖定。', en: 'This device is disabled or locked.',
+  });
+  const signInAttempts = attempts;
+  refuseEnrollment = false;
+  await click('#share-enrollment-retry');
+  await readyText('#share-connection-summary', 'Certificate ✓ · Signed in ✓ · Device linked ✓');
+  assert.equal(attempts, signInAttempts, 'Retry links the device using the active member session');
+  assert.equal(await page.evaluate(el('#share-enrollment-retry') + '.checkVisibility()'), false);
   await signOut();
 
   await portal.close();
@@ -432,8 +463,7 @@ test('reports both sign-in methods inline and keeps credentials available for re
   assert.equal(await value('password'), password);
 });
 
-test('pairs the owner, pins both listeners, stores only protected login data, enrolls, and signs out offline',
-  { timeout: 120_000 }, async (t) => {
+test('uses the synthetic Marketplace for installation, publishing and credential lifecycle', async (t) => {
   const root = dataDirectory();
   const web = join(root, 'web');
   mkdirSync(web);
@@ -450,7 +480,7 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
   const browserLogin = 'login-browser:' + privateValue();
   const agentLogin = 'login-agent:' + privateValue();
   const manualLogin = 'login-manual:' + privateValue();
-  const bridgeToken = { token_id: 'bridge-token', secret: privateValue() };
+  let bridgeToken = { token_id: 'bridge-token', secret: privateValue() };
   let session = 'session-stub:' + privateValue();
   const secrets = [password, browserLogin, agentLogin, manualLogin, bridgeToken.secret, session];
   const revoked: unknown[] = [];
@@ -458,11 +488,15 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
   let passwordPosts = 0;
   let exchanges = 0;
   let probes = 0;
+  let tokenExpired = false;
+  let enrollments = 0;
+  let enrollmentRefusal: { status: number; code: string } | undefined;
   let testFault = false;
   const asset = { namespace: 'synthetic', name: 'sample', version: '1.2.0' };
+  let detailRequest: unknown;
   const sha256 = 'a'.repeat(64);
   const item = (version: string) => ({
-    kind: 'skill', description: 'Synthetic search term', metadata: {
+    kind: 'skill', display_name: 'Synthetic Calibration', description: 'Synthetic search term', metadata: {
       identity: { ...asset, version }, owner: { type: 'team', id: 'synthetic-team' },
       visibility: 'team', lifecycle: 'published', categories: ['calibration'],
       technical_policy: { required_permissions: ['read-samples'] },
@@ -554,6 +588,7 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
         assert.equal(path, bridgeRoutes.probe);
         assert.deepEqual(body, {});
         probes++;
+        if (tokenExpired) return reply(401, { code: 'bridge_token_expired' });
         return reply(200, { identity: { actor, bridge_id: bridgeID, expires_at: future() }, platform_time: future() });
       }
       if (path === portalRoutes.password) {
@@ -576,6 +611,7 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
         return reply(200, { login_id: body.login_id, status: 'revoked' });
       }
       if (path === portalRoutes.enroll) {
+        enrollments++;
         assert.equal(body.device.device_kind, 'company_workstation');
         assert.equal(body.device.registered_by, actor);
         assert.equal(body.advertisement.bridge_id, body.device.bridge_id);
@@ -583,6 +619,10 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
         assert.deepEqual(body.advertisement.installed_tasks, []);
         assert.deepEqual(body.advertisement.local_resources, []);
         bridgeID = body.device.bridge_id;
+        if (enrollmentRefusal) return reply(enrollmentRefusal.status, { code: enrollmentRefusal.code });
+        tokenExpired = false;
+        bridgeToken = { token_id: 'bridge-token', secret: privateValue() };
+        secrets.push(bridgeToken.secret);
         return reply(200, { bridge_id: bridgeID, ...bridgeToken, expires_at: future() });
       }
       if (path === portalRoutes.catalog) {
@@ -596,9 +636,14 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
         ] });
       }
       if (path === portalRoutes.manifest) {
-        assert.deepEqual(body, { asset });
-        return reply(200, { package: item(asset.version), owner: { id: 'synthetic-publisher' }, visibility: 'private',
-          artifact_sha256: sha256, artifact_size: 123, versions: ['1.2.0', '1.10.0'], manifest: { deliberatelyOmitted: session } });
+        detailRequest = body;
+        const target = body.asset as typeof asset;
+        const chosen = packages.get(key(target));
+        assert.ok(chosen || target.namespace === asset.namespace && target.name === asset.name);
+        return reply(200, { package: chosen?.wire ?? item(target.version), owner: { id: 'synthetic-publisher' }, visibility: 'private',
+          artifact_sha256: chosen ? undefined : sha256, artifact_size: 123,
+          versions: chosen ? [v1.identity.version, v2.identity.version] : ['1.2.0', '1.10.0'],
+          changelog: 'Synthetic release notes', manifest: { deliberatelyOmitted: session } });
       }
       if (path === portalRoutes.select || path === portalRoutes.replace || path === portalRoutes.revokeAsset) {
         assert.equal(body.bridge_id, bridgeID);
@@ -715,8 +760,9 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
     await previous?.close();
   };
   cleanup.push(closeApp);
-  app = await startAdapter(web, runtime, () => {});
-  let api = await webAPI(app.pairURL());
+  const initialApp = await startAdapter(web, runtime, () => {});
+  app = initialApp;
+  let api = await webAPI(initialApp.pairURL());
   const clean = async (response: Promise<Response>, status = 200) => {
     const result = await response;
     const text = await result.text();
@@ -725,344 +771,467 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
     return JSON.parse(text);
   };
   const post = (action: string, data: object = {}, status = 200) => clean(api.post(base + '/' + action, data), status);
-  const signIn = () => ({ mode: 'password', account: actor, password });
-  assert.equal((await fetch(api.origin + base)).status, 401);
-  assert.equal((await post('configure', { portal: portal.origin, bridge: bridge.origin })).portal.health, 'unchecked');
-  assert.equal((await post('sign-in', signIn(), 502)).errorDetail.code, 'share-certificate-untrusted');
-  assert.equal(passwordPosts, 0);
-  for (const [name, endpoint, other] of [['portal', portal, bridge], ['bridge', bridge, portal]] as const) {
-    const { origin, fingerprint } = await post('certificate', { endpoint: name });
-    assert.equal(fingerprint, endpoint.pin);
-    assert.equal(origin, endpoint.origin);
-    assert.equal((await post('trust', { endpoint: name, origin, fingerprint: other.pin }, 502)).errorDetail.code, 'share-certificate-changed');
-    await post('trust', { endpoint: name, origin, fingerprint });
-  }
-  assert.equal((await post('check')).bridge.health, 'online');
-  assert.equal((await post('sign-in', { ...signIn(), password: 'bad' }, 401)).errorDetail.code, 'share-sign-in-required');
-  assert.equal((await post('sign-in', signIn())).member.actor, actor);
-  assert.deepEqual(revoked, ['login-browser']);
-  assert.equal((await post('enroll', {}, 400)).errorDetail.code, 'share-invalid-input');
-  const enrolled = await post('enroll', { confirmed: true });
-  assert.equal(enrolled.device.id, bridgeID);
-  assert.equal(probes, 1);
-  const catalog = await post('catalog');
-  assert.equal(catalog.fresh, true);
-  const samples = catalog.items.filter(({ asset }: { asset: { name: string } }) => asset.name === 'sample');
-  assert.deepEqual(samples.map(({ asset }: { asset: { version: string } }) => asset.version), ['1.10.0', '1.10.0-rc.1', '1.2.0']);
-  assert.equal(samples[2].selected, true);
-  assert.equal(Object.hasOwn(catalog.items[0], 'artifact'), false);
-  const detail = await post('detail', { asset });
-  assert.equal(detail.publisher, 'synthetic-publisher');
-  assert.equal(detail.visibility, 'private');
-  assert.deepEqual(detail.permissions, ['read-samples']);
-  assert.deepEqual(detail.categories, ['calibration']);
-  assert.deepEqual(detail.versions, ['1.10.0', '1.2.0']);
-  assert.equal(Object.hasOwn(detail, 'manifest'), false);
-  const page = await chromium(join(root, 'share-browser'));
-  try {
-    await page.command('Page.navigate', { url: app.pairURL() });
-    await page.ready('document.querySelector("#connection")?.textContent === "已連線"');
-    await page.evaluate('document.querySelector("#open-capabilities").click(); document.querySelector("#capability-share").click()');
-    await page.ready('document.querySelector("#share-settings [name=portal]").value.startsWith("https:")');
-    assert.equal(await page.evaluate('document.querySelector("#capability-share").textContent'), 'Marketplace（市集）');
-    assert.equal(await page.evaluate('document.querySelector("#preview-features input[value=sharePlatform]")'), null);
-    const key = async (name: string, windowsVirtualKeyCode: number) => {
-      for (const type of ['keyDown', 'keyUp']) {
-        await page.command('Input.dispatchKeyEvent', { type, key: name, code: name, windowsVirtualKeyCode });
-      }
-    };
-    await page.evaluate('document.querySelector("#share-open-connection").focus()');
-    await key('ArrowDown', 40);
-    await page.ready('document.querySelector("#share-catalog-items").textContent.includes("synthetic/sample")');
-    const navigation = async () => page.evaluate(`(() => {
-      const strip = document.querySelector('#share-navigation[role=tablist]');
-      const tabs = [...strip.querySelectorAll('[role=tab]')];
-      const active = strip.querySelector('[aria-selected=true]');
-      const panel = document.getElementById(active.getAttribute('aria-controls'));
-      const style = getComputedStyle(active);
-      return {
-        orientation: strip.getAttribute('aria-orientation'),
-        direction: getComputedStyle(strip).flexDirection,
-        active: active.id,
-        focused: document.activeElement === active,
-        tabStops: tabs.filter(tab => tab.tabIndex === 0).length,
-        visiblePanels: tabs.map(tab => document.getElementById(tab.getAttribute('aria-controls')))
-          .filter(pane => !pane.hidden).map(pane => pane.id),
-        panelLabel: panel.getAttribute('aria-labelledby'),
-        besideContent: strip.getBoundingClientRect().right <= panel.getBoundingClientRect().left,
-        aboveContent: strip.getBoundingClientRect().bottom <= panel.getBoundingClientRect().top,
-        focusRing: style.outlineStyle === 'solid',
-      };
-    })()`);
-    const catalogTab = { active: 'share-open-catalog', focused: true, tabStops: 1,
-      visiblePanels: ['share-catalog-pane'], panelLabel: 'share-open-catalog', focusRing: true };
-    assert.deepEqual(await navigation(), { ...catalogTab, orientation: 'vertical', direction: 'column', besideContent: true, aboveContent: false });
-    assert.match(await page.evaluate<string>('document.querySelector(".share-availability").innerText'), /外掛目前無法從市集安裝[\s\S]*MCP 目前無法從市集安裝/);
-    const capture = process.env.REVIEW_NAV_CAPTURE;
-    if (capture) {
-      mkdirSync(capture, { recursive: true });
-      const { data } = await page.command<{ data: string }>('Page.captureScreenshot', { format: 'png' });
-      writeFileSync(join(capture, 'zh-TW-marketplace-wide.png'), Buffer.from(data, 'base64'));
+  let enrolledBridgeID: string | undefined;
+  await t.test('pins both endpoints, links the device and verifies catalog installations', { timeout: 120_000 }, async () => {
+    const signIn = () => ({ mode: 'password', account: actor, password });
+    assert.equal((await fetch(api.origin + base)).status, 401);
+    assert.equal((await post('configure', { portal: portal.origin, bridge: bridge.origin })).portal.health, 'unchecked');
+    assert.equal((await post('sign-in', signIn(), 502)).errorDetail.code, 'share-certificate-untrusted');
+    assert.equal(passwordPosts, 0);
+    for (const [name, endpoint, other] of [['portal', portal, bridge], ['bridge', bridge, portal]] as const) {
+      const { origin, fingerprint } = await post('certificate', { endpoint: name });
+      assert.equal(fingerprint, endpoint.pin);
+      assert.equal(origin, endpoint.origin);
+      assert.equal((await post('trust', { endpoint: name, origin, fingerprint: other.pin }, 502)).errorDetail.code, 'share-certificate-changed');
+      await post('trust', { endpoint: name, origin, fingerprint });
     }
-    await page.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
-    await page.ready('document.querySelector("#share-navigation").getAttribute("aria-orientation") === "horizontal"');
-    assert.deepEqual(await navigation(), { ...catalogTab, orientation: 'horizontal', direction: 'row', besideContent: false, aboveContent: true });
-    await selectLocale(page, 'en');
-    assert.equal(await page.evaluate('document.querySelector("#capability-share").textContent'), 'Marketplace');
-    assert.match(await page.evaluate<string>('document.querySelector(".share-availability").innerText'), /Plugins are not yet available[\s\S]*MCP is not yet available/);
-    assert.equal(await page.evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
-    await page.command('Emulation.clearDeviceMetricsOverride');
-    await page.evaluate(`(() => {
-      const search = document.querySelector('#share-search');
-      search.value = 'Synthetic search term';
-      search.dispatchEvent(new Event('input', { bubbles: true }));
-      const menu = document.querySelector('#share-catalog-items details');
-      menu.open = true;
-      [...menu.querySelectorAll('button')].find((button) => button.textContent === '1.2.0').click();
-    })()`);
-    await page.ready('!document.querySelector("#share-asset-detail").hidden && document.querySelector("#share-asset-info").textContent.includes("synthetic-publisher")');
-    assert.equal(await page.evaluate('document.querySelectorAll("#share-catalog-items details").length'), 1);
-  } finally { await page.close(); }
+    assert.equal((await post('check')).bridge.health, 'online');
+    assert.equal((await post('sign-in', { ...signIn(), password: 'bad' }, 401)).errorDetail.code, 'share-sign-in-required');
+    assert.equal((await post('retry-enrollment', {}, 401)).errorDetail.code, 'share-sign-in-required');
+    assert.equal((await post('enroll', {}, 404)).errorDetail.code, 'route-not-found');
+    assert.equal(enrollments, 0);
+    enrollmentRefusal = { status: 403, code: 'bridge_disabled' };
+    const signedIn = await post('sign-in', signIn());
+    assert.equal(signedIn.member.actor, actor);
+    assert.equal(signedIn.enrollmentError, 'share-enroll-device-disabled');
+    assert.equal(signedIn.device, undefined);
+    assert.equal(signedIn.catalog, undefined);
+    assert.equal(enrollments, 1);
+    assert.deepEqual(revoked, ['login-browser']);
+    assert.equal((await post('enroll', { confirmed: true }, 404)).errorDetail.code, 'route-not-found');
+    assert.equal(enrollments, 1);
+    assert.ok(typeof bridgeID === 'string');
+    assert.match(bridgeID, /^oep-[a-f0-9]{32}$/);
+    const initialBridgeID = bridgeID;
+    for (const [status, code, expected] of [
+      [403, 'actor_not_admitted', 'share-enroll-account-denied'],
+      [409, 'bridge_conflict', 'share-enroll-conflict'],
+      [401, 'bridge_token_expired', 'share-enroll-token-expired'],
+    ] as const) {
+      enrollmentRefusal = { status, code };
+      const failed = await post('retry-enrollment');
+      assert.equal(failed.enrollmentError, expected);
+      assert.equal(failed.member.actor, actor);
+      assert.equal(failed.device, undefined);
+      assert.equal(failed.catalog, undefined);
+      assert.equal(bridgeID, initialBridgeID);
+    }
+    enrollmentRefusal = undefined;
+    const enrolled = await post('retry-enrollment');
+    assert.equal(enrolled.device.id, bridgeID);
+    assert.equal(enrolled.catalog.fresh, true);
+    assert.equal(probes, 1);
+    const catalog = enrolled.catalog;
+    assert.equal(catalog.fresh, true);
+    const samples = catalog.items.filter(({ asset }: { asset: { name: string } }) => asset.name === 'sample');
+    assert.deepEqual(samples.map(({ asset }: { asset: { version: string } }) => asset.version), ['1.10.0', '1.10.0-rc.1', '1.2.0']);
+    assert.equal(samples[2].selected, true);
+    assert.equal(Object.hasOwn(catalog.items[0], 'artifact'), false);
+    const detail = await post('detail', { asset });
+    assert.deepEqual(detailRequest, { asset });
+    assert.equal(detail.displayName, 'Synthetic Calibration');
+    assert.equal(detail.changelog, 'Synthetic release notes');
+    assert.equal(detail.publisher, 'synthetic-publisher');
+    assert.equal(detail.visibility, 'private');
+    assert.deepEqual(detail.permissions, ['read-samples']);
+    assert.deepEqual(detail.categories, ['calibration']);
+    assert.deepEqual(detail.versions, ['1.10.0', '1.2.0']);
+    assert.equal(Object.hasOwn(detail, 'manifest'), false);
+    const install = (target: typeof v1, status = 200) => post('install',
+      { asset: target.identity, sha256: target.packageInfo.sha256, confirmed: true }, status);
+    let skillId: string;
+    const findSkill = async () => (await clean(api.get('/api/capabilities/skills'))).skills.find(({ name }: { name: string }) => name === skillId);
+    const page = await chromium(join(root, 'share-browser'));
+    try {
+      await page.command('Page.navigate', { url: initialApp.pairURL() });
+      await page.ready('document.querySelector("#connection")?.textContent === "已連線"');
+      await page.evaluate('document.querySelector("#open-capabilities").click(); document.querySelector("#capability-share").click()');
+      await page.ready('document.querySelector("#share-settings [name=portal]").value.startsWith("https:")');
+      assert.equal(await page.evaluate('document.querySelector("#share-connection-summary").textContent'), '憑證 ✓ · 登入 ✓ · 本機已連結 ✓');
+      assert.equal(await page.evaluate('document.querySelector("#share-enrollment-retry").checkVisibility()'), false);
+      assert.equal(await page.evaluate('document.querySelector("#capability-share").textContent'), 'Marketplace（市集）');
+      assert.equal(await page.evaluate('document.querySelector("#preview-features input[value=sharePlatform]")'), null);
+      const key = async (name: string, windowsVirtualKeyCode: number) => {
+        for (const type of ['keyDown', 'keyUp']) {
+          await page.command('Input.dispatchKeyEvent', { type, key: name, code: name, windowsVirtualKeyCode });
+        }
+      };
+      const navigation = () => page.evaluate(`(() => {
+        const strip = document.querySelector('#share-navigation[role=tablist]');
+        const tabs = [...strip.querySelectorAll('[role=tab]')];
+        const active = strip.querySelector('[aria-selected=true]');
+        const panel = document.getElementById(active.getAttribute('aria-controls'));
+        return {
+          orientation: strip.getAttribute('aria-orientation'),
+          direction: getComputedStyle(strip).flexDirection,
+          active: active.id,
+          focused: document.activeElement === active,
+          tabStops: tabs.filter(tab => tab.tabIndex === 0).length,
+          visiblePanels: tabs.map(tab => document.getElementById(tab.getAttribute('aria-controls')))
+            .filter(pane => !pane.hidden).map(pane => pane.id),
+          panelLabel: panel.getAttribute('aria-labelledby'),
+          besideContent: strip.getBoundingClientRect().right <= panel.getBoundingClientRect().left,
+          aboveContent: strip.getBoundingClientRect().bottom <= panel.getBoundingClientRect().top,
+          focusRing: getComputedStyle(active).outlineStyle === 'solid',
+        };
+      })()`);
+      const catalogTab = { active: 'share-open-catalog', focused: true, tabStops: 1,
+        visiblePanels: ['share-catalog-pane'], panelLabel: 'share-open-catalog', focusRing: true };
+      await page.evaluate('document.querySelector("#share-open-connection").focus()');
+      await key('ArrowDown', 40);
+      const cards = "[...document.querySelectorAll('.share-catalog-card')]";
+      const setFilter = (name: string, value: string) => page.evaluate(`{
+        const control = document.getElementById('share-' + ${JSON.stringify(name)});
+        control.value = ${JSON.stringify(value)};
+        control.dispatchEvent(new Event(control.tagName === 'INPUT' ? 'input' : 'change', { bubbles: true }));
+      }`);
+      const card = (name: string) => `${cards}.find(node => node.querySelector('h3').textContent === ${JSON.stringify(name)})`;
+      const clickCardAction = (name: string) => page.evaluate(`${card(name)}.querySelector('.share-card-action').click()`);
+      await page.ready(`${card('Synthetic Calibration')}?.textContent.includes('v1.10.0')`);
+      assert.deepEqual(await navigation(), { ...catalogTab, orientation: 'vertical', direction: 'column', besideContent: true, aboveContent: false });
+      assert.equal(await page.evaluate(`${cards}.some((node, _, all) => node.offsetLeft !== all[0].offsetLeft)`), true);
+      assert.match(await page.evaluate<string>('document.querySelector(".share-availability").innerText'), /外掛與 MCP 設定目前無法從市集安裝/);
+      assert.equal(await page.evaluate('document.querySelectorAll("#share-catalog-items details").length'), 0);
+      assert.match(await page.evaluate<string>(`${card('Synthetic Calibration')}.textContent`), /技能.*不相容.*Synthetic search term.*calibration.*v1\.10\.0.*synthetic-team/s);
+      assert.match(await page.evaluate<string>(`${card('Instructions')}.textContent`), /技能.*未安裝/s);
+      assert.match(await page.evaluate<string>(`${card('Unsupported Agent')}.textContent`), /助理.*不相容/s);
+      const capture = process.env.REVIEW_NAV_CAPTURE;
+      if (capture) {
+        mkdirSync(capture, { recursive: true });
+        const { data } = await page.command<{ data: string }>('Page.captureScreenshot', { format: 'png' });
+        writeFileSync(join(capture, 'zh-TW-marketplace-wide.png'), Buffer.from(data, 'base64'));
+      }
+      await page.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+      await page.ready('document.querySelector("#share-navigation").getAttribute("aria-orientation") === "horizontal"');
+      assert.deepEqual(await navigation(), { ...catalogTab, orientation: 'horizontal', direction: 'row', besideContent: false, aboveContent: true });
+      await selectLocale(page, 'en');
+      assert.equal(await page.evaluate('document.querySelector("#capability-share").textContent'), 'Marketplace');
+      assert.match(await page.evaluate<string>('document.querySelector(".share-availability").innerText'), /Plugins and MCP configurations cannot be installed/);
+      assert.equal(await page.evaluate(`${cards}.every((node, _, all) => node.offsetLeft === all[0].offsetLeft)`), true);
+      assert.equal(await page.evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
+      await setFilter('kind', 'workflow');
+      assert.equal(await page.evaluate(`${cards}.length`), 1);
+      await setFilter('category', 'calibration');
+      assert.equal(await page.evaluate('document.querySelector("#share-catalog-empty").textContent'), 'No items match these filters.');
+      await setFilter('category', '');
+      await setFilter('kind', '');
+      await setFilter('filter-state', 'incompatible');
+      assert.deepEqual(await page.evaluate(`${cards}.map(node => node.querySelector('h3').textContent)`), ['Unsupported Agent', 'Synthetic Calibration']);
+      await setFilter('filter-state', '');
+      await setFilter('search', 'Synthetic Calibration');
+      assert.equal(await page.evaluate(`${cards}.length`), 1);
+      await setFilter('search', 'Synthetic search term');
+      assert.deepEqual(await page.evaluate(`${cards}.map(node => node.querySelector('h3').textContent)`), ['Synthetic Calibration']);
+      await page.evaluate(`${card('Synthetic Calibration')}.querySelector('.share-card-detail').focus()`);
+      assert.equal(await page.evaluate("document.activeElement.matches('.share-card-detail')"), true);
+      await page.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+      await page.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+      await page.ready('document.querySelector("#share-asset-detail")?.closest("[role=tabpanel]")?.checkVisibility() && document.querySelector("#share-asset-info").textContent.includes("synthetic-publisher")');
+      assert.match(await page.evaluate<string>('document.querySelector("#share-asset-detail").innerText'), /read-samples.*Synthetic release notes/s);
+      await page.evaluate("[...document.querySelectorAll('.share-asset-versions button')].find(node => node.textContent === '1.2.0').click()");
+      await page.ready('document.querySelector(".share-asset-versions [aria-pressed=true]").textContent === "1.2.0" && !document.querySelector("#share-workspace").hasAttribute("aria-busy")');
+      assert.match(await page.evaluate<string>('document.querySelector("#share-asset-detail").innerText'), /synthetic\/sample@1\.2\.0/);
+      assert.equal(await page.evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
+      await page.evaluate('document.querySelector("#close-files").click()');
+      await page.ready(`document.activeElement === ${card('Synthetic Calibration')}.querySelector('.share-card-detail')`);
+      await page.command('Emulation.clearDeviceMetricsOverride');
+      await page.ready('document.querySelector("#share-navigation").getAttribute("aria-orientation") === "vertical"');
+      await page.evaluate(`${card('Synthetic Calibration')}.querySelector('.share-card-detail').click()`);
+      await page.ready('document.querySelector("#share-asset-detail")?.checkVisibility() && !document.querySelector("#share-workspace").hasAttribute("aria-busy")');
+      await page.evaluate('document.querySelector("#share-open-catalog").focus()');
+      await key('ArrowDown', 40);
+      await page.ready('!document.querySelector("#share-workspace").hasAttribute("aria-busy")');
+      assert.equal(await page.evaluate('document.activeElement.id'), 'share-open-publish');
+      assert.equal(await page.evaluate('document.querySelector("#share-asset-detail")'), null);
+      await key('ArrowUp', 38);
+      await page.ready(`${card('Synthetic Calibration')}?.checkVisibility() && !document.querySelector("#share-workspace").hasAttribute("aria-busy")`);
+      await setFilter('search', 'Instructions');
+      await page.evaluate('window.confirm = (message) => { window.__installPrompt = message; return false; }');
+      await clickCardAction('Instructions');
+      assert.match(await page.evaluate<string>('window.__installPrompt'), /synthetic\/instructions@1\.10\.0.*Required permissions.*Dependencies/s);
+      assert.equal((await clean(api.get(base + '/catalog'))).installed.length, 0);
 
-  const install = (target: typeof v1, status = 200) => post('install',
-    { asset: target.identity, sha256: target.packageInfo.sha256, confirmed: true }, status);
-  assert.equal((await install(agent, 422)).errorDetail.code, 'share-format-unsupported');
-  assert.equal(selections.has(agent.identity.name), false);
-  syncFault = 'hash';
-  assert.equal((await install(v1, 409)).errorDetail.code, 'share-hash-mismatch');
-  assert.equal((await clean(api.get(base + '/catalog'))).installed.length, 0);
-  assert.equal(selections.has(v1.identity.name), true);
-  syncFault = 'actor';
-  assert.equal((await install(v1, 502)).errorDetail.code, 'share-invalid-reply');
-  syncFault = undefined;
-  const installedV1 = await install(v1);
-  const skillId = installedV1.installed[0].localId;
-  const findSkill = async () => (await clean(api.get('/api/capabilities/skills'))).skills.find(({ name }: { name: string }) => name === skillId);
-  assert.deepEqual((await findSkill()).enabledFor, []);
-  await clean(api.post('/api/capabilities/skills/enable', { name: skillId, assistant: 'main', enabled: true }));
-  assert.deepEqual((await findSkill()).enabledFor, ['main']);
-  assert.ok(installedV1.items.some(({ asset, update }: { asset: typeof v2.identity; update: boolean }) =>
-    asset.name === v2.identity.name && asset.version === v2.identity.version && update));
-  const beforeRetry = syncPosts;
-  assert.equal((await install(v1)).installed[0].localId, skillId);
-  assert.equal(syncPosts, beforeRetry);
-  syncFault = 'hash';
-  assert.equal((await install(v2, 409)).errorDetail.code, 'share-hash-mismatch');
-  assert.deepEqual((await findSkill()).enabledFor, ['main']);
-  assert.equal(replacePosts, 1);
-  syncFault = undefined;
-  assert.equal((await install(v2)).installed[0].asset.version, '1.10.0');
-  assert.equal(replacePosts, 1);
-  assert.deepEqual((await findSkill()).enabledFor, []);
-  await install(wf);
-  const workflowId = 'synthetic/workflow-sample@1.0.0';
-  assert.ok((await clean(api.get('/api/capabilities/workflows'))).some(({ id }: { id: string }) => id === workflowId));
-  const workflow = (action: string) => api.post('/api/capabilities/workflows/' + action, { id: workflowId });
-  const draft = await clean(workflow('inspect'));
-  assert.equal(draft.published, true);
-  assert.equal(draft.approved, false);
-  assert.deepEqual(draft.history, []);
-  assert.equal((await clean(workflow('check'), 422)).errorDetail.code, 'workflow-capability-unavailable');
-  await post('revoke', { asset: wf.identity });
-  assert.equal((await clean(api.get('/api/capabilities/workflows'))).length, 1);
-  await post('remove', { asset: wf.identity });
-  assert.equal((await clean(api.get('/api/capabilities/workflows'))).length, 0);
-  assert.equal((await clean(workflow('inspect'), 404)).errorDetail.code, 'workflow-unavailable');
-  await post('remove', { asset: v2.identity });
-  assert.equal(await findSkill(), undefined);
-  const wikiReceipt = (await install(wiki)).installed.find(({ kind }: { kind: string }) => kind === 'knowledge');
-  assert.equal(wikiReceipt.modelEnabled, false);
-  assert.equal(reviewStore.vaultClassification(wikiReceipt.localId)?.label, 'confidential');
-  const retrieved = reviewStore.retrieve(wikiReceipt.localId, 'pressure tolerance');
-  assert.ok(retrieved?.passages.some(({ text, locator }) => text.includes('2 pascals') && locator.includes('.md#chars=')));
-  assert.equal((await install(invalidWiki, 409)).errorDetail.code, 'share-hash-mismatch');
-  assert.equal(reviewStore.overview()[0].revision, '1.0.0');
-  const consented = await post('install', { asset: wiki.identity, sha256: wiki.packageInfo.sha256, confirmed: true, allowModel: true });
-  assert.equal(consented.installed.find(({ kind }: { kind: string }) => kind === 'knowledge').modelEnabled, true);
-  await post('remove', { asset: wiki.identity });
-  assert.deepEqual(reviewStore.overview(), []);
-  assert.equal(reviewStore.snapshot(wikiReceipt.localId, '1.0.0')?.publication.publisher, 'synthetic-reviewer');
-  let latestItems = (await clean(api.get(base + '/catalog'))).items;
-  const local = join(root, 'local-skill');
-  mkdirSync(local);
-  writeFileSync(join(local, 'SKILL.md'), '---\nname: local-review\ndescription: A synthetic local review Skill.\n---\nReview the synthetic records.\n');
-  await clean(api.post('/api/capabilities/skills/folder', { folder: local }));
-  const localWorkflow = { kind: 'workflow', description: 'Synthetic local Workflow', execution: { mode: 'local' },
-    dependencies: { central_required: false }, input_contract: 'sample-input', output_contract: 'sample-output',
-    metadata: { identity: { namespace: 'synthetic', name: 'local-flow', version: '1.0.0' } },
-    steps: [{ namespace: 'synthetic', name: 'preview', version: '1.0.0' }] };
-  const workflowBytes = new TextEncoder().encode(JSON.stringify(localWorkflow));
-  await clean(api.bytes('/api/capabilities/workflows/import', 'local-flow.json', workflowBytes));
-  const alone = await clean(api.get(base + '/submissions'));
-  assert.deepEqual(alone.sources, [{ id: 'local-review', kind: 'skill' }, { id: 'synthetic/local-flow@1.0.0', kind: 'workflow' }]);
-  const skillDraft = { kind: 'skill', id: 'local-review', namespace: 'synthetic', change: 'minor', note: 'Synthetic first review' };
-  const workflowDraft = { kind: 'workflow', id: 'synthetic/local-flow@1.0.0', change: 'patch' };
-  assert.equal((await post('publish-preview', { ...skillDraft, note: session }, 422)).errorDetail.code, 'share-publication-sensitive');
-  const preview = await post('publish-preview', skillDraft);
-  assert.equal(preview.nextVersion, '1.0.0');
-  assert.equal(preview.origin, portal.origin);
-  assert.equal(preview.payload.manifest.instructions, 'Review the synthetic records.');
-  assert.equal(submitPosts, 0);
-  const submit = (draft: object, sha: string, status = 200) => post('submit',
-    { ...draft, digest: sha, confirmed: true, authorized: true }, status);
-  assert.equal((await submit({ ...skillDraft, note: 'edited' }, preview.digest, 409)).errorDetail.code, 'share-draft-changed');
-  const first = await submit(skillDraft, preview.digest);
-  assert.equal(first.status, 'pending');
-  assert.equal((await submit(skillDraft, preview.digest)).id, first.id);
-  assert.equal(submitPosts, 1);
-  reviews[0].status = 'approved';
-  assert.equal((await post('submissions')).submissions[0].status, 'approved');
-  const otherPreview = await post('publish-preview', workflowDraft);
-  const second = await submit(workflowDraft, otherPreview.digest);
-  assert.equal(second.kind, 'workflow');
-  assert.equal((await post('withdraw', { id: second.id })).status, 'withdrawn');
-  dropSubmission = true;
-  const ambiguousDraft = { ...workflowDraft, note: 'Synthetic interrupted workflow review' };
-  const ambiguous = await post('publish-preview', ambiguousDraft);
-  assert.equal((await submit(ambiguousDraft, ambiguous.digest, 409)).errorDetail.code, 'share-submission-unknown');
-  assert.equal((await submit(ambiguousDraft, ambiguous.digest, 409)).errorDetail.code, 'share-submission-unknown');
-  assert.equal(submitPosts, 3);
-  assert.deepEqual((await clean(api.get(base + '/submissions'))).unresolved, ['synthetic/local-flow']);
+      assert.equal((await install(agent, 422)).errorDetail.code, 'share-format-unsupported');
+      assert.equal(selections.has(agent.identity.name), false);
+      syncFault = 'hash';
+      assert.equal((await install(v1, 409)).errorDetail.code, 'share-hash-mismatch');
+      assert.equal((await clean(api.get(base + '/catalog'))).installed.length, 0);
+      assert.equal(selections.has(v1.identity.name), true);
+      syncFault = 'actor';
+      assert.equal((await install(v1, 502)).errorDetail.code, 'share-invalid-reply');
+      syncFault = undefined;
+      await page.evaluate(`${card('Instructions')}.querySelector('.share-card-detail').click()`);
+      await page.ready('!document.querySelector("#share-workspace").hasAttribute("aria-busy")');
+      await page.evaluate("[...document.querySelectorAll('.share-asset-versions button')].find(node => node.textContent === '1.0.0').click()");
+      await page.ready('document.querySelector(".share-asset-versions [aria-pressed=true]").textContent === "1.0.0" && !document.querySelector("#share-workspace").hasAttribute("aria-busy")');
+      await page.evaluate('window.confirm = () => true; document.querySelector("#share-asset-actions .button-primary").click()');
+      await page.ready(`${card('Instructions')}.querySelector('.share-card-action').textContent === 'Update'`);
+      const installedV1 = await clean(api.get(base + '/catalog'));
+      skillId = installedV1.installed[0].localId;
+      assert.deepEqual((await findSkill()).enabledFor, []);
+      await clean(api.post('/api/capabilities/skills/enable', { name: skillId, assistant: 'main', enabled: true }));
+      assert.deepEqual((await findSkill()).enabledFor, ['main']);
+      assert.ok(installedV1.items.some(({ asset, update }: { asset: typeof v2.identity; update: boolean }) =>
+        asset.name === v2.identity.name && asset.version === v2.identity.version && update));
+      const beforeRetry = syncPosts;
+      assert.equal((await install(v1)).installed[0].localId, skillId);
+      assert.equal(syncPosts, beforeRetry);
+      syncFault = 'hash';
+      assert.equal((await install(v2, 409)).errorDetail.code, 'share-hash-mismatch');
+      assert.deepEqual((await findSkill()).enabledFor, ['main']);
+      assert.equal(replacePosts, 1);
+      syncFault = undefined;
+      await setFilter('filter-state', 'updates');
+      assert.equal(await page.evaluate(`${cards}.length`), 1);
+      await clickCardAction('Instructions');
+      await page.ready('!document.querySelector("#share-workspace").hasAttribute("aria-busy")');
+      await setFilter('filter-state', 'installed');
+      assert.equal(await page.evaluate(`${card('Instructions')}.querySelector('.share-card-action').textContent`), 'Installed ✓');
+      assert.equal((await clean(api.get(base + '/catalog'))).installed[0].asset.version, '1.10.0');
+      assert.equal(replacePosts, 1);
+      assert.deepEqual((await findSkill()).enabledFor, []);
+    } finally { await page.close(); }
+    await install(wf);
+    const workflowId = 'synthetic/workflow-sample@1.0.0';
+    assert.ok((await clean(api.get('/api/capabilities/workflows'))).some(({ id }: { id: string }) => id === workflowId));
+    const workflow = (action: string) => api.post('/api/capabilities/workflows/' + action, { id: workflowId });
+    const draft = await clean(workflow('inspect'));
+    assert.equal(draft.published, true);
+    assert.equal(draft.approved, false);
+    assert.deepEqual(draft.history, []);
+    assert.equal((await clean(workflow('check'), 422)).errorDetail.code, 'workflow-capability-unavailable');
+    await post('revoke', { asset: wf.identity });
+    assert.equal((await clean(api.get('/api/capabilities/workflows'))).length, 1);
+    await post('remove', { asset: wf.identity });
+    assert.equal((await clean(api.get('/api/capabilities/workflows'))).length, 0);
+    assert.equal((await clean(workflow('inspect'), 404)).errorDetail.code, 'workflow-unavailable');
+    await post('remove', { asset: v2.identity });
+    assert.equal(await findSkill(), undefined);
+    const wikiReceipt = (await install(wiki)).installed.find(({ kind }: { kind: string }) => kind === 'knowledge');
+    assert.equal(wikiReceipt.modelEnabled, false);
+    assert.equal(reviewStore.vaultClassification(wikiReceipt.localId)?.label, 'confidential');
+    const retrieved = reviewStore.retrieve(wikiReceipt.localId, 'pressure tolerance');
+    assert.ok(retrieved?.passages.some(({ text, locator }) => text.includes('2 pascals') && locator.includes('.md#chars=')));
+    assert.equal((await install(invalidWiki, 409)).errorDetail.code, 'share-hash-mismatch');
+    assert.equal(reviewStore.overview()[0].revision, '1.0.0');
+    const consented = await post('install', { asset: wiki.identity, sha256: wiki.packageInfo.sha256, confirmed: true, allowModel: true });
+    assert.equal(consented.installed.find(({ kind }: { kind: string }) => kind === 'knowledge').modelEnabled, true);
+    await post('remove', { asset: wiki.identity });
+    assert.deepEqual(reviewStore.overview(), []);
+    assert.equal(reviewStore.snapshot(wikiReceipt.localId, '1.0.0')?.publication.publisher, 'synthetic-reviewer');
+    enrolledBridgeID = initialBridgeID;
+  });
 
   const saved = join(web, 'share-platform');
   const protectedDir = join(saved, 'credentials');
-  const protectedFiles = readdirSync(protectedDir);
-  assert.equal(protectedFiles.length, 2);
-  for (const name of [join(web, 'web.sqlite'), join(saved, 'settings.json'), join(saved, 'catalog.json'), join(saved, 'submissions.json'),
-    ...protectedFiles.map((name) => join(protectedDir, name))]) {
-    const bytes = readFileSync(name);
-    assert.equal(secrets.some((value) => bytes.includes(value)), false, 'OEP files must omit plaintext marketplace secrets');
-  }
+  let publishingVerified = false;
+  await t.test('publishes packages and protects credentials across adapter restart', {
+    timeout: 120_000, skip: !enrolledBridgeID && 'The device could not be linked and verified',
+  }, async () => {
+    const local = join(root, 'local-skill');
+    mkdirSync(local);
+    writeFileSync(join(local, 'SKILL.md'), '---\nname: local-review\ndescription: A synthetic local review Skill.\n---\nReview the synthetic records.\n');
+    await clean(api.post('/api/capabilities/skills/folder', { folder: local }));
+    const localWorkflow = { kind: 'workflow', description: 'Synthetic local Workflow', execution: { mode: 'local' },
+      dependencies: { central_required: false }, input_contract: 'sample-input', output_contract: 'sample-output',
+      metadata: { identity: { namespace: 'synthetic', name: 'local-flow', version: '1.0.0' } },
+      steps: [{ namespace: 'synthetic', name: 'preview', version: '1.0.0' }] };
+    const workflowBytes = new TextEncoder().encode(JSON.stringify(localWorkflow));
+    await clean(api.bytes('/api/capabilities/workflows/import', 'local-flow.json', workflowBytes));
+    const alone = await clean(api.get(base + '/submissions'));
+    assert.deepEqual(alone.sources, [{ id: 'local-review', kind: 'skill' }, { id: 'synthetic/local-flow@1.0.0', kind: 'workflow' }]);
+    const skillDraft = { kind: 'skill', id: 'local-review', namespace: 'synthetic', change: 'minor', note: 'Synthetic first review' };
+    const workflowDraft = { kind: 'workflow', id: 'synthetic/local-flow@1.0.0', change: 'patch' };
+    assert.equal((await post('publish-preview', { ...skillDraft, note: session }, 422)).errorDetail.code, 'share-publication-sensitive');
+    const preview = await post('publish-preview', skillDraft);
+    assert.equal(preview.nextVersion, '1.0.0');
+    assert.equal(preview.origin, portal.origin);
+    assert.equal(preview.payload.manifest.instructions, 'Review the synthetic records.');
+    assert.equal(submitPosts, 0);
+    const submit = (draft: object, sha: string, status = 200) => post('submit',
+      { ...draft, digest: sha, confirmed: true, authorized: true }, status);
+    assert.equal((await submit({ ...skillDraft, note: 'edited' }, preview.digest, 409)).errorDetail.code, 'share-draft-changed');
+    const first = await submit(skillDraft, preview.digest);
+    assert.equal(first.status, 'pending');
+    assert.equal((await submit(skillDraft, preview.digest)).id, first.id);
+    assert.equal(submitPosts, 1);
+    reviews[0].status = 'approved';
+    assert.equal((await post('submissions')).submissions[0].status, 'approved');
+    const otherPreview = await post('publish-preview', workflowDraft);
+    const second = await submit(workflowDraft, otherPreview.digest);
+    assert.equal(second.kind, 'workflow');
+    assert.equal((await post('withdraw', { id: second.id })).status, 'withdrawn');
+    dropSubmission = true;
+    const ambiguousDraft = { ...workflowDraft, note: 'Synthetic interrupted workflow review' };
+    const ambiguous = await post('publish-preview', ambiguousDraft);
+    assert.equal((await submit(ambiguousDraft, ambiguous.digest, 409)).errorDetail.code, 'share-submission-unknown');
+    assert.equal((await submit(ambiguousDraft, ambiguous.digest, 409)).errorDetail.code, 'share-submission-unknown');
+    assert.equal(submitPosts, 3);
+    assert.deepEqual((await clean(api.get(base + '/submissions'))).unresolved, ['synthetic/local-flow']);
 
-  await closeApp();
-  app = await startAdapter(web, runtime, () => {});
-  api = await webAPI(app.pairURL());
-  session = 'session-renewed:' + privateValue();
-  secrets.push(session);
-  assert.equal((await post('check')).member.actor, actor);
-  assert.equal(exchanges, 1);
-  assert.deepEqual((await clean(api.get(base + '/submissions'))).unresolved, ['synthetic/local-flow']);
-  assert.equal((await post('reconcile-submission', { family: 'synthetic/local-flow', id: second.id, confirmed: true }, 409))
-    .errorDetail.code, 'share-submission-unknown');
-  const found = (await post('submissions')).submissions.find(({ id }: { id: string }) => id !== first.id && id !== second.id);
-  assert.deepEqual((await post('reconcile-submission', { family: 'synthetic/local-flow', id: found.id, confirmed: true })).unresolved, []);
-  assert.equal((await submit(ambiguousDraft, ambiguous.digest)).id, found.id);
-  assert.equal(submitPosts, 3);
-  const { snapshot } = portableFixture();
-  reviewStore.import(snapshot, Buffer.from(canonical(snapshot)));
-  const confidential = { ...snapshot, vault: { ...snapshot.vault, id: 'synthetic-locked-domain' },
-    biEdition: { domains: [{ id: 'test', label: 'Synthetic test', classification: 'confidential' as const }] } };
-  reviewStore.import(confidential, Buffer.from(canonical(confidential)));
-  const dataset = { kind: 'bi_dataset', id: snapshot.vault.id, revision: snapshot.publication.revision,
-    namespace: 'synthetic', team: 'synthetic-team', visibility: 'team', note: 'Synthetic calibration edition' };
-  assert.equal((await post('publish-preview', { ...dataset, visibility: 'private' }, 422)).errorDetail.code,
-    'share-knowledge-private-unavailable');
-  assert.equal((await post('publish-preview', { ...dataset, id: confidential.vault.id }, 422)).errorDetail.code,
-    'share-confidential-knowledge');
-  assert.equal(datasetPosts, 0);
-  const datasetBrowser = await chromium(join(root, 'dataset-browser'));
-  try {
-    await datasetBrowser.command('Page.navigate', { url: app.pairURL() });
-    await datasetBrowser.ready('!document.querySelector("#new-agent")?.disabled');
-    await datasetBrowser.evaluate('document.querySelector("#open-capabilities").click(); document.querySelector("#capability-share").click()');
-    await datasetBrowser.ready('document.querySelector("#share-settings [name=portal]").value.startsWith("https:")');
-    await datasetBrowser.evaluate('document.querySelector("#share-navigation [role=tab][aria-controls=share-publish-pane]").click()');
-    await datasetBrowser.ready('document.querySelector("#share-publish-source")?.textContent.includes("Synthetic portable knowledge")');
-    await inLocales(datasetBrowser, async locale => {
-      await datasetBrowser.evaluate(`(() => {
-        const form = document.querySelector('#share-publish-form');
-        const source = document.querySelector('#share-publish-source');
-        source.value = [...source.options].find(option => option.value && JSON.parse(option.value).id === ${JSON.stringify(dataset.id)}).value;
-        source.dispatchEvent(new Event('change', { bubbles: true }));
-        form.elements.namespace.value = 'synthetic';
-        form.elements.team.value = 'synthetic-team';
-      })()`);
-      assert.equal(await datasetBrowser.evaluate('document.querySelector("#share-publish-form").elements.visibility.value'), 'private');
-      await datasetBrowser.evaluate(`(() => {
-        const form = document.querySelector('#share-publish-form');
-        form.elements.visibility.value = 'team';
-        form.elements.visibility.dispatchEvent(new Event('input', { bubbles: true }));
-        form.requestSubmit();
-      })()`);
-      try { await datasetBrowser.ready('document.querySelector("#share-classification-confirm")?.checkVisibility()'); }
-      catch (error) {
-        const status = await datasetBrowser.evaluate<string>('document.querySelector("#share-status").textContent');
-        throw new Error('Knowledge submission preview failed: ' + status, { cause: error });
-      }
-      assert.equal(await datasetBrowser.evaluate('document.querySelector("#share-publish-info dd:nth-of-type(3)").textContent'),
-        locale === 'zh-TW' ? '團隊' : 'Team');
-      await datasetBrowser.evaluate('document.querySelector("#share-publish-authorization").click()');
-      assert.equal(await datasetBrowser.evaluate('document.querySelector("#share-submit").disabled'), true);
-      await datasetBrowser.evaluate('document.querySelector("#share-classification-confirm").click()');
-      assert.equal(await datasetBrowser.evaluate('document.querySelector("#share-submit").disabled'), false);
-      await datasetBrowser.evaluate('document.querySelector("#share-publish-form").dispatchEvent(new Event("input", { bubbles: true }))');
-    });
-  } finally { await datasetBrowser.close(); }
-  assert.equal(datasetPosts, 0);
-  assert.ok((await clean(api.get(base + '/submissions'))).sources.some(({ kind, id }: { kind: string; id: string }) => kind === 'bi_dataset' && id === dataset.id));
-  const datasetPreview = await post('publish-preview', dataset);
-  assert.equal(datasetPreview.visibility, 'team');
-  assert.equal(datasetPreview.payload.excerpts, snapshot.passages.length);
-  assert.equal(Object.hasOwn(datasetPreview.payload, 'snapshot'), false);
-  const datasetSubmit = { ...dataset, digest: datasetPreview.digest, exportedAt: datasetPreview.exportedAt,
-    confirmed: true, authorized: true, classificationConfirmed: true };
-  assert.equal((await post('submit', { ...datasetSubmit, classificationConfirmed: false }, 400)).errorDetail.code, 'share-invalid-input');
-  const pending = await post('submit', datasetSubmit);
-  assert.equal(pending.status, 'pending');
-  assert.equal((await post('submit', datasetSubmit)).id, pending.id);
-  assert.equal(datasetPosts, 1);
-  assert.equal((await post('withdraw', { id: pending.id })).status, 'withdrawn');
-  const rejected = await post('submit', datasetSubmit);
-  reviews.find(({ submission_id }) => submission_id === rejected.id)!.status = 'rejected';
-  assert.ok((await post('submissions')).submissions.some(({ id, status }: { id: string; status: string }) => id === rejected.id && status === 'rejected'));
-  const approved = await post('submit', datasetSubmit);
-  reviews.find(({ submission_id }) => submission_id === approved.id)!.status = 'approved';
-  const artifact = packages.get(key(approved.asset))!;
-  datasetArtifacts.set(key(approved.asset), artifact);
-  assert.ok((await post('submissions')).submissions.some(({ id, status }: { id: string; status: string }) => id === approved.id && status === 'approved'));
-  const datasetCatalog = await post('catalog');
-  const listed = datasetCatalog.items.find(({ kind }: { kind: string }) => kind === 'bi_dataset');
-  assert.equal(listed.installable, true);
-  const requestInstall = { asset: listed.asset, sha256: listed.sha256, confirmed: true };
-  assert.equal((await post('install', { ...requestInstall, allowModel: true }, 422)).errorDetail.code, 'share-format-unsupported');
-  const installed = (await post('install', requestInstall)).installed.find(({ kind }: { kind: string }) => kind === 'bi_dataset');
-  assert.equal(installed.modelEnabled, false);
-  assert.equal(datasetDownloads, 1);
-  const askFixture = () => clean(api.post('/api/knowledge/ask', { vault: installed.localId, question: 'SYN-48B 零點校正容差是多少？' }));
-  assert.equal((await askFixture()).reason, 'model-disabled');
-  await clean(api.post('/api/knowledge/model-consent', { vault: installed.localId, revision: dataset.revision, enabled: true }));
-  assert.equal((await askFixture()).citations[0].quote, '±0.8 dB');
-  await post('remove', { asset: listed.asset });
-  assert.equal((await askFixture()).reason, 'vault-unavailable');
-  assert.ok(reviewStore.snapshot(installed.localId, dataset.revision));
-  latestItems = (await clean(api.get(base + '/catalog'))).items;
-  portal.server.setSecureContext(certificate(root, 'rotated-tls'));
-  assert.equal((await post('check')).portal.health, 'share-certificate-changed');
-  assert.equal((await post('catalog', {}, 502)).errorDetail.code, 'share-certificate-changed');
-  const cached = await clean(api.get(base + '/catalog'));
-  assert.equal(cached.fresh, false);
-  assert.deepEqual(cached.items, latestItems);
-  assert.equal(exchanges, 1);
-  portal.server.setSecureContext(initialTLS);
-  assert.equal((await post('sign-out')).revocationConfirmed, true);
-  assert.deepEqual(revoked, ['login-browser', 'login-agent']);
-  assert.deepEqual(readdirSync(protectedDir), []);
-  assert.deepEqual((await clean(api.get(base + '/catalog'))).items, []);
-  assert.equal((await post('sign-in', { mode: 'code', code: manualLogin })).member.actor, actor);
-
-  await portal.close();
-  portalClosed = true;
-  assert.equal((await post('check')).portal.health, 'share-offline');
-  assert.equal((await post('sign-out')).revocationConfirmed, false);
-  assert.equal((await clean(api.get(base))).member, undefined);
-  assert.deepEqual(readdirSync(protectedDir), []);
-  await post('clear-trust', { endpoint: 'bridge' });
-  assert.equal((await post('check')).bridge.health, 'share-certificate-untrusted');
-  for (const directory of [root, web]) {
-    for (const file of readdirSync(directory).filter((name) => /\.(?:log|jsonl)$/i.test(name))) {
-      const bytes = readFileSync(join(directory, file));
-      assert.equal(secrets.some((value) => bytes.includes(value)), false, 'OEP logs must omit marketplace secrets');
+    const protectedFiles = readdirSync(protectedDir);
+    assert.equal(protectedFiles.length, 2);
+    for (const name of [join(web, 'web.sqlite'), join(saved, 'settings.json'), join(saved, 'catalog.json'), join(saved, 'submissions.json'),
+      ...protectedFiles.map((name) => join(protectedDir, name))]) {
+      const bytes = readFileSync(name);
+      assert.equal(secrets.some((value) => bytes.includes(value)), false, 'OEP files must omit plaintext marketplace secrets');
     }
-  }
-  assert.equal(testFault, false);
+
+    await closeApp();
+    app = await startAdapter(web, runtime, () => {});
+    api = await webAPI(app.pairURL());
+    session = 'session-renewed:' + privateValue();
+    secrets.push(session);
+    assert.equal((await post('check')).member.actor, actor);
+    assert.equal(exchanges, 1);
+    assert.deepEqual((await clean(api.get(base + '/submissions'))).unresolved, ['synthetic/local-flow']);
+    assert.equal((await post('reconcile-submission', { family: 'synthetic/local-flow', id: second.id, confirmed: true }, 409))
+      .errorDetail.code, 'share-submission-unknown');
+    const found = (await post('submissions')).submissions.find(({ id }: { id: string }) => id !== first.id && id !== second.id);
+    assert.deepEqual((await post('reconcile-submission', { family: 'synthetic/local-flow', id: found.id, confirmed: true })).unresolved, []);
+    assert.equal((await submit(ambiguousDraft, ambiguous.digest)).id, found.id);
+    assert.equal(submitPosts, 3);
+    const { snapshot } = portableFixture();
+    reviewStore.import(snapshot, Buffer.from(canonical(snapshot)));
+    const confidential = { ...snapshot, vault: { ...snapshot.vault, id: 'synthetic-locked-domain' },
+      biEdition: { domains: [{ id: 'test', label: 'Synthetic test', classification: 'confidential' as const }] } };
+    reviewStore.import(confidential, Buffer.from(canonical(confidential)));
+    const dataset = { kind: 'bi_dataset', id: snapshot.vault.id, revision: snapshot.publication.revision,
+      namespace: 'synthetic', team: 'synthetic-team', visibility: 'team', note: 'Synthetic calibration edition' };
+    assert.equal((await post('publish-preview', { ...dataset, visibility: 'private' }, 422)).errorDetail.code,
+      'share-knowledge-private-unavailable');
+    assert.equal((await post('publish-preview', { ...dataset, id: confidential.vault.id }, 422)).errorDetail.code,
+      'share-confidential-knowledge');
+    assert.equal(datasetPosts, 0);
+    const datasetBrowser = await chromium(join(root, 'dataset-browser'));
+    try {
+      await datasetBrowser.command('Page.navigate', { url: app.pairURL() });
+      await datasetBrowser.ready('!document.querySelector("#new-agent")?.disabled');
+      await datasetBrowser.evaluate('document.querySelector("#open-capabilities").click(); document.querySelector("#capability-share").click()');
+      await datasetBrowser.ready('document.querySelector("#share-settings [name=portal]").value.startsWith("https:")');
+      await datasetBrowser.evaluate('document.querySelector("#share-navigation [role=tab][aria-controls=share-publish-pane]").click()');
+      await datasetBrowser.ready('document.querySelector("#share-publish-source")?.textContent.includes("Synthetic portable knowledge")');
+      await inLocales(datasetBrowser, async locale => {
+        await datasetBrowser.evaluate(`(() => {
+          const form = document.querySelector('#share-publish-form');
+          const source = document.querySelector('#share-publish-source');
+          source.value = [...source.options].find(option => option.value && JSON.parse(option.value).id === ${JSON.stringify(dataset.id)}).value;
+          source.dispatchEvent(new Event('change', { bubbles: true }));
+          form.elements.namespace.value = 'synthetic';
+          form.elements.team.value = 'synthetic-team';
+        })()`);
+        assert.equal(await datasetBrowser.evaluate('document.querySelector("#share-publish-form").elements.visibility.value'), 'private');
+        await datasetBrowser.evaluate(`(() => {
+          const form = document.querySelector('#share-publish-form');
+          form.elements.visibility.value = 'team';
+          form.elements.visibility.dispatchEvent(new Event('input', { bubbles: true }));
+          form.requestSubmit();
+        })()`);
+        try { await datasetBrowser.ready('document.querySelector("#share-classification-confirm")?.checkVisibility()'); }
+        catch (error) {
+          const status = await datasetBrowser.evaluate<string>('document.querySelector("#share-status").textContent');
+          throw new Error('Knowledge submission preview failed: ' + status, { cause: error });
+        }
+        assert.equal(await datasetBrowser.evaluate('document.querySelector("#share-publish-info dd:nth-of-type(3)").textContent'),
+          locale === 'zh-TW' ? '團隊' : 'Team');
+        await datasetBrowser.evaluate('document.querySelector("#share-publish-authorization").click()');
+        assert.equal(await datasetBrowser.evaluate('document.querySelector("#share-submit").disabled'), true);
+        await datasetBrowser.evaluate('document.querySelector("#share-classification-confirm").click()');
+        assert.equal(await datasetBrowser.evaluate('document.querySelector("#share-submit").disabled'), false);
+        await datasetBrowser.evaluate('document.querySelector("#share-publish-form").dispatchEvent(new Event("input", { bubbles: true }))');
+      });
+    } finally { await datasetBrowser.close(); }
+    assert.equal(datasetPosts, 0);
+    assert.ok((await clean(api.get(base + '/submissions'))).sources.some(({ kind, id }: { kind: string; id: string }) => kind === 'bi_dataset' && id === dataset.id));
+    const datasetPreview = await post('publish-preview', dataset);
+    assert.equal(datasetPreview.visibility, 'team');
+    assert.equal(datasetPreview.payload.excerpts, snapshot.passages.length);
+    assert.equal(Object.hasOwn(datasetPreview.payload, 'snapshot'), false);
+    const datasetSubmit = { ...dataset, digest: datasetPreview.digest, exportedAt: datasetPreview.exportedAt,
+      confirmed: true, authorized: true, classificationConfirmed: true };
+    assert.equal((await post('submit', { ...datasetSubmit, classificationConfirmed: false }, 400)).errorDetail.code, 'share-invalid-input');
+    const pending = await post('submit', datasetSubmit);
+    assert.equal(pending.status, 'pending');
+    assert.equal((await post('submit', datasetSubmit)).id, pending.id);
+    assert.equal(datasetPosts, 1);
+    assert.equal((await post('withdraw', { id: pending.id })).status, 'withdrawn');
+    const rejected = await post('submit', datasetSubmit);
+    reviews.find(({ submission_id }) => submission_id === rejected.id)!.status = 'rejected';
+    assert.ok((await post('submissions')).submissions.some(({ id, status }: { id: string; status: string }) => id === rejected.id && status === 'rejected'));
+    const approved = await post('submit', datasetSubmit);
+    reviews.find(({ submission_id }) => submission_id === approved.id)!.status = 'approved';
+    const artifact = packages.get(key(approved.asset))!;
+    datasetArtifacts.set(key(approved.asset), artifact);
+    assert.ok((await post('submissions')).submissions.some(({ id, status }: { id: string; status: string }) => id === approved.id && status === 'approved'));
+    const datasetCatalog = await post('catalog');
+    const listed = datasetCatalog.items.find(({ kind }: { kind: string }) => kind === 'bi_dataset');
+    assert.equal(listed.installable, true);
+    const requestInstall = { asset: listed.asset, sha256: listed.sha256, confirmed: true };
+    assert.equal((await post('install', { ...requestInstall, allowModel: true }, 422)).errorDetail.code, 'share-format-unsupported');
+    const installed = (await post('install', requestInstall)).installed.find(({ kind }: { kind: string }) => kind === 'bi_dataset');
+    assert.equal(installed.modelEnabled, false);
+    assert.equal(datasetDownloads, 1);
+    const askFixture = () => clean(api.post('/api/knowledge/ask', { vault: installed.localId, question: 'SYN-48B 零點校正容差是多少？' }));
+    assert.equal((await askFixture()).reason, 'model-disabled');
+    await clean(api.post('/api/knowledge/model-consent', { vault: installed.localId, revision: dataset.revision, enabled: true }));
+    assert.equal((await askFixture()).citations[0].quote, '±0.8 dB');
+    await post('remove', { asset: listed.asset });
+    assert.equal((await askFixture()).reason, 'vault-unavailable');
+    assert.ok(reviewStore.snapshot(installed.localId, dataset.revision));
+    publishingVerified = true;
+  });
+
+  await t.test('rejects a changed pin, relinks after expiry and unlinks on sign-out', {
+    timeout: 120_000, skip: !publishingVerified && 'The fixture did not finish publishing and restarting',
+  }, async () => {
+    const latestItems = (await clean(api.get(base + '/catalog'))).items;
+    portal.server.setSecureContext(certificate(root, 'rotated-tls'));
+    assert.equal((await post('check')).portal.health, 'share-certificate-changed');
+    assert.equal((await post('catalog', {}, 502)).errorDetail.code, 'share-certificate-changed');
+    const cached = await clean(api.get(base + '/catalog'));
+    assert.equal(cached.fresh, false);
+    assert.deepEqual(cached.items, latestItems);
+    assert.equal(exchanges, 1);
+    portal.server.setSecureContext(initialTLS);
+    const signedOut = await post('sign-out');
+    assert.equal(signedOut.revocationConfirmed, true);
+    assert.equal(signedOut.deviceDetached, true);
+    assert.equal(signedOut.device, undefined);
+    assert.deepEqual(revoked, ['login-browser', 'login-agent']);
+    assert.deepEqual(readdirSync(protectedDir), []);
+    assert.deepEqual((await clean(api.get(base + '/catalog'))).items, []);
+    const signInWithCode = () => post('sign-in', { mode: 'code', code: manualLogin });
+    const linked = await signInWithCode();
+    assert.equal(linked.member.actor, actor);
+    assert.equal(linked.device.id, enrolledBridgeID);
+    assert.equal(linked.catalog.fresh, true);
+    const oldBridgeSecret = bridgeToken.secret;
+    tokenExpired = true;
+    const expired = await post('check');
+    assert.equal(expired.device.needsEnrollment, true);
+    assert.equal(expired.enrollmentError, 'share-enroll-token-expired');
+    assert.equal((await clean(api.get(base + '/catalog'))).ready, false);
+    const relinked = await signInWithCode();
+    assert.equal(relinked.device.id, enrolledBridgeID);
+    assert.equal(relinked.device.needsEnrollment, false);
+    assert.equal(relinked.catalog.fresh, true);
+    assert.notEqual(bridgeToken.secret, oldBridgeSecret);
+    assert.equal(readdirSync(protectedDir).length, 2);
+
+    await portal.close();
+    portalClosed = true;
+    assert.equal((await post('check')).portal.health, 'share-offline');
+    assert.equal((await post('sign-out')).revocationConfirmed, false);
+    assert.equal((await clean(api.get(base))).member, undefined);
+    assert.deepEqual(readdirSync(protectedDir), []);
+    await post('clear-trust', { endpoint: 'bridge' });
+    assert.equal((await post('check')).bridge.health, 'share-certificate-untrusted');
+    for (const directory of [root, web]) {
+      for (const file of readdirSync(directory).filter((name) => /\.(?:log|jsonl)$/i.test(name))) {
+        const bytes = readFileSync(join(directory, file));
+        assert.equal(secrets.some((value) => bytes.includes(value)), false, 'OEP logs must omit marketplace secrets');
+      }
+    }
+    assert.equal(testFault, false);
+  });
 });
