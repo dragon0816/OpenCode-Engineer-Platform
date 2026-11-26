@@ -901,18 +901,17 @@ summary { cursor: pointer; }
 #command-toast { white-space: pre-line; }
 #command-toast:empty { display: none; }
 
-.clipboard-fallback { position: fixed; opacity: 0; }
-.message-actions { opacity: 0; }
-.message:hover .message-actions,
-.message:focus-within .message-actions,
-.message-actions[open] { opacity: 1; }
-.message-actions button { margin: .25rem; }
-.message-actions summary { width: fit-content; margin-inline-start: auto; color: var(--link); }
+.message-actions { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-block-start: var(--space-1); }
+.message.user .message-actions { justify-content: flex-end; }
+.message-actions button {
+  display: grid; place-items: center; width: 32px; height: 32px; padding: 0;
+  color: var(--muted); background: transparent; border-color: transparent;
+}
+.message-actions button:is(:hover, :focus-visible) { color: var(--text); background: var(--selected); }
+.message-actions button[aria-pressed="true"] { color: var(--link); background: var(--selected); border-color: currentColor; }
+.message-actions svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
 .message-quote { border-inline-start: .2rem solid currentColor; padding-inline-start: .65rem; margin-inline: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 #reply-chip, #session-notes { overflow-wrap: anywhere; }
-@media (any-pointer: coarse), (hover: none) {
-  .message-actions { opacity: 1; }
-}
 
 #project-folder-list, #project-working-root, #about-details { overflow-wrap: anywhere; }
 #project-read select { max-width: 100%; }
