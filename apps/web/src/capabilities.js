@@ -5,6 +5,7 @@ import { renderWorkflowFields } from './workflow-form.js';
 import { bindSharePlatform } from './share-platform.js';
 import { bindCapabilitySearch, capabilityAction as action, capabilityBadge, capabilityCard, capabilityGroup, nameFromSlug } from './capability-cards.js';
 import { bindSkillDetails } from './skill-details.js';
+import { bindTabs } from './tabs.js';
 
 const find = (id) => document.getElementById(id);
 const endpoint = '/api/capabilities/';
@@ -80,7 +81,6 @@ function upload(button, input, send) {
 
 export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, openSkillChat, activateKnowledge) {
   const openShare = bindSharePlatform(() => !find('capability-workflows').hidden);
-  const tabs = [...find('capability-tabs').querySelectorAll('[role="tab"]')];
   const assistant = find('skill-assistant');
   const skillDetails = bindSkillDetails(openPanel, openSkillChat, () => refreshSection('skills'));
   const skillList = find('skills-list');
@@ -704,33 +704,20 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
     return mutate(section, operation, { data: { pick: true, locale: getLocale(), ...options } });
   }
 
-  function select(tab, focus = false) {
-    if (tab.hidden) tab = tabs[0];
+  const selectTab = bindTabs(find('capability-tabs'), { onSelect: activate });
+  function select(section) {
+    const tab = find('capability-' + section);
+    selectTab(tab && !tab.hidden ? tab : find('capability-plugins'));
+  }
+
+  function activate(tab) {
     selected = tab.id.slice('capability-'.length);
-    for (const item of tabs) {
-      const active = item === tab;
-      item.setAttribute('aria-selected', String(active));
-      item.tabIndex = active ? 0 : -1;
-      find(item.getAttribute('aria-controls')).hidden = !active;
-    }
     if (connected && selected === 'mcp') void loadMcp();
     if (connected && selected === 'share') void openShare();
     if (connected && selected === 'knowledge') void activateKnowledge();
     if (connected) void refreshSection(selected);
-    if (focus) tab.focus();
   }
 
-  tabs.forEach((tab) => {
-    tab.addEventListener('click', () => select(tab));
-    tab.addEventListener('keydown', (event) => {
-      const visible = tabs.filter((item) => !item.hidden);
-      const index = visible.indexOf(tab);
-      const target = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: visible.length - 1 }[event.key];
-      if (target === undefined) return;
-      event.preventDefault();
-      select(visible[(target + visible.length) % visible.length], true);
-    });
-  });
   assistant.addEventListener('change', () => { if (states.has('skills')) renderSkills(states.get('skills')); });
   upload('install-skill', 'skill-file', (file) => mutate('skills', 'zip', { bytes: file, pluginFile: file.name }));
   upload('import-workflow', 'workflow-file', (file) => mutate('workflows', 'import', { bytes: file, pluginFile: file.name }));
@@ -768,16 +755,16 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
   }
 
   return {
-    open: (section = 'plugins') => select(find('capability-' + section)),
+    open: (section = 'plugins') => select(section),
     openWorkflow: manageWorkflow,
-    plugins: () => select(tabs[0]),
+    plugins: () => select('plugins'),
     showPreviews(enabled) {
       find('capability-workflows').hidden = !enabled.includes('workflows');
-      if (find('capability-' + selected).hidden) select(tabs[0]);
+      if (find('capability-' + selected).hidden) select('plugins');
     },
     connect() {
       connected = true;
-      if (!view.hidden) select(find('capability-' + selected));
+      if (!view.hidden) select(selected);
     },
   };
 }

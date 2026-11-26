@@ -211,7 +211,7 @@ test('keeps connection drafts on error and confirms a shared certificate once in
 
   const code = 'synthetic-login:' + privateValue();
   assert.equal((await api.post(base + '/sign-in', { mode: 'code', code })).status, 200);
-  await click('#share-open-connection');
+  await click('#share-navigation [role=tab][aria-controls=share-connection-pane]');
   await page.ready('document.querySelector("#share-sign-out").checkVisibility()');
   const changedPortal = portal.origin.replace('127.0.0.1', 'localhost');
   await set('portal', changedPortal);
@@ -309,7 +309,7 @@ test('reports both sign-in methods inline and keeps credentials available for re
     });
   };
   const showConnection = async () => {
-    await click('#share-open-connection');
+    await click('#share-navigation [role=tab][aria-controls=share-connection-pane]');
     await page.ready('!' + disabled('password'));
   };
   const signOut = async () => {
@@ -766,8 +766,37 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
     await page.ready('document.querySelector("#share-settings [name=portal]").value.startsWith("https:")');
     assert.equal(await page.evaluate('document.querySelector("#capability-share").textContent'), 'Marketplace（市集）');
     assert.equal(await page.evaluate('document.querySelector("#preview-features input[value=sharePlatform]")'), null);
-    await page.evaluate('document.querySelector("#share-open-catalog").click()');
+    const key = async (name: string, windowsVirtualKeyCode: number) => {
+      for (const type of ['keyDown', 'keyUp']) {
+        await page.command('Input.dispatchKeyEvent', { type, key: name, code: name, windowsVirtualKeyCode });
+      }
+    };
+    await page.evaluate('document.querySelector("#share-open-connection").focus()');
+    await key('ArrowDown', 40);
     await page.ready('document.querySelector("#share-catalog-items").textContent.includes("synthetic/sample")');
+    const navigation = async () => page.evaluate(`(() => {
+      const strip = document.querySelector('#share-navigation[role=tablist]');
+      const tabs = [...strip.querySelectorAll('[role=tab]')];
+      const active = strip.querySelector('[aria-selected=true]');
+      const panel = document.getElementById(active.getAttribute('aria-controls'));
+      const style = getComputedStyle(active);
+      return {
+        orientation: strip.getAttribute('aria-orientation'),
+        direction: getComputedStyle(strip).flexDirection,
+        active: active.id,
+        focused: document.activeElement === active,
+        tabStops: tabs.filter(tab => tab.tabIndex === 0).length,
+        visiblePanels: tabs.map(tab => document.getElementById(tab.getAttribute('aria-controls')))
+          .filter(pane => !pane.hidden).map(pane => pane.id),
+        panelLabel: panel.getAttribute('aria-labelledby'),
+        besideContent: strip.getBoundingClientRect().right <= panel.getBoundingClientRect().left,
+        aboveContent: strip.getBoundingClientRect().bottom <= panel.getBoundingClientRect().top,
+        focusRing: style.outlineStyle === 'solid',
+      };
+    })()`);
+    const catalogTab = { active: 'share-open-catalog', focused: true, tabStops: 1,
+      visiblePanels: ['share-catalog-pane'], panelLabel: 'share-open-catalog', focusRing: true };
+    assert.deepEqual(await navigation(), { ...catalogTab, orientation: 'vertical', direction: 'column', besideContent: true, aboveContent: false });
     assert.match(await page.evaluate<string>('document.querySelector(".share-availability").innerText'), /外掛目前無法從市集安裝[\s\S]*MCP 目前無法從市集安裝/);
     const capture = process.env.REVIEW_NAV_CAPTURE;
     if (capture) {
@@ -775,7 +804,9 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
       const { data } = await page.command<{ data: string }>('Page.captureScreenshot', { format: 'png' });
       writeFileSync(join(capture, 'zh-TW-marketplace-wide.png'), Buffer.from(data, 'base64'));
     }
-    await page.command('Emulation.setDeviceMetricsOverride', { width: 460, height: 950, deviceScaleFactor: 1, mobile: false });
+    await page.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+    await page.ready('document.querySelector("#share-navigation").getAttribute("aria-orientation") === "horizontal"');
+    assert.deepEqual(await navigation(), { ...catalogTab, orientation: 'horizontal', direction: 'row', besideContent: false, aboveContent: true });
     await selectLocale(page, 'en');
     assert.equal(await page.evaluate('document.querySelector("#capability-share").textContent'), 'Marketplace');
     assert.match(await page.evaluate<string>('document.querySelector(".share-availability").innerText'), /Plugins are not yet available[\s\S]*MCP is not yet available/);
@@ -935,7 +966,7 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
     await datasetBrowser.ready('!document.querySelector("#new-agent")?.disabled');
     await datasetBrowser.evaluate('document.querySelector("#open-capabilities").click(); document.querySelector("#capability-share").click()');
     await datasetBrowser.ready('document.querySelector("#share-settings [name=portal]").value.startsWith("https:")');
-    await datasetBrowser.evaluate('document.querySelector("#share-open-publish").click()');
+    await datasetBrowser.evaluate('document.querySelector("#share-navigation [role=tab][aria-controls=share-publish-pane]").click()');
     await datasetBrowser.ready('document.querySelector("#share-publish-source")?.textContent.includes("Synthetic portable knowledge")');
     await inLocales(datasetBrowser, async locale => {
       await datasetBrowser.evaluate(`(() => {

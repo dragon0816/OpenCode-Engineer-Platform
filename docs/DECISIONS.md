@@ -756,3 +756,7 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 - 保留兩個 SDE 週報、兩個 sales-to-chipset 及五個 release-package 階段的 AEP 識別碼。能力頁沿用既有安裝核准、逐助理授權和 SQLite 檢查點。寫入階段須由擁有者審核各次執行的計畫。
 - AEP 的 sales-to-chipset 將銷售機會依晶片組及技術彙整至 Excel 暫存工作表，保留品牌、製造商、專案與數量。原始 Excel writer 僅輸出該工作表。Sales OI 報表的對應由擁有者在實機確認。
 - GitHub、Office、發行選項及規則均由本機 profile 設定。公開套件只含合成範例。此次沿用 Web schema 23 及 Knowledge schema 6，`024` 保留給既有 C3 計畫。 [公司 Workflow 實機驗收](design/COMPANY_WORKFLOWS_LIVE_TEST.md)
+
+## 2026-11-26 能力頁與市集頁籤
+
+- 能力頁和市集共用頁籤的選取、焦點及方向鍵操作，沿用既有識別碼與開啟行為。能力頁維持單列並可橫向捲動。市集在寬版使用左欄與上下鍵，850 px 以下移至內容上方並改用左右鍵。兩列皆支援 Home 和 End。

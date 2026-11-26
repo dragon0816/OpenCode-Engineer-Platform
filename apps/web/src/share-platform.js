@@ -1,5 +1,6 @@
 import { errorText, request } from './api.js';
 import { formatDate, message, optionText, resolveText, setText, t } from './i18n.js';
+import { bindTabs } from './tabs.js';
 
 const endpoint = '/api/capabilities/share';
 const find = (id) => document.getElementById('share-' + id);
@@ -298,10 +299,6 @@ export function bindSharePlatform(canReviewWorkflow) {
   function display(next) {
     if (busy) return;
     pane = next;
-    for (const choice of ['connection', 'catalog', 'publish']) {
-      find('open-' + choice).setAttribute('aria-pressed', String(next === choice));
-      find(choice + '-pane').hidden = next !== choice;
-    }
     hideCertificate();
     find('asset-detail').hidden = true;
     hidePreview();
@@ -597,9 +594,11 @@ export function bindSharePlatform(canReviewWorkflow) {
     setup('/configure');
   });
   find('check').addEventListener('click', () => setup('/check'));
-  find('open-connection').addEventListener('click', () => void display('connection'));
-  find('open-catalog').addEventListener('click', () => void display('catalog'));
-  find('open-publish').addEventListener('click', () => void display('publish'));
+  bindTabs(find('navigation'), {
+    horizontalAt: '(max-width: 850px)',
+    canSelect: () => !busy,
+    onSelect: (tab) => void display(tab.id.slice('share-open-'.length)),
+  });
   find('refresh-submissions').addEventListener('click', () => void run('/submissions', {}, publishing));
   find('refresh-catalog').addEventListener('click', () => void run('/catalog', {}, catalog));
   find('search').addEventListener('input', renderItems);
