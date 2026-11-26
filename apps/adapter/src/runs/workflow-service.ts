@@ -1,3 +1,4 @@
+import { redactJson } from '../../../../scripts/phase0/probe-redaction.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
@@ -28,6 +29,9 @@ import { harvestCardSignatures, readCardPhoto, readContact, type SelectedFile } 
 import { WorkflowUploads, workflowUploadLimit } from './workflow-uploads.ts';
 import { fileDigest, nccFileLimit, nccInput, nccPhotos, nccPrepare, nccRender, runNccWorker, stationOptions } from './ncc-workflow.ts';
 import { writeWorkspaceFile } from './workspace-write.ts';
+import { companyTargets, companyWorkflowKind, releaseHasChoices } from './company-workflows.ts';
+import { CompanyWorkflowService } from './company-workflow-service.ts';
+import { companyProfile } from './company-connectors.ts';
 
 type Args = Record<string, unknown>;
 type Context = { assistant: string; model: string; signal?: AbortSignal; current?: () => boolean;
@@ -71,15 +75,18 @@ export class WorkflowService {
   private readonly outputFolders = new Map<string, LocalReference>();
   private readonly cards;
   private readonly assistantProjects;
+  private readonly company?: CompanyWorkflowService;
   readonly uploads = new WorkflowUploads();
   private closed = false;
 
-  constructor(store: WebStore, root: string, workerRoot: string, runtime: WorkflowService['runtime'], picker?: ReferencePicker) {
+  constructor(store: WebStore, root: string, workerRoot: string, runtime: WorkflowService['runtime'], picker?: ReferencePicker,
+    company?: CompanyWorkflowService) {
     this.library = store.capabilityLibrary();
     this.store = store.workflowStore();
     this.cards = store.businessCards();
     this.assistantProjects = store.assistantProjects;
     this.runtime = runtime;
+    this.company = company;
     this.root = join(root, 'workflow-output');
     this.workerRoot = workerRoot;
     if (store.references) this.references = new LocalReferences(store.references, root, picker);
@@ -156,10 +163,15 @@ export class WorkflowService {
     });
   }
 
-  formChoices(id: unknown, values: unknown) {
+  async formChoices(id: unknown, values: unknown, signal: AbortSignal) {
     const input = objectRecord(values);
     if (!input || !boundedWorkflowValue(input, 24_000)) throw new HttpError(422, 'workflow-parameters-invalid');
-    const fields = this.resolvedFields(workflowFields(this.get(id)), input);
+    const workflow = this.get(id);
+    const fields = this.resolvedFields(workflowFields(workflow), input);
+    if (this.company && releaseHasChoices(companyWorkflowKind(workflow.id, workflow.definition))) {
+      const { profile } = this.store.settings(String(id));
+      if (profile) return this.company.choices(profile, input.chipsetId, signal);
+    }
     return Object.fromEntries(fields.filter(field => field.choicesSource).map(field => [field.name, field.choices]));
   }
 
@@ -287,12 +299,15 @@ export class WorkflowService {
     return { definition: workflow.definition, digest: workflowDigest(workflow), latestPreview: this.store.latestSuccessfulPreview(workflow),
       ...(revision && { revisionOf: revision.base, revisionChanged: this.library.workflowRevisionChanged(workflow) }),
       approved: this.store.approved(workflow), published: this.library.shareWorkflowState(workflow.id) === 1,
+      builtIn: !!companyWorkflowKind(workflow.id, workflow.definition),
       history: this.store.history(workflow.id), fields, settings, missingSettings };
   }
 
   saveSettings(id: unknown, values: unknown) {
     const workflow = this.get(id);
     const settings = validateWorkflowSettings(workflowFields(workflow), values);
+    if (companyWorkflowKind(workflow.id, workflow.definition) && typeof settings.profile === 'string' &&
+      !companyProfile.test(settings.profile)) throw new HttpError(422, 'company-workflow-input');
     const payload = JSON.stringify(settings);
     if (this.runtime.redact(payload) !== payload) throw new HttpError(422, 'workflow-parameters-invalid', { at: 'settings' });
     this.store.saveSettings(workflow.id, settings);
@@ -314,6 +329,7 @@ export class WorkflowService {
 
   revise(id: unknown) {
     const base = this.get(id);
+    if (companyWorkflowKind(base.id, base.definition)) throw new HttpError(409, 'revision-source-readonly');
     if (!this.store.approved(base)) throw new HttpError(409, 'workflow-not-approved');
     return { id: this.library.reviseWorkflow(base) };
   }
@@ -368,6 +384,7 @@ export class WorkflowService {
     const bound = bindWorkflowParameters(fields, values, limits.bytes, settings);
     this.bindUploads(fields, bound, context.channel);
     if (checked.plan.length > limits.steps) throw new HttpError(422, 'workflow-budget-exceeded');
+    if (checked.companyKind && (!this.company || origin !== 'owner')) throw unavailable();
     if (origin !== 'owner' && checked.plan.some(step => step.target === targets.checkpoint)) throw new HttpError(422, 'workflow-checkpoint-channel');
     if (checked.plan.some(step => step.target === nccPrepare || step.target === nccRender)) {
       if (origin !== 'owner' || context.channel) throw nccInput();
@@ -395,7 +412,9 @@ export class WorkflowService {
         !current(run.assistant, waiting.gateway)) throw new HttpError(409, 'workflow-checkpoint-stale');
     const workflow = this.get(run.workflow_id);
     const { parameters: _parameters, ...checked } = checkWorkflow(workflow);
+    if (checked.companyKind && !this.company) throw unavailable();
     if (waiting.manifest !== workflowDigest(workflow) || waiting.manifest !== run.digest ||
+        checked.companyKind && this.store.settings(workflow.id).profile !== waiting.arguments.profile ||
         checked.plan[waiting.prompt.step - 1]?.target !== targets.checkpoint ||
         run.mode === 'run' && !this.store.approved(workflow)) throw new HttpError(409, 'workflow-checkpoint-stale');
     const answer = bindWorkflowParameters(waiting.prompt.fields, values, waiting.limits.bytes);
@@ -468,9 +487,7 @@ export class WorkflowService {
       return reply.content;
     };
     try {
-      const payload = new Map([['payload/runner.py', readFileSync(atRepo('workers/workflows/runner.py'))]]);
-      const proof = await runPythonJob(this.workerRoot, payload, { entry: 'runner.py', timeoutMs: limits.timeoutMs, dependencies: [] },
-        { from: next, count: checked.plan.length }, signal, assertCurrent, async (method, args) => {
+      const dispatchStep = async (method: string, args: Args) => {
           assertCurrent();
           if (method !== 'workflow.step' || Object.keys(args).length !== 1 || args.index !== next || next >= checked.plan.length) {
             throw new Error('Invalid workflow worker request');
@@ -493,6 +510,11 @@ export class WorkflowService {
           if (Object.values(inputs).includes(undefined) || !validateWorkflowCall(step.target, inputs)) {
             failure = 'workflow-input-unavailable';
             throw new Error(failure);
+          }
+          if (checked.companyKind && step.effect === 'write') {
+            const approval = step.inputs.consent;
+            if (mode !== 'run' || !continuation || approval?.source !== 'step' || approval.step_index >= continuation.prompt.step ||
+                checked.plan[approval.step_index]?.target !== targets.checkpoint) throw unavailable();
           }
           if (!boundedWorkflowValue(inputs, limits.bytes)) { failure = 'workflow-budget-exceeded'; throw new Error(failure); }
           let result: unknown;
@@ -580,13 +602,37 @@ export class WorkflowService {
             case targets.checkpoint: {
               const form = checkpointForm(inputs);
               const summary = objectRecord(inputs.summary);
+              if (checked.companyKind && context.channel && summary && Buffer.byteLength(JSON.stringify(summary)) > 2500) {
+                throw new HttpError(422, 'workflow-checkpoint-channel');
+              }
               const title = typeof inputs.proposal === 'string' && mode === 'preview'
                 ? '確認試跑中的名片提案 / Continue previewing this card proposal' : form.prompt;
               pending = { id: randomUUID(), step: index + 1, title, fields: this.resolvedFields(form.fields, values),
                 ...(typeof inputs.proposal === 'string' && { proposal: inputs.proposal }),
-                ...(summary && { summary: JSON.parse(this.runtime.redact(JSON.stringify(summary))) }) };
+                ...(summary && { summary: redactJson(summary, text => this.runtime.redact(text)) as Args }) };
               running = undefined;
               return 'awaiting-input';
+            }
+            case companyTargets.prepare:
+              result = await this.company!.prepare(checked.companyKind!, inputs.request as Args, mode === 'run', signal);
+              break;
+            case companyTargets.apply:
+              result = await this.company!.apply(checked.companyKind!, inputs.plan as Args, inputs.consent === true, id, signal);
+              if (inputs.consent === false) state = 'skipped';
+              break;
+            case companyTargets.mail:
+              result = await this.company!.saveDraft(inputs.plan as Args, inputs.workbook as Args, inputs.consent === true, id, signal);
+              if (inputs.consent === false || (inputs.workbook as Args).applied !== true) state = 'skipped';
+              break;
+            case companyTargets.export: {
+              const report = this.company!.exportWeekly(inputs.plan as Args, inputs.consent === true);
+              for (const [name, data] of report.files ?? []) {
+                assertCurrent();
+                exported.push(ownFiles().writeBytes(name, data));
+              }
+              result = report.result;
+              if (inputs.consent === false) state = 'skipped';
+              break;
             }
             case targets.python: {
               const request = inputs.request as { workspace: string; script: string };
@@ -667,7 +713,18 @@ export class WorkflowService {
           this.store.append(id, { ...entry, state, ...(exported.length && { files: exported }) });
           running = undefined;
           return null;
-        });
+      };
+      // These built-ins use a fixed graph verified by checkWorkflow. Their broker steps
+      // have no generated code, model calls or user-selected capability names.
+      let proof: unknown;
+      if (checked.companyKind) {
+        while (next < checked.plan.length && !pending) await dispatchStep('workflow.step', { index: next });
+        proof = { next: pending ? next - 1 : next };
+      } else {
+        const payload = new Map([['payload/runner.py', readFileSync(atRepo('workers/workflows/runner.py'))]]);
+        proof = await runPythonJob(this.workerRoot, payload, { entry: 'runner.py', timeoutMs: limits.timeoutMs, dependencies: [] },
+          { from: next, count: checked.plan.length }, signal, assertCurrent, dispatchStep);
+      }
       assertCurrent();
       if (pending) {
         if (objectRecord(proof)?.next !== pending.step - 1) throw new Error('Incomplete checkpoint handshake');
@@ -688,19 +745,23 @@ export class WorkflowService {
         }
       }
       const outputEntries = Object.entries(checked.outputs).map(([key, ref]) => [key, selectWorkflowValue(ref, values, results)]);
-      const outputs = outputEntries.length ? Object.fromEntries(outputEntries) : results.get(checked.plan.length - 1) ?? null;
+      const lastStep = checked.companyKind ? checked.plan.findLastIndex((step, index) => step.effect === 'write' && results.has(index)) :
+        checked.plan.length - 1;
+      const outputs = outputEntries.length ? Object.fromEntries(outputEntries) : results.get(lastStep) ??
+        (checked.companyKind ? objectRecord(results.get(0))?.review : null);
       if (outputEntries.some(([, value]) => value === undefined) || !boundedWorkflowValue(outputs, limits.bytes)) {
         failure = 'workflow-output-invalid';
         throw new Error(failure);
       }
       if (projectChange) await this.assistantProjects!.stage(context.assistant, id, 'workflow', context.channel ? 'remote' : 'local',
         projectChange.files, projectChange.revision, signal);
-      this.store.finish(id, 'succeeded', undefined, JSON.parse(this.runtime.redact(JSON.stringify(outputs))));
+      this.store.finish(id, 'succeeded', undefined, redactJson(outputs, text => this.runtime.redact(text)));
     } catch (error) {
       if (running) this.store.append(id, { ...running, state: 'failed' });
       if (error instanceof PluginError && error.code === 'isolation-unavailable') failure = 'workflow-isolation-unavailable';
-      if (error instanceof HttpError && ['business-card-input', 'business-card-stale', 'workflow-upload-invalid', 'ncc-plan-input', 'project-folder-invalid', 'project-folder-conflict',
-        'project-change-invalid', 'project-folder-git-required'].includes(error.detail.code)) {
+      if (error instanceof HttpError && ['business-card-input', 'business-card-stale', 'workflow-upload-invalid', 'ncc-plan-input',
+        'project-folder-invalid', 'project-folder-conflict', 'project-change-invalid', 'project-folder-git-required',
+        'company-workflow-input', 'company-workflow-connector', 'company-workflow-stale', 'workflow-checkpoint-channel'].includes(error.detail.code)) {
         failure = error.detail.code;
       }
       const status = timeout.aborted ? 'timed-out' : signal.aborted ? 'cancelled' : 'failed';

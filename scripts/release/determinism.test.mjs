@@ -52,6 +52,10 @@ test('兩次建置的 ZIP 完全相同，且清單涵蓋每個發行檔案', () 
       'workers/workflows/ncc_plan.py', 'workers/workflows/ncc_document.py', 'workers/workflows/ncc_rules.py',
       'apps/web/src/capabilities.js', 'apps/web/src/capability-cards.js',
       'scripts/windows/Get-OEPMcpFingerprint.ps1', 'scripts/windows/custom-mcp-bridge.mjs',
+      'apps/adapter/default-skills/sde-weekly-report/SKILL.md', 'apps/adapter/src/runs/company-workflows.ts',
+      'apps/adapter/src/runs/company-weekly-mail.ts',
+      'scripts/windows/company-workflows-office.ps1', 'config/company-workflows.synthetic-chipset-map.json',
+      'docs/design/COMPANY_WORKFLOWS_LIVE_TEST.md',
       'scripts/windows/external-helper-job.ps1', 'scripts/windows/external-helper-native.cs',
       'workers/bi/worker.py', 'tests/oracles/requirements.txt', ...releaseDocs,
     ]) {

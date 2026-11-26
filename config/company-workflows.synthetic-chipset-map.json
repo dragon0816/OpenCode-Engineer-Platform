@@ -1,0 +1,14 @@
+{
+  "_comment": "Synthetic sample only. Replace this with a local ruleset for the selected profile.",
+  "split": { "alternativeSeparators": ["/", ","], "compositionSeparators": ["+"], "noiseTokens": ["TBD", "-"] },
+  "vendors": { "canonicalOrder": ["Synthetic Vendor"], "prefixRules": [{ "pattern": "^SX", "vendor": "Synthetic Vendor" }] },
+  "chipsetAliases": [{ "pattern": "^SYNTH-([0-9]+)$", "replace": "SX$1" }],
+  "technology": {
+    "canonical": ["Radio", "Optics"],
+    "keywords": { "Radio": ["synthetic-radio"], "Optics": ["synthetic-optics"] },
+    "chipsetRules": [{ "pattern": "^SX", "technologies": ["Radio"] }]
+  },
+  "status": { "excludeByDefault": ["lost"], "newRowStatus": "Not Start" },
+  "priority": { "map": { "high": "P1" }, "rank": { "P1": 1 } },
+  "dri": { "byTechnology": { "Radio": "Synthetic team" }, "fallback": "TBD" }
+}

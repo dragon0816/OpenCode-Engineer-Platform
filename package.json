@@ -36,6 +36,7 @@
     "test:e2e:browser": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning tests/e2e/web-browser.test.ts && node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning tests/e2e/assistant-project-browser.test.ts && node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/web-tools.test.ts",
     "test:e2e:web-tools": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/web-tools.test.ts",
     "test:e2e:capabilities": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/capabilities.test.ts",
+    "test:e2e:company-workflows": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/company-workflows.test.ts",
     "test:share-platform": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/share-platform.test.ts",
     "smoke:share-platform": "node scripts/phase0/share-platform-smoke.ts",
     "test:e2e:browser:real": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning tests/e2e/web-browser.test.ts --real",

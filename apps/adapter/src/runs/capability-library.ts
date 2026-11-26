@@ -434,9 +434,19 @@ export class CapabilityLibrary {
     }
   }
 
-  importWorkflows(definitions: readonly unknown[]) {
+  importWorkflows(definitions: readonly unknown[], previousDigests?: ReadonlyMap<string, string>) {
     this.transaction(() => {
-      for (const definition of definitions) this.importWorkflow(Buffer.from(JSON.stringify(definition)));
+      for (const definition of definitions) {
+        const bytes = Buffer.from(JSON.stringify(definition));
+        const workflow = readWorkflow(bytes);
+        const previous = previousDigests?.get(workflow.id) && this.workflow(workflow.id);
+        if (previous && this.shareWorkflowState(workflow.id) == null &&
+          createHash('sha256').update(JSON.stringify(previous.definition)).digest('hex') === previousDigests?.get(workflow.id)) {
+          this.db.prepare('UPDATE imported_workflows SET definition=? WHERE id=?').run(JSON.stringify(workflow), workflow.id);
+          this.db.prepare('DELETE FROM workflow_approvals WHERE workflow_id=?').run(workflow.id);
+          this.db.prepare("UPDATE agent_capabilities SET enabled=0 WHERE kind='workflow' AND capability_id=?").run(workflow.id);
+        } else this.importWorkflow(bytes);
+      }
     });
   }
 
