@@ -260,7 +260,15 @@ test('company Workflows preview and checkpoint weekly, release and sales effects
   } finally { await runtime.stop(); }
 });
 
-test('company weekly reports and sales use Telegram confirmation and reviewed effects', { timeout: 90_000 }, async () => {
+type TelegramFixture = {
+  api: API;
+  fake: SyntheticCompanyConnectors;
+  install: (id: string, parameters: Record<string, unknown>) => Promise<void>;
+  message: (text: string, expected: RegExp) => Promise<unknown>;
+  press: (label: RegExp, expected: RegExp) => Promise<unknown>;
+};
+
+async function withCompanyTelegram(run: (fixture: TelegramFixture) => Promise<void>) {
   const root = mkdtempSync(join(dataDirectory(), 'company-tg-'));
   const fake = new SyntheticCompanyConnectors();
   const files = syntheticCompanyFiles(root, fake);
@@ -292,7 +300,6 @@ test('company weekly reports and sales use Telegram confirmation and reviewed ef
     }, undefined, undefined, undefined, { companyConnectors: files.connectors });
     try {
       const api = await webAPI(app.pairURL());
-      const id = companyIds.weekly;
       await post(api, 'import-aep-company');
       const install = async (id: string, parameters: Record<string, unknown>) => {
         await post(api, 'settings', { id, values: { profile: 'synthetic' } });
@@ -301,7 +308,6 @@ test('company weekly reports and sales use Telegram confirmation and reviewed ef
         await post(api, 'approve', { id, preview: preview.id });
         await post(api, 'enable', { id, enabled: true });
       };
-      await install(id, { week: '2026_02' });
       const privateMessage = { chat: { type: 'private', id: 42 }, from: { id: 42 } };
       const send = async (message: object, expected: RegExp) => {
         const before = replies.length;
@@ -316,47 +322,60 @@ test('company weekly reports and sales use Telegram confirmation and reviewed ef
         return send({ callback_query: { id: 'synthetic-' + update, from: privateMessage.from, message: privateMessage,
           data: button.callback_data } }, expected);
       };
-      await message('/run ' + id, /報告週次|Report week/u);
-      await message('2026_02', /執行方式|Execution mode/u);
-      await press(/審核後執行|Apply after review/u, /\/run confirm/u);
-      assert.equal(fake.writes.length, 0);
-      await press(/確認|Confirm/u, /confirmed calibration/u);
-      assert.equal(fake.writes.length, 0);
-      await press(/核准|Approve/u, /\/run confirm/u);
-      assert.equal(fake.writes.length, 0);
-      await press(/確認|Confirm/u, /synthetic-weekly\.apply/u);
-      assert.equal(fake.writes.length, 1);
-      assert.equal(fake.writes[0].operation, 'weekly.apply');
-      const { history } = await post(api, 'inspect', { id });
-      assert.equal((await wait(api, history.find((item: { mode: string }) => item.mode === 'run').id)).outputs.applied, true);
-
-      const v2 = companyIds.weeklyV2;
-      await install(v2, { week: '2026_02', github_repo: 'sample/repository' });
-      await message('/run ' + v2, /報告週次|Report week/u);
-      await message('2026_02', /GitHub/u);
-      await message('sample/repository', /執行方式|Execution mode/u);
-      await press(/審核後執行|Apply after review/u, /\/run confirm/u);
-      await press(/確認|Confirm/u, /confirmed calibration/u);
-      await press(/核准|Approve/u, /\/run confirm/u);
-      await press(/確認|Confirm/u, /下載報告|Download the report/u);
-      const v2History = (await post(api, 'inspect', { id: v2 })).history;
-      const report = await wait(api, v2History.find((item: { mode: string }) => item.mode === 'run').id);
-      assert.equal(report.outputs.applied, true);
-      assert.deepEqual(report.log.flatMap((step: { files?: { name: string }[] }) => step.files ?? [])
-        .map(({ name }: { name: string }) => name.split('.').at(-1)).sort(), ['md', 'xlsx']);
-
-      const sales = companyIds.chipset;
-      await install(sales, {});
-      await message('/run ' + sales, /執行方式|Execution mode/u);
-      await press(/審核後執行|Apply after review/u, /\/run confirm/u);
-      await press(/確認|Confirm/u, /SX42/u);
-      assert.equal(fake.writes.length, 1);
-      await press(/拒絕|Decline/u, /\/run confirm/u);
-      await press(/確認|Confirm/u, /declined/u);
-      assert.equal(fake.writes.length, 1);
+      await run({ api, fake, install, message, press });
     } finally { await app.close(); }
   } finally {
     await runtime?.stop();
     await new Promise<void>(resolve => { provider.close(() => resolve()); });
   }
-});
+}
+
+test('company weekly report requires Telegram confirmation before updating the workbook', { timeout: 90_000 }, () =>
+  withCompanyTelegram(async ({ api, fake, install, message, press }) => {
+    const id = companyIds.weekly;
+    await install(id, { week: '2026_02' });
+    await message('/run ' + id, /報告週次|Report week/u);
+    await message('2026_02', /執行方式|Execution mode/u);
+    await press(/審核後執行|Apply after review/u, /\/run confirm/u);
+    assert.equal(fake.writes.length, 0);
+    await press(/確認|Confirm/u, /confirmed calibration/u);
+    assert.equal(fake.writes.length, 0);
+    await press(/核准|Approve/u, /\/run confirm/u);
+    assert.equal(fake.writes.length, 0);
+    await press(/確認|Confirm/u, /synthetic-weekly\.apply/u);
+    assert.equal(fake.writes.length, 1);
+    assert.equal(fake.writes[0].operation, 'weekly.apply');
+    const { history } = await post(api, 'inspect', { id });
+    assert.equal((await wait(api, history.find((item: { mode: string }) => item.mode === 'run').id)).outputs.applied, true);
+  }));
+
+test('company weekly report v2 confirms exports in Telegram and offers both downloads', { timeout: 90_000 }, () =>
+  withCompanyTelegram(async ({ api, install, message, press }) => {
+    const id = companyIds.weeklyV2;
+    await install(id, { week: '2026_02', github_repo: 'sample/repository' });
+    await message('/run ' + id, /報告週次|Report week/u);
+    await message('2026_02', /GitHub/u);
+    await message('sample/repository', /執行方式|Execution mode/u);
+    await press(/審核後執行|Apply after review/u, /\/run confirm/u);
+    await press(/確認|Confirm/u, /confirmed calibration/u);
+    await press(/核准|Approve/u, /\/run confirm/u);
+    await press(/確認|Confirm/u, /下載報告|Download the report/u);
+    const { history } = await post(api, 'inspect', { id });
+    const report = await wait(api, history.find((item: { mode: string }) => item.mode === 'run').id);
+    assert.equal(report.outputs.applied, true);
+    assert.deepEqual(report.log.flatMap((step: { files?: { name: string }[] }) => step.files ?? [])
+      .map(({ name }: { name: string }) => name.split('.').at(-1)).sort(), ['md', 'xlsx']);
+  }));
+
+test('company sales declines the reviewed write in Telegram', { timeout: 90_000 }, () =>
+  withCompanyTelegram(async ({ fake, install, message, press }) => {
+    const id = companyIds.chipset;
+    await install(id, {});
+    await message('/run ' + id, /執行方式|Execution mode/u);
+    await press(/審核後執行|Apply after review/u, /\/run confirm/u);
+    await press(/確認|Confirm/u, /SX42/u);
+    assert.equal(fake.writes.length, 0);
+    await press(/拒絕|Decline/u, /\/run confirm/u);
+    await press(/確認|Confirm/u, /declined/u);
+    assert.equal(fake.writes.length, 0);
+  }));
