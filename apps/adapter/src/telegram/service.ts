@@ -12,7 +12,7 @@ import type { DelegationService } from '../runs/delegation.ts';
 import { TelegramInbox } from './inbox.ts';
 import { TelegramAccounts } from './accounts.ts';
 import type { TelegramEnvironment } from './accounts.ts';
-import { TelegramRouter } from './router.ts';
+import { biProgressResult, TelegramRouter } from './router.ts';
 import { verifyChannelConversations } from './channel-migration.ts';
 import { openBiReviewStore, verifyBiSourceReceipts } from '../bi/source-ownership.ts';
 import { dispatchBi } from '../bi/dispatch.ts';
@@ -23,10 +23,12 @@ import { TelegramWorkflowFlow } from './workflow-flow.ts';
 import type { WorkflowService } from '../runs/workflow-service.ts';
 import { channelText } from '../channels/catalog.ts';
 import { topicKey } from './channel-migration.ts';
+import type { WebEvents } from '../http/events.ts';
+import { TurnProgress } from './progress.ts';
 
 export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: boolean, ledger: WebStore, dispatcher: Dispatcher,
   environment?: TelegramEnvironment, delegations?: DelegationService, pipeline?: ScheduledPipeline, clock = Date.now,
-  workflows?: WorkflowService, workbench?: () => string | undefined) {
+  workflows?: WorkflowService, workbench?: () => string | undefined, events?: Pick<WebEvents, 'watchHarness'>) {
   const inbox = new TelegramInbox(join(root, 'telegram.sqlite'));
   let sessions: WebStore | undefined;
   try {
@@ -53,7 +55,7 @@ export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: 
     (id) => accounts.connections.get(id)?.client, () => {
       const model = ledger.executionProfile('bi', 'bi')?.defaultModel;
       return model && runtime.aliases.includes(model) ? model : undefined;
-    }, (id) => ledger.agentModelSource(id) !== 'gateway', workflowForms, workbench);
+    }, (id) => ledger.agentModelSource(id) !== 'gateway', workflowForms, workbench, events);
   const inbound = dispatchTelegram(dispatcher, inbox, chat, router, accounts, (id) => ledger.channelLocale(id), runtime.redact, (id) => ledger.messageTrigger(id));
   const knowledge = runtime.knowledge?.reviewStore;
   const notices = delegationNotices(inbox, ledger, sessions, runtime.redact);
@@ -62,7 +64,24 @@ export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: 
     inbox.enqueueOutbound({ ...destination, locale, effectKey: 'bi-link-failed-' + id,
       text: router.biReply(locale, id, 'blocked') });
   };
-  const bi = dispatchBi(dispatcher, router.bi, knowledge, runtime.knowledge?.propose, pipeline);
+  const scheduledProgress = new Map<number, TurnProgress>();
+  const bi = dispatchBi(dispatcher, router.bi, knowledge, runtime.knowledge?.propose, pipeline, {
+    start(id, destination) {
+      if (!inbox.progress.resumeScheduled(destination.accountId, id)) return;
+      const progress = new TurnProgress(ledger.channelLocale(destination.agentId), text =>
+        inbox.progress.update(destination.accountId, id, text));
+      scheduledProgress.set(id, progress);
+      progress.step('receive');
+      return step => progress.step(step);
+    },
+    finish(id, destination, state) {
+      const locale = ledger.channelLocale(destination.agentId);
+      const result = state === 'interrupted' && stop.signal.aborted ? 'cancelled' : biProgressResult(state);
+      const progress = scheduledProgress.get(id);
+      scheduledProgress.delete(id);
+      inbox.progress.finish(destination.accountId, id, locale, result, progress?.finish(result));
+    },
+  });
   const scheduler = knowledge && new BiScheduler(inbox.db, knowledge, bi.occurrence,
     (schedule) => dispatcher.items.scheduleOccupied(schedule));
   router.bi.scheduledTarget = () => scheduler?.inbox()?.target;
@@ -123,6 +142,8 @@ export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: 
       launch(id + '-work', () => poller.process('work', signal));
       launch(id + '-command', () => poller.process('command', signal));
       launch(id + '-send', () => poller.deliver(signal));
+      launch(id + '-progress', () => poller.progress(signal));
+      launch(id + '-typing', () => poller.typing(signal));
     }
   }
 

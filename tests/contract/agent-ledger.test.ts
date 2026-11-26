@@ -245,7 +245,7 @@ test('a failed slice migration rolls back each owned DB and resumes earlier comm
   assert.deepEqual(paths.map((name) => {
     using db = open(name);
     return version(db);
-  }), [webLedgerVersion, 3, 6, 2]);
+  }), [webLedgerVersion, 3, 6, 3]);
 });
 
 test('opening a current session ledger rejects absent owners and invalid central references', (t) => {

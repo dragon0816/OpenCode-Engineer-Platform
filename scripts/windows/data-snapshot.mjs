@@ -379,7 +379,8 @@ async function reconcileUpgrade() {
     const addPublishedImports = knowledge && prior.userVersion < importedKnowledgeVersion && next.userVersion >= importedKnowledgeVersion;
     const addCardDecisions = knowledge && prior.userVersion < cardReviewVersion && next.userVersion >= cardReviewVersion;
     const addConversionReviews = knowledge && prior.userVersion < conversionReviewVersion && next.userVersion >= conversionReviewVersion;
-    const seedTelegram = telegram && [0, 1].includes(prior.userVersion) && next.userVersion === 2;
+    const seedTelegram = telegram && prior.userVersion < 2 && next.userVersion >= 2;
+    const addTelegramProgress = telegram && prior.userVersion < 3 && next.userVersion >= 3;
     const expectedEmpty = seedWeb && !channel ? webV3Empty : seedKnowledge ? knowledgeV2Empty :
       seedTelegram ? new Set(legacyTelegramTables.filter((table) => !Object.hasOwn(prior.counts, table))) : emptyTables;
     const allowed = web ? webAdditions : knowledge ? knowledgeAdditions : emptyTables;
@@ -393,6 +394,7 @@ async function reconcileUpgrade() {
           for (const table of biOwnershipTables) verifySeedRows(name, newDb, next.counts, table, legacyBiOwnership(oldDb, spool, table));
         }
         verifyEmptyAdditions(name, next.counts, expectedEmpty);
+        if (addTelegramProgress) verifyEmptyAdditions(name, next.counts, new Set(['telegram_progress']));
         if (addWorkItems) verifyEmptyAdditions(name, next.counts, webV5Empty);
         if (addDelegations) verifyEmptyAdditions(name, next.counts, webV6Empty);
         if (addExternalHelpers) verifyEmptyAdditions(name, next.counts, webV7Empty);
@@ -430,7 +432,7 @@ async function reconcileUpgrade() {
               !(addAssistantSettings && webV21Empty.has(table)) && !(addProjectFolders && webV22Empty.has(table)) &&
               !(addWebTools && webV23Empty.has(table)) &&
               !(addPublishedImports && knowledgeV4Empty.has(table)) && !(addCardDecisions && knowledgeV5Empty.has(table)) &&
-              !(addConversionReviews && knowledgeV6Empty.has(table))) {
+              !(addConversionReviews && knowledgeV6Empty.has(table)) && !(addTelegramProgress && table === 'telegram_progress')) {
             throw new SnapshotError(name, '升級比對失敗。新增的資料表含有資料或未列入允許清單。');
           }
         }
@@ -484,7 +486,7 @@ async function intentDiff(report) {
   const changes = [];
   for (const [database, metadata] of Object.entries(live.databases)) {
     await check(database, '回退時讀取待處理工作或計算雜湊失敗。', () => useDatabase(join(root, database), async (db) => {
-      for (const table of ['notification_intents', 'outbox', 'inbox', 'channel_outbound', 'channel_inbound', 'agent_work_items',
+      for (const table of ['notification_intents', 'outbox', 'inbox', 'channel_outbound', 'channel_inbound', 'telegram_progress', 'agent_work_items',
         ...webV6Empty, ...webV7Empty, 'bi_jobs', 'ingest_jobs']) {
         if (!(table in metadata.counts)) continue;
         const metadataBefore = before.databases[database];

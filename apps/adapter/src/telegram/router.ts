@@ -12,13 +12,16 @@ import { BiService, biProposalServices, intakeReason } from '../bi/service.ts';
 import type { ApprovedLinkIssue } from '../../../../packages/knowledge/src/bi/link-intake.ts';
 import { HttpError } from '../http/errors.ts';
 import type { TelegramWorkflowFlow } from './workflow-flow.ts';
+import type { WebEvents } from '../http/events.ts';
+import type { ProgressResult, TurnProgress } from './progress.ts';
 
 export function turnId(accountId: string, update: number) {
   const hex = createHash('sha256').update(accountId + '-' + update).digest('hex').slice(0, 32);
   return hex.replace(/^(........)(....)(....)(....)(............)$/, '$1-$2-$3-$4-$5');
 }
 
-type Lease = { id: string; start: () => void; signal: AbortSignal };
+type Lease = { id: string; start: () => void; signal: AbortSignal; progress?: TurnProgress;
+  result?: (result: ProgressResult) => void };
 
 export class TelegramRouter {
   private readonly inbox: TelegramInbox;
@@ -28,6 +31,7 @@ export class TelegramRouter {
   private readonly locale: (agentId: string) => ChannelLocale;
   private readonly externalSource: (agentId: string) => boolean;
   private readonly workbench?: () => string | undefined;
+  private readonly events?: Pick<WebEvents, 'watchHarness'>;
   private readonly externalConfirmations = new Map<string, { text: string; digest: string; expires: number }>();
   readonly workflows?: TelegramWorkflowFlow;
   readonly bi: BiService;
@@ -35,7 +39,7 @@ export class TelegramRouter {
   constructor(inbox: TelegramInbox, runtime: Runtime, chat: ChatService, sessions: WebStore, biApi?: TelegramApi,
     locale: (agentId: string) => ChannelLocale = () => 'zh-TW', fileApi: (accountId: string) => TelegramApi | undefined = () => biApi,
     biModel: () => string | undefined = () => undefined, externalSource: (agentId: string) => boolean = () => false,
-    workflows?: TelegramWorkflowFlow, workbench?: () => string | undefined) {
+    workflows?: TelegramWorkflowFlow, workbench?: () => string | undefined, events?: Pick<WebEvents, 'watchHarness'>) {
     this.inbox = inbox;
     this.chat = chat;
     this.sessions = sessions;
@@ -44,6 +48,7 @@ export class TelegramRouter {
     this.externalSource = externalSource;
     this.workflows = workflows;
     this.workbench = workbench;
+    this.events = events;
     this.bi = new BiService(inbox, biProposalServices(runtime.knowledge, biModel));
   }
 
@@ -101,11 +106,19 @@ export class TelegramRouter {
     }
     if (/^\/supplement(?:\s|$)/.test(text)) {
       const supplement = text.match(/^\/supplement\s+(\d+)\s+([\s\S]+)$/);
-      if (!supplement) return messages.supplementUsage;
+      if (!supplement) {
+        lease?.result?.('failed');
+        return messages.supplementUsage;
+      }
       const id = Number(supplement[1]);
-      try { await this.bi.supplement(id, supplement[2], signal, origin, lease?.id); }
-      catch { return messages.sourceUnavailable; }
+      try { await this.bi.supplement(id, supplement[2], signal, origin, lease?.id, step => lease?.progress?.step(step)); }
+      catch {
+        signal.throwIfAborted();
+        lease?.result?.('failed');
+        return messages.sourceUnavailable;
+      }
       const state = this.bi.status(origin, id);
+      lease?.result?.(biProgressResult(state));
       return this.biReply(locale, id, state);
     }
     if (/^\/(?:publish|approve|reject|rollback|reactivate)(?:\s|$)/i.test(text)) return messages.ownerAction;
@@ -118,8 +131,9 @@ export class TelegramRouter {
         return client.file(file.file_id, limit, stop);
       },
     };
-    const state = await this.bi.intake(row.id, origin, text, attachment, signal, lease?.id);
+    const state = await this.bi.intake(row.id, origin, text, attachment, signal, lease?.id, step => lease?.progress?.step(step));
     if (state === 'ready' || signal.aborted) return;
+    lease?.result?.(biProgressResult(state));
     return this.biReply(locale, row.id, state);
   }
 
@@ -165,6 +179,12 @@ export class TelegramRouter {
         ({ text, digest } = pending);
       }
     }
+    const started = Date.now();
+    const progress = lease?.progress;
+    const unsubscribe = !external && progress && this.events?.watchHarness(session.upstreamID, event => {
+      if (!signal.aborted && event.at >= started && (event.kind.startsWith('tool-') || event.kind === 'responding' ||
+          event.kind === 'recovering') && this.chat.channelProgressDetails(session, owner)) progress.harness(event);
+    });
     try {
       await this.chat.submit(session, { id, text, attachments: [], workbook: false, ...(digest && { externalConfirmation: digest }) },
         undefined, owner, lease);
@@ -175,7 +195,7 @@ export class TelegramRouter {
         return messages.externalConfirm;
       }
       return messages.externalIssue(error.detail.code, String(error.detail.params?.name ?? ''), error.detail.text);
-    }
+    } finally { if (unsubscribe) unsubscribe(); }
     return this.turnReply(session, id, owner, signal);
   }
 
@@ -205,6 +225,12 @@ export class TelegramRouter {
     }
     return result.join('\n').slice(0, 4000) || messages.completed;
   }
+}
+
+export function biProgressResult(state: string | undefined): ProgressResult {
+  if (state === 'awaiting_review') return 'review';
+  if (state === 'scheduled' || state === 'pending_plugin') return 'saved';
+  return 'failed';
 }
 
 const linkHelp: Record<ApprovedLinkIssue, string> = {

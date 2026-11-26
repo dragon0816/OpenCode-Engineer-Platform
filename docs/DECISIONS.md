@@ -723,3 +723,8 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 - An exact URL from the verified owner’s private BI bot message authorizes that origin for that intake. Immediate, scheduled and resumed work match the saved text and original binding. Model-authored delegation and other inputs use the same approved HTTPS origins already shared by the workbench and BI builder. The existing list and database values are retained.
 - Links use the builder’s conversion path, which retains the source HTML and approved image assets. With a configured target, intake uses that target’s extraction settings. An untargeted link creates a local note with verbatim evidence and a pending review. The owner still approves publication.
 - Link failure reasons distinguish an unapproved or nonpublic address, an oversized response, an unsupported media type, an unreachable site and a timeout. The workbench and Telegram provide recovery instructions. The Telegram workbench URL opens the local endpoint without a pairing ticket.
+
+## 2026-11-27 Telegram typing and progress
+
+- The poller sends a typing action after private owner admission and refreshes it every four seconds while work is pending. A single localized progress message uses the same OpenCode event stream as the workbench and shows BI conversion stages or assistant tool status and elapsed time. Only fixed labels are sent. Confidential assistant sessions show generic activity.
+- Telegram schema 3 adds the progress message ID, latest projection and delivery state keyed by the original intake. A restart can edit a known message ID. An initial send with uncertain delivery follows the outbox’s no-duplicate rule. Edits coalesce, observe per-chat pacing and respect the provider’s retry delay. Normal replies keep their own durable outbox.

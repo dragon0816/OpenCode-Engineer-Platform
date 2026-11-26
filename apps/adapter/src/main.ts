@@ -236,7 +236,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       },
       available: () => Boolean(pluginRuntime?.scheduledAvailable()),
       run: (input, target, review, provenance, signal, options) => pluginRuntime.runScheduled(input, target, review, provenance, signal, options),
-    }, pluginOptions?.biScheduleClock, workflows, () => auth?.workbenchURL()); }
+    }, pluginOptions?.biScheduleClock, workflows, () => auth?.workbenchURL(), events); }
     catch (error) { void events.close(); store.close(); throw error; }
   })();
   const workflowAuthoring = new WorkflowAuthoring(store.capabilityLibrary(), pluginOptions?.dataRoot ?? root, runtime);

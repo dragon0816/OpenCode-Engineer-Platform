@@ -21,6 +21,8 @@ import { BiScheduler } from '../../packages/knowledge/src/jobs/scheduler.ts';
 import type { Candidate } from '../../packages/knowledge/src/ingest.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
 import { memoryHelper } from '../fixtures/external-helpers/memory-cli.ts';
+import { TurnProgress } from '../../apps/adapter/src/telegram/progress.ts';
+import { legacyBinding } from '../../apps/adapter/src/telegram/channel-migration.ts';
 
 function folder() {
   mkdirSync('.phase0/tmp', { recursive: true });
@@ -58,6 +60,9 @@ test('paired channel settings verify a third bot, route specialist sessions and 
   let stalePollPending = false;
   const receives = new Map<number, number[]>();
   const sends: { bot: number; text: string; topic: number }[] = [];
+  const progress = new Map<number, { id: number; bot: number; text: string; topic: number }>();
+  const edits: { id: number; text: string }[] = [];
+  let nextMessage = 1;
   const provider = createServer(async (req, res) => {
     // The fixture aborts an in-flight poll during rebinding. Keep each simulated
     // provider call on its own connection so that transition cannot affect a later request.
@@ -92,9 +97,20 @@ test('paired channel settings verify a third bot, route specialist sessions and 
       }
       reply([{ update_id, message: { chat: { type: 'private', id: 42 }, from: { id: 42 }, message_thread_id: 7,
         text: id === 72 ? '/status' : id === 73 && thirdText ? thirdText : 'Synthetic input ' + id + ' event ' + update_id } }]);
+    } else if (method === 'sendChatAction') {
+      assert.equal(input.action, 'typing');
+      reply(true);
+    } else if (method === 'editMessageText') {
+      assert.equal(progress.get(input.message_id)?.bot, id);
+      edits.push({ id: input.message_id, text: input.text });
+      reply({ message_id: input.message_id });
     } else {
-      sends.push({ bot: id, text: input.text, topic: input.message_thread_id });
-      reply({ message_id: sends.length });
+      assert.equal(method, 'sendMessage');
+      const message_id = nextMessage++;
+      const sent = { bot: id, text: input.text, topic: input.message_thread_id };
+      if (/^(Think|思考|收件) [✓✗…]/.test(sent.text)) progress.set(message_id, { ...sent, id: message_id });
+      else sends.push(sent);
+      reply({ message_id });
     }
   });
   await new Promise<void>((done) => provider.listen(0, '127.0.0.1', done));
@@ -106,10 +122,23 @@ test('paired channel settings verify a third bot, route specialist sessions and 
   const profiles = new Map<string, SessionInput & { id: string }>();
   const messages = new Map<string, (UserMessage | AssistantMessage)[]>();
   const prompts: { sessionID: string; text: string }[] = [];
+  let events: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const emit = (type: string, data: object = {}, created = Date.now()) =>
+    events?.enqueue(new TextEncoder().encode('data: ' + JSON.stringify({ type, created, data }) + '\n\n'));
   const runtime = {
     root, alias, aliases: [alias, 'synthetic-specialist'], modelSeat: new ModelSeat(),
     gatewayCursor: () => 0, gatewaySince: () => [{ status: 200, output: 'text' }], setTurnBoundary: () => {},
-    redact: (value: string) => value, endpoint: { request: async () => new Response(null, { status: 503 }) },
+    redact: (value: string) => value, endpoint: { request: async (_url: string, signal: AbortSignal) => new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          events = controller;
+          emit('server.connected');
+          signal.addEventListener('abort', () => {
+            if (events === controller) { events = undefined; controller.close(); }
+          }, { once: true });
+        },
+        cancel() { events = undefined; },
+      })) },
     client: {
       session: {
         create: async (input: SessionInput) => {
@@ -148,6 +177,14 @@ test('paired channel settings verify a third bot, route specialist sessions and 
         return await check(signal) ? true : undefined;
       }, timeout);
     } catch (cause) {
+      using spool = new DatabaseSync(join(root, 'telegram.sqlite'), { readOnly: true });
+      using work = new DatabaseSync(join(root, 'web.sqlite'), { readOnly: true });
+      const snapshot = {
+        inbound: spool.prepare('SELECT account_id,event_key,binding_revision,status FROM channel_inbound').all(),
+        outbound: spool.prepare('SELECT account_id,effect_key,state,reason_code FROM channel_outbound').all(),
+        work: work.prepare('SELECT source_key,state,reason_code FROM agent_work_items').all(),
+      };
+      console.error('Synthetic Telegram fixture state', JSON.stringify(snapshot));
       throw new Error(`Waiting for ${stage} after ${Math.round(performance.now() - started)} ms (${attempts} checks)`, { cause });
     }
   };
@@ -200,11 +237,25 @@ test('paired channel settings verify a third bot, route specialist sessions and 
     const rebind = { action: 'rebind', accountId: account.accountId, agentId: 'main', credentialRef: availableRef,
       bindingRevision: account.bindingRevision, confirmed: true };
     await expect(await post(rebind), 409, 'channel-binding-busy');
+    await ready('the progress post while the specialist is working', () => [...progress.values()].some(item => item.bot === 73));
+    const { id: progressId } = [...progress.values()].find(item => item.bot === 73)!;
+    const { sessionID } = prompts.find(({ text }) => text.startsWith('Synthetic input 73 event 1'))!;
+    const firstTool = { sessionID, assistantMessageID: 'synthetic-assistant', id: 'one', name: 'oep_web_search' };
+    const secondTool = { ...firstTool, id: 'two', name: 'oep_web_read' };
+    const toolStart = Date.now();
+    emit('session.tool.input.started', firstTool, toolStart);
+    emit('session.tool.success', { ...firstTool, input: 'https://private.invalid/never-show' }, toolStart + 2400);
+    emit('session.tool.input.started', secondTool, toolStart + 2400);
+    emit('session.tool.failed', { ...secondTool, error: 'C:\\private\\never-show' }, toolStart + 2400);
+    await ready('the coalesced tool activity', () => edits.some(({ id, text }) => id === progressId &&
+      text.includes('Web search ✓ 2.4 s') && text.includes('Read web page ✗ 0.0 s') && !text.includes('never-show')));
     firstPrompt.resolve();
     using spoolState = new DatabaseSync(join(root, 'telegram.sqlite'), { readOnly: true });
     const sent = (effect: string, accountId?: string) => spoolState.prepare(`SELECT count(*) AS count FROM channel_outbound
       WHERE effect_key=? AND state='sent' AND (? IS NULL OR account_id=?)`).get(effect, accountId ?? null, accountId ?? null)?.count;
     await ready('all three initial replies to commit', () => sent('update-1') === 3);
+    await ready('the same progress post to finish', () => edits.some(({ id, text }) => id === progressId && text.endsWith('Completed')));
+    assert.equal([...progress.values()].filter(item => item.bot === 73).length, 1);
     assert.deepEqual(sends.find(({ bot }) => bot === 73), { bot: 73, text: 'English synthetic answer', topic: 7 });
     assert.deepEqual(sends.find(({ bot }) => bot === 71), { bot: 71, text: '合成回答', topic: 7 });
     assert.match(sends.find(({ bot }) => bot === 72)?.text ?? '', /BI 工作/);
@@ -280,7 +331,8 @@ test('paired channel settings verify a third bot, route specialist sessions and 
       settings.external.ensureTarget('codex_cli');
       settings.external.saveSettings({ ...settings.external.settings('codex_cli'), enabled: true });
       thirdEvent = 4;
-      await ready('the first external reply', () => sends.some(({ bot, text }) => bot === 73 && text === 'Synthetic external reply'));
+      await ready('the first external reply to commit', () => sent('update-4', account.accountId) === 1);
+      assert.equal(sends.filter(({ bot }) => bot === 73).at(-1)?.text, 'Synthetic external reply');
       assert.deepEqual(helper.launched, ['Synthetic input 73 event 4']);
       settings.external.saveSettings({ ...settings.external.settings('codex_cli'), confirmEachRun: true });
       thirdEvent = 5;
@@ -665,6 +717,82 @@ test('long polling stays single-flight, leaves delivery independent, and aborts 
     server.close();
     inbox.db.close();
   }
+});
+
+test('typing refreshes every four seconds and one progress message survives a restart', async () => {
+  const root = folder();
+  const path = join(root, 'telegram.sqlite');
+  const binding = legacyBinding('bi');
+  const destination = { ...binding, conversationKey: 'topic:7' };
+  const calls: { method: string; body: Record<string, unknown>; at: number }[] = [];
+  let now = 1000;
+  let inbox = new TelegramInbox(path);
+  class FakeApi extends TelegramApi {
+    override async call<T>(method: string, body: Record<string, unknown>, signal: AbortSignal): Promise<T> {
+      signal.throwIfAborted();
+      calls.push({ method, body, at: now });
+      return (method === 'getUpdates' ? [{ update_id: 12, message: {
+        chat: { id: 42, type: 'private' }, from: { id: 42 }, message_thread_id: 7, text: 'Synthetic article',
+      } }] : { message_id: 81 }) as T;
+    }
+  }
+  const api = new FakeApi('fixture');
+  const pollerFor = () => new TelegramPoller('bi', '42', api, inbox, undefined, () => 'zh-TW', {
+    binding, legacy: true, admit: (batch, checkpoint) => inbox.admitBatch(binding, batch.events, batch.nextCheckpoint, now, checkpoint),
+  });
+  let poller = pollerFor();
+  const stop = new AbortController();
+  const clock = () => now;
+  const progress = new TurnProgress('zh-TW', text => inbox.progress.update(binding.accountId, 12, text));
+  try {
+    await poller.poll(stop.signal, clock);
+    assert.deepEqual(calls.filter(call => call.method === 'sendChatAction').map(({ body, at }) => [body, at]),
+      [[{ chat_id: '42', action: 'typing', message_thread_id: 7 }, 1000]]);
+    const row = inbox.nextBound('bi', binding, 'work', now)!;
+    inbox.handOff(row, 'work-12', now);
+    inbox.progress.begin(destination, 12, '收件 …');
+    progress.step('receive', now);
+    await poller.progress(stop.signal, clock);
+    assert.equal(inbox.db.prepare('SELECT message_id FROM telegram_progress').get()?.message_id, 81);
+    now = 1500;
+    progress.step('read', now);
+    progress.step('convert', now);
+    await poller.progress(stop.signal, clock);
+    assert.equal(calls.filter(call => call.method === 'editMessageText').length, 0);
+    now = 3000;
+    await poller.progress(stop.signal, clock);
+    assert.deepEqual(calls.filter(call => call.method === 'editMessageText').map(call => call.body),
+      [{ chat_id: '42', message_id: 81, text: '收件 ✓ 0.5 秒\n讀取來源 ✓ 0.0 秒\n轉檔 …' }]);
+    now = 4999;
+    await poller.typing(stop.signal, clock);
+    assert.equal(calls.filter(call => call.method === 'sendChatAction').length, 1);
+    now = 5000;
+    await poller.typing(stop.signal, clock);
+    assert.equal(calls.filter(call => call.method === 'sendChatAction').length, 2);
+    progress.step('extract', now);
+    inbox.db.close();
+    inbox = new TelegramInbox(path);
+    poller = pollerFor();
+    await poller.progress(stop.signal, clock);
+    assert.equal(calls.filter(call => call.method === 'sendMessage').length, 1);
+    assert.equal(calls.at(-1)?.body.message_id, 81);
+    assert.match(String(calls.at(-1)?.body.text), /擷取 …/);
+    now = 6000;
+    progress.step('review', now);
+    inbox.complete(row, '合成回覆', false, 'zh-TW', 'work-12', 'review', progress.finish('review', now));
+    await poller.deliver(stop.signal, clock);
+    assert.equal(calls.at(-1)?.body.text, '合成回覆');
+    now = 9000;
+    await poller.typing(stop.signal, clock);
+    await poller.progress(stop.signal, clock);
+    assert.equal(calls.filter(call => call.method === 'sendChatAction').length, 2);
+    assert.equal(calls.at(-1)?.body.message_id, 81);
+    assert.match(String(calls.at(-1)?.body.text), /送審 ✓ 0.0 秒\n已送審$/);
+    stop.abort();
+    now = 13000;
+    await poller.typing(stop.signal, clock);
+    assert.equal(calls.filter(call => call.method === 'sendChatAction').length, 2);
+  } finally { inbox.db.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
 test('targeted intake stages verified change sets and blocks fabricated quotes or unavailable models', async () => {

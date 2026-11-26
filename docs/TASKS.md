@@ -79,7 +79,8 @@ Wave B：依擁有者決定（共識文件第 3 節 D1–D5）
 - [x] BI 卡片與基準測試：候選卡片與原文分頁、擷取欄位檢查、批次選擇與套用、側欄題組清單、逐題人工評分及 Dashboard 趨勢。加入合成資料瀏覽器測試，檢查步驟、頁面及右側設定分頁切換。 [決策](DECISIONS.md#2026-11-26-bi-卡片檢視與基準測試評分)
 - [x] Telegram BI 收件在外掛未安裝或停用時保留原始資料並回覆收件結果。安裝後可在 BI 頁面繼續處理，排程暫停顯示在 Telegram 和「排程與工作」。已加入合成收件、續行與來源歸屬端對端測試。
 - [x] 擁有者貼到 BI bot 的公開 HTTPS 網址依原始訊息授權，經 BI 轉檔保留 HTML 與圖片。Telegram 和工作台顯示連結失敗原因與補件方式。 [收件決策](DECISIONS.md#2026-11-27-telegram-bi-owner-selected-article-intake)
-- [ ] 持續觀察 `test:telegram`「paired channel settings … third bot」在 1.0.8 發生的 Probe deadline expired。本次改為等待已提交的送達收據，分開合成伺服器的連線，並讓每個探測失敗顯示等待階段、時間與次數。歷史逾時尚未重現。
+- [x] Telegram 助理顯示輸入指示及單則雙語進度，更新原訊息並在重啟後沿用已確認的訊息 ID。 [進度決策](DECISIONS.md#2026-11-27-telegram-typing-and-progress)
+- [ ] 持續觀察 `test:telegram`「paired channel settings … third bot」的 Probe deadline expired。2026-11-27 合成環境在改綁及外部來源回覆的等待階段重現逾時，後續完整重跑通過 9 項。失敗時保留收寄件與派送狀態供對帳，探測時限維持原值。
 - [x] 右側補充資料區預覽 PDF 與 HTML，提供外部網址閱讀版及確認後開啟預設瀏覽器。 [雙語截圖](validation/document-previews)
 - [x] BI 轉檔及引文分頁可切換原始網頁與轉檔文字，並在原始網頁標記可定位的引文。 [決策](DECISIONS.md#2026-11-26-bi-原始網頁預覽)
 - [x] BI 擷取入庫支援逐張及批次捨棄原因、收合的已捨棄清單、還原與執行摘要統計。 [決策](DECISIONS.md#2026-11-26-bi-候選卡片捨棄原因與還原)
