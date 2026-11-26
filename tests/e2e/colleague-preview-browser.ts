@@ -38,6 +38,7 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
   const click = (selector: string) => page.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
   const shown = (selector: string) =>
     `Boolean(document.querySelector(${JSON.stringify(selector)})?.getClientRects().length)`;
+  const helperProviders = '#provider-list [data-helper-row]:not([hidden])';
   const value = (selector: string, input: string) => page.evaluate(`{
     const element = document.querySelector(${JSON.stringify(selector)});
     element.value = ${JSON.stringify(input)};
@@ -105,8 +106,9 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     assert.equal(await hiddenCardReviews(), 0);
     await click('#open-settings');
     await page.ready(shown('[data-section=about]'));
-    // External helpers now live as provider rows under Settings → LLM / Agent Providers.
-    assert.equal(await page.evaluate(`document.querySelector('#provider-list [data-helper-row]:not([hidden])') === null`), true);
+    await click('[data-section=model]');
+    await page.ready(shown('#provider-list'));
+    assert.equal(await page.evaluate(`document.querySelector(${JSON.stringify(helperProviders)}) === null`), true);
     assert.equal(await page.evaluate(shown('[data-section=channels]')), true);
     await click('[data-section=about]');
     assert.equal(await page.evaluate("document.querySelector('#preview-features input[value=sharePlatform]') === null"), true);
@@ -115,9 +117,11 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     assert.deepEqual(await checkedFeatures(), ['workflows']);
     for (const name of ['externalAgents', 'selfGrowth']) await click(`#preview-features input[value=${name}]`);
     await click('#preview-features button');
-    await page.ready(`document.querySelector('#provider-list [data-helper-row]:not([hidden])') !== null`);
+    await page.ready("document.querySelector('#preview-status').textContent === 'Saved'");
     assert.equal(await page.evaluate("document.querySelector('#preview-share-platform') === null"), true);
     assert.equal(await page.evaluate(shown('#preview-self-growth')), true);
+    await click('[data-section=model]');
+    await page.ready(shown(helperProviders));
     await click('#open-capabilities');
     await page.ready(shown('#capability-workflows'));
     await page.ready(shown('#capability-share'));
