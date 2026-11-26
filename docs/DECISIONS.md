@@ -744,3 +744,9 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 - 等候已送達的回合時，若 Windows 連線確認只因逾時而未送出狀態查詢，OEP 會在原有回合時限內再次確認。每次仍驗證連線屬於受監督的 OpenCode 程序，且不重送使用者訊息。
 - 助理同時獲准搜尋與讀取時，OEP 使用既有的公開網頁讀取工具平行讀取前兩筆搜尋結果。整批最多等候五秒，每筆最多附上 4,000 字元的摘錄，失敗時保留搜尋摘要。模型可另外讀取來源查證，再以來源網址回答。網頁讀取仍沿用逐跳公開位址驗證、DNS 固定、分級、大小限制和查詢紀錄。Edge 只載入搜尋結果頁。
 - 「設定 → 模型 → 搜尋」顯示已選且可用的 Gateway 工具、本機 Edge 與搜尋引擎，或目前無可用方式。「測試搜尋」使用內建公開字詞，透過實際搜尋路徑回報結果筆數或失敗類別，查詢另以測試搜尋名義記錄。
+
+## 2026-11-27 · Provider settings and main navigation
+
+- Capabilities uses the same collapsible navigation group and keyboard order as Chat and Settings.
+- Settings groups the company Gateway and preview-enabled external helpers under LLM / Agent Providers. Search preferences, the test action, and lookup audit stay together in the Gateway detail. Relay credentials, helper authentication, isolation, run limits, and delegation budgets use their existing settings and access rules.
+- Gateway model switches edit the existing approved list. The star sets the default model, and reorder updates the stored order of approved aliases. Bulk disable clears the draft. Saving still requires one approved model and a default. The Gateway remains required by OEP, and each external helper uses its own CLI model selection. No database migration is required.

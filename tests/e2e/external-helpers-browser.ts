@@ -30,7 +30,9 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
   const dialog = 'dialog.external-dialog[open]';
   const accept = dialog + ' button[type=submit]';
   const closePanel = 'document.querySelector("#chat-files").hidden';
-  const settings = '#external-helper-settings fieldset:first-child';
+  const settings = '#provider-codex_cli-detail';
+  const toggle = '#provider-codex_cli-enabled';
+  const chooseProvider = (provider: string) => activate('#provider-' + provider);
   const json = async (response: Response, status = 200) => {
     assert.equal(response.status, status);
     return response.json();
@@ -58,31 +60,41 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
         : { enable: 'Confirm enable', mark: 'Mark public', confirm: 'Confirm delegation', warning: 'sent to Codex',
           strict: 'Strict mode: allow only data marked public' };
       await page.evaluate('document.querySelector("#open-settings").click()');
-      await selectSetting('external-helpers');
-      await page.ready('!!document.querySelector(' + JSON.stringify(settings + ' input') + ')');
+      await selectSetting('model');
+      await chooseProvider('codex_cli');
+      await page.ready('document.querySelector(' + JSON.stringify(settings + ' input') + ')?.checkVisibility()');
       await page.ready('!!document.querySelector("#external-helper-strict")');
       assert.equal(await page.evaluate('document.querySelector("#external-helper-strict").closest("label").textContent'), labels.strict);
       const verified = locale === 'zh-TW' ? '已驗證 Windows 隔離' : 'Windows isolation verified';
       const unavailable = locale === 'zh-TW' ? '尚未驗證 Windows 隔離' : 'Windows isolation is unverified';
-      const helperStatus = await page.evaluate<string[]>('Array.from(document.querySelectorAll("#external-helper-settings fieldset"), group => group.textContent)');
-      assert.ok(helperStatus[0].includes(verified) && helperStatus[0].includes('1.2.3'));
-      assert.ok(helperStatus[1].includes(unavailable));
+      assert.ok(await page.evaluate(`document.querySelector('#provider-codex_cli-detail').innerText.includes(${JSON.stringify(verified)}) &&
+        document.querySelector('#provider-codex_cli').innerText.includes('1.2.3')`));
+      await chooseProvider('claude_code');
+      assert.ok(await page.evaluate(`document.querySelector('#provider-claude_code-detail').innerText.includes(${JSON.stringify(unavailable)}) &&
+        document.querySelector('#provider-claude_code .provider-warning').checkVisibility()`));
+      await chooseProvider('codex_cli');
+      assert.equal(await page.evaluate(`(() => {
+        const list = document.querySelector('#provider-list').getBoundingClientRect();
+        const details = document.querySelector('#external-helper-pane').getBoundingClientRect();
+        return ${width === 390 ? 'list.bottom <= details.top' : 'list.right <= details.left'};
+      })()`), true);
+      await assertWorkbenchFits(page, 'provider settings ' + locale + ' ' + width);
       const enabled = (await json(await api.get('/api/settings/external-helpers')))[0];
       if (enabled.enabled) {
         const { provider, confirmEachRun, termsConfirmed, revision } = enabled;
         await json(await api.post('/api/settings/external-helpers', { provider, enabled: false, confirmEachRun, termsConfirmed, revision }));
         await selectSetting('projects');
-        await selectSetting('external-helpers');
-        await page.ready('document.querySelector(' + JSON.stringify(settings + ' input') + ')?.checked === false');
+        await selectSetting('model');
+        await page.ready('document.querySelector(' + JSON.stringify(toggle) + ')?.checked === false');
       }
-      await focus(settings + ' input');
+      await focus(toggle);
       await key(' ', 'Space', 32);
       await page.ready('!!document.querySelector(' + JSON.stringify(dialog) + ')');
       const warning = await page.evaluate<string>('document.querySelector(' + JSON.stringify(dialog) + ').textContent');
       assert.ok(warning.includes(labels.warning) && warning.includes(labels.enable));
       await escape();
       await page.ready('!document.querySelector("dialog.external-dialog")');
-      await page.ready('document.activeElement === document.querySelector(' + JSON.stringify(settings + ' input') + ')');
+      await page.ready('document.activeElement === document.querySelector(' + JSON.stringify(toggle) + ')');
       assert.equal(await page.evaluate('document.activeElement.checked'), false);
       assert.equal((await json(await api.get('/api/settings/external-helpers')))[0].enabled, false);
       await key(' ', 'Space', 32);
@@ -253,7 +265,8 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
   const manage = (provider: string) => '#external-helper-settings [data-external-login="' + provider + '"]';
   const contains = (text: string) => `document.querySelector('${dialog}')?.textContent.includes(${JSON.stringify(text)})`;
   await page.evaluate('document.querySelector("#open-settings").click()');
-  await selectSetting('external-helpers');
+  await selectSetting('model');
+  await chooseProvider('claude_code');
   await activate(manage('claude_code'));
   assert.match(await page.evaluate<string>(`document.querySelector('${dialog}').textContent`), /Setup-OEPExternalHelper\.ps1/);
   assert.equal(await page.evaluate(`document.querySelector('${accept}').disabled`), true);
@@ -266,7 +279,8 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
     termsConfirmed: true, revision: claude.revision }));
   for (const provider of ['codex_cli', 'claude_code', 'cursor_agent']) await json(await api.post(helpers + '/recheck', { provider }));
   await selectSetting('projects');
-  await selectSetting('external-helpers');
+  await selectSetting('model');
+  await chooseProvider('codex_cli');
   await selectLocale(page, 'zh-TW');
   await page.evaluate(`Object.defineProperty(navigator.clipboard, 'writeText', {
     value: async (value) => { window.oepSyntheticClipboard = value; }, configurable: true
@@ -302,6 +316,21 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
     document.querySelector(${JSON.stringify(manage('codex_cli'))}) !== window.oepPriorLoginControl`);
 
   await selectLocale(page, 'en');
+  await chooseProvider('claude_code');
+  const timeout = '#provider-claude_code-detail input[type=number]:first-of-type';
+  const limits = '#provider-claude_code-detail input[type=number]';
+  const readLimits = () => page.evaluate<number[]>(`Array.from(document.querySelectorAll('${limits}'), field => field.valueAsNumber)`);
+  const initialLimits = await readLimits();
+  assert.equal(initialLimits.length, 2);
+  await page.evaluate(`Array.from(document.querySelectorAll('${limits}')).forEach((field, index) => {
+    field.value = ${JSON.stringify(initialLimits)}[index] + 1;
+  })`);
+  await activate('#provider-claude_code-limits');
+  await page.ready("document.querySelector('#external-helper-settings-status').textContent === 'External helper settings saved.'");
+  const savedClaude = (await json(await api.get(helpers)))[1];
+  assert.deepEqual([savedClaude.timeoutSeconds, savedClaude.maxTurns], initialLimits.map((value) => value + 1));
+  await page.ready(`document.activeElement.id === 'provider-claude_code-limits' && document.querySelector('${timeout}').checkVisibility()`);
+  assert.deepEqual(await readLimits(), initialLimits.map((value) => value + 1));
   await activate(manage('claude_code'));
   await page.ready(contains('Sign in with a Claude subscription'));
   await activate(accept);
@@ -319,6 +348,7 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
   await closeRefreshedLogin('claude_code');
 
   const cursorGroup = '#external-helper-settings fieldset:has([data-external-login="cursor_agent"])';
+  await chooseProvider('cursor_agent');
   for (const [locale, install, signIn, matching, keyLabel] of [
     ['en', 'Cursor CLI installation guide', 'Sign in with a Cursor subscription', 'Check that the browser shows this matching code', 'Cursor API key'],
     ['zh-TW', 'Cursor CLI 安裝指南', '使用 Cursor 訂閱登入', '請確認瀏覽器顯示相同的比對碼', 'Cursor API 金鑰'],
@@ -326,7 +356,7 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
     await selectLocale(page, locale);
     await page.ready(`document.querySelector('${cursorGroup} a')?.textContent === ${JSON.stringify(install)}`);
     assert.equal(await page.evaluate(`document.querySelector('${cursorGroup} a').href`), 'https://cursor.com/docs/cli/installation');
-    assert.equal(await page.evaluate(`document.querySelector('${cursorGroup} input[type=checkbox]').checked`), false);
+    assert.equal(await page.evaluate("document.querySelector('#provider-cursor_agent-enabled').checked"), false);
     await activate(manage('cursor_agent'));
     await page.ready(contains(signIn));
     assert.equal(await page.evaluate(`document.querySelector('${advanced}').open`), false);

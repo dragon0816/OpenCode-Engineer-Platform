@@ -541,4 +541,10 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [x] Gateway 未設定可用搜尋工具時，以獨立 Edge 設定檔提供本機搜尋。使用合成結果頁驗證引文、服務優先順序與機密會話阻擋，並提供雙語設定截圖。 [繁體中文](validation/assistant-web-tools/zh-TW-local-search.png) · [English](validation/assistant-web-tools/en-local-search.png)
 - [x] 修正 1.0.11 對話查詢的接續搜尋與來源摘錄，並加入搜尋方式及測試結果。以合成模型、結果頁和來源頁驗證雙語對話、Telegram、服務失敗及機密會話阻擋。 [決策紀錄](DECISIONS.md#2026-11-26-助理搜尋後的來源查證)
 - [ ] 下一版安裝後，由擁有者從正式環境測試搜尋，並確認一般對話可附上可點選的來源網址。
-- [ ] 擁有者請 Gateway 管理員在 LiteLLM 設定一個搜尋工具並授權 OEP 的金鑰使用，再從「設定 → 模型 → Gateway」選為優先使用的搜尋工具。
+- [ ] 擁有者請 Gateway 管理員在 LiteLLM 設定一個搜尋工具並授權 OEP 的金鑰使用，再從「設定 → LLM/Agent Provider → Gateway」選為優先使用的搜尋工具。
+
+## 主功能與供應商設定
+
+- [x] 收合主功能時隱藏能力入口，瀏覽器驗證按鍵導覽與重新載入。
+- [x] 整合 Gateway 與外部幫手設定，加入模型篩選、預設星號、順序與啟用開關，沿用既有資料格式。
+- [x] 保留搜尋測試與稽核、模型備註、外部幫手登入及執行限制和交辦額度。

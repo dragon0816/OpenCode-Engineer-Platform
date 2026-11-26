@@ -79,13 +79,13 @@ const settingsPages = [
   ['assistant', '助理', ['#open-main-agent']],
   ['channels', '助理與通道', ['#channel-accounts', '[data-channel-action=add]', '#channel-accounts button', '#delegation-budget-presets', '#delegation-budget-advanced']],
   ['appearance', '外觀', ['#theme', '#density', '#save-appearance', '#appearance-status']],
-  ['model', '模型', ['#default-alias', '#save-model', '#recheck-model', '#model-settings-status', '#model-credentials', '#model-health li']],
+  ['model', 'LLM/Agent Provider', ['#default-alias', '#save-model', '#recheck-model', '#model-settings-status', '#model-credentials', '#model-health li',
+    '#provider-list', '#recheck-providers', '#external-helper-settings fieldset input', '#external-helper-settings-status']],
   ['limits', '回合限制', ['#limit-recentMessages', '#limit-historyBytes', '#limit-toolCalls', '#limit-timeoutSeconds', '#limit-fields small', '#save-limits', '#limits-status']],
   ['projects', '專案與資料夾', ['#folder-project option', '#project-working-root', '#project-folder-list', '#project-folder', '#project-folder-form button[type=submit]', '#project-folder-status']],
   ['integrations', '整合', ['#knowledge-toolbox', '#atlas-url', '#knowledge-settings button[type=submit]', '#open-atlas', '#knowledge-settings-status', '#knowledge-configured', '#telegram-main-status', '#telegram-bi-status', '#telegram-configured', '.settings-advanced li']],
   ['input', '輸入', ['#enable-microphone', '#microphone-settings-status']],
   ['mcp', '外部工具', ['#mcp-knowledge-status', '#mcp-knowledge-tools', '#mcp-open-knowledge-settings', '#settings-open-mcp']],
-  ['external-helpers', '外部幫手', ['#external-helper-settings fieldset input', '#external-helper-settings-status']],
   ['runtime', '執行環境', ['#runtime-status', '#runtime-details dd:nth-of-type(2)', '#runtime-agent', '#runtime-fingerprints dd:nth-of-type(4)']],
   ['about', '關於', ['#about-details dd:nth-of-type(4)', '#about-details dd:nth-of-type(5) a', '#about-details dd:nth-of-type(6) a', '#about-status']],
 ] as const;
@@ -100,13 +100,16 @@ const settingsRows: Record<string, Record<string, string[]>> = {
     'appearance-save': ['#save-appearance', '#appearance-status'],
   },
   model: {
-    'model-controls': ['#default-alias option', '#save-model', '#recheck-model', '#model-settings-status'],
+    'model-controls': ['#default-alias option', '#save-model', '#recheck-model', '#model-settings-status', '#model-filter', '#disable-models',
+      '#model-count', '.model-favorite', '.model-up', '.model-down', '#model-health [role=switch]'],
     'model-status': ['#model-credentials', '#model-health li'],
     'model-gateway': ['#model-gateway-title', '#open-gateway-settings'],
+    'model-providers': ['#provider-gateway', '#provider-codex_cli', '#provider-claude_code', '#provider-cursor_agent', '#recheck-providers',
+      '#providers-checked', '#external-helper-strict', '#provider-codex_cli-recheck', '#provider-claude_code-limits', '#provider-cursor_agent-login'],
+    'model-search': ['#gateway-search-default', '#browser-search-engine', '#test-search', '#web-lookup-audit'],
   },
   limits: { limits: ['#limit-recentMessages', '#limit-historyBytes', '#limit-toolCalls', '#limit-timeoutSeconds', '#limit-fields small', '#save-limits', '#limits-status'] },
   projects: { projects: ['#folder-project option', '#project-working-root', '#project-folder-list'] },
-  'external-helpers': {},
   integrations: {
     integration: ['#knowledge-toolbox', '#atlas-url', '#knowledge-settings button[type=submit]', '#open-atlas', '#knowledge-settings-status'],
     'integration-advanced': ['details summary', 'details li:nth-of-type(4)'],
@@ -1165,6 +1168,7 @@ try {
               .every(status => /^(已設定|未設定)$/.test(status.textContent))`);
           }
           if (section === 'mcp') await page.ready("document.querySelector('#mcp-knowledge-status').textContent !== ''");
+          if (section === 'model') await page.ready("document.querySelectorAll('#provider-list [data-provider]').length === 4");
           await assertUiTextInThemes(page, `#settings-${section}`);
           await assertContrastInThemes(page, [
             { selector: `#settings-${section} h2` }, { selector: `#settings-${section} .settings-help` },

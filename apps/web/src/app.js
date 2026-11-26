@@ -13,7 +13,7 @@ import { bindDelegationResults } from './delegations.js';
 import { bindPlugins } from './plugins.js';
 import { bindGatewaySetup, bindGatewaySettings, bindGatewaySearch, bindBrowserSearch, bindWebLookupAudit, confirmGatewayApply,
   searchIssueText } from './gateway-setup.js';
-import { classificationControl, confirmExternalTurn, externalModelBlock, gatewayModelOption, groupModelOptions, loadExternalSettings, modelChoice,
+import { bindExternalSettings, classificationControl, confirmExternalTurn, externalModelBlock, gatewayModelOption, groupModelOptions, modelChoice,
   openExternalLogin } from './external-helpers.js';
 import { pastedLocalPaths } from './local-paths.js';
 import { bindReaderLinks, htmlFile, renderHTML, standaloneHTML } from './document-preview.js';
@@ -1964,6 +1964,8 @@ const sessionAlias = find('session-alias');
 const modelStatus = find('model-settings-status');
 const modelUnsaved = find('model-unsaved');
 const modelList = find('model-health');
+const modelFilter = find('model-filter');
+const disableModels = find('disable-models');
 const modelRestart = find('model-restart');
 const modelApplyCookie = 'oep_model_apply';
 const modelTests = new Map();
@@ -1980,7 +1982,8 @@ function updateSessionAlias() {
   const session = current && knownSessions.get(current.id);
   const source = sessionAgent(current?.id)?.modelSource ?? 'gateway';
   const external = externalModels.find(({ provider }) => provider === source);
-  const aliases = modelSettings?.aliases.map(({ alias }) => alias) ?? [];
+  const available = new Set(modelSettings?.aliases.map(({ alias }) => alias));
+  const aliases = modelSettings ? [...new Set([...modelSettings.selected, ...available])].filter((alias) => available.has(alias)) : [];
   const fallback = !external && session && modelSettings && !aliases.includes(session.alias) ? modelSettings.defaultAlias : undefined;
   groupModelOptions(sessionAlias, aliases.map((alias) => gatewayModelOption(alias, modelSettings.modelNotes,
     alias === modelSettings.defaultAlias ? message('chat.default-in-settings-model', { model: alias }) : alias)), externalModels,
@@ -2003,7 +2006,21 @@ function modelControls() {
   const dirty = Boolean(modelDirty());
   if (dirty !== Boolean(modelUnsaved.textContent)) setText(modelUnsaved, dirty ? message('model.unsaved') : '');
   for (const control of modelList.querySelectorAll('input, button')) control.disabled = disabled;
+  const enabled = [...selectedModels];
+  for (const row of modelList.children) {
+    const index = enabled.indexOf(row.dataset.alias);
+    const favorite = row.querySelector('.model-favorite');
+    const isDefault = row.dataset.alias === defaultAlias.value;
+    favorite.setAttribute('aria-pressed', String(isDefault));
+    favorite.textContent = isDefault ? '★' : '☆';
+    favorite.disabled = disabled || index === -1;
+    row.querySelector('.model-up').disabled = disabled || index < 1;
+    row.querySelector('.model-down').disabled = disabled || index === -1 || index === enabled.length - 1;
+  }
   for (const id of ['default-alias', 'recheck-model', 'refresh-models']) find(id).disabled = disabled;
+  find('recheck-providers').disabled = disabled || checkingProviders;
+  disableModels.disabled = disabled || !selectedModels.size;
+  find('model-minimum').hidden = !modelSettings || Boolean(selectedModels.size);
   find('save-model').disabled = disabled || !dirty || !selectedModels.size || selectedModels.size > modelSettings.maxSelected;
   modelRestart.disabled = disabled || !modelSettings.canRestart || dirty;
   find('gateway-confirm-default').disabled = disabled || dirty;
@@ -2020,29 +2037,46 @@ function applyModel(value, draft) {
   modelNoteEdits = new Map(Object.entries(draft?.notes ?? {}).filter(([id]) => value.choices.includes(id)));
   updateDefaultAliasOptions(draft?.alias ?? value.configuredDefaultAlias);
   setText(find('model-credentials'), value.credentialsConfigured ? message('chat.credentials-configured') : message('chat.credentials-missing'));
+  const configured = value.credentialsConfigured;
+  const available = value.aliases.some(({ healthy }) => healthy);
+  const gatewayStatus = find('provider-gateway-status');
+  setText(gatewayStatus, !configured ? message('chat.credentials-missing') :
+    available ? message('providers.verified') : message('chat.check-failed'));
+  gatewayStatus.className = !configured || !available ? 'provider-warning' : 'provider-ready';
   setText(find('model-discovery'), value.discoveredAt === null ? message('model.built-ins') :
     message('model.last-refresh', { date: formatDate(value.discoveredAt) }));
   setText(find('model-limit'), message('model.selection-limit', { max: value.maxSelected }));
   const health = new Map(value.aliases.map(({ alias, healthy }) => [alias, healthy]));
-  modelList.replaceChildren(...value.choices.map((alias, index) => {
+  const choices = [...new Set([...selectedModels, ...value.choices])];
+  modelList.replaceChildren(...choices.map((alias, index) => {
     const row = node('li');
-    const label = node('label');
+    row.dataset.alias = alias;
+    const savedNote = value.modelNotes?.[alias];
+    const label = node('div');
+    label.className = 'model-identity';
     const choice = node('input');
     choice.type = 'checkbox';
     choice.value = alias;
     choice.checked = selectedModels.has(alias);
-    const name = node('span', alias);
-    name.id = 'model-note-alias-' + index;
-    name.dataset.uiContent = '';
-    label.append(choice, name);
+    choice.className = 'provider-toggle';
+    choice.setAttribute('role', 'switch');
+    setAttribute(choice, 'aria-label', message('providers.enable-model', { model: alias }));
+    if (savedNote?.mappedModel && savedNote.mappedModel !== alias) {
+      const name = node('strong', savedNote.mappedModel);
+      name.dataset.uiContent = '';
+      label.append(name);
+    }
+    const id = node('code', alias);
+    id.id = 'model-note-alias-' + index;
+    id.dataset.uiContent = '';
+    label.append(id);
     const note = node('input');
     note.type = 'text';
     note.className = 'model-note';
     note.maxLength = 160;
-    const savedNote = value.modelNotes?.[alias];
     const prefill = savedNote?.note ?? savedNote?.mappedModel ?? '';
     note.value = modelNoteEdits.get(alias) ?? prefill;
-    note.setAttribute('aria-describedby', name.id);
+    note.setAttribute('aria-describedby', id.id);
     setAttribute(note, 'aria-label', message('model.note-placeholder'));
     setAttribute(note, 'placeholder', message('model.note-placeholder'));
     note.addEventListener('input', () => {
@@ -2054,9 +2088,40 @@ function applyModel(value, draft) {
     const status = node('small');
     const showHealth = (healthy) => setText(status, healthy === undefined ? '' : healthy ? message('chat.available') : message('chat.check-failed'));
     showHealth(modelTests.get(alias) ?? health.get(alias));
+    const actions = node('div');
+    actions.className = 'model-row-actions';
+    const action = (className, icon, label, handler) => {
+      const control = node('button', icon);
+      control.type = 'button';
+      control.className = className;
+      setAttribute(control, 'aria-label', label);
+      setAttribute(control, 'title', label);
+      control.addEventListener('click', handler);
+      return control;
+    };
+    const favorite = action('model-favorite', '☆', message('providers.favorite', { model: alias }), () => {
+      defaultAlias.value = alias;
+      modelDraftChanged();
+    });
+    const move = (offset, event) => {
+      const ordered = [...selectedModels];
+      const index = ordered.indexOf(alias);
+      const adjacent = ordered[index + offset];
+      const peer = [...modelList.children].find((entry) => entry.dataset.alias === adjacent);
+      if (!peer) return;
+      [ordered[index], ordered[index + offset]] = [adjacent, alias];
+      selectedModels = new Set(ordered);
+      if (offset < 0) peer.before(row);
+      else peer.after(row);
+      updateDefaultAliasOptions(defaultAlias.value);
+      modelDraftChanged();
+      (event.currentTarget.disabled ? favorite : event.currentTarget).focus();
+    };
+    actions.append(favorite,
+      action('model-up', '↑', message('providers.move-up', { model: alias }), (event) => move(-1, event)),
+      action('model-down', '↓', message('providers.move-down', { model: alias }), (event) => move(1, event)), choice);
     choice.addEventListener('change', () => {
-      if (choice.checked) selectedModels.add(alias);
-      else selectedModels.delete(alias);
+      selectedModels = new Set([...modelList.querySelectorAll('input[type="checkbox"]:checked')].map((input) => input.value));
       updateDefaultAliasOptions(defaultAlias.value);
       modelDraftChanged();
     });
@@ -2076,9 +2141,13 @@ function applyModel(value, draft) {
       finally { modelBusy = false; modelControls(); }
     });
     status.setAttribute('role', 'status');
-    row.append(label, status, test, note);
+    const diagnostics = node('div');
+    diagnostics.className = 'model-row-diagnostics';
+    diagnostics.append(test, status);
+    row.append(label, actions, diagnostics, note);
     return row;
   }));
+  filterModels();
   find('model-restart-bar').hidden = !value.restartRequired;
   find('gateway-default-review').hidden = !value.gatewayDefaultNeedsReview;
   updateSessionAlias();
@@ -2090,6 +2159,7 @@ async function updateModel(action) {
   const save = action === 'save' || action === 'confirm';
   const applySelection = save && (action === 'confirm' || modelSelectionDirty());
   let applySaved = false;
+  let succeeded = false;
   if (save) {
     if (applySelection) cancelModelRetry();
     settingsSaving = true;
@@ -2106,6 +2176,7 @@ async function updateModel(action) {
     const status = save ? message('chat.saved') : action === 'recheck' ? message('chat.recheck-complete') :
       value.refreshed ? message('model.refreshed') : message('model.refresh-failed');
     setText(modelStatus, status);
+    succeeded = action !== 'refresh' || value.refreshed;
   } catch (error) {
     setText(modelStatus, error.status === 429 ? message('chat.wait-30-seconds-before-checking-again') :
       errorText(error, message('chat.could-not-update-model-settings-try-again')));
@@ -2115,7 +2186,28 @@ async function updateModel(action) {
     modelControls();
   }
   if (applySaved) void restartModels(modelSettings);
+  return succeeded;
 }
+function filterModels() {
+  const query = modelFilter.value.trim().toLowerCase();
+  let count = 0;
+  for (const row of modelList.children) {
+    row.hidden = !row.querySelector('.model-identity').textContent.toLowerCase().includes(query);
+    if (!row.hidden) count++;
+  }
+  setText(find('model-count'), message('providers.model-count', { count, total: modelList.children.length }));
+}
+modelFilter.addEventListener('input', filterModels);
+modelFilter.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') event.preventDefault();
+});
+disableModels.addEventListener('click', () => {
+  for (const choice of modelList.querySelectorAll('input[type="checkbox"]')) choice.checked = false;
+  selectedModels.clear();
+  updateDefaultAliasOptions('');
+  modelDraftChanged();
+  modelFilter.focus();
+});
 find('gateway-confirm-default').addEventListener('click', () => void updateModel('confirm'));
 find('model-settings').addEventListener('submit', (event) => {
   event.preventDefault();
@@ -2127,7 +2219,7 @@ find('refresh-models').addEventListener('click', () => void updateModel('refresh
 defaultAlias.addEventListener('change', modelDraftChanged);
 
 function modelSectionOpen() {
-  return !settingsView.hidden && activeSettingsSection === 'model';
+  return !settingsView.hidden && activeSettingsSection === 'model' && selectedProvider === 'gateway';
 }
 function cancelModelRetry() {
   if (!modelRetry) return;
@@ -2258,10 +2350,12 @@ sessionAlias.addEventListener('change', async () => {
     }
   }
 });
-find('session-external-model-settings').addEventListener('click', () => openAgentSettings('external-helpers'));
+find('session-external-model-settings').addEventListener('click', () => {
+  if (openAgentSettings('model')) selectProvider(sessionAgent(current?.id)?.modelSource ?? 'gateway');
+});
 function modelSelectionDirty() {
   return modelSettings && (defaultAlias.value !== modelSettings.configuredDefaultAlias ||
-    selectedModels.size !== modelSettings.selected.length || modelSettings.selected.some((id) => !selectedModels.has(id)));
+    selectedModels.size !== modelSettings.selected.length || [...selectedModels].some((id, index) => id !== modelSettings.selected[index]));
 }
 function modelDirty() {
   return modelSelectionDirty() || modelNoteEdits.size > 0;
@@ -2384,7 +2478,8 @@ const settingsSections = [...find('settings-nav').querySelectorAll('button')];
 const settingsSectionPicker = find('settings-section');
 const settingsSectionKey = 'oep.settings.section';
 const savedSection = localStorage.getItem(settingsSectionKey);
-let activeSettingsSection = settingsSections.some((entry) => entry.dataset.section === savedSection) ? savedSection : 'assistant';
+let activeSettingsSection = savedSection === 'external-helpers' ? 'model' :
+  settingsSections.some((entry) => entry.dataset.section === savedSection) ? savedSection : 'assistant';
 settingsSectionPicker.replaceChildren(...settingsSections.map((entry) => optionText(message(entry.dataset.i18n), entry.dataset.section)));
 
 function renderSettingsSection() {
@@ -2423,16 +2518,74 @@ const loadBrowserSearch = bindBrowserSearch();
 const loadGatewaySearch = bindGatewaySearch(loadBrowserSearch);
 bindWebLookupAudit();
 
+const providerList = find('provider-list');
+const providerCheck = find('recheck-providers');
+const providersChecked = find('providers-checked');
+const helperPane = find('external-helper-pane');
+const helperStatus = find('external-helper-settings-status');
+let showExternalProviders = false;
+let selectedProvider = 'gateway';
+let checkingProviders = false;
+const externalSettings = bindExternalSettings({
+  list: providerList, root: find('external-helper-settings'), policyRoot: find('external-helper-policy'),
+  status: helperStatus, onRender: renderProviders, onChange: () => void refreshAgents().catch(() => {}),
+});
+
+function renderProviders() {
+  for (const row of providerList.querySelectorAll('[data-helper-row]')) row.hidden = !showExternalProviders;
+  const entries = [...providerList.querySelectorAll('button[data-provider]')];
+  const active = entries.find((entry) => entry.dataset.provider === selectedProvider && !entry.parentElement.hidden) ?? entries[0];
+  for (const entry of entries) {
+    const selected = entry === active;
+    if (selected) entry.setAttribute('aria-current', 'page');
+    else entry.removeAttribute('aria-current');
+    find(entry.getAttribute('aria-controls')).hidden = !selected;
+  }
+  helperPane.hidden = active.dataset.provider === 'gateway';
+  modelControls();
+}
+
+function selectProvider(provider) {
+  if (!showExternalProviders) provider = 'gateway';
+  if (provider === selectedProvider) return;
+  if (selectedProvider === 'gateway') leaveModelSection();
+  selectedProvider = provider;
+  setText(helperStatus, '');
+  renderProviders();
+}
+
+providerList.addEventListener('click', (event) => {
+  const entry = event.target.closest('[data-provider]');
+  if (entry) selectProvider(entry.dataset.provider);
+});
+providerCheck.addEventListener('click', async () => {
+  if (checkingProviders || providerCheck.disabled) return;
+  const providers = showExternalProviders ? [...providerList.querySelectorAll('[data-helper-row] [data-provider]')]
+    .map((entry) => entry.dataset.provider) : [];
+  checkingProviders = true;
+  modelControls();
+  setText(providersChecked, message('chat.checking'));
+  setText(helperStatus, '');
+  try {
+    const results = await Promise.allSettled([updateModel('recheck'), providers.length ? externalSettings.recheck(providers) : true]);
+    const complete = results.every((result) => result.status === 'fulfilled' && result.value);
+    setText(providersChecked, complete ? message('providers.just-checked') : message('providers.check-incomplete'));
+    setAttribute(providersChecked, 'title', formatDate(Date.now()));
+  } finally {
+    checkingProviders = false;
+    modelControls();
+  }
+});
+
 function loadActiveSettingsSection() {
   if (activeSettingsSection === 'model') {
     loadGatewaySearch();
     loadBrowserSearch();
+    if (showExternalProviders) void externalSettings.load();
   }
   if (activeSettingsSection === 'channels') void channelSettings.load();
   if (activeSettingsSection === 'mcp') void loadMcpSettings();
   if (activeSettingsSection === 'integrations') void loadTelegramStatus();
-  if (activeSettingsSection === 'external-helpers') void loadExternalSettings(find('external-helper-settings'), find('external-helper-settings-status'),
-    () => void refreshAgents().catch(() => {}));
 }
 
 function switchSettingsSection(section) {
@@ -2450,12 +2603,10 @@ function switchSettingsSection(section) {
 const previewForm = find('preview-features');
 function applyPreviews(enabled) {
   for (const input of previewForm.querySelectorAll('input')) input.checked = enabled.includes(input.value);
-  const external = enabled.includes('externalAgents');
-  settingsSections.find((entry) => entry.dataset.section === 'external-helpers').hidden = !external;
-  const externalOption = [...settingsSectionPicker.options].find((entry) => entry.value === 'external-helpers');
-  externalOption.hidden = externalOption.disabled = !external;
-  document.documentElement.classList.toggle('external-agents-hidden', !external);
-  if (!external && activeSettingsSection === 'external-helpers') switchSettingsSection('about');
+  showExternalProviders = enabled.includes('externalAgents');
+  document.documentElement.classList.toggle('external-agents-hidden', !showExternalProviders);
+  if (!showExternalProviders) selectedProvider = 'gateway';
+  renderProviders();
   plugins.showPreviews(enabled);
   for (const section of document.querySelectorAll('[data-workflow-review]')) section.hidden = !enabled.includes('workflows');
   find('preview-self-growth').hidden = !enabled.includes('selfGrowth');
@@ -2495,7 +2646,10 @@ function showSettings() {
 settingsEntry.addEventListener('click', showSettings);
 find('choose-more-models').addEventListener('click', (event) => {
   event.preventDefault();
-  if (switchSettingsSection('model')) showSettings();
+  if (switchSettingsSection('model')) {
+    selectProvider('gateway');
+    showSettings();
+  }
 });
 find('close-settings').addEventListener('click', () => {
   find('open-chat').click();

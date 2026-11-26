@@ -11,6 +11,7 @@ import { chromium } from './chromium.ts';
 import { assertWorkbenchFits, selectLocale } from './gui-locales.ts';
 import { completion } from './synthetic-completion.ts';
 import type { WireRequest } from './synthetic-completion.ts';
+import { waitForFixtureBroker } from './web-api.ts';
 
 export async function verifyGatewayModelsInBrowser(root: string, capture: boolean) {
   const profile = join(root, 'profile');
@@ -167,6 +168,53 @@ export async function verifyGatewayModelsInBrowser(root: string, capture: boolea
     assert.equal(discoveries, 1);
     assert.deepEqual(await values('#model-health input[type=checkbox]'), [a, b, c]);
     assert.deepEqual(await values('#model-health input:checked'), [a, b]);
+    await settings();
+    const modelRow = (id: string) => `#model-health [data-alias="${id}"]`;
+    const visibleChoices = () => values('#model-health li:not([hidden]) input[type=checkbox]');
+    const ordered = () => values('#model-health input:checked');
+    await setValue('#model-filter', ' GPT-5.5 ');
+    assert.deepEqual(await visibleChoices(), [a]);
+    assert.equal(await evaluate("document.querySelector('#model-count').textContent"), '顯示 1 個模型，共 3 個');
+    await selectLocale(browser, 'en');
+    assert.equal(await evaluate("document.querySelector('#settings-model-title').textContent"), 'LLM / Agent Providers');
+    assert.equal(await evaluate("document.querySelector('#model-count').textContent"), 'Showing 1 of 3 models');
+    await click('#disable-models');
+    assert.deepEqual(await ordered(), []);
+    assert.equal(await evaluate("document.querySelector('#save-model').disabled && document.querySelector('#model-minimum').checkVisibility()"), true);
+    await setValue('#model-filter', '');
+    await click(choice(a));
+    await click(choice(b));
+    await click(modelRow(b) + ' .model-favorite');
+    assert.equal(await evaluate(`document.querySelector('${modelRow(b)} .model-favorite').getAttribute('aria-pressed')`), 'true');
+    assert.equal(await evaluate("document.querySelector('#default-alias').value"), b);
+    await evaluate(`{
+      window.modelFilterSubmissions = 0;
+      document.querySelector('#model-settings').addEventListener('submit', () => window.modelFilterSubmissions++);
+      document.querySelector('#model-filter').focus();
+    }`);
+    await command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    await command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    assert.equal(await evaluate('window.modelFilterSubmissions'), 0);
+    await click(modelRow(a) + ' .model-favorite');
+    await click(modelRow(b) + ' .model-up');
+    assert.deepEqual(await ordered(), [b, a]);
+    await click('#save-model');
+    await status('Saved');
+    assert.equal(await evaluate("document.querySelector('#model-restart-bar').hidden"), true);
+    assert.deepEqual(await evaluate("fetch('/api/settings/model').then(response => response.json()).then(models => models.selected)"), [b, a]);
+    await command('Page.reload');
+    await ready("document.querySelector('#refresh-models')?.disabled === false");
+    await settings();
+    assert.deepEqual(await ordered(), [b, a]);
+    assert.deepEqual(await values('#session-alias optgroup:first-child option'), [b, a]);
+    await click(modelRow(b) + ' .model-down');
+    await click('#save-model');
+    await status('Saved');
+    assert.deepEqual(await ordered(), [a, b]);
+    await click('#recheck-providers');
+    await ready("document.querySelector('#providers-checked').textContent === 'Just checked'");
+    assert.ok(await evaluate("document.querySelector('#providers-checked').title.length > 0"));
+    await click('#open-chat');
     await click('#new-session');
     await ready("!document.querySelector('#session-alias').disabled");
     await checkPickers('→ gpt-5.5', 'gpt-5.5');
@@ -188,7 +236,7 @@ export async function verifyGatewayModelsInBrowser(root: string, capture: boolea
     await status('已保留目前的清單');
     assert.deepEqual(await values('#model-health input[type=checkbox]'), ids);
     assert.equal(discoveries, 3);
-    await evaluate(`document.querySelector(${JSON.stringify(choice(c))}).closest('li').querySelector('button').click()`);
+    await click(modelRow(c) + ' .model-row-diagnostics button');
     await ready(`document.querySelector(${JSON.stringify(choice(c))}).closest('li').querySelector('small').textContent === '可用'`);
     assert.equal(pinged.at(-1), c);
 
@@ -247,6 +295,7 @@ export async function verifyGatewayModelsInBrowser(root: string, capture: boolea
 
     // Exercise the reload and retry checks with a durably accepted turn waiting for the model seat.
     // The live Gateway request starts only when the test can release it.
+    await waitForFixtureBroker(runtime!.client, join(root, 'model-work', oldSession));
     runtime!.modelSeat.hold(busySeat);
     await turn(busyTurn);
     const busyRun = () => {
