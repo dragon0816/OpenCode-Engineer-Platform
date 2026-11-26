@@ -167,7 +167,8 @@ test('company Workflows use Chromium and the owner API', async (context) => {
         assert.equal(fake.writes.length, 3);
       });
 
-      await context.test('release packaging reviews each staged effect', { timeout: 180_000 }, async () => {
+      let preparedRelease: { checkout: string; branch: string; fingerprint: string } | undefined;
+      await context.test('release packaging previews and reviews workspace preparation and apply', { timeout: 180_000 }, async () => {
         await install(companyIds.releasePreview, { checkout_path: files.template, inbox_path: files.inbox, ...releaseOptions });
         assert.ok(!files.calls.some(args => ['clone', 'switch', 'commit', 'push'].includes(args[0])));
         await open(companyIds.releasePrepare);
@@ -213,8 +214,13 @@ test('company Workflows use Chromium and the owner API', async (context) => {
         assert.equal(applied.status, 'succeeded', JSON.stringify(applied));
         assert.deepEqual(applied.outputs.changedFiles, prepared.outputs.changedFiles);
         assert.equal((await start(companyIds.releaseApply, { ...applyOptions, checkout_path: files.template })).status, 'failed');
+        preparedRelease = prepared.outputs;
+      });
 
-        const commitOptions = { ...releasePaths, branch: prepared.outputs.branch, fingerprint: prepared.outputs.fingerprint };
+      await context.test('release packaging separately reviews commit and push', { timeout: 180_000 }, async () => {
+        assert.ok(preparedRelease);
+        const { checkout: destination, branch, fingerprint } = preparedRelease;
+        const commitOptions = { ...releasePaths, branch, fingerprint };
         await install(companyIds.releaseCommit, commitOptions);
         const commitRequest = await start(companyIds.releaseCommit, commitOptions);
         writeFileSync(join(destination, 'noise.txt'), 'unrelated');
@@ -226,7 +232,7 @@ test('company Workflows use Chromium and the owner API', async (context) => {
         assert.equal(files.calls.filter(args => args[0] === 'commit').length, 1);
         assert.ok(!files.calls.some(args => args[0] === 'push'));
 
-        const pushOptions = { ...releasePaths, branch: prepared.outputs.branch, commit: files.commitId };
+        const pushOptions = { ...releasePaths, branch, commit: files.commitId };
         await install(companyIds.releasePush, pushOptions);
         const refused = await resume(await start(companyIds.releasePush, pushOptions), false);
         assert.equal(refused.outputs.reason, 'declined');
