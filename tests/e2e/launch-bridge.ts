@@ -15,7 +15,7 @@ async function capture(url: string) {
   if (process.env.OEP_TEST_PYTHON_BUNDLED === '1') {
     const python = join(dirname(process.execPath), '../python/python.exe');
     assert.equal(process.env.OEP_PYTHON, python);
-    execFileSync(python, ['-I', '-c', 'import openpyxl,pypdf,pypdfium2'], { stdio: 'ignore', timeout: 10_000 });
+    execFileSync(python, ['-I', '-B', '-c', 'import openpyxl,pypdf,pypdfium2'], { stdio: 'ignore', timeout: 10_000 });
   }
   const api = await webAPI(url);
   const info = await (await api.get('/api/bootstrap')).json();

@@ -68,13 +68,16 @@ function Guard-OEP($Path) {
         Separate-OEP $Path "$env:LOCALAPPDATA\Programs\OEP"
     }
 }
-function Tree-OEP($Root, $Base = $Root) {
+function Tree-OEP($Root, $Base = $Root, [switch]$IncludeDirectories) {
     Check-OEP '無法列出目錄。請檢查目錄是否存在及其權限。' $Root $Base
     foreach ($item in Get-ChildItem -LiteralPath $Root -Force) {
         if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.LinkType -eq 'HardLink') {
             Fail-OEP '發現檔案或目錄連結。' $item.FullName $Base
         }
-        if ($item.PSIsContainer) { Tree-OEP $item.FullName $Base } else { $item }
+        if ($item.PSIsContainer) {
+            Tree-OEP $item.FullName $Base -IncludeDirectories:$IncludeDirectories
+            if ($IncludeDirectories) { $item }
+        } else { $item }
     }
 }
 function Assert-EntryOEP($Root, [string]$Relative) {
@@ -152,7 +155,11 @@ function Unlock-OEP($MaintenanceMutex) {
     }
     if ($MaintenanceMutex) { $MaintenanceMutex.ReleaseMutex(); $MaintenanceMutex.Dispose() }
 }
-function Verify-OEP($Root, $Files, $Manifest) {
+function Test-PythonCacheFileOEP($Root, $File) {
+    $File.Extension -eq '.pyc' -and $File.Directory.Name -eq '__pycache__' -and
+        (Within-OEP $File.FullName (Join-Path $Root 'vendor\python'))
+}
+function Verify-OEP($Root, $Files, $Manifest, [switch]$PreviewPythonCache) {
     $expected = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($entry in $Files) {
         $path = Entry-OEP $Root $entry.path
@@ -162,7 +169,9 @@ function Verify-OEP($Root, $Files, $Manifest) {
     }
     foreach ($file in Tree-OEP $Root) {
         if ($file.FullName -eq (Join-Path $Root $Manifest)) { continue }
-        if (!$expected.Remove($file.FullName)) { Fail-OEP '發現清單以外的檔案。' $file.FullName $Root }
+        if ($expected.Remove($file.FullName)) { continue }
+        if ($PreviewPythonCache -and (Test-PythonCacheFileOEP $Root $file)) { continue }
+        Fail-OEP '發現清單以外的檔案。' $file.FullName $Root
     }
     if ($expected.Count) { Fail-OEP '缺少清單列出的檔案。' ($expected | Sort-Object | Select-Object -First 1) $Root }
     foreach ($entry in $Files) {
@@ -302,7 +311,7 @@ function Check-Prerequisites($Release) {
         if (![IO.File]::Exists($python)) { throw 'Maintenance failed' }
     }
     $imports = if ($bundled) { 'import pypdf,pypdfium2; ' } else { '' }
-    & $python -I -c "${imports}import sys,openpyxl,defusedxml; sys.exit(sys.version_info[:2] != (3,12))" 2>$null
+    & $python -I -B -c "${imports}import sys,openpyxl,defusedxml; sys.exit(sys.version_info[:2] != (3,12))" 2>$null
     if ($LASTEXITCODE) { throw 'Maintenance failed' }
 }
 function Expand-Release($Archive, $Destination) {
@@ -336,11 +345,16 @@ function Expand-Release($Archive, $Destination) {
     } finally { $zip.Dispose() }
 }
 function Read-ReleaseOEP($sourcePath, $scratch) {
-    $manifestName = 'config/release.manifest.json'
     if ([IO.File]::Exists($sourcePath)) {
         Expand-Release $sourcePath $scratch
         $sourcePath = $scratch
     }
+    $release = Read-ReleaseManifestOEP $sourcePath
+    Verify-OEP $sourcePath $release.manifest.files 'config/release.manifest.json'
+    $release
+}
+function Read-ReleaseManifestOEP($sourcePath) {
+    $manifestName = 'config/release.manifest.json'
     $manifestPath = Join-Path $sourcePath $manifestName
     [void]@(Tree-OEP $sourcePath)
     $manifest = Read-OEP $manifestPath $sourcePath
@@ -348,7 +362,6 @@ function Read-ReleaseOEP($sourcePath, $scratch) {
         Fail-OEP '發行清單格式不符。' $manifestPath $sourcePath
     }
     $version = Version-OEP $manifest.version (Relative-OEP $manifestPath $sourcePath)
-    Verify-OEP $sourcePath $manifest.files $manifestName
     $manifestHash = Hash-OEP $manifestPath $sourcePath
     @{ root = $sourcePath; manifest = $manifest; version = $version; hash = $manifestHash }
 }

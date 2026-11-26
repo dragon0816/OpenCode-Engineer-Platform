@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
@@ -91,6 +91,16 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
       'assistant_project_grants', 'assistant_project_changes'];
     const pointer = join(fixture.install, 'current.json');
     const journalPath = join(fixture.install, 'upgrade.journal.json');
+    const oldRoot = join(fixture.install, oldVersion);
+    const cache = 'vendor/python/Lib/site-packages/defusedxml/__pycache__';
+    const bytecode = cache + '/__init__.cpython-312.pyc';
+    const emptyCache = 'vendor/python/Lib/site-packages/another-package/__pycache__';
+    const putFile = (root: string, relative: string) => {
+      const path = join(root, relative);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, 'synthetic');
+      return path;
+    };
     const upgrade = (...args: string[]) => fixture.run('Upgrade-OEP', ['-Source', v2, ...args]);
     const restored = () => {
       const journal = read(journalPath);
@@ -114,14 +124,30 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
       assert.deepEqual(db.prepare("SELECT id FROM outbox WHERE bot='main'").all().map((row) => row.id), ['original']);
       assert.equal(db.prepare("SELECT state FROM outbox WHERE bot='bi' AND id='previous-bi'").get()?.state, 'indeterminate');
     };
+    const cached = putFile(oldRoot, bytecode);
+    mkdirSync(join(oldRoot, emptyCache), { recursive: true });
     upgrade('-WhatIf');
+    assert.ok(existsSync(cached));
+    assert.ok(existsSync(join(oldRoot, emptyCache)));
     assert.ok(!existsSync(journalPath));
     appendFileSync(v2, 'changed');
     fixture.run('Upgrade-OEP', ['-Source', v2], /ZIP 的 SHA-256/);
     writeFileSync(v2, zip);
+    for (const relative of ['workers/__pycache__/unexpected.pyc', cache + '/unexpected.txt', 'vendor/python/Lib/unexpected.pyc']) {
+      const unexpected = putFile(oldRoot, relative);
+      fixture.run('Upgrade-OEP', ['-Source', v2], /【.*\/unexpected\.(?:pyc|txt)】發現清單以外的檔案/);
+      assert.equal(readFileSync(unexpected, 'utf8'), 'synthetic');
+      assert.equal(read(pointer).version, oldVersion);
+      unlinkSync(unexpected);
+    }
+    putFile(oldRoot, bytecode);
+    mkdirSync(join(oldRoot, emptyCache), { recursive: true });
     for (let cycle = 0; cycle < 2; cycle++) {
       let start = performance.now();
       assert.match(upgrade(), /資料比對通過/);
+      assert.ok(!existsSync(join(oldRoot, cache)));
+      assert.ok(!existsSync(join(oldRoot, emptyCache)));
+      assert.match(readFileSync(join(fixture.install, 'maintenance.log'), 'utf8'), /PYTHON CACHE CLEANUP/);
       t.diagnostic('本機升級時間 ' + Math.round(performance.now() - start) + ' ms');
       assert.equal(read(pointer).version, version);
       const knowledgeMigration = read(journalPath).migration['web/knowledge.sqlite'];
@@ -176,12 +202,15 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
       appendFileSync(backupManifest, ' ');
       fixture.run('Rollback-OEP', [], /備份清單與升級紀錄不符/);
       writeFileSync(backupManifest, original);
+      putFile(oldRoot, bytecode);
       fixture.run('Rollback-OEP', ['-WhatIf']);
+      assert.ok(existsSync(cached));
       assert.equal(read(pointer).version, version);
       start = performance.now();
       fixture.run('Rollback-OEP', []);
       t.diagnostic('本機回退時間 ' + Math.round(performance.now() - start) + ' ms');
       restored();
+      assert.ok(!existsSync(join(oldRoot, cache)));
       const safetyCopy = read(journalPath).safetyCopy;
       assert.equal(readFileSync(join(safetyCopy, 'web/profile/synthetic.txt'), 'utf8'), 'upgraded profile');
       using originalDb = new DatabaseSync(join(safetyCopy, 'web/telegram.sqlite'), { readOnly: true });
@@ -223,6 +252,10 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
     assert.deepEqual(readFileSync(currentLicense), currentBytes);
     assert.deepEqual(readFileSync(pointer), pointerBytes);
     writeFileSync(previousTarget, previousBytes);
+    const targetCache = putFile(join(fixture.install, version), bytecode);
+    fixture.run('Upgrade-OEP', ['-Source', v2], /發現清單以外的檔案。.*非目前版本/);
+    assert.equal(readFileSync(targetCache, 'utf8'), 'synthetic');
+    unlinkSync(targetCache);
 
     const migrationFile = 'scripts/windows/migrate-data.ts';
     const failedVersion = [major, minor, patch + 2].join('.');
@@ -254,12 +287,17 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
 
     const damaged = currentLicense;
     appendFileSync(damaged, 'damaged');
+    putFile(oldRoot, bytecode);
     fixture.run('Upgrade-OEP', ['-Source', v1, '-AllowSameVersion']);
     assert.equal(sha256(readFileSync(damaged)), sha256(files.LICENSE));
     assert.equal(read(pointer).version, oldVersion);
     const journal = read(journalPath);
     assert.equal(journal.state, 'committed');
     assert.equal(journal.repair, true);
+    assert.ok(!existsSync(join(oldRoot, cache)));
+    const repairOriginal = join(fixture.install, '.repair-original-' + journal.id);
+    assert.ok(!existsSync(join(repairOriginal, cache)));
+    assert.match(readFileSync(join(repairOriginal, 'LICENSE'), 'utf8'), /damaged$/);
     const repairedKnowledge = journal.migration['web/knowledge.sqlite'];
     assert.equal(repairedKnowledge.before.userVersion, 1);
     assert.deepEqual(repairedKnowledge.after, repairedKnowledge.before);

@@ -1,11 +1,37 @@
-function Read-InstalledRelease($InstallRoot, $Pointer) {
+function Clear-InstalledPythonCache($InstallRoot, $Target, $Files) {
+    $python = Root-OEP (Join-Path $Target 'vendor/python')
+    if (![IO.Directory]::Exists($python)) { return }
+
+    $listed = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($entry in $Files) { [void]$listed.Add((Entry-OEP $Target $entry.path)) }
+    # Enumerate before deleting anything so links fail closed. Directories are visited after their children.
+    $items = @(Tree-OEP $python $Target -IncludeDirectories)
+    $removed = 0
+    foreach ($item in $items) {
+        if ($item.PSIsContainer) {
+            if ($item.Name -ne '__pycache__' -or @(Get-ChildItem -LiteralPath $item.FullName -Force).Count) { continue }
+            Check-OEP '無法移除空的 Python 快取目錄。' $item.FullName
+            [IO.Directory]::Delete($item.FullName)
+        } else {
+            if ($listed.Contains($item.FullName) -or !(Test-PythonCacheFileOEP $Target $item)) { continue }
+            Check-OEP '無法移除 Python 快取檔案。' $item.FullName
+            [IO.File]::Delete($item.FullName)
+        }
+        $removed++
+    }
+    if ($removed) { Log-OEP $InstallRoot "PYTHON CACHE CLEANUP $(Relative-OEP $Target $InstallRoot) ($removed entries)" }
+}
+
+function Read-InstalledRelease($InstallRoot, $Pointer, [switch]$CleanPythonCache, [switch]$PreviewPythonCache) {
     [void](Version-OEP $Pointer.version)
     $target = Root-OEP (Join-Path $InstallRoot $Pointer.version)
-    $release = Read-ReleaseOEP $target $null
+    $release = Read-ReleaseManifestOEP $target
     if ($release.manifest.version -cne $Pointer.version -or
         ($Pointer.manifestSha256 -and $release.hash -cne $Pointer.manifestSha256)) {
         Fail-OEP '已安裝版本與發行清單不符。' (Join-Path $target 'config/release.manifest.json')
     }
+    if ($CleanPythonCache) { Clear-InstalledPythonCache $InstallRoot $target $release.manifest.files }
+    Verify-OEP $target $release.manifest.files 'config/release.manifest.json' -PreviewPythonCache:$PreviewPythonCache
     $release
 }
 
@@ -118,6 +144,9 @@ function Complete-Repair($InstallRoot, $Journal) {
         if ($replacement.hash -cne $Journal.previous.manifestSha256) {
             Fail-OEP '同版本修復的發行清單不符。' (Join-Path $ready 'config/release.manifest.json')
         }
+        if ([IO.Directory]::Exists($target)) {
+            Clear-InstalledPythonCache $InstallRoot $target $replacement.manifest.files
+        }
         Move-RestoreStage $ready $target $original
     }
 }
@@ -127,7 +156,7 @@ function Restore-Upgrade($InstallRoot, $DataRoot, $JournalPath, $Journal) {
     Separate-OEP $backup $DataRoot
     $manifest = Read-RollbackBackup $Journal
     Complete-Repair $InstallRoot $Journal
-    [void](Read-InstalledRelease $InstallRoot $Journal.previous)
+    [void](Read-InstalledRelease $InstallRoot $Journal.previous -CleanPythonCache)
     $stage = Root-OEP "$DataRoot.oep-restore-staging-$($Journal.id)"
     $original = Root-OEP "$DataRoot.oep-restore-original-$($Journal.id)"
     Guard-OEP $stage

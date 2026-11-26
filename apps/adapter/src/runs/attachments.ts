@@ -77,7 +77,7 @@ function startsWith(data: Buffer, signature: Buffer | string) {
 
 export function convertWorkbook(data: Buffer): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    const worker = execFile(process.env.OEP_PYTHON || 'python', ['-I', atRepo('workers/office/xlsx_to_text.py')], {
+    const worker = execFile(process.env.OEP_PYTHON || 'python', ['-I', '-B', atRepo('workers/office/xlsx_to_text.py')], {
       windowsHide: true, timeout: 10_000, maxBuffer: maxProjection + 4096, encoding: 'buffer',
       env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, PATH: process.env.PATH },
     }, (error, output) => {

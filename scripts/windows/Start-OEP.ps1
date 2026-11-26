@@ -18,7 +18,7 @@ try {
     }
     $release = Test-Path -LiteralPath 'config/release.manifest.json'
     $pythonCheck = if ($release) { 'import ctypes, zipfile, xml.etree.ElementTree, openpyxl, defusedxml' } else { 'import ctypes, zipfile, xml.etree.ElementTree' }
-    & $python -I -c $pythonCheck
+    & $python -I -B -c $pythonCheck
     if ($LASTEXITCODE) { throw 'Python is required.' }
 
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value

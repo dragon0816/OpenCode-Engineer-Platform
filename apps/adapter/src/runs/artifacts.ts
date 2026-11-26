@@ -13,7 +13,7 @@ export function verifyArtifact(run: RunRecord, artifact: ReturnType<typeof local
   if (artifact.stat.mtimeMs < receipt.startedAt || artifact.stat.birthtimeMs < receipt.startedAt ||
       artifact.stat.mtimeMs > receipt.finishedAt + 1) throw new Error('Workbook is stale');
   const oracle = spawnSync(process.env.OEP_PYTHON || 'python', [
-    atRepo('tests/oracles/verify_xlsx.py'), artifact.file.path, atRepo('tests/fixtures/d08/oracle.json'),
+    '-B', atRepo('tests/oracles/verify_xlsx.py'), artifact.file.path, atRepo('tests/fixtures/d08/oracle.json'),
   ], {
     windowsHide: true, encoding: 'utf8', timeout: 8_000, maxBuffer: 16_384,
     env: { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, PYTHONPATH: process.env.PYTHONPATH,

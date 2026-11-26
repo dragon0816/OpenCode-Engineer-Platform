@@ -13,7 +13,7 @@ function runWorker(operation: 'mkdir' | 'write' | 'copy' | 'external-mkdir' | 'e
   if (process.platform !== 'win32' || !outputName.test(key) || key.startsWith('staging-')) throw unavailable();
   scopedPath(folder.root, name);
   const processResult = spawnSync(process.env.OEP_PYTHON || 'python',
-    ['-I', filesWorker(), operation, folder.root, name, folder.inode], {
+    ['-I', '-B', filesWorker(), operation, folder.root, name, folder.inode], {
       input: data, encoding: 'utf8', windowsHide: true, timeout: 5_000, maxBuffer: 4096,
       stdio: ['pipe', 'pipe', 'ignore'],
       env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, PATH: process.env.PATH },

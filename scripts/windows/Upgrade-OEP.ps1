@@ -57,7 +57,7 @@ try {
     $repair = $release.version -eq $version
     $targetExists = $true
     if (!$repair) {
-        [void](Read-InstalledRelease $InstallRoot $current)
+        if ($WhatIfPreference) { [void](Read-InstalledRelease $InstallRoot $current -PreviewPythonCache) }
         $targetExists = Test-UpgradeTarget $InstallRoot $release
     }
     $target = Root-OEP (Join-Path $InstallRoot $release.manifest.version)
@@ -68,6 +68,7 @@ try {
     Check-OEP '寫入升級執行標記失敗。' $marker
     [IO.File]::WriteAllText($marker, '')
     Stop-UpgradeLauncher $InstallRoot $current
+    if (!$repair) { [void](Read-InstalledRelease $InstallRoot $current -CleanPythonCache) }
     $backupRoot = Root-OEP (Join-Path $InstallRoot 'upgrade-backups')
     $id = [guid]::NewGuid().ToString('N')
     $stage = Root-OEP (Join-Path $InstallRoot ".install-$id")

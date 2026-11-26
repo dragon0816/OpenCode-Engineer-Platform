@@ -41,6 +41,7 @@ test('release installation and destructive-action guards', { skip: process.platf
     license[0] ^= 1;
     check({ ...files, LICENSE: license }, /SHA-256 不符/);
     check({ ...files, 'extra.txt': new Uint8Array([1]) }, /清單以外/);
+    check({ ...files, 'vendor/python/Lib/__pycache__/example.cpython-312.pyc': new Uint8Array([1]) }, /清單以外/);
     check({ ...files, '../escape.txt': new Uint8Array([1]) }, /不安全的路徑/);
     assert.ok(!existsSync(join(fixture.root, 'escape.txt')));
 
