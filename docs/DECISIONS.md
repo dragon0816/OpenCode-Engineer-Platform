@@ -766,3 +766,9 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 
 - 對話左側依訊息位置標示每則使用者訊息。停留或聚焦時預覽訊息開頭及第一段助理回覆。導覽採單一垂直 ARIA slider。上、下方向鍵及 Home、End 選擇訊息，Enter 捲動並聚焦。低於 520 px 隱藏導覽，啟用減少動態效果時立即定位。
 - Web 對話沿用 OpenCode 游標讀取較舊訊息。只在內容或尺寸變動時重算刻度位置。捲動以動畫影格更新目前刻度及「跳到最新訊息」。顯示按鈕時維持訊息區尺寸。
+
+## 2026-11-27 · Provider settings and main navigation
+
+- Capabilities uses the same collapsible navigation group and keyboard order as Chat and Settings.
+- Settings groups the company Gateway and preview-enabled external helpers under LLM / Agent Providers. Search preferences, the test action, and lookup audit stay together in the Gateway detail. Relay credentials, helper authentication, isolation, run limits, and delegation budgets use their existing settings and access rules.
+- Gateway model switches edit the existing approved list. The star sets the default model, and reorder updates the stored order of approved aliases. Bulk disable clears the draft. Saving still requires one approved model and a default. The Gateway remains required by OEP, and each external helper uses its own CLI model selection. No database migration is required.
