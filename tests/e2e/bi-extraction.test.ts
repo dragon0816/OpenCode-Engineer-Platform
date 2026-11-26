@@ -9,8 +9,9 @@ import { checkServerIdentity } from 'node:tls';
 import { test } from 'node:test';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { DocumentExtraction } from '../../apps/adapter/src/bi/document-extraction.ts';
+import { verifyCandidate } from '../../apps/adapter/src/bi/document-validation.ts';
 import type { ExtractionStatus } from '../../apps/adapter/src/bi/document-extraction.ts';
-import { documentWorker, type Projection, type SchemaStructure } from '../../apps/adapter/src/bi/document-worker.ts';
+import { documentWorker, type Plan, type Projection, type SchemaStructure } from '../../apps/adapter/src/bi/document-worker.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { readApprovedPage } from '../../packages/knowledge/src/bi/link-intake.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
@@ -28,6 +29,36 @@ const reviewPath = '/api/knowledge/reviews';
 const finished = (status: ExtractionStatus) => ['awaiting-review', 'needs-attention', 'failed'].includes(status.state);
 const pdfQuote = 'ALPHA setting is 13 mm.';
 
+test('extracts verbatim evidence from a synthetic Chinese article when the model adds quotation marks', async () => {
+  const quote = '預計於 ２０３１ 年第三至第四季展開合成驗證';
+  const name = '合成光學陣列';
+  const html = '<article><h1>合成技術報告</h1>' + Array.from({ length: 16 }, (_, index) =>
+    `<p id="part-${index + 2}">${index === 9 ? `${name}預計於&nbsp;２０３１ 年第三至<span>第四季</span>展開合成驗證。` : `合成段落 ${index + 2}：測試資料。`}</p>`).join('') + '</article>';
+  const signal = AbortSignal.timeout(10_000);
+  const { segments } = await documentWorker<Projection>(['convert', 'html', ''], Buffer.from(html), signal);
+  assert.equal(segments.length, 17);
+  assert.equal(segments[10].locator, '#part-11');
+  const { chunks } = await documentWorker<Plan>(['plan'], Buffer.from(JSON.stringify(segments)), signal);
+  const chunk = chunks.find(parts => parts.some(({ id }) => id === '11.1'))!;
+  const fields = ['stage', 'time_to_demand', 'our_fit', 'confidence', 'review_due'];
+  const definitions = new Map(fields.map(field => [field, { kind: 'str', class: 'judgement' }]));
+  const verify = (quoted: string, segment: string | number = '11.1', title = name) => verifyCandidate({ name: title,
+    fields: Object.fromEntries(fields.map(field => [field, { value: '合成評估', quote: quoted, segment }])) },
+  chunk, segments, fields, definitions);
+  assert.equal(verify(quote).fields.size, 5);
+  assert.equal(verify(quote.replace(' ２０３１ ', '\n２０３１\u00a0')).fields.size, 5);
+  assert.equal(verify(quote, '10.1').failures.get('stage'), 'invalid-quote');
+  assert.equal(verify(quote, 11).failures.get('stage'), 'invalid-quote');
+  assert.equal(verify(quote.replace('２０３１', '2031')).failures.get('stage'), 'invalid-quote');
+  assert.equal(verify(`${quote}。合成段落 12`).failures.get('stage'), 'invalid-quote');
+  assert.equal(verify('「不存在的合成引文」').failures.get('stage'), 'invalid-quote');
+  assert.equal(verify(`「${quote}」`, '10.1').failures.get('stage'), 'invalid-quote');
+  const wrapped = verify(`「${quote}」`, '11.1', `「${name}」`);
+  assert.deepEqual([...wrapped.fields.values()].map(({ quote: text, locator, start }) => [text, locator, start]),
+    fields.map(() => [quote, '#part-11', name.length]));
+  assert.equal(wrapped.name, name);
+});
+
 test('converts synthetic news HTML to titled Markdown with article citation anchors', async () => {
   const html = readFileSync('tests/fixtures/knowledge/news-article.html');
   const projection = await documentWorker<Projection>(['convert', 'html', ''], html, AbortSignal.timeout(10_000));
@@ -41,6 +72,24 @@ test('converts synthetic news HTML to titled Markdown with article citation anch
   assert.match(text, /## Measurements\n\nThe test bench samples each reading twice/);
   assert.match(text, /Measurements are recorded after each check\./);
   assert.doesNotMatch(text, /post-1654446|edlink|translate-btn|News home|Topics|Related posts|Share|Promoted|Terms|widget placeholder/);
+});
+
+test('converts HTML tables and explicitly supplied chart data without executing HTML', async () => {
+  const fixture = readFileSync('tests/fixtures/knowledge/owner-trend.html');
+  const { segments, images, htmlVersion } = await documentWorker<Projection>(['convert', 'html', ''], fixture, AbortSignal.timeout(10_000));
+  assert.equal(htmlVersion, 'v5');
+  const table = segments.find(({ locator }) => locator === '#trial-table')!.text;
+  assert.match(table, /\| Site \| Optics \/ Units \| Optics \/ Photo \|/);
+  assert.match(table, /\| North \\\| West \| 7 \| !\[Embedded \\\[photo\\\] \\\| thumbnail\]\(bi-asset:image:5\) \|/);
+  assert.match(table, /\| Shared laboratory \|  \| Available \|/);
+  assert.match(table, /!\[Vector deployments\]\(bi-asset:image:6\)\n\n\| Label \| Value \|\n\| --- \| --- \|\n\| Pilot \| 42 \|/);
+  assert.match(table, /!\[Calibration fallback\]\(bi-asset:image:7\)\n\n\| Label \| Readings \|\n\| --- \| --- \|\n\| Initial \| 8 \|\n\| Follow-up \| 13 \|/);
+  const svg = images?.find(({ asset }) => asset === 'image:6')?.embedded;
+  assert.equal(svg?.mime, 'image/svg+xml');
+  const decoded = Buffer.from(svg!.base64, 'base64').toString('utf8');
+  assert.match(decoded, /<rect .*height="42"/);
+  assert.doesNotMatch(decoded, /onload|script|https:|ignored\(/);
+  assert.equal(images?.filter(({ embedded }) => embedded?.mime === 'image/png').length, 2);
 });
 
 test('projects AEP export schemas and uses their labels and aliases in a text recipe', async () => {

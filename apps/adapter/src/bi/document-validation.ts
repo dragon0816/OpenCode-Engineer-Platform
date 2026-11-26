@@ -120,10 +120,22 @@ export function checkProposal(proposal: Proposal, segments: Segment[],
     ...(segment.ocr && { ocr: segment.ocr }) } };
 }
 
+const quotationMarks = new Map([['「', '」'], ['『', '』'], ['“', '”'], ['‘', '’'], ['"', '"'], ["'", "'"]]);
+
+function modelQuotation(text: string, proposed: string) {
+  const original = sourceQuote(text, proposed);
+  if (original) return original;
+  const trimmed = proposed.trim();
+  if (trimmed.length > 2 && quotationMarks.get(trimmed[0]) === trimmed.at(-1)) {
+    return sourceQuote(text, trimmed.slice(1, -1));
+  }
+}
+
 export function verifyCandidate(candidate: ReturnType<typeof modelCandidates>[number], chunk: Chunk, segments: Segment[],
   fields: string[], definitions: ReadonlyMap<string, FieldDefinition | undefined>): PartialCandidate {
-  const name = cleanText(candidate.name, 300) && chunk.some(({ text }) => text.includes(candidate.name as string))
-    ? candidate.name : '';
+  const proposedName = cleanText(candidate.name, 300) ? candidate.name : '';
+  const name = proposedName && (chunk.some(({ text }) => text.includes(proposedName)) ? proposedName :
+    chunk.map(({ text }) => modelQuotation(text, proposedName)).find(Boolean)) || '';
   const found: PartialCandidate = { name, fields: new Map(), failures: new Map(),
     issues: name ? [] : [{ code: 'invalid-name' }], proposals: new Map() };
   if (Object.keys(candidate.fields).some(field => !fields.includes(field) && definitions.get(field)?.basis !== 'metadata')) {
@@ -141,7 +153,9 @@ export function verifyCandidate(candidate: ReturnType<typeof modelCandidates>[nu
       (definition?.kind === 'int' || definition?.kind === 'float') || typeof entry.value === 'boolean' && definition?.kind === 'bool';
     const value = cleanText(entry.value, 1000) || structured ? String(entry.value) : '';
     if (readingField(definition) && (entry.basis === 'unknown' || normalized(value.trim()) === 'unknown')) continue;
-    const quote = cleanText(entry.quote, 1200) ? entry.quote : '';
+    const proposedQuote = cleanText(entry.quote, 1200) ? entry.quote : '';
+    // Remove model-added quotation marks only when the specified excerpt contains the exact interior.
+    const quote = part && proposedQuote ? modelQuotation(part.text, proposedQuote) ?? proposedQuote : proposedQuote;
     const segment = part ? Number(part.id.split('.')[0]) - 1 : undefined;
     const sourceSegment = segment === undefined ? undefined : segments[segment];
     const start = quote && sourceSegment ? sourceSegment.text.indexOf(quote) : -1;

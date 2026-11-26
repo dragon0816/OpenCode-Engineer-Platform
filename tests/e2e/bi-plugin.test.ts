@@ -342,7 +342,8 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
     const wire = JSON.parse(String(init?.body)) as WireRequest & { max_tokens: number };
     const user = wire.messages.find(({ role }) => role === 'user')?.content;
     if (Array.isArray(user)) {
-      return wire.max_tokens === 256 ? Response.json({ choices: [{ message: { content: 'red green blue yellow' } }] }) : reply({ text: chartQuote });
+      return wire.max_tokens === 256 ? Response.json({ choices: [{ message: { content: 'red green blue yellow' } }] }) :
+        reply({ text: chartQuote + '\nSeries\nUnits\nTrial\n42', table: { columns: ['Series', 'Units'], rows: [['Trial', '42']] } });
     }
     const input = JSON.parse(String(user));
     if (input.question) {
@@ -427,18 +428,26 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
       await fill(browser, '#bi-builder-url', url);
       await click(browser, '#bi-builder-run');
       await visible('#bi-builder-run-ingest');
-      await browser.ready('[...document.querySelectorAll("#bi-builder-source-preview img")].filter(img => img.naturalWidth).length === 4');
+      await browser.ready('[...document.querySelectorAll("#bi-builder-source-preview img")].filter(img => img.naturalWidth).length === 7');
       assert.match(await builderText(browser, 'source-preview'), /Figure 1\. Flight laboratory readings/);
       assert.match(await builderText(browser, 'source-preview'), /Figure 2\. Optics deployment chart/);
+      const tables = await browser.evaluate<string[]>('[...document.querySelectorAll("#bi-builder-source-preview table")].map(table => table.textContent)');
+      assert.equal(tables.length, 4);
+      assert.match(tables[0], /Optics \/ Units.*North \| West/);
+      assert.match(tables[1], /Pilot42/);
+      assert.match(tables[2], /Follow-up13/);
+      assert.match(tables[3], /Trial42/);
+      assert.equal(await browser.evaluate('document.querySelector("#bi-builder-source-preview td img").alt'), 'Embedded [photo] | thumbnail');
       await browser.evaluate('document.querySelector("#bi-builder-source-preview").scrollIntoView({ block: "center" })');
       await capture(locale, 'article-images');
       await click(browser, '#bi-builder-edit-conversion');
       await visible(panel('source'));
       const markdown = await value(panel('source'));
-      assert.equal(markdown.match(/\]\(bi-asset:image:\d+\)/g)?.length, 4);
+      assert.equal(markdown.match(/\]\(bi-asset:image:\d+\)/g)?.length, 7);
       assert.match(markdown, /output count is 42 units/);
       await click(browser, panel('preview'));
-      await browser.ready('[...document.querySelectorAll("#chat-files .bi-markdown-preview img")].filter(img => img.naturalWidth).length === 4');
+      await browser.ready('[...document.querySelectorAll("#chat-files .bi-markdown-preview img")].filter(img => img.naturalWidth).length === 7');
+      assert.equal(await browser.evaluate('document.querySelectorAll("#chat-files .bi-markdown-preview table").length'), 4);
       await closePreview(browser);
       await click(browser, '#bi-builder-run-ingest');
       await visible('#bi-builder-candidate-list li button');
@@ -536,8 +545,14 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
       assert.equal(await value('#bi-builder-skill-instructions'), defaultSkill);
       await closePreview(browser);
     }
+    await showStage(browser, 'convert');
+    await fill(browser, '#bi-builder-url', '');
+    await selectFile(browser, '#bi-builder-file', resolve('tests/fixtures/knowledge/owner-trend.html'));
+    await click(browser, '#bi-builder-run');
+    await visible('#bi-builder-run-ingest');
+    await browser.ready('[...document.querySelectorAll("#bi-builder-source-preview img")].filter(img => img.naturalWidth).length === 3');
     for (const image of ['/fixture.png', '/lazy.png', '/picture.png', '/chart.png']) assert.ok(web.requests.includes(image));
-    assert.ok(!web.requests.some(path => /blocked|unused|ad\.png/.test(path)));
+    assert.ok(!web.requests.some(path => /blocked|unused|ad\.png|unsafe\.svg/.test(path)));
   } finally {
     await browser.close();
     await adapter.close();
@@ -862,6 +877,7 @@ test('preserves explicit HTTPS source domains, legacy conversions and review set
     assert.equal(await browser.evaluate(`document.querySelector('${domainScope}').selectedOptions[0].label`), 'testing');
     await click(browser, '#bi-builder-run');
     await verifyVisible('run-ingest');
+    await verifyVisible('legacy-conversion');
     assert.match(await builderText(browser, 'source-preview'), /來源領域提示.*testing/);
     await verifyCandidates();
     await click(browser, '#bi-builder-run-testing');
@@ -903,7 +919,7 @@ test('preserves explicit HTTPS source domains, legacy conversions and review set
     await consentPlugin(browser, archive);
     api = await webAPI(adapter.pairURL());
     const [updated] = await (await api.get('/api/plugins')).json();
-    assert.equal(updated.version, '1.6.1');
+    assert.equal(updated.version, '1.6.2');
     assert.equal(updated.previousVersion, '1.3.0');
     await verifyReviewDomain(api, previousReview.id);
     await openBuilder(browser);
@@ -1084,7 +1100,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
           await browser.evaluate(`${update}.click()`);
           await consentPlugin(browser, archive);
           const [upgraded] = await (await api.get('/api/plugins')).json();
-          assert.equal(upgraded.version, '1.6.1');
+          assert.equal(upgraded.version, '1.6.2');
           assert.equal(upgraded.previousVersion, '1.2.3');
           assert.equal(await browser.evaluate('document.querySelector("#bi-document-panel").hidden'), true);
           await openBuilder(browser);
@@ -1554,7 +1570,7 @@ test('loads imported domain packs and repairs candidate evidence in both Chromiu
       await consentPlugin(browser, archive);
       const [installed] = await (await api.get('/api/plugins')).json();
       assert.equal(installed.previousVersion, '1.4.1');
-      assert.equal(installed.version, '1.6.1');
+      assert.equal(installed.version, '1.6.2');
       const kept = await (await api.post(endpoint, { action: 'compare', id: legacyReview.id })).json();
       assert.deepEqual(kept.candidate, oldDraft.candidate);
       await openBuilder(browser);
@@ -2723,7 +2739,7 @@ test('authors BI Skill, benchmark and Dashboard proposals with review, revisions
     await consentPlugin(browser, archive);
     const [upgraded] = await (await api.get('/api/plugins')).json();
     assert.equal(upgraded.previousVersion, '1.5.0');
-    assert.equal(upgraded.version, '1.6.1');
+    assert.equal(upgraded.version, '1.6.2');
     const after = await (await api.post(endpoint, { action: 'compare', id: review.id })).json();
     assert.deepEqual(after.candidate, before.candidate);
     await openBuilder(browser);
