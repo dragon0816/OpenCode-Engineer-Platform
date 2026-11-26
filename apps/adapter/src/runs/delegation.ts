@@ -4,6 +4,7 @@ import type { Destination } from '../channels/transport.ts';
 import type { ChatService, DelegatedTurnLease, Turn } from '../http/chat.ts';
 import type { BiService } from '../bi/service.ts';
 import { delegationArgs, externalDelegationArgs } from '../opencode/delegation-tools.ts';
+import { ModelSeat } from '../opencode/model-seat.ts';
 import { delegateTool, listSpecialistsTool } from '../opencode/permissions.ts';
 import { MiB, type AttachmentService } from './attachments.ts';
 import { DelegationError, type DelegationResult } from './delegation-ledger.ts';
@@ -28,6 +29,7 @@ export class DelegationService {
   private readonly dispatcher: Dispatcher;
   private readonly notify: (sessionID: string) => void;
   private readonly stopped = new Map<string, AbortController>();
+  private readonly preparationQueue = new ModelSeat();
   private external?: ExternalDelegations;
 
   constructor(central: WebStore, webRoot: string, dispatcher: Dispatcher, notify: (sessionID: string) => void = () => {}) {
@@ -130,7 +132,15 @@ export class DelegationService {
         if (!this.ledger.meter(id, kind, cap)) abort(kind === 'tools' ? 'child-tool-cap' : 'child-model-cap');
         signal.throwIfAborted();
       };
+      const ready = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
       try {
+        // Queue preparation in dispatch order so a later child cannot take the shared model seat first.
+        const preparation = this.preparationQueue.run(() => {
+          ready.resolve();
+          return release.promise;
+        }, signal);
+        await Promise.race([ready.promise, preparation]);
         check();
         if (row.targetAgentId === 'bi' && !bi) return { state: 'failed', reason: 'bi-delegation-unavailable' };
         const workspaceID = store.defaultWorkspace(row.targetAgentId);
@@ -168,8 +178,10 @@ export class DelegationService {
         if (row.targetAgentId === 'bi' && bi) {
           chat.acceptDelegatedDomainRun(session, input, context);
           store.change(input.id, 'running');
-          const receipt = await bi.delegate({ id, runId: input.id, workId: item.id, model: session.alias, task: input.text,
+          const pending = bi.delegate({ id, runId: input.id, workId: item.id, model: session.alias, task: input.text,
             files: sources.map(({ file, data }) => ({ name: file.name, data })) }, signal, context.delegation.beforeRequest);
+          release.resolve();
+          const receipt = await pending;
           if (receipt?.reviewId || !signal.aborted && receipt) {
             store.change(input.id, 'verified', { finishedAt: Date.now() });
             return { state: 'succeeded' };
@@ -185,7 +197,9 @@ export class DelegationService {
             return attachmentId;
           });
           check();
-          const run = await chat.submit(session, input, undefined, undefined, context);
+          const pending = chat.submit(session, input, undefined, undefined, context);
+          release.resolve();
+          const run = await pending;
           if (run.state === 'verified') return { state: 'succeeded' };
           if (run.state === 'indeterminate') return { state: 'indeterminate', reason: 'child-outcome-unknown' };
           if (!signal.aborted) return { state: 'failed', reason: run.state === 'cancelled' ? 'child-tool-or-turn-limit' : 'child-failed' };
@@ -198,6 +212,7 @@ export class DelegationService {
         if (childState === 'accepted') chat.resolveTurn(item, 'cancelled');
         if (!signal.aborted) return { state: 'failed', reason: error instanceof DelegationError ? error.code : 'child-execution-unavailable' };
       } finally {
+        release.resolve();
         clearTimeout(timer);
         this.stopped.delete(id);
       }
