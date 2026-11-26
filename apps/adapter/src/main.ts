@@ -19,6 +19,7 @@ import { call } from './opencode/client.ts';
 import { knowledgeMcpName, knowledgeToolName } from './opencode/knowledge-mcp.ts';
 import { brokerMcpName } from './opencode/permissions.ts';
 import { searchToolName } from './opencode/web-tools.ts';
+import { activeWebSearch, publicSearchProvider, runWebSearch, webSearchFailure } from './opencode/web-search.ts';
 import { searchEngine } from './opencode/search-engines.ts';
 import { McpOAuth } from './opencode/mcp-oauth.ts';
 import { probeOAuthMcp, remoteMcpProbeError } from './opencode/remote-mcp-broker.ts';
@@ -192,6 +193,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   }
   prepareBiWorkspace(root);
   const store = new WebStore(join(root, 'web.sqlite'));
+  let testingSearch = false;
   try {
     store.assistantProjects!.recover();
     store.capabilityLibrary().seed();
@@ -709,7 +711,36 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         if (Object.keys(extra).length || !searchEngine(engine)) throw new HttpError(400, 'browser-search-engine');
         store.saveBrowserSearchEngine(engine);
       }
-      return send(response, 200, { engine: store.browserSearchEngine(), available: runtime.browserSearch?.available() ?? false });
+      const provider = await activeWebSearch(runtime, store);
+      return send(response, 200, { engine: store.browserSearchEngine(), available: runtime.browserSearch?.available() ?? false,
+        provider: publicSearchProvider(provider) });
+    }
+    if (path === '/api/settings/model/search/test' && method === 'POST') {
+      if (Object.keys(await body(request, 4096)).length) throw new HttpError(400, 'web-search-test-invalid');
+      if (testingSearch) return send(response, 200, { issue: 'rate-limit' });
+      const caller = new AbortController();
+      response.once('close', () => caller.abort());
+      const signal = caller.signal;
+      const query = 'Open source software definition';
+      testingSearch = true;
+      try {
+        const provider = await activeWebSearch(runtime, store, signal);
+        if (!provider) return send(response, 200, { provider: null, issue: 'edge-missing' });
+        try {
+          const results = await runWebSearch(runtime, provider, { query }, signal, () => {
+            signal.throwIfAborted();
+            if (store.gatewaySearchDefault() !== provider.selected ||
+                provider.kind === 'browser' && store.browserSearchEngine() !== provider.engine) {
+              throw new Error('Search settings changed before the request');
+            }
+            store.recordWebLookup('settings:search-test', 'search', query);
+          });
+          return send(response, 200, { provider: publicSearchProvider(provider), count: results.length,
+            ...(results.length === 0 && { issue: 'no-results' }) });
+        } catch (error) {
+          return send(response, 200, { provider: publicSearchProvider(provider), issue: webSearchFailure(provider, error) });
+        }
+      } finally { testingSearch = false; }
     }
     if (path === '/api/settings/web-audit' && method === 'POST') {
       const { before = null, ...extra } = await body(request, 4096);

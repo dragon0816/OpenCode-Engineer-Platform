@@ -26,7 +26,11 @@ const outlets = ['Photon Review', 'Die Report', 'Wafer Journal'];
 const excerpts = ['Synthetic evidence: Photon testing finished.', 'Synthetic evidence: Packaging trial began.',
   'Synthetic evidence: Verification equipment shipped.'];
 const privateExcerpt = 'Private synthetic attachment marker.';
-const guidanceUnavailable = 'Ask the Gateway administrator to configure a LiteLLM search tool';
+const guidanceUnavailable = 'Web search is unavailable. Check the active search path in Settings';
+const testQuery = 'Open source software definition';
+const initialQuery = 'synthetic AI semiconductor news';
+const followUp = 'synthetic semiconductor packaging verification';
+const upstreamDetail = 'synthetic private provider error';
 
 function modelEvidence(message: WireMessage) {
   const content = typeof message.content === 'string' ? message.content :
@@ -42,6 +46,7 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
   mkdirSync(launch);
   const queries: string[] = [];
   const browserQueries: (string | null)[] = [];
+  const browserQueryTimes: number[] = [];
   const blockedRequests: string[] = [];
   const visits: string[] = [];
   const upstreamFailures: unknown[] = [];
@@ -49,6 +54,7 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
   let update: object | undefined;
   let configured = false;
   let localAvailable = false;
+  let testMode: 'success' | 'blocked' | 'empty' = 'success';
   let unavailableChecked = false;
   let confidentialChecked = false;
   let expiredChecked = false;
@@ -58,7 +64,15 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
       assert.match(request.headers['user-agent'] ?? '', /Edg\//);
       assert.equal(request.headers.cookie, undefined);
       assert.equal(request.headers.authorization, undefined);
-      browserQueries.push(target.searchParams.get('q'));
+      const query = target.searchParams.get('q');
+      browserQueries.push(query);
+      browserQueryTimes.push(performance.now());
+      if (query === 'synthetic blocked engine' || (query === testQuery && testMode === 'blocked')) {
+        return response.writeHead(403).end(upstreamDetail);
+      }
+      if (query === testQuery && testMode === 'empty') {
+        return response.setHeader('Content-Type', 'text/html').end('<ol id="b_results"><li class="b_no">No results</li></ol>');
+      }
       return response.setHeader('Content-Type', 'text/html; charset=utf-8')
         .setHeader('Set-Cookie', 'synthetic=discard').end(`<!doctype html><img src="/never-load">
           <script>fetch('/never-load')</script><ol id="b_results">
@@ -80,12 +94,15 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
       const input = JSON.parse(Buffer.concat(chunks).toString());
       if (!configured || input.search_tool_name !== searchName) return response.writeHead(400).end();
       queries.push(input.query);
+      if (input.query === testQuery && testMode === 'blocked') return response.writeHead(502).end(upstreamDetail);
       return response.setHeader('content-type', 'application/json').end(JSON.stringify({ object: 'search',
         results: outlets.map((title, index) => ({ title, url: urls[index], snippet: 'Synthetic news result', date })) }));
     }
     const story = /^\/story\/(\d)$/.exec(request.url ?? '');
     const index = story ? Number(story[1]) : -1;
     if (index < 0 || index >= outlets.length) return response.writeHead(404).end();
+    assert.equal(request.headers.cookie, undefined);
+    assert.equal(request.headers.authorization, undefined);
     visits.push(request.url!);
     response.setHeader('content-type', 'text/html; charset=utf-8')
       .end(`<title>${outlets[index]}</title><article><h1>${outlets[index]}</h1><p>${date}</p><p>${excerpts[index]}</p></article>`);
@@ -159,19 +176,32 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
           }
           if (!prompt.includes('news') && !prompt.includes('新聞')) return reply('Synthetic ready');
           assert.ok(offered.includes(webSearchTool) && offered.includes(webReadTool));
-          assert.match(system, /read 3–8.*Deduplicate.*cite source URLs and dates/);
+          assert.match(system, /Use the returned page extracts.*call oep_web_read.*cite verified source URLs and dates/);
           const results = messages.slice(user + 1).filter(message => message.role === 'tool');
           const call = (name: string, args: object) => completion(model,
             toolCall(0, 'synthetic_news_' + results.length, name, args), 'tool_calls');
-          if (!results.length) return call(webSearchTool, { query: 'synthetic AI semiconductor news', max_results: 10, recency: 'week' });
-          const search = modelEvidence(results[0]).results;
+          if (prompt.includes('Blocked browser news')) {
+            if (!results.length) return call(webSearchTool, { query: 'synthetic blocked engine' });
+            assert.equal(modelEvidence(results[0]).searchIssue, 'engine-blocked');
+            assert.ok(!JSON.stringify(results).includes(upstreamDetail));
+            return reply('No verified news.');
+          }
+          if (!results.length) return call(webSearchTool, { query: initialQuery, max_results: 10, recency: 'week' });
+          const follow = prompt.includes('Browser fixture');
+          if (follow && results.length === 1) {
+            assert.equal(modelEvidence(results[0]).results.length, outlets.length);
+            return call(webSearchTool, { query: followUp, max_results: 10, recency: 'week' });
+          }
+          const firstRead = follow ? 2 : 1;
+          const search = modelEvidence(results[firstRead - 1]).results;
           assert.deepEqual(search.map((result: { url: string }) => result.url), urls);
           if (prompt.includes('Browser fixture')) {
             assert.ok(search.every((result: { snippet: string; date: string }) =>
               result.snippet === 'Synthetic browser result' && result.date.startsWith(date)));
           }
-          if (results.length <= outlets.length) return call(webReadTool, { url: search[results.length - 1].url });
-          const read = results.slice(1).map(modelEvidence);
+          assert.equal(search[2].page, undefined, 'Search should only read the first two results');
+          if (results.length === firstRead) return call(webReadTool, { url: search[2].url });
+          const read = [search[0].page, search[1].page, ...results.slice(firstRead).map(modelEvidence)];
           for (const [index, story] of read.entries()) {
             assert.equal(story.title, outlets[index]);
             assert.equal(story.url, urls[index]);
@@ -198,11 +228,13 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
     const api = await webAPI(adapter.pairURL());
     page = await chromium(join(root, 'chromium'));
     await page.command('Page.navigate', { url: adapter.pairURL() });
-    await page.ready("!document.querySelector('#new-session')?.disabled && location.hash === ''");
+    await page.ready("document.querySelector('#new-session')?.disabled === false && location.hash === ''");
+    await selectLocale(page, 'zh-TW');
     const click = (selector: string) => page!.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
     const openModel = async () => {
       await click('#open-settings');
       await click('#settings-nav [data-section="model"]');
+      await page!.ready("!document.querySelector('#settings-view').hidden && !document.querySelector('#settings-model').hidden");
     };
     const capture = async (name: string, selector: string, flag = 'OEP_CAPTURE_WEB_TOOLS') => {
       if (process.env[flag] !== '1') return;
@@ -228,22 +260,44 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
       assert.deepEqual(await page!.evaluate("[...document.querySelectorAll('.message.assistant .reader-link')].map(link => link.dataset.readerUrl)"), urls);
       assert.ok(await page!.evaluate(`document.querySelector('.message.assistant:has(.reader-link)').textContent.includes(${JSON.stringify(date)})`));
     };
+    const newSession = async () => {
+      const previous = await page!.evaluate<string>("document.querySelector('[aria-current=true]')?.dataset.session");
+      await click('#new-session');
+      await page!.ready(`!!document.querySelector('[aria-current=true]')?.dataset.session &&
+        document.querySelector('[aria-current=true]').dataset.session !== ${JSON.stringify(previous)}`);
+    };
+    const testSearch = async (expected: string) => {
+      await page!.ready("!document.querySelector('#test-search').disabled");
+      await click('#test-search');
+      await page!.ready(`document.querySelector('#test-search-status').textContent.includes(${JSON.stringify(expected)}) &&
+        !document.querySelector('#test-search').disabled`, 30_000);
+      assert.ok(!await page!.evaluate(`document.querySelector('#test-search-status').textContent.includes(${JSON.stringify(upstreamDetail)})`));
+    };
     await openModel();
-    await page.ready("document.querySelector('#gateway-search-status').textContent.includes('Gateway 尚未設定搜尋服務')");
+    await page.ready("document.querySelector('#gateway-search-status').textContent.includes('Gateway 尚未設定搜尋服務')").catch(async cause => {
+      const status = await page!.evaluate("document.querySelector('#gateway-search-status').textContent");
+      throw new Error(`Unexpected Gateway search status: ${status}`, { cause });
+    });
     assert.equal(await page.evaluate("document.querySelector('#gateway-search-default').disabled"), true);
+    await page.ready("document.querySelector('#active-search-path').textContent.includes('沒有可用的搜尋方式')");
+    await testSearch('找不到 Microsoft Edge');
+    assert.equal((await api.post('/api/settings/model/search/test', { query: 'unexpected user-supplied text' })).status, 400);
     await click('#open-chat');
-    await click('#new-session');
+    await newSession();
     await ask('Check Gateway setup for current news', guidanceUnavailable);
     assert.ok(unavailableChecked);
     assert.equal(queries.length, 0);
     assert.equal(browserQueries.length, 0);
 
     localAvailable = true;
-    assert.deepEqual(await (await api.get('/api/settings/model/search')).json(), { engine: 'bing', available: true });
+    assert.deepEqual(await (await api.get('/api/settings/model/search')).json(),
+      { engine: 'bing', available: true, provider: { kind: 'browser', engine: 'bing' } });
     assert.equal((await api.post('/api/settings/model/search', { engine: 'invalid' })).status, 400);
     await openModel();
     await page.ready("document.querySelector('#browser-search-privacy').textContent.includes('這台電腦的瀏覽器送到 Bing')");
+    await page.ready("document.querySelector('#active-search-path').textContent.includes('Microsoft Edge · Bing')");
     const changeEngine = async (engine: string) => {
+      await page!.ready("!document.querySelector('#browser-search-engine').disabled");
       await page!.evaluate(`(() => { const select = document.querySelector('#browser-search-engine');
         select.value = ${JSON.stringify(engine)}; select.dispatchEvent(new Event('change')); })()`);
       await click('#browser-search-save');
@@ -258,25 +312,53 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
     await changeEngine('bing');
     for (const locale of ['zh-TW', 'en'] as const) {
       await selectLocale(page, locale);
+      await page.ready("document.querySelector('#active-search-path').textContent.includes('Microsoft Edge · Bing')");
       await capture(locale + '-local-search', '#model-gateway-title', 'OEP_CAPTURE_LOCAL_SEARCH');
+      await click('#open-chat');
+      await newSession();
+      await ask(locale === 'zh-TW' ? 'Browser fixture: 本週有哪些 AI 與半導體新聞？' :
+        'Browser fixture: What is this week’s AI and semiconductor news?',
+      locale === 'zh-TW' ? '本週 AI 與半導體新聞' : 'This week in AI and semiconductors');
+      await assertCitations();
+      await openModel();
     }
-    await selectLocale(page, 'zh-TW');
-    await click('#open-chat');
-    await ask('Browser fixture: What is this week’s AI and semiconductor news?', 'This week in AI and semiconductors');
-    await assertCitations();
-    assert.deepEqual(browserQueries, ['synthetic AI semiconductor news']);
+    assert.deepEqual(browserQueries, [initialQuery, followUp, initialQuery, followUp]);
+    assert.ok(browserQueryTimes[1] - browserQueryTimes[0] >= 4900);
+    assert.ok(browserQueryTimes[3] - browserQueryTimes[2] >= 4900);
     assert.deepEqual(blockedRequests, []);
     assert.equal(queries.length, 0);
-    context.diagnostic('Headless Edge supplied dated organic results and the assistant cited all three sources');
+    context.diagnostic('Headless Edge accepted immediate follow-up searches and both locales cited three page extracts');
+
+    await click('#open-chat');
+    await newSession();
+    await ask('Blocked browser news', 'No verified news');
+    await page.ready("document.querySelector('.web-search-notice')?.textContent.includes('The search engine blocked the request')");
+    await openModel();
+    assert.equal(await page.evaluate("document.querySelector('#test-search').textContent"), 'Test search');
+    await testSearch('Results found: 3');
+    testMode = 'blocked';
+    await testSearch('The search engine blocked the request');
+    testMode = 'empty';
+    await testSearch('The search returned no usable results');
+    testMode = 'success';
+    assert.deepEqual(browserQueries.slice(4), ['synthetic blocked engine', testQuery, testQuery, testQuery]);
 
     configured = true;
-    await openModel();
+    await selectLocale(page, 'zh-TW');
     await click('#gateway-search-refresh');
     await page.ready("!document.querySelector('#gateway-search-default').disabled");
     await page.evaluate(`const select = document.querySelector('#gateway-search-default');
       select.value = ${JSON.stringify(searchName)}; select.dispatchEvent(new Event('change'));`);
     await click('#gateway-search-save');
     await page.ready("document.querySelector('#gateway-search-status').textContent.includes('已儲存')");
+    await page.ready(`document.querySelector('#active-search-path').textContent.includes('Gateway 工具 ${searchName}')`);
+    await testSearch('找到 3 筆結果');
+    assert.deepEqual(queries, [testQuery]);
+    testMode = 'blocked';
+    await testSearch('已設定的 Gateway 搜尋工具沒有回應');
+    testMode = 'success';
+    assert.deepEqual(queries, [testQuery, testQuery]);
+    assert.equal(browserQueries.length, 8, 'A failed Gateway search was not forwarded to Edge');
     for (const locale of ['zh-TW', 'en'] as const) {
       await selectLocale(page, locale);
       await capture(locale + '-gateway', '#model-gateway-title');
@@ -301,7 +383,7 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
     }
     assert.ok(expiredChecked);
     await click('#web-lookup-audit summary');
-    await page.ready("document.querySelectorAll('#web-audit-entries tr').length === 12");
+    await page.ready("document.querySelectorAll('#web-audit-entries tr').length === 28");
     assert.ok(await page.evaluate("document.querySelector('#web-audit-entries').textContent.includes('synthetic AI semiconductor news')"));
 
     update = { update_id: 1, message: { message_id: 1, chat: { id: owner, type: 'private' }, from: { id: owner },
@@ -312,10 +394,10 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
     }, 75_000).catch(cause => {
       throw new Error(`Telegram did not deliver the cited answer after ${queries.length} searches and ${visits.length} reads`, { cause });
     });
-    assert.equal(queries.length, 3);
-    assert.equal(browserQueries.length, 1);
-    assert.equal(visits.length, 12);
-    assert.equal(evidenceOnWire.length, 12);
+    assert.equal(queries.length, 5);
+    assert.equal(browserQueries.length, 8);
+    assert.equal(visits.length, 19);
+    assert.equal(evidenceOnWire.length, 15);
     context.diagnostic('Web zh-TW/en and Telegram delivered three dated source URLs each');
 
     configured = false;
@@ -328,10 +410,10 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
     }, 75_000).catch(cause => {
       throw new Error(`Telegram fallback did not deliver the cited answer after ${browserQueries.length} browser searches`, { cause });
     });
-    assert.equal(queries.length, 3);
-    assert.equal(browserQueries.length, 2);
-    assert.equal(visits.length, 15);
-    assert.equal(evidenceOnWire.length, 15);
+    assert.equal(queries.length, 5);
+    assert.equal(browserQueries.length, 10);
+    assert.equal(visits.length, 24);
+    assert.equal(evidenceOnWire.length, 18);
 
     const mainSession = await page.evaluate<string>("document.querySelector('[aria-current=true]')?.dataset.session");
     const sessionPath = '/api/sessions/' + mainSession;
@@ -345,12 +427,15 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
     await click('#open-chat');
     await ask('Classified lookup', '已封鎖網路查詢');
     assert.ok(confidentialChecked);
-    assert.equal(queries.length, 3);
-    assert.equal(browserQueries.length, 2);
-    assert.equal(visits.length, 15);
+    assert.equal(queries.length, 5);
+    assert.equal(browserQueries.length, 10);
+    assert.equal(visits.length, 24);
     const audit = await (await api.post('/api/settings/web-audit', {})).json();
-    assert.equal(audit.entries.length, 20);
-    assert.ok(audit.entries.every((entry: { assistant: string }) => entry.assistant === 'main'));
+    assert.equal(audit.entries.length, 39);
+    const tests = audit.entries.filter((entry: { assistant: string }) => entry.assistant !== 'main');
+    assert.equal(tests.length, 5);
+    assert.ok(tests.every((entry: { assistant: string; target: string; kind: string }) =>
+      entry.assistant === 'settings:search-test' && entry.target === testQuery && entry.kind === 'search'));
     assert.ok(!JSON.stringify(audit).includes(privateExcerpt));
     assert.ok(!JSON.stringify(audit).includes(excerpts[0]));
   } finally {

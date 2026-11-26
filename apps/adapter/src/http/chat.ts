@@ -15,8 +15,8 @@ import type { Agent } from '../opencode/sessions.ts';
 import { allowedModelTool, biQueryTool, delegateTool, knowledgeTool, readFileTool, retainsPermissions, sessionPermissions, webReadTool, webSearchTool, workflowTool, writeFileTool } from '../opencode/permissions.ts';
 import { hideWebEvidence, readArgs, searchArgs, webConfidential, webEvidence, webGuidance } from '../opencode/web-tools.ts';
 import { WebReadError, webURL } from '../opencode/web-read.ts';
-import type { SearchEngine } from '../opencode/search-engines.ts';
-import { BrowserSearchRateLimit } from '../../../launcher/src/browser-search.ts';
+import { activeWebSearch, reportedSearchIssue, runWebSearch, searchToolFailure, webSearchFailure,
+  type SearchProvider, type WebSearchIssue } from '../opencode/web-search.ts';
 import { biQuerySkill } from '../opencode/bi-query-skill.ts';
 import type { SessionOrigin } from '../opencode/permissions.ts';
 import { skillResourceArgs } from '../runs/capability-library.ts';
@@ -66,6 +66,7 @@ const active = new Set<RunState>(['accepted', 'running', 'awaiting_permission', 
 type ToolCard = {
   id: string; name: string; status: 'running' | 'done' | 'failed' | 'cancelled'; startedAt: number; finishedAt?: number;
   input: string; output: string;
+  searchIssue?: WebSearchIssue;
   workflow?: { id: string; assistant: string; prefill: Record<string, unknown> };
 };
 
@@ -116,8 +117,6 @@ export function publicSession({ id, agent, alias, createdAt, title, project, kno
 
 type RuntimeConnection = Pick<Runtime, 'client' | 'alias' | 'aliases' | 'setTurnBoundary' | 'gatewayCursor' | 'gatewaySince' | 'redact'> &
   Partial<Pick<Runtime, 'remoteMcp' | 'knowledge' | 'modelSeat' | 'toolTickets' | 'webSearch' | 'browserSearch' | 'readWebPage'>>;
-type SearchProvider = { kind: 'gateway'; selected: string } |
-  { kind: 'browser'; selected?: string; engine: SearchEngine };
 const standaloneDispatchers = new WeakMap<WebStore, { dispatcher: Dispatcher; users: number }>();
 
 export class ChatService {
@@ -396,13 +395,15 @@ export class ChatService {
           if (part.type !== 'tool') return [];
           const state = part.state;
           const unfinished = state.status === 'streaming' || state.status === 'running';
-          const status = state.status === 'completed' ? 'done' : turn?.state === 'cancelled' && (unfinished || !part.time.completed)
-            ? 'cancelled' : unfinished ? 'running' : 'failed';
           const content = 'content' in state && state.content ? state.content.flatMap(entry => entry.type === 'text' ? [entry.text] : []) : [];
+          const output = content.length ? content : 'error' in state ? state.error : undefined;
+          const searchIssue = part.name === webSearchTool ? reportedSearchIssue(content.join('\n')) : undefined;
+          const status = searchIssue ? 'failed' : state.status === 'completed' ? 'done' :
+            turn?.state === 'cancelled' && (unfinished || !part.time.completed) ? 'cancelled' : unfinished ? 'running' : 'failed';
           return [{ id: part.id, name: toolText(part.name, this.runtime.redact), status,
             startedAt: part.time.created, finishedAt: part.time.completed ?? (status === 'cancelled' ? turn?.finishedAt : undefined),
             input: toolText(state.input, this.runtime.redact),
-            output: toolText(content.length ? content : 'error' in state ? state.error : undefined, this.runtime.redact),
+            output: toolText(output, this.runtime.redact), ...(searchIssue && { searchIssue }),
             ...(part.name === workflowTool && status === 'done' && { workflow: workflowOffer(content, state.input) }) }];
         });
         return text.trim() || tools.length ? [{ id: message.id, role: 'assistant', runId: turn?.id,
@@ -772,12 +773,8 @@ export class ChatService {
       const webSettings = this.runtime.toolTickets && this.ledger.agentWebSettings(owner.agentID);
       const confidential = () => Boolean(webSettings && this.confidentialWebContext(session, owner.workspaceID, owner.agentID, delegation));
       const initiallyConfidential = confidential();
-      let search: SearchProvider | undefined;
-      if (!initiallyConfidential && webSettings?.webSearch) {
-        const selected = this.ledger.gatewaySearchDefault();
-        if (selected && (await this.runtime.webSearch?.discover(signal))?.includes(selected)) search = { kind: 'gateway', selected };
-        else if (this.runtime.browserSearch?.available()) search = { kind: 'browser', selected, engine: this.ledger.browserSearchEngine() };
-      }
+      const search = !initiallyConfidential && webSettings?.webSearch
+        ? await activeWebSearch(this.runtime, this.ledger, signal) : undefined;
       const readScope = () => this.executionScope(session, channel, run.id, Boolean(delegation), search, initiallyConfidential);
       const upstream = await client.session.get({ sessionID }, call());
       if (upstream.id !== sessionID) throw new Error('Session ID mismatch');
@@ -864,47 +861,58 @@ export class ChatService {
         if (tools > limits.toolCalls) stopAtLimit('已停止：達到工具呼叫次數上限。');
       };
       const evidence = webEvidence();
-      const authorizeWeb = (name: string, toolSignal: AbortSignal) => {
+      const authorizeWeb = (toolSignal: AbortSignal, ...names: string[]) => {
         toolSignal.throwIfAborted();
         if (confidential()) throw new WebReadError('web-confidential');
         const current = liveScope();
-        if (!current || !allowedModelTool(current.permissions, name)) throw new WebReadError('web-unavailable');
+        if (!current || !names.every(name => allowedModelTool(current.permissions, name))) throw new WebReadError('web-unavailable');
+      };
+      const checkWebTarget = (target: string) => {
+        if (this.runtime.redact(target) !== target || blockedExternalText.test(target)) throw new WebReadError('web-credentials');
+      };
+      const readPage = async (value: string, toolSignal: AbortSignal, authorize: () => void) => {
+        authorize();
+        checkWebTarget(value);
+        const url = webURL(value);
+        if (!url) throw new WebReadError('web-read-public-url-required');
+        this.ledger.recordWebLookup(scope.agentID, 'read', url.href);
+        const result = await this.runtime.readWebPage!(url.href, toolSignal, authorize);
+        return { ...result, text: this.runtime.redact(result.text), title: this.runtime.redact(result.title),
+          url: this.runtime.redact(result.url) };
       };
       const invoke: import('../opencode/tool-tickets.ts').RunTools = async (name, args, toolSignal) => {
         if (name === webReadTool || name === webSearchTool) {
           const reading = name === webReadTool;
           try {
-            authorizeWeb(name, toolSignal);
-            const raw = (reading ? args.url : args.query) as string;
-            if (this.runtime.redact(raw) !== raw || blockedExternalText.test(raw)) throw new WebReadError('web-credentials');
+            authorizeWeb(toolSignal, name);
             if (reading && readArgs(args) && this.runtime.readWebPage) {
-              const url = webURL(args.url);
-              if (!url) throw new WebReadError('web-read-public-url-required');
-              this.ledger.recordWebLookup(scope.agentID, 'read', url.href);
-              const result = await this.runtime.readWebPage(url.href, toolSignal, () => authorizeWeb(name, toolSignal));
-              return evidence.hold({ ...result, text: this.runtime.redact(result.text), title: this.runtime.redact(result.title),
-                url: this.runtime.redact(result.url) });
+              return evidence.hold(await readPage(args.url, toolSignal, () => authorizeWeb(toolSignal, name)));
             }
             if (!reading && searchArgs(args) && search) {
-              const record = () => this.ledger.recordWebLookup(scope.agentID, 'search', args.query.trim());
-              if (search.kind === 'gateway') record();
-              const results = search.kind === 'gateway' ? await this.runtime.webSearch!.search(search.selected, args, toolSignal) :
-                await this.runtime.browserSearch!.search(search.engine, args, toolSignal, () => {
-                  authorizeWeb(name, toolSignal);
-                  record();
-                });
-              authorizeWeb(name, toolSignal);
-              return evidence.hold({ results });
+              checkWebTarget(args.query);
+              const results = await runWebSearch(this.runtime, search, args, toolSignal, () => {
+                authorizeWeb(toolSignal, name);
+                this.ledger.recordWebLookup(scope.agentID, 'search', args.query.trim());
+              });
+              authorizeWeb(toolSignal, name);
+              if (!results.length) return searchToolFailure('no-results');
+              if (!this.runtime.readWebPage || !allowedModelTool(scope.permissions, webReadTool)) return evidence.hold({ results });
+              const readSignal = AbortSignal.any([toolSignal, AbortSignal.timeout(5_000)]);
+              const pages = await Promise.allSettled(results.slice(0, 2).map(async ({ url }) => {
+                const page = await readPage(url, readSignal, () => authorizeWeb(readSignal, name, webReadTool));
+                return { ...page, text: page.text.slice(0, 4_000).toWellFormed(), truncated: page.truncated || page.text.length > 4_000 };
+              }));
+              authorizeWeb(toolSignal, name, webReadTool);
+              return evidence.hold({ results: results.map((result, index) => {
+                const page = pages[index];
+                return page?.status === 'fulfilled' ? { ...result, page: page.value } : result;
+              }) });
             }
           } catch (error) {
             if (error instanceof WebReadError) return { isError: true, error: error.message,
               ...(error.message === 'web-confidential' && { message: webConfidential }) };
-            if (error instanceof BrowserSearchRateLimit) return { isError: true, error: 'web-search-rate-limit',
-              message: 'Local browser search allows one search at a time and at most one every five seconds.' };
-            return { isError: true, error: reading ? 'web-read-unavailable' : 'web-search-unavailable',
-              ...(!reading && { message: search?.kind === 'browser' ?
-                'Check that Microsoft Edge can reach the selected search engine, or choose another in Settings → Model → Search.' :
-                'Ask the Gateway administrator to check the configured LiteLLM search tool.' }) };
+            return reading ? { isError: true, error: 'web-read-unavailable' } :
+              searchToolFailure(webSearchFailure(search, error));
           }
           return { isError: true, error: 'web-unavailable' };
         }
