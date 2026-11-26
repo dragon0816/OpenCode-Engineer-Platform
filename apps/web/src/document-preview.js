@@ -189,8 +189,16 @@ export function openReader(openPanel, value, opener) {
   const status = element('p', message('chat.loading-preview'));
   status.setAttribute('role', 'status');
   body.append(status);
-  void request('/api/preview/reader', { data: { url }, signal }).then(({ source, title, markdown }) => {
-    if (signal.aborted || !markdown) return;
+  const issues = {
+    unapproved: 'preview.readerUnapproved', upstream: 'preview.readerUpstream', format: 'preview.readerFormat',
+    limit: 'preview.readerLimit', empty: 'preview.readerEmpty', extraction: 'preview.readerExtraction',
+  };
+  void request('/api/preview/reader', { data: { url }, signal }).then(({ source, title, markdown, issue }) => {
+    if (signal.aborted) return;
+    if (typeof markdown !== 'string' || !markdown.trim()) {
+      setText(status, message(Object.hasOwn(issues, issue) ? issues[issue] : 'preview.readerEmpty'));
+      return;
+    }
     if (title) setTitle(title);
     const article = element('article', undefined, 'external-reader');
     const origin = new URL(source);
@@ -209,5 +217,8 @@ export function openReader(openPanel, value, opener) {
     }
     article.append(address, text);
     body.insertBefore(article, actions);
-  }).catch(() => {}).finally(() => status.remove());
+    status.remove();
+  }).catch(() => {
+    if (!signal.aborted) setText(status, message('preview.readerFailed'));
+  });
 }

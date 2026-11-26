@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
@@ -12,6 +12,7 @@ import { DocumentExtraction } from '../../apps/adapter/src/bi/document-extractio
 import { verifyCandidate } from '../../apps/adapter/src/bi/document-validation.ts';
 import type { ExtractionStatus } from '../../apps/adapter/src/bi/document-extraction.ts';
 import { documentWorker, type Plan, type Projection, type SchemaStructure } from '../../apps/adapter/src/bi/document-worker.ts';
+import { readExternalPreview } from '../../apps/adapter/src/http/document-preview.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { readApprovedPage } from '../../packages/knowledge/src/bi/link-intake.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
@@ -28,6 +29,47 @@ const endpoint = '/api/knowledge/bi-documents';
 const reviewPath = '/api/knowledge/reviews';
 const finished = (status: ExtractionStatus) => ['awaiting-review', 'needs-attention', 'failed'].includes(status.state);
 const pdfQuote = 'ALPHA setting is 13 mm.';
+
+test('reads approved HTTPS news through the bounded reader and reports safe failure reasons', async () => {
+  const root = mkdtempSync(join(dataDirectory(), 'reader-'));
+  const tls = syntheticMcpCertificate(root);
+  const news = readFileSync('tests/fixtures/knowledge/news-article.html', 'utf8');
+  const heavy = '<!--' + 'markup '.repeat(90_000) + '-->' + news;
+  const server = createServer(tls, (req, res) => {
+    const send = (html: string) => res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(html);
+    if (req.url === '/heavy') send(heavy);
+    else if (req.url === '/long') send('<main><h1>Long report</h1><p>' + 'synthetic results '.repeat(12_000) + '</p></main>');
+    else if (req.url === '/empty') send('<main><script>placeholder</script></main>');
+    else if (req.url === '/limit') send(heavy.repeat(4));
+    else res.writeHead(503).end('Private upstream detail');
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const transport = {
+      async pin(host: string, allowLocal: boolean) {
+        assert.equal(host, 'synthetic-reader.invalid');
+        assert.equal(allowLocal, false);
+        return '127.0.0.1';
+      },
+      request: ((target: URL, options: Parameters<typeof request>[1], callback: Parameters<typeof request>[2]) =>
+        request(target, { ...options, ca: tls.cert, port: (server.address() as AddressInfo).port,
+          checkServerIdentity: (_hostname, certificate) => checkServerIdentity('127.0.0.1', certificate) }, callback)) as typeof request,
+    };
+    const origin = 'https://synthetic-reader.invalid';
+    const read = (path: string, approved = new Set([origin])) => readExternalPreview(new URL(path, origin),
+      approved, new AbortController().signal, (url, origins, signal) => readApprovedPage(url, origins, signal, transport));
+    assert.match((await read('/heavy')).markdown ?? '', /SYN-BETA Wireless calibration limit is 19 mm/);
+    assert.equal((await read('/long')).markdown?.length, 48_000);
+    assert.deepEqual(await read('/heavy', new Set()), { issue: 'unapproved' });
+    assert.deepEqual(await read('/empty'), { issue: 'empty' });
+    assert.deepEqual(await read('/limit'), { issue: 'limit' });
+    assert.deepEqual(await read('/unavailable'), { issue: 'upstream' });
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test('extracts verbatim evidence from a synthetic Chinese article when the model adds quotation marks', async () => {
   const quote = '預計於 ２０３１ 年第三至第四季展開合成驗證';
