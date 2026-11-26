@@ -6,6 +6,18 @@ export function sourceSegment(sourceId) {
   return match ? Number(match[1]) : undefined;
 }
 
+export function highlightQuote(excerpt, text, quote = '', offset) {
+  const start = offset >= 0 && text.slice(offset, offset + quote.length) === quote ? offset : text.indexOf(quote);
+  if (!quote || start < 0) {
+    excerpt.textContent = text;
+    return;
+  }
+  const mark = document.createElement('mark');
+  mark.textContent = quote;
+  excerpt.replaceChildren(text.slice(0, start), mark, text.slice(start + quote.length));
+  return mark;
+}
+
 export function sourceLocation(locator = '', { segment, sourceId, ocr } = {}) {
   const recognized = /^(.*) \[OCR: (.+)\]$/.exec(locator);
   const place = recognized?.[1] ?? locator;

@@ -117,6 +117,7 @@ const assets = new Map([
   ['/bi-ai-assist.js', ['src/bi-ai-assist.js', 'text/javascript; charset=utf-8']],
   ['/bi-builder.js', ['src/bi-builder.js', 'text/javascript; charset=utf-8']],
   ['/bi-candidate.js', ['src/bi-candidate.js', 'text/javascript; charset=utf-8']],
+  ['/bi-benchmark-review.js', ['src/bi-benchmark-review.js', 'text/javascript; charset=utf-8']],
   ['/bi-inspection.js', ['src/bi-inspection.js', 'text/javascript; charset=utf-8']],
   ['/jobs.js', ['src/jobs.js', 'text/javascript; charset=utf-8']],
   ['/i18n.js', ['src/i18n.js', 'text/javascript; charset=utf-8']],

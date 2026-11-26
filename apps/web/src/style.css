@@ -282,7 +282,7 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
 #bi-builder-folder { flex: 1 1 15rem; min-width: 0; text-align: start; overflow-wrap: anywhere; }
 #bi-builder-source-status:empty { display: none; }
 .bi-progress {
-  display: grid; grid-template-columns: auto minmax(3ch, 5rem) minmax(0, 1fr) auto; align-items: center;
+  display: grid; grid-template-columns: auto minmax(3ch, 5rem) minmax(0, 1fr) auto auto; align-items: center;
   gap: var(--space-2); min-height: 3rem; padding: var(--space-2);
   background: var(--assistant); border-radius: var(--radius-control);
 }
@@ -306,10 +306,30 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
 .bi-split { display: grid; grid-template-columns: minmax(9rem, 1fr) minmax(0, 2fr); gap: var(--space-3); }
 .bi-split > :last-child { border: 1px solid var(--line); border-radius: var(--radius-control); padding: var(--space-3); }
 .bi-split ul { padding-inline-start: var(--space-4); }
-.bi-split > ul, #bi-builder-inspection-cards { display: grid; align-content: start; gap: var(--space-1); list-style: none; margin: 0; padding: 0; }
+.bi-split > ul, #bi-builder-inspection-cards, #bi-builder-candidate-list {
+  display: grid; align-content: start; gap: var(--space-1); list-style: none; margin: 0; padding: 0;
+}
 .bi-split button { text-align: start; }
-#bi-builder-candidate-list > li { display: flex; align-items: center; gap: var(--space-2); cursor: pointer; }
-#bi-builder-candidate-list > li > button { flex: 1; }
+#bi-builder-candidate-list > li {
+  display: flex; align-items: center; gap: var(--space-2); cursor: pointer; padding-inline: var(--space-2);
+  border: 2px solid transparent; border-radius: var(--radius-control);
+  background: light-dark(#f0f1f2, #263238); color: var(--muted);
+}
+#bi-builder-candidate-list > li:has(input:checked) {
+  background: var(--addition-surface); border-color: light-dark(#397755, #73c394); color: var(--text);
+}
+#bi-builder-candidate-list > li > button {
+  flex: 1; min-width: 0; color: inherit; background: transparent; border-color: transparent; text-align: start; text-decoration: none;
+}
+.bi-reference-link {
+  text-decoration: underline; color: var(--link); background: transparent; border-color: transparent;
+  text-align: start; overflow-wrap: anywhere;
+}
+#bi-builder-extraction-report:empty, #bi-builder-rating-score:empty, #bi-builder-rating-status:empty { display: none; }
+.bi-candidate-information { border-block-start: 1px solid var(--line); padding-block: var(--space-2); }
+.bi-rating-history ol { display: grid; gap: var(--space-2); }
+.bi-rating-history li > :is(strong, span, meter) { display: block; }
+.bi-rating-history meter { inline-size: min(100%, 16rem); }
 .bi-conversion-image { display: block; max-width: 100%; max-height: 24rem; object-fit: contain; }
 #bi-builder-source-preview .bi-conversion-image { max-height: 12rem; }
 #bi-builder-verify-questions { display: grid; gap: var(--space-2); padding-inline-start: var(--space-4); }
@@ -333,8 +353,9 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
 }
 #bi-builder-report ul, #bi-builder-pages ul { margin: 0; padding-inline-start: var(--space-5); }
 .bi-stage-report[data-stage="convert"] [data-finding]:not([data-finding="conversion"]),
-.bi-stage-report[data-stage="ingest"] [data-finding]:not([data-finding="candidates"]) { display: none; }
-.bi-stage-report[data-stage="ingest"] ul[data-finding="candidates"] { display: none; }
+.bi-stage-report[data-stage="testing"] [data-finding="conversion"],
+.bi-stage-report[data-stage="ingest"] [data-finding] { display: none; }
+.bi-stage-report[data-stage="ingest"] #bi-builder-report:not(:has(> :not([data-finding]))) { display: none; }
 .bi-stage-report[data-stage="testing"] [data-finding="benchmark"] { order: -1; font-weight: 650; }
 #bi-builder-history { display: grid; gap: .35rem; margin: 0; padding-left: 1.2rem; }
 #bi-builder-history li > span { margin-inline-start: .55rem; }
@@ -344,7 +365,7 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
   #bi-builder-steps button { grid-template-columns: minmax(0, 1fr); }
   #bi-builder-steps small { grid-column: 1; }
   .bi-split { grid-template-columns: minmax(0, 1fr); }
-  .bi-progress { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .bi-progress { grid-template-columns: auto minmax(0, 1fr) auto auto; }
   .bi-progress p { grid-row: 2; grid-column: 1 / -1; }
 }
 #knowledge-repository-status { margin-top: var(--space-2); white-space: pre-line; }

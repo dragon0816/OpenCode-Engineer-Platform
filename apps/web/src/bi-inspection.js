@@ -1,4 +1,5 @@
 import { errorText } from './api.js';
+import { appendRatingHistory } from './bi-benchmark-review.js';
 import { loadEditedPassage, sourceLocation } from './bi-source-passage.js';
 import { appendMarkdown } from './markdown.js';
 import { formatDate, joinText, message, optionText, setText } from './i18n.js';
@@ -60,7 +61,7 @@ export function assignmentReason(assignment) {
   return reasons[assignment?.basis] ?? message('biBuilder.domainLegacy');
 }
 
-export function biInspection(api, signal, target, showCards, editCards, scope, openPanel) {
+export function biInspection(api, signal, target, showCards, editCard, scope, openPanel) {
   const dashboard = element('div');
   const cards = element('div');
   dashboard.className = cards.className = 'bi-inspection';
@@ -100,9 +101,7 @@ export function biInspection(api, signal, target, showCards, editCards, scope, o
   cardsStatus.setAttribute('role', 'status');
   dashStatus.setAttribute('role', 'status');
   dashboard.append(element('h3', message('biBuilder.dashboard')), dashStatus, dashboardBody);
-  const edit = button(message('biBuilder.workspaceCards'), editCards);
-  edit.hidden = true;
-  cards.append(element('h3', message('biBuilder.cardsView')), cardsStatus, filter, columns, edit);
+  cards.append(element('h3', message('biBuilder.cardsView')), cardsStatus, filter, columns);
   let active;
   let selection;
   let offset = 0;
@@ -165,6 +164,7 @@ export function biInspection(api, signal, target, showCards, editCards, scope, o
   function drawDashboard(result, body = dashboardBody) {
     const { summary, publication, types, domains } = result;
     body.replaceChildren();
+    appendRatingHistory(body, result.benchmarkHistory, domains);
     if (!summary) {
       drawAnalyses(result.analysisViews, body);
       return;
@@ -245,7 +245,6 @@ export function biInspection(api, signal, target, showCards, editCards, scope, o
     previous.disabled = offset === 0;
     next.disabled = offset + result.cards.length >= result.total;
     pager.hidden = result.total <= 50;
-    edit.hidden = result.edition !== 'working' || !result.summary?.cards;
     const restore = list.contains(document.activeElement);
     let focused;
     list.replaceChildren(...result.cards.map(card => {
@@ -288,11 +287,16 @@ export function biInspection(api, signal, target, showCards, editCards, scope, o
     const relations = element('ul');
     relations.append(...result.relationships.map(({ from, to, kind }) => element('li', joinText([from, kind, to]))));
     detail.append(element('h4', result.card.title), element('p', joinText((result.cardDomains ?? []).map(domainName))));
+    if (result.edition === 'working') {
+      const edit = button(message('biBuilder.editDraftCard'), event => editCard(result.card, event.currentTarget));
+      edit.id = 'bi-builder-edit-draft-card';
+      detail.append(edit);
+    }
     if (result.card.markdownBody) appendMarkdown(detail, result.card.markdownBody);
     detail.append(values,
       element('h5', message('biBuilder.citationsCount', { count: result.citationCount })), citations,
       element('h5', message('biBuilder.relationsCount', { count: result.relationCount })), relations);
   }
 
-  return { dashboard, cards, open, drawDashboard, selectCard: id => load({ offset: 0, card: id }) };
+  return { dashboard, cards, open, drawDashboard };
 }
