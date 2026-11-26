@@ -618,7 +618,7 @@ try {
             !document.querySelector('#pick').disabled`);
           sessionID = await page.evaluate<string>("document.querySelector('[aria-current=true]')?.dataset.session");
           stage = 'prepare tools';
-          if (!real && item.agent === 'workbook') await fixtureBrokerReady(sessionID);
+          if (!real) await fixtureBrokerReady(sessionID);
           stage = 'upload fixture';
           if (item.name === 'marker.pdf') {
             const source = readFileSync(asset(item.name)).toString('base64');
@@ -1577,25 +1577,54 @@ try {
         `);
         await page.ready("document.querySelector('#error').textContent.includes('無法辨識')");
         await assertUiTextInThemes(page, '#error');
-        await page.evaluate("document.querySelector('.message.assistant .message-actions > summary').click()");
-        await assertUiTextInThemes(page, '.message.assistant .message-actions[open]');
-        for (const label of ['讚', '倒讚', '新增或編輯筆記']) {
-          await assertNativeDialogTextInThemes(page, '.message.assistant .message-actions', 'prompt', label);
-        }
+        const referenceID = await page.evaluate<string>(`[...document.querySelectorAll('.message.assistant')]
+          .find(message => message.textContent.includes('合成量測摘要')).dataset.id`);
+        const referenceActions = `.message.assistant[data-id=${JSON.stringify(referenceID)}] .message-actions`;
+        const referenceAction = (action: string) => `${referenceActions} [data-message-action=${action}]`;
+        const pressed = (selector: string, value: boolean) =>
+          `document.querySelector(${JSON.stringify(selector)})?.getAttribute('aria-pressed') === '${value}'`;
+        const clickAction = (selector: string) => page.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+        await assertUiTextInThemes(page, referenceActions);
+        await assertContrastInThemes(page, ['up', 'down', 'note', 'reply'].map(action => ({ selector: referenceAction(action) })));
         await page.evaluate(`
-          const menu = [...document.querySelectorAll('.message.assistant')].find(message => message.textContent.includes('合成量測摘要')).querySelector('.message-actions');
-          window.prompt = () => '合成筆記';
-          [...menu.querySelectorAll('button')].find(button => button.textContent === '新增或編輯筆記').click();
+          window.annotationPrompts = 0;
+          window.prompt = () => { window.annotationPrompts++; return null; };
+          document.querySelector(${JSON.stringify(referenceAction('up'))}).focus();
         `);
+        await enter();
+        await page.ready(pressed(referenceAction('up'), true));
+        await page.ready(`document.activeElement === document.querySelector(${JSON.stringify(referenceAction('up'))}) &&
+          document.activeElement.matches(':focus-visible') && getComputedStyle(document.activeElement).outlineStyle === 'solid'`);
+        await enter();
+        await page.ready(pressed(referenceAction('up'), false));
+        await tab();
+        assert.equal(await page.evaluate(`document.activeElement === document.querySelector(${JSON.stringify(referenceAction('down'))})`), true);
+        await enter();
+        await page.ready(pressed(referenceAction('down'), true));
+        await clickAction(referenceAction('up'));
+        await page.ready(`${pressed(referenceAction('up'), true)} && ${pressed(referenceAction('down'), false)}`);
+        await clickAction(referenceAction('down'));
+        await page.ready(`${pressed(referenceAction('down'), true)} && ${pressed(referenceAction('up'), false)}`);
+        await clickAction(referenceAction('down'));
+        await page.ready(pressed(referenceAction('down'), false));
+        await clickAction(referenceAction('note'));
+        await page.ready(pressed(referenceAction('note'), true));
+        assert.equal(await page.evaluate('window.annotationPrompts'), 0);
         await openPanel('open-notes');
+        await page.ready("document.querySelector('#tab-notes')?.getAttribute('aria-selected') === 'true' && document.querySelector('#session-notes label')?.textContent.includes('合成量測摘要')");
+        assert.equal(await page.evaluate(`(async () => {
+          const csrf = (await fetch('/api/bootstrap').then(response => response.json())).csrf;
+          const path = '/api/projects/default/sessions/' + ${JSON.stringify(selected)} + '/annotation';
+          const post = (messageID, value) => fetch(path, { method: 'POST', headers: {
+            'X-OEP-CSRF': csrf, 'Content-Type': 'application/json',
+          }, body: JSON.stringify({ messageID, field: 'note', value }) });
+          const legacy = await post(${JSON.stringify(referenceID)}, '合成筆記');
+          const unselected = await post(document.querySelector('.message.user').dataset.id, '未選取的合成筆記');
+          return legacy.ok && unselected.ok;
+        })()`), true);
         await page.ready("document.querySelector('#session-notes').textContent.includes('合成筆記')");
-        await assertUiTextInThemes(page, '#panel-notes');
-        await page.evaluate(`(() => {
-          window.prompt = () => '未選取的合成筆記';
-          [...document.querySelector('.message.user .message-actions').querySelectorAll('button')]
-            .find(button => button.textContent === '新增或編輯筆記').click();
-        })()`);
         await page.ready("document.querySelectorAll('#session-notes input').length === 2");
+        await assertUiTextInThemes(page, '#panel-notes');
         await page.evaluate(`
           [...document.querySelectorAll('#session-notes label')].find(label => label.textContent === '合成筆記').querySelector('input').click();
           document.querySelector('#export-notes').click();
@@ -1607,20 +1636,21 @@ try {
         const exportedNotes = readFileSync(join(downloads, 'notes.md'), 'utf8');
         assert.match(exportedNotes, /合成筆記/);
         assert.doesNotMatch(exportedNotes, /未選取的合成筆記/);
-        await page.evaluate(`(() => {
-          const actions = [...[...document.querySelectorAll('.message.assistant')].find(message => message.textContent.includes('合成量測摘要')).querySelector('.message-actions').querySelectorAll('button')];
-          window.prompt = () => '合成原因';
-          actions.find(button => button.textContent === '讚').click();
-          Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
-            writeText: async text => { window.syntheticClipboard = text; },
-          } });
-          actions.find(button => button.textContent === '複製文字').click();
-        })()`);
-        await page.ready("window.syntheticClipboard?.includes('合成量測摘要') && document.querySelector('#session-notes').textContent.includes('合成原因')");
-
         await page.evaluate(`
-          var reference = [...document.querySelectorAll('.message.assistant')].find(message => message.textContent.includes('合成量測摘要'));
-          [...reference.querySelectorAll('.message-actions button')].find(button => button.textContent === '回覆這則訊息').click();
+          document.querySelector('#notes-filter').value = 'all';
+          document.querySelector('#notes-filter').dispatchEvent(new Event('change'));
+          document.querySelector('#close-files').click();
+        `);
+        const userNote = '.message.user [data-message-action=note]';
+        await page.ready(pressed(userNote, true));
+        await clickAction(userNote);
+        await page.ready(pressed(userNote, false));
+        await clickAction(referenceAction('up'));
+        await page.ready(`${pressed(referenceAction('up'), true)} && document.querySelector('#session-notes').textContent.includes('讚')`);
+
+        await clickAction(referenceAction('reply'));
+        assert.equal(await page.evaluate("document.activeElement.id === 'prompt' && document.querySelector('#reply-chip-text').textContent.includes('合成量測摘要')"), true);
+        await page.evaluate(`
           document.querySelector('#prompt').value = 'SYNTHETIC_REPLY_CONTEXT';
           document.querySelector('#workbook').checked = false;
           document.querySelector('#composer').requestSubmit();
@@ -1628,6 +1658,7 @@ try {
         await page.ready("document.querySelector('#messages').textContent.includes('已核對合成引用') && document.querySelector('.message-quote')?.textContent.includes('合成量測摘要')", 30_000);
         await reload();
         await page.ready("document.querySelector('.message-quote')?.textContent.includes('合成量測摘要') && document.querySelector('#session-notes').textContent.includes('合成筆記')");
+        await page.ready(pressed(referenceAction('up'), true));
         const folder = mkdtempSync(resolve('.phase0/synthetic-folder-'));
         syntheticReadOnlyFile = join(folder, 'sample.txt');
         writeFileSync(syntheticReadOnlyFile, 'SYNTHETIC_READ_ONLY');
@@ -1694,29 +1725,40 @@ try {
             Number(deleted.annotations.some(row => row.messageID === messageID && row.note === null))];
         })()`);
         assert.deepEqual(annotationIsolation, [404, 1, 1, 1]);
-        await page.ready("document.querySelector('#session-notes').textContent.includes('合成筆記')");
+        await page.ready("document.querySelector('#session-notes').textContent.includes('合成筆記') && document.querySelector('#session-notes').textContent.includes('合成原因')");
         await page.evaluate("document.querySelector('#close-files').click()");
         for (const [width, height, layout] of screenshotViewports) {
           await page.command('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
           await page.ready(`innerWidth === ${width}`);
           for (const locale of ['zh-TW', 'en'] as const) {
             await selectLocale(page, locale);
-            const addLabel = locale === 'en' ? 'Add or edit note' : '新增或編輯筆記';
-            const deleteLabel = locale === 'en' ? 'Delete note' : '刪除筆記';
             const deleted = locale === 'en' ? 'Note deleted.' : '已刪除筆記。';
-            const note = 'Round 2 synthetic note';
-            const useMenu = (label: string) => page.evaluate(`(() => {
-              const menu = document.querySelector('.message.user .message-actions');
-              menu.open = true;
-              window.prompt = () => ${JSON.stringify(note)};
-              [...menu.querySelectorAll('button')].find(button => button.textContent === ${JSON.stringify(label)}).click();
-            })()`);
-            for (const entry of ['menu', 'panel']) {
-              await page.ready("document.querySelector('.message.user .message-actions')");
-              await useMenu(addLabel);
+            const labels = locale === 'en'
+              ? ['Thumbs up', 'Thumbs down', 'Save to session notes', 'Reply to this message']
+              : ['讚', '倒讚', '加入會話筆記', '回覆這則訊息'];
+            await page.ready(`document.querySelector(${JSON.stringify(referenceActions)})`);
+            assert.deepEqual(await page.evaluate(`[...document.querySelectorAll(${JSON.stringify(referenceActions + ' button')})].map(button => {
+              const { width, height, top, left, right } = button.getBoundingClientRect();
+              return [button.getAttribute('aria-label'), button.title, button.textContent,
+                button.querySelector('svg')?.getAttribute('aria-hidden'), button.tabIndex,
+                width >= 32 && height >= 32 && left >= 0 && right <= innerWidth,
+                top === button.parentElement.firstElementChild.getBoundingClientRect().top];
+            })`), labels.map(label => [label, label, '', 'true', 0, true, true]));
+            const note = await page.evaluate<string>("document.querySelector('.message.user > div > p').textContent.trim().slice(0, 120)");
+            assert.ok(note && note !== '合成筆記');
+            const useNote = async () => {
+              if (layout === 'wide') return click(userNote);
+              const point = await mousePoint(userNote);
+              await page.command('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+              await page.command('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+            };
+            for (const entry of ['bar', 'panel']) {
+              await page.ready(pressed(userNote, false));
+              await useNote();
+              await page.ready(pressed(userNote, true));
               await page.ready(`document.querySelector('#session-notes').textContent.includes(${JSON.stringify(note)})`);
-              if (entry === 'menu') {
-                await useMenu(deleteLabel);
+              if (entry === 'bar') {
+                await useNote();
                 await page.ready(`document.querySelector('#command-toast').textContent === ${JSON.stringify(deleted)}`);
                 await openPanel('open-notes');
               } else {
@@ -1744,12 +1786,15 @@ try {
                 })()`);
                 await page.ready(`document.querySelector('#notes-status').textContent === ${JSON.stringify(deleted)} && document.querySelector('#export-notes').disabled`);
               }
+              await page.ready(pressed(userNote, false));
               const noteGone = `!document.querySelector('#session-notes').textContent.includes(${JSON.stringify(note)}) &&
-                document.querySelector('#session-notes').textContent.includes('合成筆記')`;
+                document.querySelector('#session-notes').textContent.includes('合成筆記') &&
+                document.querySelector('#session-notes').textContent.includes('合成原因')`;
               await page.ready(noteGone);
               await reload(locale === 'en' ? 'Connected' : '已連線');
               await openPanel('open-notes');
               await page.ready(noteGone);
+              await page.ready(`${pressed(userNote, false)} && ${pressed(referenceAction('note'), true)} && ${pressed(referenceAction('up'), true)}`);
               await page.evaluate("document.querySelector('#close-files').click()");
             }
           }
@@ -1758,6 +1803,7 @@ try {
         await selectLocale(page, 'zh-TW');
         await openPanel('open-notes');
         if (captureGallery || process.env.OEP_CAPTURE_SLICE2D === '1') {
+          await page.evaluate("document.querySelector('#close-files').click()");
           const shots = resolve('docs/validation/gui');
           const shot = async (view: string, theme: string, layout: string) => {
             const name = `slice2d-${view}-${theme}-${layout}`;
@@ -1781,16 +1827,10 @@ try {
                 const prompt = document.querySelector('#prompt');
                 prompt.value = '';
                 prompt.dispatchEvent(new Event('input'));
-                const menu = [...document.querySelectorAll('.message.assistant')].find(message => message.textContent.includes('合成量測摘要')).querySelector('.message-actions');
-                menu.open = true;
-                menu.querySelector('summary').focus();
-                menu.scrollIntoView({ block: 'center' });
+                document.querySelector(${JSON.stringify(referenceActions)}).scrollIntoView({ block: 'center' });
               })()`);
               await shot('message-menu', theme, layout);
-              await page.evaluate(`(() => {
-                [...document.querySelectorAll('.message.assistant')].find(message => message.textContent.includes('合成量測摘要')).querySelector('.message-actions').open = false;
-                document.querySelector('.message-quote').scrollIntoView({ block: 'center' });
-              })()`);
+              await page.evaluate("document.querySelector('.message-quote').scrollIntoView({ block: 'center' });");
               await shot('reply', theme, layout);
               await openPanel('open-notes');
               await shot('notes', theme, layout);

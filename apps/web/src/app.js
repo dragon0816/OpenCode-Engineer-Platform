@@ -2,7 +2,7 @@ import { appendMarkdown } from './markdown.js';
 import { formatDate, formatNumber, getLocale, initializeLocale, joinText, LocalizedError, message, optionText, resolveText, setAttribute, setLocale, setText, t } from './i18n.js';
 import { connect, errorText, projectLabel, request, RequestError, serverText, uploadAttachment } from './api.js';
 import { bindVoice } from './voice.js';
-import { bindNotes, messageActions, saveAnnotation } from './message-operations.js';
+import { bindNotes, messageActions, saveAnnotation, syncMessageActions } from './message-operations.js';
 import { bindCommands } from './commands.js';
 import { bindKnowledge } from './knowledge.js';
 import { bindMcpSettings } from './mcp-settings.js';
@@ -96,10 +96,14 @@ const renderNotes = bindNotes(find('notes-filter'), find('session-notes'), find(
   message.scrollIntoView({ block: 'center' });
 }, async (context, id) => {
   await saveAnnotation(context, id, 'note', null);
-  if (current === context) updateNotes(context);
+  if (current === context) updateNotes(context, id);
 }, find('notes-status'));
 
-function updateNotes(context) {
+function updateNotes(context, messageID) {
+  if (messageID) {
+    const actions = messages.querySelector(`[data-id="${CSS.escape(messageID)}"] .message-actions`);
+    if (actions) syncMessageActions(actions, context.state.annotations.find((entry) => entry.messageID === messageID));
+  }
   renderNotes(context, sessionAgent(context.id)?.state === 'archived');
 }
 let current;
@@ -281,6 +285,7 @@ function render(context) {
   }
   if (state.messages) {
     const follow = !context.renderedMessages || atBottom();
+    const readOnly = sessionAgent(id)?.state === 'archived';
     const offset = messages.scrollTop;
     const previous = new Map([...messages.querySelectorAll('.tool-card')].map((card) => [card.dataset.tool, card]));
     const eventCards = new Map([...messages.querySelectorAll('.event-card')].map((card) => [card.dataset.event, card]));
@@ -325,13 +330,15 @@ function render(context) {
         }
         entry.append(toolCard(tool, previous.get(tool.id)));
       }
-      entry.append(messageActions(context, item, content, (reference) => {
-        replies.set(id, reference);
-        renderReply();
-        prompt.focus();
-      }, showError, (text) => { if (current === context) setText(find('command-toast'), text); },
-      () => { if (current === context) updateNotes(context); },
-      (trigger) => openSection('notes', trigger), sessionAgent(id)?.state === 'archived'));
+      if (!readOnly) {
+        entry.append(messageActions(context, item, (reference) => {
+          replies.set(id, reference);
+          renderReply();
+          prompt.focus();
+        }, (error) => { if (current === context) showError(error); },
+        (text) => { if (current === context) setText(find('command-toast'), text); },
+        (messageID) => { if (current === context) updateNotes(context, messageID); }));
+      }
       fragment.append(entry);
       if (item.runId) anchors.set(item.runId, entry);
     }
@@ -341,7 +348,11 @@ function render(context) {
     if (focused) {
       const delegation = focused.closest('[data-delegation]')?.dataset.delegation;
       const fallback = delegation && messages.querySelector(`[data-feature-focus="delegation-${CSS.escape(delegation)}-run"]`);
-      (visibleOpener(focused) || fallback)?.focus({ preventScroll: true });
+      const action = focused.dataset.messageAction;
+      const messageID = focused.closest('.message')?.dataset.id;
+      const replacement = action && messageID && messages.querySelector(
+        `[data-id="${CSS.escape(messageID)}"] [data-message-action="${CSS.escape(action)}"]`);
+      (visibleOpener(focused) || fallback || replacement)?.focus({ preventScroll: true });
     }
     if (!state.messages.length) messages.append(node('p', message('chat.attach-files-or-enter-a-message-to'), 'empty'));
     messages.scrollTop = follow ? messages.scrollHeight : offset;
@@ -1156,10 +1167,8 @@ function closePanel(restoreFocus = true) {
   panelToggle.setAttribute('aria-expanded', 'false');
   updatePanelLayout();
   if (restoreFocus) {
-    const messageID = opener?.closest('[data-id]')?.dataset.id;
-    const replacement = messageID && messages.querySelector(`[data-id="${CSS.escape(messageID)}"] .message-actions summary`);
     const page = tab?.preview && find('work-area').querySelector('.knowledge:not([hidden]) h1');
-    const target = visibleOpener(opener) || replacement || page || menuTrigger;
+    const target = visibleOpener(opener) || page || menuTrigger;
     target.focus({ preventScroll: true });
   }
   panelOpener = undefined;

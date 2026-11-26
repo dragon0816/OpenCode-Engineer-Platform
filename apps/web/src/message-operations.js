@@ -1,4 +1,4 @@
-import { LocalizedError, message, resolveText, setAttribute, setText, t } from './i18n.js';
+import { message, setAttribute, setText, t } from './i18n.js';
 import { errorText, request } from './api.js';
 
 function button(label, action) {
@@ -9,83 +9,82 @@ function button(label, action) {
   return element;
 }
 
-async function copy(text) {
-  try { await navigator.clipboard.writeText(text); }
-  catch {
-    const field = document.createElement('textarea');
-    field.value = text;
-    field.className = 'clipboard-fallback';
-    const focused = document.activeElement;
-    document.body.append(field);
-    field.select();
+const annotationWrites = new WeakMap();
+
+export function saveAnnotation(context, messageID, field, value) {
+  // Each response contains all annotations in the session, so apply writes in order.
+  const write = (annotationWrites.get(context) ?? Promise.resolve()).catch(() => {}).then(async () => {
+    const current = context.state.annotations?.find((entry) => entry.messageID === messageID);
+    const next = typeof value === 'function' ? value(current) : value;
+    const { annotations } = await request(context.path + '/annotation', { data: { messageID, field, value: next } });
+    context.annotationVersion = (context.annotationVersion ?? 0) + 1;
+    context.state.annotations = annotations;
+    return next;
+  });
+  annotationWrites.set(context, write);
+  return write;
+}
+
+const thumbPath = 'M8 10v10H4V10zm0 0 4-7a3 3 0 0 1 2 3l-1 4h5a2 2 0 0 1 2 2.4l-1.4 6A2 2 0 0 1 16.7 20H8';
+const actionPaths = {
+  up: thumbPath,
+  down: thumbPath,
+  note: 'M6 4h12v16l-6-4-6 4z',
+  reply: 'm9 6-5 5 5 5m-5-5h10a6 6 0 0 1 6 6v1',
+};
+
+export function syncMessageActions(actions, annotation) {
+  for (const toggle of actions.querySelectorAll('[aria-pressed]')) {
+    const name = toggle.dataset.messageAction;
+    const pressed = name === 'note' ? Boolean(annotation?.note) : annotation?.rating === name;
+    toggle.setAttribute('aria-pressed', String(pressed));
+  }
+}
+
+export function messageActions(context, item, reply, report, notify, updated) {
+  const actions = document.createElement('div');
+  actions.className = 'message-actions';
+  actions.setAttribute('role', 'group');
+  setAttribute(actions, 'aria-label', message('messages.message-actions'));
+
+  function add(name, label, action, toggle = false) {
+    const control = button('', action);
+    control.dataset.messageAction = name;
+    setAttribute(control, 'title', label);
+    setAttribute(control, 'aria-label', label);
+    if (toggle) control.setAttribute('aria-pressed', 'false');
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(svg.namespaceURI, 'path');
+    path.setAttribute('d', actionPaths[name]);
+    if (name === 'down') path.setAttribute('transform', 'translate(0 24) scale(1 -1)');
+    svg.append(path);
+    control.append(svg);
+    actions.append(control);
+  }
+
+  async function toggle(field, value) {
     try {
-      if (!document.execCommand('copy')) throw new LocalizedError(message('messages.could-not-copy-the-text-select-it'));
-    } finally {
-      field.remove();
-      focused?.focus();
+      const next = await saveAnnotation(context, item.id, field, value);
+      updated(item.id);
+      if (field === 'note' && next === null) notify(message('messages.note-deleted'));
+    } catch (error) {
+      report(error);
     }
   }
-}
 
-export async function saveAnnotation(context, messageID, field, value, reason) {
-  const { annotations } = await request(context.path + '/annotation', { data: { messageID, field, value, reason } });
-  context.annotationVersion = (context.annotationVersion ?? 0) + 1;
-  context.state.annotations = annotations;
-}
-
-export function messageActions(context, item, content, reply, report, notify, updated, openNotes, readOnly = false) {
-  const details = document.createElement('details');
-  details.className = 'message-actions';
-  const summary = document.createElement('summary');
-  setText(summary, message('ui.more'));
-  setAttribute(summary, 'aria-label', message('messages.more-message-actions'));
-  details.append(summary);
-  const current = () => context.state.annotations?.find((entry) => entry.messageID === item.id);
-  async function save(field, value, reason) {
-    await saveAnnotation(context, item.id, field, value, reason);
-    updated();
+  for (const [rating, label] of [['up', 'messages.thumbs-up'], ['down', 'messages.thumbs-down']]) {
+    add(rating, message(label), () => toggle('rating', (entry) => entry?.rating === rating ? null : rating), true);
   }
-  function add(label, action) {
-    details.append(button(label, async () => {
-      try {
-        await action();
-        details.open = false;
-        if (details.contains(document.activeElement)) summary.focus();
-      } catch (error) { report(error); }
-    }));
-  }
-  add(message('messages.copy-text'), async () => { await copy(content.innerText); notify(message('messages.text-copied')); });
-  add(message('messages.copy-markdown'), async () => {
-    await copy(item.role === 'user' ? item.text.split('\n').map((line) => '> ' + line).join('\n') : item.text);
-    notify(message('messages.markdown-copied'));
-  });
-  if (!readOnly) {
-    add(message('messages.reply-to-this-message'), () => reply(item));
-    for (const [value, label] of [['up', message('messages.thumbs-up')], ['down', message('messages.thumbs-down')]]) {
-      add(label, async () => {
-        const reason = window.prompt(t('messages.enter-an-optional-reason-up-to-200'), resolveText(current()?.reason ?? ''));
-        if (reason !== null) await save('rating', value, reason);
-      });
-    }
-    add(message('messages.remove-rating'), () => save('rating', null));
-    add(message('messages.add-or-edit-note'), async () => {
-      const value = window.prompt(t('messages.enter-a-note-up-to-500-characters'), resolveText(current()?.note ?? ''));
-      if (value !== null) await save('note', value);
-    });
-    add(message('messages.delete-note'), async () => {
-      await save('note', null);
-      notify(message('messages.note-deleted'));
-    });
-  }
-  add(message('messages.view-session-notes'), () => openNotes(summary));
-  details.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && details.open) {
-      event.preventDefault();
-      details.open = false;
-      summary.focus();
-    }
-  });
-  return details;
+  add('note', message('messages.save-to-session-notes'), () => toggle('note', (entry) => {
+    if (entry?.note) return null;
+    const excerpt = item.text.trim().slice(0, 500).replace(/[\uD800-\uDBFF]$/, '');
+    return excerpt || t('messages.saved-message');
+  }), true);
+  add('reply', message('messages.reply-to-this-message'), () => reply(item));
+  syncMessageActions(actions, context.state.annotations?.find((entry) => entry.messageID === item.id));
+  return actions;
 }
 
 export function bindNotes(filter, list, download, jump, remove, status) {
