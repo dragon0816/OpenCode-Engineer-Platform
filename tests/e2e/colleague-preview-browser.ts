@@ -115,7 +115,12 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     assert.deepEqual(await checkedFeatures(), ['workflows']);
     for (const name of ['externalAgents', 'selfGrowth']) await click(`#preview-features input[value=${name}]`);
     await click('#preview-features button');
-    await page.ready(`document.querySelector('#provider-list [data-helper-row]:not([hidden])') !== null`);
+    await page.ready(shown('#preview-self-growth'));
+    // Helper rows load when the providers section opens.
+    await click('[data-section=model]');
+    await page.ready(shown('#provider-list [data-helper-row]'));
+    await click('[data-section=about]');
+    await page.ready(shown('#preview-features'));
     assert.equal(await page.evaluate("document.querySelector('#preview-share-platform') === null"), true);
     assert.equal(await page.evaluate(shown('#preview-self-growth')), true);
     await click('#open-capabilities');
