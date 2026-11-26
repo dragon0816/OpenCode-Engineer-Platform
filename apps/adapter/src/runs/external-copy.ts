@@ -50,13 +50,13 @@ function checkedPath(root: string, path: string) {
   return scopedPath(root, path);
 }
 
-function ensure(parent: string, name: string) {
-  const root = scopedPath(parent, name);
-  try { return createWorkspaceOutput(parent, name); }
-  catch {
-    // The only shared directories are created by OEP and can already exist.
-    return { root, inode: String(checkDirectory(root).ino) };
+function ensure(parent: string | OutputDirectory, name: string) {
+  const root = scopedPath(typeof parent === 'string' ? parent : parent.root, name);
+  if (!lstatSync(root, { throwIfNoEntry: false })) {
+    try { return createWorkspaceOutput(parent, name); }
+    catch { /* Another OEP run may have created the directory. Verify it below. */ }
   }
+  return { root, inode: String(checkDirectory(root).ino) };
 }
 
 function verifyDirectory({ root, inode }: OutputDirectory) {
@@ -65,12 +65,11 @@ function verifyDirectory({ root, inode }: OutputDirectory) {
 
 export function createExternalCopy(root: string, runId: string, provider: Snapshot['provider'], dedicatedRoot = false) {
   if (!uuid.test(runId)) throw new DelegationError('external-copy-unsafe');
-  if (!dedicatedRoot) {
-    const agents = ensure(root, 'agents');
-    const target = ensure(agents.root, helpers[provider].id);
-    root = ensure(target.root, 'external').root;
-  }
-  return new ExternalCopy(createWorkspaceOutput(root, runId));
+  if (dedicatedRoot) return new ExternalCopy(createWorkspaceOutput(root, runId));
+  const agents = ensure(root, 'agents');
+  const target = ensure(agents, helpers[provider].id);
+  const external = ensure(target, 'external');
+  return new ExternalCopy(createWorkspaceOutput(external, runId));
 }
 
 function removeTree(folder: OutputDirectory, check: () => void) {
@@ -98,11 +97,10 @@ export class ExternalCopy {
   constructor(run: OutputDirectory) { this.run = run; }
 
   stage(snapshot: Snapshot, check: () => void) {
-    const { root } = this.run;
     verifyDirectory(this.run);
-    const work = createWorkspaceOutput(root, 'work');
-    const inputs = createWorkspaceOutput(work.root, 'oep-inputs');
-    const scratch = createWorkspaceOutput(root, 'scratch');
+    const work = createWorkspaceOutput(this.run, 'work');
+    const inputs = createWorkspaceOutput(work, 'oep-inputs');
+    const scratch = createWorkspaceOutput(this.run, 'scratch');
     const folders = new Map([[work.root, work], [inputs.root, inputs]]);
     const paths = new Set<string>();
     const baseline: Entry[] = [];
@@ -127,7 +125,7 @@ export class ExternalCopy {
       const name = parts.pop()!;
       for (const part of parts) {
         const key = join(folder.root, part);
-        if (!folders.has(key)) folders.set(key, createWorkspaceOutput(folder.root, part, true));
+        if (!folders.has(key)) folders.set(key, createWorkspaceOutput(folder, part, true));
         folder = folders.get(key)!;
         verifyDirectory(folder);
       }
