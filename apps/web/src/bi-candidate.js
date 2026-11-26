@@ -3,6 +3,7 @@ import { biDocumentIssues } from './bi-documents.js';
 import { joinText, message, resolveText, setText } from './i18n.js';
 import { cardEditor } from './bi-markdown-editor.js';
 import { highlightQuote, sourceLocation, sourceViews } from './bi-source-passage.js';
+import { chooseDiscardReason, discardReasonLabel, latestDiscard } from './bi-candidate-discard.js';
 
 function element(tag, content) {
   const node = document.createElement(tag);
@@ -69,7 +70,10 @@ export function candidatePanel(options, fromForm = false) {
   const source = element('div');
   const details = element('div');
   details.className = 'bi-settings';
-  const confirmation = item.state === 'discarded' ? message('biBuilder.candidateDiscarded') : '';
+  const discard = item.state === 'discarded' && latestDiscard(item);
+  const confirmation = item.state === 'discarded' ?
+    joinText([message('biBuilder.candidateDiscarded'), discardReasonLabel(discard?.reason), discard?.note]) : '';
+  if (confirmation) status.tabIndex = -1;
   const editable = !run.reviewId && !run.scheduled && !run.conversion?.stale && !confirmation &&
     ['ingested', 'validated', 'needs-attention'].includes(run.state);
   const conversion = run.conversion?.revision ?? 0;
@@ -83,12 +87,15 @@ export function candidatePanel(options, fromForm = false) {
     if (saving || panel.signal.aborted || !active() || action !== 'discard' && !editor.mayCommit(true)) return;
     saving = true;
     try {
+      const reason = action === 'discard' ? await chooseDiscardReason(editorPanel.signal) : undefined;
+      if (action === 'discard' && (!reason || !active())) return;
       const result = await api.call('bi.correctcandidate', { id: run.id, candidate: item.id, action,
-        version: item.decisions?.length ?? 0, field, value, quote, segment, start, conversion });
+        version: item.decisions?.length ?? 0, field, value, quote, segment, start, conversion, ...reason });
       if (panel.signal.aborted) return;
       if (result.correctionIssue) { setText(status, biDocumentIssues[result.correctionIssue]); return; }
       draw(result, false);
       candidatePanel({ ...options, run: result, item: result.candidates.find(candidate => candidate.id === item.id) }, action !== 'discard');
+      if (action === 'discard') panel.body.querySelector('.bi-markdown-card > [role="status"]')?.focus();
     } catch (error) { if (!panel.signal.aborted) setText(status, errorText(error)); }
     finally { saving = false; }
   }

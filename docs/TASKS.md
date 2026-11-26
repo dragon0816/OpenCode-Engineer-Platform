@@ -80,6 +80,7 @@ Wave B：依擁有者決定（共識文件第 3 節 D1–D5）
 - [ ] 持續觀察 `test:telegram`「paired channel settings … third bot」在 1.0.8 發生的 Probe deadline expired。本次改為等待已提交的送達收據，分開合成伺服器的連線，並讓每個探測失敗顯示等待階段、時間與次數。歷史逾時尚未重現。
 - [x] 右側補充資料區預覽 PDF 與 HTML，提供外部網址閱讀版及確認後開啟預設瀏覽器。 [雙語截圖](validation/document-previews)
 - [x] BI 轉檔及引文分頁可切換原始網頁與轉檔文字，並在原始網頁標記可定位的引文。 [決策](DECISIONS.md#2026-11-26-bi-原始網頁預覽)
+- [x] BI 擷取入庫支援逐張及批次捨棄原因、收合的已捨棄清單、還原與執行摘要統計。 [決策](DECISIONS.md#2026-11-26-bi-候選卡片捨棄原因與還原)
 
 ### 後續（P2，依序）
 

@@ -444,9 +444,9 @@ export class PluginRuntime {
           params.conversion, params.markdown);
         if (method === 'bi.reviewdomain') return extraction.reviewDomain(key, params.domain);
         if (method === 'bi.selectcandidates') return extraction.selectCandidates(key, params.action, params.selection,
-          params.domain, params.conversion, { worker: run, signal });
+          params.domain, params.conversion, { worker: run, signal }, params.reason, params.note);
         if (method === 'bi.correctcandidate') return extraction.correctCandidate(key, params.candidate, params.action,
-          params.field, params.value, params.quote, params.segment, params.version, params.start, params.conversion);
+          params.field, params.value, params.quote, params.segment, params.version, params.start, params.conversion, params.reason, params.note);
         if (method === 'bi.sourcedomain') return extraction.sourceDomain(key, params.domain);
         if (method === 'bi.benchmark') return extraction.benchmark(key, { worker: run, signal });
         if (method === 'bi.ratebenchmark') return extraction.rateBenchmark(key, params.evaluation, params.choices);

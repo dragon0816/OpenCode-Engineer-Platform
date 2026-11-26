@@ -14,6 +14,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { unzipSync } from 'fflate';
 import { verifyPackage } from '../../apps/adapter/src/plugins/package.ts';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
+import type { ExtractionStatus } from '../../apps/adapter/src/bi/document-extraction.ts';
 import { readPortable } from '../../packages/knowledge/src/portable.ts';
 import { TelegramApi } from '../../apps/adapter/src/telegram/poller.ts';
 import { gatewayAliases, gatewayCredentialNames, gatewaySettings } from '../../apps/adapter/src/opencode/gateway.ts';
@@ -60,6 +61,9 @@ const click = (browser: Browser, selector: string) => browser.evaluate('document
 const activePreview = '#chat-files .feature-preview:not([hidden])';
 const candidateInfo = activePreview + ' .bi-candidate-information';
 const candidateDomain = activePreview + ' .bi-candidate-domain-reason';
+const discardDialog = '#bi-candidate-discard-dialog';
+const discardedGroup = '#bi-builder-discarded-candidates';
+const discardedList = '#bi-builder-discarded-list';
 
 async function openCandidateTab(browser: Browser, selector = '#bi-builder-candidate-list button') {
   await click(browser, selector);
@@ -130,6 +134,14 @@ async function chooseOption(browser: Browser, selector: string, value: string) {
   const input = 'document.querySelector(' + JSON.stringify(selector) + ')';
   await browser.ready(`[...(${input}?.options ?? [])].some(option => option.value === ${JSON.stringify(value)})`);
   await browser.evaluate(`(() => { const field = ${input}; field.value = ${JSON.stringify(value)}; field.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+}
+
+async function submitCandidateDiscard(browser: Browser, reason: string, note?: string) {
+  await browser.ready(`document.querySelector('${discardDialog}')?.open`);
+  await chooseOption(browser, discardDialog + ' select', reason);
+  if (note !== undefined) await fill(browser, discardDialog + ' input', note);
+  await click(browser, discardDialog + ' button[type=submit]');
+  await browser.ready(`!document.querySelector('${discardDialog}')`);
 }
 
 async function chooseScope(browser: Browser, domain: string) {
@@ -415,6 +427,22 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
     const { data } = await browser.command<{ data: string }>('Page.captureScreenshot', { format: 'png' });
     writeFileSync(join(output, locale + '-' + view + '.png'), Buffer.from(data, 'base64'));
   };
+  const pluginRoute = '/api/plugins/' + plugin;
+  const pageRoute = pluginRoute + '/pages/oep.bi-knowledge.build/' + verifyPackage(readFileSync(archive)).digest;
+  async function rpc<T>(method: string, params = {}) {
+    return browser.evaluate<T>(`(async () => {
+      const { request } = await import('/api.js');
+      const { token } = await (window.__candidateGrant ??= request(${JSON.stringify(pageRoute)}));
+      try {
+        return await request(${JSON.stringify(pluginRoute + '/runtime')}, {
+          data: ${JSON.stringify({ method, params })}, pluginToken: token,
+        });
+      } catch (error) {
+        if (error.status === 422) return { status: error.status };
+        throw error;
+      }
+    })()`);
+  }
   try {
     await install(browser, adapter.pairURL());
     await browser.command('Emulation.setDeviceMetricsOverride', { width: 1450, height: 1240, deviceScaleFactor: 1, mobile: false });
@@ -592,9 +620,69 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
       await click(browser, '#bi-builder-candidate-discard');
       assert.match(await browser.evaluate<string>('window.discardPrompt'), /1/);
       assert.equal(await browser.evaluate(extra + '.querySelector("input").disabled'), false);
+      assert.equal(await browser.evaluate(`Boolean(document.querySelector('${discardDialog}'))`), false);
       await browser.evaluate('window.confirm = () => true');
+      const keep = '[...document.querySelectorAll("#bi-builder-candidate-list li")].find(row => row.textContent.includes("SYN-KEEP"))';
+      await browser.evaluate(keep + '.querySelector("input").click()');
       await click(browser, '#bi-builder-candidate-discard');
-      await browser.ready(extra + '.querySelector("input").disabled && !document.querySelector("#bi-builder-candidate-list li:first-child input").disabled');
+      await submitCandidateDiscard(browser, 'duplicate');
+      await browser.ready(`document.querySelectorAll('${discardedList} li').length === 2 &&
+        document.querySelector("#bi-builder-candidate-list li:first-child input:enabled")`);
+      assert.equal(await builderText(browser, 'discarded-label'), zh ? '已捨棄（2）' : 'Discarded (2)');
+      assert.equal(await browser.evaluate(`document.querySelector('${discardedGroup}').open`), false);
+      const activeElement = await browser.evaluate<string>('document.activeElement.id');
+      assert.equal(activeElement, 'bi-builder-discarded-label');
+      await browser.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', text: '\r', windowsVirtualKeyCode: 13 });
+      await browser.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+      assert.equal(await browser.evaluate(`document.querySelector('${discardedGroup}').open`), true);
+      assert.deepEqual(await browser.evaluate(`[...document.querySelectorAll('${discardedList} p')].map(p => p.textContent)`),
+        Array(2).fill(zh ? '重複' : 'Duplicate'));
+      assert.equal(await browser.evaluate(`[...document.querySelectorAll('${discardedList} time')].every(time =>
+        time.textContent && Number.isFinite(Date.parse(time.dateTime)))`), true);
+      await click(browser, '#bi-builder-run-summary');
+      assert.equal(await builderText(browser, 'discard-counts'), zh ? '重複（2）' : 'Duplicate (2)');
+      await closePreview(browser);
+
+      const { runs } = await rpc<{ runs: ExtractionStatus[] }>('bi.catalog');
+      const run = runs.find(({ candidates }) => candidates.some(item => item.name === 'SYN-EXTRA'))!;
+      const [extraItem, keepItem] = ['SYN-EXTRA', 'SYN-KEEP'].map(name => run.candidates.find(item => item.name === name)!);
+      const versions = [extraItem, keepItem].map(item => ({ id: item.id, version: item.decisions!.length }));
+      const conversion = run.conversion?.revision ?? 0;
+      const single = { id: run.id, candidate: extraItem.id, conversion, action: 'restore', version: versions[0].version };
+      assert.deepEqual(await rpc('bi.correctcandidate', { ...single, version: single.version - 1 }), { status: 422 });
+      assert.deepEqual(await rpc('bi.correctcandidate', { ...single, conversion: conversion + 1 }), { status: 422 });
+      assert.deepEqual(await rpc('bi.selectcandidates', { id: run.id, action: 'restore', conversion, domain: 'aerospace',
+        selection: [versions[0], { ...versions[1], version: versions[1].version - 1 }] }), { status: 422 });
+      const unchanged = await rpc<ExtractionStatus>('bi.status', { id: run.id });
+      assert.deepEqual(unchanged.candidates, run.candidates);
+      for (const input of [{}, { reason: 'unknown' }, { reason: 'duplicate', note: 'Synthetic note' }, { reason: 'other', note: 3 }]) {
+        const trend = run.candidates.find(item => item.name === 'SYN-TREND')!;
+        assert.deepEqual(await rpc('bi.correctcandidate', { id: run.id, action: 'discard', conversion,
+          candidate: trend.id, version: trend.decisions!.length, ...input }), { status: 422 });
+      }
+      assert.deepEqual((await rpc<ExtractionStatus>('bi.status', { id: run.id })).candidates, run.candidates);
+      await click(browser, '#bi-builder-candidate-apply-accepted');
+      await visible('#bi-builder-verify-run');
+      assert.equal((await rpc<ExtractionStatus>('bi.status', { id: run.id })).canBenchmark, true);
+      await showStage(browser, 'ingest');
+      await click(browser, '#bi-builder-candidate-restore-all');
+      await browser.ready(`document.querySelector('${discardedGroup}').hidden &&
+        document.querySelectorAll('#bi-builder-candidate-list li').length === 3`);
+      const restored = await rpc<ExtractionStatus>('bi.status', { id: run.id });
+      assert.equal(restored.canBenchmark, undefined);
+      assert.equal(restored.appliedCandidates, undefined);
+      for (const item of [extraItem, keepItem]) {
+        const decision = restored.candidates.find(({ id }) => id === item.id)!.decisions!.at(-1)!;
+        assert.equal(decision.action, 'restore');
+        assert.ok(Date.parse(decision.at) >= Date.parse(item.decisions!.at(-1)!.at));
+        assert.deepEqual(restored.candidates.find(({ id }) => id === item.id), {
+          ...item, state: 'pass', decisions: [...item.decisions!, { action: 'restore', at: decision.at }],
+        });
+      }
+      await browser.evaluate(extra + '.querySelector("input").click()');
+      await click(browser, '#bi-builder-candidate-discard');
+      await submitCandidateDiscard(browser, 'irrelevant');
+      await browser.ready(`document.querySelector('${discardedList} p')?.textContent === ${JSON.stringify(zh ? '不相關' : 'Irrelevant')}`);
       await visible('#bi-builder-candidate-apply-accepted');
       await click(browser, trendRow + ' input');
       await visible('#bi-builder-candidate-apply');
@@ -760,9 +848,9 @@ test('edits conversion and card Markdown, revalidates evidence and opens immutab
       const { data } = await browser.command<{ data: string }>('Page.captureScreenshot', { format: 'png' });
       writeFileSync(join(output, `${locale}-${view}-markdown.png`), Buffer.from(data, 'base64'));
     };
-    async function validateDraft() {
-      await visible('#bi-builder-run-testing');
-      await click(browser, '#bi-builder-run-testing');
+    async function validateDraft(control = '#bi-builder-run-testing') {
+      await visible(control);
+      await click(browser, control);
       await visible('#bi-builder-next-review');
     }
     async function expectError(text: string, code: string) {
@@ -879,9 +967,25 @@ test('edits conversion and card Markdown, revalidates evidence and opens immutab
         await clickEditor('save-card');
         await visible('#bi-builder-continue-ingest');
         assert.match(await editorValue('card'), /Candidate notes/);
+        await clickEditor('discard');
+        await browser.ready(`document.querySelector('${discardDialog}')?.open`);
+        assert.equal(await browser.evaluate(`document.querySelector('${discardDialog} select').validity.valueMissing`), true);
+        assert.equal(await browser.evaluate(`document.querySelector('${discardDialog} input').maxLength`), 200);
+        const note = '<em>Synthetic note</em>';
+        await submitCandidateDiscard(browser, 'other', '  ' + note + '\t\u0000\u202e' + 'x'.repeat(210));
+        await browser.ready(`document.querySelector('${discardedList} p')?.textContent.includes('Synthetic note')`);
         await closePreview(browser);
-        await click(browser, '#bi-builder-continue-ingest');
-        await validateDraft();
+        assert.equal(await browser.evaluate(`document.querySelector('${discardedGroup}').open`), false);
+        await click(browser, discardedGroup + ' summary');
+        assert.equal(await nodeText(browser, discardedList + ' p'), (zh ? '其他' : 'Other') + ' · ' + note + ' ' +
+          'x'.repeat(199 - note.length));
+        assert.equal(await browser.evaluate(`document.querySelector('${discardedList} em') === null`), true);
+        await click(browser, discardedList + ' li > button');
+        await visible('#bi-builder-candidate-list input');
+        await click(browser, '#bi-builder-candidate-list input');
+        await visible('#bi-builder-candidate-apply');
+        await click(browser, '#bi-builder-candidate-apply');
+        await validateDraft('#bi-builder-verify-run');
         const review = await stage(browser, api);
         assert.notEqual(review.id, stale.id);
         await click(browser, '#bi-builder-review');
@@ -940,7 +1044,8 @@ test('edits conversion and card Markdown, revalidates evidence and opens immutab
         assert.match(await editorValue('card'), originalLocation);
         assert.doesNotMatch(await editorValue('card'), noIdentifiers);
         await clickEditor('discard');
-        await browser.ready('document.querySelector("#bi-builder-candidate-list").textContent.includes(' + JSON.stringify(zh ? '已捨棄' : 'Discarded') + ')');
+        await submitCandidateDiscard(browser, 'irrelevant');
+        await browser.ready(`document.querySelector('${discardedGroup} summary').textContent === ${JSON.stringify(zh ? '已捨棄（1）' : 'Discarded (1)')}`);
         await closePreview(browser);
       }
     } finally {
@@ -1866,7 +1971,18 @@ test('loads imported domain packs and repairs candidate evidence in both Chromiu
         await chooseScope(browser, '');
         await browser.evaluate('document.querySelector("#bi-builder-candidate-list li:nth-child(2) button").click()');
         await panelClick('#chat-files', zh ? '捨棄候選卡片' : 'Discard candidate');
-        await browser.ready(`document.querySelector('#bi-builder-candidate-list li:nth-child(2)').textContent.includes(${JSON.stringify(zh ? '已捨棄' : 'Discarded')})`);
+        await submitCandidateDiscard(browser, 'incorrect');
+        await browser.ready(`document.querySelector('${discardedList} p')?.textContent === ${JSON.stringify(zh ? '內容錯誤' : 'Incorrect content')}`);
+        assert.match(await builderText(browser, 'discarded-list'), /SYN-HOLD/);
+        await closePreview(browser);
+        await click(browser, discardedGroup + ' summary');
+        await click(browser, discardedList + ' li > button');
+        const held = `[...document.querySelectorAll('#bi-builder-candidate-list li')].find(row => row.textContent.includes('SYN-HOLD'))`;
+        await browser.ready(held + '?.textContent.includes(' + JSON.stringify(zh ? '需處理' : 'Needs attention') + ')');
+        await browser.evaluate(held + '.querySelector("button").click()');
+        await panelClick('#chat-files', zh ? '捨棄候選卡片' : 'Discard candidate');
+        await submitCandidateDiscard(browser, 'incorrect');
+        await browser.ready(`document.querySelector('${discardedList}').textContent.includes('SYN-HOLD')`);
         await closePreview(browser);
         await chooseScope(browser, 'aerospace');
         await visible('continue-ingest');

@@ -12,12 +12,17 @@ type Finding = { code: CandidateIssue; field?: string };
 type VerifiedField = { value: string; quote: string; locator: string; segment: number; start: number; ocr?: OcrProvenance;
   basis?: 'inference' };
 type Proposal = { value: string; quote: string; locator?: string; segment?: number; start?: number };
+type DiscardReason = 'incorrect' | 'duplicate' | 'irrelevant' | 'other';
+export type CandidateDecision =
+  | { action: 'edit' | 'drop'; field: string; at: string; before: Proposal[] }
+  | { action: 'discard'; at: string; reason?: DiscardReason; note?: string }
+  | { action: 'markdown' | 'restore'; at: string };
 export type DocumentCandidate = { id: string; name: string; state: 'pass' | 'needs-attention' | 'awaiting-review' | 'discarded';
   domainAssignment?: DomainAssignment;
   markdownBody?: string;
   fields: Record<string, string>; evidence: Record<string, VerifiedField>; issues: Finding[];
   proposals?: Record<string, Proposal[]>;
-  decisions?: { action: 'edit' | 'drop' | 'discard' | 'markdown'; field?: string; at: string; before?: Proposal[] }[] };
+  decisions?: CandidateDecision[] };
 type PartialCandidate = { name: string; fields: Map<string, VerifiedField>; failures: Map<string, CandidateIssue>;
   issues: Finding[]; proposals: Map<string, Proposal[]> };
 

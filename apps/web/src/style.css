@@ -308,7 +308,7 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
 .bi-split { display: grid; grid-template-columns: minmax(9rem, 1fr) minmax(0, 2fr); gap: var(--space-3); }
 .bi-split > :last-child { border: 1px solid var(--line); border-radius: var(--radius-control); padding: var(--space-3); }
 .bi-split ul { padding-inline-start: var(--space-4); }
-.bi-split > ul, #bi-builder-inspection-cards, #bi-builder-candidate-list {
+.bi-split > ul, #bi-builder-inspection-cards, #bi-builder-candidate-list, #bi-builder-discarded-list {
   display: grid; align-content: start; gap: var(--space-1); list-style: none; margin: 0; padding: 0;
 }
 .bi-split button { text-align: start; }
@@ -323,6 +323,16 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
 #bi-builder-candidate-list > li > button {
   flex: 1; min-width: 0; color: inherit; background: transparent; border-color: transparent; text-align: start; text-decoration: none;
 }
+#bi-builder-discarded-candidates > summary { cursor: pointer; padding-block: var(--space-2); }
+#bi-builder-discarded-list > li {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2);
+  border-block-end: 1px solid var(--line); padding: var(--space-2); overflow-wrap: anywhere;
+}
+#bi-builder-discarded-list > li > div { min-inline-size: 0; }
+#bi-builder-discarded-list p { margin: 0; }
+#bi-builder-discarded-list time { color: var(--muted); font-size: var(--text-sm); }
+#bi-candidate-discard-dialog form { display: grid; gap: var(--space-2); }
+#bi-candidate-discard-dialog label input { display: block; inline-size: 100%; margin-block: var(--space-2); }
 .bi-reference-link {
   text-decoration: underline; color: var(--link); background: transparent; border-color: transparent;
   text-align: start; overflow-wrap: anywhere;

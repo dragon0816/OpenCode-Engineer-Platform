@@ -19,7 +19,7 @@ import { stageReviewProposal } from '../http/review.ts';
 import { defaultOcr, documentFileLimit, documentOcr, ocrLocator } from './document-ocr.ts';
 import type { OcrOptions } from './document-ocr.ts';
 import { checkProposal, consolidate, modelCandidates, readingField, verifyCandidate } from './document-validation.ts';
-import type { DocumentCandidate } from './document-validation.ts';
+import type { CandidateDecision, DocumentCandidate } from './document-validation.ts';
 import { documentWorker, DocumentWorkerError } from './document-worker.ts';
 import type { Chunk, PageStatus, Plan, Projection, SchemaStructure, WorkerIssue } from './document-worker.ts';
 import { defaults, stageSettings, type PipelineMode, type PipelineSettings } from './pipeline-settings.ts';
@@ -84,6 +84,15 @@ const htmlExtractor = 'html-' + htmlExtractorVersion;
 const htmlPreviewLimit = 2 * 1024 * 1024;
 const choiceId = ({ vault, schema }: SchemaTarget) => sha256(canonical([vault, schema.sha256]));
 const json = (value: unknown) => Buffer.from(JSON.stringify(value));
+function discardDecision(reason: unknown, input: unknown): CandidateDecision {
+  if (reason !== 'incorrect' && reason !== 'duplicate' && reason !== 'irrelevant' && reason !== 'other') {
+    throw new Error('Invalid BI discard reason');
+  }
+  if (input !== undefined && (reason !== 'other' || typeof input !== 'string')) throw new Error('Invalid BI discard note');
+  const note = typeof input === 'string' ? input.replace(/\s+/gu, ' ').replace(/[\p{Cc}\p{Bidi_Control}]/gu, '')
+    .trim().slice(0, 200).toWellFormed().trimEnd() : '';
+  return { action: 'discard', at: new Date().toISOString(), reason, ...(note && { note }) };
+}
 function validImage(type: string, bytes: Buffer) {
   if (bytes.length > 1024 * 1024) return false;
   if (type === 'image/png') return bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a';
@@ -1290,26 +1299,47 @@ export class DocumentExtraction {
     this.save(status);
   }
 
-  selectCandidates(id: string, action: unknown, selection: unknown, domain: unknown, conversion: unknown, options: BuildOptions) {
+  private reviseCandidateSelection(status: StoredStatus, candidates: DocumentCandidate[], action: 'discard' | 'restore',
+    reason: unknown, note: unknown) {
+    if (action === 'discard') {
+      const decision = discardDecision(reason, note);
+      for (const candidate of candidates) {
+        candidate.state = 'discarded';
+        (candidate.decisions ??= []).push(decision);
+      }
+    } else {
+      const { target: { schema, vault }, settings } = status.checkpoint!;
+      const snapshot = this.workingSnapshot(this.workspaces.get(vault)) ?? this.knowledge.reviewStore.snapshot(vault);
+      const base = snapshot?.cards ?? [];
+      const cardType = biTemplate(schema)?.cardType ?? 'record';
+      const at = new Date().toISOString();
+      for (const candidate of candidates) {
+        // Keep field findings and recalculate checks that depend on the draft or knowledge base.
+        candidate.issues = candidate.issues.filter(({ code, field }) => code !== 'duplicate' && !(code === 'missing-evidence' && !field));
+        const cards = status.reingesting?.includes(candidate.id) ? base.filter(card => card.key !== candidate.id) : base;
+        this.checkCandidate(candidate, cards, cardType, settings.ingest);
+        (candidate.decisions ??= []).push({ action, at });
+      }
+    }
+    this.invalidateCandidateDraft(status);
+  }
+
+  selectCandidates(id: string, action: unknown, selection: unknown, domain: unknown, conversion: unknown, options: BuildOptions,
+    reason?: unknown, note?: unknown) {
     const status = this.load(id);
     const target = status.checkpoint?.target;
     if (this.running || !target || !this.editableCandidates(status) || conversion !== (status.conversionVersion ?? 0) ||
         !Array.isArray(selection) || !selection.length || selection.length > status.candidates.length ||
-        (action !== 'apply' && action !== 'discard') || typeof domain !== 'string' ||
+        (action !== 'apply' && action !== 'discard' && action !== 'restore') || typeof domain !== 'string' ||
         domain && !this.domains(target.vault, target.schema).some(({ id }) => id === domain)) throw new Error('Invalid BI candidate selection');
     const versions = new Map(selection.map(item => [item?.id, item?.version]));
     const candidates = status.candidates.filter(item => versions.has(item.id) && versions.get(item.id) === (item.decisions?.length ?? 0) &&
-      item.state !== 'discarded' && (!domain || (item.domainAssignment?.id ?? unclassified.id) === domain));
+      (item.state === 'discarded') === (action === 'restore') && (!domain || (item.domainAssignment?.id ?? unclassified.id) === domain));
     if (candidates.length !== selection.length || action === 'apply' && candidates.some(({ state }) => state !== 'pass')) {
       throw new Error('BI candidate selection changed or needs attention');
     }
-    if (action === 'discard') {
-      const at = new Date().toISOString();
-      for (const candidate of candidates) {
-        candidate.state = 'discarded';
-        (candidate.decisions ??= []).push({ action, at });
-      }
-      this.invalidateCandidateDraft(status);
+    if (action !== 'apply') {
+      this.reviseCandidateSelection(status, candidates, action, reason, note);
     } else {
       status.selectedCandidates = candidates.map(({ id }) => id);
       status.mode = 'step';
@@ -1325,22 +1355,22 @@ export class DocumentExtraction {
   }
 
   correctCandidate(id: string, candidateId: unknown, action: unknown, field: unknown, value: unknown, quote: unknown, index: unknown,
-    version: unknown, start: unknown, conversion?: unknown) {
+    version: unknown, start: unknown, conversion?: unknown, reason?: unknown, note?: unknown) {
     const status = this.load(id);
     const checkpoint = status.checkpoint;
     const candidate = status.candidates.find(item => item.id === candidateId);
-    if (this.running || !checkpoint || !this.editableCandidates(status) || !candidate || candidate.state === 'discarded' ||
-        (candidate.decisions?.length ?? 0) !== version || conversion !== undefined && conversion !== (status.conversionVersion ?? 0)) {
+    if (this.running || !checkpoint || !this.editableCandidates(status) || !candidate ||
+        (candidate.state === 'discarded') !== (action === 'restore') || (candidate.decisions?.length ?? 0) !== version ||
+        (action === 'restore' || conversion !== undefined) && conversion !== (status.conversionVersion ?? 0)) {
       throw new Error('BI candidate changed or cannot be edited');
     }
-    const { schema, vault } = checkpoint.target;
-    const segments = this.convertedSegments(status);
-    const decisions = candidate.decisions ??= [];
-    const at = new Date().toISOString();
-    if (action === 'discard') {
-      candidate.state = 'discarded';
-      decisions.push({ action, at });
+    if (action === 'discard' || action === 'restore') {
+      this.reviseCandidateSelection(status, [candidate], action, reason, note);
     } else {
+      const { schema, vault } = checkpoint.target;
+      const segments = this.convertedSegments(status);
+      const decisions = candidate.decisions ??= [];
+      const at = new Date().toISOString();
       if (typeof field !== 'string' || !(schema.document.fields as string[]).includes(field) ||
           (action !== 'edit' && action !== 'drop')) throw new Error('Unknown candidate field or action');
       const proposals = candidate.proposals ??= {};
@@ -1384,8 +1414,8 @@ export class DocumentExtraction {
       if (candidate.domainAssignment?.basis !== 'owner') candidate.domainAssignment = assignDomain(this.domains(vault, schema),
         status.source.domainHint, Object.values(candidate.evidence), true);
       this.checkCandidate(candidate, snapshot?.cards ?? [], biTemplate(schema)?.cardType ?? 'record', checkpoint.settings.ingest);
+      this.invalidateCandidateDraft(status);
     }
-    this.invalidateCandidateDraft(status);
     return this.status(id)!;
   }
 
