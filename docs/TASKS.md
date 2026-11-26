@@ -50,7 +50,7 @@ Wave B：依擁有者決定（共識文件第 3 節 D1–D5）
 
 ### 公司電腦（TP401555）（P1，週四後第一優先）
 
-- [ ] 公司 Workflow：SDE 週報（原版讀 GitHub Projects、v2 讀 Issues）、release-package（五個步驟分開核准）、sales-to-chipset（需擁有者提供活頁簿與規則設定）。依盤點結果修正中，完成後在 TP401555 依 `COMPANY_WORKFLOWS_LIVE_TEST.md` 先預覽後核准實測，再合併。
+- [ ] 公司 Workflow：SDE 週報（原版讀 GitHub Projects、v2 讀 Issues）、release-package（五個獨立階段）、sales-to-chipset（依擁有者的活頁簿與規則彙整晶片組需求）。已移植至以 1.0.11 為基礎的分支，沿用 Web schema 23。待 TP401555 依 [實機驗收步驟](design/COMPANY_WORKFLOWS_LIVE_TEST.md) 先預覽、再核准，確認 Sales OI 預期的輸出後合併。
 - [ ] 公司 MXO AI MCP 與真實儀器驗收（L396）。
 - [ ] Share Platform 實機安裝與送審（需測試帳號）。
 

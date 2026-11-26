@@ -11,9 +11,11 @@ import { pythonTarget } from './workflow-python.ts';
 import { cardTargets, cardWrites } from './business-card-workflows.ts';
 import { workflowUploadTypes } from './workflow-uploads.ts';
 import { nccPrepare, nccRender } from './ncc-workflow.ts';
+import { companyTargets, companyWorkflowKind, releaseHasChoices } from './company-workflows.ts';
 
 export type Workflow = ReturnType<typeof readWorkflow>;
 const symbol = /^[a-z][a-z\d_-]{0,63}$/;
+const companyParameter = /^[a-z][a-zA-Z\d_-]{0,63}$/;
 const maxSteps = 32;
 export const maxWorkflowParameters = 32;
 export const workflowValueLimit = 96 * 1024;
@@ -40,7 +42,8 @@ export const targets = {
   coding: codingTarget,
   checkpoint: 'oep/request-input@1.0.0',
 } as const;
-type Target = typeof targets[keyof typeof targets] | typeof cardTargets[keyof typeof cardTargets] | typeof nccPrepare | typeof nccRender;
+type Target = typeof targets[keyof typeof targets] | typeof cardTargets[keyof typeof cardTargets] | typeof nccPrepare | typeof nccRender |
+  typeof companyTargets[keyof typeof companyTargets];
 type Capability = { effect: 'read' | 'write' | 'model' | 'stage'; required: string[]; optional: string[];
   validates: (args: Record<string, unknown>) => boolean };
 const cardCapabilities = Object.fromEntries(Object.values(cardTargets).map(target => [target, {
@@ -77,6 +80,13 @@ const capabilities: Record<string, Capability> = {
   [nccPrepare]: { effect: 'read', required: ['request'], optional: [], validates: args => !!objectRecord(args.request) },
   [nccRender]: { effect: 'write', required: ['plan', 'consent'], optional: [],
     validates: args => !!objectRecord(args.plan) && typeof args.consent === 'boolean' },
+  [companyTargets.prepare]: { effect: 'read', required: ['request'], optional: [], validates: args => !!objectRecord(args.request) },
+  [companyTargets.apply]: { effect: 'write', required: ['plan', 'consent'], optional: [],
+    validates: args => !!objectRecord(args.plan) && typeof args.consent === 'boolean' },
+  [companyTargets.mail]: { effect: 'write', required: ['plan', 'consent', 'workbook'], optional: [],
+    validates: args => !!objectRecord(args.plan) && !!objectRecord(args.workbook) && typeof args.consent === 'boolean' },
+  [companyTargets.export]: { effect: 'write', required: ['plan', 'consent'], optional: [],
+    validates: args => !!objectRecord(args.plan) && typeof args.consent === 'boolean' },
   ...cardCapabilities,
 } as const;
 
@@ -89,9 +99,9 @@ export function validateWorkflowCall(target: Target, args: Record<string, unknow
     boundedWorkflowValue(args) && validates(args);
 }
 
-function parseParameter(value: unknown) {
+function parseParameter(value: unknown, company = false) {
   const field = objectRecord(value);
-  if (!field || typeof field.name !== 'string' || !symbol.test(field.name) || !text(field.label ?? field.name, 180) ||
+  if (!field || typeof field.name !== 'string' || !(company ? companyParameter : symbol).test(field.name) || !text(field.label ?? field.name, 180) ||
       typeof (field.kind ?? field.type) !== 'string' ||
       !['text', 'integer', 'number', 'date', 'boolean', 'select', 'text_list', 'emails', 'file', 'folder', 'upload'].includes(String(field.kind ?? field.type)) ||
       field.scope !== undefined && !['runtime', 'static'].includes(String(field.scope)) ||
@@ -105,7 +115,7 @@ function parseParameter(value: unknown) {
       field.pattern != null || field.confirm === true ||
       field.access !== undefined && (field.access !== 'output' || (field.kind ?? field.type) !== 'folder') ||
       field.choices_source != null && ((field.kind ?? field.type) !== 'select' ||
-        !['fn:business-cards.people', 'fn:ncc-plan.stations'].includes(String(field.choices_source))) ||
+        !['fn:business-cards.people', 'fn:ncc-plan.stations', 'fn:release-package.versions'].includes(String(field.choices_source))) ||
       ['minimum', 'maximum'].some(key => field[key] != null && (typeof field[key] !== 'number' || !Number.isFinite(field[key]))) ||
       typeof field.minimum === 'number' && typeof field.maximum === 'number' && field.maximum < field.minimum ||
       field.min_length != null && (!Number.isSafeInteger(field.min_length) || Number(field.min_length) < 0)) throw failure('parameters');
@@ -136,7 +146,7 @@ export type Parameter = ReturnType<typeof parseParameter>;
 
 export function checkpointForm(args: Record<string, unknown>) {
   if (!text(args.prompt, 1000) || !Array.isArray(args.fields) || args.fields.length < 1 || args.fields.length > 12) throw failure('checkpoint');
-  const fields = args.fields.map(parseParameter);
+  const fields = args.fields.map(value => parseParameter(value));
   if (new Set(fields.map(field => field.name)).size !== fields.length ||
       fields.some(field => field.scope !== 'runtime' || !field.channels.includes('web') ||
         field.default != null && !parameterMatches(field, field.default))) throw failure('checkpoint');
@@ -195,7 +205,8 @@ export function checkWorkflow(workflow: Workflow) {
       steps.length > maxSteps || workflow.parameters.length > maxWorkflowParameters) throw failure('manifest');
   if (definition.occupies_machine === true || !Array.isArray(definition.memory_spaces ?? []) ||
       (definition.memory_spaces as unknown[] | undefined)?.length) throw failure('manifest');
-  const parameters = workflowFields(workflow);
+  const companyKind = companyWorkflowKind(workflow.id, definition);
+  const parameters = workflowFields(workflow, companyKind);
   const plan = steps.map((value, index) => {
     const at = String(index + 1);
     const step = objectRecord(value);
@@ -221,6 +232,8 @@ export function checkWorkflow(workflow: Workflow) {
     return { target, inputs, when, effect: capabilities[target].effect };
   });
   const firstWrite = plan.findIndex(step => step.effect === 'write');
+  if (plan.some(step => Object.values(companyTargets).some(target => target === step.target)) && !companyKind ||
+      parameters.some(field => field.choicesSource === 'fn:release-package.versions') && !releaseHasChoices(companyKind)) throw failure('manifest');
   if (firstWrite >= 0 && plan.some((step, index) => index > firstWrite && step.target === targets.checkpoint)) {
     throw failure('checkpoint');
   }
@@ -242,12 +255,12 @@ export function checkWorkflow(workflow: Workflow) {
     return { id: check.check_id, index, kind: check.kind as string, pattern: check.pattern as string | undefined };
   });
   if (new Set(checks.map(check => check.id)).size !== checks.length) throw failure('checks');
-  return { parameters, plan, outputs, checks };
+  return { parameters, plan, outputs, checks, companyKind };
 }
 
-export function workflowFields(workflow: Workflow) {
+export function workflowFields(workflow: Workflow, companyKind = companyWorkflowKind(workflow.id, workflow.definition)) {
   if (workflow.parameters.length > maxWorkflowParameters) throw failure('parameters');
-  const parameters = workflow.parameters.map(parseParameter);
+  const parameters = workflow.parameters.map(value => parseParameter(value, !!companyKind));
   if (new Set(parameters.map(field => field.name)).size !== parameters.length) throw failure('parameters');
   for (const field of parameters) if (field.default != null && !parameterMatches(field, field.default)) throw failure(field.name);
   return parameters;

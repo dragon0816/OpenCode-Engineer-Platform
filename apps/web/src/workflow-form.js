@@ -13,11 +13,12 @@ export function renderWorkflowFields(container, fields, values, chooseFolder, up
     const title = document.createElement('span');
     title.textContent = field.label;
     title.setAttribute('data-ui-content', '');
-    const { control, put, read, updateChoices, loading } = controlFor(field, uploadFiles);
+    const { control, put, read, updateChoices, loading, suggestions } = controlFor(field, uploadFiles);
     control.required = field.required && field.kind !== 'upload';
     control.dataset.workflowField = field.name;
     put(values[field.name] ?? field.default);
     label.append(title, control);
+    if (suggestions) label.append(suggestions);
     container.append(label);
     if (field.help) {
       const help = document.createElement('small');
@@ -130,6 +131,12 @@ function controlFor(field, uploadFiles) {
   const numeric = field.kind === 'integer' || field.kind === 'number';
   const multiline = list || field.name === 'script';
   const control = document.createElement(multiline ? 'textarea' : 'input');
+  let suggestions;
+  if (field.kind === 'select' && field.allowOther && field.choicesSource && !list) {
+    suggestions = document.createElement('datalist');
+    suggestions.id = 'workflow-choices-' + crypto.randomUUID();
+    control.setAttribute('list', suggestions.id);
+  }
   if (multiline) control.rows = field.name === 'script' ? 10 : 4;
   else {
     control.type = numeric ? 'number' : field.kind === 'date' ? 'date' : 'text';
@@ -140,7 +147,8 @@ function controlFor(field, uploadFiles) {
     } else if (field.minLength) control.minLength = field.minLength;
   }
   return {
-    control,
+    control, suggestions,
+    updateChoices(choices) { suggestions?.replaceChildren(...choices.map(choice => new Option(choice.label, choice.value))); },
     put(value) { control.value = Array.isArray(value) ? value.join('\n') : String(value ?? ''); },
     read() {
       if (!control.value) return undefined;

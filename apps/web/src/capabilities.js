@@ -286,10 +286,10 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
       const [label, tone] = workflowStates[lifecycle];
       setText(installed, label);
       installed.dataset.tone = tone;
-      save.hidden = state?.approved === true || state?.published === true;
+      save.hidden = state?.approved === true || state?.published === true || state?.builtIn === true;
       approve.hidden = state?.approved === true;
       run.hidden = state?.approved !== true;
-      revise.hidden = !state?.approved || Boolean(offer);
+      revise.hidden = !state?.approved || state.builtIn || Boolean(offer);
       discard.hidden = !state?.revisionOf || state.approved;
       suggest.hidden = !state?.revisionOf || state.approved || Boolean(offer);
       revisionHint.hidden = suggest.hidden || state?.revisionChanged !== false;
@@ -453,7 +453,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
 
     async function refresh() {
       state = await send('inspect');
-      definition.readOnly = state.approved || state.published;
+      definition.readOnly = state.approved || state.published || state.builtIn;
       definition.value = JSON.stringify(state.definition, null, 2);
       setText(description, state.definition.description);
       original.hidden = revisionOf.hidden = !state.revisionOf;
@@ -736,6 +736,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
   upload('import-workflow', 'workflow-file', (file) => mutate('workflows', 'import', { bytes: file, pluginFile: file.name }));
   find('import-aep-engineering').addEventListener('click', () => void mutate('workflows', 'import-aep-engineering', { data: {} }));
   find('import-aep-cards').addEventListener('click', () => void mutate('workflows', 'import-aep-cards', { data: {} }));
+  find('import-aep-company').addEventListener('click', () => void mutate('workflows', 'import-aep-company', { data: {} }));
   find('create-workflow-sop').addEventListener('click', () => createFromSop(find('workflow-add').firstElementChild));
   upload('import-published-knowledge', 'published-knowledge-file', (file) => mutate('knowledge',
     /\.oepkb$/i.test(file.name) ? 'portable' : find('published-knowledge-consent').checked ? 'package-model' : 'package',

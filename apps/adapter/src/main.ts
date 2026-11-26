@@ -50,6 +50,10 @@ import { gatewaySetup } from './http/gateway-setup.ts';
 import { assistantMcpPaused, customMcpTool, oauthMcpTool, oauthSettings, pinCustomRemoteMcp, validateCustomRemoteMcp, validateCustomStdioMcp } from './runs/custom-mcp.ts';
 import type { CustomMcp } from './runs/custom-mcp.ts';
 import { configuredCustomMcpCredentials, saveCustomMcpCredential } from './runs/custom-mcp-credentials.ts';
+import { LiveCompanyConnectors, loadChipsetMap, type CompanyConnectors } from './runs/company-connectors.ts';
+import { CompanyReleaseFiles } from './runs/company-release-files.ts';
+import { CompanyOffice } from './runs/company-office.ts';
+import { CompanyWorkflowService } from './runs/company-workflow-service.ts';
 import type { CredentialEnvironment } from './runs/custom-mcp-credentials.ts';
 import { foldersOverlap, validateProjectFolder } from './runs/project-folders.ts';
 import { publicReference } from './runs/local-references.ts';
@@ -177,7 +181,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   mcpCredentials?: CredentialEnvironment, referencePicker?: ReferencePicker,
   pluginOptions?: { dataRoot?: string; version?: string; fetchBiPage?: ConstructorParameters<typeof DocumentExtraction>[3];
     biScheduleClock?: () => number; colleaguePreview?: boolean; gatewayCredentials?: CredentialEnvironment; gatewayCurrent?: { url?: string; key?: string };
-    fetchGateway?: typeof fetch; openPreviewBrowser?: typeof openBrowser }) {
+    fetchGateway?: typeof fetch; openPreviewBrowser?: typeof openBrowser; companyConnectors?: CompanyConnectors }) {
   const root = canonicalWorkspaceDirectory(dataRoot);
   const pluginRoot = pluginOptions?.dataRoot ? canonicalWorkspaceDirectory(pluginOptions.dataRoot) : root;
   for (const project of projects) {
@@ -226,7 +230,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     catch (error) { void events.close(); store.close(); throw error; }
   })();
   let pluginRuntime: PluginRuntime;
-  const workflows = new WorkflowService(store, root, pluginOptions?.dataRoot ?? root, runtime, referencePicker);
+  const companyConnectors = pluginOptions?.companyConnectors ?? new CompanyReleaseFiles(pluginRoot,
+    new CompanyOffice(pluginRoot, new LiveCompanyConnectors(pluginRoot, (pluginOptions?.gatewayCredentials ?? mcpCredentials)?.readCredentials)));
+  const companyWorkflows = new CompanyWorkflowService(companyConnectors, profile => loadChipsetMap(pluginRoot, profile));
+  const workflows = new WorkflowService(store, root, pluginRoot, runtime, referencePicker, companyWorkflows);
   const telegram = (() => {
     try { return startTelegram(root, runtime, telegramEnabled, store, dispatcher, channelEnvironment, delegations, {
       status: () => {

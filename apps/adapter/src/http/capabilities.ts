@@ -19,6 +19,7 @@ import { codingWorkflow } from '../runs/workflow-coding.ts';
 import { cardWorkflows } from '../runs/business-card-workflows.ts';
 import { workflowUploadLimit } from '../runs/workflow-uploads.ts';
 import { nccWorkflow } from '../runs/ncc-workflow.ts';
+import { companyWorkflows, previousCompanyDigests } from '../runs/company-workflows.ts';
 import { header } from './auth.ts';
 import { HttpError } from './errors.ts';
 import type { WebMessageCode } from './messages.ts';
@@ -121,6 +122,15 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
         await body();
         library.importWorkflows([pythonWorkflow, codingWorkflow, nccWorkflow]);
       }
+      else if (action === 'import-aep-company') {
+        await body();
+        library.importWorkflows(Object.values(companyWorkflows), previousCompanyDigests);
+        try { library.install(readSkillFolder(atRepo('apps/adapter/default-skills/sde-weekly-report')), 'AEP · SDE weekly report'); }
+        catch (error) {
+          if (!(error instanceof HttpError) || error.detail.code !== 'skill-already-installed') throw error;
+        }
+        store.capabilitiesChanged();
+      }
       else if (!get) {
         if (action === 'from-sop') {
           const ref = sourceName(request, 'workflow-sop-format');
@@ -135,7 +145,7 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
         const input = await body();
         const { id, run, preview, assistant = 'main', enabled, parameters = {}, budget } = input;
         if (action === 'workspace') return workflows.chooseSource(input.kind ?? 'folder', input.locale, signal);
-        if (action === 'choices') return workflows.formChoices(id, parameters);
+        if (action === 'choices') return workflows.formChoices(id, parameters, signal);
         if (action === 'status') return workflows.run(run);
         if (action === 'cancel') return workflows.cancel(run);
         if (action === 'resume') {

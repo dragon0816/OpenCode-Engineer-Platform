@@ -717,3 +717,9 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 
 - 1.0.10 的安裝或啟動檢查載入 Python 套件時會寫入 `__pycache__`，下次升級因檔案未列入清單而中止。啟動、維護檢查及 Python 工作程序以 `-B` 停用位元碼寫入。Bundled 啟動器也設定 `PYTHONDONTWRITEBYTECODE=1`。
 - 升級及回退在 OEP 停止後，清除既有版本 `vendor/python/**/__pycache__/` 下未列入發行清單的直屬 `*.pyc` 檔及已空的快取目錄，並記錄於 `maintenance.log`。同版本修復在保留舊版本前執行相同清理。`-WhatIf` 預覽保留快取。來源、新版目錄及替換用的修復目錄依原規則檢查檔案清單及 SHA-256。
+
+## 2026-11-26 公司 Workflow 移植至 1.0.11 基線
+
+- 保留兩個 SDE 週報、兩個 sales-to-chipset 及五個 release-package 階段的 AEP 識別碼。能力頁沿用既有安裝核准、逐助理授權和 SQLite 檢查點。寫入階段須由擁有者審核各次執行的計畫。
+- AEP 的 sales-to-chipset 將銷售機會依晶片組及技術彙整至 Excel 暫存工作表，保留品牌、製造商、專案與數量。原始 Excel writer 僅輸出該工作表。Sales OI 報表的對應由擁有者在實機確認。
+- GitHub、Office、發行選項及規則均由本機 profile 設定。公開套件只含合成範例。此次沿用 Web schema 23 及 Knowledge schema 6，`024` 保留給既有 C3 計畫。 [公司 Workflow 實機驗收](design/COMPANY_WORKFLOWS_LIVE_TEST.md)
