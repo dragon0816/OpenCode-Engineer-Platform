@@ -220,6 +220,7 @@ const messages = {
   'gateway-settings-default': "請先選擇一個可用的預設模型，再儲存設定。",
   'gateway-search-selection': "請重新整理搜尋工具，並選擇這個 Gateway 提供的工具。",
   'browser-search-engine': "請選擇支援的搜尋引擎。",
+  'web-search-test-invalid': "測試搜尋只接受內建測試字詞。",
   'web-audit-invalid': "無法載入網路查詢紀錄。",
   'gateway-setup-closed': "Gateway 設定已儲存。請重新啟動 OEP。",
   'default-avatar': "目前使用預設頭像。",

@@ -272,7 +272,7 @@ export function bindGatewaySettings(openPanel, closePanel) {
   });
 }
 
-export function bindGatewaySearch() {
+export function bindGatewaySearch(refreshPath) {
   const find = id => document.getElementById(id);
   const select = find('gateway-search-default');
   const save = find('gateway-search-save');
@@ -286,7 +286,7 @@ export function bindGatewaySearch() {
     select.disabled = busy || select.options.length < 2;
     save.disabled = busy || (select.value || null) === saved;
   }
-  async function load(data) {
+  async function load(data, refreshActive = false) {
     if (busy) return;
     busy = true;
     controls();
@@ -299,15 +299,30 @@ export function bindGatewaySearch() {
       setText(status, !available ? message('web.discovery-unavailable') : !tools.length ? message('web.no-tools') :
         data ? message('web.default-saved') : !saved ? message('web.select-default') : '');
     } catch (error) { setText(status, errorText(error)); }
-    finally { busy = false; controls(); }
+    finally {
+      busy = false;
+      controls();
+      if (refreshActive) refreshPath();
+    }
   }
   find('gateway-search-settings').addEventListener('submit', event => {
     event.preventDefault();
-    if (!save.disabled) void load({ tool: select.value || null });
+    if (!save.disabled) void load({ tool: select.value || null }, true);
   });
   select.addEventListener('change', controls);
-  refresh.addEventListener('click', () => void load());
+  refresh.addEventListener('click', () => void load(undefined, true));
   return () => void load();
+}
+
+export function searchIssueText(issue) {
+  switch (issue) {
+    case 'edge-missing': return message('web.browser-unavailable');
+    case 'engine-blocked': return message('web.engine-blocked');
+    case 'rate-limit': return message('web.rate-limit');
+    case 'gateway-unavailable': return message('web.gateway-unavailable');
+    case 'no-results': return message('web.no-results');
+    default: return message('web.browser-unreachable');
+  }
 }
 
 export function bindBrowserSearch() {
@@ -316,29 +331,61 @@ export function bindBrowserSearch() {
   const save = find('browser-search-save');
   const status = find('browser-search-status');
   const privacy = find('browser-search-privacy');
+  const path = find('active-search-path');
+  const test = find('test-search');
+  const testStatus = find('test-search-status');
+  const api = '/api/settings/model/search';
   let saved;
   let busy = false;
+  let testing = false;
+  let refreshPending = false;
 
   function controls() {
     select.disabled = busy || saved === undefined;
     save.disabled = select.disabled || select.value === saved;
+    test.disabled = busy || testing || saved === undefined;
   }
   async function load(data) {
-    if (busy) return;
+    if (busy) {
+      if (!data) refreshPending = true;
+      return;
+    }
     busy = true;
     controls();
     try {
-      const { engine, available } = await request('/api/settings/model/search', { data });
+      const { engine, available, provider } = await request(api, { data });
       saved = select.value = engine;
-      setText(privacy, message('web.browser-privacy', { engine: select.selectedOptions[0].textContent }));
+      const label = select.selectedOptions[0].textContent;
+      setText(privacy, message('web.browser-privacy', { engine: label }));
       setText(status, !available ? message('web.browser-unavailable') : data ? message('web.browser-saved') : '');
+      setText(path, !provider ? message('web.active-unavailable') : provider.kind === 'gateway'
+        ? message('web.active-gateway', { tool: provider.selected }) : message('web.active-browser', { engine: label }));
+      if (data && !testing) setText(testStatus, '');
     } catch (error) { setText(status, errorText(error)); }
-    finally { busy = false; controls(); }
+    finally {
+      busy = false;
+      controls();
+      if (refreshPending) {
+        refreshPending = false;
+        void load();
+      }
+    }
   }
   select.addEventListener('change', controls);
   find('browser-search-settings').addEventListener('submit', event => {
     event.preventDefault();
     if (!save.disabled) void load({ engine: select.value });
+  });
+  test.addEventListener('click', async () => {
+    if (test.disabled) return;
+    testing = true;
+    controls();
+    setText(testStatus, message('web.testing-search'));
+    try {
+      const { count, issue } = await request(api + '/test', { data: {} });
+      setText(testStatus, issue ? searchIssueText(issue) : message('web.test-count', { count }));
+    } catch (error) { setText(testStatus, errorText(error)); }
+    finally { testing = false; controls(); }
   });
   return () => void load();
 }
@@ -361,7 +408,8 @@ export function bindWebLookupAudit() {
       const rows = entries.map(({ name, assistant, kind, target, time }) => {
         const row = document.createElement('tr');
         for (const value of [() => formatDate(time, { dateStyle: 'medium', timeStyle: 'medium' }),
-          name || (assistant === 'main' ? message('agents.main') : assistant === 'bi' ? message('agents.bi') : assistant),
+          name || (assistant === 'settings:search-test' ? message('web.test-search') :
+            assistant === 'main' ? message('agents.main') : assistant === 'bi' ? message('agents.bi') : assistant),
           message(kind === 'read' ? 'web.read' : 'web.search'), target]) {
           setText(row.insertCell(), value);
         }

@@ -11,7 +11,8 @@ import { agentAvatar, agentIntroduction, agentName, bindAgents } from './agents.
 import { bindChannels, channelName } from './channels.js';
 import { bindDelegationResults } from './delegations.js';
 import { bindPlugins } from './plugins.js';
-import { bindGatewaySetup, bindGatewaySettings, bindGatewaySearch, bindBrowserSearch, bindWebLookupAudit, confirmGatewayApply } from './gateway-setup.js';
+import { bindGatewaySetup, bindGatewaySettings, bindGatewaySearch, bindBrowserSearch, bindWebLookupAudit, confirmGatewayApply,
+  searchIssueText } from './gateway-setup.js';
 import { classificationControl, confirmExternalTurn, externalModelBlock, gatewayModelOption, groupModelOptions, loadExternalSettings, modelChoice,
   openExternalLogin } from './external-helpers.js';
 import { pastedLocalPaths } from './local-paths.js';
@@ -316,7 +317,14 @@ function render(context) {
       }
       else content.append(node('p', item.text));
       entry.append(content);
-      for (const tool of item.tools ?? []) entry.append(toolCard(tool, previous.get(tool.id)));
+      for (const tool of item.tools ?? []) {
+        if (tool.searchIssue) {
+          const notice = node('p', searchIssueText(tool.searchIssue), 'web-search-notice');
+          notice.setAttribute('role', 'status');
+          entry.append(notice);
+        }
+        entry.append(toolCard(tool, previous.get(tool.id)));
+      }
       entry.append(messageActions(context, item, content, (reference) => {
         replies.set(id, reference);
         renderReply();
@@ -2411,8 +2419,8 @@ async function loadMcpSettings() {
   } catch { setText(status, message('chat.could-not-check-the-connection-refresh-the')); }
 }
 
-const loadGatewaySearch = bindGatewaySearch();
 const loadBrowserSearch = bindBrowserSearch();
+const loadGatewaySearch = bindGatewaySearch(loadBrowserSearch);
 bindWebLookupAudit();
 
 function loadActiveSettingsSection() {
