@@ -5,7 +5,7 @@ import { biDocumentIssues } from './bi-documents.js';
 import { biAiAssist } from './bi-ai-assist.js';
 import { candidatePanel, openCandidateReference } from './bi-candidate.js';
 import { chooseDiscardReason, discardReasonLabel, discardReasons, latestDiscard } from './bi-candidate-discard.js';
-import { appendConversionMarkdown, conversionEditor } from './bi-markdown-editor.js';
+import { appendConversionMarkdown, conversionEditor, skillMarkdownEditor } from './bi-markdown-editor.js';
 import { highlightQuote, sourceLocation } from './bi-source-passage.js';
 import { ratingSummary } from './bi-benchmark-review.js';
 import { analysisTitle, assignmentReason, biInspection, dashboardLabels, domainName, domainOptions } from './bi-inspection.js';
@@ -412,26 +412,76 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   fieldRules.rows = 5;
   fieldRules.maxLength = 64_000;
   const skill = element('select', undefined, 'extraction-skill');
-  const skillInstructions = element('textarea', undefined, 'skill-instructions');
-  skillInstructions.rows = 7;
-  skillInstructions.maxLength = 18_000;
   const skillOrigin = element('p', undefined, 'skill-origin');
   let skillDefaults = new Map();
-  const resetSkill = button(message('biBuilder.resetSkill'), 'reset-skill', () => {
-    skill.value = '';
-    skillInstructions.value = skillDefaults.get('') ?? '';
-    drawSkillOrigin();
-  });
-  const customizeSkill = () => skillInstructions.value.trim() !== (skillDefaults.get(skill.value) ?? '').trim();
+  const skillTabs = new Map();
+  const skillScope = () => JSON.stringify([schema.value, packDomain, settingsSchema?.template?.reference]);
+  const skillTabKey = id => 'bi-ingest-skill:' + JSON.stringify([skillScope(), id]);
+  const openSkill = button(message('biBuilder.openSkill'), 'open-skill', () => openSkillTab(skill.value, openSkill));
+  const savedSkillId = () => settings?.ingest.skill ?? '';
+  const skillOverride = id => id === savedSkillId() ? settings?.ingest.skillInstructions : undefined;
+  const skillLabel = id => skillDefaults.get(id)?.label || message('biBuilder.defaultSkill');
   function drawSkillOrigin() {
-    setText(skillOrigin, customizeSkill() || skill.value.startsWith('ai-skill-') ? message('biBuilder.customSkill') :
-      skill.value ? message('biBuilder.importedSkill') : message('biBuilder.builtinSkill'));
+    const id = skill.value;
+    setText(skillOrigin, skillOverride(id) || id.startsWith('ai-skill-') ? message('biBuilder.customSkill') :
+      id ? message('biBuilder.importedSkill') : message('biBuilder.builtinSkill'));
   }
   skill.addEventListener('change', () => {
-    skillInstructions.value = skillDefaults.get(skill.value) ?? '';
     drawSkillOrigin();
+    openSkillTab(skill.value, skill);
   });
-  skillInstructions.addEventListener('input', drawSkillOrigin);
+  function drawSkillTabs(replaceDraft) {
+    for (const [key, tab] of skillTabs) {
+      const { id, scope, scopeLabel, editor } = tab;
+      const inScope = scope === skillScope();
+      const available = !inScope || skillDefaults.has(id);
+      const label = skillDefaults.get(id)?.label;
+      if (inScope && available && label !== tab.label) {
+        tab.label = label;
+        editor.panel.setTitle(skillLabel(id));
+      }
+      editor.update({
+        markdown: inScope && available ? skillOverride(id) ?? skillDefaults.get(id).instructions : undefined,
+        busy, inScope, available, scope: scopeLabel, canSelect: id !== savedSkillId(),
+        canRevert: Boolean(id || savedSkillId() || skillOverride(id)),
+      }, key === replaceDraft);
+    }
+  }
+  function openSkillTab(id, opener) {
+    if (!skillDefaults.has(id)) return;
+    const key = skillTabKey(id);
+    const panel = openPanel(key, skillLabel(id), opener);
+    if (!skillTabs.has(key)) {
+      const scope = skillScope();
+      const domain = selectedTarget()?.domains?.find(item => item.id === packDomain);
+      const scopeLabel = joinText([selectedTarget()?.title,
+        message('biBuilder.currentDomain', { name: domain ? domainName(domain) : message('biBuilder.allDomains') }),
+        settingsSchema?.template?.label]);
+      const editor = skillMarkdownEditor(panel, {
+        save: (markdown, status) => saveSkill(id, markdown, status),
+        revert: status => saveSkill('', undefined, status, true),
+      });
+      skillTabs.set(key, { id, scope, scopeLabel, editor, label: skillDefaults.get(id).label });
+      panel.signal.addEventListener('abort', () => skillTabs.delete(key), { once: true });
+    }
+    drawSkillTabs();
+    function saveSkill(nextId, markdown, status, revert = false) {
+      if (skillTabKey(id) !== key || !skillDefaults.has(id)) return;
+      return perform(async () => {
+        const instructions = markdown && markdown !== skillDefaults.get(nextId)?.instructions.trim() ? markdown : undefined;
+        settings = await api.call('bi.configure', { schema: schema.value, domain: packDomain, stage: 'ingest-skill',
+          value: { skill: nextId, skillInstructions: instructions } });
+        skill.value = savedSkillId();
+        drawSkillOrigin();
+        drawSkillTabs(key);
+        if (revert && id) openSkillTab('', openSkill);
+        setText(status, message('biBuilder.settingsSaved'));
+      }, { status });
+    }
+  }
+  const skillControls = element('div');
+  skillControls.className = 'bi-skill-controls';
+  skillControls.append(field(message('biBuilder.extractionSkill'), skill), openSkill);
   const domainScope = element('select', undefined, 'domain-scope');
   const scopeLines = Array.from({ length: 3 }, () => {
     const line = element('p');
@@ -510,7 +560,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     convert: () => ({ reader: reader.value, ocr: { language: language.value, mode: ocrMode.value } }),
     ingest: () => ({ method: method.value, model: model.value, duplicates: duplicates.value, minEvidence: minEvidence.valueAsNumber,
       labels: parseRules(fieldRules.value), skill: skill.value,
-      ...(customizeSkill() && { skillInstructions: skillInstructions.value.trim() }) }),
+      ...(skillOverride(skill.value) && { skillInstructions: skillOverride(skill.value) }) }),
     testing: () => ({ name: benchmarkName.value.trim(), model: testModel.value, threshold: threshold.valueAsNumber,
       questions: parseQuestions(questionSet.value), evidenceChecks: evidenceChecks.checked }),
     dashboard: () => ({
@@ -622,7 +672,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const aiPanels = Object.fromEntries(['ingest', 'testing', 'dashboard'].map(stage => [stage, biAiAssist({
     stage, api, element, button, field, scope: () => ({ schema: schema.value, domain: packDomain }),
     draft: inputs[stage], perform, saved: async () => {
+      const previousSkill = skill.value;
+      const skillWasOpen = stage === 'ingest' && skillTabs.has(skillTabKey(previousSkill));
       await loadSettings(stage);
+      if (skillWasOpen && skill.value !== previousSkill) openSkillTab(skill.value, openSkill);
       if (stage === 'testing') await refreshBenchmark();
       if (stage === 'dashboard' && activeView === 'dashboard') inspection.open(activeView);
     },
@@ -650,8 +703,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const ingestSettings = stageSettings('ingest', message('biBuilder.ingestSettings'), [
     scopeLines[0], aiPanels.ingest.section, schemaOrigin, schemaFields, importSchemas,
     field(message('biBuilder.schemaTemplate'), templates), field(message('biBuilder.schemaHistory'), showSchemaHistory),
-    applyTemplate, schemaStatus, field(message('biBuilder.extractionSkill'), skill), skillOrigin,
-    field(message('biBuilder.skillInstructions'), skillInstructions), resetSkill, field(message('biBuilder.fieldRules'), fieldRules),
+    applyTemplate, schemaStatus, skillControls, skillOrigin, field(message('biBuilder.fieldRules'), fieldRules),
     field(message('biBuilder.method'), method), field(message('biBuilder.model'), model),
     field(message('biBuilder.duplicates'), duplicates), field(message('biBuilder.minEvidence'), minEvidence),
     element('p', message('biDocument.gateway')), saveIngest], aiPanels.ingest.open);
@@ -1070,8 +1122,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     if (!stage || stage === 'ingest') {
       method.value = value.ingest.method;
       skill.value = value.ingest.skill ?? '';
-      skillInstructions.value = value.ingest.skillInstructions ?? skillDefaults.get(skill.value) ?? '';
       drawSkillOrigin();
+      drawSkillTabs();
       model.value = value.ingest.model;
       duplicates.value = value.ingest.duplicates;
       minEvidence.value = value.ingest.minEvidence;
@@ -1146,7 +1198,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     const { settings, schema: effectiveSchema, names, skills = [], analyses = [] } = await api.call('bi.questions', { schema: target, domain });
     if (!signal.aborted && schema.value === target && packDomain === domain) {
       if (!stage || stage === 'ingest') {
-        skillDefaults = new Map(skills.map(({ id, instructions }) => [id, instructions]));
+        skillDefaults = new Map(skills.map(item => [item.id, item]));
         skill.replaceChildren(...skills.map(({ id, label }) => optionText(label || message('biBuilder.defaultSkill'), id)));
       }
       if (!stage || stage === 'dashboard') {
@@ -1232,7 +1284,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     for (const save of [saveConvert, saveIngest, saveTesting, saveDashboard, run, auto]) save.disabled = busy || !schema.value || !settings;
     for (const action of [createWorkspace, importWorkspace, prepareWorkspace]) action.disabled = busy || !schema.value || !settings;
     saveDomain.disabled = busy || domainManager.hidden;
-    resetSkill.disabled = busy || !settings;
+    openSkill.disabled = busy || !skillDefaults.has(skill.value);
+    drawSkillTabs();
     candidateSelectionControls();
     ratingControls();
     domainScope.disabled = manageDomains.disabled = busy || !schema.value;

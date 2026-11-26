@@ -59,6 +59,8 @@ type Browser = Awaited<ReturnType<typeof chromium>>;
 type API = Awaited<ReturnType<typeof webAPI>>;
 const click = (browser: Browser, selector: string) => browser.evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
 const activePreview = '#chat-files .feature-preview:not([hidden])';
+const activePanelTab = '#panel-tabs [role=tab][aria-selected=true]';
+const skillControl = (name: string) => activePreview + ' [data-bi-markdown="' + name + '"]';
 const candidateInfo = activePreview + ' .bi-candidate-information';
 const candidateDomain = activePreview + ' .bi-candidate-domain-reason';
 const discardDialog = '#bi-candidate-discard-dialog';
@@ -105,8 +107,8 @@ function sourceFeedback(browser: Browser, text: string, timeout?: number) {
   return browser.ready(`document.querySelector('#bi-builder-source-status')?.textContent.includes(${JSON.stringify(text)})`, timeout);
 }
 
-async function pressFolder(browser: Browser, key: 'Enter' | ' ') {
-  await browser.evaluate('document.querySelector("#bi-builder-folder").focus()');
+async function pressButton(browser: Browser, selector: string, key: 'Enter' | ' ') {
+  await browser.evaluate(`document.querySelector(${JSON.stringify(selector)}).focus()`);
   const code = key === 'Enter' ? 'Enter' : 'Space';
   const windowsVirtualKeyCode = key === 'Enter' ? 13 : 32;
   await browser.command('Input.dispatchKeyEvent', { type: 'keyDown', key, code, text: key === 'Enter' ? '\r' : key, windowsVirtualKeyCode });
@@ -371,7 +373,7 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
   await new Promise<void>(resolve => previewServer.listen(0, '127.0.0.1', resolve));
   const previewResource = `http://127.0.0.1:${(previewServer.address() as AddressInfo).port}/preview-only.png`;
   const web = await fixturePage(root, undefined, { html: 'owner-trend.html', images, previewResource });
-  const customSkill = 'Synthetic optics instructions for the owner feedback test.';
+  const customSkill = '# Synthetic optics instructions\n\n- Keep supported findings.\n- Cite each original passage.';
   const modelAnswer = 'Initial optics trials succeeded at three laboratories.';
   const usedSkills: string[] = [];
   const gateway: typeof fetch = async (_target, init) => {
@@ -458,21 +460,37 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
       await chooseScope(browser, 'aerospace');
       await showStage(browser, 'ingest');
       await openSettings(browser, 'ingest');
-      await click(browser, '#bi-builder-reset-skill');
-      await click(browser, '#bi-builder-save-ingest');
-      await visible('#bi-builder-save-ingest');
+      await visible('#bi-builder-open-skill');
       assert.match(await builderText(browser, 'skill-origin'), zh ? /內建預設/ : /Built-in default/);
-      const defaultSkill = await value('#bi-builder-skill-instructions');
-      assert.match(defaultSkill, /Quote the original passage/);
+      assert.equal(await builderText(browser, 'open-skill'), zh ? '開啟 Skill' : 'Open Skill');
+      await pressButton(browser, '#bi-builder-open-skill', 'Enter');
+      await visible(skillControl('preview'));
+      assert.equal(await nodeText(browser, activePanelTab), zh ? '預設證據擷取規則' : 'Default evidence-based extraction');
       await capture(locale, 'skill-default');
-      await fill(browser, '#bi-builder-skill-instructions', customSkill);
+      await click(browser, skillControl('edit'));
+      const defaultSkill = await value(skillControl('skill'));
+      assert.match(defaultSkill, /Quote the original passage/);
+      assert.equal(await browser.evaluate(`document.querySelector('${skillControl('skill')}').wrap`), 'soft');
+      await fill(browser, skillControl('skill'), customSkill);
+      assert.match(await nodeText(browser, activePreview + ' .bi-skill-markdown'), zh ? /尚未儲存/ : /unsaved changes/);
+      await click(browser, skillControl('preview'));
+      assert.equal(await nodeText(browser, activePreview + ' .bi-markdown-preview h2'), 'Synthetic optics instructions');
+      assert.deepEqual(await browser.evaluate(`[...document.querySelectorAll('${activePreview} .bi-markdown-preview li')].map(li => li.textContent)`),
+        ['Keep supported findings.', 'Cite each original passage.']);
+      await click(browser, skillControl('save-skill'));
+      await browser.ready(`document.querySelector('${skillControl('save-skill')}')?.disabled &&
+        !document.querySelector('#bi-builder-open-skill').disabled`);
+      await openSettings(browser, 'ingest');
       assert.match(await builderText(browser, 'skill-origin'), zh ? /已自訂/ : /Customized/);
-      await click(browser, '#bi-builder-save-ingest');
-      await visible('#bi-builder-save-ingest');
       await chooseScope(browser, 'robotics');
-      assert.notEqual(await value('#bi-builder-skill-instructions'), customSkill);
+      await click(browser, '#bi-builder-open-skill');
+      await click(browser, skillControl('edit'));
+      assert.notEqual(await value(skillControl('skill')), customSkill);
+      await openSettings(browser, 'ingest');
       await chooseScope(browser, 'aerospace');
-      assert.equal(await value('#bi-builder-skill-instructions'), customSkill);
+      await click(browser, '#bi-builder-open-skill');
+      await click(browser, skillControl('edit'));
+      assert.equal(await value(skillControl('skill')), customSkill);
       await closePreview(browser);
 
       await showStage(browser, 'convert');
@@ -758,10 +776,13 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
       await chooseScope(browser, 'aerospace');
       await showStage(browser, 'ingest');
       await openSettings(browser, 'ingest');
-      await click(browser, '#bi-builder-reset-skill');
-      await click(browser, '#bi-builder-save-ingest');
-      await visible('#bi-builder-save-ingest');
-      assert.equal(await value('#bi-builder-skill-instructions'), defaultSkill);
+      await click(browser, '#bi-builder-open-skill');
+      await click(browser, skillControl('reset-skill'));
+      await browser.ready(`!document.querySelector('#bi-builder-open-skill').disabled &&
+        document.querySelector('${skillControl('skill')}').value.includes('Quote the original passage')`);
+      assert.equal(await value(skillControl('skill')), defaultSkill);
+      await openSettings(browser, 'ingest');
+      assert.match(await builderText(browser, 'skill-origin'), zh ? /內建預設/ : /Built-in default/);
       await closePreview(browser);
     }
     await showStage(browser, 'convert');
@@ -1484,7 +1505,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
               for (const key of ['Enter', ' '] as const) {
                 await browser.ready('document.querySelector("#bi-builder-folder")?.checkVisibility() && !document.querySelector("#bi-builder-folder").disabled');
                 const picks = pickedLocales.length;
-                await pressFolder(browser, key);
+                await pressButton(browser, '#bi-builder-folder', key);
                 await until(async () => pickedLocales.length > picks || undefined);
                 await settledSourceAction('folder', 'BI export folder selected.');
                 assert.equal(await builderText(browser, 'folder'), fixture);
@@ -1879,6 +1900,33 @@ test('loads imported domain packs and repairs candidate evidence in both Chromiu
         await click(browser, '#bi-builder-schema-history');
         const skill = await browser.evaluate<string>('[...document.querySelector("#bi-builder-extraction-skill").options].find(option => option.label === "flight-extract").value');
         await chooseOption(browser, '#bi-builder-extraction-skill', skill);
+        assert.equal(await nodeText(browser, activePanelTab), 'flight-extract');
+        assert.match(await nodeText(browser, activePreview + ' .bi-markdown-preview'), /Synthetic flight extraction instructions/);
+        const flightTab = await browser.evaluate<string>(`document.querySelector('${activePanelTab}').id`);
+        await click(browser, skillControl('edit'));
+        const draft = '# Unsaved flight instructions';
+        await fill(browser, skillControl('skill'), draft);
+        await openSettings(browser, 'ingest');
+        await chooseOption(browser, '#bi-builder-extraction-skill', '');
+        assert.equal(await nodeText(browser, activePanelTab), zh ? '預設證據擷取規則' : 'Default evidence-based extraction');
+        await openSettings(browser, 'ingest');
+        await chooseOption(browser, '#bi-builder-extraction-skill', skill);
+        assert.equal(await browser.evaluate(`document.activeElement.id`), flightTab);
+        assert.equal(await browser.evaluate(`document.querySelector('${skillControl('skill')}').value`), draft);
+        const closeSkill = '#' + flightTab + ' + .close-tab';
+        await browser.evaluate('window.skillConfirm = window.confirm; window.confirm = text => { window.skillPrompt = text; return false; }');
+        await click(browser, '#close-files');
+        assert.equal(await browser.evaluate('document.querySelector("#chat-files").hidden'), false);
+        assert.match(await browser.evaluate<string>('window.skillPrompt'), zh ? /捨棄變更/ : /Discard unsaved/);
+        await browser.evaluate('delete window.skillPrompt');
+        await click(browser, closeSkill);
+        assert.match(await browser.evaluate<string>('window.skillPrompt'), zh ? /捨棄變更/ : /Discard unsaved/);
+        assert.equal(await browser.evaluate(`document.querySelector('${skillControl('skill')}').value`), draft);
+        await browser.evaluate('window.confirm = () => true');
+        await click(browser, closeSkill);
+        assert.equal(await browser.evaluate(`document.getElementById(${JSON.stringify(flightTab)})`), null);
+        await browser.evaluate('window.confirm = window.skillConfirm');
+        await visible('save-ingest');
         await capture(locale, 'domain-pack');
         await click(browser, '#bi-builder-save-ingest');
         await visible('save-ingest');
@@ -1888,6 +1936,8 @@ test('loads imported domain packs and repairs candidate evidence in both Chromiu
         assert.match(await builderText(browser, 'schema-origin'), /Robot machine.*2\.0\.0/);
         const robotSkill = await browser.evaluate<string>('[...document.querySelector("#bi-builder-extraction-skill").options].find(option => option.label === "robots-extract").value');
         await chooseOption(browser, '#bi-builder-extraction-skill', robotSkill);
+        assert.equal(await nodeText(browser, activePanelTab), 'robots-extract');
+        await openSettings(browser, 'ingest');
         await click(browser, '#bi-builder-save-ingest');
         await visible('save-ingest');
         await chooseScope(browser, 'aerospace');
@@ -3213,10 +3263,38 @@ test('authors BI Skill, benchmark and Dashboard proposals with review, revisions
         await expectStatus(locale === 'zh-TW' ? '已拒絕提案' : 'Proposal rejected');
         assert.deepEqual(await pluginCall('bi.questions', scope), original);
         await turn('accepted', ready);
+        let previousSkillTab;
+        const localDraft = '# Unsaved AI Skill edits';
+        if (stage === 'ingest') {
+          await click(browser, '#bi-builder-open-skill');
+          previousSkillTab = await browser.evaluate<string>(`document.querySelector('${activePanelTab}').id`);
+          if (locale === 'en') {
+            await click(browser, skillControl('edit'));
+            await fill(browser, skillControl('skill'), localDraft);
+          }
+          await openSettings(browser, 'ingest');
+        }
         await click(browser, prefix + 'accept');
         await expectStatus(locale === 'zh-TW' ? '已接受並儲存' : 'Accepted and saved');
         const updated = await pluginCall('bi.questions', scope);
-        if (stage === 'ingest') assert.match(updated.skills.find(({ id }: { id: string }) => id === updated.settings.ingest.skill).label, /flight-accepted-/);
+        if (stage === 'ingest') {
+          const saved = updated.skills.find(({ id }: { id: string }) => id === updated.settings.ingest.skill);
+          assert.match(saved.label, /flight-accepted-/);
+          if (locale === 'en') {
+            await click(browser, '#' + previousSkillTab);
+            assert.equal(await nodeText(browser, activePanelTab), saved.label);
+            assert.equal(await browser.evaluate(`document.querySelector('${skillControl('skill')}').value`), localDraft);
+            assert.match(await nodeText(browser, activePreview + ' .bi-skill-markdown'), /saved instructions changed/);
+            await browser.evaluate('window.skillConfirm = window.confirm; window.confirm = () => true');
+            await click(browser, skillControl('reload-skill'));
+            await browser.evaluate('window.confirm = window.skillConfirm');
+            assert.equal(await browser.evaluate(`document.querySelector('${skillControl('skill')}').value`), saved.instructions);
+            await click(browser, skillControl('preview'));
+          }
+          assert.equal(await nodeText(browser, activePanelTab), saved.label);
+          assert.equal(await nodeText(browser, activePreview + ' .bi-markdown-preview'), saved.instructions);
+          await openSettings(browser, 'ingest');
+        }
         if (stage === 'testing') assert.equal(updated.settings.testing.questions[0].expect, quote);
         if (stage === 'dashboard') {
           assert.deepEqual(updated.settings.analysisLayout, ['analysis-trial-summary']);

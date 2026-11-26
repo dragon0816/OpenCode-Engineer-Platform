@@ -66,6 +66,104 @@ function editorTabs(edit, preview, render, readOnly) {
   return { strip, tabs, select };
 }
 
+export function skillMarkdownEditor(panel, { save, revert }) {
+  const edit = element('div');
+  const input = element('textarea');
+  input.className = 'bi-markdown-input';
+  input.wrap = 'soft';
+  input.maxLength = 18_000;
+  setAttribute(input, 'aria-label', message('biBuilder.skillInstructions'));
+  input.dataset.biMarkdown = 'skill';
+  edit.append(input);
+  const preview = element('div');
+  preview.className = 'bi-markdown-preview';
+  const state = element('p');
+  state.setAttribute('role', 'status');
+  const status = element('p');
+  status.setAttribute('role', 'status');
+  const scope = element('p');
+  scope.className = 'bi-current-domain';
+  let saved = '';
+  let changed = false;
+  let locked = true;
+  let available = true;
+  let busy = false;
+  let canRevert = false;
+  let canSelect = false;
+  let committing = false;
+  let currentState;
+  let scopeLabel;
+  const states = {
+    changed: message('biBuilder.changedSkill'),
+    dirty: message('model.unsaved'),
+    unavailable: message('biBuilder.unavailableSkill'),
+    locked: message('biBuilder.outOfScopeSkill'),
+  };
+  const dirty = () => input.value !== saved;
+  const confirmDiscard = () => !dirty() || window.confirm(resolveText(message('chat.discard-unsaved-settings')));
+  function renderPreview() {
+    if (preview.hidden) return;
+    preview.replaceChildren();
+    appendMarkdown(preview, input.value);
+  }
+  const { strip } = editorTabs(edit, preview, renderPreview, true);
+  const saveButton = button(message('ui.save'), async () => {
+    if (changed && !window.confirm(resolveText(message('biBuilder.replaceChangedSkill')))) return;
+    committing = true;
+    try { await save(input.value.trim(), status); }
+    finally { committing = false; }
+  }, 'save-skill');
+  saveButton.classList.add('bi-primary');
+  const revertButton = button(message('biBuilder.resetSkill'), async () => {
+    if (!confirmDiscard()) return;
+    committing = true;
+    try { await revert(status); }
+    finally { committing = false; }
+  }, 'reset-skill');
+  const reload = button(message('biBuilder.reloadSkill'), () => {
+    if (!confirmDiscard()) return;
+    input.value = saved;
+    changed = false;
+    render();
+    renderPreview();
+    strip.querySelector('[aria-selected="true"]').focus();
+  }, 'reload-skill');
+  function render() {
+    if (!dirty()) changed = false;
+    input.readOnly = locked || busy;
+    saveButton.disabled = input.readOnly || (!canSelect && !dirty());
+    revertButton.disabled = input.readOnly || (!canRevert && !dirty());
+    reload.hidden = !changed;
+    reload.disabled = busy;
+    const nextState = changed ? states.changed : dirty() ? states.dirty : !available ? states.unavailable : locked ? states.locked : '';
+    if (nextState !== currentState) {
+      currentState = nextState;
+      setText(state, nextState);
+    }
+  }
+  input.addEventListener('input', render);
+  panel.canClose = () => !committing && confirmDiscard();
+  panel.body.classList.add('bi-skill-markdown');
+  panel.body.append(scope, strip, edit, preview, state, actions(saveButton, revertButton, reload), status);
+  return {
+    panel,
+    update(next, replaceDraft = false) {
+      const before = input.value;
+      const markdown = next.markdown?.replace(/\r\n?/g, '\n');
+      if (markdown !== undefined) {
+        if (replaceDraft || !dirty()) input.value = markdown;
+        else if (saved !== markdown) changed = true;
+        saved = markdown;
+      }
+      ({ busy, available, canRevert, canSelect } = next);
+      locked = !next.inScope || !available;
+      if (scopeLabel !== next.scope) setText(scope, scopeLabel = next.scope);
+      render();
+      if (input.value !== before) renderPreview();
+    },
+  };
+}
+
 function diff(original, edited) {
   const before = original.split('\n');
   const after = edited.split('\n');
