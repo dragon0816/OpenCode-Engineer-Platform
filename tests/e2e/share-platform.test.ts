@@ -243,9 +243,13 @@ test('reports both sign-in methods inline and keeps credentials available for re
   let holdCheck = false;
   let holdSignIn = false;
   let attempts = 0;
+  let refuseEnrollment = true;
+  let bridgeID: string;
+  const bridgeToken = login('synthetic-bridge');
   let refusal: { status: number; code: string } | undefined;
   const portal = await listen(certificate(root, 'sign-in-tls'), async (req, res) => {
     const reply = (status: number, data: object) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(data));
+    if (req.url === bridgeRoutes.health) return reply(200, { ok: true });
     if (req.url === portalRoutes.health) {
       if (holdCheck) await busyCheck.promise;
       return reply(200, { ok: true });
@@ -267,6 +271,15 @@ test('reports both sign-in methods inline and keeps credentials available for re
     if (req.url === portalRoutes.me) return reply(200, { actor });
     if (req.url === portalRoutes.issue) return reply(200, login('synthetic-agent'));
     if (req.url === portalRoutes.revokeLogin) return reply(200, {});
+    if (req.url === portalRoutes.enroll) {
+      if (refuseEnrollment) return reply(423, { code: 'bridge_locked' });
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      bridgeID = JSON.parse(Buffer.concat(chunks).toString('utf8')).device.bridge_id;
+      return reply(200, { bridge_id: bridgeID, token_id: bridgeToken.login_id, secret: bridgeToken.login.split(':')[1], expires_at: future() });
+    }
+    if (req.url === bridgeRoutes.probe) return reply(200, { identity: { actor, bridge_id: bridgeID, expires_at: future() } });
+    if (req.url === portalRoutes.catalog) return reply(200, { bridge_id: bridgeID, entries: [] });
     return reply(404, {});
   });
   let portalClosed = false;
@@ -400,23 +413,35 @@ test('reports both sign-in methods inline and keeps credentials available for re
   await capture('success', '#share-signed-in', { 'zh-TW': '已登入：' + actor, en: 'Signed in as ' + actor });
   assert.equal(await value('account'), actor);
   assert.equal(await value('password'), '');
-  await readyText('#share-status', actor);
+  await readyText('#share-connection-summary', 'Signed in ✓');
+  await readyText('#share-enrollment-status', 'Set the Bridge API URL to link this device.');
   await readyText('#share-sign-out', 'Sign out');
   await click('#share-check');
   await page.ready('!' + disabled('password'));
   await readyText('#share-signed-in', 'Signed in as ' + actor);
-  await readyText('#share-status', actor);
+  await readyText('#share-connection-summary', 'Signed in ✓');
   await signOut();
 
   await set('code', 'synthetic-login:incorrect');
   await click(submit('code'));
   await readyText(status('code'), 'The Personal Agent code is invalid.');
   assert.equal(await value('code'), '');
+  assert.equal((await api.post(base + '/configure', { portal: portal.origin, bridge: portal.origin })).status, 200);
+  assert.equal((await api.post(base + '/trust', { endpoint: 'bridge', origin: portal.origin, fingerprint: portal.pin })).status, 200);
   await set('code', code);
   await click(submit('code'));
   await readyText('#share-signed-in', 'Signed in as ' + actor);
   assert.equal(await value('code'), '');
   assert.equal(await value('account'), actor);
+  await capture('enrollment-error', '#share-enrollment-status', {
+    'zh-TW': '此裝置已停用或鎖定。', en: 'This device is disabled or locked.',
+  });
+  const signInAttempts = attempts;
+  refuseEnrollment = false;
+  await click('#share-enrollment-retry');
+  await readyText('#share-connection-summary', 'Certificate ✓ · Signed in ✓ · Device linked ✓');
+  assert.equal(attempts, signInAttempts, 'Retry links the device using the active member session');
+  assert.equal(await page.evaluate(el('#share-enrollment-retry') + '.checkVisibility()'), false);
   await signOut();
 
   await portal.close();
@@ -456,7 +481,7 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
   const browserLogin = 'login-browser:' + privateValue();
   const agentLogin = 'login-agent:' + privateValue();
   const manualLogin = 'login-manual:' + privateValue();
-  const bridgeToken = { token_id: 'bridge-token', secret: privateValue() };
+  let bridgeToken = { token_id: 'bridge-token', secret: privateValue() };
   let session = 'session-stub:' + privateValue();
   const secrets = [password, browserLogin, agentLogin, manualLogin, bridgeToken.secret, session];
   const revoked: unknown[] = [];
@@ -464,6 +489,9 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
   let passwordPosts = 0;
   let exchanges = 0;
   let probes = 0;
+  let tokenExpired = false;
+  let enrollments = 0;
+  let enrollmentRefusal: { status: number; code: string } | undefined;
   let testFault = false;
   const asset = { namespace: 'synthetic', name: 'sample', version: '1.2.0' };
   const sha256 = 'a'.repeat(64);
@@ -560,6 +588,7 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
         assert.equal(path, bridgeRoutes.probe);
         assert.deepEqual(body, {});
         probes++;
+        if (tokenExpired) return reply(401, { code: 'bridge_token_expired' });
         return reply(200, { identity: { actor, bridge_id: bridgeID, expires_at: future() }, platform_time: future() });
       }
       if (path === portalRoutes.password) {
@@ -582,6 +611,7 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
         return reply(200, { login_id: body.login_id, status: 'revoked' });
       }
       if (path === portalRoutes.enroll) {
+        enrollments++;
         assert.equal(body.device.device_kind, 'company_workstation');
         assert.equal(body.device.registered_by, actor);
         assert.equal(body.advertisement.bridge_id, body.device.bridge_id);
@@ -589,6 +619,10 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
         assert.deepEqual(body.advertisement.installed_tasks, []);
         assert.deepEqual(body.advertisement.local_resources, []);
         bridgeID = body.device.bridge_id;
+        if (enrollmentRefusal) return reply(enrollmentRefusal.status, { code: enrollmentRefusal.code });
+        tokenExpired = false;
+        bridgeToken = { token_id: 'bridge-token', secret: privateValue() };
+        secrets.push(bridgeToken.secret);
         return reply(200, { bridge_id: bridgeID, ...bridgeToken, expires_at: future() });
       }
       if (path === portalRoutes.catalog) {
@@ -745,13 +779,33 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
   }
   assert.equal((await post('check')).bridge.health, 'online');
   assert.equal((await post('sign-in', { ...signIn(), password: 'bad' }, 401)).errorDetail.code, 'share-sign-in-required');
-  assert.equal((await post('sign-in', signIn())).member.actor, actor);
+  enrollmentRefusal = { status: 403, code: 'bridge_disabled' };
+  const signedIn = await post('sign-in', signIn());
+  assert.equal(signedIn.member.actor, actor);
+  assert.equal(signedIn.enrollmentError, 'share-enroll-device-disabled');
+  assert.equal(signedIn.device, undefined);
+  assert.equal(signedIn.catalog, undefined);
+  assert.equal(enrollments, 1);
   assert.deepEqual(revoked, ['login-browser']);
-  assert.equal((await post('enroll', {}, 400)).errorDetail.code, 'share-invalid-input');
-  const enrolled = await post('enroll', { confirmed: true });
+  const initialBridgeID = bridgeID;
+  for (const [status, code, expected] of [
+    [403, 'actor_not_admitted', 'share-enroll-account-denied'],
+    [409, 'bridge_conflict', 'share-enroll-conflict'],
+    [401, 'bridge_token_expired', 'share-enroll-token-expired'],
+  ] as const) {
+    enrollmentRefusal = { status, code };
+    const failed = await post('retry-enrollment');
+    assert.equal(failed.enrollmentError, expected);
+    assert.equal(failed.member.actor, actor);
+    assert.equal(failed.device, undefined);
+    assert.equal(bridgeID, initialBridgeID);
+  }
+  enrollmentRefusal = undefined;
+  const enrolled = await post('retry-enrollment');
   assert.equal(enrolled.device.id, bridgeID);
+  assert.equal(enrolled.catalog.fresh, true);
   assert.equal(probes, 1);
-  const catalog = await post('catalog');
+  const catalog = enrolled.catalog;
   assert.equal(catalog.fresh, true);
   const samples = catalog.items.filter(({ asset }: { asset: { name: string } }) => asset.name === 'sample');
   assert.deepEqual(samples.map(({ asset }: { asset: { version: string } }) => asset.version), ['1.10.0', '1.10.0-rc.1', '1.2.0']);
@@ -770,6 +824,8 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
     await page.ready('document.querySelector("#connection")?.textContent === "已連線"');
     await page.evaluate('document.querySelector("#open-capabilities").click(); document.querySelector("#capability-share").click()');
     await page.ready('document.querySelector("#share-settings [name=portal]").value.startsWith("https:")');
+    assert.equal(await page.evaluate('document.querySelector("#share-connection-summary").textContent'), '憑證 ✓ · 登入 ✓ · 本機已連結 ✓');
+    assert.equal(await page.evaluate('document.querySelector("#share-enrollment-retry").checkVisibility()'), false);
     assert.equal(await page.evaluate('document.querySelector("#capability-share").textContent'), 'Marketplace（市集）');
     assert.equal(await page.evaluate('document.querySelector("#preview-features input[value=sharePlatform]")'), null);
     await page.evaluate('document.querySelector("#share-open-catalog").click()');
@@ -1019,11 +1075,30 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
   assert.deepEqual(cached.items, latestItems);
   assert.equal(exchanges, 1);
   portal.server.setSecureContext(initialTLS);
-  assert.equal((await post('sign-out')).revocationConfirmed, true);
+  const signedOut = await post('sign-out');
+  assert.equal(signedOut.revocationConfirmed, true);
+  assert.equal(signedOut.deviceDetached, true);
+  assert.equal(signedOut.device, undefined);
   assert.deepEqual(revoked, ['login-browser', 'login-agent']);
   assert.deepEqual(readdirSync(protectedDir), []);
   assert.deepEqual((await clean(api.get(base + '/catalog'))).items, []);
-  assert.equal((await post('sign-in', { mode: 'code', code: manualLogin })).member.actor, actor);
+  const signInWithCode = () => post('sign-in', { mode: 'code', code: manualLogin });
+  const linked = await signInWithCode();
+  assert.equal(linked.member.actor, actor);
+  assert.equal(linked.device.id, initialBridgeID);
+  assert.equal(linked.catalog.fresh, true);
+  const oldBridgeSecret = bridgeToken.secret;
+  tokenExpired = true;
+  const expired = await post('check');
+  assert.equal(expired.device.needsEnrollment, true);
+  assert.equal(expired.enrollmentError, 'share-enroll-token-expired');
+  assert.equal((await clean(api.get(base + '/catalog'))).ready, false);
+  const relinked = await signInWithCode();
+  assert.equal(relinked.device.id, initialBridgeID);
+  assert.equal(relinked.device.needsEnrollment, false);
+  assert.equal(relinked.catalog.fresh, true);
+  assert.notEqual(bridgeToken.secret, oldBridgeSecret);
+  assert.equal(readdirSync(protectedDir).length, 2);
 
   await portal.close();
   portalClosed = true;

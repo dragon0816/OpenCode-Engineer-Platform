@@ -28,11 +28,25 @@ const signInRefusals: Readonly<Record<string, WebMessageCode>> = {
   invalid_request: 'share-invalid-input',
 };
 
-function signInRefusal(bytes: Buffer) {
+const enrollmentRefusals: Readonly<Record<string, WebMessageCode>> = {
+  bridge_disabled: 'share-enroll-device-disabled',
+  bridge_locked: 'share-enroll-device-disabled',
+  device_disabled: 'share-enroll-device-disabled',
+  device_locked: 'share-enroll-device-disabled',
+  actor_disabled: 'share-enroll-account-denied',
+  actor_not_admitted: 'share-enroll-account-denied',
+  bridge_enrollment_denied: 'share-enroll-account-denied',
+  bridge_conflict: 'share-enroll-conflict',
+  bridge_registration_conflict: 'share-enroll-conflict',
+  bridge_token_expired: 'share-enroll-token-expired',
+  token_expired: 'share-enroll-token-expired',
+};
+
+function refusalCode(bytes: Buffer, codes: Readonly<Record<string, WebMessageCode>>) {
   try {
     const { code } = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) ?? {};
-    if (typeof code === 'string' && Object.hasOwn(signInRefusals, code)) return signInRefusals[code];
-  } catch { /* Use the HTTP status if the portal sent an unreadable error body. */ }
+    if (typeof code === 'string' && Object.hasOwn(codes, code)) return codes[code];
+  } catch { /* Use the HTTP status if the error body is unreadable. */ }
 }
 
 export function endpointOrigin(input: unknown, field?: 'portal' | 'bridge') {
@@ -125,7 +139,7 @@ export class ShareTransport {
   }
 
   async request(endpoint: Endpoint, route: Route, body?: object, authorization?: string,
-    limit = responseLimit, readSignInRefusal = false) {
+    limit = responseLimit, readRefusal = false) {
     if (endpoint.awaitingPin) throw certificateError();
     const origin = new URL(endpoint.origin);
     const signal = AbortSignal.timeout(this.timeout);
@@ -145,7 +159,7 @@ export class ShareTransport {
         const outgoing = request(new URL(route, origin), { method: payload === undefined ? 'GET' : 'POST', agent, headers, signal }, (response) => {
           const status = response.statusCode ?? 0;
           const success = status >= 200 && status < 300;
-          const refusal = readSignInRefusal && status >= 400 && status < 500;
+          const refusal = readRefusal && status >= 400 && status < 500;
           if (limit === 0 || (!success && !refusal)) {
             resolve({ status, bytes: Buffer.alloc(0) });
             response.destroy();
@@ -175,10 +189,16 @@ export class ShareTransport {
   }
 
   async json(endpoint: Endpoint, route: Route, body?: object, authorization?: string, limit = responseLimit, readSignInRefusal = false) {
-    const { status, bytes } = await this.request(endpoint, route, body, authorization, limit, readSignInRefusal);
-    if (readSignInRefusal && status >= 400 && status < 500) {
-      const code = signInRefusal(bytes);
+    const deviceRequest = route === portalRoutes.enroll || route === bridgeRoutes.probe || route === bridgeRoutes.sync;
+    const { status, bytes } = await this.request(endpoint, route, body, authorization, limit, readSignInRefusal || deviceRequest);
+    if (status >= 400 && status < 500) {
+      const codes = deviceRequest ? enrollmentRefusals : readSignInRefusal ? signInRefusals : undefined;
+      const code = codes && refusalCode(bytes, codes);
       if (code) throw new HttpError(status, code);
+      if (deviceRequest && status === 423) throw new HttpError(423, 'share-enroll-device-disabled');
+      if (deviceRequest && status === 410) throw new HttpError(410, 'share-enroll-token-expired');
+      if (route === portalRoutes.enroll && status === 403) throw new HttpError(403, 'share-enroll-account-denied');
+      if (route === portalRoutes.enroll && status === 409) throw new HttpError(409, 'share-enroll-conflict');
     }
     if (status === 401) throw new HttpError(401, 'share-sign-in-required');
     if (status === 403) throw new HttpError(403, 'share-denied');

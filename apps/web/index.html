@@ -925,6 +925,7 @@
         <section id="capability-mcp-panel" role="tabpanel" aria-labelledby="capability-mcp" hidden></section>
         <section id="capability-share-panel" role="tabpanel" aria-labelledby="capability-share" hidden>
           <p id="share-feedback" role="status"></p>
+          <p id="share-connection-summary" class="share-muted" role="status"></p>
           <div class="share-layout">
             <nav id="share-navigation" data-i18n-aria-label="share.title">
               <button id="share-open-connection" type="button" aria-pressed="true" data-i18n="share.connection"></button>
@@ -960,6 +961,7 @@
               <form id="share-password" class="share-form" autocomplete="off" hidden>
                 <label><span data-i18n="share.account"></span> <input name="account" maxlength="256" required></label>
                 <label><span data-i18n="share.password"></span> <input name="password" type="password" autocomplete="off" maxlength="4096" required></label>
+                <p class="share-link-notice" data-i18n="share.link-notice"></p>
                 <div class="capability-toolbar">
                   <button type="submit" data-i18n="share.sign-in" aria-describedby="share-password-status"></button>
                   <p id="share-password-status" class="share-sign-in-status" role="status"></p>
@@ -969,6 +971,7 @@
                 <summary data-i18n="share.code-option"></summary>
                 <form id="share-code" class="share-form" autocomplete="off">
                   <label><span data-i18n="share.code"></span> <input name="code" type="password" autocomplete="off" maxlength="385" required></label>
+                  <p class="share-link-notice" data-i18n="share.link-notice"></p>
                   <div class="capability-toolbar">
                     <button type="submit" data-i18n="share.sign-in" aria-describedby="share-code-status"></button>
                     <p id="share-code-status" class="share-sign-in-status" role="status"></p>
@@ -978,7 +981,10 @@
               <div class="capability-toolbar">
                 <p id="share-signed-in" class="share-sign-in-status" role="status" data-ui-content></p>
                 <button id="share-sign-out" type="button" data-i18n="share.sign-out" hidden></button>
-                <button id="share-enroll" type="button" data-i18n="share.enroll" hidden></button>
+              </div>
+              <div id="share-enrollment" class="capability-toolbar" hidden>
+                <p id="share-enrollment-status" role="status"></p>
+                <button id="share-enrollment-retry" type="button" data-i18n="share.retry"></button>
               </div>
               </div>
               <div id="share-catalog-pane" hidden>

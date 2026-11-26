@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { HttpError } from '../http/errors.ts';
+import type { WebMessageCode } from '../http/messages.ts';
 import type { EndpointName, Settings } from './storage.ts';
 import { ShareStorage } from './storage.ts';
 import type { Endpoint } from './transport.ts';
@@ -17,6 +18,8 @@ const ref = () => randomBytes(16).toString('hex');
 const invalidInput = () => new HttpError(400, 'share-invalid-input');
 const signInRequired = () => new HttpError(401, 'share-sign-in-required');
 const bridgeRequired = () => new HttpError(409, 'share-bridge-required');
+const tokenExpired = () => new HttpError(401, 'share-enroll-token-expired');
+const expired = (expiresAt?: string) => Boolean(expiresAt && Date.parse(expiresAt) <= Date.now());
 const rejected = (error: unknown) => error instanceof HttpError && error.detail.code === 'share-sign-in-required';
 const reachable = (error: unknown) => error instanceof HttpError &&
   ['share-offline', 'share-certificate-untrusted', 'share-certificate-changed'].includes(error.detail.code) ? error.detail.code : 'share-platform-refused';
@@ -49,6 +52,7 @@ export class ShareConnection {
   private session?: Session;
   private needsSignIn = false;
   private needsEnrollment = false;
+  private enrollmentError?: WebMessageCode;
   private busy = false;
   private health: Partial<Record<EndpointName, string>> = {};
 
@@ -86,7 +90,8 @@ export class ShareConnection {
     return {
       portal: portal && describe('portal'), bridge: bridge && describe('bridge'),
       member: member && { actor: member.actor, expiresAt: member.expiresAt, needsSignIn: this.needsSignIn },
-      device: device && { id: device.id, expiresAt: device.expiresAt, needsEnrollment: this.needsEnrollment },
+      device: device && { id: device.id, expiresAt: device.expiresAt, needsEnrollment: this.needsEnrollment || expired(device.expiresAt) },
+      enrollmentError: this.enrollmentError ?? (device && expired(device.expiresAt) ? 'share-enroll-token-expired' : undefined),
     };
   }
 
@@ -177,12 +182,9 @@ export class ShareConnection {
       try { await this.memberRequest(portalRoutes.me); }
       catch (error) { if (!rejected(error)) this.recordFailure('portal', error); }
     }
-    if (this.current.device && !this.needsSignIn && this.health.bridge === 'online') {
-      try { await this.bridgeIdentity(); }
-      catch (error) {
-        if (rejected(error)) this.needsEnrollment = true;
-        else this.recordFailure('bridge', error);
-      }
+    const device = this.status().device;
+    if (device && !device.needsEnrollment && !this.needsSignIn && this.health.bridge === 'online') {
+      await this.bridgeIdentity().catch(() => undefined);
     }
     return this.status();
   }
@@ -243,7 +245,10 @@ export class ShareConnection {
   }
 
   async signIn(input: Record<string, unknown>) {
-    if (this.current.member && !this.needsSignIn) throw new HttpError(409, 'share-sign-out-first');
+    const state = this.status();
+    if (state.member && !state.member.needsSignIn && state.enrollmentError !== 'share-enroll-token-expired') {
+      throw new HttpError(409, 'share-sign-out-first');
+    }
     let login: string;
     let expiresAt: string | undefined;
     let session: Session;
@@ -285,6 +290,8 @@ export class ShareConnection {
     }
     this.session = session;
     this.needsSignIn = false;
+    this.needsEnrollment = true;
+    this.enrollmentError = undefined;
     if (previous.member) this.storage.saveCredential(previous.member.ref);
     if (!device) {
       this.storage.write('catalog.json');
@@ -353,6 +360,7 @@ export class ShareConnection {
     this.save({ ...this.current, member: undefined, device: undefined });
     this.session = undefined;
     this.needsSignIn = this.needsEnrollment = false;
+    this.enrollmentError = undefined;
     if (member) this.storage.saveCredential(member.ref);
     if (device) this.storage.saveCredential(device.ref);
     return { ...this.status(), revocationConfirmed, deviceDetached: Boolean(device) };
@@ -361,20 +369,33 @@ export class ShareConnection {
   private async probe(bearer: string, actor: string, id: string) {
     const reply = await this.transport.json(this.endpoint('bridge'), bridgeRoutes.probe, {}, 'Bearer ' + bearer);
     const identity = reply.identity as Record<string, unknown> | undefined;
-    if (identity?.actor !== actor || identity.bridge_id !== id || Date.parse(expires(identity.expires_at)) <= Date.now()) throw invalidReply();
+    if (identity?.actor !== actor || identity.bridge_id !== id) throw invalidReply();
+    if (expired(expires(identity.expires_at))) throw tokenExpired();
+  }
+
+  private recordDeviceFailure(error: unknown) {
+    if (error instanceof HttpError) {
+      const { code } = error.detail;
+      if (rejected(error) || code === 'share-enroll-token-expired' || code === 'share-enroll-device-disabled' ||
+          code === 'share-enroll-account-denied' || code === 'share-invalid-reply') {
+        this.needsEnrollment = true;
+        this.enrollmentError = rejected(error) ? 'share-enroll-token-expired' : code;
+      }
+    }
+    this.recordFailure('bridge', error);
   }
 
   async bridgeIdentity() {
     const { member, device } = this.current;
     if (!member) throw signInRequired();
+    if (device && expired(device.expiresAt)) throw tokenExpired();
     if (!device || this.needsEnrollment) throw bridgeRequired();
     try {
       await this.probe(this.bridgeBearer(device), member.actor, device.id);
       this.health.bridge = 'online';
       return { id: device.id, actor: member.actor };
     } catch (error) {
-      if (rejected(error) || error instanceof HttpError && error.detail.code === 'share-invalid-reply') this.needsEnrollment = true;
-      this.recordFailure('bridge', error);
+      this.recordDeviceFailure(error);
       throw error;
     }
   }
@@ -387,23 +408,36 @@ export class ShareConnection {
 
   async sync(installed: readonly object[]) {
     const device = this.current.device;
+    if (device && expired(device.expiresAt)) throw tokenExpired();
     if (!device || this.needsEnrollment) throw bridgeRequired();
     try {
       return await this.transport.json(this.endpoint('bridge'), bridgeRoutes.sync, { installed },
         'Bearer ' + this.bridgeBearer(device), 16 * 1024 * 1024);
     } catch (error) {
-      if (rejected(error)) this.needsEnrollment = true;
-      this.recordFailure('bridge', error);
+      this.recordDeviceFailure(error);
       throw error;
     }
   }
 
-  async enroll(confirmed: unknown) {
-    if (confirmed !== true) throw invalidInput();
+  async enroll() {
+    const state = this.status();
+    if (!state.member) throw signInRequired();
+    if (state.device && !state.device.needsEnrollment) throw new HttpError(409, 'share-already-enrolled');
+    try {
+      await this.enrollDevice();
+      this.needsEnrollment = false;
+      this.enrollmentError = undefined;
+    } catch (error) {
+      this.needsEnrollment = true;
+      this.enrollmentError = error instanceof HttpError ? error.detail.code : 'share-storage';
+    }
+    return this.status();
+  }
+
+  private async enrollDevice() {
     const bridge = this.endpoint('bridge');
     const { member, device, profile } = this.current;
     if (!member) throw signInRequired();
-    if (device && !this.needsEnrollment) throw new HttpError(409, 'share-already-enrolled');
     try {
       const health = await this.transport.json(bridge, bridgeRoutes.health);
       if (health.ok !== true) throw invalidReply();
@@ -421,6 +455,7 @@ export class ShareConnection {
     if (typeof reply.secret !== 'string') throw invalidReply();
     const bearer = token(symbol(reply.token_id) + ':' + reply.secret);
     const binding = { id, ref: ref(), expiresAt: expires(reply.expires_at) };
+    if (expired(binding.expiresAt)) throw tokenExpired();
     try {
       await this.probe(bearer, member.actor, id);
       this.storage.saveCredential(binding.ref, { bearer });
@@ -431,8 +466,6 @@ export class ShareConnection {
       throw error;
     }
     if (device) this.storage.saveCredential(device.ref);
-    this.needsEnrollment = false;
     this.health.bridge = 'online';
-    return this.status();
   }
 }

@@ -1,4 +1,4 @@
-import { errorText, request } from './api.js';
+import { errorText, request, serverText } from './api.js';
 import { formatDate, message, optionText, resolveText, setText, t } from './i18n.js';
 
 const endpoint = '/api/capabilities/share';
@@ -109,6 +109,7 @@ export function bindSharePlatform(canReviewWorkflow) {
     busy = value;
     for (const submit of signInButtons) submit.disabled = value;
     find('trust-submit').disabled = value;
+    find('enrollment-retry').disabled = value;
     // The sign-in live regions should announce progress while the request is pending.
     if (value && action !== '/sign-in') workspace.setAttribute('aria-busy', 'true');
     else workspace.removeAttribute('aria-busy');
@@ -151,21 +152,31 @@ export function bindSharePlatform(canReviewWorkflow) {
     connectionState = state;
     if (!draftDirty) fillSettings(state);
     connectionHealth(state);
-    const canSignIn = Boolean(!draftDirty && state.portal && (!state.member || state.member.needsSignIn));
+    const canSignIn = Boolean(!draftDirty && state.portal && (!actor || state.enrollmentError === 'share-enroll-token-expired'));
     find('password').hidden = find('code-option').hidden = !canSignIn;
     find('sign-out').hidden = !state.member;
     if (actor !== previousActor) setText(find('signed-in'), actor ? message('share.signed-in', { account: actor }) : '');
-    find('enroll').hidden = draftDirty || !state.member || state.member.needsSignIn || !state.bridge ||
-      Boolean(state.device && !state.device.needsEnrollment);
-    const account = element('div');
-    if (state.member) {
-      const member = field(account, message('share.account'), actor ?? message('share.expired'));
-      if (actor) member.setAttribute('data-ui-content', '');
-    }
-    if (state.device) field(account, message('share.device'), state.device.needsEnrollment ? message('share.enroll-again') : state.device.id);
-    if (account.childElementCount) find('status').append(account);
+    const linked = Boolean(actor && state.device && !state.device.needsEnrollment);
+    const trusted = endpointNames.every((name) => state[name]?.health === 'online' ||
+      (state[name]?.health === 'unchecked' && state[name]?.fingerprint));
+    const summary = [trusted && 'share.certificate-ok', actor && 'share.sign-in-ok', linked && 'share.device-ok'].filter(Boolean);
+    setText(find('connection-summary'), () => summary.map((key) => t(key)).join(' · '));
+    const enrollment = find('enrollment');
+    const error = state.enrollmentError;
+    enrollment.hidden = draftDirty || !state.member || (!error && (!actor || linked));
+    find('enrollment-retry').hidden = !actor || (error === 'share-bridge-required' && !state.bridge);
+    const enrollmentStatus = find('enrollment-status');
+    enrollmentStatus.classList.toggle('share-error', Boolean(error));
+    setText(enrollmentStatus, error === 'share-bridge-required' ? message('share.link-configure-bridge')
+      : error ? serverText({ code: error }) : message('share.link-notice'));
     if (state.revocationConfirmed === false) setText(feedback, message('share.revoke-unconfirmed'));
     else if (state.deviceDetached) setText(feedback, message('share.device-detached'));
+  }
+
+  function afterEnrollment(state) {
+    connection(state);
+    if (state.catalog) catalog(state.catalog);
+    if (state.catalogError) setText(feedback, serverText({ code: state.catalogError }));
   }
 
   function connectionHealth(state) {
@@ -626,9 +637,7 @@ export function bindSharePlatform(canReviewWorkflow) {
   find('sign-out').addEventListener('click', () => {
     if (window.confirm(t('share.sign-out-confirm'))) void run('/sign-out', {});
   });
-  find('enroll').addEventListener('click', () => {
-    if (window.confirm(t('share.enroll-confirm'))) void run('/enroll', { confirmed: true });
-  });
+  find('enrollment-retry').addEventListener('click', () => void run('/retry-enrollment', {}, afterEnrollment));
   function showSignInStatus(status, text, error = false) {
     status.classList.toggle('share-error', error);
     setText(status, text);
@@ -656,7 +665,7 @@ export function bindSharePlatform(canReviewWorkflow) {
         await run('/sign-in', { mode, ...data }, (state) => {
           credential.value = '';
           showSignInStatus(status, '');
-          connection(state);
+          afterEnrollment(state);
         }, (error) => {
           if (signInRejections.has(error.detail?.code)) credential.value = '';
           showSignInStatus(status, signInError(error, mode), true);
