@@ -66,6 +66,7 @@ Wave B：依擁有者決定（共識文件第 3 節 D1–D5）
 
 ### 下一批（2026-11-25 擁有者要求，依序）
 
+- [x] 能力與市集改用共用頁籤，涵蓋 390 px 橫向捲動、寬窄版鍵盤操作及中英文市集。 [決策紀錄](DECISIONS.md#2026-11-26-能力頁與市集頁籤)
 - [x] 能力 → MCP 支援匯入單一遠端 MCP 設定，保留原名、提供雙語右側表單與 JSON、分開一般標頭與 Windows 認證管理員機密，顯示具體連線結果。遠端工具最長可等 600 秒。 [繁中表單](validation/gui/mcp-remote-form-zh-TW.png) · [繁中 JSON](validation/gui/mcp-remote-json-zh-TW.png) · [英文表單](validation/gui/mcp-remote-form-en.png) · [英文 JSON](validation/gui/mcp-remote-json-en.png)
 - [x] BI 頂部知識領域整頁切換、AI 協助聊天置頂、右側面板分頁（1.0.8，main `7101a31`）。
 - [x] 轉檔 Markdown 可編輯，保留原始轉檔與版本稽核，支援差異、還原及重新擷取。 [繁中](validation/bi-ux/zh-TW-conversion-markdown.png) · [英文](validation/bi-ux/en-conversion-markdown.png)

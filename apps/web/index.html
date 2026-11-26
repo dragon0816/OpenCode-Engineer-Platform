@@ -663,7 +663,7 @@
     <section class="conversation knowledge" id="capabilities-view" aria-labelledby="capabilities-title" hidden>
       <header class="page-header"><h1 id="capabilities-title" tabindex="-1" data-i18n="plugins.capabilities"></h1></header>
       <div class="knowledge-body">
-        <div id="capability-tabs" class="knowledge-tabs" role="tablist" data-i18n-aria-label="plugins.capabilities">
+        <div id="capability-tabs" class="workspace-tabs" role="tablist" data-i18n-aria-label="plugins.capabilities">
           <button id="capability-plugins" type="button" role="tab" aria-controls="capability-plugin-panel" aria-selected="true" data-i18n="capabilities.plugins"></button>
           <button id="capability-skills" type="button" role="tab" aria-controls="capability-skill-panel" aria-selected="false" tabindex="-1" data-i18n="capabilities.skills"></button>
           <button id="capability-workflows" hidden type="button" role="tab" aria-controls="capability-workflow-panel" aria-selected="false" tabindex="-1" data-i18n="capabilities.workflows"></button>
@@ -926,13 +926,13 @@
         <section id="capability-share-panel" role="tabpanel" aria-labelledby="capability-share" hidden>
           <p id="share-feedback" role="status"></p>
           <div class="share-layout">
-            <nav id="share-navigation" data-i18n-aria-label="share.title">
-              <button id="share-open-connection" type="button" aria-pressed="true" data-i18n="share.connection"></button>
-              <button id="share-open-catalog" type="button" aria-pressed="false" data-i18n="share.catalog"></button>
-              <button id="share-open-publish" type="button" aria-pressed="false" data-i18n="share.submissions"></button>
-            </nav>
+            <div id="share-navigation" class="workspace-tabs" role="tablist" aria-orientation="vertical" data-i18n-aria-label="share.title">
+              <button id="share-open-connection" type="button" role="tab" aria-controls="share-connection-pane" aria-selected="true" data-i18n="share.connection"></button>
+              <button id="share-open-catalog" type="button" role="tab" aria-controls="share-catalog-pane" aria-selected="false" tabindex="-1" data-i18n="share.catalog"></button>
+              <button id="share-open-publish" type="button" role="tab" aria-controls="share-publish-pane" aria-selected="false" tabindex="-1" data-i18n="share.submissions"></button>
+            </div>
             <div id="share-workspace">
-              <div id="share-connection-pane">
+              <div id="share-connection-pane" role="tabpanel" aria-labelledby="share-open-connection" tabindex="0">
               <h2 data-i18n="share.connection"></h2>
               <form id="share-settings" class="share-form" autocomplete="off" novalidate>
                 <label><span data-i18n="share.host"></span> <input name="host" maxlength="253" spellcheck="false" aria-describedby="share-host-error"></label>
@@ -981,7 +981,7 @@
                 <button id="share-enroll" type="button" data-i18n="share.enroll" hidden></button>
               </div>
               </div>
-              <div id="share-catalog-pane" hidden>
+              <div id="share-catalog-pane" role="tabpanel" aria-labelledby="share-open-catalog" tabindex="0" hidden>
                 <h2 data-i18n="share.catalog"></h2>
                 <div class="capability-toolbar">
                   <label><span data-i18n="share.search"></span> <input id="share-search" type="search" maxlength="200"></label>
@@ -1010,7 +1010,7 @@
                 <p id="share-catalog-status" role="status"></p>
                 <ul id="share-catalog-items" class="feature-list"></ul>
               </div>
-              <div id="share-publish-pane" hidden>
+              <div id="share-publish-pane" role="tabpanel" aria-labelledby="share-open-publish" tabindex="0" hidden>
                 <h2 data-i18n="share.submissions"></h2>
                 <p id="share-publish-status" role="status"></p>
                 <div class="capability-toolbar">
