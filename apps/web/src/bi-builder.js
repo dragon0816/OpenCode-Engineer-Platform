@@ -1,5 +1,5 @@
 import { errorText } from './api.js';
-import { openReader } from './document-preview.js';
+import { confirmLink, externalURL, openReader } from './document-preview.js';
 import { openKnowledgeExport } from './knowledge-export.js';
 import { biDocumentIssues } from './bi-documents.js';
 import { biAiAssist } from './bi-ai-assist.js';
@@ -1390,9 +1390,12 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   }
 
   function openConversion(run, opener) {
-    const scope = packDomain;
     const label = run.source.originalHTML ? message('biSource.viewSource') : message('biMarkdown.editSource');
-    const panel = openPanel('bi-conversion-' + run.id, label, opener);
+    renderConversion(run, openPanel('bi-conversion-' + run.id, label, opener));
+  }
+
+  function renderConversion(run, panel, originalFirst = false) {
+    const scope = packDomain;
     void conversionEditor(api, panel, sourceName(run), run, result => {
       for (const item of ledger.values()) {
         if (item.id !== result.id && item.vault === result.vault && item.source.documentId === result.source.documentId &&
@@ -1406,7 +1409,67 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       }
       if (current?.id === result.id) draw(result, false);
       else { ledger.set(result.id, result); drawSources(); }
-    }, () => !busy && scope === packDomain && matchingRuns(true).some(item => item.id === run.id && sourceInScope(item)));
+    }, () => !busy && scope === packDomain && matchingRuns(true).some(item => item.id === run.id && sourceInScope(item)), originalFirst);
+  }
+
+  async function reconvertSource(run) {
+    const local = run.source.url ? undefined : file.files[0];
+    if (!run.source.url && local?.name !== run.source.ref) {
+      setText(feedback, message('biBuilder.reselectSource', { name: run.source.ref }));
+      pickerButton.focus();
+      pickerButton.click();
+      return;
+    }
+    let result;
+    await perform(async () => {
+      const source = local ? (await api.source(local)).id : undefined;
+      result = await watch(await api.call('bi.reconvert', { id: run.id, source }));
+    });
+    return result;
+  }
+
+  function openSourceReader(run, opener) {
+    const html = run.conversion?.extractor?.startsWith('html-') || run.conversion?.legacy;
+    if (!run.source.originalHTML && !html) {
+      openReader(openPanel, run.source.url, opener);
+      return;
+    }
+    const title = message('preview.reader');
+    const panel = openPanel('bi-source-reader-' + run.id, title, opener);
+    if (panel.body.childElementCount) return;
+    const actions = element('div');
+    actions.className = 'file-actions';
+    const address = externalURL(run.source.url);
+    if (address) confirmLink(address, message('chat.open-in-browser'), actions, panel.signal);
+    const body = element('div');
+    panel.body.append(actions, body);
+    if (run.source.originalHTML) {
+      renderConversion(run, { ...panel, body }, true);
+      return;
+    }
+    const status = element('p', message(run.scheduled ? 'biSource.originalMissing' : 'biSource.originalReconvert'));
+    status.setAttribute('role', 'status');
+    body.append(status);
+    if (run.scheduled) return;
+    const reload = button(message('biBuilder.reconvert'), 'reader-reconvert', async () => {
+      if (busy || panel.signal.aborted) return;
+      reload.disabled = true;
+      setText(status, states.converting);
+      const result = await reconvertSource(run);
+      if (panel.signal.aborted) return;
+      if (result?.source.originalHTML) {
+        body.replaceChildren();
+        if (panel.isActive()) {
+          panel.heading.tabIndex = -1;
+          panel.heading.focus();
+        }
+        renderConversion(result, { ...panel, body }, true);
+      } else {
+        setText(status, message('biSource.reconvertFailed'));
+        reload.disabled = false;
+      }
+    });
+    body.append(reload);
   }
 
   function drawSources() {
@@ -1457,7 +1520,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       } catch { if (!panel.signal.aborted) setText(panel.body, message('chat.could-not-load-the-preview')); }
     }));
     if (selected.source.url) sourcePreview.append(button(message('preview.reader'), 'source-reader',
-      (event) => openReader(openPanel, selected.source.url, event.currentTarget)));
+      event => openSourceReader(selected, event.currentTarget)));
     if (selected.state === 'converted' && !selected.scheduled) {
       sourcePreview.append(button(message('biBuilder.editSourceHint'), 'edit-source-hint', event => editSourceHint(selected, event.currentTarget)));
     }
@@ -1467,19 +1530,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       if (selected.conversion.stale) sourcePreview.append(element('p', message('biMarkdown.stale')));
       sourcePreview.append(button(selected.source.originalHTML ? message('biSource.viewSource') : message('biMarkdown.editSource'),
         'edit-conversion', event => openConversion(selected, event.currentTarget)));
-      sourcePreview.append(button(message('biBuilder.reconvert'), 'reconvert', () => {
-        const local = selected.source.url ? undefined : file.files[0];
-        if (!selected.source.url && local?.name !== selected.source.ref) {
-          setText(feedback, message('biBuilder.reselectSource', { name: selected.source.ref }));
-          pickerButton.focus();
-          pickerButton.click();
-          return;
-        }
-        return perform(async () => {
-          const source = local ? (await api.source(local)).id : undefined;
-          await watch(await api.call('bi.reconvert', { id: selected.id, source }));
-        });
-      }));
+      sourcePreview.append(button(message('biBuilder.reconvert'), 'reconvert', () => reconvertSource(selected)));
     }
     const excerpts = selected.conversion?.preview ?? [];
     for (const [index, { locator, text, title, ocr, segment }] of excerpts.entries()) {
@@ -1903,6 +1954,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
         draw(result, false);
         if (stayInReview && activeStep !== 4) selectStep(4);
       }
+      return result;
     } finally { clearInterval(progressTimer); }
   }
 

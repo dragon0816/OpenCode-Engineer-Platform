@@ -25,7 +25,7 @@ export function externalURL(value) {
   } catch { /* Relative paths and other schemes stay inactive. */ }
 }
 
-function confirmLink(url, label, body, signal) {
+export function confirmLink(url, label, body, signal) {
   const button = element('button', label);
   button.type = 'button';
   button.className = 'preview-browser';
