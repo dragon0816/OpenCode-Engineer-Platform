@@ -70,7 +70,7 @@ Wave B：依擁有者決定（共識文件第 3 節 D1–D5）
 - [x] 轉檔 Markdown 可編輯，保留原始轉檔與版本稽核，支援差異、還原及重新擷取。 [繁中](validation/bi-ux/zh-TW-conversion-markdown.png) · [英文](validation/bi-ux/en-conversion-markdown.png)
 - [x] 候選與審核卡片在右側以 Markdown 編輯及預覽，支援表單模式、逐行驗證、插入引文與捨棄。 [繁中](validation/bi-ux/zh-TW-review-markdown.png) · [英文](validation/bi-ux/en-review-markdown.png)
 - [x] Marketplace 連線只填主機、錯誤保留輸入（1.0.9）。
-- [x] 修正 1.0.9 回報的 Marketplace 登入無回饋問題。帳號密碼和個人 Agent 登入碼均顯示雙語進度、結果與重試資訊，並在合成 HTTPS 市集驗證忙碌、成功及失敗時的欄位保留行為（待整合至 1.0.10）。 [繁中成功](validation/share-sign-in/success-zh-TW.png) · [英文成功](validation/share-sign-in/success-en.png) · [繁中錯誤](validation/share-sign-in/error-zh-TW.png) · [英文錯誤](validation/share-sign-in/error-en.png)
+- [x] 修正 1.0.9 回報的 Marketplace 登入無回饋問題。帳號密碼和個人 Agent 登入碼均顯示雙語進度、結果與重試資訊，並在合成 HTTPS 市集驗證忙碌、成功及失敗時的欄位保留行為（1.0.10）。 [繁中成功](validation/share-sign-in/success-zh-TW.png) · [英文成功](validation/share-sign-in/success-en.png) · [繁中錯誤](validation/share-sign-in/error-zh-TW.png) · [英文錯誤](validation/share-sign-in/error-en.png)
 - [x] MCP 遠端設定：表單／JSON 分頁、匯入常見格式、一般與機密標頭分開、逾時上限 600 秒（1.0.9）。
 - [x] BI 試用回饋：修正 Trend 欄位驗證、保留網頁圖片及圖表上的文字、顯示和編輯領域預設擷取指示、批次處理候選卡片，並在基準測試階段檢視全題組與 Dashboard。分支 `fix/bi-owner-feedback-1126`，主程式及 BI Knowledge 1.6.1。 [決策](DECISIONS.md#2026-11-26-bi-擁有者試用回饋) · [合成資料雙語驗收畫面](validation/bi-owner-feedback)
 - [x] Telegram BI 收件在外掛未安裝或停用時保留原始資料並回覆收件結果。安裝後可在 BI 頁面繼續處理，排程暫停顯示在 Telegram 和「排程與工作」。已加入合成收件、續行與來源歸屬端對端測試。

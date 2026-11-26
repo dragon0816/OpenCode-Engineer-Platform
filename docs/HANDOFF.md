@@ -176,3 +176,38 @@
   1. Telegram BI intake when the BI plugin is not installed.
   2. Right-panel PDF/HTML preview: PDF displayed directly; HTML in a sandboxed iframe; external URLs as a reader view plus a browser button.
   3. The root cause of the intermittent `test:telegram` failure.
+
+## 2026-11-26：1.0.10
+
+- main `bdaebc2` merges `integ/1.0.10` `b570d71`. That branch contains these branches:
+  - `4bfe99d` Telegram BI intake while the BI plugin is missing or disabled: sources are kept and resume after reinstall.
+  - `e389e58` Right-panel previews:
+    - PDF renders offline with pdf.js. This adds the devDependency `pdfjs-dist` 6.5.438, so run `npm ci` in any older checkout.
+    - HTML renders in a sandboxed iframe.
+  - `103f573` BI owner feedback, which ships BI plugin **1.6.1**:
+    - Images survive HTML conversion.
+    - The default extraction Skill can be viewed and edited.
+    - Card checkboxes with apply-all.
+    - Fixed false verification errors.
+    - The verify dashboard and the question list are scoped to the selected domain.
+  - `13ef208` Web tools:
+    - `oep_web_read` and Gateway `/v1/search` support.
+    - A local headless-Edge search fallback, Bing by default.
+    - Web schema 22→23 (migration `023_web_tools.sql`).
+  - `33beea4` Marketplace sign-in shows busy, success and failure states, and keeps the account field.
+  - `6303eec` Edge fix. Windows path, ACL and file-copy checks, session preparation, and OpenCode ownership checks now run in workers or asynchronously:
+    - The slowest loopback HTTP response during an external-project turn dropped from 8.9 s to 33 ms.
+    - A new test fails if the adapter stops answering for more than 500 ms.
+  - `b570d71` Test-bridge fix. `tests/e2e/launch-bridge.ts` now keeps `execFile`'s `util.promisify.custom`. Without it, the bundled launcher test failed, because the async netstat probe received a bare string. Product runs were not affected.
+- Verification:
+  - 23 of 23 gates passed on `a6b412d`.
+  - 7 of 7 guard gates passed. Two needed reruns, for the reasons below:
+    - `test:release:bundled` passed after the bridge fix.
+    - `test:e2e:excel` failed at first because the Gateway host (TP401555) was offline; it passed once the host came back.
+  - `test:e2e:web`, `test:e2e:mcp` and `test:e2e:windows` were rerun after the bridge fix and passed.
+  - The data-copy dry run passed: web 22→23 with existing row counts unchanged, knowledge 6→6, 7 databases, 0 errors.
+- Upgrade:
+  - Pre-authorized by the owner (「你修好直接進版」). That authorization is now used up.
+  - OEP is **1.0.10** and has been restarted.
+  - `BI-Knowledge.oepplugin` 1.6.1 has been copied to the Desktop. The owner installs it via 能力 → Plugin.
+- Next: core plan Wave A (C1–C8), per `docs/reviews/CORE_PLAN_CONSENSUS.md` and `docs/TASKS.md`.
