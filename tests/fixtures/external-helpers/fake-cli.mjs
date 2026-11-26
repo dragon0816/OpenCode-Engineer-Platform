@@ -30,14 +30,18 @@ else if (provider === 'child') {
     assert.equal(process.env.NO_OPEN_BROWSER, '1');
   } else if (provider === 'codex_cli') {
     for (const flag of ['--ask-for-approval', 'never', '--json', '--ephemeral', '--ignore-user-config', '--ignore-rules',
-      '--sandbox', 'workspace-write', '--skip-git-repo-check', 'features.hooks=false', 'features.multi_agent=false',
+      '--sandbox', 'workspace-write', '--skip-git-repo-check', 'features.hooks=false', 'features.multi_agent=true',
+      'web_search="disabled"', 'mcp_servers={}',
       'cli_auth_credentials_store="keyring"', 'sandbox_workspace_write.network_access=false', 'windows.sandbox="mxc"']) {
       assert.ok(flags.includes(flag));
     }
     assert.equal(flags.at(-1), '-');
   } else {
     for (const flag of ['--print', '--no-session-persistence', '--safe-mode', '--restricted', 'dontAsk',
-      'Read,Glob,Grep,Edit,Write', 'mcp__*']) assert.ok(flags.includes(flag));
+      'Read,Glob,Grep,Edit,Write,Agent', 'mcp__*']) assert.ok(flags.includes(flag));
+    for (const arg of ['--tools', '--allowedTools']) {
+      assert.equal(flags[flags.indexOf(arg) + 1], 'Read,Glob,Grep,Edit,Write,Agent');
+    }
     assert.equal(flags[flags.indexOf('--max-turns') + 1], '2');
   }
   const keys = ['SystemRoot', 'WINDIR', 'PATH', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA',
