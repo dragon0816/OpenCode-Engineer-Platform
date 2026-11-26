@@ -1,5 +1,6 @@
 import type { OpenCodeClient } from '@opencode/client';
-import { sse, until } from '../../../../scripts/phase0/probe-http.ts';
+import { sse, transportCause, until } from '../../../../scripts/phase0/probe-http.ts';
+import { PeerOwnershipTimeout } from '../../../../scripts/phase0/probe-listeners.ts';
 import { call } from './client.ts';
 import type { Endpoint } from './client.ts';
 
@@ -23,20 +24,26 @@ export async function waitForOutcome(client: OpenCodeClient, sessionID: string,
   let delivered = !submissionID;
   return until(async (deadline) => {
     const signal = stop ? AbortSignal.any([deadline, stop]) : deadline;
-    const permission = await client.permission.list({ sessionID }, { signal });
-    if (permission.length) {
-      onActivity?.('awaiting_permission');
-      for (const request of permission) await client.permission.reply({ sessionID, requestID: request.id, decision: 'reject' }, { signal });
-      onActivity?.('running');
+    try {
+      const permission = await client.permission.list({ sessionID }, { signal });
+      if (permission.length) {
+        onActivity?.('awaiting_permission');
+        for (const request of permission) await client.permission.reply({ sessionID, requestID: request.id, decision: 'reject' }, { signal });
+        onActivity?.('running');
+      }
+      if (!delivered && submissionID) {
+        const { inbox, messages } = await submissionCount(client, sessionID, submissionID, signal);
+        if (inbox || messages !== 1) return;
+        delivered = true;
+      }
+      const found = await client.session.get({ sessionID }, { signal });
+      if (!found.outcome || (await client.session.active({ signal }))[sessionID]) return;
+      return found.outcome;
+    } catch (error) {
+      // The guard released no request on this socket. Observe again within the original turn deadline.
+      if (!(transportCause(error) instanceof PeerOwnershipTimeout)) throw error;
+      signal.throwIfAborted();
     }
-    if (!delivered && submissionID) {
-      const { inbox, messages } = await submissionCount(client, sessionID, submissionID, signal);
-      if (inbox || messages !== 1) return;
-      delivered = true;
-    }
-    const found = await client.session.get({ sessionID }, { signal });
-    if (!found.outcome || (await client.session.active({ signal }))[sessionID]) return;
-    return found.outcome;
   }, timeout);
 }
 
