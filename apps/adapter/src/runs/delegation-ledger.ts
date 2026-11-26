@@ -380,26 +380,28 @@ export class DelegationLedger {
     this.db.prepare('INSERT INTO delegation_request_keys VALUES (?,?,?,?)').run(parent.store, parent.runId, key, id);
   }
 
-  checkBudget(parent: DelegationParent) {
+  checkBudget(parent: DelegationParent, external = false) {
     const budget = this.budgets();
     const totals = this.db.prepare(`SELECT COUNT(*) AS count,
       COALESCE(SUM(CASE WHEN status IN ('queued','running') THEN reserved_requests ELSE used_requests END),0) AS requests,
       COALESCE(SUM(CASE WHEN status IN ('queued','running') THEN reserved_tools ELSE used_tools END),0) AS tools,
-      COALESCE(SUM(CASE WHEN status IN ('queued','running') THEN reserved_ms ELSE elapsed_ms END),0) AS ms
-      FROM delegations WHERE parent_store=? AND parent_run_id=?`).get(parent.store, parent.runId)!;
+      COALESCE(SUM(CASE WHEN c.delegation_id IS NOT NULL THEN 0
+        WHEN d.status IN ('queued','running') THEN d.reserved_ms ELSE d.elapsed_ms END),0) AS ms
+      FROM delegations d LEFT JOIN external_confirmations c ON c.delegation_id=d.id
+      WHERE d.parent_store=? AND d.parent_run_id=?`).get(parent.store, parent.runId)!;
     if (Number(totals.count) >= budget.delegationsPerMessage ||
         Number(totals.requests) + budget.modelRequestsPerDelegation > budget.modelRequestsPerMessage ||
         Number(totals.tools) + budget.toolCallsPerDelegation > budget.toolCallsPerMessage ||
-        Number(totals.ms) + budget.executionMsPerDelegation > budget.delegationsPerMessage * budget.executionMsPerDelegation) {
+        !external && Number(totals.ms) + budget.executionMsPerDelegation > budget.delegationsPerMessage * budget.executionMsPerDelegation) {
       throw new DelegationError('DELEGATION_BUDGET_EXCEEDED');
     }
     return budget;
   }
 
   admit(id: string, childRunId: string, parent: DelegationParent, input: DelegationInput, hash: string, files: FileManifest[],
-    external?: { wait: boolean }) {
+    external?: { wait: boolean; executionMs: number }) {
     this.checkTarget(input.specialistId, Boolean(external));
-    const budget = this.checkBudget(parent);
+    const budget = this.checkBudget(parent, Boolean(external));
     const now = Date.now();
     const expiresAt = now + budget.queueMs;
     const { item } = this.work.enqueue({ agentId: input.specialistId, source: 'delegation', sourceKey: id, effectClass: 'write',
@@ -408,7 +410,7 @@ export class DelegationLedger {
     this.db.prepare(`INSERT INTO delegations(id,work_id,parent_store,parent_session_id,parent_run_id,target_agent_id,request_key,
       request_hash,status,reserved_requests,reserved_tools,reserved_ms,created_at,destination)
       VALUES(?,?,?,?,?,?,?,?,'queued',?,?,?,?,?)`).run(id, item.id, parent.store, parent.sessionId, parent.runId, input.specialistId,
-      input.requestKey, hash, budget.modelRequestsPerDelegation, budget.toolCallsPerDelegation, budget.executionMsPerDelegation, now,
+      input.requestKey, hash, budget.modelRequestsPerDelegation, budget.toolCallsPerDelegation, external?.executionMs ?? budget.executionMsPerDelegation, now,
       JSON.stringify(parent.channel ?? { sessionId: parent.sessionId }));
     this.addKey(parent, input.requestKey, id);
     this.addFiles(id, 'inbound', files);

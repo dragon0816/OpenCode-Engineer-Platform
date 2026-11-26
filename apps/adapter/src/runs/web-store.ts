@@ -14,11 +14,11 @@ import { parseTurnLimits, turnLimitDefaults } from '../opencode/turn-limits.ts';
 import type { TurnLimits } from '../opencode/turn-limits.ts';
 import type { SessionOrigin } from '../opencode/permissions.ts';
 import { defaultSearchEngine, searchEngine, type SearchEngine } from '../opencode/search-engines.ts';
-import { assistantSettingsVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, cursorAgentVersion, Ledger, modelNotesVersion, projectFoldersVersion, shareInstallationsVersion, telegramChatLedgerVersion, webLedgerVersion, webToolsVersion, workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
+import { assistantSettingsVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, cursorAgentVersion, externalHelperLimitsVersion, Ledger, modelNotesVersion, projectFoldersVersion, shareInstallationsVersion, telegramChatLedgerVersion, webLedgerVersion, webToolsVersion, workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
 import { migrateWorkItems, verifyWorkItems, WorkItems } from './work-items.ts';
 import { migrateDelegations, verifyDelegations } from './delegation-schema.ts';
 import { DelegationLedger, migrateBudgetChoice, verifyBudgetChoice } from './delegation-ledger.ts';
-import { migrateAgentModelSources, migrateCursorAgent, migrateExternalHelpers, verifyAgentModelSources, verifyExternalHelpers } from './external-schema.ts';
+import { migrateAgentModelSources, migrateCursorAgent, migrateExternalHelperLimits, migrateExternalHelpers, verifyAgentModelSources, verifyExternalHelperLimits, verifyExternalHelpers } from './external-schema.ts';
 import { ExternalLedger, externalProvider, type Provider } from './external-ledger.ts';
 import { migrateReferences, ReferenceLedger, verifyReferences } from './reference-ledger.ts';
 import type { WorkRequest } from './work-items.ts';
@@ -197,6 +197,7 @@ export class WebStore extends Ledger {
         if (version < assistantSettingsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/021_assistant_settings.sql'), 'utf8'));
         if (version < projectFoldersVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/022_assistant_project_folders.sql'), 'utf8'));
         if (version < webToolsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/023_web_tools.sql'), 'utf8'));
+        if (version < externalHelperLimitsVersion) migrateExternalHelperLimits(db);
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
@@ -204,6 +205,7 @@ export class WebStore extends Ledger {
           verifyWorkItems(db);
           verifyDelegations(db);
           verifyExternalHelpers(db);
+          verifyExternalHelperLimits(db);
           verifyTelegramSettings(db);
           verifyBudgetChoice(db);
           verifyReferences(db);

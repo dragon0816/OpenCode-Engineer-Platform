@@ -376,8 +376,8 @@ export async function loadExternalSettings(root, status, onChange) {
         await loadExternalSettings(root, status, onChange);
         onChange?.();
       };
-      const apply = async () => {
-        try { await refresh(); }
+      const apply = async (values) => {
+        try { await refresh(values); }
         catch (error) { setText(status, errorText(error)); await loadExternalSettings(root, status, onChange); }
       };
       enabled.input.addEventListener('change', () => {
@@ -398,6 +398,23 @@ export async function loadExternalSettings(root, status, onChange) {
         enabled.input.disabled ||= !setting.termsConfirmed;
       }
       group.append(enabled.label, confirm.label);
+      const limits = Object.entries(setting.limitFields).map(([key, { min, max, initial }]) => {
+        const input = node('input');
+        input.type = 'number';
+        input.required = true;
+        input.min = min;
+        input.max = max;
+        input.step = 1;
+        input.value = setting[key];
+        const title = key === 'maxTurns' ? 'externalHelpers.settings.maxTurns' : 'externalHelpers.settings.timeoutSeconds';
+        group.append(field(input, message(title, { min, max, initial })));
+        return [key, input];
+      });
+      group.append(button(message('externalHelpers.settings.saveLimits'), () => {
+        if (limits.every(([, input]) => input.reportValidity())) {
+          void apply(Object.fromEntries(limits.map(([key, input]) => [key, input.valueAsNumber])));
+        }
+      }));
       group.append(button(message('externalHelpers.login.manage'), (event) => {
         const dialog = openExternalLogin(setting, event.currentTarget, (next) => {
           setting.status = next;

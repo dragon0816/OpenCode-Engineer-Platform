@@ -54,6 +54,7 @@ test('Windows helper boundary fails closed and forwards credentials and release 
         }
         assert.equal(request.operation, 'run');
         assert.equal(request.runId, '13869f9a-5b24-40e9-9318-f35d140734db');
+        assert.equal(request.timeoutMs, 900_000);
         assert.equal(request.input, copy.prompt);
         await release?.();
         return receipt(0, 'synthetic result');
@@ -76,10 +77,11 @@ test('Windows helper boundary fails closed and forwards credentials and release 
     const cli = await isolation.connect('codex_cli', stop);
     assert.ok('run' in cli);
     assert.equal(cli.copyRoot, copyRoot);
-    assert.throws(() => cli.run([], { ...copy, scratch: output(folder) }, stop, assert.fail), { code: 'external-isolation-unavailable' });
-    await assert.rejects(cli.run([], copy, stop, () => { throw new Error('Synthetic launch gate rejected changed input'); }), /launch gate/);
+    assert.throws(() => cli.run([], { ...copy, scratch: output(folder) }, stop, assert.fail, 900_000), { code: 'external-isolation-unavailable' });
+    assert.throws(() => cli.run([], copy, stop, assert.fail, 1_800_001), { code: 'external-isolation-unavailable' });
+    await assert.rejects(cli.run([], copy, stop, () => { throw new Error('Synthetic launch gate rejected changed input'); }, 900_000), /launch gate/);
     let releases = 0;
-    assert.equal((await cli.run([], copy, stop, () => { releases++; })).stdout, 'synthetic result');
+    assert.equal((await cli.run([], copy, stop, () => { releases++; }, 900_000)).stdout, 'synthetic result');
     assert.equal(releases, 1);
   } finally {
     rmSync(folder, { recursive: true, force: true });

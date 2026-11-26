@@ -21,7 +21,7 @@ export type VerifiedCli = {
   probe(args: string[], signal: AbortSignal): Promise<CliReceipt>;
   authenticate?(args: string[], action: HelperAuthAction, signal: AbortSignal, relay?: LoginRelay): Promise<void>;
   run(args: string[], copy: Pick<Copy, 'work' | 'inputs' | 'scratch' | 'prompt'>, signal: AbortSignal,
-    release: () => void | Promise<void>): Promise<CliReceipt>;
+    release: () => void | Promise<void>, timeoutMs: number): Promise<CliReceipt>;
 };
 export interface ExternalIsolation {
   // Connect only after verifying the dedicated OS identity, effective ACLs and binary.
@@ -110,7 +110,7 @@ export class ExternalExecutor {
     if (details.login === 'signedIn') return candidate;
   }
 
-  async execute(snapshot: Snapshot, runId: string, turns: number, signal: AbortSignal, check: () => void,
+  async execute(snapshot: Snapshot, runId: string, limits: { maxTurns?: number; timeoutMs: number }, signal: AbortSignal, check: () => void,
     start: (version: CliVersion) => void | Promise<void>, audit: (reason: string, members?: number) => void,
     validate: () => void | Promise<unknown>, discardResult = false) {
     const provider = snapshot.provider;
@@ -123,7 +123,7 @@ export class ExternalExecutor {
         status.installation !== 'detected' ? 'external-cli-unsupported' : 'external-cli-login-unavailable');
     }
     if (discardResult) await validate();
-    const args = cliArgs(provider, 'run', turns);
+    const args = cliArgs(provider, 'run', limits.maxTurns);
     let run: OutputDirectory | undefined;
     let released = false;
     let zero = false;
@@ -140,7 +140,7 @@ export class ExternalExecutor {
         await start(candidate.pin.version);
         check();
         released = true;
-      });
+      }, limits.timeoutMs);
       stopped(receipt);
       zero = true;
       audit('external-job-stopped', receipt.members);

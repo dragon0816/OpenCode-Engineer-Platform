@@ -629,7 +629,9 @@ export class ChatService {
   private async executeExternal(session: WebSession, run: RunRecord, input: Turn, limits: TurnLimits, stopped: AbortSignal,
     start: () => void, channel?: Destination, delegation?: DelegatedTurn) {
     const item = run.external!;
-    const timeout = AbortSignal.timeout(limits.timeoutSeconds * 1000);
+    const { timeoutSeconds, maxTurns } = this.ledger.external.settings(item.provider);
+    const timeoutMs = timeoutSeconds * 1000;
+    const timeout = AbortSignal.timeout(timeoutMs);
     const signal = AbortSignal.any([stopped, timeout]);
     const check = () => signal.throwIfAborted();
     const collect = async () => {
@@ -644,7 +646,8 @@ export class ChatService {
       const initial = await collect();
       const worker = this.delegations?.externalWorker();
       if (!worker) throw new DelegationError('external-isolation-unavailable');
-      const result = await worker.executeTurn(initial, run.id, limits.toolCalls, signal, check, async () => {
+      if (item.provider === 'claude_code' && limits.toolCalls === 0) throw new DelegationError('external-budget-unavailable');
+      const result = await worker.executeTurn(initial, run.id, { maxTurns, timeoutMs }, signal, check, async () => {
         await collect();
         delegation?.beforeRequest();
         start();

@@ -29,7 +29,7 @@ import { ExternalDelegations, type ExternalWorkerOptions } from './runs/external
 import { helperReady } from './runs/external-cli.ts';
 import { LoginExchange } from './runs/external-login.ts';
 import { ExternalSources } from './runs/external-sources.ts';
-import { externalProvider, helpers, isProvider, type Provider } from './runs/external-ledger.ts';
+import { externalProvider, helperLimitFields, helpers, isProvider, type Provider } from './runs/external-ledger.ts';
 import { externalError, externalWorkspaceInput, folderChoices, hashInput, helperAuth, helperAuthPrompt, helperSettings, identifiers, invalidExternal,
   labelInput, snapshotInput, sourceInput } from './http/external-helpers.ts';
 import { maxSelectedModels } from './opencode/gateway.ts';
@@ -509,6 +509,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         const status = external.status(provider);
         const settings = store.external.settings(provider);
         return { ...settings, available: settings.enabled && helperReady(status), status,
+          limitFields: { timeoutSeconds: helperLimitFields.timeoutSeconds,
+            ...(provider === 'claude_code' && { maxTurns: helperLimitFields.maxTurns }) },
           name: helpers[provider].name, targetId: helpers[provider].id,
           classification: store.external.workspace(helpers[provider].id) ?? 'unclassified' };
       }));

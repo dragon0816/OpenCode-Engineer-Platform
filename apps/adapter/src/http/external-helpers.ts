@@ -1,7 +1,7 @@
 import { digestPattern, identifier, sha256 } from '../../../../packages/knowledge/src/snapshot.ts';
 import { uuid } from '../runs/attachments.ts';
 import { DelegationError, type Classification } from '../runs/delegation-ledger.ts';
-import { helpers, isProvider, type SourceSubmission } from '../runs/external-ledger.ts';
+import { helperLimitFields, helpers, isProvider, type SourceSubmission } from '../runs/external-ledger.ts';
 import { HttpError } from './errors.ts';
 import type { WebMessageCode } from './messages.ts';
 import type { HelperAuthAction } from '../runs/external-cli.ts';
@@ -22,11 +22,15 @@ const ids = (value: unknown, min: number, max: number): value is string[] => Arr
   value.length >= min && value.length <= max && new Set(value).size === value.length && value.every(id);
 
 export function helperSettings(input: Record<string, unknown>) {
-  const { provider, enabled, confirmEachRun, termsConfirmed, revision, warningAccepted, ...extra } = input;
+  const { provider, enabled, confirmEachRun, termsConfirmed, revision, timeoutSeconds, maxTurns, warningAccepted, ...extra } = input;
+  const inBounds = (value: unknown, { min, max }: { min: number; max: number }): value is number =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max;
   if (Object.keys(extra).length || !isProvider(provider) || typeof enabled !== 'boolean' || typeof confirmEachRun !== 'boolean' ||
       typeof termsConfirmed !== 'boolean' || provider !== 'claude_code' && termsConfirmed || typeof revision !== 'number' ||
-      !Number.isSafeInteger(revision) || revision < 1 || warningAccepted !== undefined && warningAccepted !== true) throw invalidExternal();
-  return { settings: { provider, enabled, confirmEachRun, termsConfirmed, revision }, warningAccepted };
+      !Number.isSafeInteger(revision) || revision < 1 || warningAccepted !== undefined && warningAccepted !== true ||
+      timeoutSeconds !== undefined && !inBounds(timeoutSeconds, helperLimitFields.timeoutSeconds) ||
+      maxTurns !== undefined && (provider !== 'claude_code' || !inBounds(maxTurns, helperLimitFields.maxTurns))) throw invalidExternal();
+  return { settings: { provider, enabled, confirmEachRun, termsConfirmed, revision, timeoutSeconds, maxTurns }, warningAccepted };
 }
 
 export function helperAuth(input: Record<string, unknown>) {

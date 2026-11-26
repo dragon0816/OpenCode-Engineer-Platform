@@ -14,6 +14,7 @@ import { DelegationService } from '../../apps/adapter/src/runs/delegation.ts';
 import { Dispatcher } from '../../apps/adapter/src/runs/dispatcher.ts';
 import { ExternalDelegations } from '../../apps/adapter/src/runs/external-delegations.ts';
 import { ExternalExecutor } from '../../apps/adapter/src/runs/external-executor.ts';
+import { verifiedExternalOutput } from '../../apps/adapter/src/runs/external-copy.ts';
 import { helpers, type Provider } from '../../apps/adapter/src/runs/external-ledger.ts';
 import { ExternalSources } from '../../apps/adapter/src/runs/external-sources.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
@@ -58,7 +59,7 @@ async function assertDirectPolicy(provider: Provider) {
     store.external.savePolicy(false, store.external.policy().revision);
     const confirmed = await capture();
     const helper = memoryHelper(folder, () => writeFileSync(join(directory, 'attachments', file.id + '.source'), 'Synthetic mutation'));
-    await assert.rejects(helper.executor.execute(confirmed, input.id, 2, new AbortController().signal, () => {},
+    await assert.rejects(helper.executor.execute(confirmed, input.id, { timeoutMs: 900_000 }, new AbortController().signal, () => {},
       async () => { await capture(); }, () => {}, capture), { code: 'external-changed', item: 'notes.txt' });
     assert.equal(helper.launched.length, 0);
   } finally {
@@ -179,7 +180,7 @@ test('external helpers stage only selected pinned references and fail closed on 
   assert.deepEqual(approved.manifest.inputs.map(({ displayName }) => displayName), ['selected/sample.txt']);
   assert.equal(approved.manifest.inputs[0].sha256, sha256('Synthetic selected content'));
   const helper = memoryHelper(root);
-  const result = await helper.executor.execute(approved, input.id, 2, new AbortController().signal,
+  const result = await helper.executor.execute(approved, input.id, { timeoutMs: 900_000 }, new AbortController().signal,
     () => {}, () => {}, () => {}, () => {});
   const staged = join(result.copyDirectory, 'work', 'oep-inputs');
   assert.deepEqual(readdirSync(staged), [approved.manifest.inputs[0].name]);
@@ -195,7 +196,7 @@ test('external helpers stage only selected pinned references and fail closed on 
   input.id = randomUUID();
   const beforeRelease = await snapshot();
   const blocked = memoryHelper(root, () => references.classify(session.id, file, 'confidential'));
-  await assert.rejects(blocked.executor.execute(beforeRelease, input.id, 2, new AbortController().signal, () => {},
+  await assert.rejects(blocked.executor.execute(beforeRelease, input.id, { timeoutMs: 900_000 }, new AbortController().signal, () => {},
     async () => { await snapshot(); }, () => {}, () => {}), { code: 'external-confidential', item: 'selected' });
   assert.equal(blocked.launched.length, 0);
   assert.equal(existsSync(join(root, 'agents', helpers[provider].id, 'external', input.id)), false);
@@ -288,7 +289,7 @@ test('external CLI jobs use synthetic Windows restricted tokens and settle the d
           assert.throws(() => store.external.saveSettings({ ...store.external.settings(provider), enabled: true }), { code: 'external-terms-required' });
         }
         store.external.saveSettings({ ...store.external.settings(provider), enabled: true, confirmEachRun: true,
-          termsConfirmed: provider === 'claude_code' });
+          termsConfirmed: provider === 'claude_code', ...(provider === 'claude_code' && { maxTurns: 64 }) });
       }
     });
 
@@ -320,6 +321,7 @@ test('external CLI jobs use synthetic Windows restricted tokens and settle the d
         assert.ok((info.events.find(({ reasonCode }) => reasonCode === 'external-job-stopped')?.metrics?.members ?? 0) >= 3);
         assert.equal(info.events.find(({ reasonCode }) => reasonCode === 'external-job-stopped')?.metrics?.orphans, 0);
         const row = store.delegations.get(job.id)!;
+        assert.equal(row.reservedMs, 900_000);
         assert.equal(row.usedRequests, row.reservedRequests);
         assert.equal(row.usedTools, row.reservedTools);
         const manifest = readFileSync(join(job.copy, 'changed-files.json'));
@@ -339,6 +341,23 @@ test('external CLI jobs use synthetic Windows restricted tokens and settle the d
       }
     });
 
+    await t.test('a synthetic subagent can edit only the staged copy and its output is verified', async () => {
+      const job = intake('claude_code', 'subagent edits');
+      job.confirm();
+      const detail = await settle(job);
+      assert.equal(detail.receipt.status, 'succeeded');
+      const manifestSha256 = detail.result && detail.result.changes?.manifestSha256;
+      assert.ok(manifestSha256);
+      const changes = JSON.parse(readFileSync(join(job.copy, 'changed-files.json'), 'utf8')) as { path: string }[];
+      const index = changes.findIndex(({ path }) => path === 'subagent.txt');
+      assert.equal(verifiedExternalOutput(job.copy, manifestSha256, index)?.data.toString(), 'Synthetic subagent change');
+      assert.equal(readFileSync(fake.canary, 'utf8'), 'Synthetic private canary');
+      assert.equal(readFileSync(path, 'utf8'), original);
+      assert.equal(fake.receipts.at(-1)?.orphans, 0);
+      writeFileSync(join(job.copy, 'work', 'subagent.txt'), 'changed after verification');
+      assert.throws(() => verifiedExternalOutput(job.copy, manifestSha256, index), { code: 'external-changed' });
+    });
+
     await t.test('floods, malformed output, nonzero exit and alternate streams publish no changes', async () => {
       for (const [task, reason] of [['output flood', 'external-cli-output-limit'], ['bad output', 'external-cli-invalid-output'],
         ['nonzero', 'external-cli-failed'], ['alternate stream', 'external-copy-unsafe']]) {
@@ -351,7 +370,7 @@ test('external CLI jobs use synthetic Windows restricted tokens and settle the d
       }
     });
 
-    await t.test('owner cancel terminates a live grandchild, then deadline kills a hanging CLI', async () => {
+    await t.test('owner cancel and helper deadline kill live synthetic subagents and grandchildren', async () => {
       const cancelled = intake('claude_code', 'grandchildren hang');
       cancelled.confirm();
       const descendants = await until(() => readDescendants(cancelled.copy), 20_000);
@@ -363,16 +382,20 @@ test('external CLI jobs use synthetic Windows restricted tokens and settle the d
       assert.ok((fake.receipts.at(-1)?.members ?? 0) >= 3);
       assert.equal(fake.receipts.at(-1)?.orphans, 0);
       assert.equal(existsSync(cancelled.copy), false);
-      const budgets = store.delegations.budgets();
-      store.delegations.saveBudgets({ ...budgets, executionMsPerDelegation: 15_000 });
-      const stalled = intake('codex_cli', 'hang');
+      const settings = store.external.settings('codex_cli');
+      const shortened = store.external.saveSettings({ ...settings, timeoutSeconds: 15 });
+      const stalled = intake('codex_cli', 'grandchildren hang');
+      assert.equal(store.delegations.get(stalled.id)!.reservedMs, 15_000);
       stalled.confirm();
+      const stalledDescendants = await until(() => readDescendants(stalled.copy), 20_000);
       const timeout = (await settle(stalled)).result;
       assert.equal(timeout && timeout.status, 'timed_out');
       assert.equal(fake.receipts.at(-1)?.exit, null);
+      assert.ok(stalledDescendants.every((pid) => fake.receipts.at(-1)?.observed.includes(pid)));
+      assert.ok((fake.receipts.at(-1)?.members ?? 0) >= 3);
       assert.equal(fake.receipts.at(-1)?.orphans, 0);
       assert.equal(existsSync(stalled.copy), false);
-      store.delegations.saveBudgets(budgets);
+      store.external.saveSettings({ ...shortened, timeoutSeconds: settings.timeoutSeconds });
     });
 
     await t.test('Cursor failures, cancellation and deadline discard changes and stop the Job', async () => {
@@ -393,8 +416,8 @@ test('external CLI jobs use synthetic Windows restricted tokens and settle the d
       assert.ok(descendants.every((pid) => fake.receipts.at(-1)?.observed.includes(pid)));
       assert.equal(fake.receipts.at(-1)?.orphans, 0);
       assert.equal(existsSync(cancelled.copy), false);
-      const budgets = store.delegations.budgets();
-      store.delegations.saveBudgets({ ...budgets, executionMsPerDelegation: 15_000 });
+      const settings = store.external.settings('cursor_agent');
+      const shortened = store.external.saveSettings({ ...settings, timeoutSeconds: 15 });
       const stalled = intake('cursor_agent', 'hang');
       stalled.confirm();
       const stalledResult = (await settle(stalled)).result;
@@ -402,7 +425,7 @@ test('external CLI jobs use synthetic Windows restricted tokens and settle the d
       assert.equal(fake.receipts.at(-1)?.exit, null);
       assert.equal(fake.receipts.at(-1)?.orphans, 0);
       assert.equal(existsSync(stalled.copy), false);
-      store.delegations.saveBudgets(budgets);
+      store.external.saveSettings({ ...shortened, timeoutSeconds: settings.timeoutSeconds });
     });
 
     await t.test('zero tool budget and binary tampering block launch', async () => {
