@@ -133,7 +133,45 @@ h2 { font-size: var(--text-base); margin-bottom: var(--space-2); }
 }
 .shell:has(#chat-view:not([hidden])) { height: 100dvh; grid-template-rows: minmax(0, 1fr); }
 #chat-view { min-height: 0; }
+.chat-transcript {
+  --transcript-rail-width: var(--space-5);
+  --transcript-rail-inset: var(--space-2);
+  position: relative; display: flex; flex: 1; min-height: 0;
+}
 .messages { flex: 1; min-height: 0; overflow: auto; padding: var(--space-5); }
+#messages { position: relative; min-width: 0; }
+#transcript-navigation {
+  position: absolute; z-index: 1; inset: var(--transcript-rail-inset) auto var(--transcript-rail-inset) 0;
+  width: var(--transcript-rail-width); cursor: pointer;
+}
+#transcript-navigation:focus-visible { outline-offset: -2px; }
+.transcript-tick {
+  position: absolute; top: var(--tick-position); inset-inline-end: var(--space-0-5);
+  width: 45%; height: 1px; translate: 0 -50%; pointer-events: none;
+  border-block-start: 1px solid var(--control-border);
+}
+.transcript-tick[data-active] { width: 75%; border-block-start: 2px solid var(--link); }
+.transcript-tick[data-previewed]:not([data-active]) { width: 65%; border-block-start: 2px solid var(--focus); }
+#transcript-preview {
+  position: absolute; z-index: 2; inset-inline-start: var(--transcript-rail-width);
+  top: clamp(0px, calc((100% - 2 * var(--transcript-rail-inset)) * var(--preview-position) + var(--transcript-rail-inset) - 3.5rem), max(0px, 100% - 7rem));
+  width: min(22rem, calc(100% - var(--transcript-rail-width) - var(--space-2)));
+  max-height: 100%; overflow: hidden; padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--control-border); border-radius: var(--radius-control);
+  background: var(--surface); color: var(--text); box-shadow: 0 2px 12px var(--shadow);
+  font-size: var(--text-sm); line-height: 1.35;
+}
+#transcript-preview > * {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  overflow: hidden; overflow-wrap: anywhere; white-space: pre-line;
+}
+#transcript-preview p { color: var(--muted); margin-block-start: var(--space-1); -webkit-line-clamp: 3; }
+@media (width <= 800px) {
+  .chat-transcript { --transcript-rail-width: var(--space-3); }
+}
+@media (width < 520px) {
+  #transcript-navigation, #transcript-preview { display: none; }
+}
 .empty { color: var(--muted); }
 .message {
   background: var(--assistant); border-radius: 8px; margin: 0 0 var(--space-3); padding: var(--space-3) var(--space-4); overflow-wrap: anywhere;
@@ -530,7 +568,10 @@ summary { cursor: pointer; }
 :is(.message > div, .preview-body) :not(pre) > code { background: var(--code-surface); border-radius: 3px; padding-inline: .2em; }
 .message table { border-collapse: collapse; }
 .message :is(th, td) { padding: var(--space-1) var(--space-2); border: 1px solid var(--control-border); }
-#jump-latest { align-self: center; margin-block: var(--space-1); }
+#jump-latest {
+  position: absolute; z-index: 1; inset-block-end: var(--space-1); inset-inline-start: 50%; translate: -50% 0;
+  width: max-content; max-width: calc(100% - var(--space-4));
+}
 #shortcuts { position: relative; font-size: var(--text-xs); color: var(--muted); }
 #shortcuts p {
   position: absolute; z-index: 2; bottom: 100%; inset-inline-end: 0;
