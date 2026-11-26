@@ -297,17 +297,19 @@ export class PluginRuntime {
     return extraction.originalPDF(id(run));
   }
 
-  runScheduled(input: DocumentInput, vault: string, reviewId: string, provenance: BiProvenance, signal: AbortSignal) {
+  runScheduled(input: DocumentInput, vault: string, reviewId: string, provenance: BiProvenance, signal: AbortSignal,
+    inbox?: import('../bi/document-extraction.ts').InboxBuild) {
     const active = this.registry.list().find(({ id, status, version }) => id === biPlugin && status === 'enabled' && gte(version, '1.2.0'));
     requirePlugin(active, 'runtime-forbidden');
     const { plugin, generation } = this.registry.active(biPlugin, active.digest);
     const grant: Grant = { id: biPlugin, page: biPage, owner: 'scheduled-bi-inbox', plugin, generation, expires: Date.now(),
       sources: new Map(), stop: new AbortController() };
     const { extraction, run } = this.biAccess(grant);
-    return extraction.runScheduled(input, vault, { id: reviewId, provenance, pluginVersion: active.version }, { worker: run, signal }, () => this.active(grant));
+    return extraction.runScheduled(input, vault, { id: reviewId, provenance, pluginVersion: active.version },
+      { worker: run, signal, inbox }, () => this.active(grant));
   }
 
-  private async build(grant: Grant, method: string, params: Record<string, unknown>) {
+  private async build(grant: Grant, method: string, params: Record<string, unknown>, client?: AbortSignal) {
     const { extraction, picker, inbox, modelNotes, run, assistModel } = this.biAccess(grant);
     const { signal } = grant.stop;
     signal.throwIfAborted();
@@ -382,7 +384,8 @@ export class PluginRuntime {
           type: params.type === undefined ? undefined : text(params.type, 192),
           domain: params.domain === undefined ? undefined : text(params.domain, 100),
           card: params.card === undefined ? undefined : text(params.card, 192), dashboard: params.dashboard === true,
-          preview: params.preview === true, run: params.run === undefined ? undefined : id(params.run) }, run, signal);
+          preview: params.preview === true, run: params.run === undefined ? undefined : id(params.run) }, run,
+        client ? AbortSignal.any([signal, client]) : signal);
       }
       case 'bi.domain': return extraction.setDomain(text(params.schema, 64), params.id, params.label, params.confidential);
       case 'bi.editworkspace': return extraction.editWorkspace(text(params.vault, 192), params.version, params.card, params.title, params.fields);
@@ -523,7 +526,7 @@ export class PluginRuntime {
     return grant.plugin.views.find(({ id }) => id === component)!;
   }
 
-  async call(grant: Grant, method: string, params: Record<string, unknown>, job?: Job): Promise<unknown> {
+  async call(grant: Grant, method: string, params: Record<string, unknown>, job?: Job, client?: AbortSignal): Promise<unknown> {
     this.active(grant);
     job?.controller.signal.throwIfAborted();
     const { permissions, components } = grant.plugin.manifest;
@@ -633,7 +636,7 @@ export class PluginRuntime {
         return { status, route: '#review' };
       }
       default:
-        if (method.startsWith('bi.')) return this.build(grant, method, params);
+        if (method.startsWith('bi.')) return this.build(grant, method, params, client);
         throw new PluginError('runtime-forbidden');
     }
   }

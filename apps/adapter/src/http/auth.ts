@@ -43,6 +43,8 @@ export class LocalAuth {
     return `${this.origin}/#pair=${ticket}`;
   }
 
+  workbenchURL() { return this.origin + '/'; }
+
   private browser(request: IncomingMessage) {
     const entries = header(request, 'cookie').split(';').map((item) => item.trim())
       .filter((item) => item.startsWith(`${cookieName}=`));

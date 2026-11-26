@@ -29,11 +29,13 @@ async function boundedBody(response: Response, limit: number) {
 class TelegramError extends Error {
   readonly status: number;
   readonly retryAfter: number;
+  readonly unchanged: boolean;
 
-  constructor(status: number, retryAfter = 0) {
+  constructor(status: number, retryAfter = 0, unchanged = false) {
     super('Telegram request failed');
     this.status = status;
     this.retryAfter = retryAfter;
+    this.unchanged = unchanged;
   }
 }
 
@@ -58,7 +60,8 @@ export class TelegramApi {
       if (!response.ok || data.ok !== true) {
         const retry = data.parameters?.retry_after;
         throw new TelegramError(response.ok ? Number(data.error_code) : response.status,
-          Number.isSafeInteger(retry) && retry > 0 ? retry : 0);
+          Number.isSafeInteger(retry) && retry > 0 ? retry : 0,
+          method === 'editMessageText' && typeof data.description === 'string' && /message is not modified/i.test(data.description));
       }
       return data.result as T;
     } catch (error) {
@@ -125,22 +128,36 @@ export class TelegramTransport implements ChannelTransport {
     return this.api.file(reference, limit, signal);
   }
 
-  async deliver(message: OutboundMessage, signal: AbortSignal, attempts: number, clock: () => number): Promise<Delivery> {
-    const key = this.legacy ? message.conversationKey :
-      message.conversationKey.startsWith(`chat:${this.owner}:`) ? message.conversationKey.slice(`chat:${this.owner}:`.length) : '';
-    if (!/^topic:(0|[1-9]\d*)$/.test(key)) {
-      return { state: 'failed', reasonCode: 'invalid-destination' };
-    }
+  private topic(conversationKey: string) {
+    const key = this.legacy ? conversationKey :
+      conversationKey.startsWith(`chat:${this.owner}:`) ? conversationKey.slice(`chat:${this.owner}:`.length) : '';
+    if (!/^topic:(0|[1-9]\d*)$/.test(key)) return;
     const topic = Number(key.slice('topic:'.length));
-    if (!Number.isSafeInteger(topic)) return { state: 'failed', reasonCode: 'invalid-destination' };
+    return Number.isSafeInteger(topic) ? topic : undefined;
+  }
+
+  async typing(key: string, signal: AbortSignal) {
+    const topic = this.topic(key);
+    if (topic === undefined) return;
+    await this.api.call('sendChatAction', {
+      chat_id: this.owner, ...(topic ? { message_thread_id: topic } : {}), action: 'typing',
+    }, signal);
+  }
+
+  async deliver(message: Pick<OutboundMessage, 'conversationKey' | 'text' | 'buttons'>, signal: AbortSignal,
+    attempts: number, clock: () => number, edit?: number): Promise<Delivery> {
+    const topic = this.topic(message.conversationKey);
+    if (topic === undefined) return { state: 'failed', reasonCode: 'invalid-destination' };
     try {
-      const result = await this.api.call<{ message_id?: number }>('sendMessage', {
-        chat_id: this.owner, text: message.text.slice(0, 4000), ...(topic ? { message_thread_id: topic } : {}),
+      const result = await this.api.call<{ message_id?: number }>(edit ? 'editMessageText' : 'sendMessage', {
+        chat_id: this.owner, text: message.text.slice(0, 4000),
+        ...(edit ? { message_id: edit } : topic ? { message_thread_id: topic } : {}),
         ...(message.buttons?.length && { reply_markup: { inline_keyboard: message.buttons.map(row =>
           row.map(button => ({ text: button.text, callback_data: button.callbackData }))) } }),
       }, signal);
-      return { state: 'sent', receipt: Number.isSafeInteger(result?.message_id) ? String(result.message_id) : undefined };
+      return { state: 'sent', receipt: edit ? String(edit) : Number.isSafeInteger(result?.message_id) ? String(result.message_id) : undefined };
     } catch (error) {
+      if (edit && error instanceof TelegramError && error.status === 400 && error.unchanged) return { state: 'sent', receipt: String(edit) };
       if (!(error instanceof TelegramError) || error.status === 0 || error.status >= 500) {
         return { state: 'indeterminate', reasonCode: 'unknown-delivery' };
       }
@@ -163,13 +180,18 @@ export class TelegramPoller {
   private failures = 0;
   private polling = false;
   private sending = false;
+  private editing = false;
+  private typingInFlight = false;
+  private writeDue = 0;
+  private rateLimitedUntil = 0;
+  private readonly typingDue = new Map<string, number>();
   private readonly lanes = new Set<Lane>();
   private readonly handlers = new Set<Promise<ChannelReply | undefined>>();
   pollConflict = false;
   credentialRejected = false;
 
   readonly bot: Bot;
-  private readonly transport: ChannelTransport;
+  private readonly transport: TelegramTransport;
   private readonly inbox: TelegramInbox;
   private readonly handle?: (row: Intake, signal: AbortSignal) => Promise<ChannelReply | undefined>;
   private readonly locale: () => ChannelLocale;
@@ -196,6 +218,7 @@ export class TelegramPoller {
       const batch = await this.transport.receive(checkpoint, signal, clock);
       if (this.account) this.account.admit(batch, checkpoint, clock());
       else this.inbox.admitBatch(binding, batch.events, batch.nextCheckpoint, clock(), checkpoint);
+      if (this.account) void this.typing(signal, clock).catch(() => {});
       this.failures = 0;
     } catch (error) {
       if (error instanceof TelegramError && error.status === 409) this.pollConflict = true;
@@ -248,7 +271,7 @@ export class TelegramPoller {
   }
 
   async deliver(signal: AbortSignal, clock = Date.now) {
-    if (this.sending || signal.aborted || clock() < this.pollDue) return;
+    if (this.sending || signal.aborted || clock() < Math.max(this.pollDue, this.writeDue, this.rateLimitedUntil)) return;
     this.sending = true;
     try { await this.send(signal, clock); }
     finally { this.sending = false; }
@@ -256,7 +279,48 @@ export class TelegramPoller {
 
   private async send(signal: AbortSignal, clock: () => number) {
     const message = this.inbox.claimOutbound(this.account ? { accountId: this.account.binding.accountId } : legacyBinding(this.bot), clock());
-    if (message) this.inbox.finishOutbound(message, await this.transport.deliver(message, signal, message.attempts, clock));
+    if (message) {
+      if (this.account) this.writeDue = clock() + 1000;
+      const outcome = await this.transport.deliver(message, signal, message.attempts, clock);
+      if (outcome.state === 'pending') this.rateLimitedUntil = Math.max(this.rateLimitedUntil, outcome.retryAt);
+      this.inbox.finishOutbound(message, outcome);
+    }
+  }
+
+  async typing(signal: AbortSignal, clock = Date.now) {
+    if (!this.account || this.typingInFlight || signal.aborted || clock() < this.rateLimitedUntil) return;
+    const now = clock();
+    const topics = this.inbox.progress.topics(this.account.binding);
+    for (const key of this.typingDue.keys()) {
+      if (!topics.some(({ conversationKey }) => conversationKey === key)) this.typingDue.delete(key);
+    }
+    const topic = topics.find(({ conversationKey }) => now >= (this.typingDue.get(conversationKey) ?? 0));
+    if (!topic) return;
+    this.typingInFlight = true;
+    this.typingDue.set(topic.conversationKey, now + 4000);
+    try { await this.transport.typing(topic.conversationKey, signal); }
+    catch (error) {
+      if (error instanceof TelegramError && error.status === 429) {
+        this.rateLimitedUntil = Math.max(this.rateLimitedUntil, clock() + delay(error, 1));
+      }
+    } finally { this.typingInFlight = false; }
+  }
+
+  async progress(signal: AbortSignal, clock = Date.now) {
+    const now = clock();
+    if (!this.account || this.editing || signal.aborted || now < Math.max(this.writeDue, this.rateLimitedUntil)) return;
+    const message = this.inbox.progress.next(this.account.binding, now);
+    if (!message) return;
+    this.editing = true;
+    this.writeDue = now + 1000;
+    try {
+      const outcome = await this.transport.deliver(message, signal, 1, clock, message.messageId ?? undefined);
+      if (outcome.state === 'pending') this.rateLimitedUntil = Math.max(this.rateLimitedUntil, outcome.retryAt);
+      // Editing the same message is idempotent. A lost edit receipt can be retried after restart.
+      const result = signal.aborted && message.messageId && outcome.state === 'indeterminate' ?
+        { state: 'pending' as const, retryAt: now } : outcome;
+      this.inbox.progress.delivered(message, result, clock() + 2000);
+    } finally { this.editing = false; }
   }
 }
 

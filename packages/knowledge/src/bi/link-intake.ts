@@ -3,6 +3,17 @@ import { lookup } from 'node:dns/promises';
 import { request } from 'node:https';
 import { BlockList, isIP } from 'node:net';
 
+export type ApprovedLinkIssue = 'unapproved' | 'format' | 'limit' | 'upstream';
+export class ApprovedLinkError extends Error {
+  readonly issue: ApprovedLinkIssue;
+  readonly timedOut: boolean;
+  constructor(issue: ApprovedLinkIssue, message: string, timedOut = false) {
+    super(message);
+    this.issue = issue;
+    this.timedOut = timedOut;
+  }
+}
+
 const blocked = new BlockList();
 // IANA special-use IPv4 ranges. Each array contains the network octets.
 for (const [octets, bits] of [
@@ -21,7 +32,7 @@ export async function pinIpv4(hostname: string, allowLocal: boolean, signal: Abo
     .finally(() => signal.removeEventListener('abort', cancel));
   signal.throwIfAborted();
   if (!answers.length || (!allowLocal && answers.some(({ address }) => blocked.check(address)))) {
-    throw new Error('來源位址受阻');
+    throw new ApprovedLinkError('unapproved', '來源位址受阻');
   }
   return answers[0].address;
 }
@@ -34,14 +45,6 @@ type LinkTransport = { pin: typeof pinIpv4; request: typeof request };
 const transport = { pin: pinIpv4, request };
 export const htmlPageLimit = 2 * 1024 * 1024;
 
-export class ApprovedLinkError extends Error {
-  readonly issue: 'unapproved' | 'format' | 'limit' | 'upstream';
-  constructor(issue: ApprovedLinkError['issue'], message: string) {
-    super(message);
-    this.issue = issue;
-  }
-}
-
 // Use the host's pinned HTTPS transport for the adapted page media and bounded body read.
 export function readApprovedPage(value: string, approved: ReadonlySet<string>, stop: AbortSignal, io = transport, image = false) {
   const types = image ? ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] :
@@ -49,10 +52,12 @@ export function readApprovedPage(value: string, approved: ReadonlySet<string>, s
   return readApprovedSource(value, approved, stop, types, image ? 1024 * 1024 : 512_000, io);
 }
 
-export function approvedLink(value: string, approved: ReadonlySet<string>) {
-  const url = new URL(value);
+export function approvedLink(value: string, approved: ReadonlySet<string>, ownerSelected = false) {
+  let url: URL;
+  try { url = new URL(value); }
+  catch { throw new ApprovedLinkError('unapproved', '來源未核准'); }
   if (url.href.length > 2048 || url.protocol !== 'https:' || url.username || url.password || url.port || isIP(url.hostname) ||
-      !approved.has(url.origin)) throw new ApprovedLinkError('unapproved', '來源未核准');
+      (!ownerSelected && !approved.has(url.origin))) throw new ApprovedLinkError('unapproved', '來源未核准');
   url.hash = '';
   return url;
 }
@@ -60,41 +65,49 @@ export function approvedLink(value: string, approved: ReadonlySet<string>) {
 async function readApprovedSource(value: string, approved: ReadonlySet<string>, stop: AbortSignal,
   types: readonly string[], limit: number, io: LinkTransport) {
   const url = approvedLink(value, approved);
-  const signal = AbortSignal.any([stop, AbortSignal.timeout(8000)]);
-  // Pin the address used by TLS to the public IPv4 result we validated.
-  const address = await io.pin(url.hostname, false, signal);
-  return await new Promise<{ bytes: Buffer; url: string; type: string; charset: string; fetchedAt: string }>((resolve, reject) => {
-    const upstream = io.request(url, {
-      signal, family: 4,
-      lookup: (_host, _options, callback) => callback(null, address, 4),
-      headers: { Accept: types.join(', '), 'Accept-Encoding': 'identity' },
-    }, (response) => {
-      const media = response.headers['content-type'] ?? '';
-      const type = media.split(';')[0].trim().toLowerCase();
-      if (response.statusCode !== 200 || !types.includes(type) ||
-          (response.headers['content-encoding'] && response.headers['content-encoding'] !== 'identity')) {
-        response.destroy();
-        reject(new ApprovedLinkError(response.statusCode !== 200 ? 'upstream' : 'format', '來源無法讀取'));
-        return;
-      }
-      const bodyLimit = type === 'text/html' || type === 'application/xhtml+xml' ? htmlPageLimit : limit;
-      let size = 0;
-      const chunks: Buffer[] = [];
-      response.on('error', reject);
-      response.on('aborted', () => reject(new Error('來源無法讀取')));
-      response.on('data', (chunk: Buffer) => {
-        size += chunk.length;
-        if (size > bodyLimit) {
-          reject(new ApprovedLinkError('limit', '來源超過上限'));
+  const deadline = AbortSignal.timeout(8000);
+  const signal = AbortSignal.any([stop, deadline]);
+  try {
+    // Pin the address used by TLS to the public IPv4 result we validated.
+    const address = await io.pin(url.hostname, false, signal);
+    return await new Promise<{ bytes: Buffer; url: string; type: string; charset: string; fetchedAt: string }>((resolve, reject) => {
+      const upstream = io.request(url, {
+        signal, family: 4,
+        lookup: (_host, _options, callback) => callback(null, address, 4),
+        headers: { Accept: types.join(', '), 'Accept-Encoding': 'identity' },
+      }, (response) => {
+        const media = response.headers['content-type'] ?? '';
+        const type = media.split(';')[0].trim().toLowerCase();
+        if (response.statusCode !== 200 || !types.includes(type) ||
+            (response.headers['content-encoding'] && response.headers['content-encoding'] !== 'identity')) {
           response.destroy();
+          reject(new ApprovedLinkError(response.statusCode !== 200 ? 'upstream' : 'format', '來源無法讀取'));
           return;
         }
-        chunks.push(chunk);
+        const bodyLimit = type === 'text/html' || type === 'application/xhtml+xml' ? htmlPageLimit : limit;
+        let size = 0;
+        const chunks: Buffer[] = [];
+        response.on('error', reject);
+        response.on('aborted', () => reject(new ApprovedLinkError('upstream', '來源無法讀取')));
+        response.on('data', (chunk: Buffer) => {
+          size += chunk.length;
+          if (size > bodyLimit) {
+            reject(new ApprovedLinkError('limit', '來源超過上限'));
+            response.destroy();
+            return;
+          }
+          chunks.push(chunk);
+        });
+        response.on('end', () => resolve({ bytes: Buffer.concat(chunks), url: url.href, type,
+          charset: /;\s*charset="?([a-z\d_-]{1,40})/i.exec(media)?.[1] ?? '', fetchedAt: new Date().toISOString() }));
       });
-      response.on('end', () => resolve({ bytes: Buffer.concat(chunks), url: url.href, type,
-        charset: /;\s*charset="?([a-z\d_-]{1,40})/i.exec(media)?.[1] ?? '', fetchedAt: new Date().toISOString() }));
+      upstream.on('error', reject);
+      upstream.end();
     });
-    upstream.on('error', reject);
-    upstream.end();
-  });
+  } catch (error) {
+    stop.throwIfAborted();
+    if (deadline.aborted) throw new ApprovedLinkError('upstream', '讀取來源逾時', true);
+    if (error instanceof ApprovedLinkError) throw error;
+    throw new ApprovedLinkError('upstream', '來源無法讀取');
+  }
 }

@@ -789,3 +789,14 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 - 新會話統一用 `inspector` 內部模板。保留 `workbook` 供舊會話與 Phase 1 驗收使用，Web 執行環境的兩個模板共用指示。每回合沿用工作區、助理歸屬、上游 ID、模板、位置、provider 和 model 的核對。舊 API 的模板參數可被接受，Excel 要求仍須通過助理能力檢查。
 - Web、Telegram 與交辦回合共用 deny-by-default 權限建構器。已授權的模型使用 `oep_workbook_write`，沿用受控暫存、工作簿驗證、收據、SHA-256 與稽核。交辦可匯出已驗證的 XLSX，沿用原有交接分類與雜湊核對。Telegram 通道送出文字回覆。
 - 1.0.11 的 Web schema 23 先套用 `024_external_helper_limits.sql`，再套用 `025_workbook_capability.sql`。Excel 遷移依 Web 與 Telegram 歷史的 `workbook` 會話歸屬保留授權，包含已隱藏的會話。既有資料列及上游會話識別碼原樣保留，升級對帳會逐筆核對新增授權。重啟後保留使用者明確撤銷的設定。回退至 1.0.11 時還原升級前的資料快照。
+
+## 2026-11-27 Telegram BI owner-selected article intake
+
+- An exact URL from the verified owner’s private BI bot message authorizes that origin for that intake. Immediate, scheduled and resumed work match the saved text and original binding. Model-authored delegation and other inputs use the same approved HTTPS origins already shared by the workbench and BI builder. The existing list and database values are retained.
+- Links use the builder’s conversion path, which retains the source HTML and approved image assets. With a configured target, intake uses that target’s extraction settings. An untargeted link creates a local note with verbatim evidence and a pending review. The owner still approves publication.
+- Link failure reasons distinguish an unapproved or nonpublic address, an oversized response, an unsupported media type, an unreachable site and a timeout. The workbench and Telegram provide recovery instructions. The Telegram workbench URL opens the local endpoint without a pairing ticket.
+
+## 2026-11-27 Telegram typing and progress
+
+- The poller sends a typing action after private owner admission and refreshes it every four seconds while work is pending. A single localized progress message uses the same OpenCode event stream as the workbench and shows BI conversion stages or assistant tool status and elapsed time. Only fixed labels are sent. Confidential assistant sessions show generic activity.
+- Telegram schema 3 adds the progress message ID, latest projection and delivery state keyed by the original intake. A restart can edit a known message ID. An initial send with uncertain delivery follows the outbox’s no-duplicate rule. Edits coalesce, observe per-chat pacing and respect the provider’s retry delay. Normal replies keep their own durable outbox.

@@ -14,8 +14,8 @@ import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
 import { syntheticRepository } from '../fixtures/knowledge/repository.ts';
 
 function folder() {
-  mkdirSync('.phase0', { recursive: true });
-  return mkdtempSync(resolve('.phase0', 'ingest-'));
+  mkdirSync('.phase0/tmp', { recursive: true });
+  return mkdtempSync(resolve('.phase0/tmp', 'ingest-'));
 }
 
 function candidate(kind: Candidate['vault']['kind'], schema: string, text = 'Synthetic calibration uses amber.'): Candidate {

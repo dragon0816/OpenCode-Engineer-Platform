@@ -110,8 +110,11 @@ test('Telegram Main and BI route durable notices to the original bot and topic',
         for (const { update_id } of batch) stamp('update ' + update_id + ' polled');
         return batch as T;
       }
+      if (method === 'sendChatAction') return true as T;
+      if (method === 'editMessageText') return { message_id: (payload as { message_id: number }).message_id } as T;
       if (method === 'sendMessage') {
         const { text, message_thread_id: topic } = payload as { text: string; message_thread_id: number };
+        if (/^(Think|思考|收件) [✓✗…]/.test(text)) return { message_id: 1000 + deliveries.length } as T;
         deliveries.push({ text, bot: this.bot, topic });
         if (text.includes('Synthetic child result')) stamp('specialist reply delivered');
         deliveryEvents.emit('sent');

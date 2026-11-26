@@ -500,7 +500,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       const previous = packDomain;
       selectedCandidates.clear();
       verifyDashboardKey = '';
-      ++verifyRequest;
+      cancelVerifyRequest();
       dashboardPreview.replaceChildren();
       packDomain = domainScope.value = domain;
       drawScopeLines();
@@ -775,7 +775,14 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   verifyDashboard.append(element('h3', message('biBuilder.dashboard')), verifyDashboardSettings, dashboardStatus, dashboardPreview);
   let verifyQuestionKey = '';
   let verifyDashboardKey = '';
-  let verifyRequest = 0;
+  let verifyRequest;
+
+  function cancelVerifyRequest() {
+    if (!verifyRequest) return;
+    verifyRequest.abort();
+    verifyRequest = undefined;
+    verifyDashboardKey = '';
+  }
   areas[2].append(field(message('biBuilder.failedQuestions'), failedQuestions), ratingActions, ratingScore, ratingStatus, verifyQuestions, verifyDashboard);
   const reviewSettings = element('div');
   reviewSettings.className = 'bi-actions';
@@ -886,6 +893,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   function sourceNextStage() { return selectedTarget()?.cardCount ? 2 : 1; }
 
   function selectView(id, focus = false) {
+    if (id !== 'build') cancelVerifyRequest();
     activeView = id;
     for (const { id: name, body, tab } of views) {
       body.hidden = name !== id;
@@ -910,6 +918,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
 
   function selectStep(index, focus = false) {
     if (focus && activeView !== 'build') selectView('build');
+    if (index !== 3) cancelVerifyRequest();
     const previous = panels[activeStep];
     const moveFocus = focus || (index !== activeStep && previous.contains(document.activeElement));
     activeStep = index;
@@ -1920,16 +1929,20 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       run?.candidates.map(({ id, state, decisions }) => [id, state, decisions?.length ?? 0]),
       settings.dashboard, settings.analysisLayout, settings.analysisDefinitions]);
     if (verifyDashboardKey === dashboardKey) return;
+    cancelVerifyRequest();
     verifyDashboardKey = dashboardKey;
-    const read = ++verifyRequest;
+    const read = new AbortController();
+    verifyRequest = read;
     dashboardPreview.replaceChildren();
     setText(dashboardStatus, message('biBuilder.working'));
-    void api.call('bi.inspect', { schema: schema.value, domain: packDomain || undefined, dashboard: true, preview: true, run: run?.id }).then(result => {
-      if (signal.aborted || read !== verifyRequest) return;
+    void api.call('bi.inspect', { schema: schema.value, domain: packDomain || undefined, dashboard: true, preview: true, run: run?.id }, read.signal).then(result => {
+      if (signal.aborted || read.signal.aborted) return;
       inspection.drawDashboard(result, dashboardPreview);
       setText(dashboardStatus, result.summary ? '' : message('biBuilder.inspectionEmpty'));
     }).catch(error => {
-      if (!signal.aborted && read === verifyRequest) setText(dashboardStatus, errorText(error));
+      if (!signal.aborted && !read.signal.aborted) setText(dashboardStatus, errorText(error));
+    }).finally(() => {
+      if (verifyRequest === read) verifyRequest = undefined;
     });
   }
 

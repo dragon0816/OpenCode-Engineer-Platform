@@ -296,6 +296,11 @@ export class ChatService {
     return Boolean(confidential);
   }
 
+  channelProgressDetails(session: WebSession, channel: Destination) {
+    const { owner } = this.executionOwner(session, channel, false);
+    return !this.confidentialWebContext(session, owner.workspaceID, owner.agentID);
+  }
+
   async askKnowledge(input: AskRequest, signal: AbortSignal, session?: WebSession, channel?: Destination) {
     return this.runtime.knowledge?.scopedAsk(input, signal, () => {
       try {

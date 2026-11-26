@@ -15,11 +15,13 @@ const activity = new Map([
 
 const cardKinds = new Set(['working', 'responding', 'recovering', 'permission', 'finished', 'failed', 'interrupted']);
 type ActivityCard = { id: string; kind: string; createdAt: number };
+export type HarnessActivity = { kind: string; at: number; toolId?: string; tool?: string };
 
 const toolNames = new Set(['write', 'edit', 'read']);
 
 export class WebEvents {
   private readonly subscribers = new Map<ServerResponse, string>();
+  private readonly harness = new Map<string, (event: HarnessActivity) => void>();
   private readonly history = new Map<string, Map<string, ActivityCard>>();
   private readonly stop = new AbortController();
   private readonly work: Promise<void>;
@@ -54,6 +56,11 @@ export class WebEvents {
 
   cards(sessionID: string) { return [...(this.history.get(sessionID)?.values() ?? [])]; }
 
+  watchHarness(upstreamID: string, listener: (event: HarnessActivity) => void) {
+    this.harness.set(upstreamID, listener);
+    return () => { if (this.harness.get(upstreamID) === listener) this.harness.delete(upstreamID); };
+  }
+
   forget(sessionID: string) { this.history.delete(sessionID); }
 
   private record(sessionID: string, card: ActivityCard) {
@@ -86,7 +93,8 @@ export class WebEvents {
           throw new Error('Upstream event subscription failed');
         }
         for await (const frame of sse(response.body, connection)) {
-          const event = JSON.parse(frame) as { id?: string; created?: number; type: string; data?: { sessionID?: string; name?: string } };
+          const event = JSON.parse(frame) as { id?: string; created?: number; type: string;
+            data?: { sessionID?: string; name?: string; id?: string; assistantMessageID?: string } };
           if (event.type === 'server.connected') {
             clearTimeout(deadline);
             this.notify();
@@ -94,6 +102,16 @@ export class WebEvents {
           const kind = activity.get(event.type);
           const sessionID = event.data?.sessionID && publicSessionID(event.data.sessionID);
           const tool = event.data?.name;
+          const observer = event.data?.sessionID && this.harness.get(event.data.sessionID);
+          const progressKind = event.type === 'session.text.started' ? 'responding' :
+            kind === 'responding' ? undefined : kind;
+          if (observer && progressKind && typeof event.created === 'number' && Number.isFinite(event.created)) {
+            const { id, assistantMessageID } = event.data!;
+            try { observer({ kind: progressKind, at: event.created,
+              toolId: typeof id === 'string' && typeof assistantMessageID === 'string' ? JSON.stringify([assistantMessageID, id]) : undefined,
+              tool }); }
+            catch { /* Channel activity cannot interrupt the shared event stream. */ }
+          }
           if (sessionID && kind) {
             if (event.id && event.created && cardKinds.has(kind)) this.record(sessionID, {
               id: event.id, kind, createdAt: event.created,
