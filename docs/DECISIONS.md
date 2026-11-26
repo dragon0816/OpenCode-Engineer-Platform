@@ -717,3 +717,10 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 
 - 1.0.10 的安裝或啟動檢查載入 Python 套件時會寫入 `__pycache__`，下次升級因檔案未列入清單而中止。啟動、維護檢查及 Python 工作程序以 `-B` 停用位元碼寫入。Bundled 啟動器也設定 `PYTHONDONTWRITEBYTECODE=1`。
 - 升級及回退在 OEP 停止後，清除既有版本 `vendor/python/**/__pycache__/` 下未列入發行清單的直屬 `*.pyc` 檔及已空的快取目錄，並記錄於 `maintenance.log`。同版本修復在保留舊版本前執行相同清理。`-WhatIf` 預覽保留快取。來源、新版目錄及替換用的修復目錄依原規則檢查檔案清單及 SHA-256。
+
+## 2026-11-26 Excel 產出改為助理能力（擁有者方案 A）
+
+- 移除主助理的對話用途與輸入區的 Excel 開關。訊息以助理名稱顯示。每位助理可在「能力」設定「產出 Excel 檔」，主助理預設開啟，專職助理預設關閉。
+- 新會話統一用 `inspector` 內部模板。保留 `workbook` 供舊會話與 Phase 1 驗收使用，Web 執行環境的兩個模板共用指示。每回合沿用工作區、助理歸屬、上游 ID、模板、位置、provider 和 model 的核對。舊 API 的模板參數可被接受，Excel 要求仍須通過助理能力檢查。
+- Web、Telegram 與交辦回合共用 deny-by-default 權限建構器。已授權的模型使用 `oep_workbook_write`，沿用受控暫存、工作簿驗證、收據、SHA-256 與稽核。交辦可匯出已驗證的 XLSX，沿用原有交接分類與雜湊核對。Telegram 通道送出文字回覆。
+- Web migration `024_workbook_capability.sql` 依 Web 與 Telegram 歷史的 `workbook` 會話歸屬保留授權，包含已隱藏的會話。既有資料列及上游會話識別碼原樣保留，升級對帳會逐筆核對新增授權。重啟後保留使用者明確撤銷的設定。

@@ -11,9 +11,9 @@ import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { TelegramApi } from '../../apps/adapter/src/telegram/poller.ts';
 import type { Update } from '../../apps/adapter/src/telegram/inbox.ts';
 import type { Turn } from '../../apps/adapter/src/http/chat.ts';
-import { delegateTool, listSpecialistsTool, readFileTool, statusTool, writeFileTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { delegateTool, listSpecialistsTool, readFileTool, statusTool, writeFileTool, writeWorkbookTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { DelegationService } from '../../apps/adapter/src/runs/delegation.ts';
-import { AttachmentService } from '../../apps/adapter/src/runs/attachments.ts';
+import { AttachmentService, convertWorkbook } from '../../apps/adapter/src/runs/attachments.ts';
 import { DelegationHandoff } from '../../apps/adapter/src/runs/delegation-handoff.ts';
 import { parseDelegationBudgets } from '../../apps/adapter/src/runs/delegation-ledger.ts';
 import { Dispatcher } from '../../apps/adapter/src/runs/dispatcher.ts';
@@ -44,6 +44,7 @@ test('Telegram Main and BI route durable notices to the original bot and topic',
   const specialist = randomUUID();
   const quote = 'zircon calibration witness';
   const vault = 'synthetic-calibration';
+  const sheets = [{ name: 'Synthetic', rows: [['Measurement', 12]] }];
   let proposalCalls = 0;
   let askCalls = 0;
   const runtime = await startRuntime(launch, { url: 'http://example.invalid', key: randomUUID(), alias, aliases: [alias], isolatedJob: true,
@@ -55,6 +56,7 @@ test('Telegram Main and BI route durable notices to the original bot and topic',
       const reply = (content: string) => completion(request.model, [{ role: 'assistant', content }], 'stop');
       if (request.stream) {
         if (user.includes('Synthetic Main delegate')) {
+          assert.ok(request.tools?.some(({ function: tool }) => tool.name === writeWorkbookTool));
           modelReady.main.resolve(stamp('main model request'));
           if (request.messages.at(-1)?.role !== 'tool') return completion(request.model,
             toolCall(0, 'call_telegram_specialist', delegateTool, { specialistId: specialist, task: 'Synthetic Telegram child',
@@ -63,6 +65,9 @@ test('Telegram Main and BI route durable notices to the original bot and topic',
         }
         if (user.includes('Synthetic Telegram child')) {
           modelReady.child.resolve(stamp('specialist model request'));
+          assert.ok(request.tools?.some(({ function: tool }) => tool.name === writeWorkbookTool));
+          if (request.messages.at(-1)?.role !== 'tool') return completion(request.model,
+            toolCall(0, 'call_telegram_workbook', writeWorkbookTool, { content: JSON.stringify(sheets) }), 'tool_calls');
           return reply('Synthetic child result');
         }
         return reply('Synthetic separate chat reply');
@@ -137,7 +142,7 @@ test('Telegram Main and BI route durable notices to the original bot and topic',
     const central = new WebStore(join(root, 'web.sqlite'));
     let workspace: string;
     try {
-      central.createAgent(central.agentCreation(specialist, { name: 'Synthetic verifier', knowledgeReads: [vault] }, () => {}));
+      central.createAgent(central.agentCreation(specialist, { name: 'Synthetic verifier', knowledgeReads: [vault], workbookWrite: true }, () => {}));
       workspace = central.defaultWorkspace(specialist)!;
     } finally { central.close(); }
     adapter = await start();
@@ -178,6 +183,24 @@ test('Telegram Main and BI route durable notices to the original bot and topic',
     assert.notEqual(await waitForExit(modelReady.main.promise, 15_000), null, 'Main must reach the Gateway');
     assert.notEqual(await waitForExit(modelReady.child.promise, 14_000), null, 'Specialist must reach the Gateway');
     await waitSent(main, 7, 'Synthetic child result');
+    const ledger = new WebStore(join(root, 'web.sqlite'));
+    try {
+      using db = new DatabaseSync(join(root, 'web.sqlite'), { readOnly: true });
+      const delegation = db.prepare('SELECT id,child_run_id FROM delegations WHERE target_agent_id=?').get(specialist)!;
+      const files = ledger.delegations.files(String(delegation.id), 'outbound');
+      assert.equal(files.length, 1);
+      assert.equal(files[0].name, 'output.xlsx');
+      const run = ledger.get(String(delegation.child_run_id));
+      assert.equal(files[0].sha256, run.artifact?.sha256);
+      assert.equal(run.receipt?.runID, run.id);
+      const bytes = new DelegationHandoff(root).readExport(String(delegation.id), files[0]);
+      assert.equal(hash(bytes), files[0].sha256);
+      assert.match((await convertWorkbook(bytes)).toString(), /Measurement,12/);
+      const path = '/api/delegations/' + delegation.id + '/files/' + files[0].fileId;
+      const downloaded = await api.get(path);
+      assert.equal(downloaded.status, 200);
+      assert.equal(hash(Buffer.from(await downloaded.arrayBuffer())), files[0].sha256);
+    } finally { ledger.close(); }
     assert.equal(sent(main, 7, '已交辦給Synthetic verifier').length, 1);
     assert.equal(sent(main, 7, '已交辦').filter(({ text }) => text === '已交辦').length, 1);
     assert.ok(deliveries.findIndex(({ text }) => text === '已交辦') < deliveries.findIndex(({ text }) => text.includes('Synthetic child result')));
@@ -314,7 +337,7 @@ test('pinned OpenCode authorizes and admits specialist work through the SSE brok
     const service = chat = new ChatService(store, runtime, root, join(audit, 'web-turns.jsonl'), () => {}, store, dispatcher, delegations);
     await dispatcher.start();
     const main = await chat.create('inspector');
-    const specialist = await chat.create('inspector', 'default', undefined, undefined,
+    const specialist = await chat.create('workbook', 'default', undefined, undefined,
       { agentId: 'synthetic-a', workspaceID: 'synthetic-a' });
     const contents = Buffer.from('Synthetic selected file for a specialist');
     const upload = (session: typeof main, name: string) => service.attachments.upload(session.id, service.workspace(session),
@@ -413,7 +436,7 @@ test('pinned OpenCode authorizes and admits specialist work through the SSE brok
     assert.deepEqual(afterRestart.handoff.read(delegation.id, manifest[0]).data, contents);
 
     const denial = await run('Synthetic specialist forbidden', [request('specialist')], [], specialist, 'failed');
-    assert.ok(denial.schemas?.every(({ name }) => name !== delegateTool && name !== listSpecialistsTool));
+    assert.ok(denial.schemas?.every(({ name }) => name !== delegateTool && name !== listSpecialistsTool && name !== writeWorkbookTool));
     assert.deepEqual(denial.results, []);
     const forgery = await run('Synthetic extra parent field', [{ name: delegateTool, args: {
       ...request('forged').args, parentRunId: allowed.input.id,

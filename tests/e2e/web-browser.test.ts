@@ -31,7 +31,7 @@ import { mappingChecks } from './gui-mapping.ts';
 import { completion, toolCall } from './synthetic-completion.ts';
 import type { WireRequest } from './synthetic-completion.ts';
 import { waitForFixtureBroker, webAPI } from './web-api.ts';
-import { delegateTool, writeFileTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { delegateTool, writeFileTool, writeWorkbookTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { memoryHelper } from '../fixtures/external-helpers/memory-cli.ts';
 import { subscriptionHelper } from '../fixtures/external-helpers/subscription.ts';
 
@@ -65,7 +65,7 @@ const cases = [
   { name: 'marker.pdf', agent: 'inspector', expected: 'PRINT-2746',
     prompt: 'Read the exact identifier printed in the attached synthetic PDF. Reply with only the identifier.' },
   { name: 'table.xlsx', agent: 'workbook', expected: 'SYN-48B',
-    prompt: 'Copy the two tables in the attached synthetic workbook with their exact sheet names, cell values and types. The first row of each sheet is a table header. In the final reply identify the first Item from the first table.' },
+    prompt: 'Create an Excel file by copying the two tables in the attached synthetic workbook with their exact sheet names, cell values and types. The first row of each sheet is a table header. In the final reply identify the first Item from the first table.' },
 ] as const;
 const sheets = [
   { name: '量測', rows: [['Item', 'Limit', 'Enabled'], ['SYN-48B', 12.5, true], ['SYN-61A', 0, false]] },
@@ -128,7 +128,7 @@ const synthetic: typeof fetch = async (target, init) => {
   if (String(target) === `${syntheticURL}/models` && init?.method === 'GET') {
     return Response.json({ object: 'list', data: aliases.map((id) => ({ object: 'model', id })) });
   }
-  const { model, messages } = JSON.parse(String(init?.body)) as WireRequest;
+  const { model, messages, tools } = JSON.parse(String(init?.body)) as WireRequest;
   const user = JSON.stringify(messages.findLast((message) => message.role === 'user')?.content);
   assert.ok(!user.includes('Synthetic direct external chat'), 'Direct external turns bypass the Gateway');
   if (user.includes('Reply with exactly OEP-READY.')) {
@@ -198,7 +198,11 @@ const synthetic: typeof fetch = async (target, init) => {
     assert.equal(model, gatewayAliases[1]);
     return completion(model, toolCall(0, 'call_limit', 'write', { path: 'synthetic.txt', content: 'sample' }), 'tool_calls');
   }
-  if (user.includes('SYNTHETIC_SLOW_TURN')) {
+  if (user.includes('SYNTHETIC_SLOW_WORKBOOK') && messages.at(-1)?.role !== 'tool') {
+    assert.ok(tools?.some(tool => tool.function?.name === writeWorkbookTool));
+    return completion(model, toolCall(0, 'call_cancelled_workbook', writeWorkbookTool, { content: JSON.stringify(sheets) }), 'tool_calls');
+  }
+  if (user.includes('SYNTHETIC_SLOW_TURN') || user.includes('SYNTHETIC_SLOW_WORKBOOK')) {
     slowStarted = true;
     const signal = init?.signal;
     assert.ok(signal);
@@ -209,11 +213,11 @@ const synthetic: typeof fetch = async (target, init) => {
   assert.ok(item);
   if (item.agent === 'workbook') {
     assert.match(user, /Row 2,SYN-48B,12.5,TRUE/);
-    assert.match(user, /oep_file_write.*workbook\.json/);
+    assert.ok(tools?.some(tool => tool.function?.name === writeWorkbookTool));
     if (!messages.slice(messages.findLastIndex((message) => message.role === 'user') + 1).some((message) => message.role === 'tool')) {
       const output = structuredClone(sheets);
       if (user.includes('SYNTHETIC_REVISION')) output[0].rows[1][1] = 13.5;
-      return completion(model, toolCall(0, 'call_browser_xlsx', 'oep_file_write', { name: 'workbook.json', content: JSON.stringify(output) }), 'tool_calls');
+      return completion(model, toolCall(0, 'call_browser_xlsx', writeWorkbookTool, { content: JSON.stringify(output) }), 'tool_calls');
     }
   } else assert.ok(user.includes(readFileSync(asset(item.name)).toString('base64')));
   return completion(model, [{ role: 'assistant', content: item.agent === 'workbook'
@@ -418,13 +422,13 @@ try {
         await tab();
         await page.ready("document.activeElement.id === 'open-chat'");
         const reached = new Set<string>();
-        for (let index = 0; index < 32 && !reached.has('agent'); index++) {
+        for (let index = 0; index < 32 && !reached.has('new-agent'); index++) {
           await tab();
           const focus = await page.evaluate<string>("document.activeElement.id || document.activeElement.parentElement.id");
           reached.add(focus);
           if (focus === 'rail-sessions' || focus === 'rail-assistants') await enter();
         }
-        for (const id of ['open-jobs', 'open-settings', 'open-capabilities', 'session-search', 'new-session', 'agent']) assert.ok(reached.has(id), id);
+        for (const id of ['open-jobs', 'open-settings', 'open-capabilities', 'session-search', 'new-session', 'new-agent']) assert.ok(reached.has(id), id);
         if (await page.evaluate("!document.querySelector('#open-review').hidden")) {
           assert.ok(reached.has('rail-plugins') && reached.has('open-review'));
           assert.equal(await page.evaluate("document.querySelector('#open-knowledge') === null"), true);
@@ -612,8 +616,8 @@ try {
         let stage = 'create session';
         try {
           const previous = await page.evaluate<string>("document.querySelector('[aria-current=true]')?.dataset.session");
-          await page.evaluate(`document.querySelector('#agent').value = ${JSON.stringify(item.agent)};
-            document.querySelector('#new-session').click()`);
+          assert.equal(await page.evaluate("document.querySelector('#agent, #workbook') === null"), true);
+          await page.evaluate("document.querySelector('#new-session').click()");
           await page.ready(`document.querySelector('[aria-current=true]')?.dataset.session !== ${JSON.stringify(previous)} &&
             !document.querySelector('#pick').disabled`);
           sessionID = await page.evaluate<string>("document.querySelector('[aria-current=true]')?.dataset.session");
@@ -638,7 +642,6 @@ try {
           if (item.agent === 'workbook') assert.match(await page.evaluate<string>("document.querySelector('#attachments').textContent"), /CSV/);
           stage = 'submit and complete turn';
           await page.evaluate(`document.querySelector('#prompt').value = ${JSON.stringify(item.prompt)};
-            document.querySelector('#workbook').checked = ${item.agent === 'workbook'};
             document.querySelector('#send').click()`);
           await page.ready("['已完成','這次處理未完成'].includes(document.querySelector('#progress').textContent)", 130_000);
           const progress = await page.evaluate<string>("document.querySelector('#progress').textContent");
@@ -647,6 +650,7 @@ try {
           matched = await page.evaluate<boolean>(`[...document.querySelectorAll('.message.assistant')].some(
             (item) => item.textContent.includes(${JSON.stringify(item.expected)}))`);
           assert.ok(matched, 'Expected fixture value missing from the browser reply');
+          assert.equal(await page.evaluate("document.querySelector('.message.assistant > strong').textContent === document.querySelector('#top-agent').textContent"), true);
           if (item.agent === 'workbook') {
             stage = 'verify and download workbook';
             toolEvents = await page.evaluate<boolean>("document.querySelector('#activity').textContent.includes('工具完成')");
@@ -1019,7 +1023,7 @@ try {
         await page.ready("!document.querySelector('#recheck-model').disabled && !document.querySelector('#save-limits').disabled");
         assert.deepEqual([...pinged].sort(), [...aliases].sort());
         await page.ready(`document.querySelector('#runtime-details').textContent.includes('v2.3.2') &&
-          document.querySelector('#runtime-agent').textContent.includes('Excel 工作表')`);
+          document.querySelector('#runtime-agent').textContent.includes(document.querySelector('#top-agent').textContent)`);
         const avatarBytes = readFileSync(asset('marker.png'));
         const oversized = Buffer.from(avatarBytes);
         oversized.writeUInt32BE(1025, 16);
@@ -1129,6 +1133,18 @@ try {
         await page.ready("!document.querySelector('#settings-appearance').hidden");
         await openMainAgent();
         assert.equal(await page.evaluate("document.querySelector('#assistant-name').value"), '合成助理');
+        await click('#agent-tab-ability');
+        const workbookToggle = '#assistant-workbook-write';
+        await page.ready(`document.querySelector('${workbookToggle}')?.checked`);
+        assert.match(await page.evaluate<string>(`document.querySelector('${workbookToggle}').closest('label').textContent`), /產出 Excel 檔/);
+        for (const enabled of [false, true]) {
+          await click(workbookToggle);
+          await click('#save-assistant');
+          await page.ready(`document.querySelector('#settings-status').textContent === '已儲存' &&
+            document.querySelector('${workbookToggle}').checked === ${enabled}`);
+          const settings = await page.evaluate<{ agent: { workbookWrite: boolean } }>("fetch('/api/agents/main').then(response => response.json())");
+          assert.equal(settings.agent.workbookWrite, enabled);
+        }
         await page.evaluate("document.querySelector('#open-settings').click()");
 
         assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('#settings-nav button')]
@@ -1310,8 +1326,7 @@ try {
         };
         await captureLayouts(false);
         await page.evaluate(`(() => {
-          document.querySelector('#prompt').value = 'SYNTHETIC_SLOW_TURN';
-          document.querySelector('#workbook').checked = true;
+          document.querySelector('#prompt').value = 'SYNTHETIC_SLOW_WORKBOOK';
           document.querySelector('#composer').requestSubmit();
         })()`);
         await until(async () => slowStarted || undefined, 8_000);
@@ -1326,6 +1341,7 @@ try {
           assert.ok(row);
           const run = JSON.parse(String(row.record));
           assert.equal(run.mode, 'web-workbook');
+          assert.ok(existsSync(join(run.workspace, 'generated', run.id, 'workbook.json')));
           assert.equal(run.artifact, undefined);
           assert.equal((await runtime.client.session.get({ sessionID: run.sessionID }, call())).outcome, 'interrupted');
           const response = await page.evaluate(`(async () => {
@@ -1542,7 +1558,6 @@ try {
           }
           if (!checkbox.checked) checkbox.click();
           document.querySelector('#prompt').value = ${JSON.stringify(cases[2].prompt + ' SYNTHETIC_REVISION')};
-          document.querySelector('#workbook').checked = true;
           document.querySelector('#composer').requestSubmit();
         })()`);
         await page.ready("document.querySelectorAll('#artifacts a').length === 2", 130_000);
@@ -1621,7 +1636,6 @@ try {
           var reference = [...document.querySelectorAll('.message.assistant')].find(message => message.textContent.includes('合成量測摘要'));
           [...reference.querySelectorAll('.message-actions button')].find(button => button.textContent === '回覆這則訊息').click();
           document.querySelector('#prompt').value = 'SYNTHETIC_REPLY_CONTEXT';
-          document.querySelector('#workbook').checked = false;
           document.querySelector('#composer').requestSubmit();
         `);
         await page.ready("document.querySelector('#messages').textContent.includes('已核對合成引用') && document.querySelector('.message-quote')?.textContent.includes('合成量測摘要')", 30_000);

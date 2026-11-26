@@ -7,6 +7,7 @@ import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { dataDirectory } from './test-data.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { completion, toolCall } from './synthetic-completion.ts';
+import { writeWorkbookTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import type { WireRequest } from './synthetic-completion.ts';
 
 const real = process.argv.includes('--real');
@@ -24,7 +25,7 @@ const cases = [
   { name: 'marker.pdf', mime: 'application/pdf', agent: 'inspector', expected: 'PRINT-2746',
     prompt: 'Read the exact identifier printed in the attached synthetic PDF. Reply with only that identifier.' },
   { name: 'table.xlsx', mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', agent: 'workbook',
-    expected: 'SYN-48B', prompt: 'Copy the two tables in the attached synthetic workbook, preserving sheet names, cell values and types. In your final reply identify the first Item in the first table.' },
+    expected: 'SYN-48B', prompt: 'Create an Excel file by copying the two tables in the attached synthetic workbook, preserving sheet names, cell values and types. In your final reply identify the first Item in the first table.' },
 ] as const;
 const sheetData = [
   { name: '量測', rows: [['Item', 'Limit', 'Enabled'], ['SYN-48B', 12.5, true], ['SYN-61A', 0, false]] },
@@ -32,8 +33,13 @@ const sheetData = [
 ];
 
 const synthetic: typeof fetch = async (_target, init) => {
-  const { model, messages } = JSON.parse(String(init?.body)) as WireRequest;
+  const { model, messages, tools } = JSON.parse(String(init?.body)) as WireRequest;
   const input = JSON.stringify(messages.find((message) => message.role === 'user')?.content);
+  const latest = String(messages.findLast((message) => message.role === 'user')?.content);
+  if (latest.includes('SYNTHETIC_WORKBOOK_DISABLED')) {
+    assert.ok(tools?.every(tool => tool.function?.name !== writeWorkbookTool));
+    return completion(model, [{ role: 'assistant', content: 'Workbook tool unavailable' }], 'stop');
+  }
   if (input.includes('screenshot')) {
     assert.ok(input.includes(fixture('marker.png').toString('base64')));
     return completion(model, [{ role: 'assistant', content: 'ORBIT-7349' }], 'stop');
@@ -43,16 +49,16 @@ const synthetic: typeof fetch = async (_target, init) => {
     return completion(model, [{ role: 'assistant', content: 'PRINT-2746' }], 'stop');
   }
   assert.ok(input.includes('SYN-48B') && input.includes('合成資料') && input.includes('Row 2'));
-  assert.match(input, /oep_file_write.*workbook\.json/);
+  assert.ok(tools?.some(tool => tool.function?.name === writeWorkbookTool));
   if (!messages.some((message) => message.role === 'tool')) {
-    return completion(model, toolCall(0, 'call_oep_xlsx', 'oep_file_write', { name: 'workbook.json', content: JSON.stringify(sheetData) }), 'tool_calls');
+    return completion(model, toolCall(0, 'call_oep_xlsx', writeWorkbookTool, { content: JSON.stringify(sheetData) }), 'tool_calls');
   }
   return completion(model, [{ role: 'assistant', content: 'SYN-48B' }], 'stop');
 };
 
 console.log(JSON.stringify({ mode: real ? 'real' : 'synthetic', base, audit }));
 const runtime = await startRuntime(audit, real ? undefined : {
-  url: 'http://example.invalid/v1', key: randomUUID(), alias: 'synthetic-web', fetch: synthetic,
+  url: 'http://example.invalid/v1', key: randomUUID(), alias: 'synthetic-web', fetch: synthetic, isolatedJob: true,
 }, profile);
 try {
   const adapter = await startAdapter(root, runtime, () => undefined);
@@ -79,7 +85,7 @@ try {
       let matched = false;
       let failure: string | undefined;
       try {
-        const created = await api('/api/sessions', { agent: item.agent });
+        const created = await api('/api/sessions', {});
         assert.equal(created.status, 201);
         sessionID = (await created.json()).id;
         const route = `/api/sessions/${sessionID}`;
@@ -89,7 +95,7 @@ try {
         const attachment = await uploaded.json();
         assert.equal(attachment.sha256, sha256(fixture(item.name)));
         assert.equal(attachment.converted, item.agent === 'workbook');
-        const sent = await api(`${route}/turns`, { id, text: item.prompt, attachments: [attachment.id], workbook: item.agent === 'workbook' });
+        const sent = await api(`${route}/turns`, { id, text: item.prompt, attachments: [attachment.id] });
         assert.equal(sent.status, 202);
         for (let attempt = 0; attempt < 125; attempt++) {
           const state = await (await api(`${route}/state`)).json();
@@ -119,6 +125,25 @@ try {
                 assert.equal((await api(`/api/sessions/${foreignID}/artifacts/${id}`)).status, 404);
                 writeFileSync(join(root, 'artifacts', id, 'output.xlsx'), 'synthetic tampering');
                 assert.equal((await api(`${route}/artifacts/${id}`)).status, 409);
+                const { agent } = await (await api('/api/agents/main')).json();
+                assert.equal((await api('/api/agents/main', { action: 'edit', revision: agent.revision, workbookWrite: false })).status, 200);
+                const next = randomUUID();
+                const request = { id: next, text: 'SYNTHETIC_WORKBOOK_DISABLED', attachments: [] };
+                assert.equal((await api(`${route}/turns`, { ...request, workbook: true })).status, 403);
+                assert.equal((await api(`${route}/turns`, request)).status, 202);
+                for (let attempt = 0; attempt < 125; attempt++) {
+                  const nextState = await (await api(`${route}/state`)).json();
+                  const followup = nextState.runs.at(-1);
+                  if (followup?.state === 'failed') throw new Error(followup.error);
+                  if (followup?.state === 'verified') {
+                    assert.equal(followup.id, next);
+                    assert.equal(followup.artifact, undefined);
+                    assert.ok(nextState.messages.some((message: { text: string }) => message.text === 'Workbook tool unavailable'));
+                    break;
+                  }
+                  assert.ok(attempt < 124, 'The follow-up without workbook access must finish');
+                  await delay(1_000);
+                }
               }
             }
             assert.ok(matched, 'Expected fixture value missing from the assistant reply');

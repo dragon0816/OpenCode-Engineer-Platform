@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { OpenCodeClient, SessionCreateInput } from '@opencode/client';
-import { createSession } from '../../apps/adapter/src/opencode/sessions.ts';
-import { allowedModelTool, delegateTool, knowledgeTool, listSpecialistsTool, readFileTool, sessionPermissions, statusTool, writeFileTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { createSession, validateSessionProfile } from '../../apps/adapter/src/opencode/sessions.ts';
+import { allowedModelTool, delegateTool, knowledgeTool, listSpecialistsTool, readFileTool, retainsPermissions, sessionPermissions, statusTool, writeFileTool, writeWorkbookTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { customMcpName } from '../../apps/adapter/src/runs/custom-mcp.ts';
 
 test('Session setup binds a fixed location, agent, relay alias and least permissions', async () => {
@@ -28,6 +28,36 @@ test('Session setup binds a fixed location, agent, relay alias and least permiss
     { action: 'read', resource: 'marker.txt', effect: 'allow' },
   ]);
   assert.ok(seen.every((entry) => entry.model?.providerID === 'oep-relay' && entry.model.id === 'contract-model'));
+});
+
+test('workbook grants add only the controlled tool and can be revoked on every supported turn origin', () => {
+  for (const origin of ['web', 'channel', 'delegation', 'schedule'] as const) {
+    for (const agentID of ['main', 'specialist']) {
+      const policy = { origin, agentID, files: true, status: true, knowledge: true };
+      const denied = sessionPermissions({ ...policy, workbook: false });
+      const granted = sessionPermissions({ ...policy, workbook: true });
+      const allowed = origin === 'web' || origin === 'channel' || (origin === 'delegation' && agentID !== 'main');
+      assert.equal(allowedModelTool(denied, writeWorkbookTool), false);
+      assert.equal(allowedModelTool(granted, writeWorkbookTool), allowed);
+      assert.equal(retainsPermissions(granted, denied), !allowed);
+      assert.deepEqual(granted.filter(({ action }) => action !== writeWorkbookTool), denied);
+      for (const name of ['bash', 'webfetch', 'task', 'read', 'write', 'edit', 'external_directory']) {
+        assert.equal(allowedModelTool(granted, name), false);
+      }
+    }
+  }
+});
+
+test('session reuse validates each stored profile field for both historical templates', () => {
+  for (const agent of ['inspector', 'workbook'] as const) {
+    const profile = { agent, location: { directory: 'workspace' }, model: { id: 'model', providerID: 'oep-relay' } };
+    for (const invalid of [{ agent: 'wrong' }, { location: { directory: 'wrong' } },
+      { model: { ...profile.model, id: 'wrong' } }, { model: { ...profile.model, providerID: 'wrong' } }]) {
+      assert.throws(() => validateSessionProfile({ ...profile, ...invalid } as Parameters<typeof validateSessionProfile>[0],
+        'workspace', agent, 'model'), /Session profile mismatch/);
+    }
+    assert.doesNotThrow(() => validateSessionProfile(profile as Parameters<typeof validateSessionProfile>[0], 'workspace', agent, 'model'));
+  }
 });
 
 test('delegation grants are available only to explicitly enabled main Web or channel turns', () => {

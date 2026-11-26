@@ -8,6 +8,7 @@
 
 - 每次合併到 main 前，技術負責人在 OEP 與所有 OpenCode 程序關閉的狀態下，依 `HANDOFF.md`「驗證流程」跑完整清單，包含 web、install、upgrade、backup、excel 與 bundled 安裝測試。各段落內「審核者補跑 web／excel／install／upgrade／backup」的子句一律以此為準。最近一次全部通過：main `0c6b561`（2026-11-24）。
 - [ ] 1.0.11 發行前重跑安裝、升級及 bundled 關卡，驗證 1.0.10 Python 快取的清理與回退，以及安裝、啟動、XLSX／PDF 工作程序執行後的發行清單。 [決策紀錄](DECISIONS.md#2026-11-26-bundled-python-安裝完整性)
+- [x] 依擁有者方案 A 改以助理能力控制 Excel 產出，移除對話用途選單，並以 Web migration `024_workbook_capability.sql` 保留舊會話授權。合併時由技術負責人確認遷移編號並執行 live Excel 關卡。 [決策紀錄](DECISIONS.md#2026-11-26-excel-產出改為助理能力擁有者方案-a)
 
 ### 核心功能計畫（共識）
 

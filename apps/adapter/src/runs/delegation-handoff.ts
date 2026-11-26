@@ -5,6 +5,7 @@ import type { Classification, FileManifest } from './delegation-ledger.ts';
 import { checkDirectory, openWorkspaceFile, scopedPath, type OpenFile } from './workspace.ts';
 import { createWorkspaceOutput, writeWorkspaceFile } from './workspace-write.ts';
 import { validOutputName } from './controlled-files.ts';
+import { workbookMime, workbookName } from './web-workbook.ts';
 import type { Attachment } from './web-store.ts';
 
 type HandoffInput = { record: Attachment; data: Buffer; projection?: Buffer; classification: Classification };
@@ -49,14 +50,15 @@ export class DelegationHandoff {
     return { data, projection };
   }
 
-  export(id: string, files: (OpenFile & { name: string })[], classification: Classification) {
+  export(id: string, files: (OpenFile & { name: string; mime?: string })[], classification: Classification) {
     if (!files.length) return [];
     if (files.length > 4 || files.reduce((total, { data }) => total + data.length, 0) > 40 * MiB) throw new Error('Export limit');
     const base = scopedPath(this.root, id);
     mkdirSync(base, { recursive: true });
     const output = createWorkspaceOutput(base, 'exports');
-    return files.map(({ name, identity: source, data }) => {
-      const mime = /\.pdf$/i.test(name) && data.subarray(0, 5).toString() === '%PDF-' ? 'application/pdf' : 'text/plain';
+    return files.map(({ name, identity: source, data, mime: verifiedMime }) => {
+      const mime = verifiedMime === workbookMime && name === workbookName ? workbookMime :
+        /\.pdf$/i.test(name) && data.subarray(0, 5).toString() === '%PDF-' ? 'application/pdf' : 'text/plain';
       validateAttachment(data, mime);
       const fileId = randomUUID();
       const identity = writeWorkspaceFile(output, fileId + '.source', data, maxUpload, 'copy');
@@ -69,7 +71,8 @@ export class DelegationHandoff {
 
   readExport(id: string, file: FileManifest) {
     if (!uuid.test(id) || !uuid.test(file.fileId) || !validOutputName(file.name) ||
-        (file.mime !== 'text/plain' && !(file.mime === 'application/pdf' && /\.pdf$/i.test(file.name)))) {
+        (file.mime !== 'text/plain' && !(file.mime === 'application/pdf' && /\.pdf$/i.test(file.name)) &&
+          !(file.mime === workbookMime && file.name === workbookName))) {
       throw new Error('Invalid export manifest');
     }
     const { data, identity } = openWorkspaceFile(scopedPath(this.root, `${id}/exports`), `${file.fileId}.source`, maxUpload, file.identity);

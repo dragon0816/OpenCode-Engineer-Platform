@@ -113,6 +113,7 @@ test('v20 assistant settings migration preserves legacy ownership and rolls back
   new WebStore(file).close();
   const fixture = new DatabaseSync(file);
   fixture.exec(`
+    DROP TABLE agent_workbook_settings;
     DROP TABLE web_confidential_sessions;
     DROP TABLE web_tool_audit;
     DROP TABLE gateway_search_settings;

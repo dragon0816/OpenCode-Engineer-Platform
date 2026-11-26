@@ -74,6 +74,7 @@ test('paired agent management validates revisions and grants and keeps session o
     await expect(await read(main, { ...headers, origin: 'https://example.invalid' }), 403, 'unexpected-origin');
     const list = await (await read('/api/agents')).json();
     assert.deepEqual(list.agents.map(({ id }: { id: string }) => id), ['main', 'bi']);
+    assert.deepEqual(list.agents.map(({ workbookWrite }: { workbookWrite: boolean }) => workbookWrite), [true, false]);
     assert.equal(list.tools.find(({ id }: { id: string }) => id === paused).paused, true);
     for (const agent of list.agents) await expect(await write('/api/agents/' + agent.id, { action: 'archive', revision: agent.revision }),
       409, 'agent-builtin');
@@ -140,9 +141,12 @@ test('paired agent management validates revisions and grants and keeps session o
     assert.deepEqual(agent.mcpGrants, [remote]);
     assert.equal(agent.channels[0].botName, '@SampleDataBot');
     assert.equal(agent.replyLocale, 'en');
+    assert.equal(agent.workbookWrite, false);
     const specialistEdit = { action: 'edit', revision: agent.revision, introduction: 'Updated specialist',
-      messageTrigger: false, delegationEnabled: false, skills, workflows: [workflow] };
+      messageTrigger: false, delegationEnabled: false, skills, workflows: [workflow], workbookWrite: true };
+    await expect(await write('/api/agents/' + agent.id, { ...specialistEdit, workbookWrite: 'true' }), 400, 'agent-settings-invalid');
     assert.equal((await write('/api/agents/' + agent.id, specialistEdit)).status, 200);
+    assert.equal((await (await read('/api/agents/' + agent.id)).json()).agent.workbookWrite, true);
     await expect(await write('/api/agents/' + agent.id, specialistEdit), 409, 'agent-revision-conflict');
     assert.equal(store.delegations.specialists().some(({ id }) => id === agent.id), false);
     agent.revision++;

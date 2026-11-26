@@ -4,6 +4,7 @@ export const brokerMcpName = 'oep';
 export const statusTool = 'oep_status';
 export const readFileTool = 'oep_file_read';
 export const writeFileTool = 'oep_file_write';
+export const writeWorkbookTool = 'oep_workbook_write';
 export const knowledgeTool = 'oep_knowledge_ask';
 export const biQueryTool = 'oep_bi_query';
 export const workflowTool = 'oep_workflow_run';
@@ -13,7 +14,7 @@ export const webReadTool = 'oep_web_read';
 export const webSearchTool = 'oep_web_search';
 
 type PermissionScope = { origin: SessionOrigin; agentID: string; status?: boolean;
-  files?: boolean; knowledge?: boolean; biQuery?: boolean; workflow?: boolean; delegation?: boolean;
+  files?: boolean; workbook?: boolean; knowledge?: boolean; biQuery?: boolean; workflow?: boolean; delegation?: boolean;
   webRead?: boolean; webSearch?: boolean; custom?: readonly string[]; skills?: readonly string[] };
 
 // The separate Phase 1 acceptance runner still exercises the pinned native Workbook template.
@@ -35,6 +36,7 @@ export function sessionPermissions(scope?: PermissionScope): Permission[] {
     allow(readFileTool);
     allow(writeFileTool);
   }
+  if (scope.workbook) allow(writeWorkbookTool);
   if (scope.knowledge) allow(knowledgeTool);
   for (const name of scope.skills ?? []) allow('skill', name);
   if (scope.biQuery) allow(biQueryTool);

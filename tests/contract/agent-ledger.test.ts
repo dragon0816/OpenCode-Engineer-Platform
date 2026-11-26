@@ -60,6 +60,47 @@ const table = (db: DatabaseSync, name: string) =>
   db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name);
 const values = (db: DatabaseSync, sql: string) => db.prepare(sql).all().map((row) => Object.values(row));
 
+test('v24 migrates workbook history from both stores and keeps explicit revocation across reopen', (t) => {
+  const root = directory(t);
+  const file = join(root, 'web.sqlite');
+  const channelFile = join(root, 'telegram-chat.sqlite');
+  const old = new WebStore(file);
+  const channel = new WebStore(channelFile);
+  try {
+    for (const id of ['web-writer', 'channel-writer', 'inspector-only']) {
+      old.createAgent(old.agentCreation(id, { name: id }, () => {}));
+    }
+    old.createSession({ id: 'web-old', upstreamID: 'web-upstream', agent: 'workbook', alias: 'synthetic', createdAt: 1 },
+      undefined, { agentId: 'web-writer', workspaceID: 'web-writer', origin: 'delegation' });
+    old.hideSession('web-old');
+    old.createSession({ id: 'inspector-old', upstreamID: 'inspector-upstream', agent: 'inspector', alias: 'synthetic', createdAt: 2 },
+      undefined, { agentId: 'inspector-only', workspaceID: 'inspector-only' });
+    channel.createSession({ id: 'channel-old', upstreamID: 'channel-upstream', agent: 'workbook', alias: 'synthetic', createdAt: 3 },
+      { agentId: 'channel-writer', workspaceID: 'channel-writer', accountId: 'synthetic-chat', conversationKey: 'topic:1', bindingRevision: 1 });
+  } finally { channel.close(); old.close(); }
+  using fixture = new DatabaseSync(file);
+  fixture.exec('DROP TABLE agent_workbook_settings; PRAGMA user_version=23');
+
+  const migrated = new WebStore(file);
+  try {
+    assert.equal(version(fixture), webLedgerVersion);
+    assert.deepEqual(values(fixture, 'SELECT * FROM agent_workbook_settings ORDER BY agent_id'),
+      [['channel-writer', 1], ['web-writer', 1]]);
+    const oldSessions = migrated.sessions(true);
+    assert.deepEqual(oldSessions.map(({ upstreamID, agent, alias }) => [upstreamID, agent, alias]),
+      [['web-upstream', 'workbook', 'synthetic'], ['inspector-upstream', 'inspector', 'synthetic']]);
+    assert.equal(migrated.workbookEnabled('main'), true);
+    assert.equal(migrated.workbookEnabled('inspector-only'), false);
+    migrated.updateAgent('web-writer', 1, { workbookWrite: false }, 'available');
+  } finally { migrated.close(); }
+
+  const reopened = new WebStore(file);
+  try {
+    assert.equal(reopened.workbookEnabled('web-writer'), false);
+    assert.equal(reopened.workbookEnabled('channel-writer'), true);
+  } finally { reopened.close(); }
+});
+
 function migrate(root: string, failure?: RegExp) {
   const run = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', 'scripts/windows/migrate-data.ts', root],
     { encoding: 'utf8', timeout: 15_000 });
