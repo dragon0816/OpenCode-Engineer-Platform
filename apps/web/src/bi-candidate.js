@@ -2,7 +2,7 @@ import { errorText } from './api.js';
 import { biDocumentIssues } from './bi-documents.js';
 import { joinText, message, resolveText, setText } from './i18n.js';
 import { cardEditor } from './bi-markdown-editor.js';
-import { highlightQuote, sourceLocation } from './bi-source-passage.js';
+import { highlightQuote, sourceLocation, sourceViews } from './bi-source-passage.js';
 
 function element(tag, content) {
   const node = document.createElement(tag);
@@ -46,8 +46,9 @@ export function openCandidateReference(api, openPanel, run, citation, opener) {
     excerpt.className = 'bi-candidate-passage';
     excerpt.tabIndex = 0;
     const mark = highlightQuote(excerpt, passage.text, quote, start);
-    tab.body.replaceChildren(element('p', passage.source), excerpt);
-    if (mark) excerpt.scrollTop = Math.max(0, mark.offsetTop - excerpt.offsetTop - 32);
+    tab.body.replaceChildren(element('p', passage.source));
+    sourceViews(api, tab, run, run.source.title || passage.source, excerpt, { quote, locator: passage.locator });
+    if (mark && !excerpt.hidden) excerpt.scrollTop = Math.max(0, mark.offsetTop - excerpt.offsetTop - 32);
   }).catch(error => {
     if (!tab.signal.aborted) setText(status, errorText(error));
   });

@@ -1,7 +1,7 @@
 import { errorText, request } from './api.js';
 import { biDocumentIssues } from './bi-documents.js';
 import { domainName } from './bi-inspection.js';
-import { sourceLocation } from './bi-source-passage.js';
+import { sourceLocation, sourceViews } from './bi-source-passage.js';
 import { formatDate, joinText, message, resolveText, setAttribute, setText } from './i18n.js';
 import { appendMarkdown } from './markdown.js';
 
@@ -101,8 +101,9 @@ export function appendConversionMarkdown(target, markdown, api, id, signal) {
   });
 }
 
-export async function conversionEditor(api, panel, title, id, updated, active) {
+export async function conversionEditor(api, panel, title, run, updated, active) {
   const { body, signal } = panel;
+  const { id } = run;
   if (body.childElementCount) return;
   setText(panel.heading, title);
   const status = element('p');
@@ -165,7 +166,9 @@ export async function conversionEditor(api, panel, title, id, updated, active) {
     }
     comparison.addEventListener('toggle', render);
     input.addEventListener('input', () => { delete revert.dataset.confirm; render(); });
-    body.append(strip, edit, preview, comparison, actions(save, revert), audit);
+    const converted = element('div');
+    converted.append(status, strip, edit, preview, comparison, actions(save, revert), audit);
+    sourceViews(api, panel, run, title, converted);
     render();
   } catch (error) {
     if (!signal.aborted) setText(status, errorText(error));

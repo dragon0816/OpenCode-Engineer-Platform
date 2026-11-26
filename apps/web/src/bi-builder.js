@@ -1364,6 +1364,26 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     return scopedCandidates(result).length > 0 || result.sourceCardDomains?.includes(packDomain);
   }
 
+  function openConversion(run, opener) {
+    const scope = packDomain;
+    const label = run.source.originalHTML ? message('biSource.viewSource') : message('biMarkdown.editSource');
+    const panel = openPanel('bi-conversion-' + run.id, label, opener);
+    void conversionEditor(api, panel, sourceName(run), run, result => {
+      for (const item of ledger.values()) {
+        if (item.id !== result.id && item.vault === result.vault && item.source.documentId === result.source.documentId &&
+            item.source.ref === result.source.ref) {
+          void api.call('bi.status', { id: item.id }).then(value => {
+            if (signal.aborted) return;
+            if (current?.id === value.id && scope === packDomain) draw(value, false);
+            else { ledger.set(item.id, value); drawSources(); }
+          }).catch(() => {});
+        }
+      }
+      if (current?.id === result.id) draw(result, false);
+      else { ledger.set(result.id, result); drawSources(); }
+    }, () => !busy && scope === packDomain && matchingRuns(true).some(item => item.id === run.id && sourceInScope(item)));
+  }
+
   function drawSources() {
     const sources = matchingRuns(true).filter(item => (item.conversion || item.pages?.length) && sourceInScope(item));
     sourceSplit.hidden = !sources.length;
@@ -1375,7 +1395,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     }
     const selected = sources.find(({ id }) => id === previewSource) ?? sources[0];
     const key = JSON.stringify([packDomain, current?.id, selected.id, selected.state, selected.source.domainHint, selected.source.originalPDF,
-      selected.conversion?.revision, selected.conversion?.stale, selected.conversion?.segments,
+      selected.source.originalHTML, selected.conversion?.revision, selected.conversion?.stale, selected.conversion?.segments,
       selected.pages?.length, sources.map(({ id, source }) => [id, Boolean(source.domainHint)])]);
     if (sourceRenderKey === key) return;
     sourceRenderKey = key;
@@ -1420,24 +1440,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     if (selected.conversion && !selected.scheduled) {
       if (selected.conversion.edited) sourcePreview.append(element('p', message('biMarkdown.editedSource')));
       if (selected.conversion.stale) sourcePreview.append(element('p', message('biMarkdown.stale')));
-      sourcePreview.append(button(message('biMarkdown.editSource'), 'edit-conversion', event => {
-        const scope = packDomain;
-        const panel = openPanel('bi-conversion-' + selected.id, message('biMarkdown.editSource'), event.currentTarget);
-        void conversionEditor(api, panel, sourceName(selected), selected.id, result => {
-          for (const item of ledger.values()) {
-            if (item.id !== result.id && item.vault === result.vault && item.source.documentId === result.source.documentId &&
-                item.source.ref === result.source.ref) {
-              void api.call('bi.status', { id: item.id }).then(value => {
-                if (signal.aborted) return;
-                if (current?.id === value.id && scope === packDomain) draw(value, false);
-                else { ledger.set(item.id, value); drawSources(); }
-              }).catch(() => {});
-            }
-          }
-          if (current?.id === result.id) draw(result, false);
-          else { ledger.set(result.id, result); drawSources(); }
-        }, () => !busy && scope === packDomain && matchingRuns(true).some(item => item.id === selected.id && sourceInScope(item)));
-      }));
+      sourcePreview.append(button(selected.source.originalHTML ? message('biSource.viewSource') : message('biMarkdown.editSource'),
+        'edit-conversion', event => openConversion(selected, event.currentTarget)));
       sourcePreview.append(button(message('biBuilder.reconvert'), 'reconvert', () => {
         const local = selected.source.url ? undefined : file.files[0];
         if (!selected.source.url && local?.name !== selected.source.ref) {
@@ -1626,7 +1630,11 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
         `${formatDate(new Date(at))()} · ${resolveText(states[state] ?? state)}`));
       panel.body.append(element('h3', message('jobs.run-history')), log);
     }
-    const excerpts = sourceInScope(current) ? current.conversion?.preview ?? [] : [];
+    const inScope = sourceInScope(current);
+    const run = current;
+    if (inScope && run.source.originalHTML) panel.body.append(button(message('biSource.viewSource'), undefined,
+      event => openConversion(run, event.currentTarget)));
+    const excerpts = inScope ? run.conversion?.preview ?? [] : [];
     for (const [index, { locator, text, ocr, title, segment }] of excerpts.entries()) {
       const excerpt = element('details');
       excerpt.append(element('summary', title || sourceLocation(locator, { segment: segment ?? index + 1, ocr })), element('p', text));

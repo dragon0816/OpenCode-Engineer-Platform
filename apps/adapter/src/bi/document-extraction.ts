@@ -39,7 +39,7 @@ type Knowledge = NonNullable<Runtime['knowledge']>;
 type FileKind = 'pdf' | 'html' | 'text' | 'image';
 export type DocumentInput = { ref: string; bytes: Buffer } | { url: string };
 type Source = { ref: string; title?: string; url?: string; requestedUrl?: string; fetchedAt?: string; sha256?: string;
-  documentId?: string; domainHint?: Domain; originalPDF?: boolean };
+  documentId?: string; domainHint?: Domain; originalPDF?: boolean; originalHTML?: boolean };
 type SchemaTarget = { vault: string; title: string; schema: Snapshot['schema']; install: boolean };
 type State = 'converting' | 'converted' | 'extracting' | 'validating' | 'ingested' | 'testing' | 'validated' |
   'awaiting-review' | 'needs-attention' | 'failed';
@@ -67,7 +67,8 @@ type ScheduledReview = { id: string; provenance: BiProvenance; pluginVersion?: s
 type Checkpoint = { target: SchemaTarget; consent: boolean; settings: PipelineSettings; workingVersion?: number;
   packDomain?: string; scheduled?: ScheduledReview };
 type StoredStatus = ExtractionStatus & { pending?: Pending; checkpoint?: Checkpoint; settingsKey?: string; testedWith?: string;
-  conversionVersion?: number; reingesting?: string[]; reviewTesting?: PipelineSettings['testing']; selectedCandidates?: string[] };
+  conversionVersion?: number; reingesting?: string[]; reviewTesting?: PipelineSettings['testing']; selectedCandidates?: string[];
+  htmlCharset?: string };
 type BuildOptions = { worker: typeof documentWorker; signal: AbortSignal; title?: string; mode?: PipelineMode;
   scheduled?: ScheduledReview; ocr?: OcrOptions; domain?: unknown; packDomain?: unknown; reconvert?: boolean };
 
@@ -80,6 +81,7 @@ export const biDocumentFile = (name: string) => typeForExtension.get(extname(nam
 const fallback = reviewSchema('document-note', '1', ['content']);
 const htmlExtractorVersion = 'v5';
 const htmlExtractor = 'html-' + htmlExtractorVersion;
+const htmlPreviewLimit = 2 * 1024 * 1024;
 const choiceId = ({ vault, schema }: SchemaTarget) => sha256(canonical([vault, schema.sha256]));
 const json = (value: unknown) => Buffer.from(JSON.stringify(value));
 function validImage(type: string, bytes: Buffer) {
@@ -141,6 +143,7 @@ export class DocumentExtraction {
       db.exec(`CREATE TABLE IF NOT EXISTS documents (id TEXT PRIMARY KEY, projection TEXT NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS document_assets (id TEXT PRIMARY KEY, mime TEXT NOT NULL, bytes BLOB NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS pdf_originals (digest TEXT PRIMARY KEY, bytes BLOB NOT NULL) STRICT;
+        CREATE TABLE IF NOT EXISTS html_originals (digest TEXT PRIMARY KEY, bytes BLOB NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS schemas (digest TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, status TEXT NOT NULL, state TEXT NOT NULL, receipt TEXT) STRICT;
         CREATE INDEX IF NOT EXISTS run_receipts ON runs(receipt);
@@ -510,12 +513,27 @@ export class DocumentExtraction {
       ...(!preview && edition === 'published' && { publication: snapshot.publication }) };
     if (!card) return result;
     const sources = new Map(snapshot.sources.map(({ id, ref }) => [id, ref]));
+    const originalRuns = new Map<string, string | undefined>();
+    const findOriginal = this.database().prepare(`SELECT id FROM runs WHERE json_extract(status,'$.vault')=?
+      AND json_extract(status,'$.source.ref')=? AND json_extract(status,'$.source.originalHTML')=1
+      AND (json_extract(status,'$.reviewId')=? OR json_extract(status,'$.pending.id')=?)
+      ORDER BY rowid LIMIT 1`);
+    const originalRun = (sourceId: string) => {
+      const review = /^source-(extract-[a-f0-9]{64})-\d+$/.exec(sourceId)?.[1];
+      const ref = sources.get(sourceId);
+      if (!review || !ref) return;
+      if (!originalRuns.has(review)) {
+        const run = findOriginal.get(target.vault, ref, review, review)?.id;
+        originalRuns.set(review, typeof run === 'string' ? run : undefined);
+      }
+      return originalRuns.get(review);
+    };
     const titles = new Map(snapshot.cards.map(({ id, title }) => [id, title]));
     const passages = snapshot.passages.filter(({ cardId }) => cardId === card.id);
     const relationships = snapshot.relationships.filter(({ from, to }) => from === card.id || to === card.id);
     return { ...result, card, cardDomains: assignedTo(card.id), citationCount: passages.length, relationCount: relationships.length,
       citations: passages.slice(0, 50).map(({ sourceId, locator, text }) =>
-        ({ source: sources.get(sourceId), sourceId, locator, quote: text.slice(0, 1800).toWellFormed() })),
+        ({ source: sources.get(sourceId), sourceId, locator, quote: text.slice(0, 1800).toWellFormed(), originalRun: originalRun(sourceId) })),
       relationships: relationships.slice(0, 50).map(({ from, to, kind }) =>
         ({ from: titles.get(from) ?? from, to: titles.get(to) ?? to, kind })) };
   }
@@ -707,7 +725,8 @@ export class DocumentExtraction {
   private withReviewState(body: string): ExtractionStatus {
     const stored = JSON.parse(body) as StoredStatus;
     const { pending, checkpoint, settingsKey: _settingsKey, testedWith, conversionVersion: _conversionVersion,
-      reingesting: _reingesting, reviewTesting: _reviewTesting, selectedCandidates: _selectedCandidates, ...status } = stored;
+      reingesting: _reingesting, reviewTesting: _reviewTesting, selectedCandidates: _selectedCandidates, htmlCharset: _htmlCharset,
+      ...status } = stored;
     const document = status.source;
     if (status.vault && !status.scheduled && !document.url && document.sha256 && biDocumentFile(document.ref) === 'pdf') {
       document.originalPDF = Boolean(this.database().prepare('SELECT 1 FROM pdf_originals WHERE digest=?').get(document.sha256));
@@ -801,6 +820,17 @@ export class DocumentExtraction {
     const row = digest && this.database().prepare('SELECT mime, bytes FROM document_assets WHERE id=?').get(digest);
     if (!row || !(row.bytes instanceof Uint8Array)) throw new Error('Unknown conversion asset');
     return { mime: String(row.mime), base64: Buffer.from(row.bytes).toString('base64') };
+  }
+
+  originalHTML(id: string) {
+    const status = this.load(id);
+    const { sha256: digest, originalHTML } = status.source;
+    if (!this.conversionKey(status) || !originalHTML || !digest) throw new Error('Original HTML is unavailable');
+    const { bytes } = this.database().prepare('SELECT bytes FROM html_originals WHERE digest=? AND length(bytes)<=?')
+      .get(digest, htmlPreviewLimit) ?? {};
+    if (!(bytes instanceof Uint8Array) || sha256(bytes) !== digest) throw new Error('Original HTML is unavailable');
+    const { imageSources } = this.originalProjection(status);
+    return { base64: Buffer.from(bytes).toString('base64'), charset: status.htmlCharset, images: imageSources ?? [] };
   }
 
   editedPassage(locator: unknown) {
@@ -1478,9 +1508,9 @@ export class DocumentExtraction {
     source.title = projection.title || source.ref;
     if (!projection.segments.length) throw new ExtractionError('ocr');
     const recognized = projection.pages?.some(({ status }) => status !== 'text-layer');
-    const body = JSON.stringify(projection);
     const legacyHtml = kind === 'html' && projection.htmlVersion !== htmlExtractorVersion;
     const extractor = kind === 'html' ? (legacyHtml ? 'html-legacy' : htmlExtractor) : kind;
+    const body = JSON.stringify(projection);
     // Older installed workers can still convert. Keep their projections out of the current cache.
     const projectionKey = legacyHtml ? sha256(canonical(['legacy-html', id, sha256(body)])) : id;
     // Keep existing text receipts stable. A new recognition can change both the text and its evidence provenance.
@@ -1492,6 +1522,11 @@ export class DocumentExtraction {
     }
     if (!reuse) db.prepare('INSERT OR IGNORE INTO documents VALUES (?,?)').run(source.documentId, body);
     if (kind === 'pdf' && ownerSelected) db.prepare('INSERT OR IGNORE INTO pdf_originals VALUES (?,?)').run(source.sha256, bytes);
+    if (kind === 'html' && ownerSelected && bytes.length <= htmlPreviewLimit) {
+      db.prepare('INSERT OR IGNORE INTO html_originals VALUES (?,?)').run(source.sha256, bytes);
+      source.originalHTML = true;
+      if (charset) status.htmlCharset = charset;
+    }
     return { segments: projection.segments, extractor };
   }
 
@@ -1527,7 +1562,7 @@ export class DocumentExtraction {
       }
     }));
     let textBytes = projection.segments.reduce((sum, segment) => sum + Buffer.byteLength(segment.text), 0);
-    for (const [index, { asset, chart }] of images.entries()) {
+    for (const [index, { asset, chart, urls }] of images.entries()) {
       signal.throwIfAborted();
       const image = downloaded[index];
       if (!image) continue;
@@ -1535,6 +1570,7 @@ export class DocumentExtraction {
       const digest = sha256(bytes);
       db.prepare('INSERT OR IGNORE INTO document_assets VALUES (?,?,?)').run(digest, type, bytes);
       assets[asset] = digest;
+      if (validImage(type, bytes) && urls.length) (projection.imageSources ??= []).push({ asset, urls });
       if (!chart || (type !== 'image/png' && type !== 'image/jpeg')) continue;
       const { status, text, table, warning, ocr, ...geometry } = await recognize({ page: index + 1, mime: type,
         base64: bytes.toString('base64'), chart: true }, signal);

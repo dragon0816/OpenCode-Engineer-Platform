@@ -388,6 +388,26 @@ test('extracts, verifies, reviews, publishes and cites synthetic documents', { t
         }, 30_000);
         assert.equal(localHtml.state, 'awaiting-review');
         assert.equal(localHtml.candidates[0].evidence.setting.locator, '#spec');
+        assert.throws(() => httpsExtraction.originalHTML(localHtml.id), /Original HTML is unavailable/);
+
+        const convertForPreview = async (ref: string, bytes: Buffer) => {
+          const run = httpsExtraction.start({ ref, bytes }, webChoice.id, true,
+            { mode: 'step', worker: documentWorker, signal: new AbortController().signal });
+          const converted = await until(async () => {
+            const status = httpsExtraction.status(run.id)!;
+            return ['converted', 'failed'].includes(status.state) ? status : undefined;
+          });
+          assert.equal(converted.state, 'converted');
+          return converted;
+        };
+        const upload = Buffer.from(page);
+        const previewable = await convertForPreview('preview.htm', upload);
+        assert.equal(previewable.source.originalHTML, true);
+        assert.deepEqual(Buffer.from(httpsExtraction.originalHTML(previewable.id).base64, 'base64'), upload);
+        const oversized = await convertForPreview('large.html', Buffer.from(page + '<!--' + ' '.repeat(2 * 1024 * 1024) + '-->'));
+        assert.equal(oversized.source.originalHTML, undefined);
+        assert.equal(oversized.conversion?.extractor, 'html-v5');
+        assert.throws(() => httpsExtraction.originalHTML(oversized.id), /Original HTML is unavailable/);
 
         const scanned = httpsExtraction.start({ ref: 'scan.pdf', bytes: pdf(['q BI /W 1 /H 1 /BPC 8 /CS /G /F /AHx ID 00> EI Q']) },
           webChoice.id, true);

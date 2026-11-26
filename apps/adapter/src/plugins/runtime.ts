@@ -425,6 +425,7 @@ export class PluginRuntime {
       case 'bi.savecandidatemarkdown':
       case 'bi.conversionmarkdown':
       case 'bi.conversionasset':
+      case 'bi.originalhtml':
       case 'bi.reviseconversion':
       case 'bi.reviewdomain':
       case 'bi.assigndomain':
@@ -437,6 +438,7 @@ export class PluginRuntime {
         if (method === 'bi.candidatepassage') return extraction.candidatePassage(key, params.segment, params.conversion);
         if (method === 'bi.conversionmarkdown') return extraction.conversionMarkdown(key);
         if (method === 'bi.conversionasset') return extraction.conversionAsset(key, params.asset);
+        if (method === 'bi.originalhtml') return extraction.originalHTML(key);
         if (method === 'bi.reviseconversion') return extraction.reviseConversion(key, params.revision, params.markdown);
         if (method === 'bi.savecandidatemarkdown') return extraction.saveCandidateMarkdown(key, params.candidate, params.version,
           params.conversion, params.markdown);

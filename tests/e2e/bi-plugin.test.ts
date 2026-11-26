@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
+import { createServer as createHTTPServer } from 'node:http';
 import { createServer, request } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
@@ -30,6 +31,7 @@ import { chartQuote, ownerTrendExport, trendDateQuote, trendQuote } from '../fix
 import { biPluginRepository, biPluginRepositoryQuote } from '../fixtures/knowledge/repository.ts';
 import { syntheticMcpCertificate } from '../fixtures/mcp/tls.ts';
 import { chromium } from './chromium.ts';
+import { evaluateHTMLPreview } from './document-previews-browser.ts';
 import { assertWorkbenchFits, inLocales, labelInLocale, selectLocale, type Locale } from './gui-locales.ts';
 import type { WireRequest } from './synthetic-completion.ts';
 import { dataDirectory } from './test-data.ts';
@@ -152,12 +154,13 @@ async function selectFile(browser: Browser, selector: string, path: string) {
   await browser.command('DOM.setFileInputFiles', { nodeId, files: [path] });
 }
 
-async function fixturePage(root: string, extraFact?: string, media?: { html: string; images: Map<string, Buffer> }) {
+async function fixturePage(root: string, extraFact?: string, media?: { html: string; images: Map<string, Buffer>; previewResource: string }) {
   const folder = join(root, 'https');
   mkdirSync(folder);
   const tls = syntheticMcpCertificate(folder);
   const article = readFileSync(resolve('tests/fixtures/knowledge', media?.html ?? 'news-article.html'), 'utf8');
-  const html = extraFact ? article.replace('The test bench samples each reading twice.', extraFact) : article;
+  const html = media ? article.replace('https://unapproved-cdn.invalid/preview-only.png', media.previewResource) :
+    extraFact ? article.replace('The test bench samples each reading twice.', extraFact) : article;
   const requests: string[] = [];
   const server = createServer(tls, (req, response) => {
     requests.push(req.url ?? '');
@@ -177,7 +180,7 @@ async function fixturePage(root: string, extraFact?: string, media?: { html: str
       request(target, { ...options, ca: tls.cert, port: (server.address() as AddressInfo).port,
         checkServerIdentity: (_hostname, certificate) => checkServerIdentity('127.0.0.1', certificate) }, callback)) as typeof request,
   }, image);
-  return { fetchBiPage, requests, close() {
+  return { fetchBiPage, requests, html, close() {
     server.closeAllConnections();
     return new Promise<void>(resolve => server.close(() => resolve()));
   } };
@@ -348,7 +351,14 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
   const images = new Map(graphic.map(([name], index) => ['/' + name + '.png', execFileSync(process.env.OEP_PYTHON || 'python', ['-I', '-B', '-c',
     'import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); from raster import PdfRaster; raster = PdfRaster(Path(sys.argv[2]).read_bytes()); sys.stdout.buffer.write(raster.page(int(sys.argv[3]), 1024 * 1024)); raster.close()',
     resolve('plugins/bi-knowledge/payload'), chart, String(index + 1)], { windowsHide: true, maxBuffer: 1024 * 1024 })]));
-  const web = await fixturePage(root, undefined, { html: 'owner-trend.html', images });
+  const previewRequests: string[] = [];
+  const previewServer = createHTTPServer((request, response) => {
+    previewRequests.push(request.url ?? '');
+    response.writeHead(200, { 'content-type': 'image/png' }).end(images.get('/fixture.png'));
+  });
+  await new Promise<void>(resolve => previewServer.listen(0, '127.0.0.1', resolve));
+  const previewResource = `http://127.0.0.1:${(previewServer.address() as AddressInfo).port}/preview-only.png`;
+  const web = await fixturePage(root, undefined, { html: 'owner-trend.html', images, previewResource });
   const customSkill = 'Synthetic optics instructions for the owner feedback test.';
   const modelAnswer = 'Initial optics trials succeeded at three laboratories.';
   const usedSkills: string[] = [];
@@ -394,6 +404,10 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
   };
   const panel = (name: string) => '#chat-files .feature-preview:not([hidden]) [data-bi-markdown="' + name + '"]';
   const value = (selector: string) => browser.evaluate<string>('document.querySelector(' + JSON.stringify(selector) + ').value');
+  const htmlView = activePreview + ' .bi-source-views button:first-child';
+  const convertedView = activePreview + ' .bi-source-views button:last-child';
+  const frame = activePreview + ' iframe.html-preview';
+  const frameReady = () => browser.ready(`document.querySelector(${JSON.stringify(frame)})?.dataset.loaded === 'true'`);
   const capture = async (locale: Locale, view: string) => {
     const output = process.env.OEP_BI_OWNER_SCREENSHOTS;
     if (!output) return;
@@ -459,6 +473,41 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
       const markdown = await value(panel('source'));
       assert.equal(markdown.match(/\]\(bi-asset:image:\d+\)/g)?.length, 7);
       assert.match(markdown, /output count is 42 units/);
+      assert.equal(await nodeText(browser, htmlView), zh ? '原始網頁' : 'Original web page');
+      assert.equal(await nodeText(browser, convertedView), zh ? '轉檔文字' : 'Converted text');
+      const downloads = [...web.requests];
+      await browser.evaluate(`(() => {
+        const fetchAPI = window.fetch;
+        window.fetch = async (...args) => {
+          const response = await fetchAPI(...args);
+          if (args[1]?.body && JSON.parse(args[1].body).method === 'bi.originalhtml') {
+            window.fetch = fetchAPI;
+            const { base64 } = await response.clone().json();
+            window.originalHTML = [response.headers.get('Content-Type'), response.headers.get('X-Content-Type-Options'), base64];
+          }
+          return response;
+        };
+      })()`);
+      await click(browser, htmlView);
+      await frameReady();
+      assert.deepEqual(await browser.evaluate('window.originalHTML'),
+        ['application/json', 'nosniff', Buffer.from(web.html).toString('base64')]);
+      assert.deepEqual(await browser.evaluate(`(() => {
+        const iframe = document.querySelector(${JSON.stringify(frame)});
+        return [iframe.getAttribute('sandbox'), iframe.contentDocument, iframe.hasAttribute('src')];
+      })()`), ['', null, false]);
+      const offline = await evaluateHTMLPreview(browser, `(() => ({
+        origin: self.origin,
+        heading: document.querySelector('h1').textContent,
+        rowspan: document.querySelector('#trial-table th').rowSpan,
+        forbidden: document.querySelectorAll('script,[onload],[onclick],svg,form,input,iframe,[ping],a[href],img[srcset],img[src^="http"]').length,
+        images: [...document.images].filter(image => image.naturalWidth > 0 && image.src.startsWith('data:image/png')).length,
+      }))()`, frame);
+      assert.deepEqual(offline, { origin: 'null', heading: 'Synthetic optics outlook', rowspan: 2, forbidden: 0, images: 5 });
+      assert.deepEqual(web.requests, downloads);
+      assert.deepEqual(previewRequests, []);
+      await click(browser, convertedView);
+      assert.equal(await value(panel('source')), markdown);
       await click(browser, panel('preview'));
       await browser.ready('[...document.querySelectorAll("#chat-files .bi-markdown-preview img")].filter(img => img.naturalWidth).length === 7');
       assert.equal(await browser.evaluate('document.querySelectorAll("#chat-files .bi-markdown-preview table").length'), 4);
@@ -485,6 +534,24 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
       await browser.evaluate(sourceLink + '.click()');
       await browser.ready(`document.querySelector('${activePreview} mark')?.textContent === ${JSON.stringify(trendQuote)}`);
       assert.equal(await browser.evaluate('document.querySelectorAll("#panel-tabs [role=tab]").length'), 2);
+      await click(browser, htmlView);
+      await frameReady();
+      assert.deepEqual(await evaluateHTMLPreview(browser, `(() => {
+        const marks = [...document.querySelectorAll('#outlook [data-preview-quote]')];
+        const bounds = marks[0].getBoundingClientRect();
+        return { text: marks.map(mark => mark.textContent).join(''), parts: marks.length,
+          inView: bounds.bottom > 0 && bounds.top < innerHeight, scrolled: scrollY > innerHeight };
+      })()`, frame), { text: trendQuote, parts: 3, inView: true, scrolled: true });
+      await click(browser, convertedView);
+      assert.equal(await nodeText(browser, activePreview + ' mark'), trendQuote);
+      await click(browser, '#panel-tabs [role=tab]:first-child');
+      const chartLink = sourceLink.replace(JSON.stringify(trendQuote), JSON.stringify(chartQuote));
+      await browser.evaluate(chartLink + '.click()');
+      await browser.ready(`document.querySelector('${activePreview} mark')?.textContent === ${JSON.stringify(chartQuote)}`);
+      await click(browser, htmlView);
+      await browser.ready(`document.querySelector(${JSON.stringify(htmlView)})?.disabled === true`);
+      assert.equal(await nodeText(browser, activePreview + ' mark'), chartQuote);
+      assert.equal(await browser.evaluate(`!!document.querySelector(${JSON.stringify(frame)})`), false);
       await click(browser, '#panel-tabs [role=tab]:first-child');
       await visible(panel('card'));
       const original = await value(panel('card'));
@@ -611,10 +678,18 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
     }
     await showStage(browser, 'convert');
     await fill(browser, '#bi-builder-url', '');
-    await selectFile(browser, '#bi-builder-file', resolve('tests/fixtures/knowledge/owner-trend.html'));
+    const upload = join(root, 'synthetic-optics.htm');
+    cpSync('tests/fixtures/knowledge/owner-trend.html', upload);
+    await selectFile(browser, '#bi-builder-file', upload);
     await click(browser, '#bi-builder-run');
     await visible('#bi-builder-run-ingest');
     await browser.ready('[...document.querySelectorAll("#bi-builder-source-preview img")].filter(img => img.naturalWidth).length === 3');
+    await click(browser, '#bi-builder-edit-conversion');
+    await visible(htmlView);
+    await click(browser, htmlView);
+    await frameReady();
+    assert.equal(await evaluateHTMLPreview(browser, "document.querySelector('h1').textContent", frame), 'Synthetic optics outlook');
+    await closePreview(browser);
     for (const image of ['/fixture.png', '/lazy.png', '/picture.png', '/chart.png']) assert.ok(web.requests.includes(image));
     assert.ok(!web.requests.some(path => /blocked|unused|ad\.png|unsafe\.svg/.test(path)));
   } finally {
@@ -622,6 +697,8 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
     await adapter.close();
     await runtime.stop();
     await web.close();
+    previewServer.closeAllConnections();
+    await new Promise<void>(resolve => previewServer.close(() => resolve()));
   }
 });
 
@@ -1491,6 +1568,14 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
             assert.ok(card.includes(locale === 'zh-TW' ? pdfFact : webFact));
             await capture(locale, 'cards');
             if (locale === 'en') {
+              await click(browser, '#bi-builder-inspection-card li button');
+              const sourceFrame = activePreview + ' iframe.html-preview';
+              const original = activePreview + ' .bi-source-views button:first-child';
+              await browser.ready(`document.querySelector(${JSON.stringify(original)})?.textContent === 'Original web page'`);
+              await click(browser, original);
+              await browser.ready(`document.querySelector(${JSON.stringify(sourceFrame)})?.dataset.loaded === 'true'`);
+              assert.equal(await evaluateHTMLPreview(browser, "document.querySelector('[data-preview-quote]').textContent", sourceFrame), webFact);
+              await closePreview(browser);
               await showStage(browser, 'convert');
               assert.match(await builderText(browser, 'converted-sources'), /Synthetic calibration.*Automatically classified/);
             }

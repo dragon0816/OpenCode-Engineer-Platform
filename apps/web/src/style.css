@@ -275,6 +275,8 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
   color: var(--disabled-text); background: var(--disabled-surface); border-color: var(--line);
 }
 .bi-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.bi-source-views { margin-block: var(--space-2); }
+.bi-source-views [aria-pressed="true"] { background: var(--selected); border-color: var(--focus); }
 .bi-builder section > details { border-block-start: 1px solid var(--line); padding-block-start: var(--space-2); }
 .bi-builder details[open] > :not(summary) { margin-block-start: var(--space-2); }
 .bi-builder summary { cursor: pointer; font-weight: 600; }

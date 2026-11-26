@@ -76,7 +76,8 @@ function permissionRows(permissions) {
 function pageAPI(plugin, token, signal) {
   const path = `/api/plugins/${plugin.id}/runtime`;
   return {
-    call: (method, params) => request(path, { data: { method, params }, pluginToken: token, signal }),
+    call: (method, params, stop) => request(path, { data: { method, params }, pluginToken: token,
+      signal: stop ? AbortSignal.any([signal, stop]) : signal }),
     source: (file) => request(path + '/sources', { bytes: file, pluginToken: token, pluginFile: file.name, signal }),
     panel: (id) => request(path + '/panels/' + id, { pluginToken: token }),
     pdf: (id, stop) => request(path + '/pdf/' + id, { pluginToken: token, raw: true, signal: AbortSignal.any([signal, stop]) }),
