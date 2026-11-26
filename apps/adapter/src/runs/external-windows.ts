@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { DelegationError } from './delegation-ledger.ts';
 import { validCliVersion } from './external-cli.ts';
 import type { CliReceipt, ExternalIsolation, VerifiedCli } from './external-executor.ts';
-import type { Provider } from './external-ledger.ts';
+import { helperLimitFields, type Provider } from './external-ledger.ts';
 import { loginOutput, type LoginRelay } from './external-login.ts';
 
 type Pin = VerifiedCli['pin'];
@@ -15,7 +15,7 @@ type Inspection =
   | { isolation: 'verified'; pin: Pin; copyRoot: string };
 type Invocation = {
   provider: Provider; operation: 'version' | 'status' | 'key' | 'cli' | 'device' | 'logout' | 'run';
-  pin: Pin; arguments: string[]; input?: string; runId?: string;
+  pin: Pin; arguments: string[]; input?: string; runId?: string; timeoutMs?: number;
 };
 export interface WindowsHelperOs {
   inspect(provider: Provider, signal: AbortSignal): Promise<Inspection>;
@@ -62,7 +62,7 @@ export function windowsHelperOs(dataRoot: string, launch = startSupervisor): Win
       const deadline = setTimeout(() => {
         if (login) failure ??= new DelegationError('external-auth-timeout');
         cancel();
-      }, data.operation === 'run' ? 605_000 : login ? 174_000 : 14_000);
+      }, data.operation === 'run' ? Number(data.timeoutMs) + 5_000 : login ? 174_000 : 14_000);
       signal.addEventListener('abort', cancel, { once: true });
       child.stdin.on('error', () => {});
       child.on('error', () => { failure ??= invalid(); });
@@ -149,11 +149,13 @@ export function windowsExternalIsolation(dataRoot: string, os = windowsHelperOs(
           if (receipt.exit === null && !receipt.reason && receipt.orphans === 0) throw new DelegationError('external-auth-timeout');
           if (receipt.exit !== 0 || receipt.reason || receipt.orphans !== 0) throw new DelegationError('external-auth-failed');
         },
-        run: (args, copy, stop, release) => {
+        run: (args, copy, stop, release, timeoutMs) => {
           const run = dirname(copy.work.root);
           if (dirname(run) !== resolve(copyRoot) || copy.scratch.root !== join(run, 'scratch') ||
-              copy.inputs.root !== join(run, 'work', 'oep-inputs') || copy.work.root !== join(run, 'work')) throw invalid();
-          return invoke('run', args, stop, copy.prompt, basename(run), release);
+              copy.inputs.root !== join(run, 'work', 'oep-inputs') || copy.work.root !== join(run, 'work') ||
+              !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > helperLimitFields.timeoutSeconds.max * 1000) throw invalid();
+          return os.invoke({ provider, operation: 'run', pin, arguments: args, input: copy.prompt, runId: basename(run), timeoutMs },
+            stop, release);
         },
       };
     },

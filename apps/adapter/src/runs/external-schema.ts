@@ -6,6 +6,7 @@ export const externalTables = ['external_helper_settings', 'external_sources', '
 const definitions = () => readFileSync(atRepo('apps/adapter/migrations/006_external_helpers.sql'), 'utf8');
 const modelSources = () => readFileSync(atRepo('apps/adapter/migrations/007_agent_model_sources.sql'), 'utf8');
 const cursorAgent = () => readFileSync(atRepo('apps/adapter/migrations/020_cursor_agent.sql'), 'utf8');
+const helperLimits = () => readFileSync(atRepo('apps/adapter/migrations/024_external_helper_limits.sql'), 'utf8');
 const cursorDefinitions = () => cursorAgent().split(';').map((sql) => sql.trim()).filter((sql) => sql.startsWith('CREATE '));
 
 export function migrateExternalHelpers(db: DatabaseSync) {
@@ -15,6 +16,14 @@ export function migrateExternalHelpers(db: DatabaseSync) {
 export function verifyExternalHelpers(db: DatabaseSync) {
   const sources = definitions().split(';').find((sql) => sql.trim().startsWith('CREATE TABLE external_sources '))!;
   verifyDefinitions(db, externalTables, [sources, ...cursorDefinitions().filter((sql) => !sql.startsWith('CREATE TABLE agent_model_sources '))].join(';'));
+}
+
+export function migrateExternalHelperLimits(db: DatabaseSync) {
+  db.exec(helperLimits());
+}
+
+export function verifyExternalHelperLimits(db: DatabaseSync) {
+  verifyDefinitions(db, ['external_helper_limits'], helperLimits());
 }
 
 export function migrateAgentModelSources(db: DatabaseSync) {

@@ -128,6 +128,7 @@ const messages = {
   'external-settings-changed': "外部幫手設定已變更。請重新建立清單。",
   'external-terms-required': "先確認 Claude Code 的商業條款。",
   'external-isolation-unavailable': "尚未驗證此外部幫手的 Windows 隔離。",
+  'external-project-access-review': "請先開啟並重新儲存需要檢查的助理專案資料夾設定，收回外部幫手對原始資料夾的讀取權限。",
   'external-cli-unsupported': "請使用受支援的命令列程式版本與已驗證的執行檔。",
   'external-cli-login-unavailable': "請使用支援的供應商帳號登入，再重新檢查幫手狀態。",
   'external-model-execution-unavailable': "此外部模型來源目前無法執行。請在「設定 → 外部幫手」查看狀態。",

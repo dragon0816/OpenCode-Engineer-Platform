@@ -262,7 +262,8 @@ test('Web v18 rolls back partial card table creation and upgrades cleanly from t
   migrate(data);
   {
     using db = new DatabaseSync(file);
-    db.exec(`DROP TABLE web_confidential_sessions; DROP TABLE web_tool_audit; DROP TABLE gateway_search_settings; DROP TABLE agent_web_settings;
+    db.exec(`DROP TABLE external_helper_limits;
+      DROP TABLE web_confidential_sessions; DROP TABLE web_tool_audit; DROP TABLE gateway_search_settings; DROP TABLE agent_web_settings;
       DROP TABLE assistant_project_changes; DROP TABLE assistant_project_grants; DROP TABLE assistant_project_folders;
       DROP TABLE agent_delegation_settings; DROP TABLE skill_revisions; DROP TABLE workflow_revisions;
       DROP TABLE business_card_history; DROP TABLE business_card_proposals; DROP TABLE business_card_people;
@@ -501,7 +502,7 @@ test('every web store table is accepted by the upgrade reconciliation allowlist'
       ...allowedEmptyTables('webV13Empty'), ...allowedEmptyTables('webV14Empty'), ...allowedEmptyTables('webV15Empty'),
       ...allowedEmptyTables('webV16Empty'),
       ...allowedEmptyTables('webV17Empty'), ...allowedEmptyTables('webV18Empty'), ...allowedEmptyTables('webV19Empty'),
-      ...allowedEmptyTables('webV21Empty'), ...allowedEmptyTables('webV22Empty'), ...allowedEmptyTables('webV23Empty'),
+      ...allowedEmptyTables('webV21Empty'), ...allowedEmptyTables('webV22Empty'), ...allowedEmptyTables('webV23Empty'), ...allowedEmptyTables('webV24Empty'),
       'channel_accounts', ...Object.keys(legacyAgentRows(undefined, root, false))]);
     const missing = tables.filter((name) => !original.has(name) && !allowed.has(name));
     assert.deepEqual(missing, [], 'Register new Web tables for empty-table or seeded-data reconciliation');

@@ -361,7 +361,8 @@ export async function loadExternalSettings(root, status, onChange) {
         install.rel = 'noopener noreferrer';
         group.append(node('p', message('externalHelpers.settings.cursorSetup')), install);
       }
-      if (check.isolation !== 'verified') group.append(node('p', message('externalHelpers.settings.setup')), content('code', helperSetupScript));
+      if (check.projectAccessReview) group.append(node('p', message('server.external-project-access-review')));
+      else if (check.isolation !== 'verified') group.append(node('p', message('externalHelpers.settings.setup')), content('code', helperSetupScript));
       if (check.version) group.append(node('p', message('externalHelpers.status.version', { version: check.version })));
       if (check.pinnedVersion) group.append(node('p', message('externalHelpers.status.pinnedVersion', { version: check.pinnedVersion })));
       const enabled = checkbox(message('externalHelpers.settings.enabled'), setting.enabled);
@@ -376,8 +377,8 @@ export async function loadExternalSettings(root, status, onChange) {
         await loadExternalSettings(root, status, onChange);
         onChange?.();
       };
-      const apply = async () => {
-        try { await refresh(); }
+      const apply = async (values) => {
+        try { await refresh(values); }
         catch (error) { setText(status, errorText(error)); await loadExternalSettings(root, status, onChange); }
       };
       enabled.input.addEventListener('change', () => {
@@ -398,6 +399,25 @@ export async function loadExternalSettings(root, status, onChange) {
         enabled.input.disabled ||= !setting.termsConfirmed;
       }
       group.append(enabled.label, confirm.label);
+      const limits = Object.entries(setting.limitFields).map(([key, { min, max, initial }]) => {
+        const input = node('input');
+        input.type = 'number';
+        input.required = true;
+        input.min = min;
+        input.max = max;
+        input.step = 1;
+        input.value = setting[key];
+        const bounds = { min, max, initial };
+        const title = key === 'maxTurns' ? message('externalHelpers.settings.maxTurns', bounds) :
+          message('externalHelpers.settings.timeoutSeconds', bounds);
+        group.append(field(input, title));
+        return [key, input];
+      });
+      group.append(button(message('externalHelpers.settings.saveLimits'), () => {
+        if (limits.every(([, input]) => input.reportValidity())) {
+          void apply(Object.fromEntries(limits.map(([key, input]) => [key, input.valueAsNumber])));
+        }
+      }));
       group.append(button(message('externalHelpers.login.manage'), (event) => {
         const dialog = openExternalLogin(setting, event.currentTarget, (next) => {
           setting.status = next;

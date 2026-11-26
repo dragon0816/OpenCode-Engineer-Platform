@@ -228,7 +228,12 @@ export class ProjectFolders {
     const binding = this.get(agent);
     if (!binding) return null;
     const { path, classification, mode, access, revision } = binding;
-    return { path, classification, mode, access, revision };
+    return { path, classification, mode, access, revision,
+      ...(this.grant(binding.path_key)?.helper_access === 'read' && { helperAccessReview: true }) };
+  }
+
+  hasLegacyHelperReads() {
+    return Boolean(this.db.prepare("SELECT 1 FROM assistant_project_grants WHERE helper_access='read' LIMIT 1").get());
   }
 
   // SQL changes are sealed by the caller's agent settings transaction. A failed
@@ -251,6 +256,13 @@ export class ProjectFolders {
     const access = others.some((folder) => folder.path_key === key && folder.access === 'write') ? 'read' : 'write';
     const mode = access === 'read' ? 'review' : selection.mode;
     if (selection.mode === 'direct' && !gitRoot(path)) throw new HttpError(400, 'project-folder-git-required');
+    const existing = this.grant(key);
+    if (existing?.helper_access === 'read') {
+      const restricted: Grant = { ...existing, helper_access: 'deny' };
+      acl(path, identity, 'change', existing, restricted);
+      undo.push(() => { acl(path, identity, 'change', restricted, existing); });
+      this.db.prepare("UPDATE assistant_project_grants SET helper_access='deny' WHERE path_key=?").run(key);
+    }
     if (current?.path_key === key && current.identity === identity && current.mode === mode &&
         current.classification === selection.classification && current.access === access) return;
     if (current && (current.path_key !== key || current.identity !== identity || current.classification !== selection.classification)) {
@@ -258,7 +270,7 @@ export class ProjectFolders {
     } else if (current) this.db.prepare('DELETE FROM assistant_project_folders WHERE agent_id=?').run(agent);
     if (!this.grant(key)) {
       const plan = acl(path, identity, 'plan');
-      const next: Grant = { ...plan, helper_access: plan.helper_sid ? selection.classification === 'confidential' ? 'deny' : 'read' : null };
+      const next: Grant = { ...plan, helper_access: plan.helper_sid ? 'deny' : null };
       acl(path, identity, 'change', undefined, next);
       undo.push(() => { acl(path, identity, 'change', next); });
       this.db.prepare('INSERT INTO assistant_project_grants VALUES (?,?,?,?,?)')

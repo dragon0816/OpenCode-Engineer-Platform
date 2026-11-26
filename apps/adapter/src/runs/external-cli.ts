@@ -16,6 +16,7 @@ export type HelperStatus = {
   version?: CliVersion;
   pinnedVersion?: CliVersion;
   account?: string;
+  projectAccessReview?: true;
 };
 
 export const unavailableHelper: HelperStatus = { installation: 'unknown', isolation: 'unavailable', login: 'unknown' };
@@ -23,10 +24,11 @@ export const helperReady = (status: HelperStatus) =>
   status.isolation === 'verified' && status.installation === 'detected' && status.login === 'signedIn';
 
 const codexAuth = ['-c', 'cli_auth_credentials_store="keyring"'];
-const claudeTools = 'Read,Glob,Grep,Edit,Write';
+// Restricted mode requires Claude Code 2.1.248 or later, where the tool is named Agent.
+const claudeTools = 'Read,Glob,Grep,Edit,Write,Agent';
 const codexConfig = [
   'features.hooks=false', 'features.plugins=false', 'features.apps=false', 'features.memories=false',
-  'features.goals=false', 'features.multi_agent=false', 'web_search="disabled"', 'mcp_servers={}',
+  'features.goals=false', 'features.multi_agent=true', 'web_search="disabled"', 'mcp_servers={}',
   'sandbox_workspace_write.network_access=false', 'check_for_update_on_startup=false', 'windows.sandbox="mxc"',
 ];
 
@@ -60,7 +62,7 @@ export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'ru
   if (!Number.isSafeInteger(turns) || turns < 1) throw new DelegationError('external-budget-unavailable');
   return ['--print', '--input-format', 'text', '--output-format', 'json', '--no-session-persistence', '--safe-mode',
     '--restricted', '--permission-mode', 'dontAsk', '--tools', claudeTools, '--allowedTools', claudeTools,
-    '--disallowedTools', 'mcp__*', '--max-turns', String(turns)];
+    '--disallowedTools', 'mcp__*', 'Bash', 'PowerShell', 'WebSearch', 'WebFetch', 'Agent(web-fetch)', '--max-turns', String(turns)];
 }
 
 export function cliAuthArgs(provider: Provider, action: HelperAuthAction['action']) {

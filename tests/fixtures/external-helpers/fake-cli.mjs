@@ -6,9 +6,15 @@ import { fileURLToPath } from 'node:url';
 const [provider, mode, ...flags] = process.argv.slice(2);
 const file = fileURLToPath(import.meta.url);
 const cursor = provider === 'cursor_agent';
-if (provider === 'grandchild') setInterval(() => {}, 1000);
-else if (provider === 'child') {
-  const child = spawn(process.execPath, [file, 'grandchild'], { stdio: 'ignore', windowsHide: true });
+if (provider === 'grandchild') {
+  if (mode === 'edit') {
+    const canary = fileURLToPath(new URL('../private/canary.txt', import.meta.url));
+    assert.throws(() => readFileSync(canary), (error) => error.code === 'EACCES' || error.code === 'EPERM');
+    writeFileSync('subagent.txt', 'Synthetic subagent change');
+  }
+  setInterval(() => {}, 1000);
+} else if (provider === 'child') {
+  const child = spawn(process.execPath, [file, 'grandchild', mode ?? 'idle'], { stdio: 'ignore', windowsHide: true });
   child.once('spawn', () => writeFileSync('child-ready.txt', JSON.stringify([process.pid, child.pid])));
   setInterval(() => {}, 1000);
 } else if (flags.includes('--version')) {
@@ -30,15 +36,21 @@ else if (provider === 'child') {
     assert.equal(process.env.NO_OPEN_BROWSER, '1');
   } else if (provider === 'codex_cli') {
     for (const flag of ['--ask-for-approval', 'never', '--json', '--ephemeral', '--ignore-user-config', '--ignore-rules',
-      '--sandbox', 'workspace-write', '--skip-git-repo-check', 'features.hooks=false', 'features.multi_agent=false',
+      '--sandbox', 'workspace-write', '--skip-git-repo-check', 'features.hooks=false', 'features.multi_agent=true',
+      'web_search="disabled"', 'mcp_servers={}',
       'cli_auth_credentials_store="keyring"', 'sandbox_workspace_write.network_access=false', 'windows.sandbox="mxc"']) {
       assert.ok(flags.includes(flag));
     }
     assert.equal(flags.at(-1), '-');
   } else {
     for (const flag of ['--print', '--no-session-persistence', '--safe-mode', '--restricted', 'dontAsk',
-      'Read,Glob,Grep,Edit,Write', 'mcp__*']) assert.ok(flags.includes(flag));
-    assert.equal(flags[flags.indexOf('--max-turns') + 1], '2');
+      'Read,Glob,Grep,Edit,Write,Agent', 'mcp__*']) assert.ok(flags.includes(flag));
+    for (const arg of ['--tools', '--allowedTools']) {
+      assert.equal(flags[flags.indexOf(arg) + 1], 'Read,Glob,Grep,Edit,Write,Agent');
+    }
+    assert.deepEqual(flags.slice(flags.indexOf('--disallowedTools') + 1, flags.indexOf('--max-turns')),
+      ['mcp__*', 'Bash', 'PowerShell', 'WebSearch', 'WebFetch', 'Agent(web-fetch)']);
+    assert.equal(flags[flags.indexOf('--max-turns') + 1], '64');
   }
   const keys = ['SystemRoot', 'WINDIR', 'PATH', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA',
     ...(cursor ? ['CURSOR_CONFIG_DIR', 'CURSOR_DATA_DIR', 'CURSOR_INVOKED_AS', 'NO_OPEN_BROWSER'] :
@@ -57,11 +69,17 @@ else if (provider === 'child') {
   else if (task.includes('nonzero')) process.exitCode = 4;
   else if (task.includes('bad output')) console.log('{broken');
   else {
-    if (task.includes('grandchildren')) {
-      spawn(process.execPath, [file, 'child'], { stdio: 'ignore', windowsHide: true }).unref();
+    const subagentEdits = task.includes('subagent edits');
+    if (task.includes('grandchildren') || subagentEdits) {
+      spawn(process.execPath, [file, 'child', subagentEdits ? 'edit' : 'idle'], { stdio: 'ignore', windowsHide: true }).unref();
       await new Promise((resolve) => {
         const poll = setInterval(() => {
-          try { readFileSync('child-ready.txt'); clearInterval(poll); resolve(); }
+          try {
+            readFileSync('child-ready.txt');
+            if (subagentEdits) readFileSync('subagent.txt');
+            clearInterval(poll);
+            resolve();
+          }
           catch { /* Wait for the grandchild to start. */ }
         }, 25);
       });
