@@ -1277,13 +1277,13 @@ test('preserves explicit HTTPS source domains, legacy conversions and review set
     assert.doesNotMatch(await nodeText(browser, candidateInfo), /#post-1654446/);
     await click(browser, activePreview + ' [data-bi-markdown=preview]');
     const quoteLink = `[...document.querySelectorAll('${candidateInfo} .bi-card-preview-quotes li')]
-      .find(row => row.innerText.includes('SYN-BETA Wireless calibration limit is 19 mm.')).querySelector('button')`;
+      .find(row => row.innerText.includes(${JSON.stringify(webFact)})).querySelector('button')`;
     await browser.evaluate(quoteLink + '.click()');
+    await browser.ready(`document.querySelector('${activePreview} mark')?.textContent === ${JSON.stringify(webFact)}`);
     await click(browser, activePreview + ' .bi-source-views button:first-child');
     await browser.ready(`document.querySelector('${readerFrame}')?.dataset.loaded === 'true'`);
     assert.equal(await evaluateHTMLPreview(browser,
-      "document.querySelector('#limit mark[data-preview-quote]').textContent", readerFrame),
-    'SYN-BETA Wireless calibration limit is 19 mm.');
+      "document.querySelector('#limit mark[data-preview-quote]').textContent", readerFrame), webFact);
     assert.deepEqual(store.snapshot(review.vault, published.publication.revision), published);
   } finally {
     await browser.close();
