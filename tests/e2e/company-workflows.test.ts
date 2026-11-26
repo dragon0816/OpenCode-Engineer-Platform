@@ -8,7 +8,7 @@ import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { companyIds, companyTargets, companyWorkflows } from '../../apps/adapter/src/runs/company-workflows.ts';
 import { convertWorkbook } from '../../apps/adapter/src/runs/attachments.ts';
 import { TelegramApi } from '../../apps/adapter/src/telegram/poller.ts';
-import { startRuntime } from '../../apps/launcher/src/runtime.ts';
+import { startRuntime, type Runtime } from '../../apps/launcher/src/runtime.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
 import { SyntheticCompanyConnectors, syntheticCompanyFiles } from '../fixtures/workflows/company.ts';
 import { chromium } from './chromium.ts';
@@ -272,12 +272,23 @@ async function withCompanyTelegram(run: (fixture: TelegramFixture) => Promise<vo
   const root = mkdtempSync(join(dataDirectory(), 'company-tg-'));
   const fake = new SyntheticCompanyConnectors();
   const files = syntheticCompanyFiles(root, fake);
+  // Guided company runs go directly through the Workflow broker.
+  const runtime = {
+    root, version: '2.3.2', alias, aliases: [alias], builtInAliases: [alias],
+    redact: (value: string) => value,
+    endpoint: { request: async () => new Response(null, { status: 503 }) },
+  } as unknown as Runtime;
   let update = 0;
   let inbound = {};
   const replies: { text: string; reply_markup?: { inline_keyboard: { text: string; callback_data: string }[][] } }[] = [];
   const provider = createServer(async (request, response) => {
     const chunks = [];
-    for await (const chunk of request) chunks.push(chunk);
+    try {
+      for await (const chunk of request) chunks.push(chunk);
+    } catch (error) {
+      if (request.aborted) return;
+      throw error;
+    }
     const input = JSON.parse(Buffer.concat(chunks).toString());
     const send = (result: unknown) => response.end(JSON.stringify({ ok: true, result }));
     switch (request.url?.split('/').at(-1)) {
@@ -291,9 +302,7 @@ async function withCompanyTelegram(run: (fixture: TelegramFixture) => Promise<vo
   await new Promise<void>(resolve => { provider.listen(0, '127.0.0.1', resolve); });
   const address = provider.address();
   assert.ok(address && typeof address !== 'string');
-  let runtime: Awaited<ReturnType<typeof fixture>> | undefined;
   try {
-    runtime = await fixture(root);
     const app = await startAdapter(root, runtime, () => {}, true, undefined, {
       readCredentials: () => ({ OEP_TELEGRAM_ALLOWED_USER_ID: '42', OEP_TELEGRAM_MAIN_BOT_TOKEN: '71:synthetic-fixture' }),
       createApi: value => new TelegramApi(value, 'http://127.0.0.1:' + address.port),
@@ -325,7 +334,6 @@ async function withCompanyTelegram(run: (fixture: TelegramFixture) => Promise<vo
       await run({ api, fake, install, message, press });
     } finally { await app.close(); }
   } finally {
-    await runtime?.stop();
     await new Promise<void>(resolve => { provider.close(() => resolve()); });
   }
 }
