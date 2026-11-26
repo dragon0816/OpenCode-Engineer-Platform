@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { AttachmentService } from '../../apps/adapter/src/runs/attachments.ts';
+import { HttpError } from '../../apps/adapter/src/http/errors.ts';
 import { helperSettings } from '../../apps/adapter/src/http/external-helpers.ts';
 import { Dispatcher } from '../../apps/adapter/src/runs/dispatcher.ts';
 import { ExternalDelegations } from '../../apps/adapter/src/runs/external-delegations.ts';
@@ -68,7 +69,8 @@ test('helper settings accept bounded integer limits and reject an unsupported tu
   for (const values of [{ timeoutSeconds: 14 }, { timeoutSeconds: 1801 }, { timeoutSeconds: 20.5 },
     { maxTurns: 0 }, { maxTurns: 101 }, { maxTurns: '40' }, { provider: 'codex_cli', maxTurns: 40 },
     { provider: 'cursor_agent', maxTurns: 40 }]) {
-    assert.throws(() => helperSettings({ ...input, ...values }), { detail: { code: 'external-invalid-input' } });
+    assert.throws(() => helperSettings({ ...input, ...values }),
+      (error) => error instanceof HttpError && error.status === 400 && error.detail.code === 'external-invalid-input');
   }
 });
 

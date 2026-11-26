@@ -92,9 +92,18 @@ test('the adapter answers health requests during confirmed external project work
       assert.equal(response.status, status);
       return response.json();
     };
-    const { revision, provider } = (await json(await api.get('/api/settings/external-helpers')))[0];
-    await json(await api.post('/api/settings/external-helpers', { provider, revision, enabled: true, termsConfirmed: false,
-      warningAccepted: true, confirmEachRun: false }));
+    const settingsRoute = '/api/settings/external-helpers';
+    const settings = await json(await api.get(settingsRoute));
+    const { provider, revision, timeoutSeconds, limitFields } = settings[0];
+    assert.equal(timeoutSeconds, 900);
+    assert.deepEqual(limitFields.timeoutSeconds, { min: 15, max: 1800, initial: 900 });
+    assert.deepEqual(settings.find(({ provider }: { provider: string }) => provider === 'claude_code').limitFields.maxTurns,
+      { min: 1, max: 100, initial: 40 });
+    const update = { provider, revision, enabled: true, termsConfirmed: false, warningAccepted: true, confirmEachRun: false };
+    await json(await api.post(settingsRoute, { ...update, timeoutSeconds: 1801 }), 400);
+    const saved = await json(await api.post(settingsRoute, { ...update, timeoutSeconds: 1200 }));
+    assert.equal(saved[0].timeoutSeconds, 1200);
+    assert.equal(saved.find(({ provider }: { provider: string }) => provider === 'cursor_agent').timeoutSeconds, 900);
     const { agent } = await json(await api.get('/api/agents/main'));
     await json(await api.post('/api/agents/main', { revision: agent.revision, action: 'edit', modelSource: provider,
       projectFolder: { path: project, confirm: true } }));

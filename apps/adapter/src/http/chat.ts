@@ -227,9 +227,11 @@ export class ChatService {
       ? this.runtime.remoteMcp.names(this.ledger.executionMcpGrants(agentID, workspaceID), project) : [];
   }
 
-  channelMcpTurnBudget(agentID: string) {
+  channelTurnBudget(agentID: string) {
     const workspaceID = this.ledger.defaultWorkspace(agentID);
-    if (!workspaceID || this.ledger.agentModelSource(agentID) !== 'gateway') return 0;
+    if (!workspaceID) return 0;
+    const source = this.ledger.agentModelSource(agentID);
+    if (source !== 'gateway') return this.ledger.external.settings(source).timeoutSeconds * 1000 + 15_000;
     const tools = this.customMcpTools(agentID, workspaceID, 'default');
     const remote = this.runtime.remoteMcp?.longExecutionBudget(tools) ?? 0;
     return remote ? this.store.turnLimits().timeoutSeconds * 1000 + remote + 15_000 : 0;

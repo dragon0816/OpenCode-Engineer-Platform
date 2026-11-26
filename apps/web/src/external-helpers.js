@@ -406,8 +406,10 @@ export async function loadExternalSettings(root, status, onChange) {
         input.max = max;
         input.step = 1;
         input.value = setting[key];
-        const title = key === 'maxTurns' ? 'externalHelpers.settings.maxTurns' : 'externalHelpers.settings.timeoutSeconds';
-        group.append(field(input, message(title, { min, max, initial })));
+        const bounds = { min, max, initial };
+        const title = key === 'maxTurns' ? message('externalHelpers.settings.maxTurns', bounds) :
+          message('externalHelpers.settings.timeoutSeconds', bounds);
+        group.append(field(input, title));
         return [key, input];
       });
       group.append(button(message('externalHelpers.settings.saveLimits'), () => {
