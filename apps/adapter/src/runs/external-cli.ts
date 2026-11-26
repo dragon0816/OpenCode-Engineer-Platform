@@ -61,7 +61,7 @@ export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'ru
   if (!Number.isSafeInteger(turns) || turns < 1) throw new DelegationError('external-budget-unavailable');
   return ['--print', '--input-format', 'text', '--output-format', 'json', '--no-session-persistence', '--safe-mode',
     '--restricted', '--permission-mode', 'dontAsk', '--tools', claudeTools, '--allowedTools', claudeTools,
-    '--disallowedTools', 'mcp__*', '--max-turns', String(turns)];
+    '--disallowedTools', 'mcp__*', 'Bash', 'PowerShell', 'WebSearch', 'WebFetch', 'Agent(web-fetch)', '--max-turns', String(turns)];
 }
 
 export function cliAuthArgs(provider: Provider, action: HelperAuthAction['action']) {

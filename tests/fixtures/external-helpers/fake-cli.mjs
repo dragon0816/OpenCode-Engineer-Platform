@@ -48,6 +48,8 @@ if (provider === 'grandchild') {
     for (const arg of ['--tools', '--allowedTools']) {
       assert.equal(flags[flags.indexOf(arg) + 1], 'Read,Glob,Grep,Edit,Write,Agent');
     }
+    assert.deepEqual(flags.slice(flags.indexOf('--disallowedTools') + 1, flags.indexOf('--max-turns')),
+      ['mcp__*', 'Bash', 'PowerShell', 'WebSearch', 'WebFetch', 'Agent(web-fetch)']);
     assert.equal(flags[flags.indexOf('--max-turns') + 1], '64');
   }
   const keys = ['SystemRoot', 'WINDIR', 'PATH', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA',
