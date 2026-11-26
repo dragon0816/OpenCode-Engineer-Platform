@@ -478,6 +478,10 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
 
       await showStage(browser, 'convert');
       await openSettings(browser, 'convert');
+      const clutter = '#bi-builder-remove-clutter';
+      assert.equal(await browser.evaluate(`document.querySelector('${clutter}').checked`), true);
+      assert.equal(await browser.evaluate(`document.querySelector('${clutter}').labels[0].textContent`),
+        zh ? '移除廣告與頁面雜訊' : 'Remove ads and page clutter');
       await chooseOption(browser, '#bi-builder-ocr-mode', 'model');
       await click(browser, '#bi-builder-save-convert');
       await visible('#bi-builder-save-convert');
@@ -485,6 +489,8 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
       await fill(browser, '#bi-builder-url', url);
       await click(browser, '#bi-builder-run');
       await visible('#bi-builder-run-ingest');
+      assert.match(await builderText(browser, 'report'),
+        zh ? /已移除 2 個廣告或頁面雜訊區塊/ : /Removed 2 ad or page clutter blocks/);
       await browser.ready('[...document.querySelectorAll("#bi-builder-source-preview img")].filter(img => img.naturalWidth).length === 7');
       assert.match(await builderText(browser, 'source-preview'), /Figure 1\. Flight laboratory readings/);
       assert.match(await builderText(browser, 'source-preview'), /Figure 2\. Optics deployment chart/);
@@ -1170,7 +1176,7 @@ test('preserves explicit HTTPS source domains, legacy conversions and review set
     await consentPlugin(browser, archive);
     api = await webAPI(adapter.pairURL());
     const [updated] = await (await api.get('/api/plugins')).json();
-    assert.equal(updated.version, '1.6.2');
+    assert.equal(updated.version, '1.6.3');
     assert.equal(updated.previousVersion, '1.3.0');
     await verifyReviewDomain(api, previousReview.id);
     await openBuilder(browser);
@@ -1269,6 +1275,7 @@ test('preserves explicit HTTPS source domains, legacy conversions and review set
     assert.match(await nodeText(browser, candidateDomain), /依來源.*testing/);
     assert.match(await nodeText(browser, candidateInfo), /章節 limit/);
     assert.doesNotMatch(await nodeText(browser, candidateInfo), /#post-1654446/);
+    await click(browser, activePreview + ' [data-bi-markdown=preview]');
     const quoteLink = `[...document.querySelectorAll('${candidateInfo} .bi-card-preview-quotes li')]
       .find(row => row.innerText.includes('SYN-BETA Wireless calibration limit is 19 mm.')).querySelector('button')`;
     await browser.evaluate(quoteLink + '.click()');
@@ -1377,7 +1384,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
           await browser.evaluate(`${update}.click()`);
           await consentPlugin(browser, archive);
           const [upgraded] = await (await api.get('/api/plugins')).json();
-          assert.equal(upgraded.version, '1.6.2');
+          assert.equal(upgraded.version, '1.6.3');
           assert.equal(upgraded.previousVersion, '1.2.3');
           assert.equal(await browser.evaluate('document.querySelector("#bi-document-panel").hidden'), true);
           await openBuilder(browser);
@@ -1870,7 +1877,7 @@ test('loads imported domain packs and repairs candidate evidence in both Chromiu
       await consentPlugin(browser, archive);
       const [installed] = await (await api.get('/api/plugins')).json();
       assert.equal(installed.previousVersion, '1.4.1');
-      assert.equal(installed.version, '1.6.2');
+      assert.equal(installed.version, '1.6.3');
       const kept = await (await api.post(endpoint, { action: 'compare', id: legacyReview.id })).json();
       assert.deepEqual(kept.candidate, oldDraft.candidate);
       await openBuilder(browser);
@@ -3167,7 +3174,7 @@ test('authors BI Skill, benchmark and Dashboard proposals with review, revisions
     await consentPlugin(browser, archive);
     const [upgraded] = await (await api.get('/api/plugins')).json();
     assert.equal(upgraded.previousVersion, '1.5.0');
-    assert.equal(upgraded.version, '1.6.2');
+    assert.equal(upgraded.version, '1.6.3');
     const after = await (await api.post(endpoint, { action: 'compare', id: review.id })).json();
     assert.deepEqual(after.candidate, before.candidate);
     await openBuilder(browser);

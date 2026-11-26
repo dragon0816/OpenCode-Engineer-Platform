@@ -21,7 +21,7 @@ def process(operation, args, data, call):
         if len(data) > (INPUT_BYTES if operation == "worktree" else SOURCE_BYTES):
             raise ConversionError("limit")
         if operation == "convert":
-            result = convert(args[0], data, args[1], recognize)
+            result = convert(args[0], data, args[1], recognize, remove_clutter=args[2:] != ["keep-clutter"])
         elif operation == "plan":
             result = plan(json.loads(data))
         elif operation == "rules":

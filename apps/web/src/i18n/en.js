@@ -627,6 +627,8 @@ export default {
   'biBuilder.defaultModel': "Default model",
   'biBuilder.lineFormat': "Enter one key = value per line.",
   'biBuilder.convertedSegments': "{count} converted segments.",
+  'biBuilder.removedBlocks': "Removed {count} ad or page clutter blocks.",
+  'biBuilder.removeClutter': "Remove ads and page clutter",
   'biBuilder.benchmark-passed': "{name} passed {passed}/{total} questions at a {threshold}% threshold.",
   'biBuilder.benchmark-failed': "{name} did not pass. {passed}/{total} questions met expectations. Threshold {threshold}%.",
   'biBuilder.benchmark-skipped': "{name} has no benchmark questions.",

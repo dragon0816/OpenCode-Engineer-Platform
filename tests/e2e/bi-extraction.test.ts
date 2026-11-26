@@ -119,7 +119,7 @@ test('converts synthetic news HTML to titled Markdown with article citation anch
 test('converts HTML tables and explicitly supplied chart data without executing HTML', async () => {
   const fixture = readFileSync('tests/fixtures/knowledge/owner-trend.html');
   const { segments, images, htmlVersion } = await documentWorker<Projection>(['convert', 'html', ''], fixture, AbortSignal.timeout(10_000));
-  assert.equal(htmlVersion, 'v5');
+  assert.equal(htmlVersion, 'v6');
   const table = segments.find(({ locator }) => locator === '#trial-table')!.text;
   assert.match(table, /\| Site \| Optics \/ Units \| Optics \/ Photo \|/);
   assert.match(table, /\| North \\\| West \| 7 \| !\[Embedded \\\[photo\\\] \\\| thumbnail\]\(bi-asset:image:5\) \|/);
@@ -132,6 +132,31 @@ test('converts HTML tables and explicitly supplied chart data without executing 
   assert.match(decoded, /<rect .*height="42"/);
   assert.doesNotMatch(decoded, /onload|script|https:|ignored\(/);
   assert.equal(images?.filter(({ embedded }) => embedded?.mime === 'image/png').length, 2);
+});
+
+test('removes marked news clutter, preserves article evidence and honors the conversion setting', async () => {
+  const fixture = readFileSync('tests/fixtures/knowledge/news-clutter.html');
+  const ads = /Page navigation|Outside sidebar|Cookie notice|Widget links|Share icon|Promotional insert|Ad slot text|Ad script|Ad frame|Newsletter signup|Related story list|Secondary news results|Page footer/;
+  const quote = 'The synthetic sensor measured 21 units.';
+  const signal = new AbortController().signal;
+  const clean = await documentWorker<Projection>(['convert', 'html', ''], fixture, signal);
+  const full = await documentWorker<Projection>(['convert', 'html', '', 'keep-clutter'], fixture, signal);
+  const text = clean.segments.map(segment => segment.text).join('\n\n');
+  assert.equal(clean.removedBlocks, 13);
+  assert.equal(full.removedBlocks, 0);
+  assert.match(full.segments.map(segment => segment.text).join('\n\n'), /Cookie notice.*Ad slot text.*Newsletter signup/s);
+  assert.doesNotMatch(text, ads);
+  assert.match(text, /measured 17 units.*editorial correction.*Calibration methodology/s);
+  assert.match(text, /\| Group \| Reading \|.*\| Control \| 17 \|/s);
+  assert.match(text, /Observed readings over time.*\| Series \| Reading \|.*\| Pilot \| 21 \|.*Article source note/s);
+  assert.equal(clean.images?.find(({ asset }) => asset === 'image:1')?.embedded?.mime, 'image/png');
+  assert.equal(clean.images?.length, 2);
+  const { chunks } = await documentWorker<Plan>(['plan'], Buffer.from(JSON.stringify(clean.segments)), signal);
+  const chunk = chunks.find(segments => segments.some(segment => segment.text.includes(quote)))!;
+  const segment = chunk.find(segment => segment.text.includes(quote))!;
+  const result = verifyCandidate({ name: 'Synthetic sensor', fields: { reading: { value: '21 units', quote, segment: segment.id } } },
+    chunk, clean.segments, ['reading'], new Map([['reading', { kind: 'str', class: 'sourced' }]]));
+  assert.deepEqual([...result.fields.values()].map(({ quote, locator, start }) => [quote, locator, start]), [[quote, '#shadow', 0]]);
 });
 
 test('projects AEP export schemas and uses their labels and aliases in a text recipe', async () => {
@@ -448,8 +473,17 @@ test('extracts, verifies, reviews, publishes and cites synthetic documents', { t
         assert.deepEqual(Buffer.from(httpsExtraction.originalHTML(previewable.id).base64, 'base64'), upload);
         const oversized = await convertForPreview('large.html', Buffer.from(page + '<!--' + ' '.repeat(2 * 1024 * 1024) + '-->'));
         assert.equal(oversized.source.originalHTML, undefined);
-        assert.equal(oversized.conversion?.extractor, 'html-v5');
+        assert.equal(oversized.conversion?.extractor, 'html-v6');
         assert.throws(() => httpsExtraction.originalHTML(oversized.id), /Original HTML is unavailable/);
+        const withAds = readFileSync('tests/fixtures/knowledge/news-clutter.html');
+        const cleaned = await convertForPreview('news.html', withAds);
+        assert.equal(cleaned.conversion?.removedBlocks, 13);
+        httpsExtraction.configure(webChoice.id, 'convert', { reader: 'auto', removeClutter: false }, []);
+        const unfiltered = await convertForPreview('news.html', withAds);
+        assert.equal(unfiltered.conversion?.removedBlocks, 0);
+        assert.notEqual(unfiltered.source.documentId, cleaned.source.documentId);
+        assert.match(httpsExtraction.conversionMarkdown(unfiltered.id).markdown, /Newsletter signup/);
+        httpsExtraction.configure(webChoice.id, 'convert', { reader: 'auto' }, []);
 
         const scanned = httpsExtraction.start({ ref: 'scan.pdf', bytes: pdf(['q BI /W 1 /H 1 /BPC 8 /CS /G /F /AHx ID 00> EI Q']) },
           webChoice.id, true);

@@ -339,6 +339,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const nextTesting = button(message('biBuilder.nextTesting'), 'next-testing', () => selectStep(3, true));
   const reader = select('reader', { auto: message('biBuilder.autoReader'), text: message('biBuilder.textReader'),
     html: message('biBuilder.htmlReader'), pdf: message('biBuilder.pdfReader'), image: message('biBuilder.imageReader') });
+  const removeClutter = check('remove-clutter');
+  removeClutter.checked = true;
   const language = select('ocr-language', { auto: message('biOcr.language.auto'), 'en-US': message('biOcr.language.en-US'),
     'zh-Hant-TW': message('biOcr.language.zh-Hant-TW') });
   const ocrMode = select('ocr-mode', { auto: message('biOcr.mode.auto'), local: message('biOcr.mode.local-only'),
@@ -507,7 +509,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const threshold = integer('threshold', 1, 100);
   const evidenceChecks = check('evidence-checks');
   const inputs = {
-    convert: () => ({ reader: reader.value, ocr: { language: language.value, mode: ocrMode.value } }),
+    convert: () => ({ reader: reader.value, removeClutter: removeClutter.checked, ocr: { language: language.value, mode: ocrMode.value } }),
     ingest: () => ({ method: method.value, model: model.value, duplicates: duplicates.value, minEvidence: minEvidence.valueAsNumber,
       labels: parseRules(fieldRules.value), skill: skill.value,
       ...(customizeSkill() && { skillInstructions: skillInstructions.value.trim() }) }),
@@ -628,7 +630,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     },
   })]));
   const convertSettings = stageSettings('convert', message('biBuilder.convertSettings'), [
-    field(message('biBuilder.reader'), reader), field(message('biOcr.language'), language), field(message('biOcr.mode'), ocrMode),
+    field(message('biBuilder.reader'), reader), field(message('biBuilder.removeClutter'), removeClutter),
+    field(message('biOcr.language'), language), field(message('biOcr.mode'), ocrMode),
     element('p', message('biOcr.gateway')), saveConvert, inbox]);
   const manageDomains = stageSettings('domains', message('biBuilder.manageDomains'), [
     element('p', message('biBuilder.domainEvidencePolicy')),
@@ -1064,6 +1067,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     settings = value;
     if (!stage || stage === 'convert') {
       reader.value = value.convert.reader;
+      removeClutter.checked = value.convert.removeClutter !== false;
       language.value = value.convert.ocr.language;
       ocrMode.value = value.convert.ocr.mode;
     }
@@ -1327,6 +1331,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       const converted = element('p', message('biBuilder.convertedSegments', { count: result.conversion.segments }));
       converted.dataset.finding = 'conversion';
       validation.append(converted);
+      if (Number.isSafeInteger(result.conversion.removedBlocks)) validation.append(
+        element('p', message('biBuilder.removedBlocks', { count: result.conversion.removedBlocks })));
     }
     const visibleCandidates = scopedCandidates(result).filter(item => item.state !== 'discarded');
     if (visibleCandidates.length) {

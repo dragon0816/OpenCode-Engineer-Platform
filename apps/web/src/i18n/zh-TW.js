@@ -627,6 +627,8 @@ export default {
   'biBuilder.defaultModel': "預設模型",
   'biBuilder.lineFormat': "請在每行填寫「名稱 = 值」。",
   'biBuilder.convertedSegments': "已轉換 {count} 段。",
+  'biBuilder.removedBlocks': "已移除 {count} 個廣告或頁面雜訊區塊。",
+  'biBuilder.removeClutter': "移除廣告與頁面雜訊",
   'biBuilder.benchmark-passed': "{name} 通過，{passed}/{total} 題符合預期，門檻為 {threshold}%。",
   'biBuilder.benchmark-failed': "{name} 未通過，{passed}/{total} 題符合預期，門檻為 {threshold}%。",
   'biBuilder.benchmark-skipped': "{name} 尚未設定基準測試題。",

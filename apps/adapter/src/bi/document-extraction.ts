@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { compare, valid } from 'semver';
 import { verifyKnowledgePath } from '../../../launcher/src/knowledge.ts';
 import type { Runtime } from '../../../launcher/src/runtime.ts';
-import { approvedLink, readApprovedPage } from '../../../../packages/knowledge/src/bi/link-intake.ts';
+import { approvedLink, htmlPageLimit, readApprovedPage } from '../../../../packages/knowledge/src/bi/link-intake.ts';
 import type { BiProvenance } from '../../../../packages/knowledge/src/bi/ownership.ts';
 import { assignDomain, cardDomains, defaultDomains, domainList, normalizeDomain, unclassified, validDomainLabel,
   type Domain, type DomainAssignment } from '../../../../packages/knowledge/src/bi/domains.ts';
@@ -58,6 +58,7 @@ export type ExtractionStatus = { id: string; source: Source; schema: string; sta
   scheduled?: boolean;
   events?: { state: State; at: string }[];
   conversion?: { segments: number; preview: (Projection['segments'][number] & { segment?: number })[]; extractor?: string; legacy?: boolean;
+    removedBlocks?: number;
     revision?: number; edited?: boolean; stale?: boolean };
   repository?: Counts & { tag: string; withoutEvidence: number; digestVerified: boolean; sizeVerified: boolean } };
 type Counts = { cards: number; sources: number; passages: number; relationships: number };
@@ -79,9 +80,8 @@ const typeForExtension = new Map<string, FileKind>([
 ]);
 export const biDocumentFile = (name: string) => typeForExtension.get(extname(name).toLowerCase());
 const fallback = reviewSchema('document-note', '1', ['content']);
-const htmlExtractorVersion = 'v5';
+const htmlExtractorVersion = 'v6';
 const htmlExtractor = 'html-' + htmlExtractorVersion;
-const htmlPreviewLimit = 2 * 1024 * 1024;
 const choiceId = ({ vault, schema }: SchemaTarget) => sha256(canonical([vault, schema.sha256]));
 const json = (value: unknown) => Buffer.from(JSON.stringify(value));
 function discardDecision(reason: unknown, input: unknown): CandidateDecision {
@@ -836,7 +836,7 @@ export class DocumentExtraction {
     const { sha256: digest, originalHTML } = status.source;
     if (!this.conversionKey(status) || !originalHTML || !digest) throw new Error('Original HTML is unavailable');
     const { bytes } = this.database().prepare('SELECT bytes FROM html_originals WHERE digest=? AND length(bytes)<=?')
-      .get(digest, htmlPreviewLimit) ?? {};
+      .get(digest, htmlPageLimit) ?? {};
     if (!(bytes instanceof Uint8Array) || sha256(bytes) !== digest) throw new Error('Original HTML is unavailable');
     const { imageSources } = this.originalProjection(status);
     return { base64: Buffer.from(bytes).toString('base64'), charset: status.htmlCharset, images: imageSources ?? [] };
@@ -1148,10 +1148,10 @@ export class DocumentExtraction {
       ...(options?.scheduled && { scheduled: true }) };
     this.save(status);
     this.run(status, options, async (signal, worker) => {
-      const { segments, extractor } = await this.convert(input, status, signal, worker, Boolean(options && !options.scheduled),
+      const { segments, extractor, removedBlocks } = await this.convert(input, status, signal, worker, Boolean(options && !options.scheduled),
         checkpoint.settings.convert, options?.reconvert, checkpoint.consent);
       signal.throwIfAborted();
-      status.conversion = { extractor, ...conversionPreview(segments) };
+      status.conversion = { extractor, removedBlocks, ...conversionPreview(segments) };
       const scope = this.conversionKey(status);
       if (scope) status.conversionVersion = this.knowledge.reviewStore.conversionRevision(scope)?.revision;
       if (status.mode === 'step') {
@@ -1515,8 +1515,9 @@ export class DocumentExtraction {
     source.sha256 = sha256(bytes);
     const imageOrigins = kind === 'html' ? new Set(this.origins()) : new Set<string>();
     if (kind === 'html' && source.url) imageOrigins.add(new URL(source.url).origin);
+    const removeClutter = settings.removeClutter !== false;
     const id = sha256(canonical([kind === 'html' ? htmlExtractorVersion : 'v1', kind, charset, source.sha256,
-      ...(kind === 'html' ? [source.url ?? '', [...imageOrigins].sort(), settings.ocr, allowVision] : [])]));
+      ...(kind === 'html' ? [source.url ?? '', [...imageOrigins].sort(), settings.ocr, allowVision, removeClutter] : [])]));
     const db = this.database();
     const existing = db.prepare('SELECT projection FROM documents WHERE id=?').get(id);
     const cached = existing && JSON.parse(String(existing.projection)) as Projection;
@@ -1524,7 +1525,8 @@ export class DocumentExtraction {
     const recognize = rasterCapable ? documentOcr(settings.ocr, this.knowledge.ocrVision, this.model?.()) : undefined;
     const reuse = !reconvert && cached && (kind !== 'html' || cached.htmlVersion === htmlExtractorVersion) &&
       (!rasterCapable || (cached.pages?.length && cached.pages.every(({ status }) => status === 'text-layer')));
-    const projection = reuse ? cached : await worker<Projection>(['convert', kind, charset], bytes, signal, recognize &&
+    const args = ['convert', kind, charset, ...(kind === 'html' && !removeClutter ? ['keep-clutter'] : [])];
+    const projection = reuse ? cached : await worker<Projection>(args, bytes, signal, recognize &&
       (async (params, workerSignal) => {
         const { status: pageStatus, warning, ocr, ...result } = await recognize(params, workerSignal);
         const page = { locator: `page:${params.page}`, status: pageStatus, warning, ocr };
@@ -1552,12 +1554,12 @@ export class DocumentExtraction {
     }
     if (!reuse) db.prepare('INSERT OR IGNORE INTO documents VALUES (?,?)').run(source.documentId, body);
     if (kind === 'pdf' && ownerSelected) db.prepare('INSERT OR IGNORE INTO pdf_originals VALUES (?,?)').run(source.sha256, bytes);
-    if (kind === 'html' && ownerSelected && bytes.length <= htmlPreviewLimit) {
+    if (kind === 'html' && ownerSelected && bytes.length <= htmlPageLimit) {
       db.prepare('INSERT OR IGNORE INTO html_originals VALUES (?,?)').run(source.sha256, bytes);
       source.originalHTML = true;
       if (charset) status.htmlCharset = charset;
     }
-    return { segments: projection.segments, extractor };
+    return { segments: projection.segments, extractor, removedBlocks: projection.removedBlocks };
   }
 
   private async convertImages(projection: Projection, url: string | undefined, origins: ReadonlySet<string>,
