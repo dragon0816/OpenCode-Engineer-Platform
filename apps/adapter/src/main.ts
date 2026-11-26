@@ -46,6 +46,7 @@ import { download, reportClientUpload, sendDownload, upload, uploadFailure } fro
 import { browserURL, readExternalPreview, sendDocumentPreview } from './http/document-preview.ts';
 import { pdfAssetType, pdfPackage } from './http/pdf-assets.ts';
 import { convertWorkbook, isAttachmentImage, uploadType, uuid } from './runs/attachments.ts';
+import { workbookMime } from './runs/web-workbook.ts';
 import { previewFeatures, projects, WebStore } from './runs/web-store.ts';
 import { gatewaySetup } from './http/gateway-setup.ts';
 import { assistantMcpPaused, customMcpTool, oauthMcpTool, oauthSettings, pinCustomRemoteMcp, validateCustomRemoteMcp, validateCustomStdioMcp } from './runs/custom-mcp.ts';
@@ -158,10 +159,10 @@ function parseTurn(input: Record<string, unknown>): Turn {
       (replyTo !== undefined && (typeof replyTo !== 'string' || !replyTo || replyTo.length > 128)) || typeof id !== 'string' || !uuid.test(id) ||
       typeof text !== 'string' || !text.trim() || text.length > 16_000 ||
       !Array.isArray(attachments) || attachments.length > 10 || new Set(attachments).size !== attachments.length ||
-      !attachments.every((item) => typeof item === 'string' && uuid.test(item)) || typeof workbook !== 'boolean') {
+      !attachments.every((item) => typeof item === 'string' && uuid.test(item)) || (workbook !== undefined && typeof workbook !== 'boolean')) {
     throw new HttpError(400, 'invalid-message');
   }
-  return { id, text, attachments, workbook, ...(replyTo === undefined ? {} : { replyTo }),
+  return { id, text, attachments, workbook: workbook ?? false, ...(replyTo === undefined ? {} : { replyTo }),
     ...(typeof externalConfirmation === 'string' && { externalConfirmation }), ...(Array.isArray(projectFiles) && projectFiles.length && { projectFiles }) };
 }
 
@@ -612,7 +613,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         if (!file) throw new HttpError(404, 'delegation-not-found');
         if (preview) {
           response.setHeader('X-OEP-SHA256', file.sha256);
-          sendDocumentPreview(response, file.data, file.mime === 'application/pdf');
+          const data = file.mime === workbookMime ? await convertWorkbook(file.data) : file.data;
+          sendDocumentPreview(response, data, file.mime === 'application/pdf');
         } else sendDownload(response, file, file.mime === 'application/pdf' ? 'application/octet-stream' : file.mime);
       } else if (method === 'POST' && action === 'cancel') {
         const detail = await delegations.cancel(id);
@@ -1411,12 +1413,11 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
     if (path === '/api/sessions' && method === 'POST') {
       const input = await body(request);
-      const agent = input.agent ?? (agentScoped ? 'inspector' : undefined);
-      if (agent !== 'inspector' && agent !== 'workbook') throw new HttpError(400, 'invalid-assistant');
+      if (input.agent !== undefined && input.agent !== 'inspector' && input.agent !== 'workbook') throw new HttpError(400, 'invalid-assistant');
       if (!store.executionProfile(agentID, workspaceID)) throw new HttpError(409, 'agent-inactive');
       const client = new AbortController();
       response.once('close', () => client.abort());
-      const session = await chat.create(agent, project, undefined, undefined, agentScoped ? { agentId: agentID, workspaceID } : undefined,
+      const session = await chat.create('inspector', project, undefined, undefined, agentScoped ? { agentId: agentID, workspaceID } : undefined,
         AbortSignal.any([client.signal, AbortSignal.timeout(30_000)]));
       sessions.set(session.id, session);
       upstreamIDs.set(session.upstreamID, session.id);

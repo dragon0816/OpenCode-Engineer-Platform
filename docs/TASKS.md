@@ -8,25 +8,26 @@
 
 - 每次合併到 main 前，技術負責人在 OEP 與所有 OpenCode 程序關閉的狀態下，依 `HANDOFF.md`「驗證流程」跑完整清單，包含 web、install、upgrade、backup、excel 與 bundled 安裝測試。各段落內「審核者補跑 web／excel／install／upgrade／backup」的子句一律以此為準。最近一次全部通過：main `0c6b561`（2026-11-24）。
 - [ ] 1.0.11 發行前重跑安裝、升級及 bundled 關卡，驗證 1.0.10 Python 快取的清理與回退，以及安裝、啟動、XLSX／PDF 工作程序執行後的發行清單。 [決策紀錄](DECISIONS.md#2026-11-26-bundled-python-安裝完整性)
+- [x] 依擁有者方案 A 改以助理能力控制 Excel 產出，移除對話用途選單，並以 Web migration `025_workbook_capability.sql` 保留舊會話授權。上線前由技術負責人執行 live Excel 關卡。 [決策紀錄](DECISIONS.md#2026-11-26-excel-產出改為助理能力擁有者方案-a)
 
 ### 核心功能計畫（共識）
 
-依據 [審查共識](reviews/CORE_PLAN_CONSENSUS.md)（2026-11-26）。每項的範圍、檔案、遷移編號、測試、驗收與回退以該文件第 2 節為準。新遷移從 `024` 起（`023` 已由 web-tools 使用）。
+依據 [審查共識](reviews/CORE_PLAN_CONSENSUS.md)（2026-11-26）。每項的範圍、檔案、遷移編號、測試、驗收與回退以該文件第 2 節為準。整合版已使用 `024` 及 `025`，後續遷移從 `026` 起。
 
 Wave A：不需擁有者決定（依序；C1、C2 可並行）
 
 - [ ] C1 凍結 1.0.10 基準：記錄整合 SHA、schema 與基準結果，補「OpenCode 重啟後重開會話」、重啟標記與 `projectSkills` 測試。
 - [ ] C2 修正新增 Telegram bot 無法重送（`resend` 改用完整 `accountId`），補測試。
-- [ ] C3 Workflow Run 來源紀錄（migration `024_workflow_run_sources.sql`，聊天、能力頁、Telegram 三個入口同交易寫入）。
+- [ ] C3 Workflow Run 來源紀錄（migration `026_workflow_run_sources.sql`，聊天、能力頁、Telegram 三個入口同交易寫入）。
 - [ ] C4 首頁 workflow 候選選擇、修正清單截斷、缺輸入不建 Run，以合成 RF log → XLSX 驗收。
 - [ ] C5 聊天卡片接手的 run 標記 `entry='web-chat'` 與來源會話，接手時重新檢查授權。
 - [ ] C6 Telegram `/run` 建 Run 與存 Run ID 之間崩潰的對帳（`request_key`）。
-- [ ] C7 Skill 回復上一版與新 Skill 草稿表（migration `025_skill_drafts.sql`），記錄使用的 Skill digest。
+- [ ] C7 Skill 回復上一版與新 Skill 草稿表（migration `027_skill_drafts.sql`），記錄使用的 Skill digest。
 - [ ] C8 Main Agent「只提案」工具 `oep_skill_propose`／`oep_skill_proposal_status`，核准僅限擁有者 UI。
 
 Wave B：依擁有者決定（共識文件第 3 節 D1–D5）
 
-- [ ] C9 Project 入口：專職助理＋資料夾、測試指令與預設分支、`main` 不再新綁並提供移交（migration `026_project_settings.sql`）。
+- [ ] C9 Project 入口：專職助理＋資料夾、測試指令與預設分支、`main` 不再新綁並提供移交（migration `028_project_settings.sql`）。
 - [ ] C10 Sales 的 Telegram 情境：沿用現有 BI 收件 bot（D3）。
 - [ ] C11 同一助理可同時處理多個對話（D5）：寫入型會話各自使用獨立工作副本（git worktree 或複本），合併回專案前經審查；排在 C9 之後。
 - [x] 擁有者回覆 D1–D5（2026-11-26）：D1 專職助理＋資料夾；D2 主助理不再新綁、已綁移交；D3 現有 BI 收件 bot；D4 核准的新版 Skill 立即套用到已開對話；D5 **不接受排隊，同一助理要能同時做**（新增 C11）。

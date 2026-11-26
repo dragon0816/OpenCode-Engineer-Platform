@@ -1,6 +1,6 @@
 # Company Workflow live test
 
-Use the candidate build with a separate OEP data directory on the company PC. The candidate uses Web schema 23 and Knowledge schema 6.
+Use the candidate build with a separate OEP data directory on the company PC. The integrated 1.0.12 candidate uses Web schema 25 and Knowledge schema 6.
 
 1. Open **Capabilities → Workflow → Add → Import AEP company Workflows** (**能力 → 工作流程 → 新增 → 匯入 AEP 公司工作流程**). The bundle adds two weekly reports, five release stages, two sales definitions, and the SDE weekly Skill.
 2. Find the Workflow by name or ID under **Engineering**. Open its card, enter the local profile name under **Workflow settings**, and select **Save settings**.

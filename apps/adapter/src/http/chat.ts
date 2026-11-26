@@ -12,7 +12,7 @@ import { providerID } from '../opencode/gateway.ts';
 import { submissionCount, waitForOutcome } from '../opencode/reconcile.ts';
 import { awaitBrokerReady, createSession, promptID, submitOnce, validateSessionProfile } from '../opencode/sessions.ts';
 import type { Agent } from '../opencode/sessions.ts';
-import { allowedModelTool, biQueryTool, delegateTool, knowledgeTool, readFileTool, retainsPermissions, sessionPermissions, webReadTool, webSearchTool, workflowTool, writeFileTool } from '../opencode/permissions.ts';
+import { allowedModelTool, biQueryTool, delegateTool, knowledgeTool, readFileTool, retainsPermissions, sessionPermissions, webReadTool, webSearchTool, workflowTool, writeFileTool, writeWorkbookTool } from '../opencode/permissions.ts';
 import { hideWebEvidence, readArgs, searchArgs, webConfidential, webEvidence, webGuidance } from '../opencode/web-tools.ts';
 import { WebReadError, webURL } from '../opencode/web-read.ts';
 import { activeWebSearch, reportedSearchIssue, runWebSearch, searchToolFailure, webSearchFailure,
@@ -31,7 +31,7 @@ import { canonicalWorkspaceDirectory, openWorkspaceFile, scopedPath } from '../r
 import { channelText } from '../channels/catalog.ts';
 import type { Destination } from '../channels/transport.ts';
 import type { ProjectID, WebSession, WebStore } from '../runs/web-store.ts';
-import { publishWorkbook, workbookLimit, workbookName } from '../runs/web-workbook.ts';
+import { publishWorkbook, workbookLimit, workbookMime, workbookName } from '../runs/web-workbook.ts';
 import { readFileResult, runFiles, workbookInput } from '../runs/controlled-files.ts';
 import { until } from '../../../../scripts/phase0/probe-http.ts';
 import { HttpError } from './errors.ts';
@@ -57,7 +57,7 @@ export type Turn = { id: string; text: string; attachments: string[]; workbook: 
 type DelegatedTurn = {
   id: string; toolCap: number;
   beforeRequest: () => void; beforeTool: () => void;
-  result: (files: (OpenFile & { name: string })[]) => void;
+  result: (files: (OpenFile & { name: string; mime?: string })[]) => void;
 };
 type TurnLease = { id: string; start: () => void; signal: AbortSignal; delegation?: DelegatedTurn };
 export type DelegatedTurnLease = TurnLease & { delegation: DelegatedTurn };
@@ -106,7 +106,7 @@ export function publicRun(run: RunRecord) {
   return { id: run.id, state: run.state, createdAt: run.createdAt, error: errorDetail?.text, errorDetail, finishedAt: run.finishedAt,
     externalFiles: run.external?.files,
     artifact: run.state === 'verified' && run.artifact
-      ? { name: workbookName, mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', bytes: run.artifact.bytes, sha256: run.artifact.sha256 } : undefined };
+      ? { name: workbookName, mime: workbookMime, bytes: run.artifact.bytes, sha256: run.artifact.sha256 } : undefined };
 }
 
 export function publicSession({ id, agent, alias, createdAt, title, project, knowledgeDisabled,
@@ -218,6 +218,7 @@ export class ChatService {
     const custom = this.customMcpTools(agentID, workspaceID, session.project);
     return sessionPermissions({ agentID, origin, custom, delegation, skills, workflow, webRead, webSearch,
       status: Boolean(this.runtime.toolTickets), files: Boolean(this.runtime.toolTickets),
+      workbook: Boolean(this.runtime.toolTickets && this.ledger.workbookEnabled(agentID)),
       knowledge: Boolean(this.runtime.toolTickets && vaults.length), biQuery: Boolean(this.runtime.toolTickets && biQuery) });
   }
 
@@ -481,7 +482,7 @@ export class ChatService {
     const { owner } = this.executionOwner(session, channel, Boolean(lease?.delegation));
     const prior = this.store.turns(session.id).at(-1);
     if (prior && (active.has(prior.state) || prior.state === 'indeterminate')) throw new HttpError(409, 'turn-pending');
-    if (input.workbook && session.agent !== 'workbook') throw new HttpError(400, 'workbook-assistant-required');
+    if (input.workbook && !this.ledger.workbookEnabled(owner.agentID)) throw new HttpError(403, 'workbook-capability-disabled');
     const source = this.ledger.agentModelSource(owner.agentID);
     this.pendingFiles(session, input.attachments, !channel && !lease?.delegation, source === 'gateway');
     if (source !== 'gateway') {
@@ -771,6 +772,7 @@ export class ChatService {
     let recheck: NodeJS.Timeout | undefined;
     let unsubscribe: (() => void) | undefined;
     let closeTickets: (() => void) | undefined;
+    let workbookWritten = false;
     const update = (state: RunState) => { this.store.change(run.id, state); this.notify(session.id); };
     try {
       this.stop.signal.throwIfAborted();
@@ -785,6 +787,8 @@ export class ChatService {
       if (upstream.id !== sessionID) throw new Error('Session ID mismatch');
       validateSessionProfile(upstream, run.workspace, session.agent, session.alias);
       const scope = readScope();
+      const canWriteWorkbook = allowedModelTool(scope.permissions, writeWorkbookTool);
+      if (input.workbook && !canWriteWorkbook) throw new HttpError(403, 'workbook-capability-disabled');
       const remoteBudget = delegation ? 0 : this.runtime.remoteMcp?.longExecutionBudget(
         scope.permissions.filter(({ effect }) => effect === 'allow').map(({ action }) => action)) ?? 0;
       if (remoteBudget) {
@@ -827,13 +831,8 @@ export class ChatService {
         ...[...selected.references.values()].map((file) =>
           `Reference ${file.id} · ${file.name} · ${file.mime} · ${file.identity.size ?? 0} bytes\nLocation: ${file.path}`),
       ].join('\n') : '';
-      const output = input.workbook ? [
-        `Use the ${writeFileTool} tool once with name "${workbookInput}" and the JSON string as content.`,
-        'The file must contain strict JSON with no Markdown or commentary. Example of a complete file:',
-        '[{"name":"Example","rows":[["Label","Value"],["Sample",1]]}]',
-        'Replace the example with the requested sheets. Check that each row and each sheet’s rows array are closed before writing.',
-        'Use up to four sheets, 20 rows per sheet and 12 columns per row. Then reply with a brief summary.',
-      ].join(' ') : delegation ? `Use ${writeFileTool} for files intended for the delegation result. Up to four tool-created UTF-8 files will be exported. Reply with a brief summary.` : '';
+      const output = input.workbook ? `Create the requested Excel file using ${writeWorkbookTool}. Then reply with a brief summary.` :
+        delegation ? `Use ${writeFileTool} for UTF-8 files intended for the delegation result. Up to four tool-created files will be exported. Reply with a brief summary.` : '';
       const assistant = [
         scope.name && `助理名稱：${scope.name}`,
         scope.introduction && `自我介紹：${scope.introduction}`,
@@ -857,7 +856,9 @@ export class ChatService {
         .filter(Boolean).join('\n\n');
       signal.throwIfAborted();
       const write = (name: string, content: string) => {
-        if (input.workbook && name !== workbookInput) throw new Error('Workbook output name required');
+        if (input.workbook || name === workbookInput || (delegation && canWriteWorkbook && name === workbookName)) {
+          throw new Error('Reserved workbook output');
+        }
         if (delegation && files.size >= 4) throw new Error('Delegation export limit');
         return files.write(name, content);
       };
@@ -932,6 +933,14 @@ export class ChatService {
           return this.runtime.knowledge?.scopedAsk(query, toolSignal, liveScope, true, delegation?.beforeRequest);
         }
         if (name === writeFileTool) return write(args.name as string, args.content as string);
+        if (name === writeWorkbookTool) {
+          if (delegation && files.size >= 4) throw new Error('Delegation export limit');
+          // Recovery must require a workbook receipt once this turn starts producing one.
+          if (!input.workbook && !workbookWritten) this.store.change(run.id, 'running', { mode: 'web-workbook' });
+          files.write(workbookInput, args.content as string);
+          workbookWritten = true;
+          return { name: workbookName, status: 'awaiting-verification' };
+        }
         if (name === workflowTool) {
           const id = args.id as string;
           if (!this.workflows || !scope.workflows.includes(id) || !liveScope()?.workflows.includes(id)) {
@@ -1034,22 +1043,26 @@ export class ChatService {
           .find((text) => text.trim());
       };
       const verified = outcome === 'succeeded' && calls.some((call) => call.status === 200 && call.output !== 'empty');
-      const answer = verified && !input.workbook && await replied();
-      if (!verified ||
-          !input.workbook && !answer) {
+      const answer = verified && (delegation || (!input.workbook && !workbookWritten)) && await replied();
+      if (!verified || (!input.workbook && !workbookWritten && !answer) || (delegation && !answer)) {
         if (calls.some((call) => call.error === 'timeout')) error = 'The model gateway timed out. Try again when the service is available';
         else if (calls.length && calls.every((call) => call.output === 'empty')) error = 'The model returned an empty response. Try again';
         else error = 'The model request failed. Try again when the service is available';
       } else {
         signal.throwIfAborted();
-        if (input.workbook) {
+        if (input.workbook || workbookWritten) {
+          checkScope();
+          signal.throwIfAborted();
           update('background');
           result = await publishWorkbook(join(this.sessionRoot(session), 'artifacts'), files, run, signal);
         }
         if (delegation && answer) {
           const summary = toolText(answer.trim(), this.runtime.redact).slice(0, 2000).toWellFormed();
-          delegation.result(files.outputs());
-          result = { delegationSummary: summary };
+          const outputs: (OpenFile & { name: string; mime?: string })[] = files.outputs().filter(({ name }) => name !== workbookInput);
+          if (result.artifact?.identity) outputs.push({ name: workbookName, mime: workbookMime,
+            ...openWorkspaceFile(scopedPath(join(this.sessionRoot(session), 'artifacts'), run.id), workbookName, workbookLimit, result.artifact.identity) });
+          delegation.result(outputs);
+          result.delegationSummary = summary;
         }
         state = 'verified';
       }
@@ -1065,7 +1078,7 @@ export class ChatService {
         catch { /* The durable inbox and active status remain authoritative. */ }
       } else if (reason instanceof HttpError) error = reason.message;
       else if (this.stop.signal.aborted) error = 'OEP stopped before this turn could finish';
-      else error = input.workbook ? 'Workbook data could not be verified. The model must write valid workbook data' : 'The turn could not be completed';
+      else error = input.workbook || workbookWritten ? 'Workbook data could not be verified. The model must write valid workbook data' : 'The turn could not be completed';
     }
     clearTimeout(timeout);
     clearInterval(recheck);

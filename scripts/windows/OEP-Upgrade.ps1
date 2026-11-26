@@ -210,6 +210,7 @@ function Stop-UpgradeLauncher($InstallRoot, $Pointer) {
     $binary = Join-Path $target 'vendor\opencode\opencode.exe'
     $nodeImage = Node-OEP $target
     Check-OEP '無法檢查 OEP 執行程序。' $launcher
+    $isolated = Test-IsolatedMaintenanceOEP $InstallRoot
     $launchers = @()
     foreach ($process in Get-CimInstance Win32_Process -Filter "Name = 'node.exe' OR Name = 'opencode.exe'") {
         $entry = $null
@@ -222,10 +223,10 @@ function Stop-UpgradeLauncher($InstallRoot, $Pointer) {
                         }
                     }
                 }
-                if (!$entry) { Fail-OEP '偵測到其他 OEP 啟動程式。請先停止該服務。' $launcher }
+                if (!$entry -and !$isolated) { Fail-OEP '偵測到其他 OEP 啟動程式。請先停止該服務。' $launcher }
                 if ($entry -eq $launcher) { $launchers += $process }
             }
-        } elseif ($process.ExecutablePath -ne $binary) {
+        } elseif (!$isolated -and $process.ExecutablePath -ne $binary) {
             Fail-OEP '偵測到其他 OpenCode。請先停止該服務。' $binary
         }
     }

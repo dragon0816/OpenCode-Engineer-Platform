@@ -14,9 +14,11 @@ import { legacyChannelRows, legacyTelegramTables, migratedChannelTables, telegra
 import { openBiReviewStore, verifyBiSourceOwners, verifyBiSourceReceipts } from '../../apps/adapter/src/bi/source-ownership.ts';
 import { biOwnershipTables, legacyBiOwnership, openBiChannelStore, verifyBiOwnership } from '../../packages/knowledge/src/bi/ownership.ts';
 import { dataMigrations } from './data-migrations.ts';
-import { assistantSettingsVersion, externalHelperLimitsVersion, projectFoldersVersion, webToolsVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, modelNotesVersion, shareInstallationsVersion, workflowFormsVersion, workflowRunsVersion } from '../../apps/adapter/src/runs/ledger.ts';
+import { assistantSettingsVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, externalHelperLimitsVersion,
+  modelNotesVersion, projectFoldersVersion, shareInstallationsVersion, webToolsVersion, workbookCapabilityVersion,
+  workflowFormsVersion, workflowRunsVersion } from '../../apps/adapter/src/runs/ledger.ts';
 import { BusinessCards } from '../../apps/adapter/src/runs/business-card-store.ts';
-import { verifyCapabilities, verifyCapabilityRevisions, verifyModelNotes, verifyShareInstallations } from '../../apps/adapter/src/runs/web-store.ts';
+import { legacyWorkbookGrants, verifyCapabilities, verifyCapabilityRevisions, verifyModelNotes, verifyShareInstallations } from '../../apps/adapter/src/runs/web-store.ts';
 import { WorkflowStore } from '../../apps/adapter/src/runs/workflow-store.ts';
 import { cardReviewVersion, conversionReviewVersion, importedKnowledgeVersion, verifyCardDecisions,
   verifyConversionReviews, verifyPublishedImports } from '../../packages/knowledge/src/store.ts';
@@ -294,11 +296,14 @@ async function verifyNewCentralStore(name, next, before) {
   await check(name, '升級比對失敗。無法驗證新建的中央工作台資料庫。', () => useDatabase(join(root, name), (db) => {
     const seeds = verifyAgentSeeds(name, undefined, db, next.counts, false);
     verifySeedRows(name, db, next.counts, 'channel_accounts', legacyChannelAccounts());
+    verifySeedRows(name, db, next.counts, 'agent_workbook_settings',
+      legacyWorkbookGrants(db, undefined, join(destination, chat)).map(id => [id, 1]));
     const empty = new Set(['runs', 'run_events', ...webAdditions, ...webV3Empty, ...webV5Empty, ...webV6Empty,
       ...webV7Empty, ...webV8Empty, ...webV9Empty, ...webV10Empty, ...webV12Empty, ...webV13Empty, ...webV14Empty, ...webV15Empty,
       ...webV16Empty, ...webV17Empty, ...webV18Empty, ...webV19Empty, ...webV21Empty, ...webV22Empty, ...webV23Empty, ...webV24Empty]);
     verifyEmptyAdditions(name, next.counts, empty);
-    if (Object.keys(next.counts).some((table) => table !== 'channel_accounts' && !empty.has(table) && !Object.hasOwn(seeds, table))) {
+    if (Object.keys(next.counts).some((table) => table !== 'channel_accounts' && table !== 'agent_workbook_settings' &&
+        !empty.has(table) && !Object.hasOwn(seeds, table))) {
       throw new SnapshotError(name, '升級比對失敗。新建的中央工作台資料庫包含未知資料表。');
     }
     verifyAgentLedger(db, join(root, name), false);
@@ -378,6 +383,7 @@ async function reconcileUpgrade() {
     const addWebTools = file === 'web.sqlite' && prior.userVersion < webToolsVersion && next.userVersion >= webToolsVersion;
     const addExternalHelperLimits = file === 'web.sqlite' && prior.userVersion < externalHelperLimitsVersion &&
       next.userVersion >= externalHelperLimitsVersion;
+    const addWorkbook = file === 'web.sqlite' && prior.userVersion < workbookCapabilityVersion && next.userVersion >= workbookCapabilityVersion;
     const seedKnowledge = knowledge && [0, 1].includes(prior.userVersion) && next.userVersion >= 2;
     const seedBi = knowledge && [0, 1, 2].includes(prior.userVersion) && next.userVersion >= 3;
     const addPublishedImports = knowledge && prior.userVersion < importedKnowledgeVersion && next.userVersion >= importedKnowledgeVersion;
@@ -415,12 +421,15 @@ async function reconcileUpgrade() {
         if (addProjectFolders) verifyEmptyAdditions(name, next.counts, webV22Empty);
         if (addWebTools) verifyEmptyAdditions(name, next.counts, webV23Empty);
         if (addExternalHelperLimits) verifyEmptyAdditions(name, next.counts, webV24Empty);
+        if (addWorkbook) verifySeedRows(name, newDb, next.counts, 'agent_workbook_settings',
+          legacyWorkbookGrants(newDb, oldDb, join(dirname(join(destination, name)), 'telegram-chat.sqlite')).map(id => [id, 1]));
         if (addPublishedImports) verifyEmptyAdditions(name, next.counts, knowledgeV4Empty);
         if (addCardDecisions) verifyEmptyAdditions(name, next.counts, knowledgeV5Empty);
         if (addConversionReviews) verifyEmptyAdditions(name, next.counts, knowledgeV6Empty);
         for (const [table, count] of Object.entries(next.counts)) {
           if (Object.hasOwn(prior.counts, table) || Object.hasOwn(seeded, table) ||
               seedAccounts && table === 'channel_accounts' ||
+              addWorkbook && table === 'agent_workbook_settings' ||
               seedBi && biOwnershipTables.includes(table) ||
               seedTelegram && migratedChannelTables.includes(table)) continue;
           if (count !== 0 || !allowed.has(table) && !expectedEmpty.has(table) &&
