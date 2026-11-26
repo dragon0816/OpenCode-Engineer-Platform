@@ -137,6 +137,7 @@ export class ExternalDelegations {
   }
 
   status(provider: Provider) {
+    if (this.store.assistantProjects?.hasLegacyHelperReads()) return { ...unavailableHelper, projectAccessReview: true } as const;
     return this.options.intakeFixture?.(provider) ?? this.options.executor?.status(provider) ?? unavailableHelper;
   }
 
@@ -189,16 +190,20 @@ export class ExternalDelegations {
 
   requiresInstalled(provider: Provider) {
     const status = this.status(provider);
+    if (status.projectAccessReview) throw new DelegationError('external-project-access-review');
     if (status.isolation !== 'verified') throw new DelegationError('external-isolation-unavailable');
     if (status.installation !== 'detected') throw new DelegationError('external-cli-unsupported');
   }
 
   async refresh(provider: Provider) {
-    await this.options.executor?.refresh(provider, AbortSignal.timeout(30_000));
+    if (!this.store.assistantProjects?.hasLegacyHelperReads()) {
+      await this.options.executor?.refresh(provider, AbortSignal.timeout(30_000));
+    }
     return this.status(provider);
   }
 
   async authenticate(provider: Provider, action: HelperAuthAction, signal: AbortSignal, relay?: LoginRelay) {
+    if (this.store.assistantProjects?.hasLegacyHelperReads()) throw new DelegationError('external-project-access-review');
     if (provider === 'claude_code' && action.action !== 'logout' && !this.store.external.settings(provider).termsConfirmed) {
       throw new DelegationError('external-terms-required');
     }
@@ -260,6 +265,7 @@ export class ExternalDelegations {
   }
 
   private validate(snapshot: Snapshot, targetAgent: string) {
+    if (this.store.assistantProjects?.hasLegacyHelperReads()) throw new DelegationError('external-project-access-review');
     const [session] = this.store.sessions(false, snapshot.sessionId);
     if (!session || this.store.sessionOwner(session)?.agentID !== 'main') throw new DelegationError('external-provenance-missing');
     this.sources.revalidate(session, snapshot, externalProvider(targetAgent) ? undefined : targetAgent);

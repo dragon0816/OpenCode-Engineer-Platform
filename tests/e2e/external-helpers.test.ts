@@ -107,6 +107,15 @@ test('the adapter answers health requests during confirmed external project work
     const { agent } = await json(await api.get('/api/agents/main'));
     await json(await api.post('/api/agents/main', { revision: agent.revision, action: 'edit', modelSource: provider,
       projectFolder: { path: project, confirm: true } }));
+    using grants = new DatabaseSync(join(root, 'web.sqlite'));
+    const grant = grants.prepare('SELECT helper_sid, helper_access FROM assistant_project_grants').get()!;
+    grants.prepare("UPDATE assistant_project_grants SET helper_sid='S-1-5-21-1234-5678-9012-3456', helper_access='read'").run();
+    const blocked = await json(await api.post(settingsRoute + '/recheck', { provider }));
+    assert.equal(blocked.isolation, 'unavailable');
+    assert.equal(blocked.projectAccessReview, true);
+    const refusal = await json(await api.post(settingsRoute + '/auth', { provider, action: 'logout' }), 409);
+    assert.equal(refusal.errorDetail.code, 'external-project-access-review');
+    grants.prepare('UPDATE assistant_project_grants SET helper_sid=?, helper_access=?').run(grant.helper_sid, grant.helper_access);
     const { id } = await json(await api.post('/api/sessions', { agent: 'inspector' }), 201);
     const route = '/api/sessions/' + id;
     const input = { id: randomUUID(), text: 'Synthetic project review', attachments: [], workbook: false, projectFiles: ['example.txt'] };

@@ -361,7 +361,8 @@ export async function loadExternalSettings(root, status, onChange) {
         install.rel = 'noopener noreferrer';
         group.append(node('p', message('externalHelpers.settings.cursorSetup')), install);
       }
-      if (check.isolation !== 'verified') group.append(node('p', message('externalHelpers.settings.setup')), content('code', helperSetupScript));
+      if (check.projectAccessReview) group.append(node('p', message('server.external-project-access-review')));
+      else if (check.isolation !== 'verified') group.append(node('p', message('externalHelpers.settings.setup')), content('code', helperSetupScript));
       if (check.version) group.append(node('p', message('externalHelpers.status.version', { version: check.version })));
       if (check.pinnedVersion) group.append(node('p', message('externalHelpers.status.pinnedVersion', { version: check.pinnedVersion })));
       const enabled = checkbox(message('externalHelpers.settings.enabled'), setting.enabled);

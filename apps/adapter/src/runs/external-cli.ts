@@ -16,6 +16,7 @@ export type HelperStatus = {
   version?: CliVersion;
   pinnedVersion?: CliVersion;
   account?: string;
+  projectAccessReview?: true;
 };
 
 export const unavailableHelper: HelperStatus = { installation: 'unknown', isolation: 'unavailable', login: 'unknown' };
