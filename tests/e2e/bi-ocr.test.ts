@@ -281,8 +281,12 @@ test('shows per-page OCR in the installed BI plugin in zh-TW and en, then review
         await browser.ready('document.querySelector("#bi-builder-next-review")?.checkVisibility() && !document.querySelector("#bi-builder-next-review").disabled', 60_000);
         await showStage('convert');
         assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-pages").innerText'), /Page 1 · Model recognition/);
-        await showStage('testing');
-        assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-report").innerText'), /OCR by gpt-5.4-synthetic.*MODEL setting is 23 mm/s);
+        // Per-card evidence moved from the testing report to the candidate tab (owner request, 2026-11-26).
+        await showStage('ingest');
+        await click('#bi-builder-candidate-list button');
+        const candidateInfo = '#chat-files .feature-preview:not([hidden]) .bi-candidate-information';
+        await browser.ready(`document.querySelector('${candidateInfo}')?.checkVisibility()`);
+        assert.match(await browser.evaluate<string>(`document.querySelector('${candidateInfo}').innerText`), /OCR by gpt-5.4-synthetic.*MODEL setting is 23 mm|MODEL setting is 23 mm.*OCR by gpt-5.4-synthetic/s);
         assert.equal(probes, 1);
         assert.equal(images, 1);
         const traffic = readFileSync(join(audit, 'knowledge-gateway.jsonl'), 'utf8');
