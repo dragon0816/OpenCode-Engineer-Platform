@@ -43,6 +43,10 @@ export function onlyExpectedListener(listeners: Listener[], port: number): boole
 
 export type PeerTuple = { serverPort: number; clientPort: number };
 
+export class PeerOwnershipTimeout extends ProbeTransportError {
+  constructor() { super('OpenCode peer ownership not verified'); }
+}
+
 export function ownsLinuxPeer(pid: number, { serverPort, clientPort }: PeerTuple): boolean {
   const socket = (port: number) => `0100007F:${port.toString(16).padStart(4, '0').toUpperCase()}`;
   const owned = socketInodes(pid);
@@ -106,7 +110,7 @@ export function ownerCheckedFetch(origin: string, ownsListener: (signal: AbortSi
       } catch (error) {
         if (error instanceof ProbeDeadlineError) {
           signal.throwIfAborted();
-          throw new ProbeTransportError('OpenCode peer ownership not verified');
+          throw new PeerOwnershipTimeout();
         }
         throw error;
       }

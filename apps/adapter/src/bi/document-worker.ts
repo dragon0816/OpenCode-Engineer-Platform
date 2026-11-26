@@ -7,7 +7,7 @@ import type { BiSchemaTemplate } from '../../../../packages/knowledge/src/bi/sch
 
 export type Segment = { locator: string; text: string; title?: string; ocr?: OcrProvenance; lines?: OcrLine[]; width?: number; height?: number };
 export type PageStatus = { locator: string; status: 'text-layer' | 'local' | 'model' | 'failed'; ocr?: OcrProvenance; warning?: string };
-export type Projection = { sha256: string; title: string; segments: Segment[]; pages?: PageStatus[]; htmlVersion?: string;
+export type Projection = { sha256: string; title: string; segments: Segment[]; pages?: PageStatus[]; htmlVersion?: string; removedBlocks?: number;
   images?: { asset: string; urls: string[]; chart: boolean; embedded?: { mime: string; base64: string } }[];
   assets?: Record<string, string>; imageSources?: { asset: string; urls: string[] }[] };
 export type Chunk = { id: string; text: string }[];

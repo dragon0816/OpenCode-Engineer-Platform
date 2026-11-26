@@ -3,7 +3,7 @@ import { dirname } from 'node:path';
 import { channelSpoolSchema } from '../channels/spool.ts';
 import { legacyBiSourceOwners, openBiReviewStore, sourceOwnershipSchema } from '../bi/source-ownership.ts';
 
-export const telegramInboxVersion = 2;
+export const telegramInboxVersion = 3;
 export type Bot = 'main' | 'bi';
 export const legacyBinding = (bot: Bot) => ({ accountId: 'telegram-' + bot, agentId: bot, bindingRevision: 1 });
 export const topicKey = (topic: number) => 'topic:' + topic;
@@ -115,18 +115,28 @@ export function checkTelegramSchema(db: DatabaseSync) {
 export function migrateTelegramSpool(db: DatabaseSync, path: string) {
   const version = checkTelegramSchema(db);
   if (version === telegramInboxVersion) return;
-  using knowledge = path === ':memory:' ? undefined : openBiReviewStore(dirname(path));
-  db.exec(historicalSchema);
-  db.exec(channelSpoolSchema + sourceOwnershipSchema);
-  for (const table of migratedChannelTables) {
-    let insert;
-    for (const row of legacyChannelRows(db, table, knowledge)) {
-      insert ??= db.prepare(`INSERT INTO ${table} VALUES (${row.map(() => '?').join(',')})`);
-      insert.run(...row);
+  if (version < 2) {
+    using knowledge = path === ':memory:' ? undefined : openBiReviewStore(dirname(path));
+    db.exec(historicalSchema);
+    db.exec(channelSpoolSchema + sourceOwnershipSchema);
+    for (const table of migratedChannelTables) {
+      let insert;
+      for (const row of legacyChannelRows(db, table, knowledge)) {
+        insert ??= db.prepare(`INSERT INTO ${table} VALUES (${row.map(() => '?').join(',')})`);
+        insert.run(...row);
+      }
     }
+    if (!hasColumn(db, 'bi_sources', 'supplement')) db.exec('ALTER TABLE bi_sources ADD COLUMN supplement BLOB');
+    if (!hasColumn(db, 'bi_sources', 'target')) db.exec("ALTER TABLE bi_sources ADD COLUMN target TEXT NOT NULL DEFAULT ''");
   }
-  if (!hasColumn(db, 'bi_sources', 'supplement')) db.exec('ALTER TABLE bi_sources ADD COLUMN supplement BLOB');
-  if (!hasColumn(db, 'bi_sources', 'target')) db.exec("ALTER TABLE bi_sources ADD COLUMN target TEXT NOT NULL DEFAULT ''");
+  db.exec(`CREATE TABLE telegram_progress (
+    account_id TEXT NOT NULL, event_key TEXT NOT NULL, text TEXT NOT NULL, sent_text TEXT,
+    message_id INTEGER CHECK(message_id>0), state TEXT NOT NULL DEFAULT 'pending'
+      CHECK(state IN ('pending','sending','sent','failed','indeterminate')),
+    due_at INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1,2)),
+    PRIMARY KEY(account_id,event_key),
+    FOREIGN KEY(account_id,event_key) REFERENCES channel_inbound(account_id,event_key)
+  ) STRICT;`);
   if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('Telegram foreign keys are invalid');
   db.exec(`PRAGMA user_version=${telegramInboxVersion}`);
 }

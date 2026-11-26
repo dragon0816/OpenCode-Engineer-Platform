@@ -36,8 +36,9 @@ function config(relay: { baseURL: string; key: string }, aliases: readonly strin
   }]));
   if (web) {
     template.skills = ['./' + skillDiscovery];
-    template.agents.inspector.system = 'Answer the user using the supplied content. Explain when a document cannot be read. You are a read-only analysis assistant.';
-    template.agents.workbook.system = 'Answer the user using the supplied content. Prepare workbook data only when the server gives a workbook output instruction.';
+    const system = 'Answer the user using the supplied content. Explain when a document cannot be read. Use the authorized OEP tools for the task.';
+    template.agents.inspector.system = system;
+    template.agents.workbook.system = system;
   }
   if (mcp) template.mcp = { servers: { [mcp.name]: mcp.config } };
   return JSON.stringify(template);

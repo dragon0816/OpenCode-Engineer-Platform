@@ -31,7 +31,7 @@ import { mappingChecks } from './gui-mapping.ts';
 import { completion, toolCall } from './synthetic-completion.ts';
 import type { WireRequest } from './synthetic-completion.ts';
 import { waitForFixtureBroker, webAPI } from './web-api.ts';
-import { delegateTool, writeFileTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { delegateTool, writeFileTool, writeWorkbookTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { memoryHelper } from '../fixtures/external-helpers/memory-cli.ts';
 import { subscriptionHelper } from '../fixtures/external-helpers/subscription.ts';
 
@@ -65,7 +65,7 @@ const cases = [
   { name: 'marker.pdf', agent: 'inspector', expected: 'PRINT-2746',
     prompt: 'Read the exact identifier printed in the attached synthetic PDF. Reply with only the identifier.' },
   { name: 'table.xlsx', agent: 'workbook', expected: 'SYN-48B',
-    prompt: 'Copy the two tables in the attached synthetic workbook with their exact sheet names, cell values and types. The first row of each sheet is a table header. In the final reply identify the first Item from the first table.' },
+    prompt: 'Create an Excel file by copying the two tables in the attached synthetic workbook with their exact sheet names, cell values and types. The first row of each sheet is a table header. In the final reply identify the first Item from the first table.' },
 ] as const;
 const sheets = [
   { name: '量測', rows: [['Item', 'Limit', 'Enabled'], ['SYN-48B', 12.5, true], ['SYN-61A', 0, false]] },
@@ -79,13 +79,13 @@ const settingsPages = [
   ['assistant', '助理', ['#open-main-agent']],
   ['channels', '助理與通道', ['#channel-accounts', '[data-channel-action=add]', '#channel-accounts button', '#delegation-budget-presets', '#delegation-budget-advanced']],
   ['appearance', '外觀', ['#theme', '#density', '#save-appearance', '#appearance-status']],
-  ['model', '模型', ['#default-alias', '#save-model', '#recheck-model', '#model-settings-status', '#model-credentials', '#model-health li']],
+  ['model', 'LLM/Agent Provider', ['#default-alias', '#save-model', '#recheck-model', '#model-settings-status', '#model-credentials', '#model-health li',
+    '#provider-list', '#recheck-providers', '#external-helper-settings fieldset input', '#external-helper-settings-status']],
   ['limits', '回合限制', ['#limit-recentMessages', '#limit-historyBytes', '#limit-toolCalls', '#limit-timeoutSeconds', '#limit-fields small', '#save-limits', '#limits-status']],
   ['projects', '專案與資料夾', ['#folder-project option', '#project-working-root', '#project-folder-list', '#project-folder', '#project-folder-form button[type=submit]', '#project-folder-status']],
   ['integrations', '整合', ['#knowledge-toolbox', '#atlas-url', '#knowledge-settings button[type=submit]', '#open-atlas', '#knowledge-settings-status', '#knowledge-configured', '#telegram-main-status', '#telegram-bi-status', '#telegram-configured', '.settings-advanced li']],
   ['input', '輸入', ['#enable-microphone', '#microphone-settings-status']],
   ['mcp', '外部工具', ['#mcp-knowledge-status', '#mcp-knowledge-tools', '#mcp-open-knowledge-settings', '#settings-open-mcp']],
-  ['external-helpers', '外部幫手', ['#external-helper-settings fieldset input', '#external-helper-settings-status']],
   ['runtime', '執行環境', ['#runtime-status', '#runtime-details dd:nth-of-type(2)', '#runtime-agent', '#runtime-fingerprints dd:nth-of-type(4)']],
   ['about', '關於', ['#about-details dd:nth-of-type(4)', '#about-details dd:nth-of-type(5) a', '#about-details dd:nth-of-type(6) a', '#about-status']],
 ] as const;
@@ -100,13 +100,16 @@ const settingsRows: Record<string, Record<string, string[]>> = {
     'appearance-save': ['#save-appearance', '#appearance-status'],
   },
   model: {
-    'model-controls': ['#default-alias option', '#save-model', '#recheck-model', '#model-settings-status'],
+    'model-controls': ['#default-alias option', '#save-model', '#recheck-model', '#model-settings-status', '#model-filter', '#disable-models',
+      '#model-count', '.model-favorite', '.model-up', '.model-down', '#model-health [role=switch]'],
     'model-status': ['#model-credentials', '#model-health li'],
     'model-gateway': ['#model-gateway-title', '#open-gateway-settings'],
+    'model-providers': ['#provider-gateway', '#provider-codex_cli', '#provider-claude_code', '#provider-cursor_agent', '#recheck-providers',
+      '#providers-checked', '#external-helper-strict', '#provider-codex_cli-recheck', '#provider-claude_code-limits', '#provider-cursor_agent-login'],
+    'model-search': ['#gateway-search-default', '#browser-search-engine', '#test-search', '#web-lookup-audit'],
   },
   limits: { limits: ['#limit-recentMessages', '#limit-historyBytes', '#limit-toolCalls', '#limit-timeoutSeconds', '#limit-fields small', '#save-limits', '#limits-status'] },
   projects: { projects: ['#folder-project option', '#project-working-root', '#project-folder-list'] },
-  'external-helpers': {},
   integrations: {
     integration: ['#knowledge-toolbox', '#atlas-url', '#knowledge-settings button[type=submit]', '#open-atlas', '#knowledge-settings-status'],
     'integration-advanced': ['details summary', 'details li:nth-of-type(4)'],
@@ -128,7 +131,7 @@ const synthetic: typeof fetch = async (target, init) => {
   if (String(target) === `${syntheticURL}/models` && init?.method === 'GET') {
     return Response.json({ object: 'list', data: aliases.map((id) => ({ object: 'model', id })) });
   }
-  const { model, messages } = JSON.parse(String(init?.body)) as WireRequest;
+  const { model, messages, tools } = JSON.parse(String(init?.body)) as WireRequest;
   const user = JSON.stringify(messages.findLast((message) => message.role === 'user')?.content);
   assert.ok(!user.includes('Synthetic direct external chat'), 'Direct external turns bypass the Gateway');
   if (user.includes('Reply with exactly OEP-READY.')) {
@@ -198,7 +201,11 @@ const synthetic: typeof fetch = async (target, init) => {
     assert.equal(model, gatewayAliases[1]);
     return completion(model, toolCall(0, 'call_limit', 'write', { path: 'synthetic.txt', content: 'sample' }), 'tool_calls');
   }
-  if (user.includes('SYNTHETIC_SLOW_TURN')) {
+  if (user.includes('SYNTHETIC_SLOW_WORKBOOK') && messages.at(-1)?.role !== 'tool') {
+    assert.ok(tools?.some(tool => tool.function?.name === writeWorkbookTool));
+    return completion(model, toolCall(0, 'call_cancelled_workbook', writeWorkbookTool, { content: JSON.stringify(sheets) }), 'tool_calls');
+  }
+  if (user.includes('SYNTHETIC_SLOW_TURN') || user.includes('SYNTHETIC_SLOW_WORKBOOK')) {
     slowStarted = true;
     const signal = init?.signal;
     assert.ok(signal);
@@ -209,11 +216,11 @@ const synthetic: typeof fetch = async (target, init) => {
   assert.ok(item);
   if (item.agent === 'workbook') {
     assert.match(user, /Row 2,SYN-48B,12.5,TRUE/);
-    assert.match(user, /oep_file_write.*workbook\.json/);
+    assert.ok(tools?.some(tool => tool.function?.name === writeWorkbookTool));
     if (!messages.slice(messages.findLastIndex((message) => message.role === 'user') + 1).some((message) => message.role === 'tool')) {
       const output = structuredClone(sheets);
       if (user.includes('SYNTHETIC_REVISION')) output[0].rows[1][1] = 13.5;
-      return completion(model, toolCall(0, 'call_browser_xlsx', 'oep_file_write', { name: 'workbook.json', content: JSON.stringify(output) }), 'tool_calls');
+      return completion(model, toolCall(0, 'call_browser_xlsx', writeWorkbookTool, { content: JSON.stringify(output) }), 'tool_calls');
     }
   } else assert.ok(user.includes(readFileSync(asset(item.name)).toString('base64')));
   return completion(model, [{ role: 'assistant', content: item.agent === 'workbook'
@@ -402,29 +409,28 @@ try {
           await page.ready(`document.activeElement === document.querySelector('#${id} > summary')`);
           await enter();
           await page.ready(`!document.getElementById('${id}').open`);
-          if (id === 'rail-functions') {
-            await tab();
-            await page.ready("document.activeElement.id === 'open-capabilities' && !document.activeElement.disabled");
-          }
+          if (id === 'rail-functions') assert.equal(await page.evaluate("document.querySelector('#open-capabilities').checkVisibility({ contentVisibilityAuto: true })"), false);
         }
         await page.ready(sections.map((id) => `localStorage.getItem('oep.${id}.open') === 'false'`).join(' && '));
         await reload();
         await page.ready("window.__beforeReload !== true && document.querySelector('#connection').textContent === '已連線'");
         assert.equal(await page.evaluate(collapsed), true);
-        assert.equal(await page.evaluate("document.querySelector('#open-capabilities').checkVisibility() && !document.querySelector('#open-capabilities').disabled"), true);
+        assert.equal(await page.evaluate("document.querySelector('#open-capabilities').checkVisibility({ contentVisibilityAuto: true })"), false);
         await tab();
         await page.ready("document.activeElement === document.querySelector('#rail-functions > summary')");
         await enter();
         await tab();
         await page.ready("document.activeElement.id === 'open-chat'");
-        const reached = new Set<string>();
-        for (let index = 0; index < 32 && !reached.has('agent'); index++) {
+        await tab();
+        await page.ready("document.activeElement.id === 'open-capabilities' && !document.activeElement.disabled");
+        const reached = new Set<string>(['open-capabilities']);
+        for (let index = 0; index < 32 && !reached.has('new-agent'); index++) {
           await tab();
           const focus = await page.evaluate<string>("document.activeElement.id || document.activeElement.parentElement.id");
           reached.add(focus);
           if (focus === 'rail-sessions' || focus === 'rail-assistants') await enter();
         }
-        for (const id of ['open-jobs', 'open-settings', 'open-capabilities', 'session-search', 'new-session', 'agent']) assert.ok(reached.has(id), id);
+        for (const id of ['open-jobs', 'open-settings', 'open-capabilities', 'session-search', 'new-session', 'new-agent']) assert.ok(reached.has(id), id);
         if (await page.evaluate("!document.querySelector('#open-review').hidden")) {
           assert.ok(reached.has('rail-plugins') && reached.has('open-review'));
           assert.equal(await page.evaluate("document.querySelector('#open-knowledge') === null"), true);
@@ -545,6 +551,12 @@ try {
         await audit('#mcp-add', '#mcp-editor');
         await escape();
         await page.ready("!document.querySelector('#mcp-editor').open && document.activeElement.id === 'mcp-add'");
+        await audit('#capability-share', '#capability-share-panel');
+        await page.ready("!document.querySelector('#share-workspace').hasAttribute('aria-busy')");
+        await click('#share-open-catalog');
+        await page.ready("document.querySelector('#share-catalog-empty').textContent.includes('連結本機')");
+        await assertUiTextInThemes(page, '#share-catalog-pane');
+        await assertContrastInThemes(page, [{ selector: '#share-catalog-empty' }, { selector: '.share-availability' }]);
         // Restore the first settings section for the later navigation and reload checks.
         await audit('#open-settings', '#settings-view');
         await selectSetting('assistant');
@@ -612,13 +624,13 @@ try {
         let stage = 'create session';
         try {
           const previous = await page.evaluate<string>("document.querySelector('[aria-current=true]')?.dataset.session");
-          await page.evaluate(`document.querySelector('#agent').value = ${JSON.stringify(item.agent)};
-            document.querySelector('#new-session').click()`);
+          assert.equal(await page.evaluate("document.querySelector('#agent, #workbook') === null"), true);
+          await page.evaluate("document.querySelector('#new-session').click()");
           await page.ready(`document.querySelector('[aria-current=true]')?.dataset.session !== ${JSON.stringify(previous)} &&
             !document.querySelector('#pick').disabled`);
           sessionID = await page.evaluate<string>("document.querySelector('[aria-current=true]')?.dataset.session");
           stage = 'prepare tools';
-          if (!real && item.agent === 'workbook') await fixtureBrokerReady(sessionID);
+          if (!real) await fixtureBrokerReady(sessionID);
           stage = 'upload fixture';
           if (item.name === 'marker.pdf') {
             const source = readFileSync(asset(item.name)).toString('base64');
@@ -638,7 +650,6 @@ try {
           if (item.agent === 'workbook') assert.match(await page.evaluate<string>("document.querySelector('#attachments').textContent"), /CSV/);
           stage = 'submit and complete turn';
           await page.evaluate(`document.querySelector('#prompt').value = ${JSON.stringify(item.prompt)};
-            document.querySelector('#workbook').checked = ${item.agent === 'workbook'};
             document.querySelector('#send').click()`);
           await page.ready("['已完成','這次處理未完成'].includes(document.querySelector('#progress').textContent)", 130_000);
           const progress = await page.evaluate<string>("document.querySelector('#progress').textContent");
@@ -647,6 +658,7 @@ try {
           matched = await page.evaluate<boolean>(`[...document.querySelectorAll('.message.assistant')].some(
             (item) => item.textContent.includes(${JSON.stringify(item.expected)}))`);
           assert.ok(matched, 'Expected fixture value missing from the browser reply');
+          assert.equal(await page.evaluate("document.querySelector('.message.assistant > strong').textContent === document.querySelector('#top-agent').textContent"), true);
           if (item.agent === 'workbook') {
             stage = 'verify and download workbook';
             toolEvents = await page.evaluate<boolean>("document.querySelector('#activity').textContent.includes('工具完成')");
@@ -1019,7 +1031,7 @@ try {
         await page.ready("!document.querySelector('#recheck-model').disabled && !document.querySelector('#save-limits').disabled");
         assert.deepEqual([...pinged].sort(), [...aliases].sort());
         await page.ready(`document.querySelector('#runtime-details').textContent.includes('v2.3.2') &&
-          document.querySelector('#runtime-agent').textContent.includes('Excel 工作表')`);
+          document.querySelector('#runtime-agent').textContent.includes(document.querySelector('#top-agent').textContent)`);
         const avatarBytes = readFileSync(asset('marker.png'));
         const oversized = Buffer.from(avatarBytes);
         oversized.writeUInt32BE(1025, 16);
@@ -1129,6 +1141,21 @@ try {
         await page.ready("!document.querySelector('#settings-appearance').hidden");
         await openMainAgent();
         assert.equal(await page.evaluate("document.querySelector('#assistant-name').value"), '合成助理');
+        await click('#agent-tab-ability');
+        const workbookToggle = '#assistant-workbook-write';
+        await page.ready(`document.querySelector('${workbookToggle}')?.checked`);
+        assert.match(await page.evaluate<string>(`document.querySelector('${workbookToggle}').closest('label').textContent`), /產出 Excel 檔/);
+        for (const enabled of [false, true]) {
+          await click(workbookToggle);
+          await click('#save-assistant');
+          await page.ready(`document.querySelector('#settings-status').textContent === '已儲存' &&
+            document.querySelector('${workbookToggle}').checked === ${enabled}`);
+          const settings = await page.evaluate<{ agent: { workbookWrite: boolean } }>(`(async () => {
+            const { csrf } = await fetch('/api/bootstrap').then(response => response.json());
+            return fetch('/api/agents/main', { headers: { 'X-OEP-CSRF': csrf } }).then(response => response.json());
+          })()`);
+          assert.equal(settings.agent.workbookWrite, enabled);
+        }
         await page.evaluate("document.querySelector('#open-settings').click()");
 
         assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('#settings-nav button')]
@@ -1166,6 +1193,7 @@ try {
               .every(status => /^(已設定|未設定)$/.test(status.textContent))`);
           }
           if (section === 'mcp') await page.ready("document.querySelector('#mcp-knowledge-status').textContent !== ''");
+          if (section === 'model') await page.ready("document.querySelectorAll('#provider-list [data-provider]').length === 4");
           await assertUiTextInThemes(page, `#settings-${section}`);
           await assertContrastInThemes(page, [
             { selector: `#settings-${section} h2` }, { selector: `#settings-${section} .settings-help` },
@@ -1310,8 +1338,7 @@ try {
         };
         await captureLayouts(false);
         await page.evaluate(`(() => {
-          document.querySelector('#prompt').value = 'SYNTHETIC_SLOW_TURN';
-          document.querySelector('#workbook').checked = true;
+          document.querySelector('#prompt').value = 'SYNTHETIC_SLOW_WORKBOOK';
           document.querySelector('#composer').requestSubmit();
         })()`);
         await until(async () => slowStarted || undefined, 8_000);
@@ -1326,6 +1353,7 @@ try {
           assert.ok(row);
           const run = JSON.parse(String(row.record));
           assert.equal(run.mode, 'web-workbook');
+          assert.ok(existsSync(join(run.workspace, 'generated', run.id, 'workbook.json')));
           assert.equal(run.artifact, undefined);
           assert.equal((await runtime.client.session.get({ sessionID: run.sessionID }, call())).outcome, 'interrupted');
           const response = await page.evaluate(`(async () => {
@@ -1449,7 +1477,8 @@ try {
         }
         const openSourceReader = () => page.evaluate("document.querySelector(`.reader-link[data-reader-url='https://docs.invalid/reference']`).click()");
         await openSourceReader();
-        await page.ready("document.querySelector('#file-preview > div:not([hidden]) .preview-browser') && !document.querySelector('#file-preview > div:not([hidden]) [role=status]:is(p)')");
+        await page.ready("document.querySelector('#file-preview > div:not([hidden]) .preview-browser') && " +
+          "document.querySelector('#file-preview > div:not([hidden]) p[role=status]')?.textContent.includes('此 HTTPS 來源尚未核准讀取')");
         assert.deepEqual(previewReads, []);
         assert.equal(await page.evaluate("!!document.querySelector('#file-preview > div:not([hidden]) :is(.external-reader,iframe)')"), false);
         await page.evaluate("document.querySelector('#panel-tabs [aria-selected=true]').parentElement.querySelector('.close-tab').click()");
@@ -1542,7 +1571,6 @@ try {
           }
           if (!checkbox.checked) checkbox.click();
           document.querySelector('#prompt').value = ${JSON.stringify(cases[2].prompt + ' SYNTHETIC_REVISION')};
-          document.querySelector('#workbook').checked = true;
           document.querySelector('#composer').requestSubmit();
         })()`);
         await page.ready("document.querySelectorAll('#artifacts a').length === 2", 130_000);
@@ -1576,25 +1604,54 @@ try {
         `);
         await page.ready("document.querySelector('#error').textContent.includes('無法辨識')");
         await assertUiTextInThemes(page, '#error');
-        await page.evaluate("document.querySelector('.message.assistant .message-actions > summary').click()");
-        await assertUiTextInThemes(page, '.message.assistant .message-actions[open]');
-        for (const label of ['讚', '倒讚', '新增或編輯筆記']) {
-          await assertNativeDialogTextInThemes(page, '.message.assistant .message-actions', 'prompt', label);
-        }
+        const referenceID = await page.evaluate<string>(`[...document.querySelectorAll('.message.assistant')]
+          .find(message => message.textContent.includes('合成量測摘要')).dataset.id`);
+        const referenceActions = `.message.assistant[data-id=${JSON.stringify(referenceID)}] .message-actions`;
+        const referenceAction = (action: string) => `${referenceActions} [data-message-action=${action}]`;
+        const pressed = (selector: string, value: boolean) =>
+          `document.querySelector(${JSON.stringify(selector)})?.getAttribute('aria-pressed') === '${value}'`;
+        const clickAction = (selector: string) => page.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+        await assertUiTextInThemes(page, referenceActions);
+        await assertContrastInThemes(page, ['up', 'down', 'note', 'reply'].map(action => ({ selector: referenceAction(action) })));
         await page.evaluate(`
-          const menu = [...document.querySelectorAll('.message.assistant')].find(message => message.textContent.includes('合成量測摘要')).querySelector('.message-actions');
-          window.prompt = () => '合成筆記';
-          [...menu.querySelectorAll('button')].find(button => button.textContent === '新增或編輯筆記').click();
+          window.annotationPrompts = 0;
+          window.prompt = () => { window.annotationPrompts++; return null; };
+          document.querySelector(${JSON.stringify(referenceAction('up'))}).focus();
         `);
+        await enter();
+        await page.ready(pressed(referenceAction('up'), true));
+        await page.ready(`document.activeElement === document.querySelector(${JSON.stringify(referenceAction('up'))}) &&
+          document.activeElement.matches(':focus-visible') && getComputedStyle(document.activeElement).outlineStyle === 'solid'`);
+        await enter();
+        await page.ready(pressed(referenceAction('up'), false));
+        await tab();
+        assert.equal(await page.evaluate(`document.activeElement === document.querySelector(${JSON.stringify(referenceAction('down'))})`), true);
+        await enter();
+        await page.ready(pressed(referenceAction('down'), true));
+        await clickAction(referenceAction('up'));
+        await page.ready(`${pressed(referenceAction('up'), true)} && ${pressed(referenceAction('down'), false)}`);
+        await clickAction(referenceAction('down'));
+        await page.ready(`${pressed(referenceAction('down'), true)} && ${pressed(referenceAction('up'), false)}`);
+        await clickAction(referenceAction('down'));
+        await page.ready(pressed(referenceAction('down'), false));
+        await clickAction(referenceAction('note'));
+        await page.ready(pressed(referenceAction('note'), true));
+        assert.equal(await page.evaluate('window.annotationPrompts'), 0);
         await openPanel('open-notes');
+        await page.ready("document.querySelector('#tab-notes')?.getAttribute('aria-selected') === 'true' && document.querySelector('#session-notes label')?.textContent.includes('合成量測摘要')");
+        assert.equal(await page.evaluate(`(async () => {
+          const csrf = (await fetch('/api/bootstrap').then(response => response.json())).csrf;
+          const path = '/api/projects/default/sessions/' + ${JSON.stringify(selected)} + '/annotation';
+          const post = (messageID, value) => fetch(path, { method: 'POST', headers: {
+            'X-OEP-CSRF': csrf, 'Content-Type': 'application/json',
+          }, body: JSON.stringify({ messageID, field: 'note', value }) });
+          const legacy = await post(${JSON.stringify(referenceID)}, '合成筆記');
+          const unselected = await post(document.querySelector('.message.user').dataset.id, '未選取的合成筆記');
+          return legacy.ok && unselected.ok;
+        })()`), true);
         await page.ready("document.querySelector('#session-notes').textContent.includes('合成筆記')");
-        await assertUiTextInThemes(page, '#panel-notes');
-        await page.evaluate(`(() => {
-          window.prompt = () => '未選取的合成筆記';
-          [...document.querySelector('.message.user .message-actions').querySelectorAll('button')]
-            .find(button => button.textContent === '新增或編輯筆記').click();
-        })()`);
         await page.ready("document.querySelectorAll('#session-notes input').length === 2");
+        await assertUiTextInThemes(page, '#panel-notes');
         await page.evaluate(`
           [...document.querySelectorAll('#session-notes label')].find(label => label.textContent === '合成筆記').querySelector('input').click();
           document.querySelector('#export-notes').click();
@@ -1606,27 +1663,28 @@ try {
         const exportedNotes = readFileSync(join(downloads, 'notes.md'), 'utf8');
         assert.match(exportedNotes, /合成筆記/);
         assert.doesNotMatch(exportedNotes, /未選取的合成筆記/);
-        await page.evaluate(`(() => {
-          const actions = [...[...document.querySelectorAll('.message.assistant')].find(message => message.textContent.includes('合成量測摘要')).querySelector('.message-actions').querySelectorAll('button')];
-          window.prompt = () => '合成原因';
-          actions.find(button => button.textContent === '讚').click();
-          Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
-            writeText: async text => { window.syntheticClipboard = text; },
-          } });
-          actions.find(button => button.textContent === '複製文字').click();
-        })()`);
-        await page.ready("window.syntheticClipboard?.includes('合成量測摘要') && document.querySelector('#session-notes').textContent.includes('合成原因')");
-
         await page.evaluate(`
-          var reference = [...document.querySelectorAll('.message.assistant')].find(message => message.textContent.includes('合成量測摘要'));
-          [...reference.querySelectorAll('.message-actions button')].find(button => button.textContent === '回覆這則訊息').click();
+          document.querySelector('#notes-filter').value = 'all';
+          document.querySelector('#notes-filter').dispatchEvent(new Event('change'));
+          document.querySelector('#close-files').click();
+        `);
+        const userNote = '.message.user [data-message-action=note]';
+        await page.ready(pressed(userNote, true));
+        await clickAction(userNote);
+        await page.ready(pressed(userNote, false));
+        await clickAction(referenceAction('up'));
+        await page.ready(`${pressed(referenceAction('up'), true)} && document.querySelector('#session-notes').textContent.includes('讚')`);
+
+        await clickAction(referenceAction('reply'));
+        assert.equal(await page.evaluate("document.activeElement.id === 'prompt' && document.querySelector('#reply-chip-text').textContent.includes('合成量測摘要')"), true);
+        await page.evaluate(`
           document.querySelector('#prompt').value = 'SYNTHETIC_REPLY_CONTEXT';
-          document.querySelector('#workbook').checked = false;
           document.querySelector('#composer').requestSubmit();
         `);
         await page.ready("document.querySelector('#messages').textContent.includes('已核對合成引用') && document.querySelector('.message-quote')?.textContent.includes('合成量測摘要')", 30_000);
         await reload();
         await page.ready("document.querySelector('.message-quote')?.textContent.includes('合成量測摘要') && document.querySelector('#session-notes').textContent.includes('合成筆記')");
+        await page.ready(pressed(referenceAction('up'), true));
         const folder = mkdtempSync(resolve('.phase0/synthetic-folder-'));
         syntheticReadOnlyFile = join(folder, 'sample.txt');
         writeFileSync(syntheticReadOnlyFile, 'SYNTHETIC_READ_ONLY');
@@ -1693,29 +1751,40 @@ try {
             Number(deleted.annotations.some(row => row.messageID === messageID && row.note === null))];
         })()`);
         assert.deepEqual(annotationIsolation, [404, 1, 1, 1]);
-        await page.ready("document.querySelector('#session-notes').textContent.includes('合成筆記')");
+        await page.ready("document.querySelector('#session-notes').textContent.includes('合成筆記') && document.querySelector('#session-notes').textContent.includes('合成原因')");
         await page.evaluate("document.querySelector('#close-files').click()");
         for (const [width, height, layout] of screenshotViewports) {
           await page.command('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
           await page.ready(`innerWidth === ${width}`);
           for (const locale of ['zh-TW', 'en'] as const) {
             await selectLocale(page, locale);
-            const addLabel = locale === 'en' ? 'Add or edit note' : '新增或編輯筆記';
-            const deleteLabel = locale === 'en' ? 'Delete note' : '刪除筆記';
             const deleted = locale === 'en' ? 'Note deleted.' : '已刪除筆記。';
-            const note = 'Round 2 synthetic note';
-            const useMenu = (label: string) => page.evaluate(`(() => {
-              const menu = document.querySelector('.message.user .message-actions');
-              menu.open = true;
-              window.prompt = () => ${JSON.stringify(note)};
-              [...menu.querySelectorAll('button')].find(button => button.textContent === ${JSON.stringify(label)}).click();
-            })()`);
-            for (const entry of ['menu', 'panel']) {
-              await page.ready("document.querySelector('.message.user .message-actions')");
-              await useMenu(addLabel);
+            const labels = locale === 'en'
+              ? ['Thumbs up', 'Thumbs down', 'Save to session notes', 'Reply to this message']
+              : ['讚', '倒讚', '加入會話筆記', '回覆這則訊息'];
+            await page.ready(`document.querySelector(${JSON.stringify(referenceActions)})`);
+            assert.deepEqual(await page.evaluate(`[...document.querySelectorAll(${JSON.stringify(referenceActions + ' button')})].map(button => {
+              const { width, height, top, left, right } = button.getBoundingClientRect();
+              return [button.getAttribute('aria-label'), button.title, button.textContent,
+                button.querySelector('svg')?.getAttribute('aria-hidden'), button.tabIndex,
+                width >= 32 && height >= 32 && left >= 0 && right <= innerWidth,
+                top === button.parentElement.firstElementChild.getBoundingClientRect().top];
+            })`), labels.map(label => [label, label, '', 'true', 0, true, true]));
+            const note = await page.evaluate<string>("document.querySelector('.message.user > div > p').textContent.trim().slice(0, 120)");
+            assert.ok(note && note !== '合成筆記');
+            const useNote = async () => {
+              if (layout === 'wide') return click(userNote);
+              const point = await mousePoint(userNote);
+              await page.command('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+              await page.command('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+            };
+            for (const entry of ['bar', 'panel']) {
+              await page.ready(pressed(userNote, false));
+              await useNote();
+              await page.ready(pressed(userNote, true));
               await page.ready(`document.querySelector('#session-notes').textContent.includes(${JSON.stringify(note)})`);
-              if (entry === 'menu') {
-                await useMenu(deleteLabel);
+              if (entry === 'bar') {
+                await useNote();
                 await page.ready(`document.querySelector('#command-toast').textContent === ${JSON.stringify(deleted)}`);
                 await openPanel('open-notes');
               } else {
@@ -1743,12 +1812,15 @@ try {
                 })()`);
                 await page.ready(`document.querySelector('#notes-status').textContent === ${JSON.stringify(deleted)} && document.querySelector('#export-notes').disabled`);
               }
+              await page.ready(pressed(userNote, false));
               const noteGone = `!document.querySelector('#session-notes').textContent.includes(${JSON.stringify(note)}) &&
-                document.querySelector('#session-notes').textContent.includes('合成筆記')`;
+                document.querySelector('#session-notes').textContent.includes('合成筆記') &&
+                document.querySelector('#session-notes').textContent.includes('合成原因')`;
               await page.ready(noteGone);
               await reload(locale === 'en' ? 'Connected' : '已連線');
               await openPanel('open-notes');
               await page.ready(noteGone);
+              await page.ready(`${pressed(userNote, false)} && ${pressed(referenceAction('note'), true)} && ${pressed(referenceAction('up'), true)}`);
               await page.evaluate("document.querySelector('#close-files').click()");
             }
           }
@@ -1757,6 +1829,7 @@ try {
         await selectLocale(page, 'zh-TW');
         await openPanel('open-notes');
         if (captureGallery || process.env.OEP_CAPTURE_SLICE2D === '1') {
+          await page.evaluate("document.querySelector('#close-files').click()");
           const shots = resolve('docs/validation/gui');
           const shot = async (view: string, theme: string, layout: string) => {
             const name = `slice2d-${view}-${theme}-${layout}`;
@@ -1780,16 +1853,10 @@ try {
                 const prompt = document.querySelector('#prompt');
                 prompt.value = '';
                 prompt.dispatchEvent(new Event('input'));
-                const menu = [...document.querySelectorAll('.message.assistant')].find(message => message.textContent.includes('合成量測摘要')).querySelector('.message-actions');
-                menu.open = true;
-                menu.querySelector('summary').focus();
-                menu.scrollIntoView({ block: 'center' });
+                document.querySelector(${JSON.stringify(referenceActions)}).scrollIntoView({ block: 'center' });
               })()`);
               await shot('message-menu', theme, layout);
-              await page.evaluate(`(() => {
-                [...document.querySelectorAll('.message.assistant')].find(message => message.textContent.includes('合成量測摘要')).querySelector('.message-actions').open = false;
-                document.querySelector('.message-quote').scrollIntoView({ block: 'center' });
-              })()`);
+              await page.evaluate("document.querySelector('.message-quote').scrollIntoView({ block: 'center' });");
               await shot('reply', theme, layout);
               await openPanel('open-notes');
               await shot('notes', theme, layout);

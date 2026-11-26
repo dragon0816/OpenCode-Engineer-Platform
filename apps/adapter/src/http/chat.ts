@@ -12,11 +12,11 @@ import { providerID } from '../opencode/gateway.ts';
 import { submissionCount, waitForOutcome } from '../opencode/reconcile.ts';
 import { awaitBrokerReady, createSession, promptID, submitOnce, validateSessionProfile } from '../opencode/sessions.ts';
 import type { Agent } from '../opencode/sessions.ts';
-import { allowedModelTool, biQueryTool, delegateTool, knowledgeTool, readFileTool, retainsPermissions, sessionPermissions, webReadTool, webSearchTool, workflowTool, writeFileTool } from '../opencode/permissions.ts';
+import { allowedModelTool, biQueryTool, delegateTool, knowledgeTool, readFileTool, retainsPermissions, sessionPermissions, webReadTool, webSearchTool, workflowTool, writeFileTool, writeWorkbookTool } from '../opencode/permissions.ts';
 import { hideWebEvidence, readArgs, searchArgs, webConfidential, webEvidence, webGuidance } from '../opencode/web-tools.ts';
 import { WebReadError, webURL } from '../opencode/web-read.ts';
-import type { SearchEngine } from '../opencode/search-engines.ts';
-import { BrowserSearchRateLimit } from '../../../launcher/src/browser-search.ts';
+import { activeWebSearch, reportedSearchIssue, runWebSearch, searchToolFailure, webSearchFailure,
+  type SearchProvider, type WebSearchIssue } from '../opencode/web-search.ts';
 import { biQuerySkill } from '../opencode/bi-query-skill.ts';
 import type { SessionOrigin } from '../opencode/permissions.ts';
 import { skillResourceArgs } from '../runs/capability-library.ts';
@@ -31,7 +31,7 @@ import { canonicalWorkspaceDirectory, openWorkspaceFile, scopedPath } from '../r
 import { channelText } from '../channels/catalog.ts';
 import type { Destination } from '../channels/transport.ts';
 import type { ProjectID, WebSession, WebStore } from '../runs/web-store.ts';
-import { publishWorkbook, workbookLimit, workbookName } from '../runs/web-workbook.ts';
+import { publishWorkbook, workbookLimit, workbookMime, workbookName } from '../runs/web-workbook.ts';
 import { readFileResult, runFiles, workbookInput } from '../runs/controlled-files.ts';
 import { until } from '../../../../scripts/phase0/probe-http.ts';
 import { HttpError } from './errors.ts';
@@ -57,7 +57,7 @@ export type Turn = { id: string; text: string; attachments: string[]; workbook: 
 type DelegatedTurn = {
   id: string; toolCap: number;
   beforeRequest: () => void; beforeTool: () => void;
-  result: (files: (OpenFile & { name: string })[]) => void;
+  result: (files: (OpenFile & { name: string; mime?: string })[]) => void;
 };
 type TurnLease = { id: string; start: () => void; signal: AbortSignal; delegation?: DelegatedTurn };
 export type DelegatedTurnLease = TurnLease & { delegation: DelegatedTurn };
@@ -66,6 +66,7 @@ const active = new Set<RunState>(['accepted', 'running', 'awaiting_permission', 
 type ToolCard = {
   id: string; name: string; status: 'running' | 'done' | 'failed' | 'cancelled'; startedAt: number; finishedAt?: number;
   input: string; output: string;
+  searchIssue?: WebSearchIssue;
   workflow?: { id: string; assistant: string; prefill: Record<string, unknown> };
 };
 
@@ -105,7 +106,7 @@ export function publicRun(run: RunRecord) {
   return { id: run.id, state: run.state, createdAt: run.createdAt, error: errorDetail?.text, errorDetail, finishedAt: run.finishedAt,
     externalFiles: run.external?.files,
     artifact: run.state === 'verified' && run.artifact
-      ? { name: workbookName, mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', bytes: run.artifact.bytes, sha256: run.artifact.sha256 } : undefined };
+      ? { name: workbookName, mime: workbookMime, bytes: run.artifact.bytes, sha256: run.artifact.sha256 } : undefined };
 }
 
 export function publicSession({ id, agent, alias, createdAt, title, project, knowledgeDisabled,
@@ -116,8 +117,6 @@ export function publicSession({ id, agent, alias, createdAt, title, project, kno
 
 type RuntimeConnection = Pick<Runtime, 'client' | 'alias' | 'aliases' | 'setTurnBoundary' | 'gatewayCursor' | 'gatewaySince' | 'redact'> &
   Partial<Pick<Runtime, 'remoteMcp' | 'knowledge' | 'modelSeat' | 'toolTickets' | 'webSearch' | 'browserSearch' | 'readWebPage'>>;
-type SearchProvider = { kind: 'gateway'; selected: string } |
-  { kind: 'browser'; selected?: string; engine: SearchEngine };
 const standaloneDispatchers = new WeakMap<WebStore, { dispatcher: Dispatcher; users: number }>();
 
 export class ChatService {
@@ -219,6 +218,7 @@ export class ChatService {
     const custom = this.customMcpTools(agentID, workspaceID, session.project);
     return sessionPermissions({ agentID, origin, custom, delegation, skills, workflow, webRead, webSearch,
       status: Boolean(this.runtime.toolTickets), files: Boolean(this.runtime.toolTickets),
+      workbook: Boolean(this.runtime.toolTickets && this.ledger.workbookEnabled(agentID)),
       knowledge: Boolean(this.runtime.toolTickets && vaults.length), biQuery: Boolean(this.runtime.toolTickets && biQuery) });
   }
 
@@ -227,9 +227,11 @@ export class ChatService {
       ? this.runtime.remoteMcp.names(this.ledger.executionMcpGrants(agentID, workspaceID), project) : [];
   }
 
-  channelMcpTurnBudget(agentID: string) {
+  channelTurnBudget(agentID: string) {
     const workspaceID = this.ledger.defaultWorkspace(agentID);
-    if (!workspaceID || this.ledger.agentModelSource(agentID) !== 'gateway') return 0;
+    if (!workspaceID) return 0;
+    const source = this.ledger.agentModelSource(agentID);
+    if (source !== 'gateway') return this.ledger.external.settings(source).timeoutSeconds * 1000 + 15_000;
     const tools = this.customMcpTools(agentID, workspaceID, 'default');
     const remote = this.runtime.remoteMcp?.longExecutionBudget(tools) ?? 0;
     return remote ? this.store.turnLimits().timeoutSeconds * 1000 + remote + 15_000 : 0;
@@ -294,6 +296,11 @@ export class ChatService {
     return Boolean(confidential);
   }
 
+  channelProgressDetails(session: WebSession, channel: Destination) {
+    const { owner } = this.executionOwner(session, channel, false);
+    return !this.confidentialWebContext(session, owner.workspaceID, owner.agentID);
+  }
+
   async askKnowledge(input: AskRequest, signal: AbortSignal, session?: WebSession, channel?: Destination) {
     return this.runtime.knowledge?.scopedAsk(input, signal, () => {
       try {
@@ -347,7 +354,7 @@ export class ChatService {
     return session;
   }
 
-  private async childMessages(sessionID: string) {
+  private async transcriptMessages(sessionID: string) {
     const options = call();
     const client = this.runtime.client.message;
     const first = await client.list({ sessionID, order: 'desc', limit: 100 }, options);
@@ -355,7 +362,7 @@ export class ChatService {
     const seen = new Set<string>();
     let cursor = first.cursor?.next;
     while (cursor) {
-      if (seen.has(cursor)) throw new Error('Repeated child transcript cursor');
+      if (seen.has(cursor)) throw new Error('Repeated transcript cursor');
       seen.add(cursor);
       const page = await client.list({ sessionID, limit: 100, cursor }, options);
       data.push(...page.data);
@@ -364,7 +371,7 @@ export class ChatService {
     return { data };
   }
 
-  async state(session: WebSession, readOnly = false) {
+  async state(session: WebSession, readOnly = false, { fullTranscript = readOnly } = {}) {
     const { client } = this.runtime;
     const { upstreamID: sessionID } = session;
     let runs = this.store.turns(session.id);
@@ -375,7 +382,7 @@ export class ChatService {
     try {
       const pending = !readOnly && latest && !latest.external && (active.has(latest.state) || latest.state === 'indeterminate');
       const [{ data }, inbox, permissions, status] = await Promise.all([
-        readOnly ? this.childMessages(sessionID) : client.message.list({ sessionID, order: 'desc', limit: 100 }, call()),
+        fullTranscript ? this.transcriptMessages(sessionID) : client.message.list({ sessionID, order: 'desc', limit: 100 }, call()),
         pending ? client.session.inbox.list({ sessionID }, call()) : [],
         pending ? client.permission.list({ sessionID }, call()) : [],
         pending ? client.session.active(call()) : undefined,
@@ -396,13 +403,15 @@ export class ChatService {
           if (part.type !== 'tool') return [];
           const state = part.state;
           const unfinished = state.status === 'streaming' || state.status === 'running';
-          const status = state.status === 'completed' ? 'done' : turn?.state === 'cancelled' && (unfinished || !part.time.completed)
-            ? 'cancelled' : unfinished ? 'running' : 'failed';
           const content = 'content' in state && state.content ? state.content.flatMap(entry => entry.type === 'text' ? [entry.text] : []) : [];
+          const output = content.length ? content : 'error' in state ? state.error : undefined;
+          const searchIssue = part.name === webSearchTool ? reportedSearchIssue(content.join('\n')) : undefined;
+          const status = searchIssue ? 'failed' : state.status === 'completed' ? 'done' :
+            turn?.state === 'cancelled' && (unfinished || !part.time.completed) ? 'cancelled' : unfinished ? 'running' : 'failed';
           return [{ id: part.id, name: toolText(part.name, this.runtime.redact), status,
             startedAt: part.time.created, finishedAt: part.time.completed ?? (status === 'cancelled' ? turn?.finishedAt : undefined),
             input: toolText(state.input, this.runtime.redact),
-            output: toolText(content.length ? content : 'error' in state ? state.error : undefined, this.runtime.redact),
+            output: toolText(output, this.runtime.redact), ...(searchIssue && { searchIssue }),
             ...(part.name === workflowTool && status === 'done' && { workflow: workflowOffer(content, state.input) }) }];
         });
         return text.trim() || tools.length ? [{ id: message.id, role: 'assistant', runId: turn?.id,
@@ -478,7 +487,7 @@ export class ChatService {
     const { owner } = this.executionOwner(session, channel, Boolean(lease?.delegation));
     const prior = this.store.turns(session.id).at(-1);
     if (prior && (active.has(prior.state) || prior.state === 'indeterminate')) throw new HttpError(409, 'turn-pending');
-    if (input.workbook && session.agent !== 'workbook') throw new HttpError(400, 'workbook-assistant-required');
+    if (input.workbook && !this.ledger.workbookEnabled(owner.agentID)) throw new HttpError(403, 'workbook-capability-disabled');
     const source = this.ledger.agentModelSource(owner.agentID);
     this.pendingFiles(session, input.attachments, !channel && !lease?.delegation, source === 'gateway');
     if (source !== 'gateway') {
@@ -629,7 +638,9 @@ export class ChatService {
   private async executeExternal(session: WebSession, run: RunRecord, input: Turn, limits: TurnLimits, stopped: AbortSignal,
     start: () => void, channel?: Destination, delegation?: DelegatedTurn) {
     const item = run.external!;
-    const timeout = AbortSignal.timeout(limits.timeoutSeconds * 1000);
+    const { timeoutSeconds, maxTurns } = this.ledger.external.settings(item.provider);
+    const timeoutMs = timeoutSeconds * 1000;
+    const timeout = AbortSignal.timeout(timeoutMs);
     const signal = AbortSignal.any([stopped, timeout]);
     const check = () => signal.throwIfAborted();
     const collect = async () => {
@@ -644,7 +655,8 @@ export class ChatService {
       const initial = await collect();
       const worker = this.delegations?.externalWorker();
       if (!worker) throw new DelegationError('external-isolation-unavailable');
-      const result = await worker.executeTurn(initial, run.id, limits.toolCalls, signal, check, async () => {
+      if (item.provider === 'claude_code' && limits.toolCalls === 0) throw new DelegationError('external-budget-unavailable');
+      const result = await worker.executeTurn(initial, run.id, { maxTurns, timeoutMs }, signal, check, async () => {
         await collect();
         delegation?.beforeRequest();
         start();
@@ -765,6 +777,7 @@ export class ChatService {
     let recheck: NodeJS.Timeout | undefined;
     let unsubscribe: (() => void) | undefined;
     let closeTickets: (() => void) | undefined;
+    let workbookWritten = false;
     const update = (state: RunState) => { this.store.change(run.id, state); this.notify(session.id); };
     try {
       this.stop.signal.throwIfAborted();
@@ -772,17 +785,15 @@ export class ChatService {
       const webSettings = this.runtime.toolTickets && this.ledger.agentWebSettings(owner.agentID);
       const confidential = () => Boolean(webSettings && this.confidentialWebContext(session, owner.workspaceID, owner.agentID, delegation));
       const initiallyConfidential = confidential();
-      let search: SearchProvider | undefined;
-      if (!initiallyConfidential && webSettings?.webSearch) {
-        const selected = this.ledger.gatewaySearchDefault();
-        if (selected && (await this.runtime.webSearch?.discover(signal))?.includes(selected)) search = { kind: 'gateway', selected };
-        else if (this.runtime.browserSearch?.available()) search = { kind: 'browser', selected, engine: this.ledger.browserSearchEngine() };
-      }
+      const search = !initiallyConfidential && webSettings?.webSearch
+        ? await activeWebSearch(this.runtime, this.ledger, signal) : undefined;
       const readScope = () => this.executionScope(session, channel, run.id, Boolean(delegation), search, initiallyConfidential);
       const upstream = await client.session.get({ sessionID }, call());
       if (upstream.id !== sessionID) throw new Error('Session ID mismatch');
       validateSessionProfile(upstream, run.workspace, session.agent, session.alias);
       const scope = readScope();
+      const canWriteWorkbook = allowedModelTool(scope.permissions, writeWorkbookTool);
+      if (input.workbook && !canWriteWorkbook) throw new HttpError(403, 'workbook-capability-disabled');
       const remoteBudget = delegation ? 0 : this.runtime.remoteMcp?.longExecutionBudget(
         scope.permissions.filter(({ effect }) => effect === 'allow').map(({ action }) => action)) ?? 0;
       if (remoteBudget) {
@@ -825,13 +836,8 @@ export class ChatService {
         ...[...selected.references.values()].map((file) =>
           `Reference ${file.id} · ${file.name} · ${file.mime} · ${file.identity.size ?? 0} bytes\nLocation: ${file.path}`),
       ].join('\n') : '';
-      const output = input.workbook ? [
-        `Use the ${writeFileTool} tool once with name "${workbookInput}" and the JSON string as content.`,
-        'The file must contain strict JSON with no Markdown or commentary. Example of a complete file:',
-        '[{"name":"Example","rows":[["Label","Value"],["Sample",1]]}]',
-        'Replace the example with the requested sheets. Check that each row and each sheet’s rows array are closed before writing.',
-        'Use up to four sheets, 20 rows per sheet and 12 columns per row. Then reply with a brief summary.',
-      ].join(' ') : delegation ? `Use ${writeFileTool} for files intended for the delegation result. Up to four tool-created UTF-8 files will be exported. Reply with a brief summary.` : '';
+      const output = input.workbook ? `Create the requested Excel file using ${writeWorkbookTool}. Then reply with a brief summary.` :
+        delegation ? `Use ${writeFileTool} for UTF-8 files intended for the delegation result. Up to four tool-created files will be exported. Reply with a brief summary.` : '';
       const assistant = [
         scope.name && `助理名稱：${scope.name}`,
         scope.introduction && `自我介紹：${scope.introduction}`,
@@ -855,7 +861,9 @@ export class ChatService {
         .filter(Boolean).join('\n\n');
       signal.throwIfAborted();
       const write = (name: string, content: string) => {
-        if (input.workbook && name !== workbookInput) throw new Error('Workbook output name required');
+        if (input.workbook || name === workbookInput || (delegation && canWriteWorkbook && name === workbookName)) {
+          throw new Error('Reserved workbook output');
+        }
         if (delegation && files.size >= 4) throw new Error('Delegation export limit');
         return files.write(name, content);
       };
@@ -864,47 +872,58 @@ export class ChatService {
         if (tools > limits.toolCalls) stopAtLimit('已停止：達到工具呼叫次數上限。');
       };
       const evidence = webEvidence();
-      const authorizeWeb = (name: string, toolSignal: AbortSignal) => {
+      const authorizeWeb = (toolSignal: AbortSignal, ...names: string[]) => {
         toolSignal.throwIfAborted();
         if (confidential()) throw new WebReadError('web-confidential');
         const current = liveScope();
-        if (!current || !allowedModelTool(current.permissions, name)) throw new WebReadError('web-unavailable');
+        if (!current || !names.every(name => allowedModelTool(current.permissions, name))) throw new WebReadError('web-unavailable');
+      };
+      const checkWebTarget = (target: string) => {
+        if (this.runtime.redact(target) !== target || blockedExternalText.test(target)) throw new WebReadError('web-credentials');
+      };
+      const readPage = async (value: string, toolSignal: AbortSignal, authorize: () => void) => {
+        authorize();
+        checkWebTarget(value);
+        const url = webURL(value);
+        if (!url) throw new WebReadError('web-read-public-url-required');
+        this.ledger.recordWebLookup(scope.agentID, 'read', url.href);
+        const result = await this.runtime.readWebPage!(url.href, toolSignal, authorize);
+        return { ...result, text: this.runtime.redact(result.text), title: this.runtime.redact(result.title),
+          url: this.runtime.redact(result.url) };
       };
       const invoke: import('../opencode/tool-tickets.ts').RunTools = async (name, args, toolSignal) => {
         if (name === webReadTool || name === webSearchTool) {
           const reading = name === webReadTool;
           try {
-            authorizeWeb(name, toolSignal);
-            const raw = (reading ? args.url : args.query) as string;
-            if (this.runtime.redact(raw) !== raw || blockedExternalText.test(raw)) throw new WebReadError('web-credentials');
+            authorizeWeb(toolSignal, name);
             if (reading && readArgs(args) && this.runtime.readWebPage) {
-              const url = webURL(args.url);
-              if (!url) throw new WebReadError('web-read-public-url-required');
-              this.ledger.recordWebLookup(scope.agentID, 'read', url.href);
-              const result = await this.runtime.readWebPage(url.href, toolSignal, () => authorizeWeb(name, toolSignal));
-              return evidence.hold({ ...result, text: this.runtime.redact(result.text), title: this.runtime.redact(result.title),
-                url: this.runtime.redact(result.url) });
+              return evidence.hold(await readPage(args.url, toolSignal, () => authorizeWeb(toolSignal, name)));
             }
             if (!reading && searchArgs(args) && search) {
-              const record = () => this.ledger.recordWebLookup(scope.agentID, 'search', args.query.trim());
-              if (search.kind === 'gateway') record();
-              const results = search.kind === 'gateway' ? await this.runtime.webSearch!.search(search.selected, args, toolSignal) :
-                await this.runtime.browserSearch!.search(search.engine, args, toolSignal, () => {
-                  authorizeWeb(name, toolSignal);
-                  record();
-                });
-              authorizeWeb(name, toolSignal);
-              return evidence.hold({ results });
+              checkWebTarget(args.query);
+              const results = await runWebSearch(this.runtime, search, args, toolSignal, () => {
+                authorizeWeb(toolSignal, name);
+                this.ledger.recordWebLookup(scope.agentID, 'search', args.query.trim());
+              });
+              authorizeWeb(toolSignal, name);
+              if (!results.length) return searchToolFailure('no-results');
+              if (!this.runtime.readWebPage || !allowedModelTool(scope.permissions, webReadTool)) return evidence.hold({ results });
+              const readSignal = AbortSignal.any([toolSignal, AbortSignal.timeout(5_000)]);
+              const pages = await Promise.allSettled(results.slice(0, 2).map(async ({ url }) => {
+                const page = await readPage(url, readSignal, () => authorizeWeb(readSignal, name, webReadTool));
+                return { ...page, text: page.text.slice(0, 4_000).toWellFormed(), truncated: page.truncated || page.text.length > 4_000 };
+              }));
+              authorizeWeb(toolSignal, name, webReadTool);
+              return evidence.hold({ results: results.map((result, index) => {
+                const page = pages[index];
+                return page?.status === 'fulfilled' ? { ...result, page: page.value } : result;
+              }) });
             }
           } catch (error) {
             if (error instanceof WebReadError) return { isError: true, error: error.message,
               ...(error.message === 'web-confidential' && { message: webConfidential }) };
-            if (error instanceof BrowserSearchRateLimit) return { isError: true, error: 'web-search-rate-limit',
-              message: 'Local browser search allows one search at a time and at most one every five seconds.' };
-            return { isError: true, error: reading ? 'web-read-unavailable' : 'web-search-unavailable',
-              ...(!reading && { message: search?.kind === 'browser' ?
-                'Check that Microsoft Edge can reach the selected search engine, or choose another in Settings → Model → Search.' :
-                'Ask the Gateway administrator to check the configured LiteLLM search tool.' }) };
+            return reading ? { isError: true, error: 'web-read-unavailable' } :
+              searchToolFailure(webSearchFailure(search, error));
           }
           return { isError: true, error: 'web-unavailable' };
         }
@@ -919,6 +938,14 @@ export class ChatService {
           return this.runtime.knowledge?.scopedAsk(query, toolSignal, liveScope, true, delegation?.beforeRequest);
         }
         if (name === writeFileTool) return write(args.name as string, args.content as string);
+        if (name === writeWorkbookTool) {
+          if (delegation && files.size >= 4) throw new Error('Delegation export limit');
+          // Recovery must require a workbook receipt once this turn starts producing one.
+          if (!input.workbook && !workbookWritten) this.store.change(run.id, 'running', { mode: 'web-workbook' });
+          files.write(workbookInput, args.content as string);
+          workbookWritten = true;
+          return { name: workbookName, status: 'awaiting-verification' };
+        }
         if (name === workflowTool) {
           const id = args.id as string;
           if (!this.workflows || !scope.workflows.includes(id) || !liveScope()?.workflows.includes(id)) {
@@ -1021,22 +1048,26 @@ export class ChatService {
           .find((text) => text.trim());
       };
       const verified = outcome === 'succeeded' && calls.some((call) => call.status === 200 && call.output !== 'empty');
-      const answer = verified && !input.workbook && await replied();
-      if (!verified ||
-          !input.workbook && !answer) {
+      const answer = verified && (delegation || (!input.workbook && !workbookWritten)) && await replied();
+      if (!verified || (!input.workbook && !workbookWritten && !answer) || (delegation && !answer)) {
         if (calls.some((call) => call.error === 'timeout')) error = 'The model gateway timed out. Try again when the service is available';
         else if (calls.length && calls.every((call) => call.output === 'empty')) error = 'The model returned an empty response. Try again';
         else error = 'The model request failed. Try again when the service is available';
       } else {
         signal.throwIfAborted();
-        if (input.workbook) {
+        if (input.workbook || workbookWritten) {
+          checkScope();
+          signal.throwIfAborted();
           update('background');
           result = await publishWorkbook(join(this.sessionRoot(session), 'artifacts'), files, run, signal);
         }
         if (delegation && answer) {
           const summary = toolText(answer.trim(), this.runtime.redact).slice(0, 2000).toWellFormed();
-          delegation.result(files.outputs());
-          result = { delegationSummary: summary };
+          const outputs: (OpenFile & { name: string; mime?: string })[] = files.outputs().filter(({ name }) => name !== workbookInput);
+          if (result.artifact?.identity) outputs.push({ name: workbookName, mime: workbookMime,
+            ...openWorkspaceFile(scopedPath(join(this.sessionRoot(session), 'artifacts'), run.id), workbookName, workbookLimit, result.artifact.identity) });
+          delegation.result(outputs);
+          result.delegationSummary = summary;
         }
         state = 'verified';
       }
@@ -1052,7 +1083,7 @@ export class ChatService {
         catch { /* The durable inbox and active status remain authoritative. */ }
       } else if (reason instanceof HttpError) error = reason.message;
       else if (this.stop.signal.aborted) error = 'OEP stopped before this turn could finish';
-      else error = input.workbook ? 'Workbook data could not be verified. The model must write valid workbook data' : 'The turn could not be completed';
+      else error = input.workbook || workbookWritten ? 'Workbook data could not be verified. The model must write valid workbook data' : 'The turn could not be completed';
     }
     clearTimeout(timeout);
     clearInterval(recheck);

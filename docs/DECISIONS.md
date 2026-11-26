@@ -459,6 +459,7 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 - **理由：** 擁有者不想輸入 API key 並另外付費；擁有者已確認相關商業條款（2026-11-23 設定中勾選）。
 - **捨棄的替代方案：** 預設 Console API key（額外計費）。
 - **風險：** Anthropic 對第三方產品使用訂閱 OAuth 有限制；由擁有者承擔條款責任，OEP 只呼叫官方 CLI，不自行取得或保存訂閱 token 以外的憑證。
+- 合成訂閱測試在同一程序內以串流模擬 Windows 監督程序的協定，並由測試直接提供逾時回執。互動登入仍使用合成 CLI 子程序，本機回呼送出回應後關閉連線。
 
 ## 2026-11-24 Share Platform 暫定預設
 
@@ -677,6 +678,14 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 - 在 1.0.10 整合前的 `a2dc281` 與本機 `main`（`2a071e3`）均重現。Edge 將 Enter 送達已聚焦的按鈕，表單送出後關閉 HTML 對話框並還原焦點。追蹤期間沒有原生 JavaScript 對話框或頁面導覽。
 - 測試工具與合成測試用的 adapter 共用 Node.js 事件迴圈。確認送出後，同步 Windows 專案路徑、權限與檔案驗證曾阻塞該迴圈 12.2 秒，10 秒的 CDP 計時器先於待處理的 Edge 回覆執行。測試工具將 CDP 連線與命令計時器移到獨立 worker thread，保留 Enter、Edge 與既有測試斷言。
 - Adapter 將外部幫手的專案讀取、工作副本與變更檢查，以及套用與還原的檔案操作移到工作執行緒。執行緒在有時限的 Windows 程序之間檢查取消，SQLite 台帳在主執行緒驗證版本並記錄結果。合成專案回合的 HTTP 探測由最慢 8,873.4 ms 降至 35.3 ms，測試要求低於 500 ms。
+
+## 2026-11-26 外部幫手原生能力（擁有者選項 A）
+
+- Claude Code 允許內建 `Agent`。OEP 的 `--restricted` 需要 2.1.248 以上版本，該範圍使用自 2.1.63 起的 `Agent` 名稱。Codex 使用 `features.multi_agent=true`，命令仍採 MXC 的 `workspace-write` 且停用命令連網。Cursor 的原生子代理沒有 OEP 額外開關，保留既有 headless 核准規則。 [Claude CLI](https://code.claude.com/docs/en/cli-reference) · [Claude 子代理](https://code.claude.com/docs/en/sub-agents) · [Codex 設定](https://learn.chatgpt.com/docs/config-file/config-reference) · [Cursor 子代理](https://cursor.com/docs/subagents)
+- 「設定 → 外部幫手」可分別設定每個供應商的執行時限，預設 900 秒（15 分鐘），範圍 15–1800 秒。Claude Code 的 `--max-turns` 預設 40，範圍 1–100。Codex `exec` 與 Cursor headless 沒有文件所載的模型回合上限參數，使用執行時限。外部交辦改用自己的時限作為保留時間，單則訊息的交辦件數、模型要求和工具預留額度仍會檢查。BI AI 協助沿用一次 Claude 回合及至多 90 秒的應用程式上限。Web 資料庫的 `024_external_helper_limits.sql` 為空表遷移，既有供應商設定與確認版本保留；與核心計畫 C3 整合時需依合併次序調整遷移編號。 [Codex exec](https://learn.chatgpt.com/docs/non-interactive-mode) · [Cursor CLI 參數](https://cursor.com/docs/cli/reference/parameters)
+- Windows Job、專用身分與 ACL 控制程序存活及本機資料範圍，無法限制子程序的連外目的地。此次維持 Claude Bash 關閉，也未擴大 Cursor 的 shell 核准。選項是維持目前工具範圍，或另行部署並驗證預設拒絕的子程序 egress，允許供應商 CLI 的必要流量，或提供無網路且只執行固定本機測試命令的執行器。啟用通用 Bash 前須驗證子程序與其後代均受同一政策約束。
+- 新增的助理專案資料夾權限禁止專用幫手帳號讀取原始資料夾，OEP 仍透過擁有者身分複製已選取及通過分類的檔案。若發現舊版為共用幫手帳號建立的原始資料夾讀取授權，暫停外部幫手啟動及登入，直到擁有者重新儲存標記的專案設定或解除綁定。升級不主動變更資料夾 ACL。
+- 工作副本與分類閘門、檔案與變更雜湊驗證、清理過的環境變數及取消後整棵程序樹的停止收據沿用。Claude 的白名單、安全模式及拒絕規則涵蓋 shell、MCP、網頁搜尋、抓取及內建 web-fetch 子代理。Codex 沿用空 MCP 設定和停用網頁搜尋設定。Cursor 的既有 headless 啟動未設定 `--force` 或 `--approve-mcps`，也不將專案的 Cursor、MCP 或其他啟動設定放進工作副本。檢查 `2026.11.22-e9042b2` 官方封裝確認預設不自動核准搜尋，但供應商設定可以核准搜尋，抓取也有略過核准的路徑。沒有已驗證的 CLI 參數可在同一個登入模式強制關閉所有這些路徑。 [Cursor headless 核准規則](https://cursor.com/docs/cli/headless) · [Cursor 工具權限](https://cursor.com/docs/cli/reference/permissions) · [檢查的官方 Windows 套件](https://downloads.cursor.com/lab/2026.11.22-e9042b2/windows/x64/agent-cli-package.zip)
 - 檢查 `/new` 失敗資料時，找到新會話的本機工作目錄與 Skill 檔，但 OpenCode 和 OEP 都沒有新會話紀錄。會話準備中的檔案操作也移到工作執行緒，OpenCode 連線的 Windows 擁有者查核改用可取消的非同步程序。瀏覽器檢查同時核對新會話已選取及確認文字，失敗時列出畫面上的錯誤。
 - 每個 Gateway 回合開始前驗證 Skill 與工作目錄時，也使用工作執行緒，讓其他會話可同時完成傳輸查核。委派回合建立會話時沿用該回合的取消與時限。
 - 委派的工作目錄準備與模型佇列分開管理。依發派順序準備並提交模型回合，避免後發子工作因較快完成準備而先占用唯一模型席位。
@@ -717,3 +726,83 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 
 - 1.0.10 的安裝或啟動檢查載入 Python 套件時會寫入 `__pycache__`，下次升級因檔案未列入清單而中止。啟動、維護檢查及 Python 工作程序以 `-B` 停用位元碼寫入。Bundled 啟動器也設定 `PYTHONDONTWRITEBYTECODE=1`。
 - 升級及回退在 OEP 停止後，清除既有版本 `vendor/python/**/__pycache__/` 下未列入發行清單的直屬 `*.pyc` 檔及已空的快取目錄，並記錄於 `maintenance.log`。同版本修復在保留舊版本前執行相同清理。`-WhatIf` 預覽保留快取。來源、新版目錄及替換用的修復目錄依原規則檢查檔案清單及 SHA-256。
+
+## 2026-11-26 BI 擷取 Skill 的 Markdown 分頁
+
+- 「擷取入庫」設定以來源摘要及「開啟 Skill」取代原本的指示文字欄。選取 Skill 會開啟同名右側分頁，在同一知識庫及領域重選時回到既有分頁。預設顯示 Markdown 預覽，可切換成自動換行的編輯器。
+- 分頁的「儲存」沿用同一組領域擷取設定，只更新 Skill 選擇及指示。「還原預設」選回內建 Skill 並清除自訂指示。切換領域會保留分頁及其草稿，切回原範圍即可繼續編輯。關閉有未儲存變更的分頁前須確認。
+- 接受 AI 提案後重新載入 Skill 名稱及指示。若提案選取新的 Skill，已開啟的編輯器會保留，並開啟提案的 Skill。若同一 Skill 有未儲存編輯，保留草稿並顯示更新提示，可載入已儲存的指示或確認以草稿覆蓋。
+
+## 2026-11-26 BI 閱讀版與網頁雜訊
+
+- 合成 HTTPS 新聞頁含超過 512 KB 的標記，舊下載上限拒絕頁面，閱讀版把錯誤轉成空白。HTML 下載上限改與原始預覽一致的 2 MiB。仍沿用核准來源、固定公開 IPv4 位址和 HTTPS。HTML 閱讀版使用有長度上限的摘錄，並以雙語顯示來源、格式、大小、擷取或無可讀文字等原因。
+- BI 來源卡片的「閱讀版」優先顯示已儲存的原始網頁，並提供「轉檔文字」。舊轉檔若缺原始網頁，可從同一分頁重新轉檔並查看已儲存的網頁。原始頁面仍使用隔離預覽，引文可從卡片回到原始網頁的標記。
+- HTML 擷取器 v6 與 BI Knowledge 1.6.3 新增預設開啟的「移除廣告與頁面雜訊」。轉檔優先選取正文，依元素及屬性詞組移除廣告、同意提示、分享與推薦區塊。摘要計算符合移除規則的最外層區塊，以及選取正文時排除的內容區塊。正文內的表格、圖說、圖表與引用位置仍可用。轉檔快取包含這項設定，既有發布證據保留原樣。
+
+## 2026-11-26 助理搜尋後的來源查證
+
+- 本機 Edge 搜尋同時執行一筆，仍維持五秒的送出間隔。允許另一筆等候最多 15 秒，支援同一回合接續查詢；佇列滿或等候逾時時顯示原因。等候中的查詢取消後不會送出。
+- 等候已送達的回合時，若 Windows 連線確認只因逾時而未送出狀態查詢，OEP 會在原有回合時限內再次確認。每次仍驗證連線屬於受監督的 OpenCode 程序，且不重送使用者訊息。
+- 助理同時獲准搜尋與讀取時，OEP 使用既有的公開網頁讀取工具平行讀取前兩筆搜尋結果。整批最多等候五秒，每筆最多附上 4,000 字元的摘錄，失敗時保留搜尋摘要。模型可另外讀取來源查證，再以來源網址回答。網頁讀取仍沿用逐跳公開位址驗證、DNS 固定、分級、大小限制和查詢紀錄。Edge 只載入搜尋結果頁。
+- 「設定 → 模型 → 搜尋」顯示已選且可用的 Gateway 工具、本機 Edge 與搜尋引擎，或目前無可用方式。「測試搜尋」使用內建公開字詞，透過實際搜尋路徑回報結果筆數或失敗類別，查詢另以測試搜尋名義記錄。
+
+## 2026-11-26 對話訊息操作與會話筆記
+
+- 訊息下方以四個具雙語提示的圖示提供讚、倒讚、加入會話筆記與回覆。按下目前評價可清除它，按下另一種評價會直接替換。新評價無須輸入原因，既有評價原因顯示於會話筆記。
+- 新筆記直接保存訊息的 Markdown 摘錄，沿用 500 個 UTF-16 單位的上限並保留完整字元。只有工具紀錄等沒有訊息文字時，以當前語言保存「已儲存的訊息」。舊筆記原文可繼續閱讀與匯出。再次點選筆記圖示會移除該筆記，評價可獨立使用。
+- 工作台頂列「⋯ → 筆記」沿用既有入口及面板，供篩選、跳回訊息、匯出和移除筆記。筆記及評價沿用同一個 annotation API 與儲存格式。
+
+## 2026-11-26 公司 Workflow 移植至 1.0.11 基線
+
+- 保留兩個 SDE 週報、兩個 sales-to-chipset 及五個 release-package 階段的 AEP 識別碼。能力頁沿用既有安裝核准、逐助理授權和 SQLite 檢查點。寫入階段須由擁有者審核各次執行的計畫。
+- AEP 的 sales-to-chipset 將銷售機會依晶片組及技術彙整至 Excel 暫存工作表，保留品牌、製造商、專案與數量。原始 Excel writer 僅輸出該工作表。Sales OI 報表的對應由擁有者在實機確認。
+- GitHub、Office、發行選項及規則均由本機 profile 設定。公開套件只含合成範例。移植時沿用 1.0.11 的 Web schema 23 及 Knowledge schema 6。整合版的 Web schema 由外部幫手與 Excel 能力遷移升至 25，C3 的遷移順延至 `026`。 [公司 Workflow 實機驗收](design/COMPANY_WORKFLOWS_LIVE_TEST.md)
+
+## 2026-11-26 能力頁與市集頁籤
+
+- 能力頁和市集共用頁籤的選取、焦點及方向鍵操作，沿用既有識別碼與開啟行為。能力頁維持單列並可橫向捲動。市集在寬版使用左欄與上下鍵，850 px 以下移至內容上方並改用左右鍵。兩列皆支援 Home 和 End。
+
+## 2026-11-27 對話訊息導覽
+
+- 對話左側依訊息位置標示每則使用者訊息。停留或聚焦時預覽訊息開頭及第一段助理回覆。導覽採單一垂直 ARIA slider。上、下方向鍵及 Home、End 選擇訊息，Enter 捲動並聚焦。低於 520 px 隱藏導覽，啟用減少動態效果時立即定位。
+- Web 對話沿用 OpenCode 游標讀取較舊訊息。只在內容或尺寸變動時重算刻度位置。捲動以動畫影格更新目前刻度及「跳到最新訊息」。顯示按鈕時維持訊息區尺寸。
+
+## 2026-11-27 · Provider settings and main navigation
+
+- Capabilities uses the same collapsible navigation group and keyboard order as Chat and Settings.
+- Settings groups the company Gateway and preview-enabled external helpers under LLM / Agent Providers. Search preferences, the test action, and lookup audit stay together in the Gateway detail. Relay credentials, helper authentication, isolation, run limits, and delegation budgets use their existing settings and access rules.
+- Gateway model switches edit the existing approved list. The star sets the default model, and reorder updates the stored order of approved aliases. Bulk disable clears the draft. Saving still requires one approved model and a default. The Gateway remains required by OEP, and each external helper uses its own CLI model selection. No database migration is required.
+
+## 2026-11-26 市集憑證確認
+
+- 按「信任此憑證」後，對話框顯示完整 SHA-256 指紋、有效期限與適用端點。首尾指紋群組加粗。會員入口與 Bridge 出示相同憑證時，可一次確認。輸入畫面上的同一個值不會增加保障。如有疑問，仍建議透過獨立管道向管理者核對指紋。
+- 確認時重新比對當前憑證與對話框所示指紋，所有選定端點通過驗證後才儲存各自的主機與連接埠釘選。之後如有變更，連線中止，必須重新確認。 [3F 設計](design/PHASE3F_SHARE_PLATFORM_DESIGN.md)
+
+## 2026-11-26 擁有者決議：登入市集即連結本機
+
+- 登入表單明示，在專用公司工作站登入即同意連結本機。登入成功後沿用穩定的 OEP Bridge ID、自助登錄 API、最小裝置宣告與 Windows DPAPI 保護，連結成功後立即重新整理目錄。此決議取代 3F 設計中獨立的「登錄本機」步驟與確認。
+- 登錄失敗時保留已登入狀態、顯示原因並提供重試。Bridge token 過期後，下次登入時自動換發。登出仍須確認，並解除 OEP 本機的裝置連結。 [3F 設計](design/PHASE3F_SHARE_PLATFORM_DESIGN.md)
+
+## 2026-11-26 Excel 產出改為助理能力（擁有者方案 A）
+
+- 移除主助理的對話用途與輸入區的 Excel 開關。訊息以助理名稱顯示。每位助理可在「能力」設定「產出 Excel 檔」，主助理預設開啟，專職助理預設關閉。
+- 新會話統一用 `inspector` 內部模板。保留 `workbook` 供舊會話與 Phase 1 驗收使用，Web 執行環境的兩個模板共用指示。每回合沿用工作區、助理歸屬、上游 ID、模板、位置、provider 和 model 的核對。舊 API 的模板參數可被接受，Excel 要求仍須通過助理能力檢查。
+- Web、Telegram 與交辦回合共用 deny-by-default 權限建構器。已授權的模型使用 `oep_workbook_write`，沿用受控暫存、工作簿驗證、收據、SHA-256 與稽核。交辦可匯出已驗證的 XLSX，沿用原有交接分類與雜湊核對。Telegram 通道送出文字回覆。
+- 1.0.11 的 Web schema 23 先套用 `024_external_helper_limits.sql`，再套用 `025_workbook_capability.sql`。Excel 遷移依 Web 與 Telegram 歷史的 `workbook` 會話歸屬保留授權，包含已隱藏的會話。既有資料列及上游會話識別碼原樣保留，升級對帳會逐筆核對新增授權。重啟後保留使用者明確撤銷的設定。回退至 1.0.11 時還原升級前的資料快照。
+- The native isolation fixture still asked `oep_file_write` to create the reserved `workbook.json` input. The broker rejected the generic write, leaving no manifest for workbook verification. The fixture now starts a standard `inspector` session and calls `oep_workbook_write` using the main assistant's default grant. It still checks the extended-length manifest path, the downloaded workbook bytes, and the independent XLSX oracle.
+
+## 2026-11-27 Telegram BI owner-selected article intake
+
+- An exact URL from the verified owner’s private BI bot message authorizes that origin for that intake. Immediate, scheduled and resumed work match the saved text and original binding. Model-authored delegation and other inputs use the same approved HTTPS origins already shared by the workbench and BI builder. The existing list and database values are retained.
+- Links use the builder’s conversion path, which retains the source HTML and approved image assets. With a configured target, intake uses that target’s extraction settings. An untargeted link creates a local note with verbatim evidence and a pending review. The owner still approves publication.
+- Link failure reasons distinguish an unapproved or nonpublic address, an oversized response, an unsupported media type, an unreachable site and a timeout. The workbench and Telegram provide recovery instructions. The Telegram workbench URL opens the local endpoint without a pairing ticket.
+
+## 2026-11-27 Telegram typing and progress
+
+- The poller sends a typing action after private owner admission and refreshes it every four seconds while work is pending. A single localized progress message uses the same OpenCode event stream as the workbench and shows BI conversion stages or assistant tool status and elapsed time. Only fixed labels are sent. Confidential assistant sessions show generic activity.
+- Telegram schema 3 adds the progress message ID, latest projection and delivery state keyed by the original intake. A restart can edit a known message ID. An initial send with uncertain delivery follows the outbox’s no-duplicate rule. Edits coalesce, observe per-chat pacing and respect the provider’s retry delay. Normal replies keep their own durable outbox.
+
+## 2026-11-27 External helper project copy staging
+
+- The failing browser fixture bound a new folder and passed the legacy-grant gate. The synthetic ledger records the confirmed turn entering `running` 9.4 seconds after acceptance. The composer was still busy when the browser wait expired, and fixture teardown cancelled the turn about 12 seconds after acceptance.
+- Staging checks whether shared directories already exist before attempting to create them. It passes known parent directory identities to the Windows writer, which pins every component and verifies the parent inode before creating a child. A one-file staging measurement with existing shared directories used 14 child processes, down from 24. The browser fixture retains the same deadline and verifies successful staging, apply and revert against the original folder.

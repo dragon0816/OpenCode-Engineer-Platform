@@ -5,14 +5,14 @@ import { cancelTelegramSetup, setupReady, telegramSetup } from './telegram-setup
 
 const steps = ['basic', 'model', 'knowledge', 'ability', 'channel', 'trigger', 'confirm'];
 const detailTabs = ['basic', 'model', 'knowledge', 'channel', 'trigger', 'ability', 'project'];
-const detailFields = ['name', 'introduction', 'instructions', 'avatar', 'defaultModel', 'modelSource', 'replyLocale', 'knowledgeReads', 'mcpGrants', 'skills', 'workflows', 'messageTrigger', 'delegationEnabled', 'webRead', 'webSearch', 'projectFolder'];
+const detailFields = ['name', 'introduction', 'instructions', 'avatar', 'defaultModel', 'modelSource', 'replyLocale', 'knowledgeReads', 'mcpGrants', 'skills', 'workflows', 'messageTrigger', 'delegationEnabled', 'webRead', 'webSearch', 'workbookWrite', 'projectFolder'];
 const stepLabels = { basic: message('agents.step-basic'), model: message('agents.tab-model'), knowledge: message('agents.tab-knowledge'),
   ability: message('agents.tab-ability'), channel: message('agents.tab-channel'), trigger: message('agents.tab-trigger'), confirm: message('agents.step-confirm') };
 const tabLabels = { ...stepLabels, basic: message('agents.tab-basic'), project: message('project.folder') };
 const fieldLabels = { defaultModel: message('agents.defaultModel'), replyLocale: message('agents.replyLocale') };
 export const newAgentValues = () => ({ name: '', introduction: '', instructions: '', defaultModel: null, modelSource: 'gateway',
   replyLocale: 'zh-TW', knowledgeReads: [], mcpGrants: [], skills: [], workflows: [], messageTrigger: true, delegationEnabled: true,
-  webRead: false, webSearch: false, projectFolder: null });
+  webRead: false, webSearch: false, workbookWrite: false, projectFolder: null });
 
 function builtinText(agent, field, label, original = '') {
   return agent?.builtin && (!agent[field] || agent[field] === original) ? label : agent?.[field] || '';
@@ -193,8 +193,8 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
     }
     const confirmation = node('div');
     const list = node('ul');
-    const helperPermission = node('li');
-    list.append(node('li', message('project.runtime-read')), helperPermission, node('li', message('project.owner-write')));
+    list.append(node('li', message('project.runtime-read')), node('li', message('project.helper-denied')),
+      node('li', message('project.owner-write')));
     function consent(id, label, checked) {
       const control = node('input');
       control.type = 'checkbox';
@@ -209,6 +209,7 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
     const removal = node('p', message('project.remove-help'));
     const liveAccess = entry?.projectFolder?.access;
     const current = entry?.projectFolder;
+    if (current?.helperAccessReview) group.append(node('p', message('server.external-project-access-review')));
     if (liveAccess) group.append(node('p', liveAccess === 'write' ? message('project.access-write') : message('project.access-read')));
     confirmation.append(list, confirmed.line, direct.line);
     group.append(confirmation, removal);
@@ -216,10 +217,9 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
     const show = (reset = false) => {
       const filled = Boolean(path.value.trim());
       mode.disabled = classification.disabled = !filled;
-      confirmation.hidden = !filled || !changed() && liveAccess !== 'read';
+      confirmation.hidden = !filled || !changed() && liveAccess !== 'read' && !current?.helperAccessReview;
       removal.hidden = filled || !current;
       direct.line.hidden = mode.value !== 'direct';
-      setText(helperPermission, classification.value === 'confidential' ? message('project.helper-denied') : message('project.helper-read'));
       if (reset) direct.control.checked = confirmed.control.checked = false;
     };
     for (const input of [path, mode, classification]) input.addEventListener(input === path ? 'input' : 'change', () => show(true));
@@ -292,6 +292,7 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
   }
 
   function ability(parent) {
+    checkbox(parent, 'workbookWrite', 'assistant-workbook-write', message('agents.workbook-write'));
     const web = node('fieldset');
     web.append(node('legend', message('web.lookup')));
     checkbox(web, 'webRead', 'assistant-web-read', message('web.read'));

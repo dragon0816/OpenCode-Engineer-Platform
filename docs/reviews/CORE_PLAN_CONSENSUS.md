@@ -26,7 +26,7 @@
 ### 共通規則
 
 - **關卡**：每個項目合併前都要跑 `HANDOFF.md`「驗證流程」的完整清單（`/tmp/oep-gates.sh`，每個指令用新的 `OEP_DATA_DIR`），外加 guard 關卡。下文「關卡」欄只列與該項直接相關的指令，**不代表可以省略其他關卡**。
-- **遷移**：從 `024` 起依序編號；若落地時基準已有更高編號，就順延。提高 `user_version` 後舊版 binary 會拒絕開啟資料庫（`runs/ledger.ts:45-53`），所以降版一律還原升級前的成套快照。升級前用擁有者資料的暫存複本試跑遷移。
+- **遷移**：整合版已使用 `024` 及 `025`，後續從 `026` 起依序編號；若落地時基準已有更高編號，就順延。提高 `user_version` 後舊版 binary 會拒絕開啟資料庫（`runs/ledger.ts:45-53`），所以降版一律還原升級前的成套快照。升級前用擁有者資料的暫存複本試跑遷移。
 - **語言**：新字串同時交付繁中與英文。表單與 checkpoint 沿用 AEP 的設計（DECISIONS 2026-11-24）。
 
 ### Wave A：不需擁有者決定（依序執行；C1 與 C2 可並行）
@@ -61,7 +61,7 @@
   - 三個入口都要填寫：聊天工具、能力頁、Telegram。
   - 會話重開後，可依會話查到它的 workflow run。
 - **檔案**：`apps/adapter/src/runs/{workflow-store,workflow-service,ledger,web-store}.ts`、`http/chat.ts`、`http/capabilities.ts`、`telegram/workflow-flow.ts`。
-- **遷移**：`024_workflow_run_sources.sql`。
+- **遷移**：`026_workflow_run_sources.sql`。
 - **測試與關卡**：
   - 契約測試：同交易寫入、`request_key` 唯一、`input_summary` 不含遮罩前的值。
   - `tests/contract/upgrade-allowlist.test.ts` 加入新表。
@@ -119,7 +119,7 @@
   4. 聊天回合與 workflow run 記錄所使用的 Skill digest。
   5. 上傳 ZIP 的流程維持不變；Share Platform 安裝路徑也不變（`revision-source-readonly`）。
 - **檔案**：`runs/capability-library.ts`、`http/capabilities.ts`、`apps/web/src/skill-details.js`、`runs/ledger.ts`、`runs/web-store.ts`。
-- **遷移**：`025_skill_drafts.sql`。
+- **遷移**：`027_skill_drafts.sql`。
 - **測試與關卡**：
   - 在 `tests/contract/capability-revisions.test.ts` 新增：回復後下一回合使用舊文字、草稿沒有 grant、核准時 digest 改動被拒、安裝失敗時回滾。
   - 執行 `npm test`、`npm run test:e2e:capabilities`、`npm run test:share-platform`、`npm run test:upgrade`。
@@ -160,7 +160,7 @@
   - 由 `main` 完成一次唯讀交辦（`oep_delegate_to_specialist`）。
   - 自動驗收使用 `engineering/coding-change`（選定檔案加 Python `unittest`）；外部 CLI 等擁有者完成帳號設定後再實測。
 - **檔案**：`runs/assistant-project-folders.ts`、`http/agents.ts`、`main.ts`、`apps/web/src/{app,agents}.js`、`runs/external-turn.ts`。
-- **遷移**：`026_project_settings.sql`（測試指令、預設分支、移交紀錄）。
+- **遷移**：`028_project_settings.sql`（測試指令、預設分支、移交紀錄）。
 - **測試與關卡**：
   - `tests/contract/assistant-project-folders.test.ts`：`main` 新綁定被拒、移交後 ACL 正確。
   - `tests/e2e/assistant-project-browser.test.ts`：合成 Atlas 類 repo 開兩個會話，各自保留 diff 與測試紀錄，重疊時排隊或拒絕，重開後可繼續。

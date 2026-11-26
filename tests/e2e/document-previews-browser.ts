@@ -166,4 +166,19 @@ export async function verifyDocumentPreviews(page: Page, preview: (name: string)
   assert.deepEqual(launches, [readerFixture]);
   await page.evaluate("document.querySelector('#panel-tabs [aria-selected=true]').parentElement.querySelector('.close-tab').click()");
   await page.evaluate("window.confirm = window.beforePreviewConfirm; delete window.beforePreviewConfirm; delete window.previewConfirm");
+  await inLocales(page, async locale => {
+    await page.evaluate(`(() => {
+      const fetchAPI = window.fetch;
+      window.fetch = (...args) => {
+        if (args[0] !== '/api/preview/reader') return fetchAPI(...args);
+        window.fetch = fetchAPI;
+        return Promise.resolve(Response.json({ issue: 'empty' }));
+      };
+    })()`);
+    await openReader();
+    const empty = locale === 'en' ? 'No readable text was found.' : '找不到可閱讀的文字。';
+    await page.ready(`document.querySelector('#file-preview > div:not([hidden]) p[role=status]')?.textContent.includes(${JSON.stringify(empty)})`);
+    assert.equal(await page.evaluate("!!document.querySelector('#file-preview > div:not([hidden]) .preview-browser')"), true);
+    await page.evaluate("document.querySelector('#panel-tabs [aria-selected=true]').parentElement.querySelector('.close-tab').click()");
+  });
 }

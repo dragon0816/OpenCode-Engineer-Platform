@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
@@ -12,6 +12,7 @@ import { DocumentExtraction } from '../../apps/adapter/src/bi/document-extractio
 import { verifyCandidate } from '../../apps/adapter/src/bi/document-validation.ts';
 import type { ExtractionStatus } from '../../apps/adapter/src/bi/document-extraction.ts';
 import { documentWorker, type Plan, type Projection, type SchemaStructure } from '../../apps/adapter/src/bi/document-worker.ts';
+import { readExternalPreview } from '../../apps/adapter/src/http/document-preview.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { readApprovedPage } from '../../packages/knowledge/src/bi/link-intake.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
@@ -28,6 +29,47 @@ const endpoint = '/api/knowledge/bi-documents';
 const reviewPath = '/api/knowledge/reviews';
 const finished = (status: ExtractionStatus) => ['awaiting-review', 'needs-attention', 'failed'].includes(status.state);
 const pdfQuote = 'ALPHA setting is 13 mm.';
+
+test('reads approved HTTPS news through the bounded reader and reports safe failure reasons', async () => {
+  const root = mkdtempSync(join(dataDirectory(), 'reader-'));
+  const tls = syntheticMcpCertificate(root);
+  const news = readFileSync('tests/fixtures/knowledge/news-article.html', 'utf8');
+  const heavy = '<!--' + 'markup '.repeat(90_000) + '-->' + news;
+  const server = createServer(tls, (req, res) => {
+    const send = (html: string) => res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(html);
+    if (req.url === '/heavy') send(heavy);
+    else if (req.url === '/long') send('<main><h1>Long report</h1><p>' + 'synthetic results '.repeat(12_000) + '</p></main>');
+    else if (req.url === '/empty') send('<main><script>placeholder</script></main>');
+    else if (req.url === '/limit') send(heavy.repeat(4));
+    else res.writeHead(503).end('Private upstream detail');
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const transport = {
+      async pin(host: string, allowLocal: boolean) {
+        assert.equal(host, 'synthetic-reader.invalid');
+        assert.equal(allowLocal, false);
+        return '127.0.0.1';
+      },
+      request: ((target: URL, options: Parameters<typeof request>[1], callback: Parameters<typeof request>[2]) =>
+        request(target, { ...options, ca: tls.cert, port: (server.address() as AddressInfo).port,
+          checkServerIdentity: (_hostname, certificate) => checkServerIdentity('127.0.0.1', certificate) }, callback)) as typeof request,
+    };
+    const origin = 'https://synthetic-reader.invalid';
+    const read = (path: string, approved = new Set([origin])) => readExternalPreview(new URL(path, origin),
+      approved, new AbortController().signal, (url, origins, signal) => readApprovedPage(url, origins, signal, transport));
+    assert.match((await read('/heavy')).markdown ?? '', /SYN-BETA Wireless calibration limit is 19 mm/);
+    assert.equal((await read('/long')).markdown?.length, 48_000);
+    assert.deepEqual(await read('/heavy', new Set()), { issue: 'unapproved' });
+    assert.deepEqual(await read('/empty'), { issue: 'empty' });
+    assert.deepEqual(await read('/limit'), { issue: 'limit' });
+    assert.deepEqual(await read('/unavailable'), { issue: 'upstream' });
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test('extracts verbatim evidence from a synthetic Chinese article when the model adds quotation marks', async () => {
   const quote = '預計於 ２０３１ 年第三至第四季展開合成驗證';
@@ -77,7 +119,7 @@ test('converts synthetic news HTML to titled Markdown with article citation anch
 test('converts HTML tables and explicitly supplied chart data without executing HTML', async () => {
   const fixture = readFileSync('tests/fixtures/knowledge/owner-trend.html');
   const { segments, images, htmlVersion } = await documentWorker<Projection>(['convert', 'html', ''], fixture, AbortSignal.timeout(10_000));
-  assert.equal(htmlVersion, 'v5');
+  assert.equal(htmlVersion, 'v6');
   const table = segments.find(({ locator }) => locator === '#trial-table')!.text;
   assert.match(table, /\| Site \| Optics \/ Units \| Optics \/ Photo \|/);
   assert.match(table, /\| North \\\| West \| 7 \| !\[Embedded \\\[photo\\\] \\\| thumbnail\]\(bi-asset:image:5\) \|/);
@@ -90,6 +132,31 @@ test('converts HTML tables and explicitly supplied chart data without executing 
   assert.match(decoded, /<rect .*height="42"/);
   assert.doesNotMatch(decoded, /onload|script|https:|ignored\(/);
   assert.equal(images?.filter(({ embedded }) => embedded?.mime === 'image/png').length, 2);
+});
+
+test('removes marked news clutter, preserves article evidence and honors the conversion setting', async () => {
+  const fixture = readFileSync('tests/fixtures/knowledge/news-clutter.html');
+  const ads = /Page navigation|Outside sidebar|Cookie notice|Widget links|Share icon|Promotional insert|Ad slot text|Ad script|Ad frame|Newsletter signup|Related story list|Secondary news results|Page footer/;
+  const quote = 'The synthetic sensor measured 21 units.';
+  const signal = new AbortController().signal;
+  const clean = await documentWorker<Projection>(['convert', 'html', ''], fixture, signal);
+  const full = await documentWorker<Projection>(['convert', 'html', '', 'keep-clutter'], fixture, signal);
+  const text = clean.segments.map(segment => segment.text).join('\n\n');
+  assert.equal(clean.removedBlocks, 13);
+  assert.equal(full.removedBlocks, 0);
+  assert.match(full.segments.map(segment => segment.text).join('\n\n'), /Cookie notice.*Ad slot text.*Newsletter signup/s);
+  assert.doesNotMatch(text, ads);
+  assert.match(text, /measured 17 units.*editorial correction.*Calibration methodology/s);
+  assert.match(text, /\| Group \| Reading \|.*\| Control \| 17 \|/s);
+  assert.match(text, /Observed readings over time.*\| Series \| Reading \|.*\| Pilot \| 21 \|.*Article source note/s);
+  assert.equal(clean.images?.find(({ asset }) => asset === 'image:1')?.embedded?.mime, 'image/png');
+  assert.equal(clean.images?.length, 2);
+  const { chunks } = await documentWorker<Plan>(['plan'], Buffer.from(JSON.stringify(clean.segments)), signal);
+  const chunk = chunks.find(segments => segments.some(segment => segment.text.includes(quote)))!;
+  const segment = chunk.find(segment => segment.text.includes(quote))!;
+  const result = verifyCandidate({ name: 'Synthetic sensor', fields: { reading: { value: '21 units', quote, segment: segment.id } } },
+    chunk, clean.segments, ['reading'], new Map([['reading', { kind: 'str', class: 'sourced' }]]));
+  assert.deepEqual([...result.fields.values()].map(({ quote, locator, start }) => [quote, locator, start]), [[quote, '#shadow', 0]]);
 });
 
 test('projects AEP export schemas and uses their labels and aliases in a text recipe', async () => {
@@ -406,8 +473,17 @@ test('extracts, verifies, reviews, publishes and cites synthetic documents', { t
         assert.deepEqual(Buffer.from(httpsExtraction.originalHTML(previewable.id).base64, 'base64'), upload);
         const oversized = await convertForPreview('large.html', Buffer.from(page + '<!--' + ' '.repeat(2 * 1024 * 1024) + '-->'));
         assert.equal(oversized.source.originalHTML, undefined);
-        assert.equal(oversized.conversion?.extractor, 'html-v5');
+        assert.equal(oversized.conversion?.extractor, 'html-v6');
         assert.throws(() => httpsExtraction.originalHTML(oversized.id), /Original HTML is unavailable/);
+        const withAds = readFileSync('tests/fixtures/knowledge/news-clutter.html');
+        const cleaned = await convertForPreview('news.html', withAds);
+        assert.equal(cleaned.conversion?.removedBlocks, 13);
+        httpsExtraction.configure(webChoice.id, 'convert', { reader: 'auto', removeClutter: false }, []);
+        const unfiltered = await convertForPreview('news.html', withAds);
+        assert.equal(unfiltered.conversion?.removedBlocks, 0);
+        assert.notEqual(unfiltered.source.documentId, cleaned.source.documentId);
+        assert.match(httpsExtraction.conversionMarkdown(unfiltered.id).markdown, /Newsletter signup/);
+        httpsExtraction.configure(webChoice.id, 'convert', { reader: 'auto' }, []);
 
         const scanned = httpsExtraction.start({ ref: 'scan.pdf', bytes: pdf(['q BI /W 1 /H 1 /BPC 8 /CS /G /F /AHx ID 00> EI Q']) },
           webChoice.id, true);

@@ -59,6 +59,24 @@ test('project permissions, writer reservation, explicit apply, remote staging an
     const grant = record.prepare('SELECT runtime_sid AS sid FROM assistant_project_grants').get()!;
     assert.ok(dacl().includes(String(grant.sid)));
     assert.equal(settings.view('main')?.access, 'write');
+    const currentGrant = record.prepare('SELECT * FROM assistant_project_grants').get()!;
+    const legacy = { ...currentGrant, helper_sid: 'S-1-5-21-1234-5678-9012-3456', helper_access: 'read' };
+    const identity = String(record.prepare('SELECT identity FROM assistant_project_folders').get()?.identity);
+    const powershell = join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+    const fixture = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+      'scripts/windows/project-folder-acl.ps1', '-Operation', 'change', '-ProjectPath', folder, '-Identity', identity], {
+      input: JSON.stringify({ old: currentGrant, next: legacy }), encoding: 'utf8', windowsHide: true,
+    });
+    assert.equal(fixture.status, 0, fixture.stderr);
+    record.prepare("UPDATE assistant_project_grants SET helper_sid=?, helper_access='read'").run(legacy.helper_sid);
+    assert.equal(settings.view('main')?.helperAccessReview, true);
+    assert.equal(settings.hasLegacyHelperReads(), true);
+    const beforeReview = dacl();
+    configure('main', consent);
+    assert.notEqual(dacl(), beforeReview);
+    assert.equal(record.prepare('SELECT helper_access FROM assistant_project_grants').get()?.helper_access, 'deny');
+    assert.equal(settings.hasLegacyHelperReads(), false);
+    assert.equal(settings.view('main')?.helperAccessReview, undefined);
     configure('bi', consent);
     assert.equal(settings.view('bi')?.access, 'read');
     assert.throws(() => configure('bi', { ...consent, classification: 'confidential' }), error('project-folder-conflict'));
@@ -113,6 +131,8 @@ test('v20 assistant settings migration preserves legacy ownership and rolls back
   new WebStore(file).close();
   const fixture = new DatabaseSync(file);
   fixture.exec(`
+    DROP TABLE external_helper_limits;
+    DROP TABLE agent_workbook_settings;
     DROP TABLE web_confidential_sessions;
     DROP TABLE web_tool_audit;
     DROP TABLE gateway_search_settings;

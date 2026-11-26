@@ -108,14 +108,17 @@ export class ChannelSpool {
       .run(...destination(message), message.effectKey, JSON.stringify({ text: message.text, locale: message.locale, buttons: message.buttons }));
   }
 
-  completeInbound(eventKey: string, message: OutboundMessage, failed: boolean, workId?: string) {
+  completeInbound(eventKey: string, message: OutboundMessage, failed: boolean, workId?: string, completed?: () => void) {
     this.transaction(() => {
       const { changes } = this.spoolDb.prepare(`UPDATE channel_inbound SET status=?,reason_code=?
         WHERE account_id=? AND conversation_key=? AND binding_revision=? AND agent_id=? AND event_key=?
           AND (status='pending' AND ? IS NULL OR status='handed_off' AND work_id=?)`)
         .run(failed ? 'failed' : 'handled', failed ? 'intake-deadline' : null, ...destination(message), eventKey,
           workId ?? null, workId ?? null);
-      if (changes && message.text) this.enqueueOutbound(message);
+      if (changes) {
+        completed?.();
+        if (message.text) this.enqueueOutbound(message);
+      }
     });
   }
 

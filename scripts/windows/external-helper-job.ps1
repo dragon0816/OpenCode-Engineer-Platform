@@ -119,7 +119,11 @@ function Invoke-HelperJob($Request, $Policy) {
                 throw 'Helper executable pin changed.'
             }
             switch -CaseSensitive ($Request.operation) {
-                'run' { $timeout = 600000 }
+                'run' {
+                    if (($Request.timeoutMs -isnot [int] -and $Request.timeoutMs -isnot [long]) -or
+                        $Request.timeoutMs -lt 1 -or $Request.timeoutMs -gt 1800000) { throw 'Invalid helper deadline.' }
+                    $timeout = [int]$Request.timeoutMs
+                }
                 'cli' {
                     if ($Request.provider -eq 'cursor_agent' -and $Request.relay -ne $true) { throw 'Cursor requires browser relay.' }
                     $timeout = 170000

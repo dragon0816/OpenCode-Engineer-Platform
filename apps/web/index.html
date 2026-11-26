@@ -60,6 +60,7 @@
       <summary id="rail-functions-title" data-i18n="ui.main-features"></summary>
       <nav class="views" data-i18n-aria-label="ui.workbench">
         <button id="open-chat" type="button" aria-current="page"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h16v12H9l-5 4z"/></svg><span data-i18n="ui.chat"></span></button>
+        <button id="open-capabilities" type="button"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5h14v14H5zM9 9h6v6H9z"/></svg><span data-i18n="plugins.capabilities"></span></button>
         <button id="open-jobs" type="button"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h16v14H4zM4 10h16M8 4v4m8-4v4"/></svg><span data-i18n="ui.schedules-jobs"></span></button>
         <button id="open-review" type="button" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 4h12v16H6zm3 8 2 2 4-4"/></svg><span data-i18n="ui.review"></span></button>
         <button id="open-settings" type="button" aria-keyshortcuts="Control+,"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16M8 4v4m8 2v4m-6 2v4"/></svg><span data-i18n="ui.settings"></span></button>
@@ -69,9 +70,6 @@
         <nav id="plugin-navigation" class="views" data-i18n-aria-label="plugins.nav-title"></nav>
       </details>
       </details>
-      <div class="views capabilities-navigation">
-        <button id="open-capabilities" type="button"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5h14v14H5zM9 9h6v6H9z"/></svg><span data-i18n="plugins.capabilities"></span></button>
-      </div>
       </section>
       <details class="rail-section" id="rail-sessions" open>
       <summary><span data-i18n="ui.session"></span> <span class="rail-count" id="session-count" data-i18n-title="agents.session-count">0</span></summary>
@@ -86,11 +84,6 @@
         <summary><span data-i18n="ui.assistant"></span> <span class="rail-count" id="assistant-count"></span></summary>
         <button id="new-agent" type="button" disabled data-i18n-aria-label="agents.create" data-i18n-title="agents.create">+</button>
         <div id="agent-list"></div>
-        <label for="agent" data-i18n="agents.main-mode"></label>
-        <select id="agent" disabled>
-          <option value="inspector" data-i18n="ui.data-analysis"></option>
-          <option value="workbook" data-i18n="ui.excel-worksheets"></option>
-        </select>
         <details id="archived-agents" hidden>
           <summary data-i18n="agents.deleted-assistants"></summary>
           <div id="archived-agent-list"></div>
@@ -156,13 +149,12 @@
           <button type="button" data-section="assistant" aria-controls="settings-assistant" aria-current="page" data-i18n="ui.assistant"></button>
           <button type="button" data-section="channels" aria-controls="settings-channels" data-i18n="channels.title"></button>
           <button type="button" data-section="appearance" aria-controls="settings-appearance" data-i18n="ui.appearance"></button>
-          <button type="button" data-section="model" aria-controls="settings-model" data-i18n="ui.model"></button>
+          <button type="button" data-section="model" aria-controls="settings-model" data-i18n="providers.title"></button>
           <button type="button" data-section="limits" aria-controls="settings-limits" data-i18n="ui.turn-limits"></button>
           <button type="button" data-section="projects" aria-controls="settings-projects" data-i18n="ui.projects-folders"></button>
           <button type="button" data-section="integrations" aria-controls="settings-integrations" data-i18n="ui.integrations"></button>
           <button type="button" data-section="input" aria-controls="settings-input" data-i18n="ui.input"></button>
           <button type="button" data-section="mcp" aria-controls="settings-mcp" data-i18n="ui.external-tools"></button>
-          <button type="button" data-section="external-helpers" aria-controls="settings-external-helpers" data-i18n="externalHelpers.settings.title"></button>
           <button type="button" data-section="runtime" aria-controls="settings-runtime" data-i18n="ui.runtime"></button>
           <button type="button" data-section="about" aria-controls="settings-about" data-i18n="ui.about"></button>
         </nav>
@@ -219,87 +211,130 @@
             </form>
           </section>
           <section id="settings-model" aria-labelledby="settings-model-title" hidden>
-            <h2 id="settings-model-title" data-i18n="ui.model"></h2>
-            <section class="model-gateway" aria-labelledby="model-gateway-title">
-              <h3 id="model-gateway-title" data-i18n="gateway.settings-title"></h3>
-              <div class="settings-actions">
-                <button id="open-gateway-settings" type="button" data-i18n="gateway.edit-connection"></button>
-                <button id="open-gateway-setup" type="button" data-i18n="gateway.title" hidden></button>
+            <h2 id="settings-model-title" data-i18n="providers.title"></h2>
+            <div class="provider-workspace">
+              <div class="provider-list-pane">
+                <h3 id="provider-list-title" data-i18n="providers.list"></h3>
+                <button type="button" id="recheck-providers" class="provider-recheck" disabled>
+                  <span aria-hidden="true">↻</span><span data-i18n="providers.recheck"></span>
+                </button>
+                <small id="providers-checked" role="status"></small>
+                <nav id="provider-list" aria-labelledby="provider-list-title">
+                  <div class="provider-row">
+                    <button type="button" id="provider-gateway" data-provider="gateway" aria-current="page" aria-controls="provider-gateway-detail">
+                      <span class="provider-icon" aria-hidden="true">◇</span>
+                      <span class="provider-copy">
+                        <strong data-i18n="providers.gateway"></strong>
+                        <small id="provider-gateway-status" data-i18n="chat.checking"></small>
+                      </span>
+                    </button>
+                    <input type="checkbox" role="switch" class="provider-toggle" checked disabled
+                      data-i18n-aria-label="providers.gateway-required" data-i18n-title="providers.gateway-required">
+                  </div>
+                </nav>
               </div>
-              <form id="gateway-search-settings">
-                <label for="gateway-search-default" data-i18n="web.search-default"></label>
-                <div class="settings-actions">
-                  <select id="gateway-search-default" disabled></select>
-                  <button id="gateway-search-save" type="submit" data-i18n="ui.save" disabled></button>
-                  <button id="gateway-search-refresh" type="button" data-i18n="web.refresh-tools"></button>
+              <div class="provider-detail-pane">
+                <section id="provider-gateway-detail" class="provider-detail" aria-labelledby="provider-gateway-title">
+                  <h3 id="provider-gateway-title" data-i18n="providers.gateway"></h3>
+                  <section class="model-gateway" aria-labelledby="model-gateway-title">
+                    <h4 id="model-gateway-title" data-i18n="gateway.settings-title"></h4>
+                    <p id="model-credentials"></p>
+                    <div class="settings-actions">
+                      <button id="open-gateway-settings" type="button" data-i18n="gateway.edit-connection"></button>
+                      <button id="open-gateway-setup" type="button" data-i18n="gateway.title" hidden></button>
+                    </div>
+                    <form id="gateway-search-settings">
+                      <label for="gateway-search-default" data-i18n="web.search-default"></label>
+                      <div class="settings-actions">
+                        <select id="gateway-search-default" disabled></select>
+                        <button id="gateway-search-save" type="submit" data-i18n="ui.save" disabled></button>
+                        <button id="gateway-search-refresh" type="button" data-i18n="web.refresh-tools"></button>
+                      </div>
+                      <p id="gateway-search-status" role="status"></p>
+                    </form>
+                  </section>
+                  <div id="gateway-default-review" class="mcp-restart" hidden>
+                    <p data-i18n="gateway.review-default"></p>
+                    <button type="button" id="gateway-confirm-default" data-i18n="gateway.confirm-default"></button>
+                  </div>
+                  <p id="model-unsaved" role="status"></p>
+                  <p class="settings-help" data-i18n="ui.choose-the-default-model-for-new-sessions"></p>
+                  <form id="model-settings">
+                    <div class="settings-actions">
+                      <button id="refresh-models" type="button" disabled data-i18n="model.refresh"></button>
+                      <button id="recheck-model" type="button" disabled data-i18n="ui.recheck-now"></button>
+                      <small id="model-discovery"></small>
+                    </div>
+                    <label for="default-alias" data-i18n="ui.default-model-for-new-sessions"></label>
+                    <select id="default-alias" disabled></select>
+                    <fieldset class="model-choices">
+                      <legend data-i18n="providers.models"></legend>
+                      <div class="model-filter-actions">
+                        <input type="search" id="model-filter" data-i18n-aria-label="providers.filter-models" data-i18n-placeholder="providers.filter-models" autocomplete="off">
+                        <button type="button" id="disable-models" data-i18n="providers.disable-models" disabled></button>
+                      </div>
+                      <p id="model-count" role="status"></p>
+                      <p id="model-minimum" class="settings-help" data-i18n="providers.model-required" hidden></p>
+                      <small id="model-limit"></small>
+                      <ul id="model-health"></ul>
+                    </fieldset>
+                    <div class="settings-actions model-save-actions">
+                      <button id="save-model" type="submit" disabled data-i18n="model.save-and-apply"></button>
+                      <p id="model-settings-status" role="status"></p>
+                    </div>
+                  </form>
+                  <div id="model-restart-bar" class="mcp-restart" hidden>
+                    <p data-i18n="model.restart-required"></p>
+                    <button id="model-restart" type="button" data-i18n="model.apply-now"></button>
+                  </div>
+                  <section class="model-gateway" aria-labelledby="model-search-title">
+                    <h4 id="model-search-title" data-i18n="web.search-settings"></h4>
+                    <p id="active-search-path" role="status"></p>
+                    <div class="settings-actions">
+                      <button id="test-search" type="button" data-i18n="web.test-search" disabled></button>
+                    </div>
+                    <p id="test-search-status" role="status"></p>
+                    <form id="browser-search-settings">
+                      <label for="browser-search-engine" data-i18n="web.browser-search"></label>
+                      <div class="settings-actions">
+                        <select id="browser-search-engine" aria-describedby="browser-search-privacy" disabled>
+                          <option value="bing">Bing</option>
+                          <option value="duckduckgo">DuckDuckGo</option>
+                          <option value="google">Google</option>
+                        </select>
+                        <button id="browser-search-save" type="submit" data-i18n="ui.save" disabled></button>
+                      </div>
+                      <p class="settings-help" data-i18n="web.browser-preference"></p>
+                      <p class="settings-help" id="browser-search-privacy"></p>
+                      <p id="browser-search-status" role="status"></p>
+                    </form>
+                    <details id="web-lookup-audit">
+                      <summary data-i18n="web.audit"></summary>
+                      <div class="settings-actions">
+                        <button id="web-audit-refresh" type="button" data-i18n="web.refresh-audit"></button>
+                      </div>
+                      <p id="web-audit-status" role="status"></p>
+                      <div class="web-audit-scroll">
+                        <table id="web-audit-table" hidden>
+                          <thead><tr>
+                            <th scope="col" data-i18n="web.audit-time"></th>
+                            <th scope="col" data-i18n="web.audit-assistant"></th>
+                            <th scope="col" data-i18n="web.audit-action"></th>
+                            <th scope="col" data-i18n="web.audit-target"></th>
+                          </tr></thead>
+                          <tbody id="web-audit-entries"></tbody>
+                        </table>
+                      </div>
+                      <button id="web-audit-more" type="button" data-i18n="web.more-audit" hidden></button>
+                    </details>
+                  </section>
+                </section>
+                <div id="external-helper-pane" hidden>
+                  <div id="external-helper-settings"></div>
+                  <div id="external-helper-policy" class="settings-group"></div>
                 </div>
-                <p id="gateway-search-status" role="status"></p>
-              </form>
-            </section>
-            <section class="model-gateway" aria-labelledby="model-search-title">
-              <h3 id="model-search-title" data-i18n="web.search-settings"></h3>
-              <form id="browser-search-settings">
-                <label for="browser-search-engine" data-i18n="web.browser-search"></label>
-                <div class="settings-actions">
-                  <select id="browser-search-engine" aria-describedby="browser-search-privacy" disabled>
-                    <option value="bing">Bing</option>
-                    <option value="duckduckgo">DuckDuckGo</option>
-                    <option value="google">Google</option>
-                  </select>
-                  <button id="browser-search-save" type="submit" data-i18n="ui.save" disabled></button>
-                </div>
-                <p class="settings-help" data-i18n="web.browser-preference"></p>
-                <p class="settings-help" id="browser-search-privacy"></p>
-                <p id="browser-search-status" role="status"></p>
-              </form>
-              <details id="web-lookup-audit">
-                <summary data-i18n="web.audit"></summary>
-                <div class="settings-actions">
-                  <button id="web-audit-refresh" type="button" data-i18n="web.refresh-audit"></button>
-                </div>
-                <p id="web-audit-status" role="status"></p>
-                <div class="web-audit-scroll">
-                  <table id="web-audit-table" hidden>
-                    <thead><tr>
-                      <th scope="col" data-i18n="web.audit-time"></th>
-                      <th scope="col" data-i18n="web.audit-assistant"></th>
-                      <th scope="col" data-i18n="web.audit-action"></th>
-                      <th scope="col" data-i18n="web.audit-target"></th>
-                    </tr></thead>
-                    <tbody id="web-audit-entries"></tbody>
-                  </table>
-                </div>
-                <button id="web-audit-more" type="button" data-i18n="web.more-audit" hidden></button>
-              </details>
-            </section>
-            <div id="gateway-default-review" class="mcp-restart" hidden>
-              <p data-i18n="gateway.review-default"></p>
-              <button type="button" id="gateway-confirm-default" data-i18n="gateway.confirm-default"></button>
-            </div>
-            <p id="model-unsaved" role="status"></p>
-            <p class="settings-help" data-i18n="ui.choose-the-default-model-for-new-sessions"></p>
-            <p id="model-credentials"></p>
-            <form id="model-settings">
-              <div class="settings-actions">
-                <button id="refresh-models" type="button" disabled data-i18n="model.refresh"></button>
-                <button id="recheck-model" type="button" disabled data-i18n="ui.recheck-now"></button>
-                <small id="model-discovery"></small>
+                <p id="external-helper-settings-status" role="status"></p>
               </div>
-              <label for="default-alias" data-i18n="ui.default-model-for-new-sessions"></label>
-              <select id="default-alias" disabled></select>
-              <fieldset class="model-choices">
-                <legend data-i18n="model.menu-models"></legend>
-                <small id="model-limit"></small>
-                <ul id="model-health"></ul>
-              </fieldset>
-              <div class="settings-actions model-save-actions">
-                <button id="save-model" type="submit" disabled data-i18n="model.save-and-apply"></button>
-                <p id="model-settings-status" role="status"></p>
-              </div>
-            </form>
-            <div id="model-restart-bar" class="mcp-restart" hidden>
-              <p data-i18n="model.restart-required"></p>
-              <button id="model-restart" type="button" data-i18n="model.apply-now"></button>
             </div>
           </section>
           <section id="settings-limits" aria-labelledby="settings-limits-title" hidden>
@@ -333,12 +368,6 @@
                 <p id="project-folder-status" role="status"></p>
               </div>
             </form>
-          </section>
-          <section id="settings-external-helpers" aria-labelledby="settings-external-helpers-title" hidden>
-            <h2 id="settings-external-helpers-title" data-i18n="externalHelpers.settings.title"></h2>
-            <p class="settings-help" data-i18n="externalHelpers.settings.signInHelp"></p>
-            <div id="external-helper-settings"></div>
-            <p id="external-helper-settings-status" role="status"></p>
           </section>
           <section id="settings-integrations" aria-labelledby="settings-integrations-title" hidden>
             <h2 id="settings-integrations-title" data-i18n="ui.integrations"></h2>
@@ -540,10 +569,15 @@
         <h1 id="session-title" tabindex="-1" data-i18n="ui.chat"></h1>
       </header>
       <div id="error" role="alert" hidden></div>
-      <div id="messages" class="messages" data-i18n-aria-label="ui.messages">
-        <p class="empty" data-i18n="ui.select-or-create-a-session-to-start"></p>
+      <div class="chat-transcript">
+        <div id="transcript-navigation" role="slider" tabindex="0" aria-orientation="vertical"
+          data-i18n-aria-label="chat.navigation" data-i18n-aria-description="chat.navigation-keys" hidden></div>
+        <div id="transcript-preview" aria-hidden="true" hidden><strong></strong><p></p></div>
+        <div id="messages" class="messages" data-i18n-aria-label="ui.messages">
+          <p class="empty" data-i18n="ui.select-or-create-a-session-to-start"></p>
+        </div>
+        <button id="jump-latest" type="button" hidden data-i18n="ui.jump-to-latest-message"></button>
       </div>
-      <button id="jump-latest" type="button" hidden data-i18n="ui.jump-to-latest-message"></button>
       <section id="chat-resources" data-i18n-aria-label="ui.session-files" hidden></section>
       <dialog id="remove-session-card" aria-labelledby="remove-session-question">
         <form method="dialog">
@@ -592,7 +626,6 @@
             <label class="composer-model"><span data-i18n="ui.model"></span> <select id="session-alias" aria-describedby="session-model-help session-model-status session-model-fallback session-external-model-reason" disabled></select></label>
             <div class="composer-input-options">
               <button id="microphone" type="button" aria-pressed="false" hidden data-i18n="ui.start-dictation"></button>
-              <label id="workbook-option" hidden><input id="workbook" type="checkbox"> <span data-i18n="ui.create-excel-file"></span></label>
             </div>
           </div>
           <button id="send" type="submit" disabled data-i18n="ui.send"></button>
@@ -663,7 +696,7 @@
     <section class="conversation knowledge" id="capabilities-view" aria-labelledby="capabilities-title" hidden>
       <header class="page-header"><h1 id="capabilities-title" tabindex="-1" data-i18n="plugins.capabilities"></h1></header>
       <div class="knowledge-body">
-        <div id="capability-tabs" class="knowledge-tabs" role="tablist" data-i18n-aria-label="plugins.capabilities">
+        <div id="capability-tabs" class="workspace-tabs" role="tablist" data-i18n-aria-label="plugins.capabilities">
           <button id="capability-plugins" type="button" role="tab" aria-controls="capability-plugin-panel" aria-selected="true" data-i18n="capabilities.plugins"></button>
           <button id="capability-skills" type="button" role="tab" aria-controls="capability-skill-panel" aria-selected="false" tabindex="-1" data-i18n="capabilities.skills"></button>
           <button id="capability-workflows" hidden type="button" role="tab" aria-controls="capability-workflow-panel" aria-selected="false" tabindex="-1" data-i18n="capabilities.workflows"></button>
@@ -728,6 +761,7 @@
                   <span id="workflow-bundles-label" class="muted" data-i18n="capabilities.workflow-bundles"></span>
                   <button id="import-aep-cards" type="button" data-i18n="capabilities.group-cards"></button>
                   <button id="import-aep-engineering" type="button" data-i18n="capabilities.group-engineering"></button>
+                  <button id="import-aep-company" type="button" data-i18n="capabilities.workflow-import-aep-company"></button>
                 </div>
               </div>
             </details>
@@ -925,14 +959,15 @@
         <section id="capability-mcp-panel" role="tabpanel" aria-labelledby="capability-mcp" hidden></section>
         <section id="capability-share-panel" role="tabpanel" aria-labelledby="capability-share" hidden>
           <p id="share-feedback" role="status"></p>
+          <p id="share-connection-summary" class="share-muted" role="status"></p>
           <div class="share-layout">
-            <nav id="share-navigation" data-i18n-aria-label="share.title">
-              <button id="share-open-connection" type="button" aria-pressed="true" data-i18n="share.connection"></button>
-              <button id="share-open-catalog" type="button" aria-pressed="false" data-i18n="share.catalog"></button>
-              <button id="share-open-publish" type="button" aria-pressed="false" data-i18n="share.submissions"></button>
-            </nav>
+            <div id="share-navigation" class="workspace-tabs" role="tablist" aria-orientation="vertical" data-i18n-aria-label="share.title">
+              <button id="share-open-connection" type="button" role="tab" aria-controls="share-connection-pane" aria-selected="true" data-i18n="share.connection"></button>
+              <button id="share-open-catalog" type="button" role="tab" aria-controls="share-catalog-pane" aria-selected="false" tabindex="-1" data-i18n="share.catalog"></button>
+              <button id="share-open-publish" type="button" role="tab" aria-controls="share-publish-pane" aria-selected="false" tabindex="-1" data-i18n="share.submissions"></button>
+            </div>
             <div id="share-workspace">
-              <div id="share-connection-pane">
+              <div id="share-connection-pane" role="tabpanel" aria-labelledby="share-open-connection" tabindex="0">
               <h2 data-i18n="share.connection"></h2>
               <form id="share-settings" class="share-form" autocomplete="off" novalidate>
                 <label><span data-i18n="share.host"></span> <input name="host" maxlength="253" spellcheck="false" aria-describedby="share-host-error"></label>
@@ -960,6 +995,7 @@
               <form id="share-password" class="share-form" autocomplete="off" hidden>
                 <label><span data-i18n="share.account"></span> <input name="account" maxlength="256" required></label>
                 <label><span data-i18n="share.password"></span> <input name="password" type="password" autocomplete="off" maxlength="4096" required></label>
+                <p class="share-link-notice" data-i18n="share.link-notice"></p>
                 <div class="capability-toolbar">
                   <button type="submit" data-i18n="share.sign-in" aria-describedby="share-password-status"></button>
                   <p id="share-password-status" class="share-sign-in-status" role="status"></p>
@@ -969,6 +1005,7 @@
                 <summary data-i18n="share.code-option"></summary>
                 <form id="share-code" class="share-form" autocomplete="off">
                   <label><span data-i18n="share.code"></span> <input name="code" type="password" autocomplete="off" maxlength="385" required></label>
+                  <p class="share-link-notice" data-i18n="share.link-notice"></p>
                   <div class="capability-toolbar">
                     <button type="submit" data-i18n="share.sign-in" aria-describedby="share-code-status"></button>
                     <p id="share-code-status" class="share-sign-in-status" role="status"></p>
@@ -978,19 +1015,23 @@
               <div class="capability-toolbar">
                 <p id="share-signed-in" class="share-sign-in-status" role="status" data-ui-content></p>
                 <button id="share-sign-out" type="button" data-i18n="share.sign-out" hidden></button>
-                <button id="share-enroll" type="button" data-i18n="share.enroll" hidden></button>
+              </div>
+              <div id="share-enrollment" class="capability-toolbar" hidden>
+                <p id="share-enrollment-status" role="status"></p>
+                <button id="share-enrollment-retry" type="button" data-i18n="share.retry"></button>
               </div>
               </div>
-              <div id="share-catalog-pane" hidden>
+              <div id="share-catalog-pane" role="tabpanel" aria-labelledby="share-open-catalog" tabindex="0" hidden>
                 <h2 data-i18n="share.catalog"></h2>
                 <div class="capability-toolbar">
                   <label><span data-i18n="share.search"></span> <input id="share-search" type="search" maxlength="200"></label>
                   <label><span data-i18n="share.kind"></span>
                     <select id="share-kind">
                       <option value="" data-i18n="share.all-types"></option>
-                      <option value="skill" data-i18n="capabilities.skills"></option>
-                      <option value="workflow" data-i18n="capabilities.workflows"></option>
+                      <option value="skill" data-i18n="share.kind.skill"></option>
+                      <option value="workflow" data-i18n="share.kind.workflow"></option>
                       <option value="knowledge" data-i18n="ui.knowledge-base"></option>
+                      <option value="agent" data-i18n="share.kind.agent"></option>
                       <option value="mcp" disabled>MCP</option>
                       <option value="plugin" disabled data-i18n="capabilities.plugins"></option>
                     </select>
@@ -999,18 +1040,21 @@
                   <label><span data-i18n="share.state"></span>
                     <select id="share-filter-state">
                       <option value="" data-i18n="share.all-states"></option>
+                      <option value="available" data-i18n="share.not-installed"></option>
                       <option value="installed" data-i18n="share.installed"></option>
                       <option value="updates" data-i18n="share.updates"></option>
+                      <option value="incompatible" data-i18n="share.incompatible"></option>
                       <option value="selected" data-i18n="share.selected"></option>
                     </select>
                   </label>
                   <button id="share-refresh-catalog" type="button" data-i18n="share.refresh"></button>
                 </div>
-                <ul class="share-availability"><li data-i18n="share.plugin-unavailable"></li><li data-i18n="share.mcp-unavailable"></li></ul>
+                <p class="share-muted share-availability" data-i18n="share.marketplace-availability"></p>
                 <p id="share-catalog-status" role="status"></p>
-                <ul id="share-catalog-items" class="feature-list"></ul>
+                <p id="share-catalog-empty" class="share-muted" role="status"></p>
+                <ul id="share-catalog-items" class="share-catalog-grid"></ul>
               </div>
-              <div id="share-publish-pane" hidden>
+              <div id="share-publish-pane" role="tabpanel" aria-labelledby="share-open-publish" tabindex="0" hidden>
                 <h2 data-i18n="share.submissions"></h2>
                 <p id="share-publish-status" role="status"></p>
                 <div class="capability-toolbar">
@@ -1045,22 +1089,18 @@
                 </form>
               </div>
             </div>
-            <aside id="share-detail" class="share-detail" aria-labelledby="share-certificate-heading" hidden>
+            <dialog id="share-detail" class="settings-dialog share-detail" aria-labelledby="share-certificate-heading" aria-describedby="share-certificate-advice">
               <h2 id="share-certificate-heading" data-i18n="share.certificate"></h2>
               <dl id="share-certificate-info"></dl>
-              <p data-i18n="share.fingerprint-instructions"></p>
+              <p id="share-certificate-advice" data-i18n="share.fingerprint-instructions"></p>
               <form id="share-trust" class="share-form" autocomplete="off">
-                <label><span data-i18n="share.fingerprint"></span> <input name="fingerprint" maxlength="95" spellcheck="false" aria-describedby="share-trust-error" required></label>
                 <p id="share-trust-error" class="share-error" role="alert" hidden></p>
-                <div class="capability-toolbar"><button id="share-trust-submit" type="submit" data-i18n="share.trust"></button></div>
+                <div class="capability-toolbar">
+                  <button id="share-trust-cancel" type="button" data-i18n="ui.cancel" autofocus></button>
+                  <button id="share-trust-submit" type="submit" data-i18n="share.trust"></button>
+                </div>
               </form>
-            </aside>
-            <aside id="share-asset-detail" class="share-detail" aria-labelledby="share-asset-title" hidden>
-              <h2 id="share-asset-title" tabindex="-1"></h2>
-              <p id="share-asset-description"></p>
-              <dl id="share-asset-info"></dl>
-              <div id="share-asset-actions" class="capability-toolbar"></div>
-            </aside>
+            </dialog>
             <aside id="share-publish-detail" class="share-detail" aria-labelledby="share-publish-preview-heading" hidden>
               <h2 id="share-publish-preview-heading" tabindex="-1" data-i18n="share.preview-submission"></h2>
               <dl id="share-publish-info"></dl>

@@ -340,113 +340,236 @@ export function classificationControl(root, label, name, save, onSaved, allowCon
     message('externalHelpers.gate.markConfidential'), message('externalHelpers.confidentialWarning', { name })));
 }
 
-export async function loadExternalSettings(root, status, onChange) {
-  try {
-    const [settings, policy] = await Promise.all([request(settingsRoute), request(settingsRoute + '/policy')]);
-    root.replaceChildren(...settings.map((setting) => {
-      const group = node('fieldset');
-      group.append(content('legend', setting.name));
-      const detected = {
-        detected: message('externalHelpers.status.detected'), missing: message('externalHelpers.status.missing'),
-        unsupported: message('externalHelpers.status.unsupported'), unknown: message('externalHelpers.status.installationUnknown'),
-      };
-      const check = setting.status;
-      const installed = check.isolation === 'verified' && check.installation === 'detected';
-      group.append(node('p', check.isolation === 'verified' ? message('externalHelpers.status.isolationVerified') :
-        message('externalHelpers.status.isolationUnavailable')), node('p', detected[check.installation]), node('p', loginLabel(check)));
-      if (setting.provider === 'cursor_agent') {
-        const install = node('a', message('externalHelpers.settings.cursorInstall'));
-        install.href = 'https://cursor.com/docs/cli/installation';
-        install.target = '_blank';
-        install.rel = 'noopener noreferrer';
-        group.append(node('p', message('externalHelpers.settings.cursorSetup')), install);
+export function bindExternalSettings({ list, root, policyRoot, status, onRender, onChange }) {
+  let read = 0;
+
+  async function load(focusId) {
+    const pending = ++read;
+    try {
+      const [settings, policy] = await Promise.all([request(settingsRoute), request(settingsRoute + '/policy')]);
+      if (pending !== read) return;
+      const focused = document.activeElement;
+      const restore = [list, root, policyRoot].some((container) => container.contains(focused)) ? focused.id : '';
+      const rows = [];
+      root.replaceChildren(...settings.map((setting) => {
+        const { row, group } = renderHelper(setting);
+        rows.push(row);
+        return group;
+      }));
+      list.querySelectorAll('[data-helper-row]').forEach((row) => row.remove());
+      list.append(...rows);
+      policyRoot.replaceChildren(renderPolicy(policy));
+      onRender();
+      if (!focused.isConnected || focused === document.body) {
+        document.getElementById(restore || focusId)?.focus({ preventScroll: true });
       }
-      if (check.isolation !== 'verified') group.append(node('p', message('externalHelpers.settings.setup')), content('code', helperSetupScript));
-      if (check.version) group.append(node('p', message('externalHelpers.status.version', { version: check.version })));
-      if (check.pinnedVersion) group.append(node('p', message('externalHelpers.status.pinnedVersion', { version: check.pinnedVersion })));
-      const enabled = checkbox(message('externalHelpers.settings.enabled'), setting.enabled);
-      const confirm = checkbox(message('externalHelpers.settings.confirmEachRun'), setting.confirmEachRun);
-      const terms = checkbox(message('externalHelpers.settings.termsConfirmed'), setting.termsConfirmed);
-      enabled.input.disabled = !installed && !setting.enabled;
-      const refresh = async (values) => {
-        await request(settingsRoute, { data: { provider: setting.provider, enabled: enabled.input.checked,
-          confirmEachRun: confirm.input.checked, termsConfirmed: setting.provider === 'claude_code' && terms.input.checked,
+      return true;
+    } catch (error) {
+      if (pending === read) setText(status, errorText(error));
+      return false;
+    }
+  }
+
+  async function recheck(providers, focusId) {
+    const results = await Promise.allSettled(providers.map((provider) =>
+      request(settingsRoute + '/recheck', { data: { provider } })));
+    const loaded = await load(focusId);
+    onChange();
+    const failure = results.find((result) => result.status === 'rejected');
+    if (failure) setText(status, errorText(failure.reason));
+    return loaded && !failure;
+  }
+
+  function renderHelper(setting) {
+    const { provider, status: check } = setting;
+    const detected = {
+      detected: message('externalHelpers.status.detected'), missing: message('externalHelpers.status.missing'),
+      unsupported: message('externalHelpers.status.unsupported'), unknown: message('externalHelpers.status.installationUnknown'),
+    };
+    const isolated = check.isolation === 'verified';
+    const installed = isolated && check.installation === 'detected';
+    const row = node('div');
+    row.className = 'provider-row';
+    row.dataset.helperRow = '';
+    const entry = node('button');
+    entry.type = 'button';
+    entry.id = 'provider-' + provider;
+    entry.dataset.provider = provider;
+    entry.setAttribute('aria-controls', entry.id + '-detail');
+    const icon = node('span', { codex_cli: '❯_', claude_code: '✳', cursor_agent: '◈' }[provider]);
+    icon.className = 'provider-icon';
+    icon.setAttribute('aria-hidden', 'true');
+    const copy = node('span');
+    copy.className = 'provider-copy';
+    const meta = node('small');
+    meta.append(node('span', check.installation === 'detected' ? loginLabel(check) : detected[check.installation]));
+    if (!isolated || check.installation === 'unsupported' || check.projectAccessReview) {
+      const warning = node('span', '⚠');
+      warning.className = 'provider-warning';
+      const warningText = check.projectAccessReview ? message('server.external-project-access-review') :
+        !isolated ? message('externalHelpers.status.isolationUnavailable') : detected[check.installation];
+      setAttribute(warning, 'title', warningText);
+      setAttribute(warning, 'aria-label', warningText);
+      warning.setAttribute('role', 'img');
+      meta.prepend(warning);
+    } else {
+      const dot = node('span', '●');
+      dot.setAttribute('aria-hidden', 'true');
+      dot.className = check.login === 'signedIn' ? 'provider-ready' : 'provider-dot';
+      meta.prepend(dot);
+    }
+    copy.append(content('strong', setting.name));
+    if (check.version) copy.append(content('small', check.version));
+    copy.append(meta);
+    entry.append(icon, copy);
+
+    const enabled = node('input');
+    enabled.type = 'checkbox';
+    enabled.id = entry.id + '-enabled';
+    enabled.className = 'provider-toggle';
+    enabled.checked = setting.enabled;
+    enabled.disabled = !installed && !setting.enabled || provider === 'claude_code' && !setting.termsConfirmed;
+    enabled.setAttribute('role', 'switch');
+    setAttribute(enabled, 'aria-label', message('providers.enable-provider', { name: setting.name }));
+    row.append(entry, enabled);
+
+    const group = node('fieldset');
+    group.id = entry.id + '-detail';
+    group.hidden = true;
+    group.append(content('legend', setting.name), node('p', message('externalHelpers.settings.signInHelp')));
+    const installation = check.installation === 'detected' && check.version ?
+      message('externalHelpers.status.version', { version: check.version }) : detected[check.installation];
+    group.append(node('p', isolated ? message('externalHelpers.status.isolationVerified') :
+      message('externalHelpers.status.isolationUnavailable')), node('p', installation), node('p', loginLabel(check)));
+    if (provider === 'cursor_agent') {
+      const install = node('a', message('externalHelpers.settings.cursorInstall'));
+      install.href = 'https://cursor.com/docs/cli/installation';
+      install.target = '_blank';
+      install.rel = 'noopener noreferrer';
+      group.append(node('p', message('externalHelpers.settings.cursorSetup')), install);
+    }
+    if (check.projectAccessReview) group.append(node('p', message('server.external-project-access-review')));
+    else if (!isolated) group.append(node('p', message('externalHelpers.settings.setup')), content('code', helperSetupScript));
+    if (check.pinnedVersion) group.append(node('p', message('externalHelpers.status.pinnedVersion', { version: check.pinnedVersion })));
+    group.append(node('p', message('providers.cli-model', { name: setting.name })));
+
+    const confirm = checkbox(message('externalHelpers.settings.confirmEachRun'), setting.confirmEachRun);
+    const terms = checkbox(message('externalHelpers.settings.termsConfirmed'), setting.termsConfirmed);
+    confirm.input.id = entry.id + '-confirm';
+    terms.input.id = entry.id + '-terms';
+    const refresh = async (values) => {
+      const wasDisabled = enabled.disabled;
+      enabled.disabled = group.disabled = true;
+      try {
+        await request(settingsRoute, { data: { provider, enabled: enabled.checked,
+          confirmEachRun: confirm.input.checked, termsConfirmed: provider === 'claude_code' && terms.input.checked,
           revision: setting.revision, ...values } });
         setText(status, message('externalHelpers.settings.saved'));
-        await loadExternalSettings(root, status, onChange);
-        onChange?.();
-      };
-      const apply = async () => {
-        try { await refresh(); }
-        catch (error) { setText(status, errorText(error)); await loadExternalSettings(root, status, onChange); }
-      };
-      enabled.input.addEventListener('change', () => {
-        if (!enabled.input.checked) { void apply(); return; }
-        const view = modal(message('externalHelpers.settings.title'), enabled.input);
-        view.body.append(node('p', message('externalHelpers.warning', { provider: setting.name })));
-        view.dialog.addEventListener('close', () => { enabled.input.checked = setting.enabled; }, { once: true });
-        view.submit(message('externalHelpers.settings.enable'), () => refresh({ warningAccepted: true }));
-        view.open();
+        await load();
+        onChange();
+      } finally {
+        enabled.disabled = wasDisabled;
+        group.disabled = false;
+      }
+    };
+    const apply = async (values, control) => {
+      try { await refresh(values); }
+      catch (error) { setText(status, errorText(error)); await load(control.id); }
+      if (document.activeElement === document.body) document.getElementById(control.id)?.focus({ preventScroll: true });
+    };
+    enabled.addEventListener('change', () => {
+      if (!enabled.checked) { void apply(undefined, enabled); return; }
+      const view = modal(message('externalHelpers.settings.title'), enabled);
+      view.body.append(node('p', message('externalHelpers.warning', { provider: setting.name })));
+      view.dialog.addEventListener('close', () => {
+        enabled.checked = setting.enabled;
+        if (!enabled.isConnected) document.getElementById(enabled.id)?.focus({ preventScroll: true });
+      }, { once: true });
+      view.submit(message('externalHelpers.settings.enable'), () => refresh({ warningAccepted: true }));
+      view.open();
+    });
+    confirm.input.addEventListener('change', () => void apply(undefined, confirm.input));
+    if (provider === 'claude_code') {
+      terms.input.addEventListener('change', () => {
+        if (!terms.input.checked) enabled.checked = false;
+        void apply(undefined, terms.input);
       });
-      confirm.input.addEventListener('change', () => void apply());
-      if (setting.provider === 'claude_code') {
-        terms.input.addEventListener('change', () => {
-          if (!terms.input.checked) enabled.input.checked = false;
-          void apply();
-        });
-        group.append(terms.label);
-        enabled.input.disabled ||= !setting.termsConfirmed;
+      group.append(terms.label);
+    }
+    group.append(confirm.label);
+    const limits = Object.entries(setting.limitFields).map(([key, { min, max, initial }]) => {
+      const input = node('input');
+      input.type = 'number';
+      input.required = true;
+      input.min = min;
+      input.max = max;
+      input.step = 1;
+      input.value = setting[key];
+      const bounds = { min, max, initial };
+      const title = key === 'maxTurns' ? message('externalHelpers.settings.maxTurns', bounds) :
+        message('externalHelpers.settings.timeoutSeconds', bounds);
+      group.append(field(input, title));
+      return [key, input];
+    });
+    const save = button(message('externalHelpers.settings.saveLimits'), () => {
+      if (limits.every(([, input]) => input.reportValidity())) {
+        void apply(Object.fromEntries(limits.map(([key, input]) => [key, input.valueAsNumber])), save);
       }
-      group.append(enabled.label, confirm.label);
-      group.append(button(message('externalHelpers.login.manage'), (event) => {
-        const dialog = openExternalLogin(setting, event.currentTarget, (next) => {
-          setting.status = next;
-          onChange?.();
-        });
-        dialog.addEventListener('close', () => {
-          if (setting.status === check) return;
-          void loadExternalSettings(root, status, onChange).then(() => root.querySelector(`[data-external-login="${setting.provider}"]`)?.focus());
-        }, { once: true });
-      }));
-      group.lastElementChild.dataset.externalLogin = setting.provider;
-      group.append(button(message('externalHelpers.settings.recheck'), async (event) => {
-        const control = event.currentTarget;
-        control.disabled = true;
-        try {
-          await request(settingsRoute + '/recheck', { data: { provider: setting.provider } });
-          await loadExternalSettings(root, status, onChange);
-          onChange?.();
-          root.querySelector(`[data-external-recheck="${setting.provider}"]`)?.focus();
-        } catch (error) { setText(status, errorText(error)); }
-        finally { control.disabled = false; }
-      }));
-      group.lastElementChild.dataset.externalRecheck = setting.provider;
-      if (setting.enabled) {
-        const classification = node('div');
-        classification.className = 'external-classification';
-        group.append(node('p', message('externalHelpers.settings.targetWorkspace')), classification);
-        classificationControl(classification, setting.classification, setting.name, (classification) =>
-          request('/api/classification/workspace', { data: { workspaceId: setting.targetId, classification } }),
-        () => void loadExternalSettings(root, status, onChange), true);
-      }
-      return group;
-    }));
+    });
+    save.id = entry.id + '-limits';
+    const login = button(message('externalHelpers.login.manage'), () => {
+      const dialog = openExternalLogin(setting, login, (next) => {
+        setting.status = next;
+        onChange();
+      });
+      dialog.addEventListener('close', () => {
+        if (setting.status !== check) void load(login.id);
+      }, { once: true });
+    });
+    login.id = entry.id + '-login';
+    login.dataset.externalLogin = provider;
+    const probe = button(message('externalHelpers.settings.recheck'), async () => {
+      probe.disabled = true;
+      try { await recheck([provider], probe.id); }
+      finally { probe.disabled = false; }
+    });
+    probe.id = entry.id + '-recheck';
+    probe.dataset.externalRecheck = provider;
+    const actions = node('div');
+    actions.className = 'settings-actions';
+    actions.append(save, login, probe);
+    group.append(actions);
+    if (setting.enabled) {
+      const classification = node('div');
+      classification.className = 'external-classification';
+      group.append(node('p', message('externalHelpers.settings.targetWorkspace')), classification);
+      classificationControl(classification, setting.classification, setting.name, (classification) =>
+        request('/api/classification/workspace', { data: { workspaceId: setting.targetId, classification } }),
+      () => void load(entry.id), true);
+    }
+    return { row, group };
+  }
+
+  function renderPolicy(policy) {
     const strict = checkbox(message('externalHelpers.settings.strictMode'), policy.strictMode);
     strict.input.id = 'external-helper-strict';
     strict.input.addEventListener('change', async () => {
+      strict.input.disabled = true;
       try {
         Object.assign(policy, await request(settingsRoute + '/policy', {
           data: { strictMode: strict.input.checked, revision: policy.revision },
         }));
         setText(status, message('externalHelpers.settings.saved'));
-        onChange?.();
+        onChange();
       } catch (error) {
         strict.input.checked = policy.strictMode;
         setText(status, errorText(error));
-      }
+      } finally { strict.input.disabled = false; }
     });
-    root.append(strict.label);
-  } catch (error) { setText(status, errorText(error)); }
+    return strict.label;
+  }
+
+  return { load, recheck };
 }
 
 export function confirmExternalTurn(opener) {

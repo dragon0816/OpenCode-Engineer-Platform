@@ -1,11 +1,11 @@
 import { errorText } from './api.js';
-import { openReader } from './document-preview.js';
+import { confirmLink, externalURL, openReader } from './document-preview.js';
 import { openKnowledgeExport } from './knowledge-export.js';
 import { biDocumentIssues } from './bi-documents.js';
 import { biAiAssist } from './bi-ai-assist.js';
 import { candidatePanel, openCandidateReference } from './bi-candidate.js';
 import { chooseDiscardReason, discardReasonLabel, discardReasons, latestDiscard } from './bi-candidate-discard.js';
-import { appendConversionMarkdown, conversionEditor } from './bi-markdown-editor.js';
+import { appendConversionMarkdown, conversionEditor, skillMarkdownEditor } from './bi-markdown-editor.js';
 import { highlightQuote, sourceLocation } from './bi-source-passage.js';
 import { ratingSummary } from './bi-benchmark-review.js';
 import { analysisTitle, assignmentReason, biInspection, dashboardLabels, domainName, domainOptions } from './bi-inspection.js';
@@ -339,6 +339,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const nextTesting = button(message('biBuilder.nextTesting'), 'next-testing', () => selectStep(3, true));
   const reader = select('reader', { auto: message('biBuilder.autoReader'), text: message('biBuilder.textReader'),
     html: message('biBuilder.htmlReader'), pdf: message('biBuilder.pdfReader'), image: message('biBuilder.imageReader') });
+  const removeClutter = check('remove-clutter');
+  removeClutter.checked = true;
   const language = select('ocr-language', { auto: message('biOcr.language.auto'), 'en-US': message('biOcr.language.en-US'),
     'zh-Hant-TW': message('biOcr.language.zh-Hant-TW') });
   const ocrMode = select('ocr-mode', { auto: message('biOcr.mode.auto'), local: message('biOcr.mode.local-only'),
@@ -412,26 +414,76 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   fieldRules.rows = 5;
   fieldRules.maxLength = 64_000;
   const skill = element('select', undefined, 'extraction-skill');
-  const skillInstructions = element('textarea', undefined, 'skill-instructions');
-  skillInstructions.rows = 7;
-  skillInstructions.maxLength = 18_000;
   const skillOrigin = element('p', undefined, 'skill-origin');
   let skillDefaults = new Map();
-  const resetSkill = button(message('biBuilder.resetSkill'), 'reset-skill', () => {
-    skill.value = '';
-    skillInstructions.value = skillDefaults.get('') ?? '';
-    drawSkillOrigin();
-  });
-  const customizeSkill = () => skillInstructions.value.trim() !== (skillDefaults.get(skill.value) ?? '').trim();
+  const skillTabs = new Map();
+  const skillScope = () => JSON.stringify([schema.value, packDomain, settingsSchema?.template?.reference]);
+  const skillTabKey = id => 'bi-ingest-skill:' + JSON.stringify([skillScope(), id]);
+  const openSkill = button(message('biBuilder.openSkill'), 'open-skill', () => openSkillTab(skill.value, openSkill));
+  const savedSkillId = () => settings?.ingest.skill ?? '';
+  const skillOverride = id => id === savedSkillId() ? settings?.ingest.skillInstructions : undefined;
+  const skillLabel = id => skillDefaults.get(id)?.label || message('biBuilder.defaultSkill');
   function drawSkillOrigin() {
-    setText(skillOrigin, customizeSkill() || skill.value.startsWith('ai-skill-') ? message('biBuilder.customSkill') :
-      skill.value ? message('biBuilder.importedSkill') : message('biBuilder.builtinSkill'));
+    const id = skill.value;
+    setText(skillOrigin, skillOverride(id) || id.startsWith('ai-skill-') ? message('biBuilder.customSkill') :
+      id ? message('biBuilder.importedSkill') : message('biBuilder.builtinSkill'));
   }
   skill.addEventListener('change', () => {
-    skillInstructions.value = skillDefaults.get(skill.value) ?? '';
     drawSkillOrigin();
+    openSkillTab(skill.value, skill);
   });
-  skillInstructions.addEventListener('input', drawSkillOrigin);
+  function drawSkillTabs(replaceDraft) {
+    for (const [key, tab] of skillTabs) {
+      const { id, scope, scopeLabel, editor } = tab;
+      const inScope = scope === skillScope();
+      const available = !inScope || skillDefaults.has(id);
+      const label = skillDefaults.get(id)?.label;
+      if (inScope && available && label !== tab.label) {
+        tab.label = label;
+        editor.panel.setTitle(skillLabel(id));
+      }
+      editor.update({
+        markdown: inScope && available ? skillOverride(id) ?? skillDefaults.get(id).instructions : undefined,
+        busy, inScope, available, scope: scopeLabel, canSelect: id !== savedSkillId(),
+        canRevert: Boolean(id || savedSkillId() || skillOverride(id)),
+      }, key === replaceDraft);
+    }
+  }
+  function openSkillTab(id, opener) {
+    if (!skillDefaults.has(id)) return;
+    const key = skillTabKey(id);
+    const panel = openPanel(key, skillLabel(id), opener);
+    if (!skillTabs.has(key)) {
+      const scope = skillScope();
+      const domain = selectedTarget()?.domains?.find(item => item.id === packDomain);
+      const scopeLabel = joinText([selectedTarget()?.title,
+        message('biBuilder.currentDomain', { name: domain ? domainName(domain) : message('biBuilder.allDomains') }),
+        settingsSchema?.template?.label]);
+      const editor = skillMarkdownEditor(panel, {
+        save: (markdown, status) => saveSkill(id, markdown, status),
+        revert: status => saveSkill('', undefined, status, true),
+      });
+      skillTabs.set(key, { id, scope, scopeLabel, editor, label: skillDefaults.get(id).label });
+      panel.signal.addEventListener('abort', () => skillTabs.delete(key), { once: true });
+    }
+    drawSkillTabs();
+    function saveSkill(nextId, markdown, status, revert = false) {
+      if (skillTabKey(id) !== key || !skillDefaults.has(id)) return;
+      return perform(async () => {
+        const instructions = markdown && markdown !== skillDefaults.get(nextId)?.instructions.trim() ? markdown : undefined;
+        settings = await api.call('bi.configure', { schema: schema.value, domain: packDomain, stage: 'ingest-skill',
+          value: { skill: nextId, skillInstructions: instructions } });
+        skill.value = savedSkillId();
+        drawSkillOrigin();
+        drawSkillTabs(key);
+        if (revert && id) openSkillTab('', openSkill);
+        setText(status, message('biBuilder.settingsSaved'));
+      }, { status });
+    }
+  }
+  const skillControls = element('div');
+  skillControls.className = 'bi-skill-controls';
+  skillControls.append(field(message('biBuilder.extractionSkill'), skill), openSkill);
   const domainScope = element('select', undefined, 'domain-scope');
   const scopeLines = Array.from({ length: 3 }, () => {
     const line = element('p');
@@ -448,7 +500,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       const previous = packDomain;
       selectedCandidates.clear();
       verifyDashboardKey = '';
-      ++verifyRequest;
+      cancelVerifyRequest();
       dashboardPreview.replaceChildren();
       packDomain = domainScope.value = domain;
       drawScopeLines();
@@ -507,10 +559,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const threshold = integer('threshold', 1, 100);
   const evidenceChecks = check('evidence-checks');
   const inputs = {
-    convert: () => ({ reader: reader.value, ocr: { language: language.value, mode: ocrMode.value } }),
+    convert: () => ({ reader: reader.value, removeClutter: removeClutter.checked, ocr: { language: language.value, mode: ocrMode.value } }),
     ingest: () => ({ method: method.value, model: model.value, duplicates: duplicates.value, minEvidence: minEvidence.valueAsNumber,
       labels: parseRules(fieldRules.value), skill: skill.value,
-      ...(customizeSkill() && { skillInstructions: skillInstructions.value.trim() }) }),
+      ...(skillOverride(skill.value) && { skillInstructions: skillOverride(skill.value) }) }),
     testing: () => ({ name: benchmarkName.value.trim(), model: testModel.value, threshold: threshold.valueAsNumber,
       questions: parseQuestions(questionSet.value), evidenceChecks: evidenceChecks.checked }),
     dashboard: () => ({
@@ -622,13 +674,17 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const aiPanels = Object.fromEntries(['ingest', 'testing', 'dashboard'].map(stage => [stage, biAiAssist({
     stage, api, element, button, field, scope: () => ({ schema: schema.value, domain: packDomain }),
     draft: inputs[stage], perform, saved: async () => {
+      const previousSkill = skill.value;
+      const skillWasOpen = stage === 'ingest' && skillTabs.has(skillTabKey(previousSkill));
       await loadSettings(stage);
+      if (skillWasOpen && skill.value !== previousSkill) openSkillTab(skill.value, openSkill);
       if (stage === 'testing') await refreshBenchmark();
       if (stage === 'dashboard' && activeView === 'dashboard') inspection.open(activeView);
     },
   })]));
   const convertSettings = stageSettings('convert', message('biBuilder.convertSettings'), [
-    field(message('biBuilder.reader'), reader), field(message('biOcr.language'), language), field(message('biOcr.mode'), ocrMode),
+    field(message('biBuilder.reader'), reader), field(message('biBuilder.removeClutter'), removeClutter),
+    field(message('biOcr.language'), language), field(message('biOcr.mode'), ocrMode),
     element('p', message('biOcr.gateway')), saveConvert, inbox]);
   const manageDomains = stageSettings('domains', message('biBuilder.manageDomains'), [
     element('p', message('biBuilder.domainEvidencePolicy')),
@@ -650,8 +706,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const ingestSettings = stageSettings('ingest', message('biBuilder.ingestSettings'), [
     scopeLines[0], aiPanels.ingest.section, schemaOrigin, schemaFields, importSchemas,
     field(message('biBuilder.schemaTemplate'), templates), field(message('biBuilder.schemaHistory'), showSchemaHistory),
-    applyTemplate, schemaStatus, field(message('biBuilder.extractionSkill'), skill), skillOrigin,
-    field(message('biBuilder.skillInstructions'), skillInstructions), resetSkill, field(message('biBuilder.fieldRules'), fieldRules),
+    applyTemplate, schemaStatus, skillControls, skillOrigin, field(message('biBuilder.fieldRules'), fieldRules),
     field(message('biBuilder.method'), method), field(message('biBuilder.model'), model),
     field(message('biBuilder.duplicates'), duplicates), field(message('biBuilder.minEvidence'), minEvidence),
     element('p', message('biDocument.gateway')), saveIngest], aiPanels.ingest.open);
@@ -720,7 +775,14 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   verifyDashboard.append(element('h3', message('biBuilder.dashboard')), verifyDashboardSettings, dashboardStatus, dashboardPreview);
   let verifyQuestionKey = '';
   let verifyDashboardKey = '';
-  let verifyRequest = 0;
+  let verifyRequest;
+
+  function cancelVerifyRequest() {
+    if (!verifyRequest) return;
+    verifyRequest.abort();
+    verifyRequest = undefined;
+    verifyDashboardKey = '';
+  }
   areas[2].append(field(message('biBuilder.failedQuestions'), failedQuestions), ratingActions, ratingScore, ratingStatus, verifyQuestions, verifyDashboard);
   const reviewSettings = element('div');
   reviewSettings.className = 'bi-actions';
@@ -831,6 +893,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   function sourceNextStage() { return selectedTarget()?.cardCount ? 2 : 1; }
 
   function selectView(id, focus = false) {
+    if (id !== 'build') cancelVerifyRequest();
     activeView = id;
     for (const { id: name, body, tab } of views) {
       body.hidden = name !== id;
@@ -855,6 +918,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
 
   function selectStep(index, focus = false) {
     if (focus && activeView !== 'build') selectView('build');
+    if (index !== 3) cancelVerifyRequest();
     const previous = panels[activeStep];
     const moveFocus = focus || (index !== activeStep && previous.contains(document.activeElement));
     activeStep = index;
@@ -1064,14 +1128,15 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     settings = value;
     if (!stage || stage === 'convert') {
       reader.value = value.convert.reader;
+      removeClutter.checked = value.convert.removeClutter !== false;
       language.value = value.convert.ocr.language;
       ocrMode.value = value.convert.ocr.mode;
     }
     if (!stage || stage === 'ingest') {
       method.value = value.ingest.method;
       skill.value = value.ingest.skill ?? '';
-      skillInstructions.value = value.ingest.skillInstructions ?? skillDefaults.get(skill.value) ?? '';
       drawSkillOrigin();
+      drawSkillTabs();
       model.value = value.ingest.model;
       duplicates.value = value.ingest.duplicates;
       minEvidence.value = value.ingest.minEvidence;
@@ -1146,7 +1211,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     const { settings, schema: effectiveSchema, names, skills = [], analyses = [] } = await api.call('bi.questions', { schema: target, domain });
     if (!signal.aborted && schema.value === target && packDomain === domain) {
       if (!stage || stage === 'ingest') {
-        skillDefaults = new Map(skills.map(({ id, instructions }) => [id, instructions]));
+        skillDefaults = new Map(skills.map(item => [item.id, item]));
         skill.replaceChildren(...skills.map(({ id, label }) => optionText(label || message('biBuilder.defaultSkill'), id)));
       }
       if (!stage || stage === 'dashboard') {
@@ -1232,7 +1297,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     for (const save of [saveConvert, saveIngest, saveTesting, saveDashboard, run, auto]) save.disabled = busy || !schema.value || !settings;
     for (const action of [createWorkspace, importWorkspace, prepareWorkspace]) action.disabled = busy || !schema.value || !settings;
     saveDomain.disabled = busy || domainManager.hidden;
-    resetSkill.disabled = busy || !settings;
+    openSkill.disabled = busy || !skillDefaults.has(skill.value);
+    drawSkillTabs();
     candidateSelectionControls();
     ratingControls();
     domainScope.disabled = manageDomains.disabled = busy || !schema.value;
@@ -1327,6 +1393,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       const converted = element('p', message('biBuilder.convertedSegments', { count: result.conversion.segments }));
       converted.dataset.finding = 'conversion';
       validation.append(converted);
+      if (Number.isSafeInteger(result.conversion.removedBlocks)) validation.append(
+        element('p', message('biBuilder.removedBlocks', { count: result.conversion.removedBlocks })));
     }
     const visibleCandidates = scopedCandidates(result).filter(item => item.state !== 'discarded');
     if (visibleCandidates.length) {
@@ -1390,9 +1458,12 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   }
 
   function openConversion(run, opener) {
-    const scope = packDomain;
     const label = run.source.originalHTML ? message('biSource.viewSource') : message('biMarkdown.editSource');
-    const panel = openPanel('bi-conversion-' + run.id, label, opener);
+    renderConversion(run, openPanel('bi-conversion-' + run.id, label, opener));
+  }
+
+  function renderConversion(run, panel, originalFirst = false) {
+    const scope = packDomain;
     void conversionEditor(api, panel, sourceName(run), run, result => {
       for (const item of ledger.values()) {
         if (item.id !== result.id && item.vault === result.vault && item.source.documentId === result.source.documentId &&
@@ -1406,7 +1477,67 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       }
       if (current?.id === result.id) draw(result, false);
       else { ledger.set(result.id, result); drawSources(); }
-    }, () => !busy && scope === packDomain && matchingRuns(true).some(item => item.id === run.id && sourceInScope(item)));
+    }, () => !busy && scope === packDomain && matchingRuns(true).some(item => item.id === run.id && sourceInScope(item)), originalFirst);
+  }
+
+  async function reconvertSource(run) {
+    const local = run.source.url ? undefined : file.files[0];
+    if (!run.source.url && local?.name !== run.source.ref) {
+      setText(feedback, message('biBuilder.reselectSource', { name: run.source.ref }));
+      pickerButton.focus();
+      pickerButton.click();
+      return;
+    }
+    let result;
+    await perform(async () => {
+      const source = local ? (await api.source(local)).id : undefined;
+      result = await watch(await api.call('bi.reconvert', { id: run.id, source }));
+    });
+    return result;
+  }
+
+  function openSourceReader(run, opener) {
+    const html = run.conversion?.extractor?.startsWith('html-') || run.conversion?.legacy;
+    if (!run.source.originalHTML && !html) {
+      openReader(openPanel, run.source.url, opener);
+      return;
+    }
+    const title = message('preview.reader');
+    const panel = openPanel('bi-source-reader-' + run.id, title, opener);
+    if (panel.body.childElementCount) return;
+    const actions = element('div');
+    actions.className = 'file-actions';
+    const address = externalURL(run.source.url);
+    if (address) confirmLink(address, message('chat.open-in-browser'), actions, panel.signal);
+    const body = element('div');
+    panel.body.append(actions, body);
+    if (run.source.originalHTML) {
+      renderConversion(run, { ...panel, body }, true);
+      return;
+    }
+    const status = element('p', run.scheduled ? message('biSource.originalMissing') : message('biSource.originalReconvert'));
+    status.setAttribute('role', 'status');
+    body.append(status);
+    if (run.scheduled) return;
+    const reload = button(message('biBuilder.reconvert'), 'reader-reconvert', async () => {
+      if (busy || panel.signal.aborted) return;
+      reload.disabled = true;
+      setText(status, states.converting);
+      const result = await reconvertSource(run);
+      if (panel.signal.aborted) return;
+      if (result?.source.originalHTML) {
+        body.replaceChildren();
+        if (panel.isActive()) {
+          panel.heading.tabIndex = -1;
+          panel.heading.focus();
+        }
+        renderConversion(result, { ...panel, body }, true);
+      } else {
+        setText(status, message('biSource.reconvertFailed'));
+        reload.disabled = false;
+      }
+    });
+    body.append(reload);
   }
 
   function drawSources() {
@@ -1457,7 +1588,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       } catch { if (!panel.signal.aborted) setText(panel.body, message('chat.could-not-load-the-preview')); }
     }));
     if (selected.source.url) sourcePreview.append(button(message('preview.reader'), 'source-reader',
-      (event) => openReader(openPanel, selected.source.url, event.currentTarget)));
+      event => openSourceReader(selected, event.currentTarget)));
     if (selected.state === 'converted' && !selected.scheduled) {
       sourcePreview.append(button(message('biBuilder.editSourceHint'), 'edit-source-hint', event => editSourceHint(selected, event.currentTarget)));
     }
@@ -1467,19 +1598,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       if (selected.conversion.stale) sourcePreview.append(element('p', message('biMarkdown.stale')));
       sourcePreview.append(button(selected.source.originalHTML ? message('biSource.viewSource') : message('biMarkdown.editSource'),
         'edit-conversion', event => openConversion(selected, event.currentTarget)));
-      sourcePreview.append(button(message('biBuilder.reconvert'), 'reconvert', () => {
-        const local = selected.source.url ? undefined : file.files[0];
-        if (!selected.source.url && local?.name !== selected.source.ref) {
-          setText(feedback, message('biBuilder.reselectSource', { name: selected.source.ref }));
-          pickerButton.focus();
-          pickerButton.click();
-          return;
-        }
-        return perform(async () => {
-          const source = local ? (await api.source(local)).id : undefined;
-          await watch(await api.call('bi.reconvert', { id: selected.id, source }));
-        });
-      }));
+      sourcePreview.append(button(message('biBuilder.reconvert'), 'reconvert', () => reconvertSource(selected)));
     }
     const excerpts = selected.conversion?.preview ?? [];
     for (const [index, { locator, text, title, ocr, segment }] of excerpts.entries()) {
@@ -1810,16 +1929,20 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       run?.candidates.map(({ id, state, decisions }) => [id, state, decisions?.length ?? 0]),
       settings.dashboard, settings.analysisLayout, settings.analysisDefinitions]);
     if (verifyDashboardKey === dashboardKey) return;
+    cancelVerifyRequest();
     verifyDashboardKey = dashboardKey;
-    const read = ++verifyRequest;
+    const read = new AbortController();
+    verifyRequest = read;
     dashboardPreview.replaceChildren();
     setText(dashboardStatus, message('biBuilder.working'));
-    void api.call('bi.inspect', { schema: schema.value, domain: packDomain || undefined, dashboard: true, preview: true, run: run?.id }).then(result => {
-      if (signal.aborted || read !== verifyRequest) return;
+    void api.call('bi.inspect', { schema: schema.value, domain: packDomain || undefined, dashboard: true, preview: true, run: run?.id }, read.signal).then(result => {
+      if (signal.aborted || read.signal.aborted) return;
       inspection.drawDashboard(result, dashboardPreview);
       setText(dashboardStatus, result.summary ? '' : message('biBuilder.inspectionEmpty'));
     }).catch(error => {
-      if (!signal.aborted && read === verifyRequest) setText(dashboardStatus, errorText(error));
+      if (!signal.aborted && !read.signal.aborted) setText(dashboardStatus, errorText(error));
+    }).finally(() => {
+      if (verifyRequest === read) verifyRequest = undefined;
     });
   }
 
@@ -1903,6 +2026,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
         draw(result, false);
         if (stayInReview && activeStep !== 4) selectStep(4);
       }
+      return result;
     } finally { clearInterval(progressTimer); }
   }
 

@@ -44,7 +44,7 @@ export class ExternalDelegations {
         const id = item.sourceKey;
         const row = ledger.get(id)!;
         const limits = store.turnLimits();
-        const duration = Math.min(row.reservedMs, limits.timeoutSeconds * 1000);
+        const duration = row.reservedMs;
         const deadline = performance.now() + duration;
         const stopped = new AbortController();
         const signal = AbortSignal.any([stopped.signal, shutdown]);
@@ -83,7 +83,8 @@ export class ExternalDelegations {
             options.synthetic?.(snapshot);
             return { state: 'succeeded' };
           }
-          const result = await options.executor.execute(snapshot, item.runId, Math.min(limits.toolCalls, row.reservedRequests),
+          const { maxTurns } = store.external.settings(snapshot.provider);
+          const result = await options.executor.execute(snapshot, item.runId, { maxTurns, timeoutMs: duration },
             signal, check, (version) => {
               ledger.atomic(() => {
                 validate();
@@ -136,6 +137,7 @@ export class ExternalDelegations {
   }
 
   status(provider: Provider) {
+    if (this.store.assistantProjects?.hasLegacyHelperReads()) return { ...unavailableHelper, projectAccessReview: true } as const;
     return this.options.intakeFixture?.(provider) ?? this.options.executor?.status(provider) ?? unavailableHelper;
   }
 
@@ -145,11 +147,11 @@ export class ExternalDelegations {
     if (!helperReady(this.status(provider))) throw new DelegationError('external-cli-login-unavailable');
   }
 
-  async executeTurn(snapshot: Snapshot, runId: string, turns: number, signal: AbortSignal, check: () => void,
+  async executeTurn(snapshot: Snapshot, runId: string, limits: { maxTurns?: number; timeoutMs: number }, signal: AbortSignal, check: () => void,
     start: () => void | Promise<void>, validate: () => void | Promise<unknown>) {
     this.requiresReady(snapshot.provider);
     if (!this.options.executor) throw new DelegationError('external-model-execution-unavailable');
-    return this.options.executor.execute(snapshot, runId, turns, signal, check, start, () => {}, validate);
+    return this.options.executor.execute(snapshot, runId, limits, signal, check, start, () => {}, validate);
   }
 
   biModel(redact: (text: string) => string): AssistModel {
@@ -178,8 +180,9 @@ export class ExternalDelegations {
         sha256: sha256(content), bytes: content.length, provenance: { operation: 'bi-ai-assist' }, parents: [] }, inputs: [] };
       const snapshot: Snapshot = { id, sessionId: id, parentRunId: id, provider, settingsRevision: initial.settings.revision,
         digest: sha256(canonical({ manifest, provider, ...initial })), manifest, content };
-      const signal = AbortSignal.any([parent, AbortSignal.timeout(Math.min(90, this.store.turnLimits().timeoutSeconds) * 1000)]);
-      const result = await this.options.executor!.execute(snapshot, id, 1, signal, () => signal.throwIfAborted(),
+      const timeoutMs = Math.min(initial.settings.timeoutSeconds, 90, this.store.turnLimits().timeoutSeconds) * 1000;
+      const signal = AbortSignal.any([parent, AbortSignal.timeout(timeoutMs)]);
+      const result = await this.options.executor!.execute(snapshot, id, { maxTurns: 1, timeoutMs }, signal, () => signal.throwIfAborted(),
         validate, () => {}, validate, true);
       return { content: redact(result.reply) };
     } };
@@ -187,16 +190,20 @@ export class ExternalDelegations {
 
   requiresInstalled(provider: Provider) {
     const status = this.status(provider);
+    if (status.projectAccessReview) throw new DelegationError('external-project-access-review');
     if (status.isolation !== 'verified') throw new DelegationError('external-isolation-unavailable');
     if (status.installation !== 'detected') throw new DelegationError('external-cli-unsupported');
   }
 
   async refresh(provider: Provider) {
-    await this.options.executor?.refresh(provider, AbortSignal.timeout(30_000));
+    if (!this.store.assistantProjects?.hasLegacyHelperReads()) {
+      await this.options.executor?.refresh(provider, AbortSignal.timeout(30_000));
+    }
     return this.status(provider);
   }
 
   async authenticate(provider: Provider, action: HelperAuthAction, signal: AbortSignal, relay?: LoginRelay) {
+    if (this.store.assistantProjects?.hasLegacyHelperReads()) throw new DelegationError('external-project-access-review');
     if (provider === 'claude_code' && action.action !== 'logout' && !this.store.external.settings(provider).termsConfirmed) {
       throw new DelegationError('external-terms-required');
     }
@@ -242,7 +249,9 @@ export class ExternalDelegations {
       this.sources.revalidate(session, snapshot, externalProvider(input.specialistId) ? undefined : input.specialistId);
       const settings = external.settings(provider);
       const id = randomUUID();
-      const result = ledger.admit(id, randomUUID(), parent, { ...input, task: '' }, requestHash, [], { wait: settings.confirmEachRun });
+      const result = ledger.admit(id, randomUUID(), parent, { ...input, task: '' }, requestHash, [], {
+        wait: settings.confirmEachRun, executionMs: settings.timeoutSeconds * 1000,
+      });
       const work = this.store.workItems.get(ledger.get(id)!.workId)!;
       external.addConfirmation(id, snapshot.id, work.expiresAt!, settings.confirmEachRun, work.enqueuedAt);
       ledger.event(id, 'queued', 'external-gate-passed');
@@ -256,6 +265,7 @@ export class ExternalDelegations {
   }
 
   private validate(snapshot: Snapshot, targetAgent: string) {
+    if (this.store.assistantProjects?.hasLegacyHelperReads()) throw new DelegationError('external-project-access-review');
     const [session] = this.store.sessions(false, snapshot.sessionId);
     if (!session || this.store.sessionOwner(session)?.agentID !== 'main') throw new DelegationError('external-provenance-missing');
     this.sources.revalidate(session, snapshot, externalProvider(targetAgent) ? undefined : targetAgent);

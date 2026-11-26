@@ -7,6 +7,7 @@ import { channelText } from '../channels/catalog.ts';
 import { verifyBiSourceOwners } from '../bi/source-ownership.ts';
 import { checkTelegramSchema, legacyBinding, migrateTelegramSpool, telegramLane, topicKey } from './channel-migration.ts';
 import type { Bot } from './channel-migration.ts';
+import { TelegramProgressStore, type ProgressResult } from './progress.ts';
 
 export { telegramInboxVersion } from './channel-migration.ts';
 export type { Bot } from './channel-migration.ts';
@@ -65,12 +66,14 @@ export function telegramBatch(bot: Bot, owner: string, updates: Update[], checkp
 
 export class TelegramInbox extends ChannelSpool {
   readonly db: DatabaseSync;
+  readonly progress: TelegramProgressStore;
 
   constructor(path: string, recoverSending = true) {
     preflightSchema(path);
     const db = new DatabaseSync(path, { timeout: 5000 });
     super(db);
     this.db = db;
+    this.progress = new TelegramProgressStore(db);
     try {
       checkTelegramSchema(db);
       db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON');
@@ -79,7 +82,10 @@ export class TelegramInbox extends ChannelSpool {
         verifyBiSourceOwners(db);
       });
       // A process can die after Telegram accepts a send and before SQLite records the reply.
-      if (recoverSending) this.recoverSending();
+      if (recoverSending) {
+        this.recoverSending();
+        this.progress.recover();
+      }
     } catch (error) {
       db.close();
       throw error;
@@ -171,10 +177,15 @@ export class TelegramInbox extends ChannelSpool {
     this.retryOutbound(legacyBinding(bot).accountId, id);
   }
 
-  complete(row: Intake, reply: ChannelReply, failed = false, locale: ChannelLocale = 'zh-TW', workId?: string) {
+  complete(row: Intake, reply: ChannelReply, failed = false, locale: ChannelLocale = 'zh-TW', workId?: string,
+    result: ProgressResult = failed ? 'failed' : 'completed', progressText?: string) {
     const destination = row.destination ?? { ...legacyBinding(row.bot), conversationKey: topicKey(row.topic) };
     this.completeInbound(String(row.id), { ...destination, effectKey: 'update-' + row.id, locale,
-      ...(typeof reply === 'string' ? { text: reply } : reply) }, failed, workId);
+      ...(typeof reply === 'string' ? { text: reply } : reply) }, failed, workId,
+    () => {
+      try { this.progress.finish(destination.accountId, row.id, locale, result, progressText); }
+      catch { /* Preserve the normal durable reply when activity is unavailable. */ }
+    });
   }
 
   conversation(binding: Binding, conversationKey: string) {

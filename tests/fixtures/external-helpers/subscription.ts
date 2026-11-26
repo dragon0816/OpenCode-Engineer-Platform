@@ -1,16 +1,12 @@
-import { spawn } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { Provider } from '../../../apps/adapter/src/runs/external-ledger.ts';
 import { windowsExternalIsolation, windowsHelperOs } from '../../../apps/adapter/src/runs/external-windows.ts';
+import { subscriptionSupervisor } from './fake-subscription.ts';
 
 export function subscriptionHelper(root: string, profile: string) {
   mkdirSync(profile);
-  const fake = fileURLToPath(new URL('./fake-subscription.mjs', import.meta.url));
-  const os = windowsHelperOs(root, () => spawn(process.execPath, [fake, 'supervisor', profile], {
-    stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true,
-  }));
+  const os = windowsHelperOs(root, () => subscriptionSupervisor(profile));
   return {
     isolation: windowsExternalIsolation(root, os),
     mode: (provider: Provider, value: string) => writeFileSync(join(profile, provider + '.mode'), value),

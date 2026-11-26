@@ -8,11 +8,13 @@ import type { WorkflowService } from '../runs/workflow-service.ts';
 import type { WebStore } from '../runs/web-store.ts';
 import { HttpError } from '../http/errors.ts';
 import { cardTargets } from '../runs/business-card-workflows.ts';
+import { companyIds, companyWorkflowKind } from '../runs/company-workflows.ts';
+import { weeklyWindow } from '../runs/company-weekly.ts';
 import { workflowUploadLimit } from '../runs/workflow-uploads.ts';
 import { extname } from 'node:path';
 
 type Flow = { workflow: string; fields: Parameter[]; values: Record<string, unknown>; phase: 'questions' | 'running';
-  run?: string; prompt?: string; title?: string; review?: string; lastUpdate: number; reply?: ChannelReply;
+  run?: string; prompt?: string; title?: string; review?: string; summary?: string; lastUpdate: number; reply?: ChannelReply;
   choices?: string[]; uploadDone?: string[]; uploadNames?: Record<string, string[]> };
 type Attachment = { name: string; size?: number; read: (limit: number) => Promise<Uint8Array> };
 
@@ -93,6 +95,9 @@ export class TelegramWorkflowFlow {
       } else {
         const hints = field.kind === 'boolean' ? [field.trueLabel ?? say('yes', '是'), field.falseLabel ?? say('no', '否')]
           : field.choices.slice(0, 24).map(choice => choice.value);
+        if (flow.workflow === companyIds.weekly && !flow.run && field.name === 'week') {
+          keys.push({ value: '/run current-week', label: say('Current week', '本週') });
+        }
         if (field.kind === 'boolean') keys.push({ value: 'yes', label: label(hints[0]) }, { value: 'no', label: label(hints[1]) });
         if (field.kind === 'select' && !field.multiple) keys.push(...field.choices.slice(0, 24));
         if (field.kind === 'upload' && field.multiple && (!field.required || flow.values[field.name])) {
@@ -107,7 +112,7 @@ export class TelegramWorkflowFlow {
         text: label(choice.label).slice(0, 64), callbackData: `oepwf:${update}:${index}`,
       }));
       const rows = Array.from({ length: Math.ceil(buttons.length / 2) }, (_, index) => buttons.slice(index * 2, index * 2 + 2));
-      const reply = { text: [notice, flow.title && label(flow.title), question].filter(Boolean).join('\n'), buttons: rows };
+      const reply = { text: [notice, flow.title && label(flow.title), flow.summary, question].filter(Boolean).join('\n'), buttons: rows };
       store.saveChannelForm(key, { ...flow, lastUpdate: update, reply, choices: keys.map(choice => choice.value) });
       return reply;
     };
@@ -122,7 +127,9 @@ export class TelegramWorkflowFlow {
       if (!permitted(requested)) return unavailable;
       const form = this.workflows.inspect(requested);
       if (form.missingSettings.length) return say('Set the required values in Capabilities first.', '請先在能力頁儲存必要設定。');
-      const fields = fieldsForTelegram(form.fields);
+      const fields = fieldsForTelegram(form.fields).map(field => form.builtIn &&
+        (field.name === 'dry_run' || requested === companyIds.weekly && field.name === 'week')
+        ? { ...field, required: true, default: undefined } : field);
       if (form.fields.some(field => field.scope === 'runtime' && field.required && field.default == null &&
           (!field.channels.includes('telegram') || ['file', 'folder'].includes(field.kind) || ['repository', 'workspace'].includes(field.name)))) {
         return say('Choose the required files or fields in Capabilities.', '請在能力頁選擇必要檔案或欄位。');
@@ -159,13 +166,15 @@ export class TelegramWorkflowFlow {
         }
         return save(existing);
       }
-      const value = inputValue(field, text);
+      const value = existing.workflow === companyIds.weekly && !existing.run && field.name === 'week' && text === '/run current-week'
+        ? weeklyWindow({}).week : inputValue(field, text);
       if (!text || !parameterMatches(field, value)) return save(existing);
       existing.values[field.name] = value;
       return save(existing);
     }
     if (text !== '/run confirm') return save(existing);
     const workflow = this.workflows.get(existing.workflow);
+    const company = companyWorkflowKind(workflow.id, workflow.definition);
     save({ ...existing, phase: 'running' }, false);
     let run: WorkflowRun;
     try {
@@ -194,12 +203,24 @@ export class TelegramWorkflowFlow {
       }
       const values = Object.fromEntries(fields.filter(field => field.default != null).map(field => [field.name, field.default]));
       const flow: Flow = { workflow: existing.workflow, fields, values, phase: 'questions', run: run.id,
-        prompt: run.checkpoint.id, title: run.checkpoint.title, review: run.checkpoint.proposal, lastUpdate: update };
+        prompt: run.checkpoint.id, title: run.checkpoint.title, review: run.checkpoint.proposal, lastUpdate: update,
+        summary: company ? JSON.stringify(run.checkpoint.summary) : undefined };
       return save(flow);
     }
     store.saveChannelForm(key);
+    if (run.error === 'workflow-checkpoint-channel') return say('Open Capabilities to review the full plan.', '請在能力頁審核完整計畫。');
     if (run.status !== 'succeeded') return failed;
     const complete = say('Workflow completed.', '工作流程已完成。');
+    if (company && run.outputs) {
+      const details = JSON.stringify(run.outputs);
+      const files = run.log.some(step => step.files?.length);
+      const attachmentNotice = files
+        ? say('Download the report from this run in Capabilities.', '請在能力頁開啟本次執行並下載報告。')
+        : '';
+      const summary = details.length <= 2500
+        ? details : say('Open this run in Capabilities for the full results.', '請在能力頁開啟本次執行，查看完整結果。');
+      return [complete, run.id, summary, attachmentNotice].filter(Boolean).join('\n');
+    }
     if (run.workflow_id === cardTargets.harvest && run.outputs) {
       return `${complete}\n${run.id}\n${JSON.stringify(run.outputs).slice(0, 3000)}`;
     }

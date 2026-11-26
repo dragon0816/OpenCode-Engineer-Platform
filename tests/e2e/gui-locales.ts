@@ -85,11 +85,14 @@ export function assertLanguage(text: string, locale: Locale, scope: string) {
   const mcp = /^#(?:settings-mcp|mcp-editor|capability-mcp-panel)(?:\s|$)/.test(scope)
     ? localized.replace(/\b(?:OAuth|Token|API key|ID|Use-Case-Name|Streamable HTTP)\b/g, '') : localized;
   const capability = /(?:#capability-(?:skills|workflows)|#share-kind)$/.test(scope) ? mcp.replace(/\b(?:Skill|Workflow)\b/g, '') : mcp;
-  // The requested Traditional Chinese model settings heading retains the product term Gateway.
-  const model = / h3#model-gateway-title$/.test(scope) ? capability.replace(/\bGateway\b/g, '') :
-    / p#gateway-search-status$/.test(scope) ? capability.replace(/\b(?:Gateway|LiteLLM|search tool)\b/g, '') :
+  // These provider section names use the owner's requested spelling.
+  const provider = / h2#settings-model-title$| p#model-minimum$| h4#model-gateway-title$| h3#provider-gateway-title$/.test(scope)
+    ? capability.replace(/\b(?:Gateway|LLM\/Agent Provider)\b/g, '') :
+    /^(?:LLM\/Agent Provider|Providers|公司 Gateway(?: 為必要連線)?)$/.test(capability.trim()) ? '' : capability;
+  const model =
+    / p#gateway-search-status$/.test(scope) ? provider.replace(/\b(?:Gateway|LiteLLM|search tool)\b/g, '') :
     /#settings-model\s+(?:p#browser-search-(?:status|privacy)|select#browser-search-engine|option)$/.test(scope) ?
-      capability.replace(/\b(?:Microsoft Edge|Bing|DuckDuckGo|Google)\b/g, '') : capability;
+      provider.replace(/\b(?:Microsoft Edge|Bing|DuckDuckGo|Google)\b/g, '') : provider;
   const word = model.match(/\b[A-Za-z]{2,}\b/);
   assert.ok(!word, scope + ' contains English UI text: ' + word?.[0]);
 }
@@ -104,7 +107,7 @@ export async function assertWorkbenchFits(page: Page, context: string) {
           (!element.closest('button[data-session]') || element.matches('.session-name-default')))
         .map(element => element.id || element.textContent.trim());
       const context = document.createElement('canvas').getContext('2d');
-      for (const select of document.querySelectorAll('.locale-picker select, #settings-section, #theme, #density, #agent, #notes-filter, #session-alias, #agent-model, #agent-channel, #agent-reply-locale, #channel-agent')) {
+      for (const select of document.querySelectorAll('.locale-picker select, #settings-section, #theme, #density, #notes-filter, #session-alias, #agent-model, #agent-channel, #agent-reply-locale, #channel-agent')) {
         if (!select.checkVisibility() || !select.selectedOptions.length) continue;
         const style = getComputedStyle(select);
         context.font = style.font;

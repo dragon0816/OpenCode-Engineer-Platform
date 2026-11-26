@@ -36,6 +36,17 @@ const workbookEntryTime = new Date(2000, 0, 1);
 
 export function workbook(value: unknown) {
   checkSheets(value);
+  return encodeWorkbook(value);
+}
+
+export function reportWorkbook(sheet: Sheet) {
+  if (sheet.rows.length > 101 || sheet.rows.some(row => row.length > 12 || row.some(cell => typeof cell === 'string' && cell.length > 32_767))) {
+    throw new Error('Invalid report workbook');
+  }
+  return encodeWorkbook([sheet]);
+}
+
+function encodeWorkbook(value: Sheet[]) {
   const entries: Record<string, Uint8Array> = {};
   const add = (name: string, xml: string) => { entries[name] = strToU8(declaration + xml); };
   const sheetXML = value.map(({ name }, index) =>

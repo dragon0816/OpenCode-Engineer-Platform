@@ -19,6 +19,7 @@ import { call } from './opencode/client.ts';
 import { knowledgeMcpName, knowledgeToolName } from './opencode/knowledge-mcp.ts';
 import { brokerMcpName } from './opencode/permissions.ts';
 import { searchToolName } from './opencode/web-tools.ts';
+import { activeWebSearch, publicSearchProvider, runWebSearch, webSearchFailure } from './opencode/web-search.ts';
 import { searchEngine } from './opencode/search-engines.ts';
 import { McpOAuth } from './opencode/mcp-oauth.ts';
 import { probeOAuthMcp, remoteMcpProbeError } from './opencode/remote-mcp-broker.ts';
@@ -29,7 +30,7 @@ import { ExternalDelegations, type ExternalWorkerOptions } from './runs/external
 import { helperReady } from './runs/external-cli.ts';
 import { LoginExchange } from './runs/external-login.ts';
 import { ExternalSources } from './runs/external-sources.ts';
-import { externalProvider, helpers, isProvider, type Provider } from './runs/external-ledger.ts';
+import { externalProvider, helperLimitFields, helpers, isProvider, type Provider } from './runs/external-ledger.ts';
 import { externalError, externalWorkspaceInput, folderChoices, hashInput, helperAuth, helperAuthPrompt, helperSettings, identifiers, invalidExternal,
   labelInput, snapshotInput, sourceInput } from './http/external-helpers.ts';
 import { maxSelectedModels } from './opencode/gateway.ts';
@@ -45,11 +46,16 @@ import { download, reportClientUpload, sendDownload, upload, uploadFailure } fro
 import { browserURL, readExternalPreview, sendDocumentPreview } from './http/document-preview.ts';
 import { pdfAssetType, pdfPackage } from './http/pdf-assets.ts';
 import { convertWorkbook, isAttachmentImage, uploadType, uuid } from './runs/attachments.ts';
+import { workbookMime } from './runs/web-workbook.ts';
 import { previewFeatures, projects, WebStore } from './runs/web-store.ts';
 import { gatewaySetup } from './http/gateway-setup.ts';
 import { assistantMcpPaused, customMcpTool, oauthMcpTool, oauthSettings, pinCustomRemoteMcp, validateCustomRemoteMcp, validateCustomStdioMcp } from './runs/custom-mcp.ts';
 import type { CustomMcp } from './runs/custom-mcp.ts';
 import { configuredCustomMcpCredentials, saveCustomMcpCredential } from './runs/custom-mcp-credentials.ts';
+import { LiveCompanyConnectors, loadChipsetMap, type CompanyConnectors } from './runs/company-connectors.ts';
+import { CompanyReleaseFiles } from './runs/company-release-files.ts';
+import { CompanyOffice } from './runs/company-office.ts';
+import { CompanyWorkflowService } from './runs/company-workflow-service.ts';
 import type { CredentialEnvironment } from './runs/custom-mcp-credentials.ts';
 import { foldersOverlap, validateProjectFolder } from './runs/project-folders.ts';
 import { publicReference } from './runs/local-references.ts';
@@ -81,6 +87,7 @@ const assets = new Map([
   ['/voice.js', ['src/voice.js', 'text/javascript; charset=utf-8']],
   ['/commands.js', ['src/commands.js', 'text/javascript; charset=utf-8']],
   ['/message-operations.js', ['src/message-operations.js', 'text/javascript; charset=utf-8']],
+  ['/transcript-navigation.js', ['src/transcript-navigation.js', 'text/javascript; charset=utf-8']],
   ['/app.js', ['src/app.js', 'text/javascript; charset=utf-8']],
   ['/document-preview.html', ['document-preview.html', 'text/html; charset=utf-8']],
   ['/document-preview.js', ['src/document-preview.js', 'text/javascript; charset=utf-8']],
@@ -89,6 +96,7 @@ const assets = new Map([
   ['/local-paths.js', ['src/local-paths.js', 'text/javascript; charset=utf-8']],
   ['/plugins.js', ['src/plugins.js', 'text/javascript; charset=utf-8']],
   ['/capabilities.js', ['src/capabilities.js', 'text/javascript; charset=utf-8']],
+  ['/tabs.js', ['src/tabs.js', 'text/javascript; charset=utf-8']],
   ['/capability-cards.js', ['src/capability-cards.js', 'text/javascript; charset=utf-8']],
   ['/skill-details.js', ['src/skill-details.js', 'text/javascript; charset=utf-8']],
   ['/workflow-form.js', ['src/workflow-form.js', 'text/javascript; charset=utf-8']],
@@ -152,10 +160,10 @@ function parseTurn(input: Record<string, unknown>): Turn {
       (replyTo !== undefined && (typeof replyTo !== 'string' || !replyTo || replyTo.length > 128)) || typeof id !== 'string' || !uuid.test(id) ||
       typeof text !== 'string' || !text.trim() || text.length > 16_000 ||
       !Array.isArray(attachments) || attachments.length > 10 || new Set(attachments).size !== attachments.length ||
-      !attachments.every((item) => typeof item === 'string' && uuid.test(item)) || typeof workbook !== 'boolean') {
+      !attachments.every((item) => typeof item === 'string' && uuid.test(item)) || (workbook !== undefined && typeof workbook !== 'boolean')) {
     throw new HttpError(400, 'invalid-message');
   }
-  return { id, text, attachments, workbook, ...(replyTo === undefined ? {} : { replyTo }),
+  return { id, text, attachments, workbook: workbook ?? false, ...(replyTo === undefined ? {} : { replyTo }),
     ...(typeof externalConfirmation === 'string' && { externalConfirmation }), ...(Array.isArray(projectFiles) && projectFiles.length && { projectFiles }) };
 }
 
@@ -177,7 +185,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   mcpCredentials?: CredentialEnvironment, referencePicker?: ReferencePicker,
   pluginOptions?: { dataRoot?: string; version?: string; fetchBiPage?: ConstructorParameters<typeof DocumentExtraction>[3];
     biScheduleClock?: () => number; colleaguePreview?: boolean; gatewayCredentials?: CredentialEnvironment; gatewayCurrent?: { url?: string; key?: string };
-    fetchGateway?: typeof fetch; openPreviewBrowser?: typeof openBrowser }) {
+    fetchGateway?: typeof fetch; openPreviewBrowser?: typeof openBrowser; companyConnectors?: CompanyConnectors }) {
   const root = canonicalWorkspaceDirectory(dataRoot);
   const pluginRoot = pluginOptions?.dataRoot ? canonicalWorkspaceDirectory(pluginOptions.dataRoot) : root;
   for (const project of projects) {
@@ -192,6 +200,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   }
   prepareBiWorkspace(root);
   const store = new WebStore(join(root, 'web.sqlite'));
+  let testingSearch = false;
   try {
     store.assistantProjects!.recover();
     store.capabilityLibrary().seed();
@@ -221,12 +230,16 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const upstreamIDs = new Map([...sessions.values()].filter((session) => store.sessionOwner(session)?.origin === 'web')
     .map((session) => [session.upstreamID, session.id]));
   const events = new WebEvents(runtime.endpoint, (id) => upstreamIDs.get(id));
+  let auth: LocalAuth;
   const delegations = (() => {
     try { return new DelegationService(store, root, dispatcher, (id) => events.notify(id, 'delegation')); }
     catch (error) { void events.close(); store.close(); throw error; }
   })();
   let pluginRuntime: PluginRuntime;
-  const workflows = new WorkflowService(store, root, pluginOptions?.dataRoot ?? root, runtime, referencePicker);
+  const companyConnectors = pluginOptions?.companyConnectors ?? new CompanyReleaseFiles(pluginRoot,
+    new CompanyOffice(pluginRoot, new LiveCompanyConnectors(pluginRoot, (pluginOptions?.gatewayCredentials ?? mcpCredentials)?.readCredentials)));
+  const companyWorkflows = new CompanyWorkflowService(companyConnectors, profile => loadChipsetMap(pluginRoot, profile));
+  const workflows = new WorkflowService(store, root, pluginRoot, runtime, referencePicker, companyWorkflows);
   const telegram = (() => {
     try { return startTelegram(root, runtime, telegramEnabled, store, dispatcher, channelEnvironment, delegations, {
       status: () => {
@@ -234,8 +247,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         return plugin?.status === 'enabled' ? 'enabled' : plugin ? 'disabled' : 'missing';
       },
       available: () => Boolean(pluginRuntime?.scheduledAvailable()),
-      run: (input, target, review, provenance, signal) => pluginRuntime.runScheduled(input, target, review, provenance, signal),
-    }, pluginOptions?.biScheduleClock, workflows); }
+      run: (input, target, review, provenance, signal, options) => pluginRuntime.runScheduled(input, target, review, provenance, signal, options),
+    }, pluginOptions?.biScheduleClock, workflows, () => auth?.workbenchURL(), events); }
     catch (error) { void events.close(); store.close(); throw error; }
   })();
   const workflowAuthoring = new WorkflowAuthoring(store.capabilityLibrary(), pluginOptions?.dataRoot ?? root, runtime);
@@ -286,7 +299,6 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       restartRequired: !sameModels(selection.ids), canRestart: Boolean(requestRestart),
       ...(store.gatewayDefaultNeedsReview() && { gatewayDefaultNeedsReview: true }) };
   };
-  let auth: LocalAuth;
 
   let restarting = false;
   function restartRuntime(response: ServerResponse, save?: () => void) {
@@ -511,6 +523,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         const status = external.status(provider);
         const settings = store.external.settings(provider);
         return { ...settings, available: settings.enabled && helperReady(status), status,
+          limitFields: { timeoutSeconds: helperLimitFields.timeoutSeconds,
+            ...(provider === 'claude_code' && { maxTurns: helperLimitFields.maxTurns }) },
           name: helpers[provider].name, targetId: helpers[provider].id,
           classification: store.external.workspace(helpers[provider].id) ?? 'unclassified' };
       }));
@@ -600,7 +614,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         if (!file) throw new HttpError(404, 'delegation-not-found');
         if (preview) {
           response.setHeader('X-OEP-SHA256', file.sha256);
-          sendDocumentPreview(response, file.data, file.mime === 'application/pdf');
+          const data = file.mime === workbookMime ? await convertWorkbook(file.data) : file.data;
+          sendDocumentPreview(response, data, file.mime === 'application/pdf');
         } else sendDownload(response, file, file.mime === 'application/pdf' ? 'application/octet-stream' : file.mime);
       } else if (method === 'POST' && action === 'cancel') {
         const detail = await delegations.cancel(id);
@@ -709,7 +724,36 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         if (Object.keys(extra).length || !searchEngine(engine)) throw new HttpError(400, 'browser-search-engine');
         store.saveBrowserSearchEngine(engine);
       }
-      return send(response, 200, { engine: store.browserSearchEngine(), available: runtime.browserSearch?.available() ?? false });
+      const provider = await activeWebSearch(runtime, store);
+      return send(response, 200, { engine: store.browserSearchEngine(), available: runtime.browserSearch?.available() ?? false,
+        provider: publicSearchProvider(provider) });
+    }
+    if (path === '/api/settings/model/search/test' && method === 'POST') {
+      if (Object.keys(await body(request, 4096)).length) throw new HttpError(400, 'web-search-test-invalid');
+      if (testingSearch) return send(response, 200, { issue: 'rate-limit' });
+      const caller = new AbortController();
+      response.once('close', () => caller.abort());
+      const signal = caller.signal;
+      const query = 'Open source software definition';
+      testingSearch = true;
+      try {
+        const provider = await activeWebSearch(runtime, store, signal);
+        if (!provider) return send(response, 200, { provider: null, issue: 'edge-missing' });
+        try {
+          const results = await runWebSearch(runtime, provider, { query }, signal, () => {
+            signal.throwIfAborted();
+            if (store.gatewaySearchDefault() !== provider.selected ||
+                provider.kind === 'browser' && store.browserSearchEngine() !== provider.engine) {
+              throw new Error('Search settings changed before the request');
+            }
+            store.recordWebLookup('settings:search-test', 'search', query);
+          });
+          return send(response, 200, { provider: publicSearchProvider(provider), count: results.length,
+            ...(results.length === 0 && { issue: 'no-results' }) });
+        } catch (error) {
+          return send(response, 200, { provider: publicSearchProvider(provider), issue: webSearchFailure(provider, error) });
+        }
+      } finally { testingSearch = false; }
     }
     if (path === '/api/settings/web-audit' && method === 'POST') {
       const { before = null, ...extra } = await body(request, 4096);
@@ -1370,12 +1414,11 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
     if (path === '/api/sessions' && method === 'POST') {
       const input = await body(request);
-      const agent = input.agent ?? (agentScoped ? 'inspector' : undefined);
-      if (agent !== 'inspector' && agent !== 'workbook') throw new HttpError(400, 'invalid-assistant');
+      if (input.agent !== undefined && input.agent !== 'inspector' && input.agent !== 'workbook') throw new HttpError(400, 'invalid-assistant');
       if (!store.executionProfile(agentID, workspaceID)) throw new HttpError(409, 'agent-inactive');
       const client = new AbortController();
       response.once('close', () => client.abort());
-      const session = await chat.create(agent, project, undefined, undefined, agentScoped ? { agentId: agentID, workspaceID } : undefined,
+      const session = await chat.create('inspector', project, undefined, undefined, agentScoped ? { agentId: agentID, workspaceID } : undefined,
         AbortSignal.any([client.signal, AbortSignal.timeout(30_000)]));
       sessions.set(session.id, session);
       upstreamIDs.set(session.upstreamID, session.id);
@@ -1586,7 +1629,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       }
       // A stored annotation can be removed even when the runtime cannot load its message.
       const stored = value === null && store.hasAnnotation(id, messageID);
-      if ((!stored && !(await chat.state(session)).messages?.some((message) => message.id === messageID)) || !sessions.has(id)) {
+      const found = stored || (await chat.state(session, false, { fullTranscript: true })).messages?.some((message) => message.id === messageID);
+      if (!found || !sessions.has(id)) {
         throw new HttpError(404, 'message-not-found');
       }
       store.annotate(id, messageID, field, value, value === null ? null : reason);
@@ -1596,7 +1640,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
     if (method === 'GET' && resource === 'action-decisions') send(response, 200, store.actionDecisions(id));
     else if (method === 'GET' && resource === 'state') {
-      const state = await chat.state(session, !execution);
+      const state = await chat.state(session, !execution, { fullTranscript: true });
       const cards = agentID === 'main' ? store.delegations.cards(id) : [];
       const delegations = cards.map((card) => {
         const review = 'reviewRef' in card && card.reviewRef?.reviewId;
@@ -1632,7 +1676,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     } else if (method === 'POST' && resource === 'turns') {
       const input = parseTurn(await body(request));
       const reference = input.replyTo && ((store.turn(id, input.id) && store.reply(input.id)) ??
-        (await chat.state(session)).messages?.find((message) => message.id === input.replyTo));
+        (await chat.state(session, false, { fullTranscript: true })).messages?.find((message) => message.id === input.replyTo));
       if (input.replyTo && !reference) throw new HttpError(404, 'reply-not-found');
       if (!sessions.has(id)) throw new HttpError(404, 'session-not-found');
       const client = new AbortController();

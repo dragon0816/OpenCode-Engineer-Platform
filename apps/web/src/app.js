@@ -1,8 +1,9 @@
 import { appendMarkdown } from './markdown.js';
-import { formatDate, formatNumber, getLocale, initializeLocale, joinText, LocalizedError, message, optionText, resolveText, setAttribute, setLocale, setText, t } from './i18n.js';
+import { formatDate, formatNumber, getLocale, initializeLocale, joinText, LocalizedError, message, optionText, resolveText, setAttribute, setLocale, setText, t, textNode } from './i18n.js';
 import { connect, errorText, projectLabel, request, RequestError, serverText, uploadAttachment } from './api.js';
 import { bindVoice } from './voice.js';
-import { bindNotes, messageActions, saveAnnotation } from './message-operations.js';
+import { bindNotes, messageActions, saveAnnotation, syncMessageActions } from './message-operations.js';
+import { atTranscriptEnd, bindTranscriptNavigation } from './transcript-navigation.js';
 import { bindCommands } from './commands.js';
 import { bindKnowledge } from './knowledge.js';
 import { bindMcpSettings } from './mcp-settings.js';
@@ -11,8 +12,9 @@ import { agentAvatar, agentIntroduction, agentName, bindAgents } from './agents.
 import { bindChannels, channelName } from './channels.js';
 import { bindDelegationResults } from './delegations.js';
 import { bindPlugins } from './plugins.js';
-import { bindGatewaySetup, bindGatewaySettings, bindGatewaySearch, bindBrowserSearch, bindWebLookupAudit, confirmGatewayApply } from './gateway-setup.js';
-import { classificationControl, confirmExternalTurn, externalModelBlock, gatewayModelOption, groupModelOptions, loadExternalSettings, modelChoice,
+import { bindGatewaySetup, bindGatewaySettings, bindGatewaySearch, bindBrowserSearch, bindWebLookupAudit, confirmGatewayApply,
+  searchIssueText } from './gateway-setup.js';
+import { bindExternalSettings, classificationControl, confirmExternalTurn, externalModelBlock, gatewayModelOption, groupModelOptions, modelChoice,
   openExternalLogin } from './external-helpers.js';
 import { pastedLocalPaths } from './local-paths.js';
 import { bindReaderLinks, htmlFile, renderHTML, standaloneHTML } from './document-preview.js';
@@ -24,7 +26,6 @@ initializeLocale();
 const find = (id) => document.getElementById(id);
 const model = find('model');
 const sessions = find('sessions');
-const agent = find('agent');
 let projects = [];
 let project = 'default';
 let projectBusy = false;
@@ -44,7 +45,6 @@ const chatView = find('chat-view');
 const prompt = find('prompt');
 const send = find('send');
 const cancelTurn = find('cancel-turn');
-const workbook = find('workbook');
 const stop = find('stop');
 const messages = find('messages');
 const progress = find('progress');
@@ -57,7 +57,6 @@ const referencePicker = find('reference-picker');
 const attachPastedPaths = find('attach-pasted-paths');
 const connection = find('connection');
 const notice = find('error');
-const labels = { inspector: message('ui.data-analysis'), workbook: message('ui.excel-worksheets') };
 const statuses = {
   accepted: message('chat.accepted-and-queued'), running: message('chat.assistant-is-working'), awaiting_permission: message('chat.checking-tool-permissions'),
   background: message('chat.creating-and-verifying-the-workbook'), indeterminate: message('chat.checking-the-outcome'), failed: message('chat.this-turn-could-not-finish'), verified: message('chat.completed'), cancelled: message('chat.this-turn-was-stopped'),
@@ -95,10 +94,14 @@ const renderNotes = bindNotes(find('notes-filter'), find('session-notes'), find(
   message.scrollIntoView({ block: 'center' });
 }, async (context, id) => {
   await saveAnnotation(context, id, 'note', null);
-  if (current === context) updateNotes(context);
+  if (current === context) updateNotes(context, id);
 }, find('notes-status'));
 
-function updateNotes(context) {
+function updateNotes(context, messageID) {
+  if (messageID) {
+    const actions = messages.querySelector(`[data-id="${CSS.escape(messageID)}"] .message-actions`);
+    if (actions) syncMessageActions(actions, context.state.annotations.find((entry) => entry.messageID === messageID));
+  }
   renderNotes(context, sessionAgent(context.id)?.state === 'archived');
 }
 let current;
@@ -220,9 +223,7 @@ function bindRowMenu(menu, trigger, actions) {
 }
 
 const jump = find('jump-latest');
-const atBottom = () => messages.scrollHeight - messages.clientHeight - messages.scrollTop <= 24;
-messages.addEventListener('scroll', () => { jump.hidden = atBottom(); });
-jump.addEventListener('click', () => { messages.scrollTop = messages.scrollHeight; jump.hidden = true; });
+const transcriptNavigation = bindTranscriptNavigation(messages, find('transcript-navigation'), find('transcript-preview'), jump);
 
 function toolCard(tool, previous) {
   const card = previous ?? node('details', '', 'tool-card');
@@ -279,7 +280,8 @@ function render(context) {
     updateSessionAlias();
   }
   if (state.messages) {
-    const follow = !context.renderedMessages || atBottom();
+    const follow = !context.renderedMessages || (!transcriptNavigation.isJumping() && atTranscriptEnd(messages));
+    const readOnly = sessionAgent(id)?.state === 'archived';
     const offset = messages.scrollTop;
     const previous = new Map([...messages.querySelectorAll('.tool-card')].map((card) => [card.dataset.tool, card]));
     const eventCards = new Map([...messages.querySelectorAll('.event-card')].map((card) => [card.dataset.event, card]));
@@ -299,13 +301,17 @@ function render(context) {
     const focused = messages.contains(document.activeElement) ? document.activeElement : undefined;
     const fragment = document.createDocumentFragment();
     const anchors = new Map();
+    const entries = new Map();
+    const assistant = sessionAgent(id);
     for (const item of state.messages) {
       appendEvents(item.createdAt ?? 0);
       const entry = node('article', '', `message ${item.role}`);
       entry.dataset.id = item.id;
+      entries.set(item.id, entry);
       entry.tabIndex = -1;
-      if (item.role === 'assistant') entry.append(avatar(sessionAgent(id)));
-      const role = node('strong', item.role === 'user' ? message('chat.you') : labels[state.session.agent]);
+      if (item.role === 'assistant') entry.append(avatar(assistant));
+      const role = node('strong', item.role === 'user' ? message('chat.you') : agentName(assistant));
+      role.toggleAttribute('data-ui-content', item.role === 'assistant' && typeof agentName(assistant) === 'string');
       if (item.createdAt) setAttribute(role, 'title', formatDate(item.createdAt));
       entry.append(role);
       if (item.reply) entry.append(node('blockquote', item.reply.text, 'message-quote'));
@@ -316,14 +322,23 @@ function render(context) {
       }
       else content.append(node('p', item.text));
       entry.append(content);
-      for (const tool of item.tools ?? []) entry.append(toolCard(tool, previous.get(tool.id)));
-      entry.append(messageActions(context, item, content, (reference) => {
-        replies.set(id, reference);
-        renderReply();
-        prompt.focus();
-      }, showError, (text) => { if (current === context) setText(find('command-toast'), text); },
-      () => { if (current === context) updateNotes(context); },
-      (trigger) => openSection('notes', trigger), sessionAgent(id)?.state === 'archived'));
+      for (const tool of item.tools ?? []) {
+        if (tool.searchIssue) {
+          const notice = node('p', searchIssueText(tool.searchIssue), 'web-search-notice');
+          notice.setAttribute('role', 'status');
+          entry.append(notice);
+        }
+        entry.append(toolCard(tool, previous.get(tool.id)));
+      }
+      if (!readOnly) {
+        entry.append(messageActions(context, item, (reference) => {
+          replies.set(id, reference);
+          renderReply();
+          prompt.focus();
+        }, (error) => { if (current === context) showError(error); },
+        (text) => { if (current === context) setText(find('command-toast'), text); },
+        (messageID) => { if (current === context) updateNotes(context, messageID); }));
+      }
       fragment.append(entry);
       if (item.runId) anchors.set(item.runId, entry);
     }
@@ -333,11 +348,18 @@ function render(context) {
     if (focused) {
       const delegation = focused.closest('[data-delegation]')?.dataset.delegation;
       const fallback = delegation && messages.querySelector(`[data-feature-focus="delegation-${CSS.escape(delegation)}-run"]`);
-      (visibleOpener(focused) || fallback)?.focus({ preventScroll: true });
+      const action = focused.dataset.messageAction;
+      const messageID = focused.closest('.message')?.dataset.id;
+      const replacement = action && messageID && messages.querySelector(
+        `[data-id="${CSS.escape(messageID)}"] [data-message-action="${CSS.escape(action)}"]`);
+      const entry = focused.matches('article.message') ? entries.get(focused.dataset.id) : undefined;
+      (visibleOpener(focused) || fallback || replacement || entry)?.focus({ preventScroll: true });
     }
     if (!state.messages.length) messages.append(node('p', message('chat.attach-files-or-enter-a-message-to'), 'empty'));
-    messages.scrollTop = follow ? messages.scrollHeight : offset;
-    jump.hidden = atBottom();
+    if (follow) messages.scrollTop = messages.scrollHeight;
+    else if (messages.scrollTop !== offset) messages.scrollTop = offset;
+    jump.hidden = atTranscriptEnd(messages);
+    transcriptNavigation.setMessages(state.messages, entries);
     context.renderedMessages = true;
   }
   const latest = state.runs.at(-1);
@@ -1124,13 +1146,13 @@ function visibleOpener(opener) {
 }
 
 function closeTab(key) {
-  if (key === agentSettingsTab && !agentEditor.leave()) return;
   const keys = [...panelTabs.keys()];
   const index = keys.indexOf(key);
   if (keys.length === 1) {
     closePanel();
     return;
   }
+  if (key === agentSettingsTab && !agentEditor.leave() || panelTabs.get(key).preview?.canClose?.() === false) return;
   const { opener } = panelTabs.get(key);
   removeTab(key);
   const parent = opener && [...panelTabs].find(([, tab]) => tab.panel.contains(opener));
@@ -1139,7 +1161,8 @@ function closeTab(key) {
 }
 
 function closePanel(restoreFocus = true) {
-  if (restoreFocus && panelTabs.has(agentSettingsTab) && !agentEditor.leave()) return;
+  if (restoreFocus && panelTabs.has(agentSettingsTab) && !agentEditor.leave()) return false;
+  if ([...panelTabs.values()].some(({ preview }) => preview?.canClose?.() === false)) return false;
   const tab = panelTabs.get(activeTab);
   const opener = tab?.preview ? tab.externalOpener ?? panelOpener : panelOpener;
   for (const key of panelTabs.keys()) removeTab(key);
@@ -1147,14 +1170,13 @@ function closePanel(restoreFocus = true) {
   panelToggle.setAttribute('aria-expanded', 'false');
   updatePanelLayout();
   if (restoreFocus) {
-    const messageID = opener?.closest('[data-id]')?.dataset.id;
-    const replacement = messageID && messages.querySelector(`[data-id="${CSS.escape(messageID)}"] .message-actions summary`);
     const page = tab?.preview && find('work-area').querySelector('.knowledge:not([hidden]) h1');
-    const target = visibleOpener(opener) || replacement || page || menuTrigger;
+    const target = visibleOpener(opener) || page || menuTrigger;
     target.focus({ preventScroll: true });
   }
   panelOpener = undefined;
   activeTab = undefined;
+  return true;
 }
 
 for (const [key, id] of [['files', 'toggle-files'], ['work', 'open-work'], ['diff', 'open-diff'], ['notes', 'open-notes']]) {
@@ -1168,7 +1190,9 @@ document.addEventListener('click', (event) => {
   if (!topMenu.contains(event.target)) topMenu.open = false;
 });
 closeFiles.addEventListener('click', () => closePanel());
-find('panel-jobs-link').addEventListener('click', () => closePanel(false), { capture: true });
+find('panel-jobs-link').addEventListener('click', event => {
+  if (!closePanel(false)) event.stopImmediatePropagation();
+}, { capture: true });
 panelNarrow.addEventListener('change', updatePanelLayout);
 rightPanel.addEventListener('keydown', (event) => {
   if (event.key !== 'Tab' || rightPanel.getAttribute('aria-modal') !== 'true') return;
@@ -1196,10 +1220,11 @@ document.addEventListener('keydown', (event) => {
 });
 
 function select(id) {
+  if (!closePanel(false)) return;
   voice.cancel();
   find('project-read').open = false;
   referencePicker.open = false;
-  if (current) drafts.set(current.id, { text: prompt.value, workbook: workbook.checked });
+  if (current) drafts.set(current.id, { text: prompt.value });
   current?.events.close();
   current?.abort.abort();
   const session = knownSessions.get(id);
@@ -1209,14 +1234,13 @@ function select(id) {
   find('file-status').textContent = '';
   renderNotes(null);
   renderReply();
-  setText(find('runtime-agent'), session ? message('chat.session-assistant-assistant', { assistant: labels[session.agent] }) : message('chat.no-session-selected'));
   updateTopAgent(id);
-  closePanel(false);
   find('chat-resources').replaceChildren();
   find('chat-resources').hidden = true;
   find('panel-runs').replaceChildren();
   find('panel-diff').replaceChildren();
   jump.hidden = true;
+  transcriptNavigation.reset();
   if (!session) {
     localStorage.removeItem('oep.activeSession');
     updateSessionAlias();
@@ -1243,8 +1267,6 @@ function select(id) {
   setText(sessionTitle, sessionLabel(session));
   const draft = drafts.get(id);
   prompt.value = draft?.text ?? '';
-  workbook.checked = draft?.workbook ?? false;
-  find('workbook-option').hidden = session.agent !== 'workbook';
   messages.replaceChildren(node('p', message('chat.loading-session'), 'empty'));
   attachmentList.replaceChildren();
   emptyList(artifactList, message('ui.no-downloadable-files-yet'));
@@ -1606,16 +1628,30 @@ function updateAgentBranding() {
   setText(introduction, intro);
   setAttribute(introduction, 'title', intro);
   agentAvatar(document.querySelector('.sidebar-assistant .assistant-avatar'), main);
-  for (const element of messages.querySelectorAll('.assistant-avatar')) agentAvatar(element, sessionAgent(current?.id));
+  const active = sessionAgent(current?.id);
+  for (const element of messages.querySelectorAll('.assistant-avatar')) agentAvatar(element, active);
+  for (const element of messages.querySelectorAll('.message.assistant > strong')) {
+    element.toggleAttribute('data-ui-content', typeof agentName(active) === 'string');
+    setText(element, agentName(active));
+  }
   updateTopAgent(current?.id);
 }
 
 function updateTopAgent(id) {
   const entry = sessionAgent(id);
+  const name = agentName(entry);
   const label = find('top-agent');
-  label.toggleAttribute('data-ui-content', typeof agentName(entry) === 'string');
-  setText(label, id ? agentName(entry) : '');
+  label.toggleAttribute('data-ui-content', typeof name === 'string');
+  setText(label, id ? name : '');
   label.hidden = !id;
+  const runtimeAgent = find('runtime-agent');
+  if (!id) {
+    setText(runtimeAgent, message('chat.no-session-selected'));
+    return;
+  }
+  const runtimeName = node('span', name);
+  runtimeName.toggleAttribute('data-ui-content', typeof name === 'string');
+  runtimeAgent.replaceChildren(textNode(message('chat.session-assistant')), runtimeName);
 }
 
 let agentOpener;
@@ -1776,8 +1812,8 @@ function openAgent(id, copy, opener) {
     return;
   }
   if (!settingsView.hidden && !discardSettings()) return;
+  if (!closePanel(false)) return;
   leaveModelSection();
-  closePanel(false);
   plugins.hide();
   for (const id of ['chat-view', 'jobs-view', 'review-view', 'settings-view']) find(id).hidden = true;
   for (const id of ['open-chat', 'open-jobs', 'open-review', 'open-settings']) find(id).removeAttribute('aria-current');
@@ -1952,6 +1988,8 @@ const sessionAlias = find('session-alias');
 const modelStatus = find('model-settings-status');
 const modelUnsaved = find('model-unsaved');
 const modelList = find('model-health');
+const modelFilter = find('model-filter');
+const disableModels = find('disable-models');
 const modelRestart = find('model-restart');
 const modelApplyCookie = 'oep_model_apply';
 const modelTests = new Map();
@@ -1968,7 +2006,8 @@ function updateSessionAlias() {
   const session = current && knownSessions.get(current.id);
   const source = sessionAgent(current?.id)?.modelSource ?? 'gateway';
   const external = externalModels.find(({ provider }) => provider === source);
-  const aliases = modelSettings?.aliases.map(({ alias }) => alias) ?? [];
+  const available = new Set(modelSettings?.aliases.map(({ alias }) => alias));
+  const aliases = modelSettings ? [...new Set([...modelSettings.selected, ...available])].filter((alias) => available.has(alias)) : [];
   const fallback = !external && session && modelSettings && !aliases.includes(session.alias) ? modelSettings.defaultAlias : undefined;
   groupModelOptions(sessionAlias, aliases.map((alias) => gatewayModelOption(alias, modelSettings.modelNotes,
     alias === modelSettings.defaultAlias ? message('chat.default-in-settings-model', { model: alias }) : alias)), externalModels,
@@ -1991,7 +2030,21 @@ function modelControls() {
   const dirty = Boolean(modelDirty());
   if (dirty !== Boolean(modelUnsaved.textContent)) setText(modelUnsaved, dirty ? message('model.unsaved') : '');
   for (const control of modelList.querySelectorAll('input, button')) control.disabled = disabled;
+  const enabled = [...selectedModels];
+  for (const row of modelList.children) {
+    const index = enabled.indexOf(row.dataset.alias);
+    const favorite = row.querySelector('.model-favorite');
+    const isDefault = row.dataset.alias === defaultAlias.value;
+    favorite.setAttribute('aria-pressed', String(isDefault));
+    favorite.textContent = isDefault ? '★' : '☆';
+    favorite.disabled = disabled || index === -1;
+    row.querySelector('.model-up').disabled = disabled || index < 1;
+    row.querySelector('.model-down').disabled = disabled || index === -1 || index === enabled.length - 1;
+  }
   for (const id of ['default-alias', 'recheck-model', 'refresh-models']) find(id).disabled = disabled;
+  find('recheck-providers').disabled = disabled || checkingProviders;
+  disableModels.disabled = disabled || !selectedModels.size;
+  find('model-minimum').hidden = !modelSettings || Boolean(selectedModels.size);
   find('save-model').disabled = disabled || !dirty || !selectedModels.size || selectedModels.size > modelSettings.maxSelected;
   modelRestart.disabled = disabled || !modelSettings.canRestart || dirty;
   find('gateway-confirm-default').disabled = disabled || dirty;
@@ -2008,29 +2061,46 @@ function applyModel(value, draft) {
   modelNoteEdits = new Map(Object.entries(draft?.notes ?? {}).filter(([id]) => value.choices.includes(id)));
   updateDefaultAliasOptions(draft?.alias ?? value.configuredDefaultAlias);
   setText(find('model-credentials'), value.credentialsConfigured ? message('chat.credentials-configured') : message('chat.credentials-missing'));
+  const configured = value.credentialsConfigured;
+  const available = value.aliases.some(({ healthy }) => healthy);
+  const gatewayStatus = find('provider-gateway-status');
+  setText(gatewayStatus, !configured ? message('chat.credentials-missing') :
+    available ? message('providers.verified') : message('chat.check-failed'));
+  gatewayStatus.className = !configured || !available ? 'provider-warning' : 'provider-ready';
   setText(find('model-discovery'), value.discoveredAt === null ? message('model.built-ins') :
     message('model.last-refresh', { date: formatDate(value.discoveredAt) }));
   setText(find('model-limit'), message('model.selection-limit', { max: value.maxSelected }));
   const health = new Map(value.aliases.map(({ alias, healthy }) => [alias, healthy]));
-  modelList.replaceChildren(...value.choices.map((alias, index) => {
+  const choices = [...new Set([...selectedModels, ...value.choices])];
+  modelList.replaceChildren(...choices.map((alias, index) => {
     const row = node('li');
-    const label = node('label');
+    row.dataset.alias = alias;
+    const savedNote = value.modelNotes?.[alias];
+    const label = node('div');
+    label.className = 'model-identity';
     const choice = node('input');
     choice.type = 'checkbox';
     choice.value = alias;
     choice.checked = selectedModels.has(alias);
-    const name = node('span', alias);
-    name.id = 'model-note-alias-' + index;
-    name.dataset.uiContent = '';
-    label.append(choice, name);
+    choice.className = 'provider-toggle';
+    choice.setAttribute('role', 'switch');
+    setAttribute(choice, 'aria-label', message('providers.enable-model', { model: alias }));
+    if (savedNote?.mappedModel && savedNote.mappedModel !== alias) {
+      const name = node('strong', savedNote.mappedModel);
+      name.dataset.uiContent = '';
+      label.append(name);
+    }
+    const id = node('code', alias);
+    id.id = 'model-note-alias-' + index;
+    id.dataset.uiContent = '';
+    label.append(id);
     const note = node('input');
     note.type = 'text';
     note.className = 'model-note';
     note.maxLength = 160;
-    const savedNote = value.modelNotes?.[alias];
     const prefill = savedNote?.note ?? savedNote?.mappedModel ?? '';
     note.value = modelNoteEdits.get(alias) ?? prefill;
-    note.setAttribute('aria-describedby', name.id);
+    note.setAttribute('aria-describedby', id.id);
     setAttribute(note, 'aria-label', message('model.note-placeholder'));
     setAttribute(note, 'placeholder', message('model.note-placeholder'));
     note.addEventListener('input', () => {
@@ -2042,9 +2112,40 @@ function applyModel(value, draft) {
     const status = node('small');
     const showHealth = (healthy) => setText(status, healthy === undefined ? '' : healthy ? message('chat.available') : message('chat.check-failed'));
     showHealth(modelTests.get(alias) ?? health.get(alias));
+    const actions = node('div');
+    actions.className = 'model-row-actions';
+    const action = (className, icon, label, handler) => {
+      const control = node('button', icon);
+      control.type = 'button';
+      control.className = className;
+      setAttribute(control, 'aria-label', label);
+      setAttribute(control, 'title', label);
+      control.addEventListener('click', handler);
+      return control;
+    };
+    const favorite = action('model-favorite', '☆', message('providers.favorite', { model: alias }), () => {
+      defaultAlias.value = alias;
+      modelDraftChanged();
+    });
+    const move = (offset, event) => {
+      const ordered = [...selectedModels];
+      const index = ordered.indexOf(alias);
+      const adjacent = ordered[index + offset];
+      const peer = [...modelList.children].find((entry) => entry.dataset.alias === adjacent);
+      if (!peer) return;
+      [ordered[index], ordered[index + offset]] = [adjacent, alias];
+      selectedModels = new Set(ordered);
+      if (offset < 0) peer.before(row);
+      else peer.after(row);
+      updateDefaultAliasOptions(defaultAlias.value);
+      modelDraftChanged();
+      (event.currentTarget.disabled ? favorite : event.currentTarget).focus();
+    };
+    actions.append(favorite,
+      action('model-up', '↑', message('providers.move-up', { model: alias }), (event) => move(-1, event)),
+      action('model-down', '↓', message('providers.move-down', { model: alias }), (event) => move(1, event)), choice);
     choice.addEventListener('change', () => {
-      if (choice.checked) selectedModels.add(alias);
-      else selectedModels.delete(alias);
+      selectedModels = new Set([...modelList.querySelectorAll('input[type="checkbox"]:checked')].map((input) => input.value));
       updateDefaultAliasOptions(defaultAlias.value);
       modelDraftChanged();
     });
@@ -2064,9 +2165,13 @@ function applyModel(value, draft) {
       finally { modelBusy = false; modelControls(); }
     });
     status.setAttribute('role', 'status');
-    row.append(label, status, test, note);
+    const diagnostics = node('div');
+    diagnostics.className = 'model-row-diagnostics';
+    diagnostics.append(test, status);
+    row.append(label, actions, diagnostics, note);
     return row;
   }));
+  filterModels();
   find('model-restart-bar').hidden = !value.restartRequired;
   find('gateway-default-review').hidden = !value.gatewayDefaultNeedsReview;
   updateSessionAlias();
@@ -2078,6 +2183,7 @@ async function updateModel(action) {
   const save = action === 'save' || action === 'confirm';
   const applySelection = save && (action === 'confirm' || modelSelectionDirty());
   let applySaved = false;
+  let succeeded = false;
   if (save) {
     if (applySelection) cancelModelRetry();
     settingsSaving = true;
@@ -2094,6 +2200,7 @@ async function updateModel(action) {
     const status = save ? message('chat.saved') : action === 'recheck' ? message('chat.recheck-complete') :
       value.refreshed ? message('model.refreshed') : message('model.refresh-failed');
     setText(modelStatus, status);
+    succeeded = action !== 'refresh' || value.refreshed;
   } catch (error) {
     setText(modelStatus, error.status === 429 ? message('chat.wait-30-seconds-before-checking-again') :
       errorText(error, message('chat.could-not-update-model-settings-try-again')));
@@ -2103,7 +2210,28 @@ async function updateModel(action) {
     modelControls();
   }
   if (applySaved) void restartModels(modelSettings);
+  return succeeded;
 }
+function filterModels() {
+  const query = modelFilter.value.trim().toLowerCase();
+  let count = 0;
+  for (const row of modelList.children) {
+    row.hidden = !row.querySelector('.model-identity').textContent.toLowerCase().includes(query);
+    if (!row.hidden) count++;
+  }
+  setText(find('model-count'), message('providers.model-count', { count, total: modelList.children.length }));
+}
+modelFilter.addEventListener('input', filterModels);
+modelFilter.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') event.preventDefault();
+});
+disableModels.addEventListener('click', () => {
+  for (const choice of modelList.querySelectorAll('input[type="checkbox"]')) choice.checked = false;
+  selectedModels.clear();
+  updateDefaultAliasOptions('');
+  modelDraftChanged();
+  modelFilter.focus();
+});
 find('gateway-confirm-default').addEventListener('click', () => void updateModel('confirm'));
 find('model-settings').addEventListener('submit', (event) => {
   event.preventDefault();
@@ -2115,7 +2243,7 @@ find('refresh-models').addEventListener('click', () => void updateModel('refresh
 defaultAlias.addEventListener('change', modelDraftChanged);
 
 function modelSectionOpen() {
-  return !settingsView.hidden && activeSettingsSection === 'model';
+  return !settingsView.hidden && activeSettingsSection === 'model' && selectedProvider === 'gateway';
 }
 function cancelModelRetry() {
   if (!modelRetry) return;
@@ -2246,10 +2374,12 @@ sessionAlias.addEventListener('change', async () => {
     }
   }
 });
-find('session-external-model-settings').addEventListener('click', () => openAgentSettings('external-helpers'));
+find('session-external-model-settings').addEventListener('click', () => {
+  if (openAgentSettings('model')) selectProvider(sessionAgent(current?.id)?.modelSource ?? 'gateway');
+});
 function modelSelectionDirty() {
   return modelSettings && (defaultAlias.value !== modelSettings.configuredDefaultAlias ||
-    selectedModels.size !== modelSettings.selected.length || modelSettings.selected.some((id) => !selectedModels.has(id)));
+    selectedModels.size !== modelSettings.selected.length || [...selectedModels].some((id, index) => id !== modelSettings.selected[index]));
 }
 function modelDirty() {
   return modelSelectionDirty() || modelNoteEdits.size > 0;
@@ -2372,7 +2502,8 @@ const settingsSections = [...find('settings-nav').querySelectorAll('button')];
 const settingsSectionPicker = find('settings-section');
 const settingsSectionKey = 'oep.settings.section';
 const savedSection = localStorage.getItem(settingsSectionKey);
-let activeSettingsSection = settingsSections.some((entry) => entry.dataset.section === savedSection) ? savedSection : 'assistant';
+let activeSettingsSection = savedSection === 'external-helpers' ? 'model' :
+  settingsSections.some((entry) => entry.dataset.section === savedSection) ? savedSection : 'assistant';
 settingsSectionPicker.replaceChildren(...settingsSections.map((entry) => optionText(message(entry.dataset.i18n), entry.dataset.section)));
 
 function renderSettingsSection() {
@@ -2407,20 +2538,78 @@ async function loadMcpSettings() {
   } catch { setText(status, message('chat.could-not-check-the-connection-refresh-the')); }
 }
 
-const loadGatewaySearch = bindGatewaySearch();
 const loadBrowserSearch = bindBrowserSearch();
+const loadGatewaySearch = bindGatewaySearch(loadBrowserSearch);
 bindWebLookupAudit();
+
+const providerList = find('provider-list');
+const providerCheck = find('recheck-providers');
+const providersChecked = find('providers-checked');
+const helperPane = find('external-helper-pane');
+const helperStatus = find('external-helper-settings-status');
+let showExternalProviders = false;
+let selectedProvider = 'gateway';
+let checkingProviders = false;
+const externalSettings = bindExternalSettings({
+  list: providerList, root: find('external-helper-settings'), policyRoot: find('external-helper-policy'),
+  status: helperStatus, onRender: renderProviders, onChange: () => void refreshAgents().catch(() => {}),
+});
+
+function renderProviders() {
+  for (const row of providerList.querySelectorAll('[data-helper-row]')) row.hidden = !showExternalProviders;
+  const entries = [...providerList.querySelectorAll('button[data-provider]')];
+  const active = entries.find((entry) => entry.dataset.provider === selectedProvider && !entry.parentElement.hidden) ?? entries[0];
+  for (const entry of entries) {
+    const selected = entry === active;
+    if (selected) entry.setAttribute('aria-current', 'page');
+    else entry.removeAttribute('aria-current');
+    find(entry.getAttribute('aria-controls')).hidden = !selected;
+  }
+  helperPane.hidden = active.dataset.provider === 'gateway';
+  modelControls();
+}
+
+function selectProvider(provider) {
+  if (!showExternalProviders) provider = 'gateway';
+  if (provider === selectedProvider) return;
+  if (selectedProvider === 'gateway') leaveModelSection();
+  selectedProvider = provider;
+  setText(helperStatus, '');
+  renderProviders();
+}
+
+providerList.addEventListener('click', (event) => {
+  const entry = event.target.closest('[data-provider]');
+  if (entry) selectProvider(entry.dataset.provider);
+});
+providerCheck.addEventListener('click', async () => {
+  if (checkingProviders || providerCheck.disabled) return;
+  const providers = showExternalProviders ? [...providerList.querySelectorAll('[data-helper-row] [data-provider]')]
+    .map((entry) => entry.dataset.provider) : [];
+  checkingProviders = true;
+  modelControls();
+  setText(providersChecked, message('chat.checking'));
+  setText(helperStatus, '');
+  try {
+    const results = await Promise.allSettled([updateModel('recheck'), providers.length ? externalSettings.recheck(providers) : true]);
+    const complete = results.every((result) => result.status === 'fulfilled' && result.value);
+    setText(providersChecked, complete ? message('providers.just-checked') : message('providers.check-incomplete'));
+    setAttribute(providersChecked, 'title', formatDate(Date.now()));
+  } finally {
+    checkingProviders = false;
+    modelControls();
+  }
+});
 
 function loadActiveSettingsSection() {
   if (activeSettingsSection === 'model') {
     loadGatewaySearch();
     loadBrowserSearch();
+    if (showExternalProviders) void externalSettings.load();
   }
   if (activeSettingsSection === 'channels') void channelSettings.load();
   if (activeSettingsSection === 'mcp') void loadMcpSettings();
   if (activeSettingsSection === 'integrations') void loadTelegramStatus();
-  if (activeSettingsSection === 'external-helpers') void loadExternalSettings(find('external-helper-settings'), find('external-helper-settings-status'),
-    () => void refreshAgents().catch(() => {}));
 }
 
 function switchSettingsSection(section) {
@@ -2438,12 +2627,10 @@ function switchSettingsSection(section) {
 const previewForm = find('preview-features');
 function applyPreviews(enabled) {
   for (const input of previewForm.querySelectorAll('input')) input.checked = enabled.includes(input.value);
-  const external = enabled.includes('externalAgents');
-  settingsSections.find((entry) => entry.dataset.section === 'external-helpers').hidden = !external;
-  const externalOption = [...settingsSectionPicker.options].find((entry) => entry.value === 'external-helpers');
-  externalOption.hidden = externalOption.disabled = !external;
-  document.documentElement.classList.toggle('external-agents-hidden', !external);
-  if (!external && activeSettingsSection === 'external-helpers') switchSettingsSection('about');
+  showExternalProviders = enabled.includes('externalAgents');
+  document.documentElement.classList.toggle('external-agents-hidden', !showExternalProviders);
+  if (!showExternalProviders) selectedProvider = 'gateway';
+  renderProviders();
   plugins.showPreviews(enabled);
   for (const section of document.querySelectorAll('[data-workflow-review]')) section.hidden = !enabled.includes('workflows');
   find('preview-self-growth').hidden = !enabled.includes('selfGrowth');
@@ -2468,8 +2655,7 @@ find('mcp-open-knowledge-settings').addEventListener('click', () => {
 });
 
 function showSettings() {
-  if (!agentEditor.leave()) return;
-  closePanel(false);
+  if (!agentEditor.leave() || !closePanel(false)) return;
   plugins.hide();
   for (const id of ['chat-view', 'jobs-view', 'review-view']) find(id).hidden = true;
   for (const id of ['open-chat', 'open-jobs', 'open-review']) find(id).removeAttribute('aria-current');
@@ -2484,7 +2670,10 @@ function showSettings() {
 settingsEntry.addEventListener('click', showSettings);
 find('choose-more-models').addEventListener('click', (event) => {
   event.preventDefault();
-  if (switchSettingsSection('model')) showSettings();
+  if (switchSettingsSection('model')) {
+    selectProvider('gateway');
+    showSettings();
+  }
 });
 find('close-settings').addEventListener('click', () => {
   find('open-chat').click();
@@ -2492,7 +2681,7 @@ find('close-settings').addEventListener('click', () => {
 });
 for (const id of ['open-chat', 'open-jobs', 'open-review']) {
   find(id).addEventListener('click', (event) => {
-    if (!agentEditor.leave()) {
+    if (!agentEditor.leave() || [...panelTabs.values()].some(({ preview }) => preview?.canClose) && !closePanel(false)) {
       event.stopImmediatePropagation();
       return;
     }
@@ -2558,9 +2747,8 @@ function syncNavigation() {
   }
 }
 const plugins = bindPlugins((view, title, entry) => {
-  if (stopped || !settingsView.hidden && !discardSettings() || !agentEditor.leave()) return false;
+  if (stopped || !settingsView.hidden && !discardSettings() || !agentEditor.leave() || !closePanel(false)) return false;
   leaveModelSection();
-  closePanel(false);
   plugins.hide();
   for (const id of ['chat-view', 'jobs-view', 'review-view', 'settings-view']) find(id).hidden = true;
   agentView.hidden = true;
@@ -2652,7 +2840,7 @@ async function createAgentSession(agentId) {
   projectBusy = true;
   showError();
   try {
-    const session = await request(sessionsPath(agentId, workspaceId), { data: agentId === 'main' ? { agent: agent.value } : {} });
+    const session = await request(sessionsPath(agentId, workspaceId), { data: {} });
     addSession(session, agentId, workspaceId);
     find('session-search').value = '';
     select(session.id);
@@ -2825,7 +3013,7 @@ find('composer').addEventListener('submit', async (event) => {
   const reference = replies.get(context.id);
   const projectInput = find('composer-project-files');
   const projectFiles = !projectInput.closest('[hidden]') ? projectInput.value.split(/\r?\n/).map((path) => path.trim()).filter(Boolean) : [];
-  const data = { text: prompt.value, attachments: [...context.selected], workbook: workbook.checked, replyTo: reference?.id,
+  const data = { text: prompt.value, attachments: [...context.selected], replyTo: reference?.id,
     ...(projectFiles.length && { projectFiles }) };
   const previous = submitted.get(context.id);
   const signature = JSON.stringify(data);
@@ -2917,7 +3105,6 @@ stop.addEventListener('click', async () => {
     current?.abort.abort();
     setText(connection, message('chat.service-stopped'));
     knowledge?.disable();
-    agent.disabled = true;
     renderSessions();
     setControls();
   } catch (error) {
@@ -3023,7 +3210,7 @@ try {
   }
   if (pairedLaunch) void modelBootstrap.then((value) => value && confirmModelApply(value))
     .catch(() => { setText(modelStatus, message('chat.could-not-load-model-settings-refresh-the')); });
-  agent.disabled = stop.disabled = find('new-agent').disabled = false;
+  stop.disabled = find('new-agent').disabled = false;
   bindJobs(openFeaturePreview);
   if (bootstrap.knowledge) {
     knowledge = bindKnowledge(openFeaturePreview, () => closePanel(false), () => current?.path,

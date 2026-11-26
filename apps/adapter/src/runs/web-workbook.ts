@@ -8,6 +8,7 @@ import { workbook } from './workbook.ts';
 import { createWorkspaceOutput, writeWorkspaceFile } from './workspace-write.ts';
 
 export const workbookName = 'output.xlsx';
+export const workbookMime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 export const workbookLimit = 256 * 1024;
 
 export async function publishWorkbook(root: string, files: ControlledFiles, run: RunRecord, signal?: AbortSignal) {

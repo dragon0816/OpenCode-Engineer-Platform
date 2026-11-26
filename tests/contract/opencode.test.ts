@@ -4,6 +4,8 @@ import type { OpenCodeClient } from '@opencode/client';
 import { brokerMcpName } from '../../apps/adapter/src/opencode/permissions.ts';
 import { awaitBrokerReady, submitOnce } from '../../apps/adapter/src/opencode/sessions.ts';
 import { waitForOutcome } from '../../apps/adapter/src/opencode/reconcile.ts';
+import { PeerOwnershipTimeout } from '../../scripts/phase0/probe-listeners.ts';
+import { ProbeTransportError } from '../../scripts/phase0/probe-http.ts';
 
 test('broker readiness waits for the built-in broker at the turn location', async () => {
   const directory = process.cwd();
@@ -75,4 +77,24 @@ test('turn cancellation aborts both in-flight submission checks', async (t) => {
   stop.abort(reason);
   await rejected;
   assert.deepEqual(interrupted.sort(), ['inbox', 'messages']);
+});
+
+test('a missed peer ownership observation leaves the admitted turn running', async () => {
+  let observed = 0;
+  const client = {
+    session: { get: async () => ({ outcome: 'succeeded' }), active: async () => ({}) },
+    permission: { list: async () => {
+      if (++observed === 1) {
+        throw Object.assign(new Error('Transport', { cause: new PeerOwnershipTimeout() }), {
+          name: 'ClientError', reason: 'Transport',
+        });
+      }
+      return [];
+    } },
+  } as unknown as OpenCodeClient;
+  assert.equal(await waitForOutcome(client, 'ses_test'), 'succeeded');
+  assert.equal(observed, 2);
+  const unrelated = new ProbeTransportError('OpenCode listener ownership not verified');
+  client.permission.list = async () => { throw unrelated; };
+  await assert.rejects(waitForOutcome(client, 'ses_test'), error => error === unrelated);
 });

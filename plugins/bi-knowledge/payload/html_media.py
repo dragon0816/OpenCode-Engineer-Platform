@@ -11,7 +11,7 @@ MAX_ROWS = 200
 MAX_COLUMNS = 40
 MAX_INLINE_BYTES = 1024 * 1024
 _INLINE_IMAGE = re.compile(r"data:(image/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/=\s]+)", re.I)
-_ASSET_MARKER = re.compile(r"(!\[(?:\\.|[^\\\]])*\]\(bi-asset:image:\d{1,3}\))")
+_ASSET_MARKER = re.compile(r"(!\[(?:\\.|[^\\\]])*\]\(bi-asset:image:\d+\))")
 
 
 def inline_image(source):

@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { AttachmentService } from '../../apps/adapter/src/runs/attachments.ts';
+import { HttpError } from '../../apps/adapter/src/http/errors.ts';
+import { helperSettings } from '../../apps/adapter/src/http/external-helpers.ts';
 import { Dispatcher } from '../../apps/adapter/src/runs/dispatcher.ts';
 import { ExternalDelegations } from '../../apps/adapter/src/runs/external-delegations.ts';
 import { helpers, type Snapshot } from '../../apps/adapter/src/runs/external-ledger.ts';
@@ -30,11 +32,15 @@ test('external helpers default off and Claude requires persisted owner terms con
     assert.equal(claude.enabled, false);
     assert.equal(codex.confirmEachRun, false);
     assert.equal(claude.confirmEachRun, false);
+    assert.equal(codex.timeoutSeconds, 900);
+    assert.equal(claude.timeoutSeconds, 900);
+    assert.equal(claude.maxTurns, 40);
+    assert.equal(codex.maxTurns, undefined);
     assert.deepEqual(store.external.policy(), { strictMode: false, revision: 0 });
     assert.throws(() => store.external.saveSettings({ ...claude, enabled: true }), code('terms-required'));
-    const saved = store.external.saveSettings({ ...codex, enabled: true, confirmEachRun: true });
+    const saved = store.external.saveSettings({ ...codex, enabled: true, confirmEachRun: true, timeoutSeconds: 1800 });
     const strict = store.external.savePolicy(true, 0);
-    store.external.saveSettings({ ...claude, enabled: true, termsConfirmed: true });
+    store.external.saveSettings({ ...claude, enabled: true, termsConfirmed: true, timeoutSeconds: 15, maxTurns: 100 });
     assert.throws(() => store.external.saveSettings({ ...codex, enabled: false }), code('settings-changed'));
     store.close();
     store = new WebStore(path);
@@ -42,9 +48,29 @@ test('external helpers default off and Claude requires persisted owner terms con
     assert.deepEqual(store.external.policy(), strict);
     assert.equal(store.external.settings('claude_code').termsConfirmed, true);
     assert.equal(store.external.settings('claude_code').enabled, true);
+    assert.equal(store.external.settings('claude_code').timeoutSeconds, 15);
+    assert.equal(store.external.settings('claude_code').maxTurns, 100);
+    assert.equal(store.external.settings('cursor_agent').timeoutSeconds, 900);
+    const { timeoutSeconds, maxTurns, ...legacy } = store.external.settings('claude_code');
+    const updated = store.external.saveSettings(helperSettings({ ...legacy, confirmEachRun: true }).settings);
+    assert.equal(updated.timeoutSeconds, timeoutSeconds);
+    assert.equal(updated.maxTurns, maxTurns);
+    assert.throws(() => store.external.saveSettings(legacy), code('settings-changed'));
   } finally {
     store.close();
     rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test('helper settings accept bounded integer limits and reject an unsupported turn limit', () => {
+  const input = { provider: 'claude_code', enabled: false, confirmEachRun: false, termsConfirmed: false, revision: 1 };
+  assert.equal(helperSettings({ ...input, timeoutSeconds: 15, maxTurns: 1 }).settings.maxTurns, 1);
+  assert.equal(helperSettings({ ...input, timeoutSeconds: 1800, maxTurns: 100 }).settings.timeoutSeconds, 1800);
+  for (const values of [{ timeoutSeconds: 14 }, { timeoutSeconds: 1801 }, { timeoutSeconds: 20.5 },
+    { maxTurns: 0 }, { maxTurns: 101 }, { maxTurns: '40' }, { provider: 'codex_cli', maxTurns: 40 },
+    { provider: 'cursor_agent', maxTurns: 40 }]) {
+    assert.throws(() => helperSettings({ ...input, ...values }),
+      (error) => error instanceof HttpError && error.status === 400 && error.detail.code === 'external-invalid-input');
   }
 });
 

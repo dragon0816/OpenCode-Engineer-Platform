@@ -340,10 +340,53 @@ export async function verifyCapabilityWorkbench(page: Awaited<ReturnType<typeof 
 
   await page.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
   await page.ready('innerWidth === 390 && document.querySelector("#session-sidebar").hidden');
+  const tabKey = async (key: string, windowsVirtualKeyCode: number) => {
+    for (const type of ['keyDown', 'keyUp']) await page.command('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode });
+  };
+  const sharePaneReady = (pane: string) => page.ready(`
+    document.querySelector('#share-open-${pane}').getAttribute('aria-selected') === 'true' &&
+    !document.querySelector('#share-${pane}-pane').hidden &&
+    !document.querySelector('#share-workspace').hasAttribute('aria-busy')
+  `);
   await page.evaluate("document.querySelector('#capability-workflows').focus()");
-  await page.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39 });
-  await page.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39 });
+  await tabKey('ArrowRight', 39);
   await page.ready("document.activeElement.id === 'capability-knowledge' && !document.querySelector('#capability-knowledge-panel').hidden");
+  await tabKey('End', 35);
+  assert.deepEqual(await page.evaluate(`(() => {
+    const strip = document.querySelector('#capability-tabs[role=tablist]');
+    const active = strip.querySelector('[role=tab][aria-selected=true]');
+    const first = strip.querySelector('[role=tab]');
+    const style = getComputedStyle(active);
+    return {
+      active: active.id,
+      focused: active === document.activeElement,
+      selectedPanel: !document.getElementById(active.getAttribute('aria-controls')).hidden,
+      tabStops: [...strip.querySelectorAll('[role=tab]')].filter(tab => tab.tabIndex === 0).length,
+      scrolls: strip.scrollWidth > strip.clientWidth && strip.scrollLeft > 0,
+      singleRow: active.offsetTop === first.offsetTop,
+      underline: style.borderBottomColor !== getComputedStyle(first).borderBottomColor,
+      focusRing: style.outlineStyle === 'solid',
+    };
+  })()`), { active: 'capability-share', focused: true, selectedPanel: true, tabStops: 1, scrolls: true,
+    singleRow: true, underline: true, focusRing: true });
+  await sharePaneReady('connection');
+  await page.ready("document.querySelector('#share-navigation').getAttribute('aria-orientation') === 'horizontal'");
+  await page.evaluate("document.querySelector('#share-open-connection').focus()");
+  await tabKey('ArrowRight', 39);
+  await sharePaneReady('catalog');
+  await tabKey('ArrowRight', 39);
+  await sharePaneReady('publish');
+  assert.equal(await page.evaluate("document.activeElement.id"), 'share-open-publish');
+  await tabKey('ArrowLeft', 37);
+  await sharePaneReady('catalog');
+  await page.evaluate("document.querySelector('#capability-share').focus()");
+  await tabKey('Home', 36);
+  assert.equal(await page.evaluate("document.activeElement.matches('#capability-plugins[aria-selected=true]')"), true);
+  await tabKey('ArrowLeft', 37);
+  assert.equal(await page.evaluate("document.activeElement.matches('#capability-share[aria-selected=true]')"), true);
+  await tabKey('ArrowLeft', 37);
+  await tabKey('ArrowLeft', 37);
+  await page.ready("document.activeElement.matches('#capability-knowledge[aria-selected=true]') && !document.querySelector('#capability-knowledge-panel').hidden");
   await inLocales(page, async (locale) => {
     assert.equal(await page.evaluate("document.querySelector('#capabilities-title').textContent"), locale === 'en' ? 'Capabilities' : '能力');
     assert.equal(await page.evaluate("document.querySelector('#published-knowledge-import-title').textContent"),
@@ -352,6 +395,16 @@ export async function verifyCapabilityWorkbench(page: Awaited<ReturnType<typeof 
   await assertWorkbenchFits(page, 'Capabilities narrow');
   await page.command('Emulation.clearDeviceMetricsOverride');
   await page.ready('!document.querySelector("#session-sidebar").hidden');
+  await click('#capability-share');
+  await sharePaneReady('catalog');
+  await page.ready("document.querySelector('#share-navigation').getAttribute('aria-orientation') === 'vertical'");
+  await page.evaluate("document.querySelector('#share-open-catalog').focus()");
+  await tabKey('ArrowUp', 38);
+  await sharePaneReady('connection');
+  await tabKey('ArrowDown', 40);
+  await sharePaneReady('catalog');
+  assert.equal(await page.evaluate("document.activeElement.id"), 'share-open-catalog');
+  await click('#capability-knowledge');
   if (useSkill) {
     const { snapshot } = goldFixture();
     const publication = join(root, 'inspection-knowledge.json');

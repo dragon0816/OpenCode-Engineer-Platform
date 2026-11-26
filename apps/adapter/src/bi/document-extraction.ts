@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { compare, valid } from 'semver';
 import { verifyKnowledgePath } from '../../../launcher/src/knowledge.ts';
 import type { Runtime } from '../../../launcher/src/runtime.ts';
-import { approvedLink, readApprovedPage } from '../../../../packages/knowledge/src/bi/link-intake.ts';
+import { ApprovedLinkError, approvedLink, htmlPageLimit, readApprovedPage, type ApprovedLinkIssue } from '../../../../packages/knowledge/src/bi/link-intake.ts';
 import type { BiProvenance } from '../../../../packages/knowledge/src/bi/ownership.ts';
 import { assignDomain, cardDomains, defaultDomains, domainList, normalizeDomain, unclassified, validDomainLabel,
   type Domain, type DomainAssignment } from '../../../../packages/knowledge/src/bi/domains.ts';
@@ -22,7 +22,7 @@ import { checkProposal, consolidate, modelCandidates, readingField, verifyCandid
 import type { CandidateDecision, DocumentCandidate } from './document-validation.ts';
 import { documentWorker, DocumentWorkerError } from './document-worker.ts';
 import type { Chunk, PageStatus, Plan, Projection, SchemaStructure, WorkerIssue } from './document-worker.ts';
-import { defaults, stageSettings, type PipelineMode, type PipelineSettings } from './pipeline-settings.ts';
+import { defaults, ingestSkillSettings, stageSettings, type PipelineMode, type PipelineSettings } from './pipeline-settings.ts';
 import { runBenchmark, type BenchmarkRating, type BenchmarkRatings, type BenchmarkReport } from './pipeline-benchmark.ts';
 import { BiWorkspaces, type Workspace } from './workspaces.ts';
 import { availableSkills, domainPanels, domainQuestions } from './domain-packs.ts';
@@ -38,6 +38,10 @@ import { editReviewCard, reviewCardDocument } from './review-card-markdown.ts';
 type Knowledge = NonNullable<Runtime['knowledge']>;
 type FileKind = 'pdf' | 'html' | 'text' | 'image';
 export type DocumentInput = { ref: string; bytes: Buffer } | { url: string };
+export type BiStep = 'receive' | 'read' | 'convert' | 'extract' | 'review';
+export type BiProgress = (step: BiStep) => void;
+export type InboxBuild = { ownerSelected?: boolean; untargeted?: boolean; progress?: BiProgress;
+  model?: string; beforeRequest?: () => void };
 type Source = { ref: string; title?: string; url?: string; requestedUrl?: string; fetchedAt?: string; sha256?: string;
   documentId?: string; domainHint?: Domain; originalPDF?: boolean; originalHTML?: boolean };
 type SchemaTarget = { vault: string; title: string; schema: Snapshot['schema']; install: boolean };
@@ -56,8 +60,11 @@ export type ExtractionStatus = { id: string; source: Source; schema: string; sta
   sourceCardDomains?: string[];
   sourceFields?: { fields: string[]; required: string[]; type: string; metadata?: string[] };
   scheduled?: boolean;
+  linkIssue?: ApprovedLinkIssue;
+  linkTimedOut?: boolean;
   events?: { state: State; at: string }[];
   conversion?: { segments: number; preview: (Projection['segments'][number] & { segment?: number })[]; extractor?: string; legacy?: boolean;
+    removedBlocks?: number;
     revision?: number; edited?: boolean; stale?: boolean };
   repository?: Counts & { tag: string; withoutEvidence: number; digestVerified: boolean; sizeVerified: boolean } };
 type Counts = { cards: number; sources: number; passages: number; relationships: number };
@@ -70,7 +77,7 @@ type StoredStatus = ExtractionStatus & { pending?: Pending; checkpoint?: Checkpo
   conversionVersion?: number; reingesting?: string[]; reviewTesting?: PipelineSettings['testing']; selectedCandidates?: string[];
   htmlCharset?: string };
 type BuildOptions = { worker: typeof documentWorker; signal: AbortSignal; title?: string; mode?: PipelineMode;
-  scheduled?: ScheduledReview; ocr?: OcrOptions; domain?: unknown; packDomain?: unknown; reconvert?: boolean };
+  scheduled?: ScheduledReview; ocr?: OcrOptions; domain?: unknown; packDomain?: unknown; reconvert?: boolean; inbox?: InboxBuild };
 
 export { documentFileLimit };
 const typeForExtension = new Map<string, FileKind>([
@@ -79,9 +86,8 @@ const typeForExtension = new Map<string, FileKind>([
 ]);
 export const biDocumentFile = (name: string) => typeForExtension.get(extname(name).toLowerCase());
 const fallback = reviewSchema('document-note', '1', ['content']);
-const htmlExtractorVersion = 'v5';
+const htmlExtractorVersion = 'v6';
 const htmlExtractor = 'html-' + htmlExtractorVersion;
-const htmlPreviewLimit = 2 * 1024 * 1024;
 const choiceId = ({ vault, schema }: SchemaTarget) => sha256(canonical([vault, schema.sha256]));
 const json = (value: unknown) => Buffer.from(JSON.stringify(value));
 function discardDecision(reason: unknown, input: unknown): CandidateDecision {
@@ -182,15 +188,19 @@ export class DocumentExtraction {
   }
 
   async runScheduled(input: DocumentInput, vault: string, review: ScheduledReview, options: BuildOptions, authorized: () => void) {
-    const target = this.scheduleTarget(vault);
+    const target = options.inbox?.untargeted ? this.choices().find(choice => choice.builtin) : this.scheduleTarget(vault);
     if (!target) throw new Error('BI schedule target is unavailable');
-    const status = this.start(input, target.id, false, { ...options, scheduled: review });
+    const status = this.start(input, target.id, false, { ...options, scheduled: review }, options.inbox?.untargeted ? vault : undefined);
     await this.running;
     options.signal.throwIfAborted();
     this.stop.signal.throwIfAborted();
     authorized();
     const outcome = this.status(status.id);
-    if (outcome?.state === 'validated') return this.submit(status.id, review, review.pluginVersion).reviewId;
+    if (outcome?.linkIssue) throw new ApprovedLinkError(outcome.linkIssue, 'BI link read failed', outcome.linkTimedOut);
+    if (outcome?.state === 'validated') {
+      options.inbox?.progress?.('review');
+      return this.submit(status.id, review, review.pluginVersion).reviewId;
+    }
     return outcome?.reviewId;
   }
 
@@ -312,8 +322,15 @@ export class DocumentExtraction {
 
   configure(target: unknown, stage: unknown, value: unknown, aliases: readonly string[], domain?: unknown) {
     const { settings, schema, key, rulesKey, skills, panels } = this.packSettings(target, domain);
+    const skillIds = skills.map(({ id }) => id);
+    if (stage === 'ingest-skill') {
+      const { skill: _skill, skillInstructions: _instructions, ...ingest } = settings.ingest;
+      const next = { ...settings, ingest: { ...ingest, ...ingestSkillSettings(value, skillIds) } };
+      this.workspaces.configure(rulesKey, next);
+      return next;
+    }
     const next = { ...settings, ...stageSettings(stage, value, schema.document.fields as string[], aliases,
-      skills.map(({ id }) => id), panels.available.map(({ id }) => id)) };
+      skillIds, panels.available.map(({ id }) => id)) };
     if (stage === 'ingest' && settings.ingest.authoredSkill) next.ingest.authoredSkill = settings.ingest.authoredSkill;
     this.workspaces.configure(stage === 'ingest' ? rulesKey : key, next, stage === 'testing');
     return next;
@@ -815,16 +832,17 @@ export class DocumentExtraction {
   conversionMarkdown(id: string) {
     const status = this.load(id);
     const scope = this.conversionKey(status);
-    if (!scope) throw new Error('Converted source is unavailable');
+    if (!scope && !(status.scheduled && status.conversion)) throw new Error('Converted source is unavailable');
     const original = convertedMarkdown(this.originalSegments(status));
-    const revision = this.knowledge.reviewStore.conversionRevision(scope);
+    const revision = scope ? this.knowledge.reviewStore.conversionRevision(scope) : undefined;
     return { original, markdown: revision?.markdown ?? original, revision: revision?.revision ?? 0,
       edited: revision?.markdown != null, actor: revision?.actor, at: revision?.at };
   }
 
   conversionAsset(id: string, asset: unknown) {
     const status = this.load(id);
-    if (!this.conversionKey(status) || typeof asset !== 'string' || !/^image:\d{1,3}$/.test(asset)) throw new Error('Unknown conversion asset');
+    if ((!this.conversionKey(status) && !(status.scheduled && status.conversion)) ||
+        typeof asset !== 'string' || !/^image:\d{1,3}$/.test(asset)) throw new Error('Unknown conversion asset');
     const digest = this.originalProjection(status).assets?.[asset];
     const row = digest && this.database().prepare('SELECT mime, bytes FROM document_assets WHERE id=?').get(digest);
     if (!row || !(row.bytes instanceof Uint8Array)) throw new Error('Unknown conversion asset');
@@ -834,9 +852,9 @@ export class DocumentExtraction {
   originalHTML(id: string) {
     const status = this.load(id);
     const { sha256: digest, originalHTML } = status.source;
-    if (!this.conversionKey(status) || !originalHTML || !digest) throw new Error('Original HTML is unavailable');
+    if (!status.source.documentId || !originalHTML || !digest) throw new Error('Original HTML is unavailable');
     const { bytes } = this.database().prepare('SELECT bytes FROM html_originals WHERE digest=? AND length(bytes)<=?')
-      .get(digest, htmlPreviewLimit) ?? {};
+      .get(digest, htmlPageLimit) ?? {};
     if (!(bytes instanceof Uint8Array) || sha256(bytes) !== digest) throw new Error('Original HTML is unavailable');
     const { imageSources } = this.originalProjection(status);
     return { base64: Buffer.from(bytes).toString('base64'), charset: status.htmlCharset, images: imageSources ?? [] };
@@ -1106,7 +1124,7 @@ export class DocumentExtraction {
     return this.status(status.id)!;
   }
 
-  start(input: DocumentInput, schema: unknown, consent: boolean, options?: BuildOptions) {
+  start(input: DocumentInput, schema: unknown, consent: boolean, options?: BuildOptions, intakeVault?: string) {
     this.stop.signal.throwIfAborted();
     options?.signal.throwIfAborted();
     if (this.running) throw new Error('Extraction already active');
@@ -1132,6 +1150,7 @@ export class DocumentExtraction {
       if (scoped.sha256 !== target.schema.sha256) target = { ...target, schema: scoped, install: true };
     }
     const saved = options ? this.settings(schema) : defaults;
+    if (intakeVault) target = { ...target, vault: intakeVault, title: 'BI intake' };
     const ocr = options ? options.ocr ?? saved.convert.ocr : { ...defaultOcr, mode: 'local' as const };
     const settings = { ...saved, convert: { ...saved.convert, ocr } };
     const checkpoint: Checkpoint = { target, consent: working?.allowModel ?? consent, settings,
@@ -1148,18 +1167,49 @@ export class DocumentExtraction {
       ...(options?.scheduled && { scheduled: true }) };
     this.save(status);
     this.run(status, options, async (signal, worker) => {
-      const { segments, extractor } = await this.convert(input, status, signal, worker, Boolean(options && !options.scheduled),
-        checkpoint.settings.convert, options?.reconvert, checkpoint.consent);
+      const { segments, extractor, removedBlocks } = await this.convert(input, status, signal, worker,
+        Boolean(options && !options.scheduled || options?.inbox?.ownerSelected),
+        checkpoint.settings.convert, options?.reconvert, checkpoint.consent && !options?.inbox?.beforeRequest, options?.inbox?.progress);
       signal.throwIfAborted();
-      status.conversion = { extractor, ...conversionPreview(segments) };
+      status.conversion = { extractor, removedBlocks, ...conversionPreview(segments) };
       const scope = this.conversionKey(status);
       if (scope) status.conversionVersion = this.knowledge.reviewStore.conversionRevision(scope)?.revision;
-      if (status.mode === 'step') {
+      if (intakeVault) {
+        options?.inbox?.progress?.('extract');
+        this.prepareIntakeNote(status, segments);
+      } else if (status.mode === 'step') {
         status.state = 'converted';
         this.save(status);
-      } else await this.ingest(this.convertedSegments(status), checkpoint, status, signal, worker);
+      } else {
+        options?.inbox?.progress?.('extract');
+        await this.ingest(this.convertedSegments(status), checkpoint, status, signal, worker, options?.inbox);
+      }
     });
     return this.status(status.id)!;
+  }
+
+  private prepareIntakeNote(status: StoredStatus, segments: Projection['segments']) {
+    const { target, scheduled } = status.checkpoint!;
+    const { vault, schema, title } = target;
+    const store = this.knowledge.reviewStore;
+    const first = segments[0];
+    const content = first.text.slice(0, 4000).toWellFormed();
+    const bytes = Buffer.from(first.text);
+    const hash = sha256(bytes);
+    store.installReviewSchema(vault, schema.id, schema.version, schema.document.fields);
+    store.uploadReviewSource(hash, bytes);
+    status.baseRevision = null;
+    status.state = 'validated';
+    const receipt = sha256(canonical([vault, scheduled!.id, status.source.documentId]));
+    status.pending = { id: scheduled!.id, receipt, draft: {
+      vault: { id: vault, kind: 'bi', title }, parent: null, schema: schema.sha256, allowModel: false,
+      addCards: [{ id: 'record', type: 'record', key: 'record', title: (status.source.title || title).slice(0, 100),
+        version: '1', fields: { content } }],
+      updateCards: [], removeCards: [], relationships: [],
+      sources: [{ id: 'source', ref: status.source.ref, sha256: hash, locator: first.locator }],
+      evidence: [{ sourceId: 'source', cardId: 'record', field: 'content', start: 0, end: content.length }],
+    } };
+    this.save(status, receipt);
   }
 
   resume(id: string, options: BuildOptions) {
@@ -1478,8 +1528,12 @@ export class DocumentExtraction {
     this.running = work(signal, options?.worker ?? documentWorker).catch((error: unknown) => {
       status.state = 'failed';
       status.issue = this.stop.signal.aborted || options?.signal.aborted ? 'interrupted' :
-        error instanceof DocumentWorkerError || error instanceof ExtractionError ? error.issue :
+        error instanceof ApprovedLinkError ? 'link' : error instanceof DocumentWorkerError || error instanceof ExtractionError ? error.issue :
           error instanceof Error && error.message === 'isolation-unavailable' ? 'isolation-unavailable' : 'invalid';
+      if (status.issue === 'link' && error instanceof ApprovedLinkError) {
+        status.linkIssue = error.issue;
+        status.linkTimedOut = error.timedOut || undefined;
+      }
       this.save(status);
     }).finally(() => { this.running = undefined; });
   }
@@ -1492,16 +1546,21 @@ export class DocumentExtraction {
   }
 
   private async convert(input: DocumentInput, status: StoredStatus, signal: AbortSignal, worker: typeof documentWorker, ownerSelected: boolean,
-    settings: PipelineSettings['convert'], reconvert = false, allowVision = false) {
+    settings: PipelineSettings['convert'], reconvert = false, allowVision = false, progress?: BiProgress) {
     const { source } = status;
     let bytes: Buffer;
     let kind: FileKind;
     let charset = '';
     if ('url' in input) {
+      progress?.('read');
       const url = this.publicUrl(input.url);
       source.requestedUrl = url;
       const origins = ownerSelected ? new Set([new URL(url).origin]) : this.origins();
-      const fetched = await this.fetchPage(url, origins, signal).catch(() => { throw new ExtractionError('link'); });
+      const fetched = await this.fetchPage(url, origins, signal).catch(error => {
+        signal.throwIfAborted();
+        if (error instanceof ApprovedLinkError) throw error;
+        throw new ExtractionError('link');
+      });
       source.ref = source.url = fetched.url;
       source.fetchedAt = fetched.fetchedAt;
       bytes = fetched.bytes;
@@ -1511,12 +1570,14 @@ export class DocumentExtraction {
       bytes = input.bytes;
       kind = biDocumentFile(input.ref)!;
     }
+    progress?.('convert');
     if (settings.reader !== 'auto' && settings.reader !== kind) throw new ExtractionError('invalid');
     source.sha256 = sha256(bytes);
     const imageOrigins = kind === 'html' ? new Set(this.origins()) : new Set<string>();
     if (kind === 'html' && source.url) imageOrigins.add(new URL(source.url).origin);
+    const removeClutter = settings.removeClutter !== false;
     const id = sha256(canonical([kind === 'html' ? htmlExtractorVersion : 'v1', kind, charset, source.sha256,
-      ...(kind === 'html' ? [source.url ?? '', [...imageOrigins].sort(), settings.ocr, allowVision] : [])]));
+      ...(kind === 'html' ? [source.url ?? '', [...imageOrigins].sort(), settings.ocr, allowVision, removeClutter] : [])]));
     const db = this.database();
     const existing = db.prepare('SELECT projection FROM documents WHERE id=?').get(id);
     const cached = existing && JSON.parse(String(existing.projection)) as Projection;
@@ -1524,7 +1585,8 @@ export class DocumentExtraction {
     const recognize = rasterCapable ? documentOcr(settings.ocr, this.knowledge.ocrVision, this.model?.()) : undefined;
     const reuse = !reconvert && cached && (kind !== 'html' || cached.htmlVersion === htmlExtractorVersion) &&
       (!rasterCapable || (cached.pages?.length && cached.pages.every(({ status }) => status === 'text-layer')));
-    const projection = reuse ? cached : await worker<Projection>(['convert', kind, charset], bytes, signal, recognize &&
+    const args = ['convert', kind, charset, ...(kind === 'html' && !removeClutter ? ['keep-clutter'] : [])];
+    const projection = reuse ? cached : await worker<Projection>(args, bytes, signal, recognize &&
       (async (params, workerSignal) => {
         const { status: pageStatus, warning, ocr, ...result } = await recognize(params, workerSignal);
         const page = { locator: `page:${params.page}`, status: pageStatus, warning, ocr };
@@ -1552,12 +1614,12 @@ export class DocumentExtraction {
     }
     if (!reuse) db.prepare('INSERT OR IGNORE INTO documents VALUES (?,?)').run(source.documentId, body);
     if (kind === 'pdf' && ownerSelected) db.prepare('INSERT OR IGNORE INTO pdf_originals VALUES (?,?)').run(source.sha256, bytes);
-    if (kind === 'html' && ownerSelected && bytes.length <= htmlPreviewLimit) {
+    if (kind === 'html' && (ownerSelected || status.scheduled) && bytes.length <= htmlPageLimit) {
       db.prepare('INSERT OR IGNORE INTO html_originals VALUES (?,?)').run(source.sha256, bytes);
       source.originalHTML = true;
       if (charset) status.htmlCharset = charset;
     }
-    return { segments: projection.segments, extractor };
+    return { segments: projection.segments, extractor, removedBlocks: projection.removedBlocks };
   }
 
   private async convertImages(projection: Projection, url: string | undefined, origins: ReadonlySet<string>,
@@ -1613,15 +1675,15 @@ export class DocumentExtraction {
   }
 
   private async extractChunk(prompt: string, fields: string[], segments: Chunk, signal: AbortSignal,
-    settings: PipelineSettings['ingest'], narrative: string[] = [], skill = '') {
-    const alias = settings.model || this.model?.();
+    settings: PipelineSettings['ingest'], narrative: string[] = [], skill = '', inbox?: InboxBuild) {
+    const alias = inbox?.model ?? (settings.model || this.model?.());
     for (let attempt = 0; attempt < 3; attempt++) {
       signal.throwIfAborted();
       if (attempt) await delay(250 * attempt, undefined, { signal });
       const response = await this.knowledge.propose(prompt, { fields, segments, ...(narrative.length && { narrativeFields: narrative }),
         ...(skill && { extractionSkill: skill }),
         ...(Object.keys(settings.labels).length &&
-        { fieldLabels: settings.labels }) }, signal, alias, undefined, 4096);
+        { fieldLabels: settings.labels }) }, signal, alias, inbox?.beforeRequest, 4096);
       signal.throwIfAborted();
       if ('content' in response) {
         try { return modelCandidates(response.content); }
@@ -1632,7 +1694,7 @@ export class DocumentExtraction {
   }
 
   private async ingest(segments: Projection['segments'], checkpoint: Checkpoint, status: StoredStatus, signal: AbortSignal,
-    worker: typeof documentWorker) {
+    worker: typeof documentWorker, inbox?: InboxBuild) {
     signal.throwIfAborted();
     const { target, consent, settings } = checkpoint;
     let config = settings.ingest;
@@ -1708,7 +1770,7 @@ export class DocumentExtraction {
     for (const chunk of plan.chunks) {
       const extracted = config.method === 'rules' ? await worker<ReturnType<typeof modelCandidates>>(['rules'],
         json({ chunk, fields, labels: config.labels }), signal) :
-        await this.extractChunk(plan.prompt, fields, chunk, signal, config, narrative, instructions);
+        await this.extractChunk(plan.prompt, fields, chunk, signal, config, narrative, instructions, inbox);
       partials.push(...extracted.map(candidate => verifyCandidate(candidate, chunk, segments, fields, definitions)));
       status.completedChunks++;
       this.save(status);

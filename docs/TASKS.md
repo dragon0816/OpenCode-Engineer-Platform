@@ -8,28 +8,34 @@
 
 - 每次合併到 main 前，技術負責人在 OEP 與所有 OpenCode 程序關閉的狀態下，依 `HANDOFF.md`「驗證流程」跑完整清單，包含 web、install、upgrade、backup、excel 與 bundled 安裝測試。各段落內「審核者補跑 web／excel／install／upgrade／backup」的子句一律以此為準。最近一次全部通過：main `0c6b561`（2026-11-24）。
 - [ ] 1.0.11 發行前重跑安裝、升級及 bundled 關卡，驗證 1.0.10 Python 快取的清理與回退，以及安裝、啟動、XLSX／PDF 工作程序執行後的發行清單。 [決策紀錄](DECISIONS.md#2026-11-26-bundled-python-安裝完整性)
+- [x] 依擁有者方案 A 改以助理能力控制 Excel 產出，移除對話用途選單，並以 Web migration `025_workbook_capability.sql` 保留舊會話授權。上線前由技術負責人執行 live Excel 關卡。 [決策紀錄](DECISIONS.md#2026-11-26-excel-產出改為助理能力擁有者方案-a)
 
 ### 核心功能計畫（共識）
 
-依據 [審查共識](reviews/CORE_PLAN_CONSENSUS.md)（2026-11-26）。每項的範圍、檔案、遷移編號、測試、驗收與回退以該文件第 2 節為準。新遷移從 `024` 起（`023` 已由 web-tools 使用）。
+依據 [審查共識](reviews/CORE_PLAN_CONSENSUS.md)（2026-11-26）。每項的範圍、檔案、遷移編號、測試、驗收與回退以該文件第 2 節為準。整合版已使用 `024` 及 `025`，後續遷移從 `026` 起。
 
 Wave A：不需擁有者決定（依序；C1、C2 可並行）
 
 - [ ] C1 凍結 1.0.10 基準：記錄整合 SHA、schema 與基準結果，補「OpenCode 重啟後重開會話」、重啟標記與 `projectSkills` 測試。
 - [ ] C2 修正新增 Telegram bot 無法重送（`resend` 改用完整 `accountId`），補測試。
-- [ ] C3 Workflow Run 來源紀錄（migration `024_workflow_run_sources.sql`，聊天、能力頁、Telegram 三個入口同交易寫入）。
+- [ ] C3 Workflow Run 來源紀錄（migration `026_workflow_run_sources.sql`，聊天、能力頁、Telegram 三個入口同交易寫入）。
 - [ ] C4 首頁 workflow 候選選擇、修正清單截斷、缺輸入不建 Run，以合成 RF log → XLSX 驗收。
 - [ ] C5 聊天卡片接手的 run 標記 `entry='web-chat'` 與來源會話，接手時重新檢查授權。
 - [ ] C6 Telegram `/run` 建 Run 與存 Run ID 之間崩潰的對帳（`request_key`）。
-- [ ] C7 Skill 回復上一版與新 Skill 草稿表（migration `025_skill_drafts.sql`），記錄使用的 Skill digest。
+- [ ] C7 Skill 回復上一版與新 Skill 草稿表（migration `027_skill_drafts.sql`），記錄使用的 Skill digest。
 - [ ] C8 Main Agent「只提案」工具 `oep_skill_propose`／`oep_skill_proposal_status`，核准僅限擁有者 UI。
 
 Wave B：依擁有者決定（共識文件第 3 節 D1–D5）
 
-- [ ] C9 Project 入口：專職助理＋資料夾、測試指令與預設分支、`main` 不再新綁並提供移交（migration `026_project_settings.sql`）。
+- [ ] C9 Project 入口：專職助理＋資料夾、測試指令與預設分支、`main` 不再新綁並提供移交（migration `028_project_settings.sql`）。
 - [ ] C10 Sales 的 Telegram 情境：沿用現有 BI 收件 bot（D3）。
 - [ ] C11 同一助理可同時處理多個對話（D5）：寫入型會話各自使用獨立工作副本（git worktree 或複本），合併回專案前經審查；排在 C9 之後。
 - [x] 擁有者回覆 D1–D5（2026-11-26）：D1 專職助理＋資料夾；D2 主助理不再新綁、已綁移交；D3 現有 BI 收件 bot；D4 核准的新版 Skill 立即套用到已開對話；D5 **不接受排隊，同一助理要能同時做**（新增 C11）。
+
+### 外部幫手原生能力（2026-11-26）
+
+- [x] 依選項 A 啟用 Claude Code 與 Codex 原生子代理，分供應商設定執行時限，Claude Code 另可設定回合上限。新增合成子程序測試，涵蓋取消、時限、原始資料拒讀及檔案驗證。分支 `t3/external-helper-native-capabilities`。 [擁有者決策](DECISIONS.md#2026-11-26-外部幫手原生能力擁有者選項-a)
+- [ ] 如需擴大 shell 範圍，先實作並驗證 Windows 子程序的網路限制。確認 Cursor 的供應商原生網頁搜尋是否有可驗證的停用控制。整合時確認與 C3 的 Web 遷移順序。
 
 ### 同事預覽版（P0；不設硬期限，品質優先，見 DECISIONS 2026-11-24）
 
@@ -50,12 +56,13 @@ Wave B：依擁有者決定（共識文件第 3 節 D1–D5）
 
 ### 公司電腦（TP401555）（P1，週四後第一優先）
 
-- [ ] 公司 Workflow：SDE 週報（原版讀 GitHub Projects、v2 讀 Issues）、release-package（五個步驟分開核准）、sales-to-chipset（需擁有者提供活頁簿與規則設定）。依盤點結果修正中，完成後在 TP401555 依 `COMPANY_WORKFLOWS_LIVE_TEST.md` 先預覽後核准實測，再合併。
+- [ ] 公司 Workflow：SDE 週報（原版讀 GitHub Projects、v2 讀 Issues）、release-package（五個獨立階段）、sales-to-chipset（依擁有者的活頁簿與規則彙整晶片組需求）。已移植至以 1.0.11 為基礎的分支，沿用 Web schema 23。待 TP401555 依 [實機驗收步驟](design/COMPANY_WORKFLOWS_LIVE_TEST.md) 先預覽、再核准，確認 Sales OI 預期的輸出後合併。
 - [ ] 公司 MXO AI MCP 與真實儀器驗收（L396）。
 - [ ] Share Platform 實機安裝與送審（需測試帳號）。
 
 ### 進行中與待合併（2026-11-24，依序）
 
+- [x] 對話訊息操作改為四個圖示，讚、倒讚和會話筆記可切換，回覆直接聚焦輸入框。會話筆記從工作台選單開啟，保留既有筆記文字及匯出。 [決策](DECISIONS.md#2026-11-26-對話訊息操作與會話筆記)
 - [x] 找出瀏覽器測試「Excel 卡片／交辦 422」不穩定的根本原因（分支 `fix/browser-relay-422-flake`）。修好後才合併下列 UI 分支。 已合併 main `8822bc8`。
 - [x] BI 知識庫頁照 AEP 改版，外掛 1.2.3、滿版（分支 `ux/bi-knowledge-aep-parity`，已完成待合併）。 已合併 main `8822bc8`。
 - [x] 中間／右側可拖拉分隔線（分支 `ux/resizable-side-panel`，已完成待合併）。 已合併 main `8822bc8`。
@@ -66,6 +73,7 @@ Wave B：依擁有者決定（共識文件第 3 節 D1–D5）
 
 ### 下一批（2026-11-25 擁有者要求，依序）
 
+- [x] 能力與市集改用共用頁籤，涵蓋 390 px 橫向捲動、寬窄版鍵盤操作及中英文市集。 [決策紀錄](DECISIONS.md#2026-11-26-能力頁與市集頁籤)
 - [x] 能力 → MCP 支援匯入單一遠端 MCP 設定，保留原名、提供雙語右側表單與 JSON、分開一般標頭與 Windows 認證管理員機密，顯示具體連線結果。遠端工具最長可等 600 秒。 [繁中表單](validation/gui/mcp-remote-form-zh-TW.png) · [繁中 JSON](validation/gui/mcp-remote-json-zh-TW.png) · [英文表單](validation/gui/mcp-remote-form-en.png) · [英文 JSON](validation/gui/mcp-remote-json-en.png)
 - [x] BI 頂部知識領域整頁切換、AI 協助聊天置頂、右側面板分頁（1.0.8，main `7101a31`）。
 - [x] 轉檔 Markdown 可編輯，保留原始轉檔與版本稽核，支援差異、還原及重新擷取。 [繁中](validation/bi-ux/zh-TW-conversion-markdown.png) · [英文](validation/bi-ux/en-conversion-markdown.png)
@@ -78,10 +86,14 @@ Wave B：依擁有者決定（共識文件第 3 節 D1–D5）
 - [x] BI 試用回饋：修正 Trend 欄位驗證、保留網頁圖片及圖表上的文字、顯示和編輯領域預設擷取指示、批次處理候選卡片，並在基準測試階段檢視全題組與 Dashboard。分支 `fix/bi-owner-feedback-1126`，主程式及 BI Knowledge 1.6.1。 [決策](DECISIONS.md#2026-11-26-bi-擁有者試用回饋) · [合成資料雙語驗收畫面](validation/bi-owner-feedback)
 - [x] BI 卡片與基準測試：候選卡片與原文分頁、擷取欄位檢查、批次選擇與套用、側欄題組清單、逐題人工評分及 Dashboard 趨勢。加入合成資料瀏覽器測試，檢查步驟、頁面及右側設定分頁切換。 [決策](DECISIONS.md#2026-11-26-bi-卡片檢視與基準測試評分)
 - [x] Telegram BI 收件在外掛未安裝或停用時保留原始資料並回覆收件結果。安裝後可在 BI 頁面繼續處理，排程暫停顯示在 Telegram 和「排程與工作」。已加入合成收件、續行與來源歸屬端對端測試。
-- [ ] 持續觀察 `test:telegram`「paired channel settings … third bot」在 1.0.8 發生的 Probe deadline expired。本次改為等待已提交的送達收據，分開合成伺服器的連線，並讓每個探測失敗顯示等待階段、時間與次數。歷史逾時尚未重現。
+- [x] 擁有者貼到 BI bot 的公開 HTTPS 網址依原始訊息授權，經 BI 轉檔保留 HTML 與圖片。Telegram 和工作台顯示連結失敗原因與補件方式。 [收件決策](DECISIONS.md#2026-11-27-telegram-bi-owner-selected-article-intake)
+- [x] Telegram 助理顯示輸入指示及單則雙語進度，更新原訊息並在重啟後沿用已確認的訊息 ID。 [進度決策](DECISIONS.md#2026-11-27-telegram-typing-and-progress)
+- [ ] 持續觀察 `test:telegram`「paired channel settings … third bot」的 Probe deadline expired。2026-11-27 合成環境在改綁及外部來源回覆的等待階段重現逾時，後續完整重跑通過 9 項。失敗時保留收寄件與派送狀態供對帳，探測時限維持原值。
 - [x] 右側補充資料區預覽 PDF 與 HTML，提供外部網址閱讀版及確認後開啟預設瀏覽器。 [雙語截圖](validation/document-previews)
 - [x] BI 轉檔及引文分頁可切換原始網頁與轉檔文字，並在原始網頁標記可定位的引文。 [決策](DECISIONS.md#2026-11-26-bi-原始網頁預覽)
+- [x] 修正核准的 HTTPS 新聞頁閱讀版空白，從來源卡片直接查看已儲存的原始網頁或重新轉檔。新增預設開啟的網頁雜訊過濾、移除數量摘要及引用回歸檢查。 [決策](DECISIONS.md#2026-11-26-bi-閱讀版與網頁雜訊)
 - [x] BI 擷取入庫支援逐張及批次捨棄原因、收合的已捨棄清單、還原與執行摘要統計。 [決策](DECISIONS.md#2026-11-26-bi-候選卡片捨棄原因與還原)
+- [x] BI 擷取 Skill 各自開啟 Markdown 預覽及編輯分頁，可儲存至當前領域、還原預設，並在接受 AI 提案時保留尚未儲存的編輯。 [決策](DECISIONS.md#2026-11-26-bi-擷取-skill-的-markdown-分頁)
 
 ### 後續（P2，依序）
 
@@ -96,6 +108,7 @@ Wave B：依擁有者決定（共識文件第 3 節 D1–D5）
 - [x] BI 領域套件（分支 `feat/bi-domain-packs`，進行中）：類別與規則可選領域對應的擷取 Skill、schema 預設只顯示最新版、候選卡片可編輯／捨棄並過濾廣告、自動分類依領域定義並附理由、每個領域帶基準測試題組與 Dashboard（自匯出匯入或 AEP 預設）、「需處理」卡片可就地修正（逐欄顯示引文與來源位置、可開啟原文段落、可改選引文；欄位驗證規則依 AEP 區分事實欄位與敘述欄位，不放寬）。 已完成：外掛 1.5.0、OEP 1.0.5（main `42018de`），擁有者已升級，待驗收。
 - [x] 修正 BI 來源指定領域無效、重新轉檔、送審時設定基準測試與 Dashboard（外掛 1.4.0，OEP 1.0.4，main `66411d8`）；擁有者已升級至 1.0.4，待驗收。
 - [x] 市集連線設定支援單一主機、各端點網址覆寫、欄位錯誤保留輸入、連線結果與共用憑證一次核對。使用本機合成 HTTPS 驗證。 [繁中畫面](validation/share-connection/connection-zh-TW.png) · [英文畫面](validation/share-connection/connection-en.png)
+- [x] 市集憑證改由確認對話框釘選，登入後自動連結本機與重新整理目錄。目錄使用可鍵盤操作的卡片及右側詳情分頁，保留篩選和安裝確認。 [擁有者決議](DECISIONS.md#2026-11-26-擁有者決議登入市集即連結本機)
 - [ ] 分享平台分頁：用 oep-test 實測連線與安裝 Skill／Workflow／知識庫；MCP 安裝需 AEP 市集提供 MCP 發佈路線（目前沒有），先確認市集支援方式。
 - [x] 查明瀏覽器測試 `gateway-models-browser.ts:281`（切換模型後等待回合 verified）偶發逾時的原因（2026-11-24 在 `feat/bi-knowledge-domains` 出現 1 次，之後連續 2 次通過；與已修的 MCP broker 時序問題不同處）。 已於 `fix/hook-cache-and-flakes` 修正（1.0.7）。
 - [x] BI 知識庫「知識領域」、網頁本文擷取、schema 範本預設（外掛 1.3.0，OEP 1.0.3，main `530aad6`），擁有者已升級至 1.0.3，待驗收。
@@ -426,6 +439,7 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [x] 外部來源助理使用一般 Web、Telegram 對話，Web 的一般交辦工具可選外部來源專員。送出與啟動檢查分級，Web 對話顯示回覆及可驗證下載的變更檔案，嚴格模式與逐次確認預設關閉。
 - [x] Codex 與 Claude Code 預設透過 Windows 專用帳號執行官方 CLI 的訂閱登入。雙語視窗轉送登入連結、裝置代碼及一次性代碼提示，API 金鑰入口移至進階。支援取消、逾時、登出與一次性管理員設定提示。
 - [x] 合成 CLI 登入契約、兩輪 Chromium、外部幫手兩項無須變更 ACL 的測試、交辦及發行重現性通過。敏感資料掃描零命中。
+- [x] 修正合成訂閱契約在平行測試中的逾時。移除重複啟動的合成監督程序與回呼連線的等待時間，保留互動 CLI 與憑證保密驗證。
 - [ ] 擁有者安裝官方 CLI 並更新專用帳號啟動程式，使用訂閱帳號驗收。審核者補跑使用限制權杖的外部幫手測試、Web HTTP、Excel、安裝、升級及備份。 [訂閱登入驗收紀錄](reviews/PHASE3I_SUBSCRIPTION_LOGIN_REPORT.md)
 - [ ] 提供外部 CLI 的公開知識庫及受控檔案 MCP 工具，補齊 Telegram 外部來源的附件與交辦。 [模型來源驗收紀錄](reviews/PHASE3I_MODEL_SOURCES_REPORT.md)
 
@@ -532,4 +546,18 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 
 - [x] 在 Web 與 Telegram 加入公開網頁讀取、Gateway 搜尋、助理開關、機密會話阻擋與查詢紀錄。
 - [x] Gateway 未設定可用搜尋工具時，以獨立 Edge 設定檔提供本機搜尋。使用合成結果頁驗證引文、服務優先順序與機密會話阻擋，並提供雙語設定截圖。 [繁體中文](validation/assistant-web-tools/zh-TW-local-search.png) · [English](validation/assistant-web-tools/en-local-search.png)
+- [x] 修正 1.0.11 對話查詢的接續搜尋與來源摘錄，並加入搜尋方式及測試結果。以合成模型、結果頁和來源頁驗證雙語對話、Telegram、服務失敗及機密會話阻擋。 [決策紀錄](DECISIONS.md#2026-11-26-助理搜尋後的來源查證)
+- [ ] 下一版安裝後，由擁有者從正式環境測試搜尋，並確認一般對話可附上可點選的來源網址。
 - [ ] 擁有者請 Gateway 管理員在 LiteLLM 設定一個搜尋工具並授權 OEP 的金鑰使用，再從「設定 → 模型 → Gateway」選為優先使用的搜尋工具。
+
+## 對話訊息導覽
+
+- [x] 在對話左側加入雙語訊息刻度、使用者與助理預覽、鍵盤跳轉及窄版隱藏。Chromium 合成會話涵蓋 520 則使用者訊息、歷史分頁、內容更新、切換會話及「跳到最新訊息」。 [決策紀錄](DECISIONS.md#2026-11-27-對話訊息導覽)
+
+- [ ] 擁有者請 Gateway 管理員在 LiteLLM 設定一個搜尋工具並授權 OEP 的金鑰使用，再從「設定 → LLM/Agent Provider → Gateway」選為優先使用的搜尋工具。
+
+## 主功能與供應商設定
+
+- [x] 收合主功能時隱藏能力入口，瀏覽器驗證按鍵導覽與重新載入。
+- [x] 整合 Gateway 與外部幫手設定，加入模型篩選、預設星號、順序與啟用開關，沿用既有資料格式。
+- [x] 保留搜尋測試與稽核、模型備註、外部幫手登入及執行限制和交辦額度。
