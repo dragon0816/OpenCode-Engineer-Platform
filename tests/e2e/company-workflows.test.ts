@@ -38,7 +38,7 @@ const wait = (api: API, run: string) => until(async () => {
   return value.status === 'running' ? undefined : value;
 }, 15_000);
 
-test('company Workflows preview and checkpoint weekly, release and sales effects in Chromium and the owner API', { timeout: 180_000 }, async () => {
+test('company Workflows use Chromium and the owner API', async (context) => {
   const root = mkdtempSync(join(dataDirectory(), 'company-'));
   const fake = new SyntheticCompanyConnectors();
   const files = syntheticCompanyFiles(root, fake);
@@ -97,160 +97,166 @@ test('company Workflows preview and checkpoint weekly, release and sales effects
         await post(api, 'resume', { run: run.id, prompt: run.checkpoint.id, parameters: { apply } });
         return wait(api, run.id);
       };
-      const weekly = companyIds.weekly;
-      await open(weekly);
-      assert.equal(await page.evaluate(find(field('dry_run')) + '.value'), 'true');
-      assert.equal(await page.evaluate(find(field('draft_mail')) + '.value'), 'false');
-      await select('week', '2026_02W');
-      await click(action('preview'));
-      await page.ready(result('succeeded') + ' && !' + find(action('approve')) + '?.disabled', 20_000);
-      assert.match(JSON.stringify(await output()), /confirmed calibration/);
-      assert.equal(fake.writes.length, 0);
-      await click(action('approve'));
-      await page.ready(find(action('run')) + ' && !' + find(action('run')) + '.hidden');
-      await select('dry_run', 'false');
-      await select('draft_mail', 'true');
-      await click(action('run'));
-      await page.ready(result('awaiting-input') + ' && ' + find(action('resume')), 20_000);
-      assert.match(await page.evaluate<string>(find('[data-workflow-summary]') + '.textContent'), /confirmed calibration/);
-      await select('apply', 'true');
-      await click(action('resume'));
-      await page.ready(result('awaiting-input') + ' && ' + find('[data-workflow-summary]') + '.textContent.includes("SDE Weekly Report")', 20_000);
-      assert.equal(fake.writes.length, 0);
-      await select('apply', 'true');
-      await click(action('resume'));
-      await page.ready(result('succeeded'), 20_000);
-      assert.equal((await output()).draftSaved, true);
-      assert.deepEqual(fake.writes.map(write => write.operation), ['weekly.apply', 'weekly.mail']);
-      assert.match(JSON.stringify(fake.writes[0].input), /\[Completed\]/);
-      assert.equal(fake.writes[0].input.draft, undefined);
-      assert.match(JSON.stringify(fake.writes[1].input), /SDE Weekly Report 2026_02W/);
-      assert.match(JSON.stringify(fake.writes[1].input), /cid:oep-weekly-byinstrument/u);
-      assert.match(JSON.stringify(fake.writes[1].input), /iVBORw0KGgo/u);
-      await close();
+      await context.test('weekly reports review workbook, Outlook and download effects', { timeout: 180_000 }, async () => {
+        const weekly = companyIds.weekly;
+        await open(weekly);
+        assert.equal(await page.evaluate(find(field('dry_run')) + '.value'), 'true');
+        assert.equal(await page.evaluate(find(field('draft_mail')) + '.value'), 'false');
+        await select('week', '2026_02W');
+        await click(action('preview'));
+        await page.ready(result('succeeded') + ' && !' + find(action('approve')) + '?.disabled', 20_000);
+        assert.match(JSON.stringify(await output()), /confirmed calibration/);
+        assert.equal(fake.writes.length, 0);
+        await click(action('approve'));
+        await page.ready(find(action('run')) + ' && !' + find(action('run')) + '.hidden');
+        await select('dry_run', 'false');
+        await select('draft_mail', 'true');
+        await click(action('run'));
+        await page.ready(result('awaiting-input') + ' && ' + find(action('resume')), 20_000);
+        assert.match(await page.evaluate<string>(find('[data-workflow-summary]') + '.textContent'), /confirmed calibration/);
+        await select('apply', 'true');
+        await click(action('resume'));
+        await page.ready(result('awaiting-input') + ' && ' + find('[data-workflow-summary]') + '.textContent.includes("SDE Weekly Report")', 20_000);
+        assert.equal(fake.writes.length, 0);
+        await select('apply', 'true');
+        await click(action('resume'));
+        await page.ready(result('succeeded'), 20_000);
+        assert.equal((await output()).draftSaved, true);
+        assert.deepEqual(fake.writes.map(write => write.operation), ['weekly.apply', 'weekly.mail']);
+        assert.match(JSON.stringify(fake.writes[0].input), /\[Completed\]/);
+        assert.equal(fake.writes[0].input.draft, undefined);
+        assert.match(JSON.stringify(fake.writes[1].input), /SDE Weekly Report 2026_02W/);
+        assert.match(JSON.stringify(fake.writes[1].input), /cid:oep-weekly-byinstrument/u);
+        assert.match(JSON.stringify(fake.writes[1].input), /iVBORw0KGgo/u);
+        await close();
 
-      const week = { week: '2026_02' };
-      const workbookDeclined = await resume(await resume(await start(weekly, { ...week, draft_mail: true }), false), true);
-      assert.equal(workbookDeclined.outputs.reason, 'declined');
-      assert.equal(workbookDeclined.outputs.draftSaved, false);
-      assert.equal(fake.writes.length, 2);
-      const mailDeclined = await resume(await resume(await start(weekly, { ...week, draft_mail: true }), true), false);
-      assert.equal(mailDeclined.outputs.applied, true);
-      assert.equal(mailDeclined.outputs.draftSaved, false);
-      assert.deepEqual(fake.writes.map(write => write.operation), ['weekly.apply', 'weekly.mail', 'weekly.apply']);
-      fake.defaultWeek = true;
-      const defaulted = await wait(api, (await post(api, 'run', { id: weekly, parameters: {} })).id);
-      assert.equal(defaulted.status, 'succeeded');
-      assert.match(defaulted.outputs.week, /^20\d{2}_\d{2}W$/u);
-      assert.equal(defaulted.outputs.draftMail, false);
-      fake.defaultWeek = false;
-      fake.capped = true;
-      assert.equal((await start(weekly, week)).outputs.approvalBlocked, 'incomplete-source');
-      fake.capped = false;
+        const week = { week: '2026_02' };
+        const workbookDeclined = await resume(await resume(await start(weekly, { ...week, draft_mail: true }), false), true);
+        assert.equal(workbookDeclined.outputs.reason, 'declined');
+        assert.equal(workbookDeclined.outputs.draftSaved, false);
+        assert.equal(fake.writes.length, 2);
+        const mailDeclined = await resume(await resume(await start(weekly, { ...week, draft_mail: true }), true), false);
+        assert.equal(mailDeclined.outputs.applied, true);
+        assert.equal(mailDeclined.outputs.draftSaved, false);
+        assert.deepEqual(fake.writes.map(write => write.operation), ['weekly.apply', 'weekly.mail', 'weekly.apply']);
+        fake.defaultWeek = true;
+        const defaulted = await wait(api, (await post(api, 'run', { id: weekly, parameters: {} })).id);
+        assert.equal(defaulted.status, 'succeeded');
+        assert.match(defaulted.outputs.week, /^20\d{2}_\d{2}W$/u);
+        assert.equal(defaulted.outputs.draftMail, false);
+        fake.defaultWeek = false;
+        fake.capped = true;
+        assert.equal((await start(weekly, week)).outputs.approvalBlocked, 'incomplete-source');
+        fake.capped = false;
 
-      const v2 = companyIds.weeklyV2;
-      const v2Options = { ...week, github_repo: 'sample/repository' };
-      assert.match(JSON.stringify(await install(v2, v2Options)), /confirmed calibration/);
-      const exported = await resume(await start(v2, v2Options), true);
-      assert.equal(exported.status, 'succeeded', JSON.stringify(exported));
-      const entries = exported.log.flatMap((step: { files?: { name: string }[] }) => step.files ?? []);
-      assert.deepEqual(entries.map((item: { name: string }) => item.name), ['sde-weekly-2026_02w.xlsx', 'sde-weekly-2026_02w.md']);
-      const downloads = base + 'files/' + exported.id + '/';
-      const markdown = await api.get(downloads + entries[1].name);
-      assert.equal(markdown.status, 200);
-      assert.match(await markdown.text(), /confirmed calibration/u);
-      const workbook = await api.get(downloads + entries[0].name);
-      assert.equal(workbook.status, 200);
-      const projection = await convertWorkbook(Buffer.from(await workbook.arrayBuffer()));
-      assert.match(projection.toString('utf8'), /confirmed calibration/u);
-      assert.equal(fake.writes.length, 3);
+        const v2 = companyIds.weeklyV2;
+        const v2Options = { ...week, github_repo: 'sample/repository' };
+        assert.match(JSON.stringify(await install(v2, v2Options)), /confirmed calibration/);
+        const exported = await resume(await start(v2, v2Options), true);
+        assert.equal(exported.status, 'succeeded', JSON.stringify(exported));
+        const entries = exported.log.flatMap((step: { files?: { name: string }[] }) => step.files ?? []);
+        assert.deepEqual(entries.map((item: { name: string }) => item.name), ['sde-weekly-2026_02w.xlsx', 'sde-weekly-2026_02w.md']);
+        const downloads = base + 'files/' + exported.id + '/';
+        const markdown = await api.get(downloads + entries[1].name);
+        assert.equal(markdown.status, 200);
+        assert.match(await markdown.text(), /confirmed calibration/u);
+        const workbook = await api.get(downloads + entries[0].name);
+        assert.equal(workbook.status, 200);
+        const projection = await convertWorkbook(Buffer.from(await workbook.arrayBuffer()));
+        assert.match(projection.toString('utf8'), /confirmed calibration/u);
+        assert.equal(fake.writes.length, 3);
+      });
 
-      await install(companyIds.releasePreview, { checkout_path: files.template, inbox_path: files.inbox, ...releaseOptions });
-      assert.ok(!files.calls.some(args => ['clone', 'switch', 'commit', 'push'].includes(args[0])));
-      await open(companyIds.releasePrepare);
-      for (const [key, value] of Object.entries(prepareOptions)) await select(key, value);
-      await page.ready('Array.from(document.getElementById(' + find(field('generalTestcaseVersion')) + '.list.id)?.options ?? [])' +
-        '.some(option => option.value === "2.4.0")');
-      assert.deepEqual(await page.evaluate('Array.from(' + find(field('cmpKtOption')) + '.list.options, option => option.value)'),
-        ['SYN-CMP']);
-      await click(action('preview'));
-      await page.ready(result('succeeded') + ' && !' + find(action('approve')) + '?.disabled', 20_000);
-      assert.match(JSON.stringify(await output()), /0\.1\.0/);
-      assert.deepEqual(readdirSync(files.workRoot), ['Isolated_sx42']);
-      await click(action('approve'));
-      await page.ready(find(action('run')) + ' && !' + find(action('run')) + '.hidden');
-      await close();
-      const dry = await start(companyIds.releasePrepare, prepareOptions, true);
-      assert.equal(dry.status, 'succeeded');
-      assert.deepEqual(readdirSync(files.workRoot), ['Isolated_sx42']);
-      assert.equal((await start(companyIds.releasePrepare, { ...prepareOptions, cmpKtOption: 'SYN-UNLISTED' }, true)).error,
-        'company-workflow-input');
-      const stale = await start(companyIds.releasePrepare, prepareOptions);
-      writeFileSync(join(files.inbox, 'synthetic.json'), '{"changed":true}');
-      assert.equal((await resume(stale, true)).error, 'company-workflow-stale');
-      assert.deepEqual(readdirSync(files.workRoot), ['Isolated_sx42']);
-      assert.equal((await post(api, 'resume', { run: stale.id, prompt: stale.checkpoint.id, parameters: { apply: true } }, 409)).errorDetail.code,
-        'workflow-checkpoint-stale');
-      writeFileSync(join(files.inbox, 'synthetic.json'), '{"case":"synthetic"}');
-      const prepared = await resume(await start(companyIds.releasePrepare, prepareOptions), true);
-      assert.equal(prepared.status, 'succeeded', JSON.stringify(prepared));
-      assert.equal(prepared.outputs.applied, true);
-      assert.deepEqual(prepared.outputs.changedFiles, ['configurations/synthetic.yaml', 'release.yaml', 'requirements.txt', 'testplans/synthetic.json']);
-      const destination = prepared.outputs.checkout;
-      assert.match(readFileSync(join(destination, 'release.yaml'), 'utf8'), /VERSION: 0\.1\.0/u);
-      assert.equal(readFileSync(join(destination, 'requirements.txt'), 'utf8'), 'synthetic-chipset==1.2.0\nsynthetic-testcase==2.4.0\n');
-      assert.equal(readFileSync(join(destination, 'testplans', 'synthetic.json'), 'utf8'), '{"case":"synthetic"}');
-      assert.equal(readFileSync(join(files.template, 'release.yaml'), 'utf8'), 'VERSION: 0.0.15\n');
-      assert.ok(!files.calls.some(args => ['commit', 'push'].includes(args[0])));
+      await context.test('release packaging reviews each staged effect', { timeout: 180_000 }, async () => {
+        await install(companyIds.releasePreview, { checkout_path: files.template, inbox_path: files.inbox, ...releaseOptions });
+        assert.ok(!files.calls.some(args => ['clone', 'switch', 'commit', 'push'].includes(args[0])));
+        await open(companyIds.releasePrepare);
+        for (const [key, value] of Object.entries(prepareOptions)) await select(key, value);
+        await page.ready('Array.from(document.getElementById(' + find(field('generalTestcaseVersion')) + '.list.id)?.options ?? [])' +
+          '.some(option => option.value === "2.4.0")');
+        assert.deepEqual(await page.evaluate('Array.from(' + find(field('cmpKtOption')) + '.list.options, option => option.value)'),
+          ['SYN-CMP']);
+        await click(action('preview'));
+        await page.ready(result('succeeded') + ' && !' + find(action('approve')) + '?.disabled', 20_000);
+        assert.match(JSON.stringify(await output()), /0\.1\.0/);
+        assert.deepEqual(readdirSync(files.workRoot), ['Isolated_sx42']);
+        await click(action('approve'));
+        await page.ready(find(action('run')) + ' && !' + find(action('run')) + '.hidden');
+        await close();
+        const dry = await start(companyIds.releasePrepare, prepareOptions, true);
+        assert.equal(dry.status, 'succeeded');
+        assert.deepEqual(readdirSync(files.workRoot), ['Isolated_sx42']);
+        assert.equal((await start(companyIds.releasePrepare, { ...prepareOptions, cmpKtOption: 'SYN-UNLISTED' }, true)).error,
+          'company-workflow-input');
+        const stale = await start(companyIds.releasePrepare, prepareOptions);
+        writeFileSync(join(files.inbox, 'synthetic.json'), '{"changed":true}');
+        assert.equal((await resume(stale, true)).error, 'company-workflow-stale');
+        assert.deepEqual(readdirSync(files.workRoot), ['Isolated_sx42']);
+        assert.equal((await post(api, 'resume', { run: stale.id, prompt: stale.checkpoint.id, parameters: { apply: true } }, 409)).errorDetail.code,
+          'workflow-checkpoint-stale');
+        writeFileSync(join(files.inbox, 'synthetic.json'), '{"case":"synthetic"}');
+        const prepared = await resume(await start(companyIds.releasePrepare, prepareOptions), true);
+        assert.equal(prepared.status, 'succeeded', JSON.stringify(prepared));
+        assert.equal(prepared.outputs.applied, true);
+        assert.deepEqual(prepared.outputs.changedFiles, ['configurations/synthetic.yaml', 'release.yaml', 'requirements.txt', 'testplans/synthetic.json']);
+        const destination = prepared.outputs.checkout;
+        assert.match(readFileSync(join(destination, 'release.yaml'), 'utf8'), /VERSION: 0\.1\.0/u);
+        assert.equal(readFileSync(join(destination, 'requirements.txt'), 'utf8'), 'synthetic-chipset==1.2.0\nsynthetic-testcase==2.4.0\n');
+        assert.equal(readFileSync(join(destination, 'testplans', 'synthetic.json'), 'utf8'), '{"case":"synthetic"}');
+        assert.equal(readFileSync(join(files.template, 'release.yaml'), 'utf8'), 'VERSION: 0.0.15\n');
+        assert.ok(!files.calls.some(args => ['commit', 'push'].includes(args[0])));
 
-      const applyOptions = { checkout_path: files.applyCheckout, inbox_path: files.inbox, allowed_root: files.allowedRoot,
-        ...releaseOptions, companyName: 'Isolated' };
-      await install(companyIds.releaseApply, applyOptions);
-      const applied = await resume(await start(companyIds.releaseApply, applyOptions), true);
-      assert.equal(applied.status, 'succeeded', JSON.stringify(applied));
-      assert.deepEqual(applied.outputs.changedFiles, prepared.outputs.changedFiles);
-      assert.equal((await start(companyIds.releaseApply, { ...applyOptions, checkout_path: files.template })).status, 'failed');
+        const applyOptions = { checkout_path: files.applyCheckout, inbox_path: files.inbox, allowed_root: files.allowedRoot,
+          ...releaseOptions, companyName: 'Isolated' };
+        await install(companyIds.releaseApply, applyOptions);
+        const applied = await resume(await start(companyIds.releaseApply, applyOptions), true);
+        assert.equal(applied.status, 'succeeded', JSON.stringify(applied));
+        assert.deepEqual(applied.outputs.changedFiles, prepared.outputs.changedFiles);
+        assert.equal((await start(companyIds.releaseApply, { ...applyOptions, checkout_path: files.template })).status, 'failed');
 
-      const commitOptions = { ...releasePaths, branch: prepared.outputs.branch, fingerprint: prepared.outputs.fingerprint };
-      await install(companyIds.releaseCommit, commitOptions);
-      const commitRequest = await start(companyIds.releaseCommit, commitOptions);
-      writeFileSync(join(destination, 'noise.txt'), 'unrelated');
-      assert.equal((await resume(commitRequest, true)).error, 'company-workflow-stale');
-      assert.ok(!files.calls.some(args => ['add', 'commit', 'push'].includes(args[0])));
-      rmSync(join(destination, 'noise.txt'));
-      const committed = await resume(await start(companyIds.releaseCommit, commitOptions), true);
-      assert.equal(committed.outputs.commit, files.commitId);
-      assert.equal(files.calls.filter(args => args[0] === 'commit').length, 1);
-      assert.ok(!files.calls.some(args => args[0] === 'push'));
+        const commitOptions = { ...releasePaths, branch: prepared.outputs.branch, fingerprint: prepared.outputs.fingerprint };
+        await install(companyIds.releaseCommit, commitOptions);
+        const commitRequest = await start(companyIds.releaseCommit, commitOptions);
+        writeFileSync(join(destination, 'noise.txt'), 'unrelated');
+        assert.equal((await resume(commitRequest, true)).error, 'company-workflow-stale');
+        assert.ok(!files.calls.some(args => ['add', 'commit', 'push'].includes(args[0])));
+        rmSync(join(destination, 'noise.txt'));
+        const committed = await resume(await start(companyIds.releaseCommit, commitOptions), true);
+        assert.equal(committed.outputs.commit, files.commitId);
+        assert.equal(files.calls.filter(args => args[0] === 'commit').length, 1);
+        assert.ok(!files.calls.some(args => args[0] === 'push'));
 
-      const pushOptions = { ...releasePaths, branch: prepared.outputs.branch, commit: files.commitId };
-      await install(companyIds.releasePush, pushOptions);
-      const refused = await resume(await start(companyIds.releasePush, pushOptions), false);
-      assert.equal(refused.outputs.reason, 'declined');
-      assert.ok(!files.calls.some(args => args[0] === 'push'));
-      const pushed = await resume(await start(companyIds.releasePush, pushOptions), true);
-      assert.equal(pushed.outputs.commit, files.commitId);
-      assert.deepEqual(files.calls.filter(args => args[0] === 'push'),
-        [['push', '--no-force', '--no-follow-tags', '--recurse-submodules=no', 'origin', files.commitId + ':refs/heads/Example_sx42']]);
+        const pushOptions = { ...releasePaths, branch: prepared.outputs.branch, commit: files.commitId };
+        await install(companyIds.releasePush, pushOptions);
+        const refused = await resume(await start(companyIds.releasePush, pushOptions), false);
+        assert.equal(refused.outputs.reason, 'declined');
+        assert.ok(!files.calls.some(args => args[0] === 'push'));
+        const pushed = await resume(await start(companyIds.releasePush, pushOptions), true);
+        assert.equal(pushed.outputs.commit, files.commitId);
+        assert.deepEqual(files.calls.filter(args => args[0] === 'push'),
+          [['push', '--no-force', '--no-follow-tags', '--recurse-submodules=no', 'origin', files.commitId + ':refs/heads/Example_sx42']]);
+      });
 
-      const salesPreview = await install(companyIds.chipsetPreview, {});
-      assert.match(JSON.stringify(salesPreview), /SX42/);
-      assert.ok(salesPreview.warnings.includes('dropped-models'));
-      assert.equal(fake.writes.length, 3);
-      await install(companyIds.chipset, { max_rows: 20 });
-      const sales = await resume(await start(companyIds.chipset, { max_rows: 20 }), true);
-      assert.equal(sales.outputs.sourceChanges.critical, 1);
-      assert.match(JSON.stringify(fake.writes[3].input), /"match":"tracked"/u);
-      assert.match(JSON.stringify(fake.writes[3].input), /"priority":"P1"/u);
-      assert.deepEqual(fake.writes.map(write => write.operation), ['weekly.apply', 'weekly.mail', 'weekly.apply', 'chipset.apply']);
-      assert.equal(sales.log.filter((step: { target: string; state: string }) =>
-        step.target === companyTargets.apply && step.state === 'succeeded').length, 1);
+      await context.test('sales previews results and applies only the approved plan', { timeout: 180_000 }, async () => {
+        const salesPreview = await install(companyIds.chipsetPreview, {});
+        assert.match(JSON.stringify(salesPreview), /SX42/);
+        assert.ok(salesPreview.warnings.includes('dropped-models'));
+        assert.equal(fake.writes.length, 3);
+        await install(companyIds.chipset, { max_rows: 20 });
+        const sales = await resume(await start(companyIds.chipset, { max_rows: 20 }), true);
+        assert.equal(sales.outputs.sourceChanges.critical, 1);
+        assert.match(JSON.stringify(fake.writes[3].input), /"match":"tracked"/u);
+        assert.match(JSON.stringify(fake.writes[3].input), /"priority":"P1"/u);
+        assert.deepEqual(fake.writes.map(write => write.operation), ['weekly.apply', 'weekly.mail', 'weekly.apply', 'chipset.apply']);
+        assert.equal(sales.log.filter((step: { target: string; state: string }) =>
+          step.target === companyTargets.apply && step.state === 'succeeded').length, 1);
 
-      const altered = structuredClone(companyWorkflows.weekly);
-      altered.steps.splice(1, 1);
-      const changed = { ...altered, metadata: { identity: 'synthetic/unguarded-company-workflow@1.0.0' } };
-      await json(await api.bytes(base + 'draft', 'workflow.json', Buffer.from(JSON.stringify(changed))));
-      await post(api, 'check', { id: changed.metadata.identity }, 422);
+        const altered = structuredClone(companyWorkflows.weekly);
+        altered.steps.splice(1, 1);
+        const changed = { ...altered, metadata: { identity: 'synthetic/unguarded-company-workflow@1.0.0' } };
+        await json(await api.bytes(base + 'draft', 'workflow.json', Buffer.from(JSON.stringify(changed))));
+        await post(api, 'check', { id: changed.metadata.identity }, 422);
+      });
     } finally { await page.close(); }
   } finally { await app.close(); }
 });
