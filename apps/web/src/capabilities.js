@@ -79,7 +79,7 @@ function upload(button, input, send) {
 }
 
 export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, openSkillChat, activateKnowledge) {
-  const openShare = bindSharePlatform(() => !find('capability-workflows').hidden);
+  const openShare = bindSharePlatform(openPanel, () => !find('capability-workflows').hidden);
   const tabs = [...find('capability-tabs').querySelectorAll('[role="tab"]')];
   const assistant = find('skill-assistant');
   const skillDetails = bindSkillDetails(openPanel, openSkillChat, () => refreshSection('skills'));

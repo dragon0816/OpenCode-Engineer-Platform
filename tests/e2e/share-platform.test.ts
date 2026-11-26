@@ -496,7 +496,7 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
   const asset = { namespace: 'synthetic', name: 'sample', version: '1.2.0' };
   const sha256 = 'a'.repeat(64);
   const item = (version: string) => ({
-    kind: 'skill', description: 'Synthetic search term', metadata: {
+    kind: 'skill', display_name: 'Synthetic Calibration', description: 'Synthetic search term', metadata: {
       identity: { ...asset, version }, owner: { type: 'team', id: 'synthetic-team' },
       visibility: 'team', lifecycle: 'published', categories: ['calibration'],
       technical_policy: { required_permissions: ['read-samples'] },
@@ -636,9 +636,13 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
         ] });
       }
       if (path === portalRoutes.manifest) {
-        assert.deepEqual(body, { asset });
-        return reply(200, { package: item(asset.version), owner: { id: 'synthetic-publisher' }, visibility: 'private',
-          artifact_sha256: sha256, artifact_size: 123, versions: ['1.2.0', '1.10.0'], manifest: { deliberatelyOmitted: session } });
+        const target = body.asset as typeof asset;
+        const chosen = packages.get(key(target));
+        assert.ok(chosen || target.namespace === asset.namespace && target.name === asset.name);
+        return reply(200, { package: chosen?.wire ?? item(target.version), owner: { id: 'synthetic-publisher' }, visibility: 'private',
+          artifact_sha256: chosen ? undefined : sha256, artifact_size: 123,
+          versions: chosen ? [v1.identity.version, v2.identity.version] : ['1.2.0', '1.10.0'],
+          changelog: 'Synthetic release notes', manifest: { deliberatelyOmitted: session } });
       }
       if (path === portalRoutes.select || path === portalRoutes.replace || path === portalRoutes.revokeAsset) {
         assert.equal(body.bridge_id, bridgeID);
@@ -812,12 +816,18 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
   assert.equal(samples[2].selected, true);
   assert.equal(Object.hasOwn(catalog.items[0], 'artifact'), false);
   const detail = await post('detail', { asset });
+  assert.equal(detail.displayName, 'Synthetic Calibration');
+  assert.equal(detail.changelog, 'Synthetic release notes');
   assert.equal(detail.publisher, 'synthetic-publisher');
   assert.equal(detail.visibility, 'private');
   assert.deepEqual(detail.permissions, ['read-samples']);
   assert.deepEqual(detail.categories, ['calibration']);
   assert.deepEqual(detail.versions, ['1.10.0', '1.2.0']);
   assert.equal(Object.hasOwn(detail, 'manifest'), false);
+  const install = (target: typeof v1, status = 200) => post('install',
+    { asset: target.identity, sha256: target.packageInfo.sha256, confirmed: true }, status);
+  let skillId: string;
+  const findSkill = async () => (await clean(api.get('/api/capabilities/skills'))).skills.find(({ name }: { name: string }) => name === skillId);
   const page = await chromium(join(root, 'share-browser'));
   try {
     await page.command('Page.navigate', { url: app.pairURL() });
@@ -829,62 +839,102 @@ test('pairs the owner, pins both listeners, stores only protected login data, en
     assert.equal(await page.evaluate('document.querySelector("#capability-share").textContent'), 'Marketplace（市集）');
     assert.equal(await page.evaluate('document.querySelector("#preview-features input[value=sharePlatform]")'), null);
     await page.evaluate('document.querySelector("#share-open-catalog").click()');
-    await page.ready('document.querySelector("#share-catalog-items").textContent.includes("synthetic/sample")');
-    assert.match(await page.evaluate<string>('document.querySelector(".share-availability").innerText'), /外掛目前無法從市集安裝[\s\S]*MCP 目前無法從市集安裝/);
+    const cards = "[...document.querySelectorAll('.share-catalog-card')]";
+    const setFilter = (name: string, value: string) => page.evaluate(`{
+      const control = document.getElementById('share-' + ${JSON.stringify(name)});
+      control.value = ${JSON.stringify(value)};
+      control.dispatchEvent(new Event(control.tagName === 'INPUT' ? 'input' : 'change', { bubbles: true }));
+    }`);
+    const card = (name: string) => `${cards}.find(node => node.querySelector('h3').textContent === ${JSON.stringify(name)})`;
+    const clickCardAction = (name: string) => page.evaluate(`${card(name)}.querySelector('.share-card-action').click()`);
+    await page.ready(`${card('Synthetic Calibration')}?.textContent.includes('v1.10.0')`);
+    assert.equal(await page.evaluate(`${cards}.some((node, _, all) => node.offsetLeft !== all[0].offsetLeft)`), true);
+    assert.match(await page.evaluate<string>('document.querySelector(".share-availability").innerText'), /外掛與 MCP 設定目前無法從市集安裝/);
+    assert.equal(await page.evaluate('document.querySelectorAll("#share-catalog-items details").length'), 0);
+    assert.match(await page.evaluate<string>(`${card('Synthetic Calibration')}.textContent`), /技能.*不相容.*Synthetic search term.*calibration.*v1\.10\.0.*synthetic-team/s);
+    assert.match(await page.evaluate<string>(`${card('Instructions')}.textContent`), /技能.*未安裝/s);
+    assert.match(await page.evaluate<string>(`${card('Unsupported Agent')}.textContent`), /助理.*不相容/s);
     const capture = process.env.REVIEW_NAV_CAPTURE;
     if (capture) {
       mkdirSync(capture, { recursive: true });
       const { data } = await page.command<{ data: string }>('Page.captureScreenshot', { format: 'png' });
       writeFileSync(join(capture, 'zh-TW-marketplace-wide.png'), Buffer.from(data, 'base64'));
     }
-    await page.command('Emulation.setDeviceMetricsOverride', { width: 460, height: 950, deviceScaleFactor: 1, mobile: false });
+    await page.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 950, deviceScaleFactor: 1, mobile: false });
     await selectLocale(page, 'en');
     assert.equal(await page.evaluate('document.querySelector("#capability-share").textContent'), 'Marketplace');
-    assert.match(await page.evaluate<string>('document.querySelector(".share-availability").innerText'), /Plugins are not yet available[\s\S]*MCP is not yet available/);
+    assert.match(await page.evaluate<string>('document.querySelector(".share-availability").innerText'), /Plugins and MCP configurations cannot be installed/);
+    assert.equal(await page.evaluate(`${cards}.every((node, _, all) => node.offsetLeft === all[0].offsetLeft)`), true);
     assert.equal(await page.evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
+    await setFilter('kind', 'workflow');
+    assert.equal(await page.evaluate(`${cards}.length`), 1);
+    await setFilter('category', 'calibration');
+    assert.equal(await page.evaluate('document.querySelector("#share-catalog-empty").textContent'), 'No items match these filters.');
+    await setFilter('category', '');
+    await setFilter('kind', '');
+    await setFilter('filter-state', 'incompatible');
+    assert.deepEqual(await page.evaluate(`${cards}.map(node => node.querySelector('h3').textContent)`), ['Unsupported Agent', 'Synthetic Calibration']);
+    await setFilter('filter-state', '');
+    await setFilter('search', 'Synthetic Calibration');
+    assert.equal(await page.evaluate(`${cards}.length`), 1);
+    await page.evaluate(`${card('Synthetic Calibration')}.querySelector('.share-card-detail').focus()`);
+    assert.equal(await page.evaluate("document.activeElement.matches('.share-card-detail')"), true);
+    await page.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+    await page.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    await page.ready('document.querySelector("#share-asset-detail")?.closest("[role=tabpanel]")?.checkVisibility() && document.querySelector("#share-asset-info").textContent.includes("synthetic-publisher")');
+    assert.match(await page.evaluate<string>('document.querySelector("#share-asset-detail").innerText'), /read-samples.*Synthetic release notes/s);
+    await page.evaluate("[...document.querySelectorAll('.share-asset-versions button')].find(node => node.textContent === '1.2.0').click()");
+    await page.ready('document.querySelector(".share-asset-versions [aria-pressed=true]").textContent === "1.2.0" && !document.querySelector("#share-workspace").hasAttribute("aria-busy")');
+    assert.equal(await page.evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
+    await page.evaluate('document.querySelector("#close-files").click()');
+    await page.ready(`document.activeElement === ${card('Synthetic Calibration')}.querySelector('.share-card-detail')`);
     await page.command('Emulation.clearDeviceMetricsOverride');
-    await page.evaluate(`(() => {
-      const search = document.querySelector('#share-search');
-      search.value = 'Synthetic search term';
-      search.dispatchEvent(new Event('input', { bubbles: true }));
-      const menu = document.querySelector('#share-catalog-items details');
-      menu.open = true;
-      [...menu.querySelectorAll('button')].find((button) => button.textContent === '1.2.0').click();
-    })()`);
-    await page.ready('!document.querySelector("#share-asset-detail").hidden && document.querySelector("#share-asset-info").textContent.includes("synthetic-publisher")');
-    assert.equal(await page.evaluate('document.querySelectorAll("#share-catalog-items details").length'), 1);
-  } finally { await page.close(); }
+    await setFilter('search', 'Instructions');
+    await page.evaluate('window.confirm = (message) => { window.__installPrompt = message; return false; }');
+    await clickCardAction('Instructions');
+    assert.match(await page.evaluate<string>('window.__installPrompt'), /synthetic\/instructions@1\.10\.0.*Required permissions.*Dependencies/s);
+    assert.equal((await clean(api.get(base + '/catalog'))).installed.length, 0);
 
-  const install = (target: typeof v1, status = 200) => post('install',
-    { asset: target.identity, sha256: target.packageInfo.sha256, confirmed: true }, status);
-  assert.equal((await install(agent, 422)).errorDetail.code, 'share-format-unsupported');
-  assert.equal(selections.has(agent.identity.name), false);
-  syncFault = 'hash';
-  assert.equal((await install(v1, 409)).errorDetail.code, 'share-hash-mismatch');
-  assert.equal((await clean(api.get(base + '/catalog'))).installed.length, 0);
-  assert.equal(selections.has(v1.identity.name), true);
-  syncFault = 'actor';
-  assert.equal((await install(v1, 502)).errorDetail.code, 'share-invalid-reply');
-  syncFault = undefined;
-  const installedV1 = await install(v1);
-  const skillId = installedV1.installed[0].localId;
-  const findSkill = async () => (await clean(api.get('/api/capabilities/skills'))).skills.find(({ name }: { name: string }) => name === skillId);
-  assert.deepEqual((await findSkill()).enabledFor, []);
-  await clean(api.post('/api/capabilities/skills/enable', { name: skillId, assistant: 'main', enabled: true }));
-  assert.deepEqual((await findSkill()).enabledFor, ['main']);
-  assert.ok(installedV1.items.some(({ asset, update }: { asset: typeof v2.identity; update: boolean }) =>
-    asset.name === v2.identity.name && asset.version === v2.identity.version && update));
-  const beforeRetry = syncPosts;
-  assert.equal((await install(v1)).installed[0].localId, skillId);
-  assert.equal(syncPosts, beforeRetry);
-  syncFault = 'hash';
-  assert.equal((await install(v2, 409)).errorDetail.code, 'share-hash-mismatch');
-  assert.deepEqual((await findSkill()).enabledFor, ['main']);
-  assert.equal(replacePosts, 1);
-  syncFault = undefined;
-  assert.equal((await install(v2)).installed[0].asset.version, '1.10.0');
-  assert.equal(replacePosts, 1);
-  assert.deepEqual((await findSkill()).enabledFor, []);
+    assert.equal((await install(agent, 422)).errorDetail.code, 'share-format-unsupported');
+    assert.equal(selections.has(agent.identity.name), false);
+    syncFault = 'hash';
+    assert.equal((await install(v1, 409)).errorDetail.code, 'share-hash-mismatch');
+    assert.equal((await clean(api.get(base + '/catalog'))).installed.length, 0);
+    assert.equal(selections.has(v1.identity.name), true);
+    syncFault = 'actor';
+    assert.equal((await install(v1, 502)).errorDetail.code, 'share-invalid-reply');
+    syncFault = undefined;
+    await page.evaluate(`${card('Instructions')}.querySelector('.share-card-detail').click()`);
+    await page.ready('!document.querySelector("#share-workspace").hasAttribute("aria-busy")');
+    await page.evaluate("[...document.querySelectorAll('.share-asset-versions button')].find(node => node.textContent === '1.0.0').click()");
+    await page.ready('document.querySelector(".share-asset-versions [aria-pressed=true]").textContent === "1.0.0" && !document.querySelector("#share-workspace").hasAttribute("aria-busy")');
+    await page.evaluate('window.confirm = () => true; document.querySelector("#share-asset-actions .button-primary").click()');
+    await page.ready(`${card('Instructions')}.querySelector('.share-card-action').textContent === 'Update'`);
+    const installedV1 = await clean(api.get(base + '/catalog'));
+    skillId = installedV1.installed[0].localId;
+    assert.deepEqual((await findSkill()).enabledFor, []);
+    await clean(api.post('/api/capabilities/skills/enable', { name: skillId, assistant: 'main', enabled: true }));
+    assert.deepEqual((await findSkill()).enabledFor, ['main']);
+    assert.ok(installedV1.items.some(({ asset, update }: { asset: typeof v2.identity; update: boolean }) =>
+      asset.name === v2.identity.name && asset.version === v2.identity.version && update));
+    const beforeRetry = syncPosts;
+    assert.equal((await install(v1)).installed[0].localId, skillId);
+    assert.equal(syncPosts, beforeRetry);
+    syncFault = 'hash';
+    assert.equal((await install(v2, 409)).errorDetail.code, 'share-hash-mismatch');
+    assert.deepEqual((await findSkill()).enabledFor, ['main']);
+    assert.equal(replacePosts, 1);
+    syncFault = undefined;
+    await setFilter('filter-state', 'updates');
+    assert.equal(await page.evaluate(`${cards}.length`), 1);
+    await clickCardAction('Instructions');
+    await page.ready('!document.querySelector("#share-workspace").hasAttribute("aria-busy")');
+    await setFilter('filter-state', 'installed');
+    assert.equal(await page.evaluate(`${card('Instructions')}.querySelector('.share-card-action').textContent`), 'Installed ✓');
+    assert.equal((await clean(api.get(base + '/catalog'))).installed[0].asset.version, '1.10.0');
+    assert.equal(replacePosts, 1);
+    assert.deepEqual((await findSkill()).enabledFor, []);
+  } finally { await page.close(); }
   await install(wf);
   const workflowId = 'synthetic/workflow-sample@1.0.0';
   assert.ok((await clean(api.get('/api/capabilities/workflows'))).some(({ id }: { id: string }) => id === workflowId));

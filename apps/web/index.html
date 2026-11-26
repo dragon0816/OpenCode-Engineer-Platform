@@ -994,9 +994,10 @@
                   <label><span data-i18n="share.kind"></span>
                     <select id="share-kind">
                       <option value="" data-i18n="share.all-types"></option>
-                      <option value="skill" data-i18n="capabilities.skills"></option>
-                      <option value="workflow" data-i18n="capabilities.workflows"></option>
+                      <option value="skill" data-i18n="share.kind.skill"></option>
+                      <option value="workflow" data-i18n="share.kind.workflow"></option>
                       <option value="knowledge" data-i18n="ui.knowledge-base"></option>
+                      <option value="agent" data-i18n="share.kind.agent"></option>
                       <option value="mcp" disabled>MCP</option>
                       <option value="plugin" disabled data-i18n="capabilities.plugins"></option>
                     </select>
@@ -1005,16 +1006,19 @@
                   <label><span data-i18n="share.state"></span>
                     <select id="share-filter-state">
                       <option value="" data-i18n="share.all-states"></option>
+                      <option value="available" data-i18n="share.not-installed"></option>
                       <option value="installed" data-i18n="share.installed"></option>
                       <option value="updates" data-i18n="share.updates"></option>
+                      <option value="incompatible" data-i18n="share.incompatible"></option>
                       <option value="selected" data-i18n="share.selected"></option>
                     </select>
                   </label>
                   <button id="share-refresh-catalog" type="button" data-i18n="share.refresh"></button>
                 </div>
-                <ul class="share-availability"><li data-i18n="share.plugin-unavailable"></li><li data-i18n="share.mcp-unavailable"></li></ul>
+                <p class="share-muted share-availability" data-i18n="share.marketplace-availability"></p>
                 <p id="share-catalog-status" role="status"></p>
-                <ul id="share-catalog-items" class="feature-list"></ul>
+                <p id="share-catalog-empty" class="share-muted" role="status"></p>
+                <ul id="share-catalog-items" class="share-catalog-grid"></ul>
               </div>
               <div id="share-publish-pane" hidden>
                 <h2 data-i18n="share.submissions"></h2>
@@ -1063,12 +1067,6 @@
                 </div>
               </form>
             </dialog>
-            <aside id="share-asset-detail" class="share-detail" aria-labelledby="share-asset-title" hidden>
-              <h2 id="share-asset-title" tabindex="-1"></h2>
-              <p id="share-asset-description"></p>
-              <dl id="share-asset-info"></dl>
-              <div id="share-asset-actions" class="capability-toolbar"></div>
-            </aside>
             <aside id="share-publish-detail" class="share-detail" aria-labelledby="share-publish-preview-heading" hidden>
               <h2 id="share-publish-preview-heading" tabindex="-1" data-i18n="share.preview-submission"></h2>
               <dl id="share-publish-info"></dl>

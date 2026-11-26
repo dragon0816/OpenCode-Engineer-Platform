@@ -73,6 +73,13 @@ test('Chromium reviews capability cards, runs workflows and revises local capabi
           ['workflows']);
         assert.equal(await page.evaluate("document.querySelector('#capability-workflows').hidden"), false);
         assert.equal(await page.evaluate("document.querySelector('#capability-share').hidden"), false);
+        await page.evaluate("document.querySelector('#open-capabilities').click(); document.querySelector('#capability-share').click()");
+        await page.ready("!document.querySelector('#share-workspace').hasAttribute('aria-busy')");
+        await page.evaluate("document.querySelector('#share-open-catalog').click()");
+        await page.ready("document.querySelector('#share-catalog-empty').textContent.includes('連結本機')");
+        assert.equal(await page.evaluate("document.querySelector('#share-refresh-catalog').disabled"), true);
+        assert.equal(await page.evaluate("document.querySelectorAll('.share-catalog-card').length"), 0);
+        assert.equal(await page.evaluate("document.querySelector('#share-enroll')"), null);
         await verifyCapabilityWorkbench(page, root, true);
       } finally { await page.close(); }
     } finally { await app.close(); }
