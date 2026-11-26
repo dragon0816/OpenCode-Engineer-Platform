@@ -23,7 +23,7 @@ import type { DocumentCandidate } from './document-validation.ts';
 import { documentWorker, DocumentWorkerError } from './document-worker.ts';
 import type { Chunk, PageStatus, Plan, Projection, SchemaStructure, WorkerIssue } from './document-worker.ts';
 import { defaults, stageSettings, type PipelineMode, type PipelineSettings } from './pipeline-settings.ts';
-import { runBenchmark, type BenchmarkReport } from './pipeline-benchmark.ts';
+import { runBenchmark, type BenchmarkRating, type BenchmarkRatings, type BenchmarkReport } from './pipeline-benchmark.ts';
 import { BiWorkspaces, type Workspace } from './workspaces.ts';
 import { availableSkills, domainPanels, domainQuestions } from './domain-packs.ts';
 import { BiAssist, type AssistModel } from './assist.ts';
@@ -50,6 +50,7 @@ export type ExtractionStatus = { id: string; source: Source; schema: string; sta
   summary?: Counts;
   mode?: PipelineMode; stage?: 'convert' | 'ingest' | 'testing'; benchmark?: BenchmarkReport;
   benchmarkCurrent?: boolean; benchmarkFresh?: boolean; benchmarkDomain?: string; canBenchmark?: boolean;
+  benchmarkRatings?: BenchmarkRatings;
   appliedCandidates?: string[];
   reviewDomain?: string;
   sourceCardDomains?: string[];
@@ -143,6 +144,11 @@ export class DocumentExtraction {
         CREATE TABLE IF NOT EXISTS schemas (digest TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, status TEXT NOT NULL, state TEXT NOT NULL, receipt TEXT) STRICT;
         CREATE INDEX IF NOT EXISTS run_receipts ON runs(receipt);
+        CREATE TABLE IF NOT EXISTS benchmark_reviews (
+          evaluation TEXT PRIMARY KEY, run TEXT NOT NULL REFERENCES runs(id), vault TEXT NOT NULL,
+          domain TEXT NOT NULL, completed_at TEXT NOT NULL, question_set TEXT NOT NULL, ratings TEXT NOT NULL
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS benchmark_reviews_vault ON benchmark_reviews(vault, domain, completed_at);
         UPDATE runs SET state='failed',status=json_set(status,'$.state','failed','$.issue','interrupted')
           WHERE state IN ('converting','extracting','validating','testing');`);
     } catch (error) { db.close(); throw error; }
@@ -472,7 +478,8 @@ export class DocumentExtraction {
     const visible = (settings.analysisLayout ?? []).flatMap(id => panels.available.find(item => item.id === id) ?? []);
     const analysisViews = options.dashboard ? snapshot ? await this.readDashboard(visible, snapshot, options.domain ?? '', worker, signal) :
       visible.map(({ id, title, question, code, builtin }) => ({ id, title, question, rows: [], ...(!code && { builtin }) })) : [];
-    if (!snapshot) return { edition, editions, cards: [], total: 0, types: [], domains, analysisViews };
+    const benchmarkHistory = options.dashboard ? this.benchmarkHistory(target.vault, options.domain) : [];
+    if (!snapshot) return { edition, editions, cards: [], total: 0, types: [], domains, analysisViews, benchmarkHistory };
 
     const types = new Map<string, number>();
     const domainCounts = new Map(domains.map(({ id }) => [id, 0]));
@@ -498,7 +505,7 @@ export class DocumentExtraction {
     const summary = { ...counts(projection), ...(options.domain && { sources: sourceIds.size }), withoutEvidence: withoutEvidence(projection) };
     const result = { edition, editions, cards, total, types: [...types].sort(([left], [right]) => left.localeCompare(right)),
       summary, dashboard: options.preview || options.domain || settings.analysisDefinitions !== undefined ?
-        settings.dashboard : snapshot.biDashboard ?? defaults.dashboard, analysisViews,
+        settings.dashboard : snapshot.biDashboard ?? defaults.dashboard, analysisViews, benchmarkHistory,
       domains: domains.map(domain => ({ ...domain, count: domainCounts.get(domain.id) ?? 0 })),
       ...(!preview && edition === 'published' && { publication: snapshot.publication }) };
     if (!card) return result;
@@ -715,6 +722,11 @@ export class DocumentExtraction {
     if (status.benchmark) {
       const domain = testedWith ? (testedWith.startsWith('[') ? JSON.parse(testedWith)[0] : undefined) : status.reviewDomain;
       if (domain) status.benchmarkDomain = domain;
+      if (status.benchmark.results.length) {
+        status.benchmark.id = this.evaluationId(stored, status.benchmark);
+        const saved = this.database().prepare('SELECT ratings FROM benchmark_reviews WHERE evaluation=?').get(status.benchmark.id);
+        if (saved) status.benchmarkRatings = JSON.parse(String(saved.ratings));
+      }
     }
     if (checkpoint && status.candidates.length) {
       const schema = checkpoint.target.schema;
@@ -929,6 +941,40 @@ export class DocumentExtraction {
 
   private benchmarkKey(status: StoredStatus, testing: PipelineSettings['testing']) {
     return canonical(status.reviewDomain ? [status.reviewDomain, testing] : testing);
+  }
+
+  private evaluationId(status: StoredStatus, report: BenchmarkReport) {
+    const started = status.events?.findLast(event => event.state === 'testing')?.at ?? null;
+    return report.id ?? sha256(canonical([status.id, status.testedWith ?? null, started, report]));
+  }
+
+  rateBenchmark(id: string, evaluation: unknown, choices: unknown) {
+    const stored = this.load(id);
+    const report = stored.benchmark;
+    const status = this.status(id);
+    if (!status?.vault || !report?.results.length || status.benchmark?.id !== evaluation || status.benchmark?.id === undefined ||
+        status.benchmarkFresh === false) throw new Error('Run the active BI benchmark before rating');
+    if (!Array.isArray(choices) || choices.length !== report.results.length ||
+        !choices.every(choice => ['good', 'fair', 'poor'].includes(choice))) throw new Error('A rating is required for every benchmark question');
+    const ratings: BenchmarkRatings = { choices: choices as BenchmarkRating[], good: 0, fair: 0, poor: 0, score: 0 };
+    for (const choice of ratings.choices) ratings[choice]++;
+    ratings.score = (ratings.good + ratings.fair / 2) * 100 / choices.length;
+    const completedAt = report.completedAt ?? stored.events?.at(-1)?.at ?? new Date().toISOString();
+    const questions = report.results.map(({ question, expect, must, mustNot, check }) => ({ question, expect, must, mustNot, check }));
+    this.database().prepare(`INSERT INTO benchmark_reviews VALUES (?,?,?,?,?,?,?)
+      ON CONFLICT(evaluation) DO UPDATE SET ratings=excluded.ratings`).run(status.benchmark.id, id, status.vault,
+      status.benchmarkDomain ?? '', completedAt, JSON.stringify({ name: report.name, questions }), JSON.stringify(ratings));
+    return ratings;
+  }
+
+  private benchmarkHistory(vault: string, domain?: string) {
+    return this.database().prepare(`SELECT evaluation, domain, completed_at, question_set, ratings FROM benchmark_reviews
+      WHERE vault=? AND (? IS NULL OR domain=?) ORDER BY completed_at DESC, rowid DESC LIMIT 100`)
+      .all(vault, domain ?? null, domain ?? null).reverse().map(row => {
+        const { good, fair, poor, score } = JSON.parse(String(row.ratings)) as BenchmarkRatings;
+        const { name } = JSON.parse(String(row.question_set)) as { name: string };
+        return { id: row.evaluation, domain: row.domain, completedAt: row.completed_at, name, good, fair, poor, score };
+      });
   }
 
   submit(id: string, scheduled?: ScheduledReview, pluginVersion?: string) {
