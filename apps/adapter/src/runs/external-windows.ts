@@ -8,6 +8,7 @@ import type { Provider } from './external-ledger.ts';
 import { loginOutput, type LoginRelay } from './external-login.ts';
 
 type Pin = VerifiedCli['pin'];
+type Release = Parameters<VerifiedCli['run']>[3];
 type Inspection =
   | { isolation: 'unavailable'; installation: 'unknown' }
   | { isolation: 'verified'; installation: 'missing' | 'unsupported' }
@@ -18,7 +19,7 @@ type Invocation = {
 };
 export interface WindowsHelperOs {
   inspect(provider: Provider, signal: AbortSignal): Promise<Inspection>;
-  invoke(request: Invocation, signal: AbortSignal, release?: () => void, relay?: LoginRelay): Promise<CliReceipt>;
+  invoke(request: Invocation, signal: AbortSignal, release?: Release, relay?: LoginRelay): Promise<CliReceipt>;
 }
 
 const unavailable = { isolation: 'unavailable', installation: 'unknown' } as const;
@@ -37,7 +38,7 @@ function startSupervisor() {
 }
 
 export function windowsHelperOs(dataRoot: string, launch = startSupervisor): WindowsHelperOs {
-  async function request(data: Record<string, unknown>, signal: AbortSignal, release?: () => void, relay?: LoginRelay): Promise<unknown> {
+  async function request(data: Record<string, unknown>, signal: AbortSignal, release?: Release, relay?: LoginRelay): Promise<unknown> {
     signal.throwIfAborted();
     const child = launch();
     const payload = JSON.stringify({ ...data, dataRoot, owner: process.pid, relay: Boolean(relay) }) + '\n';
@@ -48,10 +49,12 @@ export function windowsHelperOs(dataRoot: string, launch = startSupervisor): Win
     });
     return new Promise((done, reject) => {
       let buffer = '';
-      let released = false;
+      let releasing: Promise<void> | undefined;
+      let closed = false;
       let failure: unknown;
       let killAfter: NodeJS.Timeout | undefined;
       const cancel = () => {
+        if (closed) return;
         child.stdin.end();
         killAfter ??= setTimeout(() => child.kill(), 6_000);
       };
@@ -76,21 +79,23 @@ export function windowsHelperOs(dataRoot: string, launch = startSupervisor): Win
           }
           return;
         }
-        if (!release || released || !buffer.includes('\n')) return;
+        if (!release || releasing || !buffer.includes('\n')) return;
         const separator = buffer.indexOf('\n');
         if (buffer.slice(0, separator).trim() !== 'ready') return;
         buffer = buffer.slice(separator + 1);
-        try {
+        releasing = (async () => {
           signal.throwIfAborted();
-          release();
-          released = true;
-          child.stdin.write('run\n');
-        } catch (error) { failure = error; cancel(); }
+          await release();
+          signal.throwIfAborted();
+          if (!child.stdin.writableEnded && child.exitCode === null) child.stdin.write('run\n');
+        })().catch(error => { failure = error; cancel(); });
       });
-      child.once('close', (exit) => {
+      child.once('close', async (exit) => {
+        closed = true;
         clearTimeout(deadline);
         clearTimeout(killAfter);
         signal.removeEventListener('abort', cancel);
+        await releasing;
         if (failure) { reject(failure); return; }
         if (exit !== 0) { reject(invalid()); return; }
         try { done(JSON.parse(buffer)); }
@@ -132,7 +137,7 @@ export function windowsExternalIsolation(dataRoot: string, os = windowsHelperOs(
       if (!('pin' in result)) return result;
       const { pin, copyRoot } = result;
       const invoke = (operation: Invocation['operation'], args: string[], stop: AbortSignal, input?: string,
-        runId?: string, release?: () => void, relay?: LoginRelay) => os.invoke({ provider, operation, pin, arguments: args, input, runId }, stop, release, relay);
+        runId?: string, release?: Release, relay?: LoginRelay) => os.invoke({ provider, operation, pin, arguments: args, input, runId }, stop, release, relay);
       return {
         pin, sha256: pin.sha256, copyRoot,
         probe: (args, stop) => invoke(args[0] === '--version' ? 'version' : 'status', args, stop),

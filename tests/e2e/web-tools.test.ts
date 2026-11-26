@@ -224,6 +224,10 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
       });
       assert.deepEqual(upstreamFailures, []);
     };
+    const assertCitations = async () => {
+      assert.deepEqual(await page!.evaluate("[...document.querySelectorAll('.message.assistant .reader-link')].map(link => link.dataset.readerUrl)"), urls);
+      assert.ok(await page!.evaluate(`document.querySelector('.message.assistant:has(.reader-link)').textContent.includes(${JSON.stringify(date)})`));
+    };
     await openModel();
     await page.ready("document.querySelector('#gateway-search-status').textContent.includes('Gateway 尚未設定搜尋服務')");
     assert.equal(await page.evaluate("document.querySelector('#gateway-search-default').disabled"), true);
@@ -259,8 +263,7 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
     await selectLocale(page, 'zh-TW');
     await click('#open-chat');
     await ask('Browser fixture: What is this week’s AI and semiconductor news?', 'This week in AI and semiconductors');
-    assert.deepEqual(await page.evaluate("[...document.querySelectorAll('.message.assistant a[href]')].map(a => a.getAttribute('href'))"), urls);
-    assert.ok(await page.evaluate(`document.querySelector('.message.assistant:has(a[href])').textContent.includes(${JSON.stringify(date)})`));
+    await assertCitations();
     assert.deepEqual(browserQueries, ['synthetic AI semiconductor news']);
     assert.deepEqual(blockedRequests, []);
     assert.equal(queries.length, 0);
@@ -291,9 +294,8 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
         document.querySelector('[aria-current=true]').dataset.session !== ${JSON.stringify(previous)}`);
       await ask(locale === 'zh-TW' ? '本週有哪些 AI 與半導體新聞？' : 'What is this week’s AI and semiconductor news?',
         locale === 'zh-TW' ? '本週 AI 與半導體新聞' : 'This week in AI and semiconductors');
-      assert.deepEqual(await page.evaluate("[...document.querySelectorAll('.message.assistant a[href]')].map(a => a.getAttribute('href'))"), urls);
-      assert.ok(await page.evaluate(`document.querySelector('.message.assistant:has(a[href])').textContent.includes(${JSON.stringify(date)})`));
-      await capture(locale + '-answer', '.message.assistant:has(a[href])');
+      await assertCitations();
+      await capture(locale + '-answer', '.message.assistant:has(.reader-link)');
       if (locale === 'en') await ask('Check evidence expiry', 'Evidence expiry checked');
       await openModel();
     }

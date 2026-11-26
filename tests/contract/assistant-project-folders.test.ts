@@ -25,7 +25,7 @@ function scaffold() {
 
 test('project permissions, writer reservation, explicit apply, remote staging and direct Git revert', {
   skip: process.platform !== 'win32',
-}, () => {
+}, async () => {
   const { data, folder, file } = scaffold();
   const store = new WebStore(file);
   const settings = store.assistantProjects!;
@@ -67,15 +67,15 @@ test('project permissions, writer reservation, explicit apply, remote staging an
       source: 'workflow' | 'helper' = 'workflow') => settings.stage(who, id, source, origin,
       [{ path: 'example.txt', before: hash(before), after: Buffer.from(next) }]);
     const copied = randomUUID();
-    assert.equal(stage(copied, 'local', 'original', 'helper change', 'main', 'helper').state, 'pending');
+    assert.equal((await stage(copied, 'local', 'original', 'helper change', 'main', 'helper')).state, 'pending');
     assert.equal(read(), 'original');
     const readOnly = randomUUID();
-    stage(readOnly, 'local', 'original', 'read-only change', 'bi');
-    assert.throws(() => settings.apply('bi', readOnly, 'apply'), error('project-folder-conflict'));
-    assert.equal(settings.apply('main', copied, 'apply').state, 'applied');
-    assert.equal(settings.apply('main', copied, 'apply').state, 'applied');
+    await stage(readOnly, 'local', 'original', 'read-only change', 'bi');
+    await assert.rejects(() => settings.apply('bi', readOnly, 'apply'), error('project-folder-conflict'));
+    assert.equal((await settings.apply('main', copied, 'apply')).state, 'applied');
+    assert.equal((await settings.apply('main', copied, 'apply')).state, 'applied');
     assert.equal(read(), 'helper change');
-    assert.equal(settings.apply('main', copied, 'revert').state, 'reverted');
+    assert.equal((await settings.apply('main', copied, 'revert')).state, 'reverted');
     assert.equal(read(), 'original');
 
     const direct = { ...consent, mode: 'direct', confirmDirect: true } as const;
@@ -83,15 +83,15 @@ test('project permissions, writer reservation, explicit apply, remote staging an
     assert.equal(spawnSync('git', ['init', '--quiet', folder], { windowsHide: true }).status, 0);
     configure('main', direct);
     const remote = randomUUID();
-    assert.equal(stage(remote, 'remote', 'original', 'remote proposal').state, 'pending');
+    assert.equal((await stage(remote, 'remote', 'original', 'remote proposal')).state, 'pending');
     assert.equal(read(), 'original');
     const auto = randomUUID();
-    assert.equal(stage(auto, 'local', 'original', 'direct change').state, 'applied');
+    assert.equal((await stage(auto, 'local', 'original', 'direct change')).state, 'applied');
     assert.equal(read(), 'direct change');
-    assert.throws(() => settings.apply('main', remote, 'apply'), error('project-file-conflict'));
-    assert.equal(settings.apply('main', auto, 'revert').state, 'reverted');
+    await assert.rejects(() => settings.apply('main', remote, 'apply'), error('project-file-conflict'));
+    assert.equal((await settings.apply('main', auto, 'revert')).state, 'reverted');
     assert.equal(read(), 'original');
-    assert.equal(settings.apply('main', remote, 'apply').state, 'applied');
+    assert.equal((await settings.apply('main', remote, 'apply')).state, 'applied');
     assert.equal(read(), 'remote proposal');
 
     configure('main', null);
@@ -100,7 +100,7 @@ test('project permissions, writer reservation, explicit apply, remote staging an
     assert.equal(settings.classificationForPath(folder), 'confidential');
     assert.equal(settings.classificationForPath(content), 'confidential');
     assert.equal(settings.classificationForPath(data), undefined);
-    assert.throws(() => stage(randomUUID(), 'local', 'remote proposal', 'prohibited', 'bi', 'helper'),
+    await assert.rejects(() => stage(randomUUID(), 'local', 'remote proposal', 'prohibited', 'bi', 'helper'),
       error('project-folder-conflict'));
     configure('bi', null);
     assert.equal(dacl(), prior);

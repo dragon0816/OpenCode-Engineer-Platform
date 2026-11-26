@@ -156,7 +156,8 @@ export async function verifyDelegationWorkbench({ page, api, targets, fileId, cl
   assert.ok(events >= 3, 'Expected independent delegation SSE invalidations');
   await reload();
   await page.ready(`document.querySelector('${first}[data-status="succeeded"]') &&
-    !document.querySelector('${first} .delegation-unread') && document.querySelector('${second}[data-status="cancelled"] .delegation-unread')`);
+    !document.querySelector('${first} .delegation-unread') && document.querySelector('${second}[data-status="cancelled"] .delegation-unread') &&
+    !document.querySelector('#send').disabled`);
 
   await wide();
   const attachment = await json(await api.upload(path + '/attachments', 'calibration.txt', delegationSource), 201);

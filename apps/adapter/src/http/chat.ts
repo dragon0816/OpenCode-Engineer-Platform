@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { RunRecord, RunState } from '../../../../packages/contracts/src/run.ts';
 import { parseAsk } from '../../../../packages/knowledge/src/ask.ts';
@@ -19,7 +19,7 @@ import type { SearchEngine } from '../opencode/search-engines.ts';
 import { BrowserSearchRateLimit } from '../../../launcher/src/browser-search.ts';
 import { biQuerySkill } from '../opencode/bi-query-skill.ts';
 import type { SessionOrigin } from '../opencode/permissions.ts';
-import { projectSkills, skillResourceArgs } from '../runs/capability-library.ts';
+import { skillResourceArgs } from '../runs/capability-library.ts';
 import { legacyWorkspace } from '../runs/agent-ledger.ts';
 import { ModelSeat } from '../opencode/model-seat.ts';
 import { nonceMarker, objectRecord, stripTransportText, transportField } from '../opencode/tool-transport.ts';
@@ -27,7 +27,7 @@ import { AttachmentService, publicAttachment } from '../runs/attachments.ts';
 import { LocalReferences, referenceReadArgs } from '../runs/local-references.ts';
 import type { LocalReference } from '../runs/reference-ledger.ts';
 import type { ReferencePicker } from '../runs/reference-picker.ts';
-import { canonicalWorkspaceDirectory, checkDirectory, openWorkspaceFile, scopedPath } from '../runs/workspace.ts';
+import { canonicalWorkspaceDirectory, openWorkspaceFile, scopedPath } from '../runs/workspace.ts';
 import { channelText } from '../channels/catalog.ts';
 import type { Destination } from '../channels/transport.ts';
 import type { ProjectID, WebSession, WebStore } from '../runs/web-store.ts';
@@ -43,7 +43,8 @@ import type { ResolvedOutcome, WorkItem, WorkLease, WorkOutcome, WorkRequest } f
 import type { DelegationService } from '../runs/delegation.ts';
 import type { OpenFile } from '../runs/workspace.ts';
 import { DelegationError } from '../runs/delegation-ledger.ts';
-import { verifiedExternalChanges, verifiedExternalOutput } from '../runs/external-copy.ts';
+import { verifiedExternalOutput } from '../runs/external-copy.ts';
+import { workspaceTask } from '../runs/workspace-task.ts';
 import { ExternalExecutionUnknown } from '../runs/external-executor.ts';
 import { externalTurnSnapshot } from '../runs/external-turn.ts';
 import { externalError } from './external-helpers.ts';
@@ -319,7 +320,7 @@ export class ChatService {
   }
 
   async create(agent: Agent, project: ProjectID = 'default', requestedAlias?: string, channel?: Destination,
-    owner?: { agentId: string; workspaceID: string; origin?: 'delegation' }) {
+    owner?: { agentId: string; workspaceID: string; origin?: 'delegation' }, signal = AbortSignal.timeout(30_000)) {
     if (agent !== 'inspector' && agent !== 'workbook') throw new HttpError(400, 'invalid-assistant');
     const agentID = channel?.agentId ?? owner?.agentId ?? 'main';
     const workspaceID = channel ? this.ledger.defaultWorkspace(agentID) : owner?.workspaceID ?? legacyWorkspace(project);
@@ -333,27 +334,14 @@ export class ChatService {
     const createdAt = Date.now();
     const knowledgeDisabled = !this.ledger.knowledgeSettings().toolbox;
     const local = { id, project, agent, alias, createdAt, knowledgeDisabled: Number(knowledgeDisabled) };
-    if (agentID !== 'main') {
-      for (const path of [scopedPath(this.root, 'agents'), profile.directory,
-        ...['sessions', 'model-work', 'artifacts'].map((name) => scopedPath(profile.directory, name))]) {
-        mkdirSync(path, { recursive: true });
-        checkDirectory(path);
-      }
-    }
-    const workspace = scopedPath(join(profile.directory, 'sessions'), id);
-    const modelWorkspace = scopedPath(join(profile.directory, 'model-work'), id);
-    checkDirectory(join(profile.directory, 'sessions'));
-    checkDirectory(join(profile.directory, 'model-work'));
-    mkdirSync(workspace);
-    mkdirSync(join(workspace, 'attachments'));
-    mkdirSync(modelWorkspace);
-    mkdirSync(join(modelWorkspace, 'generated'));
     const skills = this.ledger.capabilityLibrary().grants(agentID);
-    projectSkills(modelWorkspace, skills);
+    const modelWorkspace = await workspaceTask('prepareSession', [this.root, profile.directory, id, agentID === 'main', skills], signal);
+    signal.throwIfAborted();
+    if (this.profile(agentID, workspaceID, project).revision !== profile.revision) throw new HttpError(409, 'session-unavailable');
     const vaults = this.knowledgeVaults(agentID, workspaceID, local.knowledgeDisabled);
     const bi = this.runtime.knowledge?.biBindings(vaults) ?? [];
     const permissions = this.permissions(local, agentID, workspaceID, origin, vaults, false, skills.map(({ name }) => name), bi.length > 0);
-    const upstreamID = await createSession(this.runtime.client, modelWorkspace, agent, alias, permissions);
+    const upstreamID = await createSession(this.runtime.client, modelWorkspace, agent, alias, permissions, signal);
     const session = { ...local, upstreamID };
     this.store.createSession(session, channel && { ...channel, workspaceID }, owner);
     return session;
@@ -474,7 +462,7 @@ export class ChatService {
   }
 
   async submit(session: WebSession, input: Turn, reply?: { id: string; text: string }, channel?: Destination,
-    lease?: TurnLease) {
+    lease?: TurnLease, signal = lease?.signal ?? AbortSignal.timeout(30_000)) {
     if (this.switching.has(session.id)) throw new HttpError(409, 'model-changing');
     const hash = createHash('sha256').update(JSON.stringify({ ...input, externalConfirmation: undefined })).digest('hex');
     const existing = this.store.turn(session.id, input.id);
@@ -498,8 +486,19 @@ export class ChatService {
         const worker = this.delegations?.externalWorker();
         if (!worker) this.requireGateway(owner.agentID);
         worker!.requiresReady(source);
-        const snapshot = externalTurnSnapshot(this.ledger, this.store, session, source, input, reply, this.attachments,
-          this.workspace(session), this.references);
+        const snapshot = await externalTurnSnapshot(this.ledger, this.store, session, source, input, reply, this.attachments,
+          this.workspace(session), signal, this.references);
+        signal.throwIfAborted();
+        if (this.switching.has(session.id)) throw new HttpError(409, 'model-changing');
+        const accepted = this.store.turn(session.id, input.id);
+        if (accepted) {
+          if (accepted.hash !== hash) throw new HttpError(409, 'message-id-in-use');
+          return publicRun(accepted.run);
+        }
+        if (this.store.hasTurn(input.id)) throw new HttpError(409, 'message-id-unavailable');
+        this.executionOwner(session, channel, Boolean(lease?.delegation));
+        const latest = this.store.turns(session.id).at(-1);
+        if (latest && (active.has(latest.state) || latest.state === 'indeterminate')) throw new HttpError(409, 'turn-pending');
         if ((this.ledger.external.settings(source).confirmEachRun || input.projectFiles?.length) && input.externalConfirmation !== snapshot.digest) {
           throw new HttpError(409, 'external-confirm-turn', { digest: snapshot.digest });
         }
@@ -633,35 +632,35 @@ export class ChatService {
     const timeout = AbortSignal.timeout(limits.timeoutSeconds * 1000);
     const signal = AbortSignal.any([stopped, timeout]);
     const check = () => signal.throwIfAborted();
-    const collect = () => {
+    const collect = async () => {
       check();
       this.executionOwner(session, channel, Boolean(delegation));
-      const snapshot = externalTurnSnapshot(this.ledger, this.store, session, item.provider, input, this.store.reply(run.id),
-        this.attachments, this.workspace(session), this.references);
+      const snapshot = await externalTurnSnapshot(this.ledger, this.store, session, item.provider, input, this.store.reply(run.id),
+        this.attachments, this.workspace(session), signal, this.references);
       if (snapshot.digest !== item.digest) throw new DelegationError('external-changed');
       return snapshot;
     };
     try {
-      const initial = collect();
+      const initial = await collect();
       const worker = this.delegations?.externalWorker();
       if (!worker) throw new DelegationError('external-isolation-unavailable');
-      const result = await worker.executeTurn(initial, run.id, limits.toolCalls, signal, check, () => {
-        collect();
+      const result = await worker.executeTurn(initial, run.id, limits.toolCalls, signal, check, async () => {
+        await collect();
         delegation?.beforeRequest();
         start();
         this.store.change(run.id, 'running');
         this.notify(session.id);
       }, collect);
       const { copyDirectory, changes } = result;
-      const files = verifiedExternalChanges(copyDirectory, changes.manifestSha256);
+      const project = initial.manifest.project;
+      const proposed = project && await workspaceTask('projectChanges', [copyDirectory, changes.manifestSha256], signal);
+      const files = proposed ?? await workspaceTask('outputManifest', [copyDirectory, changes.manifestSha256], signal);
       const reply = stripTransportText(this.runtime.redact(result.reply)).slice(0, 24_000).toWellFormed();
-      if (initial.manifest.project && files.length) {
-        const { assistant, revision } = initial.manifest.project;
-        this.ledger.assistantProjects!.stage(assistant, run.id, 'helper', channel ? 'remote' : 'local',
-          files.map(({ path, before, after }, index) => ({
-            path, before, after: after === null ? null : verifiedExternalOutput(copyDirectory, changes.manifestSha256, index)!.data,
-          })), revision);
+      if (project && proposed?.length) {
+        await this.ledger.assistantProjects!.stage(project.assistant, run.id, 'helper', channel ? 'remote' : 'local',
+          proposed, project.revision, signal);
       }
+      check();
       this.store.change(run.id, 'verified', { finishedAt: Date.now(),
         external: { ...item, reply, copyDirectory, manifestSha256: changes.manifestSha256,
           files: files.map(({ path, after }, index) => ({ index, name: path, deleted: after === null })) } });
@@ -792,7 +791,7 @@ export class ChatService {
         timeout = setTimeout(expire, Math.max(0, timeoutMs - (Date.now() - startedAt)));
       }
       if (scope.model !== run.alias || run.workspace !== this.modelWorkspace(session)) throw new Error('Dispatch scope mismatch');
-      if (projectSkills(run.workspace, scope.skills)) {
+      if (await workspaceTask('projectSkills', [run.workspace, scope.skills], signal)) {
         await until(async (deadline) => {
           const { data } = await client.skill.list({ location: { directory: run.workspace } }, { signal: AbortSignal.any([deadline, signal]) });
           const names = new Set(data.map(({ id }) => id));
@@ -816,7 +815,7 @@ export class ChatService {
       checkScope();
       unsubscribe = this.ledger.onExecutionChange(checkScope);
       recheck = setInterval(checkScope, 250);
-      checkDirectory(run.workspace);
+      await workspaceTask('checkDirectory', [run.workspace], signal);
       if (this.runtime.toolTickets) await awaitBrokerReady(client, run.workspace, signal);
       const files = runFiles(run.workspace, run.id);
       const selected = this.pendingFiles(session, input.attachments, scope.origin === 'web');

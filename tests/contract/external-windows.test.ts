@@ -55,7 +55,7 @@ test('Windows helper boundary fails closed and forwards credentials and release 
         assert.equal(request.operation, 'run');
         assert.equal(request.runId, '13869f9a-5b24-40e9-9318-f35d140734db');
         assert.equal(request.input, copy.prompt);
-        release?.();
+        await release?.();
         return receipt(0, 'synthetic result');
       },
     } satisfies WindowsHelperOs & { inspection: Awaited<ReturnType<WindowsHelperOs['inspect']>>; signedIn: boolean };

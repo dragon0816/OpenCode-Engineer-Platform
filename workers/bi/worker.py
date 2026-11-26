@@ -19,7 +19,7 @@ def web_read(data, kind, charset, limit):
     title = ""
     truncated = False
     if kind == "html":
-        title, segments = read(data, charset)
+        title, segments, _images = read(data, charset)
         text = "\n\n".join(segment["text"] for segment in segments)
     else:
         reader = read_pdf(io.BytesIO(data))

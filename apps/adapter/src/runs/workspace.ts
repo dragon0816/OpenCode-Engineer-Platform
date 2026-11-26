@@ -63,12 +63,13 @@ export function checkDirectory(path: string, plain = false) {
 }
 
 // Data roots can arrive in DOS 8.3 form. Expand the name independently of realpath's link resolution.
-export function canonicalWorkspaceDirectory(path: string) {
+export function inspectWorkspaceDirectory(path: string) {
   const full = resolve(path);
   const expected = windowsAttributes(full, 'expand');
-  inspectPath(full, true, expected);
-  return expected;
+  return { path: expected, info: inspectPath(full, true, expected) };
 }
+
+export const canonicalWorkspaceDirectory = (path: string) => inspectWorkspaceDirectory(path).path;
 
 const metadata = (file: BigIntStats) => ({
   device: String(file.dev), inode: String(file.ino), created: String(file.birthtimeNs),

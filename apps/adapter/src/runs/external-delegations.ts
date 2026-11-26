@@ -146,7 +146,7 @@ export class ExternalDelegations {
   }
 
   async executeTurn(snapshot: Snapshot, runId: string, turns: number, signal: AbortSignal, check: () => void,
-    start: () => void, validate: () => void) {
+    start: () => void | Promise<void>, validate: () => void | Promise<unknown>) {
     this.requiresReady(snapshot.provider);
     if (!this.options.executor) throw new DelegationError('external-model-execution-unavailable');
     return this.options.executor.execute(snapshot, runId, turns, signal, check, start, () => {}, validate);

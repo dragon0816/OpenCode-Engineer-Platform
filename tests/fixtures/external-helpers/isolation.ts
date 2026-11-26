@@ -46,14 +46,16 @@ export function restrictedJobFixture(root: string) {
   let activeRun: ReturnType<typeof spawn> | undefined;
   const receipts: (CliReceipt & { observed: number[]; diagnosis: string })[] = [];
   const failures: string[] = [];
-  const invoke = (provider: Provider, flags: string[], cwd: string, scratch: string, signal: AbortSignal, prompt = '', release?: () => void) => {
+  const invoke = async (provider: Provider, flags: string[], cwd: string, scratch: string, signal: AbortSignal, prompt = '',
+    release?: () => void | Promise<void>) => {
     signal.throwIfAborted();
     const profile = profiles.get(provider)!;
     const environment = cliEnvironment(provider, { windows, runtime, profile, localAppData: join(profile, 'local'),
       roaming: join(profile, 'roaming'), home: join(profile, 'home'), scratch });
     const request = JSON.stringify({ file: node, arguments: [script, provider, mode, ...flags], cwd,
       input: Buffer.from(prompt).toString('base64'), owner: process.pid, environment }) + '\n';
-    release?.();
+    await release?.();
+    signal.throwIfAborted();
     if (release) launches++;
     return new Promise<CliReceipt>((resolve, reject) => {
       const child = spawn(ps, baseArgs, { env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
