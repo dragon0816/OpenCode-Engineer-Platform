@@ -677,6 +677,13 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 - 在 1.0.10 整合前的 `a2dc281` 與本機 `main`（`2a071e3`）均重現。Edge 將 Enter 送達已聚焦的按鈕，表單送出後關閉 HTML 對話框並還原焦點。追蹤期間沒有原生 JavaScript 對話框或頁面導覽。
 - 測試工具與合成測試用的 adapter 共用 Node.js 事件迴圈。確認送出後，同步 Windows 專案路徑、權限與檔案驗證曾阻塞該迴圈 12.2 秒，10 秒的 CDP 計時器先於待處理的 Edge 回覆執行。測試工具將 CDP 連線與命令計時器移到獨立 worker thread，保留 Enter、Edge 與既有測試斷言。
 - Adapter 將外部幫手的專案讀取、工作副本與變更檢查，以及套用與還原的檔案操作移到工作執行緒。執行緒在有時限的 Windows 程序之間檢查取消，SQLite 台帳在主執行緒驗證版本並記錄結果。合成專案回合的 HTTP 探測由最慢 8,873.4 ms 降至 35.3 ms，測試要求低於 500 ms。
+
+## 2026-11-26 外部幫手原生能力（擁有者選項 A）
+
+- Claude Code 允許內建 `Agent`。OEP 的 `--restricted` 需要 2.1.248 以上版本，該範圍使用自 2.1.63 起的 `Agent` 名稱。Codex 使用 `features.multi_agent=true`，命令仍採 MXC 的 `workspace-write` 且停用命令連網。Cursor 的原生子代理沒有 OEP 額外開關，保留既有 headless 核准規則。 [Claude CLI](https://code.claude.com/docs/en/cli-reference) · [Claude 子代理](https://code.claude.com/docs/en/sub-agents) · [Codex 設定](https://learn.chatgpt.com/docs/config-file/config-reference) · [Cursor 子代理](https://cursor.com/docs/subagents)
+- 「設定 → 外部幫手」可分別設定每個供應商的執行時限，預設 900 秒（15 分鐘），範圍 15–1800 秒。Claude Code 的 `--max-turns` 預設 40，範圍 1–100。Codex `exec` 與 Cursor headless 沒有文件所載的模型回合上限參數，使用執行時限。外部交辦改用自己的時限作為保留時間，單則訊息的交辦件數、模型要求和工具預留額度仍會檢查。BI AI 協助沿用一次 Claude 回合及至多 90 秒的應用程式上限。Web 資料庫的 `024_external_helper_limits.sql` 為空表遷移，既有供應商設定與確認版本保留；與核心計畫 C3 整合時需依合併次序調整遷移編號。 [Codex exec](https://learn.chatgpt.com/docs/non-interactive-mode) · [Cursor CLI 參數](https://cursor.com/docs/cli/reference/parameters)
+- Windows Job、專用身分與 ACL 控制程序存活及本機資料範圍，無法限制子程序的連外目的地。此次維持 Claude Bash 關閉，也未擴大 Cursor 的 shell 核准。選項是維持目前工具範圍，或另行部署並驗證預設拒絕的子程序 egress，允許供應商 CLI 的必要流量，或提供無網路且只執行固定本機測試命令的執行器。啟用通用 Bash 前須驗證子程序與其後代均受同一政策約束。
+- 工作副本與分類閘門、檔案與變更雜湊驗證、清理過的環境變數及取消後整棵程序樹的停止收據沿用。Claude 的工具白名單和安全模式、Codex 的空 MCP 設定和停用網頁搜尋設定沿用。Cursor 的既有 headless 啟動未設定 `--force` 或 `--approve-mcps`，也不將專案的 Cursor、MCP 或其他啟動設定放進工作副本。Cursor 的 CLI 文件仍允許依設定自動核准工具，因此這些措施只驗證 OEP 不主動授權，尚無法證明 Cursor 供應商原生搜尋在所有帳號政策下一律停用。 [Cursor headless 核准規則](https://cursor.com/docs/cli/headless) · [Cursor 工具權限](https://cursor.com/docs/cli/reference/permissions)
 - 檢查 `/new` 失敗資料時，找到新會話的本機工作目錄與 Skill 檔，但 OpenCode 和 OEP 都沒有新會話紀錄。會話準備中的檔案操作也移到工作執行緒，OpenCode 連線的 Windows 擁有者查核改用可取消的非同步程序。瀏覽器檢查同時核對新會話已選取及確認文字，失敗時列出畫面上的錯誤。
 - 每個 Gateway 回合開始前驗證 Skill 與工作目錄時，也使用工作執行緒，讓其他會話可同時完成傳輸查核。委派回合建立會話時沿用該回合的取消與時限。
 - 委派的工作目錄準備與模型佇列分開管理。依發派順序準備並提交模型回合，避免後發子工作因較快完成準備而先占用唯一模型席位。
