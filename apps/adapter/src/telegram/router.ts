@@ -8,7 +8,8 @@ import type { TelegramApi } from './poller.ts';
 import { legacyBinding, topicKey } from './channel-migration.ts';
 import { channelText, intakeStatus } from '../channels/catalog.ts';
 import type { ChannelLocale, ChannelReply, Destination } from '../channels/transport.ts';
-import { BiService, biProposalServices } from '../bi/service.ts';
+import { BiService, biProposalServices, intakeReason } from '../bi/service.ts';
+import type { ApprovedLinkIssue } from '../../../../packages/knowledge/src/bi/link-intake.ts';
 import { HttpError } from '../http/errors.ts';
 import type { TelegramWorkflowFlow } from './workflow-flow.ts';
 
@@ -26,6 +27,7 @@ export class TelegramRouter {
   private readonly fileApi: (accountId: string) => TelegramApi | undefined;
   private readonly locale: (agentId: string) => ChannelLocale;
   private readonly externalSource: (agentId: string) => boolean;
+  private readonly workbench?: () => string | undefined;
   private readonly externalConfirmations = new Map<string, { text: string; digest: string; expires: number }>();
   readonly workflows?: TelegramWorkflowFlow;
   readonly bi: BiService;
@@ -33,7 +35,7 @@ export class TelegramRouter {
   constructor(inbox: TelegramInbox, runtime: Runtime, chat: ChatService, sessions: WebStore, biApi?: TelegramApi,
     locale: (agentId: string) => ChannelLocale = () => 'zh-TW', fileApi: (accountId: string) => TelegramApi | undefined = () => biApi,
     biModel: () => string | undefined = () => undefined, externalSource: (agentId: string) => boolean = () => false,
-    workflows?: TelegramWorkflowFlow) {
+    workflows?: TelegramWorkflowFlow, workbench?: () => string | undefined) {
     this.inbox = inbox;
     this.chat = chat;
     this.sessions = sessions;
@@ -41,6 +43,7 @@ export class TelegramRouter {
     this.locale = locale;
     this.externalSource = externalSource;
     this.workflows = workflows;
+    this.workbench = workbench;
     this.bi = new BiService(inbox, biProposalServices(runtime.knowledge, biModel));
   }
 
@@ -48,6 +51,12 @@ export class TelegramRouter {
     const plugin = this.bi.pluginStatus();
     const messages = channelText(locale);
     const prefix = plugin === 'missing' ? messages.biMissing + ' ' : plugin === 'disabled' ? messages.biDisabled + ' ' : '';
+    const linkIssue = (state === 'blocked' || state === 'rejected') && this.bi.linkIssue(id);
+    if (linkIssue) {
+      const url = this.workbench?.();
+      const detail = locale === 'en' ? linkHelp[linkIssue] : intakeReason('bi-link-' + linkIssue).text;
+      return messages.blocked(id) + ' ' + detail + (url ? '\n' + url : '');
+    }
     if (state === 'rejected') return prefix + messages.biRejected(id);
     if (state === 'pending_plugin' || state === 'scheduled' && prefix) {
       const supplement = this.bi.supplementNeeded(id);
@@ -96,7 +105,8 @@ export class TelegramRouter {
       const id = Number(supplement[1]);
       try { await this.bi.supplement(id, supplement[2], signal, origin, lease?.id); }
       catch { return messages.sourceUnavailable; }
-      return this.biReply(locale, id, this.bi.status(origin, id));
+      const state = this.bi.status(origin, id);
+      return this.biReply(locale, id, state);
     }
     if (/^\/(?:publish|approve|reject|rollback|reactivate)(?:\s|$)/i.test(text)) return messages.ownerAction;
     const file = message.document ?? message.photo?.at(-1);
@@ -196,3 +206,11 @@ export class TelegramRouter {
     return result.join('\n').slice(0, 4000) || messages.completed;
   }
 }
+
+const linkHelp: Record<ApprovedLinkIssue, string> = {
+  unapproved: 'This link does not meet the approved public HTTPS source rules. Use a public HTTPS link or add UTF-8 text in the workbench.',
+  'too-large': 'The page exceeds the 512,000-byte limit. Use a smaller page or add UTF-8 text in the workbench.',
+  'not-text': 'This link did not return HTML or plain text. Use the article page or add UTF-8 text in the workbench.',
+  unreachable: 'OEP could not reach or retrieve the page. Check that it opens publicly or add UTF-8 text in the workbench.',
+  timeout: 'The page took too long to load. Check that it loads and try again, or add UTF-8 text in the workbench.',
+};

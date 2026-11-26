@@ -717,3 +717,9 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 
 - 1.0.10 的安裝或啟動檢查載入 Python 套件時會寫入 `__pycache__`，下次升級因檔案未列入清單而中止。啟動、維護檢查及 Python 工作程序以 `-B` 停用位元碼寫入。Bundled 啟動器也設定 `PYTHONDONTWRITEBYTECODE=1`。
 - 升級及回退在 OEP 停止後，清除既有版本 `vendor/python/**/__pycache__/` 下未列入發行清單的直屬 `*.pyc` 檔及已空的快取目錄，並記錄於 `maintenance.log`。同版本修復在保留舊版本前執行相同清理。`-WhatIf` 預覽保留快取。來源、新版目錄及替換用的修復目錄依原規則檢查檔案清單及 SHA-256。
+
+## 2026-11-27 Telegram BI owner-selected article intake
+
+- An exact URL from the verified owner’s private BI bot message authorizes that origin for that intake. Immediate, scheduled and resumed work match the saved text and original binding. Model-authored delegation and other inputs use the same approved HTTPS origins already shared by the workbench and BI builder. The existing list and database values are retained.
+- Links use the builder’s conversion path, which retains the source HTML and approved image assets. With a configured target, intake uses that target’s extraction settings. An untargeted link creates a local note with verbatim evidence and a pending review. The owner still approves publication.
+- Link failure reasons distinguish an unapproved or nonpublic address, an oversized response, an unsupported media type, an unreachable site and a timeout. The workbench and Telegram provide recovery instructions. The Telegram workbench URL opens the local endpoint without a pairing ticket.

@@ -221,6 +221,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const upstreamIDs = new Map([...sessions.values()].filter((session) => store.sessionOwner(session)?.origin === 'web')
     .map((session) => [session.upstreamID, session.id]));
   const events = new WebEvents(runtime.endpoint, (id) => upstreamIDs.get(id));
+  let auth: LocalAuth;
   const delegations = (() => {
     try { return new DelegationService(store, root, dispatcher, (id) => events.notify(id, 'delegation')); }
     catch (error) { void events.close(); store.close(); throw error; }
@@ -234,8 +235,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         return plugin?.status === 'enabled' ? 'enabled' : plugin ? 'disabled' : 'missing';
       },
       available: () => Boolean(pluginRuntime?.scheduledAvailable()),
-      run: (input, target, review, provenance, signal) => pluginRuntime.runScheduled(input, target, review, provenance, signal),
-    }, pluginOptions?.biScheduleClock, workflows); }
+      run: (input, target, review, provenance, signal, options) => pluginRuntime.runScheduled(input, target, review, provenance, signal, options),
+    }, pluginOptions?.biScheduleClock, workflows, () => auth?.workbenchURL()); }
     catch (error) { void events.close(); store.close(); throw error; }
   })();
   const workflowAuthoring = new WorkflowAuthoring(store.capabilityLibrary(), pluginOptions?.dataRoot ?? root, runtime);
@@ -286,7 +287,6 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       restartRequired: !sameModels(selection.ids), canRestart: Boolean(requestRestart),
       ...(store.gatewayDefaultNeedsReview() && { gatewayDefaultNeedsReview: true }) };
   };
-  let auth: LocalAuth;
 
   let restarting = false;
   function restartRuntime(response: ServerResponse, save?: () => void) {

@@ -26,7 +26,7 @@ import { topicKey } from './channel-migration.ts';
 
 export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: boolean, ledger: WebStore, dispatcher: Dispatcher,
   environment?: TelegramEnvironment, delegations?: DelegationService, pipeline?: ScheduledPipeline, clock = Date.now,
-  workflows?: WorkflowService) {
+  workflows?: WorkflowService, workbench?: () => string | undefined) {
   const inbox = new TelegramInbox(join(root, 'telegram.sqlite'));
   let sessions: WebStore | undefined;
   try {
@@ -53,15 +53,23 @@ export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: 
     (id) => accounts.connections.get(id)?.client, () => {
       const model = ledger.executionProfile('bi', 'bi')?.defaultModel;
       return model && runtime.aliases.includes(model) ? model : undefined;
-    }, (id) => ledger.agentModelSource(id) !== 'gateway', workflowForms);
+    }, (id) => ledger.agentModelSource(id) !== 'gateway', workflowForms, workbench);
   const inbound = dispatchTelegram(dispatcher, inbox, chat, router, accounts, (id) => ledger.channelLocale(id), runtime.redact, (id) => ledger.messageTrigger(id));
   const knowledge = runtime.knowledge?.reviewStore;
   const notices = delegationNotices(inbox, ledger, sessions, runtime.redact);
+  router.bi.scheduledLinkFailed = (id, destination) => {
+    const locale = ledger.channelLocale(destination.agentId);
+    inbox.enqueueOutbound({ ...destination, locale, effectKey: 'bi-link-failed-' + id,
+      text: router.biReply(locale, id, 'blocked') });
+  };
   const bi = dispatchBi(dispatcher, router.bi, knowledge, runtime.knowledge?.propose, pipeline);
   const scheduler = knowledge && new BiScheduler(inbox.db, knowledge, bi.occurrence,
     (schedule) => dispatcher.items.scheduleOccupied(schedule));
   router.bi.scheduledTarget = () => scheduler?.inbox()?.target;
-  if (pipeline) router.bi.pluginStatus = pipeline.status;
+  if (pipeline) {
+    router.bi.pluginStatus = pipeline.status;
+    router.bi.pipeline = pipeline;
+  }
   const inboxStatus = () => ({ schedule: scheduler?.inbox() ?? null, resumable: router.bi.resumableIntakes() });
   function pausedInbox() {
     const plugin = router.bi.pluginStatus();
@@ -130,7 +138,7 @@ export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: 
     },
     resumeAfterRestartFailure() { timer = startTimer(); },
     configured: () => accounts.connections.size > 0,
-    approvedBiOrigins: (): string[] => JSON.parse(router.bi.config('origins') || '[]'),
+    approvedBiOrigins: () => router.bi.approvedOrigins(),
     runBi: (id: string, candidate?: Candidate, signal?: AbortSignal) => bi.run(id, candidate, signal),
     reviewBi: bi.review,
     inboxSchedule: {

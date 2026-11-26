@@ -297,14 +297,16 @@ export class PluginRuntime {
     return extraction.originalPDF(id(run));
   }
 
-  runScheduled(input: DocumentInput, vault: string, reviewId: string, provenance: BiProvenance, signal: AbortSignal) {
+  runScheduled(input: DocumentInput, vault: string, reviewId: string, provenance: BiProvenance, signal: AbortSignal,
+    inbox?: import('../bi/document-extraction.ts').InboxBuild) {
     const active = this.registry.list().find(({ id, status, version }) => id === biPlugin && status === 'enabled' && gte(version, '1.2.0'));
     requirePlugin(active, 'runtime-forbidden');
     const { plugin, generation } = this.registry.active(biPlugin, active.digest);
     const grant: Grant = { id: biPlugin, page: biPage, owner: 'scheduled-bi-inbox', plugin, generation, expires: Date.now(),
       sources: new Map(), stop: new AbortController() };
     const { extraction, run } = this.biAccess(grant);
-    return extraction.runScheduled(input, vault, { id: reviewId, provenance, pluginVersion: active.version }, { worker: run, signal }, () => this.active(grant));
+    return extraction.runScheduled(input, vault, { id: reviewId, provenance, pluginVersion: active.version },
+      { worker: run, signal, inbox }, () => this.active(grant));
   }
 
   private async build(grant: Grant, method: string, params: Record<string, unknown>) {

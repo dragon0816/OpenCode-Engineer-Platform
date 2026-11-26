@@ -23,8 +23,8 @@ import { until } from '../../scripts/phase0/probe-http.ts';
 import { memoryHelper } from '../fixtures/external-helpers/memory-cli.ts';
 
 function folder() {
-  mkdirSync('.phase0', { recursive: true });
-  return mkdtempSync(resolve('.phase0', 'telegram-'));
+  mkdirSync('.phase0/tmp', { recursive: true });
+  return mkdtempSync(resolve('.phase0/tmp', 'telegram-'));
 }
 
 test('paired channel settings verify a third bot, route specialist sessions and drain before rebinding', async () => {
@@ -721,6 +721,12 @@ test('targeted intake stages verified change sets and blocks fabricated quotes o
     assert(store.hasReview('telegram-bi-2', 'target'));
     assert.equal(store.reviews().find((row) => row.id === 'telegram-bi-2')?.status, 'pending');
     assert.equal(store.reviewBase('target').cards.length, 1);
+    const deniedLink = 'https://unapproved.invalid/synthetic';
+    assert.match(await command(9, 0, deniedLink) ?? '', /不符合已核准公開 HTTPS/);
+    const delegated = await router.bi.delegate({ id: 'synthetic-delegation', runId: 'synthetic-run', workId: 'synthetic-work',
+      model: 'synthetic-model', task: deniedLink, files: [] }, signal, () => assert.fail('Unexpected request'));
+    assert.ok(delegated?.sourceId);
+    assert.equal(router.bi.linkIssue(delegated.sourceId), 'unapproved');
   } finally {
     inbox.db.close();
     store.close();

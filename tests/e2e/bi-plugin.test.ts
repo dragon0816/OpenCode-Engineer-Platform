@@ -176,6 +176,15 @@ async function fixturePage(root: string, extraFact?: string, media?: { html: str
   const requests: string[] = [];
   const server = createServer(tls, (req, response) => {
     requests.push(req.url ?? '');
+    if (req.url === '/oversize') {
+      response.writeHead(200, { 'content-type': 'text/html' }).end('a'.repeat(512_001));
+      return;
+    }
+    if (req.url === '/telegram-fixture.png') {
+      response.writeHead(200, { 'content-type': 'image/png' }).end(Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZ1cAAAAASUVORK5CYII=', 'base64'));
+      return;
+    }
     const image = media?.images.get(req.url ?? '');
     if (image) {
       response.writeHead(200, { 'content-type': 'image/png' }).end(image);
@@ -2392,6 +2401,7 @@ test('schedules BI Telegram intake through the installed Convert and Ingest work
       signal.throwIfAborted();
       if (method === 'getMe') return { id: 72, is_bot: true, username: 'synthetic_bi' } as T;
       if (method === 'getUpdates') return (collecting ? updates.filter(({ update_id }) => update_id >= (body.offset ?? 0)) : []) as T;
+      if (method === 'sendChatAction' || method === 'editMessageText') return true as T;
       assert.equal(method, 'sendMessage');
       replies.push(body.text!);
       return { message_id: replies.length } as T;
@@ -2421,7 +2431,6 @@ test('schedules BI Telegram intake through the installed Convert and Ingest work
           await install(browser, adapter.pairURL());
           await selectLocale(browser, 'en', '#menu-locale');
           await openBuilder(browser);
-          assert.equal((await api.post('/api/jobs', { action: 'configure', domain: 'synthetic', origins: ['https://synthetic-bi.invalid'] })).status, 200);
           await fill(browser, '#bi-builder-title', 'Synthetic inbox vault');
           await click(browser, '#bi-builder-create-workspace');
           await browser.ready('document.querySelector("#bi-builder-inbox-save").disabled === false');
@@ -2483,6 +2492,78 @@ test('schedules BI Telegram intake through the installed Convert and Ingest work
   } finally { await web.close(); }
 });
 
+test('converts an owner-pasted article immediately and explains source failures', { timeout: 90_000 }, async () => {
+  const root = dataDirectory();
+  const profile = join(root, 'profile');
+  const audit = join(root, 'audit');
+  mkdirSync(profile);
+  mkdirSync(audit);
+  const chat = { type: 'private', id: 42 };
+  const from = { id: 42 };
+  const updates = [
+    { update_id: 901, message: { chat, from, text: url } },
+    { update_id: 902, message: { chat, from: { id: 99 }, text: url } },
+    { update_id: 903, message: { chat, from, text: 'https://localhost/synthetic' } },
+    { update_id: 904, message: { chat, from, text: 'https://synthetic-bi.invalid/oversize' } },
+  ];
+  const replies: string[] = [];
+  let receive = false;
+  class SyntheticBot extends TelegramApi {
+    override async call<T>(method: string, body: { offset?: number; text?: string; message_id?: number }): Promise<T> {
+      if (method === 'getMe') return { id: 72, is_bot: true } as T;
+      if (method === 'getUpdates') return (receive ? updates.filter(({ update_id }) => update_id >= (body.offset ?? 0)) : []) as T;
+      if (method === 'sendChatAction') return true as T;
+      if (method === 'editMessageText') return { message_id: body.message_id } as T;
+      assert.equal(method, 'sendMessage');
+      replies.push(body.text!);
+      return { message_id: replies.length } as T;
+    }
+  }
+  const web = await fixturePage(root, 'The test bench samples each reading twice.<img src="/telegram-fixture.png" alt="Synthetic fixture">');
+  try {
+    const runtime = await startRuntime(audit, { url: 'http://example.invalid/v1', key: randomUUID(), alias: 'synthetic-bi-owner',
+      fetch: async () => { assert.fail('Untargeted intake must stage locally'); }, isolatedJob: true }, profile);
+    try {
+      const adapter = await startAdapter(root, runtime, () => {}, true, undefined, {
+        readCredentials: names => Object.fromEntries(names.flatMap(name => name === 'OEP_TELEGRAM_ALLOWED_USER_ID' ? [[name, '42']] :
+          name === 'OEP_TELEGRAM_BI_BOT_TOKEN' ? [[name, '72:fixture-bi']] : [])),
+        createApi: value => new SyntheticBot(value),
+      }, undefined, undefined, undefined, { fetchBiPage: (link, origins, signal, transport, image) =>
+        new URL(link).hostname === 'localhost' ? readApprovedPage(link, origins, signal, transport, image) :
+          web.fetchBiPage(link, origins, signal, transport, image) });
+      try {
+        const api = await webAPI(adapter.pairURL());
+        await reinstallBi(api);
+        receive = true;
+        await until(async () => replies.some(text => /收件 901 已送審/.test(text)) &&
+          replies.some(text => /收件 903.*公開 HTTPS/.test(text)) &&
+          replies.some(text => /收件 904.*512,000/.test(text)) || undefined, 45_000);
+        const { sources } = await (await api.get('/api/jobs')).json();
+        const indexed = new Map<number, { state: string; reasonDetail?: { code: string } }>(
+          sources.map((source: { id: number }) => [source.id, source]));
+        assert.equal(indexed.get(901)?.state, 'awaiting_review');
+        assert.equal(indexed.has(902), false);
+        for (const [id, issue] of [[903, 'unapproved'], [904, 'too-large']] as const) {
+          assert.equal(indexed.get(id)?.state, 'blocked');
+          assert.equal(indexed.get(id)?.reasonDetail?.code, 'bi-link-' + issue);
+        }
+        assert.deepEqual(web.requests, ['/calibration', '/telegram-fixture.png', '/oversize']);
+        assert.match(replies.find(text => /收件 904/.test(text))!, /http:\/\/127\.0\.0\.1:\d+\/$/);
+        assert.equal(replies.some(text => text.includes('#pair=')), false);
+        const { reviews } = await (await api.get(endpoint)).json();
+        assert.equal(reviews.length, 1);
+        assert.equal(reviews[0].id, 'telegram-bi-901');
+        assert.equal(reviews[0].status, 'pending');
+        using documents = new DatabaseSync(join(root, 'bi-documents.sqlite'), { readOnly: true });
+        const original = documents.prepare('SELECT bytes FROM html_originals').get()?.bytes;
+        assert.ok(original instanceof Uint8Array);
+        assert.equal(Buffer.from(original).toString('utf8'), web.html);
+        assert.equal(documents.prepare('SELECT count(*) AS total FROM document_assets').get()?.total, 1);
+      } finally { await adapter.close(); }
+    } finally { await runtime.stop(); }
+  } finally { await web.close(); }
+});
+
 test('keeps Telegram originals while BI Knowledge is missing or disabled and resumes them from the BI page', { timeout: 180_000 }, async () => {
   const root = dataDirectory();
   const profile = join(root, 'profile');
@@ -2510,6 +2591,7 @@ test('keeps Telegram originals while BI Knowledge is missing or disabled and res
       signal.throwIfAborted();
       if (method === 'getMe') return { id: 72, is_bot: true } as T;
       if (method === 'getUpdates') return updates.filter(({ update_id }) => update_id >= (body.offset ?? 0)) as T;
+      if (method === 'sendChatAction' || method === 'editMessageText') return true as T;
       assert.equal(method, 'sendMessage');
       assert.equal(body.chat_id, '42');
       replies.push({ text: body.text!, topic: body.message_thread_id! });
@@ -2543,25 +2625,27 @@ test('keeps Telegram originals while BI Knowledge is missing or disabled and res
           { id: number; ref: string; state: string; hasFile: number; needsSupplement?: string }[];
         const received = (id: number, topic = 7) => until(async () =>
           replies.find(reply => reply.topic === topic && reply.text.includes(String(id)))?.text, 25_000);
-        assert.equal((await api.post('/api/jobs', { action: 'configure', domain: 'synthetic', origins: ['https://synthetic-bi.invalid'] })).status, 200);
         add(801, { text: intakeText });
         attach(802, 'markdown', 'synthetic.md');
         attach(803, 'pdf', 'synthetic.pdf');
         add(804, { photo: [{ file_id: 'photo', file_size: png.length }] });
         add(805, { text: url });
-        add(806, { text: 'https://unapproved.invalid/synthetic' });
+        add(806, { text: 'https://127.0.0.1/synthetic' });
         attach(807, 'unsupported', 'synthetic.exe', 16);
         attach(808, 'oversized', 'oversized.pdf', 21 * 1024 * 1024);
         for (const id of [801, 802, 805]) assert.match(await received(id), /外掛未安裝.*已保存/);
         for (const id of [803, 804]) assert.match(await received(id), /外掛未安裝.*原始檔已保存.*補充 UTF-8/);
-        for (const id of [806, 807, 808]) assert.match(await received(id), /外掛未安裝.*已拒絕/);
+        assert.match(await received(806), /不符合已核准公開 HTTPS/);
+        for (const id of [807, 808]) assert.match(await received(id), /外掛未安裝.*已拒絕/);
         assert.deepEqual(downloads, ['markdown', 'pdf', 'photo']);
         assert.equal(linkReads, 0);
         assert.equal((await (await api.get(endpoint)).json()).reviews.length, 0);
         const sources = new Map((await jobs()).map(source => [source.id, source]));
         assert.equal(sources.get(805)?.ref, url);
         assert.equal(sources.get(805)?.hasFile, 0);
-        for (const id of [806, 807, 808]) {
+        assert.equal(sources.get(806)?.state, 'blocked');
+        assert.equal((await api.get('/api/jobs/source/806')).status, 404);
+        for (const id of [807, 808]) {
           assert.equal(sources.get(id)?.state, 'rejected');
           assert.equal((await api.get('/api/jobs/source/' + id)).status, 404);
         }

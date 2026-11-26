@@ -36,7 +36,13 @@ export function dispatchTelegram(dispatcher: Dispatcher, inbox: TelegramInbox, c
   const deadline = (item: WorkItem) => finish(item, channelText(locale(item.agentId)).deadline(envelope(item).id), true);
 
   dispatcher.register(kind, {
-    available: (item) => Boolean(connection(item) && receipt(item)?.status === 'handed_off'),
+    available(item) {
+      const saved = receipt(item);
+      if (!connection(item) || saved?.status !== 'handed_off') return false;
+      if (envelope(item).bot !== 'bi') return true;
+      const { text, document, photo } = JSON.parse(String(saved.payload)) as Message;
+      return Boolean(document || photo || router.bi.intakeAvailable(text ?? ''));
+    },
     retryBeforeStart(item, now) {
       const { destination, id } = envelope(item);
       const due = Math.min(item.expiresAt!, now + retryInterval);
