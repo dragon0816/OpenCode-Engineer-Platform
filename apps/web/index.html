@@ -545,10 +545,15 @@
         <h1 id="session-title" tabindex="-1" data-i18n="ui.chat"></h1>
       </header>
       <div id="error" role="alert" hidden></div>
-      <div id="messages" class="messages" data-i18n-aria-label="ui.messages">
-        <p class="empty" data-i18n="ui.select-or-create-a-session-to-start"></p>
+      <div class="chat-transcript">
+        <div id="transcript-navigation" role="slider" tabindex="0" aria-orientation="vertical"
+          data-i18n-aria-label="chat.navigation" data-i18n-aria-description="chat.navigation-keys" hidden></div>
+        <div id="transcript-preview" aria-hidden="true" hidden><strong></strong><p></p></div>
+        <div id="messages" class="messages" data-i18n-aria-label="ui.messages">
+          <p class="empty" data-i18n="ui.select-or-create-a-session-to-start"></p>
+        </div>
+        <button id="jump-latest" type="button" hidden data-i18n="ui.jump-to-latest-message"></button>
       </div>
-      <button id="jump-latest" type="button" hidden data-i18n="ui.jump-to-latest-message"></button>
       <section id="chat-resources" data-i18n-aria-label="ui.session-files" hidden></section>
       <dialog id="remove-session-card" aria-labelledby="remove-session-question">
         <form method="dialog">

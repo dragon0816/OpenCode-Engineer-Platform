@@ -3,6 +3,7 @@ import { formatDate, formatNumber, getLocale, initializeLocale, joinText, Locali
 import { connect, errorText, projectLabel, request, RequestError, serverText, uploadAttachment } from './api.js';
 import { bindVoice } from './voice.js';
 import { bindNotes, messageActions, saveAnnotation } from './message-operations.js';
+import { atTranscriptEnd, bindTranscriptNavigation } from './transcript-navigation.js';
 import { bindCommands } from './commands.js';
 import { bindKnowledge } from './knowledge.js';
 import { bindMcpSettings } from './mcp-settings.js';
@@ -221,9 +222,7 @@ function bindRowMenu(menu, trigger, actions) {
 }
 
 const jump = find('jump-latest');
-const atBottom = () => messages.scrollHeight - messages.clientHeight - messages.scrollTop <= 24;
-messages.addEventListener('scroll', () => { jump.hidden = atBottom(); });
-jump.addEventListener('click', () => { messages.scrollTop = messages.scrollHeight; jump.hidden = true; });
+const transcriptNavigation = bindTranscriptNavigation(messages, find('transcript-navigation'), find('transcript-preview'), jump);
 
 function toolCard(tool, previous) {
   const card = previous ?? node('details', '', 'tool-card');
@@ -280,7 +279,7 @@ function render(context) {
     updateSessionAlias();
   }
   if (state.messages) {
-    const follow = !context.renderedMessages || atBottom();
+    const follow = !context.renderedMessages || (!transcriptNavigation.isJumping() && atTranscriptEnd(messages));
     const offset = messages.scrollTop;
     const previous = new Map([...messages.querySelectorAll('.tool-card')].map((card) => [card.dataset.tool, card]));
     const eventCards = new Map([...messages.querySelectorAll('.event-card')].map((card) => [card.dataset.event, card]));
@@ -300,10 +299,12 @@ function render(context) {
     const focused = messages.contains(document.activeElement) ? document.activeElement : undefined;
     const fragment = document.createDocumentFragment();
     const anchors = new Map();
+    const entries = new Map();
     for (const item of state.messages) {
       appendEvents(item.createdAt ?? 0);
       const entry = node('article', '', `message ${item.role}`);
       entry.dataset.id = item.id;
+      entries.set(item.id, entry);
       entry.tabIndex = -1;
       if (item.role === 'assistant') entry.append(avatar(sessionAgent(id)));
       const role = node('strong', item.role === 'user' ? message('chat.you') : labels[state.session.agent]);
@@ -341,11 +342,14 @@ function render(context) {
     if (focused) {
       const delegation = focused.closest('[data-delegation]')?.dataset.delegation;
       const fallback = delegation && messages.querySelector(`[data-feature-focus="delegation-${CSS.escape(delegation)}-run"]`);
-      (visibleOpener(focused) || fallback)?.focus({ preventScroll: true });
+      const entry = focused.matches('article.message') ? entries.get(focused.dataset.id) : undefined;
+      (visibleOpener(focused) || fallback || entry)?.focus({ preventScroll: true });
     }
     if (!state.messages.length) messages.append(node('p', message('chat.attach-files-or-enter-a-message-to'), 'empty'));
-    messages.scrollTop = follow ? messages.scrollHeight : offset;
-    jump.hidden = atBottom();
+    if (follow) messages.scrollTop = messages.scrollHeight;
+    else if (messages.scrollTop !== offset) messages.scrollTop = offset;
+    jump.hidden = atTranscriptEnd(messages);
+    transcriptNavigation.setMessages(state.messages, entries);
     context.renderedMessages = true;
   }
   const latest = state.runs.at(-1);
@@ -1229,6 +1233,7 @@ function select(id) {
   find('panel-runs').replaceChildren();
   find('panel-diff').replaceChildren();
   jump.hidden = true;
+  transcriptNavigation.reset();
   if (!session) {
     localStorage.removeItem('oep.activeSession');
     updateSessionAlias();

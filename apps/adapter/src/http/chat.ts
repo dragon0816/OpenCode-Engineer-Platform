@@ -348,7 +348,7 @@ export class ChatService {
     return session;
   }
 
-  private async childMessages(sessionID: string) {
+  private async transcriptMessages(sessionID: string) {
     const options = call();
     const client = this.runtime.client.message;
     const first = await client.list({ sessionID, order: 'desc', limit: 100 }, options);
@@ -356,7 +356,7 @@ export class ChatService {
     const seen = new Set<string>();
     let cursor = first.cursor?.next;
     while (cursor) {
-      if (seen.has(cursor)) throw new Error('Repeated child transcript cursor');
+      if (seen.has(cursor)) throw new Error('Repeated transcript cursor');
       seen.add(cursor);
       const page = await client.list({ sessionID, limit: 100, cursor }, options);
       data.push(...page.data);
@@ -365,7 +365,7 @@ export class ChatService {
     return { data };
   }
 
-  async state(session: WebSession, readOnly = false) {
+  async state(session: WebSession, readOnly = false, { fullTranscript = readOnly } = {}) {
     const { client } = this.runtime;
     const { upstreamID: sessionID } = session;
     let runs = this.store.turns(session.id);
@@ -376,7 +376,7 @@ export class ChatService {
     try {
       const pending = !readOnly && latest && !latest.external && (active.has(latest.state) || latest.state === 'indeterminate');
       const [{ data }, inbox, permissions, status] = await Promise.all([
-        readOnly ? this.childMessages(sessionID) : client.message.list({ sessionID, order: 'desc', limit: 100 }, call()),
+        fullTranscript ? this.transcriptMessages(sessionID) : client.message.list({ sessionID, order: 'desc', limit: 100 }, call()),
         pending ? client.session.inbox.list({ sessionID }, call()) : [],
         pending ? client.permission.list({ sessionID }, call()) : [],
         pending ? client.session.active(call()) : undefined,

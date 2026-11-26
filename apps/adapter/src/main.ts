@@ -82,6 +82,7 @@ const assets = new Map([
   ['/voice.js', ['src/voice.js', 'text/javascript; charset=utf-8']],
   ['/commands.js', ['src/commands.js', 'text/javascript; charset=utf-8']],
   ['/message-operations.js', ['src/message-operations.js', 'text/javascript; charset=utf-8']],
+  ['/transcript-navigation.js', ['src/transcript-navigation.js', 'text/javascript; charset=utf-8']],
   ['/app.js', ['src/app.js', 'text/javascript; charset=utf-8']],
   ['/document-preview.html', ['document-preview.html', 'text/html; charset=utf-8']],
   ['/document-preview.js', ['src/document-preview.js', 'text/javascript; charset=utf-8']],
@@ -1619,7 +1620,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       }
       // A stored annotation can be removed even when the runtime cannot load its message.
       const stored = value === null && store.hasAnnotation(id, messageID);
-      if ((!stored && !(await chat.state(session)).messages?.some((message) => message.id === messageID)) || !sessions.has(id)) {
+      const found = stored || (await chat.state(session, false, { fullTranscript: true })).messages?.some((message) => message.id === messageID);
+      if (!found || !sessions.has(id)) {
         throw new HttpError(404, 'message-not-found');
       }
       store.annotate(id, messageID, field, value, value === null ? null : reason);
@@ -1629,7 +1631,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
     if (method === 'GET' && resource === 'action-decisions') send(response, 200, store.actionDecisions(id));
     else if (method === 'GET' && resource === 'state') {
-      const state = await chat.state(session, !execution);
+      const state = await chat.state(session, !execution, { fullTranscript: true });
       const cards = agentID === 'main' ? store.delegations.cards(id) : [];
       const delegations = cards.map((card) => {
         const review = 'reviewRef' in card && card.reviewRef?.reviewId;
@@ -1665,7 +1667,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     } else if (method === 'POST' && resource === 'turns') {
       const input = parseTurn(await body(request));
       const reference = input.replyTo && ((store.turn(id, input.id) && store.reply(input.id)) ??
-        (await chat.state(session)).messages?.find((message) => message.id === input.replyTo));
+        (await chat.state(session, false, { fullTranscript: true })).messages?.find((message) => message.id === input.replyTo));
       if (input.replyTo && !reference) throw new HttpError(404, 'reply-not-found');
       if (!sessions.has(id)) throw new HttpError(404, 'session-not-found');
       const client = new AbortController();
