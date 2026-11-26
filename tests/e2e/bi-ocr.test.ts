@@ -229,8 +229,9 @@ test('shows per-page OCR in the installed BI plugin in zh-TW and en, then review
         await browser.ready('document.querySelector("#bi-builder-next-review")?.checkVisibility() && !document.querySelector("#bi-builder-next-review").disabled', 60_000);
         await showStage('convert');
         assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-pages").innerText'), /第 1 頁 · 文字層.*第 2 頁 · 本機 OCR/s);
-        await showStage('testing');
-        assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-report").innerText'), /引文與指定段落的原文不符/);
+        // The owner moved per-card extraction checks from the testing stage to the ingest stage (2026-11-26).
+        await showStage('ingest');
+        assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-extraction-report").innerText'), /引文與指定段落的原文不符/);
         assert.equal(probes, 0, 'Readable local OCR must not probe or send an image');
         await click('#bi-builder-next-review');
         await click('#bi-builder-submit');
