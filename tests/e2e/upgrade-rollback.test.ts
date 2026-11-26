@@ -88,7 +88,7 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
     const newWebTables = ['workflow_runs', 'workflow_approvals', 'workflow_settings', 'workflow_inputs',
       'workflow_channel_forms', 'share_installations', 'business_card_people', 'business_card_proposals', 'business_card_history',
       'skill_revisions', 'workflow_revisions', 'agent_delegation_settings', 'assistant_project_folders',
-      'assistant_project_grants', 'assistant_project_changes'];
+      'assistant_project_grants', 'assistant_project_changes', 'external_helper_limits'];
     const pointer = join(fixture.install, 'current.json');
     const journalPath = join(fixture.install, 'upgrade.journal.json');
     const oldRoot = join(fixture.install, oldVersion);
@@ -102,7 +102,7 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
       return path;
     };
     const upgrade = (...args: string[]) => fixture.run('Upgrade-OEP', ['-Source', v2, ...args]);
-    const restored = () => {
+    const restoredBackup = () => {
       const journal = read(journalPath);
       assert.equal(journal.state, 'rolledBack');
       assert.equal(read(pointer).version, oldVersion);
@@ -111,6 +111,9 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
         sha256(files['vendor/opencode/opencode.exe']));
       const backup = read(join(journal.backup, 'backup.manifest.json'));
       for (const file of backup.inventory) assert.equal(sha256(readFileSync(join(fixture.data, file.path))), file.sha256);
+    };
+    const restored = () => {
+      restoredBackup();
       const restoredStore = new KnowledgeStore(knowledge, true);
       try {
         assert.deepEqual(restoredStore.retrieve(snapshot.vault.id, 'SYN-48B'), before);
@@ -120,6 +123,8 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
       for (const table of newWebTables) {
         assert.equal(restoredWeb.prepare('SELECT 1 FROM sqlite_schema WHERE type = ? AND name = ?').get('table', table), undefined);
       }
+      assert.equal(restoredWeb.prepare('SELECT 1 FROM sqlite_schema WHERE type = ? AND name = ?')
+        .get('table', 'agent_workbook_settings'), undefined);
       using db = new DatabaseSync(telegram, { readOnly: true });
       assert.deepEqual(db.prepare("SELECT id FROM outbox WHERE bot='main'").all().map((row) => row.id), ['original']);
       assert.equal(db.prepare("SELECT state FROM outbox WHERE bot='bi' AND id='previous-bi'").get()?.state, 'indeterminate');
@@ -172,6 +177,8 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
             assert.equal(Object.hasOwn(before.counts, table), false);
             assert.equal(after.counts[table], 0);
           }
+          assert.equal(Object.hasOwn(before.counts, 'agent_workbook_settings'), false);
+          assert.equal(after.counts.agent_workbook_settings, 1);
           for (const table of ['delegations', 'delegation_events', 'delegation_request_keys', 'delegation_files', 'delegation_notices']) {
             assert.equal(Object.hasOwn(before.counts, table), false);
             assert.equal(after.counts[table], 0);
@@ -301,6 +308,45 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
     const repairedKnowledge = journal.migration['web/knowledge.sqlite'];
     assert.equal(repairedKnowledge.before.userVersion, 1);
     assert.deepEqual(repairedKnowledge.after, repairedKnowledge.before);
+
+    await t.test('upgrade and rollback preserve the 1.0.11 Web schema 23 snapshot', () => {
+      unlinkSync(webDatabase);
+      const store = new WebStore(webDatabase);
+      try {
+        store.createAgent(store.agentCreation('synthetic-writer', { name: 'Synthetic writer' }, () => {}));
+        store.createSession({ id: 'legacy-workbook', upstreamID: 'synthetic-upstream', agent: 'workbook',
+          alias: 'synthetic', createdAt: 1 }, undefined, { agentId: 'synthetic-writer', workspaceID: 'synthetic-writer' });
+        store.hideSession('legacy-workbook');
+      } finally { store.close(); }
+      {
+        using db = new DatabaseSync(webDatabase);
+        db.exec(`DROP TABLE agent_workbook_settings; DROP TABLE external_helper_limits;
+          INSERT INTO external_helper_settings VALUES ('claude_code', 1, 1, 1, 2);
+          PRAGMA user_version=23;`);
+      }
+      assert.match(upgrade(), /資料比對通過/);
+      assert.equal(read(pointer).version, version);
+      const { before, after } = read(journalPath).migration['web.sqlite'];
+      assert.deepEqual([before.userVersion, after.userVersion], [23, 25]);
+      assert.equal(Object.hasOwn(before.counts, 'external_helper_limits'), false);
+      assert.equal(Object.hasOwn(before.counts, 'agent_workbook_settings'), false);
+      assert.equal(after.counts.external_helper_limits, 0);
+      assert.equal(after.counts.agent_workbook_settings, 1);
+      {
+        using db = new DatabaseSync(webDatabase, { readOnly: true });
+        const rows = (sql: string) => db.prepare(sql).all().map(row => Object.values(row));
+        assert.deepEqual(rows('SELECT * FROM agent_workbook_settings'), [['synthetic-writer', 1]]);
+        assert.deepEqual(rows('SELECT * FROM external_helper_settings'), [['claude_code', 1, 1, 1, 2]]);
+        assert.deepEqual(rows('SELECT upstream_id, agent FROM web_sessions'), [['synthetic-upstream', 'workbook']]);
+      }
+      fixture.run('Rollback-OEP', []);
+      restoredBackup();
+      using db = new DatabaseSync(webDatabase, { readOnly: true });
+      assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 23);
+      assert.deepEqual(db.prepare('SELECT name FROM sqlite_schema WHERE name IN (?, ?)')
+        .all('external_helper_limits', 'agent_workbook_settings'), []);
+      assert.equal(db.prepare('SELECT upstream_id FROM web_sessions WHERE id=?').get('legacy-workbook')?.upstream_id, 'synthetic-upstream');
+    });
   } finally { fixture.cleanup(); }
 });
 

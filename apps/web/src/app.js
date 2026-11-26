@@ -1,5 +1,5 @@
 import { appendMarkdown } from './markdown.js';
-import { formatDate, formatNumber, getLocale, initializeLocale, joinText, LocalizedError, message, optionText, resolveText, setAttribute, setLocale, setText, t } from './i18n.js';
+import { formatDate, formatNumber, getLocale, initializeLocale, joinText, LocalizedError, message, optionText, resolveText, setAttribute, setLocale, setText, t, textNode } from './i18n.js';
 import { connect, errorText, projectLabel, request, RequestError, serverText, uploadAttachment } from './api.js';
 import { bindVoice } from './voice.js';
 import { bindNotes, messageActions, saveAnnotation, syncMessageActions } from './message-operations.js';
@@ -26,7 +26,6 @@ initializeLocale();
 const find = (id) => document.getElementById(id);
 const model = find('model');
 const sessions = find('sessions');
-const agent = find('agent');
 let projects = [];
 let project = 'default';
 let projectBusy = false;
@@ -46,7 +45,6 @@ const chatView = find('chat-view');
 const prompt = find('prompt');
 const send = find('send');
 const cancelTurn = find('cancel-turn');
-const workbook = find('workbook');
 const stop = find('stop');
 const messages = find('messages');
 const progress = find('progress');
@@ -59,7 +57,6 @@ const referencePicker = find('reference-picker');
 const attachPastedPaths = find('attach-pasted-paths');
 const connection = find('connection');
 const notice = find('error');
-const labels = { inspector: message('ui.data-analysis'), workbook: message('ui.excel-worksheets') };
 const statuses = {
   accepted: message('chat.accepted-and-queued'), running: message('chat.assistant-is-working'), awaiting_permission: message('chat.checking-tool-permissions'),
   background: message('chat.creating-and-verifying-the-workbook'), indeterminate: message('chat.checking-the-outcome'), failed: message('chat.this-turn-could-not-finish'), verified: message('chat.completed'), cancelled: message('chat.this-turn-was-stopped'),
@@ -305,14 +302,16 @@ function render(context) {
     const fragment = document.createDocumentFragment();
     const anchors = new Map();
     const entries = new Map();
+    const assistant = sessionAgent(id);
     for (const item of state.messages) {
       appendEvents(item.createdAt ?? 0);
       const entry = node('article', '', `message ${item.role}`);
       entry.dataset.id = item.id;
       entries.set(item.id, entry);
       entry.tabIndex = -1;
-      if (item.role === 'assistant') entry.append(avatar(sessionAgent(id)));
-      const role = node('strong', item.role === 'user' ? message('chat.you') : labels[state.session.agent]);
+      if (item.role === 'assistant') entry.append(avatar(assistant));
+      const role = node('strong', item.role === 'user' ? message('chat.you') : agentName(assistant));
+      role.toggleAttribute('data-ui-content', item.role === 'assistant' && typeof agentName(assistant) === 'string');
       if (item.createdAt) setAttribute(role, 'title', formatDate(item.createdAt));
       entry.append(role);
       if (item.reply) entry.append(node('blockquote', item.reply.text, 'message-quote'));
@@ -1225,7 +1224,7 @@ function select(id) {
   voice.cancel();
   find('project-read').open = false;
   referencePicker.open = false;
-  if (current) drafts.set(current.id, { text: prompt.value, workbook: workbook.checked });
+  if (current) drafts.set(current.id, { text: prompt.value });
   current?.events.close();
   current?.abort.abort();
   const session = knownSessions.get(id);
@@ -1235,7 +1234,6 @@ function select(id) {
   find('file-status').textContent = '';
   renderNotes(null);
   renderReply();
-  setText(find('runtime-agent'), session ? message('chat.session-assistant-assistant', { assistant: labels[session.agent] }) : message('chat.no-session-selected'));
   updateTopAgent(id);
   find('chat-resources').replaceChildren();
   find('chat-resources').hidden = true;
@@ -1269,8 +1267,6 @@ function select(id) {
   setText(sessionTitle, sessionLabel(session));
   const draft = drafts.get(id);
   prompt.value = draft?.text ?? '';
-  workbook.checked = draft?.workbook ?? false;
-  find('workbook-option').hidden = session.agent !== 'workbook';
   messages.replaceChildren(node('p', message('chat.loading-session'), 'empty'));
   attachmentList.replaceChildren();
   emptyList(artifactList, message('ui.no-downloadable-files-yet'));
@@ -1632,16 +1628,30 @@ function updateAgentBranding() {
   setText(introduction, intro);
   setAttribute(introduction, 'title', intro);
   agentAvatar(document.querySelector('.sidebar-assistant .assistant-avatar'), main);
-  for (const element of messages.querySelectorAll('.assistant-avatar')) agentAvatar(element, sessionAgent(current?.id));
+  const active = sessionAgent(current?.id);
+  for (const element of messages.querySelectorAll('.assistant-avatar')) agentAvatar(element, active);
+  for (const element of messages.querySelectorAll('.message.assistant > strong')) {
+    element.toggleAttribute('data-ui-content', typeof agentName(active) === 'string');
+    setText(element, agentName(active));
+  }
   updateTopAgent(current?.id);
 }
 
 function updateTopAgent(id) {
   const entry = sessionAgent(id);
+  const name = agentName(entry);
   const label = find('top-agent');
-  label.toggleAttribute('data-ui-content', typeof agentName(entry) === 'string');
-  setText(label, id ? agentName(entry) : '');
+  label.toggleAttribute('data-ui-content', typeof name === 'string');
+  setText(label, id ? name : '');
   label.hidden = !id;
+  const runtimeAgent = find('runtime-agent');
+  if (!id) {
+    setText(runtimeAgent, message('chat.no-session-selected'));
+    return;
+  }
+  const runtimeName = node('span', name);
+  runtimeName.toggleAttribute('data-ui-content', typeof name === 'string');
+  runtimeAgent.replaceChildren(textNode(message('chat.session-assistant')), runtimeName);
 }
 
 let agentOpener;
@@ -2830,7 +2840,7 @@ async function createAgentSession(agentId) {
   projectBusy = true;
   showError();
   try {
-    const session = await request(sessionsPath(agentId, workspaceId), { data: agentId === 'main' ? { agent: agent.value } : {} });
+    const session = await request(sessionsPath(agentId, workspaceId), { data: {} });
     addSession(session, agentId, workspaceId);
     find('session-search').value = '';
     select(session.id);
@@ -3003,7 +3013,7 @@ find('composer').addEventListener('submit', async (event) => {
   const reference = replies.get(context.id);
   const projectInput = find('composer-project-files');
   const projectFiles = !projectInput.closest('[hidden]') ? projectInput.value.split(/\r?\n/).map((path) => path.trim()).filter(Boolean) : [];
-  const data = { text: prompt.value, attachments: [...context.selected], workbook: workbook.checked, replyTo: reference?.id,
+  const data = { text: prompt.value, attachments: [...context.selected], replyTo: reference?.id,
     ...(projectFiles.length && { projectFiles }) };
   const previous = submitted.get(context.id);
   const signature = JSON.stringify(data);
@@ -3095,7 +3105,6 @@ stop.addEventListener('click', async () => {
     current?.abort.abort();
     setText(connection, message('chat.service-stopped'));
     knowledge?.disable();
-    agent.disabled = true;
     renderSessions();
     setControls();
   } catch (error) {
@@ -3201,7 +3210,7 @@ try {
   }
   if (pairedLaunch) void modelBootstrap.then((value) => value && confirmModelApply(value))
     .catch(() => { setText(modelStatus, message('chat.could-not-load-model-settings-refresh-the')); });
-  agent.disabled = stop.disabled = find('new-agent').disabled = false;
+  stop.disabled = find('new-agent').disabled = false;
   bindJobs(openFeaturePreview);
   if (bootstrap.knowledge) {
     knowledge = bindKnowledge(openFeaturePreview, () => closePanel(false), () => current?.path,

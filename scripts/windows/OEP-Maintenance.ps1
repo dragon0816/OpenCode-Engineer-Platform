@@ -128,11 +128,14 @@ function Lock-OEP {
         $mutex
     } catch { $mutex.Dispose(); throw }
 }
-function Stopped-OEP([string]$InstallRoot) {
-    Check-OEP '無法檢查 OEP 執行程序或取得執行鎖。' 'current.json'
-    $isolated = $env:OEP_MAINTENANCE_TEST -eq '1' -and $env:OEP_TEST_ISOLATED_INSTALL -eq '1' -and
+function Test-IsolatedMaintenanceOEP([string]$InstallRoot) {
+    $env:OEP_MAINTENANCE_TEST -eq '1' -and $env:OEP_TEST_ISOLATED_INSTALL -eq '1' -and
         $env:OEP_DATA_DIR -and (Within-OEP $InstallRoot (Root-OEP $env:OEP_DATA_DIR)) -and
         (Within-OEP $DataRoot (Root-OEP $env:OEP_DATA_DIR))
+}
+function Stopped-OEP([string]$InstallRoot) {
+    Check-OEP '無法檢查 OEP 執行程序或取得執行鎖。' 'current.json'
+    $isolated = Test-IsolatedMaintenanceOEP $InstallRoot
     foreach ($process in Get-CimInstance Win32_Process -Filter "Name = 'node.exe' OR Name = 'opencode.exe'") {
         if ($process.Name -eq 'opencode.exe' -or $process.CommandLine -match '(?i)apps[/\\]+launcher[/\\]+src[/\\]+(?:web|main)\.ts|scripts[/\\]+windows[/\\]+runtime-worker\.mjs') {
             if ($InstallRoot -and $process.ExecutablePath -and (Within-OEP $process.ExecutablePath $InstallRoot)) {

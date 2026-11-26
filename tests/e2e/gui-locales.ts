@@ -107,7 +107,7 @@ export async function assertWorkbenchFits(page: Page, context: string) {
           (!element.closest('button[data-session]') || element.matches('.session-name-default')))
         .map(element => element.id || element.textContent.trim());
       const context = document.createElement('canvas').getContext('2d');
-      for (const select of document.querySelectorAll('.locale-picker select, #settings-section, #theme, #density, #agent, #notes-filter, #session-alias, #agent-model, #agent-channel, #agent-reply-locale, #channel-agent')) {
+      for (const select of document.querySelectorAll('.locale-picker select, #settings-section, #theme, #density, #notes-filter, #session-alias, #agent-model, #agent-channel, #agent-reply-locale, #channel-agent')) {
         if (!select.checkVisibility() || !select.selectedOptions.length) continue;
         const style = getComputedStyle(select);
         context.font = style.font;

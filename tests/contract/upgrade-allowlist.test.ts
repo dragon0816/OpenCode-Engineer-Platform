@@ -125,7 +125,7 @@ test('0.9.0 and Web v13 reconcile Web and Knowledge with data intact and migrati
   }
 });
 
-test('standalone Share v15 and Workflow v16 reconcile to v22 and preserve existing data', (t) => {
+test('standalone Share v15 and Workflow v16 reconcile to v25 and preserve existing data', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'oep-preview-upgrade-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const prior of [15, 16]) {
@@ -200,7 +200,7 @@ test('mid-migration failures roll back the 0.10 schema changes and permit a clea
   assert.equal(result['web/knowledge.sqlite'].after.userVersion, 6);
 });
 
-test('0.7.0 and the intermediate ledgers reconcile to v22 and remain stable on the second run', (t) => {
+test('0.7.0 and the intermediate ledgers reconcile to v25 and remain stable on the second run', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'oep-integration-upgrade-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const [state, prior, model, references] of [
@@ -237,7 +237,7 @@ test('0.7.0 and the intermediate ledgers reconcile to v22 and remain stable on t
     }
     assert.equal(first['web/web.sqlite'].after.counts.agent_model_sources, Number(model));
     assert.equal(first['web/web.sqlite'].after.counts.local_references, Number(references));
-    for (const introduced of [12, 13, 14, 15, 16, 17, 18, 19]) {
+    for (const introduced of [12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 24]) {
       for (const table of allowedEmptyTables(`webV${introduced}Empty`)) {
         assert.equal(Object.hasOwn(first['web/web.sqlite'].before.counts, table), prior >= introduced);
         assert.equal(first['web/web.sqlite'].after.counts[table], 0);
@@ -262,7 +262,7 @@ test('Web v18 rolls back partial card table creation and upgrades cleanly from t
   migrate(data);
   {
     using db = new DatabaseSync(file);
-    db.exec(`DROP TABLE external_helper_limits;
+    db.exec(`DROP TABLE agent_workbook_settings; DROP TABLE external_helper_limits;
       DROP TABLE web_confidential_sessions; DROP TABLE web_tool_audit; DROP TABLE gateway_search_settings; DROP TABLE agent_web_settings;
       DROP TABLE assistant_project_changes; DROP TABLE assistant_project_grants; DROP TABLE assistant_project_folders;
       DROP TABLE agent_delegation_settings; DROP TABLE skill_revisions; DROP TABLE workflow_revisions;
@@ -503,7 +503,7 @@ test('every web store table is accepted by the upgrade reconciliation allowlist'
       ...allowedEmptyTables('webV16Empty'),
       ...allowedEmptyTables('webV17Empty'), ...allowedEmptyTables('webV18Empty'), ...allowedEmptyTables('webV19Empty'),
       ...allowedEmptyTables('webV21Empty'), ...allowedEmptyTables('webV22Empty'), ...allowedEmptyTables('webV23Empty'), ...allowedEmptyTables('webV24Empty'),
-      'channel_accounts', ...Object.keys(legacyAgentRows(undefined, root, false))]);
+      'channel_accounts', 'agent_workbook_settings', ...Object.keys(legacyAgentRows(undefined, root, false))]);
     const missing = tables.filter((name) => !original.has(name) && !allowed.has(name));
     assert.deepEqual(missing, [], 'Register new Web tables for empty-table or seeded-data reconciliation');
   } finally { rmSync(root, { recursive: true, force: true }); }

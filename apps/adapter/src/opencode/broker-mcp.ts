@@ -1,8 +1,8 @@
 import { startLoopbackMcp } from './loopback-mcp.ts';
-import { biQueryTool, brokerMcpName, knowledgeTool, readFileTool, statusTool, workflowTool, writeFileTool } from './permissions.ts';
+import { biQueryTool, brokerMcpName, knowledgeTool, readFileTool, statusTool, workflowTool, writeFileTool, writeWorkbookTool } from './permissions.ts';
 import { stripTransport, transportField } from './tool-transport.ts';
 import type { ToolTickets } from './tool-tickets.ts';
-import { fileReadArgs, fileWriteArgs, fileWriteLimit } from '../runs/controlled-files.ts';
+import { fileReadArgs, fileWriteArgs, fileWriteLimit, workbookInput } from '../runs/controlled-files.ts';
 import { referenceReadSchema } from '../runs/local-references.ts';
 import { parseAsk } from '../../../../packages/knowledge/src/ask.ts';
 import { parseBiQuery } from '../../../../packages/knowledge/src/bi/query.ts';
@@ -23,6 +23,7 @@ const readOnly = { readOnlyHint: true, destructiveHint: false };
 export function startBrokerMcp(tickets: ToolTickets, remote: RemoteMcpBroker) {
   tickets.register(readFileTool, fileReadArgs);
   tickets.register(writeFileTool, fileWriteArgs);
+  tickets.register(writeWorkbookTool, args => Object.keys(args).length === 1 && fileWriteArgs({ name: workbookInput, content: args.content }));
   tickets.register(knowledgeTool, (args) => Boolean(parseAsk(args)));
   tickets.register(biQueryTool, (args) => Boolean(parseBiQuery(args)));
   tickets.register(workflowTool, args => Object.keys(args).length === 2 && workflowId(args.id) &&
@@ -44,6 +45,11 @@ export function startBrokerMcp(tickets: ToolTickets, remote: RemoteMcpBroker) {
       name: localName(writeFileTool), description: 'Create a new UTF-8 file in the current run output.',
       inputSchema: schema({ name: { type: 'string', maxLength: 96 }, content: { type: 'string', maxLength: fileWriteLimit } },
         ['name', 'content']),
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    }, {
+      name: localName(writeWorkbookTool),
+      description: 'Generate an Excel (.xlsx) file when the task calls for one. Call once with strict JSON text containing an array of sheets, each with a name and rows of cell arrays. For example: [{"name":"Example","rows":[["Label","Value"],["Sample",1]]}]. Up to four sheets, 20 rows per sheet and 12 columns per row. OEP validates and publishes the workbook after the turn.',
+      inputSchema: schema({ content: { type: 'string', maxLength: fileWriteLimit } }, ['content']),
       annotations: { readOnlyHint: false, destructiveHint: false },
     }, {
       name: localName(knowledgeTool), description: 'Ask an authorized published OEP knowledge vault by ID. Report verified excerpts and citations, or relay the abstention.',

@@ -756,7 +756,7 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 
 - 保留兩個 SDE 週報、兩個 sales-to-chipset 及五個 release-package 階段的 AEP 識別碼。能力頁沿用既有安裝核准、逐助理授權和 SQLite 檢查點。寫入階段須由擁有者審核各次執行的計畫。
 - AEP 的 sales-to-chipset 將銷售機會依晶片組及技術彙整至 Excel 暫存工作表，保留品牌、製造商、專案與數量。原始 Excel writer 僅輸出該工作表。Sales OI 報表的對應由擁有者在實機確認。
-- GitHub、Office、發行選項及規則均由本機 profile 設定。公開套件只含合成範例。此次沿用 Web schema 23 及 Knowledge schema 6，`024` 保留給既有 C3 計畫。 [公司 Workflow 實機驗收](design/COMPANY_WORKFLOWS_LIVE_TEST.md)
+- GitHub、Office、發行選項及規則均由本機 profile 設定。公開套件只含合成範例。移植時沿用 1.0.11 的 Web schema 23 及 Knowledge schema 6。整合版的 Web schema 由外部幫手與 Excel 能力遷移升至 25，C3 的遷移順延至 `026`。 [公司 Workflow 實機驗收](design/COMPANY_WORKFLOWS_LIVE_TEST.md)
 
 ## 2026-11-26 能力頁與市集頁籤
 
@@ -782,3 +782,10 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 
 - 登入表單明示，在專用公司工作站登入即同意連結本機。登入成功後沿用穩定的 OEP Bridge ID、自助登錄 API、最小裝置宣告與 Windows DPAPI 保護，連結成功後立即重新整理目錄。此決議取代 3F 設計中獨立的「登錄本機」步驟與確認。
 - 登錄失敗時保留已登入狀態、顯示原因並提供重試。Bridge token 過期後，下次登入時自動換發。登出仍須確認，並解除 OEP 本機的裝置連結。 [3F 設計](design/PHASE3F_SHARE_PLATFORM_DESIGN.md)
+
+## 2026-11-26 Excel 產出改為助理能力（擁有者方案 A）
+
+- 移除主助理的對話用途與輸入區的 Excel 開關。訊息以助理名稱顯示。每位助理可在「能力」設定「產出 Excel 檔」，主助理預設開啟，專職助理預設關閉。
+- 新會話統一用 `inspector` 內部模板。保留 `workbook` 供舊會話與 Phase 1 驗收使用，Web 執行環境的兩個模板共用指示。每回合沿用工作區、助理歸屬、上游 ID、模板、位置、provider 和 model 的核對。舊 API 的模板參數可被接受，Excel 要求仍須通過助理能力檢查。
+- Web、Telegram 與交辦回合共用 deny-by-default 權限建構器。已授權的模型使用 `oep_workbook_write`，沿用受控暫存、工作簿驗證、收據、SHA-256 與稽核。交辦可匯出已驗證的 XLSX，沿用原有交接分類與雜湊核對。Telegram 通道送出文字回覆。
+- 1.0.11 的 Web schema 23 先套用 `024_external_helper_limits.sql`，再套用 `025_workbook_capability.sql`。Excel 遷移依 Web 與 Telegram 歷史的 `workbook` 會話歸屬保留授權，包含已隱藏的會話。既有資料列及上游會話識別碼原樣保留，升級對帳會逐筆核對新增授權。重啟後保留使用者明確撤銷的設定。回退至 1.0.11 時還原升級前的資料快照。
