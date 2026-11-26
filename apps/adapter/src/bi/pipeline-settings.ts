@@ -44,6 +44,14 @@ function bool(value: unknown) {
   return value;
 }
 
+export function ingestSkillSettings(value: unknown, skills: readonly string[]) {
+  const input = record(value);
+  return {
+    ...(input.skill ? { skill: oneOf(input.skill, skills) } : {}),
+    ...(input.skillInstructions ? { skillInstructions: string(input.skillInstructions, 'Skill instructions', 18_000).trim() } : {}),
+  };
+}
+
 export function stageSettings(stage: unknown, value: unknown, fields: string[], aliases: readonly string[],
   skills: readonly string[] = [''], analyses: readonly string[] = []): Partial<PipelineSettings> {
   if (stage === 'dashboard') {
@@ -67,8 +75,7 @@ export function stageSettings(stage: unknown, value: unknown, fields: string[], 
         throw new Error('Field rules must match the selected schema');
       }
       return { ingest: { method: oneOf(input.method, ['model', 'rules']), model: model(),
-        ...(input.skill ? { skill: oneOf(input.skill, skills) } : {}),
-        ...(input.skillInstructions ? { skillInstructions: string(input.skillInstructions, 'Skill instructions', 18_000).trim() } : {}),
+        ...ingestSkillSettings(input, skills),
         labels: Object.fromEntries(labels.map(([field, label]) => [field, string(label, 'rule', 500).trim()])),
         duplicates: oneOf(input.duplicates, ['hold', 'update']), minEvidence: integer(input.minEvidence, 1, fields.length) } };
     }

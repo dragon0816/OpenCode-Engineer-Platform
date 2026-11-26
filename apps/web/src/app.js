@@ -1124,13 +1124,13 @@ function visibleOpener(opener) {
 }
 
 function closeTab(key) {
-  if (key === agentSettingsTab && !agentEditor.leave()) return;
   const keys = [...panelTabs.keys()];
   const index = keys.indexOf(key);
   if (keys.length === 1) {
     closePanel();
     return;
   }
+  if (key === agentSettingsTab && !agentEditor.leave() || panelTabs.get(key).preview?.canClose?.() === false) return;
   const { opener } = panelTabs.get(key);
   removeTab(key);
   const parent = opener && [...panelTabs].find(([, tab]) => tab.panel.contains(opener));
@@ -1139,7 +1139,8 @@ function closeTab(key) {
 }
 
 function closePanel(restoreFocus = true) {
-  if (restoreFocus && panelTabs.has(agentSettingsTab) && !agentEditor.leave()) return;
+  if (restoreFocus && panelTabs.has(agentSettingsTab) && !agentEditor.leave()) return false;
+  if ([...panelTabs.values()].some(({ preview }) => preview?.canClose?.() === false)) return false;
   const tab = panelTabs.get(activeTab);
   const opener = tab?.preview ? tab.externalOpener ?? panelOpener : panelOpener;
   for (const key of panelTabs.keys()) removeTab(key);
@@ -1155,6 +1156,7 @@ function closePanel(restoreFocus = true) {
   }
   panelOpener = undefined;
   activeTab = undefined;
+  return true;
 }
 
 for (const [key, id] of [['files', 'toggle-files'], ['work', 'open-work'], ['diff', 'open-diff'], ['notes', 'open-notes']]) {
@@ -1168,7 +1170,9 @@ document.addEventListener('click', (event) => {
   if (!topMenu.contains(event.target)) topMenu.open = false;
 });
 closeFiles.addEventListener('click', () => closePanel());
-find('panel-jobs-link').addEventListener('click', () => closePanel(false), { capture: true });
+find('panel-jobs-link').addEventListener('click', event => {
+  if (!closePanel(false)) event.stopImmediatePropagation();
+}, { capture: true });
 panelNarrow.addEventListener('change', updatePanelLayout);
 rightPanel.addEventListener('keydown', (event) => {
   if (event.key !== 'Tab' || rightPanel.getAttribute('aria-modal') !== 'true') return;
@@ -1196,6 +1200,7 @@ document.addEventListener('keydown', (event) => {
 });
 
 function select(id) {
+  if (!closePanel(false)) return;
   voice.cancel();
   find('project-read').open = false;
   referencePicker.open = false;
@@ -1211,7 +1216,6 @@ function select(id) {
   renderReply();
   setText(find('runtime-agent'), session ? message('chat.session-assistant-assistant', { assistant: labels[session.agent] }) : message('chat.no-session-selected'));
   updateTopAgent(id);
-  closePanel(false);
   find('chat-resources').replaceChildren();
   find('chat-resources').hidden = true;
   find('panel-runs').replaceChildren();
@@ -1776,8 +1780,8 @@ function openAgent(id, copy, opener) {
     return;
   }
   if (!settingsView.hidden && !discardSettings()) return;
+  if (!closePanel(false)) return;
   leaveModelSection();
-  closePanel(false);
   plugins.hide();
   for (const id of ['chat-view', 'jobs-view', 'review-view', 'settings-view']) find(id).hidden = true;
   for (const id of ['open-chat', 'open-jobs', 'open-review', 'open-settings']) find(id).removeAttribute('aria-current');
@@ -2468,8 +2472,7 @@ find('mcp-open-knowledge-settings').addEventListener('click', () => {
 });
 
 function showSettings() {
-  if (!agentEditor.leave()) return;
-  closePanel(false);
+  if (!agentEditor.leave() || !closePanel(false)) return;
   plugins.hide();
   for (const id of ['chat-view', 'jobs-view', 'review-view']) find(id).hidden = true;
   for (const id of ['open-chat', 'open-jobs', 'open-review']) find(id).removeAttribute('aria-current');
@@ -2492,7 +2495,7 @@ find('close-settings').addEventListener('click', () => {
 });
 for (const id of ['open-chat', 'open-jobs', 'open-review']) {
   find(id).addEventListener('click', (event) => {
-    if (!agentEditor.leave()) {
+    if (!agentEditor.leave() || [...panelTabs.values()].some(({ preview }) => preview?.canClose) && !closePanel(false)) {
       event.stopImmediatePropagation();
       return;
     }
@@ -2558,9 +2561,8 @@ function syncNavigation() {
   }
 }
 const plugins = bindPlugins((view, title, entry) => {
-  if (stopped || !settingsView.hidden && !discardSettings() || !agentEditor.leave()) return false;
+  if (stopped || !settingsView.hidden && !discardSettings() || !agentEditor.leave() || !closePanel(false)) return false;
   leaveModelSection();
-  closePanel(false);
   plugins.hide();
   for (const id of ['chat-view', 'jobs-view', 'review-view', 'settings-view']) find(id).hidden = true;
   agentView.hidden = true;

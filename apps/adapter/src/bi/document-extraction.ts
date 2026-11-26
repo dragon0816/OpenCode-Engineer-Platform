@@ -22,7 +22,7 @@ import { checkProposal, consolidate, modelCandidates, readingField, verifyCandid
 import type { CandidateDecision, DocumentCandidate } from './document-validation.ts';
 import { documentWorker, DocumentWorkerError } from './document-worker.ts';
 import type { Chunk, PageStatus, Plan, Projection, SchemaStructure, WorkerIssue } from './document-worker.ts';
-import { defaults, stageSettings, type PipelineMode, type PipelineSettings } from './pipeline-settings.ts';
+import { defaults, ingestSkillSettings, stageSettings, type PipelineMode, type PipelineSettings } from './pipeline-settings.ts';
 import { runBenchmark, type BenchmarkRating, type BenchmarkRatings, type BenchmarkReport } from './pipeline-benchmark.ts';
 import { BiWorkspaces, type Workspace } from './workspaces.ts';
 import { availableSkills, domainPanels, domainQuestions } from './domain-packs.ts';
@@ -312,8 +312,15 @@ export class DocumentExtraction {
 
   configure(target: unknown, stage: unknown, value: unknown, aliases: readonly string[], domain?: unknown) {
     const { settings, schema, key, rulesKey, skills, panels } = this.packSettings(target, domain);
+    const skillIds = skills.map(({ id }) => id);
+    if (stage === 'ingest-skill') {
+      const { skill: _skill, skillInstructions: _instructions, ...ingest } = settings.ingest;
+      const next = { ...settings, ingest: { ...ingest, ...ingestSkillSettings(value, skillIds) } };
+      this.workspaces.configure(rulesKey, next);
+      return next;
+    }
     const next = { ...settings, ...stageSettings(stage, value, schema.document.fields as string[], aliases,
-      skills.map(({ id }) => id), panels.available.map(({ id }) => id)) };
+      skillIds, panels.available.map(({ id }) => id)) };
     if (stage === 'ingest' && settings.ingest.authoredSkill) next.ingest.authoredSkill = settings.ingest.authoredSkill;
     this.workspaces.configure(stage === 'ingest' ? rulesKey : key, next, stage === 'testing');
     return next;
