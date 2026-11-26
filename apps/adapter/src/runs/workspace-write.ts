@@ -22,9 +22,12 @@ function runWorker(operation: 'mkdir' | 'write' | 'copy' | 'external-mkdir' | 'e
   return JSON.parse(processResult.stdout) as { inode: string; sha256?: string };
 }
 
-export function createWorkspaceOutput(parent: string, name: string, external = false) {
-  const root = scopedPath(parent, name);
-  const { inode } = runWorker(external ? 'external-mkdir' : 'mkdir', { root: parent, inode: String(checkDirectory(parent).ino) }, name);
+export function createWorkspaceOutput(parent: string | OutputDirectory, name: string, external = false) {
+  const path = typeof parent === 'string' ? parent : parent.root;
+  const root = scopedPath(path, name);
+  // The Windows worker opens every path component and checks the pinned parent's inode.
+  const folder = typeof parent === 'string' ? { root: path, inode: String(checkDirectory(path).ino) } : parent;
+  const { inode } = runWorker(external ? 'external-mkdir' : 'mkdir', folder, name);
   return { root, inode };
 }
 
