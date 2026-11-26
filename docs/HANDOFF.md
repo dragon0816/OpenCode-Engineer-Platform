@@ -226,3 +226,9 @@
 - New worktrees need `.phase0/assets` and `.phase0/source` copied from the main checkout before e2e gates.
 - In progress (next version): external helpers relaxation (owner option A, 2026-11-26): allow subagents/shell/higher limits, keep staged copy, verification, kill-on-cancel, confidential and no-MCP/web rules.
 - Next after that: core plan Wave A (C1–C8).
+- Upgrade (owner approved 2026-11-26):
+  - First attempt failed safely before any change: the 1.0.10 install tree held 181 `vendor/python/**/__pycache__/*.pyc` files written by the bundled Python at install time (no `-B`), and Verify-OEP rejected them. OEP 1.0.10 was restarted.
+  - Fix `45f96d6` (merged `98a3ce5`): every OEP Python call uses `-B` / PYTHONDONTWRITEBYTECODE; upgrade, rollback and repair remove only unlisted `.pyc` directly inside `vendor/python/**/__pycache__` of the old tree and log `PYTHON CACHE CLEANUP`. Incoming releases are still verified in full.
+  - Re-verified on main: lint, typecheck, test, determinism, capabilities, install, upgrade (after rebuilding the stale `dist/OEP-0.0.0` zip), backup, e2e:windows, e2e:web, release:bundled. `test:e2e:excel` failed twice on live-Gateway errors (one relay 404, one 35 s upstream timeout) and then passed twice; integ passed in between. Root cause of the two failures not established.
+  - Upgraded to **1.0.11** (`UPGRADE OK`, cleanup removed 203 cache entries), restarted, 0 `.pyc` in the new tree. `BI-Knowledge.oepplugin` 1.6.2 copied to the Desktop.
+- Next: review and verify the external-helpers branch `74ae0ba` (local branch `t3/external-helper-native-capabilities`). Its `test:e2e:capabilities` failed 9/11 in the child's environment (LOCALAPPDATA override broke AppContainer workers); must be re-run by the tech lead. Legacy grants that let helpers read original folders now block launches until the owner re-saves settings — tell the owner.
