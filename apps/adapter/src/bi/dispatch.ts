@@ -7,23 +7,38 @@ import type { Runtime } from '../../../launcher/src/runtime.ts';
 import { proposeReview } from '../http/review.ts';
 import type { Dispatcher } from '../runs/dispatcher.ts';
 import type { WorkItem } from '../runs/work-items.ts';
+import type { Destination } from '../channels/transport.ts';
+import type { BiProgress } from './document-extraction.ts';
 import type { BiService, ScheduledPipeline } from './service.ts';
 
 type ReviewRequest = { id: string; vault: string; draft?: ChangeSet; proposal?: Record<string, unknown> };
 type ReviewResult = Awaited<ReturnType<typeof proposeReview>>;
 
 export function dispatchBi(dispatcher: Dispatcher, bi: BiService, store?: KnowledgeStore,
-  propose?: NonNullable<Runtime['knowledge']>['propose'], pipeline?: ScheduledPipeline) {
+  propose?: NonNullable<Runtime['knowledge']>['propose'], pipeline?: ScheduledPipeline,
+  activity?: {
+    start(id: number, destination: Destination): BiProgress | undefined;
+    finish(id: number, destination: Destination, state: 'blocked' | 'awaiting_review' | 'interrupted'): void;
+  }) {
   dispatcher.register('bi-inbox', {
     available: () => Boolean(pipeline?.available()),
     async execute(item, start, signal) {
       start();
+      const open = new Map<number, Destination>();
       try {
         const source = typeof item.payload.sourceId === 'number' ? item.payload.sourceId : undefined;
-        const staged = await bi.scheduled(String(item.payload.target), pipeline!, signal, source);
+        const staged = await bi.scheduled(String(item.payload.target), pipeline!, signal, source, (id, destination) => {
+          open.set(id, destination);
+          return activity?.start(id, destination);
+        }, (id, destination, state) => {
+          activity?.finish(id, destination, state);
+          open.delete(id);
+        });
         return { state: 'succeeded', reason: staged ? 'bi-inbox-reviewed' : 'bi-inbox-drained' };
       } catch {
         return signal.aborted ? { state: 'cancelled' } : { state: 'failed', reason: 'bi-inbox-interrupted' };
+      } finally {
+        for (const [id, destination] of open) activity?.finish(id, destination, 'interrupted');
       }
     },
     // Individual receipts and source states make replay safe after a partial batch.

@@ -766,3 +766,14 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 
 - 對話左側依訊息位置標示每則使用者訊息。停留或聚焦時預覽訊息開頭及第一段助理回覆。導覽採單一垂直 ARIA slider。上、下方向鍵及 Home、End 選擇訊息，Enter 捲動並聚焦。低於 520 px 隱藏導覽，啟用減少動態效果時立即定位。
 - Web 對話沿用 OpenCode 游標讀取較舊訊息。只在內容或尺寸變動時重算刻度位置。捲動以動畫影格更新目前刻度及「跳到最新訊息」。顯示按鈕時維持訊息區尺寸。
+
+## 2026-11-27 Telegram BI owner-selected article intake
+
+- An exact URL from the verified owner’s private BI bot message authorizes that origin for that intake. Immediate, scheduled and resumed work match the saved text and original binding. Model-authored delegation and other inputs use the same approved HTTPS origins already shared by the workbench and BI builder. The existing list and database values are retained.
+- Links use the builder’s conversion path, which retains the source HTML and approved image assets. With a configured target, intake uses that target’s extraction settings. An untargeted link creates a local note with verbatim evidence and a pending review. The owner still approves publication.
+- Link failure reasons distinguish an unapproved or nonpublic address, an oversized response, an unsupported media type, an unreachable site and a timeout. The workbench and Telegram provide recovery instructions. The Telegram workbench URL opens the local endpoint without a pairing ticket.
+
+## 2026-11-27 Telegram typing and progress
+
+- The poller sends a typing action after private owner admission and refreshes it every four seconds while work is pending. A single localized progress message uses the same OpenCode event stream as the workbench and shows BI conversion stages or assistant tool status and elapsed time. Only fixed labels are sent. Confidential assistant sessions show generic activity.
+- Telegram schema 3 adds the progress message ID, latest projection and delivery state keyed by the original intake. A restart can edit a known message ID. An initial send with uncertain delivery follows the outbox’s no-duplicate rule. Edits coalesce, observe per-chat pacing and respect the provider’s retry delay. Normal replies keep their own durable outbox.

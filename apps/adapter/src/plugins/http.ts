@@ -105,7 +105,18 @@ export async function servePlugins(registry: PluginRegistry, runtime: PluginRunt
         const { method, params = {}, ...rest } = await body();
         if (typeof method !== 'string' || !/^[a-z]+\.[a-z]+$/.test(method) || Object.keys(rest).length ||
           !params || typeof params !== 'object' || Array.isArray(params)) throw new HttpError(400, 'plugin-runtime-input');
-        send(response, 200, await runtime.call(grant, method, params as Record<string, unknown>));
+        if (method === 'bi.inspect') {
+          const client = new AbortController();
+          const disconnect = () => client.abort();
+          response.once('close', disconnect);
+          try {
+            if (response.destroyed) return;
+            const result = await runtime.call(grant, method, params as Record<string, unknown>, undefined, client.signal);
+            if (!client.signal.aborted) send(response, 200, result);
+          } catch (error) {
+            if (!client.signal.aborted) throw error;
+          } finally { response.off('close', disconnect); }
+        } else send(response, 200, await runtime.call(grant, method, params as Record<string, unknown>));
       } else throw new HttpError(404, 'plugin-not-installed');
       return;
     }

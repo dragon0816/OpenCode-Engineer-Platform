@@ -228,7 +228,7 @@ test('0.7.0 and the intermediate ledgers reconcile to v22 and remain stable on t
     backup(data, copy);
     const first = JSON.parse(migrate(data));
     const second = JSON.parse(migrate(data));
-    const versions = { web: [prior, webLedgerVersion], 'telegram-chat': [3, 3], knowledge: [3, 6], telegram: [2, 2], runs: [1, 1] };
+    const versions = { web: [prior, webLedgerVersion], 'telegram-chat': [3, 3], knowledge: [3, 6], telegram: [2, 3], runs: [1, 1] };
     for (const [store, expected] of Object.entries(versions)) {
       const name = `web/${store}.sqlite`;
       const { before, after } = first[name];
@@ -675,7 +675,7 @@ test('Phase 3B reconciles all pre-slice ledgers twice and rejects changed data',
     backup(data, copy);
     const result = JSON.parse(migrate(data));
     const reconcile = (failure?: RegExp) => run(snapshot, ['reconcile-upgrade', data, copy], failure);
-    const expectedVersions = { web: [2, webLedgerVersion], 'telegram-chat': [2, 3], knowledge: [1, 6], telegram: [1, 2] };
+    const expectedVersions = { web: [2, webLedgerVersion], 'telegram-chat': [2, 3], knowledge: [1, 6], telegram: [1, 3] };
     for (const [name, versions] of Object.entries(expectedVersions)) {
       const { before, after } = result['web/' + name + '.sqlite'];
       assert.deepEqual([before.userVersion, after.userVersion], versions);
@@ -830,7 +830,8 @@ test('Telegram spool migration rolls back all additions on a bad row and resumes
     }
     db.exec("UPDATE inbox SET payload='{}' WHERE bot='bi' AND id=9");
     migrate(root);
-    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 2);
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 3);
+    assert.equal(db.prepare('SELECT count(*) AS total FROM telegram_progress').get()?.total, 0);
     assert.equal(db.prepare('SELECT count(*) AS total FROM channel_inbound').get()?.total, 4);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

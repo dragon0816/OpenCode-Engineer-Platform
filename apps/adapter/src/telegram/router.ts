@@ -8,16 +8,19 @@ import type { TelegramApi } from './poller.ts';
 import { legacyBinding, topicKey } from './channel-migration.ts';
 import { channelText, intakeStatus } from '../channels/catalog.ts';
 import type { ChannelLocale, ChannelReply, Destination } from '../channels/transport.ts';
-import { BiService, biProposalServices } from '../bi/service.ts';
+import { BiService, biProposalServices, intakeReason } from '../bi/service.ts';
 import { HttpError } from '../http/errors.ts';
 import type { TelegramWorkflowFlow } from './workflow-flow.ts';
+import type { WebEvents } from '../http/events.ts';
+import type { ProgressResult, TurnProgress } from './progress.ts';
 
 export function turnId(accountId: string, update: number) {
   const hex = createHash('sha256').update(accountId + '-' + update).digest('hex').slice(0, 32);
   return hex.replace(/^(........)(....)(....)(....)(............)$/, '$1-$2-$3-$4-$5');
 }
 
-type Lease = { id: string; start: () => void; signal: AbortSignal };
+type Lease = { id: string; start: () => void; signal: AbortSignal; progress?: TurnProgress;
+  result?: (result: ProgressResult) => void };
 
 export class TelegramRouter {
   private readonly inbox: TelegramInbox;
@@ -26,6 +29,8 @@ export class TelegramRouter {
   private readonly fileApi: (accountId: string) => TelegramApi | undefined;
   private readonly locale: (agentId: string) => ChannelLocale;
   private readonly externalSource: (agentId: string) => boolean;
+  private readonly workbench?: () => string | undefined;
+  private readonly events?: Pick<WebEvents, 'watchHarness'>;
   private readonly externalConfirmations = new Map<string, { text: string; digest: string; expires: number }>();
   readonly workflows?: TelegramWorkflowFlow;
   readonly bi: BiService;
@@ -33,7 +38,7 @@ export class TelegramRouter {
   constructor(inbox: TelegramInbox, runtime: Runtime, chat: ChatService, sessions: WebStore, biApi?: TelegramApi,
     locale: (agentId: string) => ChannelLocale = () => 'zh-TW', fileApi: (accountId: string) => TelegramApi | undefined = () => biApi,
     biModel: () => string | undefined = () => undefined, externalSource: (agentId: string) => boolean = () => false,
-    workflows?: TelegramWorkflowFlow) {
+    workflows?: TelegramWorkflowFlow, workbench?: () => string | undefined, events?: Pick<WebEvents, 'watchHarness'>) {
     this.inbox = inbox;
     this.chat = chat;
     this.sessions = sessions;
@@ -41,6 +46,8 @@ export class TelegramRouter {
     this.locale = locale;
     this.externalSource = externalSource;
     this.workflows = workflows;
+    this.workbench = workbench;
+    this.events = events;
     this.bi = new BiService(inbox, biProposalServices(runtime.knowledge, biModel));
   }
 
@@ -48,6 +55,12 @@ export class TelegramRouter {
     const plugin = this.bi.pluginStatus();
     const messages = channelText(locale);
     const prefix = plugin === 'missing' ? messages.biMissing + ' ' : plugin === 'disabled' ? messages.biDisabled + ' ' : '';
+    const linkIssue = (state === 'blocked' || state === 'rejected') && this.bi.linkIssue(id);
+    if (linkIssue) {
+      const url = this.workbench?.();
+      const detail = locale === 'en' ? linkHelp[linkIssue] : intakeReason('bi-link-' + linkIssue).text;
+      return messages.blocked(id) + ' ' + detail + (url ? '\n' + url : '');
+    }
     if (state === 'rejected') return prefix + messages.biRejected(id);
     if (state === 'pending_plugin' || state === 'scheduled' && prefix) {
       const supplement = this.bi.supplementNeeded(id);
@@ -92,11 +105,20 @@ export class TelegramRouter {
     }
     if (/^\/supplement(?:\s|$)/.test(text)) {
       const supplement = text.match(/^\/supplement\s+(\d+)\s+([\s\S]+)$/);
-      if (!supplement) return messages.supplementUsage;
+      if (!supplement) {
+        lease?.result?.('failed');
+        return messages.supplementUsage;
+      }
       const id = Number(supplement[1]);
-      try { await this.bi.supplement(id, supplement[2], signal, origin, lease?.id); }
-      catch { return messages.sourceUnavailable; }
-      return this.biReply(locale, id, this.bi.status(origin, id));
+      try { await this.bi.supplement(id, supplement[2], signal, origin, lease?.id, step => lease?.progress?.step(step)); }
+      catch {
+        signal.throwIfAborted();
+        lease?.result?.('failed');
+        return messages.sourceUnavailable;
+      }
+      const state = this.bi.status(origin, id);
+      lease?.result?.(biProgressResult(state));
+      return this.biReply(locale, id, state);
     }
     if (/^\/(?:publish|approve|reject|rollback|reactivate)(?:\s|$)/i.test(text)) return messages.ownerAction;
     const file = message.document ?? message.photo?.at(-1);
@@ -108,8 +130,9 @@ export class TelegramRouter {
         return client.file(file.file_id, limit, stop);
       },
     };
-    const state = await this.bi.intake(row.id, origin, text, attachment, signal, lease?.id);
+    const state = await this.bi.intake(row.id, origin, text, attachment, signal, lease?.id, step => lease?.progress?.step(step));
     if (state === 'ready' || signal.aborted) return;
+    lease?.result?.(biProgressResult(state));
     return this.biReply(locale, row.id, state);
   }
 
@@ -155,6 +178,12 @@ export class TelegramRouter {
         ({ text, digest } = pending);
       }
     }
+    const started = Date.now();
+    const progress = lease?.progress;
+    const unsubscribe = !external && progress && this.events?.watchHarness(session.upstreamID, event => {
+      if (!signal.aborted && event.at >= started && (event.kind.startsWith('tool-') || event.kind === 'responding' ||
+          event.kind === 'recovering') && this.chat.channelProgressDetails(session, owner)) progress.harness(event);
+    });
     try {
       await this.chat.submit(session, { id, text, attachments: [], workbook: false, ...(digest && { externalConfirmation: digest }) },
         undefined, owner, lease);
@@ -165,7 +194,7 @@ export class TelegramRouter {
         return messages.externalConfirm;
       }
       return messages.externalIssue(error.detail.code, String(error.detail.params?.name ?? ''), error.detail.text);
-    }
+    } finally { if (unsubscribe) unsubscribe(); }
     return this.turnReply(session, id, owner, signal);
   }
 
@@ -196,3 +225,17 @@ export class TelegramRouter {
     return result.join('\n').slice(0, 4000) || messages.completed;
   }
 }
+
+export function biProgressResult(state: string | undefined): ProgressResult {
+  if (state === 'awaiting_review') return 'review';
+  if (state === 'scheduled' || state === 'pending_plugin') return 'saved';
+  return 'failed';
+}
+
+const linkHelp: Record<NonNullable<ReturnType<BiService['linkIssue']>>, string> = {
+  unapproved: 'This link does not meet the approved public HTTPS source rules. Use a public HTTPS link or add UTF-8 text in the workbench.',
+  'too-large': 'The source exceeds the download limit. HTML pages are limited to 2 MiB. Use a smaller page or add UTF-8 text in the workbench.',
+  'not-text': 'This link did not return HTML or plain text. Use the article page or add UTF-8 text in the workbench.',
+  unreachable: 'OEP could not reach or retrieve the page. Check that it opens publicly or add UTF-8 text in the workbench.',
+  timeout: 'The page took too long to load. Check that it loads and try again, or add UTF-8 text in the workbench.',
+};
