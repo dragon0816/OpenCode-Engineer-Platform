@@ -55,6 +55,18 @@ const sourceFacts = [pdfFact, webFact, secondWebFact, biPluginRepositoryQuote,
 type Browser = Awaited<ReturnType<typeof chromium>>;
 type API = Awaited<ReturnType<typeof webAPI>>;
 const click = (browser: Browser, selector: string) => browser.evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
+const activePreview = '#chat-files .feature-preview:not([hidden])';
+const candidateInfo = activePreview + ' .bi-candidate-information';
+const candidateDomain = activePreview + ' .bi-candidate-domain-reason';
+
+async function openCandidateTab(browser: Browser, selector = '#bi-builder-candidate-list button') {
+  await click(browser, selector);
+  await browser.ready(`document.querySelector('${candidateInfo}')?.checkVisibility()`);
+}
+
+function nodeText(browser: Browser, selector: string) {
+  return browser.evaluate<string>(`document.querySelector(${JSON.stringify(selector)}).innerText`);
+}
 
 async function showStage(browser: Browser, stage: string) {
   await click(browser, '#bi-builder-step-' + stage);
@@ -99,7 +111,8 @@ async function assertSourceActions(browser: Browser, locale: Locale) {
   assert.deepEqual(await browser.evaluate(
     '[...document.querySelectorAll("#bi-builder-sources-panel #bi-builder-source-actions > button")].map(button => button.textContent)'), locale === 'zh-TW' ?
     ['建立知識庫', '匯入維護／草稿資料庫'] : ['Create knowledge base', 'Import maintained or draft knowledge base']);
-  for (const [id, panel, zh] of [['repository', 'convert', '從 BI 匯出資料夾建置'], ['workspace-cards', 'ingest', '編輯工作卡片'],
+  assert.equal(await browser.evaluate('document.querySelector("#bi-builder-workspace-cards, #bi-builder-details") === null'), true);
+  for (const [id, panel, zh] of [['repository', 'convert', '從 BI 匯出資料夾建置'],
     ['prepare-workspace', 'testing', '準備送審工作草稿']]) {
     assert.equal(await browser.evaluate(`document.querySelector('#bi-builder-${panel}-panel').contains(document.querySelector('#bi-builder-${id}'))`), true);
     assert.equal(await builderText(browser, id), labelInLocale(zh, locale));
@@ -337,6 +350,7 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
     resolve('plugins/bi-knowledge/payload'), chart, String(index + 1)], { windowsHide: true, maxBuffer: 1024 * 1024 })]));
   const web = await fixturePage(root, undefined, { html: 'owner-trend.html', images });
   const customSkill = 'Synthetic optics instructions for the owner feedback test.';
+  const modelAnswer = 'Initial optics trials succeeded at three laboratories.';
   const usedSkills: string[] = [];
   const gateway: typeof fetch = async (_target, init) => {
     const wire = JSON.parse(String(init?.body)) as WireRequest & { max_tokens: number };
@@ -348,7 +362,7 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
     const input = JSON.parse(String(user));
     if (input.question) {
       const passage = input.evidence.find(({ text }: { text: string }) => text.includes(trendQuote));
-      return passage ? reply({ state: 'answer', citations: [{ passageID: passage.id, quote: trendQuote }] }) : reply({ state: 'abstain' });
+      return passage ? reply({ state: 'answer', answer: modelAnswer, citations: [{ passageID: passage.id, quote: trendQuote }] }) : reply({ state: 'abstain' });
     }
     const segments = input.segments as { id: string; text: string }[];
     usedSkills.push(input.extractionSkill);
@@ -455,14 +469,23 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
       assert.equal(usedSkills.at(-1), customSkill);
       assert.equal(await browser.evaluate('document.querySelector("#bi-builder-open-candidate")'), null);
       const trendRow = '#bi-builder-candidate-list li:first-child';
-      const quoteGroups = await browser.evaluate<{ fields: string; text: string }[]>(
-        '[...document.querySelectorAll("#bi-builder-candidate-evidence li")].map(row => ({ fields: row.querySelector("strong")?.textContent, text: row.textContent }))');
-      const sharedQuote = quoteGroups.filter(({ text }) => text.includes(trendQuote));
-      assert.equal(sharedQuote.length, 1);
-      assert.match(sharedQuote[0].fields, /name.*stage.*summary/);
       assert.equal(await browser.evaluate('(() => { const row = document.querySelector("' + trendRow + ' button"); ' +
         'row.focus(); return document.activeElement === row && row.tabIndex === 0; })()'), true);
       await click(browser, trendRow);
+      await visible(panel('card'));
+      assert.equal(await nodeText(browser, '#panel-tabs [aria-selected="true"]'), 'SYN-TREND');
+      const quoteGroups = await browser.evaluate<{ fields: string; text: string }[]>(
+        `[...document.querySelectorAll('${candidateInfo} .bi-card-preview-quotes li')].map(row => ({ fields: row.querySelector("strong")?.textContent, text: row.textContent }))`);
+      const sharedQuote = quoteGroups.filter(({ text }) => text.includes(trendQuote));
+      assert.equal(sharedQuote.length, 1);
+      assert.match(sharedQuote[0].fields, /name.*stage.*summary/);
+      assert.match(sharedQuote[0].fields, zh ? /欄位 stage 的依據/ : /Evidence for stage/);
+      const sourceLink = `[...document.querySelectorAll('${candidateInfo} .bi-card-preview-quotes li')].find(row => row.innerText.includes(${JSON.stringify(trendQuote)})).querySelector('button')`;
+      assert.match(await browser.evaluate<string>(sourceLink + '.textContent'), zh ? /^查看原文第 \d+ 段$/ : /^View source paragraph \d+$/);
+      await browser.evaluate(sourceLink + '.click()');
+      await browser.ready(`document.querySelector('${activePreview} mark')?.textContent === ${JSON.stringify(trendQuote)}`);
+      assert.equal(await browser.evaluate('document.querySelectorAll("#panel-tabs [role=tab]").length'), 2);
+      await click(browser, '#panel-tabs [role=tab]:first-child');
       await visible(panel('card'));
       const original = await value(panel('card'));
       assert.match(original, /type: "Trend"/);
@@ -488,14 +511,24 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
       await browser.evaluate('document.querySelector("#chat-files details[data-field=our_fit] .bi-settings button:nth-last-child(2)").click()');
       await browser.ready('document.querySelector("#chat-files details[data-field=our_fit] summary")?.textContent.endsWith("5")');
       await closePreview(browser);
+      const unselectedStyle = await browser.evaluate(`getComputedStyle(document.querySelector('${trendRow}')).backgroundColor`);
       await click(browser, '#bi-builder-candidate-select-all');
       assert.equal(await browser.evaluate('document.querySelectorAll("#bi-builder-candidate-list input:checked").length'), 3);
+      assert.notEqual(await browser.evaluate(`getComputedStyle(document.querySelector('${trendRow}')).backgroundColor`), unselectedStyle);
+      assert.notEqual(await browser.evaluate(`getComputedStyle(document.querySelector('${trendRow}')).borderTopColor`), 'rgba(0, 0, 0, 0)');
       await capture(locale, 'candidate-selection');
       await click(browser, '#bi-builder-candidate-select-all');
+      assert.equal(await browser.evaluate('document.querySelectorAll("#bi-builder-candidate-list input:checked").length'), 0);
       const extra = '[...document.querySelectorAll("#bi-builder-candidate-list li")].find(row => row.textContent.includes("SYN-EXTRA"))';
       await browser.evaluate(extra + '.querySelector("input").click()');
+      await browser.evaluate('window.confirm = message => { window.discardPrompt = message; return false; }');
+      await click(browser, '#bi-builder-candidate-discard');
+      assert.match(await browser.evaluate<string>('window.discardPrompt'), /1/);
+      assert.equal(await browser.evaluate(extra + '.querySelector("input").disabled'), false);
+      await browser.evaluate('window.confirm = () => true');
       await click(browser, '#bi-builder-candidate-discard');
       await browser.ready(extra + '.querySelector("input").disabled && !document.querySelector("#bi-builder-candidate-list li:first-child input").disabled');
+      await visible('#bi-builder-candidate-apply-accepted');
       await click(browser, trendRow + ' input');
       await visible('#bi-builder-candidate-apply');
       await click(browser, '#bi-builder-candidate-apply');
@@ -505,6 +538,7 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
       await fill(browser, '#bi-builder-questions', 'What do SYN-TREND initial trials show? = initial trials\nWhat deployments did SYN-TREND report? = commercial shipments');
       await click(browser, '#bi-builder-save-testing');
       await visible('#bi-builder-save-testing');
+      assert.match(await builderText(browser, 'saved-question-list'), /What do SYN-TREND initial trials show\?.*initial trials/s);
       await closePreview(browser);
       await click(browser, '#bi-builder-verify-run');
       await browser.ready('document.querySelectorAll("#bi-builder-verify-questions li[data-result=passed]").length === 1 && document.querySelectorAll("#bi-builder-verify-questions li[data-result=failed]").length === 1');
@@ -515,7 +549,37 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
         throw new Error('Unexpected Verify Dashboard: ' + preview, { cause: error });
       }
       assert.match(await builderText(browser, 'verify-questions'), /commercial shipments/);
-      assert.match(await builderText(browser, 'verify-questions'), /with three labs/);
+      assert.match(await builderText(browser, 'verify-questions'), new RegExp(modelAnswer));
+      assert.match(await builderText(browser, 'verify-questions'), zh ? /跑完測試流程：是/ : /completed benchmark harness: Yes/);
+      assert.equal(await browser.evaluate('document.querySelector("#bi-builder-extraction-report").checkVisibility()'), false);
+      assert.equal(await browser.evaluate('document.querySelector("#bi-builder-save-ratings").disabled'), true);
+      for (const rating of ['good', 'poor', 'fair']) {
+        await click(browser, '#bi-builder-rate-all-' + rating);
+        assert.deepEqual(await browser.evaluate('[...document.querySelectorAll("select[data-rating]")].map(input => input.value)'), [rating, rating]);
+      }
+      await chooseOption(browser, 'select[data-rating="0"]', 'good');
+      await click(browser, '#bi-builder-save-ratings');
+      await browser.ready('document.querySelector("#bi-builder-rating-score")?.textContent.includes("75/100")');
+      await showView(browser, 'dashboard');
+      await browser.ready('document.querySelector("#bi-builder-dashboard-summary .bi-rating-history meter")?.value === 75');
+      await showView(browser, 'build');
+      await click(browser, '#bi-builder-verify-run');
+      await browser.ready('document.querySelector("select[data-rating]")?.value === "" && document.querySelector("#bi-builder-verify-run").disabled === false');
+      await click(browser, '#bi-builder-rate-all-good');
+      await click(browser, '#bi-builder-save-ratings');
+      await browser.ready('document.querySelector("#bi-builder-rating-score")?.textContent.includes("100/100")');
+      const ratedBase = await value('#bi-builder-schema');
+      const ratedDocument = await browser.evaluate<number>('performance.timeOrigin');
+      await browser.command('Page.reload', {});
+      await browser.ready(`performance.timeOrigin !== ${ratedDocument} && document.querySelector(${JSON.stringify(entry)})?.disabled === false`);
+      await openBuilder(browser);
+      await chooseOption(browser, '#bi-builder-schema', ratedBase);
+      await browser.ready('document.querySelector("#bi-builder-run").disabled === false');
+      await showStage(browser, 'testing');
+      await browser.ready('document.querySelector("#bi-builder-rating-score")?.textContent.includes("100/100")');
+      await showView(browser, 'dashboard');
+      await browser.ready('Array.from(document.querySelectorAll("#bi-builder-dashboard-summary .bi-rating-history meter")).slice(-2).map(el => el.value).join(",") === "75,100"');
+      await showView(browser, 'build');
       await browser.evaluate('document.querySelector("#bi-builder-failed-questions").scrollIntoView({ block: "center" })');
       await capture(locale, 'verify-dashboard');
       await click(browser, '#bi-builder-failed-questions');
@@ -691,7 +755,7 @@ test('edits conversion and card Markdown, revalidates evidence and opens immutab
         await click(browser, '#bi-builder-candidate-list button');
         await visible(panel('card'));
         await assertEditorRoom('card');
-        await assertReadable('#bi-builder-candidate-evidence', editedLocation);
+        await assertReadable(candidateInfo, editedLocation);
         assert.equal(await browser.evaluate(`document.querySelector(${JSON.stringify(panel('edit'))}).getAttribute('aria-selected')`), 'true');
         assert.equal(await browser.evaluate(`document.querySelector(${JSON.stringify(panel('edit'))}).parentElement.getAttribute('role')`), 'tablist');
         assert.equal(await browser.evaluate(`document.querySelector(${JSON.stringify(panel('toggle-form'))}).parentElement
@@ -733,7 +797,7 @@ test('edits conversion and card Markdown, revalidates evidence and opens immutab
         assert.equal(await editorValue('card'), notes);
         await clickEditor('preview');
         await browser.ready('document.querySelector("#chat-files .bi-markdown-preview h3")?.textContent === "Candidate notes"');
-        await assertReadable(activePanel + ' .bi-markdown-preview', editedLocation);
+        await assertReadable(candidateInfo, editedLocation);
         await clickEditor('edit');
         await clickEditor('save-card');
         await visible('#bi-builder-continue-ingest');
@@ -843,7 +907,8 @@ test('preserves explicit HTTPS source domains, legacy conversions and review set
   async function verifyCandidates() {
     await click(browser, '#bi-builder-run-ingest');
     await verifyVisible('run-testing');
-    assert.match(await builderText(browser, 'domain-reason'), /依來源.*testing/);
+    await openCandidateTab(browser);
+    assert.match(await nodeText(browser, candidateDomain), /依來源.*testing/);
     assert.doesNotMatch(await builderText(browser, 'candidate-list'), /未分類/);
   }
   async function configureTest(name: string, answer: string) {
@@ -880,6 +945,7 @@ test('preserves explicit HTTPS source domains, legacy conversions and review set
     await verifyVisible('legacy-conversion');
     assert.match(await builderText(browser, 'source-preview'), /來源領域提示.*testing/);
     await verifyCandidates();
+    await closePreview(browser);
     await click(browser, '#bi-builder-run-testing');
     await verifyVisible('next-review');
     let api = await webAPI(adapter.pairURL());
@@ -938,8 +1004,9 @@ test('preserves explicit HTTPS source domains, legacy conversions and review set
     await verifyVisible('run-ingest');
     assert.match(await builderText(browser, 'source-preview'), /來源領域提示.*testing/);
     await verifyCandidates();
-    assert.match(await builderText(browser, 'candidate-evidence'), /原始轉檔 · 第 2 段.*19 mm/s);
-    assert.doesNotMatch(await builderText(browser, 'candidate-evidence'), /#post-1654446/);
+    assert.match(await nodeText(browser, candidateInfo), /原始轉檔 · 第 2 段.*19 mm/s);
+    assert.doesNotMatch(await nodeText(browser, candidateInfo), /#post-1654446/);
+    await closePreview(browser);
     await click(browser, '#bi-builder-run-testing');
     await verifyVisible('next-review');
     await click(browser, '#bi-builder-next-review');
@@ -996,10 +1063,12 @@ test('preserves explicit HTTPS source domains, legacy conversions and review set
     await verifyVisible('run-ingest');
     assert.equal(await browser.evaluate('document.querySelector("#bi-builder-legacy-conversion")'), null);
     await click(browser, '#bi-builder-run-ingest');
-    await browser.ready('document.querySelector("#bi-builder-candidate-evidence")?.textContent.includes("章節 limit")', 60_000);
-    assert.match(await builderText(browser, 'domain-reason'), /依來源.*testing/);
-    assert.match(await builderText(browser, 'candidate-evidence'), /章節 limit/);
-    assert.doesNotMatch(await builderText(browser, 'candidate-evidence'), /#post-1654446/);
+    await browser.ready('document.querySelector("#bi-builder-candidate-list button") && !document.querySelector("#bi-builder-run-ingest").disabled', 60_000);
+    await showStage(browser, 'ingest');
+    await openCandidateTab(browser);
+    assert.match(await nodeText(browser, candidateDomain), /依來源.*testing/);
+    assert.match(await nodeText(browser, candidateInfo), /章節 limit/);
+    assert.doesNotMatch(await nodeText(browser, candidateInfo), /#post-1654446/);
     assert.deepEqual(store.snapshot(review.vault, published.publication.revision), published);
   } finally {
     await browser.close();
@@ -1115,7 +1184,9 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
           await showStage(browser, 'convert');
           await click(browser, '#bi-builder-run-ingest');
           await browser.ready('document.querySelector("#bi-builder-run-testing")?.checkVisibility() && !document.querySelector("#bi-builder-run-testing").disabled', 60_000);
-          assert.match(await builderText(browser, 'candidate-evidence'), /未分類/);
+          await openCandidateTab(browser);
+          assert.match(await nodeText(browser, candidateInfo), /未分類/);
+          await closePreview(browser);
           await showStage(browser, 'sources');
           await openSettings(browser, 'domains');
           await fill(browser, '#bi-builder-domain-label', 'testing');
@@ -1128,7 +1199,10 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
           await click(browser, '#bi-builder-run');
           await browser.ready('document.querySelector("#bi-builder-run-ingest")?.checkVisibility() && !document.querySelector("#bi-builder-run-ingest").disabled', 60_000);
           await click(browser, '#bi-builder-run-ingest');
-          await browser.ready('document.querySelector("#bi-builder-domain-reason")?.textContent.includes("testing")', 60_000);
+          await browser.ready('document.querySelector("#bi-builder-run-testing")?.checkVisibility() && !document.querySelector("#bi-builder-run-testing").disabled', 60_000);
+          await openCandidateTab(browser);
+          assert.match(await nodeText(browser, candidateDomain), /testing/);
+          await closePreview(browser);
           await showStage(browser, 'sources');
           await browser.ready('document.querySelector("#bi-builder-folder")?.checkVisibility() && !document.querySelector("#bi-builder-folder").disabled');
           await fill(browser, '#bi-builder-title', 'Synthetic named export');
@@ -1321,22 +1395,32 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
             if (locale === 'zh-TW') {
               await click(browser, '#bi-builder-run-ingest');
               await browser.ready('document.querySelector("#bi-builder-run-testing")?.checkVisibility() && !document.querySelector("#bi-builder-run-testing").disabled', 60_000);
-              assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-candidate-evidence").innerText'), /第 2 頁.*13 mm/s);
-              assert.match(await builderText(browser, 'domain-reason'), /依來源的領域提示/);
-              await click(browser, '#bi-builder-candidate-domain-edit');
-              await browser.ready('document.querySelector("#chat-files #bi-builder-candidate-domain")?.checkVisibility()');
-              await chooseOption(browser, '#bi-builder-candidate-domain', 'qa');
-              await click(browser, '#bi-builder-candidate-domain-save');
+              await openCandidateTab(browser);
+              assert.match(await nodeText(browser, candidateInfo), /第 2 頁.*13 mm/s);
+              assert.match(await nodeText(browser, candidateDomain), /依來源的領域提示/);
+              await click(browser, activePreview + ' [data-candidate-domain-edit]');
+              await browser.ready(`document.querySelector('${activePreview} [data-candidate-domain]')?.checkVisibility()`);
+              await chooseOption(browser, activePreview + ' [data-candidate-domain]', 'qa');
+              await click(browser, activePreview + ' [data-candidate-domain-save]');
+              await browser.ready(`document.querySelector('${activePreview} [role=status]')?.innerText.includes('已儲存')`);
+              await closePreview(browser);
               await chooseScope(browser, '');
-              await browser.ready('document.querySelector("#bi-builder-candidate-evidence")?.innerText.includes("Quality") && document.querySelector("#bi-builder-domain-reason")?.innerText.includes("由擁有者指派")');
+              await openCandidateTab(browser);
+              assert.match(await nodeText(browser, candidateInfo), /Quality/);
+              assert.match(await nodeText(browser, candidateDomain), /由擁有者指派/);
             } else {
               await showStage(browser, 'ingest');
-              assert.match(await builderText(browser, 'domain-reason'), /verified source evidence names this domain/);
-              await click(browser, '#bi-builder-candidate-domain-edit');
-              await browser.ready('document.querySelector("#chat-files #bi-builder-candidate-domain")?.checkVisibility()');
-              await chooseOption(browser, '#bi-builder-candidate-domain', 'field');
-              await click(browser, '#bi-builder-candidate-domain-save');
-              await browser.ready('document.querySelector("#bi-builder-candidate-evidence")?.innerText.includes("Field inspection") && document.querySelector("#bi-builder-domain-reason")?.innerText.includes("Assigned by the owner")');
+              await openCandidateTab(browser);
+              assert.match(await nodeText(browser, candidateDomain), /verified source evidence names this domain/);
+              await click(browser, activePreview + ' [data-candidate-domain-edit]');
+              await browser.ready(`document.querySelector('${activePreview} [data-candidate-domain]')?.checkVisibility()`);
+              await chooseOption(browser, activePreview + ' [data-candidate-domain]', 'field');
+              await click(browser, activePreview + ' [data-candidate-domain-save]');
+              await browser.ready(`document.querySelector('${activePreview} [role=status]')?.innerText.includes('saved')`);
+              await closePreview(browser);
+              await openCandidateTab(browser);
+              assert.match(await nodeText(browser, candidateInfo), /Field inspection/);
+              assert.match(await nodeText(browser, candidateDomain), /Assigned by the owner/);
             }
             await capture(locale, 3);
             await closePreview(browser);
@@ -1665,17 +1749,20 @@ test('loads imported domain packs and repairs candidate evidence in both Chromiu
         await browser.ready('document.querySelector("#bi-builder-candidate-list button")?.checkVisibility()', 60_000);
         assert.match(await builderText(browser, 'candidate-list'), /SYN-FLIGHT/);
         assert.doesNotMatch(await builderText(browser, 'candidate-list'), /SYN-HOLD/);
-        assert.match(await builderText(browser, 'candidate-evidence'), /avionics/);
+        await openCandidateTab(browser);
+        assert.match(await nodeText(browser, candidateInfo), /avionics/);
         assert.equal(await browser.evaluate('document.querySelector("#bi-builder-retry-stage").hidden'), true);
-        await click(browser, '#bi-builder-candidate-list button');
+        assert.match(await nodeText(browser, '#bi-builder-extraction-report h4'), zh ? /擷取檢查結果/ : /Extraction checks/);
+        await click(browser, '#bi-builder-extraction-report li li button');
+        assert.equal(await nodeText(browser, '#panel-tabs [role=tab][aria-selected=true]'), 'SYN-FLIGHT');
         await click(browser, '#chat-files [data-bi-markdown="toggle-form"]');
         await browser.ready('document.querySelector("#chat-files").textContent.includes("This sentence was invented.")');
         assert.match(await browser.evaluate<string>('document.querySelector("#chat-files").textContent'), /flight\.html.*(?:章節|Section) flight.*SYN-FLIGHT/s);
         assert.match(await browser.evaluate<string>('document.querySelector("#chat-files").textContent'), new RegExp(flightSummary));
         const stageField = '#chat-files details[data-field="stage"]';
         await click(browser, stageField + ' summary');
-        await panelClick(stageField, zh ? '開啟引用段落' : 'Open cited passage');
-        await browser.ready(`document.querySelector('#chat-files pre mark')?.textContent === ${JSON.stringify(flightQuote)}`);
+        await panelClick(stageField, zh ? '從原文選取佐證' : 'Select evidence from the source');
+        await browser.ready(`document.querySelector('${activePreview} pre mark')?.textContent === ${JSON.stringify(flightQuote)}`);
         await capture(locale, 'candidate-repair');
         await panelClick('#chat-files', zh ? '下一段' : 'Next passage');
         await browser.ready(`document.querySelector('#chat-files pre')?.textContent === ${JSON.stringify(stageQuote)}`);
@@ -1745,6 +1832,117 @@ test('loads imported domain packs and repairs candidate evidence in both Chromiu
       await runtime.stop();
     }
   });
+
+test('keeps the BI workbench rendered while switching steps, views and settings tabs', { timeout: 180_000 }, async () => {
+  const root = dataDirectory();
+  const file = join(root, 'navigation.txt');
+  writeFileSync(file, 'Name: SYN-NAVIGATION\nReading: SYN-NAVIGATION calibration is 17 mm.');
+  const profile = join(root, 'profile');
+  const audit = join(root, 'audit');
+  mkdirSync(profile);
+  mkdirSync(audit);
+  const runtime = await startRuntime(audit, { url: 'http://example.invalid/v1', key: randomUUID(), alias: 'synthetic-navigation',
+    fetch: async () => { throw new Error('Navigation test does not use a model'); }, isolatedJob: true }, profile);
+  const adapter = await startAdapter(root, runtime, () => {}, false);
+  const browser = await chromium(join(root, 'navigation-chromium'));
+  const tabs = '#panel-tabs [role=tab]';
+  async function verifyRendered(timeOrigin: number) {
+    assert.deepEqual(await browser.evaluate(`({
+      errors: window.biNavigationErrors, origin: performance.timeOrigin,
+      visible: document.querySelector('#bi-builder-form')?.checkVisibility(),
+      view: document.querySelector('#bi-builder-views [aria-selected="true"]')?.checkVisibility(),
+      panels: Array.from(document.querySelectorAll('#bi-builder-views [role=tab]')).filter(tab =>
+        document.getElementById(tab.getAttribute('aria-controls'))?.checkVisibility()).length
+    })`), { errors: [], origin: timeOrigin, visible: true, view: true, panels: 1 });
+  }
+  try {
+    await install(browser, adapter.pairURL());
+    await browser.evaluate(`(() => {
+      window.biNavigationErrors = [];
+      addEventListener('error', event => window.biNavigationErrors.push(event.message));
+      addEventListener('unhandledrejection', event => window.biNavigationErrors.push(String(event.reason)));
+    })()`);
+    await openBuilder(browser);
+    const timeOrigin = await browser.evaluate<number>('performance.timeOrigin');
+    await showStage(browser, 'testing');
+    await openSettings(browser, 'testing');
+    assert.match(await nodeText(browser, activePreview + ' #bi-builder-saved-question-list'), /這個題組還沒有題目/);
+    await fill(browser, '#bi-builder-benchmark-name', 'Navigation set');
+    await fill(browser, '#bi-builder-questions', 'Does SYN-NAVIGATION have evidence? = [coverage]');
+    await click(browser, '#bi-builder-save-testing');
+    await browser.ready('!document.querySelector("#bi-builder-save-testing").disabled');
+    await closePreview(browser);
+
+    await showStage(browser, 'ingest');
+    await openSettings(browser, 'ingest');
+    await chooseOption(browser, '#bi-builder-method', 'rules');
+    await fill(browser, '#bi-builder-field-rules', 'content = Reading');
+    await click(browser, '#bi-builder-save-ingest');
+    await browser.ready('!document.querySelector("#bi-builder-save-ingest").disabled');
+    await closePreview(browser);
+    await showStage(browser, 'convert');
+    await selectFile(browser, '#bi-builder-file', file);
+    await click(browser, '#bi-builder-run');
+    await browser.ready('document.querySelector("#bi-builder-run-ingest:enabled")?.checkVisibility()', 60_000);
+    await click(browser, '#bi-builder-run-ingest');
+    await browser.ready('document.querySelector("#bi-builder-candidate-apply-accepted:enabled")?.checkVisibility()', 60_000);
+    await openCandidateTab(browser);
+    await closePreview(browser);
+    await click(browser, '#bi-builder-candidate-apply-accepted');
+    await browser.ready('document.querySelector("#bi-builder-verify-run:enabled")?.checkVisibility()', 60_000);
+    await click(browser, '#bi-builder-verify-run');
+    await browser.ready('document.querySelector("#bi-builder-verify-questions li[data-result=passed]")?.checkVisibility()', 60_000);
+    await verifyRendered(timeOrigin);
+
+    await openSettings(browser, 'testing');
+    const testsTab = await browser.evaluate<string>(`document.querySelector('${tabs}[aria-selected=true]').id`);
+    await showStage(browser, 'review');
+    await openSettings(browser, 'review-dashboard');
+    const dashTab = await browser.evaluate<string>(`document.querySelector('${tabs}[aria-selected=true]').id`);
+    await click(browser, '#bi-builder-review-testing-settings');
+    assert.equal(await browser.evaluate(`document.querySelector('${tabs}[aria-selected=true]').id`), testsTab);
+    assert.equal(await browser.evaluate(`document.querySelectorAll('${tabs}').length`), 2);
+    assert.match(await nodeText(browser, activePreview + ' #bi-builder-saved-question-list'), /SYN-NAVIGATION/);
+    await showView(browser, 'dashboard');
+    await verifyRendered(timeOrigin);
+    await showView(browser, 'cards');
+    await verifyRendered(timeOrigin);
+    await showView(browser, 'build');
+    await showStage(browser, 'testing');
+    await click(browser, '#bi-builder-verify-dashboard-settings');
+    assert.equal(await browser.evaluate(`document.querySelector('${tabs}[aria-selected=true]').id`), dashTab);
+    await click(browser, '#' + testsTab + ' + button');
+    await browser.ready('document.querySelector("#bi-builder-save-dashboard")?.checkVisibility()');
+    await openSettings(browser, 'testing');
+    await click(browser, '#' + dashTab + ' + button');
+    assert.match(await nodeText(browser, activePreview + ' #bi-builder-saved-question-list'), /SYN-NAVIGATION/);
+    await closePreview(browser);
+    await verifyRendered(timeOrigin);
+
+    await browser.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 850, deviceScaleFactor: 1, mobile: false });
+    await browser.command('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+    for (const stage of ['publish', 'sources', 'convert', 'ingest', 'testing', 'review', 'ingest']) {
+      await showStage(browser, stage);
+      await verifyRendered(timeOrigin);
+    }
+    const cardStyle = 'getComputedStyle(document.querySelector("#bi-builder-candidate-list li"))';
+    const muted = await browser.evaluate(cardStyle + '.backgroundColor');
+    await click(browser, '#bi-builder-candidate-select-all');
+    assert.notEqual(await browser.evaluate(cardStyle + '.backgroundColor'), muted);
+    assert.notEqual(await browser.evaluate(cardStyle + '.borderTopColor'), 'rgba(0, 0, 0, 0)');
+    await openCandidateTab(browser);
+    await click(browser, activePreview + ' [data-bi-markdown=preview]');
+    await click(browser, candidateInfo + ' .bi-card-preview-quotes button');
+    await browser.ready(`document.querySelector('${activePreview} mark')?.textContent.includes('17 mm')`);
+    await verifyRendered(timeOrigin);
+    await closePreview(browser);
+    await verifyRendered(timeOrigin);
+  } finally {
+    await browser.close();
+    await adapter.close();
+    await runtime.stop();
+  }
+});
 
 const ownerExport = process.env.OEP_MARKET_INTEL_DIR;
 test('runs BI stage checkpoints and benchmark thresholds, edits a working export, and queries published cards', { timeout: 300_000 }, async () => {
@@ -1836,7 +2034,7 @@ test('runs BI stage checkpoints and benchmark thresholds, edits a working export
         await click(browser, '#bi-builder-consent');
         await click(browser, '#bi-builder-create-workspace');
         await sourceFeedback(browser, '已建立「Synthetic empty workspace」');
-        assert.equal(await browser.evaluate('document.querySelector("#bi-builder-workspace-cards").hidden'), true);
+        assert.equal(await browser.evaluate('document.querySelector("#bi-builder-workspace-cards")'), null);
         assert.equal(await browser.evaluate('document.querySelector("#bi-builder-prepare-workspace").hidden'), true);
         await showStage(browser, 'convert');
         await openSettings(browser, 'convert');
@@ -1866,7 +2064,7 @@ test('runs BI stage checkpoints and benchmark thresholds, edits a working export
         await visible('run-ingest', 60_000);
         await ready('run-ingest');
         assert.equal((await (await api.get(endpoint)).json()).reviews.length, 0);
-        await click(browser, '#bi-builder-details');
+        await click(browser, '#bi-builder-run-summary');
         await browser.ready('[...document.querySelectorAll("#chat-files summary")].some(element => element.textContent === "原始轉檔 · 第 1 段")');
         await browser.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
         await browser.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
@@ -1875,7 +2073,9 @@ test('runs BI stage checkpoints and benchmark thresholds, edits a working export
         await visible('run-ingest');
         await click(browser, '#bi-builder-run-ingest');
         await visible('run-testing', 60_000);
-        assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-report").textContent'), /23 mm/);
+        await openCandidateTab(browser);
+        assert.match(await nodeText(browser, candidateInfo), /23 mm/);
+        await closePreview(browser);
         assert.equal((await (await api.get(endpoint)).json()).reviews.length, 0);
         await click(browser, '#bi-builder-run-testing');
         await visible('next-review', 60_000);
@@ -1907,9 +2107,8 @@ test('runs BI stage checkpoints and benchmark thresholds, edits a working export
         await browser.evaluate('[...document.querySelectorAll("#bi-builder-inspection-cards button")].find(button => button.textContent.includes("SYN-GAMMA Working Draft")).click()');
         await browser.ready('/synthetic-draft.md.*第 2 行/s.test(document.querySelector("#bi-builder-inspection-card")?.innerText)');
         assert.match(await builderText(browser, 'inspection-card'), /未分類/);
+        await visible('edit-draft-card');
         await browser.ready(`Array.from(document.querySelector('${domainScope}').options).some(option => option.label === 'Bench testing')`);
-        await showStage(browser, 'ingest');
-        await visible('workspace-cards');
         await showStage(browser, 'testing');
         await visible('prepare-workspace');
         assert.equal(await builderText(browser, 'folder'), '選取 BI 匯出資料夾');
@@ -1932,9 +2131,11 @@ test('runs BI stage checkpoints and benchmark thresholds, edits a working export
         await sourceFeedback(browser, 'Imported Synthetic calibration vault as a working draft.', 60_000);
         assert.deepEqual(pickCalls, ['zh-TW', 'en', 'en', 'en']);
         await browser.ready('document.querySelector("#bi-builder-schema").selectedOptions[0]?.label === "Synthetic calibration vault"', 60_000);
-        await showStage(browser, 'ingest');
-        await ready('workspace-cards');
-        await click(browser, '#bi-builder-workspace-cards');
+        await showView(browser, 'cards');
+        await browser.ready('Array.from(document.querySelectorAll("#bi-builder-inspection-cards button")).some(button => button.textContent.includes("SYN-GAMMA Working Draft"))');
+        await browser.evaluate('[...document.querySelectorAll("#bi-builder-inspection-cards button")].find(button => button.textContent.includes("SYN-GAMMA Working Draft")).click()');
+        await ready('edit-draft-card');
+        await click(browser, '#bi-builder-edit-draft-card');
         await browser.ready('document.querySelector("#bi-builder-workspace-card")?.options.length === 3');
         assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-workspace-card").textContent'), /SYN-GAMMA Working Draft/);
         await change('workspace-card', 'gamma');
@@ -2774,9 +2975,10 @@ test('authors BI Skill, benchmark and Dashboard proposals with review, revisions
         await visible(prefix + 'instruction');
         assert.equal(await browser.evaluate(`document.querySelector('${prefix}assist > h4').textContent`),
           locale === 'zh-TW' ? 'AI 協助' : 'AI assistance');
-        assert.equal(await browser.evaluate(`document.querySelector('${prefix}assist').previousElementSibling.classList.contains('bi-current-domain')`), true);
+        const scopeLine = `document.querySelector('${prefix}assist').closest('.bi-settings').firstElementChild`;
+        assert.equal(await browser.evaluate(`${scopeLine}.classList.contains('bi-current-domain') && ${scopeLine}.checkVisibility()`), true);
         assert.equal(await browser.evaluate(`document.querySelector('${prefix}assist').closest('.bi-settings').querySelector('select[id$="pack-domain"]')`), null);
-        assert.match(await browser.evaluate<string>(`document.querySelector('${prefix}assist').previousElementSibling.textContent`),
+        assert.match(await browser.evaluate<string>(`${scopeLine}.textContent`),
           locale === 'zh-TW' ? /目前領域：航太（在上方切換）/ : /Current domain: Aerospace \(change above\)/);
         assert.equal(await browser.evaluate(`document.querySelector('${prefix}provider').value`), 'gateway');
         const expectStatus = (text: string) => browser.ready(`document.querySelector('${prefix}status')?.textContent.includes(${JSON.stringify(text)}) &&

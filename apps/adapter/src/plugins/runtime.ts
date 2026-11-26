@@ -416,6 +416,7 @@ export class PluginRuntime {
       case 'bi.status':
       case 'bi.resume':
       case 'bi.benchmark':
+      case 'bi.ratebenchmark':
       case 'bi.sourcedomain':
       case 'bi.reconvert':
       case 'bi.candidatepassage':
@@ -446,6 +447,7 @@ export class PluginRuntime {
           params.field, params.value, params.quote, params.segment, params.version, params.start, params.conversion);
         if (method === 'bi.sourcedomain') return extraction.sourceDomain(key, params.domain);
         if (method === 'bi.benchmark') return extraction.benchmark(key, { worker: run, signal });
+        if (method === 'bi.ratebenchmark') return extraction.rateBenchmark(key, params.evaluation, params.choices);
         if (method === 'bi.reconvert') {
           const source = params.source === undefined ? undefined : grant.sources.get(id(params.source));
           requirePlugin(params.source === undefined || source && !source.confidential, 'runtime-forbidden');

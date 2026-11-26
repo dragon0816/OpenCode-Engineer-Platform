@@ -184,7 +184,7 @@ function cardMarkdown({ type, title, domain, fields, body, quotes }, reference) 
     ...quotes.flatMap(quote => ['', quoteMarkdown(quote, reference(quote))]), ''].join('\n');
 }
 
-function showCard(preview, card, domains, location, openPassage) {
+function showCard(preview, card, domains, location, openPassage, openReference) {
   const labels = element('p');
   labels.className = 'bi-card-labels';
   const domain = domains.find(({ id }) => id === card.domain) ?? { id: card.domain, label: card.domain };
@@ -199,15 +199,21 @@ function showCard(preview, card, domains, location, openPassage) {
   }
   preview.replaceChildren(labels, fields);
   if (card.body) appendMarkdown(preview, card.body);
-  if (card.quotes.length) {
+  if (openPassage && card.quotes.length) {
     preview.append(element('h4', message('biMarkdown.evidence')));
+    if (openReference) preview.append(element('p', message('biBuilder.fieldEvidenceHint')));
     const list = element('ul');
     list.className = 'bi-card-preview-quotes';
     for (const quote of card.quotes) {
       const row = element('li');
       const excerpt = element('blockquote', quote.quote);
-      row.append(element('strong', quote.field.replaceAll('_', ' ')), excerpt,
-        button(location(quote), () => openPassage(quote.source, quote.quote, quote.start)));
+      const jump = openReference ? button(quote.segment ?
+        message('biBuilder.openOriginalParagraph', { segment: quote.segment }) : location(quote),
+      event => openReference(quote, event.currentTarget)) :
+        button(location(quote), () => openPassage(quote.source, quote.quote, quote.start));
+      if (openReference) jump.className = 'bi-reference-link';
+      row.append(element('strong', openReference ? message('biBuilder.fieldEvidence', { field: quote.field }) :
+        quote.field.replaceAll('_', ' ')), excerpt, jump);
       list.append(row);
     }
     preview.append(list);
@@ -215,7 +221,7 @@ function showCard(preview, card, domains, location, openPassage) {
 }
 
 export function cardEditor({ initial, fields, domains = [], title, editable, panel, saveCard, getPassage, form, discard, actionPending,
-  status = element('p'), notice, modeChanged, replaceEvidence = false }) {
+  status = element('p'), notice, modeChanged, replaceEvidence = false, openReference, showInitialEvidence = true }) {
   const references = [];
   const evidenceMarker = '<!-- oep:evidence -->';
   const sameAnchor = (before, after) => before.source === after.source && before.locator === after.locator && before.start === after.start;
@@ -281,7 +287,7 @@ export function cardEditor({ initial, fields, domains = [], title, editable, pan
   let previewSequence = 0;
   function renderDocument(card) {
     if (title) setText(title, card.title || initial.title || message('biDocument.unnamed'));
-    showCard(preview, card, domains, location, openPassage);
+    showCard(preview, card, domains, location, (showInitialEvidence || card !== initial) && openPassage, openReference);
   }
   const show = editorTabs(edit, preview, async showPreview => {
     const serial = ++previewSequence;

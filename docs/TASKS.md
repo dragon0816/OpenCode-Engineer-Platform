@@ -75,6 +75,7 @@ Wave B：依擁有者決定（共識文件第 3 節 D1–D5）
 - [x] BI 轉檔與 Markdown 預覽支援 HTML 內嵌圖、靜態 SVG、合併儲存格及可讀取的圖表資料。沿用核准的媒體來源與 OCR 權限，保留既有轉檔引用。 [轉檔決策](DECISIONS.md#2026-11-26-bi-html-圖片表格與圖表資料)
 - [x] MCP 遠端設定：表單／JSON 分頁、匯入常見格式、一般與機密標頭分開、逾時上限 600 秒（1.0.9）。
 - [x] BI 試用回饋：修正 Trend 欄位驗證、保留網頁圖片及圖表上的文字、顯示和編輯領域預設擷取指示、批次處理候選卡片，並在基準測試階段檢視全題組與 Dashboard。分支 `fix/bi-owner-feedback-1126`，主程式及 BI Knowledge 1.6.1。 [決策](DECISIONS.md#2026-11-26-bi-擁有者試用回饋) · [合成資料雙語驗收畫面](validation/bi-owner-feedback)
+- [x] BI 卡片與基準測試：候選卡片與原文分頁、擷取欄位檢查、批次選擇與套用、側欄題組清單、逐題人工評分及 Dashboard 趨勢。加入合成資料瀏覽器測試，檢查步驟、頁面及右側設定分頁切換。 [決策](DECISIONS.md#2026-11-26-bi-卡片檢視與基準測試評分)
 - [x] Telegram BI 收件在外掛未安裝或停用時保留原始資料並回覆收件結果。安裝後可在 BI 頁面繼續處理，排程暫停顯示在 Telegram 和「排程與工作」。已加入合成收件、續行與來源歸屬端對端測試。
 - [ ] 持續觀察 `test:telegram`「paired channel settings … third bot」在 1.0.8 發生的 Probe deadline expired。本次改為等待已提交的送達收據，分開合成伺服器的連線，並讓每個探測失敗顯示等待階段、時間與次數。歷史逾時尚未重現。
 - [x] 右側補充資料區預覽 PDF 與 HTML，提供外部網址閱讀版及確認後開啟預設瀏覽器。 [雙語截圖](validation/document-previews)
