@@ -108,6 +108,7 @@ export function bindSharePlatform(canReviewWorkflow) {
   function setBusy(value, action) {
     busy = value;
     for (const submit of signInButtons) submit.disabled = value;
+    find('trust-submit').disabled = value;
     // The sign-in live regions should announce progress while the request is pending.
     if (value && action !== '/sign-in') workspace.setAttribute('aria-busy', 'true');
     else workspace.removeAttribute('aria-busy');
@@ -165,7 +166,6 @@ export function bindSharePlatform(canReviewWorkflow) {
     if (account.childElementCount) find('status').append(account);
     if (state.revocationConfirmed === false) setText(feedback, message('share.revoke-unconfirmed'));
     else if (state.deviceDetached) setText(feedback, message('share.device-detached'));
-    if (certificate && !certificate.setup && certificate.entries.some(({ name, origin }) => state[name]?.origin !== origin)) hideCertificate();
   }
 
   function connectionHealth(state) {
@@ -199,9 +199,24 @@ export function bindSharePlatform(canReviewWorkflow) {
       if (value.origin !== state[name]?.origin) continue;
       const tools = element('div');
       tools.className = 'capability-toolbar';
-      if (!checked?.certificate) {
-        tools.append(button(message('share.inspect'), () => void run('/certificate', { endpoint: name },
-          (result) => showCertificate([{ name, ...result }]))));
+      if (!state.checked) {
+        const label = value.health === 'share-certificate-changed' || value.health === 'share-certificate-untrusted'
+          ? message('share.trust') : message('share.inspect');
+        tools.append(button(label, () => {
+          const urls = Object.fromEntries(endpointNames.map((name) => [name, state[name]?.origin ?? '']));
+          const revision = draftRevision;
+          void run('/check', urls, (result) => {
+            if (revision !== draftRevision) return;
+            const presented = result.checked.find((item) => item.name === name)?.certificate;
+            if (!presented) {
+              connection(result);
+              return;
+            }
+            const entries = result.checked.filter((item) => item.certificate?.fingerprint === presented.fingerprint)
+              .map((item) => ({ name: item.name, origin: item.origin, ...item.certificate }));
+            showCertificate(entries, { urls, saves: false });
+          });
+        }));
       }
       if (value.fingerprint) tools.append(button(message('share.clear-trust'), () => {
         if (window.confirm(t('share.clear-confirm'))) void run('/clear-trust', { endpoint: name });
@@ -222,15 +237,14 @@ export function bindSharePlatform(canReviewWorkflow) {
 
   function hideCertificate() {
     certificate = undefined;
-    detail.hidden = true;
-    find('trust').reset();
+    if (detail.open) detail.close();
   }
 
   function showError(field, text) {
     const error = find(field + '-error');
     setText(error, text ?? '');
     error.hidden = !text;
-    const control = field === 'trust' ? find('trust').elements.namedItem('fingerprint') : input(field);
+    const control = input(field);
     if (!control) return;
     if (!text) {
       control.removeAttribute('aria-invalid');
@@ -282,17 +296,20 @@ export function bindSharePlatform(canReviewWorkflow) {
   }
 
   function showCertificate(entries, setup) {
-    certificate = { entries, setup };
+    certificate = { entries, setup, revision: draftRevision };
     const info = find('certificate-info');
     info.replaceChildren();
     for (const { name, origin } of entries) field(info, endpointLabels[name], origin);
-    field(info, message('share.presented-fingerprint'), entries[0].fingerprint);
+    const fingerprint = field(info, message('share.presented-fingerprint'));
+    fingerprint.className = 'share-fingerprint';
+    const groups = entries[0].fingerprint.toUpperCase().match(/.{4}/g);
+    const code = element('code');
+    code.append(element('strong', groups[0]), ':' + groups.slice(1, -1).join(':') + ':', element('strong', groups.at(-1)));
+    fingerprint.append(code);
     field(info, message('share.certificate-expiry'), formatDate(Date.parse(entries[0].expiresAt)));
-    find('trust').reset();
     showError('trust', undefined);
-    setText(find('trust-submit'), setup?.saves ? message('share.save-and-trust') : message('share.trust'));
-    detail.hidden = false;
-    find('trust').elements.namedItem('fingerprint').focus();
+    setText(find('trust-submit'), setup.saves ? message('share.save-and-trust') : message('share.trust'));
+    detail.showModal();
   }
 
   function display(next) {
@@ -651,20 +668,18 @@ export function bindSharePlatform(canReviewWorkflow) {
     });
   }
   const trust = find('trust');
+  find('trust-cancel').addEventListener('click', hideCertificate);
+  detail.addEventListener('cancel', () => { certificate = undefined; });
   trust.addEventListener('submit', (event) => {
     event.preventDefault();
-    if (busy || !certificate) return;
-    const { entries, setup } = certificate;
-    const { fingerprint } = Object.fromEntries(new FormData(trust));
-    const revision = draftRevision;
+    if (busy || !certificate || !detail.open) return;
+    const { entries, setup, revision } = certificate;
     showError('trust', undefined);
-    const { name, origin } = entries[0];
-    const action = setup ? '/trust-setup' : '/trust';
-    const data = setup ? { ...setup.urls, names: entries.map(({ name }) => name), fingerprint } : { endpoint: name, origin, fingerprint };
-    void run(action, data, (state) => {
+    const data = { ...setup.urls, names: entries.map(({ name }) => name), fingerprint: entries[0].fingerprint };
+    void run('/trust-setup', data, (state) => {
       hideCertificate();
       const currentDraft = revision === draftRevision;
-      if (currentDraft && setup?.saves) {
+      if (currentDraft && setup.saves) {
         draftDirty = false;
         setText(find('saved'), message('share.saved'));
       }

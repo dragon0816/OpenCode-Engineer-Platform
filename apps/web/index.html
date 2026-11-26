@@ -1045,16 +1045,18 @@
                 </form>
               </div>
             </div>
-            <aside id="share-detail" class="share-detail" aria-labelledby="share-certificate-heading" hidden>
+            <dialog id="share-detail" class="settings-dialog share-detail" aria-labelledby="share-certificate-heading" aria-describedby="share-certificate-advice">
               <h2 id="share-certificate-heading" data-i18n="share.certificate"></h2>
               <dl id="share-certificate-info"></dl>
-              <p data-i18n="share.fingerprint-instructions"></p>
+              <p id="share-certificate-advice" data-i18n="share.fingerprint-instructions"></p>
               <form id="share-trust" class="share-form" autocomplete="off">
-                <label><span data-i18n="share.fingerprint"></span> <input name="fingerprint" maxlength="95" spellcheck="false" aria-describedby="share-trust-error" required></label>
                 <p id="share-trust-error" class="share-error" role="alert" hidden></p>
-                <div class="capability-toolbar"><button id="share-trust-submit" type="submit" data-i18n="share.trust"></button></div>
+                <div class="capability-toolbar">
+                  <button id="share-trust-cancel" type="button" data-i18n="ui.cancel" autofocus></button>
+                  <button id="share-trust-submit" type="submit" data-i18n="share.trust"></button>
+                </div>
               </form>
-            </aside>
+            </dialog>
             <aside id="share-asset-detail" class="share-detail" aria-labelledby="share-asset-title" hidden>
               <h2 id="share-asset-title" tabindex="-1"></h2>
               <p id="share-asset-description"></p>

@@ -157,31 +157,37 @@ test('keeps connection drafts on error and confirms a shared certificate once in
   await set('portal', portal.origin);
   await set('bridge', bridge.origin);
   await click(check);
-  await readyText('#share-trust-options', 'Verify the certificate for both connections');
+  await readyText('#share-trust-options', 'Trust this certificate (both connections)');
   assert.equal((await settings()).bridge.origin, legacyBridge, 'Checking edited URLs does not save them');
   assert.deepEqual(await page.evaluate('[...document.querySelectorAll(".share-fingerprint code")].map((node) => node.textContent)'),
     [portal.pin, bridge.pin]);
   assert.equal(await page.evaluate('document.querySelectorAll("#share-trust-options button").length'), 1);
 
-  const confirmTrust = async (fingerprint: string) => {
+  const openTrust = async () => {
     await click('#share-trust-options button');
-    await page.evaluate(`document.querySelector("#share-trust input").value = ${JSON.stringify(fingerprint)}`);
-    await click('#share-trust-submit');
+    assert.equal(await page.evaluate('document.querySelector("#share-detail").matches(":modal")'), true);
+    assert.equal(await page.evaluate('document.querySelector("#share-trust input")'), null);
+    assert.deepEqual(await page.evaluate('[...document.querySelectorAll("#share-certificate-info strong")].map(node => node.textContent)'),
+      [portal.pin.slice(0, 4).toUpperCase(), portal.pin.slice(-4).toUpperCase()]);
+    await readyText('#share-certificate-info', 'Expires');
   };
+  await openTrust();
   bridge.server.setSecureContext(rotated);
-  await confirmTrust(portal.pin);
+  await click('#share-trust-submit');
   await readyText('#share-trust-error', 'The marketplace certificate fingerprint changed.');
   assert.equal((await settings()).portal.fingerprint, undefined, 'Both endpoints must pass before either is pinned');
   assert.equal((await settings()).bridge.origin, legacyBridge);
   assert.deepEqual(await draft(), ['127.0.0.1', portal.origin, bridge.origin]);
+  await click('#share-trust-cancel');
   await click(check);
-  await readyText('#share-trust-options', 'Verify the sync certificate');
+  await readyText('#share-trust-options', 'Trust this certificate (sync)');
   assert.deepEqual(await page.evaluate('[...document.querySelectorAll("#share-trust-options button")].map((node) => node.textContent)'),
-    ['Verify the member portal certificate', 'Verify the sync certificate']);
+    ['Trust this certificate (member portal)', 'Trust this certificate (sync)']);
   bridge.server.setSecureContext(tls);
   await click(check);
-  await readyText('#share-trust-options', 'Verify the certificate for both connections');
-  await confirmTrust(portal.pin);
+  await readyText('#share-trust-options', 'Trust this certificate (both connections)');
+  await openTrust();
+  await click('#share-trust-submit');
   await readyText('#share-saved', 'Saved');
   await readyText('#share-status', 'Sync (Bridge): Connected');
   await readyText('#share-status', 'Member portal: Connected');
