@@ -312,6 +312,11 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
 #bi-builder-candidate-list > li > button { flex: 1; }
 .bi-conversion-image { display: block; max-width: 100%; max-height: 24rem; object-fit: contain; }
 #bi-builder-source-preview .bi-conversion-image { max-height: 12rem; }
+#bi-builder-source-preview .message-table, .bi-markdown-preview .message-table { max-width: 100%; overflow-x: auto; }
+#bi-builder-source-preview table, .bi-markdown-preview .message-table table { border-collapse: collapse; }
+:is(#bi-builder-source-preview, .bi-markdown-preview) .message-table :is(th, td) {
+  border: 1px solid var(--line); padding: var(--space-1) var(--space-2); text-align: start; vertical-align: top;
+}
 #bi-builder-verify-questions { display: grid; gap: var(--space-2); padding-inline-start: var(--space-4); }
 #bi-builder-verify-questions > li { border: 1px solid var(--line); border-radius: var(--radius-control); padding: var(--space-2); }
 #bi-builder-verify-questions h4, #bi-builder-verify-questions p { margin: 0 0 var(--space-1); white-space: pre-line; }

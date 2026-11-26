@@ -74,6 +74,24 @@ test('converts synthetic news HTML to titled Markdown with article citation anch
   assert.doesNotMatch(text, /post-1654446|edlink|translate-btn|News home|Topics|Related posts|Share|Promoted|Terms|widget placeholder/);
 });
 
+test('converts HTML tables and explicitly supplied chart data without executing HTML', async () => {
+  const fixture = readFileSync('tests/fixtures/knowledge/owner-trend.html');
+  const { segments, images, htmlVersion } = await documentWorker<Projection>(['convert', 'html', ''], fixture, AbortSignal.timeout(10_000));
+  assert.equal(htmlVersion, 'v5');
+  const table = segments.find(({ locator }) => locator === '#trial-table')!.text;
+  assert.match(table, /\| Site \| Optics \/ Units \| Optics \/ Photo \|/);
+  assert.match(table, /\| North \\\| West \| 7 \| !\[Embedded \\\[photo\\\] \\\| thumbnail\]\(bi-asset:image:5\) \|/);
+  assert.match(table, /\| Shared laboratory \|  \| Available \|/);
+  assert.match(table, /!\[Vector deployments\]\(bi-asset:image:6\)\n\n\| Label \| Value \|\n\| --- \| --- \|\n\| Pilot \| 42 \|/);
+  assert.match(table, /!\[Calibration fallback\]\(bi-asset:image:7\)\n\n\| Label \| Readings \|\n\| --- \| --- \|\n\| Initial \| 8 \|\n\| Follow-up \| 13 \|/);
+  const svg = images?.find(({ asset }) => asset === 'image:6')?.embedded;
+  assert.equal(svg?.mime, 'image/svg+xml');
+  const decoded = Buffer.from(svg!.base64, 'base64').toString('utf8');
+  assert.match(decoded, /<rect .*height="42"/);
+  assert.doesNotMatch(decoded, /onload|script|https:|ignored\(/);
+  assert.equal(images?.filter(({ embedded }) => embedded?.mime === 'image/png').length, 2);
+});
+
 test('projects AEP export schemas and uses their labels and aliases in a text recipe', async () => {
   const schema = { schema_id: 'synthetic/measurement', version: '1.0.0', domains: ['Bench'], types: [
     { name: 'Measurement', label: 'Synthetic measurement', fields: [

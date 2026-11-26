@@ -7,8 +7,9 @@ import type { BiSchemaTemplate } from '../../../../packages/knowledge/src/bi/sch
 
 export type Segment = { locator: string; text: string; title?: string; ocr?: OcrProvenance; lines?: OcrLine[]; width?: number; height?: number };
 export type PageStatus = { locator: string; status: 'text-layer' | 'local' | 'model' | 'failed'; ocr?: OcrProvenance; warning?: string };
-export type Projection = { sha256: string; title: string; segments: Segment[]; pages?: PageStatus[];
-  images?: { asset: string; urls: string[]; chart: boolean }[]; assets?: Record<string, string> };
+export type Projection = { sha256: string; title: string; segments: Segment[]; pages?: PageStatus[]; htmlVersion?: string;
+  images?: { asset: string; urls: string[]; chart: boolean; embedded?: { mime: string; base64: string } }[];
+  assets?: Record<string, string> };
 export type Chunk = { id: string; text: string }[];
 export type Plan = { prompt: string; chunks: Chunk[] };
 export type SchemaStructure = { id: string; version: string; fields: string[]; domains?: unknown; template?: BiSchemaTemplate };

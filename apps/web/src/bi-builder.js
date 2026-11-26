@@ -1388,7 +1388,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     for (const [index, { locator, text, title, ocr, segment }] of excerpts.entries()) {
       const excerpt = element('details');
       const markdown = element('div');
-      excerpt.open = text.includes('](bi-asset:');
+      excerpt.open = text.includes('](bi-asset:') || /^\|[ \t]*:?-{3,}/m.test(text);
       excerpt.append(element('summary', title || sourceLocation(locator, { segment: segment ?? index + 1, ocr })), markdown);
       sourcePreview.append(excerpt);
       appendConversionMarkdown(markdown, text, api, selected.id, signal);

@@ -120,4 +120,5 @@ def convert(kind, data, charset, recognize):
     if len(segments) > MAX_SEGMENTS or sum(len(item["text"].encode("utf-8")) for item in segments) > TEXT_BYTES:
         raise ConversionError("limit")
     return {"sha256": source_digest(data), "title": title, "segments": segments, "pages": pages,
+            **({"htmlVersion": "v5"} if kind == "html" else {}),
             **({"images": images} if images else {})}

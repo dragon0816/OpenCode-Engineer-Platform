@@ -84,20 +84,8 @@ function diff(original, edited) {
 }
 
 export function appendConversionMarkdown(target, markdown, api, id, signal) {
-  const text = [];
-  const flush = () => {
-    if (text.length) appendMarkdown(target, text.splice(0).join('\n'));
-  };
-  let fenced = false;
-  for (const line of markdown.split('\n')) {
-    if (line.startsWith('```')) fenced = !fenced;
-    const reference = !fenced && /^!\[((?:\\.|[^\\\]])*)\]\(bi-asset:(image:\d{1,3})\)$/.exec(line);
-    if (!reference) { text.push(line); continue; }
-    flush();
-    const [, label, asset] = reference;
-    const alt = label.replace(/\\([\\[\]])/g, '$1');
-    const placeholder = element('p', alt);
-    target.append(placeholder);
+  appendMarkdown(target, markdown, undefined, (alt, asset) => {
+    const placeholder = element('span', alt);
     void api.call('bi.conversionasset', { id, asset }).then(({ mime, base64 }) => {
       if (signal.aborted || !placeholder.isConnected) return;
       const image = element('img');
@@ -108,9 +96,9 @@ export function appendConversionMarkdown(target, markdown, api, id, signal) {
       image.addEventListener('error', () => { URL.revokeObjectURL(url); image.replaceWith(placeholder); }, { once: true });
       image.src = url;
       placeholder.replaceWith(image);
-    }).catch(() => { /* A locally uploaded or unavailable image retains its alternative text. */ });
-  }
-  flush();
+    }).catch(() => { /* An unavailable image retains its alternative text. */ });
+    return placeholder;
+  });
 }
 
 export async function conversionEditor(api, panel, title, id, updated, active) {

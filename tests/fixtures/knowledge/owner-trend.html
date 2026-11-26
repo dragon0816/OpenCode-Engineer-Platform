@@ -11,6 +11,19 @@
   <picture><source srcset="https://unapproved-cdn.invalid/blocked.png 1x, /picture.png 2x">
     <img src="/unused.png" alt="Responsive readings"></picture>
   <figure><img data-original="/chart.png" alt="Deployments chart"><figcaption>Figure 2. Optics deployment chart.</figcaption></figure>
+  <table id="trial-table">
+    <thead><tr><th rowspan="2">Site</th><th colspan="2">Optics</th></tr><tr><th>Units</th><th>Photo</th></tr></thead>
+    <tbody><tr><td>North | West</td><td>7</td><td><img alt="Embedded [photo] | thumbnail"
+      src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGNQKFgARAwQCgAfTgTBJMfkDQAAAABJRU5ErkJggg=="></td></tr>
+    <tr><td colspan="2">Shared laboratory</td><td>Available</td></tr></tbody>
+  </table>
+  <svg viewBox="0 0 100 60" aria-label="Vector deployments" onload="ignored()">
+    <rect x="5" y="7" width="20" height="42" fill="navy" data-label="Pilot" data-value="42"/>
+    <image href="https://unapproved-cdn.invalid/unsafe.svg"/><script>ignored()</script>
+  </svg>
+  <canvas data-chart="#calibration-series"><img alt="Calibration fallback"
+    src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGNQKFgARAwQCgAfTgTBJMfkDQAAAABJRU5ErkJggg=="></canvas>
+  <script type="application/json" id="calibration-series">{"data":{"labels":["Initial","Follow-up"],"datasets":[{"label":"Readings","data":[8,13]}]}}</script>
   <aside class="advertisement"><img src="/ad.png" alt="Advertisement"></aside>
 </article></main></body>
 </html>
