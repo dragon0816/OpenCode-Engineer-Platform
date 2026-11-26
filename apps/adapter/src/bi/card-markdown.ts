@@ -1,8 +1,8 @@
 import { isMap, LineCounter, parseDocument } from 'yaml';
 import { canonical, string } from '../../../../packages/knowledge/src/snapshot.ts';
-import { biTemplate, requiredReviewFields } from '../../../../packages/knowledge/src/bi/schema-template.ts';
+import { biFieldDefinition, requiredReviewFields } from '../../../../packages/knowledge/src/bi/schema-template.ts';
 import type { Snapshot } from '../../../../packages/knowledge/src/snapshot.ts';
-import { checkProposal } from './document-validation.ts';
+import { checkProposal, readingField } from './document-validation.ts';
 import type { CandidateIssue } from './document-validation.ts';
 import type { Segment } from './document-worker.ts';
 
@@ -56,7 +56,7 @@ export function parseCardMarkdown(input: unknown): { card: CardMarkdown } | { er
       if (!field) return invalid(index);
       const line = index + 1;
       const chunks = [];
-      while (lines[index]?.startsWith('> ')) chunks.push(lines[index++].slice(2));
+      while (/^>(?: |$)/.test(lines[index] ?? '')) chunks.push(lines[index++].slice(2));
       if (!chunks.length || !lines[index]?.startsWith('Locator: ') || quotes.length >= 400) return invalid(index + 1);
       let anchor;
       try { anchor = JSON.parse(lines[index++].slice('Locator: '.length)); } catch { return invalid(index); }
@@ -75,10 +75,10 @@ export function requiredMarkdownFields(card: CardMarkdown, required: string[]): 
 }
 
 export function verifyCardMarkdown(card: CardMarkdown, schema: Snapshot['schema'], type: string, title: string,
-  sources: Map<string, Segment & { ref: string }>, revision: string) {
+  sources: Map<string, Segment & { ref: string }>) {
   const errors = requiredMarkdownFields(card, requiredReviewFields(schema));
-  const template = biTemplate(schema);
   const allowed = schema.document.fields as string[];
+  const missing = (field: string) => readingField(biFieldDefinition(schema, field)) ? 'missing-inference-evidence' : 'missing-evidence';
   if (card.type !== type) errors.push({ line: 2, code: 'parse' });
   if (card.title !== title && ![...sources.values()].some(source => source.text.includes(card.title))) {
     errors.push({ line: card.titleLine, code: 'invalid-name' });
@@ -92,8 +92,10 @@ export function verifyCardMarkdown(card: CardMarkdown, schema: Snapshot['schema'
       errors.push({ line, code: 'unknown-field', field });
       continue;
     }
+    const definition = biFieldDefinition(schema, field);
+    if (definition?.basis === 'metadata') continue;
     if (!Object.hasOwn(card.fields, field)) {
-      if (!errors.some(issue => issue.field === field)) errors.push({ line, code: 'missing-evidence', field });
+      if (!errors.some(issue => issue.field === field)) errors.push({ line, code: missing(field), field });
       continue;
     }
     seen.add(field);
@@ -108,8 +110,7 @@ export function verifyCardMarkdown(card: CardMarkdown, schema: Snapshot['schema'
     let evidence: typeof verified[number]['evidence'] | undefined;
     for (const [index, entry] of values.entries()) {
       const literal = typeof entry === 'object' ? canonical(entry) : String(entry);
-      const result = checkProposal(field, { value: literal, quote, start, segment: 0 }, [segment], segment.ref,
-        revision, template?.definitions?.[field]);
+      const result = checkProposal({ value: literal, quote, start, segment: 0, locator }, [segment], definition);
       if (result.evidence) {
         evidence ??= result.evidence;
         const covered = supported.get(field) ?? new Set();
@@ -122,7 +123,8 @@ export function verifyCardMarkdown(card: CardMarkdown, schema: Snapshot['schema'
   }
   for (const [field, line] of card.fieldLines) {
     if (!allowed.includes(field)) errors.push({ line, code: 'unknown-field', field });
-    else if (!seen.has(field) && !errors.some(issue => issue.field === field)) errors.push({ line, code: 'missing-evidence', field });
+    else if (biFieldDefinition(schema, field)?.basis === 'metadata') continue;
+    else if (!seen.has(field) && !errors.some(issue => issue.field === field)) errors.push({ line, code: missing(field), field });
     else if (Array.isArray(card.fields[field]) && supported.get(field)?.size !== card.fields[field].length &&
         !errors.some(issue => issue.field === field)) errors.push({ line, code: 'unsupported-value', field });
   }

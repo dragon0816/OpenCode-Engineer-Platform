@@ -33,7 +33,8 @@
     "test:e2e:excel:synthetic": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning tests/e2e/sop-to-xlsx.test.ts --synthetic",
     "test:e2e:web": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning tests/e2e/web-http.ts",
     "test:e2e:web:real": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning tests/e2e/web-http.ts --real",
-    "test:e2e:browser": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning tests/e2e/web-browser.test.ts && node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning tests/e2e/assistant-project-browser.test.ts",
+    "test:e2e:browser": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning tests/e2e/web-browser.test.ts && node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning tests/e2e/assistant-project-browser.test.ts && node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/web-tools.test.ts",
+    "test:e2e:web-tools": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/web-tools.test.ts",
     "test:e2e:capabilities": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/capabilities.test.ts",
     "test:share-platform": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/share-platform.test.ts",
     "smoke:share-platform": "node scripts/phase0/share-platform-smoke.ts",
@@ -64,6 +65,7 @@
   "devDependencies": {
     "@types/node": "24.12.4",
     "@types/semver": "7.7.0",
+    "pdfjs-dist": "6.5.438",
     "typescript": "6.0.3"
   }
 }

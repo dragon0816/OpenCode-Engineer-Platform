@@ -27,24 +27,30 @@ export async function pinIpv4(hostname: string, allowLocal: boolean, signal: Abo
 }
 
 export async function readApprovedLink(value: string, approved: ReadonlySet<string>, stop: AbortSignal) {
-  return (await readApprovedSource(value, approved, stop, false)).bytes;
+  return (await readApprovedSource(value, approved, stop, ['text/plain', 'text/markdown'], 100_000, transport)).bytes;
 }
 
 type LinkTransport = { pin: typeof pinIpv4; request: typeof request };
 const transport = { pin: pinIpv4, request };
 
 // Use the host's pinned HTTPS transport for the adapted page media and bounded body read.
-export function readApprovedPage(value: string, approved: ReadonlySet<string>, stop: AbortSignal, io = transport) {
-  return readApprovedSource(value, approved, stop, true, io);
+export function readApprovedPage(value: string, approved: ReadonlySet<string>, stop: AbortSignal, io = transport, image = false) {
+  const types = image ? ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] :
+    ['text/plain', 'text/markdown', 'text/html', 'application/xhtml+xml'];
+  return readApprovedSource(value, approved, stop, types, image ? 1024 * 1024 : 512_000, io);
 }
 
-async function readApprovedSource(value: string, approved: ReadonlySet<string>, stop: AbortSignal,
-  page: boolean, io: LinkTransport = transport) {
+export function approvedLink(value: string, approved: ReadonlySet<string>) {
   const url = new URL(value);
   if (url.href.length > 2048 || url.protocol !== 'https:' || url.username || url.password || url.port || isIP(url.hostname) ||
       !approved.has(url.origin)) throw new Error('來源未核准');
   url.hash = '';
-  const types = ['text/plain', 'text/markdown', ...(page ? ['text/html', 'application/xhtml+xml'] : [])];
+  return url;
+}
+
+async function readApprovedSource(value: string, approved: ReadonlySet<string>, stop: AbortSignal,
+  types: readonly string[], limit: number, io: LinkTransport) {
+  const url = approvedLink(value, approved);
   const signal = AbortSignal.any([stop, AbortSignal.timeout(8000)]);
   // Pin the address used by TLS to the public IPv4 result we validated.
   const address = await io.pin(url.hostname, false, signal);
@@ -68,7 +74,7 @@ async function readApprovedSource(value: string, approved: ReadonlySet<string>, 
       response.on('aborted', () => reject(new Error('來源無法讀取')));
       response.on('data', (chunk: Buffer) => {
         size += chunk.length;
-        if (size > (page ? 512_000 : 100_000)) { response.destroy(new Error('來源超過上限')); return; }
+        if (size > limit) { response.destroy(new Error('來源超過上限')); return; }
         chunks.push(chunk);
       });
       response.on('end', () => resolve({ bytes: Buffer.concat(chunks), url: url.href, type,

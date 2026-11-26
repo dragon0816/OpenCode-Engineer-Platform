@@ -22,6 +22,8 @@ export function sourceLocation(locator = '', { segment, sourceId, ocr } = {}) {
     location = joinText([original, message('biMarkdown.paragraph', { number: Number(place.slice(10)) })]);
   } else if (/^page:\d+$/.test(place)) {
     location = joinText([original, message('biMarkdown.page', { number: Number(place.slice(5)) })]);
+  } else if (/^image:\d+$/.test(place)) {
+    location = joinText([original, message('biMarkdown.image', { number: Number(place.slice(6)) })]);
   } else if (/^#L\d+(?:-L\d+)?$/.test(place)) {
     const [first, last = first] = place.slice(2).split('-L');
     location = first === last ? message('biMarkdown.lineNumber', { number: first }) : message('biMarkdown.lines', { first, last });

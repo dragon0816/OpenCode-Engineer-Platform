@@ -60,17 +60,19 @@ export function ownsWindowsPeer(output: string, pid: number, { serverPort, clien
   });
 }
 
-export function ownerCheckedFetch(origin: string, ownsListener: () => boolean, ownsPeer: (peer: PeerTuple) => boolean,
+export function ownerCheckedFetch(origin: string, ownsListener: (signal: AbortSignal) => boolean | Promise<boolean>,
+  ownsPeer: (peer: PeerTuple, signal: AbortSignal) => boolean | Promise<boolean>,
   beforeSend?: (request: Request, body: Buffer) => void): typeof fetch {
   return async (input, options) => {
     const request = new Request(input, options);
+    const signal = request.signal;
+    signal.throwIfAborted();
     const url = new URL(request.url);
     const serverPort = Number(url.port);
-    if (url.origin !== origin || url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !serverPort || !ownsListener()) {
+    if (url.origin !== origin || url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !serverPort || !await ownsListener(signal)) {
       throw new ProbeTransportError('OpenCode listener ownership not verified');
     }
     const body = Buffer.from(await request.arrayBuffer());
-    const signal = request.signal;
     signal.throwIfAborted();
     const socket = createConnection({ host: '127.0.0.1', port: serverPort, family: 4 });
     let socketError: Error | undefined;
@@ -91,10 +93,15 @@ export function ownerCheckedFetch(origin: string, ownsListener: () => boolean, o
       // Wake deferred accepts with a single HTTP-tolerated empty line, before any headers or credentials.
       socket.write('\r\n');
       try {
-        await until(async () => {
+        await until(async (deadline) => {
           signal.throwIfAborted();
           verifySocket();
-          return ownsPeer({ serverPort, clientPort }) ? true : undefined;
+          try { return await ownsPeer({ serverPort, clientPort }, AbortSignal.any([deadline, signal])) ? true : undefined; }
+          catch (error) {
+            signal.throwIfAborted();
+            deadline.throwIfAborted();
+            throw error;
+          }
         }, 750);
       } catch (error) {
         if (error instanceof ProbeDeadlineError) {

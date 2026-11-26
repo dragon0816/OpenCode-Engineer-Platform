@@ -1,7 +1,9 @@
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { Worker } from 'node:worker_threads';
 import { until, waitForExit } from '../../scripts/phase0/probe-http.ts';
+import type { DebuggerRequest, DebuggerResponse } from './chromium-cdp.ts';
 
 export async function chromium(profile: string) {
   const binary = process.env.OEP_TEST_BROWSER || [
@@ -24,9 +26,9 @@ export async function chromium(profile: string) {
   const exited = Promise.withResolvers<void>();
   browser.once('exit', () => exited.resolve());
   browser.once('error', () => exited.resolve());
-  const sockets = new Set<WebSocket>();
+  let debuggerWorker: Worker | undefined;
   const close = async () => {
-    for (const socket of sockets) socket.close();
+    await debuggerWorker?.terminate();
     browser.kill();
     await waitForExit(exited.promise, 5_000);
   };
@@ -45,41 +47,53 @@ export async function chromium(profile: string) {
       { type: string; webSocketDebuggerUrl: string }[];
     const url = targets.find((target) => target.type === 'page')?.webSocketDebuggerUrl;
     if (!url) throw new Error('Chromium page unavailable');
-    const socket = new WebSocket(url);
-    sockets.add(socket);
-    await new Promise<void>((resolve, reject) => {
-      socket.addEventListener('open', () => resolve(), { once: true });
-      socket.addEventListener('error', () => reject(new Error('Chromium debugger connection failed')), { once: true });
-    });
-    const pending = new Map<number, ReturnType<typeof Promise.withResolvers<unknown>>>();
+    // The in-process adapter runs synchronous Windows checks after some browser actions.
+    // Keep CDP replies and their command timers on an event loop those checks cannot block.
+    const worker = new Worker(new URL('./chromium-cdp.ts', import.meta.url), { workerData: url, execArgv: [] });
+    debuggerWorker = worker;
+    const opened = Promise.withResolvers<void>();
+    const pending = new Map<number, { result: ReturnType<typeof Promise.withResolvers<unknown>>; timedOut: Error }>();
+    let disconnected: Error | undefined;
     let sequence = 0;
-    socket.addEventListener('message', (event) => {
-      const { id, result, error } = JSON.parse(String(event.data));
-      const request = pending.get(id);
-      if (!request) return;
-      pending.delete(id);
-      if (error) request.reject(new Error('Chromium command failed'));
-      else request.resolve(result);
-    });
-    socket.addEventListener('close', () => {
-      for (const request of pending.values()) request.reject(new Error('Chromium debugger closed'));
+    const disconnect = (error: Error) => {
+      disconnected ??= error;
+      opened.reject(error);
+      for (const { result } of pending.values()) result.reject(error);
       pending.clear();
+    };
+    worker.on('error', (cause) => disconnect(new Error('Chromium debugger connection failed', { cause })));
+    worker.on('exit', () => disconnect(new Error('Chromium debugger closed')));
+    worker.on('message', (message: DebuggerResponse) => {
+      if (message.type !== 'reply') {
+        if (message.type === 'open') opened.resolve();
+        else disconnect(new Error(message.type === 'error' ? 'Chromium debugger connection failed' : 'Chromium debugger closed'));
+        return;
+      }
+      const request = pending.get(message.id);
+      if (!request) return;
+      if (message.failure === 'timeout') request.result.reject(request.timedOut);
+      else if (message.failure) request.result.reject(new Error('Chromium command failed'));
+      else request.result.resolve(message.result);
     });
-    async function command<T>(method: string, params: object = {}, deadline?: AbortSignal) {
+    await opened.promise;
+    const post = (message: DebuggerRequest) => worker.postMessage(message);
+    async function command<T>(method: string, params: object = {}, deadline?: AbortSignal, sessionId?: string) {
       deadline?.throwIfAborted();
+      if (disconnected) throw disconnected;
       const id = ++sequence;
       const result = Promise.withResolvers<unknown>();
-      pending.set(id, result);
       const timedOut = new Error(`Chromium command timed out: ${method}`);
-      const abort = () => result.reject(deadline?.reason ?? timedOut);
-      const timeout = deadline ? undefined : setTimeout(abort, 10_000);
+      pending.set(id, { result, timedOut });
+      const abort = () => {
+        post({ cancel: id });
+        result.reject(deadline!.reason);
+      };
       deadline?.addEventListener('abort', abort, { once: true });
       try {
-        socket.send(JSON.stringify({ id, method, params }));
+        post({ id, payload: JSON.stringify({ id, method, params, sessionId }), timeoutMs: deadline ? undefined : 10_000 });
         return await result.promise as T;
       } finally {
         pending.delete(id);
-        clearTimeout(timeout);
         deadline?.removeEventListener('abort', abort);
       }
     }

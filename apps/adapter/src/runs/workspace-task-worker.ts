@@ -1,0 +1,85 @@
+import { parentPort, workerData } from 'node:worker_threads';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { HttpError } from '../http/errors.ts';
+import { readProjectInputs, verifyProjectProposal, prepareProjectEdit, writeProjectEdit } from './assistant-project-folders.ts';
+import { DelegationError } from './delegation-ledger.ts';
+import { createExternalCopy, ExternalCopy, readExternalProjectChanges, verifiedExternalChanges } from './external-copy.ts';
+import type { Snapshot } from './external-ledger.ts';
+import type { OutputDirectory } from './workspace-write.ts';
+import { UnverifiedWorkspaceCleanup } from './workspace-task.ts';
+import { projectSkills } from './capability-library.ts';
+import { checkDirectory, scopedPath } from './workspace.ts';
+
+type Staged = ReturnType<ExternalCopy['stage']>;
+type WithoutCheck<T extends unknown[]> = T extends [...infer Args, unknown] ? Args : never;
+const { cancellation, operation, args } = workerData;
+const check = () => {
+  if (Atomics.load(cancellation, 0)) throw new Error('Workspace operation cancelled');
+};
+
+const tasks = {
+  prepareSession(root: string, directory: string, id: string, legacy: boolean, skills: Parameters<typeof projectSkills>[1]) {
+    if (!legacy) {
+      for (const path of [scopedPath(root, 'agents'), directory,
+        ...['sessions', 'model-work', 'artifacts'].map(name => scopedPath(directory, name))]) {
+        check();
+        mkdirSync(path, { recursive: true });
+        checkDirectory(path);
+      }
+    }
+    const workspace = scopedPath(join(directory, 'sessions'), id);
+    const modelWorkspace = scopedPath(join(directory, 'model-work'), id);
+    checkDirectory(join(directory, 'sessions'));
+    check();
+    checkDirectory(join(directory, 'model-work'));
+    check();
+    mkdirSync(workspace);
+    mkdirSync(join(workspace, 'attachments'));
+    mkdirSync(modelWorkspace);
+    mkdirSync(join(modelWorkspace, 'generated'));
+    projectSkills(modelWorkspace, skills, check);
+    return modelWorkspace;
+  },
+  projectSkills: (workspace: string, skills: Parameters<typeof projectSkills>[1]) => projectSkills(workspace, skills, check),
+  checkDirectory: (directory: string) => { checkDirectory(directory); },
+  projectInputs: (...args: WithoutCheck<Parameters<typeof readProjectInputs>>) => readProjectInputs(...args, check),
+  projectProposal: (...args: WithoutCheck<Parameters<typeof verifyProjectProposal>>) => verifyProjectProposal(...args, check),
+  prepareProjectEdit: (...args: WithoutCheck<Parameters<typeof prepareProjectEdit>>) => prepareProjectEdit(...args, check),
+  writeProjectEdit: (...args: WithoutCheck<Parameters<typeof writeProjectEdit>>) => writeProjectEdit(...args, check),
+  stageCopy(root: string, runId: string, snapshot: Snapshot, dedicatedRoot: boolean) {
+    const copy = createExternalCopy(root, runId, snapshot.provider, dedicatedRoot);
+    try { return { run: copy.run, staged: copy.stage(snapshot, check) }; }
+    catch (error) {
+      try { copy.discard(() => {}); }
+      catch { throw new UnverifiedWorkspaceCleanup(); }
+      throw error;
+    }
+  },
+  collectCopy(run: OutputDirectory, staged: Staged) {
+    const copy = new ExternalCopy(run);
+    copy.clearScratch(staged.scratch, check);
+    return copy.collect(staged, check);
+  },
+  discardCopy(run: OutputDirectory) { new ExternalCopy(run).discard(check); },
+  outputManifest: verifiedExternalChanges,
+  projectChanges: (directory: string, sha: string) => readExternalProjectChanges(directory, sha, check),
+};
+export type WorkspaceTask = { [K in keyof typeof tasks]: { args: Parameters<(typeof tasks)[K]>; result: ReturnType<(typeof tasks)[K]> } };
+export type WorkspaceTaskReply = { result: unknown } | { status: number; code: HttpError['detail']['code']; params: HttpError['detail']['params'] } |
+  { code: DelegationError['code']; item: DelegationError['item'] } | { failed: true } | { unverifiedCleanup: true };
+
+function execute(): WorkspaceTaskReply {
+  try {
+    check();
+    const task = tasks[operation as keyof WorkspaceTask] as (...values: typeof args) => unknown;
+    return { result: task(...args) };
+  } catch (error) {
+    if (error instanceof UnverifiedWorkspaceCleanup) return { unverifiedCleanup: true };
+    if (error instanceof HttpError) return { status: error.status, code: error.detail.code, params: error.detail.params };
+    if (error instanceof DelegationError) return { code: error.code, item: error.item };
+    return { failed: true };
+  }
+}
+
+parentPort!.postMessage(execute());

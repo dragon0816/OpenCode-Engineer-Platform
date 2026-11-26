@@ -1,7 +1,7 @@
 import { appendFileSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
-import { discoverGatewayModels, gatewayAliases, gatewayPing, gatewaySettings, startGateway } from '../../adapter/src/opencode/gateway.ts';
+import { discoverGatewayModels, gatewayAliases, gatewayPing, gatewaySearch, gatewaySettings, startGateway } from '../../adapter/src/opencode/gateway.ts';
 import type { GatewayConnection, GatewayTrace } from '../../adapter/src/opencode/gateway.ts';
 import { assistantMessages, createSession, promptID, submitOnce } from '../../adapter/src/opencode/sessions.ts';
 import { waitForOutcome } from '../../adapter/src/opencode/reconcile.ts';
@@ -21,12 +21,16 @@ import { monitorMcpTrust, readMcpFingerprint, type ReadMcpFingerprint } from '..
 import { startCustomMcpBridge } from './custom-mcp-bridge.ts';
 
 import type { CustomMcp } from '../../adapter/src/runs/custom-mcp.ts';
+import { webReader } from '../../adapter/src/opencode/web-read.ts';
+import { browserSearch } from './browser-search.ts';
 
 export type Runtime = Awaited<ReturnType<typeof startRuntime>>;
 
 type SyntheticGateway = Omit<Parameters<typeof startGateway>[0], 'trace' | 'web' | 'managed' | 'scoped'> & {
   isolatedJob?: boolean; remoteMcpTransport?: RemoteMcpTransport;
   mcpCredentials?: CredentialEnvironment; openMcpBrowser?: (url: string) => Promise<void>; mcpFingerprint?: ReadMcpFingerprint;
+  readWebPage?: ReturnType<typeof webReader>;
+  browserSearch?: ReturnType<typeof browserSearch>;
 };
 
 export async function startRuntime(root: string, synthetic?: SyntheticGateway, profile?: string, customMcp: readonly CustomMcp[] = [],
@@ -112,7 +116,7 @@ export async function startRuntime(root: string, synthetic?: SyntheticGateway, p
   const { client } = supervisor.endpoint;
   try {
     const initial = { event: 'ready', version: supervisor.version, unauthenticated: supervisor.unauthorized,
-      ipv4: supervisor.endpoint.listeners().length, jobMembers: supervisor.members };
+      ipv4: (await supervisor.endpoint.listeners()).length, jobMembers: supervisor.members };
     audit('lifecycle.jsonl', initial);
     async function checkHealth(retries: number) {
       const started = Date.now();
@@ -179,13 +183,21 @@ export async function startRuntime(root: string, synthetic?: SyntheticGateway, p
       await checkAliases();
       nextCheck = 0;
     }
+    let localSearch: ReturnType<typeof browserSearch> | undefined;
+    if (profile) {
+      if (synthetic?.isolatedJob) localSearch = synthetic.browserSearch;
+      else if (!synthetic && !web?.isolatedJob && !process.env.NODE_TEST_CONTEXT) localSearch = browserSearch(relay.redact);
+    }
     return { ...initial, root, credentialsConfigured, get alias() { return alias; }, aliases, builtInAliases, aliasHealth, checkAliases, checkModel, refreshModels,
       setDefaultAlias(name: string) {
         if (!aliases.includes(name)) throw new Error('Model alias is not approved');
         alias = name;
       },
       endpoint: supervisor.endpoint, client, stop, finished: supervisor.finished, redact: relay.redact, knowledge, customMcp, remoteMcp, mcpOAuth, mcpFingerprint,
-      gatewayCursor: relay.requestCursor, setTurnBoundary: relay.setTurnBoundary, gatewaySince, modelSeat, toolTickets };
+      gatewayCursor: relay.requestCursor, setTurnBoundary: relay.setTurnBoundary, gatewaySince, modelSeat, toolTickets,
+      webSearch: credentialsConfigured ? gatewaySearch(settings) : undefined,
+      browserSearch: localSearch,
+      readWebPage: profile ? synthetic?.isolatedJob && synthetic.readWebPage || webReader() : undefined };
   } catch (error) {
     try { await stop(); }
     catch (cleanup) { throw new AggregateError([error, cleanup], 'Health check and runtime cleanup failed'); }

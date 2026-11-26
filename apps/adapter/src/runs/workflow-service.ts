@@ -554,8 +554,8 @@ export class WorkflowService {
               const targetProject = request.repository === 'assistant-project';
               const binding = targetProject && this.assistantProjects?.get(context.assistant);
               if (targetProject && !binding) throw new HttpError(400, 'project-folder-invalid');
-              const workspace = binding ? this.assistantProjects!.input(context.assistant,
-                [...new Set([request.file, ...request.more_files ?? [], ...request.tests])]) :
+              const workspace = binding ? await this.assistantProjects!.input(context.assistant,
+                [...new Set([request.file, ...request.more_files ?? [], ...request.tests])], signal) :
                 originWorkspace(context, request.repository, key => this.workspace(key));
               const profile = binding && this.assistantProjects!.runtimeProfile(context.assistant);
               const change = await stageCodingChange(this.workerRoot, request, workspace, signal, assertCurrent, complete, profile || undefined);
@@ -693,8 +693,8 @@ export class WorkflowService {
         failure = 'workflow-output-invalid';
         throw new Error(failure);
       }
-      if (projectChange) this.assistantProjects!.stage(context.assistant, id, 'workflow', context.channel ? 'remote' : 'local',
-        projectChange.files, projectChange.revision);
+      if (projectChange) await this.assistantProjects!.stage(context.assistant, id, 'workflow', context.channel ? 'remote' : 'local',
+        projectChange.files, projectChange.revision, signal);
       this.store.finish(id, 'succeeded', undefined, JSON.parse(this.runtime.redact(JSON.stringify(outputs))));
     } catch (error) {
       if (running) this.store.append(id, { ...running, state: 'failed' });

@@ -162,11 +162,11 @@ export function biInspection(api, signal, target, showCards, editCards, scope, o
     }
   }
 
-  function drawDashboard(result) {
+  function drawDashboard(result, body = dashboardBody) {
     const { summary, publication, types, domains } = result;
-    dashboardBody.replaceChildren();
+    body.replaceChildren();
     if (!summary) {
-      drawAnalyses(result.analysisViews);
+      drawAnalyses(result.analysisViews, body);
       return;
     }
     const statistics = element('dl');
@@ -182,9 +182,9 @@ export function biInspection(api, signal, target, showCards, editCards, scope, o
     const published = publication && message('biBuilder.revisionAt', { version: publication.revision, at: formatDate(publication.publishedAt) });
     const typeList = element('ul');
     typeList.append(...types.map(([name, count]) => element('li', joinText([name, String(count)]))));
-    if (published) dashboardBody.append(element('p', published));
+    if (published) body.append(element('p', published));
     const groups = element('ul');
-    groups.id = 'bi-builder-domain-counts';
+    if (body === dashboardBody) groups.id = 'bi-builder-domain-counts';
     groups.append(...(domains ?? []).filter(({ id, count }) => count && (!scope() || id === scope())).map(item =>
       element('li', joinText([domainName(item), String(item.count)]))));
     const views = {
@@ -196,19 +196,19 @@ export function biInspection(api, signal, target, showCards, editCards, scope, o
     for (const id of result.dashboard ?? Object.keys(dashboardLabels)) {
       if (!views[id]?.length) continue;
       const entry = element('div');
-      entry.dataset.dashboardView = id;
+      markDashboardView(entry, body, id);
       entry.append(...views[id]);
-      dashboardBody.append(entry);
+      body.append(entry);
     }
-    drawAnalyses(result.analysisViews);
-    dashboardBody.append(button(message('biBuilder.cardsView'), showCards));
+    drawAnalyses(result.analysisViews, body);
+    if (body === dashboardBody) body.append(button(message('biBuilder.cardsView'), showCards));
   }
 
-  function drawAnalyses(analyses = []) {
+  function drawAnalyses(analyses = [], body = dashboardBody) {
     for (const view of analyses) {
       const { id, question, columns, rows } = view;
       const entry = element('section');
-      entry.dataset.dashboardView = id;
+      markDashboardView(entry, body, id);
       entry.append(element('h4', analysisTitle(view)));
       if (question && !view.builtin) entry.append(element('p', question));
       if (!rows?.length || !columns?.length) {
@@ -228,8 +228,13 @@ export function biInspection(api, signal, target, showCards, editCards, scope, o
         }
         entry.append(table);
       }
-      dashboardBody.append(entry);
+      body.append(entry);
     }
+  }
+
+  function markDashboardView(entry, body, id) {
+    if (body === dashboardBody) entry.dataset.dashboardView = id;
+    else entry.dataset.verifyDashboardView = id;
   }
 
   function drawCards(result, selected) {
@@ -289,5 +294,5 @@ export function biInspection(api, signal, target, showCards, editCards, scope, o
       element('h5', message('biBuilder.relationsCount', { count: result.relationCount })), relations);
   }
 
-  return { dashboard, cards, open };
+  return { dashboard, cards, open, drawDashboard, selectCard: id => load({ offset: 0, card: id }) };
 }

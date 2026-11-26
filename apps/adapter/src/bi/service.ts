@@ -1,19 +1,41 @@
 import { createHash } from 'node:crypto';
 import { extname } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { readApprovedLink } from '../../../../packages/knowledge/src/bi/link-intake.ts';
+import { approvedLink, readApprovedLink } from '../../../../packages/knowledge/src/bi/link-intake.ts';
 import { key } from '../../../../packages/knowledge/src/ingest.ts';
 import type { KnowledgeStore } from '../../../../packages/knowledge/src/store.ts';
 import type { BiProvenance } from '../../../../packages/knowledge/src/bi/ownership.ts';
 import type { Runtime } from '../../../launcher/src/runtime.ts';
 import type { Destination } from '../channels/transport.ts';
 import { proposeReview } from '../http/review.ts';
+import { codeForFallback, webMessage } from '../http/messages.ts';
 import { maxUpload } from '../runs/attachments.ts';
 import { legacyBiReviewKey } from './source-ownership.ts';
 import { biDocumentFile, documentFileLimit, type DocumentInput } from './document-extraction.ts';
 
 const extensions = new Set(['.txt', '.md', '.csv', '.png', '.jpg', '.jpeg', '.pdf', '.xlsx']);
 const textExtensions = new Set(['.txt', '.md', '.csv']);
+const legacySupplementReason = '原始檔已保存，請補充 UTF-8 文字供審核。';
+const needsSupplement = 'telegram-text-supplement-required';
+const prefersSupplement = 'telegram-text-supplement-optional';
+const rejectedSource = 'telegram-source-rejected';
+const telegramSources = "o.origin='telegram' AND o.agent_id='bi' AND o.account_id='telegram-bi'";
+const resumable = `${telegramSources} AND (s.state='scheduled'
+  OR (s.state='pending_plugin' AND (s.reason<>? OR s.supplement IS NOT NULL))
+  OR (s.state='blocked' AND s.reason=? AND s.bytes IS NOT NULL AND substr(lower(s.ref),-5)<>'.xlsx'))`;
+const batchSize = 25;
+
+export function intakeSupplement(source?: { state?: unknown; reason?: unknown; supplemented?: unknown }) {
+  if (source?.state !== 'pending_plugin' || source.supplemented) return;
+  if (source.reason === needsSupplement) return 'required';
+  if (source.reason === prefersSupplement) return 'optional';
+}
+
+export function intakeReason(reason: string) {
+  const code = reason === needsSupplement || reason === prefersSupplement || reason === rejectedSource
+    ? reason : codeForFallback(reason) ?? 'intake-blocked';
+  return webMessage(code);
+}
 
 type Storage = { db: DatabaseSync; transaction<T>(work: () => T): T };
 type IntakeFile = { name: string; size?: number; read(limit: number, signal: AbortSignal): Promise<Uint8Array> };
@@ -22,7 +44,8 @@ type ProposalStore = Pick<KnowledgeStore, 'reviewBase' | 'hasReview' | 'uploadRe
 type ProposalServices = { store: ProposalStore; complete: NonNullable<Runtime['knowledge']>['propose'] };
 type DelegatedSource = { id: string; runId: string; workId: string; model: string; task: string;
   files: { name: string; data: Buffer }[] };
-export type ScheduledPipeline = { available(): boolean;
+export type BiPluginStatus = 'enabled' | 'disabled' | 'missing';
+export type ScheduledPipeline = { status(): BiPluginStatus; available(): boolean;
   run(input: DocumentInput, target: string, review: string, provenance: BiProvenance, signal: AbortSignal): Promise<string | undefined> };
 
 export function biProposalServices(knowledge: Runtime['knowledge'], model: () => string | undefined): ProposalServices | undefined {
@@ -42,6 +65,7 @@ export class BiService {
   private readonly proposal?: ProposalServices;
   private readonly staging = new Map<number, Promise<void>>();
   scheduledTarget?: () => string | undefined;
+  pluginStatus: () => BiPluginStatus = () => 'enabled';
 
   constructor(storage: Storage, proposal?: ProposalServices) {
     this.storage = storage;
@@ -83,6 +107,12 @@ export class BiService {
     return this.sourceState(source, origin);
   }
 
+  supplementNeeded(id: number) {
+    const source = this.storage.db.prepare(`SELECT s.state,s.reason,s.supplement IS NOT NULL AS supplemented FROM bi_sources s
+      JOIN bi_source_ownership o ON o.source_id=s.id WHERE s.id=? AND ${telegramSources}`).get(id);
+    return intakeSupplement(source);
+  }
+
   summary(origin: Destination) {
     const row = this.storage.db.prepare(`SELECT count(*) AS total, count(*) FILTER(WHERE s.state='awaiting_review') AS complete
       FROM bi_sources s JOIN bi_source_ownership o ON o.source_id=s.id
@@ -101,36 +131,38 @@ export class BiService {
     if (!state) {
       const scheduledTarget = this.scheduledTarget?.();
       const target = scheduledTarget ?? this.config('target');
+      const parked = this.pluginStatus() !== 'enabled';
       const isLink = !file && /^https?:\/\//i.test(text);
-      const ref = file ? file.name.slice(0, 200) : isLink ? text : scheduledTarget ? 'telegram-message.txt' : 'Telegram 文字';
+      const ref = file ? file.name.slice(0, 200) : isLink ? text : scheduledTarget || parked ? 'telegram-message.txt' : 'Telegram 文字';
       let bytes: Uint8Array | null = null;
-      state = scheduledTarget ? 'scheduled' : 'ready';
+      state = parked ? 'pending_plugin' : scheduledTarget ? 'scheduled' : 'ready';
       let reason = '';
       try {
         if (file) {
           const extension = extname(ref).toLowerCase();
-          const supported = scheduledTarget ? biDocumentFile(ref) : textExtensions.has(extension);
-          const limit = supported && scheduledTarget ? documentFileLimit : maxUpload;
+          const supported = scheduledTarget || parked ? biDocumentFile(ref) : textExtensions.has(extension);
+          const limit = supported && (scheduledTarget || parked) ? documentFileLimit : maxUpload;
           if (!(extensions.has(extension) || supported) || Number(file.size) > limit) throw new Error('Unsupported file');
           bytes = await file.read(limit, signal);
-          if (!supported) {
+          if (!bytes.length || bytes.length > limit) throw new Error('Invalid file size');
+          if (parked) {
+            if (!supported) reason = needsSupplement;
+            else if (supported === 'pdf' || supported === 'image') reason = prefersSupplement;
+          } else if (!supported) {
             state = 'blocked';
-            reason = '原始檔已保存，請補充 UTF-8 文字供審核。';
+            reason = legacySupplementReason;
           }
         } else if (isLink) {
           const origins = new Set<string>(JSON.parse(this.config('origins') || '[]'));
-          if (scheduledTarget) {
-            const link = new URL(ref);
-            if (link.protocol !== 'https:' || link.username || link.password || ref.length > 2048 || !origins.has(link.origin)) {
-              throw new Error('Unapproved origin');
-            }
-          } else bytes = await readApprovedLink(ref, origins, signal);
+          if (scheduledTarget || parked) approvedLink(ref, origins);
+          else bytes = await readApprovedLink(ref, origins, signal);
         } else if (text) bytes = Buffer.from(text);
         else throw new Error('Missing source');
       } catch {
         if (signal.aborted) return;
-        state = 'blocked';
-        reason = '無法讀取來源。請確認核准來源或上傳 UTF-8 補件。';
+        bytes = null;
+        state = parked ? 'rejected' : 'blocked';
+        reason = parked ? rejectedSource : '無法讀取來源。請確認核准來源或上傳 UTF-8 補件。';
       }
       signal.throwIfAborted();
       this.storage.transaction(() => {
@@ -202,19 +234,21 @@ export class BiService {
     return text;
   }
 
-  canSupplement(id: number) { return this.sourceState(id) === 'blocked'; }
+  canSupplement(id: number) { return this.sourceState(id) === 'blocked' || Boolean(this.supplementNeeded(id)); }
 
   supplement(id: number, text: unknown, signal: AbortSignal, origin?: Destination, workId?: string) {
     const supplement = this.validateSupplement(id, text);
     const source = this.source(id);
+    const parked = Boolean(source && intakeSupplement({ state: source.state, reason: source.reason, supplemented: source.supplement }));
     const scheduled = source?.origin === 'telegram' && source.target && this.scheduledTarget?.() === source.target;
     this.storage.transaction(() => {
-      if (this.sourceState(id, origin) !== 'blocked') throw new Error('Source unavailable');
+      const state = this.sourceState(id, origin);
+      if (state !== 'blocked' && !(parked && state === 'pending_plugin')) throw new Error('Source unavailable');
       this.storage.db.prepare("UPDATE bi_sources SET supplement=?,state=?,reason='' WHERE id=?")
-        .run(Buffer.from(supplement), scheduled ? 'scheduled' : 'ready', id);
+        .run(Buffer.from(supplement), parked ? 'pending_plugin' : scheduled ? 'scheduled' : 'ready', id);
       if (workId) this.recordWork(id, workId);
     });
-    return scheduled ? Promise.resolve() : this.stage(id, signal, workId);
+    return scheduled || parked ? Promise.resolve() : this.stage(id, signal, workId);
   }
 
   private recordWork(id: number, workId: string) {
@@ -257,7 +291,7 @@ export class BiService {
   recover(id: number, workId: string) {
     const source = this.source(id);
     if (source?.work_id !== workId) return;
-    if (source.state === 'blocked' || source.state === 'awaiting_review' || source.state === 'scheduled') return source.state;
+    if (['blocked', 'awaiting_review', 'scheduled', 'pending_plugin', 'rejected'].includes(String(source.state))) return String(source.state);
     const store = this.proposal?.store;
     const job = String(source.source_key);
     if (source.target ? store?.hasReview(job, String(source.target), this.provenance(source)) : store?.biCompleted(job)) {
@@ -266,10 +300,35 @@ export class BiService {
     }
   }
 
-  async scheduled(target: string, pipeline: ScheduledPipeline, signal: AbortSignal) {
+  scheduledCount() {
+    return Number(this.storage.db.prepare(`SELECT count(*) AS count FROM bi_sources s
+      JOIN bi_source_ownership o ON o.source_id=s.id WHERE ${telegramSources} AND s.state='scheduled'`).get()?.count);
+  }
+
+  resumableIntakes() {
+    return this.storage.db.prepare(`SELECT s.target, count(*) AS count FROM bi_sources s
+      JOIN bi_source_ownership o ON o.source_id=s.id WHERE ${resumable} GROUP BY s.target`)
+      .all(needsSupplement, legacySupplementReason);
+  }
+
+  prepareResume(target: string) {
+    // Once assigned, the target is durable even if enqueueing is interrupted.
+    this.storage.db.prepare(`UPDATE bi_sources SET state='scheduled',target=?,reason='' WHERE id IN (
+      SELECT s.id FROM bi_sources s JOIN bi_source_ownership o ON o.source_id=s.id
+      WHERE ${resumable} AND s.state<>'scheduled' AND (s.target='' OR s.target=?))`)
+      .run(target, needsSupplement, legacySupplementReason, target);
+  }
+
+  scheduledIds(target: string) {
+    return this.storage.db.prepare(`SELECT s.id FROM bi_sources s JOIN bi_source_ownership o ON o.source_id=s.id
+      WHERE s.state='scheduled' AND s.target=? AND ${telegramSources} ORDER BY s.id`).all(target).map(({ id }) => Number(id));
+  }
+
+  async scheduled(target: string, pipeline: ScheduledPipeline, signal: AbortSignal, only?: number) {
     const db = this.storage.db;
     const items = db.prepare(`SELECT s.id FROM bi_sources s JOIN bi_source_ownership o ON o.source_id=s.id
-      WHERE s.state='scheduled' AND s.target=? AND o.origin='telegram' AND o.agent_id='bi' ORDER BY s.id LIMIT 25`).all(target);
+      WHERE s.state='scheduled' AND s.target=? AND ${telegramSources} AND (? IS NULL OR s.id=?) ORDER BY s.id LIMIT ?`)
+      .all(target, only ?? null, only ?? null, batchSize);
     let staged = 0;
     for (const { id } of items) {
       signal.throwIfAborted();
@@ -280,8 +339,12 @@ export class BiService {
       const review = String(source.source_key);
       if (!this.proposal?.store.hasReview(review, target, provenance)) {
         const payload = source.supplement ?? source.bytes;
-        const input = payload instanceof Uint8Array ? { ref: source.supplement ? String(source.ref).slice(0, 190) + '.txt' : String(source.ref),
-          bytes: Buffer.from(payload) } : { url: String(source.ref) };
+        const ref = source.supplement ? String(source.ref).slice(0, 190) + '.txt' : String(source.ref);
+        if (payload instanceof Uint8Array && (!payload.length || payload.length > documentFileLimit || !biDocumentFile(ref))) {
+          db.prepare("UPDATE bi_sources SET state='blocked',reason=? WHERE id=? AND state='scheduled'").run(needsSupplement, id);
+          continue;
+        }
+        const input = payload instanceof Uint8Array ? { ref, bytes: Buffer.from(payload) } : { url: ref };
         const result = await pipeline.run(input, target, review, provenance, signal);
         signal.throwIfAborted();
         if (!result) {

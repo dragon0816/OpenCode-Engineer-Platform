@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import type { OpenCodeClient } from '@opencode/client';
 import { brokerMcpName } from '../../apps/adapter/src/opencode/permissions.ts';
 import { awaitBrokerReady, submitOnce } from '../../apps/adapter/src/opencode/sessions.ts';
+import { waitForOutcome } from '../../apps/adapter/src/opencode/reconcile.ts';
 
 test('broker readiness waits for the built-in broker at the turn location', async () => {
   const directory = process.cwd();
@@ -47,4 +48,31 @@ test('Reconcile a lost admission response without submitting a second time', asy
   client.message.list = async () => ({ data: [], cursor: {} });
   assert.equal(await submitOnce(client, input), 'indeterminate');
   assert.equal(posts, 2);
+});
+
+test('turn cancellation aborts both in-flight submission checks', async (t) => {
+  const stop = new AbortController();
+  const started = Promise.withResolvers<void>();
+  const interrupted: string[] = [];
+  let requests = 0;
+  const waitForAbort = (name: string, { signal }: { signal: AbortSignal }) => new Promise((_, reject) => {
+    signal.addEventListener('abort', () => {
+      interrupted.push(name);
+      reject(signal.reason);
+    }, { once: true });
+    if (++requests === 2) started.resolve();
+  });
+  const client = {
+    session: { inbox: { list: (_: unknown, options: { signal: AbortSignal }) => waitForAbort('inbox', options) } },
+    message: { list: (_: unknown, options: { signal: AbortSignal }) => waitForAbort('messages', options) },
+    permission: { list: async () => [] },
+  } as unknown as OpenCodeClient;
+  const reason = new Error('Synthetic turn cancellation');
+  const outcome = waitForOutcome(client, 'ses_test', undefined, 5_000, stop.signal, 'msg_test');
+  const rejected = assert.rejects(outcome, error => error === reason);
+  t.after(() => stop.abort(reason));
+  await started.promise;
+  stop.abort(reason);
+  await rejected;
+  assert.deepEqual(interrupted.sort(), ['inbox', 'messages']);
 });

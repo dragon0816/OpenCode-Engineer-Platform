@@ -4,6 +4,7 @@ import { appendFileSync } from 'node:fs';
 import { watch } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
+import { promisify } from 'node:util';
 import { requireTestDataDir } from '../test-data-guard.ts';
 import { webAPI } from './web-api.ts';
 
@@ -54,4 +55,6 @@ processes.execFile = ((...args: unknown[]) => {
   void capture(url).then(() => callback(), () => callback(new Error('Browser handoff failed')));
   return new ChildProcess();
 }) as typeof original;
+// Keep the built-in promisified form, which resolves { stdout, stderr }, for callers such as the netstat probe.
+Object.defineProperty(processes.execFile, promisify.custom, { value: Reflect.get(original, promisify.custom) });
 syncBuiltinESMExports();

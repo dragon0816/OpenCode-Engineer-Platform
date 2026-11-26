@@ -304,8 +304,15 @@ test('Telegram guides the owner through a typed Workflow form and resumes the mi
       downloaded++;
       return response.end(jpeg);
     }
+    if (request.method !== 'POST') return response.writeHead(405).end();
     const parts = [];
-    for await (const chunk of request) parts.push(chunk);
+    try {
+      for await (const chunk of request) parts.push(chunk);
+    } catch (error) {
+      if (!request.complete && request.destroyed) return;
+      throw error;
+    }
+    if (!request.complete || response.destroyed) return;
     const input = JSON.parse(Buffer.concat(parts).toString());
     const method = request.url?.split('/').at(-1);
     const reply = (result: unknown) => response.end(JSON.stringify({ ok: true, result }));

@@ -44,6 +44,21 @@ export class TelegramRouter {
     this.bi = new BiService(inbox, biProposalServices(runtime.knowledge, biModel));
   }
 
+  biReply(locale: ChannelLocale, id: number, state: string | undefined) {
+    const plugin = this.bi.pluginStatus();
+    const messages = channelText(locale);
+    const prefix = plugin === 'missing' ? messages.biMissing + ' ' : plugin === 'disabled' ? messages.biDisabled + ' ' : '';
+    if (state === 'rejected') return prefix + messages.biRejected(id);
+    if (state === 'pending_plugin' || state === 'scheduled' && prefix) {
+      const supplement = this.bi.supplementNeeded(id);
+      const saved = supplement === 'required' ? messages.biSavedNeedsText(id) :
+        supplement === 'optional' ? messages.biSavedOptionalText(id) : messages.biSaved(id);
+      const next = plugin === 'missing' ? messages.biAfterInstall : plugin === 'disabled' ? messages.biAfterEnable : messages.biContinue;
+      return prefix + saved + ' ' + next;
+    }
+    return intakeStatus(locale, id, state);
+  }
+
   handle(row: Intake, signal: AbortSignal): Promise<string | undefined>;
   handle(row: Intake, signal: AbortSignal, lease: Lease): Promise<ChannelReply | undefined>;
   async handle(row: Intake, signal: AbortSignal, lease?: Lease) {
@@ -73,7 +88,7 @@ export class TelegramRouter {
     }
     if (/^\/status(?:\s|$)/.test(text)) {
       const id = Number(text.match(/^\/status\s+(\d+)$/)?.[1]);
-      return intakeStatus(locale, id, Number.isSafeInteger(id) ? this.bi.status(origin, id) : undefined);
+      return this.biReply(locale, id, Number.isSafeInteger(id) ? this.bi.status(origin, id) : undefined);
     }
     if (/^\/supplement(?:\s|$)/.test(text)) {
       const supplement = text.match(/^\/supplement\s+(\d+)\s+([\s\S]+)$/);
@@ -81,7 +96,7 @@ export class TelegramRouter {
       const id = Number(supplement[1]);
       try { await this.bi.supplement(id, supplement[2], signal, origin, lease?.id); }
       catch { return messages.sourceUnavailable; }
-      return intakeStatus(locale, id, this.bi.status(origin, id));
+      return this.biReply(locale, id, this.bi.status(origin, id));
     }
     if (/^\/(?:publish|approve|reject|rollback|reactivate)(?:\s|$)/i.test(text)) return messages.ownerAction;
     const file = message.document ?? message.photo?.at(-1);
@@ -95,7 +110,7 @@ export class TelegramRouter {
     };
     const state = await this.bi.intake(row.id, origin, text, attachment, signal, lease?.id);
     if (state === 'ready' || signal.aborted) return;
-    return intakeStatus(locale, row.id, state);
+    return this.biReply(locale, row.id, state);
   }
 
   private async chatMessage(row: Intake, owner: Destination, text: string, signal: AbortSignal, lease?: Lease, external = false) {

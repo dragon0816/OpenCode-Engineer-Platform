@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Runtime } from '../../../launcher/src/runtime.ts';
@@ -15,11 +16,13 @@ import { TelegramRouter } from './router.ts';
 import { verifyChannelConversations } from './channel-migration.ts';
 import { openBiReviewStore, verifyBiSourceReceipts } from '../bi/source-ownership.ts';
 import { dispatchBi } from '../bi/dispatch.ts';
-import type { ScheduledPipeline } from '../bi/service.ts';
+import { intakeSupplement, type ScheduledPipeline } from '../bi/service.ts';
 import { dispatchTelegram } from './dispatch.ts';
 import { delegationNotices } from './delegation-notices.ts';
 import { TelegramWorkflowFlow } from './workflow-flow.ts';
 import type { WorkflowService } from '../runs/workflow-service.ts';
+import { channelText } from '../channels/catalog.ts';
+import { topicKey } from './channel-migration.ts';
 
 export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: boolean, ledger: WebStore, dispatcher: Dispatcher,
   environment?: TelegramEnvironment, delegations?: DelegationService, pipeline?: ScheduledPipeline, clock = Date.now,
@@ -58,6 +61,32 @@ export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: 
   const scheduler = knowledge && new BiScheduler(inbox.db, knowledge, bi.occurrence,
     (schedule) => dispatcher.items.scheduleOccupied(schedule));
   router.bi.scheduledTarget = () => scheduler?.inbox()?.target;
+  if (pipeline) router.bi.pluginStatus = pipeline.status;
+  const inboxStatus = () => ({ schedule: scheduler?.inbox() ?? null, resumable: router.bi.resumableIntakes() });
+  function pausedInbox() {
+    const plugin = router.bi.pluginStatus();
+    const count = plugin === 'enabled' ? 0 : router.bi.scheduledCount();
+    return count ? { plugin, count } : null;
+  }
+  function notifyPausedInbox() {
+    const paused = pausedInbox();
+    if (!paused) {
+      inbox.db.prepare("DELETE FROM bi_config WHERE name='scheduled-plugin-notice'").run();
+      return;
+    }
+    const connection = accounts.connections.get('telegram-bi');
+    if (!connection || connection.stop.signal.aborted || connection.account.agentId !== 'bi') return;
+    const { accountId, agentId, bindingRevision } = connection.account;
+    const locale = ledger.channelLocale(agentId);
+    const messages = channelText(locale);
+    const availability = paused.plugin === 'disabled' ? messages.biDisabled : messages.biMissing;
+    inbox.transaction(() => {
+      const admitted = inbox.db.prepare("INSERT OR IGNORE INTO bi_config VALUES ('scheduled-plugin-notice','1')").run();
+      if (!admitted.changes) return;
+      inbox.enqueueOutbound({ accountId, agentId, bindingRevision, conversationKey: topicKey(0),
+        effectKey: 'bi-plugin-paused-' + randomUUID(), locale, text: availability + ' ' + messages.biPaused(paused.count) });
+    });
+  }
   const active = new Map<string, Promise<void>>();
   function launch(id: string, work: () => Promise<void>) {
     if (active.has(id)) return;
@@ -69,6 +98,7 @@ export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: 
     try {
       inbound.reconcile();
       scheduler?.reconcile(clock());
+      notifyPausedInbox();
       const ready = inbox.db.prepare(`SELECT s.id,o.work_id FROM bi_sources s JOIN bi_source_ownership o ON o.source_id=s.id
         WHERE s.state='ready' AND (s.supplement IS NOT NULL OR o.work_id IS NOT NULL) ORDER BY s.id`).all();
       for (const row of ready) bi.recoverSource(Number(row.id), row.work_id);
@@ -104,18 +134,23 @@ export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: 
     runBi: (id: string, candidate?: Candidate, signal?: AbortSignal) => bi.run(id, candidate, signal),
     reviewBi: bi.review,
     inboxSchedule: {
-      status: () => scheduler?.inbox() ?? null,
+      status: inboxStatus,
       save(vault: string, zone: string, time: string) {
         if (!scheduler) throw new Error('BI schedule unavailable');
         const now = clock();
         scheduler.save(biInboxSchedule, zone, time, { kind: 'bi-inbox', target: vault }, now);
         scheduler.state(biInboxSchedule, 'active', now);
-        return scheduler.inbox();
+        return inboxStatus();
       },
       state(value: unknown) {
         if (!scheduler || value !== 'paused' && value !== 'active') throw new Error('BI schedule unavailable');
         scheduler.state(biInboxSchedule, value, clock());
-        return scheduler.inbox();
+        return inboxStatus();
+      },
+      resume(vault: string) {
+        if (router.bi.pluginStatus() !== 'enabled') throw new Error('BI plugin is unavailable');
+        if (router.bi.resumableIntakes().some(({ target }) => target === '' || target === vault)) bi.resumeInbox(vault);
+        return inboxStatus();
       },
     },
     channels: () => accounts.list(),
@@ -146,7 +181,11 @@ export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: 
         main: accounts.connections.has('telegram-main'), bi: accounts.connections.has('telegram-bi'),
         pollConflicts: [...accounts.connections].filter(([, { poller }]) => poller.pollConflict).map(([id]) => id.slice(9)),
         domain: router.bi.config('domain'), origins: JSON.parse(router.bi.config('origins') || '[]'), target: router.bi.config('target'),
-        sources: inbox.db.prepare('SELECT id,ref,state,reason,domain,target,bytes IS NOT NULL AS hasFile FROM bi_sources ORDER BY id DESC LIMIT 200').all(),
+        pausedBiInbox: pausedInbox(),
+        sources: inbox.db.prepare(`SELECT id,ref,state,reason,domain,target,bytes IS NOT NULL AS hasFile,
+          supplement IS NOT NULL AS supplemented FROM bi_sources ORDER BY id DESC LIMIT 200`)
+          .all().map(({ supplemented, state, reason, ...source }) =>
+            ({ ...source, state, reason, needsSupplement: intakeSupplement({ state, reason, supplemented }) })),
         delivery: inbox.db.prepare(`SELECT substr(account_id,10) AS bot,state,COUNT(*) AS count
           FROM channel_outbound GROUP BY account_id,state`).all(),
         unresolvedDelivery: inbox.db.prepare(`SELECT substr(account_id,10) AS bot,effect_key AS id,state,attempts
@@ -169,7 +208,9 @@ export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: 
         case 'state': scheduler?.state(String(input.id), input.state); break;
         case 'runNow': {
           if (!scheduler) break;
-          const job = scheduler.runNow(String(input.id), clock());
+          const id = String(input.id);
+          if (id === biInboxSchedule && router.bi.pluginStatus() !== 'enabled') throw new Error('BI plugin is unavailable');
+          const job = scheduler.runNow(id, clock());
           return bi.runOccurrence(job, stop.signal).then(() => scheduler.reconcile(clock()));
         }
         case 'runJob': return knowledge && bi.run(String(input.id), undefined, stop.signal);

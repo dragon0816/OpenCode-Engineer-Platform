@@ -70,8 +70,7 @@ export function editReviewCard(context: Edit, sources: ReturnType<typeof reviewC
   const { card, draft, snapshot } = context;
   const reviewSchemaForCard = Array.isArray(schema.document.fields) ? schema :
     reviewSchema('imported-card', '1', Object.keys(card.fields));
-  const { errors, verified } = verifyCardMarkdown(edited, reviewSchemaForCard, card.type, card.title, sources,
-    snapshot.publication.revision);
+  const { errors, verified } = verifyCardMarkdown(edited, reviewSchemaForCard, card.type, card.title, sources);
   const assigned = domain(edited.domain);
   if (!assigned) errors.push({ line: edited.domainLine, code: 'parse' });
   if (errors.length) return { errors };

@@ -1,13 +1,12 @@
 // Ported from dragon0816/agentic-engineering-platform feature_plugins/bi_knowledge/python/aep_bi/cards/extract.py @ 861d0c0ca0813073f3944d4aff88818980beff2a, used with the rights holder's permission
-import { verifyCitations } from '../../../../packages/contracts/src/evidence.ts';
-import { sha256 } from '../../../../packages/knowledge/src/snapshot.ts';
+import { sourceQuote } from '../../../../packages/contracts/src/evidence.ts';
 import type { DomainAssignment } from '../../../../packages/knowledge/src/bi/domains.ts';
 import type { FieldDefinition } from '../../../../packages/knowledge/src/bi/schema-template.ts';
 import type { Chunk, Segment } from './document-worker.ts';
 import type { OcrProvenance } from './document-ocr.ts';
 
 // Adapt the AEP extractor's evidence_not_found check to OEP's verbatim verifier.
-export type CandidateIssue = 'missing-evidence' | 'invalid-quote' | 'unsupported-value' | 'unknown-field' |
+export type CandidateIssue = 'missing-evidence' | 'missing-inference-evidence' | 'invalid-quote' | 'unsupported-value' | 'invalid-value' | 'unknown-field' |
   'invalid-name' | 'conflicting-value' | 'duplicate' | 'base-changed';
 type Finding = { code: CandidateIssue; field?: string };
 type VerifiedField = { value: string; quote: string; locator: string; segment: number; start: number; ocr?: OcrProvenance;
@@ -33,8 +32,8 @@ export function modelCandidates(content: string) {
   return result.candidates as { name?: unknown; fields: Record<string, unknown> }[];
 }
 
-export const readingField = (name: string, field?: FieldDefinition) =>
-  field?.class === 'judgement' && ['summary', 'usage', 'scope'].includes(name);
+export const readingField = (field?: FieldDefinition) => field?.basis === 'inference' ||
+  field?.basis !== 'metadata' && field?.class === 'judgement';
 
 const normalized = (value: string) => value.normalize('NFKC').toLowerCase();
 const enumKey = (value: string) => normalized(value).trim().replace(/[\s_-]+/gu, '');
@@ -44,9 +43,9 @@ const hasTerm = (text: string, term: string) => {
     (/\p{Script=Han}/u.test(term) && text.includes(term));
 };
 
-function writtenValue(field: string, value: string, quote: string, definition?: FieldDefinition) {
+function writtenValue(value: string, quote: string, definition?: FieldDefinition, inference = false) {
   if (!cleanText(value, 1000)) return false;
-  if (readingField(field, definition)) return normalized(value.trim()) !== 'unknown';
+  if (inference && normalized(value.trim()) === 'unknown') return false;
   if (!definition) return quote.includes(value);
   const text = normalized(quote);
   const wanted = normalized(value.trim());
@@ -57,6 +56,8 @@ function writtenValue(field: string, value: string, quote: string, definition?: 
       if (!/^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$/u.test(literal)) return false;
       const amount = Number(literal.replaceAll(',', ''));
       if (!Number.isFinite(amount) || (definition.kind === 'int' && !Number.isInteger(amount))) return false;
+      if (definition.range && (amount < definition.range[0] || amount > definition.range[1])) return false;
+      if (inference) return true;
       const numbers = /(?<![\d.])[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:e[+-]?\d+)?(?![\d.]\d)\s*([兆億萬]?)/gu;
       const read = (match: string) => Number(match.replaceAll(',', ''));
       const amounts: number[] = [];
@@ -85,7 +86,7 @@ function writtenValue(field: string, value: string, quote: string, definition?: 
       const iso = date(proposed);
       const parsed = new Date(iso);
       return Number.isFinite(+parsed) && parsed.toISOString().startsWith(iso + 'T') &&
-        [...text.matchAll(dates)].some(match => date(match) === iso);
+        (inference || [...text.matchAll(dates)].some(match => date(match) === iso));
     }
     case 'enum': {
       const terms = (definition.options ?? []).flatMap(option => {
@@ -93,37 +94,41 @@ function writtenValue(field: string, value: string, quote: string, definition?: 
         const names = [option, ...aliases].map(normalized);
         return names.some(name => enumKey(name) === enumKey(wanted)) ? names : [];
       });
-      return (definition.options?.length ? terms : [wanted]).some(term => hasTerm(text, term));
+      const allowed = definition.options?.length ? terms : [wanted];
+      return inference ? allowed.length > 0 : allowed.some(term => hasTerm(text, term));
     }
-    default: return quote.includes(value);
+    case 'bool': return (wanted === 'true' || wanted === 'false') && (inference || hasTerm(text, wanted));
+    default: return inference || quote.includes(value);
   }
 }
 
-export function checkProposal(field: string, proposal: Proposal, segments: Segment[], source: string,
-  revision: string, definition?: FieldDefinition, part?: Chunk[number]): { evidence?: VerifiedField; issue?: CandidateIssue } {
-  if (!cleanText(proposal.quote, 1200)) return { issue: 'missing-evidence' };
+export function checkProposal(proposal: Proposal, segments: Segment[],
+  definition?: FieldDefinition, part?: Chunk[number]): { evidence?: VerifiedField; issue?: CandidateIssue; metadata?: true } {
+  if (definition?.basis === 'metadata') return cleanText(proposal.value, 1000) ? { metadata: true } : { issue: 'invalid-value' };
+  const inference = readingField(definition);
+  if (!cleanText(proposal.quote, 1200)) return { issue: inference ? 'missing-inference-evidence' : 'missing-evidence' };
   const index = proposal.segment;
   const segment = index === undefined ? undefined : segments[index];
-  const start = proposal.start !== undefined && proposal.start >= 0 ? proposal.start : segment?.text.indexOf(proposal.quote) ?? -1;
-  if (!segment || index === undefined || start < 0 || (part && !part.text.includes(proposal.quote))) return { issue: 'invalid-quote' };
-  if (segment.text.slice(start, start + proposal.quote.length) !== proposal.quote) return { issue: 'invalid-quote' };
-  const passage = { id: part?.id ?? String(index + 1), source, locator: segment.locator, text: segment.text, sha256: sha256(segment.text) };
-  if (verifyCitations({ question: '', revision, passages: [passage] }, [{
-    passageID: passage.id, source, locator: passage.locator, sha256: passage.sha256, quote: proposal.quote,
-  }]).state !== 'verified') return { issue: 'invalid-quote' };
-  if (!writtenValue(field, proposal.value, proposal.quote, definition)) return { issue: 'unsupported-value' };
-  return { evidence: { value: proposal.value, quote: proposal.quote, locator: passage.locator, segment: index, start,
-    ...(readingField(field, definition) && { basis: 'inference' as const }),
+  if (!segment || index === undefined || proposal.locator !== undefined && proposal.locator !== segment.locator) return { issue: 'invalid-quote' };
+  const quoted = part ? sourceQuote(part.text, proposal.quote) : proposal.quote;
+  const quote = quoted && sourceQuote(segment.text, quoted, proposal.start);
+  if (!quote || quote.length > 1200) return { issue: 'invalid-quote' };
+  const start = proposal.start ?? segment.text.indexOf(quote);
+  if (!writtenValue(proposal.value, quote, definition, inference)) return { issue: inference ? 'invalid-value' : 'unsupported-value' };
+  return { evidence: { value: proposal.value, quote, locator: segment.locator, segment: index, start,
+    ...(inference && { basis: 'inference' as const }),
     ...(segment.ocr && { ocr: segment.ocr }) } };
 }
 
 export function verifyCandidate(candidate: ReturnType<typeof modelCandidates>[number], chunk: Chunk, segments: Segment[],
-  fields: string[], source: string, revision: string, definitions?: Record<string, FieldDefinition>): PartialCandidate {
+  fields: string[], definitions: ReadonlyMap<string, FieldDefinition | undefined>): PartialCandidate {
   const name = cleanText(candidate.name, 300) && chunk.some(({ text }) => text.includes(candidate.name as string))
     ? candidate.name : '';
   const found: PartialCandidate = { name, fields: new Map(), failures: new Map(),
     issues: name ? [] : [{ code: 'invalid-name' }], proposals: new Map() };
-  if (Object.keys(candidate.fields).some(field => !fields.includes(field))) found.issues.push({ code: 'unknown-field' });
+  if (Object.keys(candidate.fields).some(field => !fields.includes(field) && definitions.get(field)?.basis !== 'metadata')) {
+    found.issues.push({ code: 'unknown-field' });
+  }
   for (const field of fields) {
     const entry = Object.hasOwn(candidate.fields, field) ? candidate.fields[field] : undefined;
     if (!object(entry)) {
@@ -131,18 +136,18 @@ export function verifyCandidate(candidate: ReturnType<typeof modelCandidates>[nu
       continue;
     }
     const part = chunk.find(({ id }) => id === entry.segment);
-    const definition = definitions?.[field];
+    const definition = definitions.get(field);
     const structured = typeof entry.value === 'number' && Number.isFinite(entry.value) &&
       (definition?.kind === 'int' || definition?.kind === 'float') || typeof entry.value === 'boolean' && definition?.kind === 'bool';
     const value = cleanText(entry.value, 1000) || structured ? String(entry.value) : '';
-    if (readingField(field, definitions?.[field]) && (entry.basis === 'unknown' || normalized(value.trim()) === 'unknown')) continue;
+    if (readingField(definition) && (entry.basis === 'unknown' || normalized(value.trim()) === 'unknown')) continue;
     const quote = cleanText(entry.quote, 1200) ? entry.quote : '';
     const segment = part ? Number(part.id.split('.')[0]) - 1 : undefined;
     const sourceSegment = segment === undefined ? undefined : segments[segment];
-    const start = quote ? sourceSegment?.text.indexOf(quote) : undefined;
-    const proposal = { value, quote, segment, locator: sourceSegment?.locator, start };
+    const start = quote && sourceSegment ? sourceSegment.text.indexOf(quote) : -1;
+    const proposal = { value, quote, segment, locator: sourceSegment?.locator, ...(start >= 0 && { start }) };
     found.proposals.set(field, [proposal]);
-    const result = checkProposal(field, proposal, segments, source, revision, definition, part);
+    const result = checkProposal(proposal, segments, definition, part);
     if (result.evidence) found.fields.set(field, result.evidence);
     else found.failures.set(field, result.issue!);
   }

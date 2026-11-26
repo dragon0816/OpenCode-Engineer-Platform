@@ -90,6 +90,7 @@ def image_kind(data):
 def convert(kind, data, charset, recognize):
     title = ""
     pages = []
+    images = []
     if kind in ("pdf", "image"):
         segments = []
         remaining = TEXT_BYTES
@@ -105,7 +106,7 @@ def convert(kind, data, charset, recognize):
                 segments.append({"locator": locator, "text": body, **{key: result[key] for key in
                     ("ocr", "lines", "width", "height") if key in result}})
     elif kind == "html":
-        title, segments = html_markdown.read(data, charset)
+        title, segments, images = html_markdown.read(data, charset)
     elif kind == "text":
         body = _tidy(decode_text(data))
         segments = [
@@ -118,4 +119,5 @@ def convert(kind, data, charset, recognize):
         raise ConversionError("empty")
     if len(segments) > MAX_SEGMENTS or sum(len(item["text"].encode("utf-8")) for item in segments) > TEXT_BYTES:
         raise ConversionError("limit")
-    return {"sha256": source_digest(data), "title": title, "segments": segments, "pages": pages}
+    return {"sha256": source_digest(data), "title": title, "segments": segments, "pages": pages,
+            **({"images": images} if images else {})}

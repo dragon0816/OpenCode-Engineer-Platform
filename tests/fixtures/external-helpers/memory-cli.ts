@@ -24,7 +24,7 @@ export function memoryHelper(root: string, beforeRelease?: () => void, authFixtu
         async run(_args, { work, prompt }, signal, release) {
           signal.throwIfAborted();
           beforeRelease?.();
-          release();
+          await release();
           launched.push(prompt);
           writeFileSync(join(work.root, 'synthetic-result.txt'), 'Synthetic verified output\n');
           const reply = 'Synthetic external reply';

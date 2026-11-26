@@ -38,8 +38,9 @@ export class ReferenceLedger {
     return row ? JSON.parse(String(row.record)) as LocalReference : undefined;
   }
 
-  list(session: string) {
-    return this.db.prepare('SELECT record FROM local_references WHERE session_id=? AND revoked=0 ORDER BY rowid').all(session)
+  list(session: string, includeRevoked = false) {
+    return this.db.prepare('SELECT record FROM local_references WHERE session_id=? AND (? OR revoked=0) ORDER BY rowid')
+      .all(session, Number(includeRevoked))
       .map(({ record }) => JSON.parse(String(record)) as LocalReference);
   }
 

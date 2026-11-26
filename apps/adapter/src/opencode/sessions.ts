@@ -10,11 +10,13 @@ import type { Permission } from './permissions.ts';
 export type Agent = 'workbook' | 'inspector';
 export const promptID = () => `msg_${randomBytes(16).toString('hex')}`;
 
-export async function createSession(client: OpenCodeClient, directory: string, agent: Agent, alias: string, permissions?: Permission[]) {
+export async function createSession(client: OpenCodeClient, directory: string, agent: Agent, alias: string, permissions?: Permission[],
+  parent?: AbortSignal) {
+  const { signal } = call();
   const session = await client.session.create({
     title: `OEP ${permissions ? 'Web' : 'synthetic'} ${agent}`, location: { directory }, model: { id: alias, providerID }, agent,
     permissions: permissions ?? nativeContractPermissions(agent === 'workbook'),
-  }, call());
+  }, { signal: parent ? AbortSignal.any([parent, signal]) : signal });
   validateSessionProfile(session, directory, agent, alias);
   return session.id;
 }

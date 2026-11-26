@@ -3,12 +3,12 @@ import { verifyKnowledgeAnswer, type ModelResult } from '../../../../packages/kn
 import { normalizedPassage, searchTerms } from '../../../../packages/knowledge/src/retrieval.ts';
 import { sha256, type Snapshot } from '../../../../packages/knowledge/src/snapshot.ts';
 import { knowledgeInstructions } from '../opencode/knowledge-model.ts';
-import type { PipelineSettings } from './pipeline-settings.ts';
+import type { PipelineSettings, Question } from './pipeline-settings.ts';
 
 type TestSettings = PipelineSettings['testing'];
 type Completion = (prompt: string, input: unknown, signal: AbortSignal, alias?: string) => Promise<ModelResult>;
-type Outcome = { question: string; passed: boolean; state: 'verified' | 'abstain' | 'unavailable' | 'invalid';
-  citations?: { source: string; locator: string; quote: string }[] };
+type Outcome = Question & { passed: boolean; state: 'verified' | 'abstain' | 'unavailable' | 'invalid';
+  citations?: { source: string; locator: string; quote: string; card?: { id: string; key: string; title: string } }[] };
 export type BenchmarkReport = { name: string; state: 'passed' | 'failed' | 'skipped'; threshold: number;
   passed: number; total: number; evidence?: boolean; results: Outcome[] };
 
@@ -16,15 +16,20 @@ export async function runBenchmark(snapshot: Snapshot, settings: TestSettings, c
   signal: AbortSignal): Promise<BenchmarkReport> {
   const sources = new Map(snapshot.sources.map(({ id, ref }) => [id, ref]));
   const passages = snapshot.passages.map(({ sourceId, ...passage }) => ({ ...passage, source: sources.get(sourceId) ?? '' }));
+  const cards = new Map(snapshot.cards.map(({ id, key, title }) => [id, { id, key, title }]));
+  const citation = ({ source, locator, cardId }: typeof passages[number], quote: string) => ({
+    source, locator, quote, card: cardId ? cards.get(cardId) : undefined,
+  });
   const evidence = settings.evidenceChecks ? passages.length > 0 && passages.every(passage =>
     Boolean(passage.source && passage.locator && passage.text.trim()) && sha256(passage.text) === passage.sha256) : undefined;
   const results: Outcome[] = [];
-  for (const { question, expect, must, mustNot, check } of settings.questions) {
+  for (const row of settings.questions) {
+    const { question, expect, must, mustNot, check } = row;
     signal.throwIfAborted();
     if (check === 'coverage') {
       const covered = passages.filter(passage => passage.cardId && passage.source && passage.locator && sha256(passage.text) === passage.sha256);
-      results.push({ question, state: covered.length ? 'verified' : 'abstain', passed: covered.length > 0,
-        citations: covered.slice(0, 3).map(({ source, locator, text }) => ({ source, locator, quote: text })) });
+      results.push({ ...row, state: covered.length ? 'verified' : 'abstain', passed: covered.length > 0,
+        citations: covered.slice(0, 3).map(passage => citation(passage, passage.text)) });
       continue;
     }
     const { words, parts, specs } = searchTerms(question);
@@ -34,11 +39,11 @@ export async function runBenchmark(snapshot: Snapshot, settings: TestSettings, c
       return { passage, score: [...tokens.words, ...tokens.parts, ...tokens.specs].filter(token => terms.has(token)).length };
     }).filter(({ score }) => score).sort((a, b) => b.score - a.score).slice(0, 12).map(({ passage }) => passage);
     if (!complete) {
-      results.push({ question, state: 'unavailable', passed: false });
+      results.push({ ...row, state: 'unavailable', passed: false });
       continue;
     }
     if (!selected.length) {
-      results.push({ question, state: 'abstain', passed: expect === null && must === undefined && mustNot === undefined });
+      results.push({ ...row, state: 'abstain', passed: expect === null && must === undefined && mustNot === undefined });
       continue;
     }
     const response = await complete(knowledgeInstructions,
@@ -47,15 +52,17 @@ export async function runBenchmark(snapshot: Snapshot, settings: TestSettings, c
     const answer = 'content' in response ? verifyKnowledgeAnswer({ question, revision: snapshot.publication.revision,
       passages: selected }, response.content) : undefined;
     const state = answer?.state ?? ('failure' in response ? 'unavailable' : 'invalid');
-    const citations = answer?.state === 'verified' ? answer.citations.map(({ source, locator, quote }) => ({ source, locator, quote })) : undefined;
+    const byPassage = new Map(selected.map(passage => [passage.id, passage]));
+    const citations = answer?.state === 'verified' ?
+      answer.citations.map(({ passageID, quote }) => citation(byPassage.get(passageID)!, quote)) : undefined;
     const contains = (text: string, wanted: string) => normalizedPassage(text).toLowerCase().includes(normalizedPassage(wanted).toLowerCase());
     if (must !== undefined || mustNot !== undefined) {
       const text = citations?.map(({ quote }) => quote).join('\n');
-      results.push({ question, state, citations, passed: Boolean(text && (must ?? []).every(term => contains(text, term)) &&
+      results.push({ ...row, state, citations, passed: Boolean(text && (must ?? []).every(term => contains(text, term)) &&
         (mustNot ?? []).every(term => !contains(text, term))) });
       continue;
     }
-    results.push({ question, state, citations, passed: expect === null ? state === 'abstain' : Boolean(citations?.some(({ quote }) => contains(quote, expect))) });
+    results.push({ ...row, state, citations, passed: expect === null ? state === 'abstain' : Boolean(citations?.some(({ quote }) => contains(quote, expect))) });
   }
   const passed = results.filter(result => result.passed).length;
   const total = results.length;

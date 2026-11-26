@@ -11,10 +11,11 @@ import { agentAvatar, agentIntroduction, agentName, bindAgents } from './agents.
 import { bindChannels, channelName } from './channels.js';
 import { bindDelegationResults } from './delegations.js';
 import { bindPlugins } from './plugins.js';
-import { bindGatewaySetup, bindGatewaySettings, confirmGatewayApply } from './gateway-setup.js';
+import { bindGatewaySetup, bindGatewaySettings, bindGatewaySearch, bindBrowserSearch, bindWebLookupAudit, confirmGatewayApply } from './gateway-setup.js';
 import { classificationControl, confirmExternalTurn, externalModelBlock, gatewayModelOption, groupModelOptions, loadExternalSettings, modelChoice,
   openExternalLogin } from './external-helpers.js';
 import { pastedLocalPaths } from './local-paths.js';
+import { bindReaderLinks, htmlFile, renderHTML, standaloneHTML } from './document-preview.js';
 
 document.getElementById('capability-mcp-panel').append(document.getElementById('capability-mcp-content').content);
 document.getElementById('settings-mcp').append(document.getElementById('mcp-knowledge-group'));
@@ -309,7 +310,10 @@ function render(context) {
       entry.append(role);
       if (item.reply) entry.append(node('blockquote', item.reply.text, 'message-quote'));
       const content = node('div');
-      if (item.role === 'assistant') appendMarkdown(content, item.text, sessionButton);
+      if (item.role === 'assistant') {
+        appendMarkdown(content, item.text, sessionButton);
+        bindReaderLinks(content, openFeaturePreview);
+      }
       else content.append(node('p', item.text));
       entry.append(content);
       for (const tool of item.tools ?? []) entry.append(toolCard(tool, previous.get(tool.id)));
@@ -366,10 +370,10 @@ function renderPanel(context) {
   const resources = find('chat-resources');
   const previousButtons = new Map([...resources.children].map((button) => [button.dataset.file, button]));
   const resourceButtons = [];
-  function addResource(file, url) {
+  function addResource(file, url, options) {
     const old = previousButtons.get(url);
     const button = old && old.dataset.revision === file.revision ? old
-      : action(file.name, () => void openPreview(file, url, context, button));
+      : action(file.name, () => void openPreview(file, url, context, button, options));
     if (file.kind === 'reference') {
       button.classList.add('reference-chip');
       button.title = file.location;
@@ -430,9 +434,16 @@ function renderPanel(context) {
       if (file.deleted) entry.append(node('span', message('externalHelpers.result.deleted', { name: file.name })));
       else {
         const link = node('a', file.name);
-        link.href = `${path}/external-files/${run.id}/${file.index}`;
+        const url = `${path}/external-files/${run.id}/${file.index}`;
+        link.href = url;
         link.download = file.name.split('/').at(-1);
         entry.append(link);
+        if (htmlFile(file.name) || /\.pdf$/i.test(file.name)) {
+          const previewFile = { name: link.download, mime: htmlFile(file.name) ? 'text/plain' : 'application/pdf' };
+          const preview = action(message('chat.preview'), () => void openPreview(previewFile, url, context, preview, { direct: true }));
+          entry.append(preview);
+          addResource(previewFile, url, { direct: true });
+        }
       }
       artifactList.append(entry);
     }
@@ -552,7 +563,7 @@ async function previewResponse(url, signal) {
   return response;
 }
 
-async function openPreview(file, url, context, opener, { plainText = false } = {}) {
+async function openPreview(file, url, context, opener, { plainText = false, direct = false } = {}) {
   if (panelTabs.has(url)) {
     showTab(url, opener);
     return;
@@ -568,7 +579,11 @@ async function openPreview(file, url, context, opener, { plainText = false } = {
   const download = node('a', message('chat.download'));
   download.href = url;
   download.download = file.name;
-  if (file.mime !== 'application/pdf') {
+  const source = direct ? url : `${url}/preview`;
+  const pdf = file.mime === 'application/pdf';
+  const html = htmlFile(file.name);
+  if (html) actions.append(standaloneHTML(source));
+  else if (!pdf) {
     const browser = node('a', message('chat.open-in-browser'));
     browser.href = `${url}/preview`;
     browser.target = '_blank';
@@ -576,22 +591,24 @@ async function openPreview(file, url, context, opener, { plainText = false } = {
     actions.append(browser);
   }
   actions.append(download);
-  const metadata = file.createdAt === undefined ? formatFileSize(file.bytes)
-    : message('chat.type-size-date', { type: fileType(file), size: formatFileSize(file.bytes), date: formatDate(file.createdAt) });
-  panel.append(title, node('small', metadata), actions, body);
+  panel.append(title);
+  if (file.bytes !== undefined) panel.append(node('small', file.createdAt === undefined ? formatFileSize(file.bytes)
+    : message('chat.type-size-date', { type: fileType(file), size: formatFileSize(file.bytes), date: formatDate(file.createdAt) })));
+  panel.append(actions, body);
   addTab(url, file.name, panel, () => {
     abort.abort();
     if (objectURL) URL.revokeObjectURL(objectURL);
     panel.remove();
   });
   showTab(url, opener);
-  if (file.mime === 'application/pdf') {
-    setText(body, message('chat.pdf-preview-is-unavailable-download-the-file'));
-    return;
-  }
   setText(body, message('chat.loading-preview'));
+  const signal = AbortSignal.any([abort.signal, context.abort.signal]);
   try {
-    const result = await previewResponse(url, AbortSignal.any([abort.signal, context.abort.signal]));
+    if (pdf || html) {
+      await renderDocument(file, body, source, signal);
+      return;
+    }
+    const result = await previewResponse(url, signal);
     const data = file.mime.startsWith('image/') ? await result.blob() : await result.text();
     if (abort.signal.aborted || current !== context) return;
     body.replaceChildren();
@@ -606,23 +623,49 @@ async function openPreview(file, url, context, opener, { plainText = false } = {
       body.append(image);
     } else if (extension === 'csv' || extension === 'xlsx') {
       renderSheets(body, readSheets(data, extension === 'xlsx'));
-    } else if (extension === 'md') appendMarkdown(body, data, sessionButton);
+    } else if (extension === 'md') {
+      appendMarkdown(body, data, sessionButton);
+      bindReaderLinks(body, openFeaturePreview);
+    }
     else body.append(node('pre', data));
   } catch {
     if (!abort.signal.aborted && current === context) setText(body, message('chat.could-not-preview-this-file-download-it'));
   }
 }
 
+async function renderDocument(file, body, source, signal) {
+  const response = await request(source, { signal, raw: true });
+  if (htmlFile(file.name)) return renderHTML(body, response, file.name, signal);
+  const [{ renderPDF }, bytes] = await Promise.all([import('./pdf-preview.js'), response.arrayBuffer()]);
+  return renderPDF(body, bytes, signal);
+}
+
 async function openReferencePreview(file, url, context, opener) {
   const abort = new AbortController();
   const panel = node('div');
   const body = node('div', message('chat.loading-preview'), 'preview-body');
-  panel.append(node('h2', file.name), body);
+  const inlineDocument = !file.folder && (file.mime === 'application/pdf' || htmlFile(file.name));
+  panel.append(node('h2', file.name));
+  if (inlineDocument) {
+    const actions = node('div', undefined, 'file-actions');
+    if (htmlFile(file.name)) actions.append(standaloneHTML(url + '/document'));
+    const download = node('a', message('chat.download'));
+    download.href = url + '/document';
+    download.download = file.name;
+    actions.append(download);
+    panel.append(actions);
+  }
+  panel.append(body);
   find('file-preview').append(panel);
   addTab(url, file.name, panel, () => { abort.abort(); panel.remove(); });
   showTab(url, opener);
+  const signal = AbortSignal.any([abort.signal, context.abort.signal]);
   try {
-    const preview = await request(url + '/preview', { signal: AbortSignal.any([abort.signal, context.abort.signal]) });
+    if (inlineDocument) {
+      await renderDocument(file, body, url + '/document', signal);
+      return;
+    }
+    const preview = await request(url + '/preview', { signal });
     if (abort.signal.aborted || current !== context) return;
     body.replaceChildren();
     if (preview.entries) {
@@ -2364,7 +2407,15 @@ async function loadMcpSettings() {
   } catch { setText(status, message('chat.could-not-check-the-connection-refresh-the')); }
 }
 
+const loadGatewaySearch = bindGatewaySearch();
+const loadBrowserSearch = bindBrowserSearch();
+bindWebLookupAudit();
+
 function loadActiveSettingsSection() {
+  if (activeSettingsSection === 'model') {
+    loadGatewaySearch();
+    loadBrowserSearch();
+  }
   if (activeSettingsSection === 'channels') void channelSettings.load();
   if (activeSettingsSection === 'mcp') void loadMcpSettings();
   if (activeSettingsSection === 'integrations') void loadTelegramStatus();

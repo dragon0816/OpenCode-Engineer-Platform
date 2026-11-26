@@ -11,6 +11,7 @@ import { allowedToolDefinitions, authorizeToolCalls, matchesNonce } from './scop
 import { stripTransport, stripTransportText } from './tool-transport.ts';
 import { readUserCredentials, writeUserCredential } from '../runs/custom-mcp-credentials.ts';
 import type { CredentialEnvironment } from '../runs/custom-mcp-credentials.ts';
+import { searchResults, searchToolName, type SearchArgs } from './web-tools.ts';
 
 export const providerID = 'oep-relay';
 export const gatewayAliases = ['gpt-5.4-mini', 'claude-haiku-4-5-20251001'] as const;
@@ -171,6 +172,42 @@ export function gatewayPing(options: GatewayConnection) {
   };
 }
 
+export function gatewaySearch(options: GatewayConnection) {
+  return {
+    async discover(parent?: AbortSignal) {
+      try {
+        const timeout = AbortSignal.timeout(4_000);
+        const { target, markers } = gatewayEndpoint(options, 'search/tools');
+        const value = await gatewayDiscoveryJson(target, options, parent ? AbortSignal.any([timeout, parent]) : timeout) as
+          { object?: unknown; data?: { search_tool_name?: unknown }[] } | undefined;
+        if (value?.object !== 'list' || !Array.isArray(value.data)) return;
+        const redact = redactFields(markers);
+        return [...new Set(value.data.map(row => row?.search_tool_name)
+          .filter(name => searchToolName(name) && redact(name) === name))].slice(0, 256);
+      } catch { /* The caller sees a fixed discovery error. */ }
+    },
+    async search(name: string, args: SearchArgs, parent: AbortSignal) {
+      const { target, markers } = gatewayEndpoint(options, 'search');
+      const signal = AbortSignal.any([parent, AbortSignal.timeout(15_000)]);
+      signal.throwIfAborted();
+      const response = await (options.fetch ?? fetch)(target, {
+        method: 'POST', redirect: 'manual', signal,
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${options.key}` },
+        body: JSON.stringify({ search_tool_name: name, query: args.query.trim(), max_results: args.max_results ?? 10,
+          ...(args.domains && { search_domain_filter: args.domains }),
+          ...(args.recency && { search_recency_filter: args.recency }) }),
+      });
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new Error('Gateway search unavailable');
+      }
+      const value = upstreamJson(await boundedUpstreamText(response)) as { results?: unknown } | null;
+      if (!Array.isArray(value?.results)) throw new Error('Gateway search unavailable');
+      return searchResults(value.results, args, redactFields(markers));
+    },
+  };
+}
+
 export async function startGateway(options: GatewayConnection & {
   alias: string; trace: (value: GatewayTrace) => void; web?: boolean; aliases?: readonly string[]; managed?: boolean; scoped?: boolean;
 }) {
@@ -219,7 +256,16 @@ export async function startGateway(options: GatewayConnection & {
           }
           const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(35_000), ...(policy ? [policy.signal] : [])]);
           signal.throwIfAborted();
-          if (filtered) body.messages = filtered;
+          if (filtered) {
+            const current = filtered.findLastIndex(message => message.role === 'user');
+            body.messages = policy?.webEvidence ? filtered.map((message, index) => message.role === 'tool'
+              ? { ...message, content: policy.webEvidence!(message.content, index > current) } : message) : filtered;
+            if (policy?.webGuidance) {
+              const system = body.messages.findIndex(message => message.role === 'system' && typeof message.content === 'string');
+              if (system < 0) body.messages.unshift({ role: 'system', content: policy.webGuidance });
+              else body.messages[system] = { ...body.messages[system], content: body.messages[system].content + '\n\n' + policy.webGuidance };
+            }
+          }
           const definitions = scope && allowedToolDefinitions(body.tools, scope);
           if (definitions) body.tools = definitions.tools;
           policy?.beforeRequest?.();

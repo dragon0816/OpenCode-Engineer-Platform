@@ -4,14 +4,36 @@ import { isIP } from 'node:net';
 import { checkServerIdentity, connect, getCACertificates } from 'node:tls';
 import type { TLSSocket } from 'node:tls';
 import { HttpError } from '../http/errors.ts';
+import type { WebMessageCode } from '../http/messages.ts';
 
 export type Endpoint = { origin: string; fingerprint?: string; awaitingPin?: boolean };
 const certificateError = () => new HttpError(502, 'share-certificate-untrusted');
 export const invalidReply = () => new HttpError(502, 'share-invalid-reply');
 const offline = () => new HttpError(503, 'share-offline');
 const responseLimit = 2 * 1024 * 1024;
+const refusalLimit = 4096;
 const sha256 = /^[a-f0-9]{64}$/;
 let systemCAs: string[] | undefined;
+
+const signInRefusals: Readonly<Record<string, WebMessageCode>> = {
+  authentication_failed: 'share-sign-in-required',
+  actor_unknown: 'share-sign-in-required',
+  actor_disabled: 'share-sign-in-account-disabled',
+  actor_not_admitted: 'share-sign-in-account-disabled',
+  password_not_set: 'share-sign-in-password-not-set',
+  session_expired: 'share-sign-in-code-expired',
+  invitation_expired: 'share-sign-in-invitation-expired',
+  invitation_used: 'share-sign-in-invitation-unavailable',
+  invitation_revoked: 'share-sign-in-invitation-unavailable',
+  invalid_request: 'share-invalid-input',
+};
+
+function signInRefusal(bytes: Buffer) {
+  try {
+    const { code } = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) ?? {};
+    if (typeof code === 'string' && Object.hasOwn(signInRefusals, code)) return signInRefusals[code];
+  } catch { /* Use the HTTP status if the portal sent an unreadable error body. */ }
+}
 
 export function endpointOrigin(input: unknown, field?: 'portal' | 'bridge') {
   const invalidOrigin = () => new HttpError(400, 'share-invalid-url', field && { field });
@@ -102,7 +124,8 @@ export class ShareTransport {
     } finally { socket.destroy(); }
   }
 
-  async request(endpoint: Endpoint, route: Route, body?: object, authorization?: string, limit = responseLimit) {
+  async request(endpoint: Endpoint, route: Route, body?: object, authorization?: string,
+    limit = responseLimit, readSignInRefusal = false) {
     if (endpoint.awaitingPin) throw certificateError();
     const origin = new URL(endpoint.origin);
     const signal = AbortSignal.timeout(this.timeout);
@@ -121,7 +144,9 @@ export class ShareTransport {
         }
         const outgoing = request(new URL(route, origin), { method: payload === undefined ? 'GET' : 'POST', agent, headers, signal }, (response) => {
           const status = response.statusCode ?? 0;
-          if (limit === 0 || status < 200 || status >= 300) {
+          const success = status >= 200 && status < 300;
+          const refusal = readSignInRefusal && status >= 400 && status < 500;
+          if (limit === 0 || (!success && !refusal)) {
             resolve({ status, bytes: Buffer.alloc(0) });
             response.destroy();
             return;
@@ -130,8 +155,9 @@ export class ShareTransport {
           let received = 0;
           response.on('data', (chunk: Buffer) => {
             received += chunk.length;
-            if (received > limit) {
-              reject(invalidReply());
+            if (received > (refusal ? refusalLimit : limit)) {
+              if (refusal) resolve({ status, bytes: Buffer.alloc(0) });
+              else reject(invalidReply());
               response.destroy();
             } else chunks.push(chunk);
           });
@@ -148,8 +174,12 @@ export class ShareTransport {
     }
   }
 
-  async json(endpoint: Endpoint, route: Route, body?: object, authorization?: string, limit = responseLimit) {
-    const { status, bytes } = await this.request(endpoint, route, body, authorization, limit);
+  async json(endpoint: Endpoint, route: Route, body?: object, authorization?: string, limit = responseLimit, readSignInRefusal = false) {
+    const { status, bytes } = await this.request(endpoint, route, body, authorization, limit, readSignInRefusal);
+    if (readSignInRefusal && status >= 400 && status < 500) {
+      const code = signInRefusal(bytes);
+      if (code) throw new HttpError(status, code);
+    }
     if (status === 401) throw new HttpError(401, 'share-sign-in-required');
     if (status === 403) throw new HttpError(403, 'share-denied');
     if (status === 404 || status === 409 || status === 413) throw new HttpError(status, 'share-platform-refused');

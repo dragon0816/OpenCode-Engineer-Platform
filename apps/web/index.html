@@ -226,6 +226,51 @@
                 <button id="open-gateway-settings" type="button" data-i18n="gateway.edit-connection"></button>
                 <button id="open-gateway-setup" type="button" data-i18n="gateway.title" hidden></button>
               </div>
+              <form id="gateway-search-settings">
+                <label for="gateway-search-default" data-i18n="web.search-default"></label>
+                <div class="settings-actions">
+                  <select id="gateway-search-default" disabled></select>
+                  <button id="gateway-search-save" type="submit" data-i18n="ui.save" disabled></button>
+                  <button id="gateway-search-refresh" type="button" data-i18n="web.refresh-tools"></button>
+                </div>
+                <p id="gateway-search-status" role="status"></p>
+              </form>
+            </section>
+            <section class="model-gateway" aria-labelledby="model-search-title">
+              <h3 id="model-search-title" data-i18n="web.search-settings"></h3>
+              <form id="browser-search-settings">
+                <label for="browser-search-engine" data-i18n="web.browser-search"></label>
+                <div class="settings-actions">
+                  <select id="browser-search-engine" aria-describedby="browser-search-privacy" disabled>
+                    <option value="bing">Bing</option>
+                    <option value="duckduckgo">DuckDuckGo</option>
+                    <option value="google">Google</option>
+                  </select>
+                  <button id="browser-search-save" type="submit" data-i18n="ui.save" disabled></button>
+                </div>
+                <p class="settings-help" data-i18n="web.browser-preference"></p>
+                <p class="settings-help" id="browser-search-privacy"></p>
+                <p id="browser-search-status" role="status"></p>
+              </form>
+              <details id="web-lookup-audit">
+                <summary data-i18n="web.audit"></summary>
+                <div class="settings-actions">
+                  <button id="web-audit-refresh" type="button" data-i18n="web.refresh-audit"></button>
+                </div>
+                <p id="web-audit-status" role="status"></p>
+                <div class="web-audit-scroll">
+                  <table id="web-audit-table" hidden>
+                    <thead><tr>
+                      <th scope="col" data-i18n="web.audit-time"></th>
+                      <th scope="col" data-i18n="web.audit-assistant"></th>
+                      <th scope="col" data-i18n="web.audit-action"></th>
+                      <th scope="col" data-i18n="web.audit-target"></th>
+                    </tr></thead>
+                    <tbody id="web-audit-entries"></tbody>
+                  </table>
+                </div>
+                <button id="web-audit-more" type="button" data-i18n="web.more-audit" hidden></button>
+              </details>
             </section>
             <div id="gateway-default-review" class="mcp-restart" hidden>
               <p data-i18n="gateway.review-default"></p>
@@ -915,18 +960,25 @@
               <form id="share-password" class="share-form" autocomplete="off" hidden>
                 <label><span data-i18n="share.account"></span> <input name="account" maxlength="256" required></label>
                 <label><span data-i18n="share.password"></span> <input name="password" type="password" autocomplete="off" maxlength="4096" required></label>
-                <div class="capability-toolbar"><button type="submit" data-i18n="share.sign-in"></button></div>
+                <div class="capability-toolbar">
+                  <button type="submit" data-i18n="share.sign-in" aria-describedby="share-password-status"></button>
+                  <p id="share-password-status" class="share-sign-in-status" role="status"></p>
+                </div>
               </form>
               <details id="share-code-option" hidden>
                 <summary data-i18n="share.code-option"></summary>
                 <form id="share-code" class="share-form" autocomplete="off">
                   <label><span data-i18n="share.code"></span> <input name="code" type="password" autocomplete="off" maxlength="385" required></label>
-                  <div class="capability-toolbar"><button type="submit" data-i18n="share.sign-in"></button></div>
+                  <div class="capability-toolbar">
+                    <button type="submit" data-i18n="share.sign-in" aria-describedby="share-code-status"></button>
+                    <p id="share-code-status" class="share-sign-in-status" role="status"></p>
+                  </div>
                 </form>
               </details>
               <div class="capability-toolbar">
-                <button id="share-enroll" type="button" data-i18n="share.enroll" hidden></button>
+                <p id="share-signed-in" class="share-sign-in-status" role="status" data-ui-content></p>
                 <button id="share-sign-out" type="button" data-i18n="share.sign-out" hidden></button>
+                <button id="share-enroll" type="button" data-i18n="share.enroll" hidden></button>
               </div>
               </div>
               <div id="share-catalog-pane" hidden>

@@ -7,6 +7,7 @@ import { join, parse } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
+import { webLedgerVersion } from '../../apps/adapter/src/runs/ledger.ts';
 import { projectDirectory } from '../../apps/adapter/src/runs/assistant-project-folders.ts';
 import { HttpError } from '../../apps/adapter/src/http/errors.ts';
 
@@ -24,7 +25,7 @@ function scaffold() {
 
 test('project permissions, writer reservation, explicit apply, remote staging and direct Git revert', {
   skip: process.platform !== 'win32',
-}, () => {
+}, async () => {
   const { data, folder, file } = scaffold();
   const store = new WebStore(file);
   const settings = store.assistantProjects!;
@@ -66,15 +67,15 @@ test('project permissions, writer reservation, explicit apply, remote staging an
       source: 'workflow' | 'helper' = 'workflow') => settings.stage(who, id, source, origin,
       [{ path: 'example.txt', before: hash(before), after: Buffer.from(next) }]);
     const copied = randomUUID();
-    assert.equal(stage(copied, 'local', 'original', 'helper change', 'main', 'helper').state, 'pending');
+    assert.equal((await stage(copied, 'local', 'original', 'helper change', 'main', 'helper')).state, 'pending');
     assert.equal(read(), 'original');
     const readOnly = randomUUID();
-    stage(readOnly, 'local', 'original', 'read-only change', 'bi');
-    assert.throws(() => settings.apply('bi', readOnly, 'apply'), error('project-folder-conflict'));
-    assert.equal(settings.apply('main', copied, 'apply').state, 'applied');
-    assert.equal(settings.apply('main', copied, 'apply').state, 'applied');
+    await stage(readOnly, 'local', 'original', 'read-only change', 'bi');
+    await assert.rejects(() => settings.apply('bi', readOnly, 'apply'), error('project-folder-conflict'));
+    assert.equal((await settings.apply('main', copied, 'apply')).state, 'applied');
+    assert.equal((await settings.apply('main', copied, 'apply')).state, 'applied');
     assert.equal(read(), 'helper change');
-    assert.equal(settings.apply('main', copied, 'revert').state, 'reverted');
+    assert.equal((await settings.apply('main', copied, 'revert')).state, 'reverted');
     assert.equal(read(), 'original');
 
     const direct = { ...consent, mode: 'direct', confirmDirect: true } as const;
@@ -82,15 +83,15 @@ test('project permissions, writer reservation, explicit apply, remote staging an
     assert.equal(spawnSync('git', ['init', '--quiet', folder], { windowsHide: true }).status, 0);
     configure('main', direct);
     const remote = randomUUID();
-    assert.equal(stage(remote, 'remote', 'original', 'remote proposal').state, 'pending');
+    assert.equal((await stage(remote, 'remote', 'original', 'remote proposal')).state, 'pending');
     assert.equal(read(), 'original');
     const auto = randomUUID();
-    assert.equal(stage(auto, 'local', 'original', 'direct change').state, 'applied');
+    assert.equal((await stage(auto, 'local', 'original', 'direct change')).state, 'applied');
     assert.equal(read(), 'direct change');
-    assert.throws(() => settings.apply('main', remote, 'apply'), error('project-file-conflict'));
-    assert.equal(settings.apply('main', auto, 'revert').state, 'reverted');
+    await assert.rejects(() => settings.apply('main', remote, 'apply'), error('project-file-conflict'));
+    assert.equal((await settings.apply('main', auto, 'revert')).state, 'reverted');
     assert.equal(read(), 'original');
-    assert.equal(settings.apply('main', remote, 'apply').state, 'applied');
+    assert.equal((await settings.apply('main', remote, 'apply')).state, 'applied');
     assert.equal(read(), 'remote proposal');
 
     configure('main', null);
@@ -99,7 +100,7 @@ test('project permissions, writer reservation, explicit apply, remote staging an
     assert.equal(settings.classificationForPath(folder), 'confidential');
     assert.equal(settings.classificationForPath(content), 'confidential');
     assert.equal(settings.classificationForPath(data), undefined);
-    assert.throws(() => stage(randomUUID(), 'local', 'remote proposal', 'prohibited', 'bi', 'helper'),
+    await assert.rejects(() => stage(randomUUID(), 'local', 'remote proposal', 'prohibited', 'bi', 'helper'),
       error('project-folder-conflict'));
     configure('bi', null);
     assert.equal(dacl(), prior);
@@ -112,6 +113,10 @@ test('v20 assistant settings migration preserves legacy ownership and rolls back
   new WebStore(file).close();
   const fixture = new DatabaseSync(file);
   fixture.exec(`
+    DROP TABLE web_confidential_sessions;
+    DROP TABLE web_tool_audit;
+    DROP TABLE gateway_search_settings;
+    DROP TABLE agent_web_settings;
     DROP TABLE assistant_project_changes;
     DROP TABLE assistant_project_grants;
     DROP TABLE assistant_project_folders;
@@ -125,7 +130,7 @@ test('v20 assistant settings migration preserves legacy ownership and rolls back
   assert.equal(fixture.prepare("SELECT 1 FROM sqlite_schema WHERE name='agent_delegation_settings'").get(), undefined);
   fixture.exec('DROP TABLE assistant_project_folders;');
   new WebStore(file).close();
-  assert.equal(fixture.prepare('PRAGMA user_version').get()?.user_version, 22);
+  assert.equal(fixture.prepare('PRAGMA user_version').get()?.user_version, webLedgerVersion);
   assert.deepEqual(fixture.prepare('SELECT * FROM agent_workspaces ORDER BY id').all(), existing);
   assert.equal(fixture.prepare('SELECT COUNT(*) AS count FROM assistant_project_folders').get()?.count, 0);
   fixture.close();

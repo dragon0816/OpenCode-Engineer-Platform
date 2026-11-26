@@ -50,14 +50,25 @@ def spreadsheet(source):
     return io.BytesIO(project_stream(source))
 
 
-def pdf_page(source, page):
-    apply_limits()
+def read_pdf(source):
     from pypdf import PdfReader
 
     reader = PdfReader(source, strict=True)
-    if reader.is_encrypted or not 1 <= page <= len(reader.pages):
+    if reader.is_encrypted:
+        raise ValueError("PDF encryption")
+    return reader
+
+
+def pdf_page_text(page):
+    return page.extract_text() or ""
+
+
+def pdf_page(source, page):
+    apply_limits()
+    reader = read_pdf(source)
+    if not 1 <= page <= len(reader.pages):
         raise ValueError("PDF page or encryption")
-    text = (reader.pages[page - 1].extract_text() or "").encode("utf-8")
+    text = pdf_page_text(reader.pages[page - 1]).encode("utf-8")
     if len(text) > 1024 * 1024:
         raise ValueError("PDF page projection limit")
     return io.BytesIO(text), len(reader.pages)

@@ -350,11 +350,12 @@ export class BiAssist {
 
   private apply(settings: PipelineSettings, draft: AssistDraft): PipelineSettings {
     if (draft.stage === 'ingest') {
-      const { authoredSkill: _old, ...before } = settings.ingest;
+      const { authoredSkill: _old, skillInstructions: _manual, ...before } = settings.ingest;
       const authored = draft.skill?.id.startsWith('ai-skill-') ? draft.skill : undefined;
-      const { authoredSkill: previous, ...selection } = draft.settings;
+      const { authoredSkill: previous, skillInstructions: manual, ...selection } = draft.settings;
       const skill = authored ?? previous;
-      return { ...settings, ingest: { ...before, ...selection, skill: selection.skill, ...(skill && { authoredSkill: skill }) } };
+      return { ...settings, ingest: { ...before, ...selection, skill: selection.skill, ...(skill && { authoredSkill: skill }),
+        ...(!authored && manual && { skillInstructions: manual }) } };
     }
     if (draft.stage === 'testing') return { ...settings, testing: draft.settings };
     return { ...settings, dashboard: draft.views, analysisLayout: draft.analyses, analysisDefinitions: draft.definitions };

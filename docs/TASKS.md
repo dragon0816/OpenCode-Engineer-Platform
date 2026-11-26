@@ -70,10 +70,12 @@ Wave B：依擁有者決定（共識文件第 3 節 D1–D5）
 - [x] 轉檔 Markdown 可編輯，保留原始轉檔與版本稽核，支援差異、還原及重新擷取。 [繁中](validation/bi-ux/zh-TW-conversion-markdown.png) · [英文](validation/bi-ux/en-conversion-markdown.png)
 - [x] 候選與審核卡片在右側以 Markdown 編輯及預覽，支援表單模式、逐行驗證、插入引文與捨棄。 [繁中](validation/bi-ux/zh-TW-review-markdown.png) · [英文](validation/bi-ux/en-review-markdown.png)
 - [x] Marketplace 連線只填主機、錯誤保留輸入（1.0.9）。
+- [x] 修正 1.0.9 回報的 Marketplace 登入無回饋問題。帳號密碼和個人 Agent 登入碼均顯示雙語進度、結果與重試資訊，並在合成 HTTPS 市集驗證忙碌、成功及失敗時的欄位保留行為（待整合至 1.0.10）。 [繁中成功](validation/share-sign-in/success-zh-TW.png) · [英文成功](validation/share-sign-in/success-en.png) · [繁中錯誤](validation/share-sign-in/error-zh-TW.png) · [英文錯誤](validation/share-sign-in/error-en.png)
 - [x] MCP 遠端設定：表單／JSON 分頁、匯入常見格式、一般與機密標頭分開、逾時上限 600 秒（1.0.9）。
-- [ ] 未安裝 BI 外掛時 Telegram BI 收件：bot 明確回覆、安裝後可續處理、外掛移除時排程中的資料要提醒、全情境 e2e。
-- [ ] 找出 `test:telegram`「paired channel settings … third bot」偶發 Probe deadline expired 的根本原因（1.0.8 檢查時出現 1 次）。
-- [ ] 右側補充資料區預覽 PDF 與 HTML（HTML 以隔離 iframe；外部網址用閱讀版＋在瀏覽器開啟）。
+- [x] BI 試用回饋：修正 Trend 欄位驗證、保留網頁圖片及圖表上的文字、顯示和編輯領域預設擷取指示、批次處理候選卡片，並在基準測試階段檢視全題組與 Dashboard。分支 `fix/bi-owner-feedback-1126`，主程式及 BI Knowledge 1.6.1。 [決策](DECISIONS.md#2026-11-26-bi-擁有者試用回饋) · [合成資料雙語驗收畫面](validation/bi-owner-feedback)
+- [x] Telegram BI 收件在外掛未安裝或停用時保留原始資料並回覆收件結果。安裝後可在 BI 頁面繼續處理，排程暫停顯示在 Telegram 和「排程與工作」。已加入合成收件、續行與來源歸屬端對端測試。
+- [ ] 持續觀察 `test:telegram`「paired channel settings … third bot」在 1.0.8 發生的 Probe deadline expired。本次改為等待已提交的送達收據，分開合成伺服器的連線，並讓每個探測失敗顯示等待階段、時間與次數。歷史逾時尚未重現。
+- [x] 右側補充資料區預覽 PDF 與 HTML，提供外部網址閱讀版及確認後開啟預設瀏覽器。 [雙語截圖](validation/document-previews)
 
 ### 後續（P2，依序）
 
@@ -519,3 +521,9 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [x] 依已發布卡片識別資料與欄位找回短引文，並保留原文與來源定位驗證。
 - [x] 明定模型回覆的引用數量，格式或引文驗證失敗時重試一次。實際匯出驗收涵蓋英文、繁中、外掛移除及 BI 卡片查詢。 [根因與驗收報告](reviews/FIX_KNOWLEDGE_ASK_REAL_DATA_REPORT.md)
 - [x] 修正即時 Gateway 的工具結構相容性，保留本機交辦參數驗證。實際匯出在外掛移除前後各有 9/10 題附核實引文，助理對話 1/1 通過。
+
+## 助理網路查詢
+
+- [x] 在 Web 與 Telegram 加入公開網頁讀取、Gateway 搜尋、助理開關、機密會話阻擋與查詢紀錄。
+- [x] Gateway 未設定可用搜尋工具時，以獨立 Edge 設定檔提供本機搜尋。使用合成結果頁驗證引文、服務優先順序與機密會話阻擋，並提供雙語設定截圖。 [繁體中文](validation/assistant-web-tools/zh-TW-local-search.png) · [English](validation/assistant-web-tools/en-local-search.png)
+- [ ] 擁有者請 Gateway 管理員在 LiteLLM 設定一個搜尋工具並授權 OEP 的金鑰使用，再從「設定 → 模型 → Gateway」選為優先使用的搜尋工具。
