@@ -13,7 +13,7 @@ import { call } from '../../apps/adapter/src/opencode/client.ts';
 import { startGateway } from '../../apps/adapter/src/opencode/gateway.ts';
 import { knowledgeMcpName, knowledgeToolName } from '../../apps/adapter/src/opencode/knowledge-mcp.ts';
 import { waitForOutcome } from '../../apps/adapter/src/opencode/reconcile.ts';
-import { readFileTool, statusTool, writeFileTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { readFileTool, statusTool, writeFileTool, writeWorkbookTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { createSession, promptID, submitOnce } from '../../apps/adapter/src/opencode/sessions.ts';
 import { turnMarker } from '../../apps/adapter/src/opencode/turn-limits.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
@@ -291,7 +291,7 @@ test('the built-in broker completes a native status call and shares the model se
       if (fileCase) {
         if (result) fileResults.set(fileCase, JSON.stringify(result.content));
         else {
-          const [name, args] = fileCase === 'broker workbook' ? [writeFileTool, { name: 'workbook.json', content: JSON.stringify(d08) }] :
+          const [name, args] = fileCase === 'broker workbook' ? [writeWorkbookTool, { content: JSON.stringify(d08) }] :
             fileCase === 'bad path' ? [writeFileTool, { name: 'C:/synthetic/private.txt', content: 'blocked path' }] :
               fileCase === 'bad fields' ? [writeFileTool, { name: 'notes.txt', content: 'blocked args', note: 'token: sample-hidden-value' }] :
                 fileCase.endsWith('local reference') ? [readFileTool, { reference: referenceID, offset: 5, length: 15 }] :
@@ -373,7 +373,7 @@ test('the built-in broker completes a native status call and shares the model se
     const denied = await web.state(forged);
     assert.ok(!denied.messages?.some(({ tools }) => tools?.some(({ name }) => name === statusTool)));
 
-    const writer = await web.create('workbook');
+    const writer = await web.create('inspector');
     artifactID = randomUUID();
     await web.submit(writer, { id: artifactID, text: 'Synthetic broker workbook', attachments: [], workbook: true });
     const manifest = join(store.get(artifactID).workspace, 'generated', artifactID, 'manifest-workbook.json.json');

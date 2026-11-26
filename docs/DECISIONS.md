@@ -789,6 +789,7 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 - 新會話統一用 `inspector` 內部模板。保留 `workbook` 供舊會話與 Phase 1 驗收使用，Web 執行環境的兩個模板共用指示。每回合沿用工作區、助理歸屬、上游 ID、模板、位置、provider 和 model 的核對。舊 API 的模板參數可被接受，Excel 要求仍須通過助理能力檢查。
 - Web、Telegram 與交辦回合共用 deny-by-default 權限建構器。已授權的模型使用 `oep_workbook_write`，沿用受控暫存、工作簿驗證、收據、SHA-256 與稽核。交辦可匯出已驗證的 XLSX，沿用原有交接分類與雜湊核對。Telegram 通道送出文字回覆。
 - 1.0.11 的 Web schema 23 先套用 `024_external_helper_limits.sql`，再套用 `025_workbook_capability.sql`。Excel 遷移依 Web 與 Telegram 歷史的 `workbook` 會話歸屬保留授權，包含已隱藏的會話。既有資料列及上游會話識別碼原樣保留，升級對帳會逐筆核對新增授權。重啟後保留使用者明確撤銷的設定。回退至 1.0.11 時還原升級前的資料快照。
+- The native isolation fixture still asked `oep_file_write` to create the reserved `workbook.json` input. The broker rejected the generic write, leaving no manifest for workbook verification. The fixture now starts a standard `inspector` session and calls `oep_workbook_write` using the main assistant's default grant. It still checks the extended-length manifest path, the downloaded workbook bytes, and the independent XLSX oracle.
 
 ## 2026-11-27 Telegram BI owner-selected article intake
 
