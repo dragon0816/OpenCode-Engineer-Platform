@@ -14,6 +14,16 @@ export function sharePlatformManagement(root: string, store: WebStore, knowledge
   const catalog = new ShareCatalog(connection);
   const installations = new ShareInstallations(store, catalog, knowledge && new ShareKnowledge(knowledge, store));
   const publishing = new SharePublishing(connection, store.capabilityLibrary(), knowledge, portable);
+  const enrollAndRefresh = async () => {
+    const state = await connection.enroll();
+    if (state.enrollmentError) return state;
+    try {
+      await catalog.refresh();
+      return { ...connection.status(), catalog: installations.view(true) };
+    } catch (error) {
+      return { ...connection.status(), catalogError: error instanceof HttpError ? error.detail.code : 'share-storage' };
+    }
+  };
   return async (action: string, method: string, body: () => Promise<Record<string, unknown>>) => {
     if (method === 'GET' && action === '') return connection.status();
     if (method === 'GET' && action === '/catalog') return installations.view();
@@ -25,9 +35,9 @@ export function sharePlatformManagement(root: string, store: WebStore, knowledge
         case '/configure': return connection.configure(input);
         case '/check': return Object.keys(input).length ? connection.checkSetup(input) : connection.check();
         case '/trust-setup': return connection.trustSetup(input);
-        case '/sign-in': return connection.signIn(input);
+        case '/sign-in': return connection.signIn(input).then(enrollAndRefresh);
         case '/sign-out': return connection.signOut();
-        case '/enroll': return connection.enroll(input.confirmed);
+        case '/retry-enrollment': return enrollAndRefresh();
         case '/catalog': return catalog.refresh().then(() => installations.view(true));
         case '/detail': return catalog.detail(input.asset);
         case '/install': return installations.install(input.asset, input.sha256, input.confirmed, input.allowModel);

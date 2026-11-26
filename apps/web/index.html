@@ -931,6 +931,7 @@
         <section id="capability-mcp-panel" role="tabpanel" aria-labelledby="capability-mcp" hidden></section>
         <section id="capability-share-panel" role="tabpanel" aria-labelledby="capability-share" hidden>
           <p id="share-feedback" role="status"></p>
+          <p id="share-connection-summary" class="share-muted" role="status"></p>
           <div class="share-layout">
             <div id="share-navigation" class="workspace-tabs" role="tablist" aria-orientation="vertical" data-i18n-aria-label="share.title">
               <button id="share-open-connection" type="button" role="tab" aria-controls="share-connection-pane" aria-selected="true" data-i18n="share.connection"></button>
@@ -966,6 +967,7 @@
               <form id="share-password" class="share-form" autocomplete="off" hidden>
                 <label><span data-i18n="share.account"></span> <input name="account" maxlength="256" required></label>
                 <label><span data-i18n="share.password"></span> <input name="password" type="password" autocomplete="off" maxlength="4096" required></label>
+                <p class="share-link-notice" data-i18n="share.link-notice"></p>
                 <div class="capability-toolbar">
                   <button type="submit" data-i18n="share.sign-in" aria-describedby="share-password-status"></button>
                   <p id="share-password-status" class="share-sign-in-status" role="status"></p>
@@ -975,6 +977,7 @@
                 <summary data-i18n="share.code-option"></summary>
                 <form id="share-code" class="share-form" autocomplete="off">
                   <label><span data-i18n="share.code"></span> <input name="code" type="password" autocomplete="off" maxlength="385" required></label>
+                  <p class="share-link-notice" data-i18n="share.link-notice"></p>
                   <div class="capability-toolbar">
                     <button type="submit" data-i18n="share.sign-in" aria-describedby="share-code-status"></button>
                     <p id="share-code-status" class="share-sign-in-status" role="status"></p>
@@ -984,7 +987,10 @@
               <div class="capability-toolbar">
                 <p id="share-signed-in" class="share-sign-in-status" role="status" data-ui-content></p>
                 <button id="share-sign-out" type="button" data-i18n="share.sign-out" hidden></button>
-                <button id="share-enroll" type="button" data-i18n="share.enroll" hidden></button>
+              </div>
+              <div id="share-enrollment" class="capability-toolbar" hidden>
+                <p id="share-enrollment-status" role="status"></p>
+                <button id="share-enrollment-retry" type="button" data-i18n="share.retry"></button>
               </div>
               </div>
               <div id="share-catalog-pane" role="tabpanel" aria-labelledby="share-open-catalog" tabindex="0" hidden>
@@ -994,9 +1000,10 @@
                   <label><span data-i18n="share.kind"></span>
                     <select id="share-kind">
                       <option value="" data-i18n="share.all-types"></option>
-                      <option value="skill" data-i18n="capabilities.skills"></option>
-                      <option value="workflow" data-i18n="capabilities.workflows"></option>
+                      <option value="skill" data-i18n="share.kind.skill"></option>
+                      <option value="workflow" data-i18n="share.kind.workflow"></option>
                       <option value="knowledge" data-i18n="ui.knowledge-base"></option>
+                      <option value="agent" data-i18n="share.kind.agent"></option>
                       <option value="mcp" disabled>MCP</option>
                       <option value="plugin" disabled data-i18n="capabilities.plugins"></option>
                     </select>
@@ -1005,16 +1012,19 @@
                   <label><span data-i18n="share.state"></span>
                     <select id="share-filter-state">
                       <option value="" data-i18n="share.all-states"></option>
+                      <option value="available" data-i18n="share.not-installed"></option>
                       <option value="installed" data-i18n="share.installed"></option>
                       <option value="updates" data-i18n="share.updates"></option>
+                      <option value="incompatible" data-i18n="share.incompatible"></option>
                       <option value="selected" data-i18n="share.selected"></option>
                     </select>
                   </label>
                   <button id="share-refresh-catalog" type="button" data-i18n="share.refresh"></button>
                 </div>
-                <ul class="share-availability"><li data-i18n="share.plugin-unavailable"></li><li data-i18n="share.mcp-unavailable"></li></ul>
+                <p class="share-muted share-availability" data-i18n="share.marketplace-availability"></p>
                 <p id="share-catalog-status" role="status"></p>
-                <ul id="share-catalog-items" class="feature-list"></ul>
+                <p id="share-catalog-empty" class="share-muted" role="status"></p>
+                <ul id="share-catalog-items" class="share-catalog-grid"></ul>
               </div>
               <div id="share-publish-pane" role="tabpanel" aria-labelledby="share-open-publish" tabindex="0" hidden>
                 <h2 data-i18n="share.submissions"></h2>
@@ -1051,22 +1061,18 @@
                 </form>
               </div>
             </div>
-            <aside id="share-detail" class="share-detail" aria-labelledby="share-certificate-heading" hidden>
+            <dialog id="share-detail" class="settings-dialog share-detail" aria-labelledby="share-certificate-heading" aria-describedby="share-certificate-advice">
               <h2 id="share-certificate-heading" data-i18n="share.certificate"></h2>
               <dl id="share-certificate-info"></dl>
-              <p data-i18n="share.fingerprint-instructions"></p>
+              <p id="share-certificate-advice" data-i18n="share.fingerprint-instructions"></p>
               <form id="share-trust" class="share-form" autocomplete="off">
-                <label><span data-i18n="share.fingerprint"></span> <input name="fingerprint" maxlength="95" spellcheck="false" aria-describedby="share-trust-error" required></label>
                 <p id="share-trust-error" class="share-error" role="alert" hidden></p>
-                <div class="capability-toolbar"><button id="share-trust-submit" type="submit" data-i18n="share.trust"></button></div>
+                <div class="capability-toolbar">
+                  <button id="share-trust-cancel" type="button" data-i18n="ui.cancel" autofocus></button>
+                  <button id="share-trust-submit" type="submit" data-i18n="share.trust"></button>
+                </div>
               </form>
-            </aside>
-            <aside id="share-asset-detail" class="share-detail" aria-labelledby="share-asset-title" hidden>
-              <h2 id="share-asset-title" tabindex="-1"></h2>
-              <p id="share-asset-description"></p>
-              <dl id="share-asset-info"></dl>
-              <div id="share-asset-actions" class="capability-toolbar"></div>
-            </aside>
+            </dialog>
             <aside id="share-publish-detail" class="share-detail" aria-labelledby="share-publish-preview-heading" hidden>
               <h2 id="share-publish-preview-heading" tabindex="-1" data-i18n="share.preview-submission"></h2>
               <dl id="share-publish-info"></dl>

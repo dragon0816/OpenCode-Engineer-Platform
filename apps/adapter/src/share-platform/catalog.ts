@@ -7,6 +7,7 @@ import { invalidReply, portalRoutes } from './transport.ts';
 export type Identity = { namespace: string; name: string; version: string };
 export type CatalogItem = {
   asset: Identity; kind: string; description: string; publisher: string; categories: string[];
+  displayName?: string; changelog?: string;
   visibility: string; permissions: string[]; dependencies: Identity[]; risk?: string;
   sha256: string; artifact: string; selected: boolean;
 };
@@ -30,6 +31,9 @@ export function text(value: unknown, max: number) {
   if (typeof value !== 'string' || value.length > max || !value.trim()) throw invalidReply();
   return value;
 }
+
+const optionalText = (value: unknown, max: number) =>
+  typeof value === 'string' && value.length <= max ? value.trim() || undefined : undefined;
 
 export function version(value: unknown) {
   const raw = text(value, 128);
@@ -80,6 +84,8 @@ export function readPackage(value: unknown, selected: boolean): CatalogItem {
       !match(pkg.sha256, /^[a-f0-9]{64}$/)) throw invalidReply();
   return {
     asset: identity(metadata.identity), kind: String(item.kind), description: item.description == null ? '' : text(item.description, 8192),
+    displayName: optionalText(item.display_name ?? metadata.display_name, 256),
+    changelog: optionalText(item.changelog ?? metadata.changelog, 8192),
     publisher: publisher(metadata.owner), categories: labels(metadata.categories, slug), visibility: visibility(metadata.visibility),
     permissions: labels(technical.required_permissions, symbol), dependencies: array(metadata.dependencies ?? [], 128).map(identity),
     risk: technical.risk === undefined ? undefined : enumText(technical.risk, ['low', 'medium', 'high', 'critical']),
@@ -169,7 +175,9 @@ export class ShareCatalog {
     const found = readPackage(response.package, item.selected);
     if (assetKey(found.asset) !== assetKey(item.asset) || found.kind !== item.kind || found.sha256 !== item.sha256 ||
         found.artifact !== item.artifact || response.artifact_sha256 != null && response.artifact_sha256 !== item.sha256) throw invalidReply();
-    return { ...publicItem(found), publisher: publisher(response.owner), visibility: visibility(response.visibility),
+    return { ...publicItem(found), displayName: found.displayName ?? item.displayName,
+      changelog: optionalText(response.changelog, 8192) ?? found.changelog ?? item.changelog,
+      publisher: publisher(response.owner), visibility: visibility(response.visibility),
       versions: array(response.versions ?? [], 5000).map(version).sort(rcompare),
       deprecated: response.deprecation != null,
       size: typeof response.artifact_size === 'number' && Number.isSafeInteger(response.artifact_size) && response.artifact_size >= 0
