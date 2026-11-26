@@ -1142,7 +1142,10 @@ try {
           await click('#save-assistant');
           await page.ready(`document.querySelector('#settings-status').textContent === '已儲存' &&
             document.querySelector('${workbookToggle}').checked === ${enabled}`);
-          const settings = await page.evaluate<{ agent: { workbookWrite: boolean } }>("fetch('/api/agents/main').then(response => response.json())");
+          const settings = await page.evaluate<{ agent: { workbookWrite: boolean } }>(`(async () => {
+            const { csrf } = await fetch('/api/bootstrap').then(response => response.json());
+            return fetch('/api/agents/main', { headers: { 'X-OEP-CSRF': csrf } }).then(response => response.json());
+          })()`);
           assert.equal(settings.agent.workbookWrite, enabled);
         }
         await page.evaluate("document.querySelector('#open-settings').click()");
