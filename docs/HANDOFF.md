@@ -211,3 +211,18 @@
   - OEP is **1.0.10** and has been restarted.
   - `BI-Knowledge.oepplugin` 1.6.1 has been copied to the Desktop. The owner installs it via 能力 → Plugin.
 - Next: core plan Wave A (C1–C8), per `docs/reviews/CORE_PLAN_CONSENSUS.md` and `docs/TASKS.md`.
+
+## 2026-11-26：1.0.11
+
+- Contents (owner feedback on the knowledge-base builder; see DECISIONS 2026-11-26 entries):
+  - HTML conversion keeps images, converts tables to Markdown, and recovers chart data (static SVG / explicit Canvas data; raster charts only via authorized Gateway OCR). BI Knowledge plugin 1.6.2.
+  - Root cause of mass `invalid-quote`: the model wrapped quotes in 「」. Extraction strips a model-added pair only when the interior verifies in the cited segment.
+  - Step 2 candidate cards: selection styling, card tabs with edit/preview, evidence links open source-passage tabs, apply-all, discard with reason, restore (single/bulk), discarded group.
+  - Step 3: question list in testing settings, per-question AI answer / harness status, owner ratings (good/fair/poor), score history in Dashboard (`benchmark_reviews` table in the BI document DB; web schema stays 23).
+  - Right panel: toggle between original HTML (sandboxed srcdoc, no scripts/remote loads) and converted text, with the quote highlighted.
+  - Fixed: testing settings opened from two entry points emptied each other. The owner's "page disappeared" report was not reproduced.
+  - Integration fixes by the tech lead: `html_media.py` added to the SOP converter file list (workflow SOP import was broken); bi-ocr assertions moved to the new UI locations.
+- Verification: 25 core gates (23-gate list + test:e2e:windows, browser and bi-plugin twice) and 7 guard gates passed on integ `466d957`; merged to main `bddb0d0`.
+- New worktrees need `.phase0/assets` and `.phase0/source` copied from the main checkout before e2e gates.
+- In progress (next version): external helpers relaxation (owner option A, 2026-11-26): allow subagents/shell/higher limits, keep staged copy, verification, kill-on-cancel, confidential and no-MCP/web rules.
+- Next after that: core plan Wave A (C1–C8).
