@@ -1,5 +1,5 @@
 import type { ServerResponse } from 'node:http';
-import { webReadIssue, type webReader } from '../opencode/web-read.ts';
+import { WebReadError, webReadIssue, type webReader } from '../opencode/web-read.ts';
 
 export function browserURL(value: unknown) {
   if (typeof value !== 'string' || value.length > 2048) return;
@@ -15,6 +15,8 @@ export async function readExternalPreview(url: string, signal: AbortSignal, read
     return { source, title, markdown: text };
   } catch (error) {
     signal.throwIfAborted();
+    // In the owner panel this error means the input or redirect is not a supported web URL.
+    if (error instanceof WebReadError && error.message === 'web-read-public-url-required') return { issue: 'unsupported' };
     return { issue: webReadIssue(error) };
   }
 }

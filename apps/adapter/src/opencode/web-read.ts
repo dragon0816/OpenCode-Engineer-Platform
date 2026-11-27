@@ -89,7 +89,7 @@ export type WebReadIssue = 'blocked' | 'timeout' | 'empty' | 'unsupported' | 'un
 const issues: Record<string, WebReadIssue> = {
   'web-read-timeout': 'timeout', 'web-read-empty': 'empty', 'web-read-unavailable': 'blocked',
   'web-read-public-url-required': 'blocked', 'web-read-redirect-limit': 'blocked', 'web-read-content-type': 'unsupported',
-  'web-read-size-limit': 'unsupported', 'web-read-encoding': 'unsupported', 'web-read-http-url-required': 'unsupported',
+  'web-read-size-limit': 'unsupported', 'web-read-encoding': 'unsupported',
   'web-read-handoff': 'handoff', 'web-read-handoff-pending': 'handoff',
 };
 export function webReadIssue(error: unknown): WebReadIssue {
@@ -254,7 +254,7 @@ export function webReader(lookup = resolvePublic as Lookup, request = requestPin
 
     async function readStatic(): Promise<{ result: WebPage; renderable: boolean }> {
       for (let hop = 0; hop <= maxRedirects; hop++) {
-        if (!target) throw new WebReadError(owner ? 'web-read-http-url-required' : 'web-read-public-url-required');
+        if (!target) throw new WebReadError('web-read-public-url-required');
         authorize();
         const host = target.hostname.replace(/^\[|\]$/g, '');
         const addresses = isIP(host) ? [host] : await (owner ? ownerLookup : lookup)(host, signal);
