@@ -1740,7 +1740,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
             } else assert.equal(review.vault, documents!);
             const finalDomain = locale === 'zh-TW' ? 'lab' : 'wireless';
             await finish(browser, api, locale, review, finalDomain, () => capture(locale, 5));
-            await browser.ready('document.querySelector("#bi-builder-export-knowledge")?.checkVisibility()');
+            await browser.ready('document.querySelector("#bi-builder-export-knowledge:enabled")?.checkVisibility()');
             await click(browser, '#bi-builder-export-knowledge');
             await browser.ready('document.querySelector("#knowledge-export-download")?.checkVisibility()');
             assert.equal(await browser.evaluate('document.querySelector("#knowledge-export-download").textContent'),

@@ -24,6 +24,8 @@ export async function verifyGatewayModelsInBrowser(root: string, capture: boolea
   let ids = [a, b, c];
   let failDiscovery = false;
   let discoveries = 0;
+  let versionedModelInfo = true;
+  let modelInfoFallbacks = 0;
   const pinged: string[] = [];
   const routed = new Map<string, string>();
   const busyTurn = 'Synthetic restart busy turn';
@@ -41,7 +43,9 @@ export async function verifyGatewayModelsInBrowser(root: string, capture: boolea
       else send(response, 200, { object: 'list', data: ids.map((id) => ({ object: 'model', id })) });
       return;
     }
-    if (request.method === 'GET' && request.url === '/v1/model/info') {
+    if (request.method === 'GET' && (request.url === '/v1/model/info' || request.url === '/model/info')) {
+      if (request.url === '/v1/model/info' && !versionedModelInfo) return send(response, 404);
+      if (request.url === '/model/info') modelInfoFallbacks++;
       send(response, 200, { data: [
         { model_name: a, litellm_params: { model: 'hosted_vllm/' + mappedModel, api_base: apiBase, api_key: upstreamKey } },
         { model_name: b, litellm_params: { model: 'openai/' + b, api_base: apiBase, api_key: upstreamKey } },
@@ -228,9 +232,13 @@ export async function verifyGatewayModelsInBrowser(root: string, capture: boolea
     await ready("document.querySelector('#session-model-status').textContent === '模型已切換'");
     await settings();
     ids = [a, b, c, d];
+    const previousFallbacks = modelInfoFallbacks;
+    versionedModelInfo = false;
     await click('#refresh-models');
     await status('已重新整理模型清單');
+    versionedModelInfo = true;
     assert.equal(discoveries, 2);
+    assert.equal(modelInfoFallbacks, previousFallbacks + 1);
     failDiscovery = true;
     await click('#refresh-models');
     await status('已保留目前的清單');
