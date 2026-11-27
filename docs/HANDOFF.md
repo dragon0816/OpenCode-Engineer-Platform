@@ -260,3 +260,28 @@
 - Package `dist/OEP-1.0.13-windows-x64-bundled.zip` (SHA-256 76bd18f8…). Dry-run on a copy of real data: web 25→26, 7 DBs, 0 errors, no row-count changes.
 - Upgraded 2026-11-27 (owner approved): `UPGRADE OK` (journal state committed, 1.0.12 → 1.0.13), bundled flavor, 0 `.pyc`, web DB at user_version 26 with `assistant_project_handovers`, server ready, Gateway health check ran. BI plugin 1.6.3 copied to the Desktop (unchanged, no reinstall).
 - Next: plugin event mailbox (Codex, on top of t3/plugin-intake-rules), then integrate 1.0.14.
+
+## 2026-11-27: 1.0.13 search hotfix + parallel 1.0.14 tracks
+
+- Search hotfix:
+  - Worktree `t3-21672c70-4910283683975b54`.
+  - Commits 1781638 (Codex: prime the Bing session) and 0e52318 / bd… (lead: drop the `Headless` user-agent token, explicit User-Agent on intercepted requests, Accept-Language from the OS locale).
+  - Live check against real Bing: 4/4 zh-TW weather queries return CWA and AccuWeather. Before the fix, results were junk.
+  - Gates: lint, typecheck, test, web-tools and scan pass. Browser is being rerun alone; the previous failure happened while two gate runs overlapped.
+  - Next: merge to main, build 1.0.13.1 bundled, dry-run, get owner approval, upgrade, then verify in the installed GUI (memory: verify-in-installed-gui).
+- 1.0.14 runs as five parallel tracks, at the owner's request (Codex 3, Claude 2, to share token cost). Each child works in its own worktree and runs only lint, typecheck, test, scan and its targeted e2e. The lead integrates and runs the heavy gates serially.
+
+| Track | Agent | Web migration |
+| --- | --- | --- |
+| 1. Plugin event mailbox; also merges t3/plugin-intake-rules (intake migration becomes 029) and t3/plugin-developer-skill | Codex | 030 |
+| 2. Marketplace plugin + MCP publish/install, client side and contract doc | Claude | 034 |
+| 3. Git KB publishing, LAN pilot | Claude | 033 |
+| 4. KB builder cleanup + KB introduction page; BI plugin 1.6.5 | Codex | 031 |
+| 5. General scheduled tasks | Codex | 032 |
+
+- Known overlaps to resolve at integration:
+  - Mailbox `dispatchAgentTask` → scheduler `runAgentTask`.
+  - Tracks 3 and 4 both edit the published-KB page.
+  - Tracks 1 and 2 both touch plugin consent.
+  - Marketplace server changes need the AEP repo, which is not on this machine.
+- RAG knowledge-base type (Gateway embeddings) is planned for 1.0.15.
