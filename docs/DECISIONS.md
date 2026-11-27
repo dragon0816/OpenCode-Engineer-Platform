@@ -1031,3 +1031,14 @@ A primed session alone did not fix Chinese queries: Bing also degrades results f
     - The owner enters a SearXNG base URL; OEP uses its JSON API.
     - When no SearXNG source is configured, the Skill falls back to OEP's existing search (Gateway search, otherwise Bing through Edge).
 - The default Skill list grows beyond 20 instead of dropping another Skill.
+
+## 2026-11-27 web-test default Skill and SearXNG without Docker (owner input)
+
+- `web-test` also becomes a default Skill. Workflow authoring needs it, for example to verify browser steps such as the Sales OI C4C read.
+  - It is backed by OEP's dedicated Edge: open a page, act, assert visible text or elements, and capture a screenshot as evidence.
+- SearXNG must work for the whole company, and most company PCs cannot install Docker. Plan:
+  - Preferred: one shared SearXNG server on the company network, run by IT or the Gateway admin. Every OEP points at its URL, and nothing is installed on individual PCs.
+  - Fallback, pending a spike: OEP runs SearXNG itself as a local background process using its bundled Python, with no Docker.
+    - SearXNG is AGPL-3.0. Running it unmodified as a separate process is acceptable. Ship its license and source reference, and confirm with the owner before bundling.
+    - Windows is not an officially supported SearXNG platform, so the spike must prove that it starts and searches reliably on Windows.
+  - Until either option exists, `searxng-search` uses OEP's existing search.
