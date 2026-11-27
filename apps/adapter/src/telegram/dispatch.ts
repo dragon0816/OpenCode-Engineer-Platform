@@ -55,7 +55,7 @@ export function dispatchTelegram(dispatcher: Dispatcher, inbox: TelegramInbox, c
       const live = connection(item);
       if (!saved || !live) return { state: 'failed', reason: 'channel-unavailable' };
       if (!messageTrigger(item.agentId)) {
-        finish(item, locale(item.agentId) === 'en' ? 'This assistant has paused incoming messages.' : '這位助理已暫停接收訊息。', true);
+        finish(item, locale(item.agentId) === 'en' ? 'This assistant has paused incoming messages.' : '這個智能體已暫停接收訊息。', true);
         return { state: 'failed', reason: 'channel-unavailable' };
       }
       const budget = AbortSignal.timeout(Math.max(0, item.expiresAt! - Date.now()));

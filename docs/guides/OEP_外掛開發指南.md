@@ -1,6 +1,6 @@
 # OEP 外掛開發指南
 
-如果目標是教助理一套固定的工作方法，可以製作 Skill，直接到「能力 → Skill」安裝。如果需要新增頁面、按鈕，或在 Windows 隔離環境執行 Python 工作，可以從這份外掛範本開始。
+如果目標是教智能體一套固定的工作方法，可以製作 Skill，直接到「能力 → Skill」安裝。如果需要新增頁面、按鈕，或在 Windows 隔離環境執行 Python 工作，可以從這份外掛範本開始。
 
 ## 先讓 AI 開發工具讀規則
 
@@ -8,7 +8,7 @@
 
 > 請先讀 `skills/oep-plugin-developer/SKILL.md`。從 `templates/oep-plugin-hello` 做一個雙語 OEP 1.0.14 外掛，讓我用按鈕執行一項工作，並在完成後收到信箱通知。請用合成資料測試，列出申請的權限、宣告的事件和測試結果。
 
-也可以請 OEP 助理幫忙規劃。下載 [外掛開發 Skill ZIP](../../dist/skills/oep-plugin-developer.zip)，在「能力 → Skill → 從 ZIP 安裝 Skill」選檔，再為要使用的助理啟用。從程式碼重建 ZIP 時，在專案目錄執行 `npm ci` 及 `npm run skill:pack:plugin-developer`。
+也可以請 OEP 智能體幫忙規劃。下載 [外掛開發 Skill ZIP](../../dist/skills/oep-plugin-developer.zip)，在「能力 → Skill → 從 ZIP 安裝 Skill」選檔，再為要使用的智能體啟用。從程式碼重建 ZIP 時，在專案目錄執行 `npm ci` 及 `npm run skill:pack:plugin-developer`。
 
 ## 做出第一個外掛
 
@@ -42,13 +42,13 @@
 }
 ```
 
-Python 工作程序用 `oep_plugin.post_event("example.hello.greeting", {"message": "Hello"})` 送出事件。資料必須是 8 KiB 以內的 JSON 物件，請避免傳送機密。外掛不能藉由事件資料指定處理人或附帶指令。若要由助理處理，設定 `kind` 為 `assistant` 並填寫 `assistantId`。若要使用已啟用的 Skill 或已核准的工作流程，選用 `skill` 或 `workflow` 並填寫對應的識別碼。填上 `important` 可以保留待確認的工作與故障通知。
+Python 工作程序用 `oep_plugin.post_event("example.hello.greeting", {"message": "Hello"})` 送出事件。資料必須是 8 KiB 以內的 JSON 物件，請避免傳送機密。外掛不能藉由事件資料指定處理人或附帶指令。若要由智能體處理，設定 `kind` 為 `assistant` 並填寫 `assistantId`。若要使用已啟用的 Skill 或已核准的工作流程，選用 `skill` 或 `workflow` 並填寫對應的識別碼。填上 `important` 可以保留待確認的工作與故障通知。
 
 每個外掛預設保留 20 則事件、每分鐘可收 10 則、每天可派 20 件工作。擁有者可在「事件信箱 → 信箱設定」調整。一般事件超過容量時會略過最舊的事件。重要事件會保留到擁有者處理或忽略。請用合成資料同時驗證已宣告及未宣告的事件。 [完整事件契約](../../skills/oep-plugin-developer/references/events.md)
 
 ## 宣告收件規則
 
-OEP 1.0.14 起，外掛可以在 `manifest.json` 宣告收件規則。以下範例把 Telegram 私人 bot 或外掛頁收到的 HTTPS 網址交給同套件的 `example.intake.summary-worker`。把下列欄位併入現有的 `oep.plugin/v1` 清單，並在 `components.pythonWorkers` 和 `permissions.workers` 宣告該 worker，在 `components.pages` 宣告外掛頁。助理識別碼使用工作台實際綁定的值。
+OEP 1.0.14 起，外掛可以在 `manifest.json` 宣告收件規則。以下範例把 Telegram 私人 bot 或外掛頁收到的 HTTPS 網址交給同套件的 `example.intake.summary-worker`。把下列欄位併入現有的 `oep.plugin/v1` 清單，並在 `components.pythonWorkers` 和 `permissions.workers` 宣告該 worker，在 `components.pages` 宣告外掛頁。智能體識別碼使用工作台實際綁定的值。
 
 ```json
 {
@@ -83,7 +83,7 @@ OEP 1.0.14 起，外掛可以在 `manifest.json` 宣告收件規則。以下範�
 ```
 
 - 檔案入口用 `"match": { "kinds": ["file"], "extensions": [".csv"], "mimeTypes": ["text/csv"], "maxBytes": 1048576 }`。若來源可能沒有 MIME，且工作能處理該情況，可省略 `mimeTypes`。副檔名和 MIME 是分類線索，worker 仍須驗證內容。
-- Telegram 可加 `"account": "telegram-…"` 限定 bot 帳號。主助理交辦用 `{"type":"delegation","assistant":"agent-example"}`，並加 `delegation` 來源權限。現有 `schedule` 生產者是 BI 收件排程，由宿主轉送已收件的資料。
+- Telegram 可加 `"account": "telegram-…"` 限定 bot 帳號。主智能體交辦用 `{"type":"delegation","assistant":"agent-example"}`，並加 `delegation` 來源權限。現有 `schedule` 生產者是 BI 收件排程，由宿主轉送已收件的資料。
 - 系統優先採用最高優先層。同層只有一條 `"default": true` 時採用該條，否則請擁有者選擇。缺少必要設定時，擁有者從外掛頁補齊並續行。停用外掛期間保留匹配的收件，啟用後重新核對規則與來源。
 
 ### 收件工作程序

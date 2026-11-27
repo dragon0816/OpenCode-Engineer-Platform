@@ -3422,7 +3422,7 @@ test('authors BI Skill, benchmark and Dashboard proposals with review, revisions
       await browser.evaluate(`document.documentElement.dataset.theme = '${zh ? 'light' : 'dark'}'`);
       await openEditorAssistant();
       assert.deepEqual(await providerOptions(), ['gateway']);
-      assert.equal(await nodeText(browser, `${activePreview} ${skillAssist} h4`), zh ? 'Skill AI 助理' : 'Skill assistant');
+      assert.equal(await nodeText(browser, `${activePreview} ${skillAssist} h4`), zh ? 'Skill AI 智能體' : 'Skill assistant');
       const original = await pluginCall('bi.questions', scope);
       const localDraft = '## Unsaved aerospace rules\n\nKeep existing citations.';
       const editor = skillControl('skill');

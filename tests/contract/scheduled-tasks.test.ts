@@ -114,7 +114,7 @@ test('runAgentTask accepts a verified plugin origin and executes the scoped inst
     assert.deepEqual(result, { sessionId: session.id, state: 'succeeded' });
     assert.equal(attached && started, true);
     await assert.rejects(runner.runAgentTask({ ...request, capabilities: { ...request.capabilities, knowledge: ['ungranted'] } }),
-      { detail: { code: 'scheduled-task-access-changed', text: '助理、能力或工作流程已無法使用。請檢查這個排程的設定。' } });
+      { detail: { code: 'scheduled-task-access-changed', text: '智能體、能力或工作流程已無法使用。請檢查這個排程的設定。' } });
   } finally { store.close(); rmSync(dir, { recursive: true }); }
 });
 

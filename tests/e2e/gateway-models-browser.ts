@@ -180,7 +180,7 @@ export async function verifyGatewayModelsInBrowser(root: string, capture: boolea
     assert.deepEqual(await visibleChoices(), [a]);
     assert.equal(await evaluate("document.querySelector('#model-count').textContent"), '顯示 1 個模型，共 3 個');
     await selectLocale(browser, 'en');
-    assert.equal(await evaluate("document.querySelector('#settings-model-title').textContent"), 'LLM / Agent Providers');
+    assert.equal(await evaluate("document.querySelector('#settings-model-title').textContent"), 'LLM Provider');
     assert.equal(await evaluate("document.querySelector('#model-count').textContent"), 'Showing 1 of 3 models');
     await click('#disable-models');
     assert.deepEqual(await ordered(), []);

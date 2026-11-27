@@ -87,8 +87,8 @@ export function assertLanguage(text: string, locale: Locale, scope: string) {
   const capability = /(?:#capability-(?:skills|workflows)|#share-kind)$/.test(scope) ? mcp.replace(/\b(?:Skill|Workflow)\b/g, '') : mcp;
   // These provider section names use the owner's requested spelling.
   const provider = / h2#settings-model-title$| p#model-minimum$| h4#model-gateway-title$| h3#provider-gateway-title$/.test(scope)
-    ? capability.replace(/\b(?:Gateway|LLM\/Agent Provider)\b/g, '') :
-    /^(?:LLM\/Agent Provider|Providers|公司 Gateway(?: 為必要連線)?)$/.test(capability.trim()) ? '' : capability;
+    ? capability.replace(/\bGateway\b/g, '') :
+    /^(?:Providers|公司 Gateway(?: 為必要連線)?)$/.test(capability.trim()) ? '' : capability;
   const model =
     / p#gateway-search-status$/.test(scope) ? provider.replace(/\b(?:Gateway|LiteLLM|search tool)\b/g, '') :
     /#settings-model\s+(?:p#browser-search-(?:status|privacy)|select#browser-search-engine|option)$/.test(scope) ?

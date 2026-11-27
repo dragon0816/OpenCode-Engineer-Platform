@@ -119,7 +119,7 @@ export async function verifyCapabilityWorkbench(page: Awaited<ReturnType<typeof 
   await page.ready("document.querySelector('#skills-list').textContent.includes('hermes-test-driven-development')");
   await inLocales(page, async locale => {
     assert.equal(await page.evaluate("document.querySelector('#skill-assistant').selectedOptions[0].textContent"),
-      locale === 'en' ? 'Main assistant' : '主助理');
+      locale === 'en' ? 'Main assistant' : '主智能體');
   });
   await mapping.check('capabilities-skills', '#capability-skill-panel', { selectors: ['#skill-add summary', '#install-skill', '#pick-skill-folder', '#skill-assistant',
     '#skill-search', '#skills-list input:checked'] });

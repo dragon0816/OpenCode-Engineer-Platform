@@ -890,9 +890,9 @@ export class ChatService {
         : input.workbook ? `Create the requested Excel file using ${writeWorkbookTool}. Then reply with a brief summary.` :
         delegation ? `Use ${writeFileTool} for UTF-8 files intended for the delegation result. Up to four tool-created files will be exported. Reply with a brief summary.` : '';
       const assistant = [
-        scope.name && `助理名稱：${scope.name}`,
+        scope.name && `智能體名稱：${scope.name}`,
         scope.introduction && `自我介紹：${scope.introduction}`,
-        scope.instructions && `本回合助理指示：\n${scope.instructions}`,
+        scope.instructions && `本回合智能體指示：\n${scope.instructions}`,
         scope.origin === 'channel' && channelText(scope.replyLocale).replyInstruction,
       ].filter(Boolean).join('\n');
       const reply = this.store.reply(run.id);

@@ -296,7 +296,7 @@ test('approved event workflows use granted parameters as data and reject dynamic
   ledger.enable('main', dynamic, true);
   assert.equal(await dispatch(task, signal, () => true), undefined);
   await assert.rejects(dispatch({ ...task, workflow: dynamic.id }, signal, () => true),
-    { status: 404, detail: { code: 'workflow-unavailable', text: '此工作流程、執行紀錄或助理無法使用。' } });
+    { status: 404, detail: { code: 'workflow-unavailable', text: '此工作流程、執行紀錄或智能體無法使用。' } });
   assert.deepEqual(calls, [{
     definition: fixed.id, step: { capability: targets.model, inputs: { prompt: { source: 'fixed', value: fixedPrompt }, input: bindData } },
     mode: 'run', input: { message }, assistant: 'main', event: true, origin: 'chat',
