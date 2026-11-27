@@ -12,14 +12,17 @@ import { compatibleWith, verifyPackage } from '../../apps/adapter/src/plugins/pa
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
 test('兩次建置的 ZIP 完全相同，且清單涵蓋每個發行檔案', () => {
-  const bundled = process.env.OEP_TEST_BUNDLED === '1';
+  // The desktop flavor carries the bundled runtimes except Node.js, plus Electron as OEP.exe.
+  const desktop = process.env.OEP_TEST_DESKTOP === '1';
+  const bundled = desktop || process.env.OEP_TEST_BUNDLED === '1';
+  const variant = desktop ? 'desktop' : bundled ? 'bundled' : '';
   const releaseVersion = process.env.OEP_TEST_RELEASE_VERSION ?? '0.0.0';
   const scratch = mkdtempSync(join(tmpdir(), 'oep-determinism-'));
-  const filename = 'OEP-' + releaseVersion + '-windows-x64' + (bundled ? '-bundled' : '') + '.zip';
+  const filename = 'OEP-' + releaseVersion + '-windows-x64' + (variant ? '-' + variant : '') + '.zip';
   try {
     const archives = ['first', 'second'].map((folder) => {
       const output = join(scratch, folder);
-      execFileSync(process.execPath, ['scripts/release/build-release.mjs', releaseVersion, output, ...(bundled ? ['--bundled'] : [])], { stdio: 'inherit' });
+      execFileSync(process.execPath, ['scripts/release/build-release.mjs', releaseVersion, output, ...(variant ? ['--' + variant] : [])], { stdio: 'inherit' });
       const archive = readFileSync(join(output, filename));
       assert.equal(readFileSync(join(output, 'SHA256SUMS'), 'utf8'), sha256(archive) + '  ' + filename + '\n');
       assert.deepEqual(Buffer.from(unzipSync(archive)[biArtifact]), readFileSync(join(output, biArtifact)));
@@ -78,6 +81,17 @@ test('兩次建置的 ZIP 完全相同，且清單涵蓋每個發行檔案', () 
       assert.ok(files['vendor/python/Lib/site-packages/pypdfium2_raw/pdfium.dll']?.length);
       assert.ok(files['vendor/python/Lib/site-packages/pypdfium2-5.15.2.dist-info/licenses/BUILD_LICENSES/cibw_musl/libgcc_and_libstdc++.txt']?.length);
     }
+    if (desktop) {
+      assert.ok(!Object.keys(files).some((path) => path.startsWith('vendor/node/') || path.startsWith('apps/desktop/')));
+      for (const path of ['OEP.exe', 'resources/app/main.cjs', 'resources/app/package.json', 'LICENSES.chromium.html',
+        'locales/zh-TW.pak', 'node_modules/@opencode/client/oep-bundle.mjs', 'scripts/windows/Install-OEPDesktop.ps1']) {
+        assert.ok(files[path]?.length, path);
+      }
+      assert.ok(!Object.keys(files).some((path) => path.startsWith('node_modules/effect/') && !/\/licen[cs]e/i.test(path)));
+      const licenses = Buffer.from(files['THIRD_PARTY_LICENSES.md']).toString('utf8');
+      assert.match(licenses, /## Electron 45\.5\.0[\s\S]*## Build tools[\s\S]*### NSIS 3\.11/);
+      assert.equal(JSON.parse(Buffer.from(files['config/release.manifest.json'])).variant, 'desktop');
+    }
     assert.match(Buffer.from(files['THIRD_PARTY_LICENSES.md']).toString('utf8'), /AEP Hermes Skill Pack/);
     const skillRoot = 'apps/adapter/default-skills/';
     for (const { name } of JSON.parse(Buffer.from(files[skillRoot + 'defaults.json']))) {
@@ -115,10 +129,10 @@ test('兩次建置的 ZIP 完全相同，且清單涵蓋每個發行檔案', () 
       assert.equal(upstream, 'opencode ' + pin.tag);
       if (bundled) execFileSync(join(unpacked, 'vendor/python/python.exe'), ['-I', '-B', '-c',
         'import openpyxl, defusedxml, et_xmlfile, pypdf, pypdfium2; assert openpyxl.__version__ == "3.1.5" and pypdf.__version__ == "6.21.4"; doc = pypdfium2.PdfDocument.new(); page = doc.new_page(72, 72); assert page.render().width == 72'], options);
-      const node = bundled ? join(unpacked, 'vendor/node/node.exe') : process.execPath;
+      const node = desktop ? join(unpacked, 'OEP.exe') : bundled ? join(unpacked, 'vendor/node/node.exe') : process.execPath;
       execFileSync(node, ['--disable-warning=ExperimentalWarning', '--input-type=module', '-e',
         "await import('./apps/launcher/src/web.ts'); const { goldFixture } = await import('./tests/fixtures/knowledge/gold.ts'); goldFixture();"],
-      options);
+      desktop ? { ...options, env: { ...options.env, ELECTRON_RUN_AS_NODE: '1' } } : options);
     }
   } finally {
     rmSync(scratch, { recursive: true, force: true });
