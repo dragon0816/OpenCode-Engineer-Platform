@@ -17,6 +17,7 @@ import { migrateAgentModelSources, migrateCursorAgent, migrateExternalHelpers } 
 import { migrateReferences, ReferenceLedger } from '../../apps/adapter/src/runs/reference-ledger.ts';
 import { mcpOAuthCredentialName } from '../../apps/adapter/src/runs/custom-mcp-credentials.ts';
 import { migratePlugins } from '../../apps/adapter/src/plugins/schema.ts';
+import { legacyScheduledRows } from '../../apps/adapter/src/runs/scheduled-task-store.ts';
 import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
 
 // Tables present before any upgrade-tracked addition; everything else must be allow-listed.
@@ -237,7 +238,7 @@ test('0.7.0 and the intermediate ledgers reconcile and remain stable on the seco
     }
     assert.equal(first['web/web.sqlite'].after.counts.agent_model_sources, Number(model));
     assert.equal(first['web/web.sqlite'].after.counts.local_references, Number(references));
-    for (const introduced of [12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 24, 26, 27, 28]) {
+    for (const introduced of [12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 24, 26, 27, 28, 29]) {
       for (const table of allowedEmptyTables(`webV${introduced}Empty`)) {
         assert.equal(Object.hasOwn(first['web/web.sqlite'].before.counts, table), prior >= introduced);
         assert.equal(first['web/web.sqlite'].after.counts[table], 0);
@@ -553,8 +554,8 @@ test('every web store table is accepted by the upgrade reconciliation allowlist'
       ...allowedEmptyTables('webV16Empty'),
       ...allowedEmptyTables('webV17Empty'), ...allowedEmptyTables('webV18Empty'), ...allowedEmptyTables('webV19Empty'),
       ...allowedEmptyTables('webV21Empty'), ...allowedEmptyTables('webV22Empty'), ...allowedEmptyTables('webV23Empty'), ...allowedEmptyTables('webV24Empty'), ...allowedEmptyTables('webV26Empty'),
-      ...allowedEmptyTables('webV29Empty'), ...allowedEmptyTables('webV30Empty'),
-      'channel_accounts', 'agent_workbook_settings', ...Object.keys(legacyAgentRows(undefined, root, false))]);
+      ...allowedEmptyTables('webV27Empty'), ...allowedEmptyTables('webV28Empty'), ...allowedEmptyTables('webV29Empty'),
+      'channel_accounts', 'agent_workbook_settings', ...Object.keys(legacyAgentRows(undefined, root, false)), ...Object.keys(legacyScheduledRows(root))]);
     const missing = tables.filter((name) => !original.has(name) && !allowed.has(name));
     assert.deepEqual(missing, [], 'Register new Web tables for empty-table or seeded-data reconciliation');
   } finally { rmSync(root, { recursive: true, force: true }); }

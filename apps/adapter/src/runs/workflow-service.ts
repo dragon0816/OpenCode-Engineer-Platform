@@ -38,7 +38,7 @@ type Context = { assistant: string; model: string; signal?: AbortSignal; current
   beforeModel?: () => void; beforeStep?: () => void; read?: (args: Args, signal: AbortSignal) => Promise<unknown> | unknown;
   write?: (name: string, content: string) => ReturnType<ControlledFiles['write']>;
   workspace?: (id: string) => ReadonlyMap<string, Uint8Array>; gateway?: boolean; channel?: string; inTurn?: boolean; pluginEvent?: boolean;
-  sources?: WorkflowSource[] };
+  sources?: WorkflowSource[]; skills?: readonly string[] };
 const standard = { timeoutMs: 90_000, steps: 32, models: 3, bytes: workflowValueLimit };
 const limitKeys = Object.keys(standard) as (keyof typeof standard)[];
 const workflowFileLimit = nccFileLimit;
@@ -318,6 +318,16 @@ export class WorkflowService {
     return { digest: workflowDigest(workflow), effects: checked.plan.map(({ target, effect }) => ({ target, effect })) };
   }
 
+  validateScheduledInputs(id: string, values: unknown) {
+    const workflow = this.get(id);
+    const settings = this.store.settings(id);
+    const fields = this.resolvedFields(workflowFields(workflow), { ...settings, ...objectRecord(values) });
+    const bound = bindWorkflowParameters(fields, values, standard.bytes, settings);
+    if (fields.some(field => ['file', 'folder', 'upload'].includes(field.kind) && bound[field.name] !== undefined)) {
+      throw new HttpError(422, 'scheduled-workflow-input');
+    }
+  }
+
   approve(id: unknown, preview: unknown) {
     if (typeof preview !== 'string') throw unavailable();
     const workflow = this.get(id);
@@ -431,6 +441,7 @@ export class WorkflowService {
     this.store.append(run.id, { step: waiting.prompt.step, target: targets.checkpoint, state: 'succeeded' });
     return this.launch(run.id, checked, waiting.arguments, run.mode, waiting.limits,
       { assistant: run.assistant, model: waiting.model, gateway: waiting.gateway, channel, signal, sources: waiting.sources,
+        skills: waiting.skills,
         current: () => current(run.assistant, waiting.gateway) },
       waiting.manifest, waiting);
   }
@@ -560,7 +571,8 @@ export class WorkflowService {
               break;
             }
             case targets.skill: {
-              const skill = this.library.grants(context.assistant).find(({ name }) => name === inputs.name);
+              const skill = this.library.grants(context.assistant).find(({ name }) => name === inputs.name &&
+                (!context.skills || context.skills.includes(name)));
               if (!skill) { failure = 'workflow-input-unavailable'; throw new Error(failure); }
               result = { instructions: skill.instructions };
               break;
@@ -734,7 +746,7 @@ export class WorkflowService {
         const timeoutMs = Math.max(1, Math.floor(limits.timeoutMs - (performance.now() - started)));
         this.store.pause(id, { version: 1, prompt: pending, manifest, arguments: values, results: [...results],
           limits: { ...limits, timeoutMs }, models, bytes, model: context.model, gateway: context.gateway, channel: context.channel,
-          sources: context.sources });
+          sources: context.sources, skills: context.skills });
         return this.run(id);
       }
       if (next !== checked.plan.length) throw new Error('Incomplete workflow worker job');

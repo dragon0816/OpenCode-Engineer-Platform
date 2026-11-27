@@ -17,8 +17,9 @@ import { defaultSearchEngine, searchEngine, searchFallbackOrder,
   type SearchEngine, type SearchFallbackOrder } from '../opencode/search-engines.ts';
 import { assistantSettingsVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, cursorAgentVersion,
   externalHelperLimitsVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
-  pluginEventsVersion, pluginIntakeVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
+  pluginEventsVersion, pluginIntakeVersion, scheduledTasksVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
   workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
+import { migrateScheduledTasks, ScheduledTaskStore } from './scheduled-task-store.ts';
 import { migrateWorkItems, verifyWorkItems, WorkItems } from './work-items.ts';
 import { migrateDelegations, verifyDelegations } from './delegation-schema.ts';
 import { DelegationLedger, migrateBudgetChoice, verifyBudgetChoice } from './delegation-ledger.ts';
@@ -223,6 +224,7 @@ export class WebStore extends Ledger {
         if (version < projectSettingsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/026_project_settings.sql'), 'utf8'));
         if (version < pluginIntakeVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/027_plugin_intake.sql'), 'utf8'));
         if (version < pluginEventsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/028_plugin_events.sql'), 'utf8'));
+        if (version < scheduledTasksVersion) migrateScheduledTasks(db, file);
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
@@ -250,6 +252,7 @@ export class WebStore extends Ledger {
           db.prepare('SELECT profile, runtime_sid, helper_sid, helper_access FROM assistant_project_grants LIMIT 0');
           db.prepare('SELECT binding_revision, binding_identity, state, files, regeneration FROM assistant_project_changes LIMIT 0');
           db.prepare('SELECT source_agent_id, target_agent_id, binding_identity FROM assistant_project_handovers LIMIT 0');
+          ScheduledTaskStore.verify(db);
         }
       },
     });
@@ -273,6 +276,30 @@ export class WebStore extends Ledger {
 
   capabilityLibrary() {
     return new CapabilityLibrary(this.db, (operation) => this.transaction(operation));
+  }
+
+  scheduledTasks() {
+    return new ScheduledTaskStore(this.db, operation => this.transaction(operation));
+  }
+
+  beginAgentTaskConversation(session: string, origin: string, workflow: string, input: Record<string, unknown>) {
+    this.db.prepare('INSERT INTO agent_task_conversations VALUES (?,?,?,?,NULL)').run(session, origin, workflow, JSON.stringify(input));
+  }
+
+  linkAgentTaskWorkflow(session: string, run: string) {
+    this.db.prepare('UPDATE agent_task_conversations SET run_id=? WHERE session_id=?').run(run, session);
+  }
+
+  agentTaskConversation(session: string) {
+    if (this.runStore !== 'web') return;
+    const row = this.db.prepare('SELECT workflow_id AS workflow,input,run_id AS run FROM agent_task_conversations WHERE session_id=?')
+      .get(session) as { workflow: string; input: string; run: string | null } | undefined;
+    return row && { ...row, input: JSON.parse(row.input) as Record<string, unknown> };
+  }
+
+  taskSessionScope(session: string) {
+    return this.db.prepare('SELECT agent_id AS agentId,workspace_id AS workspaceId FROM session_ownership WHERE session_id=?')
+      .get(session) as { agentId: string; workspaceId: string } | undefined;
   }
 
   workflowStore() {

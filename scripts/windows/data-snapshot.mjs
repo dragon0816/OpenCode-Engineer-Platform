@@ -15,11 +15,13 @@ import { openBiReviewStore, verifyBiSourceOwners, verifyBiSourceReceipts } from 
 import { biOwnershipTables, legacyBiOwnership, openBiChannelStore, verifyBiOwnership } from '../../packages/knowledge/src/bi/ownership.ts';
 import { dataMigrations } from './data-migrations.ts';
 import { assistantSettingsVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, externalHelperLimitsVersion,
-  modelNotesVersion, pluginEventsVersion, pluginIntakeVersion, projectFoldersVersion, projectSettingsVersion, shareInstallationsVersion, webToolsVersion, workbookCapabilityVersion,
+  modelNotesVersion, pluginEventsVersion, pluginIntakeVersion, projectFoldersVersion, projectSettingsVersion, scheduledTasksVersion,
+  shareInstallationsVersion, webToolsVersion, workbookCapabilityVersion,
   workflowFormsVersion, workflowRunsVersion } from '../../apps/adapter/src/runs/ledger.ts';
 import { BusinessCards } from '../../apps/adapter/src/runs/business-card-store.ts';
 import { legacyWorkbookGrants, verifyCapabilities, verifyCapabilityRevisions, verifyModelNotes, verifyShareInstallations } from '../../apps/adapter/src/runs/web-store.ts';
 import { WorkflowStore } from '../../apps/adapter/src/runs/workflow-store.ts';
+import { legacyScheduledRows, ScheduledTaskStore } from '../../apps/adapter/src/runs/scheduled-task-store.ts';
 import { cardReviewVersion, conversionReviewVersion, importedKnowledgeVersion, verifyCardDecisions,
   verifyConversionReviews, verifyPublishedImports } from '../../packages/knowledge/src/store.ts';
 import { pluginRegistryVersion, verifyPluginRegistry } from '../../apps/adapter/src/plugins/schema.ts';
@@ -221,8 +223,9 @@ const webV22Empty = new Set(['assistant_project_folders', 'assistant_project_gra
 const webV23Empty = new Set(['agent_web_settings', 'gateway_search_settings', 'web_tool_audit', 'web_confidential_sessions']);
 const webV24Empty = new Set(['external_helper_limits']);
 const webV26Empty = new Set(['assistant_project_handovers']);
-const webV29Empty = new Set(['plugin_intakes']);
-const webV30Empty = new Set(['plugin_mailbox_settings', 'plugin_events', 'plugin_event_admissions']);
+const webV27Empty = new Set(['plugin_intakes']);
+const webV28Empty = new Set(['plugin_mailbox_settings', 'plugin_events', 'plugin_event_admissions']);
+const webV29Empty = new Set(['scheduled_agent_tasks', 'scheduled_agent_occurrences', 'agent_task_conversations']);
 const knowledgeV2Empty = new Set(['vault_classifications']);
 const knowledgeV4Empty = new Set(['published_imports']);
 const knowledgeV5Empty = new Set(['review_card_decisions']);
@@ -301,13 +304,15 @@ async function verifyNewCentralStore(name, next, before) {
     verifySeedRows(name, db, next.counts, 'channel_accounts', legacyChannelAccounts());
     verifySeedRows(name, db, next.counts, 'agent_workbook_settings',
       legacyWorkbookGrants(db, undefined, join(destination, chat)).map(id => [id, 1]));
+    const schedules = legacyScheduledRows(dirname(join(destination, name)));
+    for (const [table, rows] of Object.entries(schedules)) verifySeedRows(name, db, next.counts, table, rows);
     const empty = new Set(['runs', 'run_events', ...webAdditions, ...webV3Empty, ...webV5Empty, ...webV6Empty,
       ...webV7Empty, ...webV8Empty, ...webV9Empty, ...webV10Empty, ...webV12Empty, ...webV13Empty, ...webV14Empty, ...webV15Empty,
       ...webV16Empty, ...webV17Empty, ...webV18Empty, ...webV19Empty, ...webV21Empty, ...webV22Empty, ...webV23Empty, ...webV24Empty,
-      ...webV26Empty, ...webV29Empty, ...webV30Empty]);
+      ...webV26Empty, ...webV27Empty, ...webV28Empty, ...webV29Empty]);
     verifyEmptyAdditions(name, next.counts, empty);
     if (Object.keys(next.counts).some((table) => table !== 'channel_accounts' && table !== 'agent_workbook_settings' &&
-        !empty.has(table) && !Object.hasOwn(seeds, table))) {
+        !empty.has(table) && !Object.hasOwn(seeds, table) && !Object.hasOwn(schedules, table))) {
       throw new SnapshotError(name, '升級比對失敗。新建的中央工作台資料庫包含未知資料表。');
     }
     verifyAgentLedger(db, join(root, name), false);
@@ -322,6 +327,7 @@ async function verifyNewCentralStore(name, next, before) {
     verifyModelNotes(db);
     verifyCapabilities(db);
     WorkflowStore.verify(db);
+    ScheduledTaskStore.verify(db);
     verifyShareInstallations(db);
     BusinessCards.verify(db);
     verifyCapabilityRevisions(db);
@@ -391,6 +397,7 @@ async function reconcileUpgrade() {
     const addProjectSettings = file === 'web.sqlite' && prior.userVersion < projectSettingsVersion && next.userVersion >= projectSettingsVersion;
     const addPluginIntake = file === 'web.sqlite' && prior.userVersion < pluginIntakeVersion && next.userVersion >= pluginIntakeVersion;
     const addPluginEvents = file === 'web.sqlite' && prior.userVersion < pluginEventsVersion && next.userVersion >= pluginEventsVersion;
+    const addScheduledTasks = file === 'web.sqlite' && prior.userVersion < scheduledTasksVersion && next.userVersion >= scheduledTasksVersion;
     const seedKnowledge = knowledge && [0, 1].includes(prior.userVersion) && next.userVersion >= 2;
     const seedBi = knowledge && [0, 1, 2].includes(prior.userVersion) && next.userVersion >= 3;
     const addPublishedImports = knowledge && prior.userVersion < importedKnowledgeVersion && next.userVersion >= importedKnowledgeVersion;
@@ -433,13 +440,18 @@ async function reconcileUpgrade() {
         if (addWorkbook) verifySeedRows(name, newDb, next.counts, 'agent_workbook_settings',
           legacyWorkbookGrants(newDb, oldDb, join(dirname(join(destination, name)), 'telegram-chat.sqlite')).map(id => [id, 1]));
         if (addProjectSettings) verifyEmptyAdditions(name, next.counts, webV26Empty);
-        if (addPluginIntake) verifyEmptyAdditions(name, next.counts, webV29Empty);
-        if (addPluginEvents) verifyEmptyAdditions(name, next.counts, webV30Empty);
+        if (addPluginIntake) verifyEmptyAdditions(name, next.counts, webV27Empty);
+        if (addPluginEvents) verifyEmptyAdditions(name, next.counts, webV28Empty);
+        const schedules = addScheduledTasks ? legacyScheduledRows(dirname(join(destination, name))) : {};
+        if (addScheduledTasks) {
+          verifyEmptyAdditions(name, next.counts, webV29Empty);
+          for (const [table, rows] of Object.entries(schedules)) verifySeedRows(name, newDb, next.counts, table, rows);
+        }
         if (addPublishedImports) verifyEmptyAdditions(name, next.counts, knowledgeV4Empty);
         if (addCardDecisions) verifyEmptyAdditions(name, next.counts, knowledgeV5Empty);
         if (addConversionReviews) verifyEmptyAdditions(name, next.counts, knowledgeV6Empty);
         for (const [table, count] of Object.entries(next.counts)) {
-          if (Object.hasOwn(prior.counts, table) || Object.hasOwn(seeded, table) ||
+          if (Object.hasOwn(prior.counts, table) || Object.hasOwn(seeded, table) || Object.hasOwn(schedules, table) ||
               seedAccounts && table === 'channel_accounts' ||
               addWorkbook && table === 'agent_workbook_settings' ||
               seedBi && biOwnershipTables.includes(table) ||
@@ -456,8 +468,9 @@ async function reconcileUpgrade() {
               !(addAssistantSettings && webV21Empty.has(table)) && !(addProjectFolders && webV22Empty.has(table)) &&
               !(addWebTools && webV23Empty.has(table)) &&
               !(addExternalHelperLimits && webV24Empty.has(table)) &&
-              !(addProjectSettings && webV26Empty.has(table)) && !(addPluginIntake && webV29Empty.has(table)) &&
-              !(addPluginEvents && webV30Empty.has(table)) &&
+              !(addProjectSettings && webV26Empty.has(table)) && !(addPluginIntake && webV27Empty.has(table)) &&
+              !(addPluginEvents && webV28Empty.has(table)) &&
+              !(addScheduledTasks && webV29Empty.has(table)) &&
               !(addPublishedImports && knowledgeV4Empty.has(table)) && !(addCardDecisions && knowledgeV5Empty.has(table)) &&
               !(addConversionReviews && knowledgeV6Empty.has(table)) && !(addTelegramProgress && table === 'telegram_progress')) {
             throw new SnapshotError(name, '升級比對失敗。新增的資料表含有資料或未列入允許清單。');

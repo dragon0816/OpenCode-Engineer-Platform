@@ -970,3 +970,17 @@ A primed session alone did not fix Chinese queries: Bing also degrades results f
 - 安裝同意畫面列出事件類型、雙語說明、重要程度和處理對象。接收端只接受執行中的工作程序所屬外掛已宣告的事件，並核對資料大小、結構與來源。已排隊的事件若修改宣告，信箱顯示失敗並保留原宣告。
 - 每個外掛預設保留 20 則、每分鐘接收 10 則、每天派送 20 次。設定可在工作台調整。接收上限採滾動一分鐘，派送上限以 UTC 日計算，失敗嘗試也計入。重要事件保留至處理或忽略，積壓時在工作台顯示提醒。重要的自動工作先等擁有者確認。未確認結果的工作只由擁有者發起重試。
 - 助理事件以原助理的 Gateway 設定建立對話。宿主指示與事件 JSON 分開傳送。Skill 與工作流程沿用助理現有授權，工作流程事件只可提供助理可用的執行參數。模型指示、Python 請求和程式修改請求須使用工作流程的固定值，事件內容可作為模型輸入或程式參數。外掛停用或更新會中止它正在執行的事件。Web 遷移使用 `028_plugin_events.sql`，一般排程整合透過 `dispatchAgentTask` 接手。
+## 2026-11-27 Scheduled task execution and recurrence
+
+- The Web work queue admits assistant occurrences with a unique task and scheduled time. An active or unresolved occurrence blocks overlap. After downtime the latest due occurrence within 24 hours is eligible for catch-up. History records skipped and expired occurrences. Resuming a paused schedule starts checking from the time the owner resumes it.
+- Daily, weekly, monthly and once-only schedules use the selected time zone. At a daylight-saving fold OEP uses the earlier instant. At a gap it moves the requested time forward by the change in the clock. Hourly schedules use elapsed hours from the beginning of the selected start date or from the minute the schedule is saved. Start and end dates are inclusive in the selected zone.
+- The assistant scope is checked on admission and before tools execute. The owner can approve selected file actions, specific writing Workflow definitions and settings, and individual tools on selected MCP servers. MCP has no trusted side-effect declaration in this broker, so every MCP tool is treated as potentially changing data or sending a message. An unapproved request goes to Jobs and the existing Review page, where the owner can allow that invocation once. Model-driven tool reviews remain subject to the existing turn and MCP time limits. Workflow checkpoints use the existing durable Workflow review.
+- The reusable entry point is `AgentTaskRunner.runAgentTask({ assistantId, capabilities, workflow?, instruction?, input?, origin, approvedEffects }, execution?)` in `apps/adapter/src/runs/agent-task.ts`. A caller supplies an admitted origin, the approved effect IDs from its reviewed configuration, and optionally its durable dispatcher lease and review callback. Instruction input is untrusted event data. Workflow input binds declared parameters. The result includes the conversation ID, status, and available text or Workflow output. A Workflow checkpoint returns its Workflow run ID for continuation.
+- Scheduled assistants use the Gateway. Workflow parameters must be reusable across occurrences. File, folder and upload grants issued for a single run expire under the existing Workflow rules, so those grants are unavailable in schedules.
+- Web migration `029_scheduled_tasks.sql` stores assistant tasks and run links. It copies legacy BI schedules and their history from the channel database. The existing BI scheduler remains the source of live state and continues to dispatch those jobs. The upgrade reconciliation verifies the legacy copy against the original rows.
+
+| AEP design | OEP reuse |
+| --- | --- |
+| `workflow_forms.py` and `workflow_run_form.py` | `renderWorkflowFields` renders schedule inputs from Workflow inspection |
+| `workflow_settings.py` and `workflow_parameters.py` | Existing Workflow settings page and parameter binder |
+| `checkpoints.py` and `WORKFLOW_CHECKPOINTS.md` | Existing Workflow continuation and Review surfaces opened from the occurrence |

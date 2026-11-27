@@ -203,7 +203,8 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
     const entry = states.get('workflows')?.find(workflow => workflow.id === id);
     const title = workflowTitle(entry?.revisionOf || id, entry?.title);
     const label = entry?.revisionOf ? message('capabilities.revision-title', { title, revision: id.split('@').at(-1) }) : title;
-    const offerKey = offer?.projectKey ? '-project-' + offer.assistant + '-' + offer.projectKey : offer ? '-chat-' + offer.assistant : '';
+    const offerKey = offer?.run ? '-run-' + offer.run :
+      offer?.projectKey ? '-project-' + offer.assistant + '-' + offer.projectKey : offer ? '-chat-' + offer.assistant : '';
     const { body, signal } = openPanel('workflow-' + id + offerKey, label, opener);
     if (body.classList.contains('workflow-preview')) return;
     body.classList.add('workflow-preview');
@@ -593,6 +594,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
 
     hideWhen();
     await work(refresh);
+    if (offer?.run && state && !signal.aborted) showRun(offer.run);
   }
 
   function createFromSop(opener) {

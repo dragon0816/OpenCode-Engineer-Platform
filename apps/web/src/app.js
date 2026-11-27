@@ -8,6 +8,7 @@ import { bindCommands } from './commands.js';
 import { bindKnowledge } from './knowledge.js';
 import { bindMcpSettings } from './mcp-settings.js';
 import { bindJobs, loadJobSummary } from './jobs.js';
+import { scheduleHistory } from './scheduled-tasks.js';
 import { agentAvatar, agentIntroduction, agentName, bindAgents, codingChangeWorkflow } from './agents.js';
 import { bindProjectDialog } from './project-dialog.js';
 import { openProjectExplorer } from './project-explorer.js';
@@ -3372,7 +3373,25 @@ try {
   if (pairedLaunch) void modelBootstrap.then((value) => value && confirmModelApply(value))
     .catch(() => { setText(modelStatus, message('chat.could-not-load-model-settings-refresh-the')); });
   stop.disabled = find('new-agent').disabled = find('new-project').disabled = false;
-  bindJobs(openFeaturePreview);
+  const openScheduledConversation = async ({ sessionId, assistantId, workspaceId }) => {
+    const entries = await request(sessionsPath(assistantId, workspaceId));
+    const session = entries.find(({ id }) => id === sessionId);
+    if (!session) throw new LocalizedError(message('server.session-unavailable'));
+    addSession(session, assistantId, workspaceId);
+    find('open-chat').click();
+    if (!find('chat-view').hidden) select(session.id);
+    renderSessions();
+  };
+  bindJobs(openFeaturePreview, openScheduledConversation, plugins.openWorkflow);
+  const pendingSchedules = find('review-scheduled-tasks');
+  const drawScheduledReviews = () => {
+    const body = pendingSchedules.querySelector('div');
+    body.replaceChildren();
+    void scheduleHistory(body, undefined, { pendingOnly: true, openConversation: openScheduledConversation,
+      openWorkflow: plugins.openWorkflow, updated: async () => {} }).then(() => { pendingSchedules.hidden = body.hidden; });
+  };
+  find('open-review').addEventListener('click', drawScheduledReviews);
+  find('review-refresh').addEventListener('click', drawScheduledReviews);
   if (bootstrap.knowledge) {
     knowledge = bindKnowledge(openFeaturePreview, () => closePanel(false), () => current?.path,
       () => plugins.open('knowledge'), refreshAgents);
