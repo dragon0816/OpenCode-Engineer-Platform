@@ -50,8 +50,9 @@ export function openCodeComponent(component, pin) {
 
 const categories = new Map(Object.entries({
   MIT: 'permissive', ISC: 'permissive', 'Apache-2.0': 'permissive', 'BSD-2-Clause': 'permissive', 'BSD-3-Clause': 'permissive',
-  'PSF-2.0': 'permissive', 'Python-2.0.1': 'permissive', '0BSD': 'permissive',
-  'MPL-2.0': 'weak copyleft', 'LGPL-2.1-only': 'weak copyleft', 'LGPL-3.0-only': 'weak copyleft',
+  'PSF-2.0': 'permissive', 'Python-2.0.1': 'permissive', '0BSD': 'permissive', Zlib: 'permissive',
+  'MPL-2.0': 'weak copyleft', 'LGPL-2.1-only': 'weak copyleft', 'LGPL-2.1-or-later': 'weak copyleft',
+  'LGPL-3.0-only': 'weak copyleft', 'CPL-1.0': 'weak copyleft',
 }));
 
 export function classify(license) {
@@ -65,16 +66,20 @@ export function classify(license) {
 export function complianceArtifacts(components) {
   const notices = ['# NOTICE', 'OpenCode-Engineer-Platform is distributed under the MIT license. See LICENSE.', 'Third-party terms and copyright notices are reproduced in THIRD_PARTY_LICENSES.md.'];
   const licenses = ['# Third-party licenses'];
-  const inventory = components.map(({ name, version, license, purl, ref, type, text, source, integrity, sha256, binarySha256 }) => {
+  const tools = ['## Build tools', 'These tools build the desktop release. They are not part of the installed files, ' +
+    'except the NSIS installer stub inside the desktop setup program.'];
+  const inventory = components.map(({ name, version, license, purl, ref, type, text, source, integrity, sha256, binarySha256, tool }) => {
     const classification = classify(license);
     if (['unknown', 'strong copyleft', 'custom'].includes(classification) &&
         !policy.some((item) => item.purl === purl && item.license === license && item.justification?.trim())) {
       throw new Error('授權未通過審核：' + name + ' ' + version);
     }
     if (!text.trim()) throw new Error('缺少授權全文：' + name + ' ' + version);
-    notices.push('- ' + name + ' ' + version + ' (' + license + ')');
-    licenses.push('## ' + name + ' ' + version + '\n\nLicense: ' + license + ' (' + classification + ')\n\nSource: ' + source + '\n\n' +
+    notices.push('- ' + name + ' ' + version + ' (' + license + ')' + (tool ? ', build tool' : ''));
+    (tool ? tools : licenses).push((tool ? '### ' : '## ') + name + ' ' + version + '\n\nLicense: ' + license + ' (' + classification + ')\n\nSource: ' + source + '\n\n' +
       text.replace(/\r\n/g, '\n').trimEnd().split('\n').map((line) => line ? '    ' + line : '').join('\n'));
+    // Build tools are listed with their licenses but are not components of the installed release.
+    if (tool) return undefined;
     const hashes = [];
     if (integrity?.startsWith('sha512-')) hashes.push({ alg: 'SHA-512', content: Buffer.from(integrity.slice(7), 'base64').toString('hex') });
     for (const content of new Set([sha256, binarySha256].filter(Boolean))) hashes.push({ alg: 'SHA-256', content });
@@ -83,7 +88,8 @@ export function complianceArtifacts(components) {
       externalReferences: [{ type: 'distribution', url: source }] };
   });
   const sbom = { $schema: 'http://cyclonedx.org/schema/bom-1.5.schema.json', bomFormat: 'CycloneDX', specVersion: '1.5',
-    version: 1, components: inventory };
+    version: 1, components: inventory.filter(Boolean) };
+  if (tools.length > 2) licenses.push(...tools);
   return { 'sbom.cdx.json': Buffer.from(JSON.stringify(sbom, null, 2) + '\n'),
     'THIRD_PARTY_LICENSES.md': Buffer.from(licenses.join('\n\n') + '\n'),
     NOTICE: Buffer.from(notices.join('\n\n') + '\n') };

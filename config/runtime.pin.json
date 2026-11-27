@@ -8,5 +8,16 @@
     "version": "3.12.10",
     "archive": "python-3.12.10-embed-amd64.zip",
     "sha256": "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3"
+  },
+  "electron": {
+    "version": "45.5.0",
+    "archive": "electron-v45.5.0-win32-x64.zip",
+    "sha256": "20155c8b8aa5b1f575f3757bdf21490e0bac2f19a65a26ce9ba99bcf9f2c69bd"
+  },
+  "nsis": {
+    "version": "3.11",
+    "archive": "nsis-3.11.zip",
+    "source": "https://downloads.sourceforge.net/project/nsis/NSIS%203/3.11/nsis-3.11.zip",
+    "sha256": "c7d27f780ddb6cffb4730138cd1591e841f4b7edb155856901cdf5f214394fa1"
   }
 }

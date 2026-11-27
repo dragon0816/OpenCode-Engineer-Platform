@@ -9,6 +9,7 @@ import { decodeText, detect } from '../phase0/secret-scan.mjs';
 import { complianceArtifacts, npmComponent, openCodeComponent, productionPackages, pythonComponents } from './compliance.mjs';
 import { collectPDFAssets } from './pdf-assets.mjs';
 import { bundleRuntimes } from './bundled.mjs';
+import { desktopBuildTools, electronFile, electronRuntime, slimNodeModules } from './desktop.mjs';
 import { biArtifact, packBiPlugin, writeBiPlugin } from '../plugins/bi.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -93,7 +94,7 @@ function scan(files) {
   }
   const secrets = [...known];
   for (const [path, bytes] of Object.entries(files)) {
-    if (/\.(exe|dll|pyd|cat|zip)$/i.test(path) && path.startsWith('vendor/')) {
+    if (/\.(exe|dll|pyd|cat|zip|pak|bin|dat)$/i.test(path) && (path.startsWith('vendor/') || electronFile(path))) {
       // Pinned binary payloads are checked for exact local secret bytes.
       if (secrets.some((secret) => ['utf8', 'utf16le'].some((encoding) =>
         Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).includes(Buffer.from(secret, encoding))))) {
@@ -104,7 +105,7 @@ function scan(files) {
     } else {
       const hits = detect(decodeText(bytes), secrets);
       const upstream = path.startsWith('node_modules/') || /\bvendor\/(?:node|python)\//.test(path) ||
-        path === 'vendor/opencode/openapi.json';
+        path === 'vendor/opencode/openapi.json' || electronFile(path);
       // Locked upstream distributions include documentation examples and network test values.
       const blocked = upstream ? hits.filter((hit) =>
         ['runtime gateway value', 'credential token', 'private key'].includes(hit)) : hits;
@@ -115,15 +116,20 @@ function scan(files) {
 
 async function main() {
   const args = process.argv.slice(2);
-  const bundled = args.includes('--bundled');
-  const [version = JSON.parse(read('package.json')).version, output = join(root, 'dist')] = args.filter((arg) => arg !== '--bundled');
+  // The desktop flavor carries the bundled runtimes except Node.js, plus Electron as OEP.exe.
+  const desktop = args.includes('--desktop');
+  const bundled = desktop || args.includes('--bundled');
+  const variant = desktop ? 'desktop' : bundled ? 'bundled' : undefined;
+  const [version = JSON.parse(read('package.json')).version, output = join(root, 'dist')] =
+    args.filter((arg) => arg !== '--bundled' && arg !== '--desktop');
   if (!/^\d+\.\d+\.\d+$/.test(version) || !npm) throw new Error('請使用 npm run build:release，並指定三段數字版本。');
   const scratch = mkdtempSync(join(tmpdir(), 'oep-package-'));
   try {
     const files = Object.create(null);
     const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' }).split('\0');
     for (const path of tracked.filter((name) => exact.has(name) ||
-      /^(apps|packages|scripts\/windows|plugins\/bi-knowledge)\//.test(name) && !/\.test\.[^/]+$/.test(name) ||
+      /^(apps|packages|scripts\/windows|plugins\/bi-knowledge)\//.test(name) && !/\.test\.[^/]+$/.test(name) &&
+        !name.startsWith('apps/desktop/') ||
       /^docs\/validation\/(gui|bi-plugin)\//.test(name) && guideImages.has(name))) {
       if (!lstatSync(join(root, path)).isFile()) throw new Error('發行來源必須是一般檔案。');
       files[path] = read(path);
@@ -160,11 +166,18 @@ async function main() {
       text: [skillRoot + 'NOTICE.md', ...skillLicenses].map((path) => Buffer.from(files[path]).toString('utf8')).join('\n\n') });
     const wheels = pythonComponents(read('tests/oracles/requirements.txt').toString('utf8'));
     components.push(...wheels);
-    if (bundled) components.push(...await bundleRuntimes(files, JSON.parse(read('config/runtime.pin.json')), wheels, download));
+    const runtimePin = JSON.parse(read('config/runtime.pin.json'));
+    if (bundled) components.push(...await bundleRuntimes(files, runtimePin, wheels, download, { node: !desktop }));
+    if (desktop) {
+      components.push(...await electronRuntime(files, runtimePin, download, version));
+      // License texts were captured above; the code is replaced by tree-shaken bundles.
+      await slimNodeModules(files, productionPackages(lock).map(([path]) => path));
+      components.push(...desktopBuildTools(lock, runtimePin));
+    }
     Object.assign(files, complianceArtifacts(components));
 
     const manifestPath = 'config/release.manifest.json';
-    files[manifestPath] = json({ format: 1, version, platform: 'windows-x64', ...(bundled ? { variant: 'bundled' } : {}),
+    files[manifestPath] = json({ format: 1, version, platform: 'windows-x64', ...(variant ? { variant } : {}),
       ...(/^1\.0\.\d+$/.test(version) ? { channel: 'colleague-preview' } : {}),
       components: components.map(({ text, ...component }) => component),
       files: Object.keys(files).sort().map((path) => ({ path, size: files[path].byteLength, sha256: sha256(files[path]) })) });
@@ -172,10 +185,10 @@ async function main() {
       [path, files[path]])), { level: 0, mtime: new Date(2000, 0, 1) });
     scan(unzipSync(zip));
     mkdirSync(resolve(output), { recursive: true });
-    const filename = 'OEP-' + version + '-windows-x64' + (bundled ? '-bundled' : '') + '.zip';
+    const filename = 'OEP-' + version + '-windows-x64' + (variant ? '-' + variant : '') + '.zip';
     writeFileSync(resolve(output, filename), zip);
     writeBiPlugin(output, bi.bytes);
-    const sums = readdirSync(resolve(output)).filter((name) => /^OEP-\d+\.\d+\.\d+-windows-x64(?:-bundled)?\.zip$/.test(name))
+    const sums = readdirSync(resolve(output)).filter((name) => /^OEP-\d+\.\d+\.\d+-windows-x64(?:-bundled|-desktop)?\.zip$/.test(name))
       .sort().map((name) => sha256(name === filename ? zip : readFileSync(resolve(output, name))) + '  ' + name + '\n');
     writeFileSync(resolve(output, 'SHA256SUMS'), sums.join(''));
     console.log(filename + ' SHA-256 ' + sha256(zip) + '。敏感資料掃描通過。');
@@ -188,6 +201,7 @@ try {
   await main();
 } catch (error) {
   // Suppress tool diagnostics that may include configuration or signed redirect URLs.
+  if (process.env.OEP_RELEASE_DEBUG) console.error(error);
   console.error(error.constructor === Error && /^[\u4e00-\u9fff]/.test(error.message)
     ? error.message : '發行建置失敗。請檢查官方下載來源、套件鎖定檔與輸出目錄。');
   process.exitCode = 1;
