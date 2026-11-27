@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { connect, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
@@ -12,6 +12,7 @@ import { requestPinned, webReader } from '../../apps/adapter/src/opencode/web-re
 import { TelegramApi } from '../../apps/adapter/src/telegram/poller.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { BrowserSearchError, BrowserSearchRateLimit, browserSearch, type BrowserSearchReason } from '../../apps/launcher/src/browser-search.ts';
+import { renderedReader } from '../../apps/launcher/src/rendered-read.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
 import { chromium } from './chromium.ts';
 import { selectLocale } from './gui-locales.ts';
@@ -722,4 +723,158 @@ test('Edge primes a disposable Bing session before releasing the search request'
     assert.deepEqual(outbound.splice(0), [{ url: '/', method: 'GET', cookie: undefined, authorized: expected }]);
   }
   assert.deepEqual(crossOriginRequests, []);
+});
+
+test('the browser reader renders script pages in a disposable Edge and denies private, popup, dialog and download effects', { timeout: 120_000 }, async t => {
+  const publicIP = [8, 8, 8, 8].join('.');
+  const loopback = [127, 0, 0, 1].join('.');
+  const marker = 'Rendered synthetic forecast: 19 to 24 degrees with light wind.';
+  const paragraph = (text: string) => `<p>${text} ${'Additional rendered sentence for the synthetic page. '.repeat(12)}</p>`;
+  const visits: { path: string; agent?: string; language?: string; cookie?: string }[] = [];
+  const server = createServer((request, response) => {
+    const path = request.url ?? '';
+    visits.push({ path, agent: request.headers['user-agent'], language: request.headers['accept-language'], cookie: request.headers.cookie });
+    const html = (body: string) => response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(body);
+    if (path === '/script-page') {
+      return html(`<title>Synthetic forecast</title><main id="app">Loading</main><script>
+        setTimeout(async () => {
+          const data = await (await fetch('/forecast.json')).json();
+          document.querySelector('#app').innerHTML = ${JSON.stringify(paragraph(''))}.replace('<p>', '<p>' + data.text);
+        }, 300);</script>`);
+    }
+    if (path === '/forecast.json') return response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ text: marker }));
+    if (path === '/private-page') {
+      return html(`<title>Private probes</title><main id="app">Loading</main>
+        <iframe src="http://localhost:${port}/secret-localhost"></iframe><script>
+        const probes = ['http://${loopback}:${port}/secret-literal', 'http://rebind.example.com:${port}/secret-rebind',
+          'http://mixed.example.com:${port}/secret-mixed', 'http://[::1]:${port}/secret-v6', 'file:///C:/Windows/win.ini'];
+        Promise.allSettled(probes.map(url => fetch(url))).then(() => {
+          new Image().src = '/secret-image.png';
+          document.querySelector('#app').innerHTML = ${JSON.stringify(paragraph('Private probes finished.'))};
+        });</script>`);
+    }
+    if (path === '/dialog-page') {
+      return html(`<title>Dialogs</title><main id="app">Loading</main><script>
+        alert('synthetic alert'); confirm('synthetic confirm');
+        const opened = window.open('/popup-open');
+        const link = Object.assign(document.createElement('a'), { href: '/popup-link', target: '_blank' });
+        document.body.append(link); link.click();
+        document.querySelector('#app').innerHTML = ${JSON.stringify(paragraph('Dialogs dismissed.'))} + (opened ? 'opened' : 'no window');
+        </script>`);
+    }
+    if (path === '/download-page') {
+      return html(`<title>Downloads</title><main id="app">Loading</main><script>
+        document.querySelector('#app').innerHTML = ${JSON.stringify(paragraph('Download page text.'))};
+        const link = Object.assign(document.createElement('a'), { href: '/download-link', download: 'synthetic.bin' });
+        document.body.append(link); link.click();
+        setTimeout(() => { location.href = '/download-navigation'; }, 100);</script>`);
+    }
+    if (path.startsWith('/download-')) {
+      return response.writeHead(200, { 'content-type': 'application/octet-stream',
+        'content-disposition': 'attachment; filename="synthetic.bin"' }).end('synthetic download body');
+    }
+    if (path === '/refused') return response.writeHead(403, { 'content-type': 'text/html' }).end('<title>Just a moment...</title>');
+    response.writeHead(404).end();
+  });
+  server.listen(0, loopback);
+  await once(server, 'listening');
+  const port = (server.address() as AddressInfo).port;
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise<void>(resolve => server.close(() => resolve()));
+  });
+  const lookups: string[] = [];
+  const dials: string[] = [];
+  const blocked: string[] = [];
+  const lookup = async (host: string) => {
+    lookups.push(host);
+    return host === 'rebind.example.com' ? [[10, 0, 0, 1].join('.')] :
+      host === 'mixed.example.com' ? [publicIP, [192, 168, 0, 10].join('.')] : [publicIP];
+  };
+  const render = renderedReader({
+    lookup,
+    // Only the socket is replaced by the local fixture. Edge, CDP interception and the proxy checks still run.
+    dial: (address, target) => {
+      dials.push(`${address}:${target}`);
+      assert.equal(address, publicIP);
+      return connect({ host: loopback, port: target });
+    },
+    blocked: (kind, url) => blocked.push(`${kind} ${url}`),
+  });
+  assert.ok(render.available(), 'Microsoft Edge is required for the browser reader');
+  const staticRead = webReader(lookup, (url, address, signal) => {
+    assert.equal(address, publicIP);
+    return requestPinned(url, loopback, signal);
+  });
+  const read = webReader(lookup, (url, address, signal) => requestPinned(url, loopback, signal), render);
+  const base = `http://pages.example.com:${port}`;
+  const audits: string[] = [];
+  let authorized = 0;
+  const get = (path: string, authorize = () => { authorized++; }) =>
+    read(base + path, new AbortController().signal, authorize, { rendering: url => audits.push(url) });
+  await t.test('a static read gets the script shell and the browser read gets the rendered text', async () => {
+    const shell = await staticRead(base + '/script-page', new AbortController().signal, () => {});
+    assert.match(shell.text, /Loading/);
+    assert.doesNotMatch(shell.text, /Rendered synthetic forecast/);
+    visits.length = 0;
+    const page = await get('/script-page');
+    assert.equal(page.rendered, true);
+    assert.equal(page.url, base + '/script-page');
+    assert.equal(page.title, 'Synthetic forecast');
+    assert.ok(page.text.includes(marker));
+    assert.ok(page.text.length <= 12_000);
+    assert.deepEqual(audits.splice(0), [base + '/script-page']);
+    assert.ok(authorized >= 4, String(authorized));
+    const browserVisits = visits.filter(visit => visit.path === '/script-page').slice(1);
+    assert.equal(browserVisits.length, 1);
+    for (const visit of [...browserVisits, ...visits.filter(visit => visit.path === '/forecast.json')]) {
+      assert.match(visit.agent ?? '', /Edg\//);
+      assert.doesNotMatch(visit.agent ?? '', /Headless/i);
+      assert.match(visit.language ?? '', new RegExp('^' + Intl.DateTimeFormat().resolvedOptions().locale));
+      assert.equal(visit.cookie, undefined);
+    }
+    assert.ok(dials.every(dial => dial.startsWith(publicIP + ':')));
+  });
+  await t.test('private, loopback, mixed and non-HTTP requests from the page never leave the browser', async () => {
+    blocked.length = visits.length = 0;
+    const page = await get('/private-page');
+    assert.match(page.text, /Private probes finished/);
+    assert.deepEqual(visits.filter(visit => visit.path.startsWith('/secret')), []);
+    const denied = blocked.join('\n');
+    // CDP denies literal private and loopback targets and local names. The proxy denies names whose DNS answers are private.
+    assert.match(denied, new RegExp(`address http://${loopback.replaceAll('.', '\\.')}:${port}/secret-literal`));
+    assert.match(denied, /address http:\/\/\[::1\]:\d+\/secret-v6/);
+    assert.match(denied, /address http:\/\/localhost:\d+\/secret-localhost/);
+    assert.match(denied, /address (?:http:\/\/)?rebind\.example\.com:\d+/);
+    assert.match(denied, /address (?:http:\/\/)?mixed\.example\.com:\d+/);
+    assert.match(denied, /resource http:\/\/pages\.example\.com:\d+\/secret-image\.png/);
+    assert.ok(lookups.includes('rebind.example.com') && lookups.includes('mixed.example.com'));
+    audits.length = 0;
+  });
+  await t.test('dialogs are dismissed and new windows never open', async () => {
+    blocked.length = visits.length = 0;
+    const page = await get('/dialog-page');
+    assert.match(page.text, /Dialogs dismissed\.[\s\S]*no window/);
+    assert.ok(blocked.filter(entry => entry.startsWith('dialog')).length >= 2, blocked.join('\n'));
+    assert.deepEqual(visits.filter(visit => visit.path.startsWith('/popup')), []);
+    audits.length = 0;
+  });
+  await t.test('downloads are abandoned and the page keeps its text', async () => {
+    blocked.length = 0;
+    const page = await get('/download-page');
+    assert.match(page.text, /Download page text/);
+    assert.equal(page.url, base + '/download-page');
+    assert.ok(blocked.some(entry => /^(?:download|resource) .*\/download-link$/.test(entry)), blocked.join('\n'));
+    assert.ok(blocked.some(entry => /^download .*\/download-navigation$/.test(entry)), blocked.join('\n'));
+    audits.length = 0;
+  });
+  await t.test('a page that stays refused in the browser fails as blocked', async () => {
+    await assert.rejects(get('/refused'), /web-read-unavailable/);
+    assert.deepEqual(audits.splice(0), [base + '/refused']);
+  });
+  await t.test('losing web access stops the browser read', async () => {
+    const denied = new Error('Web access changed');
+    let checks = 0;
+    await assert.rejects(get('/script-page', () => { if (++checks === 5) throw denied; }), error => error === denied);
+  });
 });
