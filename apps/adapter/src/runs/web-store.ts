@@ -16,7 +16,7 @@ import type { SessionOrigin } from '../opencode/permissions.ts';
 import { defaultSearchEngine, searchEngine, searchFallbackOrder,
   type SearchEngine, type SearchFallbackOrder } from '../opencode/search-engines.ts';
 import { assistantSettingsVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, cursorAgentVersion,
-  externalHelperLimitsVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
+  externalHelperLimitsVersion, kbGitVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
   webLedgerVersion, webToolsVersion, workbookCapabilityVersion, workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
 import { migrateWorkItems, verifyWorkItems, WorkItems } from './work-items.ts';
 import { migrateDelegations, verifyDelegations } from './delegation-schema.ts';
@@ -33,6 +33,7 @@ import type { CustomMcp } from './custom-mcp.ts';
 import { HttpError } from '../http/errors.ts';
 import { migratePlugins, pluginRegistryVersion, verifyPluginRegistry } from '../plugins/schema.ts';
 import { PluginRegistry } from '../plugins/registry.ts';
+import { KnowledgeGitState, verifyKnowledgeGit } from '../knowledge-git/state.ts';
 import { insertLegacySessionOwner, legacyProjects, legacyWorkspace, migrateAgentLedger, replaceLegacyMcpGrants,
   verifyAgentLedger } from './agent-ledger.ts';
 
@@ -218,6 +219,7 @@ export class WebStore extends Ledger {
           for (const id of legacyWorkbookGrants(db, db, join(dirname(file), 'telegram-chat.sqlite'))) grant.run(id);
         }
         if (version < projectSettingsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/026_project_settings.sql'), 'utf8'));
+        if (version < kbGitVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/033_kb_git.sql'), 'utf8'));
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
@@ -243,6 +245,7 @@ export class WebStore extends Ledger {
           db.prepare('SELECT profile, runtime_sid, helper_sid, helper_access FROM assistant_project_grants LIMIT 0');
           db.prepare('SELECT binding_revision, binding_identity, state, files, regeneration FROM assistant_project_changes LIMIT 0');
           db.prepare('SELECT source_agent_id, target_agent_id, binding_identity FROM assistant_project_handovers LIMIT 0');
+          verifyKnowledgeGit(db);
         }
       },
     });
@@ -258,6 +261,10 @@ export class WebStore extends Ledger {
 
   pluginRegistry(dataRoot: string, oepVersion: string) {
     return new PluginRegistry(this.db, dataRoot, oepVersion);
+  }
+
+  knowledgeGit() {
+    return new KnowledgeGitState(this.db, (work) => this.transaction(work));
   }
 
   capabilityLibrary() {
