@@ -953,3 +953,45 @@ A primed session alone did not fix Chinese queries: Bing also degrades results f
   - Reading a manual C4C Excel export.
   - A run-time parameter form.
   - Department grouping or a real Excel PivotTable, for now.
+
+## 2026-11-27 Browser operation and the sales orders report port (1.0.15 track 6)
+
+- Profile home: the company-workflows mechanism from `t3/port-company-workflows` is already in main, so no merge was needed. The port adds two keys to a profile in `company-workflows.json`: `sales.browser` (the browser script) and `sales.report` (date range, rates, mapping workbook, output folder). The repository holds the generic definition `engineering/sap-sales-orders-report@1.0.0`, a documented schema in `docs/design/COMPANY_WORKFLOWS_LIVE_TEST.md` and a synthetic example profile. No Web migration was needed, so `035_browser_operate.sql` is unused.
+- Capability: `oep/browser-operate@1.0.0` ports AEP's action vocabulary over the existing raw CDP client in `apps/launcher/src/edge-cdp.ts`. It is a company target, so only the fixed built-in definitions can use it. User-authored and SOP-generated Workflows cannot drive the browser.
+- Browser: a dedicated persistent profile at `<data root>\browser-operate\profile`, separate from the throwaway search profile. Edge is launched per run, headless 1440×900 by default, and closed with `Browser.close` so cookies flush, then killed if it does not exit. Runs are serialized per OEP process. A profile locked by a leftover browser is asked to close once; otherwise the run fails with `browser_profile_in_use`.
+- Origins: explicit `allowedOrigins` and `identityOrigins`, exact origins only. `*` is rejected, and plain HTTP is accepted only for loopback test sites. Origins are checked at action checkpoints, not on every redirect:
+  - `open` must target an allowed origin.
+  - Click, fill, read and reload need the committed main-frame page to be on an allowed origin.
+  - While a navigation settles or a wait runs, an identity-provider origin is tolerated. If the deadline passes there, the code is `browser_sign_in_required`.
+  - Any other origin fails at once, and the script must also end on an allowed origin.
+  - Reason for not checking mid-flight: SSO chains bounce through federation and MFA hosts that are hard to predict. Blocking each redirect would make sign-in fail intermittently, as AEP saw with a strict list. The checkpoint rule still guarantees that OEP never clicks, types or reads on a page outside the lists.
+  - Integrated Windows sign-in is allowed only for the listed hosts (`--auth-server-allowlist`).
+- Page text: there is no `look` mode. Results contain only `read_table` rows, counts and a redacted final URL (origin, path and query with credential-like values replaced). Errors and run logs carry fixed reason codes and the action number. The page programs are fixed templates, and selectors, values and regex patterns arrive as JSON data. A `wait_for` regex runs inside the page, so its text never leaves the browser.
+- Dialogs, popups, crashes: `Page.javascriptDialogOpening` dismisses the dialog and fails with `browser_dialog_opened`. A new page target or `Page.windowOpen` fails with `browser_popup_opened`. Downloads are denied. Invalid CSS reports `browser_selector_invalid`, not AEP's misleading `navigation_failed`.
+- Timeouts: each action has `actionTimeoutSeconds` (default 30, 5–300), and each page of `read_table` gets its own action budget, as in AEP. The run budget for this Workflow is 600 seconds, AEP's `capability_timeout_seconds`, because 26 pages plus sign-in exceed the standard 90 seconds. The run's abort signal rejects pending CDP commands, and the browser is closed in `finally`, so a timeout really stops the browser work.
+- Approval: the browser step has a new effect label, "Read an external website", shown in the Workflow review. Preview runs both steps. Installation approval needs a successful preview, like every Workflow. The report step is a write that only creates a new file (the Windows writer never replaces an existing name), so it needs no per-run checkpoint. Other company writes keep their checkpoint rule.
+- Data retention: CRM rows pass from step 1 to step 2 through memory keyed by run ID, checked by a SHA-256 digest, and are released when the run ends. The run record keeps only counts, checks and, for a preview, the Owner × month summary. AEP kept `params.json` with the full export indefinitely.
+- Transform: typed and tested in `sales-orders-report.ts` instead of an embedded script. Rules follow the Cursor study of AEP 1.0.9:
+  - Owner names are normalized and may be reversed; the first mapping entry wins.
+  - Net Value parsing uses separator heuristics.
+  - Each line is converted with exact decimal arithmetic and rounded half up to the cent; totals sum the rounded lines.
+  - Months come from three date formats.
+  - The workbook has 8 sheets with AEP's names and columns, a bold `FFF2CC` centred header and widths of 10–45 from the first 100 rows and 30 columns.
+- Agreed improvements:
+  - All 14 checks are evaluated. Critical ones fail the run before anything is written: rows read, unique IDs, dates inside the range, mapping loaded, flags present, rounding, reconciliation, owner totals and workbook structure.
+  - Rows with an unparsable date or amount are flagged 待確認 in `Enriched Detail` instead of silently leaving the summary.
+  - Results and data are separate.
+- Mapping workbook: read through the existing standard-library XLSX projection (`workers/office/xlsx_to_text.py`). Limit: 499 data rows and 50 columns, and formulas are refused (`sales-mapping-formula`).
+- Unknown AEP details, chosen here and to be confirmed in the cell-by-cell comparison:
+  - the exact `Mapping Method` wording
+  - AEP's check IDs
+  - zero versus blank for months without orders (OEP writes 0.00)
+  - the exact width formula
+  - Net Value edge cases such as `0.125 EUR`
+- Rejected:
+  - Embedding the 14 KB AEP script in an asset.
+  - A Python step: the logic would stay untyped, and step values are limited to 96 KB.
+  - Keeping one browser open for the life of OEP like AEP: a lingering signed-in browser, and harder timeouts.
+  - `allowed_origins = ["*"]`.
+  - Intercepting every request with the CDP Fetch domain.
+  - Copying the C4C action sequence or element IDs into tests. The synthetic CRM uses different pages and labels.
