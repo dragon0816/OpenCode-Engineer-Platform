@@ -1042,3 +1042,4 @@ A primed session alone did not fix Chinese queries: Bing also degrades results f
     - SearXNG is AGPL-3.0. Running it unmodified as a separate process is acceptable. Ship its license and source reference, and confirm with the owner before bundling.
     - Windows is not an officially supported SearXNG platform, so the spike must prove that it starts and searches reliably on Windows.
   - Until either option exists, `searxng-search` uses OEP's existing search.
+- 2026-11-27 update: the owner confirmed that a shared company server (option A) is not possible. OEP will bundle and run SearXNG locally (option B), subject to the Windows spike result. Running AGPL-3.0 SearXNG unmodified as a separate local process is accepted. OEP ships its license and a source reference.
