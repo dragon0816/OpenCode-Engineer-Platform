@@ -985,3 +985,13 @@ A primed session alone did not fix Chinese queries: Bing also degrades results f
   - Behind it sits a `ProjectHost` interface: host ID, label, reachability, and where the orchestrator runs. Later this lets the main project and its orchestrator live on a chosen machine, and lets agents run integration tests across machines.
   - Remote hosts are not implemented yet.
 - Applied after the 1.0.15 integration merges, together with the terminology change.
+
+## 2026-11-27 Project creation without a dedicated-agent name (owner decision, 1.0.15)
+
+- Creating a project no longer requires a name for its dedicated agent (專職智能體).
+- When the name is left blank, OEP fills it from the project:
+  - It uses the repo name or folder name, as「<名稱> 智能體」/「<name> Assistant」.
+  - It adds a numeric suffix when the name collides with an existing one.
+  - It falls back to「專案智能體」/「Project Assistant」when no name can be derived.
+- The name stays editable later.
+- Why: the owner considers a mandatory name an unnecessary barrier when creating a project.
