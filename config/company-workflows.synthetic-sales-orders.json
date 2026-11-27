@@ -1,0 +1,46 @@
+{
+  "sales-example": {
+    "sales.browser": {
+      "allowedOrigins": ["https://crm.example.test"],
+      "identityOrigins": ["https://sso.example.test"],
+      "headless": true,
+      "actionTimeoutSeconds": 30,
+      "actions": [
+        { "do": "open", "url": "https://crm.example.test/app" },
+        { "do": "reload" },
+        { "do": "wait_for", "target": { "css": "body" }, "value": "(?s).*Dashboard.*Accounts.*Orders.*" },
+        { "do": "ensure_visible", "target": { "css": "nav.menu button[aria-expanded='true']" }, "trigger": { "css": "nav.menu button.menu-toggle" } },
+        { "do": "click", "target": { "label": "Order list", "kind": "link" } },
+        { "do": "wait_for", "target": { "css": "main#orders" }, "value": "(?s).*Order list.*ID.*" },
+        { "do": "click", "target": { "label": "Filters", "kind": "button" } },
+        { "do": "wait_for", "target": { "css": "#overlay" }, "value": "(?s).*Created on.*From.*To.*Apply.*" },
+        { "do": "fill", "target": { "css": "#overlay input[id$='-from-input']" }, "value": "{from}" },
+        { "do": "fill", "target": { "css": "#overlay input[id$='-to-input']" }, "value": "{to}" },
+        { "do": "click", "target": { "label": "Apply", "kind": "button" } },
+        { "do": "click_wait_network", "target": { "label": "Search", "kind": "button" } },
+        { "do": "wait_for", "target": { "css": ".filter-echo" }, "value": "Created on: {from} - {to}" },
+        {
+          "do": "read_table",
+          "table": "table[id$='-listUl-body']",
+          "header_table": "table[id$='-listUl']",
+          "key_column": "ID",
+          "max_pages": 26,
+          "max_rows": 2000,
+          "pagination": {
+            "current": { "css": "input[id$='-pageInput-inner']" },
+            "total": { "css": "bdi[id$='-pageInfo-bdi']" },
+            "next": { "css": "button[id$='-nextPage']" }
+          },
+          "save_as": "sales_orders_all_pages"
+        }
+      ]
+    },
+    "sales.report": {
+      "dateFrom": "2026-07-01",
+      "dateTo": "2027-06-30",
+      "rates": { "EUR": "1", "USD": "0.90", "TWD": "0.030" },
+      "mapping": "C:\\OEP-company\\sales\\owner-map.xlsx",
+      "output": "C:\\OEP-company\\sales\\reports"
+    }
+  }
+}

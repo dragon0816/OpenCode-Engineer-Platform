@@ -56,6 +56,7 @@ import { LiveCompanyConnectors, loadChipsetMap, type CompanyConnectors } from '.
 import { CompanyReleaseFiles } from './runs/company-release-files.ts';
 import { CompanyOffice } from './runs/company-office.ts';
 import { CompanyWorkflowService } from './runs/company-workflow-service.ts';
+import { SalesOrdersService } from './runs/company-sales-orders.ts';
 import type { CredentialEnvironment } from './runs/custom-mcp-credentials.ts';
 import { foldersOverlap, validateProjectFolder } from './runs/project-folders.ts';
 import { publicReference } from './runs/local-references.ts';
@@ -242,7 +243,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const companyConnectors = pluginOptions?.companyConnectors ?? new CompanyReleaseFiles(pluginRoot,
     new CompanyOffice(pluginRoot, new LiveCompanyConnectors(pluginRoot, (pluginOptions?.gatewayCredentials ?? mcpCredentials)?.readCredentials)));
   const companyWorkflows = new CompanyWorkflowService(companyConnectors, profile => loadChipsetMap(pluginRoot, profile));
-  const workflows = new WorkflowService(store, root, pluginRoot, runtime, referencePicker, companyWorkflows);
+  const workflows = new WorkflowService(store, root, pluginRoot, runtime, referencePicker, companyWorkflows,
+    new SalesOrdersService(pluginRoot));
   const telegram = (() => {
     try { return startTelegram(root, runtime, telegramEnabled, store, dispatcher, channelEnvironment, delegations, {
       status: () => {

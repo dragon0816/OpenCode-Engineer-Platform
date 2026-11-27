@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { parseBrowserScript } from '../../apps/adapter/src/runs/browser-operate.ts';
 import { blankOwnerKey, buildSalesReport, eurCents, enrich, filterDates, flags, formatCents, mapOwner, parseDecimal, parseDocumentDate,
   parseNetValue, readMapping, reconcile, salesColumns, salesSettings, salesSheets, summarize, SalesReportError, widths,
   type SalesRow } from '../../apps/adapter/src/runs/sales-orders-report.ts';
@@ -142,6 +144,13 @@ test('critical checks fail the report', () => {
 test('column widths follow the first 100 rows and 30 columns', () => {
   assert.deepEqual(widths([['ID', 'x'.repeat(60)], [{ decimal: '123456789012.00' }, null]]), [17, 45]);
   assert.equal(widths([Array.from({ length: 40 }, () => 'v')]).length, 30);
+});
+
+test('the documented synthetic profile is valid', () => {
+  const example = JSON.parse(readFileSync(new URL('../../config/company-workflows.synthetic-sales-orders.json', import.meta.url), 'utf8'));
+  const profile = example['sales-example'];
+  assert.equal(parseBrowserScript(profile['sales.browser']).actions.at(-1)!.do, 'read_table');
+  assert.equal(salesSettings(profile['sales.report']).rates.size, 3);
 });
 
 test('report settings are fixed values from the local profile', () => {

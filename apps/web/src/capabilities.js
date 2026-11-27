@@ -275,6 +275,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
     };
     const modeLabels = { preview: message('capabilities.workflow-mode-preview'), run: message('capabilities.workflow-mode-run') };
     const effectLabels = { read: message('capabilities.workflow-effect-read'), write: message('capabilities.workflow-effect-write'),
+      external: message('capabilities.workflow-effect-external'),
       stage: message('capabilities.workflow-effect-stage'),
       model: message('capabilities.workflow-effect-model') };
     const labeled = (labelText, control) => {
@@ -558,6 +559,13 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
             line.append(element('span', message('capabilities.workflow-step', { step: item.step })),
               document.createTextNode(' · '), target, document.createTextNode(' · '),
               element('span', stateLabels[item.state]));
+            // Fixed reason codes from the sales orders steps. They never contain page text.
+            if (item.reason) {
+              const reason = element('span', message('capabilities.workflow-step-reason', {
+                reason: item.reason + (Number.isInteger(item.action) ? ' #' + (item.action + 1) : '') }));
+              reason.dataset.workflowReason = item.reason;
+              line.append(document.createTextNode(' · '), reason);
+            }
             return line;
           }));
           outputDetails.hidden = job.outputs === undefined;
