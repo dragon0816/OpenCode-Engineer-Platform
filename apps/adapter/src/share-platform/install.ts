@@ -10,6 +10,10 @@ import type { CatalogItem, Identity, ShareCatalog } from './catalog.ts';
 import type { ShareKnowledge } from './knowledge.ts';
 import { invalidReply, portalRoutes } from './transport.ts';
 import { datasetLimit, portableDatasetItem } from './portable-dataset.ts';
+import { isItemKind } from './features.ts';
+import type { ShareItems } from './items.ts';
+import { descriptorLimit } from './mcp-descriptor.ts';
+import { archiveLimit } from '../plugins/zip.ts';
 
 type Device = { actor: string; id: string };
 const digest = (bytes: Uint8Array | string) => createHash('sha256').update(bytes).digest('hex');
@@ -128,14 +132,18 @@ export class ShareInstallations {
   private readonly store: WebStore;
   private readonly catalog: ShareCatalog;
   private readonly knowledge?: ShareKnowledge;
+  private readonly items?: ShareItems;
 
-  constructor(store: WebStore, catalog: ShareCatalog, knowledge?: ShareKnowledge) {
+  constructor(store: WebStore, catalog: ShareCatalog, knowledge?: ShareKnowledge, items?: ShareItems) {
     this.store = store;
     this.catalog = catalog;
     this.knowledge = knowledge;
+    this.items = items;
   }
 
   private installable(item: CatalogItem) {
+    // Plugins and MCP servers need both a local installer and the marketplace's advertised support.
+    if (isItemKind(item.kind)) return Boolean(this.items?.available(item.kind) && this.catalog.supported()[item.kind].install);
     return item.kind === 'workflow' ||
       (item.kind === 'knowledge' || portableDatasetItem(item)) && Boolean(this.knowledge) || passiveSkill(item);
   }
@@ -146,6 +154,7 @@ export class ShareInstallations {
       ...this.store.capabilityLibrary().shareReceipts(binding.key).map(({ identity, kind, source_sha, local_id }) =>
         ({ asset: identityFromKey(identity), kind, sha256: source_sha, localId: local_id })),
       ...this.knowledge?.receipts(binding.key) ?? [],
+      ...this.items?.receipts(binding.key) ?? [],
     ];
   }
 
@@ -164,7 +173,7 @@ export class ShareInstallations {
     }) };
   }
 
-  async install(requested: unknown, expectedHash: unknown, confirmed: unknown, allowModel: unknown) {
+  async install(requested: unknown, expectedHash: unknown, confirmed: unknown, allowModel: unknown, owner = '') {
     const shown = this.catalog.find(requested);
     if (confirmed !== true || expectedHash !== shown.sha256 || allowModel !== undefined && typeof allowModel !== 'boolean') {
       throw new HttpError(400, 'share-invalid-input');
@@ -182,7 +191,8 @@ export class ShareInstallations {
     const family = familyKey(item);
     const library = this.store.capabilityLibrary();
     const dataset = portableDatasetItem(item);
-    const seen = item.kind === 'knowledge' || dataset ? this.knowledge!.seen(item, binding.key) : library.shareSeenDigest(binding.key, exact);
+    const seen = item.kind === 'knowledge' || dataset ? this.knowledge!.seen(item, binding.key)
+      : isItemKind(item.kind) ? this.items!.seen(binding.key, item) : library.shareSeenDigest(binding.key, exact);
     if (seen !== undefined && seen !== item.sha256) throw hashMismatch();
     const receipts = this.receipts(binding);
     if (receipts.some((receipt) => assetKey(receipt.asset) === exact)) {
@@ -190,6 +200,18 @@ export class ShareInstallations {
       return this.view(true);
     }
     await this.select(item, device);
+    if (isItemKind(item.kind)) {
+      // Plugins and MCP descriptors are downloaded directly and then go through the same local consent as a local file.
+      const limit = item.kind === 'plugin' ? archiveLimit : descriptorLimit;
+      const reply = await connection.memberRequest(portalRoutes.download, { asset: item.asset });
+      if (assetKey(identity(reply.asset)) !== exact || reply.kind !== item.kind || reply.sha256 !== item.sha256 ||
+          typeof reply.content !== 'string' || reply.content.length > Math.ceil(limit / 3) * 4 ||
+          typeof reply.size !== 'number' || !Number.isSafeInteger(reply.size) || reply.size < 1 || reply.size > limit) throw invalidReply();
+      const artifact = Buffer.from(reply.content, 'base64');
+      if (artifact.toString('base64') !== reply.content) throw invalidReply();
+      if (artifact.length !== reply.size) throw hashMismatch();
+      return this.items!.consent(item, binding.key, artifact, owner);
+    }
     if (dataset) {
       const reply = await connection.memberRequest(portalRoutes.datasetDownload, { asset: item.asset });
       if (assetKey(identity(reply.asset)) !== exact || reply.sha256 !== item.sha256 ||

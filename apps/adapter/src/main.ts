@@ -78,7 +78,7 @@ import { knowledgeGitManagement } from './http/knowledge-git.ts';
 import { DocumentExtraction } from './bi/document-extraction.ts';
 import { parseCardMarkdown } from './bi/card-markdown.ts';
 import { receiveBiDocument } from './http/bi-documents.ts';
-import { servePlugins } from './plugins/http.ts';
+import { servePlugins, upload as pluginUpload } from './plugins/http.ts';
 import { biPlugin, PluginRuntime } from './plugins/runtime.ts';
 import { IntakeDispatcher } from './plugins/intake.ts';
 import { PluginEvents } from './plugins/events.ts';
@@ -305,7 +305,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const portableContext: PortableContext = { domains: (vault) => extraction?.exportDomains(vault) ?? [],
     benchmarkScore: (vault, revision) => extraction?.publishedBenchmarkScore(vault, revision),
     secret: (value) => runtime.redact(value) !== value };
-  const sharePlatform = sharePlatformManagement(root, store, knowledgeStore, portableContext);
+  const sharePlatform = sharePlatformManagement(root, store, knowledgeStore, portableContext, plugins);
   const knowledgeGit = knowledgeStore && knowledgeGitManagement(root, store, knowledgeStore, portableContext);
   const sessionOwner = (session: Parameters<typeof publicSession>[0], agentID: string, workspaceID: string) => {
     const owner = store.sessionOwner(session);
@@ -432,8 +432,12 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       return;
     }
     const sharePath = '/api/capabilities/share';
+    if (path === sharePath + '/plugin-package' && method === 'POST') {
+      send(response, 200, await sharePlatform.stagePlugin(await pluginUpload(request)));
+      return;
+    }
     if (path === sharePath || path.startsWith(sharePath + '/')) {
-      send(response, 200, await sharePlatform(path.slice(sharePath.length), method, () => body(request, 8192)));
+      send(response, 200, await sharePlatform(path.slice(sharePath.length), method, () => body(request, 8192), csrf));
       return;
     }
     const knowledgeGitPath = '/api/capabilities/knowledge/git';

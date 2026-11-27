@@ -230,7 +230,7 @@ export class ShareConnection {
   private async portal(route: PortalRoute, body: object, authorization?: string, readSignInRefusal = false) {
     const endpoint = this.endpoint('portal');
     try {
-      const limit = route === portalRoutes.datasetDownload ? 28 * 1024 * 1024 : undefined;
+      const limit = route === portalRoutes.datasetDownload || route === portalRoutes.download ? 28 * 1024 * 1024 : undefined;
       const result = await this.transport.json(endpoint, route, body, authorization, limit, readSignInRefusal);
       this.health.portal = 'online';
       return result;

@@ -10,7 +10,7 @@ import type { PluginEvents } from './events.ts';
 import { sourceLimit, type PluginRuntime } from './runtime.ts';
 import { archiveLimit, PluginError } from './zip.ts';
 
-const errors: Record<string, [number, WebMessageCode]> = {
+export const pluginErrors: Record<string, [number, WebMessageCode]> = {
   'invalid-package': [400, 'plugin-invalid-package'],
   'digest-mismatch': [400, 'plugin-digest-mismatch'],
   'compatibility-consent': [409, 'plugin-compatibility-consent'],
@@ -37,7 +37,7 @@ const errors: Record<string, [number, WebMessageCode]> = {
   'event-state': [409, 'plugin-event-state'],
 };
 
-async function upload(request: IncomingMessage) {
+export async function upload(request: IncomingMessage) {
   if (header(request, 'content-type') !== 'application/octet-stream' || header(request, 'content-encoding')) {
     throw new HttpError(415, 'plugin-invalid-package');
   }
@@ -152,7 +152,7 @@ export async function servePlugins(registry: PluginRegistry, runtime: PluginRunt
     }
     throw new HttpError(404, 'plugin-not-installed');
   } catch (error) {
-    if (error instanceof PluginError && Object.hasOwn(errors, error.code)) throw new HttpError(...errors[error.code]);
+    if (error instanceof PluginError && Object.hasOwn(pluginErrors, error.code)) throw new HttpError(...pluginErrors[error.code]);
     if (runtimeRoute && !(error instanceof HttpError)) throw new HttpError(422, 'plugin-runtime-failed');
     throw error;
   }
