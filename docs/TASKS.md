@@ -579,9 +579,7 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [x] 介面用語（1.0.15）：設定的「LLM/Agent Provider」改為「模型提供者」，英文改為「LLM Provider」；所有中文「助理」改為「智能體」，英文不變（DECISIONS 2026-11-27）。已套用到網頁介面、伺服器訊息、Telegram 回覆與使用指南，分支 `t3/oep-1015-final-terminology-dialog`。
 - [x] 新增專案視窗整理（1.0.15）：拿掉「能力」框與「產出 Excel 檔」、拿掉「測試指令」、加上 MCP 群組、可指定 Git repo、加上「執行電腦」（目前只有這台電腦，保留 ProjectHost 接口）（DECISIONS 2026-11-27）。Web 遷移 `031_project_repo_host.sql`；設計見 [ASSISTANT_PROJECT_FOLDER](design/ASSISTANT_PROJECT_FOLDER.md#git-repository-and-run-on-host-1015)。
 - [ ] 技術負責人在已安裝的 OEP 走一次新增專案：用合成 Git 庫測試「複製到空資料夾」與「使用現有資料夾」，並確認瀏覽器關卡。
-- [ ] 介面用語（1.0.15）：設定的「LLM/Agent Provider」改為「模型提供者」，英文改為「LLM Provider」；所有中文「助理」改為「智能體」，英文不變（DECISIONS 2026-11-27）。
-- [ ] 新增專案視窗整理（1.0.15）：拿掉「能力」框與「產出 Excel 檔」、拿掉「測試指令」、加上 MCP 群組、可指定 Git repo、加上「執行電腦」（目前只有這台電腦，保留 ProjectHost 接口）（DECISIONS 2026-11-27）。
-- [ ] 建立專案時專職智能體名稱改為選填，留空自動以專案（repo／資料夾）名稱命名（1.0.15，DECISIONS 2026-11-27）。
+- [x] 建立專案時專職智能體名稱改為選填，留空自動以專案（repo／資料夾）名稱命名（1.0.15，DECISIONS 2026-11-27）。
 - [ ] 預設 Skill 補上 agent-browser（OEP 專用 Edge）與 searxng-search（新增 SearXNG 搜尋來源，未設定時退回現有搜尋）（1.0.15，DECISIONS 2026-11-27）。
 - [ ] 預設 Skill 加 web-test（OEP 專用 Edge：開頁、操作、檢查、截圖），供 Workflow 製作驗證網頁步驟（1.0.15）。
 - [ ] SearXNG 不靠 Docker：優先請 IT 架一台全公司共用；備案驗證 OEP 用內建 Python 在本機背景執行 SearXNG（AGPL-3.0，需擁有者確認）。
