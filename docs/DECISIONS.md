@@ -806,3 +806,12 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 
 - The failing browser fixture bound a new folder and passed the legacy-grant gate. The synthetic ledger records the confirmed turn entering `running` 9.4 seconds after acceptance. The composer was still busy when the browser wait expired, and fixture teardown cancelled the turn about 12 seconds after acceptance.
 - Staging checks whether shared directories already exist before attempting to create them. It passes known parent directory identities to the Windows writer, which pins every component and verifies the parent inode before creating a child. A one-file staging measurement with existing shared directories used 14 child processes, down from 24. The browser fixture retains the same deadline and verifies successful staging, apply and revert against the original folder.
+
+## 2026-11-27 Git 知識庫發布（擁有者核准設計）
+
+- 決策：擁有者核准 `docs/design/KB_GIT_PUBLISHING.md`，依建議方案開發。保留 `.oepkb` 離線包；新增即時 Git 訂閱：人工核准後本機自動 commit，按「發布」才 push 簽章版本（斷線持久重試）；訂閱端驗證後才啟用新版本；助理依知識庫擁有者設定的事件日期時間窗查詢（預設 90 天、可縮小、無日期卡片不進入助理檢索）；任一驗證過的版本可產生確定性 `.oepkb` 快照。
+- 七項決定：試行用 Share Platform 主機後方的 bare Git（IT 已有合格 Gitea/Forgejo 時改用）；一個知識庫一個 repo，權限或分級不同時依領域拆分；核准即 commit、發布才 push，遇到他人新版本需重新審核；時間窗預設 90 天；先只開放區網，穩定後以 Cloudflare Access 開放區網外唯讀同步（每台裝置獨立憑證），區網外寫入需 IT 另行核准；機密內容不進 Git，沿用本機或已確認的離線匯出；每 2 分鐘檢查更新、離線最多 7 天（依 IT 規定）、每個版本送模型前需同意。
+- 待公司 IT 確認：Cloudflare 對外提供資料的政策、離線期限。
+- 排程：1.0.14 之後先做區網試行（估 21–32 人日），全面推出估 29–45 人日。
+- 理由：持續更新的領域需要第一手資料；時間窗避免助理超出上下文上限；離線包仍保留給離線或連不到 Share Platform 時使用。
+- 捨棄方案：只用離線包定期重發（無法即時）；把機密內容放進可對外的 repo（違反分級規則）。
