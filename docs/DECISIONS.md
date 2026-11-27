@@ -1002,3 +1002,17 @@ A primed session alone did not fix Chinese queries: Bing also degrades results f
 - The owner's reasoning: data classification is enforced by a separate system, and OEP must not add its own blocking here. Repeated restrictions in this path made links fail.
 - The panel uses the general web reader, which does a static read and falls back to rendering in a disposable Edge. Page scripts never run inside OEP.
 - This decision does not change the model's own `oep_web_read` and `oep_web_search` auto-reads, which still use the public-address rule. Change that only on an explicit owner decision.
+
+## 2026-11-27 Dedicated persistent Edge for web reading, with hand-off to the owner (owner decision, 1.0.15)
+
+- OEP reads web pages in stages:
+  1. It tries a static read with a regular Edge User-Agent.
+  2. If that read is refused, or the page needs JavaScript, it falls back to rendering in OEP's own **persistent** Edge profile, kept under the OEP data root.
+- The rendered read runs a real Edge with a normal window size, kept hidden. It keeps cookies, site consent and any sign-ins the owner makes there. It is separate from the owner's personal Edge profile.
+- When a page shows a CAPTCHA, a "verify you are human" check or a sign-in wall, OEP shows that Edge window. The owner handles it once, then reading continues. These checks are never bypassed automatically.
+- The same mechanism serves:
+  - the reader panel for clicked links, which has no site restriction (see the earlier entry);
+  - the model's web-read and auto-read after search.
+- Rejected:
+  - A disposable profile per read: strict sites still refuse a first-time visitor.
+  - Borrowing the owner's personal Edge profile: it exposes all personal sign-ins, and the profile lock conflicts while the owner has Edge open.
