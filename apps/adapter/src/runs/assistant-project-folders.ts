@@ -9,13 +9,17 @@ import { HttpError } from '../http/errors.ts';
 import type { Classification } from './delegation-ledger.ts';
 import { isAttachmentImage, uploadType, validateAttachment } from './attachments.ts';
 import { checkDirectory, inspectWorkspaceDirectory, openWorkspaceFile, scopedPath } from './workspace.ts';
+import { localHostId, projectHost } from './project-host.ts';
+import { isHttpsRepo, projectCredential, projectRepoUrl, type CloneRequest, type ProjectGit, type RepositoryRecord } from './project-repository.ts';
 import { workspaceTask } from './workspace-task.ts';
 
 type ProjectMode = 'review' | 'direct';
 type Binding = { path: string; path_key: string; identity: string; mode: ProjectMode; classification: Classification;
   access: 'read' | 'write'; revision: number; test_command: string | null; default_branch: string | null };
+// The test command column is kept for stored values but is no longer read or accepted (DECISIONS 2026-11-27 Project dialog cleanup).
 export type ProjectSelection = Pick<Binding, 'path' | 'mode' | 'classification'> &
-  { confirm: true; confirmDirect?: true; testCommand?: string | null; defaultBranch?: string | null };
+  { confirm: true; confirmDirect?: true; defaultBranch?: string | null; hostId?: string; clone?: CloneRequest };
+type Location = { host_id: string; repo_url: string | null; repo_origin: 'clone' | 'existing' | null; credential_ref: string | null };
 type Grant = { profile: string; runtime_sid: string; helper_sid: string | null; helper_access: 'read' | 'deny' | null };
 type State = 'pending' | 'applying' | 'applied' | 'reverting' | 'reverted' | 'interrupted';
 type Source = 'workflow' | 'helper';
@@ -43,19 +47,33 @@ export function parseProjectFolder(value: unknown): ProjectSelection | null {
   if (value === null) return null;
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid();
   const { path, mode = 'review', classification = 'unclassified', confirm, confirmDirect,
-    testCommand, defaultBranch, ...unknown } = value as Record<string, unknown>;
+    defaultBranch, hostId = localHostId, repository, ...unknown } = value as Record<string, unknown>;
   if (Object.keys(unknown).length || typeof path !== 'string' || !path.trim() || path.length > 1024 ||
       !path.isWellFormed() || /[\x00-\x1f]/.test(path) || !isAbsolute(path) ||
       mode !== 'review' && mode !== 'direct' ||
       classification !== 'unclassified' && classification !== 'public' && classification !== 'confidential') throw invalid();
+  if (typeof hostId !== 'string' || !projectHost(hostId)) throw new HttpError(400, 'project-host-unavailable');
+  const clone = cloneRequest(repository);
   if (confirm !== true || mode === 'direct' && confirmDirect !== true) throw new HttpError(400, 'project-folder-confirm');
-  const command = projectSetting(testCommand, 512);
   const branch = projectSetting(defaultBranch, 240);
   if (branch && (branch === '@' || branch.startsWith('-') || branch.includes('..') || branch.includes('@{') ||
       /[\s~^:?*\[\\]/.test(branch) || branch.endsWith('.') ||
       branch.split('/').some(part => !part || part.startsWith('.') || part.endsWith('.lock')))) throw invalid();
-  return { path, mode, classification, confirm, testCommand: command, defaultBranch: branch,
-    ...(mode === 'direct' && { confirmDirect: true }) };
+  return { path, mode, classification, confirm, defaultBranch: branch, hostId,
+    ...(clone && { clone }), ...(mode === 'direct' && { confirmDirect: true }) };
+}
+
+/** `repository` is omitted to use the folder as it is, or `{ mode: 'clone', url, username?, token? }` to clone into it. */
+function cloneRequest(value: unknown): CloneRequest | undefined {
+  if (value === undefined || value === null) return;
+  if (typeof value !== 'object' || Array.isArray(value)) throw invalid();
+  const { mode, url, username, token, ...unknown } = value as Record<string, unknown>;
+  if (Object.keys(unknown).length || mode !== 'clone') throw invalid();
+  const location = projectRepoUrl(url);
+  if (!location) throw new HttpError(400, 'project-git-url-invalid');
+  const credential = projectCredential(username, token);
+  if (credential && !isHttpsRepo(location)) throw new HttpError(400, 'project-git-credential-invalid');
+  return { url: location, ...(credential && { credential }) };
 }
 
 function projectSetting(value: unknown, limit: number) {
@@ -264,12 +282,37 @@ export class ProjectFolders {
   private readonly root: string;
   private readonly transaction: <T>(operation: () => T) => T;
   private readonly audit: (event: string) => void;
+  /** Reads the remote of an existing checkout. Without Git, OEP records no remote. */
+  git?: Pick<ProjectGit, 'checkoutRemote'>;
 
   constructor(db: DatabaseSync, root: string, transaction: <T>(operation: () => T) => T, audit: (event: string) => void) {
     this.db = db;
     this.root = root;
     this.transaction = transaction;
     this.audit = audit;
+  }
+
+  location(agent: string) {
+    return this.db.prepare('SELECT host_id, repo_url, repo_origin, credential_ref FROM assistant_project_locations WHERE agent_id=?')
+      .get(agent) as Location | undefined;
+  }
+
+  private saveLocation(agent: string, hostId: string, repository: RepositoryRecord | null) {
+    this.db.prepare(`INSERT INTO assistant_project_locations VALUES (?,?,?,?,?,?) ON CONFLICT(agent_id) DO UPDATE SET
+      host_id=excluded.host_id, repo_url=excluded.repo_url, repo_origin=excluded.repo_origin, credential_ref=excluded.credential_ref,
+      updated_at=excluded.updated_at`).run(agent, hostId, repository?.url ?? null, repository?.origin ?? null,
+      repository?.credentialRef ?? null, Date.now());
+  }
+
+  /** A clone keeps its recorded URL and credential while the folder stays the same; otherwise read the checkout's remote. */
+  private repository(agent: string, path: string, sameFolder: boolean, cloned?: RepositoryRecord): RepositoryRecord | null {
+    if (cloned) return cloned;
+    const current = this.location(agent);
+    if (sameFolder && current?.repo_origin === 'clone') {
+      return { url: current.repo_url, origin: 'clone', credentialRef: current.credential_ref };
+    }
+    const url = this.git?.checkoutRemote(path) ?? null;
+    return url ? { url, origin: 'existing', credentialRef: null } : null;
   }
 
   get(agent: string) {
@@ -279,8 +322,10 @@ export class ProjectFolders {
   view(agent: string) {
     const binding = this.get(agent);
     if (!binding) return null;
-    const { path, classification, mode, access, revision, test_command: testCommand, default_branch: defaultBranch } = binding;
-    return { path, classification, mode, access, revision, testCommand, defaultBranch,
+    const { path, classification, mode, access, revision, default_branch: defaultBranch } = binding;
+    const location = this.location(agent);
+    return { path, classification, mode, access, revision, defaultBranch, hostId: location?.host_id ?? localHostId,
+      repository: location?.repo_origin ? { url: location.repo_url, origin: location.repo_origin } : null,
       ...(this.grant(binding.path_key)?.helper_access === 'read' && { helperAccessReview: true }) };
   }
 
@@ -290,13 +335,13 @@ export class ProjectFolders {
 
   // SQL changes are sealed by the caller's agent settings transaction. A failed
   // transaction compensates for only the ACL entries changed by that request.
-  configure(agent: string, selection: ProjectSelection | null, undo: (() => void)[]) {
+  configure(agent: string, selection: ProjectSelection | null, undo: (() => void)[], cloned?: RepositoryRecord) {
     const current = this.get(agent);
     if (agent === 'main' && selection) {
       const grant = current && this.grant(current.path_key);
       if (!current || grant?.helper_access !== 'read' || selection.path !== current.path ||
           selection.mode !== current.mode || selection.classification !== current.classification ||
-          selection.testCommand !== undefined || selection.defaultBranch !== undefined) {
+          selection.defaultBranch !== undefined || selection.clone || (selection.hostId ?? localHostId) !== localHostId) {
         throw new HttpError(409, 'project-main-binding');
       }
       if (this.busy(current.identity)) throw conflict();
@@ -319,16 +364,17 @@ export class ProjectFolders {
     const access = others.some((folder) => folder.path_key === key && folder.access === 'write') ? 'read' : 'write';
     const mode = access === 'read' ? 'review' : selection.mode;
     const sameFolder = current?.path_key === key && current.identity === identity;
-    const testCommand = selection.testCommand === undefined ? sameFolder ? current.test_command : null : selection.testCommand;
+    const testCommand = sameFolder ? current.test_command : null;
     const defaultBranch = selection.defaultBranch === undefined ? sameFolder ? current.default_branch : null : selection.defaultBranch;
     if (selection.mode === 'direct' && !gitRoot(path)) throw new HttpError(400, 'project-folder-git-required');
     const existing = this.grant(key);
     if (existing?.helper_access === 'read') {
       this.revokeLegacyHelperRead(path, identity, key, existing, undo);
     }
+    const repository = this.repository(agent, path, sameFolder, cloned);
     if (sameFolder && current.mode === mode && current.classification === selection.classification && current.access === access) {
-      this.db.prepare('UPDATE assistant_project_folders SET test_command=?, default_branch=? WHERE agent_id=?')
-        .run(testCommand, defaultBranch, agent);
+      this.db.prepare('UPDATE assistant_project_folders SET default_branch=? WHERE agent_id=?').run(defaultBranch, agent);
+      this.saveLocation(agent, selection.hostId ?? localHostId, repository);
       return;
     }
     if (current && (current.path_key !== key || current.identity !== identity || current.classification !== selection.classification)) {
@@ -345,6 +391,7 @@ export class ProjectFolders {
     this.db.prepare(`INSERT INTO assistant_project_folders
       (agent_id,path,path_key,identity,classification,mode,access,revision,test_command,default_branch) VALUES (?,?,?,?,?,?,?,?,?,?)`)
       .run(agent, path, key, identity, selection.classification, mode, access, revision, testCommand, defaultBranch);
+    this.saveLocation(agent, selection.hostId ?? localHostId, repository);
     this.audit('project-folder-configured:' + agent);
   }
 
@@ -380,6 +427,8 @@ export class ProjectFolders {
       WHERE agent_id=? AND binding_identity=? AND binding_revision=?`).run(revision, target, recipient.identity, recipient.revision);
     this.db.prepare(`UPDATE assistant_project_changes SET agent_id=?,binding_revision=?,regeneration=CASE WHEN source='helper' THEN NULL ELSE regeneration END
       WHERE agent_id='main' AND binding_identity=? AND binding_revision=?`).run(target, revision, binding.identity, binding.revision);
+    // Main bindings predate project locations and run on this computer.
+    this.db.prepare("DELETE FROM assistant_project_locations WHERE agent_id='main'").run();
     this.db.prepare('INSERT INTO assistant_project_handovers VALUES (NULL,?,?,?,?,?,?)')
       .run('main', target, binding.identity, binding.revision, revision, now);
     this.audit('project-folder-handover:main:' + target);
@@ -417,6 +466,7 @@ export class ProjectFolders {
 
   private detach(agent: string, binding: Binding, undo: (() => void)[]) {
     this.db.prepare('DELETE FROM assistant_project_folders WHERE agent_id=?').run(agent);
+    this.db.prepare('DELETE FROM assistant_project_locations WHERE agent_id=?').run(agent);
     this.audit('project-folder-detached:' + agent);
     if (this.db.prepare('SELECT 1 FROM assistant_project_folders WHERE path_key=?').get(binding.path_key)) return;
     const grant = this.grant(binding.path_key);

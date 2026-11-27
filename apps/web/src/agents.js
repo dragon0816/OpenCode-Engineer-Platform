@@ -250,20 +250,29 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
     classification.append(optionText(message('project.unclassified'), 'unclassified'),
       optionText(message('project.public'), 'public'), optionText(message('project.confidential'), 'confidential'));
     classification.value = draft.projectFolder?.classification ?? 'unclassified';
-    const testCommand = node('input');
-    testCommand.id = 'agent-project-test-command';
-    testCommand.maxLength = 512;
-    testCommand.value = draft.projectFolder?.testCommand ?? '';
+    const host = node('select');
+    host.id = 'agent-project-host';
+    host.append(...(snapshot.hosts ?? [{ id: 'local' }]).map(({ id, label }) =>
+      optionText(id === 'local' ? message('project.host-local') : label, id)));
+    host.value = draft.projectFolder?.hostId ?? 'local';
     const defaultBranch = node('input');
     defaultBranch.id = 'agent-project-default-branch';
     defaultBranch.maxLength = 240;
     defaultBranch.value = draft.projectFolder?.defaultBranch ?? '';
-    for (const [input, text] of [[path, message('project.path')], [mode, message('project.write-mode')],
-      [classification, message('project.classification')], [testCommand, message('project.test-command')],
-      [defaultBranch, message('project.default-branch')]]) {
+    for (const [input, text] of [[host, message('project.host')], [path, message('project.path')], [mode, message('project.write-mode')],
+      [classification, message('project.classification')], [defaultBranch, message('project.default-branch')]]) {
       const label = node('label', text);
       label.htmlFor = input.id;
       group.append(label, input);
+    }
+    if (current) {
+      const repository = current.repository;
+      const remote = node('p', repository?.url ? repository.origin === 'clone' ?
+        message('project.repository-cloned', { url: repository.url }) : `${message('project.repository')}: ${repository.url}` :
+        message('project.repository-none'));
+      remote.id = 'agent-project-repository';
+      if (repository?.url) remote.setAttribute('data-ui-content', '');
+      group.append(remote);
     }
     const confirmation = node('div');
     const list = node('ul');
@@ -289,7 +298,7 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
     const changed = () => !current || path.value.trim() !== current.path || mode.value !== current.mode || classification.value !== current.classification;
     const show = (reset = false) => {
       const filled = Boolean(path.value.trim());
-      mode.disabled = classification.disabled = testCommand.disabled = defaultBranch.disabled = !filled;
+      mode.disabled = classification.disabled = host.disabled = defaultBranch.disabled = !filled;
       confirmation.hidden = !filled || !changed() && liveAccess !== 'read' && !current?.helperAccessReview;
       removal.hidden = filled || !current;
       direct.line.hidden = mode.value !== 'direct';
@@ -299,11 +308,12 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
     show();
     controls.set('projectFolder', { read() {
       if (!path.value.trim()) return null;
-      const command = testCommand.value.trim() || null;
       const branch = defaultBranch.value.trim() || null;
-      if (!changed() && !confirmed.control.checked && command === current.testCommand && branch === current.defaultBranch) return current;
+      if (!changed() && !confirmed.control.checked && branch === current.defaultBranch && host.value === (current.hostId ?? 'local')) {
+        return current;
+      }
       return { path: path.value.trim(), mode: mode.value, classification: classification.value,
-        testCommand: command, defaultBranch: branch, confirm: !changed() || confirmed.control.checked,
+        defaultBranch: branch, hostId: host.value, confirm: !changed() || confirmed.control.checked,
         ...(mode.value === 'direct' && { confirmDirect: !changed() || direct.control.checked }) };
     } });
     if (current) {

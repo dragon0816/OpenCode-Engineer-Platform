@@ -18,15 +18,33 @@ export function bindProjectDialog(onSaved) {
   const submit = get('create-submit');
   const cancel = get('create-cancel');
   const picker = get('pick-folder');
+  const host = get('create-host');
+  const cloneFields = get('create-clone');
+  const repoUrl = get('create-repo-url');
+  const repoUser = get('create-repo-username');
+  const repoToken = get('create-repo-token');
   let snapshot, controller, opener, saving;
   const selected = () => snapshot.agents.find(({ id }) => id === assistant.value);
 
-  function grantList(key, title, items, previous) {
-    if (!items.length) return;
+  // Capability groups follow the owner's order: Skills, MCP, knowledge bases and RAG (DECISIONS 2026-11-27 Project dialog cleanup).
+  function grantGroup(title, note) {
     const group = document.createElement('fieldset');
     const legend = document.createElement('legend');
     setText(legend, title);
     group.append(legend);
+    if (note) {
+      const small = document.createElement('small');
+      setText(small, note);
+      group.append(small);
+    }
+    capabilities.append(group);
+    return group;
+  }
+
+  function grantList(key, title, items, previous, always = false) {
+    if (!items.length && !always) return;
+    const group = grantGroup(title, items.length ? '' : message('project.group-empty'));
+    group.dataset.group = key;
     for (const { id, name } of items) {
       const label = document.createElement('label');
       label.className = 'agent-checkbox';
@@ -40,7 +58,6 @@ export function bindProjectDialog(onSaved) {
       label.append(checkbox, text);
       group.append(label);
     }
-    capabilities.append(group);
   }
 
   function helperChoices(source) {
@@ -59,14 +76,24 @@ export function bindProjectDialog(onSaved) {
     get('create-name-label').hidden = name.hidden = name.disabled = Boolean(entry);
     helperChoices(entry?.modelSource);
     capabilities.replaceChildren();
-    grantList('skills', message('agents.skills'), snapshot.skills, entry?.skills);
+    grantList('skills', message('agents.skills'), snapshot.skills, entry?.skills, true);
+    grantList('mcpGrants', message('project.mcp'), snapshot.tools.filter(tool =>
+      tool.enabled && !tool.paused && tool.projects.includes('default') || entry?.mcpGrants.includes(tool.id)), entry?.mcpGrants, true);
     grantList('knowledgeReads', message('agents.read-vaults'),
-      snapshot.vaults.map(({ id, title }) => ({ id, name: title })), entry?.knowledgeReads);
-    grantList('mcpGrants', message('ui.external-tools'), snapshot.tools.filter(tool =>
-      tool.enabled && !tool.paused && tool.projects.includes('default') || entry?.mcpGrants.includes(tool.id)), entry?.mcpGrants);
+      snapshot.vaults.map(({ id, title }) => ({ id, name: title })), entry?.knowledgeReads, true);
+    const rag = grantGroup(message('project.rag'), message('project.rag-soon'));
+    rag.disabled = true;
+    rag.dataset.group = 'rag';
     grantList('workflows', message('agents.workflows'), snapshot.workflows, entry?.workflows);
   }
 
+  const cloning = () => form.elements.repositoryMode.value === 'clone';
+  const showClone = () => {
+    cloneFields.hidden = !cloning();
+    repoUrl.required = cloning();
+    if (!cloning()) repoToken.value = '';
+  };
+  for (const radio of form.elements.repositoryMode) radio.addEventListener('change', showClone);
   assistant.addEventListener('change', useAssistant);
   classification.addEventListener('change', () => { consent.checked = false; helperChoices(helper.value); });
   path.addEventListener('input', () => { consent.checked = false; });
@@ -93,19 +120,24 @@ export function bindProjectDialog(onSaved) {
     if (saving || picker.disabled) return;
     const entry = selected();
     const values = new FormData(form);
+    const repository = cloning() ? { mode: 'clone', url: repoUrl.value.trim(),
+      ...(repoUser.value.trim() || repoToken.value ? { username: repoUser.value.trim(), token: repoToken.value } : {}) } : undefined;
     const data = { modelSource: helper.value, skills: values.getAll('skills'), knowledgeReads: values.getAll('knowledgeReads'),
       mcpGrants: values.getAll('mcpGrants'), workflows: values.getAll('workflows'),
       projectFolder: { path: path.value.trim(), mode: 'review', classification: classification.value, confirm: consent.checked,
-        testCommand: get('create-test').value.trim() || null, defaultBranch: get('create-branch').value.trim() || null } };
+        defaultBranch: get('create-branch').value.trim() || null, hostId: host.value, ...(repository && { repository }) } };
     if (entry) Object.assign(data, { action: 'edit', revision: entry.revision });
     else Object.assign(data, { name: name.value, revision: snapshot.revision });
     saving = fields.disabled = submit.disabled = cancel.disabled = true;
-    setText(status, message('project.saving'));
+    setText(status, repository ? message('project.cloning') : message('project.saving'));
     let result;
     try {
       result = await request('/api/agents' + (entry ? '/' + entry.id : ''), { data, signal: controller.signal });
     } catch (error) { setText(status, errorText(error)); }
-    finally { saving = fields.disabled = submit.disabled = cancel.disabled = false; }
+    finally {
+      saving = fields.disabled = submit.disabled = cancel.disabled = false;
+      repoToken.value = '';
+    }
     if (result) {
       dialog.close();
       onSaved(result.agent.id);
@@ -116,6 +148,7 @@ export function bindProjectDialog(onSaved) {
     controller = new AbortController();
     const { signal } = controller;
     form.reset();
+    showClone();
     picker.disabled = false;
     fields.disabled = submit.disabled = true;
     capabilities.replaceChildren();
@@ -126,6 +159,9 @@ export function bindProjectDialog(onSaved) {
       if (signal.aborted) return;
       const candidates = snapshot.agents.filter(entry => entry.state === 'active' && entry.role === 'specialist' && !entry.projectFolder);
       assistant.replaceChildren(optionText(message('project.new-assistant'), ''), ...candidates.map(entry => optionText(agentName(entry), entry.id)));
+      host.replaceChildren(...(snapshot.hosts ?? [{ id: 'local' }]).map(({ id, label }) =>
+        optionText(id === 'local' ? message('project.host-local') : label, id)));
+      host.value = 'local';
       useAssistant();
       fields.disabled = submit.disabled = false;
       setText(status, '');

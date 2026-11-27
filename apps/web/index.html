@@ -1224,11 +1224,33 @@
       <form id="project-create-form">
         <h2 id="project-dialog-title" data-i18n="project.create-title"></h2>
         <fieldset id="project-create-fields" disabled>
+          <label for="project-create-host" data-i18n="project.host"></label>
+          <select id="project-create-host" aria-describedby="project-create-host-help"></select>
+          <small id="project-create-host-help" data-i18n="project.host-help"></small>
           <label for="project-create-path" data-i18n="project.local-folder"></label>
           <div class="project-folder-choice">
             <input id="project-create-path" maxlength="1024" autocomplete="off" required>
             <button id="project-pick-folder" type="button" data-i18n="project.pick-folder"></button>
           </div>
+          <fieldset id="project-create-repository">
+            <legend data-i18n="project.repository-source"></legend>
+            <label class="agent-checkbox"><input type="radio" name="repositoryMode" value="existing" checked>
+              <span data-i18n="project.repo-existing"></span></label>
+            <label class="agent-checkbox"><input id="project-create-clone-mode" type="radio" name="repositoryMode" value="clone">
+              <span data-i18n="project.repo-clone"></span></label>
+            <div id="project-create-clone" hidden>
+              <label for="project-create-repo-url" data-i18n="project.repo-url"></label>
+              <input id="project-create-repo-url" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="https://">
+              <label for="project-create-repo-username" data-i18n="project.repo-username"></label>
+              <input id="project-create-repo-username" maxlength="200" autocomplete="off" spellcheck="false">
+              <label for="project-create-repo-token" data-i18n="project.repo-token"></label>
+              <input id="project-create-repo-token" type="password" maxlength="4096" autocomplete="off"
+                aria-describedby="project-create-repo-token-help">
+              <small id="project-create-repo-token-help" data-i18n="project.repo-token-help"></small>
+            </div>
+            <label for="project-create-branch" data-i18n="project.default-branch"></label>
+            <input id="project-create-branch" maxlength="240" autocomplete="off" spellcheck="false">
+          </fieldset>
           <label for="project-create-assistant" data-i18n="ui.assistant"></label>
           <select id="project-create-assistant" aria-describedby="project-main-note"></select>
           <small id="project-main-note" data-i18n="server.project-main-binding"></small>
@@ -1243,10 +1265,6 @@
           <label for="project-create-helper" data-i18n="project.external-helper"></label>
           <select id="project-create-helper"></select>
           <div id="project-create-capabilities"></div>
-          <label for="project-create-test" data-i18n="project.test-command"></label>
-          <input id="project-create-test" maxlength="512">
-          <label for="project-create-branch" data-i18n="project.default-branch"></label>
-          <input id="project-create-branch" maxlength="240">
           <div class="project-consent">
             <ul>
               <li data-i18n="project.runtime-read"></li>

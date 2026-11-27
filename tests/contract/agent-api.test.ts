@@ -76,6 +76,8 @@ test('paired agent management validates revisions and grants and keeps session o
     assert.deepEqual(list.agents.map(({ id }: { id: string }) => id), ['main', 'bi']);
     // Excel output is always available, so the settings no longer carry a workbook toggle.
     assert.ok(list.agents.every((agent: object) => !Object.hasOwn(agent, 'workbookWrite')));
+    assert.ok(list.hosts.some(({ id, kind, orchestratorHere }: { id: string; kind: string; orchestratorHere: boolean }) =>
+      id === 'local' && kind === 'local' && orchestratorHere));
     assert.equal(list.tools.find(({ id }: { id: string }) => id === paused).paused, true);
     for (const agent of list.agents) await expect(await write('/api/agents/' + agent.id, { action: 'archive', revision: agent.revision }),
       409, 'agent-builtin');

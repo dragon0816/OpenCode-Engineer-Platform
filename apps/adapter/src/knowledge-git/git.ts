@@ -58,7 +58,7 @@ export function redact(text: string, secrets: readonly string[]) {
   return value.replace(/(authorization:\s*\w+\s+)\S+/gi, '$1[redacted]');
 }
 
-function classify(stderr: string): GitFailure {
+export function classify(stderr: string): GitFailure {
   if (/could not resolve host|failed to connect|connection (?:refused|timed out|reset)|timed out|network is unreachable|unable to access|no route to host|SSL|could not read from remote/i.test(stderr)) {
     if (/\b40[13]\b|authentication failed|access denied|permission denied/i.test(stderr)) return 'auth';
     if (/\b404\b|not found|does not appear to be a git repository|repository .* does not exist/i.test(stderr)) return 'not-found';

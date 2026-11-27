@@ -559,7 +559,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const detailRoute = /^\/api\/agents\/([a-z\d_-]{1,80})$/.exec(path);
     if (detailRoute) {
       const id = detailRoute[1];
-      send(response, 200, agentModels(method === 'GET' ? management.detail(id) : management.update(id, await body(request, 160 * 1024))));
+      send(response, 200, agentModels(method === 'GET' ? management.detail(id) : await management.update(id, await body(request, 160 * 1024))));
       return;
     }
     if (avatarRoute && method === 'GET') {
