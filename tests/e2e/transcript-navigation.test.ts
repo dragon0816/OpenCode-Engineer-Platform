@@ -22,8 +22,11 @@ test('navigates a paginated synthetic conversation in Chromium', async () => {
   const root = dataDirectory();
   const questionCount = 520;
   const history = Array.from({ length: questionCount }, (_, index) => turn(index + 1)).flat();
+  const shortHistory = [turn(1), turn(2, 'Synthetic question 2\n' + 'Long follow-up. '.repeat(240)), turn(3), turn(4), turn(5)].flat();
   const longID = randomUUID();
+  const shortID = randomUUID();
   const emptyID = randomUUID();
+  const sessionIDs = [longID, shortID, emptyID];
   const encoder = new TextEncoder();
   let upstream: ReadableStreamDefaultController<Uint8Array>;
   let fullReads = 0;
@@ -40,15 +43,15 @@ test('navigates a paginated synthetic conversation in Chromium', async () => {
       },
     })) : new Response(null, { status: 503 }) },
     client: {
-      session: { create: async (profile: object) => ({ ...profile, id: created++ === 0 ? longID : emptyID }) },
+      session: { create: async (profile: object) => ({ ...profile, id: sessionIDs[created++] }) },
       message: { list: async ({ sessionID, cursor, limit, order }: { sessionID: string; cursor?: string; limit: number; order?: string }) => {
-        if (sessionID !== longID) return { data: [] };
+        const items = sessionID === longID ? history : sessionID === shortID ? shortHistory : [];
         const start = cursor ? Number(cursor) : 0;
         if (!cursor) assert.equal(order, 'desc');
         assert.equal(limit, 100);
         const next = start + limit;
-        if (next >= history.length) fullReads++;
-        return { data: history.toReversed().slice(start, next), cursor: next < history.length ? { next: String(next) } : {} };
+        if (sessionID === longID && next >= items.length) fullReads++;
+        return { data: items.toReversed().slice(start, next), cursor: next < items.length ? { next: String(next) } : {} };
       } },
     },
   } as unknown as Runtime;
@@ -61,6 +64,7 @@ test('navigates a paginated synthetic conversation in Chromium', async () => {
       return (await response.json()).id as string;
     };
     const longSession = await create();
+    const shortSession = await create();
     const emptySession = await create();
     const page = await chromium(join(root, 'chromium'));
     try {
@@ -74,11 +78,15 @@ test('navigates a paginated synthetic conversation in Chromium', async () => {
         });
       };
       const tickPoint = (index: number) => page.evaluate<{ x: number; y: number }>(`(() => {
-        const tick = document.querySelector('[data-message="question-${index}"]');
-        const rail = tick.parentElement.getBoundingClientRect();
-        const position = parseFloat(tick.style.getPropertyValue('--tick-position')) / 100;
-        return { x: rail.left + rail.width / 2, y: rail.top + position * rail.height };
+        const tick = document.querySelector('[data-message="question-${index}"]').getBoundingClientRect();
+        return { x: tick.left + tick.width / 2, y: tick.top + tick.height / 2 };
       })()`);
+      const tickStyle = (index: number) => page.evaluate<{ width: number; height: number; color: string; opacity: number }>(`(() => {
+        const style = getComputedStyle(document.querySelector('[data-message="question-${index}"]'), '::before');
+        return { width: parseFloat(style.width), height: parseFloat(style.height), color: style.backgroundColor, opacity: Number(style.opacity) };
+      })()`);
+      const visibleIDs = () => page.evaluate<string[]>("Array.from(document.querySelectorAll('.transcript-tick'), (tick) => tick.dataset.message)");
+      const totalTicks = () => page.evaluate<number>("Number(document.querySelector('#transcript-navigation').getAttribute('aria-valuemax'))");
       const onScreen = (index: number) => `(() => {
         const message = document.querySelector('#messages [data-id="question-${index}"]');
         const area = document.querySelector('#messages').getBoundingClientRect();
@@ -93,19 +101,76 @@ test('navigates a paginated synthetic conversation in Chromium', async () => {
         await page.ready(`document.querySelector(${selector})`);
         await page.evaluate(`document.querySelector(${selector}).click()`);
       };
+      await selectSession(shortSession);
+      await value(5);
+      assert.deepEqual(await visibleIDs(), ['question-1', 'question-2', 'question-3', 'question-4', 'question-5']);
+      const centers = await Promise.all([1, 2, 3, 4, 5].map(async (index) => (await tickPoint(index)).y));
+      assert.deepEqual(centers.slice(1).map((center, index) => center - centers[index]), [8, 8, 8, 8]);
+      const transcriptCenter = await page.evaluate<number>(`(() => {
+        const area = document.querySelector('#messages').getBoundingClientRect();
+        return area.top + area.height / 2;
+      })()`);
+      assert.ok(Math.abs(centers[2] - transcriptCenter) <= 1);
+      const checkTickContrast = async (theme: 'light' | 'dark') => {
+        await page.evaluate(`document.documentElement.dataset.theme = '${theme}'`);
+        const idle = await tickStyle(3);
+        const active = await tickStyle(5);
+        assert.ok(idle.width >= 10 && idle.width <= 14);
+        assert.equal(idle.height, 1);
+        assert.equal(idle.opacity, 1);
+        assert.ok(active.width >= 20 && active.width <= 24);
+        assert.ok(active.width > idle.width);
+        assert.notEqual(active.color, idle.color);
+        return { idle: idle.color, active: active.color };
+      };
+      const light = await checkTickContrast('light');
+      const dark = await checkTickContrast('dark');
+      assert.notEqual(dark.idle, light.idle);
+      assert.notEqual(dark.active, light.active);
+      await page.evaluate("document.documentElement.dataset.theme = 'system'");
+
       await selectSession(longSession);
       await value(questionCount);
       assert.ok(fullReads > 0);
-      assert.equal(await page.evaluate("document.querySelectorAll('.transcript-tick').length"), questionCount);
+      assert.equal(await totalTicks(), questionCount);
+      assert.deepEqual(await visibleIDs(), Array.from({ length: 25 }, (_, slot) => 'question-' + (questionCount - 24 + slot)));
+      assert.ok((await tickStyle(496)).opacity < 1);
+      assert.equal((await tickStyle(520)).opacity, 1);
       assert.equal(await page.evaluate("document.querySelector('#transcript-navigation').tabIndex"), 0);
       assert.equal(await page.evaluate("document.querySelectorAll('#transcript-navigation [tabindex]').length"), 0);
       assert.equal(await page.evaluate("document.querySelector('.transcript-tick[data-active]').dataset.message"), 'question-520');
+      const scrollTop = "document.querySelector('#messages').scrollTop";
+      const atBottom = await page.evaluate(scrollTop);
+      const wheelPoint = await tickPoint(510);
+      await page.command('Input.dispatchMouseEvent', { type: 'mouseMoved', ...wheelPoint });
+      await page.ready("document.querySelector('#transcript-preview strong').textContent === 'Synthetic question 510'");
+      await page.command('Input.dispatchMouseEvent', { type: 'mouseWheel', ...wheelPoint, deltaX: 0, deltaY: -40 });
+      await page.ready("document.querySelector('.transcript-tick').dataset.message === 'question-491'");
+      await page.ready("document.querySelector('#transcript-preview strong').textContent === 'Synthetic question 505'");
+      assert.equal(await page.evaluate(scrollTop), atBottom);
+      await page.command('Input.dispatchMouseEvent', { type: 'mouseMoved', x: wheelPoint.x + 450, y: wheelPoint.y });
+      await page.ready("document.querySelector('.transcript-tick[data-active]')?.dataset.message === 'question-520'");
+      await page.evaluate(`(() => {
+        const area = document.querySelector('#messages');
+        area.scrollTop = area.querySelector('[data-id="question-262"]').offsetTop - parseFloat(getComputedStyle(area).paddingTop);
+      })()`);
+      await value(262);
+      assert.deepEqual(await visibleIDs(), Array.from({ length: 25 }, (_, slot) => 'question-' + (250 + slot)));
+      assert.ok((await tickStyle(250)).opacity < 1);
+      assert.ok((await tickStyle(274)).opacity < 1);
       const dimensions = "JSON.stringify(document.querySelector('#messages').getBoundingClientRect())";
       const beforeHover = await page.evaluate(dimensions);
       const point = await tickPoint(270);
+      const idleWidth = (await tickStyle(270)).width;
       await page.command('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
-      await page.ready("!document.querySelector('#transcript-preview').hidden && document.querySelector('#transcript-preview strong').textContent.startsWith('Synthetic question 270')");
+      await page.ready("!document.querySelector('#transcript-preview').hidden && document.querySelector('#transcript-preview strong').textContent === 'Synthetic question 270'");
       assert.match(await page.evaluate("document.querySelector('#transcript-preview p').textContent"), /^Synthetic answer 270/);
+      assert.ok((await tickStyle(270)).width > idleWidth);
+      await page.ready(`(() => {
+        const preview = document.querySelector('#transcript-preview').getBoundingClientRect();
+        const rail = document.querySelector('#transcript-navigation').getBoundingClientRect();
+        return preview.left === rail.right && Math.abs(preview.top + preview.height / 2 - ${point.y}) <= 1;
+      })()`);
       assert.equal(await page.evaluate(dimensions), beforeHover);
       await page.evaluate(`(() => {
         const area = document.querySelector('#messages');
@@ -128,6 +193,7 @@ test('navigates a paginated synthetic conversation in Chromium', async () => {
       await focusRail();
       await press('Home', 36);
       await value(1);
+      assert.equal((await visibleIDs())[0], 'question-1');
       await press('ArrowDown', 40);
       await value(2);
       await press('ArrowUp', 38);
@@ -142,6 +208,7 @@ test('navigates a paginated synthetic conversation in Chromium', async () => {
       await focusRail();
       await press('End', 35);
       await value(questionCount);
+      assert.equal((await visibleIDs()).at(-1), 'question-520');
       await page.command('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
       await press('Enter', 13);
       assert.equal(await page.evaluate('window.transcriptJumpBehavior'), 'instant');
@@ -153,7 +220,8 @@ test('navigates a paginated synthetic conversation in Chromium', async () => {
       history.push(newQuestion);
       emit('session.message.content.updated');
       await value(questionCount + 1);
-      assert.equal(await page.evaluate("document.querySelectorAll('.transcript-tick').length"), questionCount + 1);
+      assert.equal(await totalTicks(), questionCount + 1);
+      assert.equal((await visibleIDs()).at(-1), 'question-521');
       assert.equal(await page.evaluate('document.activeElement.dataset.id'), 'question-520');
       await focusRail();
       await page.ready("document.querySelector('#transcript-preview strong').textContent.startsWith('Synthetic question 521')");

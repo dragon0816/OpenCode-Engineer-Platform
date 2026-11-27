@@ -845,3 +845,7 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 
 - `3410a3b` made the builder's Review step open card review directly for a submitted draft. Closing card review hides the right panel while `openCurrentReview` refreshes `bi.status` and review progress under the builder's busy state. Dashboard settings stays visible and is disabled until that refresh finishes. The integration fixture clicked as soon as the panel closed, and Chromium ignored the click on the disabled button. A diagnostic run confirmed that clicking the same button once enabled opened the expected configuration in the right panel. The builder code for this path is identical at `3410a3b` and integration head `3f819e5`.
 - The fixture waits for the settings button to be visible and enabled before clicking, then verifies that the corresponding configuration is visible in the right panel using the existing browser wait.
+
+## 2026-11-27 Compact transcript scrubber
+
+- The transcript gutter centers its ticks at 8 px intervals and renders up to 25 at a time. The window follows the current message or keyboard selection. The wheel browses within the rail without moving the transcript, and faded ends indicate more messages. Message offsets still determine the active tick and jump targets.
