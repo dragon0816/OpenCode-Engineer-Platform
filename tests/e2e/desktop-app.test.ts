@@ -91,7 +91,12 @@ async function attach(profile: string, match: (url: string) => boolean) {
   const ready = (expression: string, timeout = 30_000) => until(async () => {
     try { return await evaluate<boolean>(expression) || undefined; }
     catch { return undefined; }
-  }, timeout).catch((cause) => { throw new Error('Desktop page condition timed out: ' + expression, { cause }); });
+  }, timeout).catch(async (cause) => {
+    // Report what the workbench shows, for diagnosis.
+    const shown = await evaluate<string>('JSON.stringify({ url: location.href, connection: document.querySelector("#connection")?.textContent, ' +
+      'text: document.body?.innerText.slice(0, 400) })').catch(() => 'page unavailable');
+    throw new Error('Desktop page condition timed out: ' + expression + ' ' + shown, { cause });
+  });
   const targets = async () => (await pageTargets(port)).filter((item) => item.type === 'page');
   const click = async (selector: string) => {
     const box = await evaluate<{ x: number; y: number }>(`(() => { const r = document.querySelector(${JSON.stringify(selector)})` +
@@ -364,8 +369,16 @@ test('the desktop installer upgrades a browser-flavor installation, keeps its da
     let page: Page | undefined;
     try {
       page = await attach(app.profile, (url) => /^http:\/\/127\.0\.0\.1:\d+\//.test(url));
-      await page.ready('document.querySelector("#stop")?.disabled === false', 90_000);
-      await page.evaluate('document.querySelector("#stop").click(); true');
+      // The seeded project and model names come from the migrated Web database. The schema fixture's sessions
+      // point at OpenCode sessions that do not exist, so the workbench can report errors after loading.
+      await page.ready('document.body.innerText.includes("synthetic-secondary") && document.body.innerText.includes("synthetic-default")', 180_000);
+      // An upgrade or rollback stops the desktop app through the maintenance scripts.
+      const command = `$DataRoot = '${fixture.data}'; . ./OEP-Maintenance.ps1; . ./OEP-Snapshot.ps1; . ./OEP-Upgrade.ps1; ` +
+        `Stop-UpgradeLauncher '${fixture.install}' @{ version = '${desktopVersion}' }; 'stopped'`;
+      const stop = spawnSync(powershell7, ['-NoProfile', '-NonInteractive', '-Command', command], {
+        cwd: join(fixture.install, desktopVersion, 'scripts', 'windows'), encoding: 'utf8', timeout: 120_000, env: fixture.env,
+      });
+      assert.equal(stop.status, 0, stop.stderr);
       assert.equal(await waitForExit(app.exited, 60_000), 0);
     } finally {
       page?.close();
@@ -384,7 +397,9 @@ test('the desktop installer upgrades a browser-flavor installation, keeps its da
     await until(async () => leftovers(fixture.install, fixture.data).length === 0 || undefined, 20_000)
       .catch(() => assert.deepEqual(leftovers(fixture.install, fixture.data), []));
   } finally {
-    // Executables that just exited can stay locked for a moment on Windows.
-    rmSync(fixture.root, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 });
+    // On Windows some files of the isolated data stay locked until this test process exits, although no
+    // OEP, OpenCode or Python process is left (checked above). The folder is inside OEP_DATA_DIR.
+    try { rmSync(fixture.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 }); }
+    catch { console.warn('Isolated test folder is still locked; remove it after the run: ' + fixture.root); }
   }
 });
