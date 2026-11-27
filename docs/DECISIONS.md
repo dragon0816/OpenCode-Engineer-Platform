@@ -925,13 +925,12 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
   - Read-only tasks only, because that is too limited.
   - Cron syntax, because it is not friendly for non-engineers.
 
-## 2026-11-27 RAG as a second knowledge-base type (proposed, pending owner confirmation)
+## 2026-11-27 RAG as a second knowledge-base type (owner approved, 1.0.15)
 
 - Proposal: knowledge bases come in two types.
   - Structured (today's BI cards): reviewed cards with evidence.
   - RAG: documents and URLs are chunked and embedded through an embedding model, and assistants retrieve passages by similarity.
 - Both types appear under Capabilities → Knowledge, are bound to assistants the same way, and can be selected in scheduled tasks.
-- Open questions for the owner:
-  - The embedding model source: a Gateway or LiteLLM embedding model, or another endpoint.
-  - Whether URLs are refreshed on a schedule.
-  - Which release this goes into.
+- The owner decided:
+  - Embeddings come from an embedding model on the company Gateway (LiteLLM). No separate key is needed. Before implementation, confirm that the Gateway exposes such a model.
+  - RAG ships in 1.0.15. The design is written first.
