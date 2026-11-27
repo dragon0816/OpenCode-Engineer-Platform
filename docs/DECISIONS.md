@@ -940,3 +940,16 @@ A primed session alone did not fix Chinese queries: Bing also degrades results f
 - The owner decided:
   - Embeddings come from an embedding model on the company Gateway (LiteLLM). No separate key is needed. Before implementation, confirm that the Gateway exposes such a model.
   - RAG ships in 1.0.15. The design is written first.
+
+## 2026-11-27 Sales OI pivot (port of AEP sap-sales-orders-report 1.0.9), owner choices
+
+- Source: AEP Workflow `engineering/sap-sales-orders-report@1.0.9`. It reads SAP C4C Sales Orders for one fiscal year (1 July – 30 June), maps each Owner to a Sub-Dept through a mapping workbook, converts Net Value to EUR at fixed rates, and writes a new workbook. The workbook has 8 sheets, including an Owner × month computed summary, sheets of items to confirm (待確認) and a checks sheet. The summary must reconcile to the cent.
+- The owner decided:
+  - Data is read by OEP driving Edge. OEP gains a browser-operation capability modeled on AEP's `browser/operate@1.0.0`, including reuse of the company SSO session.
+  - The fiscal year, FX rates, mapping path and output folder stay fixed, as in AEP. Company-specific values (tenant host, paths, rates) live in a local company-workflows profile on the company PC, never in this public repo.
+  - The summary layout follows AEP: Owner × month plus Total EUR, with a grand total.
+  - Live test: install a separate OEP on TP401555 and compare cell by cell with AEP's last accepted run output.
+- Rejected:
+  - Reading a manual C4C Excel export.
+  - A run-time parameter form.
+  - Department grouping or a real Excel PivotTable, for now.
