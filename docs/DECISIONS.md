@@ -854,3 +854,8 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 
 - Closing card review starts a builder refresh. `bi.status` renders the published state and shows Export while the builder is still busy fetching fresh review progress. Chromium ignores clicks on the disabled button. A source bisect located this gap in `3410a3b`. Both `3f819e5` and `1dc848d` contain the same builder and export panel code.
 - Holding the review progress response reproduced the dropped click on `3f819e5`. Releasing the response and clicking the enabled button opened the download panel. The browser test now waits for the button to be visible and enabled and verifies the localized download control and the published archive.
+
+## 2026-11-27 Gateway model metadata fallback in Chromium
+
+- Returning a controlled 404 for `GET /v1/model/info` reproduced the probe failure. The Gateway client fell back to `GET /model/info`, which the synthetic handler sent through its POST-only assertion. The probe printed a generic failure and set exit code 1 even though the browser assertions passed. The earlier three messages occurred in this fixture. Their exact request details were unavailable.
+- The synthetic Gateway serves both model metadata routes. The browser fixture now forces the unversioned fallback during refresh and verifies that the request arrived.
