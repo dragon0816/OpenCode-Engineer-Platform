@@ -111,7 +111,10 @@ Wave B：依擁有者決定（共識文件第 3 節 D1–D5）
 - [x] 修正 BI 來源指定領域無效、重新轉檔、送審時設定基準測試與 Dashboard（外掛 1.4.0，OEP 1.0.4，main `66411d8`）；擁有者已升級至 1.0.4，待驗收。
 - [x] 市集連線設定支援單一主機、各端點網址覆寫、欄位錯誤保留輸入、連線結果與共用憑證一次核對。使用本機合成 HTTPS 驗證。 [繁中畫面](validation/share-connection/connection-zh-TW.png) · [英文畫面](validation/share-connection/connection-en.png)
 - [x] 市集憑證改由確認對話框釘選，登入後自動連結本機與重新整理目錄。目錄使用可鍵盤操作的卡片及右側詳情分頁，保留篩選和安裝確認。 [擁有者決議](DECISIONS.md#2026-11-26-擁有者決議登入市集即連結本機)
-- [ ] 分享平台分頁：用 oep-test 實測連線與安裝 Skill／Workflow／知識庫；MCP 安裝需 AEP 市集提供 MCP 發佈路線（目前沒有），先確認市集支援方式。
+- [ ] 分享平台分頁：用 oep-test 實測連線與安裝 Skill／Workflow／知識庫。外掛與 MCP 的用戶端已完成（見下方 1.0.14 市集外掛與 MCP），仍需市集端依合約新增路由。
+- [x] 1.0.14 市集外掛與 MCP（track 2，分支 `t3/marketplace-plugin-mcp`）：OEP 可送審與安裝 `.oepplugin` 及 MCP 描述檔；外掛安裝沿用本機同意流程（雜湊綁定、權限、收件與事件宣告），MCP 安裝為關閉且未信任狀態、密鑰存 Windows 認證管理員；市集未宣告支援時隱藏並以白話說明。以合成 HTTPS 市集驗證（`tests/e2e/share-platform-items.test.ts`）。無 Web 遷移。 [合約](design/MARKETPLACE_PLUGIN_MCP_CONTRACT.md) · [決策](DECISIONS.md#2026-11-27-marketplace-plugins-and-mcp-servers-1014-track-2)
+- [ ] AEP 市集端依[合約](design/MARKETPLACE_PLUGIN_MCP_CONTRACT.md)第 3 節新增：功能宣告、外掛／MCP 目錄項目、`assets/download`、`assets/submit` 接受 `mcp`、`assets/submit-package`（平台擁有者）。
+- [ ] 技術負責人整合後以測試帳號依合約第 6 節清單實機測試外掛與 MCP 的送審與安裝。
 - [x] 查明瀏覽器測試 `gateway-models-browser.ts:281`（切換模型後等待回合 verified）偶發逾時的原因（2026-11-24 在 `feat/bi-knowledge-domains` 出現 1 次，之後連續 2 次通過；與已修的 MCP broker 時序問題不同處）。 已於 `fix/hook-cache-and-flakes` 修正（1.0.7）。
 - [x] BI 知識庫「知識領域」、網頁本文擷取、schema 範本預設（外掛 1.3.0，OEP 1.0.3，main `530aad6`），擁有者已升級至 1.0.3，待驗收。
 - [ ] 知識庫建置與分析可依知識庫／領域選用外部幫手，預設 Gateway，機密只用 Gateway（DECISIONS 2026-11-24）。
