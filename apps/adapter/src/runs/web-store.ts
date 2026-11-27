@@ -52,7 +52,7 @@ export type AgentSettings = {
   modelSource?: ModelSource;
   avatar?: { bytes: Buffer; mime: string } | null; knowledgeReads?: string[]; mcpGrants?: string[];
   skills?: string[]; workflows?: string[]; messageTrigger?: boolean; delegationEnabled?: boolean;
-  webRead?: boolean; webSearch?: boolean; workbookWrite?: boolean;
+  webRead?: boolean; webSearch?: boolean;
 };
 type WebOwner = { agentId: string; workspaceID: string; origin?: 'delegation' };
 export const previewFeatures = ['externalAgents', 'workflows', 'selfGrowth'] as const;
@@ -470,9 +470,13 @@ export class WebStore extends Ledger {
     return { webRead: row ? row.read_enabled === 1 : id === 'main', webSearch: row ? row.search_enabled === 1 : id === 'main' };
   }
 
-  workbookEnabled(id: string) {
-    const row = this.db.prepare('SELECT enabled FROM agent_workbook_settings WHERE agent_id=?').get(id);
-    return row ? row.enabled === 1 : id === 'main';
+  /**
+   * Every assistant may produce Excel files (DECISIONS 2026-11-27 Project dialog cleanup). The workbook goes to the
+   * conversation's managed files; folder writes stay behind write targets, project bindings and owner approval.
+   * The agent_workbook_settings rows are kept for rollback but are no longer read.
+   */
+  workbookEnabled(_id: string) {
+    return true;
   }
 
   gatewaySearchDefault() {
@@ -530,7 +534,6 @@ export class WebStore extends Ledger {
     return {
       messageTrigger: this.messageTrigger(id),
       ...this.agentWebSettings(id),
-      workbookWrite: this.workbookEnabled(id),
       delegationEnabled: this.db.prepare('SELECT enabled FROM agent_delegation_settings WHERE agent_id=?').get(id)?.enabled !== 0,
       skills: this.capabilityLibrary().grants(id).map(({ name }) => name),
       workflows: this.workflowStore().grants(id),
@@ -544,8 +547,6 @@ export class WebStore extends Ledger {
   }
 
   private saveAgentBindings(id: string, settings: AgentSettings) {
-    if (settings.workbookWrite !== undefined) this.db.prepare(`INSERT INTO agent_workbook_settings VALUES (?,?)
-      ON CONFLICT(agent_id) DO UPDATE SET enabled=excluded.enabled`).run(id, Number(settings.workbookWrite));
     if (settings.webRead !== undefined || settings.webSearch !== undefined) {
       const current = this.agentWebSettings(id);
       this.db.prepare(`INSERT INTO agent_web_settings VALUES (?,?,?)

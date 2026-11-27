@@ -1143,20 +1143,14 @@ try {
         await openMainAgent();
         assert.equal(await page.evaluate("document.querySelector('#assistant-name').value"), '合成助理');
         await click('#agent-tab-ability');
-        const workbookToggle = '#assistant-workbook-write';
-        await page.ready(`document.querySelector('${workbookToggle}')?.checked`);
-        assert.match(await page.evaluate<string>(`document.querySelector('${workbookToggle}').closest('label').textContent`), /產出 Excel 檔/);
-        for (const enabled of [false, true]) {
-          await click(workbookToggle);
-          await click('#save-assistant');
-          await page.ready(`document.querySelector('#settings-status').textContent === '已儲存' &&
-            document.querySelector('${workbookToggle}').checked === ${enabled}`);
-          const settings = await page.evaluate<{ agent: { workbookWrite: boolean } }>(`(async () => {
-            const { csrf } = await fetch('/api/bootstrap').then(response => response.json());
-            return fetch('/api/agents/main', { headers: { 'X-OEP-CSRF': csrf } }).then(response => response.json());
-          })()`);
-          assert.equal(settings.agent.workbookWrite, enabled);
-        }
+        // Every assistant may produce Excel files, so the ability tab no longer has a workbook toggle.
+        await page.ready("document.querySelector('#assistant-web-read')");
+        assert.equal(await page.evaluate("document.querySelector('#assistant-workbook-write')"), null);
+        const settings = await page.evaluate<{ agent: object }>(`(async () => {
+          const { csrf } = await fetch('/api/bootstrap').then(response => response.json());
+          return fetch('/api/agents/main', { headers: { 'X-OEP-CSRF': csrf } }).then(response => response.json());
+        })()`);
+        assert.equal(Object.hasOwn(settings.agent, 'workbookWrite'), false);
         await page.evaluate("document.querySelector('#open-settings').click()");
 
         assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('#settings-nav button')]

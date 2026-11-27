@@ -36,11 +36,6 @@ const sheetData = [
 const synthetic: typeof fetch = async (_target, init) => {
   const { model, messages, tools } = JSON.parse(String(init?.body)) as WireRequest;
   const input = JSON.stringify(messages.find((message) => message.role === 'user')?.content);
-  const latest = String(messages.findLast((message) => message.role === 'user')?.content);
-  if (latest.includes('SYNTHETIC_WORKBOOK_DISABLED')) {
-    assert.ok(tools?.every(tool => tool.function?.name !== writeWorkbookTool));
-    return completion(model, [{ role: 'assistant', content: 'Workbook tool unavailable' }], 'stop');
-  }
   if (input.includes('screenshot')) {
     assert.ok(input.includes(fixture('marker.png').toString('base64')));
     return completion(model, [{ role: 'assistant', content: 'ORBIT-7349' }], 'stop');
@@ -137,15 +132,8 @@ try {
             writeFileSync(join(root, 'artifacts', id, 'output.xlsx'), 'synthetic tampering');
             assert.equal((await api(`${route}/artifacts/${id}`)).status, 409);
             const { agent } = await (await api('/api/agents/main')).json();
-            assert.equal((await api('/api/agents/main', { action: 'edit', revision: agent.revision, workbookWrite: false })).status, 200);
-            const next = randomUUID();
-            const request = { id: next, text: 'SYNTHETIC_WORKBOOK_DISABLED', attachments: [] };
-            assert.equal((await api(`${route}/turns`, { ...request, workbook: true })).status, 403);
-            assert.equal((await api(`${route}/turns`, request)).status, 202);
-            const { state: nextState, run: followup } = await complete(route, next);
-            assert.equal(followup.state, 'verified', followup.error);
-            assert.equal(followup.artifact, undefined);
-            assert.ok(nextState.messages.some((message: { text: string }) => message.text === 'Workbook tool unavailable'));
+            // Excel output is always available (DECISIONS 2026-11-27), so the settings API no longer accepts a workbook toggle.
+            assert.equal((await api('/api/agents/main', { action: 'edit', revision: agent.revision, workbookWrite: false })).status, 400);
           }
         }
         assert.ok(matched, 'Expected fixture value missing from the assistant reply');

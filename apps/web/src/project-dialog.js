@@ -59,8 +59,6 @@ export function bindProjectDialog(onSaved) {
     get('create-name-label').hidden = name.hidden = name.disabled = Boolean(entry);
     helperChoices(entry?.modelSource);
     capabilities.replaceChildren();
-    grantList('workbookWrite', message('agents.tab-ability'), [{ id: 'workbook', name: message('agents.workbook-write') }],
-      entry?.workbookWrite ? ['workbook'] : []);
     grantList('skills', message('agents.skills'), snapshot.skills, entry?.skills);
     grantList('knowledgeReads', message('agents.read-vaults'),
       snapshot.vaults.map(({ id, title }) => ({ id, name: title })), entry?.knowledgeReads);
@@ -96,7 +94,7 @@ export function bindProjectDialog(onSaved) {
     const entry = selected();
     const values = new FormData(form);
     const data = { modelSource: helper.value, skills: values.getAll('skills'), knowledgeReads: values.getAll('knowledgeReads'),
-      workbookWrite: values.has('workbookWrite'), mcpGrants: values.getAll('mcpGrants'), workflows: values.getAll('workflows'),
+      mcpGrants: values.getAll('mcpGrants'), workflows: values.getAll('workflows'),
       projectFolder: { path: path.value.trim(), mode: 'review', classification: classification.value, confirm: consent.checked,
         testCommand: get('create-test').value.trim() || null, defaultBranch: get('create-branch').value.trim() || null } };
     if (entry) Object.assign(data, { action: 'edit', revision: entry.revision });

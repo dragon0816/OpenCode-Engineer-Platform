@@ -1687,7 +1687,6 @@ export default {
   'agents.reload-settings': '重新載入設定',
   'agents.manage-binding': '管理綁定',
   'agents.orchestrator-help': '主智能體會保留協調者角色，其他設定可以編輯。',
-  'agents.workbook-write': "產出 Excel 檔",
   'agents.skills': '技能',
   'agents.no-skills': '尚未安裝技能。',
   'agents.workflows': '工作流程',

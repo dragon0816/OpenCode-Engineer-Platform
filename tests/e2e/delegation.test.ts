@@ -145,7 +145,7 @@ test('Telegram Main and BI route durable notices to the original bot and topic',
     const central = new WebStore(join(root, 'web.sqlite'));
     let workspace: string;
     try {
-      central.createAgent(central.agentCreation(specialist, { name: 'Synthetic verifier', knowledgeReads: [vault], workbookWrite: true }, () => {}));
+      central.createAgent(central.agentCreation(specialist, { name: 'Synthetic verifier', knowledgeReads: [vault] }, () => {}));
       workspace = central.defaultWorkspace(specialist)!;
     } finally { central.close(); }
     adapter = await start();

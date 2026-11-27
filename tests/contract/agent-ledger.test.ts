@@ -96,14 +96,17 @@ test('v25 migrates workbook history from both stores and keeps explicit revocati
     assert.deepEqual(oldSessions.map(({ upstreamID, agent, alias }) => [upstreamID, agent, alias]),
       [['web-upstream', 'workbook', 'synthetic'], ['inspector-upstream', 'inspector', 'synthetic']]);
     assert.equal(migrated.workbookEnabled('main'), true);
-    assert.equal(migrated.workbookEnabled('inspector-only'), false);
-    migrated.updateAgent('web-writer', 1, { workbookWrite: false }, 'available');
+    // Every assistant may produce Excel files. The migrated rows stay for rollback but are no longer read.
+    assert.equal(migrated.workbookEnabled('inspector-only'), true);
+    fixture.exec("UPDATE agent_workbook_settings SET enabled=0 WHERE agent_id='web-writer'");
   } finally { migrated.close(); }
 
   const reopened = new WebStore(file);
   try {
-    assert.equal(reopened.workbookEnabled('web-writer'), false);
+    assert.equal(reopened.workbookEnabled('web-writer'), true);
     assert.equal(reopened.workbookEnabled('channel-writer'), true);
+    assert.deepEqual(values(fixture, 'SELECT * FROM agent_workbook_settings ORDER BY agent_id'),
+      [['channel-writer', 1], ['web-writer', 0]]);
   } finally { reopened.close(); }
 });
 

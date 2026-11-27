@@ -1687,7 +1687,6 @@ export default {
   'agents.reload-settings': 'Reload settings',
   'agents.manage-binding': 'Manage binding',
   'agents.orchestrator-help': 'The main assistant keeps its orchestrator role. Its settings are editable.',
-  'agents.workbook-write': "Create Excel files",
   'agents.skills': 'Skills',
   'agents.no-skills': 'No Skills are installed.',
   'agents.workflows': 'Workflows',
