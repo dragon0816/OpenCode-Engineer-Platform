@@ -902,3 +902,36 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 - Rejected:
   - A new generic card format with only those four fields. The owner clarified that the four items describe the knowledge base itself, not its cards.
   - Shipping items 1–3 as a 1.0.13 patch. They go into 1.0.14 instead.
+
+## 2026-11-27 General scheduled agent tasks (owner approved, 1.0.14)
+
+- Decision: replace the BI-only schedule form with general scheduled tasks. Each task has:
+  - An assistant (agent).
+  - Its capabilities: Skills, MCP, knowledge bases. RAG is added later; see the entry below.
+  - The task itself: an installed Workflow, or a natural-language instruction.
+  - When it runs:
+    - Once at a date and time.
+    - Daily.
+    - Weekly on chosen weekdays.
+    - Monthly on a day.
+    - Every N hours.
+    - The form offers these as choices; there is no cron syntax.
+  - Each run creates an OEP conversation record that holds the result.
+- Approval: when the owner creates a task, the form lists the side effects it may perform (write files, send messages, run Workflows that change data). The owner approves that list once, and later runs proceed unattended. Any action outside the approved list pauses and waits for the owner.
+- The existing BI knowledge-base jobs keep working as one kind of task.
+- Owner moved this into 1.0.14.
+- Rejected:
+  - Asking for approval on every run, because overnight runs would stall.
+  - Read-only tasks only, because that is too limited.
+  - Cron syntax, because it is not friendly for non-engineers.
+
+## 2026-11-27 RAG as a second knowledge-base type (proposed, pending owner confirmation)
+
+- Proposal: knowledge bases come in two types.
+  - Structured (today's BI cards): reviewed cards with evidence.
+  - RAG: documents and URLs are chunked and embedded through an embedding model, and assistants retrieve passages by similarity.
+- Both types appear under Capabilities → Knowledge, are bound to assistants the same way, and can be selected in scheduled tasks.
+- Open questions for the owner:
+  - The embedding model source: a Gateway or LiteLLM embedding model, or another endpoint.
+  - Whether URLs are refreshed on a schedule.
+  - Which release this goes into.
