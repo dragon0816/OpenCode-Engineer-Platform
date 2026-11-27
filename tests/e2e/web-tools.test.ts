@@ -368,14 +368,15 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
       writeFileSync(join(directory, name + '.png'), Buffer.from(data, 'base64'));
     };
     const ask = async (prompt: string, expected: string) => {
-      await page!.ready("!document.querySelector('#prompt').disabled");
+      await page!.ready("!document.querySelector('#prompt').disabled && !document.querySelector('#send').disabled");
       await page!.evaluate(`document.querySelector('#prompt').value = ${JSON.stringify(prompt)};
         document.querySelector('#prompt').dispatchEvent(new Event('input', { bubbles: true }));
         document.querySelector('#composer').requestSubmit();`);
       await page!.ready(`[...document.querySelectorAll('.message.assistant')].some(x => x.textContent.includes(${JSON.stringify(expected)})) &&
-        !document.querySelector('#send').disabled`, 30_000).catch(error => {
+        !document.querySelector('#send').disabled`, 30_000).catch(async cause => {
         assert.deepEqual(upstreamFailures, []);
-        throw error;
+        const status = await page!.evaluate(`['progress', 'error'].map(id => document.getElementById(id)?.textContent)`);
+        throw new Error('Chat did not finish the synthetic turn: ' + JSON.stringify(status), { cause });
       });
       assert.deepEqual(upstreamFailures, []);
     };

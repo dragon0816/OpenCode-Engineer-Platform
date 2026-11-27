@@ -97,6 +97,7 @@ const assets = new Map([
   ['/app.js', ['src/app.js', 'text/javascript; charset=utf-8']],
   ['/document-preview.html', ['document-preview.html', 'text/html; charset=utf-8']],
   ['/document-preview.js', ['src/document-preview.js', 'text/javascript; charset=utf-8']],
+  ['/browser-handoff.js', ['src/browser-handoff.js', 'text/javascript; charset=utf-8']],
   ['/scheduled-tasks.js', ['src/scheduled-tasks.js', 'text/javascript; charset=utf-8']],
   ['/document-preview-page.js', ['src/document-preview-page.js', 'text/javascript; charset=utf-8']],
   ['/pdf-preview.js', ['src/pdf-preview.js', 'text/javascript; charset=utf-8']],
