@@ -43,7 +43,7 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
     };
   });
   const quality = bindKnowledgeQuality(browser.openPassage, messages);
-  const review = bindReview(find('knowledge-repository'), () => refreshVaults(), openPreview);
+  const review = bindReview(find('knowledge-repository'), () => refreshVaults(), openPreview, openVault);
   bindBiDocuments(review.openBiReview);
   const tabs = [...find('knowledge-view').querySelectorAll('[role="tab"]')];
   function selectTab(tab, focus = false) {
@@ -359,15 +359,17 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
       if (pending === active) { pending = undefined; controls(); }
     }
   });
+  function openVault(id) {
+    if (!visible()) navigate();
+    else if (!closePreviews()) return;
+    selectTab(find('knowledge-tab-overview'));
+    find('knowledge-title').focus();
+    void refreshVaults(id);
+  }
   return {
     ...review,
     open: refreshVaults,
-    openVault(id) {
-      if (!visible()) navigate();
-      selectTab(find('knowledge-tab-overview'));
-      find('knowledge-title').focus();
-      void refreshVaults(id);
-    },
+    openVault,
     disable: leave,
     async ask(id, text, path) {
       if (pending) throw new LocalizedError(message('knowledge.a-knowledge-base-query-is-in-progress'));

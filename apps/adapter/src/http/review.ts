@@ -16,6 +16,7 @@ export function reviewAction(store: KnowledgeStore, input: Record<string, unknow
     throw new Error('Expected a draft version');
   }
   switch (input.action) {
+    case 'progress': return store.reviewProgress(id, input.edit);
     case 'stage': {
       const candidate = input.draft as Candidate;
       store.stage(id, candidate);

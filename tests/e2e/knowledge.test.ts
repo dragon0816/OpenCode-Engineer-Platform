@@ -695,7 +695,9 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
           document.querySelector('#review-cards-accepted')?.disabled === true`);
         await clickLabel(preview, '核准');
         await ready(`document.querySelector('${preview}').textContent.includes('已核准')`);
+        await browser.evaluate('window.confirm = () => true');
         await clickLabel(preview, '發布');
+        await browser.evaluate('delete window.confirm');
         await ready(`document.querySelector('${preview}').textContent.includes('回復前一版本')`);
         const biAnswer = await (await api.post('/api/knowledge/ask', { vault, question: 'SYN-NEW calibration' })).json();
         assert.equal(biAnswer.state, 'verified');

@@ -806,3 +806,9 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 
 - The failing browser fixture bound a new folder and passed the legacy-grant gate. The synthetic ledger records the confirmed turn entering `running` 9.4 seconds after acceptance. The composer was still busy when the browser wait expired, and fixture teardown cancelled the turn about 12 seconds after acceptance.
 - Staging checks whether shared directories already exist before attempting to create them. It passes known parent directory identities to the Windows writer, which pins every component and verifies the parent inode before creating a child. A one-file staging measurement with existing shared directories used 14 child processes, down from 24. The browser fixture retains the same deadline and verifies successful staging, apply and revert against the original folder.
+
+## 2026-11-27 BI 審核發布與擷取 Skill 助理
+
+- BI 建置頁在送審後顯示三個步驟。直接開啟該筆審核，顯示全稿已決定及剩餘卡片數，並在核准後提供發布。既有逐卡決定、發布所選變更及來源或基底變更檢查沿用原規則。建置與審核工作台使用相同的發布確認與端點。發布後顯示該知識庫的發布序號，並可開啟知識庫概覽。
+- 擷取 Skill 編輯器下方的 AI 助理沿用擷取階段的模型與分類規則。對話依知識庫、領域及 Skill 分頁保存近期紀錄，並比較提案與當前 Markdown。套用只更新分頁內的草稿，由擁有者另行儲存。草稿在提案後有修改時，保留編輯並要求重新提案。機密範圍只提供 Gateway。
+- 變更由 OEP 主程式提供，沿用 BI Knowledge 1.6.3 套件及既有資料庫結構。

@@ -153,7 +153,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
       pageContent.replaceChildren(...view.paragraphs.map((text) => element('p', localized(text))));
       const api = pageAPI(plugin, view.token, selection.stop.signal);
       if (view.biBuilder) {
-        await openBiBuilder(pageActions, api, selection.stop.signal, openBiReview, biDraft, openPanel);
+        await openBiBuilder(pageActions, api, selection.stop.signal, openBiReview, biDraft, openPanel, openKnowledge);
       } else if (view.actions?.length) {
         pageActions.replaceChildren(...view.actions.map((action) => jobAction(api, action, view.approvedSources, selection.stop.signal)));
       }

@@ -95,6 +95,8 @@ export type Evidence = Provenance & { text: string; provenance: readonly Provena
 const evidenceByteLimit = 20_000;
 const evidenceCountLimit = 5;
 const compareRevision = (a: string, b: string) => a.localeCompare(b, 'en', { numeric: true }) || (a < b ? -1 : Number(a > b));
+const reviewVersion = `CASE WHEN r.publication IS NOT NULL THEN (SELECT count(*) FROM publications AS earlier
+  WHERE earlier.vault=r.vault AND earlier.id<=(SELECT id FROM publications WHERE vault=r.vault AND revision=r.publication)) END`;
 
 export function manifest(snapshot: Snapshot, inputHash: string) {
   return {
@@ -823,6 +825,7 @@ const schema = this.reviewSchema(vault, base);
     const stale = this.version(true) >= conversionReviewVersion
       ? 'EXISTS (SELECT 1 FROM stale_bi_reviews WHERE review=r.id)' : '0';
     return this.db.prepare(`SELECT r.id,r.vault,r.parent,r.edit,r.status,r.publication,r.draft,${stale} AS staleSource,
+      ${reviewVersion} AS publicationVersion, r.parent IS NOT p.revision AS staleBase,
       p.revision=r.publication AND i.vault IS NULL AS active,
       p.revision=r.publication AND i.vault IS NOT NULL AS inactive ${source}
       FROM reviews r LEFT JOIN vaults v ON v.id=r.vault LEFT JOIN publications p ON p.id=v.publication
@@ -894,6 +897,24 @@ const schema = this.reviewSchema(vault, base);
   reviewStatus(id: string) {
     const row = this.db.prepare('SELECT id,vault,status,edit,publication FROM reviews WHERE id=?').get(key(id));
     return row && { id: row.id, vault: row.vault, status: row.status, edit: row.edit, publication: row.publication };
+  }
+
+  reviewProgress(id: string, knownEdit: unknown) {
+    const stale = this.version(true) >= conversionReviewVersion
+      ? 'EXISTS (SELECT 1 FROM stale_bi_reviews WHERE review=r.id)' : '0';
+    const row = this.db.prepare(`SELECT r.edit,r.status,r.publication,${stale} AS staleSource,
+      ${reviewVersion} AS publicationVersion, r.parent IS NOT p.revision AS staleBase
+      FROM reviews r LEFT JOIN vaults v ON v.id=r.vault LEFT JOIN publications p ON p.id=v.publication
+      WHERE r.id=? AND json_extract(r.draft,'$.vault.kind')='bi'`).get(key(id));
+    if (!row) throw new Error('Review is unavailable');
+    if (row.status !== 'pending' || row.staleSource || row.staleBase || row.edit === knownEdit) return row;
+    const review = this.review(id);
+    const previous = review.parent === null ? undefined : this.snapshot(String(review.vault), String(review.parent));
+    const candidate = this.reviewSnapshot(JSON.parse(String(review.draft)), 'review-' + sha256(id), previous?.publication.revision, 'historical');
+    const decisions = this.cardDecisions(id);
+    const changes = reviewCardIds(previous, candidate);
+    const decided = [...changes].filter(card => decisions.has(card) && decisions.get(card) !== 'pending').length;
+    return { ...row, cards: { total: changes.size, decided } };
   }
 
   compareReview(id: string, includeDomains = false) {
