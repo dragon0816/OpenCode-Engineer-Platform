@@ -603,10 +603,12 @@ test('Edge parses readable results and classifies blocked and unreadable search 
     assert.equal(authorizationCalls, 1);
     for (const [path, engine, reason] of failures) {
       const query = { query: 'synthetic' };
+      // Each case launches its own Edge; a shared budget for the whole table would expire under load.
+      const caseSignal = AbortSignal.timeout(45_000);
       const lookup = reason === 'network' || reason === 'timeout'
         ? browserSearch(value => value, { bing: new URL(path, origin), duckduckgo: new URL('/forbidden', origin) })
-          .searchWithFallback(engine, query, signal, authorize, 'duckduckgo')
-        : provider(path).search(engine, query, signal, authorize);
+          .searchWithFallback(engine, query, caseSignal, authorize, 'duckduckgo')
+        : provider(path).search(engine, query, caseSignal, authorize);
       await assert.rejects(lookup, { reason, message: reason });
     }
     assert.deepEqual(outbound, ['/duckduckgo', '/duckduckgo', '/google', '/slow-answer', ...failures.map(([path]) => path)]);
