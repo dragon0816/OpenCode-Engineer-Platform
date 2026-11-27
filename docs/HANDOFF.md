@@ -338,3 +338,11 @@
     - Workbench and query migration: 8–12.
     - Cleanup: 2–4.
   - Fully plugin-only BI updates need a host release that carries all the host contracts. Discuss scope and priority with the owner.
+- **Electron desktop app, first version.** Branch `t3/build-oep-electron-desktop` (03c3444, based on 88ef743), not integrated. It is integrated after the 1.0.15 upgrade, as phase 2.
+  - Measured size: setup.exe 206.8 MiB, 601 MiB installed. The separate Node is gone and node_modules shrank from 79 MB to 0.3 MB.
+  - Plugin install through the UI works. Upgrade and rollback from the browser flavor work.
+  - **Review with the owner:**
+    - Voice dictation (開始聽寫) is unavailable in Electron, because Electron has no built-in speech recognition. Options: keep it available in browser mode only, or add a speech service.
+    - The setup is unsigned, so colleagues see a SmartScreen warning. Authenticode needs a certificate from IT.
+    - 2 of 4 runs showed an intermittent 「尚未連線」 after an upgrade with synthetic data. Check it against a real 1.0.15 data copy.
+  - During development the agent once launched the packaged OEP.exe without a data dir. It created `%LOCALAPPDATA%\OEP.desktop`, which has been deleted, and may have opened one extra browser tab. No data was touched.
