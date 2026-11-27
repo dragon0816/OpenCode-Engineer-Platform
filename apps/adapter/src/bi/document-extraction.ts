@@ -29,7 +29,7 @@ import { availableSkills, domainPanels, domainQuestions } from './domain-packs.t
 import { BiAssist, type AssistModel } from './assist.ts';
 import type { AssistStage, AssistDraft } from './assist-types.ts';
 import { analysisResults, domainSnapshot } from './domain-dashboard.ts';
-import { exportSchemaReference, readWorkingRepository, schemaDefinitions, workingRepositoryVault } from './working-repository.ts';
+import { exportSchemaReference, readWorkingRepository, schemaDefinitions } from './working-repository.ts';
 import { conversionMarkdownLimit, convertedMarkdown, editedSegments } from './conversion-markdown.ts';
 import { parseCardMarkdown, verifyCardMarkdown } from './card-markdown.ts';
 import type { MarkdownIssue } from './card-markdown.ts';
@@ -226,7 +226,7 @@ export class DocumentExtraction {
           ...(template && { template, templateDomains: domainList(schema.document.domains).map(({ id }) => id) }),
           fields: schema.document.fields as string[], builtin: schema.sha256 === fallback.sha256 && vault.startsWith('bi-document-'),
           domains: this.domains(vault, schema, workspace?.domains),
-          working: Boolean(workspace), ...(workspace && { hasExport: Boolean(workspace.sourceFolder), cardCount: workspace.cardCount }) };
+          working: Boolean(workspace), ...(workspace && { cardCount: workspace.cardCount }) };
       });
   }
 
@@ -416,24 +416,15 @@ export class DocumentExtraction {
     return this.status(id)!;
   }
 
-  async createWorkspace(title: string | undefined, target: unknown, allowModel: boolean, worker: typeof documentWorker, signal: AbortSignal,
-    folder?: string, names?: unknown) {
-    const selected = typeof target === 'string' && this.targets().get(target)?.schema;
-    if (!selected) throw new Error('Schema unavailable');
-    if (folder && !isLocalAbsoluteFolder(folder)) throw new Error('Choose a local BI repository folder');
-    const source = folder ? new RepositoryFolder(folder) : undefined;
-    const sourceVault = source && workingRepositoryVault(source);
-    const packs = source && (await readWorkingRepository(source.root, this.workspaces.root, worker, signal)).packs;
-    const schema = source ? this.preferredSchema(await this.loadSchemas(source, worker, signal, true), exportSchemaReference(source).ref,
-      selected) ?? selected : selected;
-    signal.throwIfAborted();
-    const name = title ?? sourceVault?.title.slice(0, 100).toWellFormed();
+  createWorkspace(title: string | undefined, target: unknown, allowModel: boolean, names?: unknown) {
+    const schema = typeof target === 'string' && this.targets().get(target)?.schema;
+    if (!schema) throw new Error('Schema unavailable');
     if (names !== undefined && (!Array.isArray(names) || names.length > 100 || !names.every(validDomainLabel) ||
         new Set(names.map(normalizeDomain)).size !== names.length)) throw new Error('Invalid domain names');
     const supplied: Domain[] = Array.isArray(names) ? names.map(label => domainList(label)[0] ?? { id: 'domain-' + randomUUID(), label }) : [];
-    const domains = domainList([...domainList(schema.document.domains), ...(packs?.domains ?? []), ...supplied]);
-    const item = this.workspaces.create(string(name, 'title', 100).trim(), schema, allowModel, undefined, 0, source?.root,
-      domains.length ? domains : undefined, undefined, packs);
+    const domains = domainList([...domainList(schema.document.domains), ...supplied]);
+    const item = this.workspaces.create(string(title?.trim(), 'title', 100), schema, allowModel, undefined, 0, undefined,
+      domains.length ? domains : undefined);
     this.workspaces.configure(choiceId({ vault: item.id, title: item.title, schema, install: true }),
       this.withSchemaRules({ ...this.settings(target), testing: defaults.testing, dashboard: defaults.dashboard }, schema));
     return this.workspace(item.id);
@@ -636,23 +627,6 @@ export class DocumentExtraction {
     const schemas = await this.loadSchemas(folder, worker, signal, false, basename(folder.root).toLowerCase() === 'schemas');
     if (!schemas.length) throw new Error('No supported schemas');
     return { count: schemas.length, choices: this.choices(worker !== documentWorker) };
-  }
-
-  async selectExport(path: string, targetId: string, worker: typeof documentWorker, signal: AbortSignal) {
-    if (!isLocalAbsoluteFolder(path)) throw new Error('Choose a local BI repository folder');
-    const target = this.targets().get(targetId);
-    if (!target) throw new Error('Unknown BI knowledge base');
-    const folder = new RepositoryFolder(path);
-    const templates = await this.loadSchemas(folder, worker, signal, true);
-    signal.throwIfAborted();
-    const schema = this.preferredSchema(templates, exportSchemaReference(folder).ref, target.schema);
-    const workspace = schema && this.workspaceForSchema(target);
-    const packs = workspace && folder.list('.').some(entry => entry.name === 'repo.json') ?
-      (await readWorkingRepository(folder.root, this.workspaces.root, worker, signal)).packs : undefined;
-    // Browsing for a folder without schema definitions leaves the current default intact.
-    const choice = workspace && schema ? this.adoptSchema(workspace, schema, folder.root, packs) :
-      !workspace && schema ? choiceId(localTarget(schema)) : targetId;
-    return { count: templates.length, choice, choices: this.choices(true) };
   }
 
   useSchema(targetId: string, templateId: string, domain?: unknown) {
@@ -1093,36 +1067,6 @@ export class DocumentExtraction {
     status.reviewId = reviewId;
     status.state = 'awaiting-review';
     this.save(status, receipt);
-  }
-
-  importRepository(folder: string | undefined, consent: boolean, customTitle?: string, workspaceId?: string) {
-    const workspace = workspaceId ? this.workspaces.get(workspaceId) : undefined;
-    const source = workspaceId ? workspace?.sourceFolder : folder;
-    if (this.running || !source || !isLocalAbsoluteFolder(source)) throw new Error('Choose a local BI repository folder');
-    const { snapshot, original, digestVerified, sizeVerified } = this.knowledge.readRepository(source);
-    const title = workspace ? workspace.title : customTitle ? string(customTitle, 'title', 100).trim() : snapshot.vault.title;
-    const vault = workspace ? workspace.id : 'bi-import-' + sha256(canonical([snapshot.vault.id, customTitle?.trim() ?? '']));
-    const store = this.knowledge.reviewStore;
-    const current = store.snapshot(vault);
-    const parent = current?.publication.revision ?? null;
-    const receipt = sha256(canonical([vault, snapshot.publication.revision, sha256(original), consent]));
-    const reviewId = 'import-' + sha256(canonical([receipt, parent]));
-    const repository = { ...counts(snapshot), tag: snapshot.repository!.tag, digestVerified, sizeVerified,
-      withoutEvidence: withoutEvidence(snapshot) };
-    const status: StoredStatus = { id: randomUUID(), source: { ref: snapshot.vault.title }, schema: snapshot.schema.id,
-      ...(workspace && { settingsKey: choiceId({ vault, title, schema: workspace.schema, install: true }) }),
-      state: 'validated', completedChunks: 0, totalChunks: 0, candidates: [], vault, title, baseRevision: parent, repository };
-    const draft = { vault: { ...snapshot.vault, id: vault, title }, repositorySnapshot: snapshot, allowModel: consent, parent };
-    const prior = this.database().prepare('SELECT status FROM runs WHERE receipt=? ORDER BY rowid DESC LIMIT 1').get(receipt);
-    if (prior) {
-      const previous = this.withReviewState(String(prior.status));
-      if ((parent && previous.publication === parent) || (previous.baseRevision === parent &&
-          (!previous.reviewId || previous.reviewState === 'pending' || previous.reviewState === 'approved'))) {
-        return this.status(previous.id)!;
-      }
-    }
-    this.save({ ...status, pending: { id: reviewId, receipt, draft } }, receipt);
-    return this.status(status.id)!;
   }
 
   start(input: DocumentInput, schema: unknown, consent: boolean, options?: BuildOptions, intakeVault?: string) {

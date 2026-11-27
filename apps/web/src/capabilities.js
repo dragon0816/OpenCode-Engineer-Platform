@@ -727,21 +727,12 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
   find('import-aep-cards').addEventListener('click', () => void mutate('workflows', 'import-aep-cards', { data: {} }));
   find('import-aep-company').addEventListener('click', () => void mutate('workflows', 'import-aep-company', { data: {} }));
   find('create-workflow-sop').addEventListener('click', () => createFromSop(find('workflow-add').firstElementChild));
-  upload('import-published-knowledge', 'published-knowledge-file', (file) => mutate('knowledge',
-    /\.oepkb$/i.test(file.name) ? 'portable' : find('published-knowledge-consent').checked ? 'package-model' : 'package',
-    { bytes: file, pluginFile: file.name }));
+  upload('import-published-knowledge', 'published-knowledge-file', (file) =>
+    mutate('knowledge', 'portable', { bytes: file, pluginFile: file.name }));
   find('pick-skill-folder').addEventListener('click', () => void pick('skills', 'folder'));
-  find('pick-published-knowledge-folder').addEventListener('click', () => void pick('knowledge', 'repository', {
-    allowModel: find('published-knowledge-consent').checked,
-  }));
   find('skill-folder-form').addEventListener('submit', (event) => {
     event.preventDefault();
     void mutate('skills', 'folder', { data: { folder: find('skill-folder').value.trim() } });
-  });
-  find('published-knowledge-folder-form').addEventListener('submit', (event) => {
-    event.preventDefault();
-    void mutate('knowledge', 'repository', { data: { folder: find('published-knowledge-folder').value.trim(),
-      allowModel: find('published-knowledge-consent').checked } });
   });
   for (const menu of view.querySelectorAll('.capability-add')) {
     const close = () => {

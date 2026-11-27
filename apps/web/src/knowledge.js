@@ -5,7 +5,7 @@ import { bindKnowledgeBrowser } from './knowledge-browser.js';
 import { bindReview } from './review.js';
 import { bindBiDocuments } from './bi-documents.js';
 import { sourceLocation } from './bi-source-passage.js';
-import { errorText, request, RequestError, sampleKnowledgeID, serverText } from './api.js';
+import { errorText, request, sampleKnowledgeID } from './api.js';
 import { agentName } from './agents.js';
 import { classificationControl } from './external-helpers.js';
 
@@ -43,7 +43,7 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
     };
   });
   const quality = bindKnowledgeQuality(browser.openPassage, messages);
-  const review = bindReview(find('knowledge-repository'), () => refreshVaults(), openPreview, openVault);
+  const review = bindReview(find('bi-document-panel'), () => refreshVaults(), openPreview, openVault);
   bindBiDocuments(review.openBiReview);
   const tabs = [...find('knowledge-view').querySelectorAll('[role="tab"]')];
   function selectTab(tab, focus = false) {
@@ -74,16 +74,9 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
   const vaultStatus = find('vault-status');
   const status = find('knowledge-status');
   const answer = find('knowledge-answer');
-  const repositoryStatus = find('knowledge-repository-status');
-  const repositoryForm = find('knowledge-repository-form');
-  const folder = find('knowledge-folder');
-  const consent = find('knowledge-model-consent');
-  const checkFolder = find('knowledge-check-folder');
-  const importFolder = find('knowledge-import-folder');
   let models = new Map();
   let loading;
   let pending;
-  let importing;
   const demoLoad = find('knowledge-demo-load');
   const demoRemove = find('knowledge-demo-remove');
   async function demo(load) {
@@ -277,45 +270,6 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
       if (loading === active) { loading = undefined; controls(); }
     }
   }
-  repositoryForm.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const diagnostics = find('knowledge-repository-diagnostics');
-    const path = folder.value.trim();
-    if (!path || importing) return;
-    importing = true;
-    diagnostics.hidden = true;
-    for (const element of [folder, consent, checkFolder, importFolder]) element.disabled = true;
-    const write = event.submitter === importFolder;
-    setText(repositoryStatus, write ? message('knowledge.verifying-and-importing-the-release') : message('knowledge.checking-the-folder'));
-    try {
-      if (write) {
-        const report = await request('/api/knowledge/import', { data: { folder: path, allowModel: consent.checked } });
-        setText(repositoryStatus, joinText([
-          message('knowledge.release-tag-tag', { tag: report.tag }),
-          report.active ? (report.state === 'existing' ? message('knowledge.this-release-is-already-imported-and-searchable') : message('knowledge.import-complete-search-is-available')) :
-            message('knowledge.this-release-was-kept-a-newer-release'),
-          message('knowledge.cards-cards-sources-sources-evidence-passages-passages', { cards: report.cards, sources: report.sources, passages: report.passages, relationships: report.relationships }),
-        ], '\n'));
-        diagnostics.hidden = false;
-        setText(diagnostics.querySelector('p'), message('knowledge.release-version', { version: report.revision }));
-        if (visible()) await refreshVaults(report.vault);
-      } else {
-        const { publication, repository, errors } = await request('/api/knowledge/inspect', { data: { folder: path } });
-        const states = { resolved: message('knowledge.release-tag-and-snapshot-verified'), 'no published version': message('knowledge.no-release-record-found'),
-          unresolved: message('knowledge.could-not-read-the-release-record'), 'artifact unavailable': message('knowledge.release-tag-verified-the-snapshot-is-unavailable') };
-        setText(repositoryStatus, joinText([states[publication.state],
-          repository.type === 'wiki' ? message('knowledge.article-folders-currently-support-validation-only') : '',
-        ], '\n'));
-        diagnostics.hidden = !errors.length;
-        setText(diagnostics.querySelector('p'), joinText(errors.map(issue => joinText([issue.sqlite ? `SQLite ${issue.sqlite}` : issue.area, serverText(issue.detail, errorText(issue.message))])), '\n'));
-      }
-    } catch (error) {
-      setText(repositoryStatus, error instanceof RequestError ? errorText(error) : message('knowledge.could-not-read-the-folder-check-its'));
-    } finally {
-      importing = false;
-      for (const element of [folder, consent, checkFolder, importFolder]) element.disabled = false;
-    }
-  });
   vault.addEventListener('change', () => { closePreviews(); describe(); });
   let slashAskPath;
   find('knowledge-form').addEventListener('submit', async (event) => {

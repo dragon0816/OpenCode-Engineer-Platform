@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
 import { createServer as createHTTPServer } from 'node:http';
 import { createServer, request } from 'node:https';
 import type { AddressInfo } from 'node:net';
@@ -20,7 +19,6 @@ import { TelegramApi } from '../../apps/adapter/src/telegram/poller.ts';
 import { gatewayAliases, gatewayCredentialNames, gatewaySettings } from '../../apps/adapter/src/opencode/gateway.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { htmlPageLimit, readApprovedPage } from '../../packages/knowledge/src/bi/link-intake.ts';
-import { fieldLabel } from '../../packages/knowledge/src/retrieval.ts';
 import { canonical, sha256 } from '../../packages/knowledge/src/snapshot.ts';
 import type { Snapshot } from '../../packages/knowledge/src/snapshot.ts';
 import type { Candidate, ChangeSet } from '../../packages/knowledge/src/ingest.ts';
@@ -125,8 +123,7 @@ async function assertSourceActions(browser: Browser, locale: Locale) {
     '[...document.querySelectorAll("#bi-builder-sources-panel #bi-builder-source-actions > button")].map(button => button.textContent)'), locale === 'zh-TW' ?
     ['建立知識庫', '匯入維護／草稿資料庫'] : ['Create knowledge base', 'Import maintained or draft knowledge base']);
   assert.equal(await browser.evaluate('document.querySelector("#bi-builder-workspace-cards, #bi-builder-details") === null'), true);
-  for (const [id, panel, zh] of [['repository', 'convert', '從 BI 匯出資料夾建置'],
-    ['prepare-workspace', 'testing', '準備送審工作草稿']]) {
+  for (const [id, panel, zh] of [['prepare-workspace', 'testing', '準備送審工作草稿']]) {
     assert.equal(await browser.evaluate(`document.querySelector('#bi-builder-${panel}-panel').contains(document.querySelector('#bi-builder-${id}'))`), true);
     assert.equal(await builderText(browser, id), labelInLocale(zh, locale));
   }
@@ -1441,7 +1438,7 @@ test('preserves explicit HTTPS source domains, legacy conversions and review set
   }
 });
 
-test('installs BI Knowledge and publishes cited PDF, HTTPS and repository evidence through owner review', { timeout: 300_000 }, async (context) => {
+test('installs BI Knowledge and publishes cited PDF and HTTPS evidence through owner review', { timeout: 300_000 }, async (context) => {
   assert.ok(existsSync(archive), 'Build the BI plugin before this test');
   const root = dataDirectory();
   const profile = join(root, 'profile');
@@ -1457,7 +1454,6 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
   const file = join(root, 'calibration.pdf');
   writeFileSync(file, pdf([stream('Synthetic calibration index.'), stream(pdfFact)]));
   const web = await fixturePage(root);
-  const pickedLocales: Locale[] = [];
   const schemaPicks: { locale: Locale; path: string }[] = [];
   let schemaFolder = fixture;
   try {
@@ -1472,7 +1468,6 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
             return [schemaFolder];
           }
           assert.equal(purpose, 'bi-export');
-          pickedLocales.push(locale);
           return [fixture];
         }, { fetchBiPage: web.fetchBiPage });
       let adapter = await start();
@@ -1480,7 +1475,6 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
         let api = await webAPI(adapter.pairURL());
         const browser = await chromium(join(root, 'chromium'));
         let documents: string;
-        let imported: string;
         const output = process.env.OEP_BI_SCREENSHOTS;
         async function capture(locale: Locale,
           step: number | 'dashboard' | 'cards' | 'schema' | 'review-benchmark' | 'review-dashboard' | 'domain-top-bar') {
@@ -1499,14 +1493,13 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
           writeFileSync(join(output, locale + '-' + step + '.png'), Buffer.from(data, 'base64'));
         }
         try {
-          async function settledSourceAction(control: 'folder' | 'create-workspace', expected: string) {
-            // Selecting a folder and creating its workspace can both launch an isolated Python worker.
-            await browser.ready(`document.querySelector('#bi-builder-${control}')?.disabled === false`, 60_000);
+          async function settledSourceAction(expected: string) {
+            await sourceFeedback(browser, expected, 60_000);
             const status = await builderText(browser, 'source-status');
             assert.ok(status.includes(expected), `Expected ${JSON.stringify(expected)}, received ${JSON.stringify(status)}`);
           }
 
-          async function clickSourceAction(name: 'folder' | 'create-workspace', expected: string) {
+          async function clickSourceAction(name: 'create-workspace', expected: string) {
             const button = `document.querySelector('#bi-builder-${name}')`;
             await browser.ready(`${button}?.checkVisibility() && !${button}.disabled`);
             assert.equal(await browser.evaluate(`(() => {
@@ -1514,7 +1507,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
               control.click();
               return control.disabled;
             })()`), true, `The ${name} action must start`);
-            await settledSourceAction(name, expected);
+            await settledSourceAction(expected);
           }
 
           await install(browser, adapter.pairURL(), previousPackage(root));
@@ -1567,18 +1560,6 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
           assert.match(await nodeText(browser, candidateDomain), /testing/);
           await closePreview(browser);
           await showStage(browser, 'sources');
-          await browser.ready('document.querySelector("#bi-builder-folder")?.checkVisibility() && !document.querySelector("#bi-builder-folder").disabled');
-          await fill(browser, '#bi-builder-title', 'Synthetic named export');
-          await clickSourceAction('folder', '已選取 BI 匯出資料夾');
-          await showStage(browser, 'ingest');
-          await openSettings(browser, 'ingest');
-          assert.match(await builderText(browser, 'schema-origin'), /measurement@1\.0\.0\.json.*1\.0\.0/);
-          await closePreview(browser);
-          await showStage(browser, 'sources');
-          await clickSourceAction('create-workspace', '已建立「Synthetic named export」');
-          await openSettings(browser, 'domains');
-          await browser.ready('Boolean(document.querySelector("#chat-files #bi-builder-domain-picker option[value=wireless]"))');
-          await closePreview(browser);
           await showStage(browser, 'ingest');
           await openSettings(browser, 'ingest');
           async function importSchemas(source: string, expected: RegExp, locale: Locale = 'zh-TW') {
@@ -1612,8 +1593,6 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
           await chooseTemplate(browser, 'Calibration measurement');
           assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-field-rules").value'), /setting: Calibration limit, str/);
           await closePreview(browser);
-          assert.equal(await builderText(browser, 'folder'), fixture);
-          assert.deepEqual(pickedLocales, ['zh-TW']);
           await browser.evaluate('(() => { const schema = document.querySelector("#bi-builder-schema"); schema.selectedIndex = 0;' +
             'schema.dispatchEvent(new Event("change")); })()');
           await browser.ready('!document.querySelector("#bi-builder-schema").disabled');
@@ -1637,14 +1616,6 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
             assert.equal(await browser.evaluate('document.querySelectorAll("#bi-builder-views [role=tab]").length'), 3);
             assert.equal(await browser.evaluate('[...document.querySelectorAll(".bi-builder section")].filter(section => section.checkVisibility()).length'), 1);
             if (locale === 'zh-TW') {
-              assert.equal(await browser.evaluate('document.querySelector("#bi-builder-repository").hidden'), true);
-              await clickSourceAction('folder', '已選取 BI 匯出資料夾');
-              assert.equal(await builderText(browser, 'folder'), fixture);
-              assert.deepEqual(pickedLocales, ['zh-TW', 'zh-TW']);
-              await fill(browser, '#bi-builder-title', '');
-              await clickSourceAction('create-workspace', '已建立「Synthetic calibration export」');
-              await showStage(browser, 'convert');
-              assert.equal(await browser.evaluate('document.querySelector("#bi-builder-repository").checkVisibility()'), true);
               await showStage(browser, 'ingest');
               await openSettings(browser, 'ingest');
               await importSchemas(fixture, /已匯入 2 個卡片結構/);
@@ -1654,23 +1625,12 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
                 '[...schema.options].find(option => option.label === "synthetic/measurement/Measurement").value; schema.dispatchEvent(new Event("change")); })()');
               await browser.ready('!document.querySelector("#bi-builder-schema").disabled');
               await showStage(browser, 'sources');
-              await click(browser, '#bi-builder-clear-folder');
               await fill(browser, '#bi-builder-title', '合成校準知識庫');
               await openSettings(browser, 'domains');
               await fill(browser, '#bi-builder-initial-domains', 'Lab');
               await closePreview(browser);
               await click(browser, '#bi-builder-consent');
               await clickSourceAction('create-workspace', '已建立「合成校準知識庫」');
-            } else {
-              for (const key of ['Enter', ' '] as const) {
-                await browser.ready('document.querySelector("#bi-builder-folder")?.checkVisibility() && !document.querySelector("#bi-builder-folder").disabled');
-                const picks = pickedLocales.length;
-                await pressButton(browser, '#bi-builder-folder', key);
-                await until(async () => pickedLocales.length > picks || undefined);
-                await settledSourceAction('folder', 'BI export folder selected.');
-                assert.equal(await builderText(browser, 'folder'), fixture);
-              }
-              assert.deepEqual(pickedLocales, ['zh-TW', 'zh-TW', 'en', 'en']);
             }
             await openSettings(browser, 'domains');
             const domainPanel = await builderText(browser, 'domains-configuration');
@@ -1867,26 +1827,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
             }
           }
 
-          await showStage(browser, 'sources');
-          await browser.ready('document.querySelector("#bi-builder-create-workspace")?.checkVisibility() && !document.querySelector("#bi-builder-create-workspace").disabled');
-          await fill(browser, '#bi-builder-title', 'Synthetic repository calibration');
-          await clickSourceAction('create-workspace', 'Created Synthetic repository calibration.');
-          await showStage(browser, 'convert');
-          await click(browser, '#bi-builder-repository');
-          await browser.ready('document.querySelector("#bi-builder-submit")?.checkVisibility()');
-          assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-report").textContent'),
-            /Upstream tag tag-a.*2 cards.*1 evidence passage.*1 relationship.*1 cards have no citable passage/s);
-          const review = await stage(browser, api);
-          imported = review.vault;
-          assert.equal((await bind(api, [documents!, imported])).status, 400);
-          await finish(browser, api, 'en', review, undefined, undefined, false,
-            trace => context.diagnostic('BI publication responses ' + JSON.stringify(trace)));
-          assert.equal((await bind(api, [documents!, imported])).status, 200);
-          {
-            using db = new DatabaseSync(join(root, 'web.sqlite'), { readOnly: true });
-            const bound = db.prepare("SELECT vault_id FROM agent_knowledge_reads WHERE agent_id='main' ORDER BY vault_id").all();
-            assert.deepEqual(bound.map(row => row.vault_id), [documents!, imported].sort());
-          }
+          assert.equal((await bind(api, [documents!])).status, 200);
         } finally { await browser.close(); }
 
         const created = await api.post('/api/sessions', { agent: 'inspector' });
@@ -1897,7 +1838,6 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
           for (const [vault, subject, source, locator, quote] of [
             [documents!, 'SYN-ALPHA', 'calibration.pdf', 'page:2', pdfFact],
             [documents!, 'SYN-BETA', url, '#limit', webFact],
-            [imported!, 'SYN-GAMMA', 'calibration-note.txt', '#L2-L4', biPluginRepositoryQuote],
           ]) {
             const response = await api.post('/api/sessions/' + session.id + '/knowledge-ask',
               { vault, question: 'What is the ' + subject + ' calibration limit?' });
@@ -2356,7 +2296,6 @@ test('keeps the BI workbench rendered while switching steps, views and settings 
   }
 });
 
-const ownerExport = process.env.OEP_MARKET_INTEL_DIR;
 test('runs BI stage checkpoints and benchmark thresholds, edits a working export, and queries published cards', { timeout: 300_000 }, async () => {
   const root = dataDirectory();
   const profile = join(root, 'profile');
@@ -2915,196 +2854,6 @@ test('keeps Telegram originals while BI Knowledge is missing or disabled and res
       } finally { await adapter.close(); }
     } finally { await runtime.stop(); }
   } finally { await web.close(); }
-});
-
-function evidenceQuestions(snapshot: Snapshot) {
-  const cards = new Map(snapshot.cards.map(card => [card.id, card]));
-  const fields = new Map<string, string>();
-  for (const { field, passageIds } of snapshot.repository?.evidence ?? []) {
-    if (typeof field !== 'string' || !Array.isArray(passageIds)) continue;
-    for (const id of passageIds) if (typeof id === 'string') fields.set(id, fieldLabel(field));
-  }
-  const eligible = snapshot.passages.filter(passage => passage.cardId && cards.has(passage.cardId));
-  const han = /\p{Script=Han}/u;
-  return (['en', 'zh'] as const).flatMap(language => {
-    const local = eligible.filter(passage => han.test(passage.text) === (language === 'zh'));
-    const used = new Set<string>();
-    const chosen = [];
-    for (const passage of local) {
-      const field = fields.get(passage.id);
-      const card = cards.get(passage.cardId!)!;
-      if (used.has(card.id) || !field || passage.text.trim().length < 3 || card.title.length > 180 || field.length > 80) continue;
-      const question = language === 'zh' ? `來源對「${card.title}」的 ${field} 欄位記載了什麼？請引用該欄位的證據。` :
-        `What does the source record for the ${field} field of ${card.title}? Cite the evidence for that field.`;
-      const matches = (candidate: Snapshot['passages'][number]) => candidate.cardId === card.id && fields.get(candidate.id) === field;
-      chosen.push({ language, question, matches, card, passage, kind: 'field' as const });
-      used.add(card.id);
-      if (chosen.length === 3) break;
-    }
-    let excerpts = 0;
-    for (const passage of local) {
-      if (used.has(passage.cardId!) || passage.text.length < 24) continue;
-      const opening = passage.text.trim().split(/\s+/u).slice(0, 24).join(' ').slice(0, 180).toWellFormed();
-      const question = language === 'zh' ? `來源對「${opening}」有哪些說明？請引用原文。` :
-        `What does the source say about “${opening}”? Quote the relevant evidence.`;
-      const matches = (candidate: Snapshot['passages'][number]) => candidate.text === passage.text;
-      chosen.push({ language, question, matches, card: cards.get(passage.cardId!)!, passage, kind: 'excerpt' as const });
-      used.add(passage.cardId!);
-      if (++excerpts === 2) break;
-    }
-    return chosen;
-  });
-}
-
-test('optionally verifies a local owner repository export', {
-  skip: !ownerExport || !existsSync(ownerExport) ? 'OEP_MARKET_INTEL_DIR is unavailable' : false,
-  timeout: 300_000,
-}, async (context) => {
-  const root = dataDirectory();
-  let phase = 'startup';
-  try {
-    const profile = join(root, 'profile');
-    const audit = join(root, 'audit');
-    mkdirSync(profile);
-    mkdirSync(audit);
-    const live = process.env.OEP_LIVE_GATEWAY === '1';
-    const config = live ? { ...gatewaySettings(), alias: gatewayAliases[0], aliases: gatewayAliases } : {
-      url: 'http://example.invalid/v1', key: randomUUID(), alias: 'synthetic-bi-plugin',
-      fetch: (async (_target, init) => {
-        const wire = JSON.parse(String(init?.body)) as WireRequest;
-        const input = JSON.parse(String(wire.messages.find(({ role }) => role === 'user')?.content));
-        const passage = input.evidence?.[0];
-        return passage ? reply({ state: 'answer', citations: [{ passageID: passage.id, quote: passage.text }] }) :
-          reply({ state: 'abstain' });
-      }) satisfies typeof fetch,
-    };
-    const runtime = await startRuntime(audit, { ...config, isolatedJob: true }, profile);
-    try {
-      const adapter = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined,
-        async () => [ownerExport!]);
-      try {
-        const api = await webAPI(adapter.pairURL());
-        const browser = await chromium(join(root, 'chromium'));
-        let vault: string;
-        try {
-          phase = 'install';
-          await install(browser, adapter.pairURL());
-          await openBuilder(browser);
-          phase = 'validate';
-          await click(browser, '#bi-builder-folder');
-          await sourceFeedback(browser, '已選取 BI 匯出資料夾');
-          assert.equal(await builderText(browser, 'folder'), ownerExport);
-          await click(browser, '#bi-builder-consent');
-          await click(browser, '#bi-builder-create-workspace');
-          await sourceFeedback(browser, '已建立');
-          await showStage(browser, 'convert');
-          await click(browser, '#bi-builder-repository');
-          await browser.ready('document.querySelector("#bi-builder-submit")?.hidden === false', 60_000);
-          phase = 'owner-review';
-          const review = await stage(browser, api);
-          vault = review.vault;
-          assert.equal((await api.post(endpoint, { action: 'approve', id: review.id, edit: review.edit })).status, 200);
-          assert.equal((await api.post(endpoint, { action: 'publish', id: review.id })).status, 200);
-        } finally { await browser.close(); }
-        phase = 'bind';
-        assert.equal((await bind(api, [vault!])).status, 200);
-        const sessionResponse = await api.post('/api/sessions', { agent: 'inspector' });
-        assert.equal(sessionResponse.status, 201);
-        const { id } = await sessionResponse.json();
-        const snapshot = runtime.knowledge?.reviewStore.snapshot(vault!);
-        assert.ok(Boolean(snapshot), 'No published snapshot');
-        const questions = evidenceQuestions(snapshot!);
-        assert.ok(questions.length >= 3, 'Owner export must provide several citable questions');
-        const byId = new Map(snapshot!.passages.map(passage => [passage.id, passage]));
-        const ask = async (sample: typeof questions) => {
-          const verified: typeof questions = [];
-          const counts = { en: [0, 0], zh: [0, 0], field: [0, 0], excerpt: [0, 0] };
-          const misses = { unsupported: 0, invalidCitation: 0, differentEvidence: 0, other: 0 };
-          for (const item of sample) {
-            const { question, matches, language, kind } = item;
-            const response = await api.post('/api/sessions/' + id + '/knowledge-ask', { vault, question });
-            const answer = await response.json();
-            assert.equal(response.status, 200);
-            const matched = answer.state === 'verified' && answer.citations.some((citation: { passageID: string; quote: string }) => {
-              const passage = byId.get(citation.passageID);
-              return passage && matches(passage) && passage.text.includes(citation.quote);
-            });
-            counts[language][0] += Number(matched);
-            counts[language][1]++;
-            counts[kind][0] += Number(matched);
-            counts[kind][1]++;
-            if (matched) verified.push(item);
-            else if (answer.state === 'verified') misses.differentEvidence++;
-            else if (answer.reason === 'unsupported') misses.unsupported++;
-            else if (answer.reason === 'invalid-citation') misses.invalidCitation++;
-            else misses.other++;
-          }
-          context.diagnostic(`${phase} ${verified.length}/${sample.length} verified ${JSON.stringify({ counts, misses })}`);
-          return verified;
-        };
-        phase = 'ask';
-        const verified = await ask(questions);
-        assert.ok(verified.length > questions.length / 2);
-        phase = 'bi-query';
-        const scope = () => ({ model: config.alias, vaults: [vault!] });
-        let toolChecks = 0;
-        for (const { card, passage } of questions.filter(({ kind }) => kind === 'field')) {
-          const signal = AbortSignal.timeout(5000);
-          const search = runtime.knowledge?.scopedBi({ vault: vault!, text: card.title, type: card.type }, signal, scope);
-          assert.ok(search?.state === 'cards' && 'cards' in search && search.cards?.some(({ id }) => id === card.id));
-          const detail = runtime.knowledge?.scopedBi({ vault: vault!, card: card.id }, signal, scope);
-          assert.ok(detail?.state === 'card' && 'citations' in detail && detail.citations?.some(citation => {
-            const source = byId.get(citation.passageID);
-            return source && source.cardId === passage.cardId && source.locator === citation.locator && source.text.includes(citation.quote);
-          }));
-          toolChecks++;
-        }
-        context.diagnostic(`BI tool ${toolChecks}/${questions.filter(({ kind }) => kind === 'field').length} card lookups with cited detail`);
-        if (live) {
-          phase = 'chat';
-          const cursor = runtime.gatewayCursor();
-          const candidate = verified.find(({ kind }) => kind === 'field');
-          assert.ok(Boolean(candidate), 'No verified card field for the live chat turn');
-          const session = '/api/sessions/' + id;
-          assert.equal((await api.post(session + '/turns', { id: randomUUID(), attachments: [], workbook: false,
-            text: 'Search for the card with oep_bi_query and read it by card ID. Then call oep_knowledge_ask with the exact question below. Answer with a source citation.\n' +
-              candidate!.question })).status, 202);
-          const chat = await until(async (signal) => {
-            const state = await (await api.get(session + '/state', signal)).json();
-            const last = state.runs?.at(-1);
-            return last && ['verified', 'failed', 'cancelled'].includes(last.state) ? state : undefined;
-          }, 70_000);
-          const replies = (chat.messages ?? []).filter(({ role }: { role: string }) => role === 'assistant') as
-            { text: string; tools?: { name: string; status: string; output: string }[] }[];
-          const tools = replies.flatMap(reply => reply.tools ?? []).filter(({ status }) => status === 'done');
-          const lookup = tools.filter(({ name, output }) => name.endsWith('bi_query') && /"state":"(?:cards|card)"/.test(output));
-          const expectedIds = snapshot!.passages.filter(candidate!.matches).map(({ id }) => id);
-          const asks = tools.filter(({ name }) => name.endsWith('knowledge_ask'));
-          const cited = asks.filter(({ output }) => /"state":"verified"/.test(output) &&
-            expectedIds.some(id => output.includes('"passageID":' + JSON.stringify(id))));
-          const searches = lookup.filter(({ output }) => output.includes('"state":"cards"')).length;
-          const details = lookup.filter(({ output }) => output.includes('"state":"card"')).length;
-          const answers = replies.filter(reply => reply.text.trim().length > 0).length;
-          const completed = Number(chat.runs.at(-1).state === 'verified');
-          const passed = completed === 1 && searches > 0 && cited.length > 0 && answers > 0;
-          context.diagnostic(`Live chat ${Number(passed)}/1 answered with ${lookup.length} BI query results and ${cited.length}/${asks.length} matching verified knowledge results`);
-          if (!passed) context.diagnostic('Live chat counts ' + JSON.stringify({ searches, details, answers, completed,
-            requests: runtime.gatewaySince(cursor).map(({ status, upstreamStatus, output, finishReason }) => ({ status, upstreamStatus, output, finishReason })) }));
-          assert.ok(passed);
-        }
-        phase = 'uninstall';
-        assert.equal((await api.post('/api/plugins/' + plugin + '/uninstall', {})).status, 200);
-        phase = 'ask-after-uninstall';
-        assert.ok((await ask(questions)).length > questions.length / 2);
-      } finally { await adapter.close(); }
-    } finally { await runtime.stop(); }
-  } catch {
-    throw new Error('Owner repository test failed at ' + phase);
-  } finally {
-    if (dirname(root) === resolve(process.env.OEP_DATA_DIR!) && root !== resolve(process.env.OEP_DATA_DIR!)) {
-      await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
-    }
-  }
 });
 
 test('reviews 1,100 cards in both locales, keeps decisions on reload and publishes only accepted changes', { timeout: 150_000 }, async (context) => {

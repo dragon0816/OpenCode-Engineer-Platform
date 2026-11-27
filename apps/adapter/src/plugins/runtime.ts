@@ -357,14 +357,10 @@ export class PluginRuntime {
         requirePlugin(!extraction.busy(), 'runtime-busy');
         requirePlugin(typeof params.allowModel === 'boolean', 'runtime-input');
         const title = params.title === undefined ? undefined : text(params.title, 100);
-        const workspace = method === 'bi.create' ? await extraction.createWorkspace(title, params.schema, params.allowModel, run, signal,
-          params.folder === undefined ? undefined : text(params.folder, 2048), params.domains) :
+        const workspace = method === 'bi.create' ? extraction.createWorkspace(title, params.schema, params.allowModel, params.domains) :
           await extraction.importWorkspace(text(params.folder, 2048), title, params.schema, params.allowModel, signal, run);
         return { workspace, choices: extraction.choices(true) };
       }
-      case 'bi.exportschemas':
-        requirePlugin(!extraction.busy(), 'runtime-busy');
-        return extraction.selectExport(text(params.folder, 2048), text(params.schema, 64), run, signal);
       case 'bi.useschema':
         requirePlugin(!extraction.busy(), 'runtime-busy');
         return extraction.useSchema(text(params.schema, 64), text(params.template, 64), params.domain);
@@ -390,13 +386,6 @@ export class PluginRuntime {
       case 'bi.domain': return extraction.setDomain(text(params.schema, 64), params.id, params.label, params.confidential);
       case 'bi.editworkspace': return extraction.editWorkspace(text(params.vault, 192), params.version, params.card, params.title, params.fields);
       case 'bi.prepareworkspace': return extraction.prepareWorkspace(text(params.vault, 192), params.version);
-      case 'bi.repository': {
-        requirePlugin(!extraction.busy(), 'runtime-busy');
-        requirePlugin(typeof params.allowModel === 'boolean', 'runtime-input');
-        return extraction.importRepository(params.folder === undefined ? undefined : text(params.folder, 2048), params.allowModel,
-          params.title === undefined ? undefined : text(params.title, 100),
-          params.vault === undefined ? undefined : text(params.vault, 192));
-      }
       case 'bi.start': {
         requirePlugin(!extraction.busy(), 'runtime-busy');
         requirePlugin(typeof params.allowModel === 'boolean', 'runtime-input');

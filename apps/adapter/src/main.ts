@@ -13,8 +13,6 @@ import { goldFixture } from '../../../tests/fixtures/knowledge/gold.ts';
 import { benchmarkQuestions } from '../../../packages/knowledge/src/benchmark.ts';
 import { canonical, identifier, sha256 } from '../../../packages/knowledge/src/snapshot.ts';
 import { parseAsk } from '../../../packages/knowledge/src/ask.ts';
-import { repositoryErrorReport } from '../../../packages/knowledge/src/repository.ts';
-import { isLocalAbsoluteFolder, RepositoryError } from '../../../packages/knowledge/src/repository-files.ts';
 import { call } from './opencode/client.ts';
 import { knowledgeMcpName, knowledgeToolName } from './opencode/knowledge-mcp.ts';
 import { brokerMcpName } from './opencode/permissions.ts';
@@ -40,7 +38,7 @@ import { ChatService, publicSession } from './http/chat.ts';
 import type { Turn } from './http/chat.ts';
 import { reviewAction, uploadReviewSource } from './http/review.ts';
 import { HttpError, WebMessageError } from './http/errors.ts';
-import { codeForFallback, describeRepositoryIssue, webMessage } from './http/messages.ts';
+import { codeForFallback, webMessage } from './http/messages.ts';
 import { WebEvents } from './http/events.ts';
 import { download, reportClientUpload, sendDownload, upload, uploadFailure } from './http/files.ts';
 import { browserURL, readExternalPreview, sendDocumentPreview } from './http/document-preview.ts';
@@ -1391,33 +1389,6 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
           ? 'unclassified' : label?.label;
         return { ...vault, classification };
       }) });
-      return;
-    }
-    if (runtime.knowledge && (path === '/api/knowledge/inspect' || path === '/api/knowledge/import') && method === 'POST') {
-      const input = await body(request);
-      const { folder, allowModel } = input;
-      const importing = path === '/api/knowledge/import';
-      if (Object.keys(input).some((key) => key !== 'folder' && (!importing || key !== 'allowModel')) ||
-          typeof folder !== 'string' || folder.length > 2048 || !isLocalAbsoluteFolder(folder) ||
-          (allowModel !== undefined && typeof allowModel !== 'boolean')) {
-        throw new HttpError(400, 'invalid-repository-path');
-      }
-      try {
-        if (importing) send(response, 200, runtime.knowledge.importRepository(folder, allowModel === true));
-        else {
-          const report = runtime.knowledge.inspectRepository(folder);
-          send(response, 200, { ...report, errors: report.errors.map(issue => {
-            const detail = describeRepositoryIssue(issue.message);
-            return { ...issue, message: detail.text, detail };
-          }) });
-        }
-      } catch (error) {
-        const report = repositoryErrorReport(error, importing);
-        const detail = error instanceof RepositoryError
-          ? describeRepositoryIssue(report.message) : webMessage('repository-import-failed');
-        send(response, 422, { error: [report.path, detail.text].filter(Boolean).join(' · '),
-          errorDetail: detail, errorPath: report.path });
-      }
       return;
     }
     if (runtime.knowledge && path === '/api/knowledge/ask' && method === 'POST') {
