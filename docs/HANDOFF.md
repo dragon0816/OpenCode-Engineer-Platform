@@ -309,3 +309,16 @@
   6. Install a separate test OEP on TP401555 and run the Sales OI comparison with AEP.
   7. After that, build the Electron desktop prototype.
 - Housekeeping: 1,305 leaked test Edge processes (test profiles under %TEMP%, from 11/23–11/24) were stopped on 11/28.
+
+## 2026-11-28: owner's compressed schedule
+
+- **Phase 1, by 11/29:** chat works end to end: web search and reading, Skills, MCP, knowledge citations and Marketplace. The capability settings, scheduled tasks, settings and project creation are all verified on the installed build.
+- **Phase 2, by 11/30:** Electron desktop application, with plugin install working in it, released to colleagues.
+- **Parallel, from 11/29:** the BI Knowledge plugin becomes updatable by shipping only a new `.oepplugin`.
+- Parallel tracks started 11/28:
+  - Part A: merges plus 3 gate fixes plus the unrestricted link panel.
+  - Part B: dedicated Edge, 3 Skills and SearXNG.
+  - Electron shell: size targets are no separate Node, a tree-shaken service and a compressed installer.
+  - BI plugin self-contained audit and host foundation.
+  - Lead test pairing: `Get-OEPPairUrl.ps1`, so the lead can verify the installed GUI.
+- The Sales OI live comparison on TP401555 moves after phase 2. The feature itself is built and tested on synthetic data.
