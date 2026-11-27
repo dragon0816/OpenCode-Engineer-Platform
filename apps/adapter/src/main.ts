@@ -1389,7 +1389,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         const label = knowledgeStore?.vaultClassification(vault.id);
         const classification = label?.label === 'public' && !store.external.vaultApproved(vault.id, vault.revision, label.revision)
           ? 'unclassified' : label?.label;
-        const benchmarkScore = vault.benchmarkScore ?? extraction?.publishedBenchmarkScore(vault.id, vault.revision);
+        const benchmarkScore = vault.benchmarkScore ?? (vault.kind === 'bi' ? extraction?.publishedBenchmarkScore(vault.id, vault.revision) : undefined);
         return { ...vault, classification, benchmarkScore };
       }) });
       return;

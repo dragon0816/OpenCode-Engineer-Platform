@@ -14,8 +14,10 @@ type VerifiedField = { value: string; quote: string; locator: string; segment: n
 type Proposal = { value: string; quote: string; locator?: string; segment?: number; start?: number };
 type DiscardReason = 'incorrect' | 'duplicate' | 'irrelevant' | 'other';
 export type CandidateDecision =
-  | { action: 'edit' | 'drop'; field: string; at: string; before: Proposal[] }
+  | { action: 'edit' | 'drop' | 'assessment'; field: string; at: string; before: Proposal[] }
   | { action: 'discard'; at: string; reason?: DiscardReason; note?: string }
+  | { action: 'rename'; at: string; before: string }
+  | { action: 'ignore-unknown'; at: string }
   | { action: 'markdown' | 'restore'; at: string };
 export type DocumentCandidate = { id: string; name: string; state: 'pass' | 'needs-attention' | 'awaiting-review' | 'discarded';
   domainAssignment?: DomainAssignment;
@@ -24,7 +26,7 @@ export type DocumentCandidate = { id: string; name: string; state: 'pass' | 'nee
   proposals?: Record<string, Proposal[]>;
   decisions?: CandidateDecision[] };
 type PartialCandidate = { name: string; fields: Map<string, VerifiedField>; failures: Map<string, CandidateIssue>;
-  issues: Finding[]; proposals: Map<string, Proposal[]> };
+  assessments: Map<string, string>; issues: Finding[]; proposals: Map<string, Proposal[]> };
 
 const object = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === 'object' && !Array.isArray(value));
 const cleanText = (value: unknown, max: number): value is string => typeof value === 'string' && value.length <= max &&
@@ -37,8 +39,7 @@ export function modelCandidates(content: string) {
   return result.candidates as { name?: unknown; fields: Record<string, unknown> }[];
 }
 
-export const readingField = (field?: FieldDefinition) => field?.basis === 'inference' ||
-  field?.basis !== 'metadata' && field?.class === 'judgement';
+export const readingField = (field?: FieldDefinition) => field?.basis === 'inference';
 
 const normalized = (value: string) => value.normalize('NFKC').toLowerCase();
 const enumKey = (value: string) => normalized(value).trim().replace(/[\s_-]+/gu, '');
@@ -108,16 +109,21 @@ function writtenValue(value: string, quote: string, definition?: FieldDefinition
 }
 
 export function checkProposal(proposal: Proposal, segments: Segment[],
-  definition?: FieldDefinition, part?: Chunk[number]): { evidence?: VerifiedField; issue?: CandidateIssue; metadata?: true } {
+  definition?: FieldDefinition, part?: Chunk[number]): { evidence?: VerifiedField; issue?: CandidateIssue; metadata?: true; assessment?: true } {
   if (definition?.basis === 'metadata') return cleanText(proposal.value, 1000) ? { metadata: true } : { issue: 'invalid-value' };
-  const inference = readingField(definition);
-  if (!cleanText(proposal.quote, 1200)) return { issue: inference ? 'missing-inference-evidence' : 'missing-evidence' };
+  const assessment = definition?.basis === 'assessment';
+  const inference = readingField(definition) || assessment;
+  if (assessment && !writtenValue(proposal.value, '', definition, true)) return { issue: 'invalid-value' };
+  const optional = { assessment: true } as const;
+  if (!cleanText(proposal.quote, 1200)) return assessment ? optional : { issue: inference ? 'missing-inference-evidence' : 'missing-evidence' };
   const index = proposal.segment;
   const segment = index === undefined ? undefined : segments[index];
-  if (!segment || index === undefined || proposal.locator !== undefined && proposal.locator !== segment.locator) return { issue: 'invalid-quote' };
+  if (!segment || index === undefined || proposal.locator !== undefined && proposal.locator !== segment.locator) {
+    return assessment ? optional : { issue: 'invalid-quote' };
+  }
   const quoted = part ? sourceQuote(part.text, proposal.quote) : proposal.quote;
   const quote = quoted && sourceQuote(segment.text, quoted, proposal.start);
-  if (!quote || quote.length > 1200) return { issue: 'invalid-quote' };
+  if (!quote || quote.length > 1200) return assessment ? optional : { issue: 'invalid-quote' };
   const start = proposal.start ?? segment.text.indexOf(quote);
   if (!writtenValue(proposal.value, quote, definition, inference)) return { issue: inference ? 'invalid-value' : 'unsupported-value' };
   return { evidence: { value: proposal.value, quote, locator: segment.locator, segment: index, start,
@@ -141,7 +147,7 @@ export function verifyCandidate(candidate: ReturnType<typeof modelCandidates>[nu
   const proposedName = cleanText(candidate.name, 300) ? candidate.name : '';
   const name = proposedName && (chunk.some(({ text }) => text.includes(proposedName)) ? proposedName :
     chunk.map(({ text }) => modelQuotation(text, proposedName)).find(Boolean)) || '';
-  const found: PartialCandidate = { name, fields: new Map(), failures: new Map(),
+  const found: PartialCandidate = { name, fields: new Map(), failures: new Map(), assessments: new Map(),
     issues: name ? [] : [{ code: 'invalid-name' }], proposals: new Map() };
   if (Object.keys(candidate.fields).some(field => !fields.includes(field) && definitions.get(field)?.basis !== 'metadata')) {
     found.issues.push({ code: 'unknown-field' });
@@ -157,7 +163,8 @@ export function verifyCandidate(candidate: ReturnType<typeof modelCandidates>[nu
     const structured = typeof entry.value === 'number' && Number.isFinite(entry.value) &&
       (definition?.kind === 'int' || definition?.kind === 'float') || typeof entry.value === 'boolean' && definition?.kind === 'bool';
     const value = cleanText(entry.value, 1000) || structured ? String(entry.value) : '';
-    if (readingField(definition) && (entry.basis === 'unknown' || normalized(value.trim()) === 'unknown')) continue;
+    if ((readingField(definition) || definition?.basis === 'assessment') &&
+        (entry.basis === 'unknown' || normalized(value.trim()) === 'unknown')) continue;
     const proposedQuote = cleanText(entry.quote, 1200) ? entry.quote : '';
     // Remove model-added quotation marks only when the specified excerpt contains the exact interior.
     const quote = part && proposedQuote ? modelQuotation(part.text, proposedQuote) ?? proposedQuote : proposedQuote;
@@ -168,12 +175,17 @@ export function verifyCandidate(candidate: ReturnType<typeof modelCandidates>[nu
     found.proposals.set(field, [proposal]);
     const result = checkProposal(proposal, segments, definition, part);
     if (result.evidence) found.fields.set(field, result.evidence);
+    else if (result.assessment) {
+      found.assessments.set(field, value);
+      found.proposals.delete(field);
+    }
     else found.failures.set(field, result.issue!);
   }
   return found;
 }
 
-export function consolidate(partials: PartialCandidate[], identities: string[], fields: string[], required = fields): DocumentCandidate[] {
+export function consolidate(partials: PartialCandidate[], identities: string[], fields: string[], required: string[],
+  definitions: ReadonlyMap<string, FieldDefinition | undefined>): DocumentCandidate[] {
   const merged = new Map<string, PartialCandidate>();
   for (const [index, candidate] of partials.entries()) {
     const id = identities[index] || 'incomplete-' + index;
@@ -192,6 +204,14 @@ export function consolidate(partials: PartialCandidate[], identities: string[], 
       const previous = prior.fields.get(field);
       if (!previous) prior.fields.set(field, evidence);
       else if (previous.value !== evidence.value) prior.issues.push({ code: 'conflicting-value', field });
+      if (prior.assessments.has(field) && prior.assessments.get(field) !== evidence.value) {
+        prior.issues.push({ code: 'conflicting-value', field });
+      }
+    }
+    for (const [field, value] of candidate.assessments) {
+      const previous = prior.assessments.get(field) ?? prior.fields.get(field)?.value;
+      if (previous === undefined) prior.assessments.set(field, value);
+      else if (previous !== value) prior.issues.push({ code: 'conflicting-value', field });
     }
     for (const [field, code] of candidate.failures) {
       if (code !== 'missing-evidence' || !prior.failures.has(field)) prior.failures.set(field, code);
@@ -201,15 +221,20 @@ export function consolidate(partials: PartialCandidate[], identities: string[], 
     const issues = [...candidate.issues];
     for (const field of fields) {
       const code = candidate.failures.get(field);
-      if (required.includes(field) && !candidate.fields.has(field) || code && code !== 'missing-evidence') {
-        issues.push({ code: code ?? 'missing-evidence', field });
+      const basis = definitions.get(field)?.basis;
+      if (required.includes(field) && !candidate.fields.has(field) && !candidate.assessments.has(field) ||
+          code && code !== 'missing-evidence') {
+        const missing = basis === 'assessment' ? 'invalid-value' : basis === 'inference' ? 'missing-inference-evidence' : 'missing-evidence';
+        issues.push({ code: code === undefined || code === 'missing-evidence' ? missing : code, field });
       }
     }
     const disputed = new Set(issues.filter(({ code }) => code === 'conflicting-value').map(({ field }) => field));
     const evidence = Object.fromEntries([...candidate.fields].filter(([field]) => !disputed.has(field)));
     return { id, name: candidate.name, evidence, issues, proposals: Object.fromEntries(candidate.proposals),
       state: issues.length ? 'needs-attention' : 'pass',
-      fields: Object.fromEntries(fields.filter(field => Object.hasOwn(evidence, field) || required.includes(field))
-        .map(field => [field, Object.hasOwn(evidence, field) ? evidence[field].value : ''])) };
+      fields: Object.fromEntries(fields.filter(field => Object.hasOwn(evidence, field) ||
+          !disputed.has(field) && candidate.assessments.has(field) || required.includes(field))
+        .map(field => [field, Object.hasOwn(evidence, field) ? evidence[field].value :
+          disputed.has(field) ? '' : candidate.assessments.get(field) ?? ''])) };
   });
 }

@@ -20,7 +20,7 @@ import { assistantSettingsVersion, businessCardsVersion, capabilitiesVersion, ca
 import { BusinessCards } from '../../apps/adapter/src/runs/business-card-store.ts';
 import { legacyWorkbookGrants, verifyCapabilities, verifyCapabilityRevisions, verifyModelNotes, verifyShareInstallations } from '../../apps/adapter/src/runs/web-store.ts';
 import { WorkflowStore } from '../../apps/adapter/src/runs/workflow-store.ts';
-import { cardReviewVersion, conversionReviewVersion, importedKnowledgeVersion, verifyCardDecisions,
+import { biWorkingDeletionVersion, cardReviewVersion, conversionReviewVersion, importedKnowledgeVersion, knowledgeIntroductionVersion, verifyCardDecisions,
   verifyConversionReviews, verifyPublishedImports } from '../../packages/knowledge/src/store.ts';
 import { pluginRegistryVersion, verifyPluginRegistry } from '../../apps/adapter/src/plugins/schema.ts';
 import { diagnosticPath, isOepDatabase } from './snapshot-paths.mjs';
@@ -225,6 +225,8 @@ const knowledgeV2Empty = new Set(['vault_classifications']);
 const knowledgeV4Empty = new Set(['published_imports']);
 const knowledgeV5Empty = new Set(['review_card_decisions']);
 const knowledgeV6Empty = new Set(['bi_conversion_revisions', 'stale_bi_reviews']);
+const knowledgeV7Empty = new Set(['knowledge_introductions']);
+const knowledgeV8Empty = new Set(['bi_working_deletions', 'stale_bi_working_reviews']);
 const emptyTables = new Set();
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -391,6 +393,8 @@ async function reconcileUpgrade() {
     const addPublishedImports = knowledge && prior.userVersion < importedKnowledgeVersion && next.userVersion >= importedKnowledgeVersion;
     const addCardDecisions = knowledge && prior.userVersion < cardReviewVersion && next.userVersion >= cardReviewVersion;
     const addConversionReviews = knowledge && prior.userVersion < conversionReviewVersion && next.userVersion >= conversionReviewVersion;
+    const addIntroductions = knowledge && prior.userVersion < knowledgeIntroductionVersion && next.userVersion >= knowledgeIntroductionVersion;
+    const addWorkingDeletions = knowledge && prior.userVersion < biWorkingDeletionVersion && next.userVersion >= biWorkingDeletionVersion;
     const seedTelegram = telegram && prior.userVersion < 2 && next.userVersion >= 2;
     const addTelegramProgress = telegram && prior.userVersion < 3 && next.userVersion >= 3;
     const expectedEmpty = seedWeb && !channel ? webV3Empty : seedKnowledge ? knowledgeV2Empty :
@@ -431,6 +435,8 @@ async function reconcileUpgrade() {
         if (addPublishedImports) verifyEmptyAdditions(name, next.counts, knowledgeV4Empty);
         if (addCardDecisions) verifyEmptyAdditions(name, next.counts, knowledgeV5Empty);
         if (addConversionReviews) verifyEmptyAdditions(name, next.counts, knowledgeV6Empty);
+        if (addIntroductions) verifyEmptyAdditions(name, next.counts, knowledgeV7Empty);
+        if (addWorkingDeletions) verifyEmptyAdditions(name, next.counts, knowledgeV8Empty);
         for (const [table, count] of Object.entries(next.counts)) {
           if (Object.hasOwn(prior.counts, table) || Object.hasOwn(seeded, table) ||
               seedAccounts && table === 'channel_accounts' ||
@@ -451,7 +457,8 @@ async function reconcileUpgrade() {
               !(addExternalHelperLimits && webV24Empty.has(table)) &&
               !(addProjectSettings && webV26Empty.has(table)) &&
               !(addPublishedImports && knowledgeV4Empty.has(table)) && !(addCardDecisions && knowledgeV5Empty.has(table)) &&
-              !(addConversionReviews && knowledgeV6Empty.has(table)) && !(addTelegramProgress && table === 'telegram_progress')) {
+              !(addConversionReviews && knowledgeV6Empty.has(table)) && !(addIntroductions && knowledgeV7Empty.has(table)) &&
+              !(addWorkingDeletions && knowledgeV8Empty.has(table)) && !(addTelegramProgress && table === 'telegram_progress')) {
             throw new SnapshotError(name, '升級比對失敗。新增的資料表含有資料或未列入允許清單。');
           }
         }

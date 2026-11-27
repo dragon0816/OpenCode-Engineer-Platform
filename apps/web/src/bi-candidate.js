@@ -55,9 +55,36 @@ export function openCandidateReference(api, openPanel, run, citation, opener) {
   });
 }
 
+export function canDeleteCandidate(run, item) {
+  return Boolean(run && !run.scheduled && ['ingested', 'validated', 'needs-attention', 'awaiting-review', 'converted'].includes(run.state) &&
+    (!run.reviewId || item.state !== 'awaiting-review'));
+}
+
+export function issueActions(run, item, issue, activate) {
+  const group = element('div');
+  group.className = 'bi-actions';
+  const editable = !run.scheduled && !run.reviewId && !run.conversion?.stale;
+  const actions = [];
+  if (editable) {
+    actions.push(['ai', message('biBuilder.fixWithAi')], ['passage', message('biBuilder.pickSourcePassage')]);
+    if (issue.code === 'unknown-field') actions.push(['ignore-unknown', message('biBuilder.keepSupportedFields')]);
+    if (issue.field && [...run.sourceFields?.assessments ?? [], ...run.sourceFields?.metadata ?? []].includes(issue.field)) {
+      actions.push(['assessment', message('biBuilder.markAssessment')]);
+    }
+  }
+  if (canDeleteCandidate(run, item)) actions.push(['delete', message('biBuilder.deleteCard')]);
+  for (const [action, title] of actions) {
+    const control = button(title, event => activate(action, event.currentTarget));
+    control.dataset.biIssueAction = action;
+    group.append(control);
+  }
+  return group;
+}
+
 export function candidatePanel(options, fromForm = false) {
-  const { api, panel, run, item, fields, required, domains, draw, active, openPanel, candidateDetails } = options;
-  const revision = JSON.stringify([run.state, run.reviewId, run.conversion?.revision, run.conversion?.stale, item.decisions?.length, item.domainAssignment?.id]);
+  const { api, panel, run, item, fields, required, domains, draw, active, openPanel, candidateDetails, remove } = options;
+  const revision = JSON.stringify([item.id, run.state, run.reviewId, run.conversion?.revision, run.conversion?.stale,
+    item.decisions?.length, item.domainAssignment?.id]);
   if (panel.body.dataset.candidateRevision === revision) return;
   panel.body.dataset.candidateRevision = revision;
   panel.body.editorLifetime?.abort();
@@ -78,6 +105,8 @@ export function candidatePanel(options, fromForm = false) {
     ['ingested', 'validated', 'needs-attention'].includes(run.state);
   const conversion = run.conversion?.revision ?? 0;
   const metadata = new Set(run.sourceFields?.metadata ?? []);
+  const assessment = new Set(run.sourceFields?.assessments ?? []);
+  const fieldActions = new Map();
   let sequence = 0;
   let saving = false;
   const describe = evidence => joinText([run.source.ref, sourceLocation(evidence.locator,
@@ -98,6 +127,53 @@ export function candidatePanel(options, fromForm = false) {
       if (action === 'discard') panel.body.querySelector('.bi-markdown-card > [role="status"]')?.focus();
     } catch (error) { if (!panel.signal.aborted) setText(status, errorText(error)); }
     finally { saving = false; }
+  }
+
+  const identity = { id: run.id, candidate: item.id, version: item.decisions?.length ?? 0, conversion };
+  function showForm() {
+    if (form.hidden) editor.root.querySelector('[data-bi-markdown="toggle-form"]').click();
+  }
+
+  async function fixWithAi(issue) {
+    if (!active() || saving) return;
+    saving = true;
+    const resultBox = element('div');
+    source.replaceChildren(resultBox);
+    const progress = element('p', message('biAssist.working'));
+    progress.setAttribute('role', 'status');
+    resultBox.append(progress);
+    try {
+      const { proposal } = await api.call('bi.proposecandidate', { ...identity, code: issue.code, field: issue.field }, editorPanel.signal);
+      if (editorPanel.signal.aborted) return;
+      if (!proposal) {
+        setText(progress, message('biBuilder.noRepairProposal'));
+        return;
+      }
+      const accept = button(message('biBuilder.acceptRepair'), async () => {
+        if (issue.field) {
+          await revise('edit', issue.field, proposal.value, proposal.quote, proposal.segment);
+          return;
+        }
+        if (!active() || saving) return;
+        saving = true;
+        try {
+          const result = await api.call('bi.renamecandidate', { ...identity, value: proposal.value });
+          if (editorPanel.signal.aborted) return;
+          if (result.correctionIssue) return setText(progress, biDocumentIssues[result.correctionIssue]);
+          panel.body.dataset.repairedCandidate = result.repairedCandidate;
+          draw(result, false);
+          candidatePanel({ ...options, run: result, item: result.candidates.find(candidate => candidate.id === result.repairedCandidate) }, true);
+        } catch (error) { if (!editorPanel.signal.aborted) setText(progress, errorText(error)); }
+        finally { saving = false; }
+      });
+      accept.dataset.biRepairAccept = '';
+      setText(progress, message('biBuilder.repairProposal'));
+      resultBox.append(element('p', proposal.value), ...(proposal.quote ? [element('blockquote', proposal.quote)] : []),
+        accept, button(message('ui.cancel'), () => resultBox.remove()));
+      accept.focus();
+    } catch (error) {
+      if (!editorPanel.signal.aborted) setText(progress, errorText(error));
+    } finally { saving = false; }
   }
 
   async function passage(index, quote, start, attach) {
@@ -153,8 +229,16 @@ export function candidatePanel(options, fromForm = false) {
     group.open = issues.length > 0;
     group.append(element('summary', joinText([name, active?.value || item.fields[name]])));
     for (const issue of issues) group.append(element('p', biDocumentIssues[issue.code]));
-    const value = element('textarea');
+    const value = metadata.has(name) ? element('select') : element('textarea');
+    if (metadata.has(name)) {
+      for (const domain of domains ?? []) {
+        const option = element('option', domain.label);
+        option.value = domain.id;
+        value.append(option);
+      }
+    }
     value.value = active?.value || item.fields[name] || '';
+    if (metadata.has(name) && !value.value) value.value = item.domainAssignment?.id ?? 'unclassified';
     value.rows = 2;
     value.maxLength = 1000;
     value.setAttribute('aria-label', resolveText(message('biBuilder.proposedValue')));
@@ -181,7 +265,8 @@ export function candidatePanel(options, fromForm = false) {
       group.append(block);
     }
     if (accepted?.basis === 'inference') group.append(element('p', message('biBuilder.inferredValue')));
-    if (!citations.length && !metadata.has(name)) group.append(element('p', message('biBuilder.noQuote')));
+    if (assessment.has(name) && !accepted) group.append(element('p', message('biBuilder.assessmentValue')));
+    if (!citations.length && !metadata.has(name) && !assessment.has(name)) group.append(element('p', message('biBuilder.noQuote')));
     if (editable) {
       const edit = element('div');
       edit.className = 'bi-settings';
@@ -193,6 +278,15 @@ export function candidatePanel(options, fromForm = false) {
       edit.append(button(message('biBuilder.saveCandidateField'), () => revise('edit', name, value.value, quote, segment, quoteStart)));
       if (!required.includes(name)) edit.append(button(message('biBuilder.dropCandidateField'), () => revise('drop', name)));
       group.append(edit);
+      fieldActions.set(name, {
+        passage: () => passage(segment ?? 0, quote, quoteStart ?? -1, attach),
+        assessment: () => {
+          if (!value.value.trim()) {
+            value.focus();
+            setText(status, biDocumentIssues['invalid-value']);
+          } else return revise('assessment', name, value.value);
+        },
+      });
     }
     details.append(group);
   }
@@ -231,6 +325,18 @@ export function candidatePanel(options, fromForm = false) {
   const information = element('section');
   information.className = 'bi-candidate-information';
   information.append(candidateDetails(run, item));
+  const runIssueAction = (issue, action) => {
+    if (action === 'delete') return remove(run, item, panel.close);
+    if (!editable) return;
+    showForm();
+    if (action === 'ai') return fixWithAi(issue);
+    if (action === 'ignore-unknown') return revise(action);
+    const handlers = fieldActions.get(issue.field);
+    if (handlers?.[action]) return handlers[action]();
+    return passage(0, '', -1);
+  };
+  panel.body.candidateAction = runIssueAction;
+  if (canDeleteCandidate(run, item)) information.append(button(message('biBuilder.deleteCard'), () => remove(run, item, panel.close)));
   if (item.issues.length) {
     const list = element('ul');
     for (const issue of item.issues) {
@@ -245,6 +351,7 @@ export function candidatePanel(options, fromForm = false) {
           tab.body.replaceChildren(element('p', biDocumentIssues[issue.code]), button(message('biBuilder.backToCandidate'), tab.close));
         }
       }));
+      row.append(issueActions(run, item, issue, action => runIssueAction(issue, action)));
       list.append(row);
     }
     information.append(element('h4', message('biBuilder.candidateIssues')), list);

@@ -4,7 +4,7 @@ import { reviewCardIds, selectReviewedCards, type CardDecision } from './card-re
 import { randomUUID } from 'node:crypto';
 import { key, materialize, materializeChange, reviewSchema, sourceUploadLimit } from './ingest.ts';
 import type { Candidate, ChangeSet } from './ingest.ts';
-import { cardDecisionsMigration, ingestMigration, jobsMigration, knowledgeIntroductionMigration } from './ingest-migrations.ts';
+import { biWorkingDeletionMigration, cardDecisionsMigration, ingestMigration, jobsMigration, knowledgeIntroductionMigration } from './ingest-migrations.ts';
 import { DatabaseSync } from 'node:sqlite';
 import type { Passage } from '../../contracts/src/evidence.ts';
 import { cardIdentityMatcher, evidenceRanker, fieldLabel, indexedTerms, matchQuery, normalizedPassage, passageAnchor, searchText } from './retrieval.ts';
@@ -28,10 +28,12 @@ export const importedKnowledgeVersion = 4;
 export const cardReviewVersion = 5;
 export const conversionReviewVersion = 6;
 export const knowledgeIntroductionVersion = 7;
-export const knowledgeSchemaVersion = knowledgeIntroductionVersion;
+export const biWorkingDeletionVersion = 8;
+export const knowledgeSchemaVersion = biWorkingDeletionVersion;
 
 type ConversionRevision = { revision: number; markdown: string | null; actor: string; at: string };
 export type ConversionDependency = { source: string; revision: number };
+export type BiWorkingDeletion = { kind: 'run' | 'candidate' | 'card' | 'source'; id: string; name: string; fingerprint?: string };
 
 export function verifyPublishedImports(db: DatabaseSync) {
   db.prepare('SELECT publication, source FROM published_imports LIMIT 0');
@@ -167,6 +169,10 @@ export class KnowledgeStore {
             this.db.exec(knowledgeIntroductionMigration);
             this.db.exec(`PRAGMA user_version=${knowledgeIntroductionVersion}`);
           }
+          if (version < biWorkingDeletionVersion) {
+            this.db.exec(biWorkingDeletionMigration);
+            this.db.exec(`PRAGMA user_version=${biWorkingDeletionVersion}`);
+          }
         });
       }
       if (readOnly && version >= importedKnowledgeVersion) verifyPublishedImports(this.db);
@@ -175,6 +181,10 @@ export class KnowledgeStore {
       if (currentVersion >= conversionReviewVersion) verifyConversionReviews(this.db);
       if (currentVersion >= knowledgeIntroductionVersion) {
         this.db.prepare('SELECT vault, introduction, owner_edited FROM knowledge_introductions LIMIT 0');
+      }
+      if (currentVersion >= biWorkingDeletionVersion) {
+        this.db.prepare('SELECT vault,kind,item,name,actor,at,batch,fingerprint FROM bi_working_deletions LIMIT 0');
+        this.db.prepare('SELECT review FROM stale_bi_working_reviews LIMIT 0');
       }
       this.ownsBi = currentVersion >= biOwnershipVersion;
       this.hasCardDecisions = currentVersion >= cardReviewVersion;
@@ -226,6 +236,18 @@ export class KnowledgeStore {
     if (this.db.prepare('SELECT 1 FROM stale_bi_reviews WHERE review=?').get(id)) {
       throw new Error('BI source changed; re-ingest before submitting a new review');
     }
+    if (this.version(true) >= biWorkingDeletionVersion &&
+        this.db.prepare('SELECT 1 FROM stale_bi_working_reviews WHERE review=?').get(id)) {
+      throw new Error('BI working copy changed; submit a new review');
+    }
+  }
+
+  private staleReviewQuery() {
+    const version = this.version(true);
+    return [
+      version >= conversionReviewVersion && 'EXISTS (SELECT 1 FROM stale_bi_reviews WHERE review=r.id)',
+      version >= biWorkingDeletionVersion && 'EXISTS (SELECT 1 FROM stale_bi_working_reviews WHERE review=r.id)',
+    ].filter(Boolean).join(' OR ') || '0';
   }
 
   staleConversionSources(passages: Snapshot['passages']) {
@@ -736,10 +758,37 @@ const schema = this.reviewSchema(vault, base);
     if (input.vault.kind !== 'bi' || input.repositorySnapshot.vault.kind !== 'bi' || !input.repositorySnapshot.repository) {
       throw new Error('Expected a BI repository publication');
     }
+    return this.stageBiWorkingSnapshot(id, input, provenance, dependency);
+  }
+
+  stageBiWorkingSnapshot(id: string, input: RepositoryReview, provenance: BiProvenance, dependency?: ConversionDependency) {
+    if (input.vault.kind !== 'bi' || input.repositorySnapshot.vault.kind !== 'bi') throw new Error('Expected a BI working draft');
     return this.transaction(() => {
       this.verifyConversionDependency(dependency);
       if (this.staleConversionSources(input.repositorySnapshot.passages).size) throw new Error('The BI draft contains stale source evidence');
       return this.stageCandidate(id, input, provenance, true);
+    });
+  }
+
+  biWorkingDeletions(vault: string) {
+    const rows = this.db.prepare('SELECT rowid,kind,item AS id,fingerprint FROM bi_working_deletions WHERE vault=? ORDER BY rowid').all(vault);
+    return { revision: Number(rows.at(-1)?.rowid ?? 0), items: rows as unknown as Omit<BiWorkingDeletion, 'name'>[] };
+  }
+
+  biWorkingReviewStale(id: string) {
+    return Boolean(this.db.prepare('SELECT 1 FROM stale_bi_working_reviews WHERE review=?').get(id));
+  }
+
+  deleteBiWorking(vault: string, revision: number, items: BiWorkingDeletion[], invalidate: boolean) {
+    return this.transaction(() => {
+      if (this.biWorkingDeletions(vault).revision !== revision) throw new Error('BI working draft changed');
+      const insert = this.db.prepare('INSERT INTO bi_working_deletions VALUES (?,?,?,?,?,?,?,?)');
+      const batch = randomUUID();
+      const at = new Date().toISOString();
+      for (const { kind, id, name, fingerprint } of items) insert.run(vault, kind, id, name, 'local-owner', at, batch, fingerprint ?? '');
+      if (invalidate) this.db.prepare(`INSERT OR IGNORE INTO stale_bi_working_reviews
+        SELECT id FROM reviews WHERE vault=? AND publication IS NULL AND status IN ('pending','approved')`).run(vault);
+      return this.biWorkingDeletions(vault).revision;
     });
   }
 
@@ -835,8 +884,7 @@ const schema = this.reviewSchema(vault, base);
     const provenance = this.ownsBi ? `LEFT JOIN review_provenance AS owner ON owner.review_id=r.id` : '';
     const source = this.ownsBi ? `,owner.agent_id AS agentId,owner.origin AS origin,
       CASE WHEN owner.origin='telegram' OR owner.run_id IS NOT NULL THEN 'BI 資料處理' END AS agentSource` : '';
-    const stale = this.version(true) >= conversionReviewVersion
-      ? 'EXISTS (SELECT 1 FROM stale_bi_reviews WHERE review=r.id)' : '0';
+    const stale = this.staleReviewQuery();
     return this.db.prepare(`SELECT r.id,r.vault,r.parent,r.edit,r.status,r.publication,r.draft,${stale} AS staleSource,
       ${reviewVersion} AS publicationVersion, r.parent IS NOT p.revision AS staleBase,
       p.revision=r.publication AND i.vault IS NULL AS active,
@@ -889,7 +937,7 @@ const schema = this.reviewSchema(vault, base);
     const original = JSON.parse(String(review.original)) as ReviewDraft;
     return { draft, snapshot, card, preview, original,
       editable: review.status === 'pending' && !review.publication &&
-        !this.db.prepare('SELECT 1 FROM stale_bi_reviews WHERE review=?').get(id) };
+        !this.db.prepare(`SELECT 1 FROM reviews r WHERE id=? AND (${this.staleReviewQuery()})`).get(id) };
   }
 
   saveReviewCard(id: string, edit: unknown, card: string, draft: ReviewDraft) {
@@ -913,8 +961,7 @@ const schema = this.reviewSchema(vault, base);
   }
 
   reviewProgress(id: string, knownEdit: unknown) {
-    const stale = this.version(true) >= conversionReviewVersion
-      ? 'EXISTS (SELECT 1 FROM stale_bi_reviews WHERE review=r.id)' : '0';
+    const stale = this.staleReviewQuery();
     const row = this.db.prepare(`SELECT r.edit,r.status,r.publication,${stale} AS staleSource,
       ${reviewVersion} AS publicationVersion, r.parent IS NOT p.revision AS staleBase
       FROM reviews r LEFT JOIN vaults v ON v.id=r.vault LEFT JOIN publications p ON p.id=v.publication

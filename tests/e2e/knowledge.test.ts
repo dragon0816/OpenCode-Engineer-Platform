@@ -151,11 +151,6 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
   const citationId = fixture.evidenceIds.get('calibration')!;
   // Exercise the reader and rollback against an already-installed older edition.
   const installed = readRepository(repository);
-  {
-    const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
-    try { store.import(installed.snapshot, installed.original, true); }
-    finally { store.close(); }
-  }
   const vault = snapshot.vault.id;
   const question = 'SYN-48B 零點校正容差是多少？';
   const toolName = 'oep_knowledge_ask';
@@ -403,6 +398,7 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
         assert.equal(await browser.evaluate("document.querySelector('#knowledge-ask').disabled"), true);
         mapping.seen('feature-knowledge-header');
         context.diagnostic('Knowledge page displayed the empty published store');
+        runtime.knowledge!.reviewStore.import(installed.snapshot, installed.original, true);
         await browser.evaluate("document.querySelector('#open-chat').click()");
         await browser.evaluate("document.querySelector('#open-capabilities').click(); document.querySelector('#capability-knowledge').focus()");
         await browser.command('Input.dispatchKeyEvent', {
@@ -959,6 +955,7 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
         assert.equal(accepted.status, 202);
         await until(async () => {
           const state = await (await api.get(`/api/sessions/${disabled.id}/state`)).json();
+          assert.ok(Array.isArray(state.messages), JSON.stringify(state.errorDetail ?? state.stateErrorDetail));
           return state.messages.some((entry: { text: string }) => entry.text === 'Knowledge tool unavailable') || undefined;
         }, 15_000);
         await browser.evaluate("document.querySelector('#open-chat').click()");

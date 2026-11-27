@@ -167,7 +167,8 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
     const description = label('dd', intro?.description || empty);
     const ranking = label('dd', '');
     ranking.append(rating);
-    if (score !== undefined) ranking.append(label('p', message(intro?.rating != null ? 'knowledge.intro-owner-rating' : 'knowledge.intro-benchmark-rating')));
+    if (score !== undefined) ranking.append(label('p', intro?.rating != null ? message('knowledge.intro-owner-rating') :
+      message('knowledge.intro-benchmark-rating')));
     const cases = label('dd', useCases.childElementCount ? '' : empty);
     if (useCases.childElementCount) cases.append(useCases);
     const developer = label('dd', intro?.developer || empty);

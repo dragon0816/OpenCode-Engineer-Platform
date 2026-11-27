@@ -385,9 +385,16 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
 #bi-builder-candidate-list > li:has(input:checked) {
   background: var(--addition-surface); border-color: light-dark(#397755, #73c394); color: var(--text);
 }
-#bi-builder-candidate-list > li > button {
+#bi-builder-candidate-list > li > .bi-reference-link {
   flex: 1; min-width: 0; color: inherit; background: transparent; border-color: transparent; text-align: start; text-decoration: none;
 }
+#bi-builder-converted-sources > li, #bi-builder-inspection-cards > li {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1);
+}
+#bi-builder-converted-sources [aria-pressed], #bi-builder-inspection-cards [aria-pressed] {
+  flex: 1; min-width: 9rem; overflow-wrap: anywhere;
+}
+#bi-builder-delete-dialog li { overflow-wrap: anywhere; }
 #bi-builder-discarded-candidates > summary { cursor: pointer; padding-block: var(--space-2); }
 #bi-builder-discarded-list > li {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2);
