@@ -302,6 +302,13 @@
                           <option value="duckduckgo">DuckDuckGo</option>
                           <option value="google">Google</option>
                         </select>
+                      </div>
+                      <label for="browser-search-fallback" data-i18n="web.fallback-order"></label>
+                      <div class="settings-actions">
+                        <select id="browser-search-fallback" aria-describedby="browser-search-privacy" disabled>
+                          <option value="bing">Bing → DuckDuckGo</option>
+                          <option value="duckduckgo">DuckDuckGo → Bing</option>
+                        </select>
                         <button id="browser-search-save" type="submit" data-i18n="ui.save" disabled></button>
                       </div>
                       <p class="settings-help" data-i18n="web.browser-preference"></p>

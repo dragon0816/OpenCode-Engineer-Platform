@@ -806,3 +806,11 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 
 - The failing browser fixture bound a new folder and passed the legacy-grant gate. The synthetic ledger records the confirmed turn entering `running` 9.4 seconds after acceptance. The composer was still busy when the browser wait expired, and fixture teardown cancelled the turn about 12 seconds after acceptance.
 - Staging checks whether shared directories already exist before attempting to create them. It passes known parent directory identities to the Windows writer, which pins every component and verifies the parent inode before creating a child. A one-file staging measurement with existing shared directories used 14 child processes, down from 24. The browser fixture retains the same deadline and verifies successful staging, apply and revert against the original folder.
+
+## 2026-11-27 本機搜尋失敗原因與備援
+
+- 擁有者在 1.0.12 選用 Google。三次公開查詢皆在授權後發生導覽失敗。Bing 九次有八次取得十筆結果，另一次結果頁無法識別。獨立 Edge 設定檔的人工探查重現了 Google 在結果回應前，以額外的瀏覽器用戶端提示對同一網址重新開始導覽。關閉 `AcceptCHFrame` 後取得 HTTP 200。單獨關閉 `CriticalClientHint` 仍重現重新導覽。隔離搜尋設定檔停用兩項重新導覽功能，維持每個引擎只允許一次 CDP 授權的結果頁導覽。 [Chromium 導覽與用戶端提示](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/docs/client_hints/README.md)
+- 在收到 Google 的 HTTP 200 後，結果頁只有要求啟用 JavaScript 的轉址標記，沒有可讀來源。基本結果網址、`gbv=1` 和 `udm=14` 均重現。搜尋設定提示「可能被 Google 阻擋」並建議使用 Bing。Google 仍可處理直接提供來源的 HTML。搜尋維持原有公開 DNS 核對與固定位址、獨立設定檔、轉址封鎖、無 Cookie、無頁面腳本和無子資源。
+- Edge 等候此次主框架的 DOM 載入完成才擷取結果。Bing 可從有外部出處的新聞或天氣摘要擷取來源。拒絕情形依回應狀態、目的地主機或路徑類別、標題類別與元素標記回報固定原因 `consent`、`challenge`、`redirect-blocked`、`layout`、`timeout`、`network` 或 `engine-blocked`。原因只包含代碼，查詢維持既有稽核。
+- 本機引擎封鎖或結果頁無法讀取時，依設定從 Bing、DuckDuckGo 中排除已使用的引擎後選擇一個備援，預設順序為 Bing、DuckDuckGo。每一筆實際送出都重新檢查授權並記錄稽核，共用原有 15 秒查詢時限和五秒送出間隔。對話工具和「測試搜尋」顯示備援原因與實際提供結果的引擎。Gateway 仍優先，Gateway 請求失敗後不會轉送。
+- 使用內建公開字詞人工確認 Google 回報 `layout` 後，備援 Bing 提供七筆結果，兩次送出均重新授權。同次驗證中的 DuckDuckGo 另回報 `challenge`。自動測試使用 loopback 結果頁。
