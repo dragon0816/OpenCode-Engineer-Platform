@@ -94,6 +94,9 @@ const isItem = (kind) => itemKinds.includes(kind);
 const noFeatures = { plugin: { install: false, submit: false }, mcp: { install: false, submit: false } };
 const effectLabels = { read: message('share.mcp-effect.read'), write: message('share.mcp-effect.write'), send: message('share.mcp-effect.send') };
 const stripQuotes = (value) => value.trim().replace(/^"(.*)"$/, '$1');
+const manageLabels = { plugin: message('share.manage-plugin'), mcp: message('share.manage-mcp') };
+const transportLabels = { stdio: message('share.mcp-transport.stdio'), remote: message('share.mcp-transport.remote') };
+const mcpConsentLabels = { stdio: message('share.mcp-consent.stdio'), remote: message('share.mcp-consent.remote') };
 
 export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
   const workspace = find('workspace');
@@ -553,7 +556,7 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
     else if (item.selected) field(info, message('share.state'), message('share.selected'));
     controls.id = 'share-asset-actions';
     if (item.hashConflict) controls.append(element('p', message('server.share-hash-mismatch')));
-    if (item.installed && isItem(item.kind)) controls.append(element('p', message('share.manage-' + item.kind)));
+    if (item.installed && isItem(item.kind)) controls.append(element('p', manageLabels[item.kind]));
     if (item.installed && !isItem(item.kind)) controls.append(button(message('share.uninstall'), () => {
       if (window.confirm(t('share.uninstall-confirm', { asset: exactIdentity(item.asset) }))) {
         void run('/remove', { asset: item.asset }, catalog);
@@ -613,7 +616,7 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
     field(info, message('share.publisher'), marketplace.publisher);
     field(info, message('share.review-status'), marketplace.reviewedAt
       ? message('share.review-approved-date', { date: formatDate(Date.parse(marketplace.reviewedAt)) }) : message('share.review.approved'));
-    field(info, message('share.mcp-transport'), message('share.mcp-transport.' + descriptor.transport));
+    field(info, message('share.mcp-transport'), transportLabels[descriptor.transport]);
     if (local) {
       field(info, message('share.mcp-program'), descriptor.command.program);
       field(info, message('share.mcp-arguments'), descriptor.command.args.join(' ') || message('share.none'));
@@ -660,7 +663,7 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
     consent.id = 'share-mcp-consent';
     const consentLabel = element('label');
     consentLabel.className = 'capability-consent';
-    consentLabel.append(consent, element('span', message(local ? 'share.mcp-consent.stdio' : 'share.mcp-consent.remote')));
+    consentLabel.append(consent, element('span', mcpConsentLabels[descriptor.transport]));
     const alert = element('p');
     alert.className = 'share-error';
     alert.setAttribute('role', 'alert');
