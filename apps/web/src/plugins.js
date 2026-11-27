@@ -1,7 +1,7 @@
 import { errorText, request } from './api.js';
 import { openBiBuilder } from './bi-builder.js';
 import { bindCapabilityTabs } from './capabilities.js';
-import { getLocale, message, setText } from './i18n.js';
+import { formatDate, getLocale, message, setText } from './i18n.js';
 import { bindCapabilitySearch, capabilityBadge, capabilityCard } from './capability-cards.js';
 
 const find = (id) => document.getElementById(id);
@@ -121,7 +121,9 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
   let fileTarget;
   let busy = false;
   const biDraft = {};
-  const tabs = bindCapabilityTabs(capabilityView, loadMcp, openPanel, openKnowledge, openSkillChat, activateKnowledge);
+  // Marketplace plugin installs use this same consent dialog, with the marketplace details added.
+  const tabs = bindCapabilityTabs(capabilityView, loadMcp, openPanel, openKnowledge, openSkillChat, activateKnowledge,
+    (consent, installed) => review(consent.preview, undefined, { ...consent.marketplace, token: consent.token, installed }));
   const filterPlugins = bindCapabilitySearch(find('plugin-search'), list);
 
   function chooseFile(id) {
@@ -342,10 +344,19 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
     setText(status, result.cleanupPending ? message('plugins.cleanup-pending') : message('plugins.saved'));
   }
 
-  function review(preview, target) {
+  function marketplaceDetails(source) {
+    return [element('h3', message('plugins.marketplace-heading')), element('p', message('plugins.marketplace-consent-note')),
+      element('p', message('plugins.marketplace-publisher', { publisher: source.publisher })),
+      element('p', source.reviewedAt ? message('plugins.marketplace-review', { date: formatDate(Date.parse(source.reviewedAt)) })
+        : message('plugins.marketplace-review-undated')),
+      element('p', message('plugins.marketplace-hash', { sha256: source.sha256 }))];
+  }
+
+  function review(preview, target, marketplace) {
     const sections = [element('p', localized(preview.name)), element('p', message('plugins.package-info', {
       publisher: preview.publisher, version: preview.version, current: preview.currentVersion ?? '—',
     })), element('p', message('plugins.local-trust')), element('p', message('plugins.preview-validity'))];
+    if (marketplace) sections.push(...marketplaceDetails(marketplace));
     const declared = element('ul');
     const previous = new Set(preview.previousPermissions ? permissionRows(preview.previousPermissions).map(([key]) => key) : []);
     for (const [key, label] of permissionRows(preview.permissions)) {
@@ -362,9 +373,14 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
       preview.currentVersion ? 'update-file' : 'install';
     openDialog(message('plugins.review-install'), sections, actionLabels[action],
       preview.compatible ? [consent.box] : [consent.box, override.box], async () => {
-        apply(await request('/api/plugins/install', { data: { token: preview.token, consent: consent.box.checked,
-          allowIncompatible: override.box.checked } }));
-      }, () => chooseFile(target));
+        const data = { token: marketplace?.token ?? preview.token, consent: consent.box.checked, allowIncompatible: override.box.checked };
+        if (!marketplace) {
+          apply(await request('/api/plugins/install', { data }));
+          return;
+        }
+        marketplace.installed(await request('/api/capabilities/share/install-plugin', { data }));
+        void refresh().catch(() => {});
+      }, marketplace ? undefined : () => chooseFile(target));
   }
 
   async function change(plugin, action, allowIncompatible = false) {

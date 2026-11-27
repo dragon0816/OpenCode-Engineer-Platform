@@ -13,6 +13,8 @@ import { certificateFingerprint, portalRoutes, bridgeRoutes } from '../../apps/a
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { sampleID, samplePlugin } from '../fixtures/plugins/package.ts';
 import { syntheticMcpCertificate } from '../fixtures/mcp/tls.ts';
+import { chromium } from './chromium.ts';
+import { inLocales } from './gui-locales.ts';
 import { dataDirectory } from './test-data.ts';
 import { webAPI } from './web-api.ts';
 
@@ -404,6 +406,92 @@ test('installs and publishes plugins and MCP servers only when the marketplace a
     assert.equal((await submit(interrupted, interruptedPreview.digest, 409)).errorDetail.code, 'share-submission-unknown');
     dropSubmission = false;
     assert.ok((await clean(api.get(base + '/submissions'))).unresolved.includes('synthetic/synthetic-search'));
+  });
+
+  await t.test('walks through the plugin and MCP consent dialogs in Chromium', { timeout: 150_000 }, async () => {
+    await clean(api.post('/api/settings/mcp/custom', { action: 'remove', id: serverID }));
+    const page = await chromium(join(root, 'items-browser'));
+    try {
+      await page.command('Page.navigate', { url: app.pairURL() });
+      await page.ready('document.querySelector("#connection")?.textContent === "已連線"');
+      await page.evaluate('document.querySelector("#open-capabilities").click(); document.querySelector("#capability-share").click()');
+      await page.ready('document.querySelector("#share-settings [name=portal]").value.startsWith("https:")');
+      await page.evaluate('document.querySelector("#share-open-catalog").click()');
+      const cards = "[...document.querySelectorAll('.share-catalog-card')]";
+      const card = (name: string) => `${cards}.find(node => node.querySelector('h3').textContent === ${JSON.stringify(name)})`;
+      const action = (name: string) => `${card(name)}.querySelector('.share-card-action')`;
+      await page.ready(`${action('Oep Synthetic')}?.textContent === '安裝' && !document.querySelector('#share-workspace').hasAttribute('aria-busy')`);
+      assert.equal(await page.evaluate('[...document.querySelectorAll(".share-availability")].every(node => node.hidden)'), true);
+      assert.equal(await page.evaluate('document.querySelector("#share-kind option[value=plugin]").disabled'), false);
+
+      const dialog = 'document.querySelector("#plugin-dialog")';
+      const openPluginConsent = async () => {
+        await page.evaluate(`${action('Oep Synthetic')}.click()`);
+        await page.ready(`${dialog}.open`);
+      };
+      await openPluginConsent();
+      const consentText = await page.evaluate<string>(`${dialog}.innerText`);
+      assert.match(consentText, /合成外掛[\s\S]*Synthetic OEP fixture[\s\S]*市集發布者：synthetic-team[\s\S]*市集審核：已核准[\s\S]*申請權限/);
+      assert.ok(consentText.includes(plugin.sha256));
+      assert.equal(await page.evaluate(`${dialog}.querySelector('.settings-actions button:last-child').disabled`), true);
+      await page.evaluate(`${dialog}.querySelector('.settings-actions button').click()`);
+      await page.ready(`!${dialog}.open`);
+      assert.deepEqual(await clean(api.get('/api/plugins')), [], 'Cancelling the local consent installs nothing');
+      await openPluginConsent();
+      await page.evaluate(`${dialog}.querySelector('input[type=checkbox]').click(); ${dialog}.querySelector('.settings-actions button:last-child').click()`);
+      await page.ready(`!${dialog}.open && ${action('Oep Synthetic')}.textContent === '已安裝 ✓'`);
+      assert.equal(await page.evaluate('document.querySelector("#share-feedback").textContent'), '外掛已安裝。可在「能力 → 外掛」管理。');
+      assert.equal((await clean(api.get('/api/plugins')))[0].digest, plugin.sha256);
+
+      await inLocales(page, async (locale) => {
+        await page.evaluate(`${action('Synthetic Search')}.click()`);
+        await page.ready('document.querySelector("#share-mcp-dialog").open');
+        const text = await page.evaluate<string>('document.querySelector("#share-mcp-dialog").innerText');
+        assert.match(text, locale === 'zh-TW'
+          ? /在這台電腦上執行程式[\s\S]*synthetic-mcp\.exe[\s\S]*search · 只讀取[\s\S]*SYNTHETIC_API_KEY[\s\S]*密鑰只存在 Windows 認證管理員/
+          : /Runs a program on this computer[\s\S]*synthetic-mcp\.exe[\s\S]*search · Only reads[\s\S]*SYNTHETIC_API_KEY[\s\S]*Windows Credential Manager/);
+        assert.equal(await page.evaluate('document.querySelector("#share-mcp-install").disabled'), true);
+        if (locale === 'zh-TW') {
+          await page.evaluate('document.querySelector("#share-mcp-dialog .settings-actions button").click()');
+          await page.ready('!document.querySelector("#share-mcp-dialog").open');
+          return;
+        }
+        const folder = join(root, 'Synthetic Tools');
+        await page.evaluate(`(() => {
+          const set = (id, value) => {
+            const control = document.getElementById(id);
+            control.value = value;
+            control.dispatchEvent(new Event('input', { bubbles: true }));
+          };
+          set('share-mcp-program', ${JSON.stringify('"' + join(folder, 'synthetic-mcp.exe') + '"')});
+          set('share-mcp-cwd', ${JSON.stringify(folder)});
+          set('share-mcp-secret-0', ${JSON.stringify(mcpSecret)});
+          document.getElementById('share-mcp-consent').click();
+        })()`);
+        assert.equal(await page.evaluate('document.querySelector("#share-mcp-install").disabled'), false);
+        await page.evaluate('document.querySelector("#share-mcp-install").click()');
+        await page.ready(`!document.querySelector("#share-mcp-dialog").open && ${action('Synthetic Search')}.textContent === 'Installed ✓'`);
+        assert.equal(await page.evaluate('document.querySelector("#share-feedback").textContent'),
+          'Added to MCP settings (turned off). Go to Capabilities → MCP to trust the program and turn it on.');
+      });
+      const servers = (await clean(api.get('/api/settings/mcp/custom'))).servers;
+      const added = servers.find(({ name, enabled }: { name: string; enabled: boolean }) => name === 'Synthetic search' && !enabled);
+      assert.ok(added);
+      assert.deepEqual(added.environment, [{ name: 'SYNTHETIC_API_KEY', configured: true }]);
+      assert.equal(credentials.get('OEP_MCP_' + added.id.toUpperCase() + '_SYNTHETIC_API_KEY'), mcpSecret);
+      assert.equal(await page.evaluate('[...document.querySelectorAll("#share-mcp-dialog input[type=password]")].every(node => node.value === "")'), true);
+
+      await page.evaluate('document.querySelector("#share-open-publish").click()');
+      await page.ready('!document.querySelector("#share-choose-plugin").hidden && document.querySelector("#share-publish-availability").hidden');
+      await page.evaluate(`(() => {
+        const source = document.querySelector('#share-publish-source');
+        source.value = [...source.options].find(option => option.value && JSON.parse(option.value).kind === 'mcp').value;
+        source.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      assert.equal(await page.evaluate('document.querySelector("#share-mcp-submission").hidden'), false);
+      assert.equal(await page.evaluate('document.querySelector("#share-knowledge-submission").hidden'), false);
+      assert.equal(await page.evaluate('document.querySelector("#share-item-visibility-help").hidden'), false);
+    } finally { await page.close(); }
   });
 
   await t.test('hides plugin and MCP options again when the marketplace stops advertising them', async () => {

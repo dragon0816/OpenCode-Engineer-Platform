@@ -79,8 +79,8 @@ function upload(button, input, send) {
   });
 }
 
-export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, openSkillChat, activateKnowledge) {
-  const openShare = bindSharePlatform(openPanel, () => !find('capability-workflows').hidden);
+export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, openSkillChat, activateKnowledge, reviewPlugin) {
+  const openShare = bindSharePlatform(openPanel, () => !find('capability-workflows').hidden, reviewPlugin);
   const assistant = find('skill-assistant');
   const skillDetails = bindSkillDetails(openPanel, openSkillChat, () => refreshSection('skills'));
   const skillList = find('skills-list');
