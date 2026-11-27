@@ -10,9 +10,13 @@ const mediaErrors = new Map([
   ['NotFoundError', message('voice.microphone-not-found')],
   ['NotReadableError', message('voice.microphone-not-readable')],
 ]);
+// The OEP desktop window runs on Electron, which has no browser speech service. Its
+// recognizer fails with a network error, which there means dictation is unavailable.
+const desktop = /\bElectron\//.test(navigator.userAgent);
 const speechErrors = new Map([
   ['not-allowed', permissionDenied],
   ['service-not-allowed', unavailableMessage],
+  ...(desktop ? [['network', unavailableMessage]] : []),
   ['audio-capture', message('voice.microphone-capture-failed')],
   ['no-speech', noSpeech],
 ]);
@@ -23,6 +27,8 @@ const permissionMessages = new Map([
 ]);
 
 function settingsURL() {
+  // Browser site settings do not apply to the desktop window; Windows privacy settings do.
+  if (desktop) return undefined;
   const brands = navigator.userAgentData?.brands?.map(({ brand }) => brand) ?? [];
   let browser;
   if (brands.includes('Microsoft Edge') || /\bEdg\//.test(navigator.userAgent)) browser = 'edge';
