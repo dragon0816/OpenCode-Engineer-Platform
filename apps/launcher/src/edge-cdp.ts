@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { setTimeout as pause } from 'node:timers/promises';
 import { existsSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -20,6 +21,8 @@ export function connection(socket: WebSocket, signal: AbortSignal) {
   let sequence = 0;
   const pending = new Map<number, ReturnType<typeof Promise.withResolvers<unknown>>>();
   const events = new Map<string, (params: unknown) => void>();
+  // Removable listeners for long-lived browsers that serve several tabs at once.
+  const listeners = new Map<string, Set<(params: unknown) => void>>();
   const received = (event: MessageEvent) => {
     const { id, error, result, method, params, sessionId } = JSON.parse(String(event.data)) as Message;
     if (id !== undefined) {
@@ -27,7 +30,10 @@ export function connection(socket: WebSocket, signal: AbortSignal) {
       if (error) reply?.reject(new Error('Edge command failed'));
       else reply?.resolve(result);
     }
-    if (method) events.get((sessionId ?? '') + method)?.(params);
+    if (!method) return;
+    const key = (sessionId ?? '') + method;
+    events.get(key)?.(params);
+    for (const listener of listeners.get(key) ?? []) listener(params);
   };
   socket.addEventListener('message', received);
   const disconnected = () => {
@@ -53,8 +59,25 @@ export function connection(socket: WebSocket, signal: AbortSignal) {
     on<T>(sessionId: string, method: string, handle: (params: T) => void) {
       events.set(sessionId + method, handle as (params: unknown) => void);
     },
+    /** Adds a listener next to others for the same event. Returns a function that removes it. */
+    listen<T>(sessionId: string, method: string, handle: (params: T) => void) {
+      const key = sessionId + method;
+      const set = listeners.get(key) ?? new Set();
+      listeners.set(key, set);
+      set.add(handle as (params: unknown) => void);
+      return () => {
+        set.delete(handle as (params: unknown) => void);
+        if (!set.size) listeners.delete(key);
+      };
+    },
+    /** Drops every listener of one target session after the tab is closed. */
+    forget(sessionId: string) {
+      for (const key of [...events.keys()]) if (sessionId && key.startsWith(sessionId)) events.delete(key);
+      for (const key of [...listeners.keys()]) if (sessionId && key.startsWith(sessionId)) listeners.delete(key);
+    },
     async close() {
       events.clear();
+      listeners.clear();
       socket.removeEventListener('message', received);
       const closed = Promise.withResolvers<void>();
       socket.addEventListener('close', () => closed.resolve(), { once: true });
@@ -89,6 +112,30 @@ export async function connect(profile: string, signal: AbortSignal) {
     }
     await pause(50, undefined, { signal });
   }
+}
+
+/**
+ * Frees a persistent profile before launch. A browser left by an earlier OEP process is asked to close through its
+ * CDP socket so its cookies are flushed. Returns false when the profile stays locked.
+ */
+export async function releaseProfile(profile: string, signal: AbortSignal) {
+  const lock = join(profile, 'lockfile');
+  const free = () => {
+    try { rmSync(lock, { force: true }); return true; }
+    catch (error) { if (!['EBUSY', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error; return false; }
+  };
+  const done = () => { rmSync(join(profile, 'DevToolsActivePort'), { force: true }); return true; };
+  if (free()) return done();
+  try {
+    const socket = await connect(profile, AbortSignal.any([signal, AbortSignal.timeout(2_000)]));
+    socket.send(JSON.stringify({ id: 1, method: 'Browser.close' }));
+    setTimeout(() => socket.close(), 1_000).unref();
+  } catch { /* An unrelated process may hold the lock. */ }
+  for (const started = Date.now(); Date.now() - started < 10_000;) {
+    await pause(200, undefined, { signal });
+    if (free()) return done();
+  }
+  return false;
 }
 
 export async function withEdge<T>(binary: string, network: string[], signal: AbortSignal,

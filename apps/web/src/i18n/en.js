@@ -80,6 +80,7 @@ export default {
   'web.no-results': "The search returned no usable results.",
   'server.browser-search-engine': "Choose a supported search engine.",
   'server.web-search-test-invalid': "Test search only accepts its built-in query.",
+  'server.browser-handoff-invalid': "Only Continue can end the browser hand-off.",
   'web.audit': "Web lookup audit",
   'web.refresh-audit': "Refresh audit",
   'web.loading-audit': "Loading web lookup audit…",

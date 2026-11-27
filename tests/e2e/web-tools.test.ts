@@ -725,7 +725,7 @@ test('Edge primes a disposable Bing session before releasing the search request'
   assert.deepEqual(crossOriginRequests, []);
 });
 
-test('the browser reader renders script pages in a disposable Edge and denies private, popup, dialog and download effects', { timeout: 120_000 }, async t => {
+test('the browser reader renders script pages in the dedicated Edge and denies private, popup, dialog and download effects', { timeout: 120_000 }, async t => {
   const publicIP = [8, 8, 8, 8].join('.');
   const loopback = [127, 0, 0, 1].join('.');
   const marker = 'Rendered synthetic forecast: 19 to 24 degrees with light wind.';
@@ -773,7 +773,8 @@ test('the browser reader renders script pages in a disposable Edge and denies pr
       return response.writeHead(200, { 'content-type': 'application/octet-stream',
         'content-disposition': 'attachment; filename="synthetic.bin"' }).end('synthetic download body');
     }
-    if (path === '/refused') return response.writeHead(403, { 'content-type': 'text/html' }).end('<title>Just a moment...</title>');
+    // A plain refusal. A human check such as "Just a moment..." is handed to the owner instead (tests/e2e/web-edge.test.ts).
+    if (path === '/refused') return response.writeHead(403, { 'content-type': 'text/html' }).end('<title>403 Forbidden</title>');
     response.writeHead(404).end();
   });
   server.listen(0, loopback);
@@ -792,6 +793,7 @@ test('the browser reader renders script pages in a disposable Edge and denies pr
       host === 'mixed.example.com' ? [publicIP, [192, 168, 0, 10].join('.')] : [publicIP];
   };
   const render = renderedReader({
+    profile: join(mkdtempSync(join(dataDirectory(), 'web-edge-')), 'profile'),
     lookup,
     // Only the socket is replaced by the local fixture. Edge, CDP interception and the proxy checks still run.
     dial: (address, target) => {
@@ -802,6 +804,7 @@ test('the browser reader renders script pages in a disposable Edge and denies pr
     blocked: (kind, url) => blocked.push(`${kind} ${url}`),
   });
   assert.ok(render.available(), 'Microsoft Edge is required for the browser reader');
+  t.after(() => render.close());
   const staticRead = webReader(lookup, (url, address, signal) => {
     assert.equal(address, publicIP);
     return requestPinned(url, loopback, signal);

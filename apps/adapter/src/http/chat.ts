@@ -13,7 +13,7 @@ import { submissionCount, waitForOutcome } from '../opencode/reconcile.ts';
 import { awaitBrokerReady, createSession, promptID, submitOnce, validateSessionProfile } from '../opencode/sessions.ts';
 import type { Agent } from '../opencode/sessions.ts';
 import { allowedModelTool, biQueryTool, delegateTool, knowledgeTool, readFileTool, retainsPermissions, sessionPermissions, webReadTool, webSearchTool, workflowTool, writeFileTool, writeWorkbookTool } from '../opencode/permissions.ts';
-import { hideWebEvidence, readArgs, searchArgs, webConfidential, webEvidence, webGuidance } from '../opencode/web-tools.ts';
+import { hideWebEvidence, readArgs, searchArgs, webConfidential, webEvidence, webGuidance, webReadNotice } from '../opencode/web-tools.ts';
 import { WebReadError, webReadIssue, webURL } from '../opencode/web-read.ts';
 import { activeWebSearch, failedSearchFallback, reportedSearch, runWebSearch, searchToolFailure, webSearchFailure,
   type SearchProvider, type SearchReport } from '../opencode/web-search.ts';
@@ -986,12 +986,13 @@ export class ChatService {
                 const page = pages[index];
                 if (!page) return result;
                 // A short reason lets the model read another result instead of giving up.
-                return page.status === 'fulfilled' ? { ...result, page: page.value } : { ...result, readIssue: webReadIssue(page.reason) };
+                return page.status === 'fulfilled' ? { ...result, page: page.value } :
+                  { ...result, readIssue: webReadIssue(page.reason), ...webReadNotice(page.reason) };
               })) };
             }
           } catch (error) {
             if (error instanceof WebReadError) return { isError: true, error: error.message,
-              ...(error.message === 'web-confidential' && { message: webConfidential }) };
+              ...(error.message === 'web-confidential' && { message: webConfidential }), ...webReadNotice(error) };
             return reading ? { isError: true, error: 'web-read-unavailable' } :
               searchToolFailure(webSearchFailure(search, error), failedSearchFallback(error));
           }

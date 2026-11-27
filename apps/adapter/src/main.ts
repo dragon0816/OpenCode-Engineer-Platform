@@ -407,7 +407,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const telegramHistory = /^\/api\/agents\/([a-z\d_-]{1,80})\/telegram-history(?:\/([\da-f-]+))?$/.exec(path);
     const { csrf } = auth.authorize(request,
       path === '/api/settings/model/gateway' || path === '/api/settings/model/gateway/search' ||
-      path === '/api/settings/model/search' || path === '/api/settings/web-audit' ||
+      path === '/api/settings/model/search' || path === '/api/settings/web-audit' || path === '/api/web/browser-handoff' ||
       path === '/api/settings/channels' || path === '/api/settings/delegation-budgets' ||
       agentControl || Boolean(telegramHistory || projectChanges || projectFiles));
     if (method === 'POST' && (path === '/api/preview/reader' || path === '/api/preview/open')) {
@@ -808,6 +808,15 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       return send(response, 200, { engine: store.browserSearchEngine(), fallbackOrder: store.browserSearchFallbackOrder(),
         available: runtime.browserSearch?.available() ?? false,
         provider: publicSearchProvider(provider) });
+    }
+    if (path === '/api/web/browser-handoff') {
+      // The owner finishes a CAPTCHA, human check or sign-in in OEP's Edge window, then may press Continue here.
+      if (method === 'POST') {
+        const { action, ...extra } = await body(request, 1024);
+        if (Object.keys(extra).length || action !== 'continue') throw new HttpError(400, 'browser-handoff-invalid');
+        await runtime.webEdge?.continueHandoff();
+      }
+      return send(response, 200, { handoff: runtime.webEdge?.handoff() ?? null });
     }
     if (path === '/api/settings/model/search/test' && method === 'POST') {
       if (Object.keys(await body(request, 4096)).length) throw new HttpError(400, 'web-search-test-invalid');

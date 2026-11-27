@@ -80,6 +80,7 @@ export default {
   'web.no-results': "搜尋未傳回可用的結果。",
   'server.browser-search-engine': "請選擇支援的搜尋引擎。",
   'server.web-search-test-invalid': "測試搜尋只接受內建測試字詞。",
+  'server.browser-handoff-invalid': "只能按「繼續」結束瀏覽器交接。",
   'web.audit': "網路查詢紀錄",
   'web.refresh-audit': "重新整理紀錄",
   'web.loading-audit': "正在載入網路查詢紀錄…",

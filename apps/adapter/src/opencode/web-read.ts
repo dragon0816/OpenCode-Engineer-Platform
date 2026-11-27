@@ -1,4 +1,4 @@
-import { Resolver } from 'node:dns/promises';
+import { lookup as systemLookup, Resolver } from 'node:dns/promises';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { BlockList, isIP } from 'node:net';
@@ -51,27 +51,45 @@ export function webURL(value: string) {
   return url;
 }
 
+/**
+ * A page the owner opened from a link (the link reader panel). Any HTTP(S) host is accepted, including intranet names
+ * and private addresses (DECISIONS 2026-11-27, link reader panel). Only non-web schemes and embedded credentials are refused.
+ */
+export function ownerWebURL(value: string) {
+  if (!value || value.length > 4096 || /[\x00-\x20\x7f\\]/.test(value) || !/^https?:\/\//i.test(value)) return;
+  const url = URL.parse(value);
+  if (!url || url.username || url.password || !url.hostname) return;
+  url.hash = '';
+  return url;
+}
+
 /** The HTML extraction marks images as attachments. A web extract keeps only their alternative text. */
 export function readableMarkdown(text: string) {
   return text.replace(/!\[([^\]\n]{0,300})\]\(bi-asset:[a-z]+:\d+\)/g, (_match, alt: string) => alt === 'SVG' ? '' : alt)
     .replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
+/** A CAPTCHA, human check or sign-in wall handed to the owner in OEP's dedicated Edge window. */
+export type ReadHandoff = { kind: 'captcha' | 'sign-in'; url: string; message: { 'zh-TW': string; en: string } };
+
 export class WebReadError extends Error {
   /** Set when a rendered read of this URL may succeed where the static read failed. */
   readonly render?: URL;
-  constructor(code: string, render?: URL) {
+  readonly handoff?: ReadHandoff;
+  constructor(code: string, render?: URL, handoff?: ReadHandoff) {
     super(code);
     this.render = render;
+    this.handoff = handoff;
   }
 }
 
 /** A short reason a page could not be read, so the model can try another source. */
-export type WebReadIssue = 'blocked' | 'timeout' | 'empty' | 'unsupported' | 'unavailable';
+export type WebReadIssue = 'blocked' | 'timeout' | 'empty' | 'unsupported' | 'unavailable' | 'handoff';
 const issues: Record<string, WebReadIssue> = {
   'web-read-timeout': 'timeout', 'web-read-empty': 'empty', 'web-read-unavailable': 'blocked',
   'web-read-public-url-required': 'blocked', 'web-read-redirect-limit': 'blocked', 'web-read-content-type': 'unsupported',
   'web-read-size-limit': 'unsupported', 'web-read-encoding': 'unsupported',
+  'web-read-handoff': 'handoff', 'web-read-handoff-pending': 'handoff',
 };
 export function webReadIssue(error: unknown): WebReadIssue {
   if ((error as Error | undefined)?.name === 'TimeoutError') return 'timeout';
@@ -82,9 +100,16 @@ type Lookup = (host: string, signal: AbortSignal) => Promise<string[]>;
 type Request = (url: URL, address: string, signal: AbortSignal) => Promise<import('node:http').IncomingMessage>;
 type Extract = { title: string; text: string; truncated: boolean };
 export type WebPage = Extract & { url: string; fetchedAt: string; notice?: string; rendered?: true };
-/** Reads a page in a disposable browser within an optional time limit. It must call authorize before every network effect. */
-export type RenderedRead = (url: URL, signal: AbortSignal, authorize: () => void, limit?: number) => Promise<Extract & { url: string }>;
-export type ReadOptions = {
+export type RenderedReadOptions = {
+  /** The owner opened this page from a link. Any host is allowed; see ownerWebURL. */
+  ownerInitiated?: boolean;
+  /** Hand a CAPTCHA, human check or sign-in wall to the owner. Defaults to true. */
+  handoff?: boolean;
+};
+/** Reads a page in OEP's browser within an optional time limit. It must call authorize before every network effect. */
+export type RenderedRead = (url: URL, signal: AbortSignal, authorize: () => void, limit?: number,
+  options?: RenderedReadOptions) => Promise<Extract & { url: string }>;
+export type ReadOptions = RenderedReadOptions & {
   /** Called before each browser read, which is a separate audited web-read effect. */
   rendering?: (url: string) => void;
   /** The caller's total time for this read. The static read and the browser read share it. */
@@ -158,13 +183,22 @@ async function decode(data: Buffer, encoding: string) {
 const dropped = (error: unknown) => ['ECONNRESET', 'EPIPE', 'EPROTO', 'ERR_STREAM_PREMATURE_CLOSE']
   .includes((error as NodeJS.ErrnoException).code ?? '') || /socket hang up/i.test((error as Error)?.message ?? '');
 
-export function webReader(lookup = resolvePublic as Lookup, request = requestPinned, render?: RenderedRead) {
+/** Resolves a name the owner asked for with the operating system, so intranet names and the hosts file work. */
+export async function resolveSystem(host: string, signal: AbortSignal) {
+  signal.throwIfAborted();
+  return (await systemLookup(host, { all: true, verbatim: true })).map(entry => entry.address);
+}
+
+export function webReader(lookup = resolvePublic as Lookup, request = requestPinned, render?: RenderedRead,
+  ownerLookup = resolveSystem as Lookup) {
   return async (value: string, parent: AbortSignal, authorize: () => void, options: ReadOptions = {}): Promise<WebPage> => {
     const started = performance.now();
+    const owner = options.ownerInitiated === true;
+    const parse = owner ? ownerWebURL : webURL;
     const budget = options.budget ?? Infinity;
     const signal = AbortSignal.any([parent, AbortSignal.timeout(Math.floor(Math.min(budget,
       render ? Math.min(staticBudgetBeforeRender, budget * 0.6) : staticBudget)))]);
-    let target = webURL(value);
+    let target = parse(value);
     let fallback: WebPage | undefined;
     let failure: WebReadError;
     try {
@@ -175,7 +209,10 @@ export function webReader(lookup = resolvePublic as Lookup, request = requestPin
       parent.throwIfAborted();
       const timedOut = signal.aborted;
       // Some sites stall or reset clients that do not look like a browser. A browser read may still succeed.
-      if (!render || !target || !(error instanceof WebReadError ? error.render : timedOut || dropped(error))) {
+      // An intranet page the owner opened may use a company certificate that only Edge trusts.
+      const ownerRetry = owner && !(error instanceof WebReadError && ['web-read-content-type', 'web-read-size-limit',
+        'web-read-encoding'].includes(error.message));
+      if (!render || !target || !(ownerRetry || (error instanceof WebReadError ? error.render : timedOut || dropped(error)))) {
         throw timedOut ? new WebReadError('web-read-timeout') : error;
       }
       failure = error instanceof WebReadError ? error : new WebReadError(timedOut ? 'web-read-timeout' : 'web-read-unavailable');
@@ -191,7 +228,8 @@ export function webReader(lookup = resolvePublic as Lookup, request = requestPin
       // Each browser read is its own audited web-read effect.
       options.rendering?.(url.href);
       // Leave a little time for the caller to collect the result before its own deadline.
-      const page = await render(url, parent, guarded, Number.isFinite(budget) ? budget - (performance.now() - started) - 300 : undefined);
+      const page = await render(url, parent, guarded, Number.isFinite(budget) ? budget - (performance.now() - started) - 300 : undefined,
+        { ownerInitiated: owner, handoff: options.handoff });
       guarded();
       if (fallback && page.text.length <= fallback.text.length) return fallback;
       return { ...page, title: page.title || url.hostname, fetchedAt: new Date().toISOString(), rendered: true,
@@ -199,6 +237,8 @@ export function webReader(lookup = resolvePublic as Lookup, request = requestPin
     } catch (error) {
       parent.throwIfAborted();
       if (denied) throw denied.error;
+      // The owner must finish a check before this page can be read; the static shell would only show the check.
+      if (error instanceof WebReadError && error.message === 'web-read-handoff') throw error;
       if (fallback) return fallback;
       if ((error as Error)?.name === 'TimeoutError') throw new WebReadError('web-read-timeout');
       throw error instanceof WebReadError && error.message !== 'web-read-unavailable' ? error : failure!;
@@ -209,10 +249,9 @@ export function webReader(lookup = resolvePublic as Lookup, request = requestPin
         if (!target) throw new WebReadError('web-read-public-url-required');
         authorize();
         const host = target.hostname.replace(/^\[|\]$/g, '');
-        const addresses = isIP(host) ? [host] : await lookup(host, signal);
-        if (!addresses.length || addresses.some(address => !publicAddress(address))) {
-          throw new WebReadError('web-read-public-url-required');
-        }
+        const addresses = isIP(host) ? [host] : await (owner ? ownerLookup : lookup)(host, signal);
+        if (!addresses.length) throw new WebReadError(owner ? 'web-read-unavailable' : 'web-read-public-url-required');
+        if (!owner && addresses.some(address => !publicAddress(address))) throw new WebReadError('web-read-public-url-required');
         signal.throwIfAborted();
         authorize();
         // Avoid a second DNS lookup in the HTTP client (DNS rebinding).
@@ -223,7 +262,7 @@ export function webReader(lookup = resolvePublic as Lookup, request = requestPin
             if (hop === maxRedirects) throw new WebReadError('web-read-redirect-limit');
             const location = response.headers.location;
             const redirect = location && URL.parse(location, target);
-            target = redirect && !/[\x00-\x20\x7f\\]/.test(location) ? webURL(redirect.href) : undefined;
+            target = redirect && !/[\x00-\x20\x7f\\]/.test(location) ? parse(redirect.href) : undefined;
             continue;
           }
           const challenge = challengeHeaders.some(name => response.headers[name]);
