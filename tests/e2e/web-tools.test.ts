@@ -47,6 +47,7 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
   const queries: string[] = [];
   const browserQueries: (string | null)[] = [];
   const browserQueryTimes: number[] = [];
+  const bingSessions: string[] = [];
   const alternateQueries: { engine: string; query: string | null; time: number }[] = [];
   const blockedRequests: string[] = [];
   const visits: string[] = [];
@@ -61,6 +62,17 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
   let expiredChecked = false;
   const server = createServer(async (request, response) => {
     const target = new URL(request.url ?? '/', 'http://localhost');
+    if (target.pathname === '/') {
+      assert.equal(request.url, '/');
+      assert.equal(request.method, 'GET');
+      assert.equal(request.headers.cookie, undefined);
+      assert.equal(request.headers.authorization, undefined);
+      assert.equal(request.headers.referer, undefined);
+      const session = 'synthetic-bing=' + randomUUID();
+      bingSessions.push(session);
+      return response.writeHead(200, { 'Content-Type': 'text/html', 'Set-Cookie': session + '; Path=/; HttpOnly' })
+        .end('<title>Synthetic Bing</title><img src="/never-load">');
+    }
     if (target.pathname === '/synthetic-google' || target.pathname === '/synthetic-duckduckgo') {
       assert.match(request.headers['user-agent'] ?? '', /Edg\//);
       assert.equal(request.headers.cookie, undefined);
@@ -80,11 +92,15 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
     }
     if (target.pathname === '/synthetic-results') {
       assert.match(request.headers['user-agent'] ?? '', /Edg\//);
-      assert.equal(request.headers.cookie, undefined);
       assert.equal(request.headers.authorization, undefined);
+      assert.equal(request.headers.referer, undefined);
       const query = target.searchParams.get('q');
       browserQueries.push(query);
       browserQueryTimes.push(performance.now());
+      if (request.headers.cookie !== bingSessions[browserQueries.length - 1] || !request.headers.cookie) {
+        return response.setHeader('Content-Type', 'text/html').end(`<ol id="b_results">
+          <li class="b_algo"><h2><a href="https://example.com/unrelated">Unrelated result</a></h2></li></ol>`);
+      }
       if (query === 'synthetic blocked engine' || (query === testQuery && testMode === 'blocked')) {
         return response.writeHead(403).end(upstreamDetail);
       }
@@ -356,6 +372,7 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
       await openModel();
     }
     assert.deepEqual(browserQueries, [initialQuery, followUp, initialQuery, followUp]);
+    assert.equal(bingSessions.length, 4);
     assert.ok(browserQueryTimes[1] - browserQueryTimes[0] >= 4900);
     assert.ok(browserQueryTimes[3] - browserQueryTimes[2] >= 4900);
     assert.deepEqual(blockedRequests, []);
@@ -440,7 +457,7 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
     }
     assert.ok(expiredChecked);
     await click('#web-lookup-audit summary');
-    await page.ready("document.querySelectorAll('#web-audit-entries tr').length === 37");
+    await page.ready("document.querySelectorAll('#web-audit-entries tr').length === 45");
     assert.ok(await page.evaluate("document.querySelector('#web-audit-entries').textContent.includes('synthetic AI semiconductor news')"));
 
     update = { update_id: 1, message: { message_id: 1, chat: { id: owner, type: 'private' }, from: { id: owner },
@@ -469,6 +486,7 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
     });
     assert.equal(queries.length, 5);
     assert.equal(browserQueries.length, 10);
+    assert.equal(bingSessions.length, 10);
     assert.equal(visits.length, 27);
     assert.equal(evidenceOnWire.length, 21);
 
@@ -488,13 +506,18 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
     assert.equal(browserQueries.length, 10);
     assert.equal(visits.length, 27);
     const audit = await (await api.post('/api/settings/web-audit', {})).json();
-    assert.equal(audit.entries.length, 48);
-    const tests = audit.entries.filter((entry: { assistant: string }) => entry.assistant !== 'main');
-    assert.equal(tests.length, 8);
+    assert.equal(audit.entries.length, 50);
+    assert.equal(typeof audit.next, 'number');
+    const earlier = await (await api.post('/api/settings/web-audit', { before: audit.next })).json();
+    assert.equal(earlier.entries.length, 8);
+    assert.equal(earlier.next, null);
+    const entries = [...audit.entries, ...earlier.entries];
+    const tests = entries.filter((entry: { assistant: string }) => entry.assistant !== 'main');
+    assert.equal(tests.length, 11);
     assert.ok(tests.every((entry: { assistant: string; target: string; kind: string }) =>
       entry.assistant === 'settings:search-test' && entry.target === testQuery && entry.kind === 'search'));
-    assert.ok(!JSON.stringify(audit).includes(privateExcerpt));
-    assert.ok(!JSON.stringify(audit).includes(excerpts[0]));
+    assert.ok(!JSON.stringify(entries).includes(privateExcerpt));
+    assert.ok(!JSON.stringify(entries).includes(excerpts[0]));
   } finally {
     server.closeAllConnections();
     await Promise.all([page?.close(), new Promise<void>(resolve => server.close(() => resolve()))]);
@@ -511,6 +534,10 @@ test('Edge parses readable results and classifies blocked and unreadable search 
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? '/', 'http://localhost');
     outbound.push(url.pathname);
+    if (url.pathname === '/') {
+      return response.writeHead(200, { 'Content-Type': 'text/html', 'Set-Cookie': 'synthetic-bing=session; Path=/; HttpOnly' })
+        .end('<title>Synthetic Bing</title>');
+    }
     if (url.pathname === '/redirect') return response.writeHead(302, { Location: '/forbidden' }).end();
     if (url.pathname === '/consent-redirect') return response.writeHead(302, { Location: 'https://consent.google.com/synthetic' }).end();
     if (url.pathname === '/challenge-redirect') return response.writeHead(302, { Location: '/sorry/index' }).end();
@@ -521,6 +548,9 @@ test('Edge parses readable results and classifies blocked and unreadable search 
     }
     if (url.pathname === '/duckduckgo-challenge') {
       return response.writeHead(202, { 'Content-Type': 'text/html' }).end('<form id="challenge-form"></form>');
+    }
+    if (url.pathname === '/duckduckgo-accepted') {
+      return response.writeHead(202, { 'Content-Type': 'text/html' }).end('<div class="result--no-result"></div>');
     }
     response.setHeader('Content-Type', 'text/html; charset=utf-8');
     if (url.pathname === '/consent-page') return response.end('<title>Consent</title><div id="bnp_container"></div>');
@@ -582,6 +612,7 @@ test('Edge parses readable results and classifies blocked and unreadable search 
       ['/challenge-redirect', 'google', 'challenge'],
       ['/challenge', 'google', 'challenge'],
       ['/duckduckgo-challenge', 'duckduckgo', 'challenge'],
+      ['/duckduckgo-accepted', 'duckduckgo', 'engine-blocked'],
       ['/consent-page', 'bing', 'consent'],
       ['/google-script', 'google', 'layout'],
       ['/client-rendered', 'bing', 'layout'],
@@ -611,9 +642,80 @@ test('Edge parses readable results and classifies blocked and unreadable search 
         : provider(path).search(engine, query, caseSignal, authorize);
       await assert.rejects(lookup, { reason, message: reason });
     }
-    assert.deepEqual(outbound, ['/duckduckgo', '/duckduckgo', '/google', '/slow-answer', ...failures.map(([path]) => path)]);
+    assert.deepEqual(outbound, ['/duckduckgo', '/duckduckgo', '/google', '/', '/slow-answer',
+      ...failures.flatMap(([path, engine]) => engine === 'bing' ? ['/', path] : [path])]);
   } finally {
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
+});
+
+test('Edge primes a disposable Bing session before releasing the search request', async context => {
+  const outbound: { url: string; method?: string; cookie?: string; authorized: number }[] = [];
+  const crossOriginRequests: string[] = [];
+  const crossOrigin = createServer((request, response) => {
+    crossOriginRequests.push(request.url!);
+    response.writeHead(404).end();
+  });
+  crossOrigin.listen(0, '127.0.0.1');
+  await once(crossOrigin, 'listening');
+  context.after(() => {
+    crossOrigin.closeAllConnections();
+    return new Promise<void>(resolve => crossOrigin.close(() => resolve()));
+  });
+  const crossPort = (crossOrigin.address() as AddressInfo).port;
+  const offOrigin = `http://127.0.0.1:${crossPort}/forbidden`;
+  const resultURL = 'https://weather.example.com/forecast';
+  const session = 'synthetic-bing=session';
+  let authorized = 0;
+  let priming: 'success' | 'consent' | 'challenge' | 'missing-cookie' = 'success';
+  const server = createServer((request, response) => {
+    const { url = '', method, headers } = request;
+    outbound.push({ url, method, cookie: headers.cookie, authorized });
+    if (url === '/') {
+      if (priming === 'consent') return response.writeHead(302, { Location: '/consent' }).end();
+      response.setHeader('Content-Type', 'text/html');
+      if (priming === 'challenge') return response.writeHead(429).end('<div id="b_captcha"></div>');
+      if (priming === 'success') response.setHeader('Set-Cookie', [session + '; Path=/; HttpOnly; SameSite=Strict',
+        'path-only=discard; Path=/elsewhere', 'domain-only=discard; Domain=example.com']);
+      return response.end(`<title>Synthetic Bing</title><img src="/forbidden"><iframe src="${offOrigin}"></iframe>
+        <script>fetch('/forbidden')</script>`);
+    }
+    if (url.startsWith('/search?')) {
+      response.setHeader('Content-Type', 'text/html');
+      const href = headers.cookie === session ? resultURL : 'https://example.com/unrelated';
+      return response.end(`<iframe src="${offOrigin}"></iframe><ol id="b_results">
+        <li class="b_algo"><h2><a href="${href}">Organic result</a></h2></li></ol>`);
+    }
+    response.writeHead(404).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  context.after(() => {
+    server.closeAllConnections();
+    return new Promise<void>(resolve => server.close(() => resolve()));
+  });
+  const url = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/search`);
+  const args = { query: '台北市 今天 天氣', domains: ['weather.example.com'] };
+  const lookup = (authorize = () => { authorized++; }) =>
+    browserSearch(value => value, url).search('bing', args, new AbortController().signal, authorize);
+  assert.deepEqual(await lookup(), [{ title: 'Organic result', url: resultURL, snippet: '', date: null }]);
+  const query = new URLSearchParams({ q: '台北市 今天 天氣 site:weather.example.com' });
+  assert.deepEqual(outbound.splice(0), [
+    { url: '/', method: 'GET', cookie: undefined, authorized: 1 },
+    { url: '/search?' + query, method: 'GET', cookie: session, authorized: 2 },
+  ]);
+  const denied = new Error('Search authorization changed');
+  await assert.rejects(lookup(() => {
+    if (++authorized === 4) throw denied;
+  }), error => error === denied);
+  assert.deepEqual(outbound.splice(0), [{ url: '/', method: 'GET', cookie: undefined, authorized: 3 }]);
+  for (const [mode, reason] of [['consent', 'consent'], ['challenge', 'challenge'], ['missing-cookie', 'engine-blocked']] as const) {
+    priming = mode;
+    const expected = authorized + 1;
+    await assert.rejects(lookup(), { reason });
+    assert.equal(authorized, expected);
+    assert.deepEqual(outbound.splice(0), [{ url: '/', method: 'GET', cookie: undefined, authorized: expected }]);
+  }
+  assert.deepEqual(crossOriginRequests, []);
 });

@@ -119,44 +119,44 @@ async function resultsPage(binary: string, url: URL, network: string[], engine: 
     await send('Emulation.setScriptExecutionDisabled', { value: true });
     const { frameTree } = await send<{ frameTree: { frame: { id: string } } }>('Page.getFrameTree');
     const frameId = frameTree.frame.id;
-    const loaded = Promise.withResolvers<void>();
     const failed = Promise.withResolvers<never>();
     const abort = () => failed.reject(signal.reason);
-    const ready = Promise.race([loaded.promise, failed.promise]);
-    // Navigation commands can settle after an intercepted response rejects.
-    void ready.catch(() => {});
+    void failed.promise.catch(() => {});
     signal.addEventListener('abort', abort, { once: true });
-    let sent = false;
-    let status: number | undefined;
-    let loader: string | undefined;
+    let current: { url: URL; priming: boolean; sent: boolean; status?: number; loader?: string;
+      loaded: PromiseWithResolvers<void> } | undefined;
     const completed = new Set<string>();
     async function handle(event: Request) {
       const { requestId, request, responseHeaders, responseStatusCode } = event;
       const deny = () => send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' });
-      if (event.frameId !== frameId || event.resourceType !== 'Document' ||
-          request.url !== url.href || request.method !== 'GET') return deny();
+      const page = current;
+      if (!page || event.frameId !== frameId || event.resourceType !== 'Document' ||
+          request.url !== page.url.href || request.method !== 'GET') return deny();
       if (event.responseErrorReason) {
         failed.reject(new BrowserSearchError(event.responseErrorReason === 'TimedOut' ? 'timeout' : 'network'));
         return deny();
       }
       if (responseStatusCode === undefined) {
-        if (sent) return deny();
+        if (page.sent) return deny();
+        signal.throwIfAborted();
         authorize();
-        sent = true;
+        page.sent = true;
+        // Chromium attaches matching cookies from the disposable profile after interception.
         const headers = Object.entries(request.headers).filter(([name]) => !/^(?:cookie|(?:proxy-)?authorization|referer)$/i.test(name))
           .map(([name, value]) => ({ name, value }));
         return send('Fetch.continueRequest', { requestId, headers });
       }
       const header = (name: string) => responseHeaders?.find(entry => entry.name.toLowerCase() === name)?.value;
       const mime = header('content-type');
-      status = responseStatusCode;
+      const status = page.status = responseStatusCode;
       if (status >= 300 && status < 400) {
-        failed.reject(new BrowserSearchError(redirectReason(url, header('location'), engine)));
+        failed.reject(new BrowserSearchError(redirectReason(page.url, header('location'), engine)));
         return deny();
       }
       const blocked = [401, 403, 407, 429].includes(status);
+      const duckduckgo202 = engine === 'duckduckgo' && status === 202;
       if (!(status === 200 || status === 202 || blocked || status === 503) || !mime || !/^text\/html(?:\s*;|$)/i.test(mime)) {
-        failed.reject(new BrowserSearchError(blocked ? 'engine-blocked' : status >= 400 ? 'network' : 'layout'));
+        failed.reject(new BrowserSearchError(blocked || duckduckgo202 ? 'engine-blocked' : status >= 400 ? 'network' : 'layout'));
         return deny();
       }
       const { stream } = await send<{ stream: string }>('Fetch.takeResponseBodyAsStream', { requestId });
@@ -173,7 +173,7 @@ async function resultsPage(binary: string, url: URL, network: string[], engine: 
           if (eof) break;
         }
       } finally { await send('IO.close', { handle: stream }); }
-      // Drop response headers that can navigate, set cookies, preload, or start downloads.
+      // Edge handles network cookies in its own profile. Keep only safe headers in the rendered response.
       await send('Fetch.fulfillRequest', { requestId, responseCode: 200, body: Buffer.concat(chunks, bytes).toString('base64'),
         responseHeaders: [{ name: 'Content-Type', value: mime }, { name: 'Cache-Control', value: 'no-store' },
           { name: 'Content-Security-Policy', value: "default-src 'none'; base-uri 'none'; form-action 'none'; sandbox" }] });
@@ -186,33 +186,45 @@ async function resultsPage(binary: string, url: URL, network: string[], engine: 
     browser.on<{ frameId: string; loaderId: string; name: string }>(sessionId, 'Page.lifecycleEvent', event => {
       if (event.frameId !== frameId || event.name !== 'DOMContentLoaded') return;
       completed.add(event.loaderId);
-      if (event.loaderId === loader) loaded.resolve();
+      if (event.loaderId === current?.loader) current.loaded.resolve();
     });
-    try {
-      await send('Page.setLifecycleEventsEnabled', { enabled: true });
-      await send('Fetch.enable', { patterns: [{ urlPattern: '*' }, { urlPattern: '*', requestStage: 'Response' }],
-        handleAuthRequests: true });
+    async function navigate(target: URL, priming = false) {
+      const page: NonNullable<typeof current> = { url: target, priming, sent: false, loaded: Promise.withResolvers<void>() };
+      current = page;
       const navigation = await Promise.race([
-        send<{ errorText?: string; loaderId?: string }>('Page.navigate', { url: url.href }), failed.promise,
+        send<{ errorText?: string; loaderId?: string }>('Page.navigate', { url: target.href }), failed.promise,
       ]);
       if (navigation.errorText || !navigation.loaderId) {
         throw new BrowserSearchError(navigation.errorText === 'net::ERR_TIMED_OUT' ? 'timeout' : 'network');
       }
-      loader = navigation.loaderId;
-      if (completed.has(loader)) loaded.resolve();
-      await ready;
+      page.loader = navigation.loaderId;
+      if (completed.has(page.loader)) page.loaded.resolve();
+      await Promise.race([page.loaded.promise, failed.promise]);
       const { result, exceptionDetails } = await send<{ result: { value: PageResults }; exceptionDetails?: unknown }>(
         'Runtime.evaluate', { expression: `(${extract})(${JSON.stringify(engines[engine])})`, returnByValue: true });
       if (exceptionDetails || !Array.isArray(result.value?.rows)) throw new BrowserSearchError('layout');
       const { rows, empty, consent, challenge, refresh, scriptRequired } = result.value;
+      const { status } = page;
       if (challenge) throw new BrowserSearchError('challenge');
-      if (status !== 200 || !rows.length && !empty) {
+      if (status !== 200 || (priming ? consent || refresh : !rows.length && !empty)) {
         if (consent) throw new BrowserSearchError('consent');
         if (engine === 'google' && scriptRequired) throw new BrowserSearchError('layout');
         if (refresh) throw new BrowserSearchError('redirect-blocked');
+        if (engine === 'duckduckgo' && status === 202 && !rows.length) throw new BrowserSearchError('engine-blocked');
         throw new BrowserSearchError(status === 200 || status === 202 ? 'layout' : status === 503 ? 'network' : 'engine-blocked');
       }
       return { rows, empty };
+    }
+    try {
+      await send('Page.setLifecycleEventsEnabled', { enabled: true });
+      await send('Fetch.enable', { patterns: [{ urlPattern: '*' }, { urlPattern: '*', requestStage: 'Response' }],
+        handleAuthRequests: true });
+      if (engine === 'bing') {
+        await navigate(new URL('/', url), true);
+        const { cookies } = await send<{ cookies: unknown[] }>('Network.getCookies', { urls: [url.href] });
+        if (!cookies.length) throw new BrowserSearchError('engine-blocked');
+      }
+      return await navigate(url);
     } finally { signal.removeEventListener('abort', abort); }
   });
 }
