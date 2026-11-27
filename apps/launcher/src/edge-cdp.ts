@@ -101,6 +101,8 @@ export async function withEdge<T>(binary: string, network: string[], signal: Abo
   const child = spawn(binary, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`,
     '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-extensions',
     '--disable-component-update', '--disable-sync', '--disable-quic', '--dns-prefetch-disable', '--auth-server-allowlist=',
+    // Client hints can restart the same navigation before CDP receives the results response.
+    '--disable-features=AcceptCHFrame,CriticalClientHint',
     ...network, 'about:blank'], { windowsHide: true, stdio: 'ignore', env });
   const failed = new AbortController();
   child.once('error', () => failed.abort(new Error('Edge could not launch')));

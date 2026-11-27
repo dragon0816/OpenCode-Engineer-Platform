@@ -19,8 +19,8 @@ import { call } from './opencode/client.ts';
 import { knowledgeMcpName, knowledgeToolName } from './opencode/knowledge-mcp.ts';
 import { brokerMcpName } from './opencode/permissions.ts';
 import { searchToolName } from './opencode/web-tools.ts';
-import { activeWebSearch, publicSearchProvider, runWebSearch, webSearchFailure } from './opencode/web-search.ts';
-import { searchEngine } from './opencode/search-engines.ts';
+import { activeWebSearch, failedSearchFallback, publicSearchProvider, runWebSearch, webSearchFailure } from './opencode/web-search.ts';
+import { searchEngine, searchFallbackOrder } from './opencode/search-engines.ts';
 import { McpOAuth } from './opencode/mcp-oauth.ts';
 import { probeOAuthMcp, remoteMcpProbeError } from './opencode/remote-mcp-broker.ts';
 import { parseTurnLimits, turnLimitFields } from './opencode/turn-limits.ts';
@@ -102,6 +102,8 @@ const assets = new Map([
   ['/workflow-form.js', ['src/workflow-form.js', 'text/javascript; charset=utf-8']],
   ['/share-platform.js', ['src/share-platform.js', 'text/javascript; charset=utf-8']],
   ['/agents.js', ['src/agents.js', 'text/javascript; charset=utf-8']],
+  ['/project-explorer.js', ['src/project-explorer.js', 'text/javascript; charset=utf-8']],
+  ['/project-dialog.js', ['src/project-dialog.js', 'text/javascript; charset=utf-8']],
   ['/channels.js', ['src/channels.js', 'text/javascript; charset=utf-8']],
   ['/telegram-setup.js', ['src/telegram-setup.js', 'text/javascript; charset=utf-8']],
   ['/delegations.js', ['src/delegations.js', 'text/javascript; charset=utf-8']],
@@ -124,6 +126,7 @@ const assets = new Map([
   ['/bi-documents.js', ['src/bi-documents.js', 'text/javascript; charset=utf-8']],
   ['/bi-ai-assist.js', ['src/bi-ai-assist.js', 'text/javascript; charset=utf-8']],
   ['/bi-builder.js', ['src/bi-builder.js', 'text/javascript; charset=utf-8']],
+  ['/bi-publication.js', ['src/bi-publication.js', 'text/javascript; charset=utf-8']],
   ['/bi-candidate.js', ['src/bi-candidate.js', 'text/javascript; charset=utf-8']],
   ['/bi-candidate-discard.js', ['src/bi-candidate-discard.js', 'text/javascript; charset=utf-8']],
   ['/bi-benchmark-review.js', ['src/bi-benchmark-review.js', 'text/javascript; charset=utf-8']],
@@ -337,6 +340,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       server.appliesToProjects.length > 0 && runtime.remoteMcp?.status.get(server.id) !== 'connected' };
   };
   let benchmarksInFlight = 0;
+  let pickingProjectFolder = false;
   async function handle(request: IncomingMessage, response: ServerResponse) {
     secureHeaders(response);
     auth.check(request);
@@ -373,12 +377,13 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const avatarRoute = /^\/api\/agents\/([a-z\d_-]{1,80})\/avatar$/.exec(path);
     const agentControl = /^\/api\/agents(?:\/[a-z\d_-]{1,80}(?:\/workspaces\/[a-z\d_-]{1,80}\/sessions)?)?$/.test(path);
     const projectChanges = /^\/api\/agents\/([a-z\d_-]{1,80})\/project-changes(?:\/([a-f\d-]+))?$/.exec(path);
+    const projectFiles = /^\/api\/agents\/([a-z\d_-]{1,80})\/project-files$/.exec(path);
     const telegramHistory = /^\/api\/agents\/([a-z\d_-]{1,80})\/telegram-history(?:\/([\da-f-]+))?$/.exec(path);
     const { csrf } = auth.authorize(request,
       path === '/api/settings/model/gateway' || path === '/api/settings/model/gateway/search' ||
       path === '/api/settings/model/search' || path === '/api/settings/web-audit' ||
       path === '/api/settings/channels' || path === '/api/settings/delegation-budgets' ||
-      agentControl || Boolean(telegramHistory || projectChanges));
+      agentControl || Boolean(telegramHistory || projectChanges || projectFiles));
     if (method === 'POST' && (path === '/api/preview/reader' || path === '/api/preview/open')) {
       const input = await body(request, 8192);
       const url = browserURL(input.url);
@@ -429,13 +434,51 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       send(response, 200, await capabilities(path, request, () => body(request, limit), caller.signal));
       return;
     }
+    if (path === '/api/agents/project-folder-picker' && method === 'POST') {
+      const { locale, ...extra } = await body(request, 1024);
+      if (locale !== 'en' && locale !== 'zh-TW' || Object.keys(extra).length) throw new HttpError(400, 'invalid-json');
+      if (pickingProjectFolder) throw new HttpError(409, 'reference-picker-busy');
+      const client = new AbortController();
+      response.once('close', () => client.abort());
+      pickingProjectFolder = true;
+      try {
+        const [folder] = await (referencePicker ?? pickLocalReference)('folder', locale, client.signal);
+        send(response, 200, { folder: folder ?? null });
+      } finally { pickingProjectFolder = false; }
+      return;
+    }
+    if (projectFiles) {
+      const [, assistant] = projectFiles;
+      if (!store.agents().some(({ id, role, state }) => id === assistant && role === 'specialist' && state === 'active')) {
+        throw new HttpError(404, 'agent-not-found');
+      }
+      if (method !== 'POST') throw new HttpError(405, 'method-not-allowed');
+      const { action, path: relativePath, revision, ...rest } = await body(request, 8192);
+      if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || typeof relativePath !== 'string' ||
+          relativePath.length > 1024) throw new HttpError(400, 'project-view-path');
+      if (action !== 'list' && action !== 'read' || (action === 'list' ?
+        typeof rest.hideNoise !== 'boolean' || Object.keys(rest).length !== 1 : !relativePath || Object.keys(rest).length)) {
+        throw new HttpError(400, 'project-view-path');
+      }
+      const client = new AbortController();
+      response.once('close', () => client.abort());
+      const signal = AbortSignal.any([client.signal, AbortSignal.timeout(30_000)]);
+      const result = await store.assistantProjects!.explore(assistant, revision, action === 'list'
+        ? { action, path: relativePath, hideNoise: rest.hideNoise as boolean } : { action, path: relativePath }, signal);
+      if (!response.destroyed) {
+        response.setHeader('Cache-Control', 'no-store');
+        send(response, 200, result);
+      }
+      return;
+    }
     if (projectChanges) {
       const [, assistant, id] = projectChanges;
       if (!store.agents().some((agent) => agent.id === assistant) || id && !uuid.test(id)) throw new HttpError(404, 'agent-not-found');
       const folders = store.assistantProjects!;
       if (method === 'GET') return send(response, 200, id ? folders.detail(assistant, id) : folders.list(assistant));
+      if (method !== 'POST' || !id) throw new HttpError(400, 'project-change-invalid');
       const { action, ...extra } = await body(request, 1024);
-      if (method !== 'POST' || !id || action !== 'apply' && action !== 'revert' || Object.keys(extra).length) {
+      if (action !== 'apply' && action !== 'revert' || Object.keys(extra).length) {
         throw new HttpError(400, 'project-change-invalid');
       }
       const client = new AbortController();
@@ -720,12 +763,15 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
     if (path === '/api/settings/model/search') {
       if (method === 'POST') {
-        const { engine, ...extra } = await body(request, 4096);
-        if (Object.keys(extra).length || !searchEngine(engine)) throw new HttpError(400, 'browser-search-engine');
-        store.saveBrowserSearchEngine(engine);
+        const { engine, fallbackOrder, ...extra } = await body(request, 4096);
+        if (Object.keys(extra).length || !searchEngine(engine) || fallbackOrder !== undefined && !searchFallbackOrder(fallbackOrder)) {
+          throw new HttpError(400, 'browser-search-engine');
+        }
+        store.saveBrowserSearchEngine(engine, fallbackOrder);
       }
       const provider = await activeWebSearch(runtime, store);
-      return send(response, 200, { engine: store.browserSearchEngine(), available: runtime.browserSearch?.available() ?? false,
+      return send(response, 200, { engine: store.browserSearchEngine(), fallbackOrder: store.browserSearchFallbackOrder(),
+        available: runtime.browserSearch?.available() ?? false,
         provider: publicSearchProvider(provider) });
     }
     if (path === '/api/settings/model/search/test' && method === 'POST') {
@@ -740,18 +786,20 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         const provider = await activeWebSearch(runtime, store, signal);
         if (!provider) return send(response, 200, { provider: null, issue: 'edge-missing' });
         try {
-          const results = await runWebSearch(runtime, provider, { query }, signal, () => {
+          const { results, ...report } = await runWebSearch(runtime, provider, { query }, signal, () => {
             signal.throwIfAborted();
             if (store.gatewaySearchDefault() !== provider.selected ||
-                provider.kind === 'browser' && store.browserSearchEngine() !== provider.engine) {
+                provider.kind === 'browser' && (store.browserSearchEngine() !== provider.engine ||
+                  store.browserSearchFallbackOrder() !== provider.fallbackOrder)) {
               throw new Error('Search settings changed before the request');
             }
             store.recordWebLookup('settings:search-test', 'search', query);
           });
-          return send(response, 200, { provider: publicSearchProvider(provider), count: results.length,
+          return send(response, 200, { provider: publicSearchProvider(provider), ...report, count: results.length,
             ...(results.length === 0 && { issue: 'no-results' }) });
         } catch (error) {
-          return send(response, 200, { provider: publicSearchProvider(provider), issue: webSearchFailure(provider, error) });
+          return send(response, 200, { provider: publicSearchProvider(provider), ...failedSearchFallback(error),
+            issue: webSearchFailure(provider, error) });
         }
       } finally { testingSearch = false; }
     }

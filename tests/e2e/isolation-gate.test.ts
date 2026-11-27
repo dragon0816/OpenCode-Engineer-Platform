@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -26,6 +25,7 @@ import { jsonInput, send, until } from '../../scripts/phase0/probe-http.ts';
 import { bufferedCompletion } from '../../scripts/phase0/probe-redaction.ts';
 import { completion, toolCall } from './synthetic-completion.ts';
 import type { WireRequest } from './synthetic-completion.ts';
+import { guardedFixtureDirectory } from '../project-test-directory.ts';
 import { dataDirectory } from './test-data.ts';
 import { workbookFixture } from './synthetic-excel.ts';
 
@@ -267,7 +267,7 @@ test('the built-in broker completes a native status call and shares the model se
   let attachmentID: string;
   let artifactID: string;
   let referenceID: string;
-  const local = mkdtempSync(join(tmpdir(), 'oep-native-reference-'));
+  const local = guardedFixtureDirectory('oep-native-reference-');
   context.after(() => rmSync(local, { recursive: true, force: true }));
   const referencePath = join(local, 'native-reference.csv');
   writeFileSync(referencePath, 'left,Synthetic range,right');

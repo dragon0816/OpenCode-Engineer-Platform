@@ -203,7 +203,8 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
     const entry = states.get('workflows')?.find(workflow => workflow.id === id);
     const title = workflowTitle(entry?.revisionOf || id, entry?.title);
     const label = entry?.revisionOf ? message('capabilities.revision-title', { title, revision: id.split('@').at(-1) }) : title;
-    const { body, signal } = openPanel('workflow-' + id + (offer ? '-chat-' + offer.assistant : ''), label, opener);
+    const offerKey = offer?.projectKey ? '-project-' + offer.assistant + '-' + offer.projectKey : offer ? '-chat-' + offer.assistant : '';
+    const { body, signal } = openPanel('workflow-' + id + offerKey, label, opener);
     if (body.classList.contains('workflow-preview')) return;
     body.classList.add('workflow-preview');
     const send = (operation, data = {}) => request(`${endpoint}workflows/${operation}`, { data: { id, ...data }, signal });
@@ -338,7 +339,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
       const parameters = readParameters(true);
       if (!parameters) return;
       if (operation === 'run' && !window.confirm(t('capabilities.workflow-run-confirm', { id }))) return;
-      const job = await send(operation, { assistant: chooser.value, parameters, ...(offer && { fromChat: true }) });
+      const job = await send(operation, { assistant: chooser.value, parameters, ...(offer && !offer.projectKey && { fromChat: true }) });
       preview = undefined;
       showRun(job.id);
     });
@@ -481,6 +482,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
         return option;
       }));
       if (state.assistants.some(item => item.id === previous)) chooser.value = previous;
+      else if (offer) chooser.selectedIndex = -1;
       refreshPermission();
       capabilities.replaceChildren(...state.catalog.map(({ target, effect, required, optional }) => {
         const item = element('li');
@@ -527,7 +529,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
             const resume = action(message('capabilities.workflow-resume'), () => void work(async () => {
               const parameters = readAnswer(true);
               if (!parameters) return;
-              await send('resume', { run: job.id, prompt, parameters, ...(offer && { fromChat: true }) });
+              await send('resume', { run: job.id, prompt, parameters, ...(offer && !offer.projectKey && { fromChat: true }) });
               showRun(job.id);
             }));
             resume.dataset.workflowAction = 'resume';

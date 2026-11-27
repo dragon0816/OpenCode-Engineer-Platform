@@ -1,5 +1,5 @@
 import { errorText, request, RequestError } from './api.js';
-import { formatDate, getLocale, message, optionText, setLocale, setText, textNode } from './i18n.js';
+import { formatDate, getLocale, joinText, message, optionText, setLocale, setText, textNode } from './i18n.js';
 
 export function bindGatewaySetup(state) {
   const find = (id) => document.getElementById(id);
@@ -318,6 +318,12 @@ export function searchIssueText(issue) {
   switch (issue) {
     case 'edge-missing': return message('web.browser-unavailable');
     case 'engine-blocked': return message('web.engine-blocked');
+    case 'consent': return message('web.search-consent');
+    case 'challenge': return message('web.search-challenge');
+    case 'redirect-blocked': return message('web.search-redirect');
+    case 'layout': return message('web.search-layout');
+    case 'timeout': return message('web.search-timeout');
+    case 'network': return message('web.search-network');
     case 'rate-limit': return message('web.rate-limit');
     case 'gateway-unavailable': return message('web.gateway-unavailable');
     case 'no-results': return message('web.no-results');
@@ -325,9 +331,17 @@ export function searchIssueText(issue) {
   }
 }
 
+const searchEngines = { bing: 'Bing', duckduckgo: 'DuckDuckGo', google: 'Google' };
+
+export function searchFallbackText({ from, to, reason }, succeeded) {
+  const params = { from: searchEngines[from], to: searchEngines[to], reason };
+  return succeeded ? message('web.fallback-success', params) : message('web.fallback-failed', params);
+}
+
 export function bindBrowserSearch() {
   const find = id => document.getElementById(id);
   const select = find('browser-search-engine');
+  const order = find('browser-search-fallback');
   const save = find('browser-search-save');
   const status = find('browser-search-status');
   const privacy = find('browser-search-privacy');
@@ -341,9 +355,17 @@ export function bindBrowserSearch() {
   let refreshPending = false;
 
   function controls() {
-    select.disabled = busy || saved === undefined;
-    save.disabled = select.disabled || select.value === saved;
+    order.disabled = select.disabled = busy || saved === undefined;
+    save.disabled = select.disabled || select.value === saved.engine && order.value === saved.fallbackOrder;
     test.disabled = busy || testing || saved === undefined;
+    if (saved) {
+      const { engine, fallbackOrder } = saved;
+      const fallback = engine !== fallbackOrder ? fallbackOrder : engine === 'bing' ? 'duckduckgo' : 'bing';
+      setText(privacy, joinText([
+        message('web.browser-privacy', { engine: searchEngines[engine], fallback: searchEngines[fallback] }),
+        select.value === 'google' ? message('web.google-warning') : '',
+      ], ' '));
+    }
   }
   async function load(data) {
     if (busy) {
@@ -353,10 +375,11 @@ export function bindBrowserSearch() {
     busy = true;
     controls();
     try {
-      const { engine, available, provider } = await request(api, { data });
-      saved = select.value = engine;
-      const label = select.selectedOptions[0].textContent;
-      setText(privacy, message('web.browser-privacy', { engine: label }));
+      const { engine, fallbackOrder, available, provider } = await request(api, { data });
+      saved = { engine, fallbackOrder };
+      select.value = engine;
+      order.value = fallbackOrder;
+      const label = searchEngines[engine];
       setText(status, !available ? message('web.browser-unavailable') : data ? message('web.browser-saved') : '');
       setText(path, !provider ? message('web.active-unavailable') : provider.kind === 'gateway'
         ? message('web.active-gateway', { tool: provider.selected }) : message('web.active-browser', { engine: label }));
@@ -372,9 +395,10 @@ export function bindBrowserSearch() {
     }
   }
   select.addEventListener('change', controls);
+  order.addEventListener('change', controls);
   find('browser-search-settings').addEventListener('submit', event => {
     event.preventDefault();
-    if (!save.disabled) void load({ engine: select.value });
+    if (!save.disabled) void load({ engine: select.value, fallbackOrder: order.value });
   });
   test.addEventListener('click', async () => {
     if (test.disabled) return;
@@ -382,8 +406,9 @@ export function bindBrowserSearch() {
     controls();
     setText(testStatus, message('web.testing-search'));
     try {
-      const { count, issue } = await request(api + '/test', { data: {} });
-      setText(testStatus, issue ? searchIssueText(issue) : message('web.test-count', { count }));
+      const { count, issue, searchFallback } = await request(api + '/test', { data: {} });
+      const outcome = issue ? () => `${searchIssueText(issue)()} (${issue})` : message('web.test-count', { count });
+      setText(testStatus, joinText([outcome, searchFallback && searchFallbackText(searchFallback, !issue)], ' '));
     } catch (error) { setText(testStatus, errorText(error)); }
     finally { testing = false; controls(); }
   });

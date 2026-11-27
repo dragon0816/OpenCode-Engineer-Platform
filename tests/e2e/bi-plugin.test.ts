@@ -86,7 +86,9 @@ async function showStage(browser: Browser, stage: string) {
 }
 
 async function openSettings(browser: Browser, stage: string) {
-  await click(browser, '#bi-builder-' + stage + '-settings');
+  const selector = '#bi-builder-' + stage + '-settings';
+  await browser.ready(`document.querySelector('${selector}:enabled')?.checkVisibility()`);
+  await click(browser, selector);
   await browser.ready(`document.querySelector('#chat-files #bi-builder-${stage}-configuration')?.checkVisibility()`);
 }
 
@@ -309,12 +311,76 @@ async function reviewAction(browser: Browser, label: string) {
   await browser.evaluate(expression + '.click()');
 }
 
+async function delayPublicationRefreshes(browser: Browser, id: string) {
+  await browser.evaluate(`(() => {
+    const review = ${JSON.stringify(id)};
+    const endpoint = ${JSON.stringify(endpoint)};
+    const fetch = window.fetch;
+    const progress = Promise.withResolvers();
+    const comparison = Promise.withResolvers();
+    const trace = { progress: null, publish: [], comparison: null, progressDelivered: false };
+    window.biPublicationRace = { trace, releaseProgress: progress.resolve, releaseComparison: comparison.resolve, restore: () => {
+      window.fetch = fetch;
+      progress.resolve();
+      comparison.resolve();
+    } };
+    window.fetch = async (path, options) => {
+      const input = path === endpoint && options?.body ? JSON.parse(options.body) : {};
+      const response = await fetch(path, options);
+      if (input.id !== review) return response;
+      if (input.action === 'progress' && trace.progress === null && response.ok) {
+        const { status, publication } = await response.clone().json();
+        if (status === 'approved' && !publication) {
+          trace.progress = response.status;
+          await progress.promise;
+          const json = response.json.bind(response);
+          response.json = async () => {
+            const result = await json();
+            setTimeout(() => { trace.progressDelivered = true; }, 0);
+            return result;
+          };
+        }
+      }
+      if (input.action === 'publish') trace.publish.push(response.status);
+      if (input.action === 'compare' && trace.publish.includes(200)) {
+        trace.comparison = response.status;
+        await comparison.promise;
+      }
+      return response;
+    };
+  })()`);
+  return {
+    progressReady: () => browser.ready('window.biPublicationRace.trace.progress === 200'),
+    async releaseComparison() {
+      await browser.ready('window.biPublicationRace.trace.comparison === 200');
+      await browser.evaluate('window.biPublicationRace.releaseComparison()');
+    },
+    async releaseProgress() {
+      await browser.evaluate('window.biPublicationRace.releaseProgress()');
+      await browser.ready('window.biPublicationRace.trace.progressDelivered');
+    },
+    trace: () => browser.evaluate('window.biPublicationRace.trace'),
+    restore: () => browser.evaluate('window.biPublicationRace.restore()'),
+  };
+}
+
 async function finish(browser: Browser, api: API, locale: Locale, review: { id: string; vault: string },
-  domain?: string, captureReview?: () => Promise<void>) {
+  domain?: string, captureReview?: () => Promise<void>, publishFromBuilder = false,
+  onPublicationRace?: (trace: unknown) => void) {
   // Closing a review refreshes the builder run before the button can reopen it.
   await browser.ready('document.querySelector("#bi-builder-review:enabled")?.checkVisibility()');
-  await click(browser, '#bi-builder-review');
+  const zh = locale === 'zh-TW';
+  const publishButton = '#bi-builder-publish-review';
+  const reason = '#bi-builder-publish-reason';
+  if (publishFromBuilder) {
+    await browser.ready(`document.querySelector('${reason}')?.textContent.includes(${JSON.stringify(zh ? '未決定' : 'awaiting a decision')})`);
+    assert.equal(await browser.evaluate(`document.querySelector('${publishButton}').disabled`), true);
+    await showStage(browser, 'publish');
+    assert.equal(await browser.evaluate(`document.querySelector('${publishButton}').checkVisibility()`), true);
+  }
+  await click(browser, publishFromBuilder ? '#bi-builder-step-review' : '#bi-builder-review');
   await browser.ready('document.querySelector("#review-cards-select-all")?.checkVisibility()');
+  assert.equal(await browser.evaluate('document.querySelector("#review-card-workspace").dataset.reviewId'), review.id);
   if (domain) {
     await click(browser, '#review-cards-select-all');
     await click(browser, '#review-cards-apply-selected');
@@ -336,6 +402,10 @@ async function finish(browser: Browser, api: API, locale: Locale, review: { id: 
     await click(browser, '#review-cards-select-all');
     await click(browser, '#review-cards-apply-selected');
   }
+  if (publishFromBuilder) {
+    await browser.ready(`document.querySelector('${reason}')?.textContent.includes(${JSON.stringify(zh ? '核准審核項目' : 'Approve the review')})`);
+    assert.match(await builderText(browser, 'review-progress'), zh ? /已決定 1／1 張 · 剩餘 0 張/ : /Decided 1 of 1 · Remaining 0/);
+  }
   await reviewAction(browser, labelInLocale('核准', locale));
   await browser.ready('[...document.querySelectorAll("#chat-files .feature-preview button")].some(button => ' +
     'button.textContent === ' + JSON.stringify(labelInLocale('發布', locale)) + ' && button.checkVisibility())');
@@ -343,13 +413,54 @@ async function finish(browser: Browser, api: API, locale: Locale, review: { id: 
   const approved = reviews.find(({ id }: { id: string }) => id === review.id);
   assert.equal(approved.status, 'approved');
   assert.equal(approved.publication, null);
-  await reviewAction(browser, labelInLocale('發布', locale));
-  await browser.ready('[...document.querySelectorAll("#chat-files .feature-preview")].some(el => el.checkVisibility() && el.innerText.includes(' +
-    JSON.stringify(labelInLocale('已發布', locale)) + '))');
-  await closePreview(browser);
-  await browser.ready('document.querySelector("#bi-builder-publish-panel")?.checkVisibility()');
-  await browser.ready('document.querySelector("#bi-builder-summary")?.textContent.includes(' +
-    JSON.stringify(locale === 'en' ? 'published' : '已發布') + ')');
+  const publishInWorkbench = '#review-card-workspace [data-bi-review-publish].bi-primary';
+  await browser.ready(`document.querySelector('${publishInWorkbench}')?.checkVisibility()`);
+  assert.match(await nodeText(browser, '#review-card-workspace .bi-publication'), zh ? /卡片與證據/ : /cards and evidence/);
+  if (publishFromBuilder) await closePreview(browser);
+  await browser.evaluate('window.publishConfirm = window.confirm; window.confirm = text => { window.publishPrompt = text; return false; }');
+  const trigger = publishFromBuilder ? (zh ? publishButton : '#bi-builder-step-publish') : publishInWorkbench;
+  if (publishFromBuilder) {
+    await browser.ready(`document.querySelector('${publishButton}:enabled')?.checkVisibility()`);
+    assert.match(await builderText(browser, 'step-publish'), zh ? /可開始/ : /Ready/);
+  }
+  await click(browser, trigger);
+  assert.match(await browser.evaluate<string>('window.publishPrompt'), zh ? /已核准/ : /approved changes/);
+  assert.equal((await (await api.get(endpoint)).json()).reviews.find(({ id }: { id: string }) => id === review.id).publication, null);
+  const race = onPublicationRace && await delayPublicationRefreshes(browser, review.id);
+  try {
+    await race?.progressReady();
+    await browser.evaluate('window.confirm = () => true');
+    await click(browser, trigger);
+    await browser.evaluate('window.confirm = window.publishConfirm');
+    if (!publishFromBuilder) {
+      await browser.ready(`document.querySelector('#review-card-workspace .bi-publication')?.innerText.includes(${JSON.stringify(zh ? '已發布 v' : 'Published v')})`);
+      await race?.releaseComparison();
+      await closePreview(browser);
+    }
+    await browser.ready('document.querySelector("#bi-builder-publish-panel")?.checkVisibility()');
+    await browser.ready('document.querySelector("#bi-builder-summary")?.textContent.includes(' +
+      JSON.stringify(locale === 'en' ? 'published' : '已發布') + ')');
+    if (race) {
+      await browser.ready('document.querySelector("#bi-builder-export-knowledge:enabled")?.checkVisibility()');
+      await browser.ready('document.querySelector("#bi-builder-publish-reason")?.textContent.includes("Published v1")');
+      await race.releaseProgress();
+      assert.match(await builderText(browser, 'publish-reason'), /Published v1/);
+      assert.equal(await browser.evaluate('document.querySelector("#bi-builder-export-knowledge:enabled")?.checkVisibility()'), true);
+      assert.deepEqual(await race.trace(), { progress: 200, publish: [200], comparison: 200, progressDelivered: true });
+    }
+  } finally {
+    if (race) {
+      onPublicationRace?.(await race.trace());
+      await race.restore();
+    }
+  }
+  if (publishFromBuilder) {
+    assert.match(await builderText(browser, 'publish-reason'), zh ? /已發布 v1/ : /Published v1/);
+    await click(browser, '#bi-builder-review');
+    await browser.ready(`document.querySelector('#review-card-workspace .bi-publication button.knowledge-reference')?.checkVisibility()`);
+    await click(browser, '#review-card-workspace .bi-publication button.knowledge-reference');
+    await browser.ready(`document.querySelector('#vault')?.value === ${JSON.stringify(review.vault)} && document.querySelector('#knowledge-title').checkVisibility()`);
+  }
 }
 
 async function bind(api: API, vaults: string[]) {
@@ -952,6 +1063,10 @@ test('edits conversion and card Markdown, revalidates evidence and opens immutab
         const oldCard = (JSON.parse(oldRow.draft).addCards ?? JSON.parse(oldRow.draft).repositorySnapshot.cards)[0].id;
         assert.equal((await api.post(endpoint + '/card-decisions', { id: stale.id, edit: stale.edit, cards: [oldCard], decision: 'accepted' })).status, 422);
         await closePreview(browser);
+        await showStage(browser, 'publish');
+        assert.equal(await browser.evaluate('document.querySelector("#bi-builder-publish-review").disabled'), true);
+        assert.match(await builderText(browser, 'publish-reason'), zh ? /來源已變更，需重新送審/ : /source has changed/);
+        await showStage(browser, 'convert');
         await visible('#bi-builder-run-ingest');
         await click(browser, '#bi-builder-run-ingest');
         await visible('#bi-builder-candidate-list button');
@@ -1052,7 +1167,8 @@ test('edits conversion and card Markdown, revalidates evidence and opens immutab
           /Locator:|(?:type|title|fields):/);
         await capture(locale, 'review');
         await closePreview(browser);
-        await finish(browser, api, locale, review);
+        await finish(browser, api, locale, review, undefined, undefined, true);
+        await openBuilder(browser);
         await showView(browser, 'cards');
         await chooseOption(browser, '#bi-builder-edition', 'published');
         await visible('#bi-builder-inspection-cards button');
@@ -1696,7 +1812,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
             } else assert.equal(review.vault, documents!);
             const finalDomain = locale === 'zh-TW' ? 'lab' : 'wireless';
             await finish(browser, api, locale, review, finalDomain, () => capture(locale, 5));
-            await browser.ready('document.querySelector("#bi-builder-export-knowledge")?.checkVisibility()');
+            await browser.ready('document.querySelector("#bi-builder-export-knowledge:enabled")?.checkVisibility()');
             await click(browser, '#bi-builder-export-knowledge');
             await browser.ready('document.querySelector("#knowledge-export-download")?.checkVisibility()');
             assert.equal(await browser.evaluate('document.querySelector("#knowledge-export-download").textContent'),
@@ -1763,7 +1879,8 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
           const review = await stage(browser, api);
           imported = review.vault;
           assert.equal((await bind(api, [documents!, imported])).status, 400);
-          await finish(browser, api, 'en', review);
+          await finish(browser, api, 'en', review, undefined, undefined, false,
+            trace => context.diagnostic('BI publication responses ' + JSON.stringify(trace)));
           assert.equal((await bind(api, [documents!, imported])).status, 200);
           {
             using db = new DatabaseSync(join(root, 'web.sqlite'), { readOnly: true });
@@ -3186,6 +3303,7 @@ test('reviews 1,100 cards in both locales, keeps decisions on reload and publish
   assert.deepEqual(await browser.evaluate('[...document.querySelectorAll("#review-cards-list [data-review-card]")].map(item => item.dataset.reviewCard).sort()'),
     ['add-2', 'remove']);
   await reviewAction(browser, 'Approve');
+  await browser.evaluate('window.confirm = () => true');
   await reviewAction(browser, 'Publish');
   await browser.ready('document.querySelector("#chat-files .preview-body").innerText.includes("Published")');
   const published = store.snapshot(vault.id)!;
@@ -3237,6 +3355,15 @@ test('authors BI Skill, benchmark and Dashboard proposals with review, revisions
     const name = action + '-' + locale.toLowerCase();
     if (stage === 'ingest') {
       assert.match(String(system), /extraction Skill/);
+      if (action.startsWith('skill-')) {
+        assert.match(String(system), /complete revised Skill Markdown/);
+        if (action === 'skill-refine') {
+          assert.equal(input.conversation.length, 1);
+          assert.match(input.currentDraft.instructions, /skill-first/);
+        } else assert.match(input.currentDraft.instructions, /Unsaved aerospace rules/);
+        return reply({ reply: name, proposal: { name, description: 'Synthetic Skill revision',
+          instructions: '## Aerospace timelines\n\nKeep milestones and cited specifications. ' + name } });
+      }
       return reply({ reply: name, proposal: { name: action === 'invalid' ? 'INVALID NAME' : 'flight-' + name,
         description: 'Synthetic extraction draft', instructions: 'Extract only evidence-backed trial stages. ' + name,
         ...(action === 'permissions' && { permissions: ['filesystem'] }) } });
@@ -3340,7 +3467,12 @@ test('authors BI Skill, benchmark and Dashboard proposals with review, revisions
         const panel = stage === 'dashboard' ? 'review-dashboard' : stage;
         const prefix = '#bi-builder-ai-' + stage + '-';
         await chooseScope(browser, scope.domain);
-        await showStage(browser, stage === 'dashboard' ? 'review' : stage);
+        if (stage === 'dashboard') {
+          await click(browser, '#bi-builder-step-review');
+          await browser.ready(`document.querySelector('#review-card-workspace')?.dataset.reviewId === ${JSON.stringify(review.id)}`);
+          await closePreview(browser);
+          await visible('#bi-builder-review-panel');
+        } else await showStage(browser, stage);
         await openSettings(browser, panel);
         await visible(prefix + 'assist > h4');
         await visible(prefix + 'instruction');
@@ -3460,6 +3592,21 @@ test('authors BI Skill, benchmark and Dashboard proposals with review, revisions
     assert.equal(helper.launched.length, 1);
     assert.match(helper.launched[0], /Baseline avionics trial was scheduled/);
     assert.doesNotMatch(helper.launched[0], /gripper controller/);
+    const skillAssist = '[data-bi-skill-assist]';
+    const skillAction = (name: string) => `${activePreview} ${skillAssist} [id$="-${name}"]`;
+    const providerOptions = () => browser.evaluate<string[]>(
+      `[...document.querySelector(${JSON.stringify(skillAction('provider'))}).options].map(option => option.value)`);
+    async function openEditorAssistant() {
+      await chooseScope(browser, scope.domain);
+      await showStage(browser, 'ingest');
+      await openSettings(browser, 'ingest');
+      await click(browser, '#bi-builder-open-skill');
+      await visible(skillAction('instruction'));
+      await click(browser, skillControl('edit'));
+    }
+    await openEditorAssistant();
+    assert.ok((await providerOptions()).includes(provider));
+    await closePreview(browser);
     const classify = (domain: string) => pluginCall('bi.assist', { schema, domain, stage: 'ingest', action: 'classify', label: 'confidential' });
     const restricted = await classify('aerospace');
     assert.equal(restricted.externalAllowed, false);
@@ -3467,8 +3614,62 @@ test('authors BI Skill, benchmark and Dashboard proposals with review, revisions
     assert.equal((await askExternal('', true)).issue, 'confidential');
     await classify('');
     assert.equal((await askExternal('robotics', true)).issue, 'confidential');
+    for (const locale of ['zh-TW', 'en'] as const) {
+      const zh = locale === 'zh-TW';
+      await selectLocale(browser, locale, '#menu-locale');
+      await openBuilder(browser);
+      await browser.evaluate(`document.documentElement.dataset.theme = '${zh ? 'light' : 'dark'}'`);
+      await openEditorAssistant();
+      assert.deepEqual(await providerOptions(), ['gateway']);
+      assert.equal(await nodeText(browser, `${activePreview} ${skillAssist} h4`), zh ? 'Skill AI 助理' : 'Skill assistant');
+      const original = await pluginCall('bi.questions', scope);
+      const localDraft = '## Unsaved aerospace rules\n\nKeep existing citations.';
+      const editor = skillControl('skill');
+      const currentMarkdown = () => browser.evaluate<string>(`document.querySelector(${JSON.stringify(editor)}).value`);
+      const statusIncludes = (text: string) => browser.ready(`document.querySelector(${JSON.stringify(skillAction('status'))})?.textContent.includes(${JSON.stringify(text)})`);
+      async function propose(action: string) {
+        await fill(browser, skillAction('instruction'), `ingest ${locale} ${action}`);
+        await click(browser, skillAction('generate'));
+        await visible(skillAction('accept'));
+        await browser.ready(`document.querySelector(${JSON.stringify(skillAction('diff') + ' ins')})?.textContent.includes(${JSON.stringify(action)})`);
+      }
+      await fill(browser, editor, localDraft);
+      await propose('skill-first');
+      assert.match(await nodeText(browser, skillAction('diff') + ' del'), /Unsaved aerospace rules/);
+      assert.match(await nodeText(browser, skillAction('diff') + ' ins'), /Aerospace timelines/);
+      await assertWorkbenchFits(browser, locale + ' narrow Skill assistant');
+      await click(browser, skillAction('refine'));
+      assert.equal(await browser.evaluate(`document.activeElement.matches(${JSON.stringify(skillAction('instruction'))})`), true);
+      await propose('skill-refine');
+      assert.match(await nodeText(browser, skillAction('turns')), /skill-first/);
+      const changed = localDraft + '\nOwner added a sentence.';
+      await fill(browser, editor, changed);
+      await click(browser, skillAction('accept'));
+      await statusIncludes(zh ? 'Markdown 已變更' : 'Markdown has changed');
+      assert.equal(await currentMarkdown(), changed);
+      await click(browser, skillAction('reject'));
+      await statusIncludes(zh ? '已拒絕提案' : 'Proposal rejected');
+      assert.equal(await currentMarkdown(), changed);
+      assert.deepEqual(await pluginCall('bi.questions', scope), original);
+      await propose('skill-final');
+      assert.equal(await nodeText(browser, skillAction('accept')), zh ? '套用到編輯器' : 'Apply to editor');
+      await click(browser, skillAction('accept'));
+      await statusIncludes(zh ? '保留變更' : 'Select Save');
+      const applied = await currentMarkdown();
+      assert.match(applied, /## Aerospace timelines/);
+      assert.deepEqual(await pluginCall('bi.questions', scope), original);
+      await visible(skillControl('save-skill'));
+      await click(browser, skillControl('save-skill'));
+      await browser.ready(`document.querySelector(${JSON.stringify(skillControl('save-skill'))})?.disabled`);
+      assert.equal((await pluginCall('bi.questions', scope)).settings.ingest.skillInstructions, applied);
+      const history = await pluginCall('bi.assist', { ...scope, stage: 'ingest', action: 'history',
+        editor: original.settings.ingest.skill ?? '' });
+      assert.ok(history.audit.some(({ action }: { action: string }) => action === 'applied'));
+      assert.ok(history.audit.some(({ action }: { action: string }) => action === 'rejected'));
+      await closePreview(browser);
+    }
     assert.equal(helper.launched.length, 1);
-    assert.equal(completions, 26);
+    assert.equal(completions, 32);
   } finally {
     await browser.close();
     await adapter.close();

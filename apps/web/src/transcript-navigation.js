@@ -18,6 +18,8 @@ function indexAtOrBefore(positions, offset) {
 
 export const atTranscriptEnd = (scroller) => scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 24;
 
+const maxVisibleTicks = 25;
+
 export function bindTranscriptNavigation(scroller, rail, preview, latestButton) {
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const [question, answer] = preview.children;
@@ -25,6 +27,10 @@ export function bindTranscriptNavigation(scroller, rail, preview, latestButton) 
   let indices = new Map();
   let positions = [];
   let padding = 0;
+  let tickStep = 0;
+  let windowStart = 0;
+  let windowCount = 0;
+  let wheelStart;
   let frame = 0;
   let needsMeasure = true;
   let activeTick;
@@ -38,50 +44,64 @@ export function bindTranscriptNavigation(scroller, rail, preview, latestButton) 
 
   const observer = new ResizeObserver(() => schedule(true));
   observer.observe(scroller);
+  new ResizeObserver(([entry]) => {
+    preview.style.setProperty('--preview-height', entry.borderBoxSize[0].blockSize + 'px');
+  }).observe(preview);
 
   function schedule(measure = false) {
     needsMeasure ||= measure;
     if (!frame) frame = requestAnimationFrame(update);
   }
 
-  function pointIndex(y, height) {
-    const rect = rail.getBoundingClientRect();
-    const offset = (y - rect.top) / rect.height * height;
-    const before = indexAtOrBefore(positions, offset);
-    const after = before + 1;
-    return after < positions.length && positions[after] - offset < offset - positions[before] ? after : before;
-  }
-
   function update() {
     frame = 0;
-    const height = scroller.scrollHeight;
+    const height = scroller.clientHeight;
     const offset = scroller.scrollTop;
     const atEnd = atTranscriptEnd(scroller);
     // Batch layout reads ahead of DOM writes and reuse offsets while scrolling.
     if (needsMeasure) {
       positions = markers.map(({ element }) => element.offsetTop);
-      padding = parseFloat(getComputedStyle(scroller).paddingTop);
+      const style = getComputedStyle(scroller);
+      padding = parseFloat(style.paddingTop);
+      tickStep = parseFloat(style.getPropertyValue('--transcript-tick-step'));
     }
     const active = atEnd ? markers.length - 1 : indexAtOrBefore(positions, offset + padding + 1);
     const selected = indices.get(selectedId) ?? -1;
-    const pointed = markers.length && pointerY !== undefined ? pointIndex(pointerY, height) : -1;
+    const value = selected >= 0 ? selected : active;
+    const count = Math.min(markers.length, maxVisibleTicks, Math.max(1, Math.floor(height / tickStep)));
+    const start = Math.min(markers.length - count, Math.max(0, wheelStart ?? value - Math.floor(count / 2)));
+    let pointed = -1;
+    if (count && pointerY !== undefined) {
+      const top = scroller.getBoundingClientRect().top + (height - count * tickStep) / 2;
+      pointed = start + Math.max(0, Math.min(count - 1, Math.floor((pointerY - top) / tickStep)));
+    }
     const shown = dismissed ? -1 : pointed >= 0 ? pointed : selected;
 
     if (latestButton.hidden !== atEnd) latestButton.hidden = atEnd;
-    if (needsMeasure && height) {
-      for (const [index, { tick }] of markers.entries()) {
-        tick.style.setProperty('--tick-position', positions[index] / height * 100 + '%');
+    if (needsMeasure || start !== windowStart || count !== windowCount) {
+      while (rail.children.length > count) rail.lastElementChild.remove();
+      for (let slot = 0; slot < count; slot++) {
+        let tick = rail.children[slot];
+        if (!tick) {
+          tick = document.createElement('span');
+          tick.className = 'transcript-tick';
+          tick.setAttribute('aria-hidden', 'true');
+          rail.append(tick);
+        }
+        const id = markers[start + slot].id;
+        if (tick.dataset.message !== id) tick.dataset.message = id;
       }
+      rail.toggleAttribute('data-more-before', start > 0);
+      rail.toggleAttribute('data-more-after', start + count < markers.length);
     }
 
-    const nextActive = markers[active]?.tick;
+    const nextActive = rail.children[active - start];
     if (activeTick !== nextActive) {
       activeTick?.removeAttribute('data-active');
       activeTick = nextActive;
       activeTick?.setAttribute('data-active', '');
     }
 
-    const value = selected >= 0 ? selected : active;
     const marker = markers[value];
     if (marker && valueMarker !== marker) {
       rail.setAttribute('aria-valuenow', String(value + 1));
@@ -93,7 +113,7 @@ export function bindTranscriptNavigation(scroller, rail, preview, latestButton) 
     valueMarker = marker;
 
     const item = markers[shown];
-    const nextPreview = item?.tick;
+    const nextPreview = rail.children[shown - start];
     if (previewedTick !== nextPreview) {
       previewedTick?.removeAttribute('data-previewed');
       previewedTick = nextPreview;
@@ -102,14 +122,16 @@ export function bindTranscriptNavigation(scroller, rail, preview, latestButton) 
     if (previewMarker !== item) {
       preview.hidden = !item;
       if (item) {
-        setText(question, item.user || message('chat.navigation-empty-message'));
+        setText(question, item.user.split(/\r?\n/, 1)[0] || message('chat.navigation-empty-message'));
         answer.hidden = !item.assistant;
         setText(answer, item.assistant);
       }
     }
-    if (item && height && (needsMeasure || previewMarker !== item)) {
-      preview.style.setProperty('--preview-position', String(positions[shown] / height));
+    if (item && (start !== windowStart || count !== windowCount || previewMarker !== item)) {
+      preview.style.setProperty('--preview-slot', String(shown - start - (count - 1) / 2));
     }
+    windowStart = start;
+    windowCount = count;
     previewMarker = item;
     needsMeasure = false;
   }
@@ -120,12 +142,16 @@ export function bindTranscriptNavigation(scroller, rail, preview, latestButton) 
     const target = Math.max(0, Math.min(element.offsetTop - padding, scroller.scrollHeight - scroller.clientHeight));
     jumping = !reducedMotion.matches && Math.abs(target - scroller.scrollTop) > 1;
     dismissed = true;
+    wheelStart = undefined;
     element.focus({ preventScroll: true });
     scroller.scrollTo({ top: target, behavior: jumping ? 'smooth' : 'instant' });
     schedule();
   }
 
-  scroller.addEventListener('scroll', () => schedule(), { passive: true });
+  scroller.addEventListener('scroll', () => {
+    wheelStart = undefined;
+    schedule();
+  }, { passive: true });
   scroller.addEventListener('scrollend', () => { jumping = false; });
   latestButton.addEventListener('click', () => {
     jumping = false;
@@ -141,16 +167,27 @@ export function bindTranscriptNavigation(scroller, rail, preview, latestButton) 
   });
   rail.addEventListener('pointerleave', ({ relatedTarget }) => {
     if (preview.contains(relatedTarget)) return;
-    pointerY = undefined;
+    pointerY = wheelStart = undefined;
     schedule();
   });
   preview.addEventListener('pointerleave', ({ relatedTarget }) => {
     if (rail.contains(relatedTarget)) return;
-    pointerY = undefined;
+    pointerY = wheelStart = undefined;
     schedule();
   });
-  rail.addEventListener('click', ({ clientY, detail }) => {
-    const index = detail ? pointIndex(clientY, scroller.scrollHeight) : Number(rail.getAttribute('aria-valuenow')) - 1;
+  rail.addEventListener('wheel', (event) => {
+    if (event.ctrlKey || !event.deltaY || !windowCount || windowCount >= markers.length) return;
+    const step = event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? windowCount
+      : event.deltaMode === WheelEvent.DOM_DELTA_LINE ? event.deltaY : event.deltaY / tickStep;
+    const rows = Math.sign(event.deltaY) * Math.min(windowCount, Math.ceil(Math.abs(step)));
+    wheelStart = Math.min(markers.length - windowCount, Math.max(0, (wheelStart ?? windowStart) + rows));
+    pointerY = event.clientY;
+    dismissed = false;
+    event.preventDefault();
+    schedule();
+  }, { passive: false });
+  rail.addEventListener('click', ({ target, detail }) => {
+    const index = detail ? indices.get(target.dataset.message) : Number(rail.getAttribute('aria-valuenow')) - 1;
     jump(index);
   });
   rail.addEventListener('focus', () => {
@@ -180,7 +217,7 @@ export function bindTranscriptNavigation(scroller, rail, preview, latestButton) 
     }
     event.preventDefault();
     selectedId = markers[next]?.id;
-    pointerY = undefined;
+    pointerY = wheelStart = undefined;
     dismissed = false;
     schedule();
   });
@@ -196,21 +233,11 @@ export function bindTranscriptNavigation(scroller, rail, preview, latestButton) 
     let marker;
     for (const item of items) {
       if (item.role === 'user') {
-        let tick = markers[indices.get(item.id)]?.tick;
-        if (!tick) {
-          tick = document.createElement('span');
-          tick.className = 'transcript-tick';
-          tick.setAttribute('aria-hidden', 'true');
-          tick.dataset.message = item.id;
-        }
-        marker = { id: item.id, tick, element: entries.get(item.id), user: excerpt(item.text, 180), assistant: '' };
+        marker = { id: item.id, element: entries.get(item.id), user: excerpt(item.text, 180), assistant: '' };
         next.push(marker);
       } else if (marker && !marker.assistant && item.role === 'assistant') {
         marker.assistant = excerpt(item.text, 360);
       }
-    }
-    if (next.length !== markers.length || next.some(({ tick }, index) => tick !== markers[index].tick)) {
-      rail.replaceChildren(...next.map(({ tick }) => tick));
     }
     markers = next;
     indices = new Map(markers.map(({ id }, index) => [id, index]));
@@ -227,7 +254,7 @@ export function bindTranscriptNavigation(scroller, rail, preview, latestButton) 
     setMessages,
     isJumping: () => jumping,
     reset() {
-      selectedId = pointerY = undefined;
+      selectedId = pointerY = wheelStart = undefined;
       jumping = false;
       preview.hidden = true;
       question.replaceChildren();

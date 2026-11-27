@@ -822,3 +822,62 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 - 信箱規則：預設保留最近 20 則（每個外掛可調整）；一般事件超過上限刪除最舊並在畫面顯示「已略過 N 則」；重要事件（需要人確認、處理失敗）處理完成前不自動刪除，累積過多時通知擁有者。
 - 安全：事件一律視為不可信輸入；代理只用自己原有權限；未宣告事件不收；安裝時顯示並經同意；每分鐘事件數與每日派遣次數／費用設上限。
 - 排程：先完成 1.0.13 驗證與升級，再開始開發（擁有者指示先解決問題）。
+
+## 2026-11-27 C9 Project entry
+
+- The Project entry lists active specialists with bound folders. Each binding can save a test command and default branch. Coding Change runs the selected Python `unittest` files and discovery in its staged copy. The saved command and branch are reference settings for the Project.
+- OEP 1.0.13 applies Web migration `026_project_settings.sql` after external helper limits and the Excel capability. The migration adds nullable binding settings and proposal regeneration inputs plus a handover record.
+- Planned Workflow Run sources and Skill drafts move to migrations `027` and `028` respectively.
+- Existing Main bindings can move to an active custom specialist with no binding or a compatible binding to the same physical folder. Handover verifies and reconciles the pinned folder ACL, preserves any shared readers, and transfers current proposals so applied changes can still be reverted. The server rejects new Main bindings.
+- Proposal apply and revert reserve the physical folder before checking file hashes. A conflicting write is rejected, with stale file paths shown in review. Regeneration runs against fresh copies. The workflow form reuses saved inputs when available. External helper regeneration opens an editable draft with selected files and follows the usual confirmation path. C11 will add independent work copies for concurrent write sessions.
+- Main delegates Project review to a Gateway specialist with read-only tools. The child scope pins the binding revision and exposes bounded relative file reads. Confidential folders and external-source Project specialists are ineligible for this handoff.
+- To roll back, stop creating new bindings. Remove individual bindings to revoke the ACL when the last user of that folder is removed. Use `apply(..., 'revert')` to revert applied changes while their expected file contents still match. For a binary downgrade restore the complete pre-upgrade data snapshot. Back up the bound repo separately.
+- T8 remains pending until the owner sets up the dedicated external CLI accounts. Automated checks use synthetic data and fake providers.
+- The Atlas browser test uses a persistent synthetic OpenCode session transport after Windows peer verification interrupted the nested workflow runs. It exercises the adapter, scoped tool tickets, project ACLs, workflow execution, and Python tests. The delegation and native isolation suites also exercise the pinned OpenCode process.
+
+## 2026-11-27 C9 Projects sidebar and file explorer
+
+- Projects appear below Assistants. The Add dialog uses the Windows folder picker and saves a new specialist or an existing unbound specialist with the selected grants, classification, test command, and default branch in one transaction. New bindings use review mode. Selecting a project opens its most recent chat or creates its first chat. Removing a binding uses the existing ACL reconciliation and preserves the assistant and its chats.
+- The Add dialog saves Excel output as a specialist capability. Legacy original-folder read grants continue to block external helper launches until the owner restricts access in settings or confirms a handover that reconciles the grant. Helpers receive selected staged copies.
+- The chat header opens the explorer for an active bound specialist. The explorer loads one directory at a time and hides cache, dependency, and Git entries by default. The read-only file tabs show UTF-8 source with line numbers, Markdown preview, and PNG, JPEG, GIF, and WebP previews. The directory and file limits are 2,000 entries and 512 KiB.
+- Paired owner requests require CSRF and a current binding revision. The adapter checks the existing ACL, then reopens the folder and each requested component with pinned, read-only Windows handles. Successful listings and reads log the action and assistant ID without paths or contents. File previews create no attachments or model inputs. Confidential projects keep their existing restrictions on model access.
+- Change markers use the current binding’s recent pending and applied proposals. New files appear with U, and modified files use a dot. A pending addition becomes readable after it is written to the folder. Apply and revert continue through proposal review.
+
+## 2026-11-27 BI 審核發布與擷取 Skill 助理
+
+- BI 建置頁在送審後顯示三個步驟。直接開啟該筆審核，顯示全稿已決定及剩餘卡片數，並在核准後提供發布。既有逐卡決定、發布所選變更及來源或基底變更檢查沿用原規則。建置與審核工作台使用相同的發布確認與端點。發布後顯示該知識庫的發布序號，並可開啟知識庫概覽。
+- 擷取 Skill 編輯器下方的 AI 助理沿用擷取階段的模型與分類規則。對話依知識庫、領域及 Skill 分頁保存近期紀錄，並比較提案與當前 Markdown。套用只更新分頁內的草稿，由擁有者另行儲存。草稿在提案後有修改時，保留編輯並要求重新提案。機密範圍只提供 Gateway。
+- 變更由 OEP 主程式提供，沿用 BI Knowledge 1.6.3 套件及既有資料庫結構。
+
+## 2026-11-27 本機搜尋失敗原因與備援
+
+- 擁有者在 1.0.12 選用 Google。三次公開查詢皆在授權後發生導覽失敗。Bing 九次有八次取得十筆結果，另一次結果頁無法識別。獨立 Edge 設定檔的人工探查重現了 Google 在結果回應前，以額外的瀏覽器用戶端提示對同一網址重新開始導覽。關閉 `AcceptCHFrame` 後取得 HTTP 200。單獨關閉 `CriticalClientHint` 仍重現重新導覽。隔離搜尋設定檔停用兩項重新導覽功能，維持每個引擎只允許一次 CDP 授權的結果頁導覽。 [Chromium 導覽與用戶端提示](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/docs/client_hints/README.md)
+- 在收到 Google 的 HTTP 200 後，結果頁只有要求啟用 JavaScript 的轉址標記，沒有可讀來源。基本結果網址、`gbv=1` 和 `udm=14` 均重現。搜尋設定提示「可能被 Google 阻擋」並建議使用 Bing。Google 仍可處理直接提供來源的 HTML。搜尋維持原有公開 DNS 核對與固定位址、獨立設定檔、轉址封鎖、無 Cookie、無頁面腳本和無子資源。
+- Edge 等候此次主框架的 DOM 載入完成才擷取結果。Bing 可從有外部出處的新聞或天氣摘要擷取來源。拒絕情形依回應狀態、目的地主機或路徑類別、標題類別與元素標記回報固定原因 `consent`、`challenge`、`redirect-blocked`、`layout`、`timeout`、`network` 或 `engine-blocked`。原因只包含代碼，查詢維持既有稽核。
+- 本機引擎封鎖或結果頁無法讀取時，依設定從 Bing、DuckDuckGo 中排除已使用的引擎後選擇一個備援，預設順序為 Bing、DuckDuckGo。每一筆實際送出都重新檢查授權並記錄稽核，共用原有 15 秒查詢時限和五秒送出間隔。對話工具和「測試搜尋」顯示備援原因與實際提供結果的引擎。Gateway 仍優先，Gateway 請求失敗後不會轉送。
+- 使用內建公開字詞人工確認 Google 回報 `layout` 後，備援 Bing 提供七筆結果，兩次送出均重新授權。同次驗證中的 DuckDuckGo 另回報 `challenge`。自動測試使用 loopback 結果頁。
+
+## 2026-11-27 BI Dashboard settings after card review
+
+- `3410a3b` made the builder's Review step open card review directly for a submitted draft. Closing card review hides the right panel while `openCurrentReview` refreshes `bi.status` and review progress under the builder's busy state. Dashboard settings stays visible and is disabled until that refresh finishes. The integration fixture clicked as soon as the panel closed, and Chromium ignored the click on the disabled button. A diagnostic run confirmed that clicking the same button once enabled opened the expected configuration in the right panel. The builder code for this path is identical at `3410a3b` and integration head `3f819e5`.
+- The fixture waits for the settings button to be visible and enabled before clicking, then verifies that the corresponding configuration is visible in the right panel using the existing browser wait.
+
+## 2026-11-27 Compact transcript scrubber
+
+- The transcript gutter centers its ticks at 8 px intervals and renders up to 25 at a time. The window follows the current message or keyboard selection. The wheel browses within the rail without moving the transcript, and faded ends indicate more messages. Message offsets still determine the active tick and jump targets.
+
+## 2026-11-27 BI knowledge export after owner review
+
+- Closing card review starts a builder refresh. `bi.status` renders the published state and shows Export while the builder is still busy fetching fresh review progress. Chromium ignores clicks on the disabled button. A source bisect located this gap in `3410a3b`. Both `3f819e5` and `1dc848d` contain the same builder and export panel code.
+- Holding the review progress response reproduced the dropped click on `3f819e5`. Releasing the response and clicking the enabled button opened the download panel. The browser test now waits for the button to be visible and enabled and verifies the localized download control and the published archive.
+
+## 2026-11-27 Gateway model metadata fallback in Chromium
+
+- Returning a controlled 404 for `GET /v1/model/info` reproduced the probe failure. The Gateway client fell back to `GET /model/info`, which the synthetic handler sent through its POST-only assertion. The probe printed a generic failure and set exit code 1 even though the browser assertions passed. The earlier three messages occurred in this fixture. Their exact request details were unavailable.
+- The synthetic Gateway serves both model metadata routes. The browser fixture now forces the unversioned fallback during refresh and verifies that the request arrived.
+
+## 2026-11-27 BI publication status and background refresh
+
+- In `3410a3b`, the card review workspace began displaying publication state inside the result of a separate evidence comparison. The publish request can succeed and the refreshed review row can already be published while the workspace still shows the old approved state. The synthetic Chromium replay at `bbe9369` held the comparison response after one successful publish request and reproduced the original `Published v` timeout. The diagnostic records HTTP statuses and response order.
+- The workspace updates its publication section from the refreshed review row as soon as the row is available. Evidence can finish loading independently. A preview that became inactive before its comparison was rendered can load the comparison when reactivated.
+- Closing the review refreshes the builder in the background. A fresh progress request supersedes any earlier poll, and only the current request may update state or schedule the next poll. Publication makes the export action available even while the run summary refreshes. The Chromium replay confirms that publication and export become available with the earlier approved response still held and remain available after it is delivered.

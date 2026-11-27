@@ -106,7 +106,7 @@ export function skillMarkdownEditor(panel, { save, revert }) {
     preview.replaceChildren();
     appendMarkdown(preview, input.value);
   }
-  const { strip } = editorTabs(edit, preview, renderPreview, true);
+  const { strip, select } = editorTabs(edit, preview, renderPreview, true);
   const saveButton = button(message('ui.save'), async () => {
     if (changed && !window.confirm(resolveText(message('biBuilder.replaceChangedSkill')))) return;
     committing = true;
@@ -147,6 +147,13 @@ export function skillMarkdownEditor(panel, { save, revert }) {
   panel.body.append(scope, strip, edit, preview, state, actions(saveButton, revertButton, reload), status);
   return {
     panel,
+    markdown: () => input.value,
+    apply(markdown) {
+      input.value = markdown;
+      select(false);
+      render();
+      input.focus();
+    },
     update(next, replaceDraft = false) {
       const before = input.value;
       const markdown = next.markdown?.replace(/\r\n?/g, '\n');

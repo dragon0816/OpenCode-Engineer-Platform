@@ -399,14 +399,15 @@ export class DelegationLedger {
   }
 
   admit(id: string, childRunId: string, parent: DelegationParent, input: DelegationInput, hash: string, files: FileManifest[],
-    external?: { wait: boolean; executionMs: number }) {
+    external?: { wait: boolean; executionMs: number }, projectRevision?: number) {
     this.checkTarget(input.specialistId, Boolean(external));
     const budget = this.checkBudget(parent, Boolean(external));
     const now = Date.now();
     const expiresAt = now + budget.queueMs;
-    const { item } = this.work.enqueue({ agentId: input.specialistId, source: 'delegation', sourceKey: id, effectClass: 'write',
+    const { item } = this.work.enqueue({ agentId: input.specialistId, source: 'delegation', sourceKey: id,
+      effectClass: projectRevision === undefined ? 'write' : 'verified_read',
       run: { store: 'web', id: childRunId }, expiresAt, readyAt: external?.wait ? expiresAt : now,
-      payload: external ? { kind: 'external-delegation' } : { kind: 'delegation', task: input.task } }, now);
+      payload: external ? { kind: 'external-delegation' } : { kind: 'delegation', task: input.task, projectRevision } }, now);
     this.db.prepare(`INSERT INTO delegations(id,work_id,parent_store,parent_session_id,parent_run_id,target_agent_id,request_key,
       request_hash,status,reserved_requests,reserved_tools,reserved_ms,created_at,destination)
       VALUES(?,?,?,?,?,?,?,?,'queued',?,?,?,?,?)`).run(id, item.id, parent.store, parent.sessionId, parent.runId, input.specialistId,

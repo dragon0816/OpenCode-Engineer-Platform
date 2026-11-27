@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { closeSync, mkdirSync, openSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
@@ -15,6 +14,7 @@ import { workbook } from '../../apps/adapter/src/runs/workbook.ts';
 import { canonicalWorkspaceDirectory } from '../../apps/adapter/src/runs/workspace.ts';
 import { workbookFixture } from '../e2e/synthetic-excel.ts';
 import { sha256 } from '../../packages/knowledge/src/snapshot.ts';
+import { guardedFixtureDirectory } from '../project-test-directory.ts';
 
 function rejects(code: string) {
   return (error: unknown) => error instanceof HttpError && error.detail.code === code;
@@ -45,7 +45,7 @@ test('reference arguments allow bounded ranges and relative members only', () =>
 });
 
 test('reference grants pin large files and folder members, verify identity and audit hashes', { skip: process.platform !== 'win32' }, async (t) => {
-  const temporary = mkdtempSync(join(tmpdir(), 'oep-references-contract-'));
+  const temporary = guardedFixtureDirectory('oep-references-contract-');
   const root = canonicalWorkspaceDirectory(temporary);
   const folder = join(root, 'synthetic allowed');
   const data = join(temporary, 'synthetic private');

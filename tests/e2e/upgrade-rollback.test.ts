@@ -88,7 +88,7 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
     const newWebTables = ['workflow_runs', 'workflow_approvals', 'workflow_settings', 'workflow_inputs',
       'workflow_channel_forms', 'share_installations', 'business_card_people', 'business_card_proposals', 'business_card_history',
       'skill_revisions', 'workflow_revisions', 'agent_delegation_settings', 'assistant_project_folders',
-      'assistant_project_grants', 'assistant_project_changes', 'external_helper_limits'];
+      'assistant_project_grants', 'assistant_project_changes', 'external_helper_limits', 'assistant_project_handovers'];
     const pointer = join(fixture.install, 'current.json');
     const journalPath = join(fixture.install, 'upgrade.journal.json');
     const oldRoot = join(fixture.install, oldVersion);
@@ -309,44 +309,62 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
     assert.equal(repairedKnowledge.before.userVersion, 1);
     assert.deepEqual(repairedKnowledge.after, repairedKnowledge.before);
 
-    await t.test('upgrade and rollback preserve the 1.0.11 Web schema 23 snapshot', () => {
-      unlinkSync(webDatabase);
-      const store = new WebStore(webDatabase);
-      try {
-        store.createAgent(store.agentCreation('synthetic-writer', { name: 'Synthetic writer' }, () => {}));
-        store.createSession({ id: 'legacy-workbook', upstreamID: 'synthetic-upstream', agent: 'workbook',
-          alias: 'synthetic', createdAt: 1 }, undefined, { agentId: 'synthetic-writer', workspaceID: 'synthetic-writer' });
-        store.hideSession('legacy-workbook');
-      } finally { store.close(); }
-      {
-        using db = new DatabaseSync(webDatabase);
-        db.exec(`DROP TABLE agent_workbook_settings; DROP TABLE external_helper_limits;
-          INSERT INTO external_helper_settings VALUES ('claude_code', 1, 1, 1, 2);
-          PRAGMA user_version=23;`);
-      }
-      assert.match(upgrade(), /資料比對通過/);
-      assert.equal(read(pointer).version, version);
-      const { before, after } = read(journalPath).migration['web.sqlite'];
-      assert.deepEqual([before.userVersion, after.userVersion], [23, 25]);
-      assert.equal(Object.hasOwn(before.counts, 'external_helper_limits'), false);
-      assert.equal(Object.hasOwn(before.counts, 'agent_workbook_settings'), false);
-      assert.equal(after.counts.external_helper_limits, 0);
-      assert.equal(after.counts.agent_workbook_settings, 1);
-      {
+    for (const [release, prior] of [['1.0.11', 23], ['1.0.12', 25]] as const) {
+      await t.test(`upgrade and rollback preserve the ${release} Web schema ${prior} snapshot`, () => {
+        unlinkSync(webDatabase);
+        const store = new WebStore(webDatabase);
+        try {
+          store.createAgent(store.agentCreation('synthetic-writer', { name: 'Synthetic writer' }, () => {}));
+          store.createSession({ id: 'legacy-workbook', upstreamID: 'synthetic-upstream', agent: 'workbook',
+            alias: 'synthetic', createdAt: 1 }, undefined, { agentId: 'synthetic-writer', workspaceID: 'synthetic-writer' });
+          store.hideSession('legacy-workbook');
+        } finally { store.close(); }
+        {
+          using db = new DatabaseSync(webDatabase);
+          db.exec(`DROP TABLE assistant_project_handovers;
+            ALTER TABLE assistant_project_folders DROP COLUMN test_command;
+            ALTER TABLE assistant_project_folders DROP COLUMN default_branch;
+            ALTER TABLE assistant_project_changes DROP COLUMN regeneration;
+            INSERT INTO assistant_project_folders VALUES ('synthetic-writer','synthetic','synthetic','1:2:3','public','review','write',1);
+            INSERT INTO external_helper_settings VALUES ('claude_code', 1, 1, 1, 2);
+            PRAGMA user_version=${prior};`);
+          if (prior === 23) db.exec('DROP TABLE agent_workbook_settings; DROP TABLE external_helper_limits;');
+          else db.exec(`INSERT INTO agent_workbook_settings VALUES ('synthetic-writer',0);
+            INSERT INTO external_helper_limits VALUES ('claude_code',240,12);`);
+        }
+        assert.match(upgrade(), /資料比對通過/);
+        assert.equal(read(pointer).version, version);
+        const { before, after } = read(journalPath).migration['web.sqlite'];
+        assert.deepEqual([before.userVersion, after.userVersion], [prior, 26]);
+        assert.equal(Object.hasOwn(before.counts, 'assistant_project_handovers'), false);
+        assert.equal(after.counts.assistant_project_handovers, 0);
+        assert.equal(after.counts.assistant_project_folders, 1);
+        assert.equal(Object.hasOwn(before.counts, 'external_helper_limits'), prior === 25);
+        assert.equal(Object.hasOwn(before.counts, 'agent_workbook_settings'), prior === 25);
+        assert.equal(after.counts.external_helper_limits, Number(prior === 25));
+        assert.equal(after.counts.agent_workbook_settings, 1);
+        {
+          using db = new DatabaseSync(webDatabase, { readOnly: true });
+          const rows = (sql: string) => db.prepare(sql).all().map(row => Object.values(row));
+          assert.deepEqual(rows('SELECT * FROM agent_workbook_settings'), [['synthetic-writer', Number(prior === 23)]]);
+          assert.deepEqual(rows('SELECT * FROM external_helper_settings'), [['claude_code', 1, 1, 1, 2]]);
+          assert.deepEqual(rows('SELECT agent_id, identity, test_command, default_branch FROM assistant_project_folders'),
+            [['synthetic-writer', '1:2:3', null, null]]);
+          assert.deepEqual(rows('SELECT upstream_id, agent FROM web_sessions'), [['synthetic-upstream', 'workbook']]);
+        }
+        fixture.run('Rollback-OEP', []);
+        restoredBackup();
         using db = new DatabaseSync(webDatabase, { readOnly: true });
-        const rows = (sql: string) => db.prepare(sql).all().map(row => Object.values(row));
-        assert.deepEqual(rows('SELECT * FROM agent_workbook_settings'), [['synthetic-writer', 1]]);
-        assert.deepEqual(rows('SELECT * FROM external_helper_settings'), [['claude_code', 1, 1, 1, 2]]);
-        assert.deepEqual(rows('SELECT upstream_id, agent FROM web_sessions'), [['synthetic-upstream', 'workbook']]);
-      }
-      fixture.run('Rollback-OEP', []);
-      restoredBackup();
-      using db = new DatabaseSync(webDatabase, { readOnly: true });
-      assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 23);
-      assert.deepEqual(db.prepare('SELECT name FROM sqlite_schema WHERE name IN (?, ?)')
-        .all('external_helper_limits', 'agent_workbook_settings'), []);
-      assert.equal(db.prepare('SELECT upstream_id FROM web_sessions WHERE id=?').get('legacy-workbook')?.upstream_id, 'synthetic-upstream');
-    });
+        assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, prior);
+        assert.deepEqual(db.prepare('SELECT name FROM sqlite_schema WHERE name IN (?, ?) ORDER BY name')
+          .all('external_helper_limits', 'agent_workbook_settings').map(row => row.name),
+          prior === 23 ? [] : ['agent_workbook_settings', 'external_helper_limits']);
+        assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='assistant_project_handovers'").get(), undefined);
+        assert.deepEqual(db.prepare("SELECT name FROM pragma_table_info('assistant_project_folders') WHERE name IN ('test_command','default_branch')").all(), []);
+        assert.equal(db.prepare("SELECT identity FROM assistant_project_folders WHERE agent_id='synthetic-writer'").get()?.identity, '1:2:3');
+        assert.equal(db.prepare('SELECT upstream_id FROM web_sessions WHERE id=?').get('legacy-workbook')?.upstream_id, 'synthetic-upstream');
+      });
+    }
   } finally { fixture.cleanup(); }
 });
 

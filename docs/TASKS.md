@@ -18,16 +18,17 @@ Wave A：不需擁有者決定（依序；C1、C2 可並行）
 
 - [ ] C1 凍結 1.0.10 基準：記錄整合 SHA、schema 與基準結果，補「OpenCode 重啟後重開會話」、重啟標記與 `projectSkills` 測試。
 - [ ] C2 修正新增 Telegram bot 無法重送（`resend` 改用完整 `accountId`），補測試。
-- [ ] C3 Workflow Run 來源紀錄（migration `026_workflow_run_sources.sql`，聊天、能力頁、Telegram 三個入口同交易寫入）。
+- [ ] C3 Workflow Run 來源紀錄（migration `027_workflow_run_sources.sql`，聊天、能力頁、Telegram 三個入口同交易寫入）。
 - [ ] C4 首頁 workflow 候選選擇、修正清單截斷、缺輸入不建 Run，以合成 RF log → XLSX 驗收。
 - [ ] C5 聊天卡片接手的 run 標記 `entry='web-chat'` 與來源會話，接手時重新檢查授權。
 - [ ] C6 Telegram `/run` 建 Run 與存 Run ID 之間崩潰的對帳（`request_key`）。
-- [ ] C7 Skill 回復上一版與新 Skill 草稿表（migration `027_skill_drafts.sql`），記錄使用的 Skill digest。
+- [ ] C7 Skill 回復上一版與新 Skill 草稿表（migration `028_skill_drafts.sql`），記錄使用的 Skill digest。
 - [ ] C8 Main Agent「只提案」工具 `oep_skill_propose`／`oep_skill_proposal_status`，核准僅限擁有者 UI。
 
 Wave B：依擁有者決定（共識文件第 3 節 D1–D5）
 
-- [ ] C9 Project 入口：專職助理＋資料夾、測試指令與預設分支、`main` 不再新綁並提供移交（migration `028_project_settings.sql`）。
+- [x] C9 Project 入口：已實作專職助理＋資料夾、測試指令與預設分支、`main` 移交與 ACL 對帳、衝突後重新產生提案與唯讀委派。1.0.13 整合採用 `026_project_settings.sql`。外部 CLI 實機驗收（T8）待擁有者帳號設定完成。 [決策與回退](DECISIONS.md#2026-11-27-c9-project-entry)
+- [x] C9 工作台專案側欄與唯讀檔案瀏覽器。新增及解除綁定沿用助理權限，檔案樹支援鍵盤操作、提案標記與窄版面板。 [決策](DECISIONS.md#2026-11-27-c9-projects-sidebar-and-file-explorer)
 - [ ] C10 Sales 的 Telegram 情境：沿用現有 BI 收件 bot（D3）。
 - [ ] C11 同一助理可同時處理多個對話（D5）：寫入型會話各自使用獨立工作副本（git worktree 或複本），合併回專案前經審查；排在 C9 之後。
 - [x] 擁有者回覆 D1–D5（2026-11-26）：D1 專職助理＋資料夾；D2 主助理不再新綁、已綁移交；D3 現有 BI 收件 bot；D4 核准的新版 Skill 立即套用到已開對話；D5 **不接受排隊，同一助理要能同時做**（新增 C11）。
@@ -94,6 +95,7 @@ Wave B：依擁有者決定（共識文件第 3 節 D1–D5）
 - [x] 修正核准的 HTTPS 新聞頁閱讀版空白，從來源卡片直接查看已儲存的原始網頁或重新轉檔。新增預設開啟的網頁雜訊過濾、移除數量摘要及引用回歸檢查。 [決策](DECISIONS.md#2026-11-26-bi-閱讀版與網頁雜訊)
 - [x] BI 擷取入庫支援逐張及批次捨棄原因、收合的已捨棄清單、還原與執行摘要統計。 [決策](DECISIONS.md#2026-11-26-bi-候選卡片捨棄原因與還原)
 - [x] BI 擷取 Skill 各自開啟 Markdown 預覽及編輯分頁，可儲存至當前領域、還原預設，並在接受 AI 提案時保留尚未儲存的編輯。 [決策](DECISIONS.md#2026-11-26-bi-擷取-skill-的-markdown-分頁)
+- [x] BI 建置頁顯示審核、核准與發布的後續操作，並可直接發布已核准草稿。擷取 Skill 分頁新增 AI 對話、Markdown 差異與套用後手動儲存，機密範圍只提供 Gateway。 [決策](DECISIONS.md#2026-11-27-bi-審核發布與擷取-skill-助理)
 
 ### 後續（P2，依序）
 
@@ -547,6 +549,7 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [x] 在 Web 與 Telegram 加入公開網頁讀取、Gateway 搜尋、助理開關、機密會話阻擋與查詢紀錄。
 - [x] Gateway 未設定可用搜尋工具時，以獨立 Edge 設定檔提供本機搜尋。使用合成結果頁驗證引文、服務優先順序與機密會話阻擋，並提供雙語設定截圖。 [繁體中文](validation/assistant-web-tools/zh-TW-local-search.png) · [English](validation/assistant-web-tools/en-local-search.png)
 - [x] 修正 1.0.11 對話查詢的接續搜尋與來源摘錄，並加入搜尋方式及測試結果。以合成模型、結果頁和來源頁驗證雙語對話、Telegram、服務失敗及機密會話阻擋。 [決策紀錄](DECISIONS.md#2026-11-26-助理搜尋後的來源查證)
+- [x] 修正 1.0.12 本機搜尋失敗原因、Google 提示和可設定的單次備援。以合成結果頁和對話驗證原因代碼、備援引擎、測試搜尋和來源網址。 [決策紀錄](DECISIONS.md#2026-11-27-本機搜尋失敗原因與備援)
 - [ ] 下一版安裝後，由擁有者從正式環境測試搜尋，並確認一般對話可附上可點選的來源網址。
 - [ ] 擁有者請 Gateway 管理員在 LiteLLM 設定一個搜尋工具並授權 OEP 的金鑰使用，再從「設定 → 模型 → Gateway」選為優先使用的搜尋工具。
 

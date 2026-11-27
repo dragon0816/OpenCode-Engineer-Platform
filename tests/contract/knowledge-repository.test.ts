@@ -13,8 +13,8 @@ import { goldFixture } from '../fixtures/knowledge/gold.ts';
 import { forecast, forecastQuestions, forecastRepository, sentinels, syntheticRepository } from '../fixtures/knowledge/repository.ts';
 
 function testFolder() {
-  mkdirSync('.phase0', { recursive: true });
-  return mkdtempSync(resolve('.phase0', 'repo-reader-'));
+  mkdirSync('.phase0/tmp', { recursive: true });
+  return mkdtempSync(resolve('.phase0/tmp', 'repo-reader-'));
 }
 
 function fingerprints(root: string) {

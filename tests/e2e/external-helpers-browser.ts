@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { chromium } from './chromium.ts';
 import type { webAPI } from './web-api.ts';
 import { assertWorkbenchFits, selectLocale } from './gui-locales.ts';
 import type { subscriptionHelper } from '../fixtures/external-helpers/subscription.ts';
+import { guardedFixtureDirectory } from '../project-test-directory.ts';
 
 type Options = {
   page: Awaited<ReturnType<typeof chromium>>;
@@ -187,15 +187,19 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
   const output = await api.get(path + '/external-files/' + direct.id + '/0');
   assert.equal(output.status, 200);
   assert.equal(await output.text(), 'Synthetic verified output\n');
-  const folder = mkdtempSync(join(tmpdir(), 'oep-helper-project-review-'));
+  const folder = guardedFixtureDirectory('oep-helper-project-review-');
   const changedFile = join(folder, 'synthetic-result.txt');
-  const setProject = async (projectFolder: { path: string; confirm: true } | null) => {
-    const { agent } = await json(await api.get('/api/agents/main'));
-    await json(await api.post('/api/agents/main', { revision: agent.revision, action: 'edit', projectFolder }));
-  };
+  let specialist: { id: string; revision: number } | undefined;
   try {
     writeFileSync(join(folder, 'sample.txt'), 'Synthetic project input');
-    await setProject({ path: folder, confirm: true });
+    const { revision } = await json(await api.get('/api/agents'));
+    const { agent } = await json(await api.post('/api/agents', { revision, name: 'Synthetic external Project',
+      modelSource: 'codex_cli', projectFolder: { path: folder, confirm: true } }), 201);
+    specialist = agent;
+    const workspace = agent.workspaces.find(({ isDefault }: { isDefault: boolean }) => isDefault).id;
+    const sessions = '/api/agents/' + agent.id + '/workspaces/' + workspace + '/sessions';
+    const projectSession = await json(await api.post(sessions, {}), 201);
+    await page.evaluate('localStorage.setItem("oep.activeSession", ' + JSON.stringify(projectSession.id) + ')');
     await reload('Connected');
     await page.ready("document.querySelector('#composer-project-files').checkVisibility()");
     await page.evaluate(`document.querySelector('#composer-project-files').value = 'sample.txt';
@@ -204,10 +208,10 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
     await page.ready(`document.querySelector('${accept}')?.checkVisibility()`);
     await activate(accept);
     await page.ready("!document.querySelector('#send').disabled");
-    const last = (await json(await api.get(path + '/state'))).runs.at(-1);
+    const last = (await json(await api.get(sessions + '/' + projectSession.id + '/state'))).runs.at(-1);
     assert.notEqual(last.id, direct.id);
     assert.equal(last.state, 'verified', JSON.stringify(last));
-    const changes = '/api/agents/main/project-changes/' + last.id;
+    const changes = '/api/agents/' + agent.id + '/project-changes/' + last.id;
     assert.equal((await json(await api.get(changes))).state, 'pending');
     assert.equal(existsSync(changedFile), false);
     assert.equal((await json(await api.post(changes, { action: 'apply' }))).state, 'applied');
@@ -215,7 +219,10 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
     assert.equal((await json(await api.post(changes, { action: 'revert' }))).state, 'reverted');
     assert.equal(existsSync(changedFile), false);
   } finally {
-    await setProject(null);
+    if (specialist) await json(await api.post('/api/agents/' + specialist.id, {
+      revision: specialist.revision, action: 'edit', projectFolder: null,
+    }));
+    await page.evaluate('localStorage.setItem("oep.activeSession", ' + JSON.stringify(session.id) + ')');
     rmSync(folder, { recursive: true, force: true });
   }
   await setSource('gateway');

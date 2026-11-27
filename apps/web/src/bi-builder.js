@@ -1,4 +1,4 @@
-import { errorText } from './api.js';
+import { errorText, request } from './api.js';
 import { confirmLink, externalURL, openReader } from './document-preview.js';
 import { openKnowledgeExport } from './knowledge-export.js';
 import { biDocumentIssues } from './bi-documents.js';
@@ -10,6 +10,7 @@ import { highlightQuote, sourceLocation } from './bi-source-passage.js';
 import { ratingSummary } from './bi-benchmark-review.js';
 import { analysisTitle, assignmentReason, biInspection, dashboardLabels, domainName, domainOptions } from './bi-inspection.js';
 import { gatewayModelOption } from './external-helpers.js';
+import { confirmBiPublication, knowledgeLink, publishedVersion, reviewEndpoint } from './bi-publication.js';
 import { bindFilePicker, formatDate, getLocale, joinText, message, optionText, resolveText, setAttribute, setText } from './i18n.js';
 
 // Stage navigation and shared progress adapted from AEP aep_bi/host/bi_page.py at 861d0c0ca0813073f3944d4aff88818980beff2a.
@@ -114,7 +115,7 @@ function integer(id, min, max) {
   return input;
 }
 
-export async function openBiBuilder(area, api, signal, openReview, draft, openPanel) {
+export async function openBiBuilder(area, api, signal, openReview, draft, openPanel, openKnowledge) {
   const form = element('div', undefined, 'form');
   form.className = 'bi-builder';
   area.replaceChildren(form);
@@ -123,7 +124,16 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const pipeline = element('ol', undefined, 'steps');
   stageNav.append(pipeline);
   const stageButtons = steps.map((name, index) => {
-    const jump = button(name, 'step-' + stageIds[index], () => selectStep(index, true));
+    const jump = button(name, 'step-' + stageIds[index], event => {
+      if (index === 4 && reviewId()) {
+        const opener = event.currentTarget;
+        if (activeView !== 'build') selectView('build');
+        selectStep(4);
+        return openCurrentReview(opener);
+      }
+      selectStep(index, true);
+      if (index === 5 && canPublish()) return publishCurrentReview();
+    });
     jump.setAttribute('aria-controls', 'bi-builder-' + stageIds[index] + '-panel');
     if (index >= 1 && index <= 3) {
       const number = element('span', String(index));
@@ -324,17 +334,25 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       target.cardCount = workspace.summary?.cards ?? 0;
     }
   }));
-  const review = button(message('biBuilder.openReview'), 'review', event => {
-    const opener = event.currentTarget;
-    const { id, reviewId } = current;
+  const reviewId = () => current?.reviewId ?? current?.staleReviewId;
+  async function openCurrentReview(opener) {
+    const id = current?.id;
+    const reviewIdToOpen = reviewId();
+    if (!reviewIdToOpen) return;
     return perform(async () => {
-      const preview = await openReview(reviewId, opener, signal, packDomain);
-      preview?.signal.addEventListener('abort', () => {
+      const preview = await openReview(reviewIdToOpen, opener, signal, packDomain);
+      const refresh = () => {
         if (signal.aborted || current?.id !== id) return;
-        void perform(async () => draw(await api.call('bi.status', { id })), { announce: false });
-      }, { once: true, signal });
+        void refreshReview(true);
+        void refreshReviewedRun();
+      };
+      if (preview && reviewOpener !== preview) {
+        reviewOpener = preview;
+        preview.signal.addEventListener('abort', refresh, { once: true, signal });
+      }
     }, { announce: false });
-  });
+  }
+  const review = button(message('biBuilder.openReview'), 'review', event => openCurrentReview(event.currentTarget));
   const nextReview = button(message('biBuilder.nextReview'), 'next-review', () => selectStep(4, true));
   const nextTesting = button(message('biBuilder.nextTesting'), 'next-testing', () => selectStep(3, true));
   const reader = select('reader', { auto: message('biBuilder.autoReader'), text: message('biBuilder.textReader'),
@@ -417,6 +435,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const skillOrigin = element('p', undefined, 'skill-origin');
   let skillDefaults = new Map();
   const skillTabs = new Map();
+  let skillAssistPanels = 0;
   const skillScope = () => JSON.stringify([schema.value, packDomain, settingsSchema?.template?.reference]);
   const skillTabKey = id => 'bi-ingest-skill:' + JSON.stringify([skillScope(), id]);
   const openSkill = button(message('biBuilder.openSkill'), 'open-skill', () => openSkillTab(skill.value, openSkill));
@@ -434,7 +453,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   });
   function drawSkillTabs(replaceDraft) {
     for (const [key, tab] of skillTabs) {
-      const { id, scope, scopeLabel, editor } = tab;
+      const { id, scope, scopeLabel, editor, authoring, assistAllowed } = tab;
       const inScope = scope === skillScope();
       const available = !inScope || skillDefaults.has(id);
       const label = skillDefaults.get(id)?.label;
@@ -447,6 +466,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
         busy, inScope, available, scope: scopeLabel, canSelect: id !== savedSkillId(),
         canRevert: Boolean(id || savedSkillId() || skillOverride(id)),
       }, key === replaceDraft);
+      authoring.update(aiAvailable && assistAllowed, busy || !inScope || !available);
     }
   }
   function openSkillTab(id, opener) {
@@ -455,15 +475,24 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     const panel = openPanel(key, skillLabel(id), opener);
     if (!skillTabs.has(key)) {
       const scope = skillScope();
-      const domain = selectedTarget()?.domains?.find(item => item.id === packDomain);
-      const scopeLabel = joinText([selectedTarget()?.title,
+      const target = selectedTarget();
+      const domain = target?.domains?.find(item => item.id === packDomain);
+      const scopeLabel = joinText([target?.title,
         message('biBuilder.currentDomain', { name: domain ? domainName(domain) : message('biBuilder.allDomains') }),
         settingsSchema?.template?.label]);
       const editor = skillMarkdownEditor(panel, {
         save: (markdown, status) => saveSkill(id, markdown, status),
         revert: status => saveSkill('', undefined, status, true),
       });
-      skillTabs.set(key, { id, scope, scopeLabel, editor, label: skillDefaults.get(id).label });
+      const assistScope = { schema: schema.value, domain: packDomain };
+      const authoring = biAiAssist({ stage: 'ingest', api, element, button, field, scope: () => assistScope,
+        draft: () => ({ markdown: editor.markdown() }), perform,
+        editor: { skill: id, signal: panel.signal, panelId: 'skill-' + ++skillAssistPanels, apply: editor.apply },
+      });
+      panel.body.append(authoring.section);
+      panel.onActivate = authoring.open;
+      skillTabs.set(key, { id, scope, scopeLabel, editor, authoring, label: skillDefaults.get(id).label,
+        assistAllowed: Boolean(target && !target.vault.startsWith('bi-document-')) });
       panel.signal.addEventListener('abort', () => skillTabs.delete(key), { once: true });
     }
     drawSkillTabs();
@@ -476,6 +505,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
         skill.value = savedSkillId();
         drawSkillOrigin();
         drawSkillTabs(key);
+        void skillTabs.get(key)?.authoring.open();
         if (revert && id) openSkillTab('', openSkill);
         setText(status, message('biBuilder.settingsSaved'));
       }, { status });
@@ -788,19 +818,42 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   reviewSettings.className = 'bi-actions';
   reviewSettings.append(reviewTestingSettings, dashboardSettings);
   const benchmarkStale = element('p', message('biBuilder.benchmarkStale'), 'benchmark-stale');
-  reviewActions.append(reviewBenchmark, submit, review);
+  reviewActions.append(reviewBenchmark, submit);
   reviewArea.append(element('h3', steps[4]), element('p', message('biBuilder.reviewHint')), reviewSettings, benchmarkStale, reviewActions);
   const publishArea = element('section', undefined, 'publish-panel');
   const publishActions = element('div');
   publishActions.className = 'bi-actions';
   const exportFile = button(message('knowledge.export'), 'export-knowledge', event => {
-    if (current?.vault && current.publication) {
-      void openKnowledgeExport(openPanel, { vault: current.vault, revision: current.publication }, event.currentTarget);
+    const revision = publication();
+    if (current?.vault && revision) {
+      void openKnowledgeExport(openPanel, { vault: current.vault, revision }, event.currentTarget);
     }
   });
   exportFile.hidden = true;
   publishActions.append(exportFile);
-  publishArea.append(element('h3', steps[5]), element('p', message('biBuilder.publishHint')), produced, publishActions);
+  const publishHint = element('p', message('biBuilder.publishHint'));
+  publishArea.append(element('h3', steps[5]), publishHint, produced, publishActions);
+  const nextActions = element('section', undefined, 'review-next-actions');
+  nextActions.className = 'bi-publication';
+  const progressLabel = element('p', undefined, 'review-progress');
+  const publishReason = element('p', undefined, 'publish-reason');
+  for (const status of [progressLabel, publishReason]) status.setAttribute('role', 'status');
+  const approvalLink = button(message('biBuilder.returnToReview'), 'approve-review', event => openCurrentReview(event.currentTarget));
+  const publishButton = button(message('review.publish'), 'publish-review', publishCurrentReview);
+  publishButton.className = 'bi-primary';
+  publishButton.setAttribute('aria-describedby', publishReason.id);
+  const publicationLink = element('div');
+  const publishStatus = element('p');
+  publishStatus.setAttribute('role', 'status');
+  const actionsList = element('ol');
+  for (const [label, ...content] of [[message('biBuilder.review'), review], [message('jobs.approve'), progressLabel, approvalLink],
+    [message('biBuilder.publish'), publishReason, publishButton, publicationLink, publishStatus]]) {
+    const step = element('li');
+    step.append(element('strong', label), ...content);
+    actionsList.append(step);
+  }
+  nextActions.append(element('h4', message('biBuilder.reviewNextActions')), actionsList);
+  reviewArea.insertBefore(nextActions, reviewSettings);
   const panels = [library, ...areas, reviewArea, publishArea];
   panels.forEach((section, index) => {
     const heading = section.querySelector('h3');
@@ -880,10 +933,119 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   let inboxSchedule, resumableIntakes = [];
   let startedAt;
   let progressTimer;
+  let reviewOpener;
+  let reviewProgress;
+  let reviewRequest;
+  let reviewedRunRequest;
+  let reviewTimer;
+  let linkedVault;
   const ledger = new Map();
   selectView('build');
   selectStep(0);
-  signal.addEventListener('abort', () => clearInterval(progressTimer), { once: true });
+  signal.addEventListener('abort', () => {
+    clearInterval(progressTimer);
+    clearTimeout(reviewTimer);
+  }, { once: true });
+
+  function publication() { return reviewProgress?.publication || current?.publication; }
+
+  function publishBlock() {
+    if (current?.staleReviewId) return message('review.biStaleSource');
+    if (reviewProgress?.publication) return publishedVersion(reviewProgress.publicationVersion);
+    if (current?.publication) return message('jobs.published');
+    if (!reviewProgress) return message('review.biReviewLoading');
+    if (reviewProgress.staleSource) return message('review.biStaleSource');
+    if (reviewProgress.staleBase) return message('review.biStaleBase');
+    if (reviewProgress.status === 'rejected') return message('biBuilder.rejectedHint');
+    const remaining = reviewProgress.cards && reviewProgress.cards.total - reviewProgress.cards.decided;
+    if (reviewProgress.status === 'pending' && remaining) return message('review.biCardsRemaining', { count: remaining });
+    if (reviewProgress.status !== 'approved') return message('review.biApprovalRequired');
+  }
+
+  function canPublish() { return Boolean(reviewId() && !busy && !publishBlock()); }
+
+  function drawReviewProgress() {
+    nextActions.hidden = !reviewId();
+    publishHint.hidden = !nextActions.hidden;
+    exportFile.hidden = !publication();
+    exportFile.disabled = busy;
+    if (!reviewId()) return;
+    const cards = reviewProgress?.cards;
+    const state = reviewProgress?.status;
+    const label = state === 'approved' ? message('jobs.approved') : cards ?
+      message('review.biCardProgress', { ...cards, remaining: cards.total - cards.decided }) : publishBlock();
+    for (const [node, text] of [[progressLabel, label], [publishReason, publishBlock() ?? message('review.biPublishExplanation')]]) {
+      if (node.textContent !== resolveText(text)) setText(node, text);
+    }
+    review.disabled = approvalLink.disabled = busy;
+    approvalLink.hidden = state !== 'pending';
+    publishButton.disabled = !canPublish();
+    publishButton.hidden = Boolean(publication());
+    const vault = publication() ? current.vault : undefined;
+    if (vault !== linkedVault) {
+      publicationLink.replaceChildren(...(vault ? [knowledgeLink(vault, openKnowledge)] : []));
+      linkedVault = vault;
+    }
+  }
+
+  async function refreshReviewedRun() {
+    const displayed = current;
+    if (!displayed || signal.aborted) return;
+    const revision = publication();
+    if (reviewedRunRequest?.displayed === displayed && reviewedRunRequest.revision === revision) return;
+    const active = reviewedRunRequest = { displayed, revision };
+    const isCurrent = () => !signal.aborted && current === displayed && reviewedRunRequest === active && !busy;
+    try {
+      const result = await api.call('bi.status', { id: displayed.id });
+      if (isCurrent()) draw(result, false);
+    } catch (error) {
+      if (isCurrent()) setText(feedback, errorText(error));
+    } finally {
+      if (reviewedRunRequest === active) reviewedRunRequest = undefined;
+    }
+  }
+
+  async function refreshReview(fresh = false) {
+    const id = reviewId();
+    if (!id || signal.aborted) return;
+    if (!fresh && reviewRequest?.id === id) return reviewRequest.done;
+    clearTimeout(reviewTimer);
+    // A response captured before the review action may still be in flight.
+    const isCurrent = () => !signal.aborted && reviewId() === id && reviewRequest?.done === done;
+    const done = request(reviewEndpoint, { data: { action: 'progress', id,
+      edit: reviewProgress?.cards ? reviewProgress.edit : undefined }, signal }).then(next => {
+      if (!isCurrent()) return;
+      const justPublished = next.publication && !publication();
+      const cards = next.cards ?? (next.status === 'pending' && next.edit === reviewProgress?.edit ? reviewProgress.cards : undefined);
+      reviewProgress = { ...next, cards };
+      if (justPublished && activeStep === 4) selectStep(5);
+      else drawReviewProgress();
+      drawBadges();
+      if (justPublished && !busy) void refreshReviewedRun();
+    }).catch(error => {
+      if (isCurrent() && !reviewProgress && !publication()) setText(publishReason, errorText(error));
+    }).finally(() => {
+      if (reviewRequest?.done !== done) return;
+      reviewRequest = undefined;
+      clearTimeout(reviewTimer);
+      if (!signal.aborted && reviewId() === id && !reviewProgress?.publication && reviewProgress?.status !== 'rejected') {
+        reviewTimer = setTimeout(() => void refreshReview(), 2500);
+      }
+    });
+    reviewRequest = { id, done };
+    return done;
+  }
+
+  function publishCurrentReview() {
+    if (!canPublish() || !confirmBiPublication(signal)) return;
+    return perform(async () => {
+      const id = reviewId();
+      try { await request(reviewEndpoint, { data: { action: 'publish', id }, signal }); }
+      finally { await refreshReview(true); }
+      draw(await api.call('bi.status', { id: current.id }));
+      setText(publishStatus, '');
+    }, { status: publishStatus });
+  }
 
   function selectedTarget() { return choices.find(item => item.id === schema.value); }
   function selectedWorkspace() { return selectedTarget()?.working ? selectedTarget().vault : undefined; }
@@ -930,7 +1092,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     if (index === 1) sourceSplit.after(report);
     else if (actions) actions.before(report);
     else library.append(report);
-    (index === 5 ? publishActions : reviewActions).append(review);
+    if (index === 5) publishActions.before(nextActions);
+    else reviewSettings.before(nextActions);
     updateReportVisibility();
     controls();
     drawVerify();
@@ -1012,6 +1175,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
 
   function resetRun() {
     current = undefined;
+    reviewProgress = undefined;
+    reviewRequest = undefined;
+    clearTimeout(reviewTimer);
+    drawReviewProgress();
     previewSource = undefined;
     sourceRenderKey = undefined;
     selectedCandidates.clear();
@@ -1338,10 +1505,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       !scopedCandidates(current).some(item => item.state === 'pass');
     submit.disabled = busy;
     submit.hidden = current?.state !== 'validated' || current?.scheduled || current.benchmarkCurrent === false || !benchmarkInScope(current);
-    review.hidden = !current?.reviewId || (activeStep === 5 && current.reviewState !== 'approved' && current.reviewState !== 'published');
-    review.disabled = busy;
-    exportFile.hidden = current?.reviewState !== 'published' || !current.publication;
-    exportFile.disabled = busy;
+    stageButtons[4].disabled = stageButtons[5].disabled = busy;
+    drawReviewProgress();
     for (const control of sourcePreview.querySelectorAll('#bi-builder-reconvert, #bi-builder-edit-source-hint, #bi-builder-edit-conversion')) {
       control.disabled = busy;
     }
@@ -1357,14 +1522,22 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
 
   function draw(result, follow = true) {
     const previous = current;
+    const previousState = publication() ? 'published' : previous?.reviewState || previous?.state;
     current = result;
+    if ((previous?.reviewId ?? previous?.staleReviewId) !== reviewId()) {
+      clearTimeout(reviewTimer);
+      reviewProgress = undefined;
+      reviewRequest = undefined;
+      setText(publishStatus, '');
+      void refreshReview();
+    }
     if (result.id !== previous?.id) {
       previewSource = result.id;
       selectedCandidates.clear();
     }
     ledger.set(result.id, result);
-    const state = result.reviewState || result.state;
-    if (follow || previous?.id !== result.id || (previous.reviewState || previous.state) !== state) selectStep(runStage(result));
+    const state = publication() ? 'published' : result.reviewState || result.state;
+    if (follow || previous?.id !== result.id || previousState !== state) selectStep(state === 'published' ? 5 : runStage(result));
     if (result.state === 'extracting' && result.totalChunks > 0) {
       progress.value = 100 * result.completedChunks / result.totalChunks;
     } else if (working.has(result.state)) progress.removeAttribute('value');
@@ -1978,7 +2151,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   }
 
   function drawBadges() {
-    const state = current?.reviewState || current?.state;
+    const state = publication() ? 'published' : reviewProgress?.status || current?.reviewState || current?.state;
     const runIndex = current ? runStage(current) : 0;
     const done = message('biBuilder.stageDone');
     const ready = message('biBuilder.stageReady');
@@ -1988,7 +2161,12 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       let label = waiting;
       if (index === 0) label = selectedWorkspace() || current ? done : ready;
       else if (!current && index === sourceNextStage()) label = ready;
-      else if (index === runIndex) {
+      else if (reviewId() && index >= 4) {
+        if (state === 'published') label = done;
+        else if (current.staleReviewId || reviewProgress?.staleSource || reviewProgress?.staleBase) label = attention;
+        else if (state === 'approved') label = index === 4 ? done : ready;
+        else if (index === 4) label = state === 'rejected' ? attention : ready;
+      } else if (index === runIndex) {
         if (working.has(state)) label = message('biBuilder.working');
         else if (state === 'needs-attention' && index === 2 && current.candidates.some(item => item.state === 'pass') &&
             current.candidates.every(item => item.state !== 'needs-attention')) label = ready;
@@ -2072,6 +2250,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       if (!working.has(current?.state) && !progress.hasAttribute('value')) progress.value = 0;
       controls();
       drawVerify();
+      if (reviewProgress?.publication && !current?.publication) void refreshReviewedRun();
     }
   }
 

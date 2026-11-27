@@ -1,0 +1,249 @@
+import { errorText, request } from './api.js';
+import { message, setAttribute, setText } from './i18n.js';
+import { appendMarkdown } from './markdown.js';
+
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text) setText(node, text);
+  if (className) node.className = className;
+  return node;
+}
+
+function button(text, click) {
+  const node = element('button', text);
+  node.type = 'button';
+  node.addEventListener('click', click);
+  return node;
+}
+
+const icons = {
+  folder: 'M3 6h7l2 2h9v11H3z',
+  file: 'M6 3h8l4 4v14H6zM14 3v5h4',
+  code: 'm8 7-5 5 5 5m8-10 5 5-5 5m-3-13-2 16',
+  text: 'M5 5h14M5 10h14M5 15h14M5 20h9',
+  image: 'M3 4h18v16H3zM3 16l5-5 5 5 3-3 5 5M15 9h2',
+};
+const markerLabels = { new: message('project.marker-new'), modified: message('project.marker-modified') };
+
+function icon({ kind, name }) {
+  const extension = name.split('.').at(-1).toLowerCase();
+  const type = kind === 'directory' ? 'folder' : /^(png|jpe?g|gif|webp|svg|bmp|ico)$/.test(extension) ? 'image' :
+    /^(js|mjs|ts|tsx|jsx|py|go|rs|cpp|c|cs|java|html|css|json|ya?ml|sh|ps1|sql)$/.test(extension) ? 'code' :
+    /^(md|txt|csv|log)$/.test(extension) ? 'text' : 'file';
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.dataset.fileType = type;
+  const path = document.createElementNS(svg.namespaceURI, 'path');
+  path.setAttribute('d', icons[type]);
+  svg.append(path);
+  return svg;
+}
+
+function fileContents(body, result, file) {
+  body.replaceChildren();
+  if (result.kind === 'image') {
+    const image = element('img', null, 'project-preview-image');
+    image.alt = file.name;
+    image.src = 'data:' + result.mime + ';base64,' + result.base64;
+    image.addEventListener('error', () => setText(body, message('project.file-binary')), { once: true });
+    body.append(image);
+  } else if (result.kind === 'text') {
+    const text = result.text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+    const count = text.split('\n').length;
+    const code = element('div', null, 'project-code');
+    code.tabIndex = 0;
+    setAttribute(code, 'aria-label', message('project.file-source'));
+    const numbers = element('pre', Array.from({ length: count }, (_, index) => index + 1).join('\n'), 'project-line-numbers');
+    numbers.setAttribute('aria-hidden', 'true');
+    code.append(numbers, element('pre', text));
+    if (/\.(?:md|markdown)$/i.test(file.name)) {
+      const markdown = element('div', null, 'project-markdown');
+      markdown.hidden = true;
+      const toggle = button(message('project.markdown-preview'), () => {
+        if (markdown.hidden && !markdown.hasChildNodes()) appendMarkdown(markdown, text);
+        markdown.hidden = !markdown.hidden;
+        code.hidden = !markdown.hidden;
+        toggle.setAttribute('aria-pressed', String(!markdown.hidden));
+      });
+      toggle.setAttribute('aria-pressed', 'false');
+      body.append(toggle, markdown);
+    }
+    body.append(code);
+  } else setText(body, result.kind === 'large' ? message('project.file-large') : message('project.file-binary'));
+}
+
+export function openProjectExplorer(preview, entry, openPreview) {
+  const endpoint = '/api/agents/' + entry.id + '/project-files';
+  const send = (data, signal) => request(endpoint, { data: { ...data, revision: entry.projectFolder.revision }, signal });
+  const toolbar = element('div', null, 'project-explorer-toolbar');
+  const status = element('p', null, 'project-tree-status');
+  status.setAttribute('role', 'status');
+  const tree = element('ul', null, 'project-tree');
+  tree.setAttribute('role', 'tree');
+  setAttribute(tree, 'aria-label', message('project.files'));
+  const hideNoise = element('input');
+  hideNoise.type = 'checkbox';
+  const preference = 'oep.projectHideNoise';
+  hideNoise.checked = localStorage.getItem(preference) !== 'false';
+  const hideLabel = element('label', null, 'agent-checkbox');
+  hideLabel.append(hideNoise, element('span', message('project.hide-noise')));
+  const refresh = button(message('project.refresh'), () => reload());
+  refresh.id = 'refresh-project-files';
+  toolbar.append(refresh, hideLabel);
+  preview.body.append(toolbar, status, tree);
+  let directoryRequests;
+  let activePath = '';
+  const listings = new Map();
+  const expanded = new Set();
+
+  function focusItem(item) {
+    if (!item) return;
+    tree.querySelector('[tabindex="0"]')?.setAttribute('tabindex', '-1');
+    item.tabIndex = 0;
+    activePath = item.dataset.projectPath;
+    item.focus({ preventScroll: true });
+    item.firstElementChild.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
+  function openFile(file, opener) {
+    const tab = openPreview('project-file:' + file.path, file.name, opener);
+    tab.heading.title = file.path;
+    if (tab.onActivate) return;
+    let loading;
+    tab.onActivate = async () => {
+      loading?.abort();
+      loading = new AbortController();
+      const signal = AbortSignal.any([loading.signal, tab.signal]);
+      setText(tab.body, message('ui.loading'));
+      try {
+        const result = await send({ action: 'read', path: file.path }, signal);
+        if (!signal.aborted) fileContents(tab.body, result, file);
+      } catch (error) {
+        if (!signal.aborted) setText(tab.body, file.pending && error.status === 404 ? message('project.file-pending') : errorText(error));
+      }
+    };
+    void tab.onActivate();
+  }
+
+  function draw() {
+    const root = listings.get('');
+    const hadFocus = tree.contains(document.activeElement);
+    tree.replaceChildren(...(root?.entries ?? []).map(item => row(item, 1)));
+    const items = [...tree.querySelectorAll('[role="treeitem"]')];
+    const active = items.find(item => item.dataset.projectPath === activePath) ?? items[0];
+    tree.tabIndex = active ? -1 : 0;
+    if (active) {
+      active.tabIndex = 0;
+      activePath = active.dataset.projectPath;
+      if (hadFocus) focusItem(active);
+    } else if (hadFocus) tree.focus();
+  }
+
+  function row(file, level) {
+    const directory = file.kind === 'directory';
+    const open = directory && expanded.has(file.path);
+    const item = element('li', null, 'project-tree-item');
+    item.setAttribute('role', 'treeitem');
+    item.setAttribute('aria-level', String(level));
+    setAttribute(item, 'aria-label', file.marker ? message('project.marked-file', {
+      name: file.name, marker: markerLabels[file.marker],
+    }) : file.name);
+    item.dataset.projectPath = file.path;
+    item.tabIndex = -1;
+    if (directory) item.setAttribute('aria-expanded', String(open));
+    const line = element('span', null, 'project-tree-line');
+    const chevron = element('span', directory ? (open ? '⌄' : '›') : '', 'project-tree-chevron');
+    chevron.setAttribute('aria-hidden', 'true');
+    const name = element('span', file.name, 'project-tree-name');
+    name.title = file.name;
+    line.append(chevron, icon(file), name);
+    if (file.marker) {
+      const marker = element('span', file.marker === 'new' ? 'U' : '●', 'project-file-marker');
+      marker.dataset.marker = file.marker;
+      marker.setAttribute('aria-hidden', 'true');
+      setAttribute(marker, 'title', markerLabels[file.marker]);
+      line.append(marker);
+    }
+    item.append(line);
+    line.addEventListener('click', () => {
+      focusItem(item);
+      if (directory) toggle(file.path);
+      else openFile(file, item);
+    });
+    item.addEventListener('keydown', event => {
+      if (event.target !== item) return;
+      const items = [...tree.querySelectorAll('[role="treeitem"]')];
+      const index = items.indexOf(item);
+      switch (event.key) {
+        case 'ArrowUp': focusItem(items[index - 1]); break;
+        case 'ArrowDown': focusItem(items[index + 1]); break;
+        case 'Home': focusItem(items[0]); break;
+        case 'End': focusItem(items.at(-1)); break;
+        case 'ArrowRight':
+          if (directory && !open) toggle(file.path);
+          else focusItem(item.querySelector('[role="treeitem"]'));
+          break;
+        case 'ArrowLeft':
+          if (open) toggle(file.path);
+          else focusItem(item.parentElement.closest('[role="treeitem"]'));
+          break;
+        case 'Enter':
+        case ' ':
+          if (directory) toggle(file.path);
+          else openFile(file, item);
+          break;
+        default: return;
+      }
+      event.preventDefault();
+    });
+    if (open) {
+      const group = element('ul');
+      group.setAttribute('role', 'group');
+      group.append(...(listings.get(file.path)?.entries ?? []).map(child => row(child, level + 1)));
+      item.append(group);
+    }
+    return item;
+  }
+
+  async function load(path) {
+    const signal = AbortSignal.any([preview.signal, directoryRequests.signal]);
+    setText(status, message('ui.loading'));
+    try {
+      const result = await send({ action: 'list', path, hideNoise: hideNoise.checked }, signal);
+      if (signal.aborted) return;
+      listings.set(path, result);
+      draw();
+      setText(status, result.truncated ? message('project.directory-limit') : result.entries.length ? '' : message('project.directory-empty'));
+    } catch (error) {
+      if (!signal.aborted) {
+        expanded.delete(path);
+        draw();
+        setText(status, errorText(error));
+      }
+    }
+  }
+
+  function toggle(path) {
+    if (expanded.delete(path)) { draw(); return; }
+    expanded.add(path);
+    draw();
+    if (!listings.has(path)) void load(path);
+  }
+
+  function reload() {
+    directoryRequests?.abort();
+    directoryRequests = new AbortController();
+    listings.clear();
+    expanded.clear();
+    draw();
+    void load('');
+  }
+
+  hideNoise.addEventListener('change', () => {
+    localStorage.setItem(preference, String(hideNoise.checked));
+    reload();
+  });
+  reload();
+  return reload;
+}

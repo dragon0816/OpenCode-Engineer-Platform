@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -8,10 +8,11 @@ import { test } from 'node:test';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { benchmarkJson, benchmarkNames } from '../fixtures/benchmark-upload.ts';
+import { guardedFixtureDirectory } from '../project-test-directory.ts';
 
-test('local API restricts routing, pairing, mutations, file intake and session ownership', async () => {
-  mkdirSync('.phase0', { recursive: true });
-  const root = mkdtempSync(join(process.cwd(), '.phase0', 'local-api-'));
+test('local API restricts routing, pairing, mutations, file intake and session ownership', async (t) => {
+  mkdirSync('.phase0/tmp', { recursive: true });
+  const root = mkdtempSync(join(process.cwd(), '.phase0/tmp', 'local-api-'));
   const secret = randomUUID();
   const runtime = {
     root, version: '2.3.2', alias: 'synthetic-api', gatewayCursor: () => 0, gatewaySince: () => [],
@@ -80,6 +81,64 @@ test('local API restricts routing, pairing, mutations, file intake and session o
     assert.equal((await post('/api/sessions', { agent: 'inspector' }, { 'x-oep-csrf': 'bad' })).status, 403);
     assert.equal((await post('/api/sessions', { agent: 'inspector' }, { cookie: '' })).status, 401);
     assert.equal((await post('/api/sessions', { agent: 'shell' })).status, 400);
+    await t.test('project file previews require owner pairing, a current folder grant and a safe bounded relative path', {
+      skip: process.platform !== 'win32',
+    }, async (projectTest) => {
+      const fixtures = guardedFixtureDirectory('oep-project-files-api-');
+      projectTest.after(() => rmSync(fixtures, { recursive: true, force: true }));
+      const folder = join(fixtures, 'project');
+      const sibling = join(fixtures, 'external');
+      for (const path of [folder, sibling, join(folder, 'nested'), join(folder, '.git')]) mkdirSync(path);
+      const note = 'nested/合成 text.md';
+      writeFileSync(join(folder, note), '# Synthetic project notes\n');
+      writeFileSync(join(sibling, 'outside.txt'), 'synthetic outside project');
+      writeFileSync(join(folder, 'big.txt'), Buffer.alloc(512 * 1024 + 1, 65));
+      writeFileSync(join(folder, 'binary.dat'), Buffer.from([0, 255]));
+      symlinkSync(sibling, join(folder, 'junction'), 'junction');
+      linkSync(join(sibling, 'outside.txt'), join(folder, 'linked.txt'));
+      const available = await (await fetch(origin + '/api/agents', { headers })).json();
+      const created = await post('/api/agents', {
+        revision: available.revision, name: 'Synthetic explorer specialist',
+        projectFolder: { path: folder, classification: 'confidential', confirm: true },
+      });
+      assert.equal(created.status, 201);
+      const { agent } = await created.json();
+      const route = '/api/agents/' + agent.id;
+      const endpoint = route + '/project-files';
+      const revision = agent.projectFolder.revision;
+      const list = { action: 'list', path: '', hideNoise: true, revision };
+      const read = (path: string) => post(endpoint, { action: 'read', path, revision });
+      assert.equal((await post(endpoint, list, { cookie: '' })).status, 401);
+      assert.equal((await post(endpoint, list, { 'x-oep-csrf': '' })).status, 403);
+      assert.equal((await post('/api/agents/main/project-files', list)).status, 404);
+      assert.equal((await post(endpoint, { ...list, revision: revision + 1 })).status, 409);
+      const directory = await post(endpoint, list);
+      assert.equal(directory.status, 200);
+      assert.equal(directory.headers.get('cache-control'), 'no-store');
+      assert.deepEqual((await directory.json()).entries.map(({ name }: { name: string }) => name),
+        ['nested', 'big.txt', 'binary.dat', 'linked.txt']);
+      const hidden = await post(endpoint, { ...list, hideNoise: false });
+      assert.equal(hidden.status, 200);
+      assert.equal((await hidden.json()).entries[0].name, '.git');
+      assert.deepEqual(await (await read(note)).json(), { kind: 'text', text: '# Synthetic project notes\n' });
+      assert.deepEqual(await (await read('big.txt')).json(), { kind: 'large' });
+      assert.deepEqual(await (await read('binary.dat')).json(), { kind: 'binary' });
+      for (const path of ['../external/outside.txt', 'nested/../../external/outside.txt', join(sibling, 'outside.txt'), 'binary.dat:stream']) {
+        const rejected = await read(path);
+        assert.equal(rejected.status, 400);
+        assert.equal((await rejected.json()).errorDetail.code, 'project-view-path');
+      }
+      for (const path of ['junction/outside.txt', 'linked.txt']) assert.equal((await read(path)).status, 404);
+      assert.equal((await post(endpoint, { ...list, path: 'junction' })).status, 404);
+      using db = new DatabaseSync(join(root, 'web.sqlite'));
+      const audit = db.prepare('SELECT section FROM web_settings_audit WHERE section LIKE ? ORDER BY id')
+        .all('project-folder-view-%');
+      assert.deepEqual(audit.map(({ section }) => section), ['list', 'list', 'read', 'read', 'read']
+        .map(action => `project-folder-view-${action}:${agent.id}`));
+      const removed = await post(route, { action: 'edit', revision: agent.revision, projectFolder: null });
+      assert.equal(removed.status, 200);
+      assert.equal((await post(endpoint, list)).status, 409);
+    });
     const bootstrap = await (await fetch(`${origin}/api/bootstrap`, { headers: { cookie } })).json();
     assert.equal(bootstrap.csrf, csrf);
     const helpersPath = '/api/settings/external-helpers';
