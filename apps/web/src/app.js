@@ -21,6 +21,7 @@ import { bindExternalSettings, classificationControl, confirmExternalTurn, exter
   openExternalLogin } from './external-helpers.js';
 import { pastedLocalPaths } from './local-paths.js';
 import { bindReaderLinks, htmlFile, renderHTML, standaloneHTML } from './document-preview.js';
+import { showBrowserHandoff } from './browser-handoff.js';
 
 document.getElementById('capability-mcp-panel').append(document.getElementById('capability-mcp-content').content);
 document.getElementById('settings-mcp').append(document.getElementById('mcp-knowledge-group'));
@@ -277,6 +278,10 @@ const delegationResults = bindDelegationResults({ node, action, openPreview, ope
 
 function render(context) {
   const { state, id } = context;
+  if (state.browserHandoff && state.browserHandoff !== context.browserHandoff) {
+    context.browserHandoff = state.browserHandoff;
+    void showBrowserHandoff(find('chat-browser-handoff'), context.abort.signal);
+  }
   const listed = knownSessions.get(id);
   if (state.session.alias !== listed?.alias || state.session.title !== listed?.title) {
     knownSessions.set(id, state.session);
@@ -1273,6 +1278,7 @@ function select(id) {
   if (current) drafts.set(current.id, { text: prompt.value });
   current?.events.close();
   current?.abort.abort();
+  find('chat-browser-handoff').replaceChildren();
   const session = knownSessions.get(id);
   const scope = sessionScopes.get(id);
   current = undefined;

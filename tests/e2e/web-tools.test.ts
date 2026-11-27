@@ -13,6 +13,7 @@ import { TelegramApi } from '../../apps/adapter/src/telegram/poller.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { BrowserSearchError, BrowserSearchRateLimit, browserSearch, type BrowserSearchReason } from '../../apps/launcher/src/browser-search.ts';
 import { renderedReader } from '../../apps/launcher/src/rendered-read.ts';
+import { WebEdge } from '../../apps/launcher/src/web-edge.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
 import { chromium } from './chromium.ts';
 import { selectLocale } from './gui-locales.ts';
@@ -34,6 +35,7 @@ const followUp = 'synthetic semiconductor packaging verification';
 const upstreamDetail = 'synthetic private provider error';
 const staticReaderText = 'Static text from the synthetic loopback reader.';
 const renderedReaderText = 'Rendered text loaded by the synthetic script.';
+const verifiedReaderText = 'Synthetic article after the owner completes the check.';
 
 function modelEvidence(message: WireMessage) {
   const content = typeof message.content === 'string' ? message.content :
@@ -64,6 +66,7 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
   let unavailableChecked = false;
   let confidentialChecked = false;
   let expiredChecked = false;
+  let readerVerified = false;
   const server = createServer(async (request, response) => {
     const target = new URL(request.url ?? '/', 'http://localhost');
     if (target.pathname.startsWith('/reader/')) {
@@ -77,6 +80,11 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
           document.querySelector('#article').textContent = text;
         });</script>`);
       if (target.pathname === '/reader/data') return text(renderedReaderText + ' ' + 'Synthetic rendered detail. '.repeat(30));
+      if (target.pathname === '/reader/check') {
+        return html(readerVerified ? `<title>Synthetic article</title><article>${verifiedReaderText}
+          ${'Synthetic article details. '.repeat(20)}</article>` :
+          '<title>Verify you are human</title><div class="g-recaptcha" data-sitekey="synthetic"></div>Complete the check.');
+      }
       if (target.pathname === '/reader/long') return text('Synthetic report '.repeat(12_000));
       if (target.pathname === '/reader/limit') return text('Synthetic report '.repeat(160_000));
       if (target.pathname === '/reader/empty') return text('');
@@ -169,6 +177,9 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
   const urls = outlets.map((_, index) => `http://news.example.com:${port}/story/${index}`);
   const staticReaderURL = `http://127.0.0.1:${port}/reader/static`;
   const scriptedReaderURL = `http://localhost:${port}/reader/script`;
+  const challengeReaderURL = `http://127.0.0.1:${port}/reader/check`;
+  const edge = new WebEdge({ profile: join(root, 'reader-edge'), visibleHandoff: false });
+  context.after(() => edge.close());
   const local = browserSearch(value => value, {
     bing: new URL(`http://127.0.0.1:${port}/synthetic-results`),
     google: new URL(`http://127.0.0.1:${port}/synthetic-google`),
@@ -199,6 +210,7 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
   try {
     // Give the synthetic Gateway a distinct identity so its output redactor keeps the reader fixture's loopback links.
     runtime = await startRuntime(launch, { url: 'http://gateway.example.invalid', key: randomUUID(), alias, aliases: [alias], isolatedJob: true,
+      webEdge: edge,
       browserSearch: { ...local, available: () => localAvailable && local.available() },
       readWebPage: webReader(async () => ['8.8.8.8'], (url, address, signal) => {
         assert.equal(address, '8.8.8.8');
@@ -219,7 +231,7 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
           const offered = tools.map(tool => tool.function?.name);
           const reply = (content: string) => completion(model, [{ role: 'assistant', content }], 'stop');
           if (prompt.includes('Open reader fixtures')) return reply(
-            `Reader fixtures. [Static page](${staticReaderURL}) and [Scripted page](${scriptedReaderURL}).`);
+            `Reader fixtures. [Static page](${staticReaderURL}), [Scripted page](${scriptedReaderURL}) and [Site check](${challengeReaderURL}).`);
           if (prompt.includes('Check Gateway setup')) {
             assert.ok(offered.includes(webReadTool));
             assert.ok(!offered.includes(webSearchTool));
@@ -390,6 +402,30 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
       for (const [path, issue] of [['limit', 'unsupported'], ['empty', 'empty'], ['blocked', 'blocked']]) {
         assert.deepEqual(await read(base + path), { issue });
       }
+    });
+
+    await context.test('shows an owner-selected loopback site check in both languages and retries after Continue', async () => {
+      const activePanel = '#file-preview > div:not([hidden])';
+      const handoff = activePanel + ' .browser-handoff';
+      await click(`.reader-link[data-reader-url="${challengeReaderURL}"]`);
+      await page!.ready(`document.querySelector('${handoff} p')?.textContent.includes('網站需要你確認') &&
+        document.querySelector('${handoff} button:not([disabled])')?.textContent === '繼續'`, 30_000);
+      const pending = await api.get('/api/web/browser-handoff');
+      assert.equal(pending.status, 200);
+      assert.equal((await pending.json()).handoff.kind, 'captcha');
+      await edge.handoffOpened();
+      assert.equal(edge.visible, true);
+      await selectLocale(page!, 'en');
+      await page!.ready(`document.querySelector('${handoff} p')?.textContent.includes('Finish in the OEP browser window') &&
+        document.querySelector('${handoff} button')?.textContent === 'Continue'`);
+      const previousVisits = readerVisits.filter(path => path === '/reader/check').length;
+      readerVerified = true;
+      await click(handoff + ' button');
+      await page!.ready(`document.querySelector('${activePanel} .external-reader')?.textContent.includes(${JSON.stringify(verifiedReaderText)}) &&
+        !document.querySelector('${handoff}')`, 30_000);
+      assert.deepEqual(await (await api.get('/api/web/browser-handoff')).json(), { handoff: null });
+      assert.equal(readerVisits.filter(path => path === '/reader/check').length, previousVisits + 1);
+      await selectLocale(page!, 'zh-TW');
     });
 
     localAvailable = true;

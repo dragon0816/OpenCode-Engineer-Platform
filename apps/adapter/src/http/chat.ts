@@ -121,7 +121,7 @@ export function publicSession({ id, agent, alias, createdAt, title, project, kno
 }
 
 type RuntimeConnection = Pick<Runtime, 'client' | 'alias' | 'aliases' | 'setTurnBoundary' | 'gatewayCursor' | 'gatewaySince' | 'redact'> &
-  Partial<Pick<Runtime, 'remoteMcp' | 'knowledge' | 'modelSeat' | 'toolTickets' | 'webSearch' | 'browserSearch' | 'readWebPage' | 'agentBrowser' | 'searxng'>>;
+  Partial<Pick<Runtime, 'remoteMcp' | 'knowledge' | 'modelSeat' | 'toolTickets' | 'webSearch' | 'browserSearch' | 'readWebPage' | 'agentBrowser' | 'webEdge' | 'searxng'>>;
 const standaloneDispatchers = new WeakMap<WebStore, { dispatcher: Dispatcher; users: number }>();
 
 export class ChatService {
@@ -496,7 +496,8 @@ export class ChatService {
     const knowledgeAllowed = Boolean(owner && this.ledger.agentModelSource(owner.agentID) === 'gateway' && this.runtime.toolTickets &&
       this.knowledgeVaults(owner.agentID, owner.workspaceID, session.knowledgeDisabled).length);
     return { session: publicSession({ ...session, title: this.store.sessions(true, session.id)[0]?.title, knowledgeAllowed }), messages, stateError: stateErrorDetail?.text, stateErrorDetail, runs: runs.map(publicRun),
-      attachments: this.store.attachments(session.id).map(publicAttachment), annotations: this.store.annotations(session.id) };
+      attachments: this.store.attachments(session.id).map(publicAttachment), annotations: this.store.annotations(session.id),
+      browserHandoff: readOnly ? undefined : this.runtime.webEdge?.handoff()?.since };
   }
 
   modelSwitchPending(id: string) { return this.switching.has(id); }
@@ -955,7 +956,10 @@ export class ChatService {
         this.ledger.recordWebLookup(scope.agentID, 'read', url.href);
         // A browser read after a refused or script-rendered static read is audited as its own read.
         const result = await this.runtime.readWebPage!(url.href, toolSignal, authorize,
-          { budget, rendering: target => this.ledger.recordWebLookup(scope.agentID, 'read', target) });
+          { budget, rendering: target => this.ledger.recordWebLookup(scope.agentID, 'read', target) }).catch(error => {
+          if (webReadIssue(error) === 'handoff') this.notify(session.id);
+          throw error;
+        });
         return { ...result, text: this.runtime.redact(result.text), title: this.runtime.redact(result.title),
           url: this.runtime.redact(result.url) };
       };
@@ -1060,6 +1064,7 @@ export class ChatService {
                 if (!approved) return { isError: true, error: 'browser-approval-invalid' };
               }
               const result = await agent.act(session.id, args, toolSignal, live, approved);
+                if ('handoff' in result) this.notify(session.id);
               if ('approvalRequired' in result) {
                 const site = String(result.site ?? '');
                 const control = String(result.control ?? '');
@@ -1082,7 +1087,9 @@ export class ChatService {
                 if (!approved) return { isError: true, error: 'browser-approval-invalid' };
               }
               this.ledger.recordWebLookup(scope.agentID, 'read', args.url);
-              return clean(await agent.test(args, toolSignal, live, approved));
+                const result = await agent.test(args, toolSignal, live, approved);
+                if (result.handoff) this.notify(session.id);
+                return clean(result);
             }
           } catch (error) {
             if (error instanceof WebReadError && error.message === 'web-confidential') return { isError: true, error: error.message, message: webConfidential };

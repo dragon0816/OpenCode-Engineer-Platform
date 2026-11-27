@@ -584,7 +584,7 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [x] 預設 Skill 加 web-test（OEP 專用 Edge：開頁、操作、檢查、截圖），供 Workflow 製作驗證網頁步驟（1.0.15，同上分支）。
 - [x] SearXNG 不靠 Docker：OEP 用內建 Python 在本機背景執行，做為備援搜尋來源（DECISIONS 2026-11-28；同上分支）。
 - [x] 網頁讀取改用 OEP 專用的持久 Edge 設定檔（無頭、1440×900），遇到人機驗證或登入時把視窗交給擁有者；連結閱讀面板可用 `ownerInitiated: true` 讀任何主機（DECISIONS 2026-11-28 Part B；同上分支）。
-- [ ] 技術負責人：合併 Part A（連結閱讀面板）時讓面板呼叫 `readWebPage(url, signal, authorize, { ownerInitiated: true })`，並用 `GET/POST /api/web/browser-handoff` 顯示交接訊息與「繼續」按鈕。
+- [x] 連結閱讀面板使用 `ownerInitiated: true`，面板與聊天透過 `GET/POST /api/web/browser-handoff` 顯示交接訊息與「繼續」按鈕。交接結束後自動重新讀取面板中的網址。
 - [ ] 技術負責人：執行 bundled 發行、安裝、升級、瀏覽器關卡（含 `OEP_TEST_BUNDLED=1` 的 determinism，確認 vendor/searxng 與授權檔），並在已安裝的 OEP 實際走一次交接視窗與 SearXNG 設定頁。
 - [ ] 公司內部發布前請法務確認 SearXNG（AGPL-3.0）與 curl_cffi 內含函式庫的授權處理；若要符合 Wikimedia 規範，可設定 `OEP_SEARXNG_CONTACT` 為公司聯絡方式。
 - [ ] 桌面程式（Electron 薄外殼）：今天交代事項完成後開始；先合併封裝評估報告（4199919），再做原型（評估 3–5 人日）並在乾淨 Windows 11 驗證（DECISIONS 2026-11-28）。

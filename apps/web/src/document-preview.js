@@ -1,6 +1,7 @@
 import { message, setAttribute, setText, t } from './i18n.js';
 import { request } from './api.js';
 import { appendMarkdown } from './markdown.js';
+import { showBrowserHandoff } from './browser-handoff.js';
 
 const documentElements = new Set(`a abbr address article aside b bdi bdo blockquote br caption cite code col colgroup dd del
   details dfn div dl dt em figcaption figure footer h1 h2 h3 h4 h5 h6 header hr i img ins kbd li main mark nav ol p picture
@@ -194,8 +195,21 @@ export function openReader(openPanel, value, opener) {
     unsupported: message('preview.readerUnsupported'), empty: message('preview.readerEmpty'),
     unavailable: message('preview.readerUnavailable'),
   };
-  void request('/api/preview/reader', { data: { url }, signal }).then(({ source, title, markdown, issue }) => {
+  void load().catch(() => {
+    if (!signal.aborted) setText(status, message('preview.readerFailed'));
+  });
+
+  async function load() {
+    let result;
+    do {
+      status.hidden = false;
+      result = await request('/api/preview/reader', { data: { url }, signal });
+      if (result.issue !== 'handoff' || signal.aborted) break;
+      status.hidden = true;
+      await showBrowserHandoff(body, signal);
+    } while (!signal.aborted);
     if (signal.aborted) return;
+    const { source, title, markdown, issue } = result;
     if (typeof markdown !== 'string' || !markdown.trim()) {
       setText(status, Object.hasOwn(issues, issue) ? issues[issue] : issues.empty);
       return;
@@ -219,7 +233,5 @@ export function openReader(openPanel, value, opener) {
     article.append(address, text);
     body.insertBefore(article, actions);
     status.remove();
-  }).catch(() => {
-    if (!signal.aborted) setText(status, message('preview.readerFailed'));
-  });
+  }
 }

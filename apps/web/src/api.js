@@ -48,7 +48,7 @@ export async function request(path, { data, file, bytes, sha256, signal, pluginT
   if (pluginMime) headers['X-OEP-Source-Mime'] = pluginMime;
   if (csrf && (body !== undefined || /^\/api\/agents(?:\/|$)/.test(path) ||
       ['/api/settings/channels', '/api/settings/delegation-budgets', '/api/settings/model/gateway',
-        '/api/settings/model/gateway/search', '/api/settings/model/search'].includes(path))) headers['X-OEP-CSRF'] = csrf;
+        '/api/settings/model/gateway/search', '/api/settings/model/search', '/api/web/browser-handoff'].includes(path))) headers['X-OEP-CSRF'] = csrf;
   let response;
   let result;
   try {

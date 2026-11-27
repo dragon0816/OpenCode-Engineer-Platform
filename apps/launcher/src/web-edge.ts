@@ -216,7 +216,7 @@ export type EdgeLease = {
 };
 
 type Current = Handoff & { target: string; policy: NetworkPolicy; timer: NodeJS.Timeout; watcher?: NodeJS.Timeout;
-  opening: boolean; opened: ReturnType<typeof Promise.withResolvers<void>> };
+  opening: boolean; opened: ReturnType<typeof Promise.withResolvers<void>>; ending?: Promise<void> };
 
 export class WebEdge {
   private readonly options: WebEdgeOptions;
@@ -533,14 +533,14 @@ export class WebEdge {
   /** Closes the headless browser so its cookies flush, then reopens the profile as a visible window at the page. */
   private async openHandoff() {
     const current = this.current;
-    if (!current || current.opening) return;
+    if (!current || current.opening || current.ending) return;
     current.opening = true;
     try {
       await this.shutdown();
       const binary = this.options.binary ?? edgeExecutable();
-      if (this.current !== current || this.stopped || !binary) return;
+      if (current.ending || this.stopped || !binary) return;
       const instance = await this.launch(binary, AbortSignal.timeout(launchMs), true);
-      if (this.current !== current) return;
+      if (current.ending) return;
       instance.proxy.begin(current.policy);
       const tab = await this.openTab(instance, AbortSignal.timeout(5_000));
       await this.guardHandoff(instance, tab, current.policy);
@@ -576,7 +576,7 @@ export class WebEdge {
     let clear = 0;
     let checking = false;
     current.watcher = setInterval(async () => {
-      if (checking || this.current !== current) return;
+      if (checking || this.current !== current || current.ending) return;
       checking = true;
       try {
         if (instance.dead) return void this.endHandoff();
@@ -596,16 +596,21 @@ export class WebEdge {
   private async endHandoff() {
     const current = this.current;
     if (!current) return;
-    this.current = undefined;
-    clearTimeout(current.timer);
-    clearInterval(current.watcher);
-    // Browser.close flushes what the owner did, such as a sign-in. The next read starts headless again.
-    const closing = this.live?.visible ? this.shutdown() : undefined;
-    current.opened.resolve();
-    this.notify(undefined);
-    await closing;
-    this.scheduleIdle();
-    this.wake();
+    return current.ending ??= Promise.resolve().then(async () => {
+      clearTimeout(current.timer);
+      if (current.opening) await current.opened.promise;
+      clearInterval(current.watcher);
+      try {
+        // Keep the hand-off pending until Browser.close has flushed the profile.
+        if (this.live?.visible) await this.shutdown();
+      } finally {
+        this.current = undefined;
+        current.opened.resolve();
+        this.notify(undefined);
+        this.scheduleIdle();
+        this.wake();
+      }
+    });
   }
 
   private notify(handoff: Handoff | undefined) {
