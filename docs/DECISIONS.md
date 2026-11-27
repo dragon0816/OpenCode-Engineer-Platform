@@ -840,3 +840,7 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 - Edge 等候此次主框架的 DOM 載入完成才擷取結果。Bing 可從有外部出處的新聞或天氣摘要擷取來源。拒絕情形依回應狀態、目的地主機或路徑類別、標題類別與元素標記回報固定原因 `consent`、`challenge`、`redirect-blocked`、`layout`、`timeout`、`network` 或 `engine-blocked`。原因只包含代碼，查詢維持既有稽核。
 - 本機引擎封鎖或結果頁無法讀取時，依設定從 Bing、DuckDuckGo 中排除已使用的引擎後選擇一個備援，預設順序為 Bing、DuckDuckGo。每一筆實際送出都重新檢查授權並記錄稽核，共用原有 15 秒查詢時限和五秒送出間隔。對話工具和「測試搜尋」顯示備援原因與實際提供結果的引擎。Gateway 仍優先，Gateway 請求失敗後不會轉送。
 - 使用內建公開字詞人工確認 Google 回報 `layout` 後，備援 Bing 提供七筆結果，兩次送出均重新授權。同次驗證中的 DuckDuckGo 另回報 `challenge`。自動測試使用 loopback 結果頁。
+
+## 2026-11-27 Compact transcript scrubber
+
+- The transcript gutter centers its ticks at 8 px intervals and renders up to 25 at a time. The window follows the current message or keyboard selection. The wheel browses within the rail without moving the transcript, and faded ends indicate more messages. Message offsets still determine the active tick and jump targets.
