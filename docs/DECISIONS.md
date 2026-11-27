@@ -806,3 +806,9 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 
 - The failing browser fixture bound a new folder and passed the legacy-grant gate. The synthetic ledger records the confirmed turn entering `running` 9.4 seconds after acceptance. The composer was still busy when the browser wait expired, and fixture teardown cancelled the turn about 12 seconds after acceptance.
 - Staging checks whether shared directories already exist before attempting to create them. It passes known parent directory identities to the Windows writer, which pins every component and verifies the parent inode before creating a child. A one-file staging measurement with existing shared directories used 14 child processes, down from 24. The browser fixture retains the same deadline and verifies successful staging, apply and revert against the original folder.
+
+## 2026-11-27 Manifest-driven plugin intake for 1.0.14
+
+- OEP checks local archive consent for both the source permission and each intake rule. A verified Telegram binding or owner page grant supplies the source scope. The host chooses by priority and default, or asks the owner. Intake receipts preserve the original binding and selected declaration across pending settings or a disabled installation.
+- BI Knowledge 1.6.4 uses the declaration with the existing target and domain configuration, exact owner-selected link approval, BI receipt keys, progress, scheduled resume and human publication approval. Previous BI archives retain their original inbox behavior.
+- This branch starts at Web schema 25. `026_plugin_intake.sql` and `pluginIntakeVersion = 26` add `plugin_intakes` to `web.sqlite`. Renumber this as Web migration 027 when integrating after 1.0.13 Web 026. Update the migration filename, constant, snapshot verifier and packaging test together. Telegram spool and Telegram chat both remain schema 3. [Design](design/PLUGIN_INTAKE_RULES.md)
