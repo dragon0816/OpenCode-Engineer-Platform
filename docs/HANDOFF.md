@@ -250,3 +250,11 @@
 - 1.0.14: plugin intake rules (branch t3/plugin-intake-rules, 9a413a1; design docs/design/PLUGIN_INTAKE_RULES.md; BI plugin 1.6.4; its web migration 026 becomes 027 after 1.0.13) + plugin developer Skill/guide/template/validator (t3/plugin-developer-skill, 7cb9b07). Owner decision 2026-11-27: hand the plugin developer Skill and guide to colleagues together with 1.0.14, not before.
 - Owner chose Bing for local search on 1.0.12 (Google blocks headless queries). Longer term: ask the chatrs admin to enable a LiteLLM search tool.
 - Test-window hygiene: stop the installed OEP with /tmp/oep-stop.ps1 (ends the VBS starter first) so the "OEP could not start or stop" dialog does not appear.
+
+## 2026-11-27：1.0.13 (built, awaiting owner upgrade approval)
+
+- Contents: C9 Projects (Project entry, test command/branch, main hand-over, read-only delegation, conflict UI) + Project UI (Projects sidebar, create dialog, folder button, read-only file explorer); BI publish path (3-step next-action card, publish from builder, actionable status) + Skill-tab AI conversation; local search failure classification + one engine fallback (Google needs JavaScript → Bing), settings warning; compact transcript scrubber.
+- Integration fixes: BI dashboard/export waits; Gateway fixture serves /model/info fallback; web-tools per-case deadlines; BI publication race fixed in the product (workspace renders publication from the refreshed review row; builder ignores superseded progress responses).
+- Migration: web 25 → 26 (`026_project_settings.sql`, table `assistant_project_handovers`).
+- Verification: full serial run on 3f819e5 (guard gates incl. install/upgrade/backup/windows/web/live excel/release:bundled passed); after later fixes, on b78da63: lint, typecheck, test, bi-plugin, browser, knowledge, capabilities, scan pass. Merged to main `dab2016`.
+- Package `dist/OEP-1.0.13-windows-x64-bundled.zip` (SHA-256 76bd18f8…). Dry-run on a copy of real data: web 25→26, 7 DBs, 0 errors, no row-count changes.
