@@ -314,7 +314,7 @@
 
 - **Phase 1, by 11/29:** chat works end to end: web search and reading, Skills, MCP, knowledge citations and Marketplace. The capability settings, scheduled tasks, settings and project creation are all verified on the installed build.
 - **Phase 2, by 11/30:** Electron desktop application, with plugin install working in it, released to colleagues.
-- **Parallel, from 11/29:** the BI Knowledge plugin becomes updatable by shipping only a new `.oepplugin`.
+- **From 11/30 (owner correction):** the BI Knowledge plugin becomes updatable by shipping only a new `.oepplugin`.
 - Parallel tracks started 11/28:
   - Part A: merges plus 3 gate fixes plus the unrestricted link panel.
   - Part B: dedicated Edge, 3 Skills and SearXNG.
@@ -322,3 +322,4 @@
   - BI plugin self-contained audit and host foundation.
   - Lead test pairing: `Get-OEPPairUrl.ps1`, so the lead can verify the installed GUI.
 - The Sales OI live comparison on TP401555 moves after phase 2. The feature itself is built and tested on synthetic data.
+- The BI plugin self-contained track was already started on 11/28. Its branch is NOT integrated into the phase 1 release; it is integrated from 11/30 onward.
