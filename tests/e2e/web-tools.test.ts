@@ -341,7 +341,9 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
 
     localAvailable = true;
     assert.deepEqual(await (await api.get('/api/settings/model/search')).json(),
-      { engine: 'bing', fallbackOrder: 'bing', available: true, provider: { kind: 'browser', engine: 'bing' } });
+      { engine: 'bing', fallbackOrder: 'bing', available: true, provider: { kind: 'browser', engine: 'bing', searxng: false },
+        // This build has no bundled SearXNG, so the fallback setting is on but unavailable.
+        searxng: { enabled: true, available: false, state: 'unavailable' } });
     assert.equal((await api.post('/api/settings/model/search', { engine: 'invalid' })).status, 400);
     assert.equal((await api.post('/api/settings/model/search', { engine: 'bing', fallbackOrder: 'google' })).status, 400);
     await openModel();

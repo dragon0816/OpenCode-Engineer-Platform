@@ -393,11 +393,11 @@ export function bindBrowserSearch() {
     busy = true;
     controls();
     try {
-      const { engine, fallbackOrder, available, provider, searxng: status } = await request(api, { data });
-      saved = { engine, fallbackOrder, searxng: Boolean(status?.enabled) };
+      const { engine, fallbackOrder, available, provider, searxng: searxngState } = await request(api, { data });
+      saved = { engine, fallbackOrder, searxng: Boolean(searxngState?.enabled) };
       select.value = engine;
       order.value = fallbackOrder;
-      showSearxng(status);
+      showSearxng(searxngState);
       const label = searchEngines[engine];
       setText(status, !available ? message('web.browser-unavailable') : data ? message('web.browser-saved') : '');
       setText(path, !provider ? message('web.active-unavailable') : provider.kind === 'gateway'
