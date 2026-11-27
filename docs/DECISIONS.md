@@ -1075,3 +1075,35 @@ A primed session alone did not fix Chinese queries: Bing also degrades results f
 - BI Knowledge 1.6.5 includes intake rules and the builder cleanup. Published knowledge keeps the introduction and its Advanced controls alongside Git publishing. Git editions carry the introduction and benchmark score when present.
 - The mailbox delegates to `AgentTaskRunner.runAgentTask`. The runner passes event JSON separately from instructions. Fixed workflow requests use event values only through permitted runtime inputs. The plugin's accepted event declaration scopes advance approval to the listed effect IDs. An additional operation waits for a one-time owner decision in the mailbox. Retention, rate and dispatch caps still apply.
 - A restored publisher can create a new device key in Git publishing under Advanced. The action shows the fingerprint and asks subscribers to verify it before subscribing with the new key.
+
+## 2026-11-27 UI terminology: 模型提供者 and 智能體 (owner decision, 1.0.15)
+
+- Settings section `providers.title`:
+  - zh-TW「LLM/Agent Provider」becomes「模型提供者」.
+  - English「LLM / Agent Providers」becomes「LLM Provider」.
+- Every zh-TW「助理」(Assistant) in the product UI becomes「智能體」. This covers:
+  - Web i18n.
+  - Server messages.
+  - Telegram bot replies.
+  - BI plugin UI.
+  - Guides shown to users.
+- English wording ("Assistant") stays unchanged.
+- Code identifiers, API fields and stored data do not change.
+- Applied after the 1.0.15 integration merges, to avoid conflicts with the six parallel tracks.
+
+## 2026-11-27 Project dialog cleanup (owner decision, 1.0.15)
+
+- The dialog for adding a project or assistant groups capabilities as:
+  - Skills.
+  - MCP servers (a group added to this dialog).
+  - Knowledge bases.
+  - RAG, shown as a disabled placeholder until 1.0.16.
+- Removed controls:
+  - The separate 「能力」 box.
+  - Its 「產出 Excel 檔」 toggle. Agents may always produce Excel files. Writing into folders is still governed by the existing folder write targets and approvals.
+  - The 「測試指令」 field. Its stored value is kept but unused, and no migration drops it.
+- Git repository: a project can name a Git repository URL and branch. OEP either clones it into a chosen local folder, or binds an existing checkout and records its remote. Credentials go through existing secret storage only.
+- Target machine: each project records a host. Today the only choice is 「這台電腦」 (this machine).
+  - Behind it sits a `ProjectHost` interface: host ID, label, reachability, and where the orchestrator runs. Later this lets the main project and its orchestrator live on a chosen machine, and lets agents run integration tests across machines.
+  - Remote hosts are not implemented yet.
+- Applied after the 1.0.15 integration merges, together with the terminology change.
