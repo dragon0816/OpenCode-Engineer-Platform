@@ -99,7 +99,7 @@ test('Chromium imports the authoring Skill and runs the non-BI Hello plugin', { 
     fetch: checkedGateway(async () => assert.fail('Unexpected model request from the authoring artifacts')) }, profile);
   try {
     const app = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined, undefined,
-      { dataRoot: root, version: '1.0.12', colleaguePreview: true });
+      { dataRoot: root, version: '1.0.14', colleaguePreview: true });
     try {
       const page = await chromium(join(root, 'chromium'));
       const click = (selector: string) => page.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
@@ -122,6 +122,7 @@ test('Chromium imports the authoring Skill and runs the non-BI Hello plugin', { 
         await putBrowserFile(page, '#plugin-file', archive);
         await page.ready("document.querySelector('#plugin-dialog[open] input[type=checkbox]')");
         assert.equal(await page.evaluate("document.querySelectorAll('#plugin-dialog[open] input[type=checkbox]').length"), 1);
+        assert.match(await page.evaluate<string>("document.querySelector('#plugin-dialog').textContent"), /example\.hello\.greeting/);
         await click('#plugin-dialog[open] input[type=checkbox]');
         await click('#plugin-dialog[open] .settings-actions button:last-child');
         const entry = '[data-plugin-page="example.hello.page"]';
@@ -138,6 +139,14 @@ test('Chromium imports the authoring Skill and runs the non-BI Hello plugin', { 
         const status = '#plugin-page-actions [role=status]';
         const completed = await page.evaluate("document.documentElement.lang") === 'en' ? 'Worker completed.' : '工作程序已完成。';
         await page.ready(`document.querySelector('${status}')?.textContent === ${JSON.stringify(completed)}`, 45_000);
+        await page.ready("document.querySelector('[data-plugin-mailbox] li strong')");
+        const row = '[data-plugin-mailbox] li';
+        const english = await page.evaluate("document.documentElement.lang") === 'en';
+        assert.equal(await page.evaluate(`document.querySelector('${row} strong').textContent`),
+          english ? 'The greeting is ready' : '問候訊息已準備好');
+        await click(row + ' button');
+        const handled = english ? 'Handled' : '已處理';
+        await page.ready(`document.querySelector('${row} p').textContent === ${JSON.stringify(handled)}`);
       } finally { await page.close(); }
     } finally { await app.close(); }
   } finally { await runtime.stop(); }

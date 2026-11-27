@@ -54,6 +54,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     const { bytes, digest, manifest } = packPlugin(input);
     if (mode === '--validate') {
       console.log(`Validated ${manifest.id} ${manifest.version} against the OEP v1 package parser. SHA-256 ${digest}`);
+      for (const { type, importance, handler } of manifest.events) {
+        console.log(`Event ${type} (${importance}) → ${handler.kind}`);
+      }
     } else {
       const target = output ?? join('dist', 'plugins', `${manifest.id}-${manifest.version}-unsigned-dev.oepplugin`);
       if (!output) mkdirSync(dirname(target), { recursive: true });

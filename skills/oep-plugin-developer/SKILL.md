@@ -5,13 +5,14 @@ description: Design, build, validate, and review OEP v1 plugins and companion Sk
 
 # Develop an OEP plugin
 
-Use these instructions for OEP 1.0.12. Check the target checkout when the release differs. In OEP, answer in the author's language and use `oep_file_read` with this Skill name and a `references/` path to open a reference. In a coding workspace, read the files directly. The OEP checkout provides `templates/oep-plugin-hello`, the packaging commands, and the host tests.
+Use these instructions for OEP 1.0.14. Check the target checkout when the release differs. In OEP, answer in the author's language and use `oep_file_read` with this Skill name and a `references/` path to open a reference. In a coding workspace, read the files directly. The OEP checkout provides `templates/oep-plugin-hello`, the packaging commands, and the host tests.
 
 ## Pick supported components
 
 - Use host-rendered bilingual pages and panels plus a controlled Python 3.12 worker for a small tool. Generic actions start jobs and display progress or review links. They have no arbitrary form or result renderer and accept no custom HTML, JS, CSS, routes, or host code.
 - Deliver assistant Skills and Workflows as separate Capabilities imports. Plugin `skills` and `workflows` declarations only receive package validation. Leave those arrays empty. Collections are metadata, and review types and data schemas work only for the existing knowledge review flow. Use the documented RPC methods with their required permissions. `bi.*` is reserved for the bundled BI integration.
-- OEP 1.0.12 uses explicit local consent and archive SHA-256 integrity. The earlier official-signing design and machine-local developer keys are follow-ups. Verify the target's policy before installing or handing off an unsigned development archive.
+- Declare worker events in the manifest before calling `oep_plugin.post_event`. Let the owner review the event types, handlers and importance during installation. See [event mailbox](references/events.md).
+- For local development packages, OEP uses explicit local consent and archive SHA-256 integrity. Verify the target's policy before installing or handing off an unsigned development archive.
 
 ## Build and verify
 

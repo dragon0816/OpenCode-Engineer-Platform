@@ -1,8 +1,10 @@
-# OEP 1.0.12 manifest
+# OEP 1.0.14 manifest
 
 Start with `templates/oep-plugin-hello/manifest.json` in the OEP checkout. The source manifest excludes `files`. The packer creates it from `payload/` with relative `path`, byte `size` and lowercase SHA-256 `sha256` for every file. The package has a root `manifest.json` and the `payload/` file entries. `manifest.sig` is reserved in this release. `signingKeyId` is an unknown field.
 
 The required top-level fields are `format` (`oep.plugin/v1`), `id`, `version`, `publisher`, `oepCompatibility`, `permissions`, `components` and generated `files`. `name` is an optional object with both `zh-TW` and `en` keys. Set it for a UI-facing plugin. `publisher` is a self-declared label. Optional `category` is `knowledge-building`, `workflow-automation`, `channels`, `dashboard` or `tools`. `oepCompatibility` is a SemVer range. Use narrow, tested ranges and maintain compatibility evidence by release.
+
+Use the optional top-level `events` list to declare the events a worker can send. Each declaration identifies its handler and appears in the installation consent screen. See the [event mailbox contract](events.md).
 
 Plugin IDs use two to four dot-separated lowercase segments such as `example.hello`. Segments start with a letter, then use letters, digits or hyphens, with at most 30 characters each. Component IDs start with the exact plugin ID followed by a dot and use lowercase alphanumeric tokens separated by single dots or hyphens. Each component ID is unique across the package. Preserve IDs across releases, declare SemVer for each, and bump versions for changed behavior. A changed archive needs a new package version.
 

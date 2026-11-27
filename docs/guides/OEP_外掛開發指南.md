@@ -6,7 +6,7 @@
 
 在 OEP 程式碼目錄開啟 Claude Code 或 Codex，請它閱讀 [外掛開發 Skill](../../skills/oep-plugin-developer/SKILL.md)，再從 [Hello 外掛範本](../../templates/oep-plugin-hello/README.md) 開始。可以直接交代這段需求：
 
-> 請先讀 `skills/oep-plugin-developer/SKILL.md`。從 `templates/oep-plugin-hello` 做一個雙語 OEP 1.0.12 外掛，讓我用按鈕執行一項工作。請用合成資料測試，列出申請的權限和測試結果。
+> 請先讀 `skills/oep-plugin-developer/SKILL.md`。從 `templates/oep-plugin-hello` 做一個雙語 OEP 1.0.14 外掛，讓我用按鈕執行一項工作，並在完成後收到信箱通知。請用合成資料測試，列出申請的權限、宣告的事件和測試結果。
 
 也可以請 OEP 助理幫忙規劃。下載 [外掛開發 Skill ZIP](../../dist/skills/oep-plugin-developer.zip)，在「能力 → Skill → 從 ZIP 安裝 Skill」選檔，再為要使用的助理啟用。從程式碼重建 ZIP 時，在專案目錄執行 `npm ci` 及 `npm run skill:pack:plugin-developer`。
 
@@ -21,11 +21,30 @@
    npm run plugin:pack -- templates/oep-plugin-hello
    ```
 
-3. 在獨立的 Windows 測試環境開啟 OEP 1.0.12。該環境需要 Python 3.12 及 OEP 提供的隔離支援。在「能力 → 外掛」選擇 `dist/plugins/example.hello-1.0.0-unsigned-dev.oepplugin`，核對發行者、版本與權限後確認。到「主功能 → 外掛範例」按「執行問候範例」，確認出現「工作程序已完成」。再切換英文，檢查按鈕、焦點和狀態提示。
+3. 在獨立的 Windows 測試環境開啟 OEP 1.0.14。該環境需要 Python 3.12 及 OEP 提供的隔離支援。在「能力 → 外掛」選擇 `dist/plugins/example.hello-1.0.0-unsigned-dev.oepplugin`，核對發行者、版本、權限和事件後確認。到「主功能 → 外掛範例」按「執行問候範例」，確認出現「工作程序已完成」，並在「事件信箱」查看並處理問候訊息。再切換英文，檢查按鈕、焦點和狀態提示。
 4. 測試只使用虛構資料。用獨立的測試設定與儲存位置，避免使用日常的 OEP 資料。若要更新外掛，先測試舊版本的合成資料能否繼續使用，再提高版本並重新打包。
 5. 交給 OEP 維護者審查時，附上原始程式、套件、打包指令列印的 SHA-256 檔案指紋、適用版本、權限用途與測試結果。1.0.12 可以由擁有者明確同意安裝本機開發套件，發行者仍為自行填寫。若預定使用的環境要求正式簽章，請等維護者提供該環境接受的版本。
 
 目前外掛頁面只能用宿主提供的文字、按鈕及面板。Skill 和 Workflow 要各自從「能力」匯入。若需求涉及自訂表單、資料表、審核流程或資料格式遷移，可先查 [1.0.12 能力評估](../reviews/PLUGIN_SDK_ASSESSMENT.md)。
+
+## 把工作結果送進事件信箱
+
+在 `manifest.json` 最外層加入 `events`。每種事件用外掛識別碼開頭，填寫中英文說明、重要程度和處理方式。安裝時擁有者會看到這份清單。
+
+```json
+{
+  "events": [{
+    "type": "example.hello.greeting",
+    "description": { "en": "The greeting is ready", "zh-TW": "問候訊息已準備好" },
+    "importance": "normal",
+    "handler": { "kind": "owner" }
+  }]
+}
+```
+
+Python 工作程序用 `oep_plugin.post_event("example.hello.greeting", {"message": "Hello"})` 送出事件。資料必須是 8 KiB 以內的 JSON 物件，請避免傳送機密。外掛不能藉由事件資料指定處理人或附帶指令。若要由助理處理，設定 `kind` 為 `assistant` 並填寫 `assistantId`。若要使用已啟用的 Skill 或已核准的工作流程，選用 `skill` 或 `workflow` 並填寫對應的識別碼。填上 `important` 可以保留待確認的工作與故障通知。
+
+每個外掛預設保留 20 則事件、每分鐘可收 10 則、每天可派 20 件工作。擁有者可在「事件信箱 → 信箱設定」調整。一般事件超過容量時會略過最舊的事件。重要事件會保留到擁有者處理或忽略。請用合成資料同時驗證已宣告及未宣告的事件。 [完整事件契約](../../skills/oep-plugin-developer/references/events.md)
 
 ## 宣告收件規則
 

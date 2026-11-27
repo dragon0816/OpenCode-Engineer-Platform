@@ -78,6 +78,9 @@ test('plugin authoring validator and packer agree on the reproducible Hello arch
     const output = execFileSync(process.execPath, [...command, '--pack', source, file], { encoding: 'utf8' });
     const { manifest, digest, payload } = verifyPackage(readFileSync(file));
     assert.equal(manifest.id, 'example.hello');
+    assert.deepEqual(manifest.events.map(({ type, importance, handler }) => [type, importance, handler.kind]),
+      [['example.hello.greeting', 'normal', 'owner']]);
+    assert.match(validation, /example\.hello\.greeting \(normal\) → owner/);
     assert.deepEqual(manifest.permissions.operations, ['worker.run']);
     assert.equal(payload.has('manifest.sig'), false);
     assert.match(output, /Unsigned development package/);
