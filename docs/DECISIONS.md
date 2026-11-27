@@ -806,3 +806,8 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 
 - The failing browser fixture bound a new folder and passed the legacy-grant gate. The synthetic ledger records the confirmed turn entering `running` 9.4 seconds after acceptance. The composer was still busy when the browser wait expired, and fixture teardown cancelled the turn about 12 seconds after acceptance.
 - Staging checks whether shared directories already exist before attempting to create them. It passes known parent directory identities to the Windows writer, which pins every component and verifies the parent inode before creating a child. A one-file staging measurement with existing shared directories used 14 child processes, down from 24. The browser fixture retains the same deadline and verifies successful staging, apply and revert against the original folder.
+
+## 2026-11-27　OEP 外掛作者指引與本機開發包
+
+- 以 1.0.12 的實作及 11 月 23 日的本機信任決策作為作者指引。提供獨立可匯入的開發 Skill、雙語 Hello 範本和通用驗證及打包命令。驗證與打包共用現有套件解析器，摘要標示開發包為未簽章。
+- 首版範本使用通用頁面及隔離 Python worker。隨外掛啟用 Skill／Workflow、通用資料與審核、遷移工具、正式簽章及開發金鑰是後續工作。驗證範圍與限制記錄在 [外掛開發能力評估](reviews/PLUGIN_SDK_ASSESSMENT.md)。

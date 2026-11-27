@@ -1,0 +1,5 @@
+{
+  "page.title": "Hello Plugin",
+  "page.instructions": "Run a synthetic greeting to check that the plugin worker starts and completes.",
+  "action.run": "Run greeting"
+}

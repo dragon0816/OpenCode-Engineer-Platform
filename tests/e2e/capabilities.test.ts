@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { strFromU8, unzipSync, zipSync } from 'fflate';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
@@ -25,7 +25,8 @@ import { dataDirectory } from './test-data.ts';
 import { completion, toolCall, type WireRequest } from './synthetic-completion.ts';
 import { waitForFixtureBroker, webAPI } from './web-api.ts';
 import { chromium } from './chromium.ts';
-import { verifyCapabilityWorkbench } from './capabilities-browser.ts';
+import { putBrowserFile, verifyCapabilityWorkbench } from './capabilities-browser.ts';
+import { inLocales } from './gui-locales.ts';
 import { syntheticNccFiles } from '../fixtures/workflows/ncc.ts';
 import { syntheticSignatureMsg } from '../fixtures/workflows/signature-msg.ts';
 
@@ -83,6 +84,60 @@ test('Chromium reviews capability cards, runs workflows and revises local capabi
         await page.evaluate("document.querySelector('#share-open-connection').click()");
         await page.ready("document.querySelector('#share-open-connection').matches('[aria-selected=true]') && !document.querySelector('#share-workspace').hasAttribute('aria-busy')");
         await verifyCapabilityWorkbench(page, root, true);
+      } finally { await page.close(); }
+    } finally { await app.close(); }
+  } finally { await runtime.stop(); }
+});
+
+test('Chromium imports the authoring Skill and runs the non-BI Hello plugin', { timeout: 120_000 }, async () => {
+  const root = mkdtempSync(join(dataDirectory(), 'plugin-authoring-'));
+  const profile = join(root, 'profile');
+  const archive = join(root, 'hello-unsigned-dev.oepplugin');
+  mkdirSync(profile);
+  execFileSync(process.execPath, ['scripts/plugins/package.mjs', '--pack', 'templates/oep-plugin-hello', archive]);
+  const runtime = await startRuntime(root, { ...common, key: randomUUID(),
+    fetch: checkedGateway(async () => assert.fail('Unexpected model request from the authoring artifacts')) }, profile);
+  try {
+    const app = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined, undefined,
+      { dataRoot: root, version: '1.0.12', colleaguePreview: true });
+    try {
+      const page = await chromium(join(root, 'chromium'));
+      const click = (selector: string) => page.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+      try {
+        await page.command('Page.navigate', { url: app.pairURL() });
+        await page.ready("location.hash === '' && !document.querySelector('#open-capabilities').disabled");
+        await click('#open-capabilities');
+        await click('#capability-skills');
+        await putBrowserFile(page, '#skill-file', resolve('dist/skills/oep-plugin-developer.zip'));
+        const skill = '[data-feature-focus="skill-oep-plugin-developer"]';
+        await page.ready(`document.querySelector('${skill}')`);
+        await click(`#skills-list .capability-card:has(${skill}) details summary`);
+        await click('#skill-enable-oep-plugin-developer');
+        await page.ready("document.querySelector('#skill-enable-oep-plugin-developer').checked");
+        await click(skill);
+        await page.ready(`document.querySelector('.skill-detail .skill-procedure')?.textContent.includes('Develop an OEP plugin') &&
+          document.querySelector('.skill-detail .skill-procedure').textContent.includes('Use oep_file_read with skill "oep-plugin-developer"')`);
+        await click('#open-capabilities');
+        await click('#capability-plugins');
+        await putBrowserFile(page, '#plugin-file', archive);
+        await page.ready("document.querySelector('#plugin-dialog[open] input[type=checkbox]')");
+        assert.equal(await page.evaluate("document.querySelectorAll('#plugin-dialog[open] input[type=checkbox]').length"), 1);
+        await click('#plugin-dialog[open] input[type=checkbox]');
+        await click('#plugin-dialog[open] .settings-actions button:last-child');
+        const entry = '[data-plugin-page="example.hello.page"]';
+        await page.ready(`document.querySelector('${entry}') && !document.querySelector('#plugin-dialog').open`);
+        await inLocales(page, async (locale) => {
+          await click(entry);
+          const label = locale === 'en' ? 'Run greeting' : '執行問候範例';
+          await page.ready(`document.querySelector('#plugin-page-actions button')?.textContent === ${JSON.stringify(label)}`);
+          assert.equal(await page.evaluate('document.activeElement.id'), 'plugin-page-title');
+        });
+        await click(entry);
+        await page.ready("document.querySelector('#plugin-page-actions button')");
+        await click('#plugin-page-actions button');
+        const status = '#plugin-page-actions [role=status]';
+        const completed = await page.evaluate("document.documentElement.lang") === 'en' ? 'Worker completed.' : '工作程序已完成。';
+        await page.ready(`document.querySelector('${status}')?.textContent === ${JSON.stringify(completed)}`, 45_000);
       } finally { await page.close(); }
     } finally { await app.close(); }
   } finally { await runtime.stop(); }

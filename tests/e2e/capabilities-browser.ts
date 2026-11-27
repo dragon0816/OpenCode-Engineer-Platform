@@ -10,6 +10,12 @@ import { assertWorkbenchFits, inLocales } from './gui-locales.ts';
 import { mappingChecks } from './gui-mapping.ts';
 import { assertUiTextInThemes } from './forbidden-shell-text.ts';
 
+export async function putBrowserFile(page: Awaited<ReturnType<typeof chromium>>, selector: string, filename: string) {
+  const { root } = await page.command<{ root: { nodeId: number } }>('DOM.getDocument');
+  const { nodeId } = await page.command<{ nodeId: number }>('DOM.querySelector', { nodeId: root.nodeId, selector });
+  await page.command('DOM.setFileInputFiles', { nodeId, files: [filename] });
+}
+
 export async function verifyCapabilityWorkbench(page: Awaited<ReturnType<typeof chromium>>, root: string, useSkill = false) {
   const click = (selector: string) => page.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
   const set = (selector: string, value: string, event = 'input') => page.evaluate(`{
@@ -34,11 +40,7 @@ export async function verifyCapabilityWorkbench(page: Awaited<ReturnType<typeof 
       if (wide) await page.command('Emulation.clearDeviceMetricsOverride');
     }
   };
-  const putFile = async (selector: string, filename: string) => {
-    const { root: documentRoot } = await page.command<{ root: { nodeId: number } }>('DOM.getDocument');
-    const { nodeId } = await page.command<{ nodeId: number }>('DOM.querySelector', { nodeId: documentRoot.nodeId, selector });
-    await page.command('DOM.setFileInputFiles', { nodeId, files: [filename] });
-  };
+  const putFile = (selector: string, filename: string) => putBrowserFile(page, selector, filename);
   const confirmPlugin = async () => {
     await page.ready('document.querySelector("#plugin-dialog").open');
     await page.evaluate(`{
