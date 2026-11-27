@@ -12,6 +12,7 @@ import type { RemoteMcpBroker } from './remote-mcp-broker.ts';
 import { delegationTools } from './delegation-tools.ts';
 import { boundedWorkflowValue, workflowId } from '../runs/workflow-definition.ts';
 import { webTools } from './web-tools.ts';
+import { browserTools } from './browser-tools.ts';
 
 const localName = (name: string) => name.slice(brokerMcpName.length + 1);
 const ticket = { [transportField]: { type: 'string' } };
@@ -30,6 +31,7 @@ export function startBrokerMcp(tickets: ToolTickets, remote: RemoteMcpBroker) {
     !!objectRecord(args.parameters) && boundedWorkflowValue(args.parameters));
   for (const { name, validate } of delegationTools) tickets.register(name, validate);
   for (const { name, validate } of webTools) tickets.register(name, validate);
+  for (const { name, validate } of browserTools) tickets.register(name, validate);
   for (const { name, validate } of remote.tools) tickets.register(name, validate);
   return startLoopbackMcp({ name: brokerMcpName, timeout: remote.timeout, maxInput: 448 * 1024,
     invalidArguments: 'Tool authorization unavailable', failed: 'Tool authorization unavailable',
@@ -70,6 +72,8 @@ export function startBrokerMcp(tickets: ToolTickets, remote: RemoteMcpBroker) {
       annotations: { readOnlyHint: false, destructiveHint: false },
     }, ...webTools.map(({ name, description, properties, required }) => ({
       name: localName(name), description, inputSchema: schema(properties, required), annotations: readOnly,
+    })), ...browserTools.map(({ name, description, properties, required, readOnly }) => ({
+      name: localName(name), description, inputSchema: schema(properties, required), annotations: { readOnlyHint: readOnly, destructiveHint: false },
     })), ...remote.tools.map(({ name, description, inputSchema }) => ({
       name: localName(name), description, inputSchema: withMcpTicket(inputSchema),
     }))],

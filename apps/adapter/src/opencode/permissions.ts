@@ -12,10 +12,14 @@ export const listSpecialistsTool = 'oep_list_specialists';
 export const delegateTool = 'oep_delegate_to_specialist';
 export const webReadTool = 'oep_web_read';
 export const webSearchTool = 'oep_web_search';
+export const browserTool = 'oep_browser';
+export const webTestTool = 'oep_web_test';
+export const searxngTool = 'oep_searxng_search';
 
 type PermissionScope = { origin: SessionOrigin; agentID: string; status?: boolean;
   files?: boolean; readOnlyFiles?: boolean; workbook?: boolean; knowledge?: boolean; biQuery?: boolean; workflow?: boolean; delegation?: boolean;
-  webRead?: boolean; webSearch?: boolean; custom?: readonly string[]; skills?: readonly string[] };
+  webRead?: boolean; webSearch?: boolean; browser?: boolean; webTest?: boolean; searxng?: boolean;
+  custom?: readonly string[]; skills?: readonly string[] };
 
 // The separate Phase 1 acceptance runner still exercises the pinned native Workbook template.
 export function nativeContractPermissions(workbook: boolean): Permission[] {
@@ -41,6 +45,9 @@ export function sessionPermissions(scope?: PermissionScope): Permission[] {
   if (scope.workflow) allow(workflowTool);
   if (scope.webRead) allow(webReadTool);
   if (scope.webSearch) allow(webSearchTool);
+  if (scope.browser) allow(browserTool);
+  if (scope.webTest) allow(webTestTool);
+  if (scope.searxng) allow(searxngTool);
   if (scope.delegation && scope.agentID === 'main' && (scope.origin === 'web' || scope.origin === 'channel')) {
     allow(listSpecialistsTool);
     allow(delegateTool);

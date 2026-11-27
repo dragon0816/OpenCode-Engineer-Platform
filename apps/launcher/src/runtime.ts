@@ -25,6 +25,7 @@ import { webReader } from '../../adapter/src/opencode/web-read.ts';
 import { browserSearch } from './browser-search.ts';
 import { renderedReader } from './rendered-read.ts';
 import { WebEdge } from './web-edge.ts';
+import { AgentBrowser } from './agent-browser.ts';
 
 export type Runtime = Awaited<ReturnType<typeof startRuntime>>;
 
@@ -87,6 +88,7 @@ export async function startRuntime(root: string, synthetic?: SyntheticGateway, p
   // OEP's dedicated persistent Edge for web reading and agent browsing. It starts on first use and stops with the runtime.
   const webEdge = profile ? synthetic?.isolatedJob ? synthetic.webEdge :
     new WebEdge({ profile: join(dirname(dirname(profile)), 'web-edge', 'profile') }) : undefined;
+  const agentBrowser = webEdge && new AgentBrowser(webEdge, join(dirname(dirname(profile!)), 'web-edge', 'evidence'));
   async function closeRelays() {
     toolTickets?.close();
     mcpOAuth?.close();
@@ -205,7 +207,7 @@ export async function startRuntime(root: string, synthetic?: SyntheticGateway, p
       webSearch: credentialsConfigured ? gatewaySearch(settings) : undefined,
       browserSearch: localSearch,
       // Pages that refuse plain HTTP clients or render their text with scripts are read in OEP's dedicated Edge.
-      webEdge,
+      webEdge, agentBrowser,
       readWebPage: profile ? synthetic?.isolatedJob && synthetic.readWebPage ||
         webReader(undefined, undefined, webEdge && renderedReader({ edge: webEdge })) : undefined };
   } catch (error) {
