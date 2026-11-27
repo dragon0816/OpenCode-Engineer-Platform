@@ -169,7 +169,7 @@ test('v20 assistant settings migration preserves legacy ownership and rolls back
   fixture.exec(`
     DROP TABLE external_helper_limits;
     DROP TABLE agent_workbook_settings;
-    DROP TABLE assistant_project_handovers;
+    DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer; DROP TABLE assistant_project_handovers;
     DROP TABLE web_confidential_sessions;
     DROP TABLE web_tool_audit;
     DROP TABLE gateway_search_settings;
@@ -200,7 +200,7 @@ test('v23 project settings migrate existing bindings with empty metadata and han
   {
     using db = new DatabaseSync(file);
     db.exec(`
-      DROP TABLE assistant_project_handovers;
+      DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer; DROP TABLE assistant_project_handovers;
       ALTER TABLE assistant_project_folders DROP COLUMN test_command;
       ALTER TABLE assistant_project_folders DROP COLUMN default_branch;
       ALTER TABLE assistant_project_changes DROP COLUMN regeneration;

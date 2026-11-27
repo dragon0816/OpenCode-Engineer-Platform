@@ -9,7 +9,7 @@ import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { webLedgerVersion } from '../../apps/adapter/src/runs/ledger.ts';
 import { TelegramInbox } from '../../apps/adapter/src/telegram/inbox.ts';
-import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
+import { KnowledgeStore, knowledgeSchemaVersion } from '../../packages/knowledge/src/store.ts';
 import { canonical, sha256 } from '../../packages/knowledge/src/snapshot.ts';
 import { goldFixture } from '../fixtures/knowledge/gold.ts';
 import { historicalKnowledgeStore, knowledgeStorePath as storeFile } from '../fixtures/upgrade/historical-knowledge.ts';
@@ -88,7 +88,8 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
     const newWebTables = ['workflow_runs', 'workflow_approvals', 'workflow_settings', 'workflow_inputs',
       'workflow_channel_forms', 'share_installations', 'business_card_people', 'business_card_proposals', 'business_card_history',
       'skill_revisions', 'workflow_revisions', 'agent_delegation_settings', 'assistant_project_folders',
-      'assistant_project_grants', 'assistant_project_changes', 'external_helper_limits', 'assistant_project_handovers'];
+      'assistant_project_grants', 'assistant_project_changes', 'external_helper_limits', 'assistant_project_handovers',
+      'kb_git_signer', 'kb_git_publishers', 'kb_git_editions', 'kb_git_subscriptions'];
     const pointer = join(fixture.install, 'current.json');
     const journalPath = join(fixture.install, 'upgrade.journal.json');
     const oldRoot = join(fixture.install, oldVersion);
@@ -157,7 +158,7 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
       assert.equal(read(pointer).version, version);
       const knowledgeMigration = read(journalPath).migration['web/knowledge.sqlite'];
       assert.equal(knowledgeMigration.before.userVersion, 1);
-      assert.equal(knowledgeMigration.after.userVersion, 6);
+      assert.equal(knowledgeMigration.after.userVersion, knowledgeSchemaVersion);
       assert.equal(Object.hasOwn(knowledgeMigration.before.counts, 'review_card_decisions'), false);
       assert.equal(knowledgeMigration.after.counts.review_card_decisions, 0);
       const webMigration = read(journalPath).migration['web.sqlite'];
@@ -289,7 +290,7 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
     assert.match(fixture.run('Upgrade-OEP', ['-Source', wrongSchema.path],
       /【web\/knowledge.sqlite】.*SQLite user_version 與新版不符/), /已回退至/);
     restored();
-    assert.equal(read(journalPath).migration['web/knowledge.sqlite'].after.userVersion, 6);
+    assert.equal(read(journalPath).migration['web/knowledge.sqlite'].after.userVersion, knowledgeSchemaVersion);
     assert.ok(!existsSync(join(fixture.install, wrongSchemaVersion)));
 
     const damaged = currentLicense;
@@ -321,7 +322,7 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
         } finally { store.close(); }
         {
           using db = new DatabaseSync(webDatabase);
-          db.exec(`DROP TABLE assistant_project_handovers;
+          db.exec(`DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer; DROP TABLE assistant_project_handovers;
             ALTER TABLE assistant_project_folders DROP COLUMN test_command;
             ALTER TABLE assistant_project_folders DROP COLUMN default_branch;
             ALTER TABLE assistant_project_changes DROP COLUMN regeneration;
@@ -335,7 +336,7 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
         assert.match(upgrade(), /資料比對通過/);
         assert.equal(read(pointer).version, version);
         const { before, after } = read(journalPath).migration['web.sqlite'];
-        assert.deepEqual([before.userVersion, after.userVersion], [prior, 26]);
+        assert.deepEqual([before.userVersion, after.userVersion], [prior, webLedgerVersion]);
         assert.equal(Object.hasOwn(before.counts, 'assistant_project_handovers'), false);
         assert.equal(after.counts.assistant_project_handovers, 0);
         assert.equal(after.counts.assistant_project_folders, 1);
