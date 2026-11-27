@@ -323,3 +323,18 @@
   - Lead test pairing: `Get-OEPPairUrl.ps1`, so the lead can verify the installed GUI.
 - The Sales OI live comparison on TP401555 moves after phase 2. The feature itself is built and tested on synthetic data.
 - The BI plugin self-contained track was already started on 11/28. Its branch is NOT integrated into the phase 1 release; it is integrated from 11/30 onward.
+
+## Morning review list (overnight 11/28)
+
+- **BI plugin self-contained.** Audit and foundation are on branch `t3/plugin-self-contained-foundation` (bcba43c), which is not integrated.
+  - Audit result: 9 BI responsibilities move into the plugin, 6 need versioned host APIs, and 4 stay in core. See docs/design/BI_PLUGIN_SELF_CONTAINED.md.
+  - Foundation contents:
+    - `requires.oep` and `requires.hostApi` checks, plus rollback.
+    - Bilingual declarative plugin forms that call isolated workers.
+    - A dedicated BI file-broker directory.
+  - Remaining work is estimated at 25–40 engineering days in total:
+    - Host contracts: 7–11.
+    - BI pipeline and data migration: 8–13.
+    - Workbench and query migration: 8–12.
+    - Cleanup: 2–4.
+  - Fully plugin-only BI updates need a host release that carries all the host contracts. Discuss scope and priority with the owner.
