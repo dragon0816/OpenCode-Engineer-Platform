@@ -327,7 +327,7 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
       assert.match(upgrade(), /資料比對通過/);
       assert.equal(read(pointer).version, version);
       const { before, after } = read(journalPath).migration['web.sqlite'];
-      assert.deepEqual([before.userVersion, after.userVersion], [23, 25]);
+      assert.deepEqual([before.userVersion, after.userVersion], [23, webLedgerVersion]);
       assert.equal(Object.hasOwn(before.counts, 'external_helper_limits'), false);
       assert.equal(Object.hasOwn(before.counts, 'agent_workbook_settings'), false);
       assert.equal(after.counts.external_helper_limits, 0);

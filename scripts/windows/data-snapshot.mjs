@@ -15,7 +15,7 @@ import { openBiReviewStore, verifyBiSourceOwners, verifyBiSourceReceipts } from 
 import { biOwnershipTables, legacyBiOwnership, openBiChannelStore, verifyBiOwnership } from '../../packages/knowledge/src/bi/ownership.ts';
 import { dataMigrations } from './data-migrations.ts';
 import { assistantSettingsVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, externalHelperLimitsVersion,
-  modelNotesVersion, projectFoldersVersion, shareInstallationsVersion, webToolsVersion, workbookCapabilityVersion,
+  modelNotesVersion, pluginIntakeVersion, projectFoldersVersion, shareInstallationsVersion, webToolsVersion, workbookCapabilityVersion,
   workflowFormsVersion, workflowRunsVersion } from '../../apps/adapter/src/runs/ledger.ts';
 import { BusinessCards } from '../../apps/adapter/src/runs/business-card-store.ts';
 import { legacyWorkbookGrants, verifyCapabilities, verifyCapabilityRevisions, verifyModelNotes, verifyShareInstallations } from '../../apps/adapter/src/runs/web-store.ts';
@@ -220,6 +220,7 @@ const webV21Empty = new Set(['agent_delegation_settings']);
 const webV22Empty = new Set(['assistant_project_folders', 'assistant_project_grants', 'assistant_project_changes']);
 const webV23Empty = new Set(['agent_web_settings', 'gateway_search_settings', 'web_tool_audit', 'web_confidential_sessions']);
 const webV24Empty = new Set(['external_helper_limits']);
+const webV26Empty = new Set(['plugin_intakes']);
 const knowledgeV2Empty = new Set(['vault_classifications']);
 const knowledgeV4Empty = new Set(['published_imports']);
 const knowledgeV5Empty = new Set(['review_card_decisions']);
@@ -300,7 +301,7 @@ async function verifyNewCentralStore(name, next, before) {
       legacyWorkbookGrants(db, undefined, join(destination, chat)).map(id => [id, 1]));
     const empty = new Set(['runs', 'run_events', ...webAdditions, ...webV3Empty, ...webV5Empty, ...webV6Empty,
       ...webV7Empty, ...webV8Empty, ...webV9Empty, ...webV10Empty, ...webV12Empty, ...webV13Empty, ...webV14Empty, ...webV15Empty,
-      ...webV16Empty, ...webV17Empty, ...webV18Empty, ...webV19Empty, ...webV21Empty, ...webV22Empty, ...webV23Empty, ...webV24Empty]);
+      ...webV16Empty, ...webV17Empty, ...webV18Empty, ...webV19Empty, ...webV21Empty, ...webV22Empty, ...webV23Empty, ...webV24Empty, ...webV26Empty]);
     verifyEmptyAdditions(name, next.counts, empty);
     if (Object.keys(next.counts).some((table) => table !== 'channel_accounts' && table !== 'agent_workbook_settings' &&
         !empty.has(table) && !Object.hasOwn(seeds, table))) {
@@ -384,6 +385,7 @@ async function reconcileUpgrade() {
     const addExternalHelperLimits = file === 'web.sqlite' && prior.userVersion < externalHelperLimitsVersion &&
       next.userVersion >= externalHelperLimitsVersion;
     const addWorkbook = file === 'web.sqlite' && prior.userVersion < workbookCapabilityVersion && next.userVersion >= workbookCapabilityVersion;
+    const addPluginIntake = file === 'web.sqlite' && prior.userVersion < pluginIntakeVersion && next.userVersion >= pluginIntakeVersion;
     const seedKnowledge = knowledge && [0, 1].includes(prior.userVersion) && next.userVersion >= 2;
     const seedBi = knowledge && [0, 1, 2].includes(prior.userVersion) && next.userVersion >= 3;
     const addPublishedImports = knowledge && prior.userVersion < importedKnowledgeVersion && next.userVersion >= importedKnowledgeVersion;
@@ -425,6 +427,7 @@ async function reconcileUpgrade() {
         if (addExternalHelperLimits) verifyEmptyAdditions(name, next.counts, webV24Empty);
         if (addWorkbook) verifySeedRows(name, newDb, next.counts, 'agent_workbook_settings',
           legacyWorkbookGrants(newDb, oldDb, join(dirname(join(destination, name)), 'telegram-chat.sqlite')).map(id => [id, 1]));
+        if (addPluginIntake) verifyEmptyAdditions(name, next.counts, webV26Empty);
         if (addPublishedImports) verifyEmptyAdditions(name, next.counts, knowledgeV4Empty);
         if (addCardDecisions) verifyEmptyAdditions(name, next.counts, knowledgeV5Empty);
         if (addConversionReviews) verifyEmptyAdditions(name, next.counts, knowledgeV6Empty);
@@ -446,6 +449,7 @@ async function reconcileUpgrade() {
               !(addAssistantSettings && webV21Empty.has(table)) && !(addProjectFolders && webV22Empty.has(table)) &&
               !(addWebTools && webV23Empty.has(table)) &&
               !(addExternalHelperLimits && webV24Empty.has(table)) &&
+              !(addPluginIntake && webV26Empty.has(table)) &&
               !(addPublishedImports && knowledgeV4Empty.has(table)) && !(addCardDecisions && knowledgeV5Empty.has(table)) &&
               !(addConversionReviews && knowledgeV6Empty.has(table)) && !(addTelegramProgress && table === 'telegram_progress')) {
             throw new SnapshotError(name, '升級比對失敗。新增的資料表含有資料或未列入允許清單。');

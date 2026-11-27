@@ -3,6 +3,7 @@ import { dirname } from 'node:path';
 import type { Destination } from '../channels/transport.ts';
 import type { ChatService, DelegatedTurnLease, Turn } from '../http/chat.ts';
 import type { BiService } from '../bi/service.ts';
+import type { IntakeDispatcher } from '../plugins/intake.ts';
 import { delegationArgs, externalDelegationArgs } from '../opencode/delegation-tools.ts';
 import { ModelSeat } from '../opencode/model-seat.ts';
 import { delegateTool, listSpecialistsTool } from '../opencode/permissions.ts';
@@ -47,7 +48,7 @@ export class DelegationService {
 
   externalWorker() { return this.external; }
 
-  registerWorker(store: WebStore, chat: ChatService, bi?: Pick<BiService, 'delegate' | 'delegationReceipt'>) {
+  registerWorker(store: WebStore, chat: ChatService, bi?: Pick<BiService, 'delegate' | 'delegationReceipt'>, intake?: IntakeDispatcher) {
     const landed = (item: WorkLease): Omit<DelegationResult, 'delegationId'> | undefined => {
       const row = this.ledger.get(item.sourceKey);
       if (!row?.childRunId || !row.childSessionId) return;
@@ -60,6 +61,14 @@ export class DelegationService {
         }
         if (receipt && run.state === 'verified') return { status: 'needs_input', reasonCode: 'bi-source-required' };
         return;
+      }
+      const received = run && intake?.delegation(row.targetAgentId, item.sourceKey);
+      if (received === 'succeeded' && run) {
+        if (run.state === 'running' || run.state === 'indeterminate') store.change(run.id, 'verified', { finishedAt: Date.now() });
+        return { status: 'succeeded', summary: '外掛已處理這筆資料。' };
+      }
+      if (run?.state === 'verified' && (received === 'settings' || received === 'choice' || received === 'parked')) {
+        return { status: 'needs_input', reasonCode: 'plugin-intake-owner-required' };
       }
       if (run?.state !== 'verified' || typeof run.delegationSummary !== 'string') return;
       const files = this.ledger.files(row.id, 'outbound').map((file) => {
@@ -175,6 +184,12 @@ export class DelegationService {
         const sources = inbound.map((file) => { check(); return { file, ...this.handoff.read(id, file) }; });
         check();
         const input: Turn = { id: item.runId, text: String(item.payload.task), attachments: [], workbook: false };
+        const intakeContext = { type: 'delegation' as const, assistant: row.targetAgentId };
+        const only = sources.length === 1 ? sources[0] : undefined;
+        const pluginInput = {
+          text: input.text.trim(), confidential: true,
+          file: only && { name: only.file.name, mime: only.file.mime, size: only.data.length, read: async () => only.data },
+        };
         if (row.targetAgentId === 'bi' && bi) {
           chat.acceptDelegatedDomainRun(session, input, context);
           store.change(input.id, 'running');
@@ -188,6 +203,18 @@ export class DelegationService {
           }
           store.change(input.id, signal.aborted ? 'cancelled' : 'failed', { finishedAt: Date.now() });
           if (!signal.aborted) return { state: 'failed', reason: 'bi-proposal-unavailable' };
+        } else if (intake && sources.length <= 1 && intake.accepts(intakeContext, pluginInput)) {
+          chat.acceptDelegatedDomainRun(session, input, context);
+          store.change(input.id, 'running');
+          release.resolve();
+          const receipt = await intake.submit(intakeContext, id, pluginInput, signal);
+          if (receipt && ['succeeded', 'settings', 'choice', 'parked'].includes(receipt.state)) {
+            store.change(input.id, 'verified', { finishedAt: Date.now() });
+            return { state: 'succeeded' };
+          }
+          if (receipt?.state === 'interrupted') return { state: 'indeterminate', reason: 'plugin-intake-unverified' };
+          store.change(input.id, 'failed', { finishedAt: Date.now() });
+          return { state: 'failed', reason: 'plugin-intake-failed' };
         } else {
           input.attachments = sources.map(({ file, data, projection }) => {
             check();

@@ -29,7 +29,8 @@ export const projectFoldersVersion = 22;
 export const webToolsVersion = 23;
 export const externalHelperLimitsVersion = 24;
 export const workbookCapabilityVersion = 25;
-export const webLedgerVersion = workbookCapabilityVersion;
+export const pluginIntakeVersion = 26;
+export const webLedgerVersion = pluginIntakeVersion;
 type WebMigration = { version: number; migrate: (db: DatabaseSync, version: number) => void; verify: (db: DatabaseSync) => void };
 
 export class Ledger {
