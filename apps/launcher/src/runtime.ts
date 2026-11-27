@@ -23,6 +23,7 @@ import { startCustomMcpBridge } from './custom-mcp-bridge.ts';
 import type { CustomMcp } from '../../adapter/src/runs/custom-mcp.ts';
 import { webReader } from '../../adapter/src/opencode/web-read.ts';
 import { browserSearch } from './browser-search.ts';
+import { renderedReader } from './rendered-read.ts';
 
 export type Runtime = Awaited<ReturnType<typeof startRuntime>>;
 
@@ -197,7 +198,8 @@ export async function startRuntime(root: string, synthetic?: SyntheticGateway, p
       gatewayCursor: relay.requestCursor, setTurnBoundary: relay.setTurnBoundary, gatewaySince, modelSeat, toolTickets,
       webSearch: credentialsConfigured ? gatewaySearch(settings) : undefined,
       browserSearch: localSearch,
-      readWebPage: profile ? synthetic?.isolatedJob && synthetic.readWebPage || webReader() : undefined };
+      // Pages that refuse plain HTTP clients or render their text with scripts are read in a disposable browser.
+      readWebPage: profile ? synthetic?.isolatedJob && synthetic.readWebPage || webReader(undefined, undefined, renderedReader()) : undefined };
   } catch (error) {
     try { await stop(); }
     catch (cleanup) { throw new AggregateError([error, cleanup], 'Health check and runtime cleanup failed'); }

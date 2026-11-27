@@ -1120,3 +1120,42 @@ A primed session alone did not fix Chinese queries: Bing also degrades results f
 - Excel output: `WebStore.workbookEnabled` always returns true. The `agent_workbook_settings` rows and the migration that seeds them stay for rollback. The settings API no longer accepts `workbookWrite`. Scheduled and plugin tasks still list `workbook` as an effect that needs approval. Folder writes still need a project write binding and owner apply.
 - Test command: the API rejects `testCommand` and the view no longer returns it. A stored value is kept when the folder stays the same and is copied on handover, but nothing reads it. Coding Change already ran Python `unittest` discovery in its staged copy and never used the command, so no fallback was needed.
 - Capability groups in the dialog: Skills, MCP (the existing per-assistant `mcpGrants`), Knowledge bases, a disabled RAG placeholder, then Workflows when any are approved. Workflows stayed, because removing them would silently drop an existing grant path.
+
+## 2026-11-27 Rendered web page reading and its security model (1.0.15)
+
+- Problem: in real chats, reading a search result failed while AEP worked.
+  - The static reader sent no User-Agent or Accept-Language, so Wikipedia and AccuWeather answered 403. With a browser identity, AccuWeather still returns only a script shell.
+  - Pages that fill in their data with JavaScript, such as the CWA Taipei forecast, returned about 110 characters.
+  - The search tool read the top two results within 5 seconds, too short for anything slower than a plain fetch.
+- Static read:
+  - Sends the same reduced Edge User-Agent as browser search, without the `Headless` token. The Edge major version is read from the version folders beside `msedge.exe`.
+  - Sends Accept-Language from the OS locale.
+  - Accepts gzip, deflate (zlib and raw) and Brotli. The body is decoded with Node zlib with `maxOutputLength` set to the same 2 MB limit, so decompressed bytes count.
+  - DNS pinning, redirect limit, type and text limits are unchanged.
+  - With a browser fallback, the static read gets at most 8 s, or 60 % of the caller's budget, so the browser still has time.
+- Browser fallback: used when the static read gets 202, 401, 403, 429 or 503, a challenge header (`cf-mitigated`, `x-amzn-waf-action`), a JavaScript or captcha notice, an HTML extract under 400 characters, or a stalled or reset connection. If the browser read fails or reads less, the static extract is returned.
+- Security model of the browser read (`apps/launcher/src/rendered-read.ts`):
+  - Profile: each read launches headless Edge with a new temporary profile, deleted afterwards. Cookies, logins and storage from the user's own browser are never present. Nothing the site stores survives the read.
+  - Network pinning: chose a per-read loopback proxy that checks every connection.
+    - Edge gets `--proxy-server` pointing at the proxy, with `--proxy-bypass-list=<-loopback>` so loopback also goes through it.
+    - The proxy resolves each host itself, requires all DNS answers to be public with the existing `publicAddress` check, pins the host to one checked answer for the rest of the read, and connects to that address. HTTPS is tunnelled end to end, so the site still sees Edge's own TLS.
+    - Edge's resolver maps every name to NOTFOUND (`--host-resolver-rules`) as a backstop.
+    - Rejected: `--host-resolver-rules` pins alone. Pages load subresources from hosts that are not known before launch.
+    - Rejected: CDP checks with Edge resolving names afterwards. DNS rebinding could change the answer between the check and Edge's own lookup.
+  - Request checks: CDP Fetch intercepts every page request first and denies:
+    - Schemes other than HTTP(S), and URLs with credentials.
+    - IP literals that are not public, and names that fail `publicHostname`.
+    - Images, media, fonts, beacons and other resource types that add no text. Service worker scripts.
+    - More than 400 requests, or more than 8 main-frame documents.
+  - Denied effects:
+    - Downloads: download behavior is denied, and an attachment or non-page document response is answered with 204, so the page stays as it is.
+    - Popups: `--block-new-web-contents`, `window.open` returns null, and any new page or worker target is closed.
+    - Dialogs are dismissed, file choosers intercepted, permission prompts denied.
+    - WebRTC is removed before page scripts run, and non-proxied UDP is disabled.
+  - Time: a hard budget of 15 s per browser read, capped by the caller's remaining budget, and at most two browser reads at a time.
+  - The proxy carries at most 32 MB per read. The rendered text keeps the 12,000-character limit.
+  - Authorization and audit: the turn's web authorization runs before Edge starts, for each main-frame navigation, at least every 250 ms while subresources load, and after extraction. Losing web access stops the read. Each browser read is recorded as its own `read` entry in the web lookup audit, so it needs no migration.
+  - Rendered text is untrusted tool data, returned like a static extract.
+- Extraction: the page's visible text (`document.body.innerText`) is used, because it follows the page layout and leaves out what CSS hides. When it exceeds the text limit, the existing HTML-to-Markdown worker runs on the rendered DOM to drop navigation. Image attachment markers from the worker are reduced to their alternative text in both paths.
+- Search auto-read: the top two results are read in parallel within a 14 s budget, inside the 80 s tool limit. A result that still fails carries `readIssue`: `blocked`, `timeout`, `empty`, `unsupported` or `unavailable`. The guidance asks the model to read other results before it reports a limitation.
+- Known limit: the shared HTML-to-Markdown worker keeps Wikipedia's language list, about 3,000 characters, at the top of the extract. The 4,000-character search extract therefore holds little article text. `oep_web_read` returns the full 12,000 characters. Fixing the shared extractor is left for a separate change, because BI ingestion uses it too.
