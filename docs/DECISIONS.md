@@ -968,3 +968,20 @@ A primed session alone did not fix Chinese queries: Bing also degrades results f
 - English wording ("Assistant") stays unchanged.
 - Code identifiers, API fields and stored data do not change.
 - Applied after the 1.0.15 integration merges, to avoid conflicts with the six parallel tracks.
+
+## 2026-11-27 Project dialog cleanup (owner decision, 1.0.15)
+
+- The dialog for adding a project or assistant groups capabilities as:
+  - Skills.
+  - MCP servers (a group added to this dialog).
+  - Knowledge bases.
+  - RAG, shown as a disabled placeholder until 1.0.16.
+- Removed controls:
+  - The separate 「能力」 box.
+  - Its 「產出 Excel 檔」 toggle. Agents may always produce Excel files. Writing into folders is still governed by the existing folder write targets and approvals.
+  - The 「測試指令」 field. Its stored value is kept but unused, and no migration drops it.
+- Git repository: a project can name a Git repository URL and branch. OEP either clones it into a chosen local folder, or binds an existing checkout and records its remote. Credentials go through existing secret storage only.
+- Target machine: each project records a host. Today the only choice is 「這台電腦」 (this machine).
+  - Behind it sits a `ProjectHost` interface: host ID, label, reachability, and where the orchestrator runs. Later this lets the main project and its orchestrator live on a chosen machine, and lets agents run integration tests across machines.
+  - Remote hosts are not implemented yet.
+- Applied after the 1.0.15 integration merges, together with the terminology change.
