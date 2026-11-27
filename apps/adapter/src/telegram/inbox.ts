@@ -19,7 +19,7 @@ export type Message = {
   message_thread_id?: number;
   text?: string;
   callback?: string;
-  document?: { file_id: string; file_name?: string; file_size?: number };
+  document?: { file_id: string; file_name?: string; file_size?: number; mime_type?: string };
   photo?: { file_id: string; file_size?: number }[];
 };
 export type Update = { update_id: number; message?: Message;
@@ -51,7 +51,8 @@ export function telegramBatch(bot: Bot, owner: string, updates: Update[], checkp
     const topic = message?.message_thread_id ?? 0;
     const authorized = message?.chat?.type === 'private' && String(message.chat.id) === owner &&
       String(message.from?.id) === owner && !message.from?.is_bot && Number.isSafeInteger(topic) && topic >= 0 &&
-      (!callback || bot === 'main' && typeof callback.data === 'string' && /^oepwf:\d{1,16}:\d{1,2}$/.test(callback.data));
+      (!callback || bot === 'main' && typeof callback.data === 'string' &&
+        /^(?:oepwf:\d{1,16}:\d{1,2}|oepin:[a-f\d-]{36}:\d{1,2})$/.test(callback.data));
     if (!authorized) {
       events.push({ eventKey, receivedAt: now, conversationKey: '', lane: 'work', reasonCode: 'unauthorized-update' });
       continue;

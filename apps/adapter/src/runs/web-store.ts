@@ -17,7 +17,7 @@ import { defaultSearchEngine, searchEngine, searchFallbackOrder,
   type SearchEngine, type SearchFallbackOrder } from '../opencode/search-engines.ts';
 import { assistantSettingsVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, cursorAgentVersion,
   externalHelperLimitsVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
-  webLedgerVersion, webToolsVersion, workbookCapabilityVersion, workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
+  pluginIntakeVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion, workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
 import { migrateWorkItems, verifyWorkItems, WorkItems } from './work-items.ts';
 import { migrateDelegations, verifyDelegations } from './delegation-schema.ts';
 import { DelegationLedger, migrateBudgetChoice, verifyBudgetChoice } from './delegation-ledger.ts';
@@ -33,6 +33,7 @@ import type { CustomMcp } from './custom-mcp.ts';
 import { HttpError } from '../http/errors.ts';
 import { migratePlugins, pluginRegistryVersion, verifyPluginRegistry } from '../plugins/schema.ts';
 import { PluginRegistry } from '../plugins/registry.ts';
+import { IntakeStore } from '../plugins/intake-store.ts';
 import { insertLegacySessionOwner, legacyProjects, legacyWorkspace, migrateAgentLedger, replaceLegacyMcpGrants,
   verifyAgentLedger } from './agent-ledger.ts';
 
@@ -218,6 +219,7 @@ export class WebStore extends Ledger {
           for (const id of legacyWorkbookGrants(db, db, join(dirname(file), 'telegram-chat.sqlite'))) grant.run(id);
         }
         if (version < projectSettingsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/026_project_settings.sql'), 'utf8'));
+        if (version < pluginIntakeVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/029_plugin_intake.sql'), 'utf8'));
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
@@ -231,6 +233,7 @@ export class WebStore extends Ledger {
           verifyReferences(db);
           verifyAgentModelSources(db);
           verifyPluginRegistry(db);
+          IntakeStore.verify(db);
           db.prepare('SELECT agent_id, enabled FROM agent_workbook_settings');
           verifyModelNotes(db);
           verifyCapabilities(db);
@@ -259,6 +262,8 @@ export class WebStore extends Ledger {
   pluginRegistry(dataRoot: string, oepVersion: string) {
     return new PluginRegistry(this.db, dataRoot, oepVersion);
   }
+
+  pluginIntakes() { return new IntakeStore(this.db); }
 
   capabilityLibrary() {
     return new CapabilityLibrary(this.db, (operation) => this.transaction(operation));

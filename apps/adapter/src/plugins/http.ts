@@ -100,7 +100,7 @@ export async function servePlugins(registry: PluginRegistry, runtime: PluginRunt
           at += chunk.copy(bytes, at);
         }
         if (at !== length) throw new HttpError(400, 'plugin-runtime-input');
-        send(response, 201, runtime.addSource(grant, decodeURIComponent(file), bytes));
+        send(response, 201, runtime.addSource(grant, decodeURIComponent(file), bytes, false, header(request, 'x-oep-source-mime')));
       } else if (!get && page === undefined) {
         const { method, params = {}, ...rest } = await body();
         if (typeof method !== 'string' || !/^[a-z]+\.[a-z]+$/.test(method) || Object.keys(rest).length ||

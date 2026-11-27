@@ -934,3 +934,9 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 - The owner decided:
   - Embeddings come from an embedding model on the company Gateway (LiteLLM). No separate key is needed. Before implementation, confirm that the Gateway exposes such a model.
   - RAG ships in 1.0.15. The design is written first.
+
+## 2026-11-27 Manifest-driven plugin intake for 1.0.14
+
+- OEP checks local archive consent for both the source permission and each intake rule. A verified Telegram binding or owner page grant supplies the source scope. The host chooses by priority and default, or asks the owner. Intake receipts preserve the original binding and selected declaration across pending settings or a disabled installation.
+- BI Knowledge 1.6.4 uses the declaration with the existing target and domain configuration, exact owner-selected link approval, BI receipt keys, progress, scheduled resume and human publication approval. Previous BI archives retain their original inbox behavior.
+- Web migration `029_plugin_intake.sql` adds `plugin_intakes` after the 1.0.13 project settings migration. Telegram spool and Telegram chat both remain schema 3. [Design](design/PLUGIN_INTAKE_RULES.md)

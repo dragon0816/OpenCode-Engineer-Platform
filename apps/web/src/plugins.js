@@ -1,7 +1,7 @@
 import { errorText, request } from './api.js';
 import { openBiBuilder } from './bi-builder.js';
 import { bindCapabilityTabs } from './capabilities.js';
-import { getLocale, message, setText } from './i18n.js';
+import { getLocale, message, setAttribute, setText } from './i18n.js';
 import { bindCapabilitySearch, capabilityBadge, capabilityCard } from './capability-cards.js';
 
 const find = (id) => document.getElementById(id);
@@ -40,6 +40,14 @@ const categories = new Map([
 const scopes = { none: message('plugins.scope.none'), 'plugin-workspace': message('plugins.scope.plugin-workspace') };
 const models = { none: message('plugins.model.none'), 'approved-gateway': message('plugins.model.approved-gateway') };
 const sources = { none: message('plugins.source.none'), 'approved-sources': message('plugins.source.approved-sources') };
+const intakeSources = { telegram: message('plugins.intake-telegram'), web: message('plugins.intake-web'),
+  schedule: message('plugins.intake-schedule'), delegation: message('plugins.intake-delegation') };
+const intakeKinds = { url: message('plugins.intake-url'), file: message('plugins.intake-file'), text: message('plugins.intake-text') };
+const intakeStatus = {
+  choice: message('plugins.intake-choice'), settings: message('plugins.intake-settings'), parked: message('plugins.intake-parked'),
+  running: message('plugins.job-running'), succeeded: message('plugins.job-succeeded'), failed: message('plugins.job-failed'),
+  interrupted: message('plugins.intake-interrupted'),
+};
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -70,6 +78,7 @@ function permissionRows(permissions) {
     ['model:' + permissions.modelBroker, models[permissions.modelBroker]],
     ['source:' + permissions.sourceBroker, sources[permissions.sourceBroker]],
     ...permissions.workers.map((id) => ['worker:' + id, message('plugins.worker', { id })]),
+    ...(permissions.intakeSources ?? []).map((source) => ['intake:' + source, intakeSources[source]]),
   ];
 }
 
@@ -78,7 +87,8 @@ function pageAPI(plugin, token, signal) {
   return {
     call: (method, params, stop) => request(path, { data: { method, params }, pluginToken: token,
       signal: stop ? AbortSignal.any([signal, stop]) : signal }),
-    source: (file) => request(path + '/sources', { bytes: file, pluginToken: token, pluginFile: file.name, signal }),
+    source: (file, withMime = false) => request(path + '/sources', { bytes: file, pluginToken: token,
+      pluginFile: file.name, pluginMime: withMime ? file.type : undefined, signal }),
     panel: (id) => request(path + '/panels/' + id, { pluginToken: token }),
     pdf: (id, stop) => request(path + '/pdf/' + id, { pluginToken: token, raw: true, signal: AbortSignal.any([signal, stop]) }),
     async stream(id, signal, update) {
@@ -154,14 +164,110 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
       const api = pageAPI(plugin, view.token, selection.stop.signal);
       if (view.biBuilder) {
         await openBiBuilder(pageActions, api, selection.stop.signal, openBiReview, biDraft, openPanel, openKnowledge);
-      } else if (view.actions?.length) {
-        pageActions.replaceChildren(...view.actions.map((action) => jobAction(api, action, view.approvedSources, selection.stop.signal)));
+      } else {
+        if (view.intake) pageActions.append(intakePanel(api, view.intakeKinds, selection.stop.signal));
+        pageActions.append(...(view.actions ?? []).map((action) => jobAction(api, action, view.approvedSources, selection.stop.signal)));
       }
     } catch (error) {
       if (activePage !== selection) return;
       setText(pageContent, errorText(error));
       void refresh().catch(() => {});
     }
+  }
+
+  function intakePanel(api, kinds, signal) {
+    const panel = element('section', undefined, 'plugin-actions');
+    const status = element('p');
+    status.setAttribute('role', 'status');
+    const receipts = element('ul');
+    let pending = false;
+    const refresh = async () => {
+      const rows = await api.call('intake.list', {});
+      if (signal.aborted) return;
+      receipts.replaceChildren(...rows.map(receipt => {
+        const row = element('li');
+        row.append(element('p', receipt.reason === 'rule-changed' ? message('plugins.intake-rule-changed') : intakeStatus[receipt.state]));
+        row.append(element('small', () => [receipt.name ?? intakeSources[receipt.origin](),
+          new Intl.DateTimeFormat(getLocale(), { dateStyle: 'short', timeStyle: 'short' }).format(receipt.createdAt)].join(' · ')));
+        if (receipt.state === 'running') {
+          const progress = element('progress');
+          progress.max = 100;
+          progress.value = receipt.progress;
+          setAttribute(progress, 'aria-label', message('plugins.intake-progress'));
+          row.append(progress);
+        }
+        if (receipt.state === 'choice') {
+          for (const { description, rule, index } of receipt.candidates) {
+            row.append(button(description ? localized(description) : rule, () =>
+              perform(() => api.call('intake.resume', { id: receipt.id, choice: index }))));
+          }
+        }
+        if (receipt.state === 'settings' || receipt.state === 'parked') {
+          const settings = new Map();
+          for (const { key, label } of receipt.settings) {
+            const field = element('input');
+            field.maxLength = 240;
+            field.required = true;
+            const control = element('label', localized(label));
+            control.append(field);
+            settings.set(key, field);
+            row.append(control);
+          }
+          row.append(button(message('plugins.intake-resume'), () => {
+            if ([...settings.values()].every(field => field.reportValidity())) {
+              return perform(() => api.call('intake.resume', { id: receipt.id,
+                settings: Object.fromEntries([...settings].map(([key, field]) => [key, field.value])) }));
+            }
+          }));
+        }
+        return row;
+      }));
+    };
+    function report(error) { if (!signal.aborted) setText(status, errorText(error)); }
+    async function perform(action) {
+      if (pending) return;
+      pending = true;
+      setText(status, jobLabels.running);
+      const timer = setInterval(() => void refresh().catch(() => {}), 1000);
+      try {
+        await action();
+        setText(status, '');
+        await refresh();
+      } catch (error) { report(error); }
+      finally { clearInterval(timer); pending = false; }
+    }
+    panel.append(element('h3', message('plugins.intake')));
+    if (kinds.includes('file')) {
+      const file = element('input');
+      file.type = 'file';
+      const label = element('label', intakeKinds.file);
+      label.append(file);
+      panel.append(label, button(message('plugins.intake-submit'), () => {
+        const selected = file.files[0];
+        if (selected) return perform(async () => {
+          const source = await api.source(selected, true);
+          await api.call('intake.submit', { id: crypto.randomUUID(), source: source.id });
+          file.value = '';
+        });
+      }));
+    }
+    if (kinds.includes('url') || kinds.includes('text')) {
+      const label = element('label', kinds.includes('text') ? intakeKinds.text : intakeKinds.url);
+      const field = element('input');
+      field.type = kinds.includes('text') ? 'text' : 'url';
+      field.maxLength = 8192;
+      field.required = true;
+      label.append(field);
+      panel.append(label, button(message('plugins.intake-submit'), () => {
+        if (field.reportValidity()) return perform(async () => {
+          await api.call('intake.submit', { id: crypto.randomUUID(), text: field.value });
+          field.value = '';
+        });
+      }));
+    }
+    panel.append(button(message('plugins.intake-refresh'), () => refresh().catch(report)), status, receipts);
+    void refresh().catch(report);
+    return panel;
   }
 
   function jobAction(api, action, approvedSources, signal) {
@@ -352,6 +458,30 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
       declared.append(element('li', preview.previousPermissions && !previous.has(key) ? message('plugins.new-permission', { label }) : label));
     }
     sections.push(element('h3', message('plugins.permissions')), declared);
+    if (preview.intake?.length) {
+      const rules = element('ul');
+      rules.append(...preview.intake.map(rule => {
+        const item = element('li', localized(rule.description));
+        const conditions = element('ul');
+        conditions.append(...rule.sources.map(source => {
+          const detail = source.assistant ?? source.page ?? '';
+          return element('li', message('plugins.intake-binding', {
+            source: intakeSources[source.type], detail: [detail, source.account].filter(Boolean).join(' · '),
+          }));
+        }));
+        conditions.append(element('li', () => rule.match.kinds.map(kind => intakeKinds[kind]()).join(' · ')));
+        const restrictions = ['schemes', 'hosts', 'extensions', 'mimeTypes'].flatMap(field => rule.match[field] ?? []);
+        if (restrictions.length) conditions.append(element('li', restrictions.join(' · ')));
+        if (rule.match.maxBytes) conditions.append(element('li', message('plugins.intake-limit', { size: rule.match.maxBytes })));
+        for (const setting of rule.settings.filter(({ required, default: value }) => required && value === undefined)) {
+          conditions.append(element('li', message('plugins.intake-required-setting', { name: localized(setting.label) })));
+        }
+        conditions.append(element('li', message('plugins.worker', { id: rule.handler.worker })));
+        item.append(conditions);
+        return item;
+      }));
+      sections.push(element('h3', message('plugins.intake')), rules);
+    }
     const consent = checkbox(message('plugins.consent'));
     sections.push(consent.label);
     const override = checkbox(message('plugins.override'));

@@ -9,7 +9,7 @@ export const sampleID = 'oep.synthetic';
 export const samplePage = 'oep.synthetic.page';
 
 export function samplePlugin(options: { version?: string; range?: string; body?: string; dataRead?: boolean;
-  runtime?: boolean; timeoutMs?: number; dependency?: string; namespace?: string } = {}) {
+  runtime?: boolean; timeoutMs?: number; dependency?: string; namespace?: string; intake?: 'valid' | 'ungranted' } = {}) {
   const root = join(sampleDirectory, 'payload');
   const entries: Record<string, Buffer> = {};
   for (const file of readdirSync(root, { recursive: true, withFileTypes: true })) {
@@ -18,9 +18,21 @@ export function samplePlugin(options: { version?: string; range?: string; body?:
     entries['payload/' + relative(root, path).replaceAll('\\', '/')] = readFileSync(path);
   }
   const manifest = JSON.parse(readFileSync(join(sampleDirectory, 'manifest.json'), 'utf8'));
+  if (options.intake) {
+    const intake = join(sampleDirectory, '..', 'intake');
+    manifest.components.intake = JSON.parse(readFileSync(join(intake, 'rules.json'), 'utf8'));
+    manifest.permissions.intakeSources = options.intake === 'valid' ? ['telegram', 'web'] : ['web'];
+    for (const name of ['summary-worker', 'table-worker']) {
+      const id = sampleID + '.' + name;
+      const entry = name + '.py';
+      manifest.permissions.workers.push(id);
+      manifest.components.pythonWorkers.push({ id, entry, version: '1.0.0' });
+      entries['payload/' + entry] = readFileSync(join(intake, entry));
+    }
+  }
   if (options.version) manifest.version = options.version;
   if (options.range) manifest.oepCompatibility = options.range;
-  if (options.runtime) {
+  if (options.runtime || options.intake) {
     manifest.components.pythonWorkers[0].timeoutMs = options.timeoutMs ?? 30_000;
   } else {
     // Preserve the slice 1 fixtures used by admission and migration assertions.
@@ -38,7 +50,7 @@ export function samplePlugin(options: { version?: string; range?: string; body?:
   for (const locale of ['en', 'zh-TW']) {
     const path = 'payload/' + locale + '.json';
     const messages = JSON.parse(entries[path].toString());
-    if (!options.runtime) delete messages['page.run'];
+    if (!options.runtime && !options.intake) delete messages['page.run'];
     if (locale === 'en' && options.body) messages['page.body'] = options.body;
     entries[path] = Buffer.from(JSON.stringify(messages));
   }

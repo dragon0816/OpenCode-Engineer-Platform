@@ -25,7 +25,8 @@ function describe(plugin: VerifiedPlugin) {
     digest: plugin.manifest.files.find(({ path }) => entry === path)!.sha256 }));
   const byID = (a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id, 'en');
   const dataContract = JSON.stringify([schemas.sort(byID), [...components.collections].sort(byID), [...components.reviewTypes].sort(byID)]);
-  return { id, version, digest: plugin.digest, name, category, publisher, oepCompatibility, permissions, pages, dataContract };
+  return { id, version, digest: plugin.digest, name, category, publisher, oepCompatibility, permissions, pages,
+    ...(components.intake.length && { intake: components.intake }), dataContract };
 }
 
 type Description = ReturnType<typeof describe>;
@@ -33,7 +34,8 @@ const description = (row: Package) => JSON.parse(row.description) as Description
 
 function samePermissions(a: Description['permissions'], b: Description['permissions']) {
   return a.dataScope === b.dataScope && a.modelBroker === b.modelBroker && a.sourceBroker === b.sourceBroker &&
-    [...a.operations].sort().join() === [...b.operations].sort().join() && [...a.workers].sort().join() === [...b.workers].sort().join();
+    [...a.operations].sort().join() === [...b.operations].sort().join() && [...a.workers].sort().join() === [...b.workers].sort().join() &&
+    [...(a.intakeSources ?? [])].sort().join() === [...(b.intakeSources ?? [])].sort().join();
 }
 
 function ensureDirectory(path: string) {
@@ -56,6 +58,7 @@ export class PluginRegistry {
   private readonly staging: string;
   private readonly previews = new Map<string, Preview>();
   onDeactivate?: (id: string) => void;
+  onActivate?: (id: string) => void;
 
   constructor(db: DatabaseSync, dataRoot: string, oepVersion: string) {
     this.db = db;
@@ -185,6 +188,7 @@ export class PluginRegistry {
       this.db.prepare("UPDATE plugin_installations SET state = 'enabled', generation = ? WHERE plugin_id = ?").run(randomUUID(), row.plugin_id);
     });
     this.onDeactivate?.(row.plugin_id);
+    this.onActivate?.(row.plugin_id);
   }
 
   trustCurrent(id: string, owner: string) {
@@ -193,7 +197,9 @@ export class PluginRegistry {
     let plugin;
     try { plugin = this.readArtifact(row, false); }
     catch { throw new PluginError('reinstall-required'); }
-    if (!samePermissions(description(row).permissions, plugin.manifest.permissions) ||
+    const previous = description(row);
+    if (!samePermissions(previous.permissions, plugin.manifest.permissions) ||
+      JSON.stringify(previous.intake ?? []) !== JSON.stringify(plugin.manifest.components.intake) ||
       !compatibleWith(this.oepVersion, plugin.manifest.oepCompatibility)) {
       return this.createPreview(plugin, owner, row, true);
     }
@@ -234,6 +240,7 @@ export class PluginRegistry {
     }
     this.installArchive(plugin, details, row, repairing ? tracked : undefined);
     if (row) this.onDeactivate?.(id);
+    if (row?.state !== 'disabled') this.onActivate?.(id);
   }
 
   private installArchive(plugin: VerifiedPlugin, details: Description, row?: Installation, repair?: Package) {
@@ -278,6 +285,7 @@ export class PluginRegistry {
     this.requireCompatibility(plugin.manifest.oepCompatibility, allowIncompatible);
     this.db.prepare("UPDATE plugin_installations SET state = 'enabled', generation = ? WHERE plugin_id = ?").run(randomUUID(), id);
     this.onDeactivate?.(id);
+    this.onActivate?.(id);
   }
 
   disable(id: string) {
@@ -298,6 +306,7 @@ export class PluginRegistry {
     this.db.prepare(`UPDATE plugin_installations SET version = ?, previous_version = ?, state = ?, generation = ? WHERE plugin_id = ?`)
       .run(prior.version, row.version, row.state === 'integrity-failed' ? 'disabled' : row.state, randomUUID(), id);
     this.onDeactivate?.(id);
+    if (row.state === 'enabled') this.onActivate?.(id);
   }
 
   uninstall(id: string) {
