@@ -61,6 +61,8 @@ type Browser = Awaited<ReturnType<typeof chromium>>;
 type API = Awaited<ReturnType<typeof webAPI>>;
 const click = (browser: Browser, selector: string) => browser.evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
 const activePreview = '#chat-files .feature-preview:not([hidden])';
+const savedCopyView = activePreview + ' [data-bi-source-view=saved]';
+const originalPage = activePreview + ' .bi-source-views .preview-browser';
 const activePanelTab = '#panel-tabs [role=tab][aria-selected=true]';
 const skillControl = (name: string) => activePreview + ' [data-bi-markdown="' + name + '"]';
 const candidateInfo = activePreview + ' .bi-candidate-information';
@@ -531,8 +533,9 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
   };
   const runtime = await startRuntime(audit, { url: 'http://example.invalid/v1', key: randomUUID(), alias: 'gpt-5.4-synthetic-optics',
     fetch: gateway, isolatedJob: true }, profile);
+  const browserLaunches: string[] = [];
   const adapter = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined,
-    async () => [fixture], { fetchBiPage: web.fetchBiPage });
+    async () => [fixture], { fetchBiPage: web.fetchBiPage, openPreviewBrowser: async address => { browserLaunches.push(address); } });
   const browser = await chromium(join(root, 'trend-chromium'));
   const visible = (selector: string) => {
     const node = 'document.querySelector(' + JSON.stringify(selector) + ')';
@@ -540,8 +543,7 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
   };
   const panel = (name: string) => '#chat-files .feature-preview:not([hidden]) [data-bi-markdown="' + name + '"]';
   const value = (selector: string) => browser.evaluate<string>('document.querySelector(' + JSON.stringify(selector) + ').value');
-  const htmlView = activePreview + ' .bi-source-views button:first-child';
-  const convertedView = activePreview + ' .bi-source-views button:last-child';
+  const convertedView = activePreview + ' [data-bi-source-view=converted]';
   const frame = activePreview + ' iframe.html-preview';
   const frameReady = () => browser.ready(`document.querySelector(${JSON.stringify(frame)})?.dataset.loaded === 'true'`);
   const capture = async (locale: Locale, view: string) => {
@@ -647,8 +649,27 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
       const markdown = await value(panel('source'));
       assert.equal(markdown.match(/\]\(bi-asset:image:\d+\)/g)?.length, 7);
       assert.match(markdown, /output count is 42 units/);
-      assert.equal(await nodeText(browser, htmlView), zh ? '原始網頁' : 'Original web page');
+      assert.equal(await nodeText(browser, originalPage), zh ? '原始網頁' : 'Original page');
+      assert.equal(await nodeText(browser, savedCopyView), zh ? '保存的網頁' : 'Saved copy');
       assert.equal(await nodeText(browser, convertedView), zh ? '轉檔文字' : 'Converted text');
+      const openOriginal = (confirmed: boolean) => browser.evaluate<string>(`(() => {
+        const confirm = window.confirm;
+        let prompt;
+        window.confirm = text => { prompt = text; return ${confirmed}; };
+        try {
+          document.querySelector(${JSON.stringify(originalPage)}).click();
+          return prompt;
+        } finally { window.confirm = confirm; }
+      })()`);
+      const expectedPrompt = (zh ? '要在預設瀏覽器開啟此網址嗎？' : 'Open this address in your default browser?') + '\n' + url;
+      const launchCount = browserLaunches.length;
+      assert.equal(await openOriginal(false), expectedPrompt);
+      assert.equal(browserLaunches.length, launchCount);
+      assert.equal(await openOriginal(true), expectedPrompt);
+      await until(async () => browserLaunches.length > launchCount || undefined);
+      assert.deepEqual(browserLaunches.slice(launchCount), [url]);
+      assert.equal(await browser.evaluate(`document.querySelector(${JSON.stringify(frame)}) === null`), true);
+      assert.equal(await value(panel('source')), markdown);
       const downloads = [...web.requests];
       await browser.evaluate(`(() => {
         const fetchAPI = window.fetch;
@@ -662,8 +683,10 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
           return response;
         };
       })()`);
-      await click(browser, htmlView);
+      await click(browser, savedCopyView);
       await frameReady();
+      assert.match(await nodeText(browser, activePreview + ' .bi-source-saved-hint'),
+        zh ? /不顯示外部圖片。點選「原始網頁」可在瀏覽器開啟實際網頁/ : /hides external images\. Original page opens the live page/);
       assert.deepEqual(await browser.evaluate('window.originalHTML'),
         ['application/json', 'nosniff', Buffer.from(web.html).toString('base64')]);
       assert.deepEqual(await browser.evaluate(`(() => {
@@ -708,7 +731,7 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
       await browser.evaluate(sourceLink + '.click()');
       await browser.ready(`document.querySelector('${activePreview} mark')?.textContent === ${JSON.stringify(trendQuote)}`);
       assert.equal(await browser.evaluate('document.querySelectorAll("#panel-tabs [role=tab]").length'), 2);
-      await click(browser, htmlView);
+      await click(browser, savedCopyView);
       await frameReady();
       assert.deepEqual(await evaluateHTMLPreview(browser, `(() => {
         const marks = [...document.querySelectorAll('#outlook [data-preview-quote]')];
@@ -722,8 +745,8 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
       const chartLink = sourceLink.replace(JSON.stringify(trendQuote), JSON.stringify(chartQuote));
       await browser.evaluate(chartLink + '.click()');
       await browser.ready(`document.querySelector('${activePreview} mark')?.textContent === ${JSON.stringify(chartQuote)}`);
-      await click(browser, htmlView);
-      await browser.ready(`document.querySelector(${JSON.stringify(htmlView)})?.disabled === true`);
+      await click(browser, savedCopyView);
+      await browser.ready(`document.querySelector(${JSON.stringify(savedCopyView)})?.disabled === true`);
       assert.equal(await nodeText(browser, activePreview + ' mark'), chartQuote);
       assert.equal(await browser.evaluate(`!!document.querySelector(${JSON.stringify(frame)})`), false);
       await click(browser, '#panel-tabs [role=tab]:first-child');
@@ -932,9 +955,11 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
     await visible('#bi-builder-run-ingest');
     await browser.ready('[...document.querySelectorAll("#bi-builder-source-preview img")].filter(img => img.naturalWidth).length === 3');
     await click(browser, '#bi-builder-edit-conversion');
-    await visible(htmlView);
-    await click(browser, htmlView);
+    await visible(savedCopyView);
+    assert.equal(await browser.evaluate(`document.querySelector(${JSON.stringify(originalPage)}) === null`), true);
+    await click(browser, savedCopyView);
     await frameReady();
+    assert.doesNotMatch(await nodeText(browser, activePreview + ' .bi-source-saved-hint'), /原始網頁|Original page/);
     assert.equal(await evaluateHTMLPreview(browser, "document.querySelector('h1').textContent", frame), 'Synthetic optics outlook');
     await closePreview(browser);
     for (const image of ['/fixture.png', '/lazy.png', '/picture.png', '/chart.png']) assert.ok(web.requests.includes(image));
@@ -1411,11 +1436,14 @@ test('preserves explicit HTTPS source domains, legacy conversions and review set
     const readerReload = activePreview + ' #bi-builder-reader-reconvert';
     await click(browser, '#bi-builder-source-reader');
     await browser.ready(`document.querySelector('${readerReload}')?.checkVisibility()`);
-    assert.match(await nodeText(browser, activePreview + ' p[role=status]'), /這次轉檔沒有儲存原始網頁。重新轉檔會再次讀取並儲存網頁/);
+    assert.match(await nodeText(browser, activePreview + ' p[role=status]'), /這次轉檔沒有保存網頁。重新轉檔會再次讀取並保存網頁/);
+    assert.equal(await nodeText(browser, activePreview + ' .preview-browser'), '原始網頁');
     assert.equal(await nodeText(browser, readerReload), '重新轉檔');
     const beforeReconvert = web.requests.length;
     await click(browser, readerReload);
     await browser.ready(`document.querySelector('${readerFrame}')?.dataset.loaded === 'true'`);
+    assert.deepEqual(await browser.evaluate(`[...document.querySelectorAll('${activePreview} .preview-browser')].map(button => button.textContent)`),
+      ['原始網頁']);
     assert.equal(web.requests.length, beforeReconvert + 1);
     assert.deepEqual(await evaluateHTMLPreview(browser, `[
       document.querySelector('h1').textContent,
@@ -1437,7 +1465,7 @@ test('preserves explicit HTTPS source domains, legacy conversions and review set
       .find(row => row.innerText.includes(${JSON.stringify(webFact)})).querySelector('button')`;
     await browser.evaluate(quoteLink + '.click()');
     await browser.ready(`document.querySelector('${activePreview} mark')?.textContent === ${JSON.stringify(webFact)}`);
-    await click(browser, activePreview + ' .bi-source-views button:first-child');
+    await click(browser, savedCopyView);
     await browser.ready(`document.querySelector('${readerFrame}')?.dataset.loaded === 'true'`);
     assert.equal(await evaluateHTMLPreview(browser,
       "document.querySelector('#limit mark[data-preview-quote]').textContent", readerFrame), webFact);
@@ -1828,9 +1856,9 @@ test('installs BI Knowledge and publishes cited PDF and HTTPS evidence through o
             if (locale === 'en') {
               await click(browser, '#bi-builder-inspection-card li button');
               const sourceFrame = activePreview + ' iframe.html-preview';
-              const original = activePreview + ' .bi-source-views button:first-child';
-              await browser.ready(`document.querySelector(${JSON.stringify(original)})?.textContent === 'Original web page'`);
-              await click(browser, original);
+              await browser.ready(`document.querySelector(${JSON.stringify(savedCopyView)})?.textContent === 'Saved copy'`);
+              assert.equal(await nodeText(browser, originalPage), 'Original page');
+              await click(browser, savedCopyView);
               await browser.ready(`document.querySelector(${JSON.stringify(sourceFrame)})?.dataset.loaded === 'true'`);
               assert.equal(await evaluateHTMLPreview(browser, "document.querySelector('[data-preview-quote]').textContent", sourceFrame), webFact);
               await closePreview(browser);

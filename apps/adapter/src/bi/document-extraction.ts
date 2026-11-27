@@ -543,8 +543,9 @@ export class DocumentExtraction {
       ...(!preview && edition === 'published' && { publication: snapshot.publication }) };
     if (!card) return result;
     const sources = new Map(snapshot.sources.map(({ id, ref }) => [id, ref]));
-    const originalRuns = new Map<string, string | undefined>();
-    const findOriginal = this.database().prepare(`SELECT id FROM runs WHERE json_extract(status,'$.vault')=?
+    const originalRuns = new Map<string, { originalRun: string; sourceUrl?: string } | undefined>();
+    const findOriginal = this.database().prepare(`SELECT id, json_extract(status,'$.source.url') AS url
+      FROM runs WHERE json_extract(status,'$.vault')=?
       AND json_extract(status,'$.source.ref')=? AND json_extract(status,'$.source.originalHTML')=1
       AND (json_extract(status,'$.reviewId')=? OR json_extract(status,'$.pending.id')=?)
       ORDER BY rowid LIMIT 1`);
@@ -552,18 +553,21 @@ export class DocumentExtraction {
       const review = /^source-(extract-[a-f0-9]{64})-\d+$/.exec(sourceId)?.[1];
       const ref = sources.get(sourceId);
       if (!review || !ref) return;
-      if (!originalRuns.has(review)) {
-        const run = findOriginal.get(target.vault, ref, review, review)?.id;
-        originalRuns.set(review, typeof run === 'string' ? run : undefined);
+      const key = JSON.stringify([review, ref]);
+      if (!originalRuns.has(key)) {
+        const run = findOriginal.get(target.vault, ref, review, review);
+        originalRuns.set(key, typeof run?.id === 'string'
+          ? { originalRun: run.id, sourceUrl: typeof run.url === 'string' ? run.url : undefined }
+          : undefined);
       }
-      return originalRuns.get(review);
+      return originalRuns.get(key);
     };
     const titles = new Map(snapshot.cards.map(({ id, title }) => [id, title]));
     const passages = snapshot.passages.filter(({ cardId }) => cardId === card.id);
     const relationships = snapshot.relationships.filter(({ from, to }) => from === card.id || to === card.id);
     return { ...result, card, cardDomains: assignedTo(card.id), citationCount: passages.length, relationCount: relationships.length,
       citations: passages.slice(0, 50).map(({ sourceId, locator, text }) =>
-        ({ source: sources.get(sourceId), sourceId, locator, quote: text.slice(0, 1800).toWellFormed(), originalRun: originalRun(sourceId) })),
+        ({ source: sources.get(sourceId), sourceId, locator, quote: text.slice(0, 1800).toWellFormed(), ...originalRun(sourceId) })),
       relationships: relationships.slice(0, 50).map(({ from, to, kind }) =>
         ({ from: titles.get(from) ?? from, to: titles.get(to) ?? to, kind })) };
   }

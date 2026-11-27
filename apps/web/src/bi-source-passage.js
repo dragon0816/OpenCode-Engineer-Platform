@@ -1,5 +1,5 @@
 import { request } from './api.js';
-import { renderHTML } from './document-preview.js';
+import { confirmLink, externalURL, renderHTML } from './document-preview.js';
 import { joinText, message, resolveText, setAttribute, setText } from './i18n.js';
 
 function decodeHTML(base64, charset) {
@@ -15,7 +15,7 @@ function decodeHTML(base64, charset) {
   throw new Error('HTML preview encoding');
 }
 
-async function showOriginal(api, target, title, id, signal, citation) {
+async function showSavedCopy(api, target, title, id, signal, citation) {
   const { base64, charset, images } = await api.call('bi.originalhtml', { id }, signal);
   const refs = new Map();
   for (const { asset, urls } of images) for (const url of urls) if (!refs.has(url)) refs.set(url, asset);
@@ -37,30 +37,39 @@ async function showOriginal(api, target, title, id, signal, citation) {
   });
 }
 
-export function sourceViews(api, { body, signal }, run, title, converted, citation, originalFirst = false) {
-  if (!run.source.originalHTML) {
-    body.append(converted);
-    return;
-  }
+export function sourceViews(api, { body, signal }, run, title, converted, citation, savedFirst = false) {
+  const address = externalURL(run.source.url);
   const controls = document.createElement('div');
   controls.className = 'bi-actions bi-source-views';
   controls.setAttribute('role', 'group');
   setAttribute(controls, 'aria-label', message('biSource.view'));
+  if (address) confirmLink(address, message('biSource.original'), controls, signal);
+  if (address || run.source.originalHTML) body.append(controls);
+  if (!run.source.originalHTML) {
+    body.append(converted);
+    return;
+  }
   const status = document.createElement('p');
   status.setAttribute('role', 'status');
   status.hidden = true;
-  const original = document.createElement('div');
+  const savedCopy = document.createElement('div');
+  const hint = document.createElement('p');
+  hint.className = 'bi-source-saved-hint';
+  setText(hint, address ? message('biSource.savedCopyWebHint') : message('biSource.savedCopyHint'));
+  const preview = document.createElement('div');
+  savedCopy.append(hint, preview);
   const htmlTab = document.createElement('button');
   const textTab = document.createElement('button');
-  for (const [control, label] of [[htmlTab, message('biSource.original')], [textTab, message('biSource.converted')]]) {
+  for (const [control, view, label] of [[htmlTab, 'saved', message('biSource.savedCopy')], [textTab, 'converted', message('biSource.converted')]]) {
     control.type = 'button';
+    control.dataset.biSourceView = view;
     setText(control, label);
   }
   let pending;
   function select(showHTML) {
     htmlTab.setAttribute('aria-pressed', String(showHTML));
     textTab.setAttribute('aria-pressed', String(!showHTML));
-    original.hidden = !showHTML;
+    savedCopy.hidden = !showHTML;
     converted.hidden = showHTML;
   }
   function report(label) {
@@ -74,11 +83,11 @@ export function sourceViews(api, { body, signal }, run, title, converted, citati
     if (document.activeElement === htmlTab) textTab.focus();
     htmlTab.disabled = true;
   }
-  function openOriginal() {
+  function openSavedCopy() {
     select(true);
     if (pending) return;
     report(message('chat.loading-preview'));
-    pending = showOriginal(api, original, title, run.id, signal, citation)
+    pending = showSavedCopy(api, preview, title, run.id, signal, citation)
       .then(found => {
         if (signal.aborted) return;
         if (found) report();
@@ -86,11 +95,11 @@ export function sourceViews(api, { body, signal }, run, title, converted, citati
       })
       .catch(() => unavailable(message('chat.could-not-load-the-preview')));
   }
-  htmlTab.addEventListener('click', openOriginal);
+  htmlTab.addEventListener('click', openSavedCopy);
   textTab.addEventListener('click', () => select(false));
   controls.append(htmlTab, textTab);
-  body.append(controls, status, original, converted);
-  if (originalFirst) openOriginal();
+  body.append(status, savedCopy, converted);
+  if (savedFirst) openSavedCopy();
   else select(false);
 }
 
