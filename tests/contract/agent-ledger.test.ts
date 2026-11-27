@@ -79,11 +79,12 @@ test('v25 migrates workbook history from both stores and keeps explicit revocati
       { agentId: 'channel-writer', workspaceID: 'channel-writer', accountId: 'synthetic-chat', conversationKey: 'topic:1', bindingRevision: 1 });
   } finally { channel.close(); old.close(); }
   using fixture = new DatabaseSync(file);
-  fixture.exec('DROP TABLE agent_workbook_settings; DROP TABLE external_helper_limits; PRAGMA user_version=23');
+  fixture.exec('DROP TABLE plugin_intakes; DROP TABLE agent_workbook_settings; DROP TABLE external_helper_limits; PRAGMA user_version=23');
 
   const migrated = new WebStore(file);
   try {
     assert.equal(version(fixture), webLedgerVersion);
+    assert.deepEqual(values(fixture, 'SELECT * FROM plugin_intakes'), []);
     assert.deepEqual(values(fixture, 'SELECT * FROM external_helper_limits'), []);
     assert.deepEqual(values(fixture, 'SELECT * FROM agent_workbook_settings ORDER BY agent_id'),
       [['channel-writer', 1], ['web-writer', 1]]);
@@ -106,7 +107,7 @@ test('v25 preserves configured helper limits when upgrading a v24 store', (t) =>
   const file = join(directory(t), 'web.sqlite');
   new WebStore(file).close();
   using fixture = new DatabaseSync(file);
-  fixture.exec(`DROP TABLE agent_workbook_settings; PRAGMA user_version=24;
+  fixture.exec(`DROP TABLE plugin_intakes; DROP TABLE agent_workbook_settings; PRAGMA user_version=24;
     INSERT INTO external_helper_settings VALUES ('claude_code', 1, 1, 1, 2);
     INSERT INTO external_helper_limits VALUES ('claude_code', 240, 12);`);
   new WebStore(file).close();

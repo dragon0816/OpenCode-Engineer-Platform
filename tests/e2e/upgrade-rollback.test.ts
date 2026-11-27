@@ -320,7 +320,7 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
       } finally { store.close(); }
       {
         using db = new DatabaseSync(webDatabase);
-        db.exec(`DROP TABLE agent_workbook_settings; DROP TABLE external_helper_limits;
+        db.exec(`DROP TABLE plugin_intakes; DROP TABLE agent_workbook_settings; DROP TABLE external_helper_limits;
           INSERT INTO external_helper_settings VALUES ('claude_code', 1, 1, 1, 2);
           PRAGMA user_version=23;`);
       }
@@ -332,6 +332,7 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
       assert.equal(Object.hasOwn(before.counts, 'agent_workbook_settings'), false);
       assert.equal(after.counts.external_helper_limits, 0);
       assert.equal(after.counts.agent_workbook_settings, 1);
+      assert.equal(after.counts.plugin_intakes, 0);
       {
         using db = new DatabaseSync(webDatabase, { readOnly: true });
         const rows = (sql: string) => db.prepare(sql).all().map(row => Object.values(row));
