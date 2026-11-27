@@ -3,7 +3,6 @@ import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { strFromU8, unzipSync, zipSync } from 'fflate';
@@ -21,6 +20,7 @@ import { sse, until } from '../../scripts/phase0/probe-http.ts';
 import { goldFixture } from '../fixtures/knowledge/gold.ts';
 import { pdf, stream } from '../fixtures/knowledge/pdf.ts';
 import { syntheticRepository } from '../fixtures/knowledge/repository.ts';
+import { guardedFixtureDirectory } from '../project-test-directory.ts';
 import { dataDirectory } from './test-data.ts';
 import { completion, toolCall, type WireRequest } from './synthetic-completion.ts';
 import { waitForFixtureBroker, webAPI } from './web-api.ts';
@@ -90,7 +90,7 @@ test('Chromium reviews capability cards, runs workflows and revises local capabi
 
 test('Chromium runs card upload and review and the NCC plan with typed forms and checkpoints', { timeout: 230_000 }, async (t) => {
   const root = mkdtempSync(join(dataDirectory(), 'aep-browser-'));
-  const sources = mkdtempSync(join(tmpdir(), 'aep-browser-files-'));
+  const sources = guardedFixtureDirectory('aep-browser-files-');
   t.after(async () => {
     const { rm } = await import('node:fs/promises');
     await rm(sources, { recursive: true, force: true });
@@ -513,7 +513,7 @@ test('imports AEP Run Python and confines execution to copied inputs and disposa
   const root = mkdtempSync(join(dataDirectory(), 'engineering-python-'));
   const profile = join(root, 'profile');
   mkdirSync(profile);
-  const source = mkdtempSync(join(tmpdir(), 'oep-python-synthetic-source-'));
+  const source = guardedFixtureDirectory('oep-python-synthetic-source-');
   const input = join(source, 'measurement.txt');
   const outside = join(source, 'must-not-write.txt');
   writeFileSync(input, 'ALDER-17');
@@ -583,7 +583,7 @@ test('imports AEP Coding Change, repairs a staged change against existing tests 
   const root = mkdtempSync(join(dataDirectory(), 'engineering-change-'));
   const profile = join(root, 'profile');
   mkdirSync(profile);
-  const source = mkdtempSync(join(tmpdir(), 'oep-coding-synthetic-source-'));
+  const source = guardedFixtureDirectory('oep-coding-synthetic-source-');
   const tests = join(source, 'tests');
   mkdirSync(tests);
   const sourceFile = join(source, 'measure.py');
@@ -646,22 +646,20 @@ test('imports AEP Coding Change, repairs a staged change against existing tests 
       assert.equal(change.changes[0].after, createHash('sha256').update(corrected).digest('hex'));
       assert.equal(readFileSync(sourceFile, 'utf8'), unchanged);
 
-      const { agent: main } = await json(await api.get('/api/agents/main'));
-      const update = await api.post('/api/agents/main', {
-        action: 'edit', revision: main.revision, projectFolder: { path: source, confirm: true, classification: 'confidential' },
-      });
-      assert.equal(update.status, 200, await update.clone().text());
-      const projectRun = await wait((await post('run', { parameters: { ...parameters, repository: 'assistant-project' } })).id);
+      const { revision } = await json(await api.get('/api/agents'));
+      const { agent: specialist } = await json(await api.post('/api/agents', {
+        revision, name: 'Synthetic confidential Project', projectFolder: { path: source, confirm: true, classification: 'confidential' },
+      }), 201);
+      const projectRun = await wait((await post('run', { assistant: specialist.id, parameters: { ...parameters, repository: 'assistant-project' } })).id);
       assert.equal(projectRun.status, 'succeeded', JSON.stringify(projectRun));
-      const project = '/api/agents/main/project-changes/' + projectRun.id;
+      const project = '/api/agents/' + specialist.id + '/project-changes/' + projectRun.id;
       assert.equal((await json(await api.get(project))).state, 'pending');
       assert.equal(readFileSync(sourceFile, 'utf8'), unchanged);
       assert.equal((await json(await api.post(project, { action: 'apply' }))).state, 'applied');
       assert.equal(readFileSync(sourceFile, 'utf8'), corrected);
       assert.equal((await json(await api.post(project, { action: 'revert' }))).state, 'reverted');
       assert.equal(readFileSync(sourceFile, 'utf8'), unchanged);
-      const current = (await json(await api.get('/api/agents/main'))).agent;
-      assert.equal((await api.post('/api/agents/main', { action: 'edit', revision: current.revision, projectFolder: null })).status, 200);
+      assert.equal((await api.post('/api/agents/' + specialist.id, { action: 'edit', revision: specialist.revision, projectFolder: null })).status, 200);
     } finally { await app.close(); }
   } finally { await runtime.stop(); }
 });

@@ -1,24 +1,100 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
+import { delegateTool, readFileTool, workflowTool, writeFileTool, writeWorkbookTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
-import type { Runtime } from '../../apps/launcher/src/runtime.ts';
+import { startRuntime } from '../../apps/launcher/src/runtime.ts';
+import { until } from '../../scripts/phase0/probe-http.ts';
+import { guardedFixtureDirectory } from '../project-test-directory.ts';
 import { chromium } from './chromium.ts';
+import { projectSessionTransport } from '../fixtures/project-session-runtime.ts';
+import type { WireRequest } from './synthetic-completion.ts';
+import { waitForFixtureBroker, webAPI } from './web-api.ts';
 
 const root = process.env.OEP_DATA_DIR!;
 mkdirSync(root, { recursive: true });
-const project = mkdtempSync(join(tmpdir(), 'oep-project-browser-'));
+const project = guardedFixtureDirectory('oep-project-browser-');
+const explorerFolder = guardedFixtureDirectory('oep-project-explorer-browser-');
 const target = join(project, 'sample.txt');
 writeFileSync(target, 'Synthetic before');
-const runtime = { root, version: '2.3.2', alias: 'synthetic-main', aliases: ['synthetic-main', 'synthetic-alt'],
-  builtInAliases: ['synthetic-main', 'synthetic-alt'], redact: (value: string) => value,
-  endpoint: { request: async () => new Response(null, { status: 503 }) },
-  client: { message: { list: async () => ({ data: [] }) } },
-} as unknown as Runtime;
-const server = await startAdapter(root, runtime, () => {});
+const branch = 'synthetic-development';
+const command = 'python -m unittest discover -s tests';
+assert.equal(spawnSync('git', ['init', '-q', '-b', branch, project]).status, 0);
+const moduleFile = join(project, 'atlas.py');
+const measurement = (value: number) => 'def measure():\n    return ' + value + '\n';
+writeFileSync(moduleFile, measurement(1));
+mkdirSync(join(project, 'tests'));
+writeFileSync(join(project, 'tests', 'test_atlas.py'), `import unittest
+from atlas import measure
+
+class AtlasTest(unittest.TestCase):
+    def test_measurement_range(self):
+        self.assertIn(measure(), [1, 2, 3, 4])
+`);
+const workflow = 'engineering/coding-change@1.1.0';
+const requirements = { A: 'Synthetic Atlas: set the measurement to 2.', B: 'Synthetic Atlas: set the measurement to 3.' };
+const parameters = (requirement: string) => ({
+  repository: 'assistant-project', requirement, file: 'atlas.py', tests: ['tests/test_atlas.py'], max_repairs: 0,
+});
+const models = ['synthetic-main', 'synthetic-alt'];
+let specialist = '';
+const observations: { requirement: string; before: string }[] = [];
+let handoffRead = false;
+const testGateway: typeof fetch = async (_target, init) => {
+  if (!init?.body) return Response.json({ data: models.map(id => ({ id })) });
+  const request = JSON.parse(String(init.body)) as WireRequest;
+  const answer = (content: string) => Response.json({ choices: [{ message: { content }, finish_reason: 'stop' }] });
+  if (!String(request.messages[0]?.content).includes('Generate a staged Python change')) return answer('OEP-READY');
+  const { requirement, sources, checks } = JSON.parse(String(request.messages.at(-1)?.content));
+  assert.deepEqual(sources.map(({ path }: { path: string }) => path), ['atlas.py']);
+  assert.deepEqual(checks.map(({ path }: { path: string }) => path), ['tests/test_atlas.py']);
+  observations.push({ requirement, before: sources[0].content });
+  const value = Number(requirement.match(/to (\d)/)?.[1]);
+  assert.ok([2, 3].includes(value));
+  return answer(JSON.stringify({ summary: requirement, files: [{ path: 'atlas.py', content: measurement(value) }] }));
+};
+
+const projectScript: Parameters<typeof projectSessionTransport>[2] = async (prompt, tools, invoke) => {
+  const turn = /ATLAS-TURN-([AB])/.exec(prompt)?.[1] as keyof typeof requirements | undefined;
+  if (turn) {
+    assert.ok(tools.includes(workflowTool));
+    const result = await invoke(workflowTool, { id: workflow, parameters: parameters(requirements[turn]) });
+    assert.match(JSON.stringify(result), /succeeded/);
+    return 'Verified Atlas change ' + turn;
+  }
+  if (prompt.includes('ATLAS-HANDOFF')) {
+    assert.ok(tools.includes(delegateTool));
+    const result = await invoke(delegateTool, { specialistId: specialist, task: 'ATLAS-REVIEW atlas.py', requestKey: 'atlas-read-only' });
+    assert.match(JSON.stringify(result), /delegationId/);
+    return 'Atlas review requested.';
+  }
+  if (prompt.includes('ATLAS-REVIEW')) {
+    for (const forbidden of [writeFileTool, writeWorkbookTool, workflowTool, delegateTool]) assert.ok(!tools.includes(forbidden), forbidden);
+    assert.ok(tools.includes(readFileTool));
+    const result = await invoke(readFileTool, { projectPath: 'atlas.py' });
+    assert.match(JSON.stringify(result), /return 2/);
+    handoffRead = true;
+    return 'Atlas read-only review found measurement 2.';
+  }
+  return 'Atlas resumed.';
+};
+const runtimeRoot = join(root, 'launch');
+const profile = join(root, 'profile');
+mkdirSync(runtimeRoot);
+mkdirSync(profile);
+const start = async () => projectSessionTransport(await startRuntime(runtimeRoot, { url: 'http://example.invalid/v1',
+  key: randomUUID(), alias: models[0], aliases: models, isolatedJob: true, fetch: testGateway }, profile),
+join(root, 'synthetic-upstream-sessions.json'), projectScript);
+let runtime = await start();
+let server = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined, async (kind, locale) => {
+  assert.equal(kind, 'folder');
+  assert.equal(locale, 'en');
+  return [explorerFolder];
+});
 const page = await chromium(join(root, 'chromium'));
 const capture = process.env.OEP_CAPTURE_ASSISTANT_SETTINGS === '1';
 const screenshotRoot = join('docs', 'validation', 'assistant-settings');
@@ -75,10 +151,13 @@ try {
   await screenshot('zh-TW-main-settings');
   await click('#close-agent');
 
+  await wait('#new-agent:enabled');
   await click('#new-agent');
   await wait('#assistant-name');
   await fill('#assistant-name', '\u5408\u6210\u5c08\u6848\u52a9\u7406');
   await fill('#agent-project-path', project);
+  await fill('#agent-project-test-command', command);
+  await fill('#agent-project-default-branch', branch);
   await click('#agent-next');
   await page.ready("document.querySelector('#settings-status').textContent.length > 0");
   await wait('#agent-project-confirm');
@@ -96,7 +175,7 @@ try {
   await click('#agent-next');
   await details();
   await saved('zh-TW');
-  const specialist = await page.evaluate<string>(`[...document.querySelectorAll('#agent-list [data-agent]')]
+  specialist = await page.evaluate<string>(`[...document.querySelectorAll('#agent-list [data-agent]')]
     .find((row) => row.querySelector('strong').textContent === '\u5408\u6210\u5c08\u6848\u52a9\u7406').dataset.agent`);
 
   const db = new WebStore(join(root, 'web.sqlite'));
@@ -128,6 +207,8 @@ try {
     await details();
     await click('#agent-tab-project');
     assert.equal(await selected('#agent-project-path'), project);
+    assert.equal(await selected('#agent-project-test-command'), command);
+    assert.equal(await selected('#agent-project-default-branch'), branch);
     await click('#agent-tab-basic');
     await fill('#assistant-name', 'Synthetic project assistant');
     await fill('#assistant-instructions', 'Use only synthetic examples.');
@@ -146,6 +227,12 @@ try {
     await wait('#reload-assistant');
     await click('#reload-assistant');
     await page.ready("document.querySelector('#assistant-introduction')?.value === 'Saved in another editor'");
+    await click('#close-agent');
+    await verifyExplorer(db);
+    await verifyDevelopment();
+    await verifyHandover();
+    await click(row + ' .agent-row-settings');
+    await details();
     await click('#agent-tab-project');
     await fill('#agent-project-path', '');
     await click('#save-assistant');
@@ -156,4 +243,289 @@ try {
 } finally {
   await page.close();
   await server.close();
+  await runtime.stop();
+  rmSync(project, { recursive: true, force: true });
+  rmSync(explorerFolder, { recursive: true, force: true });
+}
+
+async function verifyExplorer(db: WebStore) {
+  for (const directory of ['docs', '.git', '__pycache__', '.pytest_cache', 'node_modules']) mkdirSync(join(explorerFolder, directory));
+  writeFileSync(join(explorerFolder, 'docs', 'Read me.md'), '# Synthetic Markdown\n\nRead-only content.\n');
+  writeFileSync(join(explorerFolder, 'existing.txt'), 'Synthetic original');
+  writeFileSync(join(explorerFolder, 'sample.png'), Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=', 'base64'));
+  await click('#new-project');
+  await page.ready("document.querySelector('#project-dialog').open && !document.querySelector('#project-create-fields').disabled");
+  assert.ok(await page.evaluate("![...document.querySelector('#project-create-assistant').options].some(option => option.value === 'main')"));
+  await click('#project-pick-folder');
+  await page.ready(`document.querySelector('#project-create-path').value === ${JSON.stringify(explorerFolder)}`);
+  await fill('#project-create-name', 'Synthetic explorer assistant');
+  await fill('#project-create-test', command);
+  await fill('#project-create-branch', branch);
+  await click('#project-create-capabilities input[name=workbookWrite]');
+  await click('#project-create-confirm');
+  await click('#project-create-submit');
+  const toggle = '#toggle-project-files';
+  await wait(toggle);
+  const entry = db.agents().find(agent => agent.name === 'Synthetic explorer assistant')!;
+  const binding = db.assistantProjects!.view(entry.id)!;
+  assert.equal(binding.path.toLowerCase(), explorerFolder.toLowerCase());
+  assert.equal(binding.testCommand, command);
+  assert.equal(binding.defaultBranch, branch);
+  assert.equal(db.workbookEnabled(entry.id), true);
+  assert.equal(await page.evaluate("document.querySelector('#rail-assistants').nextElementSibling.id"), 'rail-projects');
+  const projectRow = '[data-project-agent="' + entry.id + '"]';
+  await wait(projectRow + ' .project-rail-open[aria-current=true]');
+  assert.equal(await page.evaluate(`document.querySelector('${toggle}').title`), 'Show project files');
+  await click(toggle);
+  await wait(toggle + '[aria-pressed=true]');
+  const item = (path: string) => '[data-project-path="' + path + '"]';
+  await wait(item('docs') + '[aria-expanded=false]');
+  assert.equal(await page.evaluate("document.querySelector('.project-tree > li').dataset.projectPath"), 'docs');
+  assert.equal(await page.evaluate("document.querySelector('.project-tree [data-project-path=\"docs/Read me.md\"]')"), null);
+  for (const noise of ['.git', '__pycache__', '.pytest_cache', 'node_modules']) {
+    assert.equal(await page.evaluate('document.querySelector(' + JSON.stringify(item(noise)) + ')'), null);
+  }
+  await click('.project-explorer-toolbar input');
+  await wait(item('.git'));
+  await click('.project-explorer-toolbar input');
+  await page.ready("!document.querySelector('[data-project-path=\".git\"]')");
+  await wait(item('docs'));
+  const key = (selector: string, value: string) => page.evaluate(`(() => {
+    const item = document.querySelector(${JSON.stringify(selector)});
+    item.focus();
+    item.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(value)}, bubbles: true, cancelable: true }));
+  })()`);
+  await key(item('docs'), 'ArrowRight');
+  await wait(item('docs/Read me.md'));
+  await key(item('docs'), 'ArrowRight');
+  assert.equal(await page.evaluate('document.activeElement.dataset.projectPath'), 'docs/Read me.md');
+  await key(item('docs/Read me.md'), 'Enter');
+  await wait('.project-code');
+  assert.equal(await page.evaluate("document.querySelector('#panel-tabs [aria-selected=true]').textContent"), 'Read me.md');
+  assert.match(await page.evaluate<string>("document.querySelector('.project-code').textContent"), /1\n2\n3/);
+  await click('.preview-body:has(.project-code) > button');
+  await wait('.project-markdown h2');
+  assert.equal(await page.evaluate("document.querySelector('.project-markdown h2').textContent"), 'Synthetic Markdown');
+  await click(toggle);
+  await wait(toggle + '[aria-pressed=false]');
+  assert.equal(await page.evaluate("document.querySelector('#chat-files').hidden"), true);
+
+  const proposal = randomUUID();
+  await db.assistantProjects!.stage(entry.id, proposal, 'workflow', 'local', [
+    { path: 'existing.txt', before: createHash('sha256').update('Synthetic original').digest('hex'), after: Buffer.from('Synthetic approved') },
+    { path: 'new.txt', before: null, after: Buffer.from('Synthetic new') },
+  ]);
+  await click(toggle);
+  await wait(item('new.txt') + ' [data-marker=new]');
+  assert.equal(await page.evaluate("document.querySelector('[data-marker=new]').textContent"), 'U');
+  await click(projectRow + ' summary');
+  await wait(projectRow + ' .project-rail-changes');
+  await click(projectRow + ' .project-rail-changes');
+  await wait('[data-project-change="' + proposal + '"]');
+  await click('[data-project-change="' + proposal + '"]');
+  await wait('#project-change-apply');
+  await click('#project-change-apply');
+  await wait('#project-change-revert');
+  await page.evaluate("[...document.querySelectorAll('#panel-tabs [role=tab]')].find(tab => tab.textContent === 'Project files').click()");
+  await wait(item('existing.txt') + ' [data-marker=modified]');
+  await wait(item('new.txt') + ' [data-marker=new]');
+  assert.equal(readFileSync(join(explorerFolder, 'new.txt'), 'utf8'), 'Synthetic new');
+  await click(item('sample.png') + ' .project-tree-line');
+  await page.ready("document.querySelector('.project-preview-image')?.naturalWidth === 1");
+  assert.equal(await page.evaluate("document.querySelector('#panel-tabs [aria-selected=true]').textContent"), 'sample.png');
+  const api = await webAPI(server.pairURL());
+  const escape = await api.post('/api/agents/' + entry.id + '/project-files', {
+    action: 'read', path: '../outside.txt', revision: binding.revision,
+  });
+  assert.equal(escape.status, 400);
+  assert.equal((await escape.json()).errorDetail.code, 'project-view-path');
+
+  // The narrow layout uses the shared full-width panel and retains its keyboard focus trap.
+  await page.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 840, deviceScaleFactor: 1, mobile: false });
+  await page.ready("document.querySelector('#chat-files').getAttribute('aria-modal') === 'true'");
+  assert.equal(await page.evaluate("Math.round(document.querySelector('#chat-files').getBoundingClientRect().width)"), 390);
+  await click('#close-files');
+  await wait(toggle + '[aria-pressed=false]');
+  assert.equal(await page.evaluate('document.activeElement.id'), 'toggle-project-files');
+  await page.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 940, deviceScaleFactor: 1, mobile: false });
+  await click(projectRow + ' summary');
+  await wait(projectRow + ' .project-rail-remove');
+  await page.evaluate('window.confirm = () => true');
+  await click(projectRow + ' .project-rail-remove');
+  await page.ready(`!document.querySelector(${JSON.stringify(projectRow)})`);
+  assert.equal(await page.evaluate("document.querySelector('#toggle-project-files').hidden"), true);
+  assert.equal(db.assistantProjects!.view(entry.id), null);
+  console.log('Project dialog, folder picker, keyboard tree, noise filter, text and image tabs, proposal markers, path rejection, narrow panel, and unbinding passed in Chromium.');
+}
+
+async function verifyDevelopment() {
+  let api = await webAPI(server.pairURL());
+  const json = async (response: Response, expected = 200) => {
+    const result = await response.json();
+    assert.equal(response.status, expected, JSON.stringify(result));
+    return result;
+  };
+  const main = (await json(await api.get('/api/agents/main'))).agent;
+  const rejected = await json(await api.post('/api/agents/main', {
+    action: 'edit', revision: main.revision, projectFolder: { path: project, confirm: true },
+  }), 409);
+  assert.equal(rejected.errorDetail.code, 'project-main-binding');
+  await json(await api.post('/api/agents/main', { action: 'edit', revision: main.revision, delegationEnabled: true }));
+  const route = '/api/agents/' + specialist;
+  const { agent } = await json(await api.get(route));
+  const workspace = agent.workspaces.find(({ isDefault }: { isDefault: boolean }) => isDefault).id;
+  const sessions = route + '/workspaces/' + workspace + '/sessions';
+  const workflowAction = async (operation: string, data: object = {}) =>
+    json(await api.post('/api/capabilities/workflows/' + operation, { id: workflow, assistant: specialist, ...data }));
+  const waitWorkflow = (id: string) => until(async () => {
+    const run = await workflowAction('status', { run: id });
+    if (run.status !== 'running') return run;
+  }, 45_000);
+  await workflowAction('import-aep-engineering');
+  const preview = await waitWorkflow((await workflowAction('preview', { parameters: parameters(requirements.A) })).id);
+  assert.equal(preview.status, 'succeeded', JSON.stringify(preview));
+  await workflowAction('approve', { preview: preview.id });
+  await workflowAction('enable', { enabled: true });
+
+  const projectCard = '[data-project-agent="' + specialist + '"]';
+  const openSession = async (selector: string) => {
+    const previous = await page.evaluate<string | null>("localStorage.getItem('oep.activeSession')");
+    await wait(selector);
+    assert.equal(await page.evaluate(`document.querySelector(${JSON.stringify(selector)}).disabled`), false);
+    await click(selector);
+    await page.ready(`localStorage.getItem('oep.activeSession') && localStorage.getItem('oep.activeSession') !== ${JSON.stringify(previous)}`);
+    return page.evaluate<string>("localStorage.getItem('oep.activeSession')");
+  };
+  const first = await openSession(projectCard + ' .project-rail-open');
+  const second = await openSession(assistant(specialist) + ' .agent-row-start');
+  assert.notEqual(first, second);
+  await click(projectCard + ' .project-rail-open');
+  assert.equal(await page.evaluate("localStorage.getItem('oep.activeSession')"), second);
+  const state = async (session: string) => json(await api.get(session + '/state'));
+  const turn = async (session: string, text: string, expected: string) => {
+    const id = randomUUID();
+    await json(await api.post(session + '/turns', { id, text, attachments: [], workbook: false }), 202);
+    using db = new DatabaseSync(join(root, 'web.sqlite'), { readOnly: true });
+    const record = db.prepare('SELECT record FROM runs WHERE id=?');
+    // Read the durable terminal state without polling upstream message history during admission.
+    const terminal = await until(async () => {
+      const stored = record.get(id)?.record;
+      if (typeof stored !== 'string') return;
+      const run = JSON.parse(stored);
+      if (['verified', 'failed', 'cancelled', 'indeterminate'].includes(run.state)) return run;
+    }, 41_000);
+    assert.equal(terminal.state, 'verified', JSON.stringify(terminal));
+    const latest = await state(session);
+    assert.equal(latest.runs.find((run: { id: string }) => run.id === id)?.state, 'verified');
+    assert.ok(latest.messages.some(({ text }: { text: string }) => text?.includes(expected)), JSON.stringify(latest.messages));
+    return latest;
+  };
+  const proposal = async (id: string, tag: keyof typeof requirements) => {
+    await waitForFixtureBroker(runtime.client, join(root, 'agents', specialist, 'model-work', id));
+    const result = await turn(sessions + '/' + id, 'ATLAS-TURN-' + tag, 'Verified Atlas change ' + tag);
+    const tools: { name: string; output: string }[] = result.messages.flatMap((item: { tools?: unknown[] }) => item.tools ?? []);
+    const receipt = tools.find(item => item.name.endsWith(workflowTool));
+    assert.ok(receipt, JSON.stringify(result.messages));
+    const { run } = JSON.parse(receipt.output);
+    const detail = await workflowAction('status', { run });
+    assert.equal(detail.status, 'succeeded');
+    assert.deepEqual(detail.outputs.commands.map(({ passed, count }: { passed: boolean; count: number }) => [passed, count]),
+      [[true, 1], [true, 1]]);
+    assert.match(detail.outputs.commands[0].report, /Ran 1 test/);
+    assert.equal(detail.outputs.summary, requirements[tag]);
+    const change = await json(await api.get(route + '/project-changes/' + run));
+    assert.equal(change.files[0].before, measurement(1));
+    assert.equal(change.files[0].after, measurement(tag === 'A' ? 2 : 3));
+    return run as string;
+  };
+  const a = await proposal(first, 'A');
+  const b = await proposal(second, 'B');
+  assert.notEqual(a, b);
+  assert.equal(readFileSync(moduleFile, 'utf8'), measurement(1));
+  const changes = route + '/project-changes/';
+  const applying = api.post(changes + a, { action: 'apply' });
+  await until(async () => (await json(await api.get(changes + a))).state !== 'pending' || undefined, 5000);
+  const overlap = await json(await api.post(changes + b, { action: 'apply' }), 409);
+  assert.ok(['project-change-busy', 'project-file-conflict'].includes(overlap.errorDetail.code));
+  assert.equal((await json(await applying)).state, 'applied');
+  assert.equal(readFileSync(moduleFile, 'utf8'), measurement(2));
+  await click(projectCard + ' summary');
+  await wait(projectCard + ' .project-rail-changes');
+  await click(projectCard + ' .project-rail-changes');
+  await wait('[data-project-change="' + b + '"]');
+  await click('[data-project-change="' + b + '"]');
+  await wait('#project-change-apply');
+  await click('#project-change-apply');
+  await page.ready("document.querySelector('#chat-files').textContent.includes('Regenerate the proposal using the current file contents.')");
+  await click('#project-change-regenerate');
+  await page.ready(`[...document.querySelectorAll('.workflow-fields textarea, .workflow-fields input')].some(field => field.value === ${JSON.stringify(requirements.B)})`);
+  await page.evaluate(`window.confirm = () => true;
+    [...document.querySelectorAll('.workflow-preview button')].find(button => button.textContent === 'Run' && button.checkVisibility()).click();`);
+  const regenerated = await until(async () => {
+    const proposals = await json(await api.get(route + '/project-changes'));
+    const latest = proposals.find(({ id, paths }: { id: string; paths: string[] }) => id !== a && id !== b && paths.includes('atlas.py'));
+    return latest && waitWorkflow(latest.id);
+  }, 45_000);
+  assert.equal(regenerated.status, 'succeeded');
+  assert.deepEqual(observations.at(-1), { requirement: requirements.B, before: measurement(2) });
+  assert.equal((await json(await api.get(changes + regenerated.id))).files[0].before, measurement(2));
+
+  const mainSession = await json(await api.post('/api/sessions', { agent: 'inspector' }), 201);
+  await waitForFixtureBroker(runtime.client, join(root, 'model-work', mainSession.id));
+  const mainRoute = '/api/sessions/' + mainSession.id;
+  await turn(mainRoute, 'ATLAS-HANDOFF', 'Atlas review requested.');
+  {
+    using db = new DatabaseSync(join(root, 'web.sqlite'), { readOnly: true });
+    const receipt = db.prepare("SELECT status FROM delegations WHERE target_agent_id=? AND status='succeeded'");
+    await until(async () => receipt.get(specialist), 35_000);
+  }
+  const handedOver = (await state(mainRoute)).delegations.find((item: { status: string }) => item.status === 'succeeded');
+  assert.ok(handedOver);
+  assert.equal(handedOver.targetAgentId, specialist);
+  assert.ok(handoffRead);
+  assert.equal(readFileSync(moduleFile, 'utf8'), measurement(2));
+  await page.evaluate('localStorage.setItem("oep.activeSession", ' + JSON.stringify(mainSession.id) + ')');
+  await reload();
+  await wait('[data-delegation]');
+
+  await server.close();
+  await runtime.stop();
+  runtime = await start();
+  server = await startAdapter(root, runtime, () => {});
+  api = await webAPI(server.pairURL());
+  await page.command('Page.navigate', { url: server.pairURL() });
+  await wait(assistant(specialist) + ' .agent-row-settings');
+  await page.evaluate("localStorage.setItem('oep.locale', 'en')");
+  await reload();
+  const reopenedA = await state(sessions + '/' + first);
+  const reopenedB = await state(sessions + '/' + second);
+  for (const [sessionState, tag, run] of [[reopenedA, 'A', a], [reopenedB, 'B', b]]) {
+    assert.ok(sessionState.messages.some(({ text }: { text: string }) => text?.includes('Verified Atlas change ' + tag)));
+    assert.ok(sessionState.messages.some(({ text }: { text: string }) => text?.includes('ATLAS-TURN-' + tag)));
+    assert.ok(!JSON.stringify(sessionState.messages).includes('ATLAS-TURN-' + (tag === 'A' ? 'B' : 'A')));
+    assert.match((await workflowAction('status', { run })).outputs.commands[1].report, /Ran 1 test/);
+    assert.equal((await json(await api.get(changes + run))).files[0].before, measurement(1));
+  }
+  await turn(sessions + '/' + second, 'ATLAS-RESUME', 'Atlas resumed.');
+  assert.equal(readFileSync(moduleFile, 'utf8'), measurement(2));
+  console.log('Project entry, two Atlas sessions, unittest receipts, write conflict, regeneration, read-only handoff, and restart passed in Chromium.');
+}
+
+async function verifyHandover() {
+  using db = new DatabaseSync(join(root, 'web.sqlite'));
+  // Seed a legacy Main binding while retaining the ACL granted to the synthetic folder.
+  assert.equal(db.prepare("UPDATE assistant_project_folders SET agent_id='main' WHERE agent_id=?").run(specialist).changes, 1);
+  await reload();
+  await wait('#open-project-handover');
+  await click('#open-project-handover');
+  await wait('#project-handover-target');
+  assert.equal(await selected('#project-handover-target'), specialist);
+  await page.evaluate("window.confirm = () => true; document.getElementById('project-handover-submit').click()");
+  await page.ready("!document.querySelector('#project-handover-submit') && document.querySelector('#settings-status').textContent.length > 0");
+  assert.equal(db.prepare("SELECT agent_id FROM assistant_project_folders").get()?.agent_id, specialist);
+  const record = db.prepare('SELECT source_agent_id, target_agent_id FROM assistant_project_handovers').get();
+  assert.equal(record?.source_agent_id, 'main');
+  assert.equal(record?.target_agent_id, specialist);
+  console.log('Legacy Main binding handed over through the Project entry after restart.');
 }

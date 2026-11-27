@@ -8,7 +8,9 @@ import { bindCommands } from './commands.js';
 import { bindKnowledge } from './knowledge.js';
 import { bindMcpSettings } from './mcp-settings.js';
 import { bindJobs, loadJobSummary } from './jobs.js';
-import { agentAvatar, agentIntroduction, agentName, bindAgents } from './agents.js';
+import { agentAvatar, agentIntroduction, agentName, bindAgents, codingChangeWorkflow } from './agents.js';
+import { bindProjectDialog } from './project-dialog.js';
+import { openProjectExplorer } from './project-explorer.js';
 import { bindChannels, channelName } from './channels.js';
 import { bindDelegationResults } from './delegations.js';
 import { bindPlugins } from './plugins.js';
@@ -50,6 +52,7 @@ const messages = find('messages');
 const progress = find('progress');
 const activityList = find('activity');
 const sessionTitle = find('session-title');
+const projectFilesToggle = find('toggle-project-files');
 const attachmentList = find('attachments');
 const artifactList = find('artifacts');
 const uploadStatus = find('upload-status');
@@ -128,6 +131,7 @@ function runningID(context) {
 
 function setControls() {
   const assistant = sessionAgent(current?.id);
+  syncProjectControls(assistant);
   const unavailableExternal = Boolean(assistant && assistant.modelSource !== 'gateway' &&
     !externalModels.some(({ provider, available }) => provider === assistant.modelSource && available));
   const inactive = assistant?.state === 'archived';
@@ -198,7 +202,7 @@ function bindRowMenu(menu, trigger, actions) {
   });
   menu.addEventListener('toggle', () => {
     if (!menu.open) return;
-    for (const other of document.querySelectorAll('#sessions details[open], .agent-row > details[open]')) {
+    for (const other of document.querySelectorAll('#sessions details[open], :is(.agent-row, .project-rail-row) > details[open]')) {
       if (other !== menu) other.open = false;
     }
     if (document.activeElement === trigger) actions[0].focus();
@@ -1038,6 +1042,7 @@ function addTab(key, title, panel, dispose) {
 }
 
 function updatePanelLayout() {
+  projectFilesToggle.setAttribute('aria-pressed', String(panelTabs.has('project-explorer')));
   const cards = !rightPanel.hidden && activeTab?.startsWith('review-bi-');
   rightPanel.closest('.shell').classList.toggle('card-review-open', Boolean(cards));
   const overlay = !rightPanel.hidden && panelNarrow.matches && !cards;
@@ -1178,6 +1183,43 @@ function closePanel(restoreFocus = true) {
   activeTab = undefined;
   return true;
 }
+
+let explorerScope;
+function closeProjectFiles(restoreFocus) {
+  const keys = [...panelTabs.keys()].filter(key => key === 'project-explorer' || key.startsWith('project-file:'));
+  if (!keys.length) return;
+  if (keys.length === panelTabs.size) {
+    closePanel(false);
+    if (restoreFocus) projectFilesToggle.focus();
+    return;
+  }
+  for (const key of keys) removeTab(key);
+  if (keys.includes(activeTab)) showTab([...panelTabs.keys()].at(-1));
+  else updatePanelLayout();
+}
+
+function syncProjectControls(assistant) {
+  const eligible = !stopped && assistant?.state === 'active' && assistant.role === 'specialist' && assistant.projectFolder;
+  const scope = eligible ? assistant.id + ':' + assistant.projectFolder.revision : undefined;
+  if (scope !== explorerScope) closeProjectFiles(false);
+  explorerScope = scope;
+  projectFilesToggle.hidden = !scope;
+  for (const button of find('project-rail-list').querySelectorAll('.project-rail-open')) {
+    if (eligible && button.parentElement.dataset.projectAgent === assistant.id) button.setAttribute('aria-current', 'true');
+    else button.removeAttribute('aria-current');
+  }
+}
+
+projectFilesToggle.addEventListener('click', () => {
+  if (panelTabs.has('project-explorer')) {
+    closeProjectFiles(true);
+    return;
+  }
+  if (!explorerScope) return;
+  const entry = sessionAgent(current?.id);
+  const preview = openFeaturePreview('project-explorer', message('project.files'), projectFilesToggle);
+  preview.refresh = openProjectExplorer(preview, entry, openFeaturePreview);
+});
 
 for (const [key, id] of [['files', 'toggle-files'], ['work', 'open-work'], ['diff', 'open-diff'], ['notes', 'open-notes']]) {
   find(id).addEventListener('click', () => {
@@ -1658,7 +1700,7 @@ let agentOpener;
 const agentView = find('agent-view');
 const agentHome = agentView.parentNode;
 const agentSettingsTab = 'assistant-settings';
-const agentEditor = bindAgents({ onChange: refreshAgents, openProjectChanges, close: () => find('close-agent').click(),
+const agentEditor = bindAgents({ onChange: refreshAgents, openProjectChanges, openProjectWorkflow, close: () => find('close-agent').click(),
   afterCreate: () => {
     find('chat-view').hidden = false;
     find('open-chat').setAttribute('aria-current', 'page');
@@ -1722,6 +1764,35 @@ deleteAgentDialog.querySelector('form').addEventListener('submit', async (event)
   } finally { for (const button of buttons) button.disabled = false; }
 });
 
+function openProjectWorkflow(agentId, opener, regeneration, id) {
+  return plugins.openWorkflow(regeneration?.workflowId ?? codingChangeWorkflow, opener, {
+    assistant: agentId, prefill: regeneration?.parameters ?? { repository: 'assistant-project' }, projectKey: id ?? 'new',
+  });
+}
+
+async function regenerateHelper(agentId, change) {
+  const source = change.regeneration;
+  const prior = source?.sessionId;
+  const text = source?.task || t('project.regenerate-prompt');
+  const files = source?.projectFiles ?? change.files.filter(file => file.before !== null).map(file => file.path);
+  find('open-chat').click();
+  if (find('chat-view').hidden) return;
+  if (prior && knownSessions.has(prior) && sessionScopes.get(prior)?.agentId === agentId &&
+      !(current?.id === prior ? prompt.value : drafts.get(prior)?.text)) {
+    if (current?.id !== prior) select(prior);
+  } else {
+    const previous = current?.id;
+    const next = await createAgentSession(agentId);
+    if (!next || next.id === previous) return;
+  }
+  if (sessionScopes.get(current?.id)?.agentId !== agentId) return;
+  closePanel(false);
+  prompt.value = text;
+  find('composer-project-files').value = files.join('\n');
+  setControls();
+  prompt.focus();
+}
+
 function openProjectChanges(agentId, opener) {
   const key = 'project-changes-' + agentId;
   const preview = openFeaturePreview(key, message('project.changes'), opener);
@@ -1773,19 +1844,37 @@ function openProjectChanges(agentId, opener) {
     }
     const name = change.state === 'pending' ? 'apply' : ['applied', 'interrupted'].includes(change.state) ? 'revert' : '';
     if (name && !change.writable) content.append(node('p', message('project.write-unavailable')));
+    const canRegenerate = change.currentBinding && change.state === 'pending' &&
+      (change.source === 'workflow' || assistantEntries.some(entry => entry.id === agentId &&
+        entry.modelSource !== 'gateway' && entry.projectFolder?.classification !== 'confidential'));
     if (name && change.writable) {
       const button = action(name === 'apply' ? message('project.apply') : message('project.revert'), async () => {
         button.disabled = true;
         try {
           const next = await request(path + '/' + change.id, { data: { action: name }, signal: preview.signal });
+          if (sessionAgent(current?.id)?.id === agentId) panelTabs.get('project-explorer')?.preview.refresh();
           renderProjectChange(next);
           setText(status, states[next.state]);
           content.querySelector('button')?.focus();
-        } catch (error) { setText(status, errorText(error)); }
+        } catch (error) {
+          setText(status, errorText(error));
+          if (error.detail?.code === 'project-file-conflict' && canRegenerate) {
+            status.append(' ', node('span', message('project.conflict-regenerate')));
+            find('project-change-regenerate')?.focus();
+          }
+        }
         finally { button.disabled = false; }
       });
       button.id = 'project-change-' + name;
       content.append(button);
+    }
+    if (canRegenerate) {
+      const regenerate = action(message('project.regenerate'), () => {
+        if (change.source === 'workflow') void openProjectWorkflow(agentId, regenerate, change.regeneration, change.id);
+        else void regenerateHelper(agentId, change);
+      });
+      regenerate.id = 'project-change-regenerate';
+      content.append(regenerate);
     }
   }
   void load().catch((error) => { if (!preview.signal.aborted) setText(status, errorText(error)); });
@@ -1801,14 +1890,14 @@ function presentAssistantSettings(opener) {
   agentView.hidden = false;
 }
 
-function openAgent(id, copy, opener) {
+function openAgent(id, copy, opener, section) {
   if (stopped || !agentEditor.leave()) return;
   if (panelTabs.has(agentSettingsTab)) closeTab(agentSettingsTab);
   agentOpener = opener;
   if (id && !copy) {
     if (narrowNavigation.matches) setSidebar(false);
     presentAssistantSettings(opener);
-    void agentEditor.open(id);
+    void agentEditor.open(id, false, section);
     return;
   }
   if (!settingsView.hidden && !discardSettings()) return;
@@ -1830,6 +1919,71 @@ function openAgentSettings(section) {
 
 find('new-agent').addEventListener('click', (event) => openAgent(undefined, false, event.currentTarget));
 find('open-main-agent').addEventListener('click', (event) => openAgent('main', false, event.currentTarget));
+find('open-project-handover').addEventListener('click', (event) => openAgent('main', false, event.currentTarget, 'project'));
+const projectRailStatus = find('project-rail-status');
+const openProjectDialog = bindProjectDialog(async id => {
+  try {
+    await refreshAgents();
+    setText(projectRailStatus, message('project.created'));
+    await openProjectChat(id);
+  } catch (error) { setText(projectRailStatus, errorText(error)); }
+});
+find('new-project').addEventListener('click', event => {
+  setText(projectRailStatus, '');
+  void openProjectDialog(event.currentTarget);
+});
+
+async function openProjectChat(id) {
+  if (stopped || projectBusy || !agentEditor.leave()) return;
+  const recent = sessionAgent(current?.id)?.id === id ? current : assistantSessions(id).at(-1);
+  if (!recent) return createAgentSession(id);
+  find('open-chat').click();
+  if (chatView.hidden) return;
+  if (recent.id !== current?.id) select(recent.id);
+  if (narrowNavigation.matches) setSidebar(false);
+  sessionTitle.focus({ preventScroll: true });
+}
+
+function renderProjectRail() {
+  const rail = find('project-rail-list');
+  const entries = assistantEntries.filter(({ role, state, projectFolder }) => role === 'specialist' && state === 'active' && projectFolder);
+  find('open-project-handover').hidden = !assistantEntries.some(({ id, projectFolder }) => id === 'main' && projectFolder);
+  rail.replaceChildren(...entries.map(entry => {
+    const row = node('div', undefined, 'project-rail-row');
+    row.dataset.projectAgent = entry.id;
+    const folder = entry.projectFolder.path.split(/[\\/]/).at(-1);
+    const open = action(undefined, () => void openProjectChat(entry.id));
+    open.className = 'project-rail-open';
+    open.dataset.featureFocus = 'open-project-' + entry.id;
+    open.title = entry.projectFolder.path;
+    open.append(node('strong', folder), node('small', agentName(entry)));
+    const menu = node('details');
+    const trigger = node('summary', '⋯', 'menu-trigger');
+    setAttribute(trigger, 'aria-label', message('agents.more-named', { name: folder }));
+    const openFromMenu = action(message('project.open'), () => void openProjectChat(entry.id));
+    const settings = action(message('ui.settings'), () => queueMicrotask(() => openAgent(entry.id, false, open, 'project')));
+    const changes = action(message('project.changes'), () => queueMicrotask(() => openProjectChanges(entry.id, open)));
+    changes.className = 'project-rail-changes';
+    const remove = action(message('project.remove-binding'), async () => {
+      if (!confirm(t('project.remove-confirm', { name: folder }))) return;
+      try {
+        await request('/api/agents/' + entry.id, { data: { action: 'edit', revision: entry.revision, projectFolder: null } });
+        await refreshAgents();
+        setText(projectRailStatus, message('project.removed'));
+        find('new-project').focus();
+      } catch (error) { setText(projectRailStatus, errorText(error)); }
+    });
+    remove.className = 'danger-action project-rail-remove';
+    const options = node('div', undefined, 'menu-actions');
+    const actions = [openFromMenu, settings, changes, remove];
+    options.append(...actions);
+    menu.append(trigger, options);
+    bindRowMenu(menu, trigger, actions);
+    row.append(open, menu);
+    return row;
+  }));
+  if (!entries.length) rail.append(node('p', message('project.empty')));
+}
 find('close-agent').addEventListener('click', () => {
   if (panelTabs.has(agentSettingsTab)) { closeTab(agentSettingsTab); return; }
   if (!agentEditor.leave()) return;
@@ -1925,15 +2079,18 @@ async function refreshAgents() {
     return;
   }
   const focused = document.activeElement.closest?.('.agent-row[data-agent]');
+  const focusedProject = document.activeElement.closest?.('[data-project-agent]');
   const previousState = sessionAgent(current?.id)?.state;
   assistantEntries = entries;
   if (modelsChanged && !current?.aliasUpdating) updateSessionAlias();
   renderAgents();
+  renderProjectRail();
   updateAgentBranding();
   renderSessions();
   setControls();
   if (current?.state && previousState !== sessionAgent(current.id)?.state) render(current);
   if (focused) find('rail-assistants').querySelector(`[data-agent="${CSS.escape(focused.dataset.agent)}"] .agent-row-open`)?.focus();
+  if (focusedProject) find('project-rail-list').querySelector(`[data-project-agent="${CSS.escape(focusedProject.dataset.projectAgent)}"] .project-rail-open`)?.focus();
 }
 
 const theme = find('theme');
@@ -2848,6 +3005,7 @@ async function createAgentSession(agentId) {
   } catch (error) { showError(error); }
   finally {
     projectBusy = false;
+    renderAgents();
     renderSessions();
     if (current) prompt.focus();
   }
@@ -3210,7 +3368,7 @@ try {
   }
   if (pairedLaunch) void modelBootstrap.then((value) => value && confirmModelApply(value))
     .catch(() => { setText(modelStatus, message('chat.could-not-load-model-settings-refresh-the')); });
-  stop.disabled = find('new-agent').disabled = false;
+  stop.disabled = find('new-agent').disabled = find('new-project').disabled = false;
   bindJobs(openFeaturePreview);
   if (bootstrap.knowledge) {
     knowledge = bindKnowledge(openFeaturePreview, () => closePanel(false), () => current?.path,

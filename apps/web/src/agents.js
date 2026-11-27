@@ -55,6 +55,8 @@ export function agentButton(text, action) {
   return button;
 }
 
+export const codingChangeWorkflow = 'engineering/coding-change@1.1.0';
+
 export function replyLanguage(value) {
   const select = node('select');
   select.append(optionText(message('ui.traditional-chinese'), 'zh-TW'), optionText(message('ui.english'), 'en'));
@@ -67,7 +69,8 @@ async function encodeAvatar(file) {
   return btoa(Array.from(new Uint8Array(await file.arrayBuffer()), (byte) => String.fromCharCode(byte)).join(''));
 }
 
-export function bindAgents({ onChange, close, afterCreate, openProjectChanges, openChannels, manageChannel, openMcp, openSkills, openDelegationBudgets, deleteAgent, restoreAgent }) {
+export function bindAgents({ onChange, close, afterCreate, openProjectChanges, openProjectWorkflow, openChannels, manageChannel,
+  openMcp, openSkills, openDelegationBudgets, deleteAgent, restoreAgent }) {
   const view = document.getElementById('agent-view');
   const title = document.getElementById('agent-title');
   const tabs = document.getElementById('agent-tabs');
@@ -169,6 +172,68 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
   }
 
   function projectFolder(parent) {
+    const current = entry?.projectFolder;
+    if (entry?.id === 'main') {
+      parent.append(node('p', message('server.project-main-binding')));
+      if (!current) return;
+      const location = node('p', current.path);
+      location.dataset.uiContent = '';
+      parent.append(location);
+      const review = agentButton(message('project.changes'), () => openProjectChanges(entry.id, review));
+      parent.append(review);
+      if (current.helperAccessReview) {
+        const restrict = agentButton(message('project.restrict-helper'), async () => {
+          if (busy) return;
+          if (dirty()) return setText(status, message('project.handover-save'));
+          if (!window.confirm(t('project.helper-denied'))) return;
+          const version = generation;
+          busy = restrict.disabled = true;
+          try {
+            const { path, mode, classification } = current;
+            const detail = await request('/api/agents/main', { data: { action: 'edit', revision: entry.revision,
+              projectFolder: { path, mode, classification, confirm: true, confirmDirect: mode === 'direct' } } });
+            void onChange().catch(() => {});
+            if (version === generation) applyDetail(detail, detailTabs.indexOf('project'));
+          } catch (error) {
+            if (version === generation) setText(status, errorText(error));
+          } finally { busy = restrict.disabled = false; }
+        });
+        parent.append(node('p', message('server.external-project-access-review')), restrict);
+      }
+      const targets = snapshot.projectHandoverTargets;
+      if (!targets?.length) {
+        parent.append(node('p', message('project.handover-empty')));
+        return;
+      }
+      const select = node('select');
+      select.id = 'project-handover-target';
+      select.dataset.uiContent = '';
+      select.append(...targets.map(target => optionText(agentName(target), target.id)));
+      const label = node('label', message('project.handover-to'));
+      label.htmlFor = select.id;
+      const move = agentButton(message('project.handover'), async () => {
+        if (busy) return;
+        if (dirty()) return setText(status, message('project.handover-save'));
+        if (!window.confirm(t('project.handover-confirm'))) return;
+        const target = targets.find(({ id }) => id === select.value);
+        if (!target) return;
+        const version = generation;
+        busy = move.disabled = true;
+        try {
+          const detail = await request('/api/agents/main', { data: { action: 'project-handover',
+            revision: entry.revision, target: target.id, targetRevision: target.revision } });
+          void onChange().catch(() => {});
+          if (version !== generation) return;
+          applyDetail(detail, detailTabs.indexOf('project'));
+          setText(status, message('project.handover-saved'));
+        } catch (error) {
+          if (version === generation) setText(status, errorText(error));
+        } finally { busy = move.disabled = false; }
+      });
+      move.id = 'project-handover-submit';
+      parent.append(label, select, move);
+      return;
+    }
     const group = node('fieldset', undefined, 'agent-project-folder');
     group.append(node('legend', message('project.folder')));
     const path = node('input');
@@ -185,8 +250,17 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
     classification.append(optionText(message('project.unclassified'), 'unclassified'),
       optionText(message('project.public'), 'public'), optionText(message('project.confidential'), 'confidential'));
     classification.value = draft.projectFolder?.classification ?? 'unclassified';
+    const testCommand = node('input');
+    testCommand.id = 'agent-project-test-command';
+    testCommand.maxLength = 512;
+    testCommand.value = draft.projectFolder?.testCommand ?? '';
+    const defaultBranch = node('input');
+    defaultBranch.id = 'agent-project-default-branch';
+    defaultBranch.maxLength = 240;
+    defaultBranch.value = draft.projectFolder?.defaultBranch ?? '';
     for (const [input, text] of [[path, message('project.path')], [mode, message('project.write-mode')],
-      [classification, message('project.classification')]]) {
+      [classification, message('project.classification')], [testCommand, message('project.test-command')],
+      [defaultBranch, message('project.default-branch')]]) {
       const label = node('label', text);
       label.htmlFor = input.id;
       group.append(label, input);
@@ -207,8 +281,7 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
     const confirmed = consent('agent-project-confirm', message('project.confirm'), draft.projectFolder?.confirm === true);
     const direct = consent('agent-project-direct-confirm', message('project.confirm-direct'), draft.projectFolder?.confirmDirect === true);
     const removal = node('p', message('project.remove-help'));
-    const liveAccess = entry?.projectFolder?.access;
-    const current = entry?.projectFolder;
+    const liveAccess = current?.access;
     if (current?.helperAccessReview) group.append(node('p', message('server.external-project-access-review')));
     if (liveAccess) group.append(node('p', liveAccess === 'write' ? message('project.access-write') : message('project.access-read')));
     confirmation.append(list, confirmed.line, direct.line);
@@ -216,7 +289,7 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
     const changed = () => !current || path.value.trim() !== current.path || mode.value !== current.mode || classification.value !== current.classification;
     const show = (reset = false) => {
       const filled = Boolean(path.value.trim());
-      mode.disabled = classification.disabled = !filled;
+      mode.disabled = classification.disabled = testCommand.disabled = defaultBranch.disabled = !filled;
       confirmation.hidden = !filled || !changed() && liveAccess !== 'read' && !current?.helperAccessReview;
       removal.hidden = filled || !current;
       direct.line.hidden = mode.value !== 'direct';
@@ -226,9 +299,12 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
     show();
     controls.set('projectFolder', { read() {
       if (!path.value.trim()) return null;
-      if (!changed() && !confirmed.control.checked) return current;
+      const command = testCommand.value.trim() || null;
+      const branch = defaultBranch.value.trim() || null;
+      if (!changed() && !confirmed.control.checked && command === current.testCommand && branch === current.defaultBranch) return current;
       return { path: path.value.trim(), mode: mode.value, classification: classification.value,
-        confirm: confirmed.control.checked, ...(mode.value === 'direct' && { confirmDirect: direct.control.checked }) };
+        testCommand: command, defaultBranch: branch, confirm: !changed() || confirmed.control.checked,
+        ...(mode.value === 'direct' && { confirmDirect: !changed() || direct.control.checked }) };
     } });
     if (current) {
       const help = node('small', message('project.coding-workflow-help', { repository: 'assistant-project' }));
@@ -237,6 +313,10 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
       const review = agentButton(message('project.changes'), () => openProjectChanges(entry.id, review));
       review.id = 'agent-project-changes';
       group.append(review);
+      if (entry.workflows.includes(codingChangeWorkflow)) {
+        const coding = agentButton(message('capabilities.title-coding-change'), () => openProjectWorkflow(entry.id, coding));
+        group.append(coding);
+      }
     }
     parent.append(group);
   }
@@ -618,7 +698,7 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
 
   }
 
-  async function open(id, copy = false) {
+  async function open(id, copy = false, section) {
     const version = ++generation;
     draft = undefined;
     tabs.replaceChildren();
@@ -631,7 +711,7 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
     try {
       const detail = await request(id ? '/api/agents/' + id : '/api/agents');
       if (version !== generation) return;
-      if (id && !copy) { applyDetail(detail, 0); return; }
+      if (id && !copy) { applyDetail(detail, Math.max(0, detailTabs.indexOf(section))); return; }
       const channels = await request('/api/settings/channels');
       if (version !== generation) return;
       snapshot = detail;

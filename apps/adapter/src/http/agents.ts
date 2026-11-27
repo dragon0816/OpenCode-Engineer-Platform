@@ -78,6 +78,14 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
   external: ExternalDelegations) {
   const projects = store.assistantProjects!;
 
+  function projectSelection(value: unknown) {
+    const project = parseProjectFolder(value);
+    if (project && [project.testCommand, project.defaultBranch].some(value => value && runtime.redact(value) !== value)) {
+      throw new HttpError(400, 'assistant-credentials');
+    }
+    return project;
+  }
+
   function compensate(undo: (() => void)[]) {
     let failed = false;
     for (const operation of undo.reverse()) {
@@ -160,9 +168,15 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
   function list() { return { agents: projectAgents(), ...choices() }; }
 
   function detail(id: string) {
-    const agent = projectAgents().find((entry) => entry.id === id);
+    const entries = projectAgents();
+    const agent = entries.find((entry) => entry.id === id);
     if (!agent) throw new HttpError(404, 'agent-not-found');
-    return { agent, ...choices() };
+    const current = id === 'main' && projects.get(id);
+    const projectHandoverTargets = current ? entries.filter(({ builtin, role, state, projectFolder }) =>
+      !builtin && role === 'specialist' && state === 'active' &&
+      (!projectFolder || projectFolder.path === current.path && projectFolder.classification === current.classification))
+      .map(({ id, name, revision }) => ({ id, name, revision })) : [];
+    return { agent, projectHandoverTargets, ...choices() };
   }
 
   async function create(input: Input, browser: string) {
@@ -170,7 +184,7 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
       throw invalid();
     }
     const settings = parseSettings(input, runtime.redact, true);
-    const project = input.projectFolder === undefined ? null : parseProjectFolder(input.projectFolder);
+    const project = projectSelection(input.projectFolder ?? null);
     const undo: (() => void)[] = [];
     const id = 'agent-' + randomUUID();
     const channel = input.channel === undefined ? undefined : bindInput(input.channel);
@@ -211,14 +225,26 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
     const undo: (() => void)[] = [];
     const removeProject = () => projects.remove(id, undo);
     try {
-      if (action === 'edit') {
+      if (action === 'project-handover') {
+        const { target, targetRevision } = changes;
+        if (id !== 'main' || keys.length !== 2 || typeof target !== 'string' || typeof targetRevision !== 'number' ||
+            !Number.isSafeInteger(targetRevision)) throw invalid();
+        const recipient = store.agents().find((agent) => agent.id === target);
+        if (!recipient || recipient.builtin || recipient.role !== 'specialist' || recipient.state !== 'active') throw invalid();
+        for (const agent of [id, target]) {
+          if (store.agentStatus(agent) !== 'available' || telegram.agentStatus(agent) !== 'available') {
+            throw new HttpError(409, 'agent-busy');
+          }
+        }
+        store.updateAgent(id, revision, {}, 'available', false, () => projects.handover(target, targetRevision, undo));
+      } else if (action === 'edit') {
         if (!keys.length || keys.some((field) => field !== 'projectFolder' && !fields.includes(field))) throw invalid();
         const settings = parseSettings(changes, runtime.redact, id !== 'main' && 'name' in changes);
         const current = store.agents().find((agent) => agent.id === id);
         if (!current) throw new HttpError(404, 'agent-not-found');
         if (current.revision !== revision) throw stale();
         validate(settings, choices(), id);
-        const project = changes.projectFolder === undefined ? undefined : parseProjectFolder(changes.projectFolder);
+        const project = changes.projectFolder === undefined ? undefined : projectSelection(changes.projectFolder);
         store.updateAgent(id, revision, settings, telegram.agentStatus(id), false,
           project === undefined ? undefined : () => projects.configure(id, project, undo));
       } else {

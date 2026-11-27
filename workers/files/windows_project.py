@@ -10,14 +10,20 @@ import ntpath
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from windows_write import api, check, child, flush, inode, pinned, publish, set_info, verify, win, write_file
+from windows_write import REPARSE, api, check, child, flush, inode, pinned, publish, set_info, verify, win, write_file
+from windows_probe import check_streams
 
 
 FILE_LIMIT = 512 * 1024
+DIRECTORY_LIMIT = 2000
+UNSAFE_PREVIEW_NAME = re.compile(
+    r'^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$) *(?:\.|$)'
+    r'|[<>:"\\|?*\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]|[ .]$', re.I)
 read_file = api(win, "ReadFile", w.BOOL, w.HANDLE, c.c_void_p, w.DWORD, c.POINTER(w.DWORD), c.c_void_p)
 seek = api(win, "SetFilePointerEx", w.BOOL, w.HANDLE, c.c_longlong, c.c_void_p, w.DWORD)
 end_file = api(win, "SetEndOfFile", w.BOOL, w.HANDLE)
@@ -91,6 +97,69 @@ def replace(root, expected, relative, request):
             check(flush(handle))
 
 
+def file_parts(relative):
+    parts = relative.split("/")
+    if len(relative.encode("utf-16-le")) > 2048 or len(parts) > 32 or any(
+        not part or len(part.encode("utf-16-le")) > 510 or UNSAFE_PREVIEW_NAME.search(part) for part in parts
+    ):
+        raise ValueError("Invalid preview path")
+    return parts
+
+
+def explore(root, expected_inode, request):
+    reading = request["action"] == "read"
+    relative = request["path"]
+    parts = file_parts(relative) if relative or reading else []
+    with ExitStack() as stack:
+        parent = stack.enter_context(pinned(root, expected_inode))
+        directory = root
+        for part in parts[:-1] if reading else parts:
+            parent = stack.enter_context(child(parent, part, True))
+            directory = ntpath.join(directory, part)
+            verify(parent, directory, True)
+        if reading:
+            path = ntpath.join(directory, parts[-1])
+            with child(parent, parts[-1], False, read=True) as handle:
+                info = verify(handle, path, False)
+                check_streams(path)
+                size = info.size_hi << 32 | info.size_lo
+                if size > FILE_LIMIT:
+                    return {"kind": "large"}
+                data = c.create_string_buffer(max(size, 1))
+                count = w.DWORD()
+                if size:
+                    check(read_file(handle, data, size, c.byref(count), None))
+                if count.value != size:
+                    raise ValueError("Incomplete read")
+                return {"kind": "bytes", "base64": base64.b64encode(data.raw[:size]).decode("ascii")}
+
+        entries = []
+        truncated = False
+        # Each parent handle denies delete sharing while the directory is enumerated.
+        with os.scandir("\\\\?\\" + directory) as children:
+            for index, entry in enumerate(children):
+                if index == DIRECTORY_LIMIT:
+                    truncated = True
+                    break
+                name = entry.name
+                relative_name = relative + "/" + name if relative else name
+                try:
+                    file_parts(relative_name)
+                    info = entry.stat(follow_symlinks=False)
+                except (OSError, ValueError):
+                    continue
+                if info.st_file_attributes & REPARSE:
+                    continue
+                if stat.S_ISDIR(info.st_mode):
+                    kind = "directory"
+                elif stat.S_ISREG(info.st_mode):
+                    kind = "file"
+                else:
+                    continue
+                entries.append({"name": name, "kind": kind})
+        return {"kind": "directory", "entries": entries, "truncated": truncated}
+
+
 def permissions(operation, path, identity, request):
     helper = Path(__file__).resolve().parents[2] / "scripts" / "windows" / "project-folder-acl.ps1"
     powershell = Path(os.environ["SystemRoot"]) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
@@ -114,6 +183,8 @@ if __name__ == "__main__":
         elif action == "write" and len(rest) == 1:
             replace(path, project_inode(identity), rest[0], json.load(sys.stdin))
             print("{}")
+        elif action == "explore" and not rest:
+            print(json.dumps(explore(path, project_inode(identity), json.load(sys.stdin))))
         else:
             sys.exit(1)
     except (OSError, ValueError, subprocess.SubprocessError):

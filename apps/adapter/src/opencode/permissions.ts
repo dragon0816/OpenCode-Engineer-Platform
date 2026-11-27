@@ -14,7 +14,7 @@ export const webReadTool = 'oep_web_read';
 export const webSearchTool = 'oep_web_search';
 
 type PermissionScope = { origin: SessionOrigin; agentID: string; status?: boolean;
-  files?: boolean; workbook?: boolean; knowledge?: boolean; biQuery?: boolean; workflow?: boolean; delegation?: boolean;
+  files?: boolean; readOnlyFiles?: boolean; workbook?: boolean; knowledge?: boolean; biQuery?: boolean; workflow?: boolean; delegation?: boolean;
   webRead?: boolean; webSearch?: boolean; custom?: readonly string[]; skills?: readonly string[] };
 
 // The separate Phase 1 acceptance runner still exercises the pinned native Workbook template.
@@ -32,10 +32,8 @@ export function sessionPermissions(scope?: PermissionScope): Permission[] {
   if (scope.origin !== 'web' && scope.origin !== 'channel' &&
       !(scope.origin === 'delegation' && scope.agentID !== 'main')) return rules;
   if (scope.status) allow(statusTool);
-  if (scope.files) {
-    allow(readFileTool);
-    allow(writeFileTool);
-  }
+  if (scope.files || scope.readOnlyFiles) allow(readFileTool);
+  if (scope.files) allow(writeFileTool);
   if (scope.workbook) allow(writeWorkbookTool);
   if (scope.knowledge) allow(knowledgeTool);
   for (const name of scope.skills ?? []) allow('skill', name);

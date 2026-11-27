@@ -590,6 +590,50 @@ summary { cursor: pointer; }
 .session-list button[data-phase="failed"]::before { background: var(--error-text); }
 #session-title { overflow-wrap: anywhere; }
 
+#chat-view > .page-header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+#toggle-project-files { flex: none; padding: var(--space-1) var(--space-2); }
+#toggle-project-files[aria-pressed="true"] { color: var(--link); background: var(--selected); border-color: var(--link); }
+#toggle-project-files svg, .project-tree-line svg { display: block; inline-size: 18px; block-size: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; }
+#new-project { margin-block: var(--space-2); }
+#project-rail-list { display: grid; gap: var(--space-1); }
+#project-rail-status:empty { display: none; }
+.project-rail-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-1); }
+.project-rail-open { min-inline-size: 0; text-align: start; }
+.project-rail-open[aria-current="true"] { border-color: var(--link); color: var(--link); background: var(--selected); }
+.project-rail-open :is(strong, small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-rail-open small { color: var(--muted); }
+#project-dialog { inline-size: min(36rem, calc(100% - 2rem)); max-block-size: calc(100dvh - 2rem); overflow: auto; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: var(--space-4); }
+#project-dialog::backdrop { background: var(--backdrop); }
+#project-create-fields { display: grid; gap: var(--space-2); padding: 0; border: 0; margin: 0; min-inline-size: 0; }
+#project-dialog :is(input:not([type="checkbox"]), select) { inline-size: 100%; min-inline-size: 0; }
+#project-main-note { color: var(--muted); }
+.project-folder-choice { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2); }
+#project-create-capabilities { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: var(--space-2); }
+#project-create-capabilities:empty { display: none; }
+#project-create-capabilities fieldset { min-inline-size: 0; overflow-wrap: anywhere; }
+#project-dialog :is(.settings-actions, .project-consent) { margin-block-start: var(--space-2); }
+#project-dialog .settings-actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
+.project-consent ul { padding-inline-start: 1.5em; list-style: disc; }
+.project-explorer-toolbar { display: flex; gap: var(--space-2); align-items: center; flex-wrap: wrap; margin-block-end: var(--space-2); }
+.project-tree-status:empty { display: none; }
+.preview-body :is(.project-tree, .project-tree ul) { list-style: none; padding-inline-start: 0; margin: 0; }
+.preview-body .project-tree ul { margin-inline-start: var(--space-3); }
+.project-tree-item { margin: 0; outline: none; }
+.project-tree-item:focus-visible > .project-tree-line { outline: 2px solid var(--link); outline-offset: -2px; }
+.project-tree-line { display: flex; align-items: center; gap: var(--space-1); min-block-size: 30px; border-radius: var(--radius-control); padding-inline: var(--space-1); cursor: pointer; }
+.project-tree-line:hover { background: var(--assistant); }
+.project-tree-line svg { flex: none; color: var(--muted); }
+.project-tree-line svg[data-file-type="folder"], .project-file-marker { color: var(--link); }
+.project-tree-chevron { inline-size: 12px; flex: none; }
+.project-tree-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-file-marker { font-weight: 650; font-size: var(--text-xs); }
+.project-code { display: flex; min-inline-size: 0; max-block-size: 70dvh; overflow: auto; font-size: var(--text-sm); background: var(--code-surface); }
+.preview-body .project-code pre { font: 0.9em/1.5 ui-monospace, Consolas, monospace; tab-size: 4; margin: 0; padding: var(--space-2); white-space: pre; max-height: none; overflow: visible; }
+.project-line-numbers { position: sticky; inset-inline-start: 0; text-align: end; color: var(--muted); background: var(--code-surface); }
+.project-markdown { overflow: auto; max-block-size: 70dvh; padding: var(--space-2); }
+.project-markdown pre { white-space: pre-wrap; }
+.project-preview-image { display: block; max-inline-size: 100%; max-block-size: 70dvh; object-fit: contain; }
+
 #new-session { width: 32px; flex: none; }
 #session-search::placeholder, #prompt::placeholder { color: var(--muted); opacity: 1; }
 :is(.message > div, .preview-body) :is(ul, ol) { padding-inline-start: 1.5em; }

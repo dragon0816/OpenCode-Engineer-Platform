@@ -2,18 +2,20 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, parse, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, parse, posix, resolve, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { atRepo } from '../../../launcher/src/paths.ts';
 import { HttpError } from '../http/errors.ts';
 import type { Classification } from './delegation-ledger.ts';
+import { isAttachmentImage, uploadType, validateAttachment } from './attachments.ts';
 import { checkDirectory, inspectWorkspaceDirectory, openWorkspaceFile, scopedPath } from './workspace.ts';
 import { workspaceTask } from './workspace-task.ts';
 
 type ProjectMode = 'review' | 'direct';
 type Binding = { path: string; path_key: string; identity: string; mode: ProjectMode; classification: Classification;
-  access: 'read' | 'write'; revision: number };
-export type ProjectSelection = Pick<Binding, 'path' | 'mode' | 'classification'> & { confirm: true; confirmDirect?: true };
+  access: 'read' | 'write'; revision: number; test_command: string | null; default_branch: string | null };
+export type ProjectSelection = Pick<Binding, 'path' | 'mode' | 'classification'> &
+  { confirm: true; confirmDirect?: true; testCommand?: string | null; defaultBranch?: string | null };
 type Grant = { profile: string; runtime_sid: string; helper_sid: string | null; helper_access: 'read' | 'deny' | null };
 type State = 'pending' | 'applying' | 'applied' | 'reverting' | 'reverted' | 'interrupted';
 type Source = 'workflow' | 'helper';
@@ -21,11 +23,14 @@ type Origin = 'local' | 'remote';
 type ChangeFile = { path: string; before: string | null; after: Uint8Array | null };
 type Image = { sha256: string; content: string };
 type ProjectFile = { path: string; before: Image | null; after: Image | null };
+type Regeneration = { workflowId: string; parameters: Record<string, unknown> } |
+  { sessionId: string; projectFiles: string[]; task: string };
 type Proposal = { id: string; agent_id: string; binding_revision: number; binding_identity: string;
-  source: Source; origin: Origin; state: State; files: string; created_at: number };
+  source: Source; origin: Origin; state: State; files: string; created_at: number; regeneration: string | null };
 
 const fileLimit = 512 * 1024;
 const changeLimit = 2 * 1024 * 1024;
+const noise = new Set(['__pycache__', '.pytest_cache', 'node_modules', '.git']);
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const invalid = () => new HttpError(400, 'project-folder-invalid');
 const conflict = () => new HttpError(409, 'project-folder-conflict');
@@ -37,13 +42,26 @@ const overlaps = (a: string, b: string) => contains(a, b) || contains(b, a);
 export function parseProjectFolder(value: unknown): ProjectSelection | null {
   if (value === null) return null;
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid();
-  const { path, mode = 'review', classification = 'unclassified', confirm, confirmDirect, ...unknown } = value as Record<string, unknown>;
+  const { path, mode = 'review', classification = 'unclassified', confirm, confirmDirect,
+    testCommand, defaultBranch, ...unknown } = value as Record<string, unknown>;
   if (Object.keys(unknown).length || typeof path !== 'string' || !path.trim() || path.length > 1024 ||
       !path.isWellFormed() || /[\x00-\x1f]/.test(path) || !isAbsolute(path) ||
       mode !== 'review' && mode !== 'direct' ||
       classification !== 'unclassified' && classification !== 'public' && classification !== 'confidential') throw invalid();
   if (confirm !== true || mode === 'direct' && confirmDirect !== true) throw new HttpError(400, 'project-folder-confirm');
-  return { path, mode, classification, confirm, ...(mode === 'direct' && { confirmDirect: true }) };
+  const command = projectSetting(testCommand, 512);
+  const branch = projectSetting(defaultBranch, 240);
+  if (branch && (branch === '@' || branch.startsWith('-') || branch.includes('..') || branch.includes('@{') ||
+      /[\s~^:?*\[\\]/.test(branch) || branch.endsWith('.') ||
+      branch.split('/').some(part => !part || part.startsWith('.') || part.endsWith('.lock')))) throw invalid();
+  return { path, mode, classification, confirm, testCommand: command, defaultBranch: branch,
+    ...(mode === 'direct' && { confirmDirect: true }) };
+}
+
+function projectSetting(value: unknown, limit: number) {
+  if (value === undefined || value === null) return value;
+  if (typeof value !== 'string' || value.length > limit || !value.isWellFormed() || /[\x00-\x1f\x7f]/.test(value)) throw invalid();
+  return value.trim() || null;
 }
 
 function env() {
@@ -147,6 +165,40 @@ export function readProjectInputs(binding: Binding, dataRoot: string, grant: Gra
   });
 }
 
+type ExplorerInput = { action: 'list'; path: string; hideNoise: boolean } | { action: 'read'; path: string };
+type ExplorerEntry = { name: string; path: string; kind: 'directory' | 'file'; marker?: 'new' | 'modified'; pending?: boolean };
+
+function previewFile(path: string, data: Buffer) {
+  try {
+    const mime = uploadType(path, 'application/octet-stream');
+    if (isAttachmentImage(mime)) {
+      validateAttachment(data, mime);
+      return { kind: 'image', mime, base64: data.toString('base64') } as const;
+    }
+  } catch { /* Unknown extensions can still contain plain UTF-8. */ }
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(data);
+    if (!/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) return { kind: 'text', text } as const;
+  } catch { /* Unsupported encodings are presented as binary. */ }
+  return { kind: 'binary' } as const;
+}
+
+type PreviewWorkerResult = { kind: 'directory'; truncated: boolean; entries: Pick<ExplorerEntry, 'name' | 'kind'>[] } |
+  { kind: 'bytes'; base64: string } | { kind: 'large' };
+
+export function exploreProjectFolder(binding: Binding, dataRoot: string, grant: Grant, input: ExplorerInput, check: () => void) {
+  if (input.path) {
+    try { scopedPath(binding.path, input.path, 'project-preview'); }
+    catch { throw new HttpError(400, 'project-view-path'); }
+  }
+  const root = checkedProject(binding, dataRoot, grant, check);
+  let result: PreviewWorkerResult;
+  try { result = JSON.parse(worker(['explore', root, binding.identity], JSON.stringify(input))) as PreviewWorkerResult; }
+  catch { throw new HttpError(404, 'file-unreadable'); }
+  check();
+  return result.kind === 'bytes' ? previewFile(input.path, Buffer.from(result.base64, 'base64')) : result;
+}
+
 export function verifyProjectProposal(binding: Binding, dataRoot: string, grant: Grant, proposed: readonly ChangeFile[], check: () => void) {
   const root = checkedProject(binding, dataRoot, grant, check);
   const seen = new Set<string>();
@@ -227,8 +279,8 @@ export class ProjectFolders {
   view(agent: string) {
     const binding = this.get(agent);
     if (!binding) return null;
-    const { path, classification, mode, access, revision } = binding;
-    return { path, classification, mode, access, revision,
+    const { path, classification, mode, access, revision, test_command: testCommand, default_branch: defaultBranch } = binding;
+    return { path, classification, mode, access, revision, testCommand, defaultBranch,
       ...(this.grant(binding.path_key)?.helper_access === 'read' && { helperAccessReview: true }) };
   }
 
@@ -240,6 +292,17 @@ export class ProjectFolders {
   // transaction compensates for only the ACL entries changed by that request.
   configure(agent: string, selection: ProjectSelection | null, undo: (() => void)[]) {
     const current = this.get(agent);
+    if (agent === 'main' && selection) {
+      const grant = current && this.grant(current.path_key);
+      if (!current || grant?.helper_access !== 'read' || selection.path !== current.path ||
+          selection.mode !== current.mode || selection.classification !== current.classification ||
+          selection.testCommand !== undefined || selection.defaultBranch !== undefined) {
+        throw new HttpError(409, 'project-main-binding');
+      }
+      if (this.busy(current.identity)) throw conflict();
+      this.revokeLegacyHelperRead(this.checked(current), current.identity, current.path_key, grant, undo);
+      return;
+    }
     if (current && this.busy(current.identity)) throw conflict();
     if (!selection && !current) return;
     if (!selection) {
@@ -249,38 +312,90 @@ export class ProjectFolders {
     const { path, key, identity } = validateProjectDirectory(selection.path, this.root);
     if (this.busy(identity)) throw conflict();
     const others = this.db.prepare('SELECT * FROM assistant_project_folders WHERE agent_id<>?').all(agent) as Binding[];
-    if (others.some((folder) => overlaps(folder.path_key, key) &&
+    if (others.some((folder) => (folder.identity === identity || overlaps(folder.path_key, key)) &&
         (folder.path_key !== key || folder.identity !== identity || folder.classification !== selection.classification))) {
       throw conflict();
     }
     const access = others.some((folder) => folder.path_key === key && folder.access === 'write') ? 'read' : 'write';
     const mode = access === 'read' ? 'review' : selection.mode;
+    const sameFolder = current?.path_key === key && current.identity === identity;
+    const testCommand = selection.testCommand === undefined ? sameFolder ? current.test_command : null : selection.testCommand;
+    const defaultBranch = selection.defaultBranch === undefined ? sameFolder ? current.default_branch : null : selection.defaultBranch;
     if (selection.mode === 'direct' && !gitRoot(path)) throw new HttpError(400, 'project-folder-git-required');
     const existing = this.grant(key);
     if (existing?.helper_access === 'read') {
-      const restricted: Grant = { ...existing, helper_access: 'deny' };
-      acl(path, identity, 'change', existing, restricted);
-      undo.push(() => { acl(path, identity, 'change', restricted, existing); });
-      this.db.prepare("UPDATE assistant_project_grants SET helper_access='deny' WHERE path_key=?").run(key);
+      this.revokeLegacyHelperRead(path, identity, key, existing, undo);
     }
-    if (current?.path_key === key && current.identity === identity && current.mode === mode &&
-        current.classification === selection.classification && current.access === access) return;
+    if (sameFolder && current.mode === mode && current.classification === selection.classification && current.access === access) {
+      this.db.prepare('UPDATE assistant_project_folders SET test_command=?, default_branch=? WHERE agent_id=?')
+        .run(testCommand, defaultBranch, agent);
+      return;
+    }
     if (current && (current.path_key !== key || current.identity !== identity || current.classification !== selection.classification)) {
       this.detach(agent, current, undo);
     } else if (current) this.db.prepare('DELETE FROM assistant_project_folders WHERE agent_id=?').run(agent);
     if (!this.grant(key)) {
-      const plan = acl(path, identity, 'plan');
-      const next: Grant = { ...plan, helper_access: plan.helper_sid ? 'deny' : null };
+      const next = this.planGrant(path, identity);
       acl(path, identity, 'change', undefined, next);
       undo.push(() => { acl(path, identity, 'change', next); });
       this.db.prepare('INSERT INTO assistant_project_grants VALUES (?,?,?,?,?)')
         .run(key, next.profile, next.runtime_sid, next.helper_sid || null, next.helper_access);
     }
     const revision = Number(this.db.prepare('SELECT config_revision FROM agents WHERE id=?').get(agent)?.config_revision);
-    this.db.prepare('INSERT INTO assistant_project_folders VALUES (?,?,?,?,?,?,?,?)')
-      .run(agent, path, key, identity, selection.classification, mode, access, revision);
+    this.db.prepare(`INSERT INTO assistant_project_folders
+      (agent_id,path,path_key,identity,classification,mode,access,revision,test_command,default_branch) VALUES (?,?,?,?,?,?,?,?,?,?)`)
+      .run(agent, path, key, identity, selection.classification, mode, access, revision, testCommand, defaultBranch);
     this.audit('project-folder-configured:' + agent);
+  }
 
+  // The ACL belongs to the pinned physical folder. Retain shared rules and update only a changed grant.
+  handover(target: string, targetRevision: number, undo: (() => void)[]) {
+    const binding = this.get('main');
+    if (!binding || this.busy(binding.identity)) throw conflict();
+    const recipient = this.get(target);
+    if (recipient && (recipient.identity !== binding.identity || recipient.path_key !== binding.path_key ||
+        recipient.classification !== binding.classification)) throw conflict();
+    const now = Date.now();
+    if (!this.db.prepare(`UPDATE agents SET config_revision=config_revision+1,updated_at=?
+      WHERE id=? AND config_revision=? AND state='active' AND role='specialist' AND builtin_key IS NULL`)
+      .run(now, target, targetRevision).changes) throw new HttpError(409, 'agent-revision-conflict');
+    const path = this.checked(binding);
+    const old = this.requireGrant(binding);
+    const next = this.planGrant(path, binding.identity, old.helper_sid);
+    if (old.profile !== next.profile || old.runtime_sid !== next.runtime_sid ||
+        old.helper_sid !== next.helper_sid || old.helper_access !== next.helper_access) {
+      acl(path, binding.identity, 'change', old, next);
+      undo.push(() => { acl(path, binding.identity, 'change', next, old); });
+      this.db.prepare('UPDATE assistant_project_grants SET profile=?,runtime_sid=?,helper_sid=?,helper_access=? WHERE path_key=?')
+        .run(next.profile, next.runtime_sid, next.helper_sid, next.helper_access, binding.path_key);
+    }
+    const revision = targetRevision + 1;
+    const targetAccess = recipient?.access === 'write' ? recipient : binding;
+    this.db.prepare('DELETE FROM assistant_project_folders WHERE agent_id IN (?,?)').run('main', target);
+    this.db.prepare(`INSERT INTO assistant_project_folders
+      (agent_id,path,path_key,identity,classification,mode,access,revision,test_command,default_branch) VALUES (?,?,?,?,?,?,?,?,?,?)`).run(
+      target, binding.path, binding.path_key, binding.identity, binding.classification, targetAccess.mode, targetAccess.access,
+      revision, recipient?.test_command ?? binding.test_command, recipient?.default_branch ?? binding.default_branch);
+    if (recipient) this.db.prepare(`UPDATE assistant_project_changes SET binding_revision=?
+      WHERE agent_id=? AND binding_identity=? AND binding_revision=?`).run(revision, target, recipient.identity, recipient.revision);
+    this.db.prepare(`UPDATE assistant_project_changes SET agent_id=?,binding_revision=?,regeneration=CASE WHEN source='helper' THEN NULL ELSE regeneration END
+      WHERE agent_id='main' AND binding_identity=? AND binding_revision=?`).run(target, revision, binding.identity, binding.revision);
+    this.db.prepare('INSERT INTO assistant_project_handovers VALUES (NULL,?,?,?,?,?,?)')
+      .run('main', target, binding.identity, binding.revision, revision, now);
+    this.audit('project-folder-handover:main:' + target);
+  }
+
+  private planGrant(path: string, identity: string, previousHelper: string | null = null): Grant {
+    const plan = acl(path, identity, 'plan');
+    const helper = plan.helper_sid || previousHelper;
+    return { ...plan, helper_sid: helper, helper_access: helper ? 'deny' : null };
+  }
+
+  private revokeLegacyHelperRead(path: string, identity: string, key: string, existing: Grant, undo: (() => void)[]) {
+    const restricted: Grant = { ...existing, helper_access: 'deny' };
+    acl(path, identity, 'change', existing, restricted);
+    undo.push(() => { acl(path, identity, 'change', restricted, existing); });
+    this.db.prepare("UPDATE assistant_project_grants SET helper_access='deny' WHERE path_key=?").run(key);
   }
 
   remove(agent: string, undo: (() => void)[]) {
@@ -375,6 +490,47 @@ export class ProjectFolders {
     return new Map(files.map(([name, data]) => [name, Buffer.from(data)]));
   }
 
+  async explore(agent: string, revision: number, input: ExplorerInput, signal: AbortSignal) {
+    const binding = this.get(agent);
+    if (!binding || binding.revision !== revision) throw conflict();
+    const result = await workspaceTask('exploreProjectFolder', [binding, this.root, this.requireGrant(binding), input], signal);
+    signal.throwIfAborted();
+    this.requireBinding(agent, binding);
+    this.audit('project-folder-view-' + input.action + ':' + agent);
+    if (result.kind !== 'directory' || input.action !== 'list') return result;
+    const entries = new Map<string, ExplorerEntry>();
+    for (const entry of result.entries) {
+      if (input.hideNoise && noise.has(entry.name.toLowerCase())) continue;
+      const path = input.path ? input.path + '/' + entry.name : entry.name;
+      entries.set(pathKey(path), { ...entry, path });
+    }
+    const changes = this.db.prepare(`SELECT value ->> 'path' AS path, value ->> 'before' IS NULL AS added,
+        value ->> 'after' IS NULL AS deleted, state FROM (
+        SELECT files, state FROM assistant_project_changes
+        WHERE agent_id=? AND binding_revision=? AND binding_identity=? AND state IN ('pending','applied')
+        ORDER BY created_at DESC, rowid DESC LIMIT 50
+      ), json_each(files)`).all(agent, binding.revision, binding.identity);
+    const seen = new Set<string>();
+    for (const change of changes) {
+      const path = String(change.path);
+      const parent = posix.dirname(path);
+      if (pathKey(parent === '.' ? '' : parent) !== pathKey(input.path)) continue;
+      const key = pathKey(path);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const entry = entries.get(key);
+      const name = posix.basename(path);
+      if (entry?.kind === 'file') entry.marker = change.added ? 'new' : 'modified';
+      else if (!entry && change.added && !change.deleted && change.state === 'pending' &&
+          !(input.hideNoise && noise.has(name.toLowerCase()))) {
+        entries.set(key, { name, path, kind: 'file', marker: 'new', pending: true });
+      }
+    }
+    const sorted = [...entries.values()].sort((a, b) =>
+      Number(b.kind === 'directory') - Number(a.kind === 'directory') || a.name.localeCompare(b.name));
+    return { ...result, entries: sorted };
+  }
+
   list(agent: string) {
     return (this.db.prepare('SELECT * FROM assistant_project_changes WHERE agent_id=? ORDER BY created_at DESC LIMIT 50')
       .all(agent) as Proposal[]).map(({ id, state, source, origin, created_at: createdAt, files }) =>
@@ -400,11 +556,14 @@ export class ProjectFolders {
     });
     const binding = this.get(agent);
     const writable = binding?.access === 'write' && binding.revision === row.binding_revision && binding.identity === row.binding_identity;
-    return { id, state: row.state, source: row.source, origin: row.origin, writable, files };
+    const regeneration = binding?.identity === row.binding_identity && row.regeneration
+      ? JSON.parse(row.regeneration) as Regeneration : null;
+    return { id, state: row.state, source: row.source, origin: row.origin, writable,
+      currentBinding: binding?.identity === row.binding_identity, files, regeneration };
   }
 
   async stage(agent: string, id: string, source: Source, origin: Origin, proposed: readonly ChangeFile[], bindingRevision?: number,
-    signal = AbortSignal.timeout(30_000)) {
+    signal = AbortSignal.timeout(30_000), regeneration?: Regeneration) {
     const binding = this.get(agent);
     if (!binding || bindingRevision !== undefined && binding.revision !== bindingRevision || source === 'helper' && binding.classification === 'confidential') {
       throw conflict();
@@ -425,8 +584,10 @@ export class ProjectFolders {
     signal.throwIfAborted();
     this.transaction(() => {
       this.requireBinding(agent, binding);
-      this.db.prepare('INSERT OR IGNORE INTO assistant_project_changes VALUES (?,?,?,?,?,?,?, ?,?)')
-        .run(id, agent, binding.revision, binding.identity, source, origin, 'pending', JSON.stringify(files), Date.now());
+      this.db.prepare(`INSERT OR IGNORE INTO assistant_project_changes
+        (id,agent_id,binding_revision,binding_identity,source,origin,state,files,created_at,regeneration) VALUES (?,?,?,?,?,?,?,?,?,?)`)
+        .run(id, agent, binding.revision, binding.identity, source, origin, 'pending', JSON.stringify(files), Date.now(),
+          regeneration ? JSON.stringify(regeneration) : null);
       const row = this.find(agent, id);
       if (row.files !== JSON.stringify(files) || row.source !== source || row.origin !== origin ||
           row.binding_revision !== binding.revision || row.binding_identity !== binding.identity) throw conflict();
@@ -445,20 +606,19 @@ export class ProjectFolders {
     if (!binding || binding.access !== 'write' || binding.revision !== row.binding_revision ||
         binding.identity !== row.binding_identity || row.state !== expected) throw conflict();
     const files = JSON.parse(row.files) as ProjectFile[];
-    const remaining = await workspaceTask('prepareProjectEdit',
-      [binding, this.root, this.requireGrant(binding), files, action, expected === 'interrupted'], signal);
-    signal.throwIfAborted();
     const running = action === 'apply' ? 'applying' : 'reverting';
     this.transaction(() => {
       this.requireBinding(agent, binding);
-      if (this.busy(binding.identity) ||
-          !this.db.prepare('UPDATE assistant_project_changes SET state=? WHERE id=? AND state=?').run(running, id, expected).changes) {
-        throw conflict();
-      }
+      if (this.busy(binding.identity)) throw new HttpError(409, 'project-change-busy');
+      if (!this.db.prepare('UPDATE assistant_project_changes SET state=? WHERE id=? AND state=?').run(running, id, expected).changes) throw conflict();
       this.audit('project-change-' + running + ':' + agent + ':' + id);
     });
-    let next: State = 'interrupted';
+    let next: State = expected;
     try {
+      const remaining = await workspaceTask('prepareProjectEdit',
+        [binding, this.root, this.requireGrant(binding), files, action, expected === 'interrupted'], signal);
+      signal.throwIfAborted();
+      next = 'interrupted';
       const state = await workspaceTask('writeProjectEdit', [binding, remaining, action], signal);
       next = state === 'written' ? finished : state === 'restored' ? expected : 'interrupted';
       if (next !== finished) { signal.throwIfAborted(); throw conflict(); }

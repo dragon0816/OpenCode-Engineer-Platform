@@ -22,6 +22,7 @@ export function fileReadArgs(args: Record<string, unknown>) {
   if ('skill' in args) return skillResourceArgs(args);
   if (Object.keys(args).length !== 1) return false;
   return validOutputName(args.name) ||
+    typeof args.projectPath === 'string' && args.projectPath.length <= 240 ||
     typeof args.attachment === 'string' && uuid.test(args.attachment) ||
     typeof args.artifact === 'string' && uuid.test(args.artifact);
 }

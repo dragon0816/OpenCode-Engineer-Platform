@@ -16,8 +16,8 @@ import { goldFixture } from '../fixtures/knowledge/gold.ts';
 const active = () => AbortSignal.timeout(5000);
 const data = (value: unknown) => Buffer.from(canonical(value));
 const root = () => {
-  mkdirSync('.phase0', { recursive: true });
-  return mkdtempSync(join('.phase0', 'knowledge-test-'));
+  mkdirSync('.phase0/tmp', { recursive: true });
+  return mkdtempSync(join('.phase0/tmp', 'knowledge-test-'));
 };
 const guess = (passageID: string, quote: string) =>
   ({ content: JSON.stringify({ state: 'answer', citations: [{ passageID, quote }] }) });

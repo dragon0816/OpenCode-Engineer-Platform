@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { get } from 'node:http';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
@@ -25,6 +24,7 @@ import { restrictedJobFixture } from '../fixtures/external-helpers/isolation.ts'
 import { memoryHelper } from '../fixtures/external-helpers/memory-cli.ts';
 import { externalTurnSnapshot } from '../../apps/adapter/src/runs/external-turn.ts';
 import { LocalReferences } from '../../apps/adapter/src/runs/local-references.ts';
+import { guardedFixtureDirectory } from '../project-test-directory.ts';
 import { dataDirectory } from './test-data.ts';
 import { webAPI } from './web-api.ts';
 
@@ -73,7 +73,7 @@ test('Cursor direct input policy names blocked attachments and rejects changes a
 
 test('the adapter answers health requests during confirmed external project work', { timeout: 120_000 }, async (t) => {
   const root = dataDirectory();
-  const project = canonicalWorkspaceDirectory(mkdtempSync(join(tmpdir(), 'oep-responsive-project-')));
+  const project = canonicalWorkspaceDirectory(guardedFixtureDirectory('oep-responsive-project-'));
   const launch = join(root, 'launch');
   const profile = join(root, 'profile');
   mkdirSync(launch);
@@ -104,9 +104,9 @@ test('the adapter answers health requests during confirmed external project work
     const saved = await json(await api.post(settingsRoute, { ...update, timeoutSeconds: 1200 }));
     assert.equal(saved[0].timeoutSeconds, 1200);
     assert.equal(saved.find(({ provider }: { provider: string }) => provider === 'cursor_agent').timeoutSeconds, 900);
-    const { agent } = await json(await api.get('/api/agents/main'));
-    await json(await api.post('/api/agents/main', { revision: agent.revision, action: 'edit', modelSource: provider,
-      projectFolder: { path: project, confirm: true } }));
+    const { revision: choices } = await json(await api.get('/api/agents'));
+    const { agent } = await json(await api.post('/api/agents', { revision: choices, name: 'Synthetic responsive Project',
+      modelSource: provider, projectFolder: { path: project, confirm: true } }), 201);
     using grants = new DatabaseSync(join(root, 'web.sqlite'));
     const grant = grants.prepare('SELECT helper_sid, helper_access FROM assistant_project_grants').get()!;
     grants.prepare("UPDATE assistant_project_grants SET helper_sid='S-1-5-21-1234-5678-9012-3456', helper_access='read'").run();
@@ -116,8 +116,10 @@ test('the adapter answers health requests during confirmed external project work
     const refusal = await json(await api.post(settingsRoute + '/auth', { provider, action: 'logout' }), 409);
     assert.equal(refusal.errorDetail.code, 'external-project-access-review');
     grants.prepare('UPDATE assistant_project_grants SET helper_sid=?, helper_access=?').run(grant.helper_sid, grant.helper_access);
-    const { id } = await json(await api.post('/api/sessions', { agent: 'inspector' }), 201);
-    const route = '/api/sessions/' + id;
+    const workspace = agent.workspaces.find(({ isDefault }: { isDefault: boolean }) => isDefault).id;
+    const sessions = '/api/agents/' + agent.id + '/workspaces/' + workspace + '/sessions';
+    const { id } = await json(await api.post(sessions, {}), 201);
+    const route = sessions + '/' + id;
     const input = { id: randomUUID(), text: 'Synthetic project review', attachments: [], workbook: false, projectFiles: ['example.txt'] };
     const { errorDetail } = await json(await api.post(route + '/turns', input), 409);
     assert.equal(errorDetail.code, 'external-confirm-turn');
@@ -159,7 +161,7 @@ test('the adapter answers health requests during confirmed external project work
     t.diagnostic(`${timings.length} health probes, slowest ${slowest.toFixed(1)} ms during a ${(performance.now() - started).toFixed(0)} ms turn`);
     assert.ok(timings.length > 1, 'health requests must overlap the turn');
     assert.ok(slowest < 500, `health request took ${slowest.toFixed(1)} ms`);
-    assert.equal((await json(await api.get('/api/agents/main/project-changes/' + input.id))).state, 'pending');
+    assert.equal((await json(await api.get('/api/agents/' + agent.id + '/project-changes/' + input.id))).state, 'pending');
   } finally {
     await adapter?.close();
     await runtime.stop();
@@ -169,7 +171,7 @@ test('the adapter answers health requests during confirmed external project work
 
 test('external helpers stage only selected pinned references and fail closed on classification changes', async (t) => {
   const root = canonicalWorkspaceDirectory(mkdtempSync(join(process.env.OEP_DATA_DIR!, 'reference-helper-')));
-  const files = canonicalWorkspaceDirectory(mkdtempSync(join(tmpdir(), 'oep-external-references-')));
+  const files = canonicalWorkspaceDirectory(guardedFixtureDirectory('oep-external-references-'));
   const directory = join(files, 'selected');
   mkdirSync(directory);
   const sample = join(directory, 'sample.txt');

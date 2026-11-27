@@ -25,8 +25,8 @@ test('scanner detects UTF BOMs, BOM-less UTF-16, and ASCII-compatible legacy tex
 });
 
 test('scanned merge installs atomically and real Git blocks tainted commits, merges and fast-forwards in throwaway clones', () => {
-  mkdirSync('.phase0', { recursive: true });
-  const scratch = mkdtempSync(resolve('.phase0', 'merge-canary-'));
+  mkdirSync('.phase0/tmp', { recursive: true });
+  const scratch = mkdtempSync(resolve('.phase0/tmp', 'merge-canary-'));
   const origin = join(scratch, 'origin');
   const clone = join(scratch, 'clone');
   mkdirSync(origin);
@@ -122,8 +122,8 @@ test('scanned merge installs atomically and real Git blocks tainted commits, mer
 });
 
 test('reference hook authenticates clean-tree receipts across worktrees and invalidates changed inputs', () => {
-  mkdirSync('.phase0', { recursive: true });
-  const root = mkdtempSync(resolve('.phase0', 'ref-receipt-'));
+  mkdirSync('.phase0/tmp', { recursive: true });
+  const root = mkdtempSync(resolve('.phase0/tmp', 'ref-receipt-'));
   const linked = join(root, 'linked');
   const files = ['scripts/phase0/secret-scan.mjs', 'scripts/phase0/ref-scan-cache.mjs', ...hooks];
   const env = { ...process.env, OEP_LITELLM_BASE_URL: '', OEP_LITELLM_API_KEY: '', OEP_LITELLM_TEST_API_KEY: '' };

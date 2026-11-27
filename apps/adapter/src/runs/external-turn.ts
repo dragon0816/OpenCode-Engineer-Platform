@@ -84,7 +84,8 @@ export async function externalTurnSnapshot(ledger: WebStore, store: WebStore, se
   labels.push(...selected.revisions);
   let project;
   if (binding && content) {
-    if (ledger.assistantProjects?.get(owner.agentID)?.revision !== binding.revision) throw new DelegationError('external-changed');
+    const current = ledger.assistantProjects?.get(owner.agentID);
+    if (current?.revision !== binding.revision || current.identity !== binding.identity) throw new DelegationError('external-changed');
     for (const [name, data] of content) {
       qualify(binding.classification, name, data);
       total += data.length;

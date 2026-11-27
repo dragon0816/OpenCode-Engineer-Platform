@@ -259,8 +259,8 @@ test('secret scan catches escaped, encoded and split markers, ULA and bare inter
 });
 
 test('installed pre-commit hook blocks a real staged canary and accepts clean content', () => {
-  mkdirSync('.phase0', { recursive: true });
-  const scratch = mkdtempSync(resolve('.phase0', 'hook-canary-'));
+  mkdirSync('.phase0/tmp', { recursive: true });
+  const scratch = mkdtempSync(resolve('.phase0/tmp', 'hook-canary-'));
   const run = (command: string, ...args: string[]) => spawnSync(command, args, { cwd: scratch, encoding: 'utf8' });
   const git = (...args: string[]) => run('git', ...args);
   try {
@@ -322,8 +322,8 @@ test('attachment ingress rejects client URIs, Windows path syntax and oversized 
 });
 
 test('Windows Unicode/space file inspection accepts a file and rejects a junction', { skip: process.platform !== 'win32' }, () => {
-  mkdirSync('.phase0', { recursive: true });
-  const scratch = mkdtempSync(join('.phase0', 'attachments-中文 '));
+  mkdirSync('.phase0/tmp', { recursive: true });
+  const scratch = mkdtempSync(join('.phase0/tmp', 'attachments-中文 '));
   try {
     const root = join(scratch, 'root');
     const sibling = join(scratch, 'outside');
