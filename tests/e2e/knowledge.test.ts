@@ -21,6 +21,7 @@ import { portableFixture } from '../fixtures/knowledge/portable.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { largeKnowledgeFixture } from '../fixtures/knowledge/large.ts';
 import { goldFixture } from '../fixtures/knowledge/gold.ts';
+import { readRepository } from '../../packages/knowledge/src/repository.ts';
 import { syntheticRepository } from '../fixtures/knowledge/repository.ts';
 import { chromium } from './chromium.ts';
 import { assertNativeDialogTextInThemes, assertUiTextInThemes } from './forbidden-shell-text.ts';
@@ -38,6 +39,7 @@ test('downloads a confidential .oepkb in both Chromium locales and imports it in
   mkdirSync(sender);
   mkdirSync(recipient);
   const { snapshot } = portableFixture();
+  snapshot.biEdition = { ...snapshot.biEdition, benchmarkScore: 83 };
   const senderStore = new KnowledgeStore(join(sender, 'knowledge-fixture.sqlite'));
   const recipientStore = new KnowledgeStore(join(recipient, 'knowledge-fixture.sqlite'));
   const question = 'SYN-48B 零點校正容差是多少？';
@@ -67,6 +69,15 @@ test('downloads a confidential .oepkb in both Chromium locales and imports it in
       await browser.evaluate('document.querySelector("#open-capabilities").click(); document.querySelector("#capability-knowledge").click()');
       await browser.ready('document.querySelector("#knowledge-export")?.checkVisibility() && document.querySelector("#vault").value === ' +
         JSON.stringify(vault));
+      await browser.ready('document.querySelector("#vault-details")?.textContent.includes("83 / 100")');
+      const intro = { description: 'Synthetic instrument setup', rating: 90, useCases: ['Check a calibration limit.'], developer: 'Synthetic Test Maintainer' };
+      await browser.evaluate(`{
+        document.querySelector('#knowledge-introduction-edit').click();
+        const form = document.querySelector('#knowledge-introduction-form');
+        for (const [name, value] of Object.entries(${JSON.stringify(intro)})) form.elements[name].value = value;
+        form.requestSubmit();
+      }`);
+      await browser.ready('document.querySelector("#vault-details")?.textContent.includes("90 / 100") && document.querySelector("#vault").selectedOptions[0]?.label.includes("Synthetic instrument setup")');
       await inLocales(browser, async locale => {
         assert.equal(await browser.evaluate('document.querySelector("#knowledge-export").textContent'),
           locale === 'en' ? 'Export .oepkb' : '匯出 .oepkb');
@@ -81,6 +92,7 @@ test('downloads a confidential .oepkb in both Chromium locales and imports it in
       const file = await until(async () => readdirSync(downloads).find(name => name.endsWith('.oepkb')), 15_000);
       const bytes = readFileSync(join(downloads, file));
       assert.equal(readPortable(bytes).manifest.classification, 'confidential');
+      assert.deepEqual(readPortable(bytes).introduction, intro);
       const target = await startAdapter(recipient, makeRuntime(recipient, recipientStore), () => {});
       try {
         const recipientAPI = await webAPI(target.pairURL());
@@ -94,6 +106,8 @@ test('downloads a confidential .oepkb in both Chromium locales and imports it in
         await browser.command('DOM.setFileInputFiles', { nodeId, files: [join(downloads, file)] });
         await browser.ready('document.querySelector("#published-knowledge-list")?.textContent.includes("Synthetic portable knowledge")');
         const imported = recipientStore.overview()[0];
+        assert.deepEqual(imported.introduction, intro);
+        assert.equal(imported.benchmarkScore, 83);
         assert.equal(imported.portable, true);
         assert.equal(imported.modelEnabled, false);
         const ask = () => recipientAPI.post('/api/knowledge/ask', { vault: imported.id, question }).then(response => response.json());
@@ -135,6 +149,8 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
   const repository = join(root, 'repository');
   const fixture = syntheticRepository(repository, { snapshot });
   const citationId = fixture.evidenceIds.get('calibration')!;
+  // Exercise the reader and rollback against an already-installed older edition.
+  const installed = readRepository(repository);
   const vault = snapshot.vault.id;
   const question = 'SYN-48B 零點校正容差是多少？';
   const toolName = 'oep_knowledge_ask';
@@ -225,19 +241,9 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
       const anonymous = await fetch(api.origin + '/api/knowledge/vaults');
       assert.equal(anonymous.status, 401);
       assert.equal((await fetch(api.origin + '/api/jobs')).status, 401);
-      assert.equal((await fetch(api.origin + '/api/knowledge/import', {
-        method: 'POST', headers: { origin: api.origin },
-      })).status, 401);
       const reviewsPath = '/api/knowledge/reviews';
       assert.equal((await fetch(api.origin + reviewsPath)).status, 401);
       assert.equal((await fetch(api.origin + reviewsPath, { method: 'POST', headers: { origin: api.origin } })).status, 401);
-      assert.equal((await api.post('/api/knowledge/inspect', { folder: 'relative-path' })).status, 400);
-      assert.equal((await api.post('/api/knowledge/import', { folder: root })).status, 422);
-      const inspection = await api.post('/api/knowledge/inspect', { folder: repository });
-      assert.equal(inspection.status, 200);
-      const structure = await inspection.text();
-      assert.match(structure, /resolved-tag/);
-      assert.doesNotMatch(structure, /tag-a|±0\.8 dB|合成量測手冊/);
       assert.equal((await api.post('/api/knowledge/ask', { vault, question, revision: 'draft' })).status, 400);
       assert.equal(runtime.gatewayCursor(), 0);
       const browser = await chromium(join(root, 'chromium'));
@@ -392,6 +398,7 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
         assert.equal(await browser.evaluate("document.querySelector('#knowledge-ask').disabled"), true);
         mapping.seen('feature-knowledge-header');
         context.diagnostic('Knowledge page displayed the empty published store');
+        runtime.knowledge!.reviewStore.import(installed.snapshot, installed.original, true);
         await browser.evaluate("document.querySelector('#open-chat').click()");
         await browser.evaluate("document.querySelector('#open-capabilities').click(); document.querySelector('#capability-knowledge').focus()");
         await browser.command('Input.dispatchKeyEvent', {
@@ -400,32 +407,17 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
         await browser.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
         assert.equal(await browser.evaluate("!document.querySelector('#knowledge-view').checkVisibility()"), false);
         assert.equal(await browser.evaluate("document.activeElement.id"), 'capability-knowledge');
-        await browser.evaluate(`{
-          document.querySelector('#knowledge-tab-build').click();
-          document.querySelector('#knowledge-repository').open = true;
-          document.querySelector('#knowledge-folder').value = ${JSON.stringify(repository)};
-          document.querySelector('#knowledge-check-folder').click();
-        }`);
-        await ready("document.querySelector('#knowledge-repository-status').textContent.includes('已解析發布標籤')");
-        await browser.evaluate(`{
-          document.querySelector('#knowledge-model-consent').checked = true;
-          document.querySelector('#knowledge-import-folder').click();
-        }`);
         await ready("!document.querySelector('#knowledge-ask')?.disabled");
-        await selectors('#knowledge-view', ['#vault', '#vault-status', '#knowledge-folder', '#knowledge-model-consent',
-          '#knowledge-check-folder', '#knowledge-import-folder', '#knowledge-question', '#knowledge-ask', '#knowledge-answer']);
+        await selectors('#knowledge-view', ['#vault', '#vault-status', '#knowledge-question', '#knowledge-ask', '#knowledge-answer']);
         await selectors('#knowledge-overview', ['#vault-details', '#vault-technical', '#knowledge-rebuild', '#knowledge-demo-load',
           '#demo-model-consent', '#knowledge-filters [name=text]', '#knowledge-filters [name=type]', '#knowledge-filters [name=category]',
           '#knowledge-filters [name=domain]', '#knowledge-filters [name=sample]', '#knowledge-filters button',
           '#knowledge-prev', '#knowledge-next', '#knowledge-browser-status', '#knowledge-fts input', '#knowledge-fts button']);
-        assert.match(await browser.evaluate<string>("document.querySelector('#knowledge-repository-status').textContent"), /tag-a/);
         assert.match(await browser.evaluate<string>("document.querySelector('#vault-technical').textContent"), /tag-a@/);
         await mapping.check('feature-knowledge-overview', '#knowledge-overview', { selectors: ['#vault-details dt:nth-of-type(3)', '#vault-details dd:nth-of-type(3)', '#knowledge-overview-empty'] });
         await mapping.check('feature-knowledge-advanced', '#knowledge-overview', { selectors: ['details #vault-technical dd:nth-of-type(4)'] });
-        await mapping.check('feature-build-repository', '#knowledge-repository', { selectors: ['#knowledge-repository-status', '#knowledge-repository-diagnostics p'] });
         mapping.seen('feature-knowledge-cards');
         assert.equal((await (await api.get('/api/knowledge/vaults')).json()).vaults[0]?.id, vault);
-        context.diagnostic('Chromium checked and imported the repository, and the authenticated API exposed its active generation');
         await browser.evaluate(`{
           document.querySelector('#knowledge-tab-ask').click();
           document.querySelector('#knowledge-question').value = ${JSON.stringify(question)};
@@ -484,7 +476,6 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
             ['slice3a-' + screen, async () => {
               await browser.evaluate(`{
                 document.querySelector('#knowledge-tab-${screen === 'drawer' ? 'overview' : screen}').click();
-                document.querySelector('#knowledge-folder').value = 'C:/OEP/合成儲存庫';
                 if ('${screen}' === 'drawer') document.querySelector('#knowledge-cards tbody button').click();
               }`);
               if (screen === 'drawer') await ready(`document.querySelector('${previewBody} h3')`);
@@ -864,7 +855,8 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
           for (const card of variant.cards) card.fields = { field: '合成欄位' };
           const folder = join(root, 'variant-' + version);
           syntheticRepository(folder, { snapshot: variant, version });
-          assert.equal((await api.post('/api/knowledge/import', { folder })).status, 200);
+          const historical = readRepository(folder);
+          runtime.knowledge!.reviewStore.import(historical.snapshot, historical.original);
         }
         await browser.evaluate("document.querySelector('#open-chat').click(); document.querySelector('#open-capabilities').click(); document.querySelector('#capability-knowledge').click()");
         await ready("document.querySelector('#vault option[value=synthetic-large]')");
@@ -976,6 +968,7 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
         assert.equal(accepted.status, 202);
         await until(async () => {
           const state = await (await api.get(`/api/sessions/${disabled.id}/state`)).json();
+          assert.ok(Array.isArray(state.messages), JSON.stringify(state.errorDetail ?? state.stateErrorDetail));
           return state.messages.some((entry: { text: string }) => entry.text === 'Knowledge tool unavailable') || undefined;
         }, 15_000);
         await browser.evaluate("document.querySelector('#open-chat').click()");

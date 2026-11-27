@@ -5,7 +5,7 @@ import { startGateway } from '../../adapter/src/opencode/gateway.ts';
 import { ocrVision } from '../../adapter/src/opencode/ocr-vision.ts';
 import { KnowledgeAsk } from '../../../packages/knowledge/src/ask.ts';
 import type { AskRequest } from '../../../packages/knowledge/src/ask.ts';
-import { inspectRepository, readRepository } from '../../../packages/knowledge/src/repository.ts';
+import { readRepository } from '../../../packages/knowledge/src/repository.ts';
 import { KnowledgeStore } from '../../../packages/knowledge/src/store.ts';
 import { queryBi, type BiQuery } from '../../../packages/knowledge/src/bi/query.ts';
 import { checkDirectory } from '../../adapter/src/runs/workspace.ts';
@@ -109,10 +109,8 @@ export async function startKnowledgeRuntime(profile: string, audit: string,
       }
       return { vault: input.vault, revision: publication.revision, snapshotHash: publication.hash, ...queryBi(snapshot, input) };
     };
-    return { get ask() { return ask(); }, scopedAsk, scopedBi, biBindings, benchmarks, reviewStore: store, overview: () => queryStore.overview(), inspectRepository,
+    return { get ask() { return ask(); }, scopedAsk, scopedBi, biBindings, benchmarks, reviewStore: store, overview: () => queryStore.overview(),
       ocrVision: ocrVision(relay, modelSeat, options.aliases, defaultAlias),
-      importRepository: (folder: string, allowModel: boolean, source?: string) => importKnowledgeRepository(path, folder, allowModel, source),
-      readRepository: (folder: string) => readRepository(folder, path),
       propose: (prompt: string, input: unknown, signal: AbortSignal, model = defaultAlias(), beforeRequest?: () => void, maxTokens?: number) =>
         modelSeat.run(() => knowledgeCompletion(relay!, models.has(model) ? model : defaultAlias(), prompt, input, signal, beforeRequest, maxTokens), signal),
       workflowInTurn: (prompt: string, input: unknown, signal: AbortSignal, model: string, beforeRequest?: () => void, maxTokens?: number) =>

@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { webLedgerVersion } from '../../apps/adapter/src/runs/ledger.ts';
-import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
+import { knowledgeSchemaVersion, KnowledgeStore } from '../../packages/knowledge/src/store.ts';
 import { fixtureMcpId, seedPhase3bFixture } from '../fixtures/upgrade/phase3b.ts';
 
 function directory(t: { after: (callback: () => void) => void }) {
@@ -147,7 +147,7 @@ test('fresh stores seed built-ins and enforce identity, default workspace, class
   using db = new DatabaseSync(file);
   using telegram = new DatabaseSync(chatPath);
   using knowledge = new DatabaseSync(knowledgePath);
-  assert.deepEqual([version(db), version(telegram), version(knowledge)], [webLedgerVersion, 3, 6]);
+  assert.deepEqual([version(db), version(telegram), version(knowledge)], [webLedgerVersion, 3, knowledgeSchemaVersion]);
   assert.deepEqual(values(db, 'SELECT id, role, state, name, default_model_id, reply_locale FROM agents ORDER BY id'), [
     ['bi', 'specialist', 'active', 'BI 資料處理', null, 'zh-TW'],
     ['main', 'orchestrator', 'active', '', null, 'zh-TW'],
@@ -298,7 +298,7 @@ test('a failed slice migration rolls back each owned DB and resumes earlier comm
   }
   migrate(root);
   using db = open('knowledge');
-  assert.equal(version(db), 6);
+  assert.equal(version(db), knowledgeSchemaVersion);
   assert.ok(table(db, 'review_card_decisions'));
   assert.ok(table(db, 'benchmark_sets'));
   assert.ok(table(db, 'vault_classifications'));
@@ -306,7 +306,7 @@ test('a failed slice migration rolls back each owned DB and resumes earlier comm
   assert.deepEqual(paths.map((name) => {
     using db = open(name);
     return version(db);
-  }), [webLedgerVersion, 3, 6, 3]);
+  }), [webLedgerVersion, 3, knowledgeSchemaVersion, 3]);
 });
 
 test('opening a current session ledger rejects absent owners and invalid central references', (t) => {

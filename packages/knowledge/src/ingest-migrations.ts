@@ -41,3 +41,19 @@ CREATE TABLE review_card_decisions (
   PRIMARY KEY(review,card,edit)
 ) STRICT;
 `;
+export const knowledgeIntroductionMigration = `
+  CREATE TABLE knowledge_introductions (
+    vault TEXT PRIMARY KEY REFERENCES vaults(id), introduction TEXT NOT NULL CHECK(json_valid(introduction)),
+    owner_edited INTEGER NOT NULL CHECK(owner_edited IN (0, 1))
+  ) STRICT;
+`;
+
+export const biWorkingDeletionMigration = `
+  CREATE TABLE bi_working_deletions (
+    vault TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('run','candidate','card','source')),
+    item TEXT NOT NULL, name TEXT NOT NULL, actor TEXT NOT NULL, at TEXT NOT NULL, batch TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    UNIQUE (vault,kind,item,fingerprint)
+  ) STRICT;
+  CREATE TABLE stale_bi_working_reviews (review TEXT PRIMARY KEY REFERENCES reviews(id)) STRICT;
+`;

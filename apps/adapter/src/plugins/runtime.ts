@@ -393,15 +393,12 @@ export class PluginRuntime {
       case 'bi.importdraft': {
         requirePlugin(!extraction.busy(), 'runtime-busy');
         requirePlugin(typeof params.allowModel === 'boolean', 'runtime-input');
+        if (method === 'bi.create') requirePlugin(params.folder === undefined, 'runtime-input');
         const title = params.title === undefined ? undefined : text(params.title, 100);
-        const workspace = method === 'bi.create' ? await extraction.createWorkspace(title, params.schema, params.allowModel, run, signal,
-          params.folder === undefined ? undefined : text(params.folder, 2048), params.domains) :
+        const workspace = method === 'bi.create' ? extraction.createWorkspace(title, params.schema, params.allowModel, params.domains) :
           await extraction.importWorkspace(text(params.folder, 2048), title, params.schema, params.allowModel, signal, run);
         return { workspace, choices: extraction.choices(true) };
       }
-      case 'bi.exportschemas':
-        requirePlugin(!extraction.busy(), 'runtime-busy');
-        return extraction.selectExport(text(params.folder, 2048), text(params.schema, 64), run, signal);
       case 'bi.useschema':
         requirePlugin(!extraction.busy(), 'runtime-busy');
         return extraction.useSchema(text(params.schema, 64), text(params.template, 64), params.domain);
@@ -427,13 +424,10 @@ export class PluginRuntime {
       case 'bi.domain': return extraction.setDomain(text(params.schema, 64), params.id, params.label, params.confidential);
       case 'bi.editworkspace': return extraction.editWorkspace(text(params.vault, 192), params.version, params.card, params.title, params.fields);
       case 'bi.prepareworkspace': return extraction.prepareWorkspace(text(params.vault, 192), params.version);
-      case 'bi.repository': {
-        requirePlugin(!extraction.busy(), 'runtime-busy');
-        requirePlugin(typeof params.allowModel === 'boolean', 'runtime-input');
-        return extraction.importRepository(params.folder === undefined ? undefined : text(params.folder, 2048), params.allowModel,
-          params.title === undefined ? undefined : text(params.title, 100),
-          params.vault === undefined ? undefined : text(params.vault, 192));
-      }
+      case 'bi.workingdeletion':
+        return extraction.workingDeletion(text(params.schema, 64), params.kind, params.ids,
+          params.run === undefined ? undefined : id(params.run), params.includeDerived, params.token);
+      case 'bi.sourcepage': return extraction.sourcePage(text(params.schema, 64), params.before);
       case 'bi.start': {
         requirePlugin(!extraction.busy(), 'runtime-busy');
         requirePlugin(typeof params.allowModel === 'boolean', 'runtime-input');
@@ -464,6 +458,8 @@ export class PluginRuntime {
       case 'bi.sourcedomain':
       case 'bi.reconvert':
       case 'bi.candidatepassage':
+      case 'bi.proposecandidate':
+      case 'bi.renamecandidate':
       case 'bi.correctcandidate':
       case 'bi.selectcandidates':
       case 'bi.savecandidatemarkdown':
@@ -480,6 +476,12 @@ export class PluginRuntime {
         if (method === 'bi.submit') return extraction.submit(key, undefined, grant.plugin.manifest.version);
         if (method === 'bi.assigndomain') return extraction.overrideDomain(key, params.candidate, params.domain);
         if (method === 'bi.candidatepassage') return extraction.candidatePassage(key, params.segment, params.conversion);
+        if (method === 'bi.proposecandidate') {
+          requirePlugin(aiAssist, 'runtime-forbidden');
+          return extraction.proposeCandidateRepair(key, params, client ? AbortSignal.any([signal, client]) : signal,
+            () => this.active(grant));
+        }
+        if (method === 'bi.renamecandidate') return extraction.repairCandidateName(key, params, run, signal);
         if (method === 'bi.conversionmarkdown') return extraction.conversionMarkdown(key);
         if (method === 'bi.conversionasset') return extraction.conversionAsset(key, params.asset);
         if (method === 'bi.originalhtml') return extraction.originalHTML(key);

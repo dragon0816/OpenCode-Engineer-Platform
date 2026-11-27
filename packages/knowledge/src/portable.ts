@@ -1,6 +1,7 @@
 import { detect } from '../../../scripts/phase0/secret-scan.mjs';
 import { benchmarkQuestions, type BenchmarkQuestion } from './benchmark.ts';
 import { cardDomains, domainId, domainList, type Domain } from './bi/domains.ts';
+import { knowledgeIntroduction, validKnowledgeRating, type KnowledgeIntroduction } from './introduction.ts';
 import { canonical, digestPattern, invalid, record, rows, sha256, string, validateSnapshot, type Snapshot } from './snapshot.ts';
 
 export const portableLimit = 64 * 1024 * 1024;
@@ -14,7 +15,7 @@ const originalName = /^original\/([a-f0-9]{64})$/;
 export type Classification = 'unclassified' | 'public' | 'confidential';
 export type BiBenchmark = { name: string; domain?: string; threshold: number; evidenceChecks: boolean;
   questions: { question: string; expect: string | null; must?: string[]; mustNot?: string[]; check?: 'coverage' }[] };
-export type Edition = { pluginVersion?: string; domains?: Domain[]; biBenchmarks?: BiBenchmark[] };
+export type Edition = { pluginVersion?: string; domains?: Domain[]; biBenchmarks?: BiBenchmark[]; benchmarkScore?: number };
 type BenchmarkSet = { name: string; questions: BenchmarkQuestion[] };
 type Entry = { name: string; bytes: number; sha256: string };
 type Manifest = { format: typeof portableFormat; exportedAt: string; revision: string; pluginVersion: string | null;
@@ -102,10 +103,11 @@ function checkBiBenchmarks(value: unknown): BiBenchmark[] {
 }
 
 export function validateEdition(value: unknown) {
-  const { pluginVersion: producer, domains, biBenchmarks, ...extra } = record(value, 'BI edition');
+  const { pluginVersion: producer, domains, biBenchmarks, benchmarkScore, ...extra } = record(value, 'BI edition');
   if (Object.keys(extra).length || producer !== undefined && !pluginVersion(producer)) invalid('BI provenance');
   if (domains !== undefined) checkDomains(domains);
   if (biBenchmarks !== undefined) checkBiBenchmarks(biBenchmarks);
+  if (benchmarkScore !== undefined && !validKnowledgeRating(benchmarkScore)) invalid('BI benchmark score');
 }
 
 function checkBenchmarks(value: unknown, snapshot: Snapshot) {
@@ -176,6 +178,7 @@ function frame(manifest: Buffer, entries: readonly Buffer[]) {
 export function writePortable(snapshot: Snapshot, options: {
   classification: Classification; confirmConfidential?: boolean; domains?: Domain[]; benchmarks?: BenchmarkSet[];
   biBenchmarks?: BiBenchmark[]; pluginVersion?: string; originals?: ReadonlyMap<string, Buffer>; exportedAt?: string;
+  introduction?: KnowledgeIntroduction; benchmarkScore?: number;
   secret?: (value: string) => boolean;
 }) {
   const domains = editionDomains(snapshot, options.domains);
@@ -194,6 +197,14 @@ export function writePortable(snapshot: Snapshot, options: {
   const values = [clean, benchmarks, domains];
   values.forEach(value => safeValue(value, options.secret));
   const parts: { name: string; data: Buffer }[] = names.map((name, index) => ({ name, data: Buffer.from(canonical(values[index])) }));
+  const benchmarkScore = options.benchmarkScore ?? snapshot.biEdition?.benchmarkScore;
+  if (options.introduction || benchmarkScore !== undefined) {
+    if (benchmarkScore !== undefined && !validKnowledgeRating(benchmarkScore)) invalid('BI benchmark score');
+    const intro = { ...(options.introduction && { introduction: knowledgeIntroduction(options.introduction) }),
+      ...(benchmarkScore !== undefined && { benchmarkScore }) };
+    safeValue(intro, options.secret);
+    parts.push({ name: 'introduction.json', data: Buffer.from(canonical(intro)) });
+  }
   for (const [hash, data] of [...options.originals ?? []].sort(([a], [b]) => a.localeCompare(b))) {
     if (!clean.sources.some(source => source.sha256 === hash) || sha256(data) !== hash) invalid('original checksum');
     safeValue(decoder.decode(data), options.secret);
@@ -221,7 +232,8 @@ export function portableFrame(bytes: Buffer) {
   let offset = headerSize + size;
   for (const [index, item] of listed.entries()) {
     const { name, bytes: length, sha256: hash, ...extra } = record(item, 'manifest entry');
-    if (typeof name !== 'string' || (index < names.length ? name !== names[index] : !originalName.test(name)) ||
+    if (typeof name !== 'string' || (index < names.length ? name !== names[index] :
+        !(index === names.length && name === 'introduction.json') && !originalName.test(name)) ||
         entries.has(name) || Object.keys(extra).length || typeof length !== 'number' || !Number.isSafeInteger(length) || length < 1 ||
         length > bytes.length - offset || typeof hash !== 'string' || !digestPattern.test(hash)) invalid('entry metadata');
     const contents = bytes.subarray(offset, offset + length);
@@ -242,6 +254,11 @@ export function readPortable(bytes: Buffer) {
   if (snapshot.publication.revision !== manifest.revision || canonical(snapshot) !== canonical(projected(snapshot))) invalid('publication metadata');
   const benchmarks = checkBenchmarks(parsed(entries.get(names[1])!, 'benchmarks'), snapshot);
   const domains = checkDomains(parsed(entries.get(names[2])!, 'domains'));
+  const intro = entries.get('introduction.json');
+  const { introduction: rawIntroduction, benchmarkScore, ...extra } = intro ? record(parsed(intro, 'introduction'), 'introduction') : {};
+  if (Object.keys(extra).length || benchmarkScore !== undefined && !validKnowledgeRating(benchmarkScore)) invalid('introduction');
+  const introduction = rawIntroduction === undefined ? undefined : knowledgeIntroduction(rawIntroduction);
+  safeValue(introduction);
   if (canonical(domains) !== canonical(editionDomains(snapshot, domains)) ||
       manifest.classification !== packageClassification(manifest.vaultClassification, domains)) invalid('classification');
   const originals = new Map<string, Buffer>();
@@ -253,5 +270,5 @@ export function readPortable(bytes: Buffer) {
     originals.set(hash, contents);
   }
   const editionHash = sha256(canonical({ snapshot, benchmarks, domains, pluginVersion: manifest.pluginVersion }));
-  return { manifest, snapshot, benchmarks, domains, originals, editionHash };
+  return { manifest, snapshot, benchmarks, domains, originals, editionHash, introduction, benchmarkScore: benchmarkScore as number | undefined };
 }

@@ -11,10 +11,9 @@ import { openBrowser } from '../../launcher/src/browser.ts';
 import type { Runtime } from '../../launcher/src/runtime.ts';
 import { goldFixture } from '../../../tests/fixtures/knowledge/gold.ts';
 import { benchmarkQuestions } from '../../../packages/knowledge/src/benchmark.ts';
+import { knowledgeIntroduction } from '../../../packages/knowledge/src/introduction.ts';
 import { canonical, identifier, sha256 } from '../../../packages/knowledge/src/snapshot.ts';
 import { parseAsk } from '../../../packages/knowledge/src/ask.ts';
-import { repositoryErrorReport } from '../../../packages/knowledge/src/repository.ts';
-import { isLocalAbsoluteFolder, RepositoryError } from '../../../packages/knowledge/src/repository-files.ts';
 import { call } from './opencode/client.ts';
 import { knowledgeMcpName, knowledgeToolName } from './opencode/knowledge-mcp.ts';
 import { brokerMcpName } from './opencode/permissions.ts';
@@ -40,7 +39,7 @@ import { ChatService, publicSession } from './http/chat.ts';
 import type { Turn } from './http/chat.ts';
 import { reviewAction, uploadReviewSource } from './http/review.ts';
 import { HttpError, WebMessageError } from './http/errors.ts';
-import { codeForFallback, describeRepositoryIssue, webMessage } from './http/messages.ts';
+import { codeForFallback, webMessage } from './http/messages.ts';
 import { WebEvents } from './http/events.ts';
 import { download, reportClientUpload, sendDownload, upload, uploadFailure } from './http/files.ts';
 import { browserURL, readExternalPreview, sendDocumentPreview } from './http/document-preview.ts';
@@ -302,6 +301,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const loginExchanges = new Map<string, { owner: string; relay: LoginExchange }>();
   const capabilities = capabilityManagement(store, runtime.knowledge, referencePicker ?? pickLocalReference, workflows, workflowAuthoring, () => runtime.alias);
   const portableContext: PortableContext = { domains: (vault) => extraction?.exportDomains(vault) ?? [],
+    benchmarkScore: (vault, revision) => extraction?.publishedBenchmarkScore(vault, revision),
     secret: (value) => runtime.redact(value) !== value };
   const sharePlatform = sharePlatformManagement(root, store, knowledgeStore, portableContext);
   const sessionOwner = (session: Parameters<typeof publicSession>[0], agentID: string, workspaceID: string) => {
@@ -1429,36 +1429,20 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         const label = knowledgeStore?.vaultClassification(vault.id);
         const classification = label?.label === 'public' && !store.external.vaultApproved(vault.id, vault.revision, label.revision)
           ? 'unclassified' : label?.label;
-        return { ...vault, classification };
+        const benchmarkScore = vault.benchmarkScore ?? (vault.kind === 'bi' ? extraction?.publishedBenchmarkScore(vault.id, vault.revision) : undefined);
+        return { ...vault, classification, benchmarkScore };
       }) });
       return;
     }
-    if (runtime.knowledge && (path === '/api/knowledge/inspect' || path === '/api/knowledge/import') && method === 'POST') {
-      const input = await body(request);
-      const { folder, allowModel } = input;
-      const importing = path === '/api/knowledge/import';
-      if (Object.keys(input).some((key) => key !== 'folder' && (!importing || key !== 'allowModel')) ||
-          typeof folder !== 'string' || folder.length > 2048 || !isLocalAbsoluteFolder(folder) ||
-          (allowModel !== undefined && typeof allowModel !== 'boolean')) {
-        throw new HttpError(400, 'invalid-repository-path');
-      }
-      try {
-        if (importing) send(response, 200, runtime.knowledge.importRepository(folder, allowModel === true));
-        else {
-          const report = runtime.knowledge.inspectRepository(folder);
-          send(response, 200, { ...report, errors: report.errors.map(issue => {
-            const detail = describeRepositoryIssue(issue.message);
-            return { ...issue, message: detail.text, detail };
-          }) });
-        }
-      } catch (error) {
-        const report = repositoryErrorReport(error, importing);
-        const detail = error instanceof RepositoryError
-          ? describeRepositoryIssue(report.message) : webMessage('repository-import-failed');
-        send(response, 422, { error: [report.path, detail.text].filter(Boolean).join(' · '),
-          errorDetail: detail, errorPath: report.path });
-      }
-      return;
+    if (knowledgeStore && path === '/api/knowledge/introduction' && method === 'POST') {
+      const { vault, revision, introduction, ...extra } = await body(request, 32768);
+      if (typeof vault !== 'string' || !identifier.test(vault) || typeof revision !== 'string' || !identifier.test(revision) ||
+          Object.keys(extra).length) throw new HttpError(400, 'knowledge-introduction-invalid');
+      let value;
+      try { value = knowledgeIntroduction(introduction); }
+      catch { throw new HttpError(400, 'knowledge-introduction-invalid'); }
+      if (!knowledgeStore.setIntroduction(vault, revision, value)) throw new HttpError(409, 'knowledge-import-changed');
+      return send(response, 200, { introduction: value });
     }
     if (runtime.knowledge && path === '/api/knowledge/ask' && method === 'POST') {
       const input = parseAsk(await body(request));

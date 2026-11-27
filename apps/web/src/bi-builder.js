@@ -3,7 +3,7 @@ import { confirmLink, externalURL, openReader } from './document-preview.js';
 import { openKnowledgeExport } from './knowledge-export.js';
 import { biDocumentIssues } from './bi-documents.js';
 import { biAiAssist } from './bi-ai-assist.js';
-import { candidatePanel, openCandidateReference } from './bi-candidate.js';
+import { candidatePanel, canDeleteCandidate, issueActions, openCandidateReference } from './bi-candidate.js';
 import { chooseDiscardReason, discardReasonLabel, discardReasons, latestDiscard } from './bi-candidate-discard.js';
 import { appendConversionMarkdown, conversionEditor, skillMarkdownEditor } from './bi-markdown-editor.js';
 import { highlightQuote, sourceLocation } from './bi-source-passage.js';
@@ -156,7 +156,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const title = element('input', undefined, 'title');
   title.maxLength = 100;
   title.value = draft.title ?? '';
-  title.addEventListener('input', () => { draft.title = title.value; });
+  title.addEventListener('input', () => { draft.title = title.value; controls(); });
   const file = element('input', undefined, 'file');
   file.type = 'file';
   file.accept = '.pdf,.png,.jpg,.jpeg,.txt,.md,.markdown,.csv,.html,.htm';
@@ -173,13 +173,6 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   });
   const sourceStatus = element('p', undefined, 'source-status');
   sourceStatus.setAttribute('role', 'status');
-  const folderLabel = element('span', message('biBuilder.folder'), 'folder-label');
-  const folder = button(draft.folder || message('biBuilder.chooseExportFolder'), 'folder', () => perform(async () => {
-    if (await pickFolder(sourceStatus, true)) setText(sourceStatus, message('biBuilder.folderSelected'));
-  }, { status: sourceStatus, pending: message('biBuilder.openingPicker') }));
-  folder.setAttribute('aria-labelledby', `${folderLabel.id} ${folder.id}`);
-  folder.setAttribute('aria-haspopup', 'dialog');
-  if (draft.folder) folder.title = draft.folder;
   const schema = element('select', undefined, 'schema');
   schema.addEventListener('change', () => {
     draft.schema = schema.value;
@@ -195,11 +188,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const library = element('section', undefined, 'sources-panel');
   const areas = [element('section', undefined, 'convert-panel'), element('section', undefined, 'ingest-panel'),
     element('section', undefined, 'testing-panel')];
-  const folderField = element('div', undefined, 'folder-field');
-  folderField.append(folderLabel, folder);
   const initialDomains = element('input', undefined, 'initial-domains');
   initialDomains.maxLength = 2000;
-  library.append(element('h3', steps[0]), element('p', message('biBuilder.sourceHint')), field(message('biBuilder.title'), title), folderField);
+  library.append(element('h3', steps[0]), element('p', message('biBuilder.sourceHint')), field(message('biBuilder.title'), title));
   const consent = element('input', undefined, 'consent');
   consent.type = 'checkbox';
   consent.checked = draft.allowModel === true;
@@ -228,19 +219,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     setText(schemaStatus, message('biBuilder.schemaSaved'));
   }, { status: schemaStatus }));
   templates.addEventListener('change', controls);
-  const importRepository = button(message('biBuilder.repository'), 'repository', () => perform(async () => {
-    progress.removeAttribute('value');
-    draw(await bindReviewScope(await api.call('bi.repository', { vault: selectedWorkspace(), allowModel: consent.checked })));
-  }, { pending: message('biBuilder.buildingRepository'), fallback: message('biBuilder.buildRepositoryError') }));
-  const createWorkspace = button(message('biBuilder.createWorkspace'), 'create-workspace', () => perform(async () => {
-    if (title.value.trim() && !draft.folder) {
-      await createKnowledgeBase(undefined);
-      return;
-    }
-    if (!draft.folder) setText(sourceStatus, message('biBuilder.openingPicker'));
-    const source = draft.folder || await pickFolder();
-    if (source) await createKnowledgeBase(source);
-  }, { status: sourceStatus, fallback: message('biBuilder.createWorkspaceError') }));
+  const createWorkspace = button(message('biBuilder.createWorkspace'), 'create-workspace', () => perform(createKnowledgeBase,
+    { status: sourceStatus, fallback: message('biBuilder.createWorkspaceError') }));
   const importWorkspace = button(message('biBuilder.importWorkspace'), 'import-workspace', () => perform(async () => {
     const { folder: source } = await api.call('bi.pick', { locale: getLocale() });
     if (!source) {
@@ -271,14 +251,6 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     const item = await api.call('bi.workspace', { vault: selectedWorkspace() });
     draw(await bindReviewScope(await api.call('bi.prepareworkspace', { vault: item.id, version: item.version })));
   }));
-  const clearFolder = button(message('biBuilder.clearFolder'), 'clear-folder', () => {
-    draft.folder = '';
-    folder.removeAttribute('title');
-    setText(folder, message('biBuilder.chooseExportFolder'));
-    setText(sourceStatus, message('biBuilder.folderCleared'));
-    controls();
-  });
-  folderField.append(clearFolder);
   const sourceActions = element('div', undefined, 'source-actions');
   sourceActions.className = 'bi-actions';
   sourceActions.append(createWorkspace, importWorkspace);
@@ -370,6 +342,19 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   sourceSplit.className = 'bi-split';
   sourceList.setAttribute('aria-label', resolveText(message('biBuilder.convertedSources')));
   sourceSplit.append(sourceList, sourcePreview);
+  const selectedSources = new Set();
+  const deleteSources = button(message('biBuilder.deleteSelectedSources'), 'delete-sources', () => {
+    const ids = matchingRuns(true).filter(item => selectedSources.has(item.id) && sourceInScope(item) && !item.sourceRemoved).map(item => item.id);
+    return deleteWorking('run', ids);
+  });
+  const moreSources = button(message('biBuilder.moreSources'), 'more-sources', () => perform(async () => {
+    const result = await api.call('bi.sourcepage', { schema: schema.value, before: sourcePages.get(schema.value) });
+    sourcePages.set(schema.value, result.before);
+    for (const run of result.runs) if (!ledger.has(run.id)) ledger.set(run.id, run);
+    sourceRenderKey = undefined;
+    drawSources();
+  }));
+  const sourcePages = new Map();
   const candidateList = element('ul', undefined, 'candidate-list');
   candidateList.setAttribute('aria-label', resolveText(message('biBuilder.candidates')));
   const discardedGroup = element('details', undefined, 'discarded-candidates');
@@ -396,9 +381,11 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     () => reviseCandidates('apply', scopedCandidates(current).filter(item => item.state === 'pass')));
   const discardCandidates = button(message('biBuilder.discardCandidates'), 'candidate-discard',
     () => reviseCandidates('discard', checkedCandidates()));
+  const deleteCandidates = button(message('biBuilder.deleteSelectedCards'), 'candidate-delete', () =>
+    deleteWorking('candidate', checkedCandidates().filter(item => canDeleteCandidate(current, item)).map(item => item.id), current?.id));
   const candidateActions = element('div', undefined, 'candidate-batch');
   candidateActions.className = 'bi-actions';
-  candidateActions.append(field(message('review.card-select-all'), candidateSelectAll), applyCandidates, applyAcceptedCandidates, discardCandidates);
+  candidateActions.append(field(message('review.card-select-all'), candidateSelectAll), applyCandidates, applyAcceptedCandidates, discardCandidates, deleteCandidates);
   async function reviseCandidates(action, items) {
     if (!current || !items.length || busy) return;
     const { id, conversion } = current;
@@ -721,7 +708,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     field(message('biBuilder.initialDomains'), initialDomains), domainManager]);
   const convertActions = element('div');
   convertActions.className = 'bi-actions';
-  convertActions.append(run, importRepository, ingestRun);
+  convertActions.append(run, ingestRun);
   function stageHeading(section, name, settings) {
     const heading = element('div');
     heading.className = 'bi-stage-heading';
@@ -730,7 +717,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   }
   stageHeading(areas[0], steps[1], convertSettings);
   areas[0].append(element('p', message('biBuilder.convertHint')), field(message('biDocument.file'), file),
-    field(message('biDocument.url'), url), convertActions, sourceSplit);
+    field(message('biDocument.url'), url), convertActions, deleteSources, sourceSplit, moreSources);
   bindFilePicker(file);
   const pickerButton = file.nextElementSibling.querySelector('button');
   const ingestSettings = stageSettings('ingest', message('biBuilder.ingestSettings'), [
@@ -876,7 +863,85 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   viewTabs.setAttribute('aria-label', resolveText(message('biBuilder.views')));
   const build = element('div', undefined, 'build');
   build.className = 'bi-build-view';
-  const inspection = biInspection(api, signal, selectedTarget, () => selectView('cards', true), openWorkingCard, () => packDomain, openPanel);
+  const inspection = biInspection(api, signal, selectedTarget, () => selectView('cards', true), openWorkingCard, () => packDomain, openPanel,
+    ids => deleteWorking('card', ids));
+
+  function confirmWorkingDeletion({ items, derived }) {
+    const dialog = element('dialog', undefined, 'delete-dialog');
+    dialog.className = 'settings-dialog';
+    dialog.setAttribute('aria-labelledby', 'bi-builder-delete-title');
+    const form = element('form');
+    form.method = 'dialog';
+    const list = entries => {
+      const names = element('ul');
+      names.append(...entries.map(({ name }) => element('li', name)));
+      return names;
+    };
+    const include = check('delete-derived');
+    const related = list(derived);
+    related.hidden = true;
+    include.onchange = () => { related.hidden = !include.checked; };
+    const cancel = button(message('ui.cancel'), undefined, () => dialog.close());
+    cancel.autofocus = true;
+    const submit = element('button', message('ui.confirm-deletion'), 'confirm-delete');
+    submit.type = 'submit';
+    submit.value = 'delete';
+    submit.className = 'button-danger';
+    const actions = element('div');
+    actions.className = 'settings-actions';
+    actions.append(cancel, submit);
+    form.append(element('h2', message('biBuilder.deleteConfirmTitle'), 'delete-title'),
+      element('p', message('biBuilder.deleteConfirmDetail')), list(items),
+      ...(derived.length ? [field(message('biBuilder.deleteDerivedCards'), include), related] : []), actions);
+    dialog.append(form);
+    document.body.append(dialog);
+    return new Promise(resolve => {
+      const abort = () => dialog.close();
+      signal.addEventListener('abort', abort, { once: true });
+      dialog.addEventListener('close', () => {
+        signal.removeEventListener('abort', abort);
+        dialog.remove();
+        resolve(!signal.aborted && dialog.returnValue === 'delete' ? include.checked : undefined);
+      }, { once: true });
+      dialog.showModal();
+    });
+  }
+
+  async function deleteWorking(kind, ids, run, closed) {
+    if (!ids.length || busy || signal.aborted) return false;
+    const schemaId = schema.value;
+    let deleted = false;
+    await perform(async () => {
+      const args = { schema: schemaId, kind, ids, run };
+      const plan = await api.call('bi.workingdeletion', args);
+      const includeDerived = await confirmWorkingDeletion(plan);
+      if (includeDerived === undefined || schema.value !== schemaId) return;
+      const result = await api.call('bi.workingdeletion', { ...args, includeDerived, token: plan.token });
+      deleted = true;
+      closed?.();
+      choose(result.choices);
+      for (const id of ids) {
+        selectedSources.delete(id);
+        selectedCandidates.delete(id);
+      }
+      const refreshed = kind === 'run' ? ids : run ? [run] : [];
+      if (current && !refreshed.includes(current.id)) refreshed.push(current.id);
+      for (const id of refreshed) {
+        const updated = await api.call('bi.status', { id });
+        ledger.set(id, updated);
+        if (current?.id === id) {
+          if (updated.sourceRemoved && !updated.candidates.length && !updated.reviewId) resetRun();
+          else draw(updated, false);
+        }
+      }
+      sourceRenderKey = undefined;
+      drawSources();
+      refreshInspection();
+      setText(feedback, joinText([message('biBuilder.deletedWorking', { count: result.deleted }),
+        result.cleanupPending && message('biBuilder.sourceCleanupPending')]));
+    }, { announce: false, fallback: message('biBuilder.deleteChanged') });
+    return deleted;
+  }
   const views = [
     { id: 'build', label: message('biBuilder.buildView'), body: build },
     { id: 'dashboard', label: message('biBuilder.dashboard'), body: inspection.dashboard },
@@ -1109,16 +1174,6 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     report.dataset.stage = stageIds[activeStep];
   }
 
-  async function pickFolder(status = sourceStatus, adopt = false) {
-    const { folder: path } = await api.call('bi.pick', { locale: getLocale() });
-    if (path) {
-      draft.folder = folder.title = path;
-      setText(folder, path);
-      if (adopt) await applySchemaSelection(await api.call('bi.exportschemas', { folder: path, schema: schema.value }));
-    } else setText(status, message('biBuilder.pickerCancelled'));
-    return path;
-  }
-
   async function applySchemaSelection(result) {
     choose(result.choices);
     if (result.choice) schema.value = draft.schema = result.choice;
@@ -1144,10 +1199,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     controls();
   }
 
-  async function createKnowledgeBase(source) {
+  async function createKnowledgeBase() {
     setText(sourceStatus, message('biBuilder.creatingWorkspace'));
     const domains = initialDomains.value.split(/[,，]/u).map(name => name.trim()).filter(Boolean);
-    const { workspace, choices } = await api.call('bi.create', { folder: source, title: title.value.trim() || undefined,
+    const { workspace, choices } = await api.call('bi.create', { title: title.value.trim(),
       schema: schema.value, allowModel: consent.checked, ...(domains.length && { domains }) });
     await selectWorkspace(workspace, choices);
     setText(sourceStatus, message('biBuilder.workspaceCreated', { title: workspace.title }));
@@ -1460,9 +1515,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     for (const group of [form, ...settingsGroups]) {
       for (const input of group.querySelectorAll('input, select, textarea')) input.disabled = busy;
     }
-    for (const action of [folder, pickerButton, importSchemas, importRepository, ingestRun, testingRun]) action.disabled = busy;
+    for (const action of [pickerButton, importSchemas, ingestRun, testingRun]) action.disabled = busy;
     for (const save of [saveConvert, saveIngest, saveTesting, saveDashboard, run, auto]) save.disabled = busy || !schema.value || !settings;
     for (const action of [createWorkspace, importWorkspace, prepareWorkspace]) action.disabled = busy || !schema.value || !settings;
+    createWorkspace.disabled ||= !title.value.trim();
     saveDomain.disabled = busy || domainManager.hidden;
     openSkill.disabled = busy || !skillDefaults.has(skill.value);
     drawSkillTabs();
@@ -1480,13 +1536,11 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     }
     benchmarkStale.hidden = !current?.canBenchmark || current.benchmarkCurrent && benchmarkInScope(current) || current.state === 'testing';
     applyTemplate.disabled = busy || !templates.value;
-    clearFolder.disabled = busy;
-    clearFolder.hidden = !draft.folder;
-    importRepository.hidden = !selectedTarget()?.hasExport;
-    ingestRun.hidden = current?.state !== 'converted';
-    importRepository.classList.toggle('bi-primary', !current && !importRepository.hidden);
-    run.classList.toggle('bi-primary', ingestRun.hidden && (importRepository.hidden || Boolean(current)));
-    prepareWorkspace.hidden = !selectedTarget()?.cardCount;
+    ingestRun.hidden = current?.state !== 'converted' || current?.sourceRemoved;
+    run.classList.toggle('bi-primary', ingestRun.hidden);
+    prepareWorkspace.hidden = !selectedTarget()?.cardCount && !selectedTarget()?.workingChanges;
+    deleteSources.disabled = busy || !selectedSources.size;
+    moreSources.disabled = busy;
     runSummary.hidden = !current;
     nextTesting.disabled = nextReview.disabled = retryStage.disabled = busy;
     nextTesting.hidden = !selectedTarget()?.cardCount || current?.state === 'ingested';
@@ -1584,6 +1638,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
           for (const issue of candidate.issues) {
             const finding = element('li');
             finding.append(cardLink(candidate, joinText([issue.field, biDocumentIssues[issue.code]])));
+            finding.append(issueActions(result, candidate, issue, (action, opener) => {
+              if (action === 'delete') return deleteWorking('candidate', [candidate.id], result.id);
+              return openCandidate(candidate, opener, issue, action);
+            }));
             issues.append(finding);
           }
           row.append(issues);
@@ -1714,7 +1772,12 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   }
 
   function drawSources() {
-    const sources = matchingRuns(true).filter(item => (item.conversion || item.pages?.length) && sourceInScope(item));
+    const sources = matchingRuns(true).filter(item => !item.repository && !item.sourceRemoved && sourceInScope(item));
+    const available = new Set(sources.map(({ id }) => id));
+    for (const id of selectedSources) if (!available.has(id)) selectedSources.delete(id);
+    deleteSources.hidden = !sources.length;
+    deleteSources.disabled = busy || !selectedSources.size;
+    moreSources.hidden = !selectedTarget() || sourcePages.get(schema.value) === null;
     sourceSplit.hidden = !sources.length;
     if (!sources.length) {
       sourceRenderKey = undefined;
@@ -1737,7 +1800,17 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
         sourceList.querySelector('[aria-pressed="true"]')?.focus();
       });
       pick.setAttribute('aria-pressed', String(item === selected));
-      row.append(pick);
+      const choose = check();
+      setAttribute(choose, 'aria-label', message('biBuilder.selectSource', { name: sourceName(item) }));
+      choose.checked = selectedSources.has(item.id);
+      choose.onchange = () => {
+        if (choose.checked) selectedSources.add(item.id);
+        else selectedSources.delete(item.id);
+        deleteSources.disabled = busy || !selectedSources.size;
+      };
+      const remove = button(message('biBuilder.deleteSource'), undefined, () => deleteWorking('run', [item.id]));
+      setAttribute(remove, 'aria-label', message('biBuilder.deleteNamedSource', { name: sourceName(item) }));
+      row.append(choose, pick, remove);
       return row;
     }));
     const pages = element('ul');
@@ -1843,6 +1916,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       const restore = button(message('biBuilder.restoreCandidate'), undefined, () => reviseCandidates('restore', [item]));
       setAttribute(restore, 'aria-label', message('biBuilder.restoreNamedCandidate', { name: label }));
       row.append(detail, restore);
+      if (canDeleteCandidate(current, item)) row.append(button(message('biBuilder.deleteCard'), undefined, () =>
+        deleteWorking('candidate', [item.id], current.id)));
       return row;
     }));
     candidateList.hidden = !items.length;
@@ -1862,6 +1937,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
         candidateSelectionControls();
       });
       row.append(checkbox, pick);
+      if (canDeleteCandidate(current, item)) row.append(button(message('biBuilder.deleteCard'), undefined, () =>
+        deleteWorking('candidate', [item.id], current.id)));
       row.addEventListener('click', event => {
         if (event.target === row) pick.click();
       });
@@ -1872,21 +1949,22 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   function candidateSelectionControls() {
     const editable = !current?.reviewId && !current?.scheduled && !current?.conversion?.stale &&
       ['ingested', 'validated', 'needs-attention'].includes(current?.state);
-    const items = editable ? scopedCandidates(current).filter(item => item.state !== 'discarded') : [];
+    const items = scopedCandidates(current).filter(item => item.state !== 'discarded' && (editable || canDeleteCandidate(current, item)));
     const checked = items.filter(item => selectedCandidates.has(item.id));
     candidateActions.hidden = !items.length;
     candidateSelectAll.disabled = busy || !items.length;
     candidateSelectAll.checked = items.length > 0 && checked.length === items.length;
     candidateSelectAll.indeterminate = checked.length > 0 && checked.length < items.length;
-    applyCandidates.disabled = busy || !checked.length || checked.some(item => item.state !== 'pass');
-    applyAcceptedCandidates.disabled = busy || !items.some(item => item.state === 'pass');
-    discardCandidates.disabled = busy || !checked.length;
+    applyCandidates.disabled = busy || !editable || !checked.length || checked.some(item => item.state !== 'pass');
+    applyAcceptedCandidates.disabled = busy || !editable || !items.some(item => item.state === 'pass');
+    discardCandidates.disabled = busy || !editable || !checked.length;
+    deleteCandidates.disabled = busy || !checked.some(item => canDeleteCandidate(current, item));
     restoreAll.disabled = busy || !editable;
     restoreAll.hidden = !editable || discardedList.childElementCount < 2;
-    for (const restore of discardedList.querySelectorAll('li > button')) restore.disabled = busy || !editable;
+    for (const restore of discardedList.querySelectorAll('li > button:first-of-type')) restore.disabled = busy || !editable;
     const eligible = new Set(items.map(item => item.id));
     for (const checkbox of candidateList.querySelectorAll('input[data-candidate]')) {
-      checkbox.hidden = !editable;
+      checkbox.hidden = !eligible.has(checkbox.dataset.candidate);
       checkbox.disabled = busy || !eligible.has(checkbox.dataset.candidate);
       checkbox.checked = eligible.has(checkbox.dataset.candidate) && selectedCandidates.has(checkbox.dataset.candidate);
     }
@@ -1942,7 +2020,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     return details;
   }
 
-  function openCandidate(item, opener) {
+  function openCandidate(item, opener, issue, action) {
     const run = current;
     if (!run) return;
     item = scopedCandidates(run).find(candidate => candidate.id === item.id);
@@ -1953,8 +2031,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     const fields = run.sourceFields?.fields ?? target?.fields ?? [];
     const required = run.sourceFields?.required ?? target?.template?.required ?? fields;
     candidatePanel({ api, panel: preview, run, item, fields, required, domains: target?.domains, draw, openPanel,
+      remove: (run, item, close) => deleteWorking('candidate', [item.id], run.id, close),
       candidateDetails, active: () => !busy && scope === packDomain && current?.id === run.id &&
-        scopedCandidates(current).some(candidate => candidate.id === item.id) });
+        scopedCandidates(current).some(candidate => candidate.id === (preview.body.dataset.repairedCandidate ?? item.id)) });
+    if (issue && action) preview.body.candidateAction?.(issue, action);
   }
 
   function drawPanel() {
@@ -2130,7 +2210,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   }
 
   function scopedRuns(includeLegacy = false) {
-    return matchingRuns(includeLegacy).filter(item => item.repository || sourceInScope(item) || scopedCandidates(item).length);
+    return matchingRuns(includeLegacy).filter(item =>
+      (!item.sourceRemoved || item.candidates.length || item.reviewId) &&
+      (item.repository || sourceInScope(item) || scopedCandidates(item).length));
   }
 
   function drawHistory() {
@@ -2173,7 +2255,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
         else if (['failed', 'needs-attention', 'rejected'].includes(state)) label = attention;
         else if (['pending', 'awaiting-review', 'approved'].includes(state) || current?.repository && state === 'validated') label = ready;
         else label = done;
-      } else if (current?.repository && index === 2 && selectedTarget()?.hasExport) label = message('biBuilder.stageSkipped');
+      } else if (current?.repository && index === 2) label = message('biBuilder.stageSkipped');
       else if (current?.repository && index === 3) label = message('biBuilder.stageSkipped');
       else if (index < runIndex) label = done;
       else if ((index === 2 && state === 'converted') || (index === 3 && state === 'ingested') ||

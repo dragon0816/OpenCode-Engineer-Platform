@@ -5,7 +5,7 @@ import { bindKnowledgeBrowser } from './knowledge-browser.js';
 import { bindReview } from './review.js';
 import { bindBiDocuments } from './bi-documents.js';
 import { sourceLocation } from './bi-source-passage.js';
-import { errorText, request, RequestError, sampleKnowledgeID, serverText } from './api.js';
+import { errorText, request, sampleKnowledgeID } from './api.js';
 import { agentName } from './agents.js';
 import { classificationControl } from './external-helpers.js';
 
@@ -43,7 +43,7 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
     };
   });
   const quality = bindKnowledgeQuality(browser.openPassage, messages);
-  const review = bindReview(find('knowledge-repository'), () => refreshVaults(), openPreview, openVault);
+  const review = bindReview(find('bi-document-panel'), () => refreshVaults(), openPreview, openVault);
   bindBiDocuments(review.openBiReview);
   const tabs = [...find('knowledge-view').querySelectorAll('[role="tab"]')];
   function selectTab(tab, focus = false) {
@@ -70,20 +70,16 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
   const question = find('knowledge-question');
   const ask = find('knowledge-ask');
   const details = find('vault-details');
+  const introductionForm = find('knowledge-introduction-form');
+  const introductionStatus = find('knowledge-introduction-status');
+  const overviewActions = find('knowledge-overview-actions');
   const technical = find('vault-technical');
   const vaultStatus = find('vault-status');
   const status = find('knowledge-status');
   const answer = find('knowledge-answer');
-  const repositoryStatus = find('knowledge-repository-status');
-  const repositoryForm = find('knowledge-repository-form');
-  const folder = find('knowledge-folder');
-  const consent = find('knowledge-model-consent');
-  const checkFolder = find('knowledge-check-folder');
-  const importFolder = find('knowledge-import-folder');
   let models = new Map();
   let loading;
   let pending;
-  let importing;
   const demoLoad = find('knowledge-demo-load');
   const demoRemove = find('knowledge-demo-remove');
   async function demo(load) {
@@ -112,17 +108,35 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
     const selected = models.get(vault.value);
     const access = find('knowledge-access');
     access.replaceChildren();
+    overviewActions.replaceChildren();
+    introductionForm.hidden = true;
+    setText(introductionStatus, '');
+    find('vault-advanced').hidden = !selected;
     if (selected) {
       const manage = label('button', message('knowledge.access-manage'));
       manage.type = 'button';
       manage.addEventListener('click', () => void showAccess(selected, manage));
       access.append(manage);
+      const edit = label('button', message('knowledge.intro-edit'));
+      edit.type = 'button';
+      edit.id = 'knowledge-introduction-edit';
+      edit.addEventListener('click', () => {
+        const intro = selected.introduction;
+        introductionForm.elements.description.value = intro?.description ?? '';
+        introductionForm.elements.rating.value = intro?.rating ?? '';
+        introductionForm.elements.useCases.value = intro?.useCases.join('\n') ?? '';
+        introductionForm.elements.developer.value = intro?.developer ?? '';
+        introductionForm.hidden = false;
+        setText(introductionStatus, '');
+        introductionForm.elements.description.focus();
+      });
+      if (selected.id !== sampleKnowledgeID) overviewActions.append(edit);
       if (selected.id !== sampleKnowledgeID) {
         const exportFile = label('button', message('knowledge.export'));
         exportFile.id = 'knowledge-export';
         exportFile.type = 'button';
         exportFile.addEventListener('click', () => void openKnowledgeExport(openPreview, { vault: selected.id, revision: selected.revision }, exportFile));
-        access.append(exportFile);
+        overviewActions.append(exportFile);
       }
     }
     const classification = find('vault-classification');
@@ -143,22 +157,64 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
       controls();
       return;
     }
+    const intro = selected.introduction;
+    const score = intro?.rating ?? selected.benchmarkScore;
+    const empty = message('knowledge.intro-empty');
+    const rating = score === undefined ? label('span', message('knowledge.intro-unrated')) : label('strong',
+      message('knowledge.intro-score', { score }));
+    const useCases = label('ul', '');
+    for (const item of intro?.useCases ?? []) useCases.append(label('li', item));
+    const description = label('dd', intro?.description || empty);
+    const ranking = label('dd', '');
+    ranking.append(rating);
+    if (score !== undefined) ranking.append(label('p', intro?.rating != null ? message('knowledge.intro-owner-rating') :
+      message('knowledge.intro-benchmark-rating')));
+    const cases = label('dd', useCases.childElementCount ? '' : empty);
+    if (useCases.childElementCount) cases.append(useCases);
+    const developer = label('dd', intro?.developer || empty);
+    description.classList.add('knowledge-intro-text');
+    developer.classList.add('knowledge-intro-text');
+    for (const [term, node] of [
+      ['description', description], ['ranking', ranking], ['use-cases', cases], ['developer', developer],
+    ]) details.append(label('dt', message('knowledge.intro-' + term)), node);
     for (const [term, value] of [
       ...(selected.tag && selected.id !== sampleKnowledgeID ? [[message('knowledge.release-tag'), selected.tag]] : []),
       [message('knowledge.published-at'), formatDate(selected.publishedAt)],
       [message('knowledge.contents'), message('knowledge.cards-cards-sources-sources-evidence-passages-passages', { cards: selected.cards, sources: selected.sources, passages: selected.passages, relationships: selected.relationships })],
-    ]) details.append(label('dt', term), label('dd', value));
-    for (const [term, value] of [
       ...(selected.id === sampleKnowledgeID ? [] : [
         [message('knowledge.id'), selected.id], [message('knowledge.release'), selected.revision], [message('knowledge.schema-version'), `${selected.schema} · ${selected.schemaVersion}`],
       ]),
       [message('knowledge.search-index'), selected.ready ? message('chat.available') : message('knowledge.needs-attention')],
     ]) technical.append(label('dt', term), label('dd', value));
-    setText(vaultStatus, selected.ready ? message('knowledge.searchable') : message('knowledge.search-needs-maintenance'));
+    setText(vaultStatus, '');
     setText(status, !selected.ready ? message('knowledge.search-is-unavailable-rebuild-the-search-index') :
       selected.modelEnabled ? '' : message('knowledge.model-access-is-disabled-for-this-release'));
     controls();
   }
+
+  find('knowledge-introduction-cancel').addEventListener('click', () => {
+    introductionForm.hidden = true;
+    find('knowledge-introduction-edit')?.focus();
+  });
+  introductionForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const selected = models.get(vault.value);
+    const { description, rating, useCases, developer } = introductionForm.elements;
+    if (!selected || introductionForm.inert) return;
+    introductionForm.inert = true;
+    try {
+      await request('/api/knowledge/introduction', { data: { vault: selected.id, revision: selected.revision,
+        introduction: { description: description.value, rating: rating.value === '' ? null : rating.valueAsNumber,
+          useCases: useCases.value.split(/\r?\n/u).map(line => line.trim()).filter(Boolean), developer: developer.value } } });
+      await refreshVaults();
+      if (vault.value === selected.id) {
+        setText(introductionStatus, message('chat.saved'));
+        find('knowledge-introduction-edit')?.focus();
+      }
+    } catch (error) {
+      if (vault.value === selected.id) setText(introductionStatus, errorText(error));
+    } finally { introductionForm.inert = false; }
+  });
 
   async function showAccess(selected, opener) {
     const { body, signal } = openPreview('vault-access-' + selected.id, message('knowledge.access-manage'), opener);
@@ -256,6 +312,8 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
     find('knowledge-rebuild').hidden = true;
     details.replaceChildren();
     technical.replaceChildren();
+    overviewActions.replaceChildren();
+    introductionForm.hidden = true;
     answer.replaceChildren();
     controls();
     try {
@@ -267,7 +325,8 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
       demoRemove.hidden = !hasDemo;
       vault.replaceChildren(...vaults.map((item) =>
         optionText(item.id === sampleKnowledgeID ? vaultTitle(item) :
-          joinText([vaultTitle(item), item.tag, formatDate(item.publishedAt)]), item.id)));
+          joinText([vaultTitle(item), item.introduction?.description.replace(/\s+/gu, ' ').slice(0, 100).toWellFormed(),
+            item.tag, formatDate(item.publishedAt)]), item.id)));
       if (models.has(previous)) vault.value = previous;
       if (!vaults.length) vault.append(optionText(message('knowledge.no-published-releases'), ''));
       describe();
@@ -277,45 +336,6 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
       if (loading === active) { loading = undefined; controls(); }
     }
   }
-  repositoryForm.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const diagnostics = find('knowledge-repository-diagnostics');
-    const path = folder.value.trim();
-    if (!path || importing) return;
-    importing = true;
-    diagnostics.hidden = true;
-    for (const element of [folder, consent, checkFolder, importFolder]) element.disabled = true;
-    const write = event.submitter === importFolder;
-    setText(repositoryStatus, write ? message('knowledge.verifying-and-importing-the-release') : message('knowledge.checking-the-folder'));
-    try {
-      if (write) {
-        const report = await request('/api/knowledge/import', { data: { folder: path, allowModel: consent.checked } });
-        setText(repositoryStatus, joinText([
-          message('knowledge.release-tag-tag', { tag: report.tag }),
-          report.active ? (report.state === 'existing' ? message('knowledge.this-release-is-already-imported-and-searchable') : message('knowledge.import-complete-search-is-available')) :
-            message('knowledge.this-release-was-kept-a-newer-release'),
-          message('knowledge.cards-cards-sources-sources-evidence-passages-passages', { cards: report.cards, sources: report.sources, passages: report.passages, relationships: report.relationships }),
-        ], '\n'));
-        diagnostics.hidden = false;
-        setText(diagnostics.querySelector('p'), message('knowledge.release-version', { version: report.revision }));
-        if (visible()) await refreshVaults(report.vault);
-      } else {
-        const { publication, repository, errors } = await request('/api/knowledge/inspect', { data: { folder: path } });
-        const states = { resolved: message('knowledge.release-tag-and-snapshot-verified'), 'no published version': message('knowledge.no-release-record-found'),
-          unresolved: message('knowledge.could-not-read-the-release-record'), 'artifact unavailable': message('knowledge.release-tag-verified-the-snapshot-is-unavailable') };
-        setText(repositoryStatus, joinText([states[publication.state],
-          repository.type === 'wiki' ? message('knowledge.article-folders-currently-support-validation-only') : '',
-        ], '\n'));
-        diagnostics.hidden = !errors.length;
-        setText(diagnostics.querySelector('p'), joinText(errors.map(issue => joinText([issue.sqlite ? `SQLite ${issue.sqlite}` : issue.area, serverText(issue.detail, errorText(issue.message))])), '\n'));
-      }
-    } catch (error) {
-      setText(repositoryStatus, error instanceof RequestError ? errorText(error) : message('knowledge.could-not-read-the-folder-check-its'));
-    } finally {
-      importing = false;
-      for (const element of [folder, consent, checkFolder, importFolder]) element.disabled = false;
-    }
-  });
   vault.addEventListener('change', () => { closePreviews(); describe(); });
   let slashAskPath;
   find('knowledge-form').addEventListener('submit', async (event) => {

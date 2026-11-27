@@ -19,7 +19,7 @@ import { TelegramApi } from '../../apps/adapter/src/telegram/poller.ts';
 import { sse, until } from '../../scripts/phase0/probe-http.ts';
 import { goldFixture } from '../fixtures/knowledge/gold.ts';
 import { pdf, stream } from '../fixtures/knowledge/pdf.ts';
-import { syntheticRepository } from '../fixtures/knowledge/repository.ts';
+import { writePortable } from '../../packages/knowledge/src/portable.ts';
 import { guardedFixtureDirectory } from '../project-test-directory.ts';
 import { dataDirectory } from './test-data.ts';
 import { completion, toolCall, type WireRequest } from './synthetic-completion.ts';
@@ -1045,27 +1045,22 @@ test('imports Skills and AEP Workflows, loads only enabled Skill text, and binds
       assert.deepEqual(await json(await api.bytes(cap + 'workflows/import', 'inventory.json', encode(JSON.stringify(workflow)))),
         [{ id: 'synthetic/inventory@1.0.0', description: workflow.description, parameters: workflow.parameters, steps: workflow.steps, state: 'draft' }]);
       assert.equal((await json(await api.get(cap + 'workflows'))).length, 1);
-      const packages = await json(await api.bytes(cap + 'knowledge/package-model', 'published.json', encode(JSON.stringify(snapshot))));
-      assert.deepEqual(packages.map(({ id, source }: { id: string; source: string }) => [id, source]), [[vault, 'published.json']]);
+      const packages = await json(await api.bytes(cap + 'knowledge/portable', 'published.oepkb', Uint8Array.from(writePortable(snapshot, { classification: 'public' }))));
+      const importedVault = packages[0].id;
+      assert.match(importedVault, /^oepkb\/[a-f0-9]{64}$/);
+      assert.deepEqual(packages.map(({ id, source }: { id: string; source: string }) => [id, source]), [[importedVault, 'oepkb:published.oepkb']]);
+      await json(await api.post('/api/knowledge/model-consent', { vault: importedVault, revision: snapshot.publication.revision, enabled: true }));
       const assistant = await json(await api.get('/api/agents/main'));
-      await json(await api.post('/api/agents/main', { action: 'edit', knowledgeReads: [vault], revision: assistant.agent.revision }));
-      const answer = await json(await api.post(route + '/knowledge-ask', { vault, question }));
+      await json(await api.post('/api/agents/main', { action: 'edit', knowledgeReads: [importedVault], revision: assistant.agent.revision }));
+      const answer = await json(await api.post(route + '/knowledge-ask', { vault: importedVault, question }));
       assert.equal(answer.state, 'verified');
       assert.match(JSON.stringify(answer), /±0\.8 dB/);
-      boundBiVault = vault;
+      boundBiVault = importedVault;
       await turn(api, await session(api, runtime), 'SYNTHETIC-IMPORTED-BI', 'Synthetic imported BI verified');
-      assert.deepEqual(await json(await api.post(cap + 'knowledge/remove', { id: vault, revision: snapshot.publication.revision })), []);
-      assert.equal((await json(await api.post(route + '/knowledge-ask', { vault, question }))).reason, 'vault-unavailable');
+      assert.deepEqual(await json(await api.post(cap + 'knowledge/remove', { id: importedVault, revision: snapshot.publication.revision })), []);
+      assert.equal((await json(await api.post(route + '/knowledge-ask', { vault: importedVault, question }))).reason, 'vault-unavailable');
       boundBiVault = undefined;
       await turn(api, await session(api, runtime), 'SYNTHETIC-IMPORTED-BI', 'Synthetic BI unavailable');
-      const repository = join(root, 'BI published export');
-      syntheticRepository(repository, { snapshot: { ...snapshot, vault: { ...snapshot.vault, id: 'synthetic-bi-repository' } } });
-      const repos = await json(await api.post(cap + 'knowledge/repository', { folder: repository, allowModel: true }));
-      assert.deepEqual(repos.map(({ id, source }: { id: string; source: string }) => [id, source]), [['synthetic-bi-repository', 'BI published export']]);
-      boundBiVault = repos[0].id;
-      const updated = await json(await api.get('/api/agents/main'));
-      await json(await api.post('/api/agents/main', { action: 'edit', knowledgeReads: [boundBiVault], revision: updated.agent.revision }));
-      await turn(api, await session(api, runtime), 'SYNTHETIC-IMPORTED-BI', 'Synthetic imported BI verified');
     } finally { await app.close(); }
   } finally { await runtime.stop(); }
 });

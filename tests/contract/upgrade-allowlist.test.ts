@@ -18,7 +18,7 @@ import { migrateReferences, ReferenceLedger } from '../../apps/adapter/src/runs/
 import { mcpOAuthCredentialName } from '../../apps/adapter/src/runs/custom-mcp-credentials.ts';
 import { migratePlugins } from '../../apps/adapter/src/plugins/schema.ts';
 import { legacyScheduledRows } from '../../apps/adapter/src/runs/scheduled-task-store.ts';
-import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
+import { knowledgeSchemaVersion, KnowledgeStore } from '../../packages/knowledge/src/store.ts';
 
 // Tables present before any upgrade-tracked addition; everything else must be allow-listed.
 const original = new Set(['runs', 'run_events']);
@@ -94,7 +94,7 @@ test('0.9.0 and Web v13 reconcile Web and Knowledge with data intact and migrati
     const web = first['web/web.sqlite'];
     const kb = first['web/knowledge.sqlite'];
     assert.deepEqual([web.before.userVersion, web.after.userVersion], [prior, webLedgerVersion]);
-    assert.deepEqual([kb.before.userVersion, kb.after.userVersion], [3, 6]);
+    assert.deepEqual([kb.before.userVersion, kb.after.userVersion], [3, knowledgeSchemaVersion]);
     assert.equal(Object.hasOwn(web.before.counts, 'web_model_notes'), prior === 13);
     assert.equal(web.after.counts.web_model_notes, Number(prior === 13));
     for (const table of [...allowedEmptyTables('webV14Empty'), ...allowedEmptyTables('webV15Empty'), ...allowedEmptyTables('webV16Empty'), ...allowedEmptyTables('webV17Empty'), ...allowedEmptyTables('webV18Empty'), ...allowedEmptyTables('webV19Empty')]) {
@@ -105,7 +105,7 @@ test('0.9.0 and Web v13 reconcile Web and Knowledge with data intact and migrati
     assert.equal(kb.after.counts.published_imports, 0);
     assert.equal(Object.hasOwn(kb.before.counts, 'review_card_decisions'), false);
     assert.equal(kb.after.counts.review_card_decisions, 0);
-    for (const table of ['bi_conversion_revisions', 'stale_bi_reviews']) {
+    for (const table of ['bi_conversion_revisions', 'stale_bi_reviews', 'knowledge_introductions', 'bi_working_deletions', 'stale_bi_working_reviews']) {
       assert.equal(Object.hasOwn(kb.before.counts, table), false);
       assert.equal(kb.after.counts[table], 0);
     }
@@ -198,7 +198,7 @@ test('mid-migration failures roll back the 0.10 schema changes and permit a clea
   }
   const result = JSON.parse(migrate(root));
   assert.equal(result['web/web.sqlite'].after.userVersion, webLedgerVersion);
-  assert.equal(result['web/knowledge.sqlite'].after.userVersion, 6);
+  assert.equal(result['web/knowledge.sqlite'].after.userVersion, knowledgeSchemaVersion);
 });
 
 test('0.7.0 and the intermediate ledgers reconcile and remain stable on the second run', (t) => {
@@ -229,7 +229,7 @@ test('0.7.0 and the intermediate ledgers reconcile and remain stable on the seco
     backup(data, copy);
     const first = JSON.parse(migrate(data));
     const second = JSON.parse(migrate(data));
-    const versions = { web: [prior, webLedgerVersion], 'telegram-chat': [3, 3], knowledge: [3, 6], telegram: [2, 3], runs: [1, 1] };
+    const versions = { web: [prior, webLedgerVersion], 'telegram-chat': [3, 3], knowledge: [3, knowledgeSchemaVersion], telegram: [2, 3], runs: [1, 1] };
     for (const [store, expected] of Object.entries(versions)) {
       const name = `web/${store}.sqlite`;
       const { before, after } = first[name];
@@ -467,7 +467,7 @@ test('1.0.1 through 1.0.5 migrate and restore exact Web and Knowledge schemas', 
     const web = first[name];
     const kb = first[knowledgeName];
     assert.deepEqual([web.before.userVersion, web.after.userVersion], [priorWeb, webLedgerVersion], release);
-    assert.deepEqual([kb.before.userVersion, kb.after.userVersion], [4, 6], release);
+    assert.deepEqual([kb.before.userVersion, kb.after.userVersion], [4, knowledgeSchemaVersion], release);
     for (const table of newWebTables) {
       assert.equal(Object.hasOwn(web.before.counts, table), false, release);
       assert.equal(web.after.counts[table], 0, release);
@@ -727,7 +727,7 @@ test('Phase 3B reconciles all pre-slice ledgers twice and rejects changed data',
     backup(data, copy);
     const result = JSON.parse(migrate(data));
     const reconcile = (failure?: RegExp) => run(snapshot, ['reconcile-upgrade', data, copy], failure);
-    const expectedVersions = { web: [2, webLedgerVersion], 'telegram-chat': [2, 3], knowledge: [1, 6], telegram: [1, 3] };
+    const expectedVersions = { web: [2, webLedgerVersion], 'telegram-chat': [2, 3], knowledge: [1, knowledgeSchemaVersion], telegram: [1, 3] };
     for (const [name, versions] of Object.entries(expectedVersions)) {
       const { before, after } = result['web/' + name + '.sqlite'];
       assert.deepEqual([before.userVersion, after.userVersion], versions);
@@ -738,7 +738,7 @@ test('Phase 3B reconciles all pre-slice ledgers twice and rejects changed data',
       using db = new DatabaseSync(join(web, 'knowledge.sqlite'));
       db.exec('PRAGMA user_version=1');
       reconcile(/【web\/knowledge.sqlite】.*SQLite user_version 與新版不符/);
-      db.exec('PRAGMA user_version=6');
+      db.exec(`PRAGMA user_version=${knowledgeSchemaVersion}`);
     }
     const repeat = JSON.parse(migrate(data));
     for (const { before, after } of Object.values(repeat) as { before: unknown; after: unknown }[]) {

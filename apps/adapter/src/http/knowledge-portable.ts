@@ -4,7 +4,8 @@ import type { KnowledgeStore } from '../../../../packages/knowledge/src/store.ts
 import type { Domain } from '../../../../packages/knowledge/src/bi/domains.ts';
 import { HttpError } from './errors.ts';
 
-export type PortableContext = { domains: (vault: string) => Domain[]; secret: (text: string) => boolean };
+export type PortableContext = { domains: (vault: string) => Domain[]; secret: (text: string) => boolean;
+  benchmarkScore?: (vault: string, revision: string) => number | undefined };
 
 export function portableFailure(error: unknown): never {
   if (error instanceof PortableError) {
@@ -38,7 +39,8 @@ export function knowledgeExport(knowledge: KnowledgeStore, context: PortableCont
       return { preview: { title: edition.snapshot.vault.title, originalCount: edition.originalHashes.length,
         confidential: packageClassification(edition.classification, edition.domains) === 'confidential' } } as const;
     }
-    const data = knowledge.exportPortable(vault, revision, { domains, includeOriginals: input.includeOriginals === true,
+    const data = knowledge.exportPortable(vault, revision, { domains, benchmarkScore: context.benchmarkScore?.(vault, revision),
+      includeOriginals: input.includeOriginals === true,
       confirmConfidential: input.confirmConfidential === true, secret: context.secret });
     return { download: { name: 'knowledge-' + sha256(vault + '\0' + revision).slice(0, 12) + '.oepkb', data, sha256: sha256(data) } } as const;
   } catch (error) { portableFailure(error); }
