@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { webReadTool, webSearchTool } from './permissions.ts';
+import { searxngTool, webReadTool, webSearchTool } from './permissions.ts';
 import { publicHostname, WebReadError, webURL } from './web-read.ts';
 import { objectRecord, stripTransport } from './tool-transport.ts';
 
@@ -39,6 +39,16 @@ export const webTools = [{
     domains: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'string', maxLength: 254 } },
     recency: { type: 'string', enum: Object.keys(days) } }, required: ['query'],
 }];
+
+/** The searxng-search Skill's tool. It falls back to OEP's other search when SearXNG is off or unavailable. */
+export const searxngToolDefinition = {
+  name: searxngTool, validate: searchArgs,
+  description: 'Search the public web through OEP’s local SearXNG source (Bing, Wikipedia and Wikidata). If SearXNG is off or unavailable, OEP’s other search answers and searchFallback says so. Results include source URLs; call oep_web_read on result URLs to verify facts. Cite the verified source URLs.',
+  properties: { query: { type: 'string', maxLength: queryLimit },
+    max_results: { type: 'integer', minimum: 1, maximum: resultLimit },
+    domains: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'string', maxLength: 254 } },
+    recency: { type: 'string', enum: Object.keys(days) } }, required: ['query'],
+};
 
 export function searchResults(rows: unknown[], args: SearchArgs, redact: (value: string) => string, now = Date.now(), allowUndated = false) {
   const domains = args.domains?.map(domain => domain.toLowerCase().replace(/\.$/, ''));

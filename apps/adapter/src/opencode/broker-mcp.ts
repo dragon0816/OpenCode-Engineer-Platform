@@ -11,7 +11,7 @@ import { withMcpTicket } from './remote-mcp-broker.ts';
 import type { RemoteMcpBroker } from './remote-mcp-broker.ts';
 import { delegationTools } from './delegation-tools.ts';
 import { boundedWorkflowValue, workflowId } from '../runs/workflow-definition.ts';
-import { webTools } from './web-tools.ts';
+import { searxngToolDefinition, webTools } from './web-tools.ts';
 import { browserTools } from './browser-tools.ts';
 
 const localName = (name: string) => name.slice(brokerMcpName.length + 1);
@@ -30,7 +30,7 @@ export function startBrokerMcp(tickets: ToolTickets, remote: RemoteMcpBroker) {
   tickets.register(workflowTool, args => Object.keys(args).length === 2 && workflowId(args.id) &&
     !!objectRecord(args.parameters) && boundedWorkflowValue(args.parameters));
   for (const { name, validate } of delegationTools) tickets.register(name, validate);
-  for (const { name, validate } of webTools) tickets.register(name, validate);
+  for (const { name, validate } of [...webTools, searxngToolDefinition]) tickets.register(name, validate);
   for (const { name, validate } of browserTools) tickets.register(name, validate);
   for (const { name, validate } of remote.tools) tickets.register(name, validate);
   return startLoopbackMcp({ name: brokerMcpName, timeout: remote.timeout, maxInput: 448 * 1024,
@@ -70,7 +70,7 @@ export function startBrokerMcp(tickets: ToolTickets, remote: RemoteMcpBroker) {
       name: localName(workflowTool), description: 'Run an owner-approved Workflow enabled for this assistant. Supply the exact Workflow ID and declared parameter values.',
       inputSchema: schema({ id: { type: 'string', maxLength: 338 }, parameters: { type: 'object' } }, ['id', 'parameters']),
       annotations: { readOnlyHint: false, destructiveHint: false },
-    }, ...webTools.map(({ name, description, properties, required }) => ({
+    }, ...[...webTools, searxngToolDefinition].map(({ name, description, properties, required }) => ({
       name: localName(name), description, inputSchema: schema(properties, required), annotations: readOnly,
     })), ...browserTools.map(({ name, description, properties, required, readOnly }) => ({
       name: localName(name), description, inputSchema: schema(properties, required), annotations: { readOnlyHint: readOnly, destructiveHint: false },
