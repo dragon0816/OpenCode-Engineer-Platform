@@ -1048,7 +1048,8 @@ test('imports Skills and AEP Workflows, loads only enabled Skill text, and binds
       const packages = await json(await api.bytes(cap + 'knowledge/portable', 'published.oepkb', Uint8Array.from(writePortable(snapshot, { classification: 'public' }))));
       const importedVault = packages[0].id;
       assert.match(importedVault, /^oepkb\/[a-f0-9]{64}$/);
-      assert.deepEqual(packages.map(({ id, source }: { id: string; source: string }) => [id, source]), [[importedVault, 'oepkb:published.oepkb']]);
+      // Show the uploaded filename. The oepkb prefix identifies the portable namespace internally.
+      assert.deepEqual(packages.map(({ id, source }: { id: string; source: string }) => [id, source]), [[importedVault, 'published.oepkb']]);
       await json(await api.post('/api/knowledge/model-consent', { vault: importedVault, revision: snapshot.publication.revision, enabled: true }));
       const assistant = await json(await api.get('/api/agents/main'));
       await json(await api.post('/api/agents/main', { action: 'edit', knowledgeReads: [importedVault], revision: assistant.agent.revision }));
