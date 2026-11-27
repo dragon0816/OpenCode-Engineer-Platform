@@ -79,7 +79,7 @@ test('v25 migrates workbook history from both stores and keeps explicit revocati
       { agentId: 'channel-writer', workspaceID: 'channel-writer', accountId: 'synthetic-chat', conversationKey: 'topic:1', bindingRevision: 1 });
   } finally { channel.close(); old.close(); }
   using fixture = new DatabaseSync(file);
-  fixture.exec(`DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer;
+  fixture.exec(`DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer;
     DROP TABLE agent_task_conversations; DROP TABLE scheduled_agent_occurrences; DROP TABLE scheduled_agent_tasks;
     DROP TABLE plugin_events; DROP TABLE plugin_event_admissions; DROP TABLE plugin_mailbox_settings;
     DROP TABLE plugin_intakes; DROP TABLE assistant_project_handovers; ALTER TABLE assistant_project_folders DROP COLUMN test_command;
@@ -111,7 +111,7 @@ test('v25 preserves configured helper limits when upgrading a v24 store', (t) =>
   const file = join(directory(t), 'web.sqlite');
   new WebStore(file).close();
   using fixture = new DatabaseSync(file);
-  fixture.exec(`DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer;
+  fixture.exec(`DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer;
     DROP TABLE agent_task_conversations; DROP TABLE scheduled_agent_occurrences; DROP TABLE scheduled_agent_tasks;
     DROP TABLE plugin_events; DROP TABLE plugin_event_admissions; DROP TABLE plugin_mailbox_settings;
     DROP TABLE plugin_intakes; DROP TABLE assistant_project_handovers; ALTER TABLE assistant_project_folders DROP COLUMN test_command;

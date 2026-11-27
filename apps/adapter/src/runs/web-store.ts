@@ -17,7 +17,7 @@ import { defaultSearchEngine, searchEngine, searchFallbackOrder,
   type SearchEngine, type SearchFallbackOrder } from '../opencode/search-engines.ts';
 import { assistantSettingsVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, cursorAgentVersion,
   externalHelperLimitsVersion, kbGitVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
-  pluginEventsVersion, pluginIntakeVersion, scheduledTasksVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
+  pluginEventsVersion, pluginIntakeVersion, projectLocationsVersion, scheduledTasksVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
   workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
 import { migrateScheduledTasks, ScheduledTaskStore } from './scheduled-task-store.ts';
 import { migrateWorkItems, verifyWorkItems, WorkItems } from './work-items.ts';
@@ -227,6 +227,7 @@ export class WebStore extends Ledger {
         if (version < pluginEventsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/028_plugin_events.sql'), 'utf8'));
         if (version < scheduledTasksVersion) migrateScheduledTasks(db, file);
         if (version < kbGitVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/030_kb_git.sql'), 'utf8'));
+        if (version < projectLocationsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/031_project_repo_host.sql'), 'utf8'));
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
@@ -254,6 +255,7 @@ export class WebStore extends Ledger {
           db.prepare('SELECT profile, runtime_sid, helper_sid, helper_access FROM assistant_project_grants LIMIT 0');
           db.prepare('SELECT binding_revision, binding_identity, state, files, regeneration FROM assistant_project_changes LIMIT 0');
           db.prepare('SELECT source_agent_id, target_agent_id, binding_identity FROM assistant_project_handovers LIMIT 0');
+          db.prepare('SELECT agent_id, host_id, repo_url, repo_origin, credential_ref FROM assistant_project_locations LIMIT 0');
           ScheduledTaskStore.verify(db);
           verifyKnowledgeGit(db);
         }

@@ -51,7 +51,7 @@ test('兩次建置的 ZIP 完全相同，且清單涵蓋每個發行檔案', () 
       'apps/adapter/migrations/024_external_helper_limits.sql', 'apps/adapter/migrations/025_workbook_capability.sql',
       'apps/adapter/migrations/026_project_settings.sql', 'apps/adapter/migrations/027_plugin_intake.sql',
       'apps/adapter/migrations/028_plugin_events.sql', 'apps/adapter/migrations/029_scheduled_tasks.sql',
-      'apps/adapter/migrations/030_kb_git.sql',
+      'apps/adapter/migrations/030_kb_git.sql', 'apps/adapter/migrations/031_project_repo_host.sql',
       'workers/workflows/card_signatures.py', 'scripts/windows/business-card-chart.ps1',
       'workers/workflows/ncc_plan.py', 'workers/workflows/ncc_document.py', 'workers/workflows/ncc_rules.py',
       'apps/web/src/capabilities.js', 'apps/web/src/capability-cards.js',

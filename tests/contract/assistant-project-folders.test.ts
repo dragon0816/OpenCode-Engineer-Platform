@@ -173,7 +173,7 @@ test('v20 assistant settings migration preserves legacy ownership and rolls back
     DROP TABLE plugin_intakes;
     DROP TABLE external_helper_limits;
     DROP TABLE agent_workbook_settings;
-    DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer; DROP TABLE assistant_project_handovers;
+    DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer; DROP TABLE assistant_project_handovers;
     DROP TABLE web_confidential_sessions;
     DROP TABLE web_tool_audit;
     DROP TABLE gateway_search_settings;
@@ -204,7 +204,7 @@ test('v23 project settings migrate existing bindings with empty metadata and han
   {
     using db = new DatabaseSync(file);
     db.exec(`
-      DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer;
+      DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer;
       DROP TABLE agent_task_conversations; DROP TABLE scheduled_agent_occurrences; DROP TABLE scheduled_agent_tasks;
       DROP TABLE plugin_events;
       DROP TABLE plugin_event_admissions;
