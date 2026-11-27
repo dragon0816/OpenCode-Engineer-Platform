@@ -5,7 +5,10 @@ import { request as httpRequest } from 'node:http';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { execFileSync } from 'node:child_process';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
+import { requestedReopen } from '../../apps/launcher/src/browser.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { benchmarkJson, benchmarkNames } from '../fixtures/benchmark-upload.ts';
 import { guardedFixtureDirectory } from '../project-test-directory.ts';
@@ -68,6 +71,63 @@ test('local API restricts routing, pairing, mutations, file intake and session o
     const paired = await pair();
     assert.equal(paired.status, 200);
     assert.equal((await pair()).status, 403);
+    await t.test('Windows reopen request writes a private one-time pairing URL', { skip: process.platform !== 'win32' }, async () => {
+      const original = { USERPROFILE: process.env.USERPROFILE, TEMP: process.env.TEMP };
+      const profile = join(root, 'pair-profile');
+      const temp = join(profile, 'temp');
+      mkdirSync(temp, { recursive: true });
+      process.env.USERPROFILE = profile;
+      process.env.TEMP = temp;
+      const request = (directory: string) => {
+        const id = randomUUID();
+        const output = join(directory, `oep-pair-${id}.txt`);
+        writeFileSync(join(root, `open-${id}.request`), JSON.stringify({ pairUrlFile: output }));
+        return output;
+      };
+      try {
+        // Even when TEMP points there, an output outside USERPROFILE must be rejected before minting.
+        process.env.TEMP = root;
+        const outside = request(root);
+        let minted = 0;
+        assert.equal(requestedReopen(root, () => { minted++; return server.pairURL(); }), false);
+        assert.equal(minted, 0);
+        assert.throws(() => readFileSync(outside), { code: 'ENOENT' });
+
+        process.env.TEMP = temp;
+        const output = request(temp);
+        assert.equal(requestedReopen(root, server.pairURL), false);
+        let text = '';
+        for (let attempt = 0; !text && attempt < 120; attempt++) {
+          try { text = readFileSync(output, 'utf8'); }
+          catch (error) {
+            if (!['ENOENT', 'EACCES', 'EBUSY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+            await delay(100);
+          }
+        }
+        assert.ok(text, 'OEP wrote the pairing file');
+        const powershell = join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+        execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', `
+          $ErrorActionPreference = 'Stop'
+          $acl = Get-Acl -LiteralPath $env:PAIR_TEST_FILE
+          $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+          $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+          if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 1 -or $rules[0].IdentityReference -ne $sid -or
+              $rules[0].AccessControlType -ne 'Allow') { exit 1 }
+        `], { env: { SystemRoot: process.env.SystemRoot, PAIR_TEST_FILE: output } });
+        const additional = new URL(text);
+        assert.equal(additional.origin, origin);
+        const extraTicket = new URLSearchParams(additional.hash.slice(1)).get('pair');
+        const pairAdditional = () => fetch(`${origin}/api/pair`, { method: 'POST', headers: { origin, 'content-type': 'application/json' },
+          body: JSON.stringify({ ticket: extraTicket }) });
+        assert.equal((await pairAdditional()).status, 200);
+        assert.equal((await pairAdditional()).status, 403);
+      } finally {
+        for (const [name, value] of Object.entries(original)) {
+          if (value === undefined) delete process.env[name];
+          else process.env[name] = value;
+        }
+      }
+    });
     const setCookie = paired.headers.get('set-cookie')!;
     assert.match(setCookie, /HttpOnly; SameSite=Strict/);
     const cookie = setCookie.split(';')[0];

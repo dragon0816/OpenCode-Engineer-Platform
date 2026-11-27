@@ -79,12 +79,12 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
           { executor: new ExternalExecutor(root, windowsExternalIsolation(dirname(root))) };
         const service = adapter = await startAdapter(root, runtime, requestStop, !test && !process.env.NODE_TEST_CONTEXT, restart.resolve,
           undefined, external, undefined, undefined, { dataRoot: dirname(root), colleaguePreview, gatewayCredentials: credentials, gatewayCurrent: gateway, fetchGateway: test?.fetchGateway });
-        requestedReopen(root);
+        requestedReopen(root, service.pairURL);
         await handoff(service.pairURL());
         reopen = setInterval(() => {
           try {
             if (install && existsSync(join(install, 'stop-' + process.pid + '.request'))) requestStop();
-            else if (requestedReopen(root)) void handoff(service.pairURL()).catch(() => console.error('OEP could not reopen the browser'));
+            else if (requestedReopen(root, service.pairURL)) void handoff(service.pairURL()).catch(() => console.error('OEP could not reopen the browser'));
           } catch { console.error('OEP could not read its browser reopen request'); }
         }, 1_000);
         await Promise.race([stop.promise, restart.promise, runtime.finished.then(() => { throw new Error('OpenCode stopped'); })]);

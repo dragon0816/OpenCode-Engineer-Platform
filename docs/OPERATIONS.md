@@ -39,6 +39,18 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
 
 程式位於 %LOCALAPPDATA%\Programs\OEP\<版本>。current.json 記錄啟用版本、安裝時間和清單雜湊。安裝紀錄放在程式目錄，讓資料目錄保有原樣。也可傳入已解壓的發行資料夾。須指定 -AllowDowngrade 才能安裝較低版本。
 
+## 配對另一個測試瀏覽器
+
+啟動 OEP 後，以相同的 Windows 使用者身分開啟 PowerShell，在已安裝的版本目錄執行下列指令。
+
+```powershell
+.\scripts\windows\Get-OEPPairUrl.ps1
+```
+
+在 120 秒內用測試瀏覽器開啟指令輸出的網址。每個網址只能配對一次，取得的權限等同於以同一個 Windows 使用者身分啟動 OEP。請勿將網址寫入共用記錄。若使用自訂資料目錄，請以 `-DataRoot` 指定執行中 OEP 的資料目錄，或將 `OEP_DATA_DIR` 設為相同路徑。
+
+指令會在資料目錄的 `web` 資料夾送出 `open-<uuid>.request`，其中的 JSON 欄位 `pairUrlFile` 指定輸出位置。輸出檔名須為 `oep-pair-<uuid>.txt`，並直接存放在執行中啟動器所使用的暫存目錄。該暫存目錄須位於其 Windows 使用者設定檔內。啟動器建立僅供目前使用者存取的檔案，指令讀取後會刪除檔案。若檔案未被讀取，執行中的啟動器會在配對網址到期時刪除檔案。
+
 ## 停止與解除安裝
 
 先在 OEP 網頁停止服務。關閉瀏覽器分頁後，服務仍可能執行。若顯示「偵測到正在執行的 OEP 或 OpenCode。請先停止服務。」請到正在執行的 OEP 停止它，再重試。
