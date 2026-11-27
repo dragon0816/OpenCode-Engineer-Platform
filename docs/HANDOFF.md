@@ -2,6 +2,15 @@
 
 更新日期 2026-11-22 夜（Asia/Taipei）。先前版本見 git 歷史（`git log -p docs/HANDOFF.md`）。
 
+## 2026-11-28 Part B：專用持久 Edge、agent-browser／web-test、SearXNG 備援（分支 `t3/persistent-edge-searxng-skills`）
+
+- 範圍：網頁讀取改用 OEP 專用的持久 Edge 設定檔（`<資料根>\web-edge\profile`，無頭、1440×900），遇到人機驗證或登入時重開成可見視窗交給擁有者；新增 `oep_browser`、`oep_web_test` 工具與 agent-browser、web-test、searxng-search 三個預設 Skill；內建 SearXNG 做為備援搜尋來源。設計與理由見 DECISIONS 2026-11-28 四則 Part B 紀錄。
+- 給 Part A（連結閱讀面板）：呼叫 `runtime.readWebPage(url, signal, authorize, { ownerInitiated: true })` 即可讀任何 HTTP(S) 主機（內網、私有位址）；`GET /api/web/browser-handoff` 取得目前交接（類型、網址、中英文訊息），`POST {"action":"continue"}` 是「繼續」按鈕。
+- 已驗證（本分支，2026-11-28）：lint、typecheck、`npm test` 269/269、scan、`test:e2e:web-tools` 10/10、`test:release:determinism` 1/1、`test:compliance` 3/3、`test:e2e:web-edge` 8/8、`test:e2e:searxng` 4/4；測試後沒有殘留的 Edge 或 Python 程序。真實網站 LIVE 檢查 6/6 通過，真實 SearXNG 兩個查詢各 10 筆結果。
+- 未驗證（技術負責人執行）：`OEP_TEST_BUNDLED=1` 的 determinism 與 `test:release:bundled`（真正下載並打包 vendor/searxng）、安裝、升級、備份、瀏覽器、Windows、Excel 關卡；已安裝 OEP 上的交接視窗與設定頁實機走查。
+- 已知風險：GitHub 原始碼壓縮檔的 SHA-256 若被 GitHub 改變，打包會安全地失敗，需要重新釘選；Wikipedia 聯絡字串是通用字串，可用 `OEP_SEARXNG_CONTACT` 設成公司聯絡方式；SearXNG 為 AGPL-3.0，公司內發布前需法務確認；交接期間瀏覽器讀取會暫停（靜態讀取仍可用）。
+- 建議下一步：1. 合併 Part A 後接上面板與交接 API；2. 跑 bundled 發行關卡；3. 在已安裝的 OEP 走一次交接與 SearXNG 檢查按鈕。
+
 ## 角色與工作方式
 
 - 技術負責人（Claude Code）審查、自行重跑所有檢查、以 `npm run merge-check -- --merge <sha>` 在本機合併；推送只在擁有者指示時做。

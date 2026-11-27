@@ -580,9 +580,13 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [x] 新增專案視窗整理（1.0.15）：拿掉「能力」框與「產出 Excel 檔」、拿掉「測試指令」、加上 MCP 群組、可指定 Git repo、加上「執行電腦」（目前只有這台電腦，保留 ProjectHost 接口）（DECISIONS 2026-11-27）。Web 遷移 `031_project_repo_host.sql`；設計見 [ASSISTANT_PROJECT_FOLDER](design/ASSISTANT_PROJECT_FOLDER.md#git-repository-and-run-on-host-1015)。
 - [ ] 技術負責人在已安裝的 OEP 走一次新增專案：用合成 Git 庫測試「複製到空資料夾」與「使用現有資料夾」，並確認瀏覽器關卡。
 - [x] 建立專案時專職智能體名稱改為選填，留空自動以專案（repo／資料夾）名稱命名（1.0.15，DECISIONS 2026-11-27）。
-- [ ] 預設 Skill 補上 agent-browser（OEP 專用 Edge）與 searxng-search（新增 SearXNG 搜尋來源，未設定時退回現有搜尋）（1.0.15，DECISIONS 2026-11-27）。
-- [ ] 預設 Skill 加 web-test（OEP 專用 Edge：開頁、操作、檢查、截圖），供 Workflow 製作驗證網頁步驟（1.0.15）。
-- [ ] SearXNG 不靠 Docker：優先請 IT 架一台全公司共用；備案驗證 OEP 用內建 Python 在本機背景執行 SearXNG（AGPL-3.0，需擁有者確認）。
+- [x] 預設 Skill 補上 agent-browser（OEP 專用 Edge）與 searxng-search（新增 SearXNG 搜尋來源，未設定時退回現有搜尋）（1.0.15，DECISIONS 2026-11-27；實作見 DECISIONS 2026-11-28 Part B，分支 `t3/persistent-edge-searxng-skills`）。
+- [x] 預設 Skill 加 web-test（OEP 專用 Edge：開頁、操作、檢查、截圖），供 Workflow 製作驗證網頁步驟（1.0.15，同上分支）。
+- [x] SearXNG 不靠 Docker：OEP 用內建 Python 在本機背景執行，做為備援搜尋來源（DECISIONS 2026-11-28；同上分支）。
+- [x] 網頁讀取改用 OEP 專用的持久 Edge 設定檔（無頭、1440×900），遇到人機驗證或登入時把視窗交給擁有者；連結閱讀面板可用 `ownerInitiated: true` 讀任何主機（DECISIONS 2026-11-28 Part B；同上分支）。
+- [ ] 技術負責人：合併 Part A（連結閱讀面板）時讓面板呼叫 `readWebPage(url, signal, authorize, { ownerInitiated: true })`，並用 `GET/POST /api/web/browser-handoff` 顯示交接訊息與「繼續」按鈕。
+- [ ] 技術負責人：執行 bundled 發行、安裝、升級、瀏覽器關卡（含 `OEP_TEST_BUNDLED=1` 的 determinism，確認 vendor/searxng 與授權檔），並在已安裝的 OEP 實際走一次交接視窗與 SearXNG 設定頁。
+- [ ] 公司內部發布前請法務確認 SearXNG（AGPL-3.0）與 curl_cffi 內含函式庫的授權處理；若要符合 Wikimedia 規範，可設定 `OEP_SEARXNG_CONTACT` 為公司聯絡方式。
 - [ ] 桌面程式（Electron 薄外殼）：今天交代事項完成後開始；先合併封裝評估報告（4199919），再做原型（評估 3–5 人日）並在乾淨 Windows 11 驗證（DECISIONS 2026-11-28）。
 - [ ] 讓技術負責人能把自己的測試瀏覽器安全地配對到已安裝的 OEP（目前配對連結只送到預設瀏覽器），以便自行在 GUI 上驗收。
 
