@@ -1,20 +1,22 @@
 import { readdirSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { edgeExecutable } from '../../../launcher/src/edge-cdp.ts';
+import { join } from 'node:path';
 
 // Used only when Edge is not installed, so the string still names a current, regular browser.
 const fallbackMajor = 140;
 let cached: string | undefined;
 
 function edgeMajor() {
-  const binary = edgeExecutable();
-  if (!binary) return fallbackMajor;
-  try {
-    // Edge keeps one folder per installed version beside msedge.exe, for example 140.0.3485.54.
-    const majors = readdirSync(dirname(binary)).flatMap(name => /^(\d{2,4})\.\d+\.\d+\.\d+$/.exec(name)?.[1] ?? [])
-      .map(Number).filter(Number.isSafeInteger);
-    return majors.length ? Math.max(...majors) : fallbackMajor;
-  } catch { return fallbackMajor; }
+  if (process.platform !== 'win32') return fallbackMajor;
+  // The same install folders as edgeExecutable in the launcher. The adapter must not import launcher modules,
+  // because upgrade repair runs the adapter without them.
+  const folders = [process.env['ProgramFiles(x86)'], process.env.ProgramFiles].flatMap(directory =>
+    directory ? [join(directory, 'Microsoft', 'Edge', 'Application')] : []);
+  // Edge keeps one folder per installed version beside msedge.exe, for example 140.0.3485.54.
+  const majors = folders.flatMap(folder => {
+    try { return readdirSync(folder); }
+    catch { return []; }
+  }).flatMap(name => /^(\d{2,4})\.\d+\.\d+\.\d+$/.exec(name)?.[1] ?? []).map(Number).filter(Number.isSafeInteger);
+  return majors.length ? Math.max(...majors) : fallbackMajor;
 }
 
 /** The reduced user agent of a regular, visible Edge window on Windows, without the headless token. */
