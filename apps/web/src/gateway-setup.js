@@ -339,6 +339,15 @@ export function searchFallbackText({ from, to, reason }, succeeded) {
   return succeeded ? message('web.fallback-success', params) : message('web.fallback-failed', params);
 }
 
+function searxngStateText({ state, error = '' }) {
+  switch (state) {
+    case 'running': return message('web.searxng-state-running');
+    case 'starting': return message('web.searxng-state-starting');
+    case 'failed': return message('web.searxng-state-failed', { error });
+    default: return message('web.searxng-state-stopped');
+  }
+}
+
 export function bindBrowserSearch() {
   const find = id => document.getElementById(id);
   const select = find('browser-search-engine');
@@ -408,7 +417,7 @@ export function bindBrowserSearch() {
     local = status;
     searxng.checked = Boolean(status?.enabled);
     const state = !status?.available ? message('web.searxng-state-unavailable') : !status.enabled ? message('web.searxng-off') :
-      message('web.searxng-state-' + status.state, { error: status.error ?? '' });
+      searxngStateText(status);
     setText(searxngStatus, joinText([state, status?.unresponsive?.length ?
       message('web.searxng-unresponsive', { engines: status.unresponsive.join(', ') }) : '', extra ?? ''], ' '));
   }
