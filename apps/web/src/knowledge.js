@@ -1,6 +1,7 @@
 import { formatDate, joinText, LocalizedError, message, optionText, resolveText, setText } from './i18n.js';
 import { bindKnowledgeQuality } from './knowledge-quality.js';
 import { openKnowledgeExport } from './knowledge-export.js';
+import { bindKnowledgeGit } from './knowledge-git.js';
 import { bindKnowledgeBrowser } from './knowledge-browser.js';
 import { bindReview } from './review.js';
 import { bindBiDocuments } from './bi-documents.js';
@@ -43,6 +44,7 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
     };
   });
   const quality = bindKnowledgeQuality(browser.openPassage, messages);
+  const publishing = bindKnowledgeGit(find('knowledge-publishing'), (id) => refreshVaults(id));
   const review = bindReview(find('bi-document-panel'), () => refreshVaults(), openPreview, openVault);
   bindBiDocuments(review.openBiReview);
   const tabs = [...find('knowledge-view').querySelectorAll('[role="tab"]')];
@@ -152,6 +154,7 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
     if (selected) localStorage.setItem(vaultPreference, selected.id);
     browser.select(selected?.id);
     quality.select(selected);
+    publishing.select(selected);
     if (!selected) {
       [status, vaultStatus].forEach(element => setText(element, message('knowledge.no-knowledge-bases-have-been-published-yet')));
       controls();

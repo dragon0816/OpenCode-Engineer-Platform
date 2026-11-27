@@ -16,7 +16,7 @@ import type { SessionOrigin } from '../opencode/permissions.ts';
 import { defaultSearchEngine, searchEngine, searchFallbackOrder,
   type SearchEngine, type SearchFallbackOrder } from '../opencode/search-engines.ts';
 import { assistantSettingsVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, cursorAgentVersion,
-  externalHelperLimitsVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
+  externalHelperLimitsVersion, kbGitVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
   pluginEventsVersion, pluginIntakeVersion, scheduledTasksVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
   workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
 import { migrateScheduledTasks, ScheduledTaskStore } from './scheduled-task-store.ts';
@@ -37,6 +37,7 @@ import { migratePlugins, pluginRegistryVersion, verifyPluginRegistry } from '../
 import { PluginRegistry } from '../plugins/registry.ts';
 import { IntakeStore } from '../plugins/intake-store.ts';
 import { PluginEventStore } from '../plugins/event-store.ts';
+import { KnowledgeGitState, verifyKnowledgeGit } from '../knowledge-git/state.ts';
 import { insertLegacySessionOwner, legacyProjects, legacyWorkspace, migrateAgentLedger, replaceLegacyMcpGrants,
   verifyAgentLedger } from './agent-ledger.ts';
 
@@ -225,6 +226,7 @@ export class WebStore extends Ledger {
         if (version < pluginIntakeVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/027_plugin_intake.sql'), 'utf8'));
         if (version < pluginEventsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/028_plugin_events.sql'), 'utf8'));
         if (version < scheduledTasksVersion) migrateScheduledTasks(db, file);
+        if (version < kbGitVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/030_kb_git.sql'), 'utf8'));
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
@@ -253,6 +255,7 @@ export class WebStore extends Ledger {
           db.prepare('SELECT binding_revision, binding_identity, state, files, regeneration FROM assistant_project_changes LIMIT 0');
           db.prepare('SELECT source_agent_id, target_agent_id, binding_identity FROM assistant_project_handovers LIMIT 0');
           ScheduledTaskStore.verify(db);
+          verifyKnowledgeGit(db);
         }
       },
     });
@@ -273,6 +276,9 @@ export class WebStore extends Ledger {
   pluginIntakes() { return new IntakeStore(this.db); }
 
   pluginEvents() { return new PluginEventStore(this.db, (work) => this.transaction(work)); }
+  knowledgeGit() {
+    return new KnowledgeGitState(this.db, (work) => this.transaction(work));
+  }
 
   capabilityLibrary() {
     return new CapabilityLibrary(this.db, (operation) => this.transaction(operation));

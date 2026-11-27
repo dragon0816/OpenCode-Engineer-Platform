@@ -74,6 +74,7 @@ import { knowledgeExport, type PortableContext } from './http/knowledge-portable
 import { WorkflowService } from './runs/workflow-service.ts';
 import { WorkflowAuthoring } from './runs/workflow-authoring.ts';
 import { sharePlatformManagement } from './http/share-platform.ts';
+import { knowledgeGitManagement } from './http/knowledge-git.ts';
 import { DocumentExtraction } from './bi/document-extraction.ts';
 import { parseCardMarkdown } from './bi/card-markdown.ts';
 import { receiveBiDocument } from './http/bi-documents.ts';
@@ -128,6 +129,7 @@ const assets = new Map([
   ['/knowledge-browser.js', ['src/knowledge-browser.js', 'text/javascript; charset=utf-8']],
   ['/knowledge.js', ['src/knowledge.js', 'text/javascript; charset=utf-8']],
   ['/knowledge-export.js', ['src/knowledge-export.js', 'text/javascript; charset=utf-8']],
+  ['/knowledge-git.js', ['src/knowledge-git.js', 'text/javascript; charset=utf-8']],
   ['/bi-documents.js', ['src/bi-documents.js', 'text/javascript; charset=utf-8']],
   ['/bi-ai-assist.js', ['src/bi-ai-assist.js', 'text/javascript; charset=utf-8']],
   ['/bi-builder.js', ['src/bi-builder.js', 'text/javascript; charset=utf-8']],
@@ -304,6 +306,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     benchmarkScore: (vault, revision) => extraction?.publishedBenchmarkScore(vault, revision),
     secret: (value) => runtime.redact(value) !== value };
   const sharePlatform = sharePlatformManagement(root, store, knowledgeStore, portableContext);
+  const knowledgeGit = knowledgeStore && knowledgeGitManagement(root, store, knowledgeStore, portableContext);
   const sessionOwner = (session: Parameters<typeof publicSession>[0], agentID: string, workspaceID: string) => {
     const owner = store.sessionOwner(session);
     return owner?.origin === 'web' && owner.agentID === agentID && owner.workspaceID === workspaceID;
@@ -431,6 +434,11 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const sharePath = '/api/capabilities/share';
     if (path === sharePath || path.startsWith(sharePath + '/')) {
       send(response, 200, await sharePlatform(path.slice(sharePath.length), method, () => body(request, 8192)));
+      return;
+    }
+    const knowledgeGitPath = '/api/capabilities/knowledge/git';
+    if (knowledgeGit && (path === knowledgeGitPath || path.startsWith(knowledgeGitPath + '/'))) {
+      send(response, 200, await knowledgeGit.handle(path.slice(knowledgeGitPath.length), method, () => body(request, 16 * 1024)));
       return;
     }
     if (knowledgeStore && method === 'POST' &&
@@ -1314,6 +1322,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
             } else send(response, 200, { ...comparison, domains });
           } else {
             const result = reviewAction(reviewStore, input);
+            if (input.action === 'publish') void knowledgeGit?.afterLocalPublish();
             if (input.action === 'publish' && typeof input.id === 'string') {
               const parent = store.delegations.publicationParent(input.id);
               if (parent?.parentStore === 'web') events.notify(parent.parentSessionId, 'delegation');
@@ -1808,6 +1817,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     store.close();
     throw error;
   }
+  knowledgeGit?.start();
   const trustTimer = setInterval(() => {
     try { refreshLocalMcpTrust(); } catch { /* Request-driven refresh will retry. */ }
   }, 2000);
@@ -1829,7 +1839,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       await closed;
       await dispatcher.close();
       await intakeStopped;
-      await Promise.all([stopped, pluginStopped, mailboxStopped, workflowStopped, telegram.close(), extraction?.close(), ...active]);
+      await Promise.all([stopped, pluginStopped, mailboxStopped, workflowStopped, telegram.close(), extraction?.close(), knowledgeGit?.stop(), ...active]);
       store.close();
     },
   };

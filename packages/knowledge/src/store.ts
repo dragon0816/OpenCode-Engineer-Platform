@@ -16,6 +16,7 @@ import { cardDomains, domainList, unclassified, type DomainAssignment } from './
 import { biTemplate, type BiSchemaTemplate } from './bi/schema-template.ts';
 import { editionDomains, packageClassification, PortableError, readPortable, writePortable } from './portable.ts';
 import { knowledgeIntroduction, type KnowledgeIntroduction } from './introduction.ts';
+import { windowEligible, windowPolicy, windowSnapshot, type WindowPolicy } from './git/edition.ts';
 
 type RepositoryReview = { vault: Snapshot['vault']; repositorySnapshot: Snapshot; allowModel: boolean; parent: string | null };
 type DomainOverrides = Record<string, DomainAssignment>;
@@ -29,7 +30,8 @@ export const cardReviewVersion = 5;
 export const conversionReviewVersion = 6;
 export const knowledgeIntroductionVersion = 7;
 export const biWorkingDeletionVersion = 8;
-export const knowledgeSchemaVersion = biWorkingDeletionVersion;
+export const gitEditionsVersion = 9;
+export const knowledgeSchemaVersion = gitEditionsVersion;
 
 type ConversionRevision = { revision: number; markdown: string | null; actor: string; at: string };
 export type ConversionDependency = { source: string; revision: number };
@@ -42,6 +44,13 @@ export function verifyPublishedImports(db: DatabaseSync) {
 export function verifyCardDecisions(db: DatabaseSync) {
   db.prepare('SELECT review, edit, card, decision, at FROM review_card_decisions LIMIT 0');
 }
+
+export function verifyGitEditions(db: DatabaseSync) {
+  db.prepare('SELECT publication,subscription,sequence,commit_oid,tag_oid,manifest_sha256,published_at,policy FROM git_editions LIMIT 0');
+}
+
+export type GitReceipt = { subscription: string; sequence: number; commit: string; tag: string; manifestSha256: string;
+  publishedAt: string; policy: WindowPolicy; modelConsent: boolean };
 
 export function verifyConversionReviews(db: DatabaseSync) {
   db.prepare('SELECT source,revision,markdown,actor,at FROM bi_conversion_revisions LIMIT 0');
@@ -119,6 +128,7 @@ export class KnowledgeStore {
   private activeFilter: string;
   private readonly ownsBi: boolean;
   private readonly hasCardDecisions: boolean;
+  private readonly hasGitEditions: boolean;
   private readonly path: string;
 
   constructor(path: string, readOnly = false) {
@@ -173,6 +183,15 @@ export class KnowledgeStore {
             this.db.exec(biWorkingDeletionMigration);
             this.db.exec(`PRAGMA user_version=${biWorkingDeletionVersion}`);
           }
+          if (version < gitEditionsVersion) {
+            this.db.exec(`CREATE TABLE git_editions (
+              publication INTEGER PRIMARY KEY REFERENCES publications(id), subscription TEXT NOT NULL,
+              sequence INTEGER NOT NULL CHECK(sequence > 0), commit_oid TEXT NOT NULL, tag_oid TEXT NOT NULL,
+              manifest_sha256 TEXT NOT NULL, published_at TEXT NOT NULL, policy TEXT NOT NULL,
+              UNIQUE(subscription, sequence)
+            ) STRICT;
+            PRAGMA user_version=${gitEditionsVersion};`);
+          }
         });
       }
       if (readOnly && version >= importedKnowledgeVersion) verifyPublishedImports(this.db);
@@ -186,6 +205,8 @@ export class KnowledgeStore {
         this.db.prepare('SELECT vault,kind,item,name,actor,at,batch,fingerprint FROM bi_working_deletions LIMIT 0');
         this.db.prepare('SELECT review FROM stale_bi_working_reviews LIMIT 0');
       }
+      if (currentVersion >= gitEditionsVersion) verifyGitEditions(this.db);
+      this.hasGitEditions = currentVersion >= gitEditionsVersion;
       this.ownsBi = currentVersion >= biOwnershipVersion;
       this.hasCardDecisions = currentVersion >= cardReviewVersion;
       this.activeFilter = this.db.prepare("SELECT 1 FROM sqlite_master WHERE name='inactive_vaults'").get()
@@ -419,15 +440,84 @@ export class KnowledgeStore {
   }
 
   importPortable(bytes: Buffer, name: string, marketplace?: { binding: string; namespace: string; source: string; artifact: Buffer }) {
+    return this.transaction(() => this.importPortableEdition(bytes, name, marketplace));
+  }
+
+  /**
+   * Imports a verified Git edition, records its receipt and model consent, and activates it in one transaction.
+   * The live sequence orders activation; an older or replayed sequence is rejected.
+   */
+  importGitEdition(bytes: Buffer, name: string, receipt: GitReceipt) {
+    if (!this.hasGitEditions) throw new Error('Knowledge database is read-only');
+    const policy = windowPolicy(receipt.policy);
+    return this.transaction(() => {
+      const high = this.db.prepare('SELECT max(sequence) AS sequence FROM git_editions WHERE subscription=?').get(receipt.subscription);
+      const known = this.db.prepare(`SELECT g.commit_oid AS commitOid FROM git_editions g
+        WHERE g.subscription=? AND g.sequence=?`).get(receipt.subscription, receipt.sequence);
+      if (known) {
+        if (known.commitOid !== receipt.commit || Number(high?.sequence) !== receipt.sequence) throw new PortableError('knowledge-import-changed');
+        return { ...this.importPortableEdition(bytes, name, undefined, receipt.subscription), sequence: receipt.sequence };
+      }
+      if (typeof high?.sequence === 'number' && receipt.sequence <= high.sequence) throw new PortableError('knowledge-import-changed');
+      const result = this.importPortableEdition(bytes, name, undefined, receipt.subscription);
+      const publication = this.publication(result.id, result.revision);
+      if (!publication || publication.index_hash !== publication.manifest_hash) throw new Error('Publication index is unavailable');
+      this.db.prepare('INSERT INTO git_editions VALUES (?,?,?,?,?,?,?,?)').run(publication.id, receipt.subscription, receipt.sequence,
+        receipt.commit, receipt.tag, receipt.manifestSha256, receipt.publishedAt, canonical(policy));
+      this.db.prepare('UPDATE publications SET allow_model=0 WHERE vault=?').run(result.id);
+      if (receipt.modelConsent) this.db.prepare('UPDATE publications SET allow_model=1 WHERE id=?').run(publication.id);
+      return { ...result, changed: true, sequence: receipt.sequence };
+    });
+  }
+
+  /** Verified Git receipts for one subscription, newest first. */
+  gitEditions(subscription: string) {
+    if (!this.hasGitEditions) return [];
+    return this.db.prepare(`SELECT p.vault, p.revision, g.sequence, g.commit_oid AS commitOid, g.published_at AS publishedAt,
+      g.policy, p.allow_model AS modelEnabled,
+      v.publication IS NOT NULL AND NOT EXISTS (SELECT 1 FROM inactive_vaults i WHERE i.vault=p.vault) AS active
+      FROM git_editions g JOIN publications p ON p.id=g.publication LEFT JOIN vaults v ON v.id=p.vault AND v.publication=p.id
+      WHERE g.subscription=? ORDER BY g.sequence DESC`).all(subscription).map(row => ({
+      vault: String(row.vault), revision: String(row.revision), sequence: Number(row.sequence), commit: String(row.commitOid),
+      publishedAt: String(row.publishedAt), policy: windowPolicy(JSON.parse(String(row.policy))),
+      modelEnabled: Boolean(row.modelEnabled), active: Boolean(row.active) }));
+  }
+
+  /** Stops reads of a subscribed vault, e.g. when its offline lease expires. A later verified check reactivates it. */
+  suspendGitVault(vault: string) {
+    return this.transaction(() => {
+      if (!this.hasGitEditions || !this.db.prepare(`SELECT 1 FROM git_editions g JOIN publications p ON p.id=g.publication
+        WHERE p.vault=? LIMIT 1`).get(vault)) return false;
+      return this.db.prepare('INSERT OR IGNORE INTO inactive_vaults VALUES (?)').run(vault).changes > 0;
+    });
+  }
+
+  private windowPolicyFor(publication: Publication) {
+    if (!this.hasGitEditions) return;
+    const row = this.db.prepare('SELECT policy FROM git_editions WHERE publication=?').get(publication.id);
+    return row ? windowPolicy(JSON.parse(String(row.policy))) : undefined;
+  }
+
+  /** Snapshot as assistants may see it: Git subscriptions are limited to their dated query window. */
+  assistantSnapshot(vault: string, revision: string, asOf = new Date()) {
+    const publication = this.publication(vault, revision);
+    if (!publication) return;
+    const snapshot = this.readSnapshot(publication);
+    const policy = this.windowPolicyFor(publication);
+    return policy ? windowSnapshot(snapshot, policy, asOf) : snapshot;
+  }
+
+  private importPortableEdition(bytes: Buffer, name: string, marketplace?: { binding: string; namespace: string; source: string; artifact: Buffer },
+    gitSubscription?: string) {
     const { manifest, snapshot, editionHash, domains, benchmarks, introduction, benchmarkScore } = readPortable(bytes);
-    if (marketplace && manifest.classification === 'confidential') throw new PortableError('knowledge-export-confidential');
-    const scope = marketplace ? ['marketplace', marketplace.binding, marketplace.namespace] : ['file'];
+    if ((marketplace || gitSubscription) && manifest.classification === 'confidential') throw new PortableError('knowledge-export-confidential');
+    const scope = marketplace ? ['marketplace', marketplace.binding, marketplace.namespace] : gitSubscription ? ['git', gitSubscription] : ['file'];
     const id = 'oepkb/' + sha256(canonical([...scope, snapshot.vault.id]));
-    const source = marketplace?.source ?? 'oepkb:' + name;
-    const prefix = marketplace ? 'marketplace:' + marketplace.binding + ':' : 'oepkb:';
+    const prefix = marketplace ? 'marketplace:' + marketplace.binding + ':' : gitSubscription ? 'git:' + gitSubscription + ':' : 'oepkb:';
+    const source = marketplace?.source ?? prefix + name;
     const fileHash = sha256(bytes);
     const revision = snapshot.publication.revision;
-    return this.transaction(() => {
+    {
       const foreign = this.db.prepare(`SELECT 1 FROM publications p LEFT JOIN published_imports i ON p.id=i.publication
         WHERE p.vault=? AND (i.source IS NULL OR substr(i.source,1,length(?))<>?) LIMIT 1`).get(id, prefix, prefix);
       if (foreign || this.managedVault(id)) throw new PortableError('knowledge-import-changed');
@@ -450,18 +540,23 @@ export class KnowledgeStore {
         this.writeSnapshot(indexed, marketplace?.artifact ?? bytes, false, undefined, undefined, false);
         const stored = this.publication(id, revision)!;
         this.db.prepare('INSERT INTO published_imports VALUES (?,?)').run(stored.id, source);
-        const newer = !last || stored.published_at > last.published_at ||
-          stored.published_at === last.published_at && compareRevision(revision, last.revision) > 0;
+        // Git editions are ordered by their signed sequence; the caller activates them.
+        const newer = !gitSubscription && (!last || stored.published_at > last.published_at ||
+          stored.published_at === last.published_at && compareRevision(revision, last.revision) > 0);
         if (newer) {
           this.db.prepare('UPDATE publications SET allow_model=0 WHERE vault=?').run(id);
           this.activate(id, stored.id);
         }
       }
       if (manifest.classification === 'confidential') this.markConfidential(id);
+      if (gitSubscription) {
+        const stored = this.publication(id, revision);
+        if (stored?.index_hash === stored?.manifest_hash && stored) this.activate(id, stored.id);
+      }
       const active = this.publication(id);
       if (introduction && active?.revision === revision) this.writeIntroduction(id, introduction, false);
       return { id, revision, changed: active?.id !== current?.id };
-    });
+    }
   }
 
   private markConfidential(vault: string) {
@@ -1332,11 +1427,14 @@ const schema = this.reviewSchema(vault, base);
     return view.list(input);
   }
 
-  retrieve(vault: string, question: string) {
+  retrieve(vault: string, question: string, asOf = new Date()) {
     const publication = this.publication(vault);
     if (!publication || publication.index_hash !== publication.manifest_hash) return undefined;
     const snapshot = this.readSnapshot(publication);
     const { revision } = publication;
+    const policy = this.windowPolicyFor(publication);
+    const eligible = policy && windowEligible(snapshot, policy, asOf);
+    const inWindow = (passage: Snapshot['passages'][number]) => !eligible || Boolean(passage.cardId && eligible.has(passage.cardId));
     const query = matchQuery(question);
     const passages: Evidence[] = [];
     if (query) {
@@ -1388,12 +1486,12 @@ const schema = this.reviewSchema(vault, base);
         const original = byId.get(String(row.passage));
         if (!original || row.hash !== original.sha256 ||
             row.locator !== original.locator || row.source !== original.sourceId) throw new Error('Indexed evidence does not match the publication');
-        consider(original, Number(row.score));
+        if (inWindow(original)) consider(original, Number(row.score));
       }
       // BI exports store short field excerpts separately from the entity name in the card.
       if (scopedCards.size) {
         for (const original of snapshot.passages) {
-          if (original.cardId && scopedCards.has(original.cardId)) consider(original, 0);
+          if (original.cardId && scopedCards.has(original.cardId) && inWindow(original)) consider(original, 0);
         }
       }
       const ranked = [...candidates].map(([key, candidate]) => ({ key, ...candidate }))

@@ -1654,3 +1654,13 @@ summary { cursor: pointer; }
 .bi-review-card-title { scroll-margin-block-start: 70px; }
 .bi-markdown-card .bi-actions { margin-block: 6px; }
 .bi-source-edited { font-weight: 600; }
+
+/* Knowledge → publishing method (Git LAN pilot). */
+.knowledge-publishing { margin-block: var(--space-4); padding-block-start: var(--space-3); border-block-start: 1px solid var(--line); }
+.knowledge-publishing form { display: grid; gap: var(--space-2); max-width: 40rem; }
+.knowledge-publishing label { display: grid; gap: var(--space-1); }
+.knowledge-publishing label:has(> input[type="checkbox"]) { display: flex; align-items: center; gap: var(--space-2); }
+.knowledge-publishing textarea { width: 100%; font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+.knowledge-publishing dd { overflow-wrap: anywhere; }
+.knowledge-git-follow { display: grid; gap: var(--space-1); border: 1px solid var(--line); border-radius: var(--radius-control); }
+.knowledge-git-pending li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }

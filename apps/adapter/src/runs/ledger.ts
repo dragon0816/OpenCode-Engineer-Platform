@@ -33,7 +33,8 @@ export const projectSettingsVersion = 26;
 export const pluginIntakeVersion = 27;
 export const pluginEventsVersion = 28;
 export const scheduledTasksVersion = 29;
-export const webLedgerVersion = scheduledTasksVersion;
+export const kbGitVersion = 30;
+export const webLedgerVersion = kbGitVersion;
 type WebMigration = { version: number; migrate: (db: DatabaseSync, version: number) => void; verify: (db: DatabaseSync) => void };
 
 export class Ledger {

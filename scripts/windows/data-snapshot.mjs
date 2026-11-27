@@ -15,15 +15,17 @@ import { openBiReviewStore, verifyBiSourceOwners, verifyBiSourceReceipts } from 
 import { biOwnershipTables, legacyBiOwnership, openBiChannelStore, verifyBiOwnership } from '../../packages/knowledge/src/bi/ownership.ts';
 import { dataMigrations } from './data-migrations.ts';
 import { assistantSettingsVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, externalHelperLimitsVersion,
-  modelNotesVersion, pluginEventsVersion, pluginIntakeVersion, projectFoldersVersion, projectSettingsVersion, scheduledTasksVersion,
+  kbGitVersion, modelNotesVersion, pluginEventsVersion, pluginIntakeVersion, projectFoldersVersion, projectSettingsVersion, scheduledTasksVersion,
   shareInstallationsVersion, webToolsVersion, workbookCapabilityVersion,
   workflowFormsVersion, workflowRunsVersion } from '../../apps/adapter/src/runs/ledger.ts';
 import { BusinessCards } from '../../apps/adapter/src/runs/business-card-store.ts';
 import { legacyWorkbookGrants, verifyCapabilities, verifyCapabilityRevisions, verifyModelNotes, verifyShareInstallations } from '../../apps/adapter/src/runs/web-store.ts';
 import { WorkflowStore } from '../../apps/adapter/src/runs/workflow-store.ts';
 import { legacyScheduledRows, ScheduledTaskStore } from '../../apps/adapter/src/runs/scheduled-task-store.ts';
-import { biWorkingDeletionVersion, cardReviewVersion, conversionReviewVersion, importedKnowledgeVersion, knowledgeIntroductionVersion, verifyCardDecisions,
-  verifyConversionReviews, verifyPublishedImports } from '../../packages/knowledge/src/store.ts';
+import { biWorkingDeletionVersion, cardReviewVersion, conversionReviewVersion, gitEditionsVersion, importedKnowledgeVersion,
+  knowledgeIntroductionVersion, verifyCardDecisions, verifyConversionReviews, verifyGitEditions, verifyPublishedImports } from '../../packages/knowledge/src/store.ts';
+import { verifyKnowledgeGit } from '../../apps/adapter/src/knowledge-git/state.ts';
+import { knowledgeGitFolder } from '../../apps/adapter/src/http/knowledge-git.ts';
 import { pluginRegistryVersion, verifyPluginRegistry } from '../../apps/adapter/src/plugins/schema.ts';
 import { diagnosticPath, isOepDatabase } from './snapshot-paths.mjs';
 import { mcpOAuthFolder } from '../../apps/adapter/src/opencode/mcp-oauth-storage.ts';
@@ -110,6 +112,8 @@ function excluded(name) {
   const parts = name.split('/');
   return parts[0] === 'maintenance.log' || parts[0] === 'backup.manifest.json' ||
     (parts[0] === 'web' && (parts[1] === mcpOAuthFolder || parts[1] === sharePlatformFolder ||
+      // Protected Git credentials and the publishing key are bound to this Windows user and are not backed up.
+      parts[1] === knowledgeGitFolder && parts[2] === 'credentials' ||
       /^launch-/.test(parts[1]) || /^open-.*\.request$/.test(parts[1]))) ||
     basename(name).toLowerCase() === 'auth.json';
 }
@@ -226,12 +230,14 @@ const webV26Empty = new Set(['assistant_project_handovers']);
 const webV27Empty = new Set(['plugin_intakes']);
 const webV28Empty = new Set(['plugin_mailbox_settings', 'plugin_events', 'plugin_event_admissions']);
 const webV29Empty = new Set(['scheduled_agent_tasks', 'scheduled_agent_occurrences', 'agent_task_conversations']);
+const webV30Empty = new Set(['kb_git_signer', 'kb_git_publishers', 'kb_git_editions', 'kb_git_subscriptions']);
 const knowledgeV2Empty = new Set(['vault_classifications']);
 const knowledgeV4Empty = new Set(['published_imports']);
 const knowledgeV5Empty = new Set(['review_card_decisions']);
 const knowledgeV6Empty = new Set(['bi_conversion_revisions', 'stale_bi_reviews']);
 const knowledgeV7Empty = new Set(['knowledge_introductions']);
 const knowledgeV8Empty = new Set(['bi_working_deletions', 'stale_bi_working_reviews']);
+const knowledgeV9Empty = new Set(['git_editions']);
 const emptyTables = new Set();
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -311,7 +317,7 @@ async function verifyNewCentralStore(name, next, before) {
     const empty = new Set(['runs', 'run_events', ...webAdditions, ...webV3Empty, ...webV5Empty, ...webV6Empty,
       ...webV7Empty, ...webV8Empty, ...webV9Empty, ...webV10Empty, ...webV12Empty, ...webV13Empty, ...webV14Empty, ...webV15Empty,
       ...webV16Empty, ...webV17Empty, ...webV18Empty, ...webV19Empty, ...webV21Empty, ...webV22Empty, ...webV23Empty, ...webV24Empty,
-      ...webV26Empty, ...webV27Empty, ...webV28Empty, ...webV29Empty]);
+      ...webV26Empty, ...webV27Empty, ...webV28Empty, ...webV29Empty, ...webV30Empty]);
     verifyEmptyAdditions(name, next.counts, empty);
     if (Object.keys(next.counts).some((table) => table !== 'channel_accounts' && table !== 'agent_workbook_settings' &&
         !empty.has(table) && !Object.hasOwn(seeds, table) && !Object.hasOwn(schedules, table))) {
@@ -333,6 +339,7 @@ async function verifyNewCentralStore(name, next, before) {
     verifyShareInstallations(db);
     BusinessCards.verify(db);
     verifyCapabilityRevisions(db);
+    verifyKnowledgeGit(db);
   }));
 }
 
@@ -400,6 +407,7 @@ async function reconcileUpgrade() {
     const addPluginIntake = file === 'web.sqlite' && prior.userVersion < pluginIntakeVersion && next.userVersion >= pluginIntakeVersion;
     const addPluginEvents = file === 'web.sqlite' && prior.userVersion < pluginEventsVersion && next.userVersion >= pluginEventsVersion;
     const addScheduledTasks = file === 'web.sqlite' && prior.userVersion < scheduledTasksVersion && next.userVersion >= scheduledTasksVersion;
+    const addKbGit = file === 'web.sqlite' && prior.userVersion < kbGitVersion && next.userVersion >= kbGitVersion;
     const seedKnowledge = knowledge && [0, 1].includes(prior.userVersion) && next.userVersion >= 2;
     const seedBi = knowledge && [0, 1, 2].includes(prior.userVersion) && next.userVersion >= 3;
     const addPublishedImports = knowledge && prior.userVersion < importedKnowledgeVersion && next.userVersion >= importedKnowledgeVersion;
@@ -407,6 +415,7 @@ async function reconcileUpgrade() {
     const addConversionReviews = knowledge && prior.userVersion < conversionReviewVersion && next.userVersion >= conversionReviewVersion;
     const addIntroductions = knowledge && prior.userVersion < knowledgeIntroductionVersion && next.userVersion >= knowledgeIntroductionVersion;
     const addWorkingDeletions = knowledge && prior.userVersion < biWorkingDeletionVersion && next.userVersion >= biWorkingDeletionVersion;
+    const addGitEditions = knowledge && prior.userVersion < gitEditionsVersion && next.userVersion >= gitEditionsVersion;
     const seedTelegram = telegram && prior.userVersion < 2 && next.userVersion >= 2;
     const addTelegramProgress = telegram && prior.userVersion < 3 && next.userVersion >= 3;
     const expectedEmpty = seedWeb && !channel ? webV3Empty : seedKnowledge ? knowledgeV2Empty :
@@ -454,6 +463,8 @@ async function reconcileUpgrade() {
         if (addPublishedImports) verifyEmptyAdditions(name, next.counts, knowledgeV4Empty);
         if (addCardDecisions) verifyEmptyAdditions(name, next.counts, knowledgeV5Empty);
         if (addConversionReviews) verifyEmptyAdditions(name, next.counts, knowledgeV6Empty);
+        if (addKbGit) verifyEmptyAdditions(name, next.counts, webV30Empty);
+        if (addGitEditions) verifyEmptyAdditions(name, next.counts, knowledgeV9Empty);
         if (addIntroductions) verifyEmptyAdditions(name, next.counts, knowledgeV7Empty);
         if (addWorkingDeletions) verifyEmptyAdditions(name, next.counts, knowledgeV8Empty);
         for (const [table, count] of Object.entries(next.counts)) {
@@ -476,10 +487,10 @@ async function reconcileUpgrade() {
               !(addExternalHelperLimits && webV24Empty.has(table)) &&
               !(addProjectSettings && webV26Empty.has(table)) && !(addPluginIntake && webV27Empty.has(table)) &&
               !(addPluginEvents && webV28Empty.has(table)) &&
-              !(addScheduledTasks && webV29Empty.has(table)) &&
+              !(addScheduledTasks && webV29Empty.has(table)) && !(addKbGit && webV30Empty.has(table)) &&
               !(addPublishedImports && knowledgeV4Empty.has(table)) && !(addCardDecisions && knowledgeV5Empty.has(table)) &&
               !(addConversionReviews && knowledgeV6Empty.has(table)) && !(addIntroductions && knowledgeV7Empty.has(table)) &&
-              !(addWorkingDeletions && knowledgeV8Empty.has(table)) && !(addTelegramProgress && table === 'telegram_progress')) {
+              !(addWorkingDeletions && knowledgeV8Empty.has(table)) && !(addGitEditions && knowledgeV9Empty.has(table)) && !(addTelegramProgress && table === 'telegram_progress')) {
             throw new SnapshotError(name, '升級比對失敗。新增的資料表含有資料或未列入允許清單。');
           }
         }
@@ -513,11 +524,13 @@ async function reconcileUpgrade() {
           verifyShareInstallations(newDb);
           BusinessCards.verify(newDb);
           verifyCapabilityRevisions(newDb);
+          if (next.userVersion >= kbGitVersion) verifyKnowledgeGit(newDb);
         }
         if (knowledge && next.userVersion >= 3) verifyBiOwnership(newDb);
         if (knowledge && next.userVersion >= importedKnowledgeVersion) verifyPublishedImports(newDb);
         if (knowledge && next.userVersion >= cardReviewVersion) verifyCardDecisions(newDb);
         if (knowledge && next.userVersion >= conversionReviewVersion) verifyConversionReviews(newDb);
+        if (knowledge && next.userVersion >= gitEditionsVersion) verifyGitEditions(newDb);
         if (telegram && next.userVersion === telegramInboxVersion) {
           verifyChannelOwners(name, newDb);
           verifyBiSourceOwners(newDb);

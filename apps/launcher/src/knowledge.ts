@@ -103,7 +103,7 @@ export async function startKnowledgeRuntime(profile: string, audit: string,
       signal.throwIfAborted();
       const current = resolve();
       const publication = current?.vaults.includes(input.vault) && queryStore.biModelPublication(input.vault);
-      const snapshot = publication && queryStore.snapshot(input.vault, publication.revision);
+      const snapshot = publication && queryStore.assistantSnapshot(input.vault, publication.revision);
       if (!snapshot || !publication || !queryStore.isCurrent(input.vault, publication.revision, publication.hash, true)) {
         return { state: 'abstain', reason: 'vault-unavailable' };
       }
