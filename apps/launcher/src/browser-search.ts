@@ -105,6 +105,12 @@ function publishedDate(date: string, now: number) {
   return Number.isFinite(timestamp) && /\b\d{4}\b/.test(date) ? new Date(timestamp).toISOString() : null;
 }
 
+function acceptLanguage() {
+  const locale = Intl.DateTimeFormat().resolvedOptions().locale;
+  const language = locale.split('-')[0];
+  return [...new Set([locale, language, 'en'])].map((tag, index) => index ? `${tag};q=${(1 - index / 10).toFixed(1)}` : tag).join(',');
+}
+
 async function resultsPage(binary: string, url: URL, network: string[], engine: SearchEngine, signal: AbortSignal, authorize: () => void) {
   return withEdge(binary, network, signal, async browser => {
     const { targetInfos } = await browser.command<{ targetInfos: { type: string; targetId: string; url: string }[] }>('Target.getTargets');
@@ -117,6 +123,11 @@ async function resultsPage(binary: string, url: URL, network: string[], engine: 
     await send('Network.setBypassServiceWorker', { bypass: true });
     await send('Network.setCacheDisabled', { cacheDisabled: true });
     await send('Emulation.setScriptExecutionDisabled', { value: true });
+    // Engines degrade results for clients that announce headless mode. Present the regular Edge identity
+    // and the user's own language, the same values a visible Edge window would send.
+    const { userAgent } = await browser.command<{ userAgent: string }>('Browser.getVersion');
+    await send('Network.setUserAgentOverride', { userAgent: userAgent.replace(/Headless(?=Edg|Chrome)/g, ''),
+      acceptLanguage: acceptLanguage() });
     const { frameTree } = await send<{ frameTree: { frame: { id: string } } }>('Page.getFrameTree');
     const frameId = frameTree.frame.id;
     const failed = Promise.withResolvers<never>();

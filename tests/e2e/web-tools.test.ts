@@ -75,6 +75,7 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
     }
     if (target.pathname === '/synthetic-google' || target.pathname === '/synthetic-duckduckgo') {
       assert.match(request.headers['user-agent'] ?? '', /Edg\//);
+      assert.doesNotMatch(request.headers['user-agent'] ?? '', /Headless/i);
       assert.equal(request.headers.cookie, undefined);
       assert.equal(request.headers.authorization, undefined);
       const engine = target.pathname.slice('/synthetic-'.length);
@@ -92,6 +93,7 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
     }
     if (target.pathname === '/synthetic-results') {
       assert.match(request.headers['user-agent'] ?? '', /Edg\//);
+      assert.doesNotMatch(request.headers['user-agent'] ?? '', /Headless/i);
       assert.equal(request.headers.authorization, undefined);
       assert.equal(request.headers.referer, undefined);
       const query = target.searchParams.get('q');
@@ -683,7 +685,9 @@ test('Edge primes a disposable Bing session before releasing the search request'
     }
     if (url.startsWith('/search?')) {
       response.setHeader('Content-Type', 'text/html');
-      const href = headers.cookie === session ? resultURL : 'https://example.com/unrelated';
+      // Like Bing, return unrelated results without a session or to a client that announces headless mode.
+      const href = headers.cookie === session && !/Headless/i.test(headers['user-agent'] ?? '') && headers['accept-language'] ?
+        resultURL : 'https://example.com/unrelated';
       return response.end(`<iframe src="${offOrigin}"></iframe><ol id="b_results">
         <li class="b_algo"><h2><a href="${href}">Organic result</a></h2></li></ol>`);
     }
