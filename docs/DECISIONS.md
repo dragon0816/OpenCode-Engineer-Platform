@@ -881,3 +881,24 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 - In `3410a3b`, the card review workspace began displaying publication state inside the result of a separate evidence comparison. The publish request can succeed and the refreshed review row can already be published while the workspace still shows the old approved state. The synthetic Chromium replay at `bbe9369` held the comparison response after one successful publish request and reproduced the original `Published v` timeout. The diagnostic records HTTP statuses and response order.
 - The workspace updates its publication section from the refreshed review row as soon as the row is available. Evidence can finish loading independently. A preview that became inactive before its comparison was rendered can load the comparison when reactivated.
 - Closing the review refreshes the builder in the background. A fresh progress request supersedes any earlier poll, and only the current request may update state or schedule the next poll. Publication makes the export action available even while the run summary refreshes. The Chromium replay confirms that publication and export become available with the earlier approved response still held and remain available after it is delivered.
+
+## 2026-11-27 Knowledge-base builder cleanup for 1.0.14 (owner approved)
+
+- Decision:
+  - The builder lets the owner delete sources (raw documents) and cards, one at a time or in bulk. Each delete is confirmed first. Deleting a source offers to delete the cards derived from it.
+  - Card fields split into two kinds:
+    - Sourced facts must quote supporting source text.
+    - Assessments do not need a quote. Examples: fit, confidence, review due.
+  - Each pending issue shows direct actions: ask AI to fix, mark as assessment, delete card.
+  - The defect where a card with pending issues cannot be deleted gets fixed.
+  - Legacy and folder import goes away: the legacy-format checkbox, the BI export folder picker, and the path import. Only `.oepkb` package import remains.
+  - The published knowledge-base page (Capabilities → Knowledge) leads with four items: application description, ranking, use cases, developer. Technical details move under Advanced: ID, versions, schema, index rebuild.
+  - The design for this page is reviewed by the owner before it is implemented.
+- Why:
+  - Unused sources and cards piled up with no way to remove them.
+  - Requiring a literal quote for judgment fields flagged every card, and the owner could not tell how to resolve the issues.
+  - No one uses the legacy import yet, so there is no compatibility to keep.
+  - The current page is built around one BI-specific format and reads as too complex.
+- Rejected:
+  - A new generic card format with only those four fields. The owner clarified that the four items describe the knowledge base itself, not its cards.
+  - Shipping items 1–3 as a 1.0.13 patch. They go into 1.0.14 instead.
