@@ -6,6 +6,7 @@ import { windowsExternalIsolation } from '../../adapter/src/runs/external-window
 import { WebStore } from '../../adapter/src/runs/web-store.ts';
 import { canonicalWorkspaceDirectory, checkDirectory } from '../../adapter/src/runs/workspace.ts';
 import { acquireBrowserLauncher, openBrowser, requestedReopen } from './browser.ts';
+import { desktopChannel, type DesktopChannel } from './desktop-channel.ts';
 import { repo } from './paths.ts';
 import { startRuntime } from './runtime.ts';
 import { gatewayCredentialValues, gatewayCredentialEnvironment } from '../../adapter/src/opencode/gateway.ts';
@@ -25,7 +26,7 @@ function checkMaintenance(install: string) {
 }
 
 export async function launch(test?: { dataRoot: string; credentials: CredentialEnvironment; handoff: (url: string) => Promise<void>;
-  fetchGateway?: typeof fetch; colleaguePreview?: boolean }) {
+  fetchGateway?: typeof fetch; colleaguePreview?: boolean }, desktop?: DesktopChannel) {
   if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('Windows x64 is required');
   const data = test?.dataRoot ?? (process.env.OEP_DATA_DIR || join(process.env.LOCALAPPDATA!, 'OEP'));
   if (!isAbsolute(data)) throw new Error('The data directory must be absolute');
@@ -40,17 +41,24 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
     process.env.PYTHONDONTWRITEBYTECODE = '1';
   }
   const credentials = test?.credentials ?? gatewayCredentialEnvironment;
-  const handoff = test?.handoff ?? openBrowser;
+  // The desktop shell loads the pairing URL in its own window instead of the default browser.
+  const handoff = test?.handoff ?? desktop?.ready ?? openBrowser;
   const web = join(data, 'web');
   mkdirSync(web, { recursive: true });
   const root = canonicalWorkspaceDirectory(web);
   const release = await acquireBrowserLauncher(root);
-  if (!release) return;
+  if (!release) {
+    // Another OEP launcher owns this data root. It has been asked to reopen its window.
+    await desktop?.busy();
+    return;
+  }
   const stop = Promise.withResolvers<void>();
   const requestStop = () => { stopping = true; stop.resolve(); };
   let stopping = false;
   process.once('SIGINT', requestStop);
   process.once('SIGTERM', requestStop);
+  let current: { pairURL(): string } | undefined;
+  desktop?.attach(requestStop, () => current?.pairURL());
   try {
     const profile = join(root, 'profile');
     mkdirSync(profile, { recursive: true });
@@ -80,16 +88,21 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
         const service = adapter = await startAdapter(root, runtime, requestStop, !test && !process.env.NODE_TEST_CONTEXT, restart.resolve,
           undefined, external, undefined, undefined, { dataRoot: dirname(root), colleaguePreview, gatewayCredentials: credentials, gatewayCurrent: gateway, fetchGateway: test?.fetchGateway });
         requestedReopen(root);
+        current = service;
         await handoff(service.pairURL());
         reopen = setInterval(() => {
           try {
             if (install && existsSync(join(install, 'stop-' + process.pid + '.request'))) requestStop();
-            else if (requestedReopen(root)) void handoff(service.pairURL()).catch(() => console.error('OEP could not reopen the browser'));
+            else if (requestedReopen(root)) {
+              if (desktop) void desktop.reopen();
+              else void handoff(service.pairURL()).catch(() => console.error('OEP could not reopen the browser'));
+            }
           } catch { console.error('OEP could not read its browser reopen request'); }
         }, 1_000);
         await Promise.race([stop.promise, restart.promise, runtime.finished.then(() => { throw new Error('OpenCode stopped'); })]);
       } finally {
         if (reopen) clearInterval(reopen);
+        current = undefined;
         try { await adapter?.close(); }
         finally {
           const result = await runtime.stop();
@@ -107,15 +120,22 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
   }
 }
 
-if (import.meta.main) {
-  try { await launch(); }
-  catch (error) {
-    if (error instanceof Error && /^(?:執行紀錄|知識|Telegram)資料庫版本比程式新。$/.test(error.message.split('請')[0])) {
-      console.error('資料庫版本比程式新。請使用新版程式或先回退資料。');
-    } else if (error instanceof Error && (error.message === 'OEP 升級或回退尚未完成。請先執行回退。' ||
-      error.message === 'Telegram 資料庫版本無效。')) {
-      console.error(error.message);
-    } else console.error('OEP could not start or stop. Check the local OEP data directory and the setup instructions.');
-    process.exitCode = 1;
+export function startupFailure(error: unknown) {
+  if (error instanceof Error && /^(?:執行紀錄|知識|Telegram)資料庫版本比程式新。$/.test(error.message.split('請')[0])) {
+    return '資料庫版本比程式新。請使用新版程式或先回退資料。';
   }
+  if (error instanceof Error && (error.message === 'OEP 升級或回退尚未完成。請先執行回退。' ||
+    error.message === 'Telegram 資料庫版本無效。')) return error.message;
+  return 'OEP could not start or stop. Check the local OEP data directory and the setup instructions.';
+}
+
+if (import.meta.main) {
+  const desktop = process.argv.includes('--desktop') ? desktopChannel() : undefined;
+  try { await launch(undefined, desktop); }
+  catch (error) {
+    const message = startupFailure(error);
+    console.error(message);
+    await desktop?.failed(message);
+    process.exitCode = 1;
+  } finally { desktop?.close(); }
 }
