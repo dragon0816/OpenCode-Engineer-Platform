@@ -167,3 +167,16 @@ Use temporary synthetic Git repos and an isolated synthetic OEP profile, a fake 
 | D5 | LAN first, then tunneled read protected by Access and origin ACLs, then separately approved remote write. Use organization-approved SSO for interactive access and one scoped service credential per enrolled device for background polling. | Owner + IT. IT must approve external processing and access. |
 | D6 | Confidential remains local and export requires existing confirmation. Never send it through a tunnel-reachable repo. Consider a physically and logically isolated LAN-only confidential service only with a separate policy decision. | Owner + IT |
 | D7 | Poll every two minutes, seven-day maximum offline lease subject to shorter IT policy, and per-edition model consent by default. Offer explicit opt-in follow grants for unchanged trust and classification, with tenant-approved retention and recovery targets. | Owner. IT approves lease, retention and recovery. |
+
+## 9. LAN pilot implementation (1.0.14)
+
+Status 2026-11-27. The rationale and rejected alternatives are in [DECISIONS](../DECISIONS.md#2026-11-27-git-知識庫發布區網試行實作).
+
+| Area | Implementation |
+| --- | --- |
+| Projection and signing | [`packages/knowledge/src/git/edition.ts`](../../packages/knowledge/src/git/edition.ts) and [`sshsig.ts`](../../packages/knowledge/src/git/sshsig.ts). Files follow §2.1. Each annotated release tag carries a canonical JSON annotation and an OpenSSH Ed25519 signature that `git verify-tag` (`gpg.format=ssh`) accepts. |
+| Publisher | [`apps/adapter/src/knowledge-git/publisher.ts`](../../apps/adapter/src/knowledge-git/publisher.ts). A locally published edition is committed automatically through `git fast-import`, then read back and verified. Publish to Git signs `refs/tags/oep-release/<n>` and pushes it together with `refs/heads/published` (`--atomic`, `--force-with-lease`). Offline pushes stay queued, a lost acknowledgement is reconciled, and remote changes become a conflict. |
+| Subscriber | [`apps/adapter/src/knowledge-git/subscriber.ts`](../../apps/adapter/src/knowledge-git/subscriber.ts). The subscriber fetches only the branch and release tags into `refs/oep/*`. Before the shared portable import it checks the pinned key, sequence, release chain, ancestry, tree and digests. A new subscription accepts the head release on first use, after the out-of-band fingerprint check. |
+| Database | Web migration `033_kb_git.sql` stores settings, edition state and subscriptions. Knowledge database version 7 adds `git_editions`, the receipts written atomically with activation. |
+| UI and API | Capabilities → Knowledge → 「發布方式」 ([`apps/web/src/knowledge-git.js`](../../apps/web/src/knowledge-git.js)) is backed by `/api/capabilities/knowledge/git/*`. |
+| Not yet built | Share Platform catalog binding: the `KnowledgeCatalogBinding.resolve(entryId)` stub returns `knowledge-git-catalog-unavailable` and later supplies URL, key, repository ID and epoch. Also not yet built: platform key registry and receipts, gateway receive validation, Cloudflare (§5–§6), restore and withdraw (§3), three-way conflict proposals, and pack-size budgets. |

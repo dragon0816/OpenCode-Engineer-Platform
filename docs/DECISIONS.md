@@ -934,3 +934,27 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 - The owner decided:
   - Embeddings come from an embedding model on the company Gateway (LiteLLM). No separate key is needed. Before implementation, confirm that the Gateway exposes such a model.
   - RAG ships in 1.0.15. The design is written first.
+
+## 2026-11-27 Git 知識庫發布區網試行實作
+
+- Scope: LAN pilot of docs/design/KB_GIT_PUBLISHING.md (D1–D7). No Cloudflare or other external exposure. The Share Platform catalog is a documented interface stub (`KnowledgeCatalogBinding` in `apps/adapter/src/knowledge-git/subscriber.ts`). Subscribers enter the repository location and the publisher's public key directly.
+- Signing spike (Windows, Git for Windows 2.53): OEP creates OpenSSH `SSHSIG` Ed25519 signatures in Node and builds the annotated tag object itself (`git mktag`). Native `git verify-tag` with `gpg.format=ssh` accepts these tags and rejects them for another key. The private key stays in DPAPI protected storage and in memory. It is never written to a key file and does not need ssh-agent or ssh-keygen. Subscribers verify in Node against the pinned key, so readers do not depend on ssh-keygen. Result: no blocker, and integrity requirements are unchanged.
+- When the commit happens: OEP creates the local Git commit when a reviewed edition is published locally. Before that point, card-level selection can still change the approved snapshot, so the exact edition does not exist yet. The poll loop also commits editions published by other paths, such as Telegram.
+- Projection: built from the slim `.oepkb` edition with `exportedAt` set to the preparation time. This keeps the existing scrubbing, secret checks, cited-source closure and confidential refusal, and adds no originals. Cards, evidence, sources and relationships are each stored as one canonical-JSON-plus-LF file, named by the SHA-256 of their identity and sorted by ID. The manifest binds every file, the `.oepkb` bytes and the window policy. Every Git edition re-packages byte-for-byte as an `.oepkb`, and readers import it through the existing portable path. Any copy that reconstructs this way can be exported again as an offline file.
+- Trust in the pilot: there is one publishing key per device, and readers pin it at subscribe time after an out-of-band fingerprint check. The repository ID and epoch are taken from the first verified release. Platform-signed key registries, rotation and server receipt validation remain with the Share Platform work.
+- Activation: the knowledge database version 7 adds `git_editions`. A receipt per publication records the sequence, commit, tag, manifest digest, signed publish time and window policy. It is written in the same transaction as the import, the activation and the consent reset. The signed sequence orders activation, and older or replayed sequences are rejected. A skipped range is verified release by release back to the last verified commit.
+- Consent (D7): every new edition starts with model use off. Auto-follow is stored per subscription as a list of assistants. A new edition is allowed automatically only if every active assistant with a read grant to that vault is in the list. This matters because the existing consent flag applies to the publication, not to a single assistant.
+- Offline (D7): checks run every 2 minutes with jitter, on start and on demand. A failed check never extends the lease. After 7 days without a successful verification, the vault is marked inactive. The next verified check reactivates it.
+- Window (D4): `retrieve` (Ask) and the BI query snapshot for assistants apply the edition's policy. Cards without a mapped, valid date, or with a future date, are excluded. Owner browsing and export still show the full edition. Local and file-imported knowledge bases are unchanged.
+- Git process: absolute executable lookup (`OEP_GIT` or PATH entries without the current directory), no shell, and a fixed argument list with `--` before remote locations. An empty global config is used, with no system config, hooks, credential helper, prompts, proxy or redirects. Only https and local or UNC file transports are allowed. `fsckObjects` and `core.longpaths` are on. Credentials go only into the child environment as `GIT_CONFIG_*` and are redacted from diagnostics. Errors are reduced to fixed reason codes.
+- Rejected alternatives:
+  - `git tag -s` with `user.signingkey`, because it needs a private key file on disk or ssh-agent.
+  - Storing subscription receipts only in the web database, because that cannot be atomic with knowledge activation.
+  - A window filter for every knowledge base, because the design keeps existing local and file retrieval compatible.
+  - Per-assistant consent rows, because that larger change belongs with the platform agreement model.
+- Known limits:
+  - No pack-size ceiling before fetch beyond Git defaults and the tree and blob limits.
+  - Restore and withdraw commits are not implemented.
+  - A conflict requires a new review, with no three-way merge.
+  - Local folders and UNC paths are accepted as remotes for the LAN pilot, in addition to HTTPS without TLS pinning.
+
