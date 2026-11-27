@@ -36,6 +36,8 @@
     "test:e2e:web:real": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning tests/e2e/web-http.ts --real",
     "test:e2e:browser": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/transcript-navigation.test.ts && node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning tests/e2e/web-browser.test.ts && node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning tests/e2e/assistant-project-browser.test.ts && node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/web-tools.test.ts",
     "test:e2e:web-tools": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/web-tools.test.ts",
+    "test:e2e:searxng": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test --test-concurrency=1 tests/e2e/searxng.test.ts",
+    "test:e2e:web-edge": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test --test-concurrency=1 tests/e2e/web-edge.test.ts tests/e2e/agent-browser.test.ts",
     "test:e2e:capabilities": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/capabilities.test.ts",
     "test:e2e:company-workflows": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/company-workflows.test.ts",
     "test:share-platform": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/share-platform.test.ts tests/e2e/share-platform-items.test.ts",

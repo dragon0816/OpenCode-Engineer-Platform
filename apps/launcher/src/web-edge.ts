@@ -1,0 +1,660 @@
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdirSync } from 'node:fs';
+import { createServer, request as httpRequest } from 'node:http';
+import { connect as netConnect, isIP, type AddressInfo, type Socket } from 'node:net';
+import { setTimeout as pause } from 'node:timers/promises';
+import { publicAddress, publicHostname, resolvePublic } from '../../adapter/src/opencode/web-read.ts';
+import { connect, connection, edgeExecutable, releaseProfile } from './edge-cdp.ts';
+
+// OEP's dedicated persistent Edge (see docs/DECISIONS.md, 2026-11-28 "Dedicated persistent Edge implementation").
+// - One OEP-owned profile under the data root keeps cookies and site consent between reads. It is separate from the
+//   owner's personal Edge, the throwaway search profile and the company browser-operate profile.
+// - Edge runs headless with a 1440×900 viewport, so no window, taskbar button or focus change ever reaches the owner.
+//   For a CAPTCHA, a "verify you are human" check or a sign-in wall, the same profile is reopened as a visible window at
+//   that page and handed to the owner. OEP never solves these checks itself.
+// - Edge reaches the network only through a loopback proxy owned by this module. Model-initiated work may connect only
+//   to checked public addresses. An owner-initiated read may also reach a private host, but only a host its own tab
+//   requested, so a model tab that is open at the same time cannot borrow that permission.
+// - Access is serialized: up to two model reads may share the browser, while owner reads and hand-offs take it alone.
+//   Edge closes with Browser.close so cookies flush, restarts after a crash, stops after an idle period and stops with OEP.
+
+export type NetworkPolicy = 'public' | 'owner';
+export type Browser = ReturnType<typeof connection>;
+export type HandoffKind = 'captcha' | 'sign-in';
+export type HandoffMessage = { 'zh-TW': string; en: string };
+export type Handoff = { kind: HandoffKind; url: string; since: number; message: HandoffMessage };
+type Lookup = (host: string, signal: AbortSignal) => Promise<string[]>;
+type Dial = (address: string, port: number) => Socket;
+export type EdgeBlock = 'address' | 'scheme' | 'resource' | 'limit' | 'popup' | 'dialog' | 'download';
+
+export type WebEdgeOptions = {
+  /** The persistent profile folder. Created when missing. */
+  profile: string;
+  binary?: string;
+  /** Stop Edge after this long without use. */
+  idleMs?: number;
+  /** DNS and socket for model-initiated (public) traffic. Tests replace the socket only. */
+  lookup?: Lookup;
+  dial?: Dial;
+  /** Socket for owner-initiated traffic to any host, resolved by the operating system. */
+  ownerDial?: (host: string, port: number) => Socket;
+  /** Reports denied effects. It never receives page text. */
+  blocked?: (kind: EdgeBlock, url: string) => void;
+  /** Hand-off notices for the owner, such as a toast in the GUI. */
+  onHandoff?: (handoff: Handoff | undefined) => void;
+  handoffTimeoutMs?: number;
+  /** Tests keep the hand-off window headless. The owner always gets a visible window. */
+  visibleHandoff?: boolean;
+};
+
+export class WebEdgeError extends Error {}
+
+const loopback = [127, 0, 0, 1].join('.');
+export const edgeViewport = { width: 1440, height: 900, screenWidth: 1920, screenHeight: 1080 };
+const handoffPosition = { left: 60, top: 40 };
+const launchMs = 20_000;
+const proxyByteLimit = 32 * 1024 * 1024;
+const sharedLimit = 2;
+const defaultIdle = 5 * 60_000;
+const defaultHandoffTimeout = 10 * 60_000;
+
+export const handoffMessages: Record<HandoffKind, HandoffMessage> = {
+  captcha: {
+    'zh-TW': '這個網站要求人機驗證。OEP 已在螢幕上開啟專用的 Edge 視窗，請在那個視窗完成驗證。完成後 OEP 會繼續讀取；也可以在 OEP 按「繼續」。OEP 不會自動破解驗證。',
+    en: 'This site asks for a human verification check. OEP has opened its dedicated Edge window on screen. Please finish the check in that window. OEP continues reading when you are done, or when you press Continue in OEP. OEP never solves these checks itself.',
+  },
+  'sign-in': {
+    'zh-TW': '這個網站要求登入。OEP 已在螢幕上開啟專用的 Edge 視窗，請在那個視窗登入。完成後 OEP 會繼續讀取；也可以在 OEP 按「繼續」。登入只保存在 OEP 專用的 Edge 設定檔。',
+    en: 'This site asks you to sign in. OEP has opened its dedicated Edge window on screen. Please sign in in that window. OEP continues reading when you are done, or when you press Continue in OEP. The sign-in is kept only in OEP’s dedicated Edge profile.',
+  },
+};
+
+/** Runs in the page. Recognizes a CAPTCHA, a human check or a sign-in wall from the visible page only. */
+export const handoffProbe = String.raw`(() => {
+  const visible = element => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden';
+  const title = document.title || '';
+  const text = document.body ? document.body.innerText.slice(0, 4000) : '';
+  const frames = [...document.querySelectorAll('iframe')].filter(visible).map(frame => frame.src || '');
+  const captchaFrame = frames.some(src => /(?:google\.com|recaptcha\.net)\/recaptcha|hcaptcha\.com|challenges\.cloudflare\.com|arkoselabs\.com|funcaptcha\.com|geetest\.com|captcha-delivery\.com/i.test(src));
+  const widget = [...document.querySelectorAll('.g-recaptcha, .h-captcha, .cf-turnstile, #challenge-form, #challenge-stage, #px-captcha, [data-sitekey], [data-oep-captcha]')].some(visible);
+  const words = /verify (?:that )?you are (?:a )?human|are you a robot|i.?m not a robot|unusual traffic|complete the security check|human verification|人機驗證|我不是機器人|驗證您是人類|安全性檢查/i;
+  const captchaText = words.test(title) || text.length < 1500 && words.test(text);
+  const password = [...document.querySelectorAll('input[type=password]')].some(visible);
+  const signInWords = /sign[ -]?in|log[ -]?in|登入|登录|登錄/i;
+  const signIn = password && (text.length < 2500 || signInWords.test(title));
+  return { kind: captchaFrame || widget || captchaText ? 'captcha' : signIn ? 'sign-in' : '', ready: document.readyState };
+})()`;
+
+/** A loopback HTTP proxy. Its policy changes with the work that currently holds the browser. */
+function policyProxy(lookup: Lookup, dial: Dial, ownerDial: (host: string, port: number) => Socket,
+  blocked: (url: string) => void) {
+  type Mode = { policy: NetworkPolicy; pinned: Map<string, Promise<string | undefined>>; grants: Set<string>; bytes: number;
+    signal: AbortController };
+  let mode: Mode | undefined;
+  const sockets = new Set<Socket>();
+  const closeAll = () => { for (const socket of sockets) socket.destroy(); };
+  const track = (socket: Socket) => {
+    sockets.add(socket);
+    socket.on('error', () => { /* The paired socket is closed below. */ });
+    socket.on('data', (chunk: Buffer) => {
+      if (!mode) return socket.destroy();
+      mode.bytes += chunk.length;
+      if (mode.bytes > proxyByteLimit) closeAll();
+    });
+    socket.once('close', () => sockets.delete(socket));
+    return socket;
+  };
+  type Target = { address: string; owner: boolean };
+  function target(hostname: string): Promise<Target | undefined> {
+    const current = mode;
+    if (!current || current.bytes > proxyByteLimit) return Promise.resolve(undefined);
+    const host = hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
+    // An owner-initiated read may reach any host its own tab asked for, resolved by the operating system.
+    if (current.policy === 'owner' && current.grants.has(host)) return Promise.resolve({ address: host, owner: true });
+    if (isIP(host)) return Promise.resolve(publicAddress(host) ? { address: host, owner: false } : undefined);
+    if (!publicHostname(host)) return Promise.resolve(undefined);
+    let answer = current.pinned.get(host);
+    if (!answer) {
+      answer = lookup(host, current.signal.signal).then(addresses => addresses.length && addresses.every(publicAddress) ?
+        addresses.find(entry => isIP(entry) === 4) ?? addresses[0] : undefined, () => undefined);
+      current.pinned.set(host, answer);
+    }
+    return answer.then(address => address && mode === current ? { address, owner: false } : undefined);
+  }
+  const open = (found: Target, port: number) => track(found.owner ? ownerDial(found.address, port) : dial(found.address, port));
+  const server = createServer();
+  server.on('connection', socket => { track(socket); });
+  server.on('connect', async (request, client: Socket, head: Buffer) => {
+    const authority = URL.parse('http://' + request.url);
+    const found = authority && !authority.username && !authority.password && authority.pathname === '/' && !authority.search ?
+      await target(authority.hostname) : undefined;
+    if (!found || client.destroyed) {
+      blocked(String(request.url).slice(0, 300));
+      return client.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+    }
+    const upstream = open(found, Number(authority!.port || 443));
+    upstream.once('connect', () => {
+      client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if (head.length) upstream.write(head);
+      upstream.pipe(client);
+      client.pipe(upstream);
+    });
+    upstream.once('close', () => client.destroy());
+    client.once('close', () => upstream.destroy());
+  });
+  server.on('request', async (request, response) => {
+    const url = URL.parse(request.url ?? '');
+    const found = url?.protocol === 'http:' && !url.username && !url.password ? await target(url.hostname) : undefined;
+    if (!url || !found) {
+      blocked(String(request.url).slice(0, 300));
+      return response.writeHead(403, { 'content-length': 0, connection: 'close' }).end();
+    }
+    const headers = Object.fromEntries(Object.entries(request.headers).filter(([name]) =>
+      !/^(?:proxy-.+|connection|keep-alive)$/i.test(name)));
+    const upstream = httpRequest({ method: request.method, path: url.pathname + url.search, headers, setHost: false,
+      createConnection: () => open(found, Number(url.port || 80)) }, reply => {
+      const raw = reply.rawHeaders.flatMap((value, index, all) => index % 2 || /^(?:connection|keep-alive)$/i.test(value) ? [] :
+        [value, all[index + 1]]);
+      response.writeHead(reply.statusCode ?? 502, raw);
+      reply.pipe(response);
+    });
+    upstream.once('error', () => response.destroy());
+    request.pipe(upstream);
+  });
+  return {
+    async listen() {
+      server.listen(0, loopback);
+      await once(server, 'listening');
+      return (server.address() as AddressInfo).port;
+    },
+    get policy() { return mode?.policy; },
+    /** Starts a new policy period. Connections from an earlier period are closed so none can be reused across policies. */
+    begin(policy: NetworkPolicy) {
+      mode?.signal.abort();
+      closeAll();
+      mode = { policy, pinned: new Map(), grants: new Set(), bytes: 0, signal: new AbortController() };
+    },
+    end() {
+      mode?.signal.abort();
+      mode = undefined;
+      closeAll();
+    },
+    grant(host: string) {
+      if (mode?.policy === 'owner') mode.grants.add(host.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, ''));
+    },
+    async close() {
+      this.end();
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    },
+  };
+}
+
+type Proxy = ReturnType<typeof policyProxy>;
+type Instance = { browser: Browser; socket: WebSocket; child: ChildProcess; proxy: Proxy; window: number; visible: boolean;
+  dead: boolean; closed: Promise<void>;
+  /** Tabs OEP opened itself, and tab creations still waiting for their target ID. */
+  ours: Set<string>; creating: Set<Promise<unknown>> };
+
+/** One tab of the persistent browser, attached with its own CDP session. */
+export type EdgeTab = {
+  targetId: string; sessionId: string;
+  send<T>(method: string, params?: object): Promise<T>;
+  listen<T>(method: string, handle: (params: T) => void): void;
+  close(): Promise<void>;
+};
+
+export type EdgeLease = {
+  browser: Browser; policy: NetworkPolicy; signal: AbortSignal;
+  /** Opens a new blank tab. Tabs opened through the lease close when the lease ends unless kept. */
+  tab(keep?: boolean): Promise<EdgeTab>;
+  /** Lets the proxy reach a host requested by an owner-initiated tab. */
+  grant(host: string): void;
+  /** Hands the page to the owner. The visible window opens as soon as the browser is free. */
+  handOff(kind: HandoffKind, url: string): Handoff;
+};
+
+type Current = Handoff & { target: string; policy: NetworkPolicy; timer: NodeJS.Timeout; watcher?: NodeJS.Timeout;
+  opening: boolean; opened: ReturnType<typeof Promise.withResolvers<void>> };
+
+export class WebEdge {
+  private readonly options: WebEdgeOptions;
+  private instance?: Promise<Instance>;
+  private live?: Instance;
+  private holders = 0;
+  private exclusive = false;
+  private waiting: { policy: NetworkPolicy; ready: () => void }[] = [];
+  private idle?: NodeJS.Timeout;
+  private current?: Current;
+  private watchers = new Set<(handoff: Handoff | undefined) => void>();
+  private stopped = false;
+  private kept = new Map<string, EdgeTab>();
+
+  constructor(options: WebEdgeOptions) {
+    this.options = options;
+  }
+
+  available() {
+    return Boolean(this.options.binary ?? edgeExecutable());
+  }
+
+  get running() { return Boolean(this.instance); }
+
+  /** True while the hand-off window is open for the owner. */
+  get visible() { return Boolean(this.live?.visible && !this.live.dead); }
+
+  handoff(): Handoff | undefined {
+    if (!this.current) return;
+    const { kind, url, since, message } = this.current;
+    return { kind, url, since, message };
+  }
+
+  /** Resolves once the hand-off window has opened, or failed to open. */
+  async handoffOpened() {
+    await this.current?.opened.promise;
+  }
+
+  /** Waits until the current hand-off ends. Resolves at once when there is none. */
+  async handoffDone(signal: AbortSignal) {
+    if (!this.current) return;
+    const done = Promise.withResolvers<void>();
+    const watch = (handoff: Handoff | undefined) => { if (!handoff) done.resolve(); };
+    const abort = () => done.reject(signal.reason);
+    this.watchers.add(watch);
+    signal.addEventListener('abort', abort, { once: true });
+    try { await done.promise; }
+    finally {
+      this.watchers.delete(watch);
+      signal.removeEventListener('abort', abort);
+    }
+  }
+
+  /** The owner finished the check or pressed Continue. */
+  async continueHandoff() {
+    await this.endHandoff();
+  }
+
+  /** Acquires the browser for one piece of work, launching or relaunching Edge when needed. */
+  async use<T>(policy: NetworkPolicy, signal: AbortSignal, work: (lease: EdgeLease) => Promise<T>): Promise<T> {
+    if (this.stopped) throw new WebEdgeError('web-edge-stopped');
+    const binary = this.options.binary ?? edgeExecutable();
+    if (!binary) throw new WebEdgeError('web-edge-unavailable');
+    if (this.current) throw new WebEdgeError('web-edge-handoff-pending');
+    await this.acquire(policy, signal);
+    clearTimeout(this.idle);
+    const tabs: EdgeTab[] = [];
+    try {
+      if (this.current) throw new WebEdgeError('web-edge-handoff-pending');
+      const instance = await this.launch(binary, signal);
+      // Shared model reads keep one policy period. An owner read always holds the browser alone.
+      if (instance.proxy.policy !== policy) instance.proxy.begin(policy);
+      const lease: EdgeLease = {
+        browser: instance.browser, policy, signal,
+        tab: async keep => {
+          const tab = await this.openTab(instance, signal);
+          if (keep) this.kept.set(tab.targetId, tab);
+          else tabs.push(tab);
+          return tab;
+        },
+        grant: host => instance.proxy.grant(host),
+        handOff: (kind, url) => this.requestHandoff(kind, url, policy),
+      };
+      return await work(lease);
+    } finally {
+      for (const tab of tabs) await tab.close().catch(() => {});
+      this.release();
+    }
+  }
+
+  /** Closes a tab that was kept open between uses, for example an agent's browsing session. */
+  async closeKept(targetId: string) {
+    const tab = this.kept.get(targetId);
+    this.kept.delete(targetId);
+    await tab?.close().catch(() => {});
+  }
+
+  keptTab(targetId: string) { return this.kept.get(targetId); }
+
+  /** Reports a denied effect to the configured observer. */
+  report(kind: EdgeBlock, url: string) {
+    this.options.blocked?.(kind, url);
+  }
+
+  /** The Edge window position and size, or undefined when Edge is not running. */
+  async windowBounds() {
+    const instance = this.live;
+    if (!instance || instance.dead) return;
+    const { bounds } = await instance.browser.command<{ bounds: { left: number; top: number; width: number; height: number } }>(
+      'Browser.getWindowBounds', { windowId: instance.window }, undefined, AbortSignal.timeout(3_000));
+    return bounds;
+  }
+
+  async close() {
+    this.stopped = true;
+    clearTimeout(this.idle);
+    await this.endHandoff();
+    await this.shutdown();
+  }
+
+  private fits(policy: NetworkPolicy) {
+    return this.holders === 0 || policy === 'public' && !this.exclusive && this.holders < sharedLimit;
+  }
+
+  private acquire(policy: NetworkPolicy, signal: AbortSignal) {
+    signal.throwIfAborted();
+    if (!this.waiting.length && this.fits(policy)) {
+      this.take(policy);
+      return Promise.resolve();
+    }
+    const turn = Promise.withResolvers<void>();
+    const entry = { policy, ready: () => turn.resolve() };
+    this.waiting.push(entry);
+    const abort = () => {
+      const index = this.waiting.indexOf(entry);
+      if (index < 0) return;
+      this.waiting.splice(index, 1);
+      turn.reject(signal.reason);
+      this.wake();
+    };
+    signal.addEventListener('abort', abort, { once: true });
+    return turn.promise.finally(() => signal.removeEventListener('abort', abort));
+  }
+
+  private take(policy: NetworkPolicy) {
+    this.holders++;
+    if (policy === 'owner') this.exclusive = true;
+  }
+
+  /** Admits waiters in order. The holder is counted before the waiter resumes, so the limits always hold. */
+  private wake() {
+    while (this.waiting.length && this.fits(this.waiting[0].policy)) {
+      const next = this.waiting.shift()!;
+      this.take(next.policy);
+      next.ready();
+    }
+  }
+
+  private release() {
+    this.holders--;
+    if (!this.holders) {
+      this.exclusive = false;
+      // The hand-off window replaces the headless browser once nothing else uses it.
+      if (this.current) void this.openHandoff();
+      else this.live?.proxy.end();
+      this.scheduleIdle();
+    }
+    this.wake();
+  }
+
+  private scheduleIdle() {
+    clearTimeout(this.idle);
+    if (this.stopped) return;
+    this.idle = setTimeout(() => {
+      if (this.holders || this.current || this.waiting.length) return this.scheduleIdle();
+      void this.shutdown();
+    }, this.options.idleMs ?? defaultIdle);
+    this.idle.unref();
+  }
+
+  private launch(binary: string, signal: AbortSignal, visible = false): Promise<Instance> {
+    if (this.instance) {
+      return this.instance.then((instance): Promise<Instance> | Instance => {
+        if (!instance.dead) return instance;
+        if (this.live === instance) this.live = undefined;
+        this.instance = undefined;
+        return this.launch(binary, signal, visible);
+      });
+    }
+    const started = this.start(binary, signal, visible);
+    this.instance = started;
+    started.then(instance => { if (this.instance === started) this.live = instance; },
+      () => { if (this.instance === started) this.instance = undefined; });
+    return started;
+  }
+
+  private async start(binary: string, signal: AbortSignal, visible: boolean): Promise<Instance> {
+    const { profile } = this.options;
+    mkdirSync(profile, { recursive: true });
+    if (!await releaseProfile(profile, signal)) throw new WebEdgeError('web-edge-profile-in-use');
+    const proxy = policyProxy(this.options.lookup ?? resolvePublic,
+      this.options.dial ?? ((address, port) => netConnect({ host: address, port })),
+      this.options.ownerDial ?? ((host, port) => netConnect({ host, port })),
+      url => this.options.blocked?.('address', url));
+    const port = await proxy.listen();
+    const headless = !visible || this.options.visibleHandoff === false;
+    const env = Object.fromEntries(['SystemRoot', 'WINDIR', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA',
+      'ProgramFiles', 'ProgramFiles(x86)', 'ProgramData', 'TEMP', 'TMP'].map(name => [name, process.env[name]]));
+    const child = spawn(binary, ['--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run',
+      '--no-default-browser-check', '--disable-background-networking', '--disable-extensions', '--disable-component-update',
+      '--disable-sync', '--disable-quic', '--dns-prefetch-disable', '--auth-server-allowlist=', '--disable-breakpad',
+      '--disable-crash-reporter', '--noerrdialogs', '--deny-permission-prompts', '--disable-notifications', '--mute-audio',
+      '--disable-session-crashed-bubble', '--hide-crash-restore-bubble',
+      // Present a regular Edge: no automation flag in navigator.webdriver.
+      '--disable-blink-features=AutomationControlled',
+      `--proxy-server=http://${loopback}:${port}`, '--proxy-bypass-list=<-loopback>',
+      `--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE ${loopback}`,
+      '--force-webrtc-ip-handling-policy=disable_non_proxied_udp', '--webrtc-ip-handling-policy=disable_non_proxied_udp',
+      '--disable-features=AcceptCHFrame,CriticalClientHint,Translate,MediaRouter',
+      `--window-size=${edgeViewport.width},${edgeViewport.height}`,
+      ...visible ? [`--window-position=${handoffPosition.left},${handoffPosition.top}`] : [],
+      ...headless ? ['--headless=new'] : [],
+      'about:blank'], { windowsHide: headless, stdio: 'ignore', env });
+    const fault = new AbortController();
+    child.once('error', () => fault.abort(new WebEdgeError('web-edge-unavailable')));
+    child.once('exit', code => { if (code) fault.abort(new WebEdgeError('web-edge-unavailable')); });
+    const setup = AbortSignal.any([signal, fault.signal, AbortSignal.timeout(launchMs)]);
+    let socket: WebSocket | undefined;
+    try {
+      socket = await connect(profile, setup);
+      const browser = connection(socket, fault.signal);
+      const closed = Promise.withResolvers<void>();
+      const instance: Instance = { browser, socket, child, proxy, window: 0, visible, dead: false, closed: closed.promise,
+        ours: new Set(), creating: new Set() };
+      socket.addEventListener('close', () => {
+        instance.dead = true;
+        closed.resolve();
+        // A crash or an external close. Clean up so the next use starts a fresh browser.
+        void this.lost(instance);
+      }, { once: true });
+      await browser.command('Browser.setDownloadBehavior', { behavior: 'deny', eventsEnabled: true }, undefined, setup);
+      browser.listen<{ url: string }>('', 'Browser.downloadWillBegin', event => this.options.blocked?.('download', event.url.slice(0, 300)));
+      const { targetInfos } = await browser.command<{ targetInfos: { type: string; targetId: string; url: string }[] }>(
+        'Target.getTargets', {}, undefined, setup);
+      const anchor = targetInfos.find(target => target.type === 'page');
+      if (!anchor) throw new WebEdgeError('web-edge-unavailable');
+      // The first tab keeps the window open while read tabs come and go.
+      instance.ours.add(anchor.targetId);
+      browser.listen<{ targetInfo: { type: string; targetId: string; url: string; openerId?: string } }>('', 'Target.targetCreated',
+        ({ targetInfo }) => this.newTarget(instance, targetInfo));
+      await browser.command('Target.setDiscoverTargets', { discover: true }, undefined, setup);
+      instance.window = (await browser.command<{ windowId: number }>('Browser.getWindowForTarget', { targetId: anchor.targetId },
+        undefined, setup)).windowId;
+      return instance;
+    } catch (error) {
+      try { socket?.close(); } catch { /* Edge may be gone already. */ }
+      await stopChild(child);
+      await proxy.close();
+      signal.throwIfAborted();
+      throw error instanceof WebEdgeError ? error : new WebEdgeError('web-edge-unavailable');
+    }
+  }
+
+  private newTarget(instance: Instance, target: { type: string; targetId: string; url: string; openerId?: string }) {
+    if (/^chrome(?:-extension)?:|^edge:/.test(target.url)) return;
+    if (!['page', 'service_worker', 'shared_worker'].includes(target.type)) return;
+    // A tab OEP is opening may announce itself before Target.createTarget answers. Decide once those answers are in.
+    void Promise.allSettled([...instance.creating]).then(() => {
+      if (instance.ours.has(target.targetId) || instance.dead) return;
+      // In the hand-off window the owner may need a sign-in popup from the page they are completing.
+      if (instance.visible && this.current && target.type === 'page' && target.openerId && instance.ours.has(target.openerId)) return;
+      this.options.blocked?.(target.type === 'page' ? 'popup' : 'resource', target.url.slice(0, 300));
+      void instance.browser.command('Target.closeTarget', { targetId: target.targetId }, undefined, AbortSignal.timeout(2_000)).catch(() => {});
+    });
+  }
+
+  private async openTab(instance: Instance, signal: AbortSignal): Promise<EdgeTab> {
+    const { browser } = instance;
+    const creating = browser.command<{ targetId: string }>('Target.createTarget', { url: 'about:blank' }, undefined, signal)
+      .then(({ targetId }) => { instance.ours.add(targetId); return targetId; });
+    instance.creating.add(creating);
+    let targetId: string;
+    try { targetId = await creating; }
+    finally { instance.creating.delete(creating); }
+    const { sessionId } = await browser.command<{ sessionId: string }>('Target.attachToTarget', { targetId, flatten: true },
+      undefined, signal);
+    let closed = false;
+    return {
+      targetId, sessionId,
+      send: (method, params = {}) => browser.command(method, params, sessionId),
+      listen: (method, handle) => { browser.listen(sessionId, method, handle); },
+      close: async () => {
+        if (closed) return;
+        closed = true;
+        this.kept.delete(targetId);
+        browser.forget(sessionId);
+        if (!instance.dead) await browser.command('Target.closeTarget', { targetId }, undefined, AbortSignal.timeout(3_000)).catch(() => {});
+        instance.ours.delete(targetId);
+      },
+    };
+  }
+
+  private requestHandoff(kind: HandoffKind, url: string, policy: NetworkPolicy): Handoff {
+    if (this.current) return this.handoff()!;
+    const timer = setTimeout(() => void this.endHandoff(), this.options.handoffTimeoutMs ?? defaultHandoffTimeout);
+    timer.unref();
+    this.current = { kind, url: safeHandoffUrl(url), since: Date.now(), message: handoffMessages[kind], target: url, policy, timer,
+      opening: false, opened: Promise.withResolvers<void>() };
+    const handoff = this.handoff()!;
+    this.notify(handoff);
+    return handoff;
+  }
+
+  /** Closes the headless browser so its cookies flush, then reopens the profile as a visible window at the page. */
+  private async openHandoff() {
+    const current = this.current;
+    if (!current || current.opening) return;
+    current.opening = true;
+    try {
+      await this.shutdown();
+      const binary = this.options.binary ?? edgeExecutable();
+      if (this.current !== current || this.stopped || !binary) return;
+      const instance = await this.launch(binary, AbortSignal.timeout(launchMs), true);
+      if (this.current !== current) return;
+      instance.proxy.begin(current.policy);
+      const tab = await this.openTab(instance, AbortSignal.timeout(5_000));
+      await this.guardHandoff(instance, tab, current.policy);
+      await tab.send('Page.navigate', { url: current.target });
+      await instance.browser.command('Target.activateTarget', { targetId: tab.targetId }, undefined, AbortSignal.timeout(3_000))
+        .catch(() => {});
+      this.watch(current, instance, tab);
+    } catch {
+      // The window could not open. Ending the hand-off lets reading continue without it.
+      if (this.current === current) void this.endHandoff();
+    } finally { current.opened.resolve(); }
+  }
+
+  /** The owner's tab loads in full, but still only through the policy of the read that found the check. */
+  private async guardHandoff(instance: Instance, tab: EdgeTab, policy: NetworkPolicy) {
+    tab.listen<{ requestId: string; request: { url: string; headers: Record<string, string> } }>('Fetch.requestPaused', event => {
+      const target = URL.parse(event.request.url);
+      const host = target?.hostname.replace(/^\[|\]$/g, '') ?? '';
+      const deny = (kind: EdgeBlock) => {
+        this.options.blocked?.(kind, event.request.url.slice(0, 300));
+        void tab.send('Fetch.failRequest', { requestId: event.requestId, errorReason: 'BlockedByClient' }).catch(() => {});
+      };
+      if (!target || !['http:', 'https:'].includes(target.protocol) || target.username || target.password) return deny('scheme');
+      if (policy === 'owner') instance.proxy.grant(host);
+      else if (!(isIP(host) ? publicAddress(host) : publicHostname(host))) return deny('address');
+      if (event.request.headers['Service-Worker'] || event.request.headers['service-worker']) return deny('resource');
+      void tab.send('Fetch.continueRequest', { requestId: event.requestId }).catch(() => {});
+    });
+    await tab.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
+  }
+
+  private watch(current: Current, instance: Instance, tab: EdgeTab) {
+    let clear = 0;
+    let checking = false;
+    current.watcher = setInterval(async () => {
+      if (checking || this.current !== current) return;
+      checking = true;
+      try {
+        if (instance.dead) return void this.endHandoff();
+        const { result } = await tab.send<{ result: { value?: { kind: string; ready: string; url: string } } }>('Runtime.evaluate',
+          { expression: handoffProbe.replace("ready: document.readyState }", "ready: document.readyState, url: location.href }"),
+            returnByValue: true, timeout: 1_000 });
+        const page = result.value;
+        // The check is done once the page has stayed free of it for two probes.
+        clear = page && !page.kind && page.ready === 'complete' && /^https?:/.test(page.url) ? clear + 1 : 0;
+        if (clear >= 2) await this.endHandoff();
+      } catch { clear = 0; }
+      finally { checking = false; }
+    }, 1_000);
+    current.watcher.unref();
+  }
+
+  private async endHandoff() {
+    const current = this.current;
+    if (!current) return;
+    this.current = undefined;
+    clearTimeout(current.timer);
+    clearInterval(current.watcher);
+    // Browser.close flushes what the owner did, such as a sign-in. The next read starts headless again.
+    const closing = this.live?.visible ? this.shutdown() : undefined;
+    current.opened.resolve();
+    this.notify(undefined);
+    await closing;
+    this.scheduleIdle();
+    this.wake();
+  }
+
+  private notify(handoff: Handoff | undefined) {
+    try { this.options.onHandoff?.(handoff); } catch { /* A notice must not break reading. */ }
+    for (const watch of this.watchers) watch(handoff);
+  }
+
+  private async lost(instance: Instance) {
+    if (this.live === instance) {
+      this.live = undefined;
+      this.instance = undefined;
+      this.kept.clear();
+      if (this.current && instance.visible) await this.endHandoff();
+    }
+    await stopChild(instance.child);
+    await instance.proxy.close();
+  }
+
+  private async shutdown() {
+    const pending = this.instance;
+    this.instance = undefined;
+    this.live = undefined;
+    this.kept.clear();
+    const instance = await pending?.catch(() => undefined);
+    if (!instance) return;
+    if (!instance.dead) {
+      // Browser.close lets Edge flush cookies and consent to the profile.
+      void instance.browser.command('Browser.close', {}, undefined, AbortSignal.timeout(5_000)).catch(() => {});
+      await Promise.race([instance.closed, pause(5_000, undefined, { ref: false })]);
+      try { instance.socket.close(); } catch { /* Already closed. */ }
+    }
+    await stopChild(instance.child);
+    await instance.proxy.close();
+  }
+}
+
+/** Waits briefly for Edge to exit after Browser.close, then ends its whole process tree. */
+async function stopChild(child: ChildProcess) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const exited = new Promise<boolean>(resolve => child.once('exit', () => resolve(true)));
+  if (await Promise.race([exited, pause(3_000, false, { ref: false })])) return;
+  if (child.pid && process.platform === 'win32') {
+    spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], { windowsHide: true, stdio: 'ignore' });
+  }
+  child.kill();
+}
+
+/** Origin and path only, so a hand-off notice never carries query values. */
+export function safeHandoffUrl(value: string) {
+  const url = URL.parse(value);
+  return url && /^https?:$/.test(url.protocol) ? url.origin + url.pathname : '';
+}

@@ -12,10 +12,12 @@ import { providerID } from '../opencode/gateway.ts';
 import { submissionCount, waitForOutcome } from '../opencode/reconcile.ts';
 import { awaitBrokerReady, createSession, promptID, submitOnce, validateSessionProfile } from '../opencode/sessions.ts';
 import type { Agent } from '../opencode/sessions.ts';
-import { allowedModelTool, biQueryTool, delegateTool, knowledgeTool, readFileTool, retainsPermissions, sessionPermissions, webReadTool, webSearchTool, workflowTool, writeFileTool, writeWorkbookTool } from '../opencode/permissions.ts';
-import { hideWebEvidence, readArgs, searchArgs, webConfidential, webEvidence, webGuidance } from '../opencode/web-tools.ts';
+import { allowedModelTool, biQueryTool, browserTool, delegateTool, knowledgeTool, readFileTool, retainsPermissions, searxngTool, sessionPermissions, webReadTool, webSearchTool, webTestTool, workflowTool, writeFileTool, writeWorkbookTool } from '../opencode/permissions.ts';
+import { approvalMessage, SubmitApprovals } from '../opencode/browser-tools.ts';
+import { actionCode, browserArgs, testSubmits, webTestArgs } from '../../../launcher/src/agent-browser.ts';
+import { hideWebEvidence, readArgs, searchArgs, webConfidential, webEvidence, webGuidance, webReadNotice } from '../opencode/web-tools.ts';
 import { WebReadError, webReadIssue, webURL } from '../opencode/web-read.ts';
-import { activeWebSearch, failedSearchFallback, reportedSearch, runWebSearch, searchToolFailure, webSearchFailure,
+import { activeWebSearch, failedSearchFallback, reportedSearch, runWebSearch, searchToolFailure, searxngSearch, webSearchFailure,
   type SearchProvider, type SearchReport } from '../opencode/web-search.ts';
 import { biQuerySkill } from '../opencode/bi-query-skill.ts';
 import type { SessionOrigin } from '../opencode/permissions.ts';
@@ -119,7 +121,7 @@ export function publicSession({ id, agent, alias, createdAt, title, project, kno
 }
 
 type RuntimeConnection = Pick<Runtime, 'client' | 'alias' | 'aliases' | 'setTurnBoundary' | 'gatewayCursor' | 'gatewaySince' | 'redact'> &
-  Partial<Pick<Runtime, 'remoteMcp' | 'knowledge' | 'modelSeat' | 'toolTickets' | 'webSearch' | 'browserSearch' | 'readWebPage'>>;
+  Partial<Pick<Runtime, 'remoteMcp' | 'knowledge' | 'modelSeat' | 'toolTickets' | 'webSearch' | 'browserSearch' | 'readWebPage' | 'agentBrowser' | 'searxng'>>;
 const standaloneDispatchers = new WeakMap<WebStore, { dispatcher: Dispatcher; users: number }>();
 
 export class ChatService {
@@ -132,6 +134,7 @@ export class ChatService {
   private readonly audit: string;
   private readonly notify: (sessionID: string) => void;
   private readonly stop = new AbortController();
+  private readonly submitApprovals = new SubmitApprovals();
   private readonly recovering = new Set<string>();
   private readonly switching = new Set<string>();
   private readonly executing = new Map<string, { stop: AbortController; done: Promise<void> }>();
@@ -218,9 +221,10 @@ export class ChatService {
 
   private permissions(session: Pick<WebSession, 'project' | 'knowledgeDisabled'>, agentID: string,
     workspaceID: string, origin: SessionOrigin, vaults: readonly string[], delegation: boolean, skills: readonly string[], biQuery: boolean,
-    workflow = false, webRead = false, webSearch = false, task?: AgentTaskPolicy) {
+    workflow = false, webRead = false, webSearch = false, task?: AgentTaskPolicy,
+    browsing: { browser?: boolean; webTest?: boolean; searxng?: boolean } = {}) {
     const custom = this.customMcpTools(agentID, workspaceID, session.project, task?.capabilities.mcp);
-    return sessionPermissions({ agentID, origin, custom, delegation, skills, workflow, webRead, webSearch,
+    return sessionPermissions({ agentID, origin, custom, delegation, skills, workflow, webRead, webSearch, ...browsing,
       status: Boolean(this.runtime.toolTickets), files: Boolean(this.runtime.toolTickets),
       workbook: Boolean(this.runtime.toolTickets && this.ledger.workbookEnabled(agentID)),
       knowledge: Boolean(this.runtime.toolTickets && vaults.length), biQuery: Boolean(this.runtime.toolTickets && biQuery) });
@@ -279,11 +283,20 @@ export class ChatService {
     const webRead = !task && !confidential && Boolean(webSettings && webSettings.webRead && this.runtime.readWebPage);
     const webSearch = !task && !confidential && Boolean(webSettings && webSettings.webSearch &&
       search && this.ledger.gatewaySearchDefault() === search.selected &&
-      (search.kind === 'gateway' || this.runtime.browserSearch?.available() && this.ledger.browserSearchEngine() === search.engine &&
+      (search.searxng ?? false) === (this.ledger.searxngFallback() && Boolean(this.runtime.searxng?.available())) &&
+      (search.kind === 'gateway' || search.kind === 'searxng' ||
+        this.runtime.browserSearch?.available() && this.ledger.browserSearchEngine() === search.engine &&
         this.ledger.browserSearchFallbackOrder() === search.fallbackOrder));
+    // The agent-browser and web-test tools come with their enabled Skills and the assistant's web reading setting.
+    const skillNames = skills.map(({ name }) => name);
+    const browsing = { browser: webRead && Boolean(this.runtime.agentBrowser) && skillNames.includes('agent-browser'),
+      webTest: webRead && Boolean(this.runtime.agentBrowser) && skillNames.includes('web-test'),
+      // searxng-search uses the local SearXNG, or OEP's other search when SearXNG is off or missing.
+      searxng: !task && !confidential && Boolean(webSettings && webSettings.webSearch) && skillNames.includes('searxng-search') &&
+        (webSearch || this.ledger.searxngFallback() && Boolean(this.runtime.searxng?.available())) };
     const permissions = this.permissions(session, owner.agentID, owner.workspaceID, origin, vaults,
       Boolean(!task && turnId && this.runtime.toolTickets && this.delegations?.allows(turnId, this.store.runStore)),
-      skills.map(({ name }) => name), bi.length > 0, workflows.length > 0, webRead, webSearch, task);
+      skillNames, bi.length > 0, workflows.length > 0, webRead, webSearch, task, browsing);
     return { ...owner, ...profile, model: session.alias, permissions, vaults, skills, bi, workflows };
   }
 
@@ -986,14 +999,94 @@ export class ChatService {
                 const page = pages[index];
                 if (!page) return result;
                 // A short reason lets the model read another result instead of giving up.
-                return page.status === 'fulfilled' ? { ...result, page: page.value } : { ...result, readIssue: webReadIssue(page.reason) };
+                return page.status === 'fulfilled' ? { ...result, page: page.value } :
+                  { ...result, readIssue: webReadIssue(page.reason), ...webReadNotice(page.reason) };
               })) };
             }
           } catch (error) {
             if (error instanceof WebReadError) return { isError: true, error: error.message,
-              ...(error.message === 'web-confidential' && { message: webConfidential }) };
+              ...(error.message === 'web-confidential' && { message: webConfidential }), ...webReadNotice(error) };
             return reading ? { isError: true, error: 'web-read-unavailable' } :
               searchToolFailure(webSearchFailure(search, error), failedSearchFallback(error));
+          }
+          return { isError: true, error: 'web-unavailable' };
+        }
+        if (name === searxngTool) {
+          try {
+            authorizeWeb(toolSignal, name);
+            if (!searchArgs(args)) return { isError: true, error: 'web-unavailable' };
+            checkWebTarget(args.query);
+            const before = () => {
+              authorizeWeb(toolSignal, name);
+              this.ledger.recordWebLookup(scope.agentID, 'search', args.query.trim());
+            };
+            let report: Awaited<ReturnType<typeof runWebSearch>> | undefined;
+            if (this.ledger.searxngFallback() && this.runtime.searxng?.available()) {
+              try {
+                const results = await searxngSearch(this.runtime, args, toolSignal, before);
+                if (results.length) report = { searchEngine: 'searxng', results };
+              } catch (error) { toolSignal.throwIfAborted(); if (!search) throw error; }
+              if (!report && search && search.kind !== 'searxng') {
+                const primary = await runWebSearch(this.runtime, { ...search, searxng: false }, args, toolSignal, before);
+                report = { ...primary, searchFallback: { from: 'searxng', to: search.kind === 'browser' ? search.engine : 'gateway',
+                  reason: 'searxng-unavailable' } };
+              }
+            } else if (search) report = await runWebSearch(this.runtime, search, args, toolSignal, before);
+            authorizeWeb(toolSignal, name);
+            const { results = [], ...rest } = report ?? {};
+            if (!results.length) return searchToolFailure('no-results', rest);
+            return { ...rest, results: evidence.hold(results) };
+          } catch (error) {
+            if (error instanceof WebReadError) return { isError: true, error: error.message,
+              ...(error.message === 'web-confidential' && { message: webConfidential }) };
+            return searchToolFailure(webSearchFailure(search, error), failedSearchFallback(error));
+          }
+        }
+        if (name === browserTool || name === webTestTool) {
+          const agent = this.runtime.agentBrowser;
+          try {
+            authorizeWeb(toolSignal, name);
+            if (!agent) return { isError: true, error: 'web-unavailable' };
+            const live = () => authorizeWeb(toolSignal, name);
+            const clean = <T>(value: T): T => JSON.parse(this.runtime.redact(JSON.stringify(value)));
+            if (name === browserTool && browserArgs(args)) {
+              if (args.url) checkWebTarget(args.url);
+              if (args.value) checkWebTarget(args.value);
+              if (args.action === 'open') this.ledger.recordWebLookup(scope.agentID, 'read', args.url!);
+              let approved;
+              if (args.action === 'submit' && args.approval) {
+                // Only the owner's own message in this turn can carry the code. Delegated turns never approve.
+                approved = delegation ? undefined : this.submitApprovals.approve(session.id, args.approval, input.text ?? '');
+                if (!approved) return { isError: true, error: 'browser-approval-invalid' };
+              }
+              const result = await agent.act(session.id, args, toolSignal, live, approved);
+              if ('approvalRequired' in result) {
+                const site = String(result.site ?? '');
+                const control = String(result.control ?? '');
+                const code = this.submitApprovals.request(session.id, site, control);
+                return clean({ approvalRequired: true, site, control, code, message: approvalMessage(site, control, code) });
+              }
+              return clean(result);
+            }
+            if (name === webTestTool && webTestArgs(args)) {
+              checkWebTarget(args.url);
+              const site = URL.parse(args.url)?.origin ?? '';
+              let approved;
+              if (testSubmits(args)) {
+                if (!args.approval) {
+                  const code = this.submitApprovals.request(session.id, site, '*');
+                  return clean({ approvalRequired: true, site, control: 'web-test submit steps', code,
+                    message: approvalMessage(site, 'web-test submit steps', code) });
+                }
+                approved = delegation ? undefined : this.submitApprovals.approve(session.id, args.approval, input.text ?? '');
+                if (!approved) return { isError: true, error: 'browser-approval-invalid' };
+              }
+              this.ledger.recordWebLookup(scope.agentID, 'read', args.url);
+              return clean(await agent.test(args, toolSignal, live, approved));
+            }
+          } catch (error) {
+            if (error instanceof WebReadError && error.message === 'web-confidential') return { isError: true, error: error.message, message: webConfidential };
+            return { isError: true, error: actionCode(error), ...webReadNotice(error) };
           }
           return { isError: true, error: 'web-unavailable' };
         }

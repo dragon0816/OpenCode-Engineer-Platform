@@ -272,6 +272,7 @@ const messages = {
   'gateway-search-selection': "請重新整理搜尋工具，並選擇這個 Gateway 提供的工具。",
   'browser-search-engine': "請選擇支援的搜尋引擎。",
   'web-search-test-invalid': "測試搜尋只接受內建測試字詞。",
+  'browser-handoff-invalid': "只能按「繼續」結束瀏覽器交接。",
   'web-audit-invalid': "無法載入網路查詢紀錄。",
   'gateway-setup-closed': "Gateway 設定已儲存。請重新啟動 OEP。",
   'default-avatar': "目前使用預設頭像。",

@@ -11,7 +11,7 @@ export function browserURL(value: unknown) {
 
 export async function readExternalPreview(url: string, signal: AbortSignal, read: ReturnType<typeof webReader>) {
   try {
-    const { url: source, title, text } = await read(url, signal, () => signal.throwIfAborted());
+    const { url: source, title, text } = await read(url, signal, () => signal.throwIfAborted(), { ownerInitiated: true });
     return { source, title, markdown: text };
   } catch (error) {
     signal.throwIfAborted();

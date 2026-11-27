@@ -495,6 +495,18 @@ export class WebStore extends Ledger {
     return searchFallbackOrder(order) ? order : 'bing';
   }
 
+  /** The bundled SearXNG may serve as the fallback search source. On unless the owner turned it off. */
+  searxngFallback() {
+    const row = this.db.prepare("SELECT section FROM web_settings_audit WHERE section LIKE 'searxng-fallback:%' ORDER BY id DESC LIMIT 1").get();
+    return row?.section !== 'searxng-fallback:off';
+  }
+
+  saveSearxngFallback(enabled: boolean) {
+    this.transaction(() => {
+      if (enabled !== this.searxngFallback()) this.auditSettings('searxng-fallback:' + (enabled ? 'on' : 'off'));
+    });
+  }
+
   saveBrowserSearchEngine(engine: SearchEngine, order?: SearchFallbackOrder) {
     this.transaction(() => {
       if (engine !== this.browserSearchEngine()) this.auditSettings('browser-search:' + engine);

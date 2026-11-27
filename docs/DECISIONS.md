@@ -1134,7 +1134,7 @@ A primed session alone did not fix Chinese queries: Bing also degrades results f
   - DNS pinning, redirect limit, type and text limits are unchanged.
   - With a browser fallback, the static read gets at most 8 s, or 60 % of the caller's budget, so the browser still has time.
 - Browser fallback: used when the static read gets 202, 401, 403, 429 or 503, a challenge header (`cf-mitigated`, `x-amzn-waf-action`), a JavaScript or captcha notice, an HTML extract under 400 characters, or a stalled or reset connection. If the browser read fails or reads less, the static extract is returned.
-- Security model of the model's browser read (`apps/launcher/src/rendered-read.ts`):
+- Original security model of the model's browser read (`apps/launcher/src/rendered-read.ts`). See the 2026-11-28 persistent Edge implementation for the current profile, network policy and hand-off.
   - Profile: each read launches headless Edge with a new temporary profile, deleted afterwards. Cookies, logins and storage from the user's own browser are never present. Nothing the site stores survives the read.
   - Network pinning: chose a per-read loopback proxy that checks every connection.
     - Edge gets `--proxy-server` pointing at the proxy, with `--proxy-bypass-list=<-loopback>` so loopback also goes through it.
@@ -1160,9 +1160,186 @@ A primed session alone did not fix Chinese queries: Bing also degrades results f
 - Search auto-read: the top two results are read in parallel within a 14 s budget, inside the 80 s tool limit. A result that still fails carries `readIssue`: `blocked`, `timeout`, `empty`, `unsupported` or `unavailable`. The guidance asks the model to read other results before it reports a limitation.
 - Known limit: the shared HTML-to-Markdown worker keeps Wikipedia's language list, about 3,000 characters, at the top of the extract. The 4,000-character search extract therefore holds little article text. `oep_web_read` returns the full 12,000 characters. Fixing the shared extractor is left for a separate change, because BI ingestion uses it too.
 
+## 2026-11-27 Project creation without a dedicated-agent name (owner decision, 1.0.15)
+
+- Creating a project no longer requires a name for its dedicated agent (專職智能體).
+- When the name is left blank, OEP fills it from the project:
+  - It uses the repo name or folder name, as「<名稱> 智能體」/「<name> Assistant」.
+  - It adds a numeric suffix when the name collides with an existing one.
+  - It falls back to「專案智能體」/「Project Assistant」when no name can be derived.
+- The name stays editable later.
+- Why: the owner considers a mandatory name an unnecessary barrier when creating a project.
+
 ## 2026-11-27 Link reader panel has no site restriction (owner decision, 1.0.15)
 
-- When the owner clicks a link and it opens in the right-hand reader panel, OEP reads that page with no site allowlist. Public sites, company intranet sites and the BI-approved list are all treated the same. Non-web schemes such as `file:`, `javascript:` and `data:` are refused.
-- The owner chose this because data classification is enforced separately and the site restrictions made links fail.
-- The panel uses the general web reader and the system resolver. It reads the page statically first, then falls back to disposable Edge if needed. The panel displays the Markdown extract and keeps the option to open the link in the default browser. Page scripts run only in the disposable Edge.
-- The model's `oep_web_read` and `oep_web_search` auto-reads still require public addresses. Change that only on an explicit owner decision.
+- When the owner clicks a link and it opens in the right-hand reader panel, OEP reads that page with no site allowlist. Public sites, company intranet sites and the BI-approved list are all treated the same. OEP refuses non-web schemes such as `file:`, `javascript:` and `data:`, and URLs with embedded credentials.
+- The owner's reasoning: data classification is enforced by a separate system, and OEP must not add its own blocking here. Repeated restrictions in this path made links fail.
+- The panel uses the general web reader with `ownerInitiated: true` and the system resolver. It reads statically first, then falls back to OEP's dedicated Edge. It shows the Markdown extract and offers to open the link in the default browser. Page scripts run in Edge.
+- This decision does not change the model's own `oep_web_read` and `oep_web_search` auto-reads, which still use the public-address rule. Change that only on an explicit owner decision.
+
+## 2026-11-27 Dedicated persistent Edge for web reading, with hand-off to the owner (owner decision, 1.0.15)
+
+- OEP reads web pages in stages:
+  1. It tries a static read with a regular Edge User-Agent.
+  2. If that read is refused, or the page needs JavaScript, it falls back to rendering in OEP's own **persistent** Edge profile, kept under the OEP data root.
+- The rendered read runs a real Edge with a normal window size, kept hidden. It keeps cookies, site consent and any sign-ins the owner makes there. It is separate from the owner's personal Edge profile.
+- When a page shows a CAPTCHA, a "verify you are human" check or a sign-in wall, OEP shows that Edge window. The owner handles it once, then reading continues. These checks are never bypassed automatically.
+- The same mechanism serves:
+  - the reader panel for clicked links, which has no site restriction (see the earlier entry);
+  - the model's web-read and auto-read after search.
+- Rejected:
+  - A disposable profile per read: strict sites still refuse a first-time visitor.
+  - Borrowing the owner's personal Edge profile: it exposes all personal sign-ins, and the profile lock conflicts while the owner has Edge open.
+
+## 2026-11-27 Restore agent-browser and searxng-search as default Skills (owner correction, 1.0.15)
+
+- The owner's original default-Skill list included both `agent-browser` and `searxng-search`. Neither has shipped:
+  - The tech lead removed `searxng-search` to keep the list at 20, assuming that agent-browser covers web search. That was not the owner's decision.
+  - `agent-browser` was never delivered.
+- Both ship in 1.0.15 as default Skills, backed by OEP tools.
+  - `agent-browser` is backed by OEP's dedicated persistent Edge (see the decision above).
+    - Agents may open pages, read rendered content, click, fill fields, scroll and take page snapshots, with no site allowlist.
+    - Sign-in walls and CAPTCHAs hand the window to the owner.
+    - Actions that submit data to external sites (form submit, purchase, post) follow the existing approval model for external write effects.
+  - `searxng-search` is backed by a new search source, **SearXNG**, under Settings → 模型提供者 → Search.
+    - The owner enters a SearXNG base URL; OEP uses its JSON API.
+    - When no SearXNG source is configured, the Skill falls back to OEP's existing search (Gateway search, otherwise Bing through Edge).
+- The default Skill list grows beyond 20 instead of dropping another Skill.
+
+## 2026-11-27 web-test default Skill and SearXNG without Docker (owner input)
+
+- `web-test` also becomes a default Skill. Workflow authoring needs it, for example to verify browser steps such as the Sales OI C4C read.
+  - It is backed by OEP's dedicated Edge: open a page, act, assert visible text or elements, and capture a screenshot as evidence.
+- SearXNG must work for the whole company, and most company PCs cannot install Docker. Plan:
+  - Preferred: one shared SearXNG server on the company network, run by IT or the Gateway admin. Every OEP points at its URL, and nothing is installed on individual PCs.
+  - Fallback, pending a spike: OEP runs SearXNG itself as a local background process using its bundled Python, with no Docker.
+    - SearXNG is AGPL-3.0. Running it unmodified as a separate process is acceptable. Ship its license and source reference, and confirm with the owner before bundling.
+    - Windows is not an officially supported SearXNG platform, so the spike must prove that it starts and searches reliably on Windows.
+  - Until either option exists, `searxng-search` uses OEP's existing search.
+- 2026-11-27 update: the owner confirmed that a shared company server (option A) is not possible. OEP will bundle and run SearXNG locally (option B), subject to the Windows spike result. Running AGPL-3.0 SearXNG unmodified as a separate local process is accepted. OEP ships its license and a source reference.
+
+## 2026-11-28 Standalone desktop application with Electron (owner decision)
+
+- After the items requested on 2026-11-27 are complete, OEP is packaged as a standalone Windows desktop application. Those items are:
+  - 1.0.15
+  - web reading through a dedicated Edge
+  - the link reader panel
+  - the agent-browser, web-test and searxng-search Skills
+  - local SearXNG
+- Shell: **Electron**, chosen by the owner over WebView2. Reasons:
+  - The browser engine version is pinned and verified by us, independent of company PC settings.
+  - A later macOS version is easier.
+- Accepted cost: the package grows to roughly 880 MB per version.
+- Architecture follows the packaging assessment (`docs/reviews/ELECTRON_PACKAGING_ASSESSMENT.md`, branch commit 4199919): a thin Electron shell.
+  - The existing Node service, Python, OpenCode and local SearXNG run as separate supervised processes.
+  - Security settings and behaviour: `contextIsolation`, `sandbox`, no `nodeIntegration`, single-instance lock, system tray for "keep running / stop and exit", and external links handed to the default browser.
+  - Install, upgrade, rollback and uninstall keep the existing maintenance scripts.
+  - Authenticode signing is required for company deployment.
+
+## 2026-11-28 SearXNG ships as a fallback search source (owner decision, 1.0.15)
+
+- Spike result (`docs/reviews/SEARXNG_WINDOWS_SPIKE.md`, branch commit 2e5fd1b):
+  - SearXNG runs on Windows with OEP's bundled Python 3.12.10. It needs no Docker, no admin rights and no compiler.
+  - Startup takes about 1–6 s and it uses about 70–80 MB of memory.
+  - It needs a 6-line shim to replace a Unix-only module.
+  - Only Bing is a dependable engine. Google refuses, DuckDuckGo shows a CAPTCHA, and Brave rate-limits.
+- Decision:
+  - Bundle SearXNG (about +95 MB) as a **fallback** source behind the `searxng-search` Skill.
+  - Primary search stays Bing through Edge, plus dedicated-Edge page reading.
+  - SearXNG is used only when primary search fails, or when the Skill is invoked explicitly.
+  - Follow the spike's design: on-demand start, 127.0.0.1 on a random port, a per-user secret, a parent-PID watchdog, engine settings rebuilt from OEP's template, and a pinned version updated with OEP releases.
+  - Ship the AGPL-3.0 license and the exact source including the shim, and add curl_cffi's bundled-library notices to the third-party notices.
+
+## 2026-11-28 Dedicated persistent Edge implementation (1.0.15 Part B)
+
+- Code: `apps/launcher/src/web-edge.ts` (browser, lock, proxy, hand-off), `rendered-read.ts` (reads in tabs of that browser). Tests: `tests/e2e/web-edge.test.ts`, `npm run test:e2e:web-edge`.
+- Profile: one OEP-owned profile at `<data root>\web-edge\profile`.
+  - It is separate from the throwaway search profile and from `<data root>\browser-operate\profile`.
+  - Reason: the browser-operate profile holds the owner's company sign-in for the fixed company Workflows. Agent browsing has no site allowlist, so it must never reach those cookies. browser-operate also launches its own Edge per run, and two Edge processes cannot share one profile.
+- Window: Edge runs headless (`--headless=new`). Each tab gets a 1440×900 viewport on a 1920×1080 screen through `Emulation.setDeviceMetricsOverride`. The User-Agent has no `Headless` token, and `--disable-blink-features=AutomationControlled` keeps `navigator.webdriver` false.
+  - Rejected: an off-screen headed window. Measured on the company test PC, Windows clamped the window to the small display (viewport 1028×523 instead of 1440×900). A page in a window outside every monitor was also reported as hidden, the window showed a taskbar button, and new tabs risk taking focus.
+- Hand-off: when a page shows a CAPTCHA, a "verify you are human" check or a sign-in wall:
+  1. The read fails with `web-read-handoff`. The tool result carries the zh-TW and en message for the owner, plus the kind and the URL (origin and path only, never query values).
+  2. As soon as no other read holds the browser, OEP closes the headless Edge with `Browser.close` so cookies flush, then reopens the same profile as a visible window at (60, 40) on that page.
+  3. The hand-off ends when the page has been free of the check for two probes one second apart, when the owner presses Continue (`POST /api/web/browser-handoff` with `{"action":"continue"}`), or after 10 minutes. The visible window then closes with `Browser.close`, and the next read starts headless with the owner's cookies.
+  - While a hand-off is open, browser reads fail at once with `web-read-handoff-pending`. Static reads still work. `GET /api/web/browser-handoff` returns the current hand-off for the GUI and the link reader panel.
+  - In the visible window the owner's page loads in full (images and frames) and may open a sign-in popup. Its requests still pass the network policy of the read that found the check. Downloads stay denied.
+  - Detection runs on the visible page only: CAPTCHA frames and widgets (reCAPTCHA, hCaptcha, Turnstile, Arkose, GeeTest, DataDome), human-check wording in the title or on a short page, a challenge title such as "Just a moment", or a visible password field on a short page. OEP never solves or bypasses these checks.
+- Lock: up to two model-initiated (public) reads may share the browser, each in its own tab. Owner-initiated reads and the hand-off take it alone.
+  - Reason: search auto-read reads the top two results in parallel within 14 s. Strict one-at-a-time access would time out the second read.
+- Network policy, as policy periods on the browser's loopback proxy:
+  - Model-initiated work (`oep_web_read`, search auto-read, agent-browser, web-test) keeps the public-address rule: CDP Fetch denies non-public names and IP literals, and the proxy resolves every host itself and requires public answers.
+  - Owner-initiated reads (`ownerInitiated: true` in `ReadOptions` and `RenderedReadOptions`) may reach any HTTP(S) host, but only hosts their own tab requested. The tab's Fetch handler grants each host to the proxy before the request leaves, so a model tab that is open at the same time cannot borrow the permission.
+  - The static read for an owner read uses the operating system's resolver, and accepts intranet names and private addresses. If it fails for a reason other than type or size, for example a company certificate that only Edge trusts, Edge reads the page.
+  - Every period change closes all proxy connections, so no tunnel is reused across policies. Between periods the proxy refuses everything, including Edge's own background requests.
+- Caps kept: 15 s per browser read, 32 MB through the proxy per policy period, the 2 MB static limit and text limits of 12,000 characters for model reads and 48,000 for the reader panel. The request and document limits and the resource-type filter still apply to model reads.
+- Lifecycle:
+  - Edge starts on first use and stops after 5 idle minutes. It closes with `Browser.close`, with a `taskkill /T` fallback after 3 s.
+  - A crash, detected when the CDP socket closes, clears the instance, and the next use relaunches Edge.
+  - The runtime stop closes Edge.
+  - `--disable-breakpad` and `--disable-crash-reporter` prevent lingering crashpad processes. The tests count Edge processes by profile path and require zero after each test.
+- Rejected: one fresh disposable profile per read (the previous design); borrowing the owner's Edge profile; strict serialization.
+
+## 2026-11-28 agent-browser and web-test tools (1.0.15 Part B)
+
+- Code: `apps/launcher/src/agent-browser.ts`, `apps/adapter/src/opencode/browser-tools.ts`. Tests: `tests/e2e/agent-browser.test.ts`.
+- `oep_browser` covers open, read, snapshot, click, fill, scroll, press, screenshot, submit and close.
+  - Each conversation keeps one tab in the dedicated Edge.
+  - The snapshot is the visible text plus an outline built from the accessibility tree. Each entry has a ref (`e<backendNodeId>`).
+  - Targets are a ref, a visible label with an optional kind, or a CSS selector, all passed as JSON data.
+  - Clicks are native mouse events at a hit-tested point, as in `oep/browser-operate`.
+  - Screenshots are PNG files under `<data root>\web-edge\evidence\<date>\`, removed after 14 days.
+- `oep_web_test` opens a fresh tab, runs up to 30 steps and up to 30 checks, and returns `pass` or `fail` with each step, each check and screenshot evidence. The limit is 60 s per test and 15 s per step.
+- Availability: both tools need their enabled Skill (`agent-browser`, `web-test`) and the assistant's Read web pages setting. Like the other web tools, they are not available in scheduled or plugin tasks. They reach public addresses only, with no site allowlist.
+- External write approval: a click or Enter is refused on a control that would send data to a site. That covers a submit control of a POST form, or a label such as buy, post, send, confirm, delete or their Chinese equivalents. The `submit` action needs approval:
+  - Interactive chat had no per-invocation approval for external writes. Install consent covers custom MCP tools, and only unattended tasks use the Review page.
+  - Chosen: a one-time code of 6 characters, valid for 10 minutes. It is bound to the conversation, the site origin and the control label.
+  - The code must appear in the owner's own next message ("確認送出 CODE"). Page text and the model cannot write owner messages, and the message that started the current turn was written before the code existed. Delegated turns never approve.
+  - A web-test approval covers the submit steps on that test's own site.
+  - GET forms, such as search boxes, need no approval.
+  - Residual risk: a compromised model could misdescribe what the owner approves. The code still limits the approval to one control on one site.
+- Between actions the agent's tab may not load anything: its request authorization throws until the next action.
+- `oep/browser-operate` is unchanged and stays limited to the fixed company Workflows. The page helpers were written separately, after its design.
+- Rejected:
+  - Free submits.
+  - The Review page for interactive submits: it needs new chat UI, and the owner is already present in the conversation.
+  - Approval through the model's own confirmation.
+
+## 2026-11-28 Bundled SearXNG fallback search source (1.0.15 Part B)
+
+- Code: `apps/launcher/src/searxng.ts`, `workers/searxng/` (launcher, 6-line `pwd` shim, settings template), `scripts/release/bundled.mjs` (`bundleSearxng`), `apps/adapter/src/opencode/web-search.ts`. Tests: `tests/e2e/searxng.test.ts` (real launcher with a synthetic `searx.webapp`), `tests/contract/searxng-fallback.test.ts`, `tests/contract/searxng-bundle.test.ts`.
+- Pin: SearXNG `b5605b8f2fa2591108ab8e3f4fc16e88f7d66fe4` (2026-11-26), the commit the spike verified. Its GitHub source archive is pinned by SHA-256, and the 36 cp312 win_amd64 or pure wheels from its `requirements.txt` are pinned with PyPI SHA-256 in `config/runtime.pin.json`.
+  - The bundler keeps only `searx/`, `LICENSE` and `requirements.txt`, so the Windows-invalid file name under `utils/` never appears.
+- Layout: `vendor/searxng/` holds `searx/`, a frozen version file (no git at startup), `launcher.py`, `shim/pwd.py`, `SOURCE.md` and a private `site-packages/`.
+  - Wheels do not go into `vendor/python/Lib/site-packages`, so OEP's own Python workers keep their environment.
+  - The release scan treats `vendor/searxng/` as pinned upstream like `vendor/python/`: its generic hits are private-address and hostname examples, and the credential checks still apply.
+- Runtime:
+  - Started on demand with `vendor\python\python.exe -I -X pycache_prefix=<data>\searxng\pycache vendor\searxng\launcher.py`, hidden, bound to 127.0.0.1 on a free random port.
+  - A per-user random 32-byte secret is kept in `<data root>\searxng\secret` and passed as `SEARXNG_SECRET`, never written to settings.
+  - Settings are regenerated from `workers/searxng/settings.yml` on every start: Bing, Wikipedia and Wikidata, limiter and Valkey off, JSON format. Each query passes a language (zh-TW for Chinese, ja, ko, otherwise the OS locale or en).
+  - The parent-PID watchdog uses `OpenProcess(SYNCHRONIZE)`, not stdin. The health check polls `/healthz` for up to 20 s. A hard stop on exit, an idle stop after 10 minutes, a restart when the process has died, and no new start attempt for 30 s after a failed start.
+- Wikipedia User-Agent contact: the generic string "OEP local search", with no company or personal data. Wikimedia's policy expects a real contact, so an operator can set `OEP_SEARXNG_CONTACT`. Nothing sets it by default.
+- Search behaviour:
+  - When the primary search (Gateway, or Bing or DuckDuckGo through Edge) fails or returns nothing, OEP tries SearXNG once and reports `searchFallback` with `to: "searxng"` and the reason (`challenge`, `no-results` and so on). Without Edge and a Gateway search tool, SearXNG serves alone.
+  - `oep_searxng_search` backs the `searxng-search` Skill. It uses SearXNG, or OEP's other search when SearXNG is off, missing or empty, and reports that in `searchFallback`.
+- Setting: Settings → 模型提供者 → Search → 「SearXNG（本機備援）」, on by default when the build includes SearXNG. It shows the health status and has a check button (`POST /api/settings/model/search/searxng-test`). The choice is stored as a settings audit marker, so no Web migration is needed.
+- Licenses:
+  - The SearXNG component (AGPL-3.0-or-later) passes the release policy only through its reviewed entry in `config/license-allowlist.json`. It ships the AGPL text, and `SOURCE.md` gives the exact archive, the SHA-256 and the full text of OEP's launcher, shim and version file.
+  - Every wheel's license files are reproduced. certifi is MPL-2.0.
+  - `scripts/release/licenses/curl-cffi-bundled.license` reproduces the upstream notices of the libraries in curl_cffi's DLL: curl 8.23.0, curl-impersonate 2.3.1, BoringSSL, zlib 1.3.1, brotli 1.2.1, zstd 1.5.7, c-ares 1.34.9, nghttp2 1.63.0, ngtcp2 1.20.0 and nghttp3 1.15.0.
+  - MIT-0, curl, OpenSSL and Zlib were added to the permissive license categories.
+  - Legal review is still required before company-wide distribution.
+- Measured on this PC with the real build: start to healthy in 1.1 s; both test queries returned 10 Bing results; Wikidata did not respond (as in the spike).
+- Rejected:
+  - A git checkout, which fails on Windows.
+  - Wheels in OEP's own `site-packages`.
+  - A stdin watchdog.
+  - Writing the secret into settings.
+  - Hard-coding a company contact.
+
+## 2026-11-28 Default Skills by version (1.0.15 Part B)
+
+- `agent-browser`, `web-test` and `searxng-search` are default Skills, enabled for the main assistant. Their descriptions are in zh-TW and en. The default list now has 13 bundled entries and may exceed 20 together with company Skills.
+- `defaults.json` entries carry `since`: 1 for the original set, 2 for the browsing Skills. `CapabilityLibrary.seed()` installs each version once (`capability_defaults` markers `skills-v1`, `skills-v2`).
+  - An upgraded data folder therefore receives the new Skills, while a default Skill the owner removed stays removed.
+  - Rejected: re-seeding every default on every start, which would restore removed Skills.

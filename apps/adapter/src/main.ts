@@ -407,7 +407,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const telegramHistory = /^\/api\/agents\/([a-z\d_-]{1,80})\/telegram-history(?:\/([\da-f-]+))?$/.exec(path);
     const { csrf } = auth.authorize(request,
       path === '/api/settings/model/gateway' || path === '/api/settings/model/gateway/search' ||
-      path === '/api/settings/model/search' || path === '/api/settings/web-audit' ||
+      path === '/api/settings/model/search' || path === '/api/settings/web-audit' || path === '/api/web/browser-handoff' ||
       path === '/api/settings/channels' || path === '/api/settings/delegation-budgets' ||
       agentControl || Boolean(telegramHistory || projectChanges || projectFiles));
     if (method === 'POST' && (path === '/api/preview/reader' || path === '/api/preview/open')) {
@@ -799,16 +799,47 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
     if (path === '/api/settings/model/search') {
       if (method === 'POST') {
-        const { engine, fallbackOrder, ...extra } = await body(request, 4096);
-        if (Object.keys(extra).length || !searchEngine(engine) || fallbackOrder !== undefined && !searchFallbackOrder(fallbackOrder)) {
+        const { engine, fallbackOrder, searxng, ...extra } = await body(request, 4096);
+        if (Object.keys(extra).length || !searchEngine(engine) || fallbackOrder !== undefined && !searchFallbackOrder(fallbackOrder) ||
+            searxng !== undefined && typeof searxng !== 'boolean') {
           throw new HttpError(400, 'browser-search-engine');
         }
         store.saveBrowserSearchEngine(engine, fallbackOrder);
+        if (searxng !== undefined) store.saveSearxngFallback(searxng);
       }
       const provider = await activeWebSearch(runtime, store);
       return send(response, 200, { engine: store.browserSearchEngine(), fallbackOrder: store.browserSearchFallbackOrder(),
         available: runtime.browserSearch?.available() ?? false,
-        provider: publicSearchProvider(provider) });
+        provider: publicSearchProvider(provider), searxng: searxngSettings() });
+    }
+    if (path === '/api/settings/model/search/searxng-test' && method === 'POST') {
+      // Starts the bundled SearXNG if needed and runs the built-in test query, so the owner sees its health.
+      if (Object.keys(await body(request, 4096)).length) throw new HttpError(400, 'web-search-test-invalid');
+      if (testingSearch) return send(response, 200, { issue: 'rate-limit', searxng: searxngSettings() });
+      if (!runtime.searxng?.available()) return send(response, 200, { issue: 'searxng-unavailable', searxng: searxngSettings() });
+      const caller = new AbortController();
+      response.once('close', () => caller.abort());
+      testingSearch = true;
+      try {
+        const query = 'Open source software definition';
+        store.recordWebLookup('settings:search-test', 'search', query);
+        const { rows } = await runtime.searxng.search(query, 'en', AbortSignal.any([caller.signal, AbortSignal.timeout(30_000)]));
+        return send(response, 200, { count: rows.length, ...(rows.length === 0 && { issue: 'no-results' }), searxng: searxngSettings() });
+      } catch {
+        return send(response, 200, { issue: 'searxng-unavailable', searxng: searxngSettings() });
+      } finally { testingSearch = false; }
+    }
+    function searxngSettings() {
+      return { enabled: store.searxngFallback(), ...runtime.searxng?.status() ?? { available: false, state: 'unavailable' } };
+    }
+    if (path === '/api/web/browser-handoff') {
+      // The owner finishes a CAPTCHA, human check or sign-in in OEP's Edge window, then may press Continue here.
+      if (method === 'POST') {
+        const { action, ...extra } = await body(request, 1024);
+        if (Object.keys(extra).length || action !== 'continue') throw new HttpError(400, 'browser-handoff-invalid');
+        await runtime.webEdge?.continueHandoff();
+      }
+      return send(response, 200, { handoff: runtime.webEdge?.handoff() ?? null });
     }
     if (path === '/api/settings/model/search/test' && method === 'POST') {
       if (Object.keys(await body(request, 4096)).length) throw new HttpError(400, 'web-search-test-invalid');
