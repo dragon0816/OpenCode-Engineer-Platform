@@ -1043,3 +1043,21 @@ A primed session alone did not fix Chinese queries: Bing also degrades results f
     - Windows is not an officially supported SearXNG platform, so the spike must prove that it starts and searches reliably on Windows.
   - Until either option exists, `searxng-search` uses OEP's existing search.
 - 2026-11-27 update: the owner confirmed that a shared company server (option A) is not possible. OEP will bundle and run SearXNG locally (option B), subject to the Windows spike result. Running AGPL-3.0 SearXNG unmodified as a separate local process is accepted. OEP ships its license and a source reference.
+
+## 2026-11-28 Standalone desktop application with Electron (owner decision)
+
+- After the items requested on 2026-11-27 are complete, OEP is packaged as a standalone Windows desktop application. Those items are:
+  - 1.0.15
+  - web reading through a dedicated Edge
+  - the link reader panel
+  - the agent-browser, web-test and searxng-search Skills
+  - local SearXNG
+- Shell: **Electron**, chosen by the owner over WebView2. Reasons:
+  - The browser engine version is pinned and verified by us, independent of company PC settings.
+  - A later macOS version is easier.
+- Accepted cost: the package grows to roughly 880 MB per version.
+- Architecture follows the packaging assessment (`docs/reviews/ELECTRON_PACKAGING_ASSESSMENT.md`, branch commit 4199919): a thin Electron shell.
+  - The existing Node service, Python, OpenCode and local SearXNG run as separate supervised processes.
+  - Security settings and behaviour: `contextIsolation`, `sandbox`, no `nodeIntegration`, single-instance lock, system tray for "keep running / stop and exit", and external links handed to the default browser.
+  - Install, upgrade, rollback and uninstall keep the existing maintenance scripts.
+  - Authenticode signing is required for company deployment.
