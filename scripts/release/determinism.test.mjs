@@ -63,6 +63,8 @@ test('兩次建置的 ZIP 完全相同，且清單涵蓋每個發行檔案', () 
       'docs/design/COMPANY_WORKFLOWS_LIVE_TEST.md',
       'scripts/windows/external-helper-job.ps1', 'scripts/windows/external-helper-native.cs',
       'workers/bi/worker.py', 'tests/oracles/requirements.txt', ...releaseDocs,
+      'workers/searxng/launcher.py', 'workers/searxng/shim/pwd.py', 'workers/searxng/settings.yml',
+      'apps/launcher/src/web-edge.ts', 'apps/launcher/src/agent-browser.ts', 'apps/launcher/src/searxng.ts',
     ]) {
       assert.deepEqual(Buffer.from(files[path]), readFileSync(path), path);
     }
@@ -77,6 +79,17 @@ test('兩次建置的 ZIP 完全相同，且清單涵蓋每個發行檔案', () 
       assert.deepEqual(Buffer.from(files['Install OEP.cmd']), readFileSync('scripts/release/Install OEP.cmd'));
       assert.ok(files['vendor/python/Lib/site-packages/pypdfium2_raw/pdfium.dll']?.length);
       assert.ok(files['vendor/python/Lib/site-packages/pypdfium2-5.15.2.dist-info/licenses/BUILD_LICENSES/cibw_musl/libgcc_and_libstdc++.txt']?.length);
+      // The bundled SearXNG fallback search: source, OEP's launcher and shim, private wheels and every notice.
+      assert.ok(files['vendor/searxng/searx/webapp.py']?.length);
+      assert.deepEqual(Buffer.from(files['vendor/searxng/launcher.py']), readFileSync('workers/searxng/launcher.py'));
+      assert.deepEqual(Buffer.from(files['vendor/searxng/shim/pwd.py']), readFileSync('workers/searxng/shim/pwd.py'));
+      assert.match(Buffer.from(files['vendor/searxng/SOURCE.md']).toString('utf8'), /b5605b8f2fa2591108ab8e3f4fc16e88f7d66fe4/);
+      assert.ok(Object.keys(files).some((path) => /^vendor\/searxng\/site-packages\/curl_cffi\.libs\/libcurl-impersonate-[^/]+\.dll$/.test(path)));
+      assert.ok(!Object.keys(files).some((path) => path.startsWith('vendor/python/Lib/site-packages/flask/')));
+      const thirdParty = Buffer.from(files['THIRD_PARTY_LICENSES.md']).toString('utf8');
+      for (const text of ['## SearXNG', 'GNU AFFERO GENERAL PUBLIC LICENSE', '## certifi', 'MPL-2.0', 'libcurl-impersonate bundled in curl_cffi',
+        'BoringSSL', 'nghttp2']) assert.ok(thirdParty.includes(text), text);
+      assert.match(Buffer.from(files['NOTICE']).toString('utf8'), /SearXNG \S+ \(AGPL-3\.0-or-later\)/);
     }
     assert.match(Buffer.from(files['THIRD_PARTY_LICENSES.md']).toString('utf8'), /AEP Hermes Skill Pack/);
     const skillRoot = 'apps/adapter/default-skills/';

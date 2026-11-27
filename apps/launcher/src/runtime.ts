@@ -26,6 +26,8 @@ import { browserSearch } from './browser-search.ts';
 import { renderedReader } from './rendered-read.ts';
 import { WebEdge } from './web-edge.ts';
 import { AgentBrowser } from './agent-browser.ts';
+import { bundledSearxng, LocalSearxng } from './searxng.ts';
+import { repo } from './paths.ts';
 
 export type Runtime = Awaited<ReturnType<typeof startRuntime>>;
 
@@ -35,6 +37,7 @@ type SyntheticGateway = Omit<Parameters<typeof startGateway>[0], 'trace' | 'web'
   readWebPage?: ReturnType<typeof webReader>;
   browserSearch?: ReturnType<typeof browserSearch>;
   webEdge?: WebEdge;
+  searxng?: LocalSearxng;
 };
 
 export async function startRuntime(root: string, synthetic?: SyntheticGateway, profile?: string, customMcp: readonly CustomMcp[] = [],
@@ -89,11 +92,15 @@ export async function startRuntime(root: string, synthetic?: SyntheticGateway, p
   const webEdge = profile ? synthetic?.isolatedJob ? synthetic.webEdge :
     new WebEdge({ profile: join(dirname(dirname(profile)), 'web-edge', 'profile') }) : undefined;
   const agentBrowser = webEdge && new AgentBrowser(webEdge, join(dirname(dirname(profile!)), 'web-edge', 'evidence'));
+  // The bundled SearXNG fallback search source starts on first use and stops with the runtime.
+  const searxngOptions = profile && !synthetic?.isolatedJob ? bundledSearxng(repo, dirname(dirname(profile))) : undefined;
+  const searxng = synthetic?.isolatedJob ? synthetic.searxng : searxngOptions &&
+    new LocalSearxng({ ...searxngOptions, contact: process.env.OEP_SEARXNG_CONTACT || undefined });
   async function closeRelays() {
     toolTickets?.close();
     mcpOAuth?.close();
     const results = await Promise.allSettled([broker?.close(), remoteMcp?.close(), knowledge?.close(), relay.close(),
-      synthetic?.isolatedJob ? undefined : webEdge?.close()]);
+      synthetic?.isolatedJob ? undefined : webEdge?.close(), synthetic?.isolatedJob ? undefined : searxng?.stop()]);
     if (results.some((result) => result.status === 'rejected')) throw new Error('Runtime relays could not close');
   }
   try {
@@ -207,7 +214,7 @@ export async function startRuntime(root: string, synthetic?: SyntheticGateway, p
       webSearch: credentialsConfigured ? gatewaySearch(settings) : undefined,
       browserSearch: localSearch,
       // Pages that refuse plain HTTP clients or render their text with scripts are read in OEP's dedicated Edge.
-      webEdge, agentBrowser,
+      webEdge, agentBrowser, searxng,
       readWebPage: profile ? synthetic?.isolatedJob && synthetic.readWebPage ||
         webReader(undefined, undefined, webEdge && renderedReader({ edge: webEdge })) : undefined };
   } catch (error) {
