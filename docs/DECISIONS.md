@@ -826,3 +826,9 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 - The chat header opens the explorer for an active bound specialist. The explorer loads one directory at a time and hides cache, dependency, and Git entries by default. The read-only file tabs show UTF-8 source with line numbers, Markdown preview, and PNG, JPEG, GIF, and WebP previews. The directory and file limits are 2,000 entries and 512 KiB.
 - Paired owner requests require CSRF and a current binding revision. The adapter checks the existing ACL, then reopens the folder and each requested component with pinned, read-only Windows handles. Successful listings and reads log the action and assistant ID without paths or contents. File previews create no attachments or model inputs. Confidential projects keep their existing restrictions on model access.
 - Change markers use the current binding’s recent pending and applied proposals. New files appear with U, and modified files use a dot. A pending addition becomes readable after it is written to the folder. Apply and revert continue through proposal review.
+
+## 2026-11-27 BI 審核發布與擷取 Skill 助理
+
+- BI 建置頁在送審後顯示三個步驟。直接開啟該筆審核，顯示全稿已決定及剩餘卡片數，並在核准後提供發布。既有逐卡決定、發布所選變更及來源或基底變更檢查沿用原規則。建置與審核工作台使用相同的發布確認與端點。發布後顯示該知識庫的發布序號，並可開啟知識庫概覽。
+- 擷取 Skill 編輯器下方的 AI 助理沿用擷取階段的模型與分類規則。對話依知識庫、領域及 Skill 分頁保存近期紀錄，並比較提案與當前 Markdown。套用只更新分頁內的草稿，由擁有者另行儲存。草稿在提案後有修改時，保留編輯並要求重新提案。機密範圍只提供 Gateway。
+- 變更由 OEP 主程式提供，沿用 BI Knowledge 1.6.3 套件及既有資料庫結構。

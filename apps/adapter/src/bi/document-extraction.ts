@@ -50,7 +50,7 @@ type State = 'converting' | 'converted' | 'extracting' | 'validating' | 'ingeste
 type Cause = WorkerIssue | 'link' | 'model' | 'interrupted' | 'base-changed' | 'no-candidates' | 'isolation-unavailable';
 export type ExtractionStatus = { id: string; source: Source; schema: string; state: State; completedChunks: number;
   totalChunks: number; candidates: DocumentCandidate[]; pages?: PageStatus[]; issue?: Cause; reviewId?: string; reused?: boolean;
-  baseRevision?: string | null; reviewState?: string; vault?: string; title?: string; publication?: string;
+  baseRevision?: string | null; reviewState?: string; staleReviewId?: string; vault?: string; title?: string; publication?: string;
   summary?: Counts;
   mode?: PipelineMode; stage?: 'convert' | 'ingest' | 'testing'; benchmark?: BenchmarkReport;
   benchmarkCurrent?: boolean; benchmarkFresh?: boolean; benchmarkDomain?: string; canBenchmark?: boolean;
@@ -798,6 +798,7 @@ export class DocumentExtraction {
       status.conversion = { ...status.conversion, revision: revision.revision, edited: revision.markdown !== null, stale,
         ...(revision.markdown !== null && conversionPreview(editedSegments(revision.markdown, source, revision.revision))) };
       if (stale && !status.scheduled) {
+        if (status.reviewId && !status.publication) status.staleReviewId = status.reviewId;
         status.state = 'converted';
         status.stage = 'convert';
         delete status.reviewState;

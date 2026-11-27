@@ -2,6 +2,7 @@ import { bindFilePicker, joinText, LocalizedError, message, optionText, setText 
 import { errorText, request, sampleKnowledgeID } from './api.js';
 import { drawCardReview } from './card-review.js';
 import { sourceLocation } from './bi-source-passage.js';
+import { confirmBiPublication, knowledgeLink, publishedVersion, reviewEndpoint } from './bi-publication.js';
 
 const element = (tag, text) => {
   const node = document.createElement(tag);
@@ -42,8 +43,8 @@ function showArticleComparison(parent, { previous, candidate }) {
   parent.append(evidence);
 }
 
-export function bindReview(anchor, onPublish, openPreview) {
-  const endpoint = '/api/knowledge/reviews';
+export function bindReview(anchor, onPublish, openPreview, openKnowledge) {
+  const endpoint = reviewEndpoint;
   const refreshers = [];
   refreshers.push(refreshBusinessCards);
   let openBiReview;
@@ -263,7 +264,7 @@ export function bindReview(anchor, onPublish, openPreview) {
         const result = await request(endpoint, { data: { action: 'compare', id, ...(kind === 'bi' && { domains: true }) }, signal });
         if (signal.aborted || !comparison.isConnected || sequence !== comparisonRequest || edit !== row.edit) return;
         if (kind === 'bi' && (!tab.isActive() || cardControls.saving?.())) return;
-        if (kind === 'bi') drawCardReview(workspace, comparison, result, row, state, tab, draft.vault.title, cardControls);
+        if (kind === 'bi') drawCardReview(workspace, comparison, result, row, state, tab, draft.vault.title, cardControls, publicationSection());
         else showArticleComparison(comparison, result);
       }
       if (kind === 'bi' || row.status === 'pending' || row.status === 'approved') {
@@ -312,7 +313,32 @@ export function bindReview(anchor, onPublish, openPreview) {
         controls.append(more);
         if (row.active) action('rollback', message('review.restore-previous-release'), undefined, more);
         if (row.inactive) action('reactivate', message('review.re-enable'), undefined, more);
-      } else if (row.status === 'approved' && !row.publication && !row.staleSource) action('publish', message('review.publish'));
+      } else if (kind === 'wiki' && row.status === 'approved' && !row.publication && !row.staleSource) action('publish', message('review.publish'));
+
+      function publicationSection() {
+        if (kind !== 'bi') return;
+        const section = element('section');
+        section.className = 'bi-publication';
+        if (row.publication) {
+          section.append(element('strong', publishedVersion(row.publicationVersion)), knowledgeLink(row.vault, openKnowledge));
+        } else if (row.status === 'approved' && (row.staleSource || row.staleBase)) {
+          section.append(element('p', message(row.staleSource ? 'review.biStaleSource' : 'review.biStaleBase')));
+        } else if (row.status === 'approved') {
+          section.append(element('strong', message('jobs.approved')), element('p', message('review.biPublishExplanation')));
+          const notice = element('p');
+          notice.setAttribute('role', 'status');
+          const publish = button(section, message('review.publish'), async () => {
+            if (confirmBiPublication(signal)) await mutate('publish', () => ({}));
+          }, notice);
+          publish.className = 'bi-primary';
+          publish.dataset.biReviewPublish = '';
+          mutationButtons.push(publish);
+          section.append(notice);
+        } else return;
+        return section;
+      }
+      const publication = publicationSection();
+      if (publication) body.prepend(publication);
     }
 
     function displayedState(row) {

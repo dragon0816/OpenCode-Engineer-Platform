@@ -10,7 +10,7 @@ export type AssistDraft =
   | { stage: 'testing'; settings: PipelineSettings['testing'] }
   | { stage: 'dashboard'; views: PipelineSettings['dashboard']; analyses: string[]; definitions: Analysis[] };
 export type AssistScope = { stage: AssistStage; vault: string; domain: string; schema: string };
-export type AssistAction = 'proposed' | 'refined' | 'invalid' | 'failed' | 'blocked' | 'rejected' | 'accepted' | 'reverted';
+export type AssistAction = 'proposed' | 'refined' | 'invalid' | 'failed' | 'blocked' | 'rejected' | 'accepted' | 'reverted' | 'applied';
 export type AssistRevision = { revision: number; action: 'baseline' | 'accepted' | 'reverted'; at: number; draft: AssistDraft };
 export type AssistMessage = { conversation: string; instruction: string; reply: string; proposal?: string;
   before?: unknown; after?: unknown };

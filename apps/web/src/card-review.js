@@ -84,7 +84,7 @@ function passagesByCard(snapshot) {
 
 const searchText = text => text.normalize('NFKC').toLowerCase();
 
-export function drawCardReview(workspace, right, comparison, row, state, tab, draftTitle, controls) {
+export function drawCardReview(workspace, right, comparison, row, state, tab, draftTitle, controls, publication) {
   const { previous, candidate, changedCardIds, domains = [], cardDomainIds = {}, previousCardDomainIds = {},
     cardDecisions = {}, cardDecisionHistory = [] } = comparison;
   const previousCards = new Map(previous?.cards.map(card => [card.id, card]));
@@ -185,6 +185,7 @@ export function drawCardReview(workspace, right, comparison, row, state, tab, dr
   pageStatus.setAttribute('role', 'status');
   pager.append(previousPage, next, pageStatus);
   body.append(changes, status, filters, toolbar, feedback, list, pager);
+  if (publication) body.prepend(publication);
   workspace.replaceChildren(header, body);
   workspace.hidden = false;
   workspace.dataset.reviewId = row.id;
