@@ -940,3 +940,8 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 - OEP checks local archive consent for both the source permission and each intake rule. A verified Telegram binding or owner page grant supplies the source scope. The host chooses by priority and default, or asks the owner. Intake receipts preserve the original binding and selected declaration across pending settings or a disabled installation.
 - BI Knowledge 1.6.4 uses the declaration with the existing target and domain configuration, exact owner-selected link approval, BI receipt keys, progress, scheduled resume and human publication approval. Previous BI archives retain their original inbox behavior.
 - Web migration `029_plugin_intake.sql` adds `plugin_intakes` after the 1.0.13 project settings migration. Telegram spool and Telegram chat both remain schema 3. [Design](design/PLUGIN_INTAKE_RULES.md)
+
+## 2026-11-27　OEP 外掛作者指引與本機開發包
+
+- 以 1.0.12 的實作及 11 月 23 日的本機信任決策作為作者指引。提供獨立可匯入的開發 Skill、雙語 Hello 範本和通用驗證及打包命令。驗證與打包共用現有套件解析器，摘要標示開發包為未簽章。
+- 首版範本使用通用頁面及隔離 Python worker。隨外掛啟用 Skill／Workflow、通用資料與審核、遷移工具、正式簽章及開發金鑰是後續工作。驗證範圍與限制記錄在 [外掛開發能力評估](reviews/PLUGIN_SDK_ASSESSMENT.md)。
