@@ -90,7 +90,7 @@ test('Chromium reviews capability cards, runs workflows and revises local capabi
 });
 
 test('Chromium imports the authoring Skill and runs the non-BI Hello plugin', { timeout: 120_000 }, async () => {
-  const root = mkdtempSync(join(dataDirectory(), 'plugin-authoring-'));
+  const root = dataDirectory();
   const profile = join(root, 'profile');
   const archive = join(root, 'hello-unsigned-dev.oepplugin');
   mkdirSync(profile);
