@@ -92,7 +92,13 @@ test('paired page routes scope worker jobs, sources, and owner publication to th
     };
     const missing = await install(samplePlugin({ runtime: true, dependency: 'nonexistent_oep_synthetic_distribution' }), 422);
     assert.equal(missing.errorDetail.code, 'plugin-python-dependencies');
-    const archive = samplePlugin({ runtime: true, timeoutMs: 5_000, dependency: 'openpyxl' });
+    const eventType = sampleID + '.ready';
+    const event = { type: eventType, description: { en: 'Ready for review', 'zh-TW': '待審閱' },
+      importance: 'important', handler: { kind: 'owner' } };
+    const archive = samplePlugin({ runtime: true, timeoutMs: 5_000, dependency: 'openpyxl', events: [event] });
+    const preview = await json(await request('/api/plugins/preview', { bytes: archive }));
+    assert.deepEqual(preview.events, [event]);
+    await json(await request('/api/plugins/install', { data: { token: preview.token, consent: false } }), 400);
     await install(archive);
     const otherId = 'oep.synthetic-other';
     const other = samplePlugin({ runtime: true, namespace: otherId });
@@ -141,6 +147,21 @@ test('paired page routes scope worker jobs, sources, and owner publication to th
       assert.match(response.headers.get('content-type')!, /text\/event-stream/);
       return (await response.text()).split('\n').filter((line) => line.startsWith('data: ')).map((line) => JSON.parse(line.slice(6)));
     }
+    const mailbox = route + '/mailbox';
+    await json(await request(mailbox, { data: { action: 'configure', capacity: 2, eventsPerMinute: 3, dispatchesPerDay: 1 },
+      headers: { 'X-OEP-CSRF': 'invalid' } }), 403);
+    await json(await call('event.post', { type: eventType, payload: { direct: true } }), 403);
+    assert.deepEqual((await frames(await start({ mode: 'event', type: sampleID + '.undeclared', payload: {} }))).at(-1).result,
+      { error: 'event-undeclared' });
+    const payload = { message: '<script>synthetic text</script>', details: ['reference only'] };
+    const posted = (await frames(await start({ mode: 'event', type: eventType, payload }))).at(-1);
+    assert.equal(posted.state, 'succeeded', JSON.stringify(posted));
+    const [waiting] = (await json(await request(mailbox))).events;
+    assert.deepEqual([waiting.id, waiting.state, waiting.payload, waiting.event], [posted.result.id, 'pending', payload, event]);
+    assert.equal((await json(await request('/api/plugins'))).find(({ id }: { id: string }) => id === sampleID).mailbox.important, 1);
+    const handled = await json(await request(mailbox, { data: { action: 'acknowledge', id: waiting.id } }));
+    assert.equal(handled.events[0].state, 'handled');
+    assert.equal(handled.dispatchCount, 0);
     const probe = await start({ mode: 'probe', private: privateFile, outside, port: address.port, missing: source.id });
     const probeResult = (await frames(probe)).at(-1);
     assert.equal(probeResult.state, 'succeeded', JSON.stringify(probeResult));

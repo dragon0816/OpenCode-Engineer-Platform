@@ -19,14 +19,14 @@ const installationQuery = `SELECT i.*, p.artifact, p.digest, p.description FROM 
   JOIN plugin_packages p USING(plugin_id, version)`;
 
 function describe(plugin: VerifiedPlugin) {
-  const { id, version, name, category, publisher, oepCompatibility, permissions, components } = plugin.manifest;
+  const { id, version, name, category, publisher, oepCompatibility, permissions, components, events } = plugin.manifest;
   const pages = components.pages.map(({ id }) => ({ id, title: plugin.views.find((view) => view.id === id)!.title }));
   const schemas = components.dataSchemas.map(({ id, version, entry }) => ({ id, version,
     digest: plugin.manifest.files.find(({ path }) => entry === path)!.sha256 }));
   const byID = (a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id, 'en');
   const dataContract = JSON.stringify([schemas.sort(byID), [...components.collections].sort(byID), [...components.reviewTypes].sort(byID)]);
   return { id, version, digest: plugin.digest, name, category, publisher, oepCompatibility, permissions, pages,
-    ...(components.intake.length && { intake: components.intake }), dataContract };
+    ...(components.intake.length && { intake: components.intake }), ...(events.length && { events }), dataContract };
 }
 
 type Description = ReturnType<typeof describe>;
@@ -200,6 +200,7 @@ export class PluginRegistry {
     const previous = description(row);
     if (!samePermissions(previous.permissions, plugin.manifest.permissions) ||
       JSON.stringify(previous.intake ?? []) !== JSON.stringify(plugin.manifest.components.intake) ||
+      JSON.stringify(previous.events ?? []) !== JSON.stringify(plugin.manifest.events) ||
       !compatibleWith(this.oepVersion, plugin.manifest.oepCompatibility)) {
       return this.createPreview(plugin, owner, row, true);
     }

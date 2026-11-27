@@ -9,7 +9,7 @@ export const sampleID = 'oep.synthetic';
 export const samplePage = 'oep.synthetic.page';
 
 export function samplePlugin(options: { version?: string; range?: string; body?: string; dataRead?: boolean;
-  runtime?: boolean; timeoutMs?: number; dependency?: string; namespace?: string; intake?: 'valid' | 'ungranted' } = {}) {
+  runtime?: boolean; timeoutMs?: number; dependency?: string; namespace?: string; intake?: 'valid' | 'ungranted'; events?: unknown } = {}) {
   const root = join(sampleDirectory, 'payload');
   const entries: Record<string, Buffer> = {};
   for (const file of readdirSync(root, { recursive: true, withFileTypes: true })) {
@@ -18,6 +18,7 @@ export function samplePlugin(options: { version?: string; range?: string; body?:
     entries['payload/' + relative(root, path).replaceAll('\\', '/')] = readFileSync(path);
   }
   const manifest = JSON.parse(readFileSync(join(sampleDirectory, 'manifest.json'), 'utf8'));
+  if (options.events !== undefined) manifest.events = options.events;
   if (options.intake) {
     const intake = join(sampleDirectory, '..', 'intake');
     manifest.components.intake = JSON.parse(readFileSync(join(intake, 'rules.json'), 'utf8'));

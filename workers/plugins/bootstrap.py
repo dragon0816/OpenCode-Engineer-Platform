@@ -112,6 +112,7 @@ def main():
     api.call = call
     api.BrokerError = BrokerError
     api.progress = lambda percent: call("progress.emit", percent=percent)
+    api.post_event = lambda event_type, payload: call("event.post", type=event_type, payload=payload)
     api.read_source = lambda id: base64.b64decode(call("sources.read", id=id)["base64"])
     api.read_data = lambda path: base64.b64decode(call("data.read", path=path)["base64"])
     api.write_data = lambda path, data: call("data.write", path=path, base64=base64.b64encode(data).decode("ascii"))

@@ -79,6 +79,8 @@ import { receiveBiDocument } from './http/bi-documents.ts';
 import { servePlugins } from './plugins/http.ts';
 import { biPlugin, PluginRuntime } from './plugins/runtime.ts';
 import { IntakeDispatcher } from './plugins/intake.ts';
+import { PluginEvents } from './plugins/events.ts';
+import { bindAgentTaskDispatch } from './plugins/dispatch-agent-task.ts';
 import { recoverPythonJobs } from './plugins/python.ts';
 import { monitorMcpTrust, sameStdioCommand } from './runs/mcp-trust.ts';
 import type { CustomStdioMcp } from './runs/custom-mcp.ts';
@@ -265,6 +267,11 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const workflowAuthoring = new WorkflowAuthoring(store.capabilityLibrary(), pluginOptions?.dataRoot ?? root, runtime);
   const chat = new ChatService(store, runtime, root, join(runtime.root, 'web-turns.jsonl'), (id) => events.notify(id), store, dispatcher,
     delegations, referencePicker, workflows);
+  const mailbox = new PluginEvents(store.pluginEvents(), plugins,
+    bindAgentTaskDispatch(store, chat, workflows, () => runtime.alias, session => {
+      sessions.set(session.id, session);
+      upstreamIDs.set(session.upstreamID, session.id);
+    }), runtime.redact);
   const uploadAudit = join(runtime.root, 'web-uploads.jsonl');
   const knowledgeStore = runtime.knowledge?.reviewStore;
   const extraction = runtime.knowledge && new DocumentExtraction(join(root, 'bi-documents.sqlite'), runtime.knowledge,
@@ -279,8 +286,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     if (!session || store.sessionOwner(session)?.origin !== 'web') throw new HttpError(404, 'plugin-not-installed');
     return externalSources.pluginFile(session, source, hash);
   }, extraction && { extraction, picker: referencePicker ?? pickLocalReference, inbox: telegram.inboxSchedule,
-    modelNotes: (aliases) => store.modelNotes(aliases), assistModel: external.biModel(runtime.redact) }, intake);
-  plugins.onActivate = (id) => intake.activated(id);
+    modelNotes: (aliases) => store.modelNotes(aliases), assistModel: external.biModel(runtime.redact) }, intake, mailbox);
+  plugins.onActivate = (id) => { intake.activated(id); mailbox.kick(); };
   delegations.registerWorker(store, chat, telegram.delegationBi, intake);
   delegations.registerExternal(external);
   const management = agentManagement(root, store, runtime, telegram, external);
@@ -410,7 +417,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
     if (path === '/api/plugins' || path.startsWith('/api/plugins/')) {
       const limit = path === '/api/plugins/oep.bi-knowledge/runtime' ? 1024 * 1024 : 256 * 1024;
-      await servePlugins(plugins, pluginRuntime, path, request, response, csrf, () => body(request, limit));
+      await servePlugins(plugins, pluginRuntime, path, request, response, csrf, () => body(request, limit), mailbox);
       return;
     }
     const sharePath = '/api/capabilities/share';
@@ -1782,8 +1789,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         resolve();
       });
     });
+    mailbox.start();
   } catch (error) {
-    await Promise.all([intake.close(), pluginRuntime.close(), workflows.close(), workflowAuthoring.close()]);
+    await Promise.all([intake.close(), mailbox.close(), pluginRuntime.close(), workflows.close(), workflowAuthoring.close()]);
     await dispatcher.close();
     await telegram.close();
     await events.close();
@@ -1802,6 +1810,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const closed = new Promise<void>((resolve) => server.close(() => resolve()));
       const stopped = chat.close();
       const pluginStopped = pluginRuntime.close();
+      const mailboxStopped = mailbox.close();
       const intakeStopped = intake.close();
       const workflowStopped = Promise.all([workflows.close(), workflowAuthoring.close()]);
       await events.close();
@@ -1809,7 +1818,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       await closed;
       await dispatcher.close();
       await intakeStopped;
-      await Promise.all([stopped, pluginStopped, workflowStopped, telegram.close(), extraction?.close(), ...active]);
+      await Promise.all([stopped, pluginStopped, mailboxStopped, workflowStopped, telegram.close(), extraction?.close(), ...active]);
       store.close();
     },
   };

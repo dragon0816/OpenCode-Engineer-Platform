@@ -321,7 +321,8 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
         } finally { store.close(); }
         {
           using db = new DatabaseSync(webDatabase);
-          db.exec(`DROP TABLE plugin_intakes;
+          db.exec(`DROP TABLE plugin_events; DROP TABLE plugin_event_admissions; DROP TABLE plugin_mailbox_settings;
+            DROP TABLE plugin_intakes;
             DROP TABLE assistant_project_handovers;
             ALTER TABLE assistant_project_folders DROP COLUMN test_command;
             ALTER TABLE assistant_project_folders DROP COLUMN default_branch;
@@ -339,6 +340,10 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
         assert.deepEqual([before.userVersion, after.userVersion], [prior, webLedgerVersion]);
         assert.equal(Object.hasOwn(before.counts, 'plugin_intakes'), false);
         assert.equal(after.counts.plugin_intakes, 0);
+        for (const table of ['plugin_events', 'plugin_event_admissions', 'plugin_mailbox_settings']) {
+          assert.equal(Object.hasOwn(before.counts, table), false);
+          assert.equal(after.counts[table], 0);
+        }
         assert.equal(Object.hasOwn(before.counts, 'assistant_project_handovers'), false);
         assert.equal(after.counts.assistant_project_handovers, 0);
         assert.equal(after.counts.assistant_project_folders, 1);

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import semver from 'semver';
+import { workflowRef } from '../runs/capability-library.ts';
 import { fileLimit, manifestLimit, payloadPath, readArchive, requirePlugin } from './zip.ts';
 
 export const pluginID = /^[a-z][a-z\d-]{0,29}(?:\.[a-z][a-z\d-]{0,29}){1,3}$/;
@@ -86,10 +87,13 @@ function choice<T extends string>(value: unknown, choices: readonly T[]): T {
   return value as T;
 }
 
+type EventHandler = { kind: 'owner' } | { kind: 'assistant'; assistantId: string } |
+  { kind: 'skill'; assistantId: string; skill: string } | { kind: 'workflow'; assistantId: string; workflow: string };
+
 export function parseManifest(raw: Buffer) {
   requirePlugin(raw.length <= manifestLimit);
   const manifest = object(strictJSON(raw), ['format', 'id', 'version', 'publisher', 'oepCompatibility',
-    'permissions', 'components', 'files'], ['name', 'category']);
+    'permissions', 'components', 'files'], ['name', 'category', 'events']);
   requirePlugin(manifest.format === 'oep.plugin/v1');
   const id = string(manifest.id);
   requirePlugin(pluginID.test(id));
@@ -120,6 +124,32 @@ export function parseManifest(raw: Buffer) {
     requirePlugin(name.startsWith(id + '.') && keyPattern.test(name));
     return name;
   };
+  const events = array(manifest.events === undefined ? [] : manifest.events, (value) => {
+    const event = object(value, ['type', 'description', 'importance', 'handler']);
+    const handler = object(event.handler, ['kind'], ['assistantId', 'skill', 'workflow']);
+    const kind = choice(handler.kind, ['owner', 'assistant', 'skill', 'workflow'] as const);
+    let target: EventHandler;
+    if (kind === 'owner') {
+      object(handler, ['kind']);
+      target = { kind };
+    } else {
+      object(handler, kind === 'assistant' ? ['kind', 'assistantId'] : ['kind', 'assistantId', kind]);
+      const assistantId = string(handler.assistantId, 80);
+      requirePlugin(/^[a-z\d][a-z\d_-]*$/.test(assistantId));
+      if (kind === 'skill') {
+        const skill = string(handler.skill, 64);
+        requirePlugin(/^[a-z\d]+(?:-[a-z\d]+)*$/.test(skill));
+        target = { kind, assistantId, skill };
+      } else if (kind === 'workflow') {
+        const workflow = string(handler.workflow, 338);
+        requirePlugin(workflowRef(workflow) === workflow);
+        target = { kind, assistantId, workflow };
+      } else target = { kind, assistantId };
+    }
+    return { type: componentID(event.type), description: localized(event.description),
+      importance: choice(event.importance, ['normal', 'important'] as const), handler: target };
+  }, 16);
+  unique(events.map(({ type }) => type));
   const requested = object(manifest.permissions, ['operations', 'dataScope', 'workers', 'modelBroker', 'sourceBroker'], ['intakeSources']);
   const permissions = {
     operations: array(requested.operations, (operation): Operation => choice(operation, operations)),
@@ -242,11 +272,12 @@ export function parseManifest(raw: Buffer) {
     components.intake.every(rule => rule.sources.every(selector => selector.type !== 'web' ||
       components.pages.some(page => page.id === selector.page))) &&
     [...components.reviewTypes, ...components.collections].every(({ schema }) => components.dataSchemas.some(({ id }) => id === schema)));
-  return { id, version: version(manifest.version), name, category, publisher, oepCompatibility, permissions, components, files };
+  return { id, version: version(manifest.version), name, category, publisher, oepCompatibility, permissions, components, files, events };
 }
 
 export type PluginManifest = ReturnType<typeof parseManifest>;
 export type IntakeRule = PluginManifest['components']['intake'][number];
+export type PluginEvent = PluginManifest['events'][number];
 type View = { id: string; title: Localized; paragraphs: Localized[];
   actions?: { worker: string; label: Localized; panel?: string; reviewType?: string }[] };
 

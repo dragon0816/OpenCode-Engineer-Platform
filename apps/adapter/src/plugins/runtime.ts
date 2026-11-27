@@ -21,6 +21,7 @@ import { checkDirectory, openWorkspaceFile, scopedPath } from '../runs/workspace
 import { digestPattern, sha256, strictJSON, type IntakeRule, type VerifiedPlugin } from './package.ts';
 import type { IntakeInput } from './intake-store.ts';
 import type { IntakeDispatcher } from './intake.ts';
+import type { PluginEvents } from './events.ts';
 import { runPython } from './python.ts';
 import type { PluginRegistry } from './registry.ts';
 import { PluginError, requirePlugin } from './zip.ts';
@@ -92,21 +93,24 @@ export class PluginRuntime {
   private readonly knowledge: Runtime['knowledge'];
   private readonly bi?: BiBuilder;
   private readonly intake?: IntakeDispatcher;
+  private readonly mailbox?: PluginEvents;
   private readonly reference: (session: string, source: string, sha256: string) =>
     { name: string; bytes: Buffer; confidential: boolean };
 
   constructor(registry: PluginRegistry, root: string, knowledge: Runtime['knowledge'], reference: PluginRuntime['reference'],
-    bi?: BiBuilder, intake?: IntakeDispatcher) {
+    bi?: BiBuilder, intake?: IntakeDispatcher, mailbox?: PluginEvents) {
     this.registry = registry;
     this.root = root;
     this.knowledge = knowledge;
     this.reference = reference;
     this.bi = bi;
     this.intake = intake;
+    this.mailbox = mailbox;
     registry.onDeactivate = (plugin) => this.deactivate(plugin);
   }
 
   private deactivate(plugin: string) {
+    this.mailbox?.stopPlugin(plugin);
     for (const [token, grant] of this.grants) if (grant.id === plugin) this.retire(token);
     for (const [key, job] of this.jobs) {
       if (job.plugin !== plugin) continue;
@@ -618,6 +622,9 @@ export class PluginRuntime {
     }
     if (job) {
       switch (method) {
+        case 'event.post':
+          requirePlugin(this.mailbox && !job.dashboardRead && ![...sources.values()].some(source => source.confidential), 'runtime-forbidden');
+          return this.mailbox.post(grant.plugin.manifest, params);
         case 'progress.emit':
           allow('progress.emit');
           requirePlugin(typeof params.percent === 'number' && Number.isInteger(params.percent) &&

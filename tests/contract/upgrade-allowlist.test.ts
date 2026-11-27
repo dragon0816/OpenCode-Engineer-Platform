@@ -125,7 +125,7 @@ test('0.9.0 and Web v13 reconcile Web and Knowledge with data intact and migrati
   }
 });
 
-test('standalone Share v15 and Workflow v16 reconcile to v26 and preserve existing data', (t) => {
+test('standalone Share v15 and Workflow v16 reconcile and preserve existing data', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'oep-preview-upgrade-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const prior of [15, 16]) {
@@ -237,7 +237,7 @@ test('0.7.0 and the intermediate ledgers reconcile and remain stable on the seco
     }
     assert.equal(first['web/web.sqlite'].after.counts.agent_model_sources, Number(model));
     assert.equal(first['web/web.sqlite'].after.counts.local_references, Number(references));
-    for (const introduced of [12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 24, 26, 29]) {
+    for (const introduced of [12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 24, 26, 29, 30]) {
       for (const table of allowedEmptyTables(`webV${introduced}Empty`)) {
         assert.equal(Object.hasOwn(first['web/web.sqlite'].before.counts, table), prior >= introduced);
         assert.equal(first['web/web.sqlite'].after.counts[table], 0);
@@ -265,7 +265,8 @@ test('Project settings reconcile from Web v23 and v25 and restore the original s
     new WebStore(file).close();
     {
       using db = new DatabaseSync(file);
-      db.exec(`DROP TABLE assistant_project_handovers;
+      db.exec(`DROP TABLE plugin_events; DROP TABLE plugin_event_admissions; DROP TABLE plugin_mailbox_settings;
+        DROP TABLE plugin_intakes; DROP TABLE assistant_project_handovers;
         ALTER TABLE assistant_project_folders DROP COLUMN test_command;
         ALTER TABLE assistant_project_folders DROP COLUMN default_branch;
         ALTER TABLE assistant_project_changes DROP COLUMN regeneration;
@@ -278,7 +279,7 @@ test('Project settings reconcile from Web v23 and v25 and restore the original s
     }
     backup(data, copy);
     const { before, after } = JSON.parse(migrate(data))['web.sqlite'];
-    assert.deepEqual([before.userVersion, after.userVersion], [prior, 26]);
+    assert.deepEqual([before.userVersion, after.userVersion], [prior, webLedgerVersion]);
     assert.equal(after.counts.assistant_project_folders, 1);
     assert.equal(after.counts.assistant_project_handovers, 0);
     run(snapshot, ['reconcile-upgrade', data, copy]);
@@ -310,7 +311,8 @@ test('Web v18 rolls back partial card table creation and upgrades cleanly from t
   migrate(data);
   {
     using db = new DatabaseSync(file);
-    db.exec(`DROP TABLE plugin_intakes; DROP TABLE agent_workbook_settings; DROP TABLE external_helper_limits; DROP TABLE assistant_project_handovers;
+    db.exec(`DROP TABLE plugin_events; DROP TABLE plugin_event_admissions; DROP TABLE plugin_mailbox_settings;
+      DROP TABLE plugin_intakes; DROP TABLE agent_workbook_settings; DROP TABLE external_helper_limits; DROP TABLE assistant_project_handovers;
       DROP TABLE web_confidential_sessions; DROP TABLE web_tool_audit; DROP TABLE gateway_search_settings; DROP TABLE agent_web_settings;
       DROP TABLE assistant_project_changes; DROP TABLE assistant_project_grants; DROP TABLE assistant_project_folders;
       DROP TABLE agent_delegation_settings; DROP TABLE skill_revisions; DROP TABLE workflow_revisions;
@@ -551,7 +553,8 @@ test('every web store table is accepted by the upgrade reconciliation allowlist'
       ...allowedEmptyTables('webV16Empty'),
       ...allowedEmptyTables('webV17Empty'), ...allowedEmptyTables('webV18Empty'), ...allowedEmptyTables('webV19Empty'),
       ...allowedEmptyTables('webV21Empty'), ...allowedEmptyTables('webV22Empty'), ...allowedEmptyTables('webV23Empty'), ...allowedEmptyTables('webV24Empty'), ...allowedEmptyTables('webV26Empty'),
-      ...allowedEmptyTables('webV29Empty'), 'channel_accounts', 'agent_workbook_settings', ...Object.keys(legacyAgentRows(undefined, root, false))]);
+      ...allowedEmptyTables('webV29Empty'), ...allowedEmptyTables('webV30Empty'),
+      'channel_accounts', 'agent_workbook_settings', ...Object.keys(legacyAgentRows(undefined, root, false))]);
     const missing = tables.filter((name) => !original.has(name) && !allowed.has(name));
     assert.deepEqual(missing, [], 'Register new Web tables for empty-table or seeded-data reconciliation');
   } finally { rmSync(root, { recursive: true, force: true }); }

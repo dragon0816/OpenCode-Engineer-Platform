@@ -48,6 +48,29 @@ const intakeStatus = {
   running: message('plugins.job-running'), succeeded: message('plugins.job-succeeded'), failed: message('plugins.job-failed'),
   interrupted: message('plugins.intake-interrupted'),
 };
+const mailboxStates = {
+  pending: message('plugins.mailbox-pending'), running: message('plugins.job-running'), handled: message('plugins.mailbox-handled'),
+  failed: message('plugins.job-failed'), dismissed: message('plugins.mailbox-dismissed'),
+};
+const mailboxActions = {
+  run: message('plugins.mailbox-run'), retry: message('plugins.mailbox-retry'),
+  acknowledge: message('plugins.mailbox-acknowledge'), dismiss: message('plugins.mailbox-dismiss'),
+};
+const eventImportance = { normal: message('plugins.event-normal'), important: message('plugins.event-important') };
+const mailboxFailures = {
+  'dispatch-failed': message('plugins.mailbox-dispatch-failed'), 'declaration-changed': message('plugins.mailbox-declaration-changed'),
+  'outcome-unknown': message('plugins.mailbox-outcome-unknown'), 'handler-unavailable': message('plugins.mailbox-handler-unavailable'),
+};
+const hasMailbox = plugin => Boolean(plugin.events?.length || plugin.mailbox);
+
+function eventHandler({ kind, assistantId, skill, workflow }) {
+  const params = { assistant: assistantId, name: skill ?? workflow };
+  const labels = {
+    owner: message('plugins.event-owner'), assistant: message('plugins.event-assistant', params),
+    skill: message('plugins.event-skill', params), workflow: message('plugins.event-workflow', params),
+  };
+  return labels[kind];
+}
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -130,6 +153,11 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
   let activePage;
   let fileTarget;
   let busy = false;
+  let mailboxTimer;
+  const mailboxBadge = element('small');
+  mailboxBadge.setAttribute('aria-live', 'polite');
+  mailboxBadge.hidden = true;
+  rail.append(mailboxBadge);
   const biDraft = {};
   const tabs = bindCapabilityTabs(capabilityView, loadMcp, openPanel, openKnowledge, openSkillChat, activateKnowledge);
   const filterPlugins = bindCapabilitySearch(find('plugin-search'), list);
@@ -153,26 +181,133 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
 
   async function openPage(plugin, page, opener) {
     if (!showView(pageView, pageTitle, opener)) return;
-    const selection = activePage = { id: page.id, digest: plugin.digest, stop: new AbortController() };
-    setText(pageTitle, localized(page.title));
+    const selection = activePage = { id: page?.id, digest: plugin.digest, stop: new AbortController() };
+    setText(pageTitle, localized(page?.title ?? plugin.name));
     setText(pageContent, message('plugins.loading'));
     pageActions.replaceChildren();
+    if (!page) {
+      pageContent.replaceChildren();
+      pageActions.append(mailboxPanel(plugin, selection.stop.signal).panel);
+      return;
+    }
     try {
       const view = await request(`/api/plugins/${plugin.id}/pages/${page.id}/${plugin.digest}`);
       if (activePage !== selection) return;
       pageContent.replaceChildren(...view.paragraphs.map((text) => element('p', localized(text))));
       const api = pageAPI(plugin, view.token, selection.stop.signal);
+      const mailbox = hasMailbox(plugin) ? mailboxPanel(plugin, selection.stop.signal) : undefined;
       if (view.biBuilder) {
         await openBiBuilder(pageActions, api, selection.stop.signal, openBiReview, biDraft, openPanel, openKnowledge);
       } else {
         if (view.intake) pageActions.append(intakePanel(api, view.intakeKinds, selection.stop.signal));
-        pageActions.append(...(view.actions ?? []).map((action) => jobAction(api, action, view.approvedSources, selection.stop.signal)));
+        pageActions.append(...(view.actions ?? []).map((action) => jobAction(api, action, view.approvedSources, selection.stop.signal, mailbox?.refresh)));
       }
+      if (mailbox && activePage === selection) pageActions.append(mailbox.panel);
     } catch (error) {
       if (activePage !== selection) return;
       setText(pageContent, errorText(error));
       void refresh().catch(() => {});
     }
+  }
+
+  function mailboxPanel(plugin, signal) {
+    const path = `/api/plugins/${plugin.id}/mailbox`;
+    const panel = element('section', undefined, 'plugin-actions');
+    panel.dataset.pluginMailbox = '';
+    const progress = element('p');
+    progress.setAttribute('role', 'status');
+    const totals = element('p');
+    const alert = element('p');
+    alert.setAttribute('role', 'alert');
+    const accounting = element('p');
+    const rows = element('ul');
+    const fields = new Map();
+    const form = element('form');
+    const settings = element('details');
+    const save = element('button', message('ui.save'));
+    save.type = 'submit';
+    settings.append(element('summary', message('plugins.mailbox-settings')), form);
+    for (const [key, label, min, max] of [
+      ['capacity', message('plugins.mailbox-capacity'), 1, 100],
+      ['eventsPerMinute', message('plugins.mailbox-minute'), 1, 60],
+      ['dispatchesPerDay', message('plugins.mailbox-day'), 0, 100],
+    ]) {
+      const input = element('input');
+      input.type = 'number';
+      input.required = true;
+      input.min = min;
+      input.max = max;
+      fields.set(key, input);
+      const field = element('label', label);
+      field.append(input);
+      form.append(field);
+    }
+    form.append(save);
+    let busy = false;
+    let next;
+    const more = button(message('plugins.mailbox-older'), () => void load(next));
+    more.hidden = true;
+    const refresh = () => load();
+    const controls = button(message('plugins.intake-refresh'), refresh);
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      const values = Object.fromEntries([...fields].map(([key, input]) => [key, input.valueAsNumber]));
+      void load(undefined, { action: 'configure', ...values });
+    });
+    async function load(before, data) {
+      if (busy || signal.aborted) return;
+      busy = true;
+      panel.setAttribute('aria-busy', 'true');
+      try {
+        const view = await request(before ? path + '/' + before : path, { signal, data });
+        if (signal.aborted) return;
+        if (!before) {
+          for (const [key, input] of fields) input.value = view.settings[key];
+          setText(totals, message('plugins.mailbox-skipped', { count: view.summary.skipped }));
+          setText(alert, view.summary.overCapacity ? message('plugins.mailbox-overflow', { count: view.summary.important }) : '');
+          setText(accounting, message('plugins.mailbox-usage', { count: view.dispatchCount, max: view.settings.dispatchesPerDay }));
+          rows.replaceChildren();
+        }
+        rows.append(...view.events.map(row => {
+          const item = element('li');
+          const event = row.event;
+          item.append(element('strong', localized(event.description)), element('p', mailboxStates[row.state]));
+          if (event.importance === 'important') item.append(element('span', message('plugins.event-important')));
+          item.append(element('p', eventHandler(event.handler)));
+          item.append(element('small', () => new Intl.DateTimeFormat(getLocale(), { dateStyle: 'short', timeStyle: 'short' }).format(row.createdAt)));
+          if (row.reason) item.append(element('p', mailboxFailures[row.reason]));
+          if (row.state !== 'dismissed') {
+            const details = element('details');
+            const dataText = element('pre', JSON.stringify(row.payload, null, 2));
+            dataText.style.whiteSpace = 'pre-wrap';
+            dataText.style.overflowWrap = 'anywhere';
+            details.append(element('summary', message('plugins.mailbox-data')), dataText);
+            item.append(details);
+          }
+          const act = action => button(mailboxActions[action], () => {
+            if (action === 'retry' && row.reason === 'outcome-unknown' &&
+              !window.confirm(message('plugins.mailbox-confirm-retry')())) return;
+            void load(undefined, { action, id: row.id });
+          });
+          if (row.state === 'pending' && !row.ready) item.append(act(event.handler.kind === 'owner' ? 'acknowledge' : 'run'));
+          if (row.state === 'failed' && row.reason !== 'declaration-changed') item.append(act('retry'));
+          if (['pending', 'failed'].includes(row.state)) item.append(act('dismiss'));
+          return item;
+        }));
+        next = view.next;
+        more.hidden = !next;
+        setText(progress, rows.childElementCount ? '' : message('plugins.mailbox-empty'));
+        if (data) void refreshMailboxAlerts();
+      } catch (error) {
+        if (!signal.aborted) setText(progress, errorText(error));
+      } finally {
+        busy = false;
+        panel.removeAttribute('aria-busy');
+      }
+    }
+    panel.append(element('h3', message('plugins.mailbox')), totals, alert, accounting, controls, settings, progress, rows, more);
+    void refresh();
+    return { panel, refresh };
   }
 
   function intakePanel(api, kinds, signal) {
@@ -270,7 +405,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
     return panel;
   }
 
-  function jobAction(api, action, approvedSources, signal) {
+  function jobAction(api, action, approvedSources, signal, refreshMailbox) {
     const form = element('div', undefined, 'plugin-actions');
     const source = element('input');
     source.type = 'file';
@@ -317,7 +452,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
         });
       } catch (error) {
         if (!signal.aborted) setText(state, errorText(error));
-      } finally { start.disabled = false; cancel.hidden = true; }
+      } finally { start.disabled = false; cancel.hidden = true; void refreshMailbox?.(); }
     });
     if (approvedSources) form.append(label);
     if (action.reviewType) form.append(titleLabel);
@@ -385,10 +520,38 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
       granted.append(...permissionRows(plugin.permissions).map(([, label]) => element('li', label)));
       permissions.append(element('summary', message('capabilities.plugin-permissions')), granted);
       row.append(primary, options, permissions);
+      if (hasMailbox(plugin)) {
+        const mailbox = button(message('plugins.mailbox'), () => void openPage(plugin, null, mailbox));
+        const notice = element('p');
+        notice.dataset.mailboxNotice = plugin.id;
+        row.append(mailbox, notice);
+      }
       return row;
     }));
     if (!installed.length) list.append(element('li', message('plugins.empty')));
     filterPlugins();
+    updateMailboxAlerts(installed);
+  }
+
+  function updateMailboxAlerts(plugins) {
+    const summaries = new Map(plugins.map(plugin => [plugin.id, plugin.mailbox]));
+    for (const notice of list.querySelectorAll('[data-mailbox-notice]')) {
+      const mailbox = summaries.get(notice.dataset.mailboxNotice);
+      const count = mailbox?.overCapacity ? mailbox.important : mailbox?.toReview;
+      const text = !count ? '' : mailbox.overCapacity ? message('plugins.mailbox-overflow', { count }) :
+        message('plugins.mailbox-attention', { count });
+      if (notice.textContent !== (typeof text === 'function' ? text() : text)) setText(notice, text);
+    }
+    const attention = plugins.filter(({ mailbox }) => mailbox?.toReview).length;
+    mailboxBadge.hidden = !attention;
+    const label = attention ? message('plugins.mailbox-badge', { count: attention }) : '';
+    if (mailboxBadge.textContent !== (typeof label === 'function' ? label() : label)) setText(mailboxBadge, label);
+  }
+
+  async function refreshMailboxAlerts() {
+    if (document.hidden || !installed.some(hasMailbox)) return;
+    try { updateMailboxAlerts(await request('/api/plugins')); }
+    catch { /* The next refresh can reconnect. */ }
   }
 
   async function refresh() {
@@ -482,6 +645,16 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
       }));
       sections.push(element('h3', message('plugins.intake')), rules);
     }
+    if (preview.events?.length) {
+      const events = element('ul');
+      for (const event of preview.events) {
+        const item = element('li');
+        item.append(element('strong', localized(event.description)), element('p', event.type),
+          element('p', eventImportance[event.importance]), element('p', eventHandler(event.handler)));
+        events.append(item);
+      }
+      sections.push(element('h3', message('plugins.events-declared')), events);
+    }
     const consent = checkbox(message('plugins.consent'));
     sections.push(consent.label);
     const override = checkbox(message('plugins.override'));
@@ -519,7 +692,10 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
     }
     const copy = [];
     const required = [];
-    if (action === 'uninstall') copy.push(element('p', message('plugins.uninstall-help')));
+    if (action === 'uninstall') {
+      copy.push(element('p', message('plugins.uninstall-help')));
+      if (hasMailbox(plugin)) copy.push(element('p', message('plugins.mailbox-uninstall')));
+    }
     if (action === 'rollback') copy.push(element('p', message('plugins.rollback-help', { version: plugin.previousVersion })));
     if (incompatible) {
       const override = checkbox(message('plugins.override'));
@@ -573,5 +749,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
   return { hide, open, showPreviews: tabs.showPreviews, openWorkflow: tabs.openWorkflow, connect: () => {
     tabs.connect();
     void refresh().catch((error) => { if (!capabilityView.hidden) setText(status, errorText(error)); });
+    clearInterval(mailboxTimer);
+    mailboxTimer = setInterval(() => void refreshMailboxAlerts(), 15_000);
   } };
 }
