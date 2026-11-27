@@ -1117,6 +1117,22 @@ test('publishes a knowledge base through Git and subscribes from another OEP in 
       await browser.ready('document.querySelector("#knowledge-publishing [role=status]")?.textContent.includes("1")' +
         ' && !document.querySelector("#knowledge-git-publish")');
       assert.ok((await git.text(['rev-parse', 'refs/tags/oep-release/1'], { gitDir: remote })).length >= 40);
+      await browser.evaluate('document.querySelector(".knowledge-git-key").open = true');
+      await inLocales(browser, async locale => {
+        assert.equal(await browser.evaluate('document.querySelector("#knowledge-git-regenerate-key").textContent'),
+          locale === 'en' ? 'Regenerate publishing key' : '重新產生發布金鑰');
+      });
+      await assertNativeDialogTextInThemes(browser, '#knowledge-git-regenerate-key', 'confirm');
+      await browser.evaluate('window.confirm = () => true; document.querySelector("#knowledge-git-regenerate-key").click()');
+      const status = 'document.querySelector("#knowledge-publishing [role=status]")';
+      await browser.ready(status + '?.textContent.includes("SHA256:")');
+      const { signer } = await (await api.get('/api/capabilities/knowledge/git')).json();
+      assert.notEqual(signer.fingerprint, configured.signer.fingerprint);
+      await inLocales(browser, async locale => {
+        const text = await browser.evaluate<string>(status + '.textContent');
+        assert.ok(text.includes(signer.fingerprint), text);
+        assert.ok(text.includes(locale === 'en' ? 'Subscribers must verify it' : '訂閱者必須重新核對指紋'), text);
+      });
       const target = await startAdapter(recipient, runtime(recipient, recipientStore), () => {});
       try {
         await browser.command('Page.navigate', { url: target.pairURL() });

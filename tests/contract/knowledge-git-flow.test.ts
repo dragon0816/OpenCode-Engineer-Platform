@@ -116,6 +116,47 @@ test('remote locations and Git diagnostics never carry credentials', () => {
     'fatal: Authorization: Basic [redacted] failed for [redacted]');
 });
 
+test('an owner can regenerate a restored publishing key and subscribers must verify the new fingerprint', async () => {
+  const context = await setup();
+  try {
+    const { base, git, remote, publisherWeb, publisherKnowledge, subscriber, readerKnowledge } = context;
+    const original = knowledgeGitManagement(base, publisherWeb, publisherKnowledge, portable, { git, secrets: memorySecrets() });
+    publisherKnowledge.import(gitSnapshot('git-1'), Buffer.from('git-1'));
+    const { signer: oldKey } = original.publisher.configure(vault, { remoteUrl: remote });
+    await original.publisher.prepare(vault);
+    assert.deepEqual(await original.publisher.publish(vault, 'git-1'), { outcome: 'published', sequence: 1 });
+    const prior = await subscriber.subscribe({ url: remote, publicKey: oldKey!.publicKey, fingerprint: oldKey!.fingerprint });
+    assert.equal(prior.state, 'current');
+
+    const secrets = memorySecrets();
+    const restored = knowledgeGitManagement(base, publisherWeb, publisherKnowledge, portable, { git, secrets });
+    publisherKnowledge.import(gitSnapshot('git-2', '2026-11-22T00:00:00Z'), Buffer.from('git-2'));
+    const introduction = { description: 'Synthetic publication overview', useCases: ['Compare fixtures'],
+      developer: 'Synthetic author', rating: null };
+    assert.equal(publisherKnowledge.setIntroduction(vault, 'git-2', introduction), true);
+    await restored.publisher.prepare(vault);
+    await assert.rejects(restored.publisher.publish(vault, 'git-2'), { code: 'knowledge-git-signing-key' });
+    await assert.rejects(restored.handle('/regenerate-key', 'POST', async () => ({})), { status: 400 });
+    assert.deepEqual(restored.publisher.signer(), oldKey);
+    const rotated = await restored.handle('/regenerate-key', 'POST', async () => ({ confirm: true }));
+    const newKey = restored.publisher.signer();
+    assert.deepEqual(rotated, newKey);
+    assert.notEqual(newKey.fingerprint, oldKey!.fingerprint);
+    assert.equal(secrets.values.size, 1);
+    assert.deepEqual(await restored.publisher.publish(vault, 'git-2'), { outcome: 'published', sequence: 2 });
+
+    await subscriber.check(prior.id);
+    assert.equal(subscriber.view(prior.id).state, 'blocked');
+    await assert.rejects(subscriber.subscribe({ url: remote, publicKey: newKey.publicKey, fingerprint: oldKey!.fingerprint }),
+      { code: 'knowledge-git-invalid-key' });
+    const verified = await subscriber.subscribe({ url: remote, ...newKey });
+    assert.equal(verified.state, 'current');
+    assert.equal(verified.fingerprint, newKey.fingerprint);
+    assert.equal(verified.revision, 'git-2');
+    assert.deepEqual(readerKnowledge.overview().find(({ id }) => id === verified.vault)?.introduction, introduction);
+  } finally { context.close(); }
+});
+
 test('publishes signed editions to a bare repository and subscribers verify, activate and re-ask for consent', async () => {
   const context = await setup();
   try {

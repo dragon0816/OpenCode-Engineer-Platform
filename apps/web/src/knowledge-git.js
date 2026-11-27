@@ -181,8 +181,19 @@ export function bindKnowledgeGit(container, refreshVaults) {
       key.value = view.signer.publicKey;
       key.id = 'knowledge-git-public-key';
       const advanced = element('details', undefined, 'knowledge-git-key');
+      const regenerate = button(message('knowledge.git-regenerate-key'), async () => {
+        if (!window.confirm(resolveText(message('knowledge.git-regenerate-confirm')))) return;
+        regenerate.disabled = true;
+        try {
+          const signer = await request(endpoint + '/regenerate-key', { data: { confirm: true } });
+          if (live()) await render(message('knowledge.git-regenerated', { fingerprint: signer.fingerprint }));
+        } catch (error) { if (live()) setText(status, errorText(error)); }
+        finally { regenerate.disabled = false; }
+      });
+      regenerate.id = 'knowledge-git-regenerate-key';
       advanced.append(element('summary', message('ui.advanced')), element('p', message('knowledge.git-signer-help'), 'page-help'),
-        details(element('dl'), [[message('knowledge.git-signer'), view.signer.fingerprint]]), field(message('knowledge.git-public-key'), key));
+        details(element('dl'), [[message('knowledge.git-signer'), view.signer.fingerprint]]), field(message('knowledge.git-public-key'), key),
+        regenerate);
       body.append(advanced);
     }
     if (!settings) return;

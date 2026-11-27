@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +11,8 @@ import { bindAgentTaskDispatch, type AgentTask } from '../../apps/adapter/src/pl
 import { mailboxDefaults } from '../../apps/adapter/src/plugins/event-store.ts';
 import { eventPayload, PluginEvents } from '../../apps/adapter/src/plugins/events.ts';
 import { verifyPackage, type PluginEvent } from '../../apps/adapter/src/plugins/package.ts';
+import { writeFileTool, writeWorkbookTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { AgentTaskRunner, type AgentTaskExecution, type AgentTaskPolicy } from '../../apps/adapter/src/runs/agent-task.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import type { ChatService } from '../../apps/adapter/src/http/chat.ts';
 import { targets } from '../../apps/adapter/src/runs/workflow-definition.ts';
@@ -47,6 +50,7 @@ test('manifest declares unique, localized and namespace-scoped event handlers', 
   for (const events of [null, [normal, normal], [{ ...normal, type: 'other.plugin.event' }],
     [{ ...normal, description: { en: 'Missing a locale' } }], [{ ...normal, importance: 'urgent' }],
     [{ ...normal, handler: { kind: 'owner', assistantId: 'main' } }],
+    [{ ...normal, effects: ['files'] }], [{ ...important, effects: ['unknown'] }], [{ ...important, effects: ['files', 'files'] }],
     [{ ...skill, handler: { ...skill.handler, instruction: 'package-supplied instruction' } }],
     [{ ...workflow, handler: { ...workflow.handler, workflow: 'unversioned' } }]]) {
     assert.throws(() => verifyPackage(samplePlugin({ events })), /invalid-package/);
@@ -148,24 +152,64 @@ test('dispatch keeps plugin input separate and refuses undeclared, known-secret 
   assert.equal(calls.length, 1);
 });
 
-test('agent task checks the existing assistant source and Skill grant before starting work', async (t) => {
-  const { store } = fixture(t);
-  const calls: unknown[] = [];
+test('mailbox uses the agent task runner and waits for an owner on effects outside install consent', async (t) => {
+  const { store, registry, mailbox, install } = fixture(t);
+  const rule = { ...important, importance: 'normal' as const, effects: ['files'] };
+  const manifest = install({ events: [rule] });
+  const workflows = { libraryEntries: () => [] } as unknown as WorkflowService;
+  const calls: { instruction: string; data?: string }[] = [];
+  const invoked: string[] = [];
   const chat = {
     create: async () => ({ id: 'synthetic-session' }),
-    runPluginEvent: async (_session: unknown, instruction: string, input: string, skill: string) => {
-      calls.push({ instruction, input: JSON.parse(input), skill });
-      return 'succeeded';
+    runAgentInstruction: async (_session: unknown, instruction: string, policy: AgentTaskPolicy, { signal }: AgentTaskExecution) => {
+      calls.push({ instruction, data: policy.pluginEventData });
+      if (await policy.tool(writeFileTool, { name: 'synthetic.txt' }, signal)) invoked.push('files');
+      const waiting = policy.tool(writeWorkbookTool, {}, signal);
+      assert.equal(policy.waiting(), true);
+      if (await waiting) invoked.push('workbook');
+      return { state: 'succeeded' };
     },
   } as unknown as ChatService;
-  const dispatch = bindAgentTaskDispatch(store, chat, {} as WorkflowService, () => 'synthetic', () => {});
-  const task: AgentTask = { assistantId: 'main', skill: 'missing-skill', instruction: 'Host task',
-    input: { text: 'Synthetic input' }, origin: { kind: 'plugin-event', pluginId: sampleID, eventId: 'synthetic' } };
-  await assert.rejects(dispatch(task, new AbortController().signal, () => true), /handler-unavailable/);
-  await assert.rejects(dispatch({ ...task, skill: undefined }, new AbortController().signal, () => false), /handler-unavailable/);
+  const runner = new AgentTaskRunner(store, { remoteMcp: undefined, toolTickets: undefined, redact: text => text },
+    chat, workflows, () => {});
+  const dispatch = bindAgentTaskDispatch(runner, workflows);
+  const signal = new AbortController().signal;
+  const task: AgentTask = { assistantId: 'main', skill: 'missing-skill', instruction: 'Host task', input: {},
+    origin: { kind: 'plugin-event', pluginId: sampleID, eventId: 'synthetic' } };
+  await assert.rejects(dispatch(task, signal, () => true), /handler-unavailable/);
+  await assert.rejects(dispatch({ ...task, skill: undefined }, signal, () => false), /handler-unavailable/);
   assert.equal(calls.length, 0);
-  assert.equal(await dispatch({ ...task, skill: undefined }, new AbortController().signal, () => true), undefined);
-  assert.deepEqual(calls, [{ instruction: task.instruction, input: { origin: task.origin, payload: task.input }, skill: undefined }]);
+
+  const service = new PluginEvents(mailbox, registry, dispatch, text => text);
+  try {
+    const payload = { text: 'Synthetic untrusted input', approvedEffects: ['workbook'] };
+    const accepted = service.post(manifest, { type: rule.type, payload });
+    service.start();
+    await setImmediate();
+    assert.equal(calls.length, 1);
+    assert.match(calls[0].instruction, /^Handle the approved plugin event/);
+    assert.ok(!calls[0].instruction.includes(payload.text));
+    assert.deepEqual(JSON.parse(calls[0].data!), {
+      origin: { kind: 'plugin-event', pluginId: sampleID, eventId: accepted.id }, payload,
+    });
+    const view = service.list(sampleID);
+    assert.equal(view.events[0].state, 'running');
+    assert.equal(view.summary.toReview, 1);
+    assert.equal(view.dispatchCount, 1);
+    assert.ok('review' in view && view.review);
+    const { id, event, effect } = view.review;
+    assert.equal(event, accepted.id);
+    assert.equal(effect.id, 'workbook');
+    assert.deepEqual(invoked, ['files']);
+    assert.throws(() => service.change('oep.other', { action: 'review', id, decision: true }), /event-state/);
+    service.change(sampleID, { action: 'review', id, decision: true });
+    assert.throws(() => service.change(sampleID, { action: 'review', id, decision: true }), /event-state/);
+    await setImmediate();
+    assert.deepEqual(invoked, ['files', 'workbook']);
+    const handled = service.list(sampleID);
+    assert.equal(handled.events[0].state, 'handled');
+    assert.equal(handled.summary.toReview, 0);
+  } finally { await service.close(); }
 });
 
 test('the Gateway forwards event data as a separate message only during the authorized turn', async () => {
@@ -223,15 +267,25 @@ test('approved event workflows use granted parameters as data and reject dynamic
   const dynamic = define('dynamic-instructions', bindData);
   const workflows = {
     get: workflowService.get.bind(workflowService),
+    check: workflowService.check.bind(workflowService),
+    libraryEntries: workflowService.libraryEntries.bind(workflowService),
     start: (...args: Parameters<WorkflowService['start']>) => {
       const [definition, mode, input, , context, origin] = args;
       if (definition.id === dynamic.id) return workflowService.start(...args);
       calls.push({ definition: definition.id, step: definition.steps[0], mode, input,
         assistant: context.assistant, event: context.pluginEvent, origin });
-      return { done: Promise.resolve({ status: 'succeeded' }) };
+      return { id: 'synthetic-workflow', done: Promise.resolve({ status: 'succeeded' }) };
     },
   } as unknown as WorkflowService;
-  const dispatch = bindAgentTaskDispatch(store, {} as ChatService, workflows, () => 'synthetic-model', () => {});
+  const chat = { create: async () => {
+    const session = { id: randomUUID(), upstreamID: randomUUID(), agent: 'inspector' as const,
+      alias: 'synthetic-model', createdAt: 1, project: 'default' as const };
+    store.createSession(session);
+    return session;
+  } } as unknown as ChatService;
+  const runner = new AgentTaskRunner(store, { remoteMcp: undefined, toolTickets: undefined, redact: text => text },
+    chat, workflows, () => {});
+  const dispatch = bindAgentTaskDispatch(runner, workflows);
   const signal = new AbortController().signal;
   const message = 'Synthetic data for the workflow';
   const task: AgentTask = { assistantId: 'main', workflow: fixed.id, instruction: 'Host instruction',

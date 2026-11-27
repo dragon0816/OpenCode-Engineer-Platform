@@ -91,6 +91,9 @@ export function knowledgeGitManagement(root: string, store: WebStore, knowledge:
         if (method !== 'POST') throw new HttpError(404, 'route-not-found');
         const input = await body();
         switch (action) {
+          case '/regenerate-key':
+            if (input.confirm !== true || Object.keys(input).length !== 1) throw new HttpError(400, 'knowledge-git-invalid-input');
+            return publisher.regenerateSigner();
           case '/publisher': {
             const vault = vaultOf(input);
             let prepareError: string | undefined;

@@ -273,11 +273,11 @@
 
 | Track | Agent | Web migration |
 | --- | --- | --- |
-| 1. Plugin event mailbox; also merges t3/plugin-intake-rules (intake migration becomes 029) and t3/plugin-developer-skill | Codex | 030 |
-| 2. Marketplace plugin + MCP publish/install, client side and contract doc | Claude | 034 |
-| 3. Git KB publishing, LAN pilot | Claude | 033 |
-| 4. KB builder cleanup + KB introduction page; BI plugin 1.6.5 | Codex | 031 |
-| 5. General scheduled tasks | Codex | 032 |
+| 1. Plugin event mailbox, intake rules and plugin developer skill | Codex | 027, 028 |
+| 2. Marketplace plugin + MCP publish/install, client side and contract doc | Claude | None |
+| 3. Git KB publishing, LAN pilot | Claude | 030 |
+| 4. KB builder cleanup + KB introduction page; BI plugin 1.6.5 | Codex | None |
+| 5. General scheduled tasks | Codex | 029 |
 
 - Known overlaps to resolve at integration:
   - Mailbox `dispatchAgentTask` → scheduler `runAgentTask`.
@@ -287,4 +287,36 @@
 - RAG knowledge-base type (Gateway embeddings) is planned for 1.0.15.
 - Search hotfix packaged as **1.0.14**, because release versions must have three parts. Main is `fd0f9fa`. Package `dist/OEP-1.0.14-windows-x64-bundled.zip`, SHA-256 4fe8db2d…; BI plugin 1.6.3 unchanged. Dry run on a copy of real data: no schema change (web 26, knowledge 6, telegram 3), 7 DBs, 0 errors, no row changes. Awaiting owner approval to upgrade.
 - Renumbering: the five parallel tracks ship as **1.0.15**, and RAG moves to **1.0.16**.
-- Sales OI pivot: a Cursor agent on TP401555 (the owner's ".59") is reading AEP's implementation read-only. Port to OEP after the spec arrives.
+- Sales OI pivot: an agent on the designated test PC is reading AEP's implementation read-only. Port to OEP after the spec arrives.
+
+## OEP 1.0.15 integration
+
+- Candidate branch `t3/integrate-oep-1-0-15` starts at `d877daa`. It merges the plugin event mailbox with intake rules and the developer Skill, general scheduled assistant tasks, BI builder cleanup and the published knowledge introduction, Git knowledge publishing, Marketplace plugins and MCP, and the Sales OI browser workflow.
+- BI Knowledge 1.6.5 retains intake rules and adds the cleanup. Published knowledge displays its introduction, Advanced controls and Git publishing. Git editions can carry the introduction and benchmark score.
+- The mailbox uses the scheduled task runner with separate untrusted event data, per-event install consent for effects and one-time owner review for additional effects. Its retention, admission and dispatch caps still apply.
+- In Git publishing, **Advanced → Regenerate publishing key** replaces the key after a restore on another PC. The action displays the new fingerprint for subscribers to verify. Subscribers can use the new key after a new Git edition is published.
+
+| Store | Released baseline | 1.0.15 migration chain |
+| --- | --- | --- |
+| Web | 26 | 027 plugin intake → 028 plugin events → 029 scheduled tasks → 030 Git publishing |
+| Knowledge | 6 | 7 introduction → 8 BI working deletion → 9 Git edition receipts |
+
+Fresh stores and the upgrade from Web 26 and Knowledge 6 reached versions 30 and 9. The upgrade fixture used the candidate sources and cached dependencies with matching pins. The BI fixture used the merged 1.6.5 archive. The fixture roots and archives were temporary.
+
+| Gate | Result |
+| --- | --- |
+| `npm run lint` | Passed, 622 files |
+| `npm run typecheck` | Passed, 0 errors |
+| `npm test` | Passed, 243/243 |
+| `npm run scan` | Passed, 1,335 files and 0 hits |
+| `npm run test:plugins` | Passed, 21/21 |
+| `npm run test:e2e:bi-plugin` | Passed, 12/12 |
+| `npm run test:knowledge` | Passed, 32/32 |
+| `npm run test:e2e:knowledge` | Passed, 3/3 |
+| `npm run test:share-platform` | Passed, 14/14 |
+| `npm run test:e2e:scheduled-tasks` | Passed, 1/1 |
+| `npm run test:e2e:sales-orders` | Passed, 17/17 |
+| `npm run test:e2e:company-workflows` | Passed, 8/8 |
+| `npm run test:upgrade` | Passed, 5/5 |
+
+The tech lead owns the browser, install, backup, Windows, Excel and release gates, plus live Sales OI comparison on the designated test PC.

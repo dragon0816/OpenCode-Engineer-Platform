@@ -4,7 +4,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { defaultWindowDays, GitEditionError, projectEdition, publishedRef, reconstructEdition, releaseAnnotation, releaseRef, signedTag,
+import { defaultWindowDays, GitEditionError, projectEdition, publishedRef, reconstructEdition, releaseAnnotation, releaseRef, signedTag, verifyTag,
   windowPolicy } from '../../../../packages/knowledge/src/git/edition.ts';
 import { fingerprint, generateSigner, signerPublicKey } from '../../../../packages/knowledge/src/git/sshsig.ts';
 import { packageClassification, PortableError } from '../../../../packages/knowledge/src/portable.ts';
@@ -90,10 +90,23 @@ export class KnowledgePublisher {
   signer() {
     const current = this.state.signer();
     if (current) return { publicKey: current.publicKey, fingerprint: fingerprint(current.publicKey) };
+    return this.regenerateSigner();
+  }
+
+  regenerateSigner() {
+    if (this.busy.size) throw new KnowledgeGitError('knowledge-git-busy');
+    const previous = this.state.signer();
     const created = generateSigner();
     const ref = newRef();
     this.secrets.write(ref, { privateKey: created.privateKey });
-    this.state.saveSigner(created.publicKey, ref);
+    try { this.state.saveSigner(created.publicKey, ref); }
+    catch (error) {
+      try { this.secrets.write(ref); } catch { /* An unused key has no database reference. */ }
+      throw error;
+    }
+    if (previous) {
+      try { this.secrets.write(previous.credentialRef); } catch { /* The previous key is no longer referenced. */ }
+    }
     return { publicKey: created.publicKey, fingerprint: created.fingerprint };
   }
 
@@ -187,8 +200,8 @@ export class KnowledgePublisher {
       const preparedAt = this.clock().toISOString();
       let portable: Buffer;
       try {
-        portable = this.knowledge.exportPortable(vault, revision, { domains: this.context.domains(vault), exportedAt: preparedAt,
-          secret: this.context.secret });
+          portable = this.knowledge.exportPortable(vault, revision, { domains: this.context.domains(vault), exportedAt: preparedAt,
+            secret: this.context.secret, benchmarkScore: this.context.benchmarkScore?.(vault, revision) });
       } catch (error) {
         if (error instanceof PortableError) {
           throw new KnowledgeGitError(error.code === 'knowledge-export-confidential' ? 'knowledge-git-confidential' : error.code);
@@ -260,6 +273,17 @@ export class KnowledgePublisher {
       }
       const sequence = expectedSequence + 1;
       let tag = edition.sequence === sequence ? edition.tag : null;
+      if (tag) {
+        const signer = this.state.signer();
+        if (!signer) throw new KnowledgeGitError('knowledge-git-signing-key');
+        const raw = await this.git.run(['cat-file', 'tag', tag], { gitDir });
+        try { verifyTag(raw, signer.publicKey); }
+        catch (error) {
+          if (!(error instanceof GitEditionError) || error.code !== 'knowledge-git-signature') throw error;
+          // Re-sign a queued release after rotation, once the remote checks rule out an earlier successful push.
+          tag = null;
+        }
+      }
       if (!tag) {
         const signedAt = new Date(Math.floor(this.clock().getTime() / 1000) * 1000).toISOString();
         const privateKey = this.privateKey();

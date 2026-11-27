@@ -84,7 +84,7 @@ function checkbox(parent, title, checked) {
   return control;
 }
 
-function effectLabel({ kind, name, tool }) {
+export function effectLabel({ kind, name, tool }) {
   switch (kind) {
     case 'files': return message('scheduledTasks.effect-files');
     case 'workbook': return message('scheduledTasks.effect-workbook');

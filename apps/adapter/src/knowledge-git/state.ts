@@ -63,7 +63,9 @@ export class KnowledgeGitState {
   }
 
   saveSigner(publicKey: string, credentialRef: string) {
-    this.db.prepare('INSERT INTO kb_git_signer VALUES (1,?,?,?)').run(publicKey, credentialRef, Date.now());
+    this.db.prepare(`INSERT INTO kb_git_signer VALUES (1,?,?,?) ON CONFLICT(id) DO UPDATE SET
+      public_key=excluded.public_key, credential_ref=excluded.credential_ref, created_at=excluded.created_at`)
+      .run(publicKey, credentialRef, Date.now());
   }
 
   publisher(vault: string) {

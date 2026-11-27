@@ -278,10 +278,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     upstreamIDs.set(session.upstreamID, session.id);
   });
   const mailbox = new PluginEvents(store.pluginEvents(), plugins,
-    bindAgentTaskDispatch(store, chat, workflows, () => runtime.alias, session => {
-      sessions.set(session.id, session);
-      upstreamIDs.set(session.upstreamID, session.id);
-    }), runtime.redact);
+    bindAgentTaskDispatch(agentTasks, workflows), runtime.redact);
   const scheduled = new ScheduledTasks(store, dispatcher, agentTasks, chat, pluginOptions?.agentScheduleClock);
   const uploadAudit = join(runtime.root, 'web-uploads.jsonl');
   const knowledgeStore = runtime.knowledge?.reviewStore;
@@ -1816,7 +1813,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     mailbox.start();
   } catch (error) {
     scheduled.close();
-    await Promise.all([intake.close(), mailbox.close(), pluginRuntime.close(), workflows.close(), workflowAuthoring.close()]);
+    await Promise.all([intake.close(), mailbox.close(), pluginRuntime.close(), workflows.close(), workflowAuthoring.close(), knowledgeGit?.stop()]);
     await dispatcher.close();
     await telegram.close();
     await events.close();

@@ -125,7 +125,7 @@ export function parseManifest(raw: Buffer) {
     return name;
   };
   const events = array(manifest.events === undefined ? [] : manifest.events, (value) => {
-    const event = object(value, ['type', 'description', 'importance', 'handler']);
+    const event = object(value, ['type', 'description', 'importance', 'handler'], ['effects']);
     const handler = object(event.handler, ['kind'], ['assistantId', 'skill', 'workflow']);
     const kind = choice(handler.kind, ['owner', 'assistant', 'skill', 'workflow'] as const);
     let target: EventHandler;
@@ -146,8 +146,16 @@ export function parseManifest(raw: Buffer) {
         target = { kind, assistantId, workflow };
       } else target = { kind, assistantId };
     }
+    const effects = event.effects === undefined ? undefined : array(event.effects, (value) => {
+      const id = string(value, 100);
+      requirePlugin(/^(?:files|workbook|(?:workflow|mcp):[a-f0-9]{64})$/.test(id));
+      return id;
+    }, 32);
+    unique(effects ?? []);
+    requirePlugin(!effects?.length || kind !== 'owner');
     return { type: componentID(event.type), description: localized(event.description),
-      importance: choice(event.importance, ['normal', 'important'] as const), handler: target };
+      importance: choice(event.importance, ['normal', 'important'] as const), handler: target,
+      ...(effects?.length && { effects }) };
   }, 16);
   unique(events.map(({ type }) => type));
   const requested = object(manifest.permissions, ['operations', 'dataScope', 'workers', 'modelBroker', 'sourceBroker'], ['intakeSources']);

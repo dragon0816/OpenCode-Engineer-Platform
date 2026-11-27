@@ -2,6 +2,7 @@ import { errorText, request } from './api.js';
 import { openBiBuilder } from './bi-builder.js';
 import { bindCapabilityTabs } from './capabilities.js';
 import { formatDate, getLocale, message, setAttribute, setText } from './i18n.js';
+import { effectLabel } from './scheduled-tasks.js';
 import { bindCapabilitySearch, capabilityBadge, capabilityCard } from './capability-cards.js';
 
 const find = (id) => document.getElementById(id);
@@ -222,6 +223,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
     const alert = element('p');
     alert.setAttribute('role', 'alert');
     const accounting = element('p');
+    const review = element('section');
     const rows = element('ul');
     const fields = new Map();
     const form = element('form');
@@ -268,6 +270,17 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
           setText(totals, message('plugins.mailbox-skipped', { count: view.summary.skipped }));
           setText(alert, view.summary.overCapacity ? message('plugins.mailbox-overflow', { count: view.summary.important }) : '');
           setText(accounting, message('plugins.mailbox-usage', { count: view.dispatchCount, max: view.settings.dispatchesPerDay }));
+          review.replaceChildren();
+          if (view.review) {
+            const { id, description, effect } = view.review;
+            review.append(element('strong', message('plugins.mailbox-effect-review')),
+              element('p', localized(description)), element('p', effectLabel(effect)));
+            if (effect.detail) review.append(element('p', effect.detail));
+            review.append(
+              button(message('plugins.mailbox-approve-once'), () => void load(undefined, { action: 'review', id, decision: true })),
+              button(message('jobs.reject'), () => void load(undefined, { action: 'review', id, decision: false })),
+            );
+          }
           rows.replaceChildren();
         }
         rows.append(...view.events.map(row => {
@@ -307,7 +320,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
         panel.removeAttribute('aria-busy');
       }
     }
-    panel.append(element('h3', message('plugins.mailbox')), totals, alert, accounting, controls, settings, progress, rows, more);
+    panel.append(element('h3', message('plugins.mailbox')), totals, alert, accounting, controls, settings, progress, review, rows, more);
     void refresh();
     return { panel, refresh };
   }
@@ -662,6 +675,12 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
         const item = element('li');
         item.append(element('strong', localized(event.description)), element('p', event.type),
           element('p', eventImportance[event.importance]), element('p', eventHandler(event.handler)));
+        if (event.effects?.length) {
+          const effects = element('ul');
+          for (const id of event.effects) effects.append(element('li',
+            id === 'files' || id === 'workbook' ? effectLabel({ kind: id }) : id));
+          item.append(element('p', message('plugins.event-install-effects')), effects);
+        }
         events.append(item);
       }
       sections.push(element('h3', message('plugins.events-declared')), events);

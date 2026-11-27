@@ -47,6 +47,42 @@ const backup = (data: string, copy: string) => {
   run(snapshot, ['describe', copy, join(copy, 'backup.manifest.json')]);
 };
 
+test('fresh stores and the 1.0.14 upgrade converge on Web 30 and knowledge 9', (t) => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'schema-chain-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = join(root, 'data');
+  const copy = join(root, 'backup');
+  mkdirSync(data);
+  const web = join(data, 'web.sqlite');
+  const knowledge = join(data, 'knowledge.sqlite');
+  new WebStore(web).close();
+  new KnowledgeStore(knowledge).close();
+  const historical = [
+    { file: web, prior: 26, latest: 30, tables: [27, 28, 29, 30].flatMap(version => allowedEmptyTables(`webV${version}Empty`)) },
+    { file: knowledge, prior: 6, latest: 9, tables: [7, 8, 9].flatMap(version => allowedEmptyTables(`knowledgeV${version}Empty`)) },
+  ];
+  for (const { file, prior, latest, tables } of historical) {
+    using db = new DatabaseSync(file);
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, latest);
+    for (const table of [...tables].reverse()) {
+      assert.equal(db.prepare(`SELECT count(*) AS total FROM ${table}`).get()?.total, 0);
+      db.exec(`DROP TABLE ${table}`);
+    }
+    db.exec(`PRAGMA user_version=${prior}`);
+  }
+  backup(data, copy);
+  const result = JSON.parse(migrate(data));
+  for (const { file, prior, latest, tables } of historical) {
+    const { before, after } = result[file === web ? 'web.sqlite' : 'knowledge.sqlite'];
+    assert.deepEqual([before.userVersion, after.userVersion], [prior, latest]);
+    for (const table of tables) {
+      assert.equal(before.counts[table], undefined);
+      assert.equal(after.counts[table], 0);
+    }
+  }
+  run(snapshot, ['reconcile-upgrade', data, copy]);
+});
+
 const v8Session = '11111111-1111-4111-8111-111111111111';
 const v10Reference = { id: '22222222-2222-4222-8222-222222222222', revision: 'synthetic-revision',
   path: 'C:\\Synthetic-OEP\\sample.txt', name: 'sample.txt', directory: false, mime: 'text/plain',

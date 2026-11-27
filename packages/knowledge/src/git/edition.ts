@@ -13,7 +13,7 @@ export const releaseRef = (sequence: number) => `refs/tags/oep-release/${sequenc
 export const publishedRef = 'refs/heads/published';
 export const editionFileLimit = 200_000;
 export const defaultWindowDays = 90;
-const pathPattern = /^(?:(?:publication|schema|domains|benchmarks|review)\.json|(?:cards|evidence|sources|relationships)\/[a-f0-9]{64}\.json)$/;
+export const editionFilePath = /^(?:(?:publication|schema|domains|benchmarks|introduction|review)\.json|(?:cards|evidence|sources|relationships)\/[a-f0-9]{64}\.json)$/;
 const timePattern = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
 const tagger = 'OEP Publisher <publisher@oep.invalid>';
 const armorBegin = '-----BEGIN SSH SIGNATURE-----';
@@ -115,11 +115,16 @@ function sortedSnapshot(snapshot: Snapshot): Snapshot {
     relationships: [...snapshot.relationships].sort((a, b) => { const x = edgeKey(a); const y = edgeKey(b); return x < y ? -1 : Number(x > y); }) };
 }
 
-function portableBytes(snapshot: Snapshot, benchmarks: unknown, domains: unknown, meta: {
+function portableBytes(snapshot: Snapshot, benchmarks: unknown, domains: unknown, introduction: unknown, meta: {
   exportedAt: string; pluginVersion: string | null; classification: Classification; vaultClassification: Classification;
 }) {
-  const parts = [snapshot, benchmarks, domains].map(value => Buffer.from(canonical(value)));
   const names = ['publication.json', 'benchmarks.json', 'domains.json'];
+  const values = [snapshot, benchmarks, domains];
+  if (introduction !== undefined) {
+    names.push('introduction.json');
+    values.push(introduction);
+  }
+  const parts = values.map(value => Buffer.from(canonical(value)));
   const manifest = { format: portableFormat, exportedAt: meta.exportedAt, revision: snapshot.publication.revision,
     pluginVersion: meta.pluginVersion, classification: meta.classification, vaultClassification: meta.vaultClassification,
     entries: parts.map((data, index) => ({ name: names[index], bytes: data.length, sha256: sha256(data) })) };
@@ -139,7 +144,7 @@ export function projectEdition(portable: Buffer, options: {
     if (error instanceof PortableError) throw error;
     return bad('portable edition');
   }
-  const { manifest: source, snapshot: original, benchmarks, domains, originals } = edition;
+  const { manifest: source, snapshot: original, benchmarks, domains, originals, introduction, benchmarkScore } = edition;
   if (source.classification === 'confidential' || source.vaultClassification === 'confidential') {
     throw new GitEditionError('knowledge-git-confidential');
   }
@@ -147,7 +152,10 @@ export function projectEdition(portable: Buffer, options: {
   if (!identifier.test(options.repositoryId) || !Number.isSafeInteger(options.epoch) || options.epoch < 1) bad('repository identity');
   const policy = windowPolicy(options.policy);
   const snapshot = sortedSnapshot(original);
-  const packaged = portableBytes(snapshot, benchmarks, domains, source);
+  const overview = introduction || benchmarkScore !== undefined
+    ? { ...(introduction && { introduction }), ...(benchmarkScore !== undefined && { benchmarkScore }) }
+    : undefined;
+  const packaged = portableBytes(snapshot, benchmarks, domains, overview, source);
   const payloadSha256 = readPortable(packaged).editionHash;
   const { sources, cards, passages, relationships, schema, ...publication } = snapshot;
   const files = new Map<string, Buffer>([
@@ -158,6 +166,7 @@ export function projectEdition(portable: Buffer, options: {
     ['review.json', fileBytes({ format: 'oep-kb-git-review/1', revision: snapshot.publication.revision, payloadSha256,
       preparedAt: source.exportedAt, review: options.review ?? null, evidence: 'passage-digests-verified' })],
   ]);
+  if (overview) files.set('introduction.json', fileBytes(overview));
   for (const card of cards) files.set(`cards/${sha256(card.id)}.json`, fileBytes(card));
   for (const passage of passages) files.set(`evidence/${sha256(passage.id)}.json`, fileBytes(passage));
   for (const item of sources) files.set(`sources/${sha256(item.id)}.json`, fileBytes(item));
@@ -213,7 +222,7 @@ function checkManifest(value: unknown): GitManifest {
   let previous = '';
   for (const item of input.entries as unknown[]) {
     const entry = record(item, 'manifest entry');
-    if (Object.keys(entry).length !== 3 || typeof entry.path !== 'string' || !pathPattern.test(entry.path) ||
+    if (Object.keys(entry).length !== 3 || typeof entry.path !== 'string' || !editionFilePath.test(entry.path) ||
         entry.path <= previous || typeof entry.bytes !== 'number' || !Number.isSafeInteger(entry.bytes) || entry.bytes < 2 ||
         typeof entry.sha256 !== 'string' || !digestPattern.test(entry.sha256)) bad('manifest entry');
     previous = entry.path;
@@ -265,7 +274,7 @@ export function reconstructEdition(files: ReadonlyMap<string, Buffer>, manifestS
   let portable: Buffer;
   let edition;
   try {
-    portable = portableBytes(snapshot, values.get('benchmarks.json'), values.get('domains.json'), {
+    portable = portableBytes(snapshot, values.get('benchmarks.json'), values.get('domains.json'), values.get('introduction.json'), {
       exportedAt: manifest.preparedAt, pluginVersion: manifest.pluginVersion, classification: manifest.classification,
       vaultClassification: manifest.vaultClassification });
     edition = readPortable(portable);

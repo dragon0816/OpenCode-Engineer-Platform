@@ -1,9 +1,8 @@
-import { editionFileLimit, GitEditionError } from '../../../../packages/knowledge/src/git/edition.ts';
+import { editionFileLimit, editionFilePath, GitEditionError } from '../../../../packages/knowledge/src/git/edition.ts';
 import { portableLimit } from '../../../../packages/knowledge/src/portable.ts';
 import type { GitRunner } from './git.ts';
 
 const objectId = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
-const allowedPath = /^(?:(?:manifest|publication|schema|domains|benchmarks|review)\.json|(?:cards|evidence|sources|relationships)\/[a-f0-9]{64}\.json)$/;
 const treeBytesLimit = portableLimit * 2;
 
 export const isObjectId = (value: unknown): value is string => typeof value === 'string' && objectId.test(value);
@@ -20,7 +19,7 @@ export async function readTree(git: GitRunner, gitDir: string, commit: string) {
   for (const item of listing.split('\0')) {
     if (!item) continue;
     const match = /^(\d{6}) (\w+) ([a-f0-9]{40}(?:[a-f0-9]{24})?) +(\d+|-)\t(.+)$/s.exec(item);
-    if (!match || match[1] !== '100644' || match[2] !== 'blob' || !allowedPath.test(match[5])) {
+    if (!match || match[1] !== '100644' || match[2] !== 'blob' || match[5] !== 'manifest.json' && !editionFilePath.test(match[5])) {
       throw new GitEditionError('knowledge-git-invalid', 'tree entry');
     }
     const size = Number(match[4]);

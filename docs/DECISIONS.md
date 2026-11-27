@@ -1068,3 +1068,10 @@ A primed session alone did not fix Chinese queries: Bing also degrades results f
   - `allowed_origins = ["*"]`.
   - Intercepting every request with the CDP Fetch domain.
   - Copying the C4C action sequence or element IDs into tests. The synthetic CRM uses different pages and labels.
+
+## 2026-11-27 OEP 1.0.15 integration
+
+- Starting from the 1.0.14 search hotfix and project settings at web 26, apply `027_plugin_intake.sql`, `028_plugin_events.sql`, `029_scheduled_tasks.sql` and `030_kb_git.sql` in that order. Knowledge 6 advances through introduction (7), BI working deletion (8) and Git edition receipts (9).
+- BI Knowledge 1.6.5 includes intake rules and the builder cleanup. Published knowledge keeps the introduction and its Advanced controls alongside Git publishing. Git editions carry the introduction and benchmark score when present.
+- The mailbox delegates to `AgentTaskRunner.runAgentTask`. The runner passes event JSON separately from instructions. Fixed workflow requests use event values only through permitted runtime inputs. The plugin's accepted event declaration scopes advance approval to the listed effect IDs. An additional operation waits for a one-time owner decision in the mailbox. Retention, rate and dispatch caps still apply.
+- A restored publisher can create a new device key in Git publishing under Advanced. The action shows the fingerprint and asks subscribers to verify it before subscribing with the new key.

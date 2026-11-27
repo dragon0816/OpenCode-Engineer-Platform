@@ -551,7 +551,7 @@ export class KnowledgeStore {
       if (manifest.classification === 'confidential') this.markConfidential(id);
       if (gitSubscription) {
         const stored = this.publication(id, revision);
-        if (stored?.index_hash === stored?.manifest_hash && stored) this.activate(id, stored.id);
+        if (stored && stored.index_hash === stored.manifest_hash) this.activate(id, stored.id);
       }
       const active = this.publication(id);
       if (introduction && active?.revision === revision) this.writeIntroduction(id, introduction, false);
