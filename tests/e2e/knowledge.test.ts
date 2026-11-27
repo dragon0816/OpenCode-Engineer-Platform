@@ -1105,6 +1105,8 @@ test('publishes a knowledge base through Git and subscribes from another OEP in 
           locale === 'en' ? 'Publish to Git' : '發布到 Git');
         assert.equal(await browser.evaluate('document.querySelector("#knowledge-git-public-key").value'), publicKey);
       });
+      await assertUiTextInThemes(browser, '#knowledge-publishing');
+      await assertNativeDialogTextInThemes(browser, '#knowledge-git-publish', 'confirm');
       await browser.evaluate('window.confirm = () => true; document.querySelector("#knowledge-git-publish").click()');
       await browser.ready('document.querySelector("#knowledge-publishing [role=status]")?.textContent.includes("1")' +
         ' && !document.querySelector("#knowledge-git-publish")');
@@ -1133,6 +1135,7 @@ test('publishes a knowledge base through Git and subscribes from another OEP in 
           assert.equal(await browser.evaluate('document.querySelector("#knowledge-git-check").textContent'),
             locale === 'en' ? 'Update now' : '立即更新');
         });
+        await assertUiTextInThemes(browser, '#knowledge-publishing');
         await browser.evaluate('document.querySelector("#knowledge-git-check").click()');
         await browser.ready('document.querySelector("#knowledge-git-check") && !document.querySelector("#knowledge-git-check").disabled');
         assert.equal(recipientStore.snapshot(imported.id)?.publication.revision, 'git-1');

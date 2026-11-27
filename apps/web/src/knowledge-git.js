@@ -65,7 +65,11 @@ function input(type, value = '', attributes = {}) {
 }
 
 function details(list, rows) {
-  for (const [term, value] of rows) list.append(element('dt', term), element('dd', value));
+  for (const [term, value] of rows) {
+    const description = element('dd', value);
+    if (typeof value === 'string') description.dataset.uiContent = '';
+    list.append(element('dt', term), description);
+  }
   return list;
 }
 
@@ -133,7 +137,13 @@ export function bindKnowledgeGit(container, refreshVaults) {
       }));
       choice.value = settings?.dateFields?.[type] ?? '';
       dateSelects.set(type, choice);
-      form.append(field(message('knowledge.git-date-field', { type }), choice));
+      const name = element('span', type);
+      name.dataset.uiContent = '';
+      const label = element('label');
+      const text = element('span');
+      text.append(name, element('span', ' · '), element('span', message('knowledge.git-date-field')));
+      label.append(text, choice);
+      form.append(label);
     }
     const save = element('button', message('knowledge.git-save'), 'button-primary');
     save.type = 'submit';
@@ -170,8 +180,10 @@ export function bindKnowledgeGit(container, refreshVaults) {
       key.rows = 2;
       key.value = view.signer.publicKey;
       key.id = 'knowledge-git-public-key';
-      body.append(details(element('dl'), [[message('knowledge.git-signer'), view.signer.fingerprint]]),
-        field(message('knowledge.git-public-key'), key), element('p', message('knowledge.git-signer-help'), 'page-help'));
+      const advanced = element('details', undefined, 'knowledge-git-key');
+      advanced.append(element('summary', message('ui.advanced')), element('p', message('knowledge.git-signer-help'), 'page-help'),
+        details(element('dl'), [[message('knowledge.git-signer'), view.signer.fingerprint]]), field(message('knowledge.git-public-key'), key));
+      body.append(advanced);
     }
     if (!settings) return;
     const latest = view.editions[0];
