@@ -356,3 +356,47 @@ The tech lead owns the browser, install, backup, Windows, Excel and release gate
 - Next steps:
   1. The tech lead runs the remaining gates.
   2. The tech lead walks through Add project in the installed GUI, with a synthetic Git repository over HTTPS and SSH and an existing checkout.
+
+## 2026-11-28: desktop application (Electron) track
+
+Branch `t3/build-oep-electron-desktop`, based on `t3/oep-1015-final-terminology-dialog` (88ef743). The owner decision entry "Standalone desktop application with Electron" lives on main (bba60eb) and is not on this branch; merge it in at integration. Design and rejected alternatives: [DECISIONS](DECISIONS.md#2026-11-28-desktop-application-design-electron-thin-shell-1016-track). Operations: [OPERATIONS](OPERATIONS.md#desktop-application-electron). Colleague steps: [同事指南](guides/OEP_同事安裝與使用指南.md).
+
+### What exists
+
+- `apps/desktop/src/`: Electron main process (window, tray, single instance, navigation/link/permission policy, service supervision). Pure logic in `policy.ts`, `shell.ts`, `service.ts`, `options.ts`; Electron wiring in `main.ts`; API types in `electron.d.ts` (no `electron` npm package).
+- `apps/launcher/src/desktop-channel.ts` + `web.ts --desktop`: private IPC handoff of the pairing URL, stop and re-pair requests.
+- `scripts/release/desktop.mjs`, `build-desktop.mjs`, `desktop-installer.nsi`, `desktop-icon.mjs`: `npm run build:desktop -- <version>` → `dist/OEP-<version>-windows-x64-desktop-setup.exe`, `…-desktop.zip`, `…-desktop.build.json`, `SHA256SUMS`.
+- `scripts/windows/Install-OEPDesktop.ps1` (installer bootstrap) and desktop support in `OEP-Maintenance.ps1`, `OEP-Upgrade.ps1`, `OEP-Snapshot.ps1`, `Uninstall-OEP.ps1`, `Start-OEP.ps1`.
+- Pins in `config/runtime.pin.json`: Electron 45.5.0, NSIS 3.11.
+
+### Measured (1.0.16 test build, unsigned)
+
+- Installer `setup.exe`: 216,873,820 bytes (206.8 MiB). ZIP (stored, portable): 630,794,145 bytes.
+- Installed: 630,604,015 bytes (601.4 MiB, 1,110 files). OpenCode 248.5 MiB, `OEP.exe` 238.8 MiB, other Electron files 71.4 MiB, Python 32.2 MiB, PDF.js assets 4.7 MiB, apps 3.7 MiB, package bundles 0.3 MiB.
+- Compared with the bundled browser flavor (about 455 MB): `vendor/node` (88 MB) and 79 MB of `node_modules` are gone; Electron adds about 310 MiB after dropping 52 of 55 locales.
+- `build:desktop` takes about 9 minutes (LZMA about 8).
+
+### Verification on this branch (all with isolated data, synthetic Gateway)
+
+- lint, typecheck, `npm test` 269/269, scan 0 hits, `test:desktop` 25/25.
+- `test:release:determinism` standard 1/1 and `OEP_TEST_DESKTOP=1` 1/1 (two desktop ZIP builds byte-identical).
+- `test:e2e:desktop` main test: pairs, renderer isolation, navigation guard, external links recorded instead of opened, permissions, two plugin installs through the file input (synthetic and BI), close-to-tray notice, second launch focus, window rebuilt after a page closes it, stop through `Stop-UpgradeLauncher`, logon start hidden, stop button, no leftover processes.
+- Browser flavor 1.0.15 → desktop upgrade test (passes): install bundled 1.0.15, seed data, run the installer bootstrap (Upgrade-OEP with migration run by `OEP.exe`), data and shortcut checks, desktop app shows the upgraded data and is stopped by `Stop-UpgradeLauncher`, rollback restores 1.0.15, data and the VBS shortcut.
+- Open item: on the seeded upgrade fixture the desktop workbench loaded the migrated data but sometimes stayed 「尚未連線」 with 「OEP 無法完成操作」 (2 of 4 runs). The fixture's sessions point at OpenCode sessions that do not exist; whether the browser flavor behaves the same on that data was not checked. Worth one look by the tech lead with a real 1.0.15 data copy.
+- Occasionally the test's temporary folder stays locked until the test process exits; the test then prints a warning and leaves it under `OEP_DATA_DIR`.
+- Not run here (tech lead): `test:install`, `test:upgrade`, `test:backup`, `test:e2e:windows`, excel, `test:release:bundled`.
+
+### Known gaps and risks
+
+- Not verified on real hardware here: the native file dialog behind 「從檔案安裝」 (the e2e sets the file input through DevTools), real microphone capture (this PC has only remote audio; the permission handler was verified), tray clicks, logon autostart, clean-VM install.
+- Dictation: Electron has no speech service, so the desktop window shows dictation as unavailable.
+- Unsigned: SmartScreen warns on the downloaded `setup.exe`. Set `OEP_SIGN_COMMAND` for release.
+- Upgrades through `setup.exe` need PowerShell 7 (same as `Upgrade-OEP.ps1`). First installs do not.
+- A packaged `OEP.exe` started without `--data-root`/`OEP_DATA_DIR` uses the real `%LOCALAPPDATA%\OEP`. During development one such accidental start happened on 2026-11-28; it only created `%LOCALAPPDATA%\OEP.desktop` (removed) and, because the installed OEP held the data root, at most dropped one reopen request into `%LOCALAPPDATA%\OEP\web`.
+
+### Next steps
+
+1. Tech lead: merge main's owner decision entry, review, run the Windows maintenance and release gates.
+2. Build the release version with `npm run build:desktop -- <version>`, signed if the certificate is ready.
+3. Clean Windows 11 walk-through from `RELEASE_CHECKLIST.md` (desktop section), including a real 1.0.15 → desktop upgrade.
+4. Later: desktop speech recognizer, Windows notifications, auto-update, measuring whether `dxcompiler.dll` (25 MB) can go.
