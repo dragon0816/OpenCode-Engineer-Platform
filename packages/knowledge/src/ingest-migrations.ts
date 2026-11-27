@@ -41,3 +41,9 @@ CREATE TABLE review_card_decisions (
   PRIMARY KEY(review,card,edit)
 ) STRICT;
 `;
+export const knowledgeIntroductionMigration = `
+  CREATE TABLE knowledge_introductions (
+    vault TEXT PRIMARY KEY REFERENCES vaults(id), introduction TEXT NOT NULL CHECK(json_valid(introduction)),
+    owner_edited INTEGER NOT NULL CHECK(owner_edited IN (0, 1))
+  ) STRICT;
+`;

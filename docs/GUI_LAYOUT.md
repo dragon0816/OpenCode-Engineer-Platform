@@ -123,7 +123,7 @@
 | 知識庫／建置 | 能力／知識庫 | 已發布 .oepkb 套件、版本、來源及移除，於助理詳情綁定 | <!-- ui:capabilities-knowledge -->
 | 設定／外部工具 | 能力／MCP | 自訂伺服器、信任及重新信任本機 stdio 工具、助理與工作區授權 | <!-- ui:capabilities-mcp -->
 | 知識庫／內容上方 | 知識庫／頁首 | 已發布知識庫選單、讀取與可搜尋狀態、概覽／問答／品質／建置頁籤 | <!-- ui:feature-knowledge-header -->
-| 知識庫／概覽 | 知識庫／概覽 | 發布標籤、發布時間、卡片／來源／證據／關係數量、空狀態 | <!-- ui:feature-knowledge-overview -->
+| 知識庫／概覽 | 知識庫／概覽 | 應用描述、排名、使用案例、開發者、空狀態 | <!-- ui:feature-knowledge-overview -->
 | 知識庫／概覽 | 知識庫／概覽／進階 | 知識庫識別碼、發布版本、結構版本、索引狀態 | <!-- ui:feature-knowledge-advanced -->
 | 知識庫／概覽／索引維護 | 知識庫／概覽／進階 | 重建索引、確認與操作狀態 | <!-- ui:feature-knowledge-index -->
 | 知識庫／概覽 | 知識庫／概覽／更多 | 載入及移除範例知識庫、允許範例供模型回答、操作狀態 | <!-- ui:feature-knowledge-sample -->

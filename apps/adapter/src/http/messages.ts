@@ -89,6 +89,7 @@ const messages = {
   'workflow-checkpoint-channel': "此工作流程需要在能力頁填寫執行中的表單。",
   'workflow-checkpoint-stale': "此工作流程的等待表單已變更或失效。",
   'knowledge-import-unavailable': "目前無法匯入已發布知識庫。",
+  'knowledge-introduction-invalid': "請確認介紹內容後再試一次。最多填寫 20 個案例，每個最多 300 字，評分須介於 0 至 100。",
   'knowledge-import-changed': "此發布版本已變更或由其他流程管理。請重新整理清單。",
   'knowledge-export-confidential': "此知識庫或其中的領域屬於機密。請再次確認後匯出。",
   'knowledge-package-sensitive': "知識庫含有疑似憑證的資料。請先移除再匯出。",

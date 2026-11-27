@@ -11,6 +11,7 @@ import { openBrowser } from '../../launcher/src/browser.ts';
 import type { Runtime } from '../../launcher/src/runtime.ts';
 import { goldFixture } from '../../../tests/fixtures/knowledge/gold.ts';
 import { benchmarkQuestions } from '../../../packages/knowledge/src/benchmark.ts';
+import { knowledgeIntroduction } from '../../../packages/knowledge/src/introduction.ts';
 import { canonical, identifier, sha256 } from '../../../packages/knowledge/src/snapshot.ts';
 import { parseAsk } from '../../../packages/knowledge/src/ask.ts';
 import { call } from './opencode/client.ts';
@@ -276,6 +277,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const loginExchanges = new Map<string, { owner: string; relay: LoginExchange }>();
   const capabilities = capabilityManagement(store, runtime.knowledge, referencePicker ?? pickLocalReference, workflows, workflowAuthoring, () => runtime.alias);
   const portableContext: PortableContext = { domains: (vault) => extraction?.exportDomains(vault) ?? [],
+    benchmarkScore: (vault, revision) => extraction?.publishedBenchmarkScore(vault, revision),
     secret: (value) => runtime.redact(value) !== value };
   const sharePlatform = sharePlatformManagement(root, store, knowledgeStore, portableContext);
   const sessionOwner = (session: Parameters<typeof publicSession>[0], agentID: string, workspaceID: string) => {
@@ -1387,9 +1389,20 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         const label = knowledgeStore?.vaultClassification(vault.id);
         const classification = label?.label === 'public' && !store.external.vaultApproved(vault.id, vault.revision, label.revision)
           ? 'unclassified' : label?.label;
-        return { ...vault, classification };
+        const benchmarkScore = vault.benchmarkScore ?? extraction?.publishedBenchmarkScore(vault.id, vault.revision);
+        return { ...vault, classification, benchmarkScore };
       }) });
       return;
+    }
+    if (knowledgeStore && path === '/api/knowledge/introduction' && method === 'POST') {
+      const { vault, revision, introduction, ...extra } = await body(request, 32768);
+      if (typeof vault !== 'string' || !identifier.test(vault) || typeof revision !== 'string' || !identifier.test(revision) ||
+          Object.keys(extra).length) throw new HttpError(400, 'knowledge-introduction-invalid');
+      let value;
+      try { value = knowledgeIntroduction(introduction); }
+      catch { throw new HttpError(400, 'knowledge-introduction-invalid'); }
+      if (!knowledgeStore.setIntroduction(vault, revision, value)) throw new HttpError(409, 'knowledge-import-changed');
+      return send(response, 200, { introduction: value });
     }
     if (runtime.knowledge && path === '/api/knowledge/ask' && method === 'POST') {
       const input = parseAsk(await body(request));

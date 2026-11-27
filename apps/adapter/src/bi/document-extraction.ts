@@ -1005,6 +1005,18 @@ export class DocumentExtraction {
       });
   }
 
+  publishedBenchmarkScore(vault: string, revision: string) {
+    const rows = this.database().prepare(`SELECT status FROM runs
+      WHERE json_extract(status,'$.vault')=? AND json_extract(status,'$.benchmark.total')>0
+      AND json_extract(status,'$.reviewId') IS NOT NULL ORDER BY rowid DESC`).all(vault);
+    for (const { status } of rows) {
+      const { benchmark, reviewId } = JSON.parse(String(status)) as StoredStatus;
+      if (reviewId && benchmark?.total && this.knowledge.reviewStore.reviewStatus(reviewId)?.publication === revision) {
+        return Math.round(100 * benchmark.passed / benchmark.total);
+      }
+    }
+  }
+
   submit(id: string, scheduled?: ScheduledReview, pluginVersion?: string) {
     const stored = this.load(id);
     const { pending, checkpoint } = stored;
@@ -1045,7 +1057,9 @@ export class DocumentExtraction {
           }
         }
       }
-      const edition = { domains, biBenchmarks, ...(pluginVersion && { pluginVersion }) };
+      const benchmark = stored.benchmark;
+      const edition = { domains, biBenchmarks, ...(pluginVersion && { pluginVersion }),
+        ...(benchmark?.total && { benchmarkScore: Math.round(100 * benchmark.passed / benchmark.total) }) };
       if ('repositorySnapshot' in pending.draft) pending.draft.repositorySnapshot.biEdition = edition;
       else pending.draft.biEdition = edition;
       if (version !== undefined && working?.version !== version) throw new Error('BI working draft changed');

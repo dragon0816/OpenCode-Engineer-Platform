@@ -252,7 +252,14 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
 .knowledge-body { padding: var(--space-4) var(--page-gutter); }
 .knowledge label { display: block; font-weight: 650; margin-bottom: var(--space-1); }
 .knowledge textarea { display: block; width: 100%; resize: vertical; margin-bottom: var(--space-2); }
-#knowledge-repository { border-bottom: 1px solid var(--line); margin: 0 0 var(--space-3); padding-bottom: var(--space-3); }
+#vault-details { display: grid; gap: var(--space-1); }
+#vault-details dt { font-weight: 650; }
+#vault-details dd { margin: 0 0 var(--space-3); overflow-wrap: anywhere; }
+#vault-details dd p, #vault-details dd ul { margin-block: var(--space-1) 0; }
+.knowledge-intro-text { white-space: pre-wrap; }
+#knowledge-introduction-form { max-width: 46rem; }
+#knowledge-introduction-form :is(input, textarea) { margin-top: var(--space-1); }
+#knowledge-introduction-status:empty { display: none; }
 .bi-builder { display: grid; gap: var(--space-3); min-width: 0; overflow-wrap: anywhere; }
 .bi-builder > section, .bi-build-view > section, .bi-command-bar, .bi-history, .bi-inspection {
   display: grid; gap: var(--space-3); padding: var(--space-4); min-width: 0;

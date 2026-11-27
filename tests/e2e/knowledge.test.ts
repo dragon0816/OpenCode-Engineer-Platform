@@ -39,6 +39,7 @@ test('downloads a confidential .oepkb in both Chromium locales and imports it in
   mkdirSync(sender);
   mkdirSync(recipient);
   const { snapshot } = portableFixture();
+  snapshot.biEdition = { ...snapshot.biEdition, benchmarkScore: 83 };
   const senderStore = new KnowledgeStore(join(sender, 'knowledge-fixture.sqlite'));
   const recipientStore = new KnowledgeStore(join(recipient, 'knowledge-fixture.sqlite'));
   const question = 'SYN-48B 零點校正容差是多少？';
@@ -68,6 +69,15 @@ test('downloads a confidential .oepkb in both Chromium locales and imports it in
       await browser.evaluate('document.querySelector("#open-capabilities").click(); document.querySelector("#capability-knowledge").click()');
       await browser.ready('document.querySelector("#knowledge-export")?.checkVisibility() && document.querySelector("#vault").value === ' +
         JSON.stringify(vault));
+      await browser.ready('document.querySelector("#vault-details")?.textContent.includes("83 / 100")');
+      const intro = { description: 'Synthetic instrument setup', rating: 90, useCases: ['Check a calibration limit.'], developer: 'Synthetic Test Maintainer' };
+      await browser.evaluate(`{
+        document.querySelector('#knowledge-introduction-edit').click();
+        const form = document.querySelector('#knowledge-introduction-form');
+        for (const [name, value] of Object.entries(${JSON.stringify(intro)})) form.elements[name].value = value;
+        form.requestSubmit();
+      }`);
+      await browser.ready('document.querySelector("#vault-details")?.textContent.includes("90 / 100") && document.querySelector("#vault").selectedOptions[0]?.label.includes("Synthetic instrument setup")');
       await inLocales(browser, async locale => {
         assert.equal(await browser.evaluate('document.querySelector("#knowledge-export").textContent'),
           locale === 'en' ? 'Export .oepkb' : '匯出 .oepkb');
@@ -82,6 +92,7 @@ test('downloads a confidential .oepkb in both Chromium locales and imports it in
       const file = await until(async () => readdirSync(downloads).find(name => name.endsWith('.oepkb')), 15_000);
       const bytes = readFileSync(join(downloads, file));
       assert.equal(readPortable(bytes).manifest.classification, 'confidential');
+      assert.deepEqual(readPortable(bytes).introduction, intro);
       const target = await startAdapter(recipient, makeRuntime(recipient, recipientStore), () => {});
       try {
         const recipientAPI = await webAPI(target.pairURL());
@@ -95,6 +106,8 @@ test('downloads a confidential .oepkb in both Chromium locales and imports it in
         await browser.command('DOM.setFileInputFiles', { nodeId, files: [join(downloads, file)] });
         await browser.ready('document.querySelector("#published-knowledge-list")?.textContent.includes("Synthetic portable knowledge")');
         const imported = recipientStore.overview()[0];
+        assert.deepEqual(imported.introduction, intro);
+        assert.equal(imported.benchmarkScore, 83);
         assert.equal(imported.portable, true);
         assert.equal(imported.modelEnabled, false);
         const ask = () => recipientAPI.post('/api/knowledge/ask', { vault: imported.id, question }).then(response => response.json());
@@ -139,8 +152,9 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
   // Exercise the reader and rollback against an already-installed older edition.
   const installed = readRepository(repository);
   {
-    using store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
-    store.import(installed.snapshot, installed.original, true);
+    const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
+    try { store.import(installed.snapshot, installed.original, true); }
+    finally { store.close(); }
   }
   const vault = snapshot.vault.id;
   const question = 'SYN-48B 零點校正容差是多少？';

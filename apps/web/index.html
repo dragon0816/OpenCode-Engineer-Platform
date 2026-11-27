@@ -805,13 +805,26 @@
       </header>
       <div class="knowledge-body">
         <section id="knowledge-overview" role="tabpanel" aria-labelledby="knowledge-tab-overview">
-          <div id="vault-classification" class="external-classification"></div>
-          <p class="page-help" data-i18n="ui.browse-published-cards-or-search-source-passages"></p>
           <dl id="vault-details"></dl>
-          <div id="knowledge-access"></div>
+          <form id="knowledge-introduction-form" hidden>
+            <label><span data-i18n="knowledge.intro-description"></span><textarea name="description" maxlength="2000" rows="3"></textarea></label>
+            <label><span data-i18n="knowledge.intro-ranking"></span><input name="rating" type="number" min="0" max="100" step="1" aria-describedby="knowledge-intro-rating-help"></label>
+            <p id="knowledge-intro-rating-help" data-i18n="knowledge.intro-rating-help"></p>
+            <label><span data-i18n="knowledge.intro-use-cases"></span><textarea name="useCases" maxlength="6020" rows="4" aria-describedby="knowledge-intro-cases-help"></textarea></label>
+            <p id="knowledge-intro-cases-help" data-i18n="knowledge.intro-cases-help"></p>
+            <label><span data-i18n="knowledge.intro-developer"></span><textarea name="developer" maxlength="1000" rows="2"></textarea></label>
+            <div class="knowledge-pager">
+              <button type="submit" data-i18n="knowledge.intro-save"></button>
+              <button id="knowledge-introduction-cancel" type="button" data-i18n="ui.cancel"></button>
+            </div>
+          </form>
+          <p id="knowledge-introduction-status" role="status"></p>
+          <div id="knowledge-overview-actions" class="knowledge-pager"></div>
           <details id="vault-advanced">
             <summary data-i18n="ui.advanced"></summary>
             <dl id="vault-technical"></dl>
+            <div id="vault-classification" class="external-classification"></div>
+            <div id="knowledge-access"></div>
             <button type="button" id="knowledge-rebuild" hidden data-i18n="ui.rebuild-search-index"></button>
             <p id="knowledge-rebuild-status" role="status"></p>
           </details>
