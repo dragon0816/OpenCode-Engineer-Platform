@@ -953,3 +953,18 @@ A primed session alone did not fix Chinese queries: Bing also degrades results f
   - Reading a manual C4C Excel export.
   - A run-time parameter form.
   - Department grouping or a real Excel PivotTable, for now.
+
+## 2026-11-27 UI terminology: 模型提供者 and 智能體 (owner decision, 1.0.15)
+
+- Settings section `providers.title`:
+  - zh-TW「LLM/Agent Provider」becomes「模型提供者」.
+  - English「LLM / Agent Providers」becomes「LLM Provider」.
+- Every zh-TW「助理」(Assistant) in the product UI becomes「智能體」. This covers:
+  - Web i18n.
+  - Server messages.
+  - Telegram bot replies.
+  - BI plugin UI.
+  - Guides shown to users.
+- English wording ("Assistant") stays unchanged.
+- Code identifiers, API fields and stored data do not change.
+- Applied after the 1.0.15 integration merges, to avoid conflicts with the six parallel tracks.
