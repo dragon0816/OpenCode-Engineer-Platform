@@ -4,18 +4,17 @@ import { connect, isIP, type Socket } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { documentWorker } from '../../adapter/src/bi/document-worker.ts';
 import { acceptLanguage } from '../../adapter/src/opencode/web-identity.ts';
-import { publicAddress, publicHostname, readableMarkdown, renderedTextThreshold, resolvePublic, WebReadError, webReadMaxBytes, webReadMaxText,
-  webURL, type RenderedRead } from '../../adapter/src/opencode/web-read.ts';
+import { httpPageURL, publicAddress, publicHostname, readableMarkdown, renderedTextThreshold, resolvePublic, resolveWebHost,
+  WebReadError, webReadMaxBytes, webReadMaxText, webURL, type RenderedRead } from '../../adapter/src/opencode/web-read.ts';
 import { edgeExecutable, withEdge } from './edge-cdp.ts';
 
 // Security model (see docs/DECISIONS.md, 2026-11-27):
 // - Each read starts a disposable headless Edge profile that is deleted afterwards, so no cookies, logins or storage
 //   from the user's own browser are ever available, and nothing the site stores survives the read.
 // - Edge reaches the network only through an in-process proxy on loopback. The proxy resolves every host itself,
-//   requires all DNS answers to be public, and connects to the checked address, so the browser never resolves a name
-//   and DNS rebinding cannot reach a private address. Edge's own resolver maps every name to NOTFOUND as a backstop.
-// - CDP Fetch intercepts every page request first. It denies non-HTTP(S) schemes, names and IP literals that are not
-//   public, credentials in URLs, media and other resource types the text does not need, and request floods.
+//   pins its address, and requires public DNS answers for model reads. Edge's own resolver maps every name to NOTFOUND.
+// - CDP Fetch intercepts every page request first. It denies non-HTTP(S) schemes, credentials in URLs, media and other
+//   resource types the text does not need, and request floods. Only model reads also deny nonpublic names and addresses.
 // - Downloads, popups, dialogs, file choosers, permission prompts and non-proxied WebRTC are denied, and each read has
 //   a hard time budget. Page text is untrusted tool data and keeps the static reader's text limit.
 
@@ -62,8 +61,8 @@ const extract = String.raw`((limit) => {
     html: html.length <= limit ? html : '' };
 })`;
 
-/** A loopback HTTP proxy that connects only to checked public addresses and pins each host to one answer. */
-export async function publicProxy(signal: AbortSignal, lookup: Lookup, dial: Dial, blocked: (url: string) => void) {
+/** A loopback HTTP proxy that pins each host to one answer for this read. */
+async function readProxy(signal: AbortSignal, lookup: Lookup, dial: Dial, blocked: (url: string) => void, local: boolean) {
   const pinned = new Map<string, Promise<string | undefined>>();
   const sockets = new Set<Socket>();
   let bytes = 0;
@@ -80,11 +79,11 @@ export async function publicProxy(signal: AbortSignal, lookup: Lookup, dial: Dia
   };
   function address(hostname: string) {
     const host = hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
-    if (isIP(host)) return Promise.resolve(publicAddress(host) ? host : undefined);
-    if (!publicHostname(host)) return Promise.resolve(undefined);
+    if (isIP(host)) return Promise.resolve(local || publicAddress(host) ? host : undefined);
+    if (!local && !publicHostname(host)) return Promise.resolve(undefined);
     let answer = pinned.get(host);
     if (!answer) {
-      answer = lookup(host, signal).then(addresses => addresses.length && addresses.every(publicAddress) ?
+      answer = lookup(host, signal).then(addresses => addresses.length && (local || addresses.every(publicAddress)) ?
         addresses.find(entry => isIP(entry) === 4) ?? addresses[0] : undefined, () => undefined);
       pinned.set(host, answer);
     }
@@ -142,7 +141,6 @@ export async function publicProxy(signal: AbortSignal, lookup: Lookup, dial: Dia
 }
 
 export function renderedReader(options: Options = {}): RenderedRead & { available: () => boolean } {
-  const lookup = options.lookup ?? resolvePublic;
   const dial = options.dial ?? ((address: string, port: number) => connect({ host: address, port }));
   const blocked = options.blocked ?? (() => {});
   let running = 0;
@@ -161,7 +159,7 @@ export function renderedReader(options: Options = {}): RenderedRead & { availabl
     }
     running++;
   }
-  const read = async (url: URL, parent: AbortSignal, authorize: () => void, limit?: number) => {
+  const read: RenderedRead = async (url, parent, authorize, limit, preview) => {
     const binary = edgeExecutable();
     if (!binary) throw new WebReadError('web-read-unavailable');
     const budget = Math.floor(Math.min(options.budget ?? renderBudget, limit ?? Infinity));
@@ -171,14 +169,15 @@ export function renderedReader(options: Options = {}): RenderedRead & { availabl
     await slot(signal);
     try {
       authorize();
-      const proxy = await publicProxy(signal, lookup, dial, address => blocked('address', address));
+      const lookup = options.lookup ?? (preview ? resolveWebHost : resolvePublic);
+      const proxy = await readProxy(signal, lookup, dial, address => blocked('address', address), Boolean(preview));
       try {
         const network = [`--proxy-server=http://${loopback}:${proxy.port}`, '--proxy-bypass-list=<-loopback>',
           `--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE ${loopback}`, '--block-new-web-contents',
           '--force-webrtc-ip-handling-policy=disable_non_proxied_udp', '--webrtc-ip-handling-policy=disable_non_proxied_udp',
           '--deny-permission-prompts', '--disable-notifications', '--mute-audio'];
         return await withEdge(binary, network, signal, browser =>
-          renderPage(browser, url, signal, started + budget - extractReserve, authorize, blocked));
+          renderPage(browser, url, signal, started + budget - extractReserve, authorize, blocked, preview));
       } finally { await proxy.close(); }
     } finally {
       running--;
@@ -191,7 +190,8 @@ export function renderedReader(options: Options = {}): RenderedRead & { availabl
 type Browser = Parameters<Parameters<typeof withEdge>[3]>[0];
 
 async function renderPage(browser: Browser, url: URL, signal: AbortSignal, deadline: number, authorize: () => void,
-  blocked: (kind: RenderedBlock, url: string) => void) {
+  blocked: (kind: RenderedBlock, url: string) => void, preview: Parameters<RenderedRead>[4]) {
+  const maxText = preview?.maxText ?? webReadMaxText;
   const failed = Promise.withResolvers<never>();
   void failed.promise.catch(() => {});
   const abort = () => failed.reject(signal.reason);
@@ -266,7 +266,7 @@ async function renderPage(browser: Browser, url: URL, signal: AbortSignal, deadl
       const target = URL.parse(request.url);
       const host = target?.hostname.replace(/^\[|\]$/g, '') ?? '';
       if (!target || !['http:', 'https:'].includes(target.protocol) || target.username || target.password) return deny('scheme');
-      if (!(isIP(host) ? publicAddress(host) : publicHostname(host))) return deny('address');
+      if (!preview && !(isIP(host) ? publicAddress(host) : publicHostname(host))) return deny('address');
       if (!allowedResources.has(resourceType) || request.headers['Service-Worker'] || request.headers['service-worker']) {
         return deny('resource');
       }
@@ -319,13 +319,13 @@ async function renderPage(browser: Browser, url: URL, signal: AbortSignal, deadl
     if (exceptionDetails || !page || !/^https?:/.test(page.url)) throw new WebReadError('web-read-unavailable');
     if (status === undefined || status >= 400 || challengeTitle.test(page.title)) throw new WebReadError('web-read-unavailable');
     const text = page.text.replace(/[ \t ]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
-    let extracted = { title: page.title.trim().slice(0, 300), text: text.slice(0, webReadMaxText).toWellFormed(),
-      truncated: text.length > webReadMaxText };
+    let extracted = { title: page.title.trim().slice(0, 300), text: text.slice(0, maxText).toWellFormed(),
+      truncated: text.length > maxText };
     // The visible text follows the page's own layout and hides what CSS hides, so it reads best for script-rendered data.
     // A page longer than the text limit is mostly navigation and boilerplate, which the static reader's extraction drops.
     if (extracted.truncated && page.html) {
       try {
-        const markdown = await documentWorker<typeof extracted>(['web-read', 'html', 'utf-8', String(webReadMaxText)],
+        const markdown = await documentWorker<typeof extracted>(['web-read', 'html', 'utf-8', String(maxText)],
           Buffer.from(page.html, 'utf8'), signal);
         if (markdown.text.length >= renderedTextThreshold) {
           extracted = { ...markdown, text: readableMarkdown(markdown.text), title: markdown.title || extracted.title };
@@ -335,6 +335,6 @@ async function renderPage(browser: Browser, url: URL, signal: AbortSignal, deadl
       }
     }
     if (!extracted.text) throw new WebReadError('web-read-empty');
-    return { ...extracted, url: (webURL(page.url) ?? url).href };
+    return { ...extracted, url: ((preview ? httpPageURL : webURL)(page.url) ?? url).href };
   } finally { signal.removeEventListener('abort', abort); }
 }

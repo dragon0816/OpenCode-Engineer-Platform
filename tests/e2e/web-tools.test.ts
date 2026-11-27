@@ -32,6 +32,8 @@ const testQuery = 'Open source software definition';
 const initialQuery = 'synthetic AI semiconductor news';
 const followUp = 'synthetic semiconductor packaging verification';
 const upstreamDetail = 'synthetic private provider error';
+const staticReaderText = 'Static text from the synthetic loopback reader.';
+const renderedReaderText = 'Rendered text loaded by the synthetic script.';
 
 function modelEvidence(message: WireMessage) {
   const content = typeof message.content === 'string' ? message.content :
@@ -52,6 +54,7 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
   const alternateQueries: { engine: string; query: string | null; time: number }[] = [];
   const blockedRequests: string[] = [];
   const visits: string[] = [];
+  const readerVisits: string[] = [];
   const upstreamFailures: unknown[] = [];
   const deliveries: string[] = [];
   let update: object | undefined;
@@ -63,6 +66,22 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
   let expiredChecked = false;
   const server = createServer(async (request, response) => {
     const target = new URL(request.url ?? '/', 'http://localhost');
+    if (target.pathname.startsWith('/reader/')) {
+      readerVisits.push(target.pathname);
+      const text = (value: string) => response.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' }).end(value);
+      const html = (value: string) => response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(value);
+      if (target.pathname === '/reader/static') return html('<!--' + 'markup '.repeat(90_000) + '-->' +
+        `<article><h1>Loopback reader</h1><p>${staticReaderText}</p><p>${'Synthetic detail. '.repeat(30)}</p></article>`);
+      if (target.pathname === '/reader/script') return html(`<title>Script reader</title><main id="article">Loading</main>
+        <script>window.readerFixtureRan = true; fetch('/reader/data').then(reply => reply.text()).then(text => {
+          document.querySelector('#article').textContent = text;
+        });</script>`);
+      if (target.pathname === '/reader/data') return text(renderedReaderText + ' ' + 'Synthetic rendered detail. '.repeat(30));
+      if (target.pathname === '/reader/long') return text('Synthetic report '.repeat(12_000));
+      if (target.pathname === '/reader/limit') return text('Synthetic report '.repeat(160_000));
+      if (target.pathname === '/reader/empty') return text('');
+      return response.writeHead(451).end(upstreamDetail);
+    }
     if (target.pathname === '/') {
       assert.equal(request.url, '/');
       assert.equal(request.method, 'GET');
@@ -148,6 +167,8 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
   await once(server, 'listening');
   const port = (server.address() as AddressInfo).port;
   const urls = outlets.map((_, index) => `http://news.example.com:${port}/story/${index}`);
+  const staticReaderURL = `http://127.0.0.1:${port}/reader/static`;
+  const scriptedReaderURL = `http://localhost:${port}/reader/script`;
   const local = browserSearch(value => value, {
     bing: new URL(`http://127.0.0.1:${port}/synthetic-results`),
     google: new URL(`http://127.0.0.1:${port}/synthetic-google`),
@@ -176,15 +197,16 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
   let adapter: Awaited<ReturnType<typeof startAdapter>> | undefined;
   let page: Awaited<ReturnType<typeof chromium>> | undefined;
   try {
-    runtime = await startRuntime(launch, { url: `http://127.0.0.1:${port}`, key: randomUUID(), alias, aliases: [alias], isolatedJob: true,
+    // Give the synthetic Gateway a distinct identity so its output redactor keeps the reader fixture's loopback links.
+    runtime = await startRuntime(launch, { url: 'http://gateway.example.invalid', key: randomUUID(), alias, aliases: [alias], isolatedJob: true,
       browserSearch: { ...local, available: () => localAvailable && local.available() },
       readWebPage: webReader(async () => ['8.8.8.8'], (url, address, signal) => {
         assert.equal(address, '8.8.8.8');
         return requestPinned(url, '127.0.0.1', signal);
       }),
       async fetch(input, init) {
-        const { pathname } = new URL(String(input));
-        if (pathname.startsWith('/v1/search')) return fetch(input, init);
+        const { pathname, search } = new URL(String(input));
+        if (pathname.startsWith('/v1/search')) return fetch(`http://127.0.0.1:${port}${pathname}${search}`, init);
         if (pathname === '/v1/models') return Response.json({ object: 'list', data: [{ id: alias }] });
         if (pathname !== '/v1/chat/completions' || !init?.body) return new Response(null, { status: 404 });
         const request = JSON.parse(String(init.body)) as WireRequest & { stream?: boolean };
@@ -196,6 +218,8 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
           const system = messages.filter(message => message.role === 'system').map(message => message.content).join('\n');
           const offered = tools.map(tool => tool.function?.name);
           const reply = (content: string) => completion(model, [{ role: 'assistant', content }], 'stop');
+          if (prompt.includes('Open reader fixtures')) return reply(
+            `Reader fixtures. [Static page](${staticReaderURL}) and [Scripted page](${scriptedReaderURL}).`);
           if (prompt.includes('Check Gateway setup')) {
             assert.ok(offered.includes(webReadTool));
             assert.ok(!offered.includes(webSearchTool));
@@ -338,6 +362,35 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
     assert.ok(unavailableChecked);
     assert.equal(queries.length, 0);
     assert.equal(browserQueries.length, 0);
+
+    await context.test('opens owner-selected loopback links and renders script pages in the reader panel', async () => {
+      await ask('Open reader fixtures', 'Reader fixtures.');
+      assert.deepEqual(readerVisits, []);
+      const activePanel = '#file-preview > div:not([hidden])';
+      const open = async (url: string, expected: string) => {
+        await click(`.reader-link[data-reader-url="${url}"]`);
+        await page!.ready(`document.querySelector('${activePanel} .external-reader')?.textContent.includes(${JSON.stringify(expected)})`);
+        assert.equal(await page!.evaluate(`document.querySelector('${activePanel} .preview-browser').textContent`), '在瀏覽器開啟');
+        assert.equal(await page!.evaluate(`!!document.querySelector('${activePanel} :is(iframe, script)') || !!window.readerFixtureRan`), false);
+      };
+      await open(staticReaderURL, staticReaderText);
+      assert.deepEqual(readerVisits, ['/reader/static']);
+      await open(scriptedReaderURL, renderedReaderText);
+      assert.deepEqual(readerVisits, ['/reader/static', '/reader/script', '/reader/script', '/reader/data']);
+      const read = async (url: string) => {
+        const result = await api.post('/api/preview/reader', { url });
+        assert.equal(result.status, 200);
+        return result.json();
+      };
+      for (const url of ['file:///synthetic.txt', 'javascript:void(0)', 'data:text/plain,synthetic']) {
+        assert.deepEqual(await read(url), { issue: 'unsupported' });
+      }
+      const base = `http://127.0.0.1:${port}/reader/`;
+      assert.equal((await read(base + 'long')).markdown.length, 48_000);
+      for (const [path, issue] of [['limit', 'unsupported'], ['empty', 'empty'], ['blocked', 'blocked']]) {
+        assert.deepEqual(await read(base + path), { issue });
+      }
+    });
 
     localAvailable = true;
     assert.deepEqual(await (await api.get('/api/settings/model/search')).json(),

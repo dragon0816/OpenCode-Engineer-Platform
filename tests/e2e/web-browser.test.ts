@@ -269,6 +269,13 @@ try {
   let helperSignedIn = true;
   const previewLaunches: string[] = [];
   const previewReads: string[] = [];
+  if (!real) runtime.readPreviewPage = async (url) => {
+    assert.equal(url, readerFixture);
+    previewReads.push(url);
+    return { url, title: 'Synthetic measurement procedure', fetchedAt: new Date(0).toISOString(), truncated: false,
+      text: '# Synthetic measurement procedure\n\nUse the reference sample and record readings from points A and B.\n\n' +
+        'Reference setup diagram\n\n## Acceptance criteria\n\nConfirm both readings fall between 12 and 13 dB.' };
+  };
   let subscriptionLogin = false;
   const subscription = real ? undefined : subscriptionHelper(root, join(dirname(root), 'synthetic-subscription-profile'));
   const helper = real ? undefined : memoryHelper(root, undefined, () => subscriptionLogin ? subscription?.isolation : undefined);
@@ -285,16 +292,6 @@ try {
   referenceFixtures ? async (kind) => [kind === 'file' ? referenceFixtures.picked : referenceFixtures.folder] : undefined,
   real ? undefined : {
     openPreviewBrowser: async (url) => { previewLaunches.push(url); },
-    fetchBiPage: async (url, approved) => {
-      assert.equal(url, readerFixture);
-      assert.ok(approved.has(new URL(url).origin));
-      previewReads.push(url);
-      return { url, type: 'text/html', charset: 'utf-8', fetchedAt: new Date(0).toISOString(), bytes: Buffer.from(
-        '<title>Synthetic methods</title><nav>Navigation chrome</nav><article><h1>Synthetic measurement procedure</h1>' +
-        '<p>Use the reference sample and record readings from points A and B.</p>' +
-        '<img src="/setup.png" alt="Reference setup diagram">' +
-        '<h2>Acceptance criteria</h2><p>Confirm both readings fall between 12 and 13 dB.</p></article>') };
-    },
   });
   try {
     const page = await chromium(join(root, 'chromium'));
@@ -1471,17 +1468,8 @@ try {
           await page.ready(ready);
         }
         const openSourceReader = () => page.evaluate("document.querySelector(`.reader-link[data-reader-url='https://docs.invalid/reference']`).click()");
-        await openSourceReader();
-        await page.ready("document.querySelector('#file-preview > div:not([hidden]) .preview-browser') && " +
-          "document.querySelector('#file-preview > div:not([hidden]) p[role=status]')?.textContent.includes('此 HTTPS 來源尚未核准讀取')");
         assert.deepEqual(previewReads, []);
-        assert.equal(await page.evaluate("!!document.querySelector('#file-preview > div:not([hidden]) :is(.external-reader,iframe)')"), false);
-        await page.evaluate("document.querySelector('#panel-tabs [aria-selected=true]').parentElement.querySelector('.close-tab').click()");
-        const api = await webAPI(web.pairURL());
-        const jobs = await (await api.get('/api/jobs')).json();
-        assert.equal((await api.post('/api/jobs', { action: 'configure', domain: jobs.domain || 'synthetic', origins: ['https://docs.invalid'], target: jobs.target })).status, 200);
         await verifyDocumentPreviews(page, previewAttachment, openSourceReader, previewLaunches, previewReads);
-        assert.equal((await api.post('/api/jobs', { action: 'configure', domain: jobs.domain || 'synthetic', origins: jobs.origins, target: jobs.target })).status, 200);
         const panelLayouts = async (diff: boolean) => {
           for (const [width, height, layout] of screenshotViewports) {
             await page.command('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });

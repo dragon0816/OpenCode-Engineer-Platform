@@ -412,15 +412,16 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       agentControl || Boolean(telegramHistory || projectChanges || projectFiles));
     if (method === 'POST' && (path === '/api/preview/reader' || path === '/api/preview/open')) {
       const input = await body(request, 8192);
-      const url = browserURL(input.url);
-      if (!url || Object.keys(input).length !== 1) throw new HttpError(400, 'invalid-json');
+      if (typeof input.url !== 'string' || Object.keys(input).length !== 1) throw new HttpError(400, 'invalid-json');
       if (path === '/api/preview/open') {
+        const url = browserURL(input.url);
+        if (!url) throw new HttpError(400, 'invalid-json');
         await (pluginOptions?.openPreviewBrowser ?? openBrowser)(url.href);
         send(response, 200, {});
       } else {
         const stop = new AbortController();
         response.once('close', () => stop.abort());
-        const extract = await readExternalPreview(url, new Set(telegram.approvedBiOrigins()), stop.signal, pluginOptions?.fetchBiPage);
+        const extract = await readExternalPreview(input.url, stop.signal, runtime.readPreviewPage);
         if (!response.destroyed) send(response, 200, extract);
       }
       return;

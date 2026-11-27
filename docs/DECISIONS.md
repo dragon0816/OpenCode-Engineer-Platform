@@ -1134,7 +1134,7 @@ A primed session alone did not fix Chinese queries: Bing also degrades results f
   - DNS pinning, redirect limit, type and text limits are unchanged.
   - With a browser fallback, the static read gets at most 8 s, or 60 % of the caller's budget, so the browser still has time.
 - Browser fallback: used when the static read gets 202, 401, 403, 429 or 503, a challenge header (`cf-mitigated`, `x-amzn-waf-action`), a JavaScript or captcha notice, an HTML extract under 400 characters, or a stalled or reset connection. If the browser read fails or reads less, the static extract is returned.
-- Security model of the browser read (`apps/launcher/src/rendered-read.ts`):
+- Security model of the model's browser read (`apps/launcher/src/rendered-read.ts`):
   - Profile: each read launches headless Edge with a new temporary profile, deleted afterwards. Cookies, logins and storage from the user's own browser are never present. Nothing the site stores survives the read.
   - Network pinning: chose a per-read loopback proxy that checks every connection.
     - Edge gets `--proxy-server` pointing at the proxy, with `--proxy-bypass-list=<-loopback>` so loopback also goes through it.
@@ -1159,3 +1159,10 @@ A primed session alone did not fix Chinese queries: Bing also degrades results f
 - Extraction: the page's visible text (`document.body.innerText`) is used, because it follows the page layout and leaves out what CSS hides. When it exceeds the text limit, the existing HTML-to-Markdown worker runs on the rendered DOM to drop navigation. Image attachment markers from the worker are reduced to their alternative text in both paths.
 - Search auto-read: the top two results are read in parallel within a 14 s budget, inside the 80 s tool limit. A result that still fails carries `readIssue`: `blocked`, `timeout`, `empty`, `unsupported` or `unavailable`. The guidance asks the model to read other results before it reports a limitation.
 - Known limit: the shared HTML-to-Markdown worker keeps Wikipedia's language list, about 3,000 characters, at the top of the extract. The 4,000-character search extract therefore holds little article text. `oep_web_read` returns the full 12,000 characters. Fixing the shared extractor is left for a separate change, because BI ingestion uses it too.
+
+## 2026-11-27 Link reader panel has no site restriction (owner decision, 1.0.15)
+
+- When the owner clicks a link and it opens in the right-hand reader panel, OEP reads that page with no site allowlist. Public sites, company intranet sites and the BI-approved list are all treated the same. Non-web schemes such as `file:`, `javascript:` and `data:` are refused.
+- The owner chose this because data classification is enforced separately and the site restrictions made links fail.
+- The panel uses the general web reader and the system resolver. It reads the page statically first, then falls back to disposable Edge if needed. The panel displays the Markdown extract and keeps the option to open the link in the default browser. Page scripts run only in the disposable Edge.
+- The model's `oep_web_read` and `oep_web_search` auto-reads still require public addresses. Change that only on an explicit owner decision.

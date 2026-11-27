@@ -1,14 +1,15 @@
-import { Resolver } from 'node:dns/promises';
+import { lookup as lookupHost, Resolver } from 'node:dns/promises';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { BlockList, isIP } from 'node:net';
 import { promisify } from 'node:util';
 import { brotliDecompress, gunzip, inflate, inflateRaw, type ZlibOptions } from 'node:zlib';
-import { documentWorker } from '../bi/document-worker.ts';
+import { documentWorker, DocumentWorkerError } from '../bi/document-worker.ts';
 import { acceptLanguage, edgeUserAgent } from './web-identity.ts';
 
 export const webReadMaxBytes = 2 * 1024 * 1024;
 export const webReadMaxText = 12_000;
+const previewReadMaxText = 48_000;
 const maxRedirects = 4;
 const privateAddresses = new BlockList();
 // Special-use IPv4 ranges, with the network prefix length followed by the four octets.
@@ -51,6 +52,13 @@ export function webURL(value: string) {
   return url;
 }
 
+export function httpPageURL(value: string) {
+  const url = URL.parse(value);
+  if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) return;
+  url.hash = '';
+  return url;
+}
+
 /** The HTML extraction marks images as attachments. A web extract keeps only their alternative text. */
 export function readableMarkdown(text: string) {
   return text.replace(/!\[([^\]\n]{0,300})\]\(bi-asset:[a-z]+:\d+\)/g, (_match, alt: string) => alt === 'SVG' ? '' : alt)
@@ -71,7 +79,7 @@ export type WebReadIssue = 'blocked' | 'timeout' | 'empty' | 'unsupported' | 'un
 const issues: Record<string, WebReadIssue> = {
   'web-read-timeout': 'timeout', 'web-read-empty': 'empty', 'web-read-unavailable': 'blocked',
   'web-read-public-url-required': 'blocked', 'web-read-redirect-limit': 'blocked', 'web-read-content-type': 'unsupported',
-  'web-read-size-limit': 'unsupported', 'web-read-encoding': 'unsupported',
+  'web-read-size-limit': 'unsupported', 'web-read-encoding': 'unsupported', 'web-read-http-url-required': 'unsupported',
 };
 export function webReadIssue(error: unknown): WebReadIssue {
   if ((error as Error | undefined)?.name === 'TimeoutError') return 'timeout';
@@ -83,7 +91,8 @@ type Request = (url: URL, address: string, signal: AbortSignal) => Promise<impor
 type Extract = { title: string; text: string; truncated: boolean };
 export type WebPage = Extract & { url: string; fetchedAt: string; notice?: string; rendered?: true };
 /** Reads a page in a disposable browser within an optional time limit. It must call authorize before every network effect. */
-export type RenderedRead = (url: URL, signal: AbortSignal, authorize: () => void, limit?: number) => Promise<Extract & { url: string }>;
+export type RenderedRead = (url: URL, signal: AbortSignal, authorize: () => void, limit?: number,
+  preview?: { maxText: number }) => Promise<Extract & { url: string }>;
 export type ReadOptions = {
   /** Called before each browser read, which is a separate audited web-read effect. */
   rendering?: (url: string) => void;
@@ -110,6 +119,18 @@ export async function resolvePublic(host: string, signal: AbortSignal) {
     signal.removeEventListener('abort', cancel);
     resolver.cancel();
   }
+}
+
+export async function resolveWebHost(host: string, signal: AbortSignal) {
+  signal.throwIfAborted();
+  // Use system resolution for hosts files and intranet names that need a search suffix.
+  const aborted = Promise.withResolvers<never>();
+  const cancel = () => aborted.reject(signal.reason);
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    const answers = await Promise.race([lookupHost(host, { all: true, order: 'ipv4first' }), aborted.promise]);
+    return answers.map(({ address }) => address);
+  } finally { signal.removeEventListener('abort', cancel); }
 }
 
 export const requestPinned: Request = async (url, address, signal) => new Promise((resolve, reject) => {
@@ -158,13 +179,18 @@ async function decode(data: Buffer, encoding: string) {
 const dropped = (error: unknown) => ['ECONNRESET', 'EPIPE', 'EPROTO', 'ERR_STREAM_PREMATURE_CLOSE']
   .includes((error as NodeJS.ErrnoException).code ?? '') || /socket hang up/i.test((error as Error)?.message ?? '');
 
-export function webReader(lookup = resolvePublic as Lookup, request = requestPinned, render?: RenderedRead) {
+export function webReader(lookup?: Lookup, request = requestPinned, render?: RenderedRead,
+  scope: 'public' | 'owner-link' = 'public') {
+  const local = scope === 'owner-link';
+  const parse = local ? httpPageURL : webURL;
+  const resolve = lookup ?? (local ? resolveWebHost : resolvePublic);
+  const maxText = local ? previewReadMaxText : webReadMaxText;
   return async (value: string, parent: AbortSignal, authorize: () => void, options: ReadOptions = {}): Promise<WebPage> => {
     const started = performance.now();
     const budget = options.budget ?? Infinity;
     const signal = AbortSignal.any([parent, AbortSignal.timeout(Math.floor(Math.min(budget,
       render ? Math.min(staticBudgetBeforeRender, budget * 0.6) : staticBudget)))]);
-    let target = webURL(value);
+    let target = parse(value);
     let fallback: WebPage | undefined;
     let failure: WebReadError;
     try {
@@ -191,7 +217,8 @@ export function webReader(lookup = resolvePublic as Lookup, request = requestPin
       // Each browser read is its own audited web-read effect.
       options.rendering?.(url.href);
       // Leave a little time for the caller to collect the result before its own deadline.
-      const page = await render(url, parent, guarded, Number.isFinite(budget) ? budget - (performance.now() - started) - 300 : undefined);
+      const timeLeft = Number.isFinite(budget) ? budget - (performance.now() - started) - 300 : undefined;
+      const page = await render(url, parent, guarded, timeLeft, local ? { maxText } : undefined);
       guarded();
       if (fallback && page.text.length <= fallback.text.length) return fallback;
       return { ...page, title: page.title || url.hostname, fetchedAt: new Date().toISOString(), rendered: true,
@@ -206,12 +233,12 @@ export function webReader(lookup = resolvePublic as Lookup, request = requestPin
 
     async function readStatic(): Promise<{ result: WebPage; renderable: boolean }> {
       for (let hop = 0; hop <= maxRedirects; hop++) {
-        if (!target) throw new WebReadError('web-read-public-url-required');
+        if (!target) throw new WebReadError(local ? 'web-read-http-url-required' : 'web-read-public-url-required');
         authorize();
         const host = target.hostname.replace(/^\[|\]$/g, '');
-        const addresses = isIP(host) ? [host] : await lookup(host, signal);
-        if (!addresses.length || addresses.some(address => !publicAddress(address))) {
-          throw new WebReadError('web-read-public-url-required');
+        const addresses = isIP(host) ? [host] : await resolve(host, signal);
+        if (!addresses.length || !local && addresses.some(address => !publicAddress(address))) {
+          throw new WebReadError(local ? 'web-read-unavailable' : 'web-read-public-url-required');
         }
         signal.throwIfAborted();
         authorize();
@@ -223,7 +250,7 @@ export function webReader(lookup = resolvePublic as Lookup, request = requestPin
             if (hop === maxRedirects) throw new WebReadError('web-read-redirect-limit');
             const location = response.headers.location;
             const redirect = location && URL.parse(location, target);
-            target = redirect && !/[\x00-\x20\x7f\\]/.test(location) ? webURL(redirect.href) : undefined;
+            target = redirect && !/[\x00-\x20\x7f\\]/.test(location) ? parse(redirect.href) : undefined;
             continue;
           }
           const challenge = challengeHeaders.some(name => response.headers[name]);
@@ -255,9 +282,15 @@ export function webReader(lookup = resolvePublic as Lookup, request = requestPin
             try { decoder = new TextDecoder(charset || 'utf-8'); }
             catch { decoder = new TextDecoder(); }
             const body = decoder.decode(data).trim();
-            extracted = { title: '', text: body.slice(0, webReadMaxText).toWellFormed(), truncated: body.length > webReadMaxText };
+            extracted = { title: '', text: body.slice(0, maxText).toWellFormed(), truncated: body.length > maxText };
           } else {
-            extracted = await documentWorker(['web-read', format, charset, String(webReadMaxText)], data, signal);
+            try { extracted = await documentWorker(['web-read', format, charset, String(maxText)], data, signal); }
+            catch (error) {
+              signal.throwIfAborted();
+              if (!(error instanceof DocumentWorkerError)) throw error;
+              if (error.issue === 'empty') throw new WebReadError('web-read-empty', format === 'html' ? target : undefined);
+              throw new WebReadError(error.issue === 'limit' ? 'web-read-size-limit' : 'web-read-encoding');
+            }
             if (format === 'html') extracted = { ...extracted, text: readableMarkdown(extracted.text), title: readableMarkdown(extracted.title) };
           }
           if (!extracted.text) throw new WebReadError('web-read-empty', format === 'html' ? target : undefined);

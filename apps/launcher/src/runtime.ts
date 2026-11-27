@@ -189,6 +189,7 @@ export async function startRuntime(root: string, synthetic?: SyntheticGateway, p
       if (synthetic?.isolatedJob) localSearch = synthetic.browserSearch;
       else if (!synthetic && !web?.isolatedJob && !process.env.NODE_TEST_CONTEXT) localSearch = browserSearch(relay.redact);
     }
+    const render = renderedReader();
     return { ...initial, root, credentialsConfigured, get alias() { return alias; }, aliases, builtInAliases, aliasHealth, checkAliases, checkModel, refreshModels,
       setDefaultAlias(name: string) {
         if (!aliases.includes(name)) throw new Error('Model alias is not approved');
@@ -199,7 +200,8 @@ export async function startRuntime(root: string, synthetic?: SyntheticGateway, p
       webSearch: credentialsConfigured ? gatewaySearch(settings) : undefined,
       browserSearch: localSearch,
       // Pages that refuse plain HTTP clients or render their text with scripts are read in a disposable browser.
-      readWebPage: profile ? synthetic?.isolatedJob && synthetic.readWebPage || webReader(undefined, undefined, renderedReader()) : undefined };
+      readWebPage: profile ? synthetic?.isolatedJob && synthetic.readWebPage || webReader(undefined, undefined, render) : undefined,
+      readPreviewPage: webReader(undefined, undefined, render, 'owner-link') };
   } catch (error) {
     try { await stop(); }
     catch (cleanup) { throw new AggregateError([error, cleanup], 'Health check and runtime cleanup failed'); }
