@@ -574,8 +574,9 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [ ] Git 知識庫：整合後由擁有者在已安裝的 OEP 走一次「發布到 Git → 另一台訂閱」（共享資料夾或內網 HTTPS Git 庫，合成資料）。
 - [ ] Git 知識庫：Share Platform 目錄綁定（`KnowledgeCatalogBinding` 介面已留）與平台簽署的發布者名冊、伺服器端收件檢查、Cloudflare 對外存取，待公司 IT 核准後另案開發。
 - [x] Bing 搜尋回不相關結果：搜尋前先取得匿名工作階段，並移除 Headless 識別。已在 1.0.14 發布並升級（2026-11-27），用已安裝的程式實測真實 Bing 正常。
-- [ ] 介面用語（1.0.15）：設定的「LLM/Agent Provider」改為「模型提供者」，英文改為「LLM Provider」；所有中文「助理」改為「智能體」，英文不變（DECISIONS 2026-11-27）。
-- [ ] 新增專案視窗整理（1.0.15）：拿掉「能力」框與「產出 Excel 檔」、拿掉「測試指令」、加上 MCP 群組、可指定 Git repo、加上「執行電腦」（目前只有這台電腦，保留 ProjectHost 接口）（DECISIONS 2026-11-27）。
+- [x] 介面用語（1.0.15）：設定的「LLM/Agent Provider」改為「模型提供者」，英文改為「LLM Provider」；所有中文「助理」改為「智能體」，英文不變（DECISIONS 2026-11-27）。已套用到網頁介面、伺服器訊息、Telegram 回覆與使用指南，分支 `t3/oep-1015-final-terminology-dialog`。
+- [x] 新增專案視窗整理（1.0.15）：拿掉「能力」框與「產出 Excel 檔」、拿掉「測試指令」、加上 MCP 群組、可指定 Git repo、加上「執行電腦」（目前只有這台電腦，保留 ProjectHost 接口）（DECISIONS 2026-11-27）。Web 遷移 `031_project_repo_host.sql`；設計見 [ASSISTANT_PROJECT_FOLDER](design/ASSISTANT_PROJECT_FOLDER.md#git-repository-and-run-on-host-1015)。
+- [ ] 技術負責人在已安裝的 OEP 走一次新增專案：用合成 Git 庫測試「複製到空資料夾」與「使用現有資料夾」，並確認瀏覽器關卡。
 - [ ] 讓技術負責人能把自己的測試瀏覽器安全地配對到已安裝的 OEP（目前配對連結只送到預設瀏覽器），以便自行在 GUI 上驗收。
 
 ## 1.0.15 外掛收件規則

@@ -325,3 +325,34 @@ Fresh stores and the upgrade from Web 26 and Knowledge 6 reached versions 30 and
 | `npm run test:upgrade` | Passed, 5/5 |
 
 The tech lead owns the browser, install, backup, Windows, Excel and release gates, plus live Sales OI comparison on the designated test PC.
+
+## OEP 1.0.15 final changes: terminology and project dialog
+
+- Branch `t3/oep-1015-final-terminology-dialog`, from `t3/integrate-oep-1-0-15` (`a738b23`) with local `main` merged. The docs conflicts were resolved by keeping both sides' entries.
+- Terminology (DECISIONS "UI terminology: 模型提供者 and 智能體"):
+  - The Settings section is 「模型提供者」 / "LLM Provider". Stale "Settings → External Helpers" links now point to it.
+  - Every zh-TW 「助理」 in the product is now 「智能體」. 這位/一位 became 這個/一個.
+  - English, identifiers, stored data, and design and decision docs are unchanged. `docs/GUI_LAYOUT.md` still uses the old words, because it is a design doc that `tests/e2e/gui-mapping.ts` reads.
+- Project dialog (DECISIONS "Project dialog cleanup" and "Project repository and host implementation"):
+  - Capabilities are grouped as Skills, MCP, knowledge bases and a disabled RAG placeholder, followed by Workflows.
+  - Excel output is always on. Folder writes still need a write binding and owner apply.
+  - The test command is gone from the UI and API, and stored values are kept.
+  - A project can clone an HTTPS or SSH repository into an empty folder, or record the remote of an existing checkout. Projects also store a run-on host, and today the only host is this computer. Web migration 031 adds `assistant_project_locations`. See [ASSISTANT_PROJECT_FOLDER](design/ASSISTANT_PROJECT_FOLDER.md#git-repository-and-run-on-host-1015).
+
+| Gate | Result |
+| --- | --- |
+| `npm run lint` | Passed, 626 files |
+| `npm run typecheck` | Passed, 0 errors |
+| `npm test` | Passed, 250/250 |
+| `npm run scan` | Passed, 1,339 files and 0 hits |
+| `npm run test:e2e:knowledge` | Passed, 3/3 |
+| `npm run test:e2e:bi-plugin` | Passed, 12/12, after `npm run build:plugin:bi` |
+| `npm run test:plugins` | Passed, 21/21 |
+| `npm run test:e2e:scheduled-tasks` | Passed, 1/1 |
+| `npm run test:upgrade` | Passed, 5/5, with `OEP_TEST_ISOLATED_INSTALL=1` and a candidate `dist/OEP-0.0.0-windows-x64.zip` built from this branch. Without the switch, 2/3 passed. The upgrade scenario stopped at the guard that detects the installed OEP running on this PC. |
+| `tests/e2e/assistant-project-browser.test.ts` (project and Coding Change) | Passed in Chromium |
+
+- Not run here: `test:e2e:browser` (which includes the zh text changes in `web-browser`, `agent-browser`, `gui-locales` and `custom-mcp-browser`), `test:e2e:web`, and the install, backup, Windows, Excel and release gates.
+- Next steps:
+  1. The tech lead runs the remaining gates.
+  2. The tech lead walks through Add project in the installed GUI, with a synthetic Git repository over HTTPS and SSH and an existing checkout.

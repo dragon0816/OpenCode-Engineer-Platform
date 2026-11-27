@@ -1107,3 +1107,16 @@ A primed session alone did not fix Chinese queries: Bing also degrades results f
   - Behind it sits a `ProjectHost` interface: host ID, label, reachability, and where the orchestrator runs. Later this lets the main project and its orchestrator live on a chosen machine, and lets agents run integration tests across machines.
   - Remote hosts are not implemented yet.
 - Applied after the 1.0.15 integration merges, together with the terminology change.
+
+## 2026-11-27 Project repository and host implementation (1.0.15)
+
+- Storage: Web migration `031_project_repo_host.sql` adds a separate `assistant_project_locations` table instead of new columns on `assistant_project_folders`. A new empty table follows the same upgrade allowlist, rollback and historical fixture path as migrations 027–030. A missing row means this computer with no recorded repository.
+  - Rejected: new columns. Every fixture that rewinds the Web schema would also need `DROP COLUMN` steps.
+- Git: project clones use their own runner (`ProjectGit`). It has an isolated, empty config, no hooks or credential helpers, HTTPS and SSH only, and `--` before the URL. It reuses the knowledge publishing pattern of passing the HTTPS credential only through the child environment.
+  - SSH keeps the Windows profile, so it can use the account's keys and known hosts.
+  - Existing checkouts are read with `git config --file` and are never entered.
+  - Rejected: reusing `GitRunner` directly. It replaces HOME, which breaks SSH keys, and it allows local file remotes.
+- Credentials go to the existing DPAPI storage, in a separate `project-git/credentials` folder. The reference is derived from the assistant ID. OEP deletes it when the location no longer references it.
+- Excel output: `WebStore.workbookEnabled` always returns true. The `agent_workbook_settings` rows and the migration that seeds them stay for rollback. The settings API no longer accepts `workbookWrite`. Scheduled and plugin tasks still list `workbook` as an effect that needs approval. Folder writes still need a project write binding and owner apply.
+- Test command: the API rejects `testCommand` and the view no longer returns it. A stored value is kept when the folder stays the same and is copied on handover, but nothing reads it. Coding Change already ran Python `unittest` discovery in its staged copy and never used the command, so no fallback was needed.
+- Capability groups in the dialog: Skills, MCP (the existing per-assistant `mcpGrants`), Knowledge bases, a disabled RAG placeholder, then Workflows when any are approved. Workflows stayed, because removing them would silently drop an existing grant path.
