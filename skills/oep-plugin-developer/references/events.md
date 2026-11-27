@@ -9,7 +9,7 @@ OEP 1.0.14 and later accept an optional top-level `events` list with at most 16 
 | `{"kind":"skill","assistantId":"main","skill":"example-skill"}` | Starts a chat task using a Skill already enabled for that assistant. |
 | `{"kind":"workflow","assistantId":"main","workflow":"example/summarize@1.0.0"}` | Runs the specified approved workflow with that assistant's existing grant. |
 
-Use `important` for failures or work that needs the owner's confirmation. Important events stay until handled or dismissed. An important assistant, Skill or workflow task waits for the owner to select **Run task**. A normal task can run automatically. Assistant and Skill handlers use the assistant's configured Gateway model. A workflow payload supplies the installed workflow's agent-enabled runtime parameters. File, folder and upload parameters cannot be supplied through an event.
+Use `important` for failures or work that needs the owner's confirmation. Important events stay until handled or dismissed. An important assistant, Skill or workflow task waits for the owner to select **Run task**. A normal task can run automatically. Assistant and Skill handlers use the assistant's configured Gateway model. A workflow payload supplies the installed workflow's agent-enabled runtime parameters. File, folder and upload parameters cannot be supplied through an event. Use fixed Workflow values for model prompts, Python requests and coding requests. Bind the event content to the model input or script arguments.
 
 An active Python worker can call the host through the same scoped connection it already uses.
 

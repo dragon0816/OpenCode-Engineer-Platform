@@ -32,7 +32,7 @@ export function bindAgentTaskDispatch(store: WebStore, chat: ChatService, workfl
         .map(({ name }) => name));
       if (!Object.keys(input).every(key => allowed.has(key))) throw new PluginError('handler-unavailable');
       const { done } = workflows.start(definition, 'run', input, undefined,
-        { assistant: assistantId, model: agent.defaultModel ?? defaultModel(), gateway: true, channel: origin.pluginId,
+        { assistant: assistantId, model: agent.defaultModel ?? defaultModel(), gateway: true, channel: origin.pluginId, pluginEvent: true,
           current, signal }, 'chat');
       const result = await done;
       return result.status === 'succeeded' ? undefined : signal.aborted ? 'outcome-unknown' as const : 'dispatch-failed' as const;

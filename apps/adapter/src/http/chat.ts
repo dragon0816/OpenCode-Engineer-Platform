@@ -1002,7 +1002,7 @@ export class ChatService {
           try {
             const workflow = this.workflows.get(id);
             const job = this.workflows.start(workflow, 'run', args.parameters, undefined, {
-              assistant: scope.agentID, model: scope.model, signal: toolSignal, inTurn: true,
+              assistant: scope.agentID, model: scope.model, signal: toolSignal, inTurn: true, pluginEvent: Boolean(pluginEvent),
               current: () => checkScope() && Boolean(liveScope()?.workflows.includes(id)),
               beforeStep: () => { addTools(1); toolSignal.throwIfAborted(); delegation?.beforeTool(); },
               beforeModel: delegation?.beforeRequest,

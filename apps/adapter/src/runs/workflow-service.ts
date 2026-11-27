@@ -37,7 +37,7 @@ type Args = Record<string, unknown>;
 type Context = { assistant: string; model: string; signal?: AbortSignal; current?: () => boolean;
   beforeModel?: () => void; beforeStep?: () => void; read?: (args: Args, signal: AbortSignal) => Promise<unknown> | unknown;
   write?: (name: string, content: string) => ReturnType<ControlledFiles['write']>;
-  workspace?: (id: string) => ReadonlyMap<string, Uint8Array>; gateway?: boolean; channel?: string; inTurn?: boolean;
+  workspace?: (id: string) => ReadonlyMap<string, Uint8Array>; gateway?: boolean; channel?: string; inTurn?: boolean; pluginEvent?: boolean;
   sources?: WorkflowSource[] };
 const standard = { timeoutMs: 90_000, steps: 32, models: 3, bytes: workflowValueLimit };
 const limitKeys = Object.keys(standard) as (keyof typeof standard)[];
@@ -378,6 +378,9 @@ export class WorkflowService {
     if (mode === 'run' && !this.store.approved(workflow)) throw new HttpError(409, 'workflow-not-approved');
     if (context.current?.() === false) throw unavailable();
     const { parameters, ...checked } = checkWorkflow(workflow);
+    if (context.pluginEvent && checked.plan.some(({ target, inputs }) =>
+      (target === targets.model && inputs.prompt.source !== 'fixed') ||
+      ((target === targets.python || target === targets.coding) && inputs.request.source !== 'fixed'))) throw unavailable();
     const limits = budgets(budget);
     const settings = this.store.settings(workflow.id);
     const fields = this.resolvedFields(parameters, { ...settings, ...objectRecord(values) });

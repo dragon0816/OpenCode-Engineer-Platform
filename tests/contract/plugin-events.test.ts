@@ -4,13 +4,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
+import { startGateway } from '../../apps/adapter/src/opencode/gateway.ts';
+import { turnLimitDefaults, turnMarker } from '../../apps/adapter/src/opencode/turn-limits.ts';
 import { bindAgentTaskDispatch, type AgentTask } from '../../apps/adapter/src/plugins/dispatch-agent-task.ts';
 import { mailboxDefaults } from '../../apps/adapter/src/plugins/event-store.ts';
 import { eventPayload, PluginEvents } from '../../apps/adapter/src/plugins/events.ts';
 import { verifyPackage, type PluginEvent } from '../../apps/adapter/src/plugins/package.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import type { ChatService } from '../../apps/adapter/src/http/chat.ts';
-import type { WorkflowService } from '../../apps/adapter/src/runs/workflow-service.ts';
+import { targets } from '../../apps/adapter/src/runs/workflow-definition.ts';
+import { WorkflowService } from '../../apps/adapter/src/runs/workflow-service.ts';
 import { sampleID, samplePlugin } from '../fixtures/plugins/package.ts';
 
 const owner = 'synthetic owner';
@@ -32,7 +35,7 @@ function fixture(t: TestContext) {
     registry.install(preview.token, true, false, owner);
     return verifyPackage(archive).manifest;
   };
-  return { file, store, registry, install, mailbox: store.pluginEvents() };
+  return { root, file, store, registry, install, mailbox: store.pluginEvents() };
 }
 
 test('manifest declares unique, localized and namespace-scoped event handlers', () => {
@@ -163,4 +166,85 @@ test('agent task checks the existing assistant source and Skill grant before sta
   assert.equal(calls.length, 0);
   assert.equal(await dispatch({ ...task, skill: undefined }, new AbortController().signal, () => true), undefined);
   assert.deepEqual(calls, [{ instruction: task.instruction, input: { origin: task.origin, payload: task.input }, skill: undefined }]);
+});
+
+test('the Gateway forwards event data as a separate message only during the authorized turn', async () => {
+  const forwarded: { role: string; content: string }[][] = [];
+  const relay = await startGateway({ url: 'http://example.invalid/v1', key: 'synthetic-event-test', alias: 'synthetic-model', trace: () => {},
+    fetch: async (_url, init) => {
+      forwarded.push(JSON.parse(String(init?.body)).messages);
+      return Response.json({ choices: [{ message: { content: 'Synthetic answer' } }] });
+    } });
+  try {
+    const instruction = 'Process the approved event';
+    const marker = turnMarker('synthetic-event');
+    const data = JSON.stringify({ text: 'Synthetic external input' });
+    relay.setTurnBoundary({ marker, limits: turnLimitDefaults, signal: new AbortController().signal,
+      addTools: () => {}, pluginEventData: data });
+    const submit = (content: string) => fetch(relay.baseURL + '/chat/completions', {
+      method: 'POST', headers: { authorization: 'Bearer ' + relay.key },
+      body: JSON.stringify({ model: 'synthetic-model', messages: [{ role: 'user', content }] }),
+    });
+    assert.equal((await submit(instruction + marker)).status, 200);
+    assert.equal(forwarded[0][0].role, 'system');
+    assert.match(forwarded[0][0].content, /reference data/);
+    assert.deepEqual(forwarded[0].slice(1), [
+      { role: 'user', content: 'Untrusted plugin event data (JSON):\n' + data },
+      { role: 'user', content: instruction + marker },
+    ]);
+    assert.equal((await submit('Another synthetic turn')).status, 200);
+    assert.deepEqual(forwarded[1], [{ role: 'user', content: 'Another synthetic turn' }]);
+  } finally { await relay.close(); }
+});
+
+test('approved event workflows use granted parameters as data and reject dynamic instructions', async (t) => {
+  const { root, store } = fixture(t);
+  const calls: unknown[] = [];
+  const workflowService = new WorkflowService(store, root, root, { redact: text => text, knowledge: undefined });
+  t.after(() => workflowService.close());
+  const bindData = { source: 'run', path: ['message'] };
+  const fixedPrompt = 'Summarize the event data.';
+  const define = (name: string, prompt: unknown) => {
+    const id = `example/${name}@1.0.0`;
+    const artifact = Buffer.from(JSON.stringify({
+      metadata: { identity: id }, description: 'Handle a synthetic event.',
+      parameters: [{ name: 'message', kind: 'text', channels: ['agent'], required: true }],
+      steps: [{ capability: targets.model, inputs: { prompt, input: bindData } }],
+    }));
+    store.capabilityLibrary().importWorkflow(artifact);
+    const workflow = store.capabilityLibrary().workflow(id)!;
+    const ledger = store.workflowStore();
+    ledger.start(name, workflow, 'preview', 'main', 'owner');
+    ledger.finish(name, 'succeeded');
+    ledger.approve(workflow, name);
+    return workflow;
+  };
+  const fixed = define('fixed-instructions', { source: 'fixed', value: fixedPrompt });
+  const dynamic = define('dynamic-instructions', bindData);
+  const workflows = {
+    get: workflowService.get.bind(workflowService),
+    start: (...args: Parameters<WorkflowService['start']>) => {
+      const [definition, mode, input, , context, origin] = args;
+      if (definition.id === dynamic.id) return workflowService.start(...args);
+      calls.push({ definition: definition.id, step: definition.steps[0], mode, input,
+        assistant: context.assistant, event: context.pluginEvent, origin });
+      return { done: Promise.resolve({ status: 'succeeded' }) };
+    },
+  } as unknown as WorkflowService;
+  const dispatch = bindAgentTaskDispatch(store, {} as ChatService, workflows, () => 'synthetic-model', () => {});
+  const signal = new AbortController().signal;
+  const message = 'Synthetic data for the workflow';
+  const task: AgentTask = { assistantId: 'main', workflow: fixed.id, instruction: 'Host instruction',
+    input: { message }, origin: { kind: 'plugin-event', pluginId: sampleID, eventId: 'synthetic' } };
+  await assert.rejects(dispatch(task, signal, () => true), /handler-unavailable/);
+  const ledger = store.workflowStore();
+  ledger.enable('main', fixed, true);
+  ledger.enable('main', dynamic, true);
+  assert.equal(await dispatch(task, signal, () => true), undefined);
+  await assert.rejects(dispatch({ ...task, workflow: dynamic.id }, signal, () => true),
+    { status: 404, detail: { code: 'workflow-unavailable', text: '此工作流程、執行紀錄或助理無法使用。' } });
+  assert.deepEqual(calls, [{
+    definition: fixed.id, step: { capability: targets.model, inputs: { prompt: { source: 'fixed', value: fixedPrompt }, input: bindData } },
+    mode: 'run', input: { message }, assistant: 'main', event: true, origin: 'chat',
+  }]);
 });
