@@ -2,16 +2,18 @@ import { createHash } from 'node:crypto';
 import { rcompare, SemVer } from 'semver';
 import { HttpError } from '../http/errors.ts';
 import type { ShareConnection } from './connection.ts';
+import { ShareFeatures } from './features.ts';
+import type { Features } from './features.ts';
 import { invalidReply, portalRoutes } from './transport.ts';
 
 export type Identity = { namespace: string; name: string; version: string };
 export type CatalogItem = {
   asset: Identity; kind: string; description: string; publisher: string; categories: string[];
-  displayName?: string; changelog?: string;
+  displayName?: string; changelog?: string; reviewedAt?: string;
   visibility: string; permissions: string[]; dependencies: Identity[]; risk?: string;
   sha256: string; artifact: string; selected: boolean;
 };
-type CachedCatalog = { binding: string; refreshed: string; items: CatalogItem[] };
+type CachedCatalog = { binding: string; refreshed: string; items: CatalogItem[]; features?: Features };
 const cacheLimit = 4 * 1024 * 1024;
 const slug = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const symbol = /^[a-zA-Z_][a-zA-Z0-9_.-]*$/;
@@ -75,6 +77,14 @@ export function identityFromKey(key: string) {
 }
 export const familyKey = (item: Pick<CatalogItem, 'asset' | 'kind'>) => item.kind + '/' + item.asset.namespace + '/' + item.asset.name;
 
+// Optional review stamp for plugin and MCP entries. Published entries are approved by definition.
+function reviewDate(value: unknown) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { status, reviewed_at: at } = value as Record<string, unknown>;
+  return status === 'approved' && typeof at === 'string' && at.length <= 64 && Number.isFinite(Date.parse(at))
+    ? new Date(at).toISOString() : undefined;
+}
+
 export function readPackage(value: unknown, selected: boolean): CatalogItem {
   const item = record(value);
   const metadata = record(item.metadata);
@@ -86,6 +96,7 @@ export function readPackage(value: unknown, selected: boolean): CatalogItem {
     asset: identity(metadata.identity), kind: String(item.kind), description: item.description == null ? '' : text(item.description, 8192),
     displayName: optionalText(item.display_name ?? metadata.display_name, 256),
     changelog: optionalText(item.changelog ?? metadata.changelog, 8192),
+    reviewedAt: reviewDate(metadata.review),
     publisher: publisher(metadata.owner), categories: labels(metadata.categories, slug), visibility: visibility(metadata.visibility),
     permissions: labels(technical.required_permissions, symbol), dependencies: array(metadata.dependencies ?? [], 128).map(identity),
     risk: technical.risk === undefined ? undefined : enumText(technical.risk, ['low', 'medium', 'high', 'critical']),
@@ -100,10 +111,15 @@ export function publicItem(item: CatalogItem) {
 
 export class ShareCatalog {
   readonly connection: ShareConnection;
+  readonly features: ShareFeatures;
 
-  constructor(connection: ShareConnection) {
+  constructor(connection: ShareConnection, features = new ShareFeatures(connection)) {
     this.connection = connection;
+    this.features = features;
   }
+
+  // Plugin and MCP support advertised by the marketplace for the current account.
+  supported() { return this.features.current(this.cache()?.features); }
 
   binding() {
     const { portal, bridge, member, device } = this.connection.status();
@@ -133,7 +149,8 @@ export class ShareCatalog {
 
   view(fresh = false) {
     const cached = this.cache();
-    return { ready: Boolean(this.binding()), fresh, refreshed: cached?.refreshed, items: (cached?.items ?? []).map(publicItem) };
+    return { ready: Boolean(this.binding()), fresh, refreshed: cached?.refreshed, features: this.supported(),
+      items: (cached?.items ?? []).map(publicItem) };
   }
 
   async refresh() {
@@ -148,7 +165,8 @@ export class ShareCatalog {
     });
     if (new Set(entries.map(({ asset }) => assetKey(asset))).size !== entries.length) throw invalidReply();
     entries.sort((a, b) => familyKey(a).localeCompare(familyKey(b)) || rcompare(a.asset.version, b.asset.version));
-    const next = { binding: binding.key, refreshed: new Date().toISOString(), items: entries };
+    const features = await this.features.refresh();
+    const next = { binding: binding.key, refreshed: new Date().toISOString(), items: entries, features };
     if (Buffer.byteLength(JSON.stringify(next)) > cacheLimit) throw invalidReply();
     this.connection.storage.write('catalog.json', next);
     return this.view(true);

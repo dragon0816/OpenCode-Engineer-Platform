@@ -116,6 +116,9 @@ export const portalRoutes = {
   submissions: '/v1/member/assets/submissions', withdraw: '/v1/member/assets/submissions/withdraw',
   datasetPublish: '/v1/member/bi-datasets/publish', datasetStatus: '/v1/member/bi-datasets/status',
   datasetDownload: '/v1/member/bi-datasets/download',
+  // Plugin and MCP items, docs/design/MARKETPLACE_PLUGIN_MCP_CONTRACT.md.
+  features: '/v1/member/marketplace/features', download: '/v1/member/assets/download',
+  submitPackage: '/v1/member/assets/submit-package',
 } as const;
 
 export const bridgeRoutes = { health: '/v1/health', probe: '/v1/probe', sync: '/v1/sync' } as const;
@@ -203,7 +206,8 @@ export class ShareTransport {
     if (status === 401) throw new HttpError(401, 'share-sign-in-required');
     if (status === 403) throw new HttpError(403, 'share-denied');
     if (status === 404 || status === 409 || status === 413) throw new HttpError(status, 'share-platform-refused');
-    if (route === portalRoutes.datasetPublish && (status === 400 || status === 422)) throw new HttpError(422, 'share-platform-refused');
+    if ((route === portalRoutes.datasetPublish || route === portalRoutes.submitPackage || route === portalRoutes.submit) &&
+        (status === 400 || status === 422)) throw new HttpError(422, 'share-platform-refused');
     if (status < 200 || status >= 300) throw new HttpError(502, 'share-platform-refused');
     try {
       const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));

@@ -76,7 +76,7 @@ import { sharePlatformManagement } from './http/share-platform.ts';
 import { DocumentExtraction } from './bi/document-extraction.ts';
 import { parseCardMarkdown } from './bi/card-markdown.ts';
 import { receiveBiDocument } from './http/bi-documents.ts';
-import { servePlugins } from './plugins/http.ts';
+import { servePlugins, upload as pluginUpload } from './plugins/http.ts';
 import { biPlugin, PluginRuntime } from './plugins/runtime.ts';
 import { recoverPythonJobs } from './plugins/python.ts';
 import { monitorMcpTrust, sameStdioCommand } from './runs/mcp-trust.ts';
@@ -279,7 +279,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const capabilities = capabilityManagement(store, runtime.knowledge, referencePicker ?? pickLocalReference, workflows, workflowAuthoring, () => runtime.alias);
   const portableContext: PortableContext = { domains: (vault) => extraction?.exportDomains(vault) ?? [],
     secret: (value) => runtime.redact(value) !== value };
-  const sharePlatform = sharePlatformManagement(root, store, knowledgeStore, portableContext);
+  const sharePlatform = sharePlatformManagement(root, store, knowledgeStore, portableContext, plugins);
   const sessionOwner = (session: Parameters<typeof publicSession>[0], agentID: string, workspaceID: string) => {
     const owner = store.sessionOwner(session);
     return owner?.origin === 'web' && owner.agentID === agentID && owner.workspaceID === workspaceID;
@@ -405,8 +405,12 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       return;
     }
     const sharePath = '/api/capabilities/share';
+    if (path === sharePath + '/plugin-package' && method === 'POST') {
+      send(response, 200, await sharePlatform.stagePlugin(await pluginUpload(request)));
+      return;
+    }
     if (path === sharePath || path.startsWith(sharePath + '/')) {
-      send(response, 200, await sharePlatform(path.slice(sharePath.length), method, () => body(request, 8192)));
+      send(response, 200, await sharePlatform(path.slice(sharePath.length), method, () => body(request, 8192), csrf));
       return;
     }
     if (knowledgeStore && method === 'POST' &&

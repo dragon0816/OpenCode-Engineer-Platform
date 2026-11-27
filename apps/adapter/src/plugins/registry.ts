@@ -321,6 +321,13 @@ export class PluginRegistry {
     return { plugin: this.checked(row), generation: row.generation };
   }
 
+  // The verified stored package of an installed plugin, used for Marketplace publishing.
+  packageBytes(id: string) {
+    const row = this.installed(id);
+    requirePlugin(row.state !== 'integrity-failed', 'integrity-failed');
+    return this.checked(row).bytes;
+  }
+
   current(id: string, generation: string) {
     const row = this.installation(id);
     return row?.state === 'enabled' && row.generation === generation;
