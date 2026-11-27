@@ -288,3 +288,8 @@
 - Search hotfix packaged as **1.0.14**, because release versions must have three parts. Main is `fd0f9fa`. Package `dist/OEP-1.0.14-windows-x64-bundled.zip`, SHA-256 4fe8db2d…; BI plugin 1.6.3 unchanged. Dry run on a copy of real data: no schema change (web 26, knowledge 6, telegram 3), 7 DBs, 0 errors, no row changes. Awaiting owner approval to upgrade.
 - Renumbering: the five parallel tracks ship as **1.0.15**, and RAG moves to **1.0.16**.
 - Sales OI pivot: a Cursor agent on TP401555 (the owner's ".59") is reading AEP's implementation read-only. Port to OEP after the spec arrives.
+- Upgraded to **1.0.14** on 2026-11-27, with owner approval. `UPGRADE OK` (1.0.13 → 1.0.14), 0 `.pyc`, server ready.
+  - Live probe with the installed 1.0.14 search code against real Google and Bing:
+    - The owner's exact failing query ("台北市 今天 天氣 中央氣象署", cwa.gov.tw, last week) falls back from Google to Bing and returns 5 cwa.gov.tw pages.
+    - A plain Bing query returns CWA and AccuWeather pages.
+  - Limitation: I cannot pair my own browser with the installed OEP. The pair URL goes only to the default browser, via an environment variable, and is single-use. So the GUI walk-through still needs the owner. TASKS has an item for a safe lead or test pairing path.
