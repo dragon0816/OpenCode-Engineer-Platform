@@ -1,6 +1,7 @@
 // Stable workbench message codes and Traditional Chinese text for older clients.
 const messages = {
   'project-file-conflict': '{path} 已變更。請檢查檔案後再套用或還原。',
+  'project-view-path': '請選擇專案內的相對路徑。',
   'project-folder-invalid': '請選擇支援的本機專案資料夾。',
   'project-folder-conflict': '資料夾或檔案已變更，或目前無法使用要求的存取權限。請重新載入並檢查設定。',
   'project-folder-confirm': '請確認專案資料夾權限。若選擇直接寫入，請另行確認。',
@@ -8,6 +9,8 @@ const messages = {
   'project-folder-permissions': '無法還原專案資料夾權限。請檢查資料夾權限。',
   'project-change-invalid': '請選擇專案變更及可用的操作。',
   'project-change-not-found': '無法開啟這筆專案變更。',
+  'project-main-binding': '請在專職助理設定中綁定專案資料夾。主助理可將既有資料夾移交給專職助理。',
+  'project-change-busy': '此資料夾目前正在套用或還原另一筆變更。完成後再試一次。',
   'share-submission-unknown': "送出結果尚未確認。請至會員入口查詢。OEP 已暫停重送此項目。",
   'share-publication-sensitive': "預覽包含憑證資訊或敏感位置。請檢查來源並移除該資料後再提交。",
   'share-journal-full': "本機提交紀錄已達容量上限。",

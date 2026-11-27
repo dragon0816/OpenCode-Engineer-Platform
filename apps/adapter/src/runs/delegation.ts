@@ -121,11 +121,16 @@ export class DelegationService {
       };
       const timer = setTimeout(() => abort('execution-deadline'), limitMs);
       const signal = AbortSignal.any([stop, stopped.signal]);
+      const projectRevision = item.payload.projectRevision;
       const check = () => {
         if (performance.now() >= deadline) abort('execution-deadline');
         signal.throwIfAborted();
         this.ledger.checkTarget(row.targetAgentId);
         if (store.agentModelSource(row.targetAgentId) !== 'gateway') throw new DelegationError('DELEGATION_TARGET_UNAVAILABLE');
+        const project = row.targetAgentId === 'bi' ? undefined : this.central.assistantProjects?.get(row.targetAgentId);
+        if (project?.revision !== projectRevision || project?.classification === 'confidential') {
+          throw new DelegationError('DELEGATION_TARGET_UNAVAILABLE');
+        }
       };
       const meter = (kind: 'tools' | 'requests', cap: number) => {
         check();
@@ -160,7 +165,8 @@ export class DelegationService {
           store.executionKnowledgeReads(row.targetAgentId, workspaceID).length ? 'confidential' : 'unclassified';
         const context: DelegatedTurnLease = {
           id: item.id, start: check, signal, delegation: {
-            id, toolCap, beforeTool: () => meter('tools', toolCap), beforeRequest: () => meter('requests', row.reservedRequests),
+            id, toolCap, projectRevision: typeof projectRevision === 'number' ? projectRevision : undefined,
+            beforeTool: () => meter('tools', toolCap), beforeRequest: () => meter('requests', row.reservedRequests),
             result: (files) => {
               check();
               if (files.some(({ data }) => normalizePath(data.toString('utf8')).includes(privateRoot))) {
@@ -283,6 +289,9 @@ export class DelegationService {
       if (name === listSpecialistsTool && !Object.keys(args).length) {
         return this.ledger.specialists(Boolean(external)).flatMap<Record<string, unknown>>((item) => {
           const provider = externalProvider(item.id) ?? this.central.agentModelSource(String(item.id));
+          const project = this.central.assistantProjects?.get(String(item.id));
+          if (project && item.id !== 'bi') return provider === 'gateway' && project.classification !== 'confidential'
+            ? [{ ...item, project: true, readOnly: true }] : [];
           if (provider === 'gateway') return [item];
           const target = this.central.defaultWorkspace(String(item.id));
           if (!target || !external) return [];
@@ -300,6 +309,10 @@ export class DelegationService {
       const refs = args.attachmentIds ?? [];
       if (refs.some((id) => !input.attachments.includes(id))) throw new DelegationError('DELEGATION_ATTACHMENT_UNAVAILABLE');
       const provider = externalProvider(args.specialistId) ?? this.central.agentModelSource(args.specialistId);
+      const project = args.specialistId === 'bi' ? undefined : this.central.assistantProjects?.get(args.specialistId);
+      if (project && (provider !== 'gateway' || project.classification === 'confidential')) {
+        throw new DelegationError('DELEGATION_TARGET_UNAVAILABLE');
+      }
       if (provider !== 'gateway') {
         if (!external) throw new DelegationError('DELEGATION_TARGET_UNAVAILABLE');
         this.ledger.checkTarget(args.specialistId, true);
@@ -329,7 +342,7 @@ export class DelegationService {
         const manifest = this.handoff.stage(id, files);
         signal.throwIfAborted();
         const receipt = this.ledger.atomic(() => this.ledger.replay(parent, args.requestKey, hash) ??
-          this.ledger.admit(id, randomUUID(), parent, args, hash, manifest));
+          this.ledger.admit(id, randomUUID(), parent, args, hash, manifest, undefined, project?.revision));
         this.changed(receipt.delegationId, true);
         return receipt;
       } finally {

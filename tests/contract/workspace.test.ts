@@ -25,8 +25,8 @@ function rejectsWith(status: number, code: WebMessageCode) {
 }
 
 function directory() {
-  mkdirSync('.phase0', { recursive: true });
-  return mkdtempSync(join(process.cwd(), '.phase0', 'workspace-'));
+  mkdirSync('.phase0/tmp', { recursive: true });
+  return mkdtempSync(join(process.cwd(), '.phase0/tmp', 'workspace-'));
 }
 
 test('workspace data roots accept DOS short names and reject junctions', { skip: process.platform !== 'win32' }, (t) => {

@@ -34,10 +34,11 @@ import { waitForFixtureBroker, webAPI } from './web-api.ts';
 import { delegateTool, writeFileTool, writeWorkbookTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { memoryHelper } from '../fixtures/external-helpers/memory-cli.ts';
 import { subscriptionHelper } from '../fixtures/external-helpers/subscription.ts';
+import { guardedFixtureDirectory } from '../project-test-directory.ts';
 
 const real = process.argv.includes('--real');
 const referencesRoot = !real && process.platform === 'win32'
-  ? canonicalWorkspaceDirectory(mkdtempSync(join(tmpdir(), 'oep-browser-reference-'))) : undefined;
+  ? canonicalWorkspaceDirectory(guardedFixtureDirectory('oep-browser-reference-')) : undefined;
 const referenceFixtures = referencesRoot && { picked: join(referencesRoot, 'picker-reference.csv'),
   pasted: join(referencesRoot, 'pasted-reference.json'), folder: join(referencesRoot, 'synthetic folder'),
   pdf: join(referencesRoot, 'reference-pdf.pdf'), html: join(referencesRoot, 'reference-report.html') };
@@ -1685,10 +1686,10 @@ try {
         await reload();
         await page.ready("document.querySelector('.message-quote')?.textContent.includes('合成量測摘要') && document.querySelector('#session-notes').textContent.includes('合成筆記')");
         await page.ready(pressed(referenceAction('up'), true));
-        const folder = mkdtempSync(resolve('.phase0/synthetic-folder-'));
+        const folder = mkdtempSync(join(tmpdir(), 'synthetic-folder-'));
         syntheticReadOnlyFile = join(folder, 'sample.txt');
         writeFileSync(syntheticReadOnlyFile, 'SYNTHETIC_READ_ONLY');
-        const linked = join(mkdtempSync(resolve('.phase0/synthetic-folder-link-')), 'junction');
+        const linked = join(mkdtempSync(join(tmpdir(), 'synthetic-folder-link-')), 'junction');
         symlinkSync(folder, linked, process.platform === 'win32' ? 'junction' : 'dir');
         const folderChecks = await page.evaluate<number[]>(`(async () => {
           const csrf = (await fetch('/api/bootstrap').then(response => response.json())).csrf;

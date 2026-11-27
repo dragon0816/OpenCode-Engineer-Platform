@@ -753,15 +753,20 @@ export class WorkflowService {
         failure = 'workflow-output-invalid';
         throw new Error(failure);
       }
-      if (projectChange) await this.assistantProjects!.stage(context.assistant, id, 'workflow', context.channel ? 'remote' : 'local',
-        projectChange.files, projectChange.revision, signal);
+      if (projectChange) {
+        const serialized = JSON.stringify(values);
+        const regeneration = this.runtime.redact(serialized) === serialized
+          ? { workflowId: this.run(id).workflow_id, parameters: values } : undefined;
+        await this.assistantProjects!.stage(context.assistant, id, 'workflow', context.channel ? 'remote' : 'local',
+          projectChange.files, projectChange.revision, signal, regeneration);
+      }
       this.store.finish(id, 'succeeded', undefined, redactJson(outputs, text => this.runtime.redact(text)));
     } catch (error) {
       if (running) this.store.append(id, { ...running, state: 'failed' });
       if (error instanceof PluginError && error.code === 'isolation-unavailable') failure = 'workflow-isolation-unavailable';
       if (error instanceof HttpError && ['business-card-input', 'business-card-stale', 'workflow-upload-invalid', 'ncc-plan-input',
         'project-folder-invalid', 'project-folder-conflict', 'project-change-invalid', 'project-folder-git-required',
-        'company-workflow-input', 'company-workflow-connector', 'company-workflow-stale', 'workflow-checkpoint-channel'].includes(error.detail.code)) {
+        'project-change-busy', 'project-file-conflict', 'company-workflow-input', 'company-workflow-connector', 'company-workflow-stale', 'workflow-checkpoint-channel'].includes(error.detail.code)) {
         failure = error.detail.code;
       }
       const status = timeout.aborted ? 'timed-out' : signal.aborted ? 'cancelled' : 'failed';

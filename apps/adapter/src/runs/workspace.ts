@@ -16,11 +16,16 @@ const unsafe = () => new WorkspacePathError();
 const relativeName = /^[a-z\d][a-z\d._-]*(?:\/[a-z\d][a-z\d._-]*)*$/i;
 const pythonPayloadName = /^[a-z\d_][a-z\d._-]*(?:\/[a-z\d_][a-z\d._-]*)*$/i;
 
-export function scopedPath(root: string, name: string, kind: 'workspace' | 'python-payload' = 'workspace') {
+export function scopedPath(root: string, name: string, kind: 'workspace' | 'python-payload' | 'project-preview' = 'workspace') {
   const allowed = kind === 'python-payload' ? pythonPayloadName : relativeName;
-  if (!allowed.test(name) || name.split('/').some((part) =>
-    part.endsWith('.') || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part))) throw unsafe();
-  const path = join(root, ...name.split('/'));
+  const parts = name.split('/');
+  const invalidName = kind === 'project-preview' ?
+    !name.isWellFormed() || name.length > 1024 || parts.length > 32 ||
+      parts.some(part => !part || part.length > 255 || /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069<>:"\\|?*]|[ .]$/.test(part) ||
+        /^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$) *(?:\.|$)/i.test(part)) :
+    !allowed.test(name) || parts.some(part => part.endsWith('.'));
+  if (invalidName || parts.some(part => /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part))) throw unsafe();
+  const path = join(root, ...parts);
   const location = relative(root, path);
   if (!location || isAbsolute(location) || location === '..' || location.startsWith(`..${sep}`)) throw unsafe();
   return path;

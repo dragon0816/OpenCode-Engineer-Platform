@@ -48,14 +48,14 @@ import { workspaceTask } from '../runs/workspace-task.ts';
 import { ExternalExecutionUnknown } from '../runs/external-executor.ts';
 import { externalTurnSnapshot } from '../runs/external-turn.ts';
 import { externalError } from './external-helpers.ts';
-import { blockedExternalText } from '../runs/external-sources.ts';
+import { blockedExternalName, blockedExternalText } from '../runs/external-sources.ts';
 import type { WorkflowService } from '../runs/workflow-service.ts';
 import { workflowPythonFiles } from '../runs/workflow-python.ts';
 import { parameterMatches, workflowFields, workflowId } from '../runs/workflow-definition.ts';
 
 export type Turn = { id: string; text: string; attachments: string[]; workbook: boolean; replyTo?: string; externalConfirmation?: string; projectFiles?: string[] };
 type DelegatedTurn = {
-  id: string; toolCap: number;
+  id: string; toolCap: number; projectRevision?: number;
   beforeRequest: () => void; beforeTool: () => void;
   result: (files: (OpenFile & { name: string; mime?: string })[]) => void;
 };
@@ -253,10 +253,16 @@ export class ChatService {
   }
 
   private executionScope(session: WebSession, channel?: Destination, turnId?: string, delegated = false,
-    search?: SearchProvider, confidential = false) {
+    search?: SearchProvider, confidential = false, projectRevision?: number) {
     const { owner, profile, origin } = this.executionOwner(session, channel, delegated);
     this.requireGateway(owner.agentID);
     if (!this.runtime.aliases.includes(session.alias)) throw new HttpError(400, 'unapproved-model');
+    if (projectRevision !== undefined) {
+      const project = this.ledger.assistantProjects?.get(owner.agentID);
+      if (project?.revision !== projectRevision || project.classification === 'confidential') throw new HttpError(409, 'project-folder-conflict');
+      const permissions = sessionPermissions({ agentID: owner.agentID, origin, status: true, readOnlyFiles: true });
+      return { ...owner, ...profile, model: session.alias, permissions, vaults: [], skills: [], bi: [], workflows: [] };
+    }
     const vaults = this.knowledgeVaults(owner.agentID, owner.workspaceID, session.knowledgeDisabled);
     const skills = this.ledger.capabilityLibrary().grants(owner.agentID);
     const workflows = this.workflows && this.runtime.toolTickets ? this.ledger.workflowStore().grants(owner.agentID) : [];
@@ -670,7 +676,9 @@ export class ChatService {
       const reply = stripTransportText(this.runtime.redact(result.reply)).slice(0, 24_000).toWellFormed();
       if (project && proposed?.length) {
         await this.ledger.assistantProjects!.stage(project.assistant, run.id, 'helper', channel ? 'remote' : 'local',
-          proposed, project.revision, signal);
+          proposed, project.revision, signal, {
+            sessionId: session.id, projectFiles: input.projectFiles!, task: this.runtime.redact(input.text),
+          });
       }
       check();
       this.store.change(run.id, 'verified', { finishedAt: Date.now(),
@@ -785,9 +793,10 @@ export class ChatService {
       const webSettings = this.runtime.toolTickets && this.ledger.agentWebSettings(owner.agentID);
       const confidential = () => Boolean(webSettings && this.confidentialWebContext(session, owner.workspaceID, owner.agentID, delegation));
       const initiallyConfidential = confidential();
-      const search = !initiallyConfidential && webSettings?.webSearch
+      const projectRevision = delegation?.projectRevision;
+      const search = projectRevision === undefined && !initiallyConfidential && webSettings?.webSearch
         ? await activeWebSearch(this.runtime, this.ledger, signal) : undefined;
-      const readScope = () => this.executionScope(session, channel, run.id, Boolean(delegation), search, initiallyConfidential);
+      const readScope = () => this.executionScope(session, channel, run.id, Boolean(delegation), search, initiallyConfidential, projectRevision);
       const upstream = await client.session.get({ sessionID }, call());
       if (upstream.id !== sessionID) throw new Error('Session ID mismatch');
       validateSessionProfile(upstream, run.workspace, session.agent, session.alias);
@@ -836,7 +845,9 @@ export class ChatService {
         ...[...selected.references.values()].map((file) =>
           `Reference ${file.id} · ${file.name} · ${file.mime} · ${file.identity.size ?? 0} bytes\nLocation: ${file.path}`),
       ].join('\n') : '';
-      const output = input.workbook ? `Create the requested Excel file using ${writeWorkbookTool}. Then reply with a brief summary.` :
+      const output = projectRevision !== undefined
+        ? `Review the bound project read-only. Use ${readFileTool} with projectPath set to a relative file path. Respond with findings in your reply.`
+        : input.workbook ? `Create the requested Excel file using ${writeWorkbookTool}. Then reply with a brief summary.` :
         delegation ? `Use ${writeFileTool} for UTF-8 files intended for the delegation result. Up to four tool-created files will be exported. Reply with a brief summary.` : '';
       const assistant = [
         scope.name && `助理名稱：${scope.name}`,
@@ -985,6 +996,18 @@ export class ChatService {
         if (name !== readFileTool) return this.delegations?.invoke(name, args, {
           store: this.store, session, input, channel, attachments: this.attachments, workspace: () => this.workspace(session),
         }, toolSignal);
+        if (typeof args.projectPath === 'string') {
+          const path = args.projectPath;
+          if (projectRevision === undefined || !liveScope() || path.split('/').some(part => blockedExternalName.test(part))) {
+            return { isError: true, error: 'project-folder-invalid' };
+          }
+          try {
+            const files = await this.ledger.assistantProjects!.input(scope.agentID, [path], toolSignal);
+            const data = files.get(path)!;
+            if (!liveScope() || blockedExternalText.test(data.toString('utf8'))) return { isError: true, error: 'project-folder-invalid' };
+            return readFileResult(path, data, createHash('sha256').update(data).digest('hex'), true);
+          } catch { return { isError: true, error: 'project-folder-invalid' }; }
+        }
         if (skillResourceArgs(args)) {
           const data = scope.skills.some(({ name }) => name === args.skill) &&
             this.ledger.capabilityLibrary().readResource(scope.agentID, args.skill, args.resource);
