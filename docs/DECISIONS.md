@@ -885,3 +885,24 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 ## 2026-11-27 Anonymous Bing search sessions
 
 Bing returned unrelated or empty results for some queries until it received the anonymous cookies issued by its home page. Local Bing search now visits that exact origin's home page in a fresh Edge profile before sending the query. The home page and results page are the only permitted main-frame GETs, and each requires a fresh authorization and audit entry within the same 15-second query budget. The search proceeds only when the profile holds cookies matching the results URL. Edge applies its cookie scope rules, and the profile is discarded after the attempt. A failed home-page navigation is reported through the existing search failure reasons.
+
+## 2026-11-27 Knowledge-base builder cleanup for 1.0.14 (owner approved)
+
+- Decision:
+  - The builder lets the owner delete sources (raw documents) and cards, one at a time or in bulk. Each delete is confirmed first. Deleting a source offers to delete the cards derived from it.
+  - Card fields split into two kinds:
+    - Sourced facts must quote supporting source text.
+    - Assessments do not need a quote. Examples: fit, confidence, review due.
+  - Each pending issue shows direct actions: ask AI to fix, mark as assessment, delete card.
+  - The defect where a card with pending issues cannot be deleted gets fixed.
+  - Legacy and folder import goes away: the legacy-format checkbox, the BI export folder picker, and the path import. Only `.oepkb` package import remains.
+  - The published knowledge-base page (Capabilities → Knowledge) leads with four items: application description, ranking, use cases, developer. Technical details move under Advanced: ID, versions, schema, index rebuild.
+  - The design for this page is reviewed by the owner before it is implemented.
+- Why:
+  - Unused sources and cards piled up with no way to remove them.
+  - Requiring a literal quote for judgment fields flagged every card, and the owner could not tell how to resolve the issues.
+  - No one uses the legacy import yet, so there is no compatibility to keep.
+  - The current page is built around one BI-specific format and reads as too complex.
+- Rejected:
+  - A new generic card format with only those four fields. The owner clarified that the four items describe the knowledge base itself, not its cards.
+  - Shipping items 1–3 as a 1.0.13 patch. They go into 1.0.14 instead.
