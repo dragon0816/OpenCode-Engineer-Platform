@@ -849,3 +849,8 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 ## 2026-11-27 Compact transcript scrubber
 
 - The transcript gutter centers its ticks at 8 px intervals and renders up to 25 at a time. The window follows the current message or keyboard selection. The wheel browses within the rail without moving the transcript, and faded ends indicate more messages. Message offsets still determine the active tick and jump targets.
+
+## 2026-11-27 BI knowledge export after owner review
+
+- Closing card review starts a builder refresh. `bi.status` renders the published state and shows Export while the builder is still busy fetching fresh review progress. Chromium ignores clicks on the disabled button. A source bisect located this gap in `3410a3b`. Both `3f819e5` and `1dc848d` contain the same builder and export panel code.
+- Holding the review progress response reproduced the dropped click on `3f819e5`. Releasing the response and clicking the enabled button opened the download panel. The browser test now waits for the button to be visible and enabled and verifies the localized download control and the published archive.
