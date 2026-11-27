@@ -54,8 +54,9 @@ export function permissionAllowed({ permission, origin, requestingUrl, isMainFra
   return Boolean(mediaTypes?.length) && mediaTypes!.every((type) => type === 'audio');
 }
 
+// Electron reports the requesting origin as a URL with a trailing slash.
 export function permissionCheckAllowed(permission: string, requestingOrigin: string, origin: string | undefined, mediaType?: string) {
-  if (!origin || requestingOrigin !== origin) return false;
+  if (!sameOrigin(requestingOrigin, origin)) return false;
   if (permission === 'clipboard-sanitized-write') return true;
   return permission === 'media' && mediaType === 'audio';
 }

@@ -22,7 +22,8 @@ export type ServiceLike = {
 export type ShellDeps = {
   text: Text;
   background: boolean;
-  window: () => WindowLike;
+  // Returns the live window. With create, a destroyed window is replaced by a new one.
+  window: (create: boolean) => WindowLike | undefined;
   service: () => ServiceLike | undefined;
   setOrigin: (origin: string | undefined) => void;
   setStatus: (status: string) => void;
@@ -39,6 +40,7 @@ export class DesktopShell {
   #failure: string | undefined;
   #notices: Promise<void>[] = [];
   #origin: string | undefined;
+  #paired = new WeakSet<WindowLike>();
 
   constructor(deps: ShellDeps) {
     this.#deps = deps;
@@ -49,9 +51,16 @@ export class DesktopShell {
   get quitting() { return this.#quitting; }
   get origin() { return this.#origin; }
 
-  #window() {
-    const window = this.#deps.window();
-    return window.isDestroyed() ? undefined : window;
+  #window(create = false) {
+    const window = this.#deps.window(create);
+    return window && !window.isDestroyed() ? window : undefined;
+  }
+
+  // A window that has not loaded the workbench yet gets a fresh one-time pairing URL.
+  async #pair(window: WindowLike) {
+    this.#paired.add(window);
+    const url = await this.#deps.service()?.requestPair();
+    if (url && !window.isDestroyed() && !this.#quitting) await window.loadURL(url).catch(() => {});
   }
 
   #notify(title: string, message: string) {
@@ -66,8 +75,9 @@ export class DesktopShell {
     this.#origin = serviceOrigin(url);
     this.#deps.setOrigin(this.#origin);
     this.#deps.setStatus(this.#deps.text.tooltip);
-    const window = this.#window();
+    const window = this.#window(true);
     if (!window) return;
+    this.#paired.add(window);
     void window.loadURL(url).catch(() => {});
     if (this.#wanted) this.open();
   }
@@ -75,8 +85,10 @@ export class DesktopShell {
   open() {
     if (this.#quitting) return;
     this.#wanted = true;
-    const window = this.#window();
+    const window = this.#window(true);
     if (!window) return;
+    // A page can close its own window outright; reopening then builds and pairs a new one.
+    if (this.#origin && !this.#paired.has(window)) void this.#pair(window);
     if (window.isMinimized()) window.restore();
     window.show();
     window.focus();
@@ -94,10 +106,8 @@ export class DesktopShell {
 
   // A crashed page process loses nothing on the service side; pair it again.
   async onRendererGone() {
-    if (this.#quitting) return;
-    const url = await this.#deps.service()?.requestPair();
     const window = this.#window();
-    if (url && window && !this.#quitting) await window.loadURL(url).catch(() => {});
+    if (!this.#quitting && window) await this.#pair(window);
   }
 
   onBusy() {

@@ -54,11 +54,16 @@ function start() {
   const oep = session.fromPartition('oep');
   oep.setSpellCheckerEnabled(false);
   oep.setPermissionRequestHandler((_contents, permission, callback, details) => {
-    callback(permissionAllowed({ permission, origin, requestingUrl: details.requestingUrl, isMainFrame: details.isMainFrame,
-      mediaTypes: details.mediaTypes }));
+    const allowed = permissionAllowed({ permission, origin, requestingUrl: details.requestingUrl, isMainFrame: details.isMainFrame,
+      mediaTypes: details.mediaTypes });
+    if (e2e) record('e2e-permissions.jsonl', { kind: 'request', permission, mediaTypes: details.mediaTypes, allowed });
+    callback(allowed);
   });
-  oep.setPermissionCheckHandler((_contents, permission, requestingOrigin, details) =>
-    permissionCheckAllowed(permission, requestingOrigin, origin, details.mediaType));
+  oep.setPermissionCheckHandler((_contents, permission, requestingOrigin, details) => {
+    const allowed = permissionCheckAllowed(permission, requestingOrigin, origin, details.mediaType);
+    if (e2e) record('e2e-permissions.jsonl', { kind: 'check', permission, requestingOrigin, mediaType: details.mediaType, allowed });
+    return allowed;
+  });
   oep.on('will-download', (event, item) => {
     if (!downloadAllowed(item.getURL(), origin)) event.preventDefault();
   });
@@ -102,16 +107,29 @@ function start() {
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(menu));
 
-  const window = new BrowserWindow({
-    width: 1280, height: 860, minWidth: 720, minHeight: 480, show: false, title: 'OEP', icon, autoHideMenuBar: true,
-    backgroundColor: '#ffffff', webPreferences,
-  });
-  guard(window.webContents);
+  let window: BrowserWindow | undefined;
+  let windows = 0;
+  const mainWindow = (create: boolean) => {
+    if (window && !window.isDestroyed()) return window;
+    if (!create) return undefined;
+    const created = new BrowserWindow({
+      width: 1280, height: 860, minWidth: 720, minHeight: 480, show: false, title: 'OEP', icon, autoHideMenuBar: true,
+      backgroundColor: '#ffffff', webPreferences,
+    });
+    guard(created.webContents);
+    created.on('close', (event) => desktop.onWindowClose(event));
+    created.on('session-end', () => void desktop.stopAndQuit());
+    created.webContents.on('render-process-gone', () => void desktop.onRendererGone());
+    // A rebuilt window is shown again once its page can paint, so Windows brings it to the front.
+    if (windows++) created.once('ready-to-show', () => desktop.open());
+    window = created;
+    return created;
+  };
 
   const desktop = new DesktopShell({
     text,
     background: options.background,
-    window: () => window,
+    window: mainWindow,
     service: () => service,
     setOrigin: (value) => { origin = value; },
     setStatus: (status) => { if (!tray.isDestroyed()) tray.setToolTip(status); },
@@ -133,18 +151,19 @@ function start() {
   ]));
   tray.on('click', () => desktop.open());
 
-  window.on('close', (event) => desktop.onWindowClose(event));
-  window.on('session-end', () => void desktop.stopAndQuit());
-  window.webContents.on('render-process-gone', () => void desktop.onRendererGone());
-  app.on('second-instance', () => desktop.open());
+  app.on('second-instance', () => {
+    if (e2e) record('e2e-events.jsonl', { event: 'second-instance' });
+    desktop.open();
+  });
   app.on('before-quit', (event) => desktop.onBeforeQuit(event));
   app.on('window-all-closed', () => { /* OEP keeps running in the notification area. */ });
 
+  const first = mainWindow(true)!;
   if (!options.background) {
     const splash = '<!doctype html><meta charset="utf-8"><title>OEP</title><body style="font:16px system-ui;display:grid;' +
       'place-items:center;height:96vh;color:#184960">' + text.starting.replace(/[<&]/g, '') + '</body>';
-    void window.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(splash)).catch(() => {});
-    window.once('ready-to-show', () => desktop.open());
+    void first.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(splash)).catch(() => {});
+    first.once('ready-to-show', () => desktop.open());
   }
 
   const logs = join(options.profile, 'logs');

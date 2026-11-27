@@ -55,6 +55,9 @@ test('the microphone is granted only for audio on the OEP page, and other permis
     { ...base, permission: 'fullscreen', requestingUrl: 'https://example.com/' },
   ]) assert.equal(permissionAllowed(request), false, JSON.stringify(request));
   assert.equal(permissionCheckAllowed('media', origin, origin, 'audio'), true);
+  assert.equal(permissionCheckAllowed('media', origin + '/', origin, 'audio'), true);
+  assert.equal(permissionCheckAllowed('media', 'http://127.0.0.1:49153/', origin, 'audio'), false);
+  assert.equal(permissionCheckAllowed('media', origin + '/', undefined, 'audio'), false);
   assert.equal(permissionCheckAllowed('media', origin, origin, 'video'), false);
   assert.equal(permissionCheckAllowed('media', 'https://example.com', origin, 'audio'), false);
   assert.equal(permissionCheckAllowed('notifications', origin, origin), false);
@@ -299,4 +302,31 @@ test('a running browser flavor is reported, and a crashed page pairs again', asy
   shell.onReady(pair);
   await shell.onRendererGone();
   assert.deepEqual(window.loaded, [pair, origin + '/#pair=fresh']);
+});
+
+test('a window the page closed outright is rebuilt and paired again on the next open', async () => {
+  let current = new FakeWindow();
+  const created: FakeWindow[] = [];
+  const service = { running: true, stop: async () => 0, requestPair: async () => origin + '/#pair=rebuilt' };
+  const { shell } = shellWith({
+    window: (create) => {
+      if (current.destroyed && create) { current = new FakeWindow(); created.push(current); }
+      return current.destroyed ? undefined : current;
+    },
+  }, service);
+  shell.onReady(pair);
+  const original = current;
+  original.destroyed = true;
+  // Hiding paths never create a window.
+  shell.onWindowClose({ preventDefault: () => {} });
+  assert.equal(created.length, 0);
+  shell.open();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(created.length, 1);
+  assert.deepEqual(current.loaded, [origin + '/#pair=rebuilt']);
+  assert.equal(current.visible, true);
+  // An already paired window is not paired twice.
+  shell.open();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(current.loaded, [origin + '/#pair=rebuilt']);
 });
