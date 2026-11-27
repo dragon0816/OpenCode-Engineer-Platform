@@ -542,9 +542,10 @@ export class WebEdge {
       const instance = await this.launch(binary, AbortSignal.timeout(launchMs), true);
       if (current.ending) return;
       instance.proxy.begin(current.policy);
-      const tab = await this.openTab(instance, AbortSignal.timeout(5_000));
-      await this.guardHandoff(instance, tab, current.policy);
-      await tab.send('Page.navigate', { url: current.target });
+      const setup = AbortSignal.timeout(5_000);
+      const tab = await this.openTab(instance, setup);
+      await this.guardHandoff(instance, tab, current.policy, setup);
+      await instance.browser.command('Page.navigate', { url: current.target }, tab.sessionId, setup);
       await instance.browser.command('Target.activateTarget', { targetId: tab.targetId }, undefined, AbortSignal.timeout(3_000))
         .catch(() => {});
       this.watch(current, instance, tab);
@@ -555,7 +556,7 @@ export class WebEdge {
   }
 
   /** The owner's tab loads in full, but still only through the policy of the read that found the check. */
-  private async guardHandoff(instance: Instance, tab: EdgeTab, policy: NetworkPolicy) {
+  private async guardHandoff(instance: Instance, tab: EdgeTab, policy: NetworkPolicy, signal: AbortSignal) {
     tab.listen<{ requestId: string; request: { url: string; headers: Record<string, string> } }>('Fetch.requestPaused', event => {
       const target = URL.parse(event.request.url);
       const host = target?.hostname.replace(/^\[|\]$/g, '') ?? '';
@@ -569,7 +570,7 @@ export class WebEdge {
       if (event.request.headers['Service-Worker'] || event.request.headers['service-worker']) return deny('resource');
       void tab.send('Fetch.continueRequest', { requestId: event.requestId }).catch(() => {});
     });
-    await tab.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
+    await instance.browser.command('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] }, tab.sessionId, signal);
   }
 
   private watch(current: Current, instance: Instance, tab: EdgeTab) {
