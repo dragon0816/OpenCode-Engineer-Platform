@@ -995,3 +995,10 @@ A primed session alone did not fix Chinese queries: Bing also degrades results f
   - It falls back to「專案智能體」/「Project Assistant」when no name can be derived.
 - The name stays editable later.
 - Why: the owner considers a mandatory name an unnecessary barrier when creating a project.
+
+## 2026-11-27 Link reader panel has no site restriction (owner decision, 1.0.15)
+
+- When the owner clicks a link and it opens in the right-hand reader panel, OEP reads that page with no site allowlist. Public sites, company intranet sites and the BI-approved list are all treated the same. The only things refused are schemes that are not web pages: `file:`, `javascript:`, `data:` and similar.
+- The owner's reasoning: data classification is enforced by a separate system, and OEP must not add its own blocking here. Repeated restrictions in this path made links fail.
+- The panel uses the general web reader, which does a static read and falls back to rendering in a disposable Edge. Page scripts never run inside OEP.
+- This decision does not change the model's own `oep_web_read` and `oep_web_search` auto-reads, which still use the public-address rule. Change that only on an explicit owner decision.
