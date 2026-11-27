@@ -886,6 +886,8 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 
 Bing returned unrelated or empty results for some queries until it received the anonymous cookies issued by its home page. Local Bing search now visits that exact origin's home page in a fresh Edge profile before sending the query. The home page and results page are the only permitted main-frame GETs, and each requires a fresh authorization and audit entry within the same 15-second query budget. The search proceeds only when the profile holds cookies matching the results URL. Edge applies its cookie scope rules, and the profile is discarded after the attempt. A failed home-page navigation is reported through the existing search failure reasons.
 
+A primed session alone did not fix Chinese queries: Bing also degrades results for clients whose user agent contains `HeadlessEdg`. The search tab therefore overrides its user agent to the same Edge build without the `Headless` token, and sends the operating system's language as `Accept-Language`. In a live check, 6 out of 6 Chinese weather queries returned the expected sources after this change, and 0 out of 6 before it. A fake Bing in `tests/e2e/web-tools.test.ts` now returns unrelated results to headless user agents.
+
 ## 2026-11-27 Knowledge-base builder cleanup for 1.0.14 (owner approved)
 
 - Decision:
