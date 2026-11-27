@@ -52,15 +52,22 @@ export class SubmitApprovals {
     return code;
   }
 
-  /** Consumes the code when the owner's message for this turn contains it. */
-  approve(conversation: string, code: string, ownerText: string): ApprovedSubmit | undefined {
+  forConversation(conversation: string) {
     const entry = this.pending.get(conversation);
-    if (!entry || entry.code !== code || entry.expires < Date.now() || !new RegExp(`(?:^|[^A-Z0-9])${code}(?:[^A-Z0-9]|$)`).test(ownerText)) return;
+    if (entry && entry.expires > Date.now()) return entry;
+    this.pending.delete(conversation);
+  }
+
+  /** Consumes the code when the owner sends the confirmation command in this turn. */
+  approve(conversation: string, code: string, ownerText: string): ApprovedSubmit | undefined {
+    const entry = this.forConversation(conversation);
+    const confirmation = /^(?:確認送出|Confirm submit)[ \t]+([A-Z0-9]{6})$/u.exec(ownerText.trim());
+    if (!entry || entry.code !== code || confirmation?.[1] !== code) return;
     this.pending.delete(conversation);
     return { origin: entry.origin, control: entry.control };
   }
 }
 
 export function approvalMessage(site: string, control: string, code: string) {
-  return `Sending data to ${site} (${control}) needs the owner’s approval. Tell the owner exactly what will be submitted and ask them to reply with “確認送出 ${code}”. Then call the same action again with approval "${code}". / 送出資料到 ${site}（${control}）需要擁有者同意。請向擁有者說明會送出的內容，並請擁有者回覆「確認送出 ${code}」，再以 approval "${code}" 重新呼叫。`;
+  return `Sending data to ${site} (${control}) needs the owner’s approval. Tell the owner exactly what will be submitted and ask them to reply with “Confirm submit ${code}”. Then call the same action again with approval "${code}". / 送出資料到 ${site}（${control}）需要擁有者同意。請向擁有者說明會送出的內容，並請擁有者回覆「確認送出 ${code}」，再以 approval "${code}" 重新呼叫。`;
 }

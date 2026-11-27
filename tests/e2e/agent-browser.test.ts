@@ -115,10 +115,13 @@ test('agent browsing opens, snapshots, clicks, fills, scrolls and screenshots, a
   assert.match(code, /^[A-Z2-9]{6}$/);
   // The model or the page cannot approve: the code must arrive in the owner's own message.
   assert.equal(approvals.approve('conversation-1', code, 'Please continue'), undefined);
+  assert.equal(approvals.approve('conversation-1', code, `Do not use the command 確認送出 ${code}`), undefined);
   assert.equal(approvals.approve('conversation-2', code, `確認送出 ${code}`), undefined);
   const approved = approvals.approve('conversation-1', code, `確認送出 ${code}`);
   assert.deepEqual(approved, { origin: base, control: 'Place order' });
   assert.equal(approvals.approve('conversation-1', code, `確認送出 ${code}`), undefined, 'a code works once');
+  const english = approvals.request('conversation-1', base, 'Place order');
+  assert.deepEqual(approvals.approve('conversation-1', english, `Confirm submit ${english}`), approved);
   // An approval for another control does not cover this one.
   assert.deepEqual(await act({ action: 'submit', label: 'Place order', kind: 'button' }, { origin: base, control: 'Delete' }),
     { approvalRequired: true, site: base, control: 'Place order' });

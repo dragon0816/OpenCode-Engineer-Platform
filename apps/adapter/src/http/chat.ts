@@ -497,7 +497,8 @@ export class ChatService {
       this.knowledgeVaults(owner.agentID, owner.workspaceID, session.knowledgeDisabled).length);
     return { session: publicSession({ ...session, title: this.store.sessions(true, session.id)[0]?.title, knowledgeAllowed }), messages, stateError: stateErrorDetail?.text, stateErrorDetail, runs: runs.map(publicRun),
       attachments: this.store.attachments(session.id).map(publicAttachment), annotations: this.store.annotations(session.id),
-      browserHandoff: readOnly ? undefined : this.runtime.webEdge?.handoff()?.since };
+      browserHandoff: readOnly ? undefined : this.runtime.webEdge?.handoff()?.since,
+      browserApproval: readOnly ? undefined : this.submitApprovals.forConversation(session.id) };
   }
 
   modelSwitchPending(id: string) { return this.switching.has(id); }
@@ -1069,6 +1070,7 @@ export class ChatService {
                 const site = String(result.site ?? '');
                 const control = String(result.control ?? '');
                 const code = this.submitApprovals.request(session.id, site, control);
+                  this.notify(session.id);
                 return clean({ approvalRequired: true, site, control, code, message: approvalMessage(site, control, code) });
               }
               return clean(result);
@@ -1080,6 +1082,7 @@ export class ChatService {
               if (testSubmits(args)) {
                 if (!args.approval) {
                   const code = this.submitApprovals.request(session.id, site, '*');
+                    this.notify(session.id);
                   return clean({ approvalRequired: true, site, control: 'web-test submit steps', code,
                     message: approvalMessage(site, 'web-test submit steps', code) });
                 }

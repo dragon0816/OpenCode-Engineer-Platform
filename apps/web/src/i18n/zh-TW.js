@@ -30,6 +30,8 @@ export default {
   'browser.handoff': '網站需要你確認（例如驗證你是真人或登入）。已打開 OEP 的瀏覽器視窗，請在那裡完成後按「繼續」。',
   'browser.continue': '繼續',
   'browser.handoffRetry': '無法確認瀏覽器交接狀態，請再按一次「繼續」。',
+  'browser.approval': '智能體想使用「{control}」將資料送出至 {origin}。若同意這次送出，請在此聊天輸入「確認送出 {code}」並傳送。',
+  'browser.approvalTest': '智能體的網頁測試會將資料送出至 {origin}。若同意測試中的送出步驟，請在此聊天輸入「確認送出 {code}」並傳送。',
   'preview.source': '來源：{url}',
   'preview.confirmExternal': '要在預設瀏覽器開啟此網址嗎？\n{url}',
   'preview.openFailed': '無法開啟預設瀏覽器。',

@@ -30,6 +30,8 @@ export default {
   'browser.handoff': 'The site needs you to verify that you’re human or sign in. Finish in the OEP browser window, then click Continue.',
   'browser.continue': 'Continue',
   'browser.handoffRetry': 'Couldn’t check the browser hand-off. Try Continue again.',
+  'browser.approval': 'The assistant wants to use “{control}” to submit data to {origin}. To authorize this submission, send “Confirm submit {code}” in this chat.',
+  'browser.approvalTest': 'The assistant’s web test would submit data to {origin}. To authorize its submit steps, send “Confirm submit {code}” in this chat.',
   'preview.source': 'Source: {url}',
   'preview.confirmExternal': 'Open this address in your default browser?\n{url}',
   'preview.openFailed': 'Could not open the default browser.',

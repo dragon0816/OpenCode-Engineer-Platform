@@ -7,7 +7,7 @@ import { connect, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
-import { webReadTool, webSearchTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { browserTool, webReadTool, webSearchTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { requestPinned, webReader } from '../../apps/adapter/src/opencode/web-read.ts';
 import { TelegramApi } from '../../apps/adapter/src/telegram/poller.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
@@ -67,8 +67,18 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
   let confidentialChecked = false;
   let expiredChecked = false;
   let readerVerified = false;
+  let submissions = 0;
+  let browserApproval: string | undefined;
   const server = createServer(async (request, response) => {
     const target = new URL(request.url ?? '/', 'http://localhost');
+    if (target.pathname === '/submit-fixture') {
+      return response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+        .end('<title>Synthetic form</title><form method="post" action="/submit-fixture/done"><button>Submit sample</button></form>');
+    }
+    if (target.pathname === '/submit-fixture/done' && request.method === 'POST') {
+      submissions++;
+      return response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('<title>Submitted</title>Sample received.');
+    }
     if (target.pathname.startsWith('/reader/')) {
       readerVisits.push(target.pathname);
       const text = (value: string) => response.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' }).end(value);
@@ -178,7 +188,15 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
   const staticReaderURL = `http://127.0.0.1:${port}/reader/static`;
   const scriptedReaderURL = `http://localhost:${port}/reader/script`;
   const challengeReaderURL = `http://127.0.0.1:${port}/reader/check`;
-  const edge = new WebEdge({ profile: join(root, 'reader-edge'), visibleHandoff: false });
+  const submitOrigin = `http://actions.example.com:${port}`;
+  const edge = new WebEdge({ profile: join(root, 'reader-edge'), visibleHandoff: false,
+    lookup: async host => host === 'actions.example.com' ? ['8.8.8.8'] : [],
+    dial: (address, target) => {
+      assert.equal(address, '8.8.8.8');
+      assert.equal(target, port);
+      return connect({ host: '127.0.0.1', port: target });
+    },
+  });
   context.after(() => edge.close());
   const local = browserSearch(value => value, {
     bing: new URL(`http://127.0.0.1:${port}/synthetic-results`),
@@ -230,6 +248,25 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
           const system = messages.filter(message => message.role === 'system').map(message => message.content).join('\n');
           const offered = tools.map(tool => tool.function?.name);
           const reply = (content: string) => completion(model, [{ role: 'assistant', content }], 'stop');
+          if (prompt.includes('Request sample submission') || prompt.includes('確認送出 ')) {
+            assert.ok(offered.includes(browserTool));
+            const results = messages.slice(user + 1).filter(message => message.role === 'tool');
+            const call = (args: object) => completion(model, toolCall(0, 'synthetic_submit_' + results.length, browserTool, args), 'tool_calls');
+            const submit = { action: 'submit', label: 'Submit sample', kind: 'button' };
+            if (prompt.includes('Request sample submission')) {
+              if (!results.length) return call({ action: 'open', url: submitOrigin + '/submit-fixture' });
+              if (results.length === 1) return call(submit);
+              const approval = modelEvidence(results[1]);
+              assert.equal(approval.approvalRequired, true);
+              browserApproval = approval.code;
+              // The UI must show the actual code even if the model's reply omits it.
+              return reply('Waiting for approval.');
+            }
+            assert.ok(browserApproval && prompt.includes('確認送出 ' + browserApproval));
+            if (!results.length) return call({ ...submit, approval: browserApproval });
+            assert.equal(modelEvidence(results[0]).submitted, true);
+            return reply('Sample submitted.');
+          }
           if (prompt.includes('Open reader fixtures')) return reply(
             `Reader fixtures. [Static page](${staticReaderURL}), [Scripted page](${scriptedReaderURL}) and [Site check](${challengeReaderURL}).`);
           if (prompt.includes('Check Gateway setup')) {
@@ -612,6 +649,26 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
       entry.assistant === 'settings:search-test' && entry.target === testQuery && entry.kind === 'search'));
     assert.ok(!JSON.stringify(entries).includes(privateExcerpt));
     assert.ok(!JSON.stringify(entries).includes(excerpts[0]));
+
+    await context.test('chat shows the submit command in both languages and sends only after owner approval', async () => {
+      await newSession();
+      await selectLocale(page!, 'zh-TW');
+      await ask('Request sample submission', 'Waiting for approval.');
+      assert.equal(submissions, 0);
+      assert.match(browserApproval ?? '', /^[A-Z2-9]{6}$/);
+      const command = '確認送出 ' + browserApproval;
+      const notice = '#chat-browser-approval:not([hidden])';
+      const commandVisible = `document.querySelector('${notice}')?.textContent.includes(${JSON.stringify(command)})`;
+      await page!.ready(`${commandVisible} && document.querySelector('${notice}').textContent.includes('智能體')`);
+      assert.ok(await page!.evaluate(`document.querySelector('${notice}').textContent.includes(${JSON.stringify(submitOrigin)})`));
+      await selectLocale(page!, 'en');
+      await page!.ready(`document.querySelector('${notice}')?.textContent.includes(${JSON.stringify('Confirm submit ' + browserApproval)}) &&
+        document.querySelector('${notice}').textContent.includes('To authorize this submission')`);
+      await selectLocale(page!, 'zh-TW');
+      await ask(command, 'Sample submitted.');
+      assert.equal(submissions, 1);
+      await page!.ready(`!document.querySelector('${notice}')`);
+    });
   } finally {
     server.closeAllConnections();
     await Promise.all([page?.close(), new Promise<void>(resolve => server.close(() => resolve()))]);

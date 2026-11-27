@@ -1294,7 +1294,7 @@ A primed session alone did not fix Chinese queries: Bing also degrades results f
 - External write approval: a click or Enter is refused on a control that would send data to a site. That covers a submit control of a POST form, or a label such as buy, post, send, confirm, delete or their Chinese equivalents. The `submit` action needs approval:
   - Interactive chat had no per-invocation approval for external writes. Install consent covers custom MCP tools, and only unattended tasks use the Review page.
   - Chosen: a one-time code of 6 characters, valid for 10 minutes. It is bound to the conversation, the site origin and the control label.
-  - The code must appear in the owner's own next message ("確認送出 CODE"). Page text and the model cannot write owner messages, and the message that started the current turn was written before the code existed. Delegated turns never approve.
+   - The owner sends "確認送出 CODE" or "Confirm submit CODE" in chat. Page text and the model cannot write owner messages, and the message that started the current turn was written before the code existed. Delegated turns never approve.
   - A web-test approval covers the submit steps on that test's own site.
   - GET forms, such as search boxes, need no approval.
   - Residual risk: a compromised model could misdescribe what the owner approves. The code still limits the approval to one control on one site.
