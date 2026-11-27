@@ -1061,3 +1061,17 @@ A primed session alone did not fix Chinese queries: Bing also degrades results f
   - Security settings and behaviour: `contextIsolation`, `sandbox`, no `nodeIntegration`, single-instance lock, system tray for "keep running / stop and exit", and external links handed to the default browser.
   - Install, upgrade, rollback and uninstall keep the existing maintenance scripts.
   - Authenticode signing is required for company deployment.
+
+## 2026-11-28 SearXNG ships as a fallback search source (owner decision, 1.0.15)
+
+- Spike result (`docs/reviews/SEARXNG_WINDOWS_SPIKE.md`, branch commit 2e5fd1b):
+  - SearXNG runs on Windows with OEP's bundled Python 3.12.10. It needs no Docker, no admin rights and no compiler.
+  - Startup takes about 1–6 s and it uses about 70–80 MB of memory.
+  - It needs a 6-line shim to replace a Unix-only module.
+  - Only Bing is a dependable engine. Google refuses, DuckDuckGo shows a CAPTCHA, and Brave rate-limits.
+- Decision:
+  - Bundle SearXNG (about +95 MB) as a **fallback** source behind the `searxng-search` Skill.
+  - Primary search stays Bing through Edge, plus dedicated-Edge page reading.
+  - SearXNG is used only when primary search fails, or when the Skill is invoked explicitly.
+  - Follow the spike's design: on-demand start, 127.0.0.1 on a random port, a per-user secret, a parent-PID watchdog, engine settings rebuilt from OEP's template, and a pinned version updated with OEP releases.
+  - Ship the AGPL-3.0 license and the exact source including the shim, and add curl_cffi's bundled-library notices to the third-party notices.
