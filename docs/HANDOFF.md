@@ -285,3 +285,6 @@
   - Tracks 1 and 2 both touch plugin consent.
   - Marketplace server changes need the AEP repo, which is not on this machine.
 - RAG knowledge-base type (Gateway embeddings) is planned for 1.0.15.
+- Search hotfix packaged as **1.0.14**, because release versions must have three parts. Main is `fd0f9fa`. Package `dist/OEP-1.0.14-windows-x64-bundled.zip`, SHA-256 4fe8db2d…; BI plugin 1.6.3 unchanged. Dry run on a copy of real data: no schema change (web 26, knowledge 6, telegram 3), 7 DBs, 0 errors, no row changes. Awaiting owner approval to upgrade.
+- Renumbering: the five parallel tracks ship as **1.0.15**, and RAG moves to **1.0.16**.
+- Sales OI pivot: a Cursor agent on TP401555 (the owner's ".59") is reading AEP's implementation read-only. Port to OEP after the spec arrives.
