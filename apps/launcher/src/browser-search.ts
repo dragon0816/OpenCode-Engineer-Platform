@@ -108,7 +108,8 @@ function publishedDate(date: string, now: number) {
 function acceptLanguage() {
   const locale = Intl.DateTimeFormat().resolvedOptions().locale;
   const language = locale.split('-')[0];
-  return [...new Set([locale, language, 'en'])].map((tag, index) => index ? `${tag};q=${(1 - index / 10).toFixed(1)}` : tag).join(',');
+  // Chromium adds the q-values itself.
+  return [...new Set([locale, language, 'en'])].join(',');
 }
 
 async function resultsPage(binary: string, url: URL, network: string[], engine: SearchEngine, signal: AbortSignal, authorize: () => void) {
@@ -125,9 +126,9 @@ async function resultsPage(binary: string, url: URL, network: string[], engine: 
     await send('Emulation.setScriptExecutionDisabled', { value: true });
     // Engines degrade results for clients that announce headless mode. Present the regular Edge identity
     // and the user's own language, the same values a visible Edge window would send.
-    const { userAgent } = await browser.command<{ userAgent: string }>('Browser.getVersion');
-    await send('Network.setUserAgentOverride', { userAgent: userAgent.replace(/Headless(?=Edg|Chrome)/g, ''),
-      acceptLanguage: acceptLanguage() });
+    const { userAgent: headless } = await browser.command<{ userAgent: string }>('Browser.getVersion');
+    const userAgent = headless.replace(/Headless(?=Edg|Chrome)/g, '');
+    await send('Network.setUserAgentOverride', { userAgent, acceptLanguage: acceptLanguage() });
     const { frameTree } = await send<{ frameTree: { frame: { id: string } } }>('Page.getFrameTree');
     const frameId = frameTree.frame.id;
     const failed = Promise.withResolvers<never>();
@@ -153,8 +154,10 @@ async function resultsPage(binary: string, url: URL, network: string[], engine: 
         authorize();
         page.sent = true;
         // Chromium attaches matching cookies from the disposable profile after interception.
-        const headers = Object.entries(request.headers).filter(([name]) => !/^(?:cookie|(?:proxy-)?authorization|referer)$/i.test(name))
-          .map(([name, value]) => ({ name, value }));
+        // The network stack adds the headless identity after interception unless the header list names one.
+        const headers = Object.entries(request.headers)
+          .filter(([name]) => !/^(?:cookie|(?:proxy-)?authorization|referer|user-agent)$/i.test(name))
+          .map(([name, value]) => ({ name, value })).concat({ name: 'User-Agent', value: userAgent });
         return send('Fetch.continueRequest', { requestId, headers });
       }
       const header = (name: string) => responseHeaders?.find(entry => entry.name.toLowerCase() === name)?.value;
