@@ -44,7 +44,7 @@ export const targets = {
 } as const;
 type Target = typeof targets[keyof typeof targets] | typeof cardTargets[keyof typeof cardTargets] | typeof nccPrepare | typeof nccRender |
   typeof companyTargets[keyof typeof companyTargets];
-type Capability = { effect: 'read' | 'write' | 'model' | 'stage'; required: string[]; optional: string[];
+type Capability = { effect: 'read' | 'external' | 'write' | 'model' | 'stage'; required: string[]; optional: string[];
   validates: (args: Record<string, unknown>) => boolean };
 const cardCapabilities = Object.fromEntries(Object.values(cardTargets).map(target => [target, {
   effect: cardWrites.has(target) ? 'stage' : target === cardTargets.chart ? 'write' : 'read',
@@ -87,6 +87,9 @@ const capabilities: Record<string, Capability> = {
     validates: args => !!objectRecord(args.plan) && !!objectRecord(args.workbook) && typeof args.consent === 'boolean' },
   [companyTargets.export]: { effect: 'write', required: ['plan', 'consent'], optional: [],
     validates: args => !!objectRecord(args.plan) && typeof args.consent === 'boolean' },
+  // Reads an external website with the owner's browser profile. Installation approval covers it, like other reads.
+  [companyTargets.browse]: { effect: 'external', required: ['request'], optional: [], validates: args => !!objectRecord(args.request) },
+  [companyTargets.salesReport]: { effect: 'write', required: ['read'], optional: [], validates: args => !!objectRecord(args.read) },
   ...cardCapabilities,
 } as const;
 

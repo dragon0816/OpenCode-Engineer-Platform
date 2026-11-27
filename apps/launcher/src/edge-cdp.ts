@@ -16,7 +16,7 @@ export function edgeExecutable() {
 
 type Message = { id?: number; error?: object; result?: unknown; method?: string; params?: unknown; sessionId?: string };
 
-function connection(socket: WebSocket, signal: AbortSignal) {
+export function connection(socket: WebSocket, signal: AbortSignal) {
   let sequence = 0;
   const pending = new Map<number, ReturnType<typeof Promise.withResolvers<unknown>>>();
   const events = new Map<string, (params: unknown) => void>();
@@ -67,7 +67,7 @@ function connection(socket: WebSocket, signal: AbortSignal) {
   };
 }
 
-async function connect(profile: string, signal: AbortSignal) {
+export async function connect(profile: string, signal: AbortSignal) {
   for (;;) {
     signal.throwIfAborted();
     try {

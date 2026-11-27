@@ -7,7 +7,7 @@ import { checkpointHash, type WorkflowContinuation, type WorkflowPrompt } from '
 export type WorkflowStatus = 'running' | 'awaiting-input' | 'succeeded' | 'failed' | 'cancelled' | 'timed-out' | 'interrupted';
 export type WorkflowFile = { name: string; bytes: number; sha256: string };
 export type WorkflowLog = { step: number; target: string; state: 'running' | 'succeeded' | 'planned' | 'skipped' | 'failed';
-  files?: WorkflowFile[] };
+  files?: WorkflowFile[]; reason?: string; action?: number };
 export type WorkflowRun = { id: string; workflow_id: string; digest: string; status: WorkflowStatus; mode: 'preview' | 'run';
   assistant: string; origin: 'owner' | 'chat'; started_at: number; finished_at: number | null; error: string | null; log: WorkflowLog[];
   outputs?: unknown; checkpoint?: WorkflowPrompt };

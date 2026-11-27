@@ -59,6 +59,7 @@ test('兩次建置的 ZIP 完全相同，且清單涵蓋每個發行檔案', () 
       'apps/adapter/default-skills/sde-weekly-report/SKILL.md', 'apps/adapter/src/runs/company-workflows.ts',
       'apps/adapter/src/runs/company-weekly-mail.ts',
       'scripts/windows/company-workflows-office.ps1', 'config/company-workflows.synthetic-chipset-map.json',
+      'config/company-workflows.synthetic-sales-orders.json',
       'docs/design/COMPANY_WORKFLOWS_LIVE_TEST.md',
       'scripts/windows/external-helper-job.ps1', 'scripts/windows/external-helper-native.cs',
       'workers/bi/worker.py', 'tests/oracles/requirements.txt', ...releaseDocs,

@@ -32,6 +32,7 @@ import { writeWorkspaceFile } from './workspace-write.ts';
 import { companyTargets, companyWorkflowKind, releaseHasChoices } from './company-workflows.ts';
 import { CompanyWorkflowService } from './company-workflow-service.ts';
 import { companyProfile } from './company-connectors.ts';
+import type { SalesOrdersService } from './company-sales-orders.ts';
 
 type Args = Record<string, unknown>;
 type Context = { assistant: string; model: string; signal?: AbortSignal; current?: () => boolean;
@@ -40,17 +41,19 @@ type Context = { assistant: string; model: string; signal?: AbortSignal; current
   workspace?: (id: string) => ReadonlyMap<string, Uint8Array>; gateway?: boolean; channel?: string; inTurn?: boolean; pluginEvent?: boolean;
   sources?: WorkflowSource[]; skills?: readonly string[] };
 const standard = { timeoutMs: 90_000, steps: 32, models: 3, bytes: workflowValueLimit };
+// Reading a paginated CRM table through a company sign-in takes minutes; AEP allows its browser step 600 seconds.
+const salesOrdersStandard = { ...standard, timeoutMs: 600_000 };
 const limitKeys = Object.keys(standard) as (keyof typeof standard)[];
 const workflowFileLimit = nccFileLimit;
 const unavailable = () => new HttpError(404, 'workflow-unavailable');
 
-function budgets(input: unknown) {
-  if (input === undefined) return standard;
+function budgets(input: unknown, ceiling = standard) {
+  if (input === undefined) return ceiling;
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new HttpError(400, 'workflow-budget-invalid');
-  const limits = { ...standard };
+  const limits = { ...ceiling };
   for (const [key, value] of Object.entries(input)) {
     const field = key as keyof typeof standard;
-    if (!limitKeys.includes(field) || !Number.isSafeInteger(value) || value < (field === 'timeoutMs' ? 1000 : 1) || value > standard[field]) {
+    if (!limitKeys.includes(field) || !Number.isSafeInteger(value) || value < (field === 'timeoutMs' ? 1000 : 1) || value > ceiling[field]) {
       throw new HttpError(400, 'workflow-budget-invalid');
     }
     limits[field] = value;
@@ -76,17 +79,19 @@ export class WorkflowService {
   private readonly cards;
   private readonly assistantProjects;
   private readonly company?: CompanyWorkflowService;
+  private readonly salesOrders?: SalesOrdersService;
   readonly uploads = new WorkflowUploads();
   private closed = false;
 
   constructor(store: WebStore, root: string, workerRoot: string, runtime: WorkflowService['runtime'], picker?: ReferencePicker,
-    company?: CompanyWorkflowService) {
+    company?: CompanyWorkflowService, salesOrders?: SalesOrdersService) {
     this.library = store.capabilityLibrary();
     this.store = store.workflowStore();
     this.cards = store.businessCards();
     this.assistantProjects = store.assistantProjects;
     this.runtime = runtime;
     this.company = company;
+    this.salesOrders = salesOrders;
     this.root = join(root, 'workflow-output');
     this.workerRoot = workerRoot;
     if (store.references) this.references = new LocalReferences(store.references, root, picker);
@@ -391,13 +396,14 @@ export class WorkflowService {
     if (context.pluginEvent && checked.plan.some(({ target, inputs }) =>
       (target === targets.model && inputs.prompt.source !== 'fixed') ||
       ((target === targets.python || target === targets.coding) && inputs.request.source !== 'fixed'))) throw unavailable();
-    const limits = budgets(budget);
+    const limits = budgets(budget, checked.companyKind === 'salesOrders' ? salesOrdersStandard : standard);
     const settings = this.store.settings(workflow.id);
     const fields = this.resolvedFields(parameters, { ...settings, ...objectRecord(values) });
     const bound = bindWorkflowParameters(fields, values, limits.bytes, settings);
     this.bindUploads(fields, bound, context.channel);
     if (checked.plan.length > limits.steps) throw new HttpError(422, 'workflow-budget-exceeded');
     if (checked.companyKind && (!this.company || origin !== 'owner')) throw unavailable();
+    if (checked.companyKind === 'salesOrders' && (!this.salesOrders || context.channel)) throw unavailable();
     if (origin !== 'owner' && checked.plan.some(step => step.target === targets.checkpoint)) throw new HttpError(422, 'workflow-checkpoint-channel');
     if (checked.plan.some(step => step.target === nccPrepare || step.target === nccRender)) {
       if (origin !== 'owner' || context.channel) throw nccInput();
@@ -525,7 +531,8 @@ export class WorkflowService {
             failure = 'workflow-input-unavailable';
             throw new Error(failure);
           }
-          if (checked.companyKind && step.effect === 'write') {
+          // The sales report only creates a new workbook in the profile's folder, so installation approval covers it.
+          if (checked.companyKind && step.effect === 'write' && step.target !== companyTargets.salesReport) {
             const approval = step.inputs.consent;
             if (mode !== 'run' || !continuation || approval?.source !== 'step' || approval.step_index >= continuation.prompt.step ||
                 checked.plan[approval.step_index]?.target !== targets.checkpoint) throw unavailable();
@@ -638,6 +645,13 @@ export class WorkflowService {
             case companyTargets.mail:
               result = await this.company!.saveDraft(inputs.plan as Args, inputs.workbook as Args, inputs.consent === true, id, signal);
               if (inputs.consent === false || (inputs.workbook as Args).applied !== true) state = 'skipped';
+              break;
+            case companyTargets.browse:
+              result = await this.salesOrders!.read(inputs.request as Args, id, signal);
+              break;
+            case companyTargets.salesReport:
+              result = await this.salesOrders!.report(inputs.read as Args, mode === 'preview', id, signal);
+              if (mode === 'preview') state = 'planned';
               break;
             case companyTargets.export: {
               const report = this.company!.exportWeekly(inputs.plan as Args, inputs.consent === true);
@@ -777,15 +791,22 @@ export class WorkflowService {
       }
       this.store.finish(id, 'succeeded', undefined, redactJson(outputs, text => this.runtime.redact(text)));
     } catch (error) {
-      if (running) this.store.append(id, { ...running, state: 'failed' });
+      const sales = error instanceof HttpError && ['sales-orders-browser', 'sales-orders-report', 'sales-orders-reconcile']
+        .includes(error.detail.code) ? error.detail.params : undefined;
+      if (running) this.store.append(id, { ...running, state: 'failed', ...(sales && {
+        reason: String(sales.reason), ...(typeof sales.action === 'number' && { action: sales.action }) }) });
       if (error instanceof PluginError && error.code === 'isolation-unavailable') failure = 'workflow-isolation-unavailable';
       if (error instanceof HttpError && ['business-card-input', 'business-card-stale', 'workflow-upload-invalid', 'ncc-plan-input',
         'project-folder-invalid', 'project-folder-conflict', 'project-change-invalid', 'project-folder-git-required',
-        'project-change-busy', 'project-file-conflict', 'company-workflow-input', 'company-workflow-connector', 'company-workflow-stale', 'workflow-checkpoint-channel'].includes(error.detail.code)) {
+        'project-change-busy', 'project-file-conflict', 'company-workflow-input', 'company-workflow-connector', 'company-workflow-stale', 'workflow-checkpoint-channel',
+        'sales-orders-browser', 'sales-orders-report', 'sales-orders-reconcile'].includes(error.detail.code)) {
         failure = error.detail.code;
       }
       const status = timeout.aborted ? 'timed-out' : signal.aborted ? 'cancelled' : 'failed';
       this.store.finish(id, status, status === 'failed' ? failure : undefined);
+    } finally {
+      // Rows read from the CRM never outlive their run.
+      this.salesOrders?.release(id);
     }
     return this.run(id);
   }

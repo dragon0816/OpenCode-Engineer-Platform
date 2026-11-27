@@ -502,7 +502,7 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 
 ## 2026-11-24 週四同事版改為 1.0.1、外部幫手知識庫範圍、週四後優先順序
 
-- **決策：** 週四交給同事的版本改用目前 main 重建，版本 1.0.1（colleague-preview 通道；Workflow 預設開啟，外部幫手、分享平台、自我成長仍預設隱藏），取代原本的 1.0.0。外部 coding 幫手可讀的知識庫依資料規則「只擋機密」，不再限於公開知識庫。週四之後第一優先為公司 Workflow（SDE 週報、release-package、sales-to-chipset）在 TP401555 實測與合併，其次為 R23 模型選擇視窗。
+- **決策：** 週四交給同事的版本改用目前 main 重建，版本 1.0.1（colleague-preview 通道；Workflow 預設開啟，外部幫手、分享平台、自我成長仍預設隱藏），取代原本的 1.0.0。外部 coding 幫手可讀的知識庫依資料規則「只擋機密」，不再限於公開知識庫。週四之後第一優先為公司 Workflow（SDE 週報、release-package、sales-to-chipset）在指定測試電腦實測與合併，其次為 R23 模型選擇視窗。
 - **理由：** 擁有者 2026-11-24 決定。新 main 已通過完整檢查（含 bundled 安裝），新增功能預設隱藏；知識庫規則與 2026-11-23 資料規則一致。
 - **捨棄的替代方案：** 交 1.0.0（功能較少）；外部幫手只讀公開知識庫。
 - **任務整理：** 同日完成任務清單復盤，見 `docs/reviews/TASKS_RETROSPECTIVE_2026-11-24.md`；`docs/TASKS.md` 開頭新增「目前有效任務」為準。
@@ -948,7 +948,7 @@ A primed session alone did not fix Chinese queries: Bing also degrades results f
   - Data is read by OEP driving Edge. OEP gains a browser-operation capability modeled on AEP's `browser/operate@1.0.0`, including reuse of the company SSO session.
   - The fiscal year, FX rates, mapping path and output folder stay fixed, as in AEP. Company-specific values (tenant host, paths, rates) live in a local company-workflows profile on the company PC, never in this public repo.
   - The summary layout follows AEP: Owner × month plus Total EUR, with a grand total.
-  - Live test: install a separate OEP on TP401555 and compare cell by cell with AEP's last accepted run output.
+  - Live test: install a separate OEP on the designated test PC and compare cell by cell with AEP's last accepted run output.
 - Rejected:
   - Reading a manual C4C Excel export.
   - A run-time parameter form.
@@ -1027,3 +1027,44 @@ A primed session alone did not fix Chinese queries: Bing also degrades results f
 - Both kinds use the knowledge-base publishing pattern: digest-bound preview, rights confirmation, journal and "result unknown" reconciliation, withdrawal, review states. Visibility is Private or Team; organization and public are not offered.
 - A 400 or 422 answer from `assets/submit` or `assets/submit-package` is now a refusal, not "result unknown", so a rejected MCP descriptor does not lock its family in the journal.
 - Rejected: publishing MCP executables (no signing or trust chain for binaries yet); a new web table for receipts (the plugin registry and MCP settings stay authoritative, and five tracks already compete for migration numbers).
+## 2026-11-27 Browser operation and the sales orders report port (1.0.15 track 6)
+
+- Profile home: the company-workflows mechanism from `t3/port-company-workflows` is already in main, so no merge was needed. The port adds two keys to a profile in `company-workflows.json`: `sales.browser` (the browser script) and `sales.report` (date range, rates, mapping workbook, output folder). The repository holds the generic definition `engineering/sap-sales-orders-report@1.0.0`, a documented schema in `docs/design/COMPANY_WORKFLOWS_LIVE_TEST.md` and a synthetic example profile. No Web migration was needed, so `035_browser_operate.sql` is unused.
+- Capability: `oep/browser-operate@1.0.0` ports AEP's action vocabulary over the existing raw CDP client in `apps/launcher/src/edge-cdp.ts`. It is a company target, so only the fixed built-in definitions can use it. User-authored and SOP-generated Workflows cannot drive the browser.
+- Browser: a dedicated persistent profile at `<data root>\browser-operate\profile`, separate from the throwaway search profile. Edge is launched per run, headless 1440×900 by default, and closed with `Browser.close` so cookies flush, then killed if it does not exit. Runs are serialized per OEP process. A profile locked by a leftover browser is asked to close once; otherwise the run fails with `browser_profile_in_use`.
+- Origins: explicit `allowedOrigins` and `identityOrigins`, exact origins only. `*` is rejected, and plain HTTP is accepted only for loopback test sites. Origins are checked at action checkpoints, not on every redirect:
+  - `open` must target an allowed origin.
+  - Click, fill, read and reload need the committed main-frame page to be on an allowed origin.
+  - While a navigation settles or a wait runs, an identity-provider origin is tolerated. If the deadline passes there, the code is `browser_sign_in_required`.
+  - Any other origin fails at once, and the script must also end on an allowed origin.
+  - Reason for not checking mid-flight: SSO chains bounce through federation and MFA hosts that are hard to predict. Blocking each redirect would make sign-in fail intermittently, as AEP saw with a strict list. The checkpoint rule still guarantees that OEP never clicks, types or reads on a page outside the lists.
+  - Integrated Windows sign-in is allowed only for the listed hosts (`--auth-server-allowlist`).
+- Page text: there is no `look` mode. Results contain only `read_table` rows, counts and a redacted final URL (origin, path and query with credential-like values replaced). Errors and run logs carry fixed reason codes and the action number. The page programs are fixed templates, and selectors, values and regex patterns arrive as JSON data. A `wait_for` regex runs inside the page, so its text never leaves the browser.
+- Dialogs, popups, crashes: `Page.javascriptDialogOpening` dismisses the dialog and fails with `browser_dialog_opened`. A new page target or `Page.windowOpen` fails with `browser_popup_opened`. Downloads are denied. Invalid CSS reports `browser_selector_invalid`, not AEP's misleading `navigation_failed`.
+- Timeouts: each action has `actionTimeoutSeconds` (default 30, 5–300), and each page of `read_table` gets its own action budget, as in AEP. The run budget for this Workflow is 600 seconds, AEP's `capability_timeout_seconds`, because 26 pages plus sign-in exceed the standard 90 seconds. The run's abort signal rejects pending CDP commands, and the browser is closed in `finally`, so a timeout really stops the browser work.
+- Approval: the browser step has a new effect label, "Read an external website", shown in the Workflow review. Preview runs both steps. Installation approval needs a successful preview, like every Workflow. The report step is a write that only creates a new file (the Windows writer never replaces an existing name), so it needs no per-run checkpoint. Other company writes keep their checkpoint rule.
+- Data retention: CRM rows pass from step 1 to step 2 through memory keyed by run ID, checked by a SHA-256 digest, and are released when the run ends. The run record keeps only counts, checks and, for a preview, the Owner × month summary. AEP kept `params.json` with the full export indefinitely.
+- Transform: typed and tested in `sales-orders-report.ts` instead of an embedded script. Rules follow the Cursor study of AEP 1.0.9:
+  - Owner names are normalized and may be reversed; the first mapping entry wins.
+  - Net Value parsing uses separator heuristics.
+  - Each line is converted with exact decimal arithmetic and rounded half up to the cent; totals sum the rounded lines.
+  - Months come from three date formats.
+  - The workbook has 8 sheets with AEP's names and columns, a bold `FFF2CC` centred header and widths of 10–45 from the first 100 rows and 30 columns.
+- Agreed improvements:
+  - All 14 checks are evaluated. Critical ones fail the run before anything is written: rows read, unique IDs, dates inside the range, mapping loaded, flags present, rounding, reconciliation, owner totals and workbook structure.
+  - Rows with an unparsable date or amount are flagged 待確認 in `Enriched Detail` instead of silently leaving the summary.
+  - Results and data are separate.
+- Mapping workbook: read through the existing standard-library XLSX projection (`workers/office/xlsx_to_text.py`). Limit: 499 data rows and 50 columns, and formulas are refused (`sales-mapping-formula`).
+- Unknown AEP details, chosen here and to be confirmed in the cell-by-cell comparison:
+  - the exact `Mapping Method` wording
+  - AEP's check IDs
+  - zero versus blank for months without orders (OEP writes 0.00)
+  - the exact width formula
+  - Net Value edge cases such as `0.125 EUR`
+- Rejected:
+  - Embedding the 14 KB AEP script in an asset.
+  - A Python step: the logic would stay untyped, and step values are limited to 96 KB.
+  - Keeping one browser open for the life of OEP like AEP: a lingering signed-in browser, and harder timeouts.
+  - `allowed_origins = ["*"]`.
+  - Intercepting every request with the CDP Fetch domain.
+  - Copying the C4C action sequence or element IDs into tests. The synthetic CRM uses different pages and labels.
