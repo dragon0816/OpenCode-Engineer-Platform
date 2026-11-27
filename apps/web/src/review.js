@@ -167,7 +167,9 @@ export function bindReview(anchor, onPublish, openPreview, openKnowledge) {
         const state = { selected: new Set(), filters: {}, page: 0, scope };
         const workspace = document.getElementById('review-card-workspace');
         const draw = () => drawReview(tab, reviewRows.get(id), id, state, workspace);
-        if (kind === 'bi') tab.onActivate = () => { if (workspace.dataset.reviewId !== id) draw(); };
+        if (kind === 'bi') tab.onActivate = () => {
+          if (workspace.dataset.reviewId !== id || !state.comparisonMounted) draw();
+        };
         if (kind === 'bi') tab.signal.addEventListener('abort', () => {
           if (workspace.dataset.reviewId !== id) return;
           workspace.hidden = true;
@@ -183,6 +185,7 @@ export function bindReview(anchor, onPublish, openPreview, openKnowledge) {
 
     function drawReview(tab, row, id, state, workspace) {
       const { body, signal } = tab;
+      state.comparisonMounted = false;
       body.replaceChildren();
       if (!row) { body.append(element('p', message('review.could-not-open-this-review-item-refresh'))); return; }
       const draft = JSON.parse(row.draft);
@@ -264,7 +267,10 @@ export function bindReview(anchor, onPublish, openPreview, openKnowledge) {
         const result = await request(endpoint, { data: { action: 'compare', id, ...(kind === 'bi' && { domains: true }) }, signal });
         if (signal.aborted || !comparison.isConnected || sequence !== comparisonRequest || edit !== row.edit) return;
         if (kind === 'bi' && (!tab.isActive() || cardControls.saving?.())) return;
-        if (kind === 'bi') drawCardReview(workspace, comparison, result, row, state, tab, draft.vault.title, cardControls, publicationSection());
+        if (kind === 'bi') {
+          drawCardReview(workspace, comparison, result, row, state, tab, draft.vault.title, cardControls, workspacePublication);
+          state.comparisonMounted = true;
+        }
         else showArticleComparison(comparison, result);
       }
       if (kind === 'bi' || row.status === 'pending' || row.status === 'approved') {
@@ -339,6 +345,14 @@ export function bindReview(anchor, onPublish, openPreview, openKnowledge) {
       }
       const publication = publicationSection();
       if (publication) body.prepend(publication);
+      const workspacePublication = publicationSection();
+      // The review row owns publication state. An existing workspace can show it
+      // as soon as the row changes, while the evidence comparison loads separately.
+      if (kind === 'bi' && workspace.dataset.reviewId === id) {
+        const existing = workspace.querySelector('.bi-publication');
+        if (existing) existing.replaceWith(...(workspacePublication ? [workspacePublication] : []));
+        else if (workspacePublication) workspace.querySelector('.review-cards-body').prepend(workspacePublication);
+      }
     }
 
     function displayedState(row) {

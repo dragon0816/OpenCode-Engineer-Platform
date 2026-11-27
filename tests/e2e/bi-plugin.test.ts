@@ -311,8 +311,62 @@ async function reviewAction(browser: Browser, label: string) {
   await browser.evaluate(expression + '.click()');
 }
 
+async function delayPublicationRefreshes(browser: Browser, id: string) {
+  await browser.evaluate(`(() => {
+    const review = ${JSON.stringify(id)};
+    const endpoint = ${JSON.stringify(endpoint)};
+    const fetch = window.fetch;
+    const progress = Promise.withResolvers();
+    const comparison = Promise.withResolvers();
+    const trace = { progress: null, publish: [], comparison: null, progressDelivered: false };
+    window.biPublicationRace = { trace, releaseProgress: progress.resolve, releaseComparison: comparison.resolve, restore: () => {
+      window.fetch = fetch;
+      progress.resolve();
+      comparison.resolve();
+    } };
+    window.fetch = async (path, options) => {
+      const input = path === endpoint && options?.body ? JSON.parse(options.body) : {};
+      const response = await fetch(path, options);
+      if (input.id !== review) return response;
+      if (input.action === 'progress' && trace.progress === null && response.ok) {
+        const { status, publication } = await response.clone().json();
+        if (status === 'approved' && !publication) {
+          trace.progress = response.status;
+          await progress.promise;
+          const json = response.json.bind(response);
+          response.json = async () => {
+            const result = await json();
+            setTimeout(() => { trace.progressDelivered = true; }, 0);
+            return result;
+          };
+        }
+      }
+      if (input.action === 'publish') trace.publish.push(response.status);
+      if (input.action === 'compare' && trace.publish.includes(200)) {
+        trace.comparison = response.status;
+        await comparison.promise;
+      }
+      return response;
+    };
+  })()`);
+  return {
+    progressReady: () => browser.ready('window.biPublicationRace.trace.progress === 200'),
+    async releaseComparison() {
+      await browser.ready('window.biPublicationRace.trace.comparison === 200');
+      await browser.evaluate('window.biPublicationRace.releaseComparison()');
+    },
+    async releaseProgress() {
+      await browser.evaluate('window.biPublicationRace.releaseProgress()');
+      await browser.ready('window.biPublicationRace.trace.progressDelivered');
+    },
+    trace: () => browser.evaluate('window.biPublicationRace.trace'),
+    restore: () => browser.evaluate('window.biPublicationRace.restore()'),
+  };
+}
+
 async function finish(browser: Browser, api: API, locale: Locale, review: { id: string; vault: string },
-  domain?: string, captureReview?: () => Promise<void>, publishFromBuilder = false) {
+  domain?: string, captureReview?: () => Promise<void>, publishFromBuilder = false,
+  onPublicationRace?: (trace: unknown) => void) {
   // Closing a review refreshes the builder run before the button can reopen it.
   await browser.ready('document.querySelector("#bi-builder-review:enabled")?.checkVisibility()');
   const zh = locale === 'zh-TW';
@@ -372,16 +426,34 @@ async function finish(browser: Browser, api: API, locale: Locale, review: { id: 
   await click(browser, trigger);
   assert.match(await browser.evaluate<string>('window.publishPrompt'), zh ? /已核准/ : /approved changes/);
   assert.equal((await (await api.get(endpoint)).json()).reviews.find(({ id }: { id: string }) => id === review.id).publication, null);
-  await browser.evaluate('window.confirm = () => true');
-  await click(browser, trigger);
-  await browser.evaluate('window.confirm = window.publishConfirm');
-  if (!publishFromBuilder) {
-    await browser.ready(`document.querySelector('#review-card-workspace .bi-publication')?.innerText.includes(${JSON.stringify(zh ? '已發布 v' : 'Published v')})`);
-    await closePreview(browser);
+  const race = onPublicationRace && await delayPublicationRefreshes(browser, review.id);
+  try {
+    await race?.progressReady();
+    await browser.evaluate('window.confirm = () => true');
+    await click(browser, trigger);
+    await browser.evaluate('window.confirm = window.publishConfirm');
+    if (!publishFromBuilder) {
+      await browser.ready(`document.querySelector('#review-card-workspace .bi-publication')?.innerText.includes(${JSON.stringify(zh ? '已發布 v' : 'Published v')})`);
+      await race?.releaseComparison();
+      await closePreview(browser);
+    }
+    await browser.ready('document.querySelector("#bi-builder-publish-panel")?.checkVisibility()');
+    await browser.ready('document.querySelector("#bi-builder-summary")?.textContent.includes(' +
+      JSON.stringify(locale === 'en' ? 'published' : '已發布') + ')');
+    if (race) {
+      await browser.ready('document.querySelector("#bi-builder-export-knowledge:enabled")?.checkVisibility()');
+      await browser.ready('document.querySelector("#bi-builder-publish-reason")?.textContent.includes("Published v1")');
+      await race.releaseProgress();
+      assert.match(await builderText(browser, 'publish-reason'), /Published v1/);
+      assert.equal(await browser.evaluate('document.querySelector("#bi-builder-export-knowledge:enabled")?.checkVisibility()'), true);
+      assert.deepEqual(await race.trace(), { progress: 200, publish: [200], comparison: 200, progressDelivered: true });
+    }
+  } finally {
+    if (race) {
+      onPublicationRace?.(await race.trace());
+      await race.restore();
+    }
   }
-  await browser.ready('document.querySelector("#bi-builder-publish-panel")?.checkVisibility()');
-  await browser.ready('document.querySelector("#bi-builder-summary")?.textContent.includes(' +
-    JSON.stringify(locale === 'en' ? 'published' : '已發布') + ')');
   if (publishFromBuilder) {
     assert.match(await builderText(browser, 'publish-reason'), zh ? /已發布 v1/ : /Published v1/);
     await click(browser, '#bi-builder-review');
@@ -1807,7 +1879,8 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
           const review = await stage(browser, api);
           imported = review.vault;
           assert.equal((await bind(api, [documents!, imported])).status, 400);
-          await finish(browser, api, 'en', review);
+          await finish(browser, api, 'en', review, undefined, undefined, false,
+            trace => context.diagnostic('BI publication responses ' + JSON.stringify(trace)));
           assert.equal((await bind(api, [documents!, imported])).status, 200);
           {
             using db = new DatabaseSync(join(root, 'web.sqlite'), { readOnly: true });
