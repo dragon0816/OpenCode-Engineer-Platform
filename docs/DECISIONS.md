@@ -1016,3 +1016,18 @@ A primed session alone did not fix Chinese queries: Bing also degrades results f
 - Rejected:
   - A disposable profile per read: strict sites still refuse a first-time visitor.
   - Borrowing the owner's personal Edge profile: it exposes all personal sign-ins, and the profile lock conflicts while the owner has Edge open.
+
+## 2026-11-27 Restore agent-browser and searxng-search as default Skills (owner correction, 1.0.15)
+
+- The owner's original default-Skill list included both `agent-browser` and `searxng-search`. Neither has shipped:
+  - The tech lead removed `searxng-search` to keep the list at 20, assuming that agent-browser covers web search. That was not the owner's decision.
+  - `agent-browser` was never delivered.
+- Both ship in 1.0.15 as default Skills, backed by OEP tools.
+  - `agent-browser` is backed by OEP's dedicated persistent Edge (see the decision above).
+    - Agents may open pages, read rendered content, click, fill fields, scroll and take page snapshots, with no site allowlist.
+    - Sign-in walls and CAPTCHAs hand the window to the owner.
+    - Actions that submit data to external sites (form submit, purchase, post) follow the existing approval model for external write effects.
+  - `searxng-search` is backed by a new search source, **SearXNG**, under Settings → 模型提供者 → Search.
+    - The owner enters a SearXNG base URL; OEP uses its JSON API.
+    - When no SearXNG source is configured, the Skill falls back to OEP's existing search (Gateway search, otherwise Bing through Edge).
+- The default Skill list grows beyond 20 instead of dropping another Skill.
