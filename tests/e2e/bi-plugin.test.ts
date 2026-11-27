@@ -86,7 +86,9 @@ async function showStage(browser: Browser, stage: string) {
 }
 
 async function openSettings(browser: Browser, stage: string) {
-  await click(browser, '#bi-builder-' + stage + '-settings');
+  const selector = '#bi-builder-' + stage + '-settings';
+  await browser.ready(`document.querySelector('${selector}:enabled')?.checkVisibility()`);
+  await click(browser, selector);
   await browser.ready(`document.querySelector('#chat-files #bi-builder-${stage}-configuration')?.checkVisibility()`);
 }
 
