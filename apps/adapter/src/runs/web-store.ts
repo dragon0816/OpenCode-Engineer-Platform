@@ -13,7 +13,8 @@ import type { GatewayModelCatalog } from '../opencode/gateway.ts';
 import { parseTurnLimits, turnLimitDefaults } from '../opencode/turn-limits.ts';
 import type { TurnLimits } from '../opencode/turn-limits.ts';
 import type { SessionOrigin } from '../opencode/permissions.ts';
-import { defaultSearchEngine, searchEngine, type SearchEngine } from '../opencode/search-engines.ts';
+import { defaultSearchEngine, searchEngine, searchFallbackOrder,
+  type SearchEngine, type SearchFallbackOrder } from '../opencode/search-engines.ts';
 import { assistantSettingsVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, cursorAgentVersion,
   externalHelperLimitsVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
   webLedgerVersion, webToolsVersion, workbookCapabilityVersion, workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
@@ -438,8 +439,17 @@ export class WebStore extends Ledger {
     return searchEngine(engine) ? engine : defaultSearchEngine;
   }
 
-  saveBrowserSearchEngine(engine: SearchEngine) {
-    if (engine !== this.browserSearchEngine()) this.auditSettings('browser-search:' + engine);
+  browserSearchFallbackOrder(): SearchFallbackOrder {
+    const row = this.db.prepare("SELECT section FROM web_settings_audit WHERE section LIKE 'browser-search-fallback:%' ORDER BY id DESC LIMIT 1").get();
+    const order = String(row?.section ?? '').slice('browser-search-fallback:'.length);
+    return searchFallbackOrder(order) ? order : 'bing';
+  }
+
+  saveBrowserSearchEngine(engine: SearchEngine, order?: SearchFallbackOrder) {
+    this.transaction(() => {
+      if (engine !== this.browserSearchEngine()) this.auditSettings('browser-search:' + engine);
+      if (order && order !== this.browserSearchFallbackOrder()) this.auditSettings('browser-search-fallback:' + order);
+    });
   }
 
   webSessionConfidential(id: string) {

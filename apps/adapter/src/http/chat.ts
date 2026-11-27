@@ -15,8 +15,8 @@ import type { Agent } from '../opencode/sessions.ts';
 import { allowedModelTool, biQueryTool, delegateTool, knowledgeTool, readFileTool, retainsPermissions, sessionPermissions, webReadTool, webSearchTool, workflowTool, writeFileTool, writeWorkbookTool } from '../opencode/permissions.ts';
 import { hideWebEvidence, readArgs, searchArgs, webConfidential, webEvidence, webGuidance } from '../opencode/web-tools.ts';
 import { WebReadError, webURL } from '../opencode/web-read.ts';
-import { activeWebSearch, reportedSearchIssue, runWebSearch, searchToolFailure, webSearchFailure,
-  type SearchProvider, type WebSearchIssue } from '../opencode/web-search.ts';
+import { activeWebSearch, failedSearchFallback, reportedSearch, runWebSearch, searchToolFailure, webSearchFailure,
+  type SearchProvider, type SearchReport } from '../opencode/web-search.ts';
 import { biQuerySkill } from '../opencode/bi-query-skill.ts';
 import type { SessionOrigin } from '../opencode/permissions.ts';
 import { skillResourceArgs } from '../runs/capability-library.ts';
@@ -63,10 +63,9 @@ type TurnLease = { id: string; start: () => void; signal: AbortSignal; delegatio
 export type DelegatedTurnLease = TurnLease & { delegation: DelegatedTurn };
 const active = new Set<RunState>(['accepted', 'running', 'awaiting_permission', 'background']);
 
-type ToolCard = {
+type ToolCard = SearchReport & {
   id: string; name: string; status: 'running' | 'done' | 'failed' | 'cancelled'; startedAt: number; finishedAt?: number;
   input: string; output: string;
-  searchIssue?: WebSearchIssue;
   workflow?: { id: string; assistant: string; prefill: Record<string, unknown> };
 };
 
@@ -271,7 +270,8 @@ export class ChatService {
     const webRead = !confidential && Boolean(webSettings && webSettings.webRead && this.runtime.readWebPage);
     const webSearch = !confidential && Boolean(webSettings && webSettings.webSearch &&
       search && this.ledger.gatewaySearchDefault() === search.selected &&
-      (search.kind === 'gateway' || this.runtime.browserSearch?.available() && this.ledger.browserSearchEngine() === search.engine));
+      (search.kind === 'gateway' || this.runtime.browserSearch?.available() && this.ledger.browserSearchEngine() === search.engine &&
+        this.ledger.browserSearchFallbackOrder() === search.fallbackOrder));
     const permissions = this.permissions(session, owner.agentID, owner.workspaceID, origin, vaults,
       Boolean(turnId && this.runtime.toolTickets && this.delegations?.allows(turnId, this.store.runStore)),
       skills.map(({ name }) => name), bi.length > 0, workflows.length > 0, webRead, webSearch);
@@ -411,13 +411,13 @@ export class ChatService {
           const unfinished = state.status === 'streaming' || state.status === 'running';
           const content = 'content' in state && state.content ? state.content.flatMap(entry => entry.type === 'text' ? [entry.text] : []) : [];
           const output = content.length ? content : 'error' in state ? state.error : undefined;
-          const searchIssue = part.name === webSearchTool ? reportedSearchIssue(content.join('\n')) : undefined;
-          const status = searchIssue ? 'failed' : state.status === 'completed' ? 'done' :
+          const searchReport = part.name === webSearchTool ? reportedSearch(content.join('\n')) : undefined;
+          const status = searchReport?.searchIssue ? 'failed' : state.status === 'completed' ? 'done' :
             turn?.state === 'cancelled' && (unfinished || !part.time.completed) ? 'cancelled' : unfinished ? 'running' : 'failed';
           return [{ id: part.id, name: toolText(part.name, this.runtime.redact), status,
             startedAt: part.time.created, finishedAt: part.time.completed ?? (status === 'cancelled' ? turn?.finishedAt : undefined),
             input: toolText(state.input, this.runtime.redact),
-            output: toolText(output, this.runtime.redact), ...(searchIssue && { searchIssue }),
+            output: toolText(output, this.runtime.redact), ...searchReport,
             ...(part.name === workflowTool && status === 'done' && { workflow: workflowOffer(content, state.input) }) }];
         });
         return text.trim() || tools.length ? [{ id: message.id, role: 'assistant', runId: turn?.id,
@@ -912,29 +912,31 @@ export class ChatService {
             }
             if (!reading && searchArgs(args) && search) {
               checkWebTarget(args.query);
-              const results = await runWebSearch(this.runtime, search, args, toolSignal, () => {
+              const { results, ...report } = await runWebSearch(this.runtime, search, args, toolSignal, () => {
                 authorizeWeb(toolSignal, name);
                 this.ledger.recordWebLookup(scope.agentID, 'search', args.query.trim());
               });
               authorizeWeb(toolSignal, name);
-              if (!results.length) return searchToolFailure('no-results');
-              if (!this.runtime.readWebPage || !allowedModelTool(scope.permissions, webReadTool)) return evidence.hold({ results });
+              if (!results.length) return searchToolFailure('no-results', report);
+              if (!this.runtime.readWebPage || !allowedModelTool(scope.permissions, webReadTool)) {
+                return { ...report, results: evidence.hold(results) };
+              }
               const readSignal = AbortSignal.any([toolSignal, AbortSignal.timeout(5_000)]);
               const pages = await Promise.allSettled(results.slice(0, 2).map(async ({ url }) => {
                 const page = await readPage(url, readSignal, () => authorizeWeb(readSignal, name, webReadTool));
                 return { ...page, text: page.text.slice(0, 4_000).toWellFormed(), truncated: page.truncated || page.text.length > 4_000 };
               }));
               authorizeWeb(toolSignal, name, webReadTool);
-              return evidence.hold({ results: results.map((result, index) => {
+              return { ...report, results: evidence.hold(results.map((result, index) => {
                 const page = pages[index];
                 return page?.status === 'fulfilled' ? { ...result, page: page.value } : result;
-              }) });
+              })) };
             }
           } catch (error) {
             if (error instanceof WebReadError) return { isError: true, error: error.message,
               ...(error.message === 'web-confidential' && { message: webConfidential }) };
             return reading ? { isError: true, error: 'web-read-unavailable' } :
-              searchToolFailure(webSearchFailure(search, error));
+              searchToolFailure(webSearchFailure(search, error), failedSearchFallback(error));
           }
           return { isError: true, error: 'web-unavailable' };
         }

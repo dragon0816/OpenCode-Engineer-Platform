@@ -19,8 +19,8 @@ import { call } from './opencode/client.ts';
 import { knowledgeMcpName, knowledgeToolName } from './opencode/knowledge-mcp.ts';
 import { brokerMcpName } from './opencode/permissions.ts';
 import { searchToolName } from './opencode/web-tools.ts';
-import { activeWebSearch, publicSearchProvider, runWebSearch, webSearchFailure } from './opencode/web-search.ts';
-import { searchEngine } from './opencode/search-engines.ts';
+import { activeWebSearch, failedSearchFallback, publicSearchProvider, runWebSearch, webSearchFailure } from './opencode/web-search.ts';
+import { searchEngine, searchFallbackOrder } from './opencode/search-engines.ts';
 import { McpOAuth } from './opencode/mcp-oauth.ts';
 import { probeOAuthMcp, remoteMcpProbeError } from './opencode/remote-mcp-broker.ts';
 import { parseTurnLimits, turnLimitFields } from './opencode/turn-limits.ts';
@@ -763,12 +763,15 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
     if (path === '/api/settings/model/search') {
       if (method === 'POST') {
-        const { engine, ...extra } = await body(request, 4096);
-        if (Object.keys(extra).length || !searchEngine(engine)) throw new HttpError(400, 'browser-search-engine');
-        store.saveBrowserSearchEngine(engine);
+        const { engine, fallbackOrder, ...extra } = await body(request, 4096);
+        if (Object.keys(extra).length || !searchEngine(engine) || fallbackOrder !== undefined && !searchFallbackOrder(fallbackOrder)) {
+          throw new HttpError(400, 'browser-search-engine');
+        }
+        store.saveBrowserSearchEngine(engine, fallbackOrder);
       }
       const provider = await activeWebSearch(runtime, store);
-      return send(response, 200, { engine: store.browserSearchEngine(), available: runtime.browserSearch?.available() ?? false,
+      return send(response, 200, { engine: store.browserSearchEngine(), fallbackOrder: store.browserSearchFallbackOrder(),
+        available: runtime.browserSearch?.available() ?? false,
         provider: publicSearchProvider(provider) });
     }
     if (path === '/api/settings/model/search/test' && method === 'POST') {
@@ -783,18 +786,20 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         const provider = await activeWebSearch(runtime, store, signal);
         if (!provider) return send(response, 200, { provider: null, issue: 'edge-missing' });
         try {
-          const results = await runWebSearch(runtime, provider, { query }, signal, () => {
+          const { results, ...report } = await runWebSearch(runtime, provider, { query }, signal, () => {
             signal.throwIfAborted();
             if (store.gatewaySearchDefault() !== provider.selected ||
-                provider.kind === 'browser' && store.browserSearchEngine() !== provider.engine) {
+                provider.kind === 'browser' && (store.browserSearchEngine() !== provider.engine ||
+                  store.browserSearchFallbackOrder() !== provider.fallbackOrder)) {
               throw new Error('Search settings changed before the request');
             }
             store.recordWebLookup('settings:search-test', 'search', query);
           });
-          return send(response, 200, { provider: publicSearchProvider(provider), count: results.length,
+          return send(response, 200, { provider: publicSearchProvider(provider), ...report, count: results.length,
             ...(results.length === 0 && { issue: 'no-results' }) });
         } catch (error) {
-          return send(response, 200, { provider: publicSearchProvider(provider), issue: webSearchFailure(provider, error) });
+          return send(response, 200, { provider: publicSearchProvider(provider), ...failedSearchFallback(error),
+            issue: webSearchFailure(provider, error) });
         }
       } finally { testingSearch = false; }
     }

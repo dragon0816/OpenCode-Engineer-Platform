@@ -187,3 +187,22 @@ test('assistant web settings default by role, persist independently and keep nat
     }
   } finally { reopened.close(); }
 });
+
+test('browser search preserves existing engine preferences and persists the fallback order', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'oep-browser-search-settings-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const path = join(directory, 'web.sqlite');
+  const store = new WebStore(path);
+  try {
+    assert.equal(store.browserSearchEngine(), 'bing');
+    assert.equal(store.browserSearchFallbackOrder(), 'bing');
+    store.saveBrowserSearchEngine('google');
+    assert.equal(store.browserSearchFallbackOrder(), 'bing');
+    store.saveBrowserSearchEngine('google', 'duckduckgo');
+  } finally { store.close(); }
+  const reopened = new WebStore(path);
+  try {
+    assert.equal(reopened.browserSearchEngine(), 'google');
+    assert.equal(reopened.browserSearchFallbackOrder(), 'duckduckgo');
+  } finally { reopened.close(); }
+});

@@ -66,7 +66,7 @@ export const webConfidential = 'Web lookup is blocked because this conversation 
 
 export function webGuidance(read: boolean, search: boolean, searchEnabled: boolean, confidential: boolean) {
   const guidance = search ?
-    'For current information (such as weather, latest, or this week) and explicit online lookups, call oep_web_search first. Include the place, date, or recency filter where relevant. Refine the query if the results do not cover the question.' :
+    'For current information (such as weather, latest, or this week) and explicit online lookups, call oep_web_search first. Include the place, date, or recency filter where relevant. Refine the query if the results do not cover the question. If searchFallback is present and the lookup succeeded, say which searchEngine supplied the results.' :
     'For current information that requires search, explain the limitation in one sentence: ' + (confidential ? webConfidential :
       searchEnabled ? 'Web search is unavailable. Check the active search path in Settings → Model → Search.' :
         'Enable Web search in the assistant settings.');
@@ -90,7 +90,8 @@ export function webEvidence() {
     project(content: unknown, current: boolean) {
       const expand = (text: string) => text.replace(/"?oep-evidence-[a-f0-9]{32}"?/g, token => {
         const reference = token.replaceAll('"', '');
-        return current ? active.get(reference) ?? expiredEvidence : expiredEvidence;
+        const evidence = current ? active.get(reference) : undefined;
+        return evidence ?? (token.startsWith('"') ? JSON.stringify(expiredEvidence) : expiredEvidence);
       });
       if (typeof content === 'string') return expand(content);
       if (!Array.isArray(content)) return content;

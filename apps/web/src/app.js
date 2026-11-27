@@ -15,7 +15,7 @@ import { bindChannels, channelName } from './channels.js';
 import { bindDelegationResults } from './delegations.js';
 import { bindPlugins } from './plugins.js';
 import { bindGatewaySetup, bindGatewaySettings, bindGatewaySearch, bindBrowserSearch, bindWebLookupAudit, confirmGatewayApply,
-  searchIssueText } from './gateway-setup.js';
+  searchFallbackText, searchIssueText } from './gateway-setup.js';
 import { bindExternalSettings, classificationControl, confirmExternalTurn, externalModelBlock, gatewayModelOption, groupModelOptions, modelChoice,
   openExternalLogin } from './external-helpers.js';
 import { pastedLocalPaths } from './local-paths.js';
@@ -327,8 +327,11 @@ function render(context) {
       else content.append(node('p', item.text));
       entry.append(content);
       for (const tool of item.tools ?? []) {
-        if (tool.searchIssue) {
-          const notice = node('p', searchIssueText(tool.searchIssue), 'web-search-notice');
+        if (tool.searchIssue || tool.searchFallback) {
+          const notice = node('p', joinText([
+            tool.searchIssue && searchIssueText(tool.searchIssue),
+            tool.searchFallback && searchFallbackText(tool.searchFallback, !tool.searchIssue),
+          ].filter(Boolean), ' '), 'web-search-notice');
           notice.setAttribute('role', 'status');
           entry.append(notice);
         }

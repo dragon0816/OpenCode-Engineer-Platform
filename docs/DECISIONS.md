@@ -832,3 +832,11 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 - BI 建置頁在送審後顯示三個步驟。直接開啟該筆審核，顯示全稿已決定及剩餘卡片數，並在核准後提供發布。既有逐卡決定、發布所選變更及來源或基底變更檢查沿用原規則。建置與審核工作台使用相同的發布確認與端點。發布後顯示該知識庫的發布序號，並可開啟知識庫概覽。
 - 擷取 Skill 編輯器下方的 AI 助理沿用擷取階段的模型與分類規則。對話依知識庫、領域及 Skill 分頁保存近期紀錄，並比較提案與當前 Markdown。套用只更新分頁內的草稿，由擁有者另行儲存。草稿在提案後有修改時，保留編輯並要求重新提案。機密範圍只提供 Gateway。
 - 變更由 OEP 主程式提供，沿用 BI Knowledge 1.6.3 套件及既有資料庫結構。
+
+## 2026-11-27 本機搜尋失敗原因與備援
+
+- 擁有者在 1.0.12 選用 Google。三次公開查詢皆在授權後發生導覽失敗。Bing 九次有八次取得十筆結果，另一次結果頁無法識別。獨立 Edge 設定檔的人工探查重現了 Google 在結果回應前，以額外的瀏覽器用戶端提示對同一網址重新開始導覽。關閉 `AcceptCHFrame` 後取得 HTTP 200。單獨關閉 `CriticalClientHint` 仍重現重新導覽。隔離搜尋設定檔停用兩項重新導覽功能，維持每個引擎只允許一次 CDP 授權的結果頁導覽。 [Chromium 導覽與用戶端提示](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/docs/client_hints/README.md)
+- 在收到 Google 的 HTTP 200 後，結果頁只有要求啟用 JavaScript 的轉址標記，沒有可讀來源。基本結果網址、`gbv=1` 和 `udm=14` 均重現。搜尋設定提示「可能被 Google 阻擋」並建議使用 Bing。Google 仍可處理直接提供來源的 HTML。搜尋維持原有公開 DNS 核對與固定位址、獨立設定檔、轉址封鎖、無 Cookie、無頁面腳本和無子資源。
+- Edge 等候此次主框架的 DOM 載入完成才擷取結果。Bing 可從有外部出處的新聞或天氣摘要擷取來源。拒絕情形依回應狀態、目的地主機或路徑類別、標題類別與元素標記回報固定原因 `consent`、`challenge`、`redirect-blocked`、`layout`、`timeout`、`network` 或 `engine-blocked`。原因只包含代碼，查詢維持既有稽核。
+- 本機引擎封鎖或結果頁無法讀取時，依設定從 Bing、DuckDuckGo 中排除已使用的引擎後選擇一個備援，預設順序為 Bing、DuckDuckGo。每一筆實際送出都重新檢查授權並記錄稽核，共用原有 15 秒查詢時限和五秒送出間隔。對話工具和「測試搜尋」顯示備援原因與實際提供結果的引擎。Gateway 仍優先，Gateway 請求失敗後不會轉送。
+- 使用內建公開字詞人工確認 Google 回報 `layout` 後，備援 Bing 提供七筆結果，兩次送出均重新授權。同次驗證中的 DuckDuckGo 另回報 `challenge`。自動測試使用 loopback 結果頁。
