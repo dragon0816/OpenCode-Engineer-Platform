@@ -768,6 +768,19 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
         await mapping.check('feature-jobs-history', preview, { selectors: ['li', 'details p'] });
         await closePreview();
         await clickLabel('#jobs-content', '新增排程');
+        await ready(`document.querySelector('${previewBody} input[type=checkbox]:disabled')`);
+        await selectors(preview, ['input[type=time]', 'textarea', 'select', 'fieldset legend', 'input[type=checkbox]:disabled']);
+        await labels(preview, ['檢查操作並儲存']);
+        await inLocales(browser, async locale => {
+          const summary = await browser.evaluate<string>(`document.querySelector('${previewBody}').textContent`);
+          assert.ok(summary.includes(locale === 'en' ? 'Capabilities this run may use' : '這次工作可使用的能力'));
+          assert.ok(summary.includes(locale === 'en' ? 'RAG (coming in 1.0.15)' : 'RAG（1.0.15 提供）'));
+        });
+        assert.equal(await browser.evaluate(`document.querySelector('${previewBody}').textContent.includes('JSON')`), false);
+        await featureText(preview);
+        await closePreview();
+        await browser.evaluate("document.querySelector('#jobs-content .knowledge-pager details').open = true");
+        await clickLabel('#jobs-content', '新增 BI 排程');
         await selectors(preview, ['input[type=time]', 'input:not([type])', 'details textarea']);
         await labels(preview, ['儲存待核准排程', '立即送出工作']);
         await featureText(preview);

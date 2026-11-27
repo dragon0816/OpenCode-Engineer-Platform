@@ -48,6 +48,8 @@ import { pdfAssetType, pdfPackage } from './http/pdf-assets.ts';
 import { convertWorkbook, isAttachmentImage, uploadType, uuid } from './runs/attachments.ts';
 import { workbookMime } from './runs/web-workbook.ts';
 import { previewFeatures, projects, WebStore } from './runs/web-store.ts';
+import { AgentTaskRunner } from './runs/agent-task.ts';
+import { ScheduledTasks } from './runs/scheduled-tasks.ts';
 import { gatewaySetup } from './http/gateway-setup.ts';
 import { assistantMcpPaused, customMcpTool, oauthMcpTool, oauthSettings, pinCustomRemoteMcp, validateCustomRemoteMcp, validateCustomStdioMcp } from './runs/custom-mcp.ts';
 import type { CustomMcp } from './runs/custom-mcp.ts';
@@ -91,6 +93,7 @@ const assets = new Map([
   ['/app.js', ['src/app.js', 'text/javascript; charset=utf-8']],
   ['/document-preview.html', ['document-preview.html', 'text/html; charset=utf-8']],
   ['/document-preview.js', ['src/document-preview.js', 'text/javascript; charset=utf-8']],
+  ['/scheduled-tasks.js', ['src/scheduled-tasks.js', 'text/javascript; charset=utf-8']],
   ['/document-preview-page.js', ['src/document-preview-page.js', 'text/javascript; charset=utf-8']],
   ['/pdf-preview.js', ['src/pdf-preview.js', 'text/javascript; charset=utf-8']],
   ['/local-paths.js', ['src/local-paths.js', 'text/javascript; charset=utf-8']],
@@ -187,7 +190,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   requestRestart?: () => void, channelEnvironment?: TelegramEnvironment, externalOptions?: ExternalWorkerOptions,
   mcpCredentials?: CredentialEnvironment, referencePicker?: ReferencePicker,
   pluginOptions?: { dataRoot?: string; version?: string; fetchBiPage?: ConstructorParameters<typeof DocumentExtraction>[3];
-    biScheduleClock?: () => number; colleaguePreview?: boolean; gatewayCredentials?: CredentialEnvironment; gatewayCurrent?: { url?: string; key?: string };
+    biScheduleClock?: () => number; agentScheduleClock?: () => number; colleaguePreview?: boolean; gatewayCredentials?: CredentialEnvironment; gatewayCurrent?: { url?: string; key?: string };
     fetchGateway?: typeof fetch; openPreviewBrowser?: typeof openBrowser; companyConnectors?: CompanyConnectors }) {
   const root = canonicalWorkspaceDirectory(dataRoot);
   const pluginRoot = pluginOptions?.dataRoot ? canonicalWorkspaceDirectory(pluginOptions.dataRoot) : root;
@@ -257,6 +260,11 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const workflowAuthoring = new WorkflowAuthoring(store.capabilityLibrary(), pluginOptions?.dataRoot ?? root, runtime);
   const chat = new ChatService(store, runtime, root, join(runtime.root, 'web-turns.jsonl'), (id) => events.notify(id), store, dispatcher,
     delegations, referencePicker, workflows);
+  const agentTasks = new AgentTaskRunner(store, runtime, chat, workflows, session => {
+    sessions.set(session.id, session);
+    upstreamIDs.set(session.upstreamID, session.id);
+  });
+  const scheduled = new ScheduledTasks(store, dispatcher, agentTasks, chat, pluginOptions?.agentScheduleClock);
   const uploadAudit = join(runtime.root, 'web-uploads.jsonl');
   delegations.registerWorker(store, chat, telegram.delegationBi);
   const knowledgeStore = runtime.knowledge?.reviewStore;
@@ -1146,11 +1154,27 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         catch { throw new HttpError(422, 'job-update-failed'); }
       }
       const status = telegram.status();
-      send(response, 200, { ...status, sources: status.sources.map(source => ({
+      const legacy = status.schedules ? status : scheduled.legacy();
+      send(response, 200, { ...status, schedules: (legacy.schedules ?? []).map(row => ({ ...row, type: 'bi' })),
+        occurrences: legacy.occurrences, agentTasks: scheduled.status(), sources: status.sources.map(source => ({
         ...source,
         reasonDetail: typeof source.reason === 'string' && source.reason ? intakeReason(source.reason) : undefined,
       })) });
       return;
+    }
+    const agentTaskHistory = /^\/api\/jobs\/agent-tasks\/history(?:\/([a-f0-9-]+))?$/.exec(path);
+    if (agentTaskHistory && method === 'GET') return send(response, 200, { history: scheduled.history(agentTaskHistory[1]) });
+    if (path === '/api/jobs/agent-tasks/reviews' && method === 'GET') return send(response, 200, { history: scheduled.history(undefined, true) });
+    if (path === '/api/jobs/agent-tasks' && method === 'POST') {
+      const input = await body(request);
+      if (input.action === 'options') return send(response, 200,
+        scheduled.options(typeof input.assistantId === 'string' ? input.assistantId : undefined));
+      if (input.action === 'preview') return send(response, 200, scheduled.preview(input));
+      if (input.action === 'save') return send(response, 200, scheduled.save(input));
+      if (input.action === 'state') scheduled.state(input);
+      else if (input.action === 'review') scheduled.review(input);
+      else throw new HttpError(422, 'scheduled-task-invalid');
+      return send(response, 200, { updated: true });
     }
     const source = path.match(/^\/api\/jobs\/source\/(-?\d+)$/);
     if (source && method === 'GET') {
@@ -1764,6 +1788,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   });
   try {
     await dispatcher.start();
+    scheduled.start();
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
       server.listen(0, '127.0.0.1', () => {
@@ -1773,6 +1798,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       });
     });
   } catch (error) {
+    scheduled.close();
     await Promise.all([pluginRuntime.close(), workflows.close(), workflowAuthoring.close()]);
     await dispatcher.close();
     await telegram.close();
@@ -1788,6 +1814,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     pairURL: () => auth.pairURL(),
     async close() {
       clearInterval(trustTimer);
+      scheduled.close();
       mcpOAuth.close();
       const closed = new Promise<void>((resolve) => server.close(() => resolve()));
       const stopped = chat.close();

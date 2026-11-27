@@ -934,3 +934,18 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 - The owner decided:
   - Embeddings come from an embedding model on the company Gateway (LiteLLM). No separate key is needed. Before implementation, confirm that the Gateway exposes such a model.
   - RAG ships in 1.0.15. The design is written first.
+
+## 2026-11-27 Scheduled task execution and recurrence
+
+- The Web work queue admits assistant occurrences with a unique task and scheduled time. An active or unresolved occurrence blocks overlap. After downtime the latest due occurrence within 24 hours is eligible for catch-up. History records skipped and expired occurrences. Resuming a paused schedule starts checking from the time the owner resumes it.
+- Daily, weekly, monthly and once-only schedules use the selected time zone. At a daylight-saving fold OEP uses the earlier instant. At a gap it moves the requested time forward by the change in the clock. Hourly schedules use elapsed hours from the beginning of the selected start date or from the minute the schedule is saved. Start and end dates are inclusive in the selected zone.
+- The assistant scope is checked on admission and before tools execute. The owner can approve selected file actions, specific writing Workflow definitions and settings, and individual tools on selected MCP servers. MCP has no trusted side-effect declaration in this broker, so every MCP tool is treated as potentially changing data or sending a message. An unapproved request goes to Jobs and the existing Review page, where the owner can allow that invocation once. Model-driven tool reviews remain subject to the existing turn and MCP time limits. Workflow checkpoints use the existing durable Workflow review.
+- The reusable entry point is `AgentTaskRunner.runAgentTask({ assistantId, capabilities, workflow?, instruction?, input?, origin, approvedEffects }, execution?)` in `apps/adapter/src/runs/agent-task.ts`. A caller supplies an admitted origin, the approved effect IDs from its reviewed configuration, and optionally its durable dispatcher lease and review callback. Instruction input is untrusted event data. Workflow input binds declared parameters. The result includes the conversation ID, status, and available text or Workflow output. A Workflow checkpoint returns its Workflow run ID for continuation.
+- Scheduled assistants use the Gateway. Workflow parameters must be reusable across occurrences. File, folder and upload grants issued for a single run expire under the existing Workflow rules, so those grants are unavailable in schedules.
+- Web migration `032_scheduled_tasks.sql` stores assistant tasks and run links. It copies legacy BI schedules and their history from the channel database. The existing BI scheduler remains the source of live state and continues to dispatch those jobs. The upgrade reconciliation verifies the legacy copy against the original rows.
+
+| AEP design | OEP reuse |
+| --- | --- |
+| `workflow_forms.py` and `workflow_run_form.py` | `renderWorkflowFields` renders schedule inputs from Workflow inspection |
+| `workflow_settings.py` and `workflow_parameters.py` | Existing Workflow settings page and parameter binder |
+| `checkpoints.py` and `WORKFLOW_CHECKPOINTS.md` | Existing Workflow continuation and Review surfaces opened from the occurrence |

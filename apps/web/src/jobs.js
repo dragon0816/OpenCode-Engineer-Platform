@@ -1,5 +1,6 @@
 import { formatDate, formatList, joinText, message, optionText, setAttribute, setText, t } from './i18n.js';
 import { errorText, request, serverText } from './api.js';
+import { scheduleEditor as agentEditor, scheduleHistory as agentHistory, setScheduleState } from './scheduled-tasks.js';
 
 const find = (id) => document.getElementById(id);
 const panel = find('jobs-content');
@@ -93,7 +94,7 @@ function upcoming(schedules, occurrences, now) {
   return next;
 }
 
-export function bindJobs(openPreview) {
+export function bindJobs(openPreview, openConversation, openWorkflow) {
   const statusMessage = find('jobs-status');
   const previews = new Map();
   const feedback = new Set([statusMessage]);
@@ -106,7 +107,7 @@ export function bindJobs(openPreview) {
   let updating = false;
   let filterValue = '';
 
-  function preview(key, title, opener, draw) {
+  function preview(key, title, opener, draw, live = true) {
     const tab = openPreview('jobs-' + key, title, opener);
     if (previews.has(key)) return;
     const notice = node('p', currentMessage);
@@ -116,15 +117,51 @@ export function bindJobs(openPreview) {
     const render = () => {
       const disclosures = [...tab.body.querySelectorAll('details')].map(({ open }) => open);
       tab.body.replaceChildren();
-      draw(tab.body);
+      draw(tab.body, tab.signal);
       [...tab.body.querySelectorAll('details')].forEach((details, index) => { details.open = disclosures[index] ?? false; });
     };
-    previews.set(key, render);
+    previews.set(key, live ? render : () => {});
     tab.signal.addEventListener('abort', () => {
       previews.delete(key);
       feedback.delete(notice);
     }, { once: true });
     render();
+  }
+
+  const agentContext = signal => ({ signal, openConversation, openWorkflow, updated: () => update() });
+
+  function allHistory(body, signal) {
+    const agentRuns = node('section');
+    agentRuns.append(node('h3', message('scheduledTasks.agent-type')));
+    body.append(agentRuns);
+    void agentHistory(agentRuns, undefined, agentContext(signal));
+    body.append(node('h3', message('scheduledTasks.bi-type')));
+    history(body);
+  }
+
+  function agentSchedule(list, row) {
+    const item = node('li');
+    control(item, row.name, opener => preview('agent-' + row.id, row.name, opener,
+      (body, signal) => void agentHistory(body, row.id, agentContext(signal)), false), 'agent-schedule-' + row.id);
+    const next = row.next ? message('jobs.next-run-time', { time: localTime(row.next, row.definition.recurrence.zone) }) : message('jobs.no-upcoming-run');
+    item.append(node('small', joinText([message('scheduledTasks.agent-type'), labels[row.state], next])));
+    if (row.pending) control(item, message('scheduledTasks.review-run'), opener =>
+      preview('agent-' + row.id, row.name, opener, (body, signal) => void agentHistory(body, row.id, agentContext(signal)), false));
+    const actions = disclosure(message('ui.more'), 'feature-more');
+    control(actions, message('jobs.edit'), opener => preview('agent-edit-' + row.id,
+      message('jobs.edit-schedule-name', { name: row.name }), opener,
+      (body, signal) => void agentEditor(body, row, agentContext(signal)), false));
+    const change = async state => {
+      try { await setScheduleState(row.id, state); await update(); }
+      catch (error) { say(errorText(error)); }
+    };
+    control(actions, message(row.state === 'active' ? 'jobs.pause' : 'jobs.resume'), () =>
+      void change(row.state === 'active' ? 'paused' : 'active'));
+    control(actions, message('chat.remove'), () => {
+      if (window.confirm(t('scheduledTasks.remove-confirm', { name: row.name }))) void change('removed');
+    });
+    item.append(actions);
+    list.append(item);
   }
 
   function control(parent, label, work, key = label) {
@@ -270,16 +307,20 @@ export function bindJobs(openPreview) {
     const next = upcoming(schedules, occurrences, Date.now());
     const toolbar = node('div');
     toolbar.className = 'knowledge-pager';
-    control(toolbar, message('jobs.new-schedule'), (opener) => preview('editor', message('jobs.new-schedule'), opener, (body) => scheduleEditor(body)));
-    control(toolbar, message('jobs.run-history'), (opener) => preview('history', message('jobs.run-history'), opener, history));
+    control(toolbar, message('jobs.new-schedule'), opener => preview('agent-editor', message('jobs.new-schedule'), opener,
+      (body, signal) => void agentEditor(body, undefined, agentContext(signal)), false));
+    control(toolbar, message('jobs.run-history'), opener => preview('history', message('jobs.run-history'), opener, allHistory));
     control(toolbar, message('jobs.refresh'), () => update());
     const more = disclosure(message('ui.more'), 'feature-more');
     more.querySelector('summary').dataset.featureFocus = 'jobs-more';
+    control(more, message('scheduledTasks.new-bi'), opener => preview('editor', message('scheduledTasks.new-bi'), opener,
+      body => scheduleEditor(body)));
     control(more, message('jobs.telegram-intake'), (opener) => preview('inbox', message('jobs.telegram-intake'), opener, inbox));
     control(more, message('jobs.notification-history'), (opener) => preview('delivery', message('jobs.notification-history'), opener, delivery));
     toolbar.append(more);
     const list = node('ul');
     list.className = 'feature-list';
+    for (const row of status.agentTasks ?? []) agentSchedule(list, row);
     for (const row of schedules.filter(({ state }) => state !== 'removed')) {
       const item = node('li');
       const state = labels[row.state];
@@ -292,7 +333,7 @@ export function bindJobs(openPreview) {
         control(body, message('jobs.run-history'), (trigger) => preview('history-' + row.id, message('jobs.run-history-name', { name: row.id }), trigger,
           (content) => history(content, row.id)), 'schedule-history-' + row.id);
       }), 'schedule-' + row.id);
-      item.append(node('small', joinText([state, when])));
+      item.append(node('small', joinText([message('scheduledTasks.bi-type'), state, when])));
       const actions = disclosure(message('ui.more'), 'feature-more');
       actions.querySelector('summary').dataset.featureFocus = 'schedule-more-' + row.id;
       if (row.id !== 'bi-inbox-pipeline') control(actions, message('jobs.edit'), (opener) => preview('edit-' + row.id, message('jobs.edit-schedule-name', { name: row.id }), opener, (body) => {
@@ -366,6 +407,7 @@ export async function loadJobSummary() {
       }
       return totals.size ? formatList([...totals].map(([state, count]) => message('jobs.status-count', { status: state, count }))) : message('jobs.none');
     };
-    setText(summary, message('jobs.knowledge-base-jobs-jobs-schedules-schedules', { jobs: counts(status.jobs, jobState), schedules: counts(status.schedules ?? [], (row) => labels[row.state] ?? otherStatus) }));
+    setText(summary, message('jobs.knowledge-base-jobs-jobs-schedules-schedules', { jobs: counts(status.jobs, jobState),
+      schedules: counts([...(status.schedules ?? []), ...(status.agentTasks ?? [])], (row) => labels[row.state] ?? otherStatus) }));
   } catch { setText(summary, message('jobs.could-not-load-schedules-and-jobs-refresh')); }
 }

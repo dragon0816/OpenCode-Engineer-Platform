@@ -1,5 +1,15 @@
 // Stable workbench message codes and Traditional Chinese text for older clients.
 const messages = {
+  'scheduled-task-invalid': '請檢查工作、執行時間和日期。若只執行一次，請選擇未來的時間。',
+  'scheduled-task-access-changed': '助理、能力或工作流程已無法使用。請檢查這個排程的設定。',
+  'scheduled-task-changed': '排程已變更，或這個核准請求已結束。請重新整理。',
+  'scheduled-approval-required': '請先查看並核准這個工作的操作。',
+  'scheduled-effect-not-approved': '這次執行所需要的操作未獲核准。',
+  'scheduled-missed-window': '超過補跑期限。這次工作已略過。',
+  'scheduled-run-occupied': '同一排程的前一次工作仍未結束。',
+  'scheduled-newer-run': '已有較新的執行時間，這次工作已略過。',
+  'scheduled-interrupted': '這次執行未能完成。請查看對話及執行紀錄。',
+  'scheduled-workflow-input': '這個工作流程使用單次選取的檔案。請從工作流程頁面執行。',
   'project-file-conflict': '{path} 已變更。請檢查檔案後再套用或還原。',
   'project-view-path': '請選擇專案內的相對路徑。',
   'project-folder-invalid': '請選擇支援的本機專案資料夾。',
@@ -486,7 +496,8 @@ const recordedTurns = new Map<string, WebMessageCode>([
 ]);
 
 export function describeTurnError(text: string) {
-  return webMessage(recordedTurns.get(text) ?? codeForFallback(text) ?? 'turn-failed');
+  const code = Object.hasOwn(messages, text) ? text as WebMessageCode : recordedTurns.get(text) ?? codeForFallback(text);
+  return webMessage(code ?? 'turn-failed');
 }
 
 const repositoryIssues = new Map<string, WebMessageCode>([

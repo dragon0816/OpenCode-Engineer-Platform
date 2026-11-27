@@ -1,0 +1,138 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import type { ChatService } from '../../apps/adapter/src/http/chat.ts';
+import { writeFileTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { AgentTaskRunner, authorizeAgentTaskEffect } from '../../apps/adapter/src/runs/agent-task.ts';
+import type { AgentTaskEffect, AgentTaskRequest, AgentTaskPolicy, AgentTaskExecution } from '../../apps/adapter/src/runs/agent-task.ts';
+import { migrateScheduledTasks } from '../../apps/adapter/src/runs/scheduled-task-store.ts';
+import { nextOccurrence, occurrences, recurrence } from '../../apps/adapter/src/runs/scheduled-recurrence.ts';
+import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
+import type { WorkflowService } from '../../apps/adapter/src/runs/workflow-service.ts';
+
+const at = Date.parse;
+const between = (value: unknown, start: string, end: string) =>
+  [...occurrences(recurrence(value), at(start), at(start), at(end))].map(({ at }) => new Date(at).toISOString());
+
+test('daily and selected weekdays use local time in DST-free and fractional-offset zones', () => {
+  assert.deepEqual(between({ kind: 'daily', time: '09:00', zone: 'Asia/Taipei', start: '2026-11-28', end: '2026-11-29' },
+    '2026-11-27T00:00Z', '2026-11-30T00:00Z'), ['2026-11-28T01:00:00.000Z', '2026-11-29T01:00:00.000Z']);
+  assert.deepEqual(between({ kind: 'weekly', time: '09:00', zone: 'Asia/Kathmandu', days: [1, 5, 1] },
+    '2026-11-27T00:00Z', '2026-12-04T04:00Z'), ['2026-11-27T03:15:00.000Z', '2026-11-30T03:15:00.000Z', '2026-12-04T03:15:00.000Z']);
+});
+
+test('a repeated wall time runs once and a missing wall time shifts forward', () => {
+  const daily = { kind: 'daily', time: '02:30', zone: 'America/New_York' };
+  assert.deepEqual(between(daily, '2026-03-07T00:00Z', '2026-03-10T00:00Z'),
+    ['2026-03-07T07:30:00.000Z', '2026-03-08T07:30:00.000Z', '2026-03-09T06:30:00.000Z']);
+  assert.deepEqual(between({ ...daily, time: '01:30' }, '2026-11-01T00:00Z', '2026-11-02T00:00Z'), ['2026-11-01T05:30:00.000Z']);
+});
+
+test('days 29 through 31 use the last day of shorter months and preserve the requested day elsewhere', () => {
+  for (const day of [29, 30, 31]) {
+    const rule = { kind: 'monthly', day, time: '23:50', zone: 'UTC' };
+    assert.deepEqual(between(rule, '2027-02-01T00:00Z', '2027-05-01T00:00Z'),
+      ['2027-02-28T23:50:00.000Z', `2027-03-${day}T23:50:00.000Z`, `2027-04-${Math.min(day, 30)}T23:50:00.000Z`]);
+    assert.deepEqual(between(rule, '2028-02-01T00:00Z', '2028-03-01T00:00Z'), ['2028-02-29T23:50:00.000Z']);
+  }
+});
+
+test('once-only, interval anchoring across DST and invalid date rules', () => {
+  const once = recurrence({ kind: 'once', zone: 'America/New_York', date: '2026-11-01', time: '01:30' });
+  const start = at('2026-10-01T00:00Z');
+  const occurrence = nextOccurrence(once, start, start);
+  assert.equal(occurrence?.at, at('2026-11-01T05:30Z'));
+  assert.equal(nextOccurrence(once, start, occurrence!.at), undefined);
+  assert.deepEqual(between({ kind: 'interval', hours: 4, zone: 'America/New_York', start: '2026-03-08', end: '2026-03-08' },
+    '2026-03-08T00:00Z', '2026-03-09T12:00Z'),
+  [5, 9, 13, 17, 21, 25].map(hour => new Date(at('2026-03-08T00:00Z') + hour * 3_600_000).toISOString()));
+  assert.deepEqual(between({ kind: 'interval', hours: 2, zone: 'UTC' }, '2026-11-27T00:00Z', '2026-11-27T05:00Z'),
+    ['2026-11-27T02:00:00.000Z', '2026-11-27T04:00:00.000Z']);
+  assert.throws(() => recurrence({ kind: 'once', zone: 'UTC', date: '2026-02-29', time: '10:00' }));
+  assert.throws(() => recurrence({ kind: 'weekly', zone: 'UTC', time: '10:00', days: [] }));
+  assert.throws(() => recurrence({ kind: 'interval', zone: 'Unrecognized/Zone', hours: 1 }));
+});
+
+test('preapproved actions proceed unattended and review only authorizes a live invocation', async () => {
+  const effect = { id: 'files', kind: 'files' } satisfies AgentTaskEffect;
+  const signal = new AbortController().signal;
+  let current = true;
+  const isCurrent = () => current;
+  const approvals = Promise.withResolvers<boolean>();
+  assert.equal(await authorizeAgentTaskEffect(effect, ['files'], isCurrent, signal, async () => assert.fail('Already approved')), true);
+  assert.equal(await authorizeAgentTaskEffect(effect, [], isCurrent, signal), false);
+  let asked = false;
+  const blocked = authorizeAgentTaskEffect(effect, [], isCurrent, signal, async item => {
+    assert.deepEqual(item, effect);
+    asked = true;
+    return approvals.promise;
+  });
+  assert.equal(asked, true);
+  current = false;
+  approvals.resolve(true);
+  assert.equal(await blocked, false);
+  assert.equal(await authorizeAgentTaskEffect(effect, ['files'], isCurrent, signal), false);
+  assert.equal(await authorizeAgentTaskEffect(effect, [], () => true, signal, async () => true), true);
+  assert.equal(await authorizeAgentTaskEffect(effect, [], () => true, signal), false);
+  await assert.rejects(authorizeAgentTaskEffect(effect, ['files'], () => true, AbortSignal.abort()));
+});
+
+test('runAgentTask accepts a verified plugin origin and executes the scoped instruction in an OEP conversation', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'oep-task-contract-'));
+  const store = new WebStore(join(dir, 'web.sqlite'));
+  try {
+    const workspace = store.defaultWorkspace('main')!;
+    const session = { id: 'synthetic-session', upstreamID: 'synthetic-upstream', agent: 'inspector', alias: 'synthetic',
+      project: 'default', createdAt: 1 } as const;
+    const chat = {
+      async create(_agent: string, _project: string, _alias: unknown, _channel: unknown,
+        owner: { agentId: string; workspaceID: string }, _stop: AbortSignal, policy: AgentTaskPolicy) {
+        assert.deepEqual(owner, { agentId: 'main', workspaceID: workspace });
+        assert.deepEqual(policy.capabilities, { skills: [], mcp: [], knowledge: [] });
+        return session;
+      },
+      async runAgentInstruction(selected: typeof session, text: string, policy: AgentTaskPolicy, lease: AgentTaskExecution) {
+        assert.equal(selected, session);
+        assert.equal(text, 'Summarize the synthetic event.');
+        assert.equal(await policy.tool(writeFileTool, { name: 'draft.txt' }, lease.signal), false);
+        lease.start();
+        return { state: 'succeeded' };
+      },
+    } as unknown as ChatService;
+    let attached = false;
+    let started = false;
+    const workflows = { libraryEntries: () => [] } as unknown as WorkflowService;
+    const runner = new AgentTaskRunner(store, { redact: value => value, remoteMcp: undefined, toolTickets: undefined }, chat, workflows,
+      actual => { assert.equal(actual, session); attached = true; });
+    const request = { assistantId: 'main', capabilities: { skills: [], mcp: [], knowledge: [] },
+      instruction: 'Summarize the synthetic event.', origin: { kind: 'plugin', id: 'fixture-event' }, approvedEffects: [] } satisfies AgentTaskRequest;
+    const result = await runner.runAgentTask(request, { id: 'fixture-run', signal: new AbortController().signal,
+      start: () => { started = true; } });
+    assert.deepEqual(result, { sessionId: session.id, state: 'succeeded' });
+    assert.equal(attached && started, true);
+    await assert.rejects(runner.runAgentTask({ ...request, capabilities: { ...request.capabilities, knowledge: ['ungranted'] } }),
+      { detail: { code: 'scheduled-task-access-changed', text: '助理、能力或工作流程已無法使用。請檢查這個排程的設定。' } });
+  } finally { store.close(); rmSync(dir, { recursive: true }); }
+});
+
+test('migration copies the legacy BI definitions and history without changing their source database', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'oep-scheduled-migration-'));
+  try {
+    const path = join(dir, 'telegram.sqlite');
+    using source = new DatabaseSync(path);
+    source.exec(`CREATE TABLE bi_schedules(id,zone,time,state,since,payload);
+      CREATE TABLE bi_occurrences(schedule,wall,zone,utc,job,state);
+      INSERT INTO bi_schedules VALUES ('synthetic','UTC','09:00','paused',100,'{"kind":"bi"}');
+      INSERT INTO bi_occurrences VALUES ('synthetic','2026-11-27T09:00','UTC',100,'old-run','awaiting_review');`);
+    using destination = new DatabaseSync(':memory:');
+    migrateScheduledTasks(destination, join(dir, 'web.sqlite'));
+    migrateScheduledTasks(destination, join(dir, 'web.sqlite'));
+    const schedules = 'SELECT id,zone,time,state,since,payload FROM ';
+    const runs = 'SELECT schedule,wall,zone,utc,job,state FROM ';
+    assert.deepEqual(destination.prepare(schedules + 'scheduled_bi_legacy').all(), source.prepare(schedules + 'bi_schedules').all());
+    assert.deepEqual(destination.prepare(runs + 'scheduled_bi_legacy_occurrences').all(), source.prepare(runs + 'bi_occurrences').all());
+  } finally { rmSync(dir, { recursive: true }); }
+});

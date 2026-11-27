@@ -17,6 +17,7 @@ import { migrateAgentModelSources, migrateCursorAgent, migrateExternalHelpers } 
 import { migrateReferences, ReferenceLedger } from '../../apps/adapter/src/runs/reference-ledger.ts';
 import { mcpOAuthCredentialName } from '../../apps/adapter/src/runs/custom-mcp-credentials.ts';
 import { migratePlugins } from '../../apps/adapter/src/plugins/schema.ts';
+import { legacyScheduledRows } from '../../apps/adapter/src/runs/scheduled-task-store.ts';
 import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
 
 // Tables present before any upgrade-tracked addition; everything else must be allow-listed.
@@ -278,7 +279,7 @@ test('Project settings reconcile from Web v23 and v25 and restore the original s
     }
     backup(data, copy);
     const { before, after } = JSON.parse(migrate(data))['web.sqlite'];
-    assert.deepEqual([before.userVersion, after.userVersion], [prior, 26]);
+    assert.deepEqual([before.userVersion, after.userVersion], [prior, webLedgerVersion]);
     assert.equal(after.counts.assistant_project_folders, 1);
     assert.equal(after.counts.assistant_project_handovers, 0);
     run(snapshot, ['reconcile-upgrade', data, copy]);
@@ -551,7 +552,8 @@ test('every web store table is accepted by the upgrade reconciliation allowlist'
       ...allowedEmptyTables('webV16Empty'),
       ...allowedEmptyTables('webV17Empty'), ...allowedEmptyTables('webV18Empty'), ...allowedEmptyTables('webV19Empty'),
       ...allowedEmptyTables('webV21Empty'), ...allowedEmptyTables('webV22Empty'), ...allowedEmptyTables('webV23Empty'), ...allowedEmptyTables('webV24Empty'), ...allowedEmptyTables('webV26Empty'),
-      'channel_accounts', 'agent_workbook_settings', ...Object.keys(legacyAgentRows(undefined, root, false))]);
+      ...allowedEmptyTables('webV32Empty'), 'channel_accounts', 'agent_workbook_settings',
+      ...Object.keys(legacyAgentRows(undefined, root, false)), ...Object.keys(legacyScheduledRows(root))]);
     const missing = tables.filter((name) => !original.has(name) && !allowed.has(name));
     assert.deepEqual(missing, [], 'Register new Web tables for empty-table or seeded-data reconciliation');
   } finally { rmSync(root, { recursive: true, force: true }); }
