@@ -1,6 +1,17 @@
 import { errorText, request } from './api.js';
 import { agentName } from './agents.js';
-import { getLocale, message, optionText, setText } from './i18n.js';
+import { getLocale, message, optionText, resolveText, setText, t } from './i18n.js';
+
+// A blank dedicated-agent name is derived from the repository or folder name, then made unique.
+export function defaultAssistantName(repositoryUrl, folder, agents = []) {
+  const source = (repositoryUrl || folder || '').trim().replace(/[\\/]+$/, '');
+  const base = source.split(/[\\/:]/).pop()?.replace(/\.git$/i, '').trim().slice(0, 60) ?? '';
+  const name = base ? t('project.assistant-default-name', { name: base }) : t('project.assistant-fallback-name');
+  const taken = new Set(agents.map(entry => resolveText(agentName(entry)).trim().toLowerCase()));
+  let candidate = name;
+  for (let index = 2; taken.has(candidate.toLowerCase()); index++) candidate = `${name} ${index}`;
+  return candidate.slice(0, 80);
+}
 
 export function bindProjectDialog(onSaved) {
   const get = id => document.getElementById('project-' + id);
@@ -127,7 +138,8 @@ export function bindProjectDialog(onSaved) {
       projectFolder: { path: path.value.trim(), mode: 'review', classification: classification.value, confirm: consent.checked,
         defaultBranch: get('create-branch').value.trim() || null, hostId: host.value, ...(repository && { repository }) } };
     if (entry) Object.assign(data, { action: 'edit', revision: entry.revision });
-    else Object.assign(data, { name: name.value, revision: snapshot.revision });
+    else Object.assign(data, { name: name.value.trim() || defaultAssistantName(repository?.url, path.value, snapshot.agents),
+      revision: snapshot.revision });
     saving = fields.disabled = submit.disabled = cancel.disabled = true;
     setText(status, repository ? message('project.cloning') : message('project.saving'));
     let result;

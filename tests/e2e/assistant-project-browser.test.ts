@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { delegateTool, readFileTool, workflowTool, writeFileTool, writeWorkbookTool } from '../../apps/adapter/src/opencode/permissions.ts';
@@ -260,7 +260,8 @@ async function verifyExplorer(db: WebStore) {
   assert.ok(await page.evaluate("![...document.querySelector('#project-create-assistant').options].some(option => option.value === 'main')"));
   await click('#project-pick-folder');
   await page.ready(`document.querySelector('#project-create-path').value === ${JSON.stringify(explorerFolder)}`);
-  await fill('#project-create-name', 'Synthetic explorer assistant');
+  // The dedicated-agent name is optional; a blank name is derived from the project folder.
+  assert.equal(await page.evaluate("document.querySelector('#project-create-name').required"), false);
   await fill('#project-create-branch', branch);
   // Owner order: Skills, MCP, knowledge bases, then the RAG placeholder. No Excel toggle or test command.
   assert.deepEqual((await page.evaluate<string[]>(`[...document.querySelectorAll('#project-create-capabilities > fieldset > legend')]
@@ -279,7 +280,8 @@ async function verifyExplorer(db: WebStore) {
   await click('#project-create-submit');
   const toggle = '#toggle-project-files';
   await wait(toggle);
-  const entry = db.agents().find(agent => agent.name === 'Synthetic explorer assistant')!;
+  const entry = db.agents().find(agent => agent.name === basename(explorerFolder) + ' Assistant')!;
+  assert.ok(entry, 'a blank name is derived from the folder name');
   const binding = db.assistantProjects!.view(entry.id)!;
   assert.equal(binding.path.toLowerCase(), explorerFolder.toLowerCase());
   assert.equal(Object.hasOwn(binding, 'testCommand'), false);
