@@ -167,6 +167,10 @@ test('v20 assistant settings migration preserves legacy ownership and rolls back
   new WebStore(file).close();
   const fixture = new DatabaseSync(file);
   fixture.exec(`
+    DROP TABLE plugin_events;
+    DROP TABLE plugin_event_admissions;
+    DROP TABLE plugin_mailbox_settings;
+    DROP TABLE plugin_intakes;
     DROP TABLE external_helper_limits;
     DROP TABLE agent_workbook_settings;
     DROP TABLE assistant_project_handovers;
@@ -200,6 +204,10 @@ test('v23 project settings migrate existing bindings with empty metadata and han
   {
     using db = new DatabaseSync(file);
     db.exec(`
+      DROP TABLE plugin_events;
+      DROP TABLE plugin_event_admissions;
+      DROP TABLE plugin_mailbox_settings;
+      DROP TABLE plugin_intakes;
       DROP TABLE assistant_project_handovers;
       ALTER TABLE assistant_project_folders DROP COLUMN test_command;
       ALTER TABLE assistant_project_folders DROP COLUMN default_branch;

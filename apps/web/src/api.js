@@ -28,7 +28,7 @@ export function errorText(error, fallback = message('api.could-not-complete-the-
   return typeof text === 'string' && /\p{Script=Han}/u.test(text) ? () => getLocale() === 'zh-TW' ? text : resolveText(fallback) : fallback;
 }
 
-export async function request(path, { data, file, bytes, sha256, signal, pluginToken, pluginFile, download, raw } = {}) {
+export async function request(path, { data, file, bytes, sha256, signal, pluginToken, pluginFile, pluginMime, download, raw } = {}) {
   const headers = {};
   let body;
   if (data !== undefined) {
@@ -45,6 +45,7 @@ export async function request(path, { data, file, bytes, sha256, signal, pluginT
   }
   if (pluginToken) headers['X-OEP-Plugin'] = pluginToken;
   if (pluginFile) headers['X-OEP-Filename'] = encodeURIComponent(pluginFile);
+  if (pluginMime) headers['X-OEP-Source-Mime'] = pluginMime;
   if (csrf && (body !== undefined || /^\/api\/agents(?:\/|$)/.test(path) ||
       ['/api/settings/channels', '/api/settings/delegation-budgets', '/api/settings/model/gateway',
         '/api/settings/model/gateway/search', '/api/settings/model/search'].includes(path))) headers['X-OEP-CSRF'] = csrf;

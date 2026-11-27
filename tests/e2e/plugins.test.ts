@@ -1,15 +1,20 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { verifyPackage } from '../../apps/adapter/src/plugins/package.ts';
+import type { Update } from '../../apps/adapter/src/telegram/inbox.ts';
+import { TelegramApi } from '../../apps/adapter/src/telegram/poller.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
 import { sampleID, samplePage, samplePlugin } from '../fixtures/plugins/package.ts';
 import { chromium } from './chromium.ts';
 import { dataDirectory } from './test-data.ts';
+import { until } from '../../scripts/phase0/probe-http.ts';
 
 test('Chromium installs an unsigned plugin with consent and mounts the bilingual page with keyboard navigation', async () => {
   const root = dataDirectory();
@@ -97,6 +102,137 @@ test('Chromium installs an unsigned plugin with consent and mounts the bilingual
   } finally {
     await page?.close();
     await app.close();
+  }
+});
+
+test('manifest intake routes Telegram and Web to declared workers, with consent and durable owner choices', { timeout: 120_000 }, async () => {
+  const root = dataDirectory();
+  const web = join(root, 'web');
+  mkdirSync(web);
+  const owner = { id: 42 };
+  const chat = { id: 42, type: 'private' };
+  const updates: Update[] = [];
+  const messages: { text: string; reply_markup?: { inline_keyboard: { text: string; callback_data: string }[][] } }[] = [];
+  const csv = Buffer.from('device,count\nSYN-1,3\n');
+  const transport = createServer(async (request, response) => {
+    if (request.method === 'GET') {
+      assert.match(request.url!, /\/documents\/synthetic\.csv$/);
+      response.end(csv);
+      return;
+    }
+    let raw = '';
+    for await (const chunk of request) raw += chunk;
+    const input = JSON.parse(raw);
+    let result: unknown = true;
+    switch (request.url?.split('/').at(-1)) {
+      case 'getMe': result = { id: 73, is_bot: true }; break;
+      case 'getUpdates': result = updates.filter(({ update_id }) => update_id >= input.offset); break;
+      case 'getFile': result = { file_path: 'documents/synthetic.csv', file_size: csv.length }; break;
+      case 'sendMessage':
+        result = { message_id: messages.push(input) };
+        break;
+      case 'editMessageText': result = { message_id: input.message_id }; break;
+    }
+    response.end(JSON.stringify({ ok: true, result }));
+  });
+  await new Promise<void>(done => transport.listen(0, '127.0.0.1', done));
+  const address = transport.address();
+  assert.ok(address && typeof address !== 'string');
+  const runtime = { root, alias: 'synthetic', aliases: ['synthetic'], builtInAliases: ['synthetic'],
+    aliasHealth: () => [], redact: (value: string) => value,
+    endpoint: { request: async () => new Response(null, { status: 503 }) } } as unknown as Runtime;
+  const app = await startAdapter(web, runtime, () => {}, true, undefined, {
+    readCredentials: () => ({ OEP_TELEGRAM_ALLOWED_USER_ID: '42', OEP_TELEGRAM_MAIN_BOT_TOKEN: '73:fixture-intake' }),
+    createApi: value => new TelegramApi(value, 'http://127.0.0.1:' + address.port),
+  }, undefined, undefined, undefined, { dataRoot: root, version: '0.8.0' });
+  let browser: Awaited<ReturnType<typeof chromium>> | undefined;
+  try {
+    browser = await chromium(join(root, 'chromium'));
+    await browser.command('Page.navigate', { url: app.pairURL() });
+    await browser.ready('document.querySelector("#connection").textContent === "已連線"');
+    const api = <T>(path: string, options: string = '{}') =>
+      browser!.evaluate<T>(`import('/api.js').then(({request}) => request(${JSON.stringify(path)}, ${options}))`);
+    const post = <T>(path: string, data: object, token?: string) => api<T>(path, JSON.stringify({ data, pluginToken: token }));
+    const ungranted = samplePlugin({ intake: 'ungranted' });
+    const denied = await browser.evaluate<number>(`import('/api.js').then(({request}) =>
+      request('/api/plugins/preview', { bytes: new Uint8Array(${JSON.stringify([...ungranted])}) }).catch(error => error.status))`);
+    assert.equal(denied, 400);
+    assert.deepEqual(await api('/api/plugins'), []);
+
+    const sample = samplePlugin({ intake: 'valid' });
+    const archive = join(root, 'synthetic-intake.oepplugin');
+    writeFileSync(archive, sample);
+    await browser.evaluate('document.querySelector("#open-capabilities").click()');
+    const { root: documentRoot } = await browser.command<{ root: { nodeId: number } }>('DOM.getDocument');
+    const { nodeId } = await browser.command<{ nodeId: number }>('DOM.querySelector', { nodeId: documentRoot.nodeId, selector: '#plugin-file' });
+    await browser.command('DOM.setFileInputFiles', { nodeId, files: [archive] });
+    await browser.ready('document.querySelector("#plugin-dialog").open');
+    const consent = await browser.evaluate<string>('document.querySelector("#plugin-dialog").innerText');
+    for (const text of ['收件規則', '摘要合成網址', '處理合成表格', 'telegram-main', '.csv', 'text/csv']) assert.ok(consent.includes(text));
+    await browser.evaluate('document.querySelector("#plugin-dialog input").click(); document.querySelector("#plugin-dialog button:last-child").click()');
+    await browser.ready('!document.querySelector("#plugin-dialog").open && !!document.querySelector("[data-plugin-page]")');
+
+    const path = '/api/plugins/' + sampleID;
+    const pagePath = `${path}/pages/${samplePage}/${verifyPackage(sample).digest}`;
+    let { token } = await api<{ token: string }>(pagePath);
+    const call = <T>(method: string, params: object = {}) => post<T>(path + '/runtime', { method, params }, token);
+    const landed = (event: number) => {
+      using db = new DatabaseSync(join(web, 'web.sqlite'), { readOnly: true, timeout: 5000 });
+      return db.prepare('SELECT id,state,progress,length(bytes) AS bytes FROM plugin_intakes WHERE json_extract(event_key,\'$[4]\')=?')
+        .get(String(event));
+    };
+    const waitState = async (event: number, state: string) => {
+      await until(() => landed(event)?.state === state ? Promise.resolve(true) : Promise.resolve(undefined));
+      assert.equal(landed(event)?.state, state);
+    };
+    const message = (update_id: number, payload: Pick<Update['message'] & object, 'text' | 'document'>) =>
+      updates.push({ update_id, message: { chat, from: owner, ...payload } });
+
+    message(1, { text: 'https://public.invalid/synthetic' });
+    await waitState(1, 'succeeded');
+    assert.equal(landed(1)?.progress, 100);
+    assert.equal(landed(1)?.bytes, null);
+
+    message(2, { text: 'https://north.tables.invalid/report' });
+    await waitState(2, 'choice');
+    const attempted = await until(async () => messages.find(message => message.reply_markup?.inline_keyboard));
+    assert.ok(attempted);
+    const buttons = attempted.reply_markup!.inline_keyboard.flat();
+    assert.deepEqual(buttons.map(button => button.text), ['摘要合成網址', '處理合成表格']);
+    const callback = { id: 'synthetic-choice', message: { chat }, data: buttons[0].callback_data };
+    updates.push({ update_id: 3, callback_query: { ...callback, from: { id: 999 } } });
+    updates.push({ update_id: 4, callback_query: { ...callback, from: owner } });
+    await waitState(2, 'succeeded');
+
+    message(5, { document: { file_id: 'synthetic-csv', file_name: 'SYN.CSV', file_size: csv.length, mime_type: 'text/csv' } });
+    await waitState(5, 'settings');
+    const { id } = landed(5)!;
+    assert.equal(landed(5)?.bytes, csv.length);
+    await browser.evaluate('document.querySelector("[data-plugin-page]").click()');
+    await browser.ready('document.querySelector("#plugin-page-actions").textContent.includes("工作表名稱")');
+    await browser.evaluate(`const label = [...document.querySelectorAll('#plugin-page-actions label')].find(item => item.textContent === '工作表名稱');
+      label.querySelector('input').value = 'Synthetic Sheet';
+      [...label.parentElement.querySelectorAll('button')].find(button => button.textContent === '繼續處理').click();`);
+    await waitState(5, 'succeeded');
+    assert.equal(landed(5)?.id, id);
+
+    await post(path + '/disable', {});
+    message(6, { text: 'https://public.invalid/disabled' });
+    await waitState(6, 'parked');
+    await post(path + '/enable', {});
+    await waitState(6, 'succeeded');
+
+    ({ token } = await api<{ token: string }>(pagePath));
+    const choice = await call<{ id: string; state: string; candidates: { rule: string; index: number }[] }>('intake.submit',
+      { id: randomUUID(), text: 'https://west.tables.invalid/web-entry' });
+    assert.equal(choice.state, 'choice');
+    const result = await call<{ state: string }>('intake.resume', { id: choice.id, choice: choice.candidates[0].index });
+    assert.equal(result.state, 'succeeded');
+  } finally {
+    await browser?.close();
+    await app.close();
+    transport.closeAllConnections();
+    await new Promise<void>((done, fail) => transport.close(error => error ? fail(error) : done()));
   }
 });
 

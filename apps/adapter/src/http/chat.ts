@@ -53,7 +53,9 @@ import type { WorkflowService } from '../runs/workflow-service.ts';
 import { workflowPythonFiles } from '../runs/workflow-python.ts';
 import { parameterMatches, workflowFields, workflowId } from '../runs/workflow-definition.ts';
 
-export type Turn = { id: string; text: string; attachments: string[]; workbook: boolean; replyTo?: string; externalConfirmation?: string; projectFiles?: string[] };
+export type Turn = { id: string; text: string; attachments: string[]; workbook: boolean; replyTo?: string; externalConfirmation?: string;
+  projectFiles?: string[]; pluginEvent?: true };
+type PluginEventTurn = { data: string; skill?: string; signal: AbortSignal; current: () => boolean };
 type DelegatedTurn = {
   id: string; toolCap: number; projectRevision?: number;
   beforeRequest: () => void; beforeTool: () => void;
@@ -131,6 +133,7 @@ export class ChatService {
   private readonly recovering = new Set<string>();
   private readonly switching = new Set<string>();
   private readonly executing = new Map<string, { stop: AbortController; done: Promise<void> }>();
+  private readonly pluginEvents = new Map<string, PluginEventTurn>();
   private readonly modelSeat: ModelSeat;
   private readonly dispatcher: Dispatcher;
   private readonly standalone?: { dispatcher: Dispatcher; users: number };
@@ -163,7 +166,14 @@ export class ChatService {
       available: () => !this.stop.signal.aborted,
       execute: async (item, start, signal) => {
         const session = this.workSession(item);
-        return { state: await this.runTurn(session, this.store.get(item.runId!), item.payload.input as Turn, item.id, start, signal,
+        const input = item.payload.input as Turn;
+        const event = input.pluginEvent && this.pluginEvents.get(input.id);
+        if (input.pluginEvent && !event) {
+          this.resolveTurn(item, 'failed');
+          return { state: 'failed' };
+        }
+        const stop = event ? AbortSignal.any([signal, event.signal]) : signal;
+        return { state: await this.runTurn(session, this.store.get(item.runId!), input, item.id, start, stop,
           item.payload.channel as Destination | undefined) };
       },
       recover: (item) => this.recoverTurn(item),
@@ -495,6 +505,9 @@ export class ChatService {
     if (prior && (active.has(prior.state) || prior.state === 'indeterminate')) throw new HttpError(409, 'turn-pending');
     if (input.workbook && !this.ledger.workbookEnabled(owner.agentID)) throw new HttpError(403, 'workbook-capability-disabled');
     const source = this.ledger.agentModelSource(owner.agentID);
+    if (input.pluginEvent && (source !== 'gateway' || !this.pluginEvents.get(input.id)?.current())) {
+      throw new HttpError(409, 'session-unavailable');
+    }
     this.pendingFiles(session, input.attachments, !channel && !lease?.delegation, source === 'gateway');
     if (source !== 'gateway') {
       try {
@@ -757,6 +770,25 @@ export class ChatService {
     return publicRun(this.store.get(id));
   }
 
+  async runPluginEvent(session: WebSession, instruction: string, data: string, skill: string | undefined, signal: AbortSignal,
+    current: () => boolean) {
+    const id = randomUUID();
+    this.pluginEvents.set(id, { data, skill, signal, current });
+    const cancel = () => void this.cancel(session, id).catch(() => {});
+    try {
+      await this.submit(session, { id, text: instruction, attachments: [], workbook: false, pluginEvent: true },
+        undefined, undefined, undefined, signal);
+      const work = this.dispatcher.items.byRun(this.store.runStore, id);
+      if (!work) throw new HttpError(409, 'session-unavailable');
+      signal.addEventListener('abort', cancel, { once: true });
+      if (signal.aborted) cancel();
+      return (await this.dispatcher.wait(work.id)).state;
+    } finally {
+      signal.removeEventListener('abort', cancel);
+      this.pluginEvents.delete(id);
+    }
+  }
+
   private async execute(session: WebSession, run: RunRecord, input: Turn, limits: TurnLimits, cancelled: AbortSignal,
     start: () => void, channel?: Destination, delegation?: DelegatedTurn) {
     const { client } = this.runtime;
@@ -789,6 +821,8 @@ export class ChatService {
     const update = (state: RunState) => { this.store.change(run.id, state); this.notify(session.id); };
     try {
       this.stop.signal.throwIfAborted();
+      const pluginEvent = input.pluginEvent ? this.pluginEvents.get(input.id) : undefined;
+      if (input.pluginEvent && !pluginEvent?.current()) throw new HttpError(409, 'session-unavailable');
       const { owner } = this.executionOwner(session, channel, Boolean(delegation));
       const webSettings = this.runtime.toolTickets && this.ledger.agentWebSettings(owner.agentID);
       const confidential = () => Boolean(webSettings && this.confidentialWebContext(session, owner.workspaceID, owner.agentID, delegation));
@@ -825,7 +859,8 @@ export class ChatService {
       };
       const checkScope = () => {
         const current = liveScope();
-        if (current && current.agentID === scope.agentID && current.workspaceID === scope.workspaceID && current.origin === scope.origin &&
+        if ((!pluginEvent || pluginEvent.current()) && current && current.agentID === scope.agentID &&
+            current.workspaceID === scope.workspaceID && current.origin === scope.origin &&
             current.conversationKey === scope.conversationKey && current.model === scope.model &&
             retainsPermissions(scope.permissions, current.permissions) && scope.vaults.every((vault) => current.vaults.includes(vault)) &&
             scope.workflows.every(id => current.workflows.includes(id))) return true;
@@ -967,7 +1002,7 @@ export class ChatService {
           try {
             const workflow = this.workflows.get(id);
             const job = this.workflows.start(workflow, 'run', args.parameters, undefined, {
-              assistant: scope.agentID, model: scope.model, signal: toolSignal, inTurn: true,
+              assistant: scope.agentID, model: scope.model, signal: toolSignal, inTurn: true, pluginEvent: Boolean(pluginEvent),
               current: () => checkScope() && Boolean(liveScope()?.workflows.includes(id)),
               beforeStep: () => { addTools(1); toolSignal.throwIfAborted(); delegation?.beforeTool(); },
               beforeModel: delegation?.beforeRequest,
@@ -1042,6 +1077,7 @@ export class ChatService {
       const marker = turnMarker(run.id);
       this.runtime.setTurnBoundary({ marker, limits, signal,
         beforeRequest: delegation?.beforeRequest,
+        pluginEventData: pluginEvent?.data,
         webEvidence: evidence.project,
         webGuidance: webSettings && webGuidance(allowedModelTool(scope.permissions, webReadTool),
           allowedModelTool(scope.permissions, webSearchTool), webSettings.webSearch, initiallyConfidential),
@@ -1054,7 +1090,8 @@ export class ChatService {
       update('running');
       sent = true;
       this.recovering.add(run.id);
-      const admission = await submitOnce(client, { sessionID, id: run.submissionID!, text, files: parts.files });
+      const admission = await submitOnce(client, { sessionID, id: run.submissionID!, text, files: parts.files,
+        ...(pluginEvent?.skill && { skills: [{ id: pluginEvent.skill }] }) });
       signal.throwIfAborted();
       if (admission === 'indeterminate') throw new Error('Uncertain admission');
       const outcome = await waitForOutcome(client, sessionID, update, timeoutMs + 1000, signal, run.submissionID);

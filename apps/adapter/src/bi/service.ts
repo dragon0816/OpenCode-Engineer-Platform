@@ -12,6 +12,7 @@ import { codeForFallback, webMessage } from '../http/messages.ts';
 import { maxUpload } from '../runs/attachments.ts';
 import { legacyBiReviewKey } from './source-ownership.ts';
 import { biDocumentFile, documentFileLimit, type BiProgress, type DocumentInput, type InboxBuild } from './document-extraction.ts';
+import type { IntakeDispatcher, IntakeFile } from '../plugins/intake.ts';
 
 const extensions = new Set(['.txt', '.md', '.csv', '.png', '.jpg', '.jpeg', '.pdf', '.xlsx']);
 const textExtensions = new Set(['.txt', '.md', '.csv']);
@@ -53,7 +54,6 @@ const isWebLink = (ref: string) => /^https?:\/\//i.test(ref);
 const incompleteBuild = '轉檔或擷取未產生可送審的卡片。請查看 BI 知識庫的執行詳情。';
 
 type Storage = { db: DatabaseSync; transaction<T>(work: () => T): T };
-type IntakeFile = { name: string; size?: number; read(limit: number, signal: AbortSignal): Promise<Uint8Array> };
 type ProposalStore = Pick<KnowledgeStore, 'reviewBase' | 'hasReview' | 'uploadReviewSource' | 'reviewSource' | 'stage' |
   'installReviewSchema' | 'enqueueBi' | 'runBi' | 'biCompleted'>;
 type ProposalServices = { store: ProposalStore; complete: NonNullable<Runtime['knowledge']>['propose'] };
@@ -79,15 +79,17 @@ export function biProposalServices(knowledge: Runtime['knowledge'], model: () =>
 export class BiService {
   private readonly storage: Storage;
   private readonly proposal?: ProposalServices;
+  private readonly intakeRules?: IntakeDispatcher;
   private readonly staging = new Map<number, Promise<void>>();
   scheduledTarget?: () => string | undefined;
   pluginStatus: () => BiPluginStatus = () => 'enabled';
   pipeline?: ScheduledPipeline;
   scheduledLinkFailed?: (id: number, destination: Destination) => void;
 
-  constructor(storage: Storage, proposal?: ProposalServices) {
+  constructor(storage: Storage, proposal?: ProposalServices, intakeRules?: IntakeDispatcher) {
     this.storage = storage;
     this.proposal = proposal;
+    this.intakeRules = intakeRules;
   }
 
   config(name: string) {
@@ -166,6 +168,7 @@ export class BiService {
     let state = this.sourceState(id);
     if (state && !this.sourceState(id, origin)) return;
     if (!state) {
+      if (this.intakeRules && !this.intakeRules.bi({ type: 'telegram', destination: origin }, { text, file })) return 'rejected';
       const scheduledTarget = this.scheduledTarget?.();
       const target = scheduledTarget ?? this.config('target');
       const parked = this.pluginStatus() !== 'enabled';
@@ -224,6 +227,9 @@ export class BiService {
     if (!this.proposal) throw new Error('BI proposal unavailable');
     const file = input.files.length === 1 ? input.files[0] : undefined;
     const link = !input.files.length && isWebLink(input.task.trim()) ? input.task.trim() : undefined;
+    if (this.intakeRules && !this.intakeRules.bi({ type: 'delegation', assistant: 'bi' }, {
+      text: input.task.trim(), file: file && { name: file.name, size: file.data.length, read: async () => file.data },
+    })) return;
     let bytes = file?.data ?? null;
     let ready = Boolean(file && textExtensions.has(extname(file.name).toLowerCase()));
     let reason = '請提供可審核的 UTF-8 文字。';
@@ -398,6 +404,10 @@ export class BiService {
           continue;
         }
         const input: DocumentInput = payload instanceof Uint8Array ? { ref, bytes: Buffer.from(payload) } : { url: ref };
+        if (this.intakeRules && !this.intakeRules.bi({ type: 'schedule', plugin: 'oep.bi-knowledge' }, 'url' in input ?
+          { text: input.url } : { file: { name: input.ref, size: input.bytes.length, read: async () => input.bytes } })) {
+          throw new Error('BI scheduled intake rule unavailable');
+        }
         let result: string | undefined;
         let reason = incompleteBuild;
         try {

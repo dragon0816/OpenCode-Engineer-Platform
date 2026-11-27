@@ -273,12 +273,13 @@ async function reinstallBi(api: API) {
   assert.equal((await api.post('/api/plugins/install', { token, consent: true })).status, 200);
 }
 
-function previousPackage(root: string, version: '1.2.3' | '1.3.0' | '1.4.1' | '1.5.0' = '1.2.3') {
+function previousPackage(root: string, version: '1.2.3' | '1.3.0' | '1.4.1' | '1.5.0' | '1.6.3' = '1.2.3') {
   const prefix = 'plugins/bi-knowledge/';
-  const refs = { '1.2.3': '5c6fb53585fcf4440e4c88f2cd31b56aa4d125a7', '1.3.0': '2017a15', '1.4.1': '767cfae', '1.5.0': 'cdacc07' };
+  const refs = { '1.2.3': '5c6fb53585fcf4440e4c88f2cd31b56aa4d125a7', '1.3.0': '2017a15', '1.4.1': '767cfae',
+    '1.5.0': 'cdacc07', '1.6.3': '2b2e360' };
   const ref = refs[version];
   const entries = unzipSync(execFileSync('git', ['archive', '--format=zip', ref, 'plugins/bi-knowledge']));
-  const source = join(root, 'legacy-plugin');
+  const source = join(root, 'legacy-plugin-' + version);
   for (const [file, bytes] of Object.entries(entries)) {
     if (!file.startsWith(prefix) || file.endsWith('/')) continue;
     const target = join(source, file.slice(prefix.length));
@@ -1321,7 +1322,7 @@ test('preserves explicit HTTPS source domains, legacy conversions and review set
     const update = '[...document.querySelectorAll("#plugins-list button")].find(button => button.textContent === "從檔案更新")';
     await browser.ready(`${update}?.checkVisibility()`);
     await browser.evaluate(`${update}.click()`);
-    await consentPlugin(browser, archive);
+    await consentPlugin(browser, previousPackage(root, '1.6.3'));
     api = await webAPI(adapter.pairURL());
     const [updated] = await (await api.get('/api/plugins')).json();
     assert.equal(updated.version, '1.6.3');
@@ -1530,7 +1531,7 @@ test('installs BI Knowledge and publishes cited PDF, HTTPS and repository eviden
           const update = '[...document.querySelectorAll("#plugins-list button")].find(button => button.textContent === "從檔案更新")';
           await browser.ready(`${update}?.checkVisibility()`);
           await browser.evaluate(`${update}.click()`);
-          await consentPlugin(browser, archive);
+          await consentPlugin(browser, previousPackage(root, '1.6.3'));
           const [upgraded] = await (await api.get('/api/plugins')).json();
           assert.equal(upgraded.version, '1.6.3');
           assert.equal(upgraded.previousVersion, '1.2.3');
@@ -2023,7 +2024,7 @@ test('loads imported domain packs and repairs candidate evidence in both Chromiu
       const update = '[...document.querySelectorAll("#plugins-list button")].find(button => button.textContent === "從檔案更新")';
       await browser.ready(`${update}?.checkVisibility()`);
       await browser.evaluate(`${update}.click()`);
-      await consentPlugin(browser, archive);
+      await consentPlugin(browser, previousPackage(root, '1.6.3'));
       const [installed] = await (await api.get('/api/plugins')).json();
       assert.equal(installed.previousVersion, '1.4.1');
       assert.equal(installed.version, '1.6.3');
@@ -3435,7 +3436,7 @@ test('authors BI Skill, benchmark and Dashboard proposals with review, revisions
     const update = '[...document.querySelectorAll("#plugins-list button")].find(button => button.textContent === "從檔案更新")';
     await browser.ready(`${update}?.checkVisibility()`);
     await browser.evaluate(`${update}.click()`);
-    await consentPlugin(browser, archive);
+    await consentPlugin(browser, previousPackage(root, '1.6.3'));
     const [upgraded] = await (await api.get('/api/plugins')).json();
     assert.equal(upgraded.previousVersion, '1.5.0');
     assert.equal(upgraded.version, '1.6.3');

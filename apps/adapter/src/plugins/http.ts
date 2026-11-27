@@ -6,6 +6,7 @@ import { HttpError } from '../http/errors.ts';
 import type { WebMessageCode } from '../http/messages.ts';
 import { pluginID } from './package.ts';
 import type { PluginRegistry } from './registry.ts';
+import type { PluginEvents } from './events.ts';
 import { sourceLimit, type PluginRuntime } from './runtime.ts';
 import { archiveLimit, PluginError } from './zip.ts';
 
@@ -29,6 +30,11 @@ const errors: Record<string, [number, WebMessageCode]> = {
   'runtime-forbidden': [403, 'plugin-runtime-forbidden'],
   'runtime-input': [400, 'plugin-runtime-input'],
   'runtime-busy': [409, 'plugin-runtime-busy'],
+  'event-undeclared': [403, 'plugin-event-undeclared'],
+  'event-input': [400, 'plugin-event-input'],
+  'event-rate': [429, 'plugin-event-rate'],
+  'event-not-found': [404, 'plugin-event-not-found'],
+  'event-state': [409, 'plugin-event-state'],
 };
 
 async function upload(request: IncomingMessage) {
@@ -49,12 +55,13 @@ async function upload(request: IncomingMessage) {
 }
 
 export async function servePlugins(registry: PluginRegistry, runtime: PluginRuntime, path: string, request: IncomingMessage, response: ServerResponse,
-  owner: string, body: () => Promise<Record<string, unknown>>) {
+  owner: string, body: () => Promise<Record<string, unknown>>, mailbox: PluginEvents) {
   const get = request.method === 'GET';
+  const list = () => registry.list().map(plugin => ({ ...plugin, mailbox: mailbox.summary(plugin.id) }));
   let runtimeRoute = false;
   try {
     if (path === '/api/plugins' && get) {
-      send(response, 200, registry.list());
+      send(response, 200, list());
       return;
     }
     if (path === '/api/plugins/preview' && !get) {
@@ -67,11 +74,22 @@ export async function servePlugins(registry: PluginRegistry, runtime: PluginRunt
         typeof input.token !== 'string' || input.token.length > 36 || typeof input.consent !== 'boolean' ||
         input.allowIncompatible !== undefined && typeof input.allowIncompatible !== 'boolean') throw new HttpError(400, 'plugin-consent-required');
       registry.install(input.token, input.consent, input.allowIncompatible === true, owner);
-      send(response, 200, { plugins: registry.list() });
+      send(response, 200, { plugins: list() });
       return;
     }
     const [, , , id, action, page, digest, ...extra] = path.split('/');
     if (!id || !pluginID.test(id) || extra.length) throw new HttpError(404, 'plugin-not-installed');
+    if (action === 'mailbox' && digest === undefined && (get || page === undefined)) {
+      const input = get ? undefined : await body();
+      const plugin = registry.list().find(plugin => plugin.id === id);
+      if (!plugin || (!plugin.events?.length && !mailbox.summary(id))) throw new HttpError(404, 'plugin-not-installed');
+      const before = page === undefined ? undefined : Number(page);
+      if (page !== undefined && (!/^\d+$/.test(page) || !Number.isSafeInteger(before) || Number(before) < 1)) {
+        throw new HttpError(400, 'plugin-event-input');
+      }
+      send(response, 200, input ? mailbox.change(id, input) : mailbox.list(id, before));
+      return;
+    }
     if (get && action === 'pages' && page && digest) {
       send(response, 200, runtime.page(id, page, digest, owner));
       return;
@@ -100,7 +118,7 @@ export async function servePlugins(registry: PluginRegistry, runtime: PluginRunt
           at += chunk.copy(bytes, at);
         }
         if (at !== length) throw new HttpError(400, 'plugin-runtime-input');
-        send(response, 201, runtime.addSource(grant, decodeURIComponent(file), bytes));
+        send(response, 201, runtime.addSource(grant, decodeURIComponent(file), bytes, false, header(request, 'x-oep-source-mime')));
       } else if (!get && page === undefined) {
         const { method, params = {}, ...rest } = await body();
         if (typeof method !== 'string' || !/^[a-z]+\.[a-z]+$/.test(method) || Object.keys(rest).length ||
@@ -129,7 +147,7 @@ export async function servePlugins(registry: PluginRegistry, runtime: PluginRunt
       if (action === 'enable') registry.enable(id, input.allowIncompatible === true);
       if (action === 'disable') registry.disable(id);
       if (action === 'rollback') registry.rollback(id, input.allowIncompatible === true);
-      send(response, 200, { plugins: registry.list(), preview, ...cleanup });
+      send(response, 200, { plugins: list(), preview, ...cleanup });
       return;
     }
     throw new HttpError(404, 'plugin-not-installed');

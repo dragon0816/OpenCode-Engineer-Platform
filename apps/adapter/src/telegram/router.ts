@@ -13,6 +13,7 @@ import { HttpError } from '../http/errors.ts';
 import type { TelegramWorkflowFlow } from './workflow-flow.ts';
 import type { WebEvents } from '../http/events.ts';
 import type { ProgressResult, TurnProgress } from './progress.ts';
+import { parseIntakeCallback, type IntakeDispatcher, type IntakeReceipt } from '../plugins/intake.ts';
 
 export function turnId(accountId: string, update: number) {
   const hex = createHash('sha256').update(accountId + '-' + update).digest('hex').slice(0, 32);
@@ -20,7 +21,7 @@ export function turnId(accountId: string, update: number) {
 }
 
 type Lease = { id: string; start: () => void; signal: AbortSignal; progress?: TurnProgress;
-  result?: (result: ProgressResult) => void };
+  result?: (result: ProgressResult) => void; pluginIntake?: boolean };
 
 export class TelegramRouter {
   private readonly inbox: TelegramInbox;
@@ -31,6 +32,7 @@ export class TelegramRouter {
   private readonly externalSource: (agentId: string) => boolean;
   private readonly workbench?: () => string | undefined;
   private readonly events?: Pick<WebEvents, 'watchHarness'>;
+  private readonly intake?: IntakeDispatcher;
   private readonly externalConfirmations = new Map<string, { text: string; digest: string; expires: number }>();
   readonly workflows?: TelegramWorkflowFlow;
   readonly bi: BiService;
@@ -38,7 +40,8 @@ export class TelegramRouter {
   constructor(inbox: TelegramInbox, runtime: Runtime, chat: ChatService, sessions: WebStore, biApi?: TelegramApi,
     locale: (agentId: string) => ChannelLocale = () => 'zh-TW', fileApi: (accountId: string) => TelegramApi | undefined = () => biApi,
     biModel: () => string | undefined = () => undefined, externalSource: (agentId: string) => boolean = () => false,
-    workflows?: TelegramWorkflowFlow, workbench?: () => string | undefined, events?: Pick<WebEvents, 'watchHarness'>) {
+    workflows?: TelegramWorkflowFlow, workbench?: () => string | undefined, events?: Pick<WebEvents, 'watchHarness'>,
+    intake?: IntakeDispatcher) {
     this.inbox = inbox;
     this.chat = chat;
     this.sessions = sessions;
@@ -48,7 +51,53 @@ export class TelegramRouter {
     this.workflows = workflows;
     this.workbench = workbench;
     this.events = events;
-    this.bi = new BiService(inbox, biProposalServices(runtime.knowledge, biModel));
+    this.intake = intake;
+    this.bi = new BiService(inbox, biProposalServices(runtime.knowledge, biModel), intake);
+  }
+
+  private attachment(origin: Destination, message: Message) {
+    const file = message.document ?? message.photo?.at(-1);
+    if (!file) return;
+    return { name: message.document ? message.document.file_name ?? 'attachment' : 'photo.jpg', size: file.file_size,
+      mime: message.document?.mime_type ?? (!message.document ? 'image/jpeg' : undefined),
+      read: (limit: number, signal: AbortSignal) => {
+        const client = this.fileApi(origin.accountId);
+        if (!client) throw new Error('Telegram file unavailable');
+        return client.file(file.file_id, limit, signal);
+      } };
+  }
+
+  wantsIntake(origin: Destination, message: Message) {
+    return Boolean(this.intake && (message.callback ? parseIntakeCallback(message.callback) :
+      !this.externalSource(origin.agentId) && this.intake.accepts({ type: 'telegram', destination: origin },
+        { text: message.text?.trim(), file: this.attachment(origin, message) })));
+  }
+
+  recoverIntake(origin: Destination, id: number, callback?: string) {
+    return callback ? this.intake?.recoverChoice(origin, callback) : this.intake?.recover(origin, String(id));
+  }
+
+  intakeReply(locale: ChannelLocale, receipt: IntakeReceipt): ChannelReply {
+    const en = locale === 'en';
+    switch (receipt.state) {
+      case 'choice':
+        return { text: en ? 'Choose how the plugin should process this item.' : '請選擇外掛處理這筆資料的方式。',
+          buttons: receipt.candidates.map(({ description, rule, index }) =>
+            [{ text: (description?.[locale] ?? rule).slice(0, 60), callbackData: `oepin:${receipt.id}:${index}` }]) };
+      case 'settings': {
+        const fields = receipt.settings.map(setting => setting.label[locale]).join(en ? ', ' : '、');
+        const url = this.workbench?.();
+        return (en ? 'Saved. Open the plugin page to provide these settings: ' : '已保存。請到外掛頁填寫設定：') + fields + (url ? '\n' + url : '');
+      }
+      case 'parked':
+        return en ? 'Saved for later. Open the plugin page to check the intake.' : '已保存，請到外掛頁查看收件狀態。';
+      case 'succeeded': return en ? 'The plugin processed this item.' : '外掛已處理這筆資料。';
+      case 'failed':
+        if (receipt.reason === 'rule-changed') return en ? 'The intake rule changed. Submit the item again to use the new rule.' :
+          '收件規則已變更。請重新送出資料以使用新規則。';
+        return channelText(locale).failed;
+      default: return channelText(locale).failed;
+    }
   }
 
   biReply(locale: ChannelLocale, id: number, state: string | undefined) {
@@ -77,6 +126,25 @@ export class TelegramRouter {
   async handle(row: Intake, signal: AbortSignal, lease?: Lease) {
     const message = JSON.parse(row.payload) as Message;
     const origin = row.destination ?? { ...legacyBinding(row.bot), conversationKey: topicKey(row.topic) };
+    if (row.bot === 'main' && this.intake && (lease?.pluginIntake ?? (message.callback ? parseIntakeCallback(message.callback) :
+      !this.workflows?.wants(origin, message.text ?? '') && this.wantsIntake(origin, message)))) {
+      const locale = this.locale(origin.agentId);
+      lease?.progress?.step('plugin');
+      const progress = (percent: number) => lease?.progress?.plugin(percent);
+      try {
+        const receipt = message.callback ? await this.intake.choose(origin, message.callback, signal, progress) :
+          await this.intake.submit({ type: 'telegram', destination: origin }, String(row.id),
+            { text: message.text?.trim(), file: this.attachment(origin, message) }, signal, progress);
+        if (receipt) {
+          lease?.result?.(intakeProgressResult(receipt));
+          return this.intakeReply(locale, receipt);
+        }
+      } catch {
+        signal.throwIfAborted();
+      }
+      lease?.result?.('failed');
+      return channelText(locale).failed;
+    }
     if (row.bot === 'main' && this.workflows && (message.callback || this.workflows.wants(origin, message.text ?? ''))) {
       lease?.start();
       const api = this.fileApi(origin.accountId);
@@ -121,16 +189,7 @@ export class TelegramRouter {
       return this.biReply(locale, id, state);
     }
     if (/^\/(?:publish|approve|reject|rollback|reactivate)(?:\s|$)/i.test(text)) return messages.ownerAction;
-    const file = message.document ?? message.photo?.at(-1);
-    const client = this.fileApi(origin.accountId);
-    const attachment = file && {
-      name: message.document ? message.document.file_name ?? 'attachment' : 'photo.jpg', size: file.file_size,
-      read: (limit: number, stop: AbortSignal) => {
-        if (!client) throw new Error('Telegram file unavailable');
-        return client.file(file.file_id, limit, stop);
-      },
-    };
-    const state = await this.bi.intake(row.id, origin, text, attachment, signal, lease?.id, step => lease?.progress?.step(step));
+    const state = await this.bi.intake(row.id, origin, text, this.attachment(origin, message), signal, lease?.id, step => lease?.progress?.step(step));
     if (state === 'ready' || signal.aborted) return;
     lease?.result?.(biProgressResult(state));
     return this.biReply(locale, row.id, state);
@@ -230,6 +289,12 @@ export function biProgressResult(state: string | undefined): ProgressResult {
   if (state === 'awaiting_review') return 'review';
   if (state === 'scheduled' || state === 'pending_plugin') return 'saved';
   return 'failed';
+}
+
+export function intakeProgressResult({ state }: IntakeReceipt): ProgressResult {
+  if (state === 'succeeded') return 'completed';
+  if (state === 'interrupted' || state === 'running') return 'unverified';
+  return state === 'failed' ? 'failed' : 'saved';
 }
 
 const linkHelp: Record<NonNullable<ReturnType<BiService['linkIssue']>>, string> = {

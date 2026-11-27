@@ -25,10 +25,12 @@ import { channelText } from '../channels/catalog.ts';
 import { topicKey } from './channel-migration.ts';
 import type { WebEvents } from '../http/events.ts';
 import { TurnProgress } from './progress.ts';
+import type { IntakeDispatcher, IntakeReceipt } from '../plugins/intake.ts';
+import type { Destination } from '../channels/transport.ts';
 
 export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: boolean, ledger: WebStore, dispatcher: Dispatcher,
   environment?: TelegramEnvironment, delegations?: DelegationService, pipeline?: ScheduledPipeline, clock = Date.now,
-  workflows?: WorkflowService, workbench?: () => string | undefined, events?: Pick<WebEvents, 'watchHarness'>) {
+  workflows?: WorkflowService, workbench?: () => string | undefined, events?: Pick<WebEvents, 'watchHarness'>, intake?: IntakeDispatcher) {
   const inbox = new TelegramInbox(join(root, 'telegram.sqlite'));
   let sessions: WebStore | undefined;
   try {
@@ -55,7 +57,7 @@ export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: 
     (id) => accounts.connections.get(id)?.client, () => {
       const model = ledger.executionProfile('bi', 'bi')?.defaultModel;
       return model && runtime.aliases.includes(model) ? model : undefined;
-    }, (id) => ledger.agentModelSource(id) !== 'gateway', workflowForms, workbench, events);
+    }, (id) => ledger.agentModelSource(id) !== 'gateway', workflowForms, workbench, events, intake);
   const inbound = dispatchTelegram(dispatcher, inbox, chat, router, accounts, (id) => ledger.channelLocale(id), runtime.redact, (id) => ledger.messageTrigger(id));
   const knowledge = runtime.knowledge?.reviewStore;
   const notices = delegationNotices(inbox, ledger, sessions, runtime.redact);
@@ -160,6 +162,13 @@ export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: 
     resumeAfterRestartFailure() { timer = startTimer(); },
     configured: () => accounts.connections.size > 0,
     approvedBiOrigins: () => router.bi.approvedOrigins(),
+    notifyIntake(destination: Destination, receipt: IntakeReceipt) {
+      if (stop.signal.aborted) return;
+      const locale = ledger.channelLocale(destination.agentId);
+      const reply = router.intakeReply(locale, receipt);
+      inbox.enqueueOutbound({ ...destination, effectKey: 'plugin-intake:' + receipt.id + ':' + receipt.state, locale,
+        ...(typeof reply === 'string' ? { text: reply } : reply) });
+    },
     runBi: (id: string, candidate?: Candidate, signal?: AbortSignal) => bi.run(id, candidate, signal),
     reviewBi: bi.review,
     inboxSchedule: {

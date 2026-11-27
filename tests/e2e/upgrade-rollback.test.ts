@@ -321,7 +321,9 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
         } finally { store.close(); }
         {
           using db = new DatabaseSync(webDatabase);
-          db.exec(`DROP TABLE assistant_project_handovers;
+          db.exec(`DROP TABLE plugin_events; DROP TABLE plugin_event_admissions; DROP TABLE plugin_mailbox_settings;
+            DROP TABLE plugin_intakes;
+            DROP TABLE assistant_project_handovers;
             ALTER TABLE assistant_project_folders DROP COLUMN test_command;
             ALTER TABLE assistant_project_folders DROP COLUMN default_branch;
             ALTER TABLE assistant_project_changes DROP COLUMN regeneration;
@@ -335,7 +337,13 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
         assert.match(upgrade(), /資料比對通過/);
         assert.equal(read(pointer).version, version);
         const { before, after } = read(journalPath).migration['web.sqlite'];
-        assert.deepEqual([before.userVersion, after.userVersion], [prior, 26]);
+        assert.deepEqual([before.userVersion, after.userVersion], [prior, webLedgerVersion]);
+        assert.equal(Object.hasOwn(before.counts, 'plugin_intakes'), false);
+        assert.equal(after.counts.plugin_intakes, 0);
+        for (const table of ['plugin_events', 'plugin_event_admissions', 'plugin_mailbox_settings']) {
+          assert.equal(Object.hasOwn(before.counts, table), false);
+          assert.equal(after.counts[table], 0);
+        }
         assert.equal(Object.hasOwn(before.counts, 'assistant_project_handovers'), false);
         assert.equal(after.counts.assistant_project_handovers, 0);
         assert.equal(after.counts.assistant_project_folders, 1);
@@ -360,6 +368,7 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
           .all('external_helper_limits', 'agent_workbook_settings').map(row => row.name),
           prior === 23 ? [] : ['agent_workbook_settings', 'external_helper_limits']);
         assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='assistant_project_handovers'").get(), undefined);
+        assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='plugin_intakes'").get(), undefined);
         assert.deepEqual(db.prepare("SELECT name FROM pragma_table_info('assistant_project_folders') WHERE name IN ('test_command','default_branch')").all(), []);
         assert.equal(db.prepare("SELECT identity FROM assistant_project_folders WHERE agent_id='synthetic-writer'").get()?.identity, '1:2:3');
         assert.equal(db.prepare('SELECT upstream_id FROM web_sessions WHERE id=?').get('legacy-workbook')?.upstream_id, 'synthetic-upstream');
