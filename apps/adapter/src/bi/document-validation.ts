@@ -39,7 +39,9 @@ export function modelCandidates(content: string) {
   return result.candidates as { name?: unknown; fields: Record<string, unknown> }[];
 }
 
-export const readingField = (field?: FieldDefinition) => field?.basis === 'inference';
+// Older definitions represented inference with the judgement class alone.
+export const readingField = (field?: FieldDefinition) => field?.basis === 'inference' ||
+  field?.basis === undefined && field?.class === 'judgement';
 
 const normalized = (value: string) => value.normalize('NFKC').toLowerCase();
 const enumKey = (value: string) => normalized(value).trim().replace(/[\s_-]+/gu, '');
@@ -221,10 +223,11 @@ export function consolidate(partials: PartialCandidate[], identities: string[], 
     const issues = [...candidate.issues];
     for (const field of fields) {
       const code = candidate.failures.get(field);
-      const basis = definitions.get(field)?.basis;
+      const definition = definitions.get(field);
       if (required.includes(field) && !candidate.fields.has(field) && !candidate.assessments.has(field) ||
           code && code !== 'missing-evidence') {
-        const missing = basis === 'assessment' ? 'invalid-value' : basis === 'inference' ? 'missing-inference-evidence' : 'missing-evidence';
+        const missing = definition?.basis === 'assessment' ? 'invalid-value' : readingField(definition) ?
+          'missing-inference-evidence' : 'missing-evidence';
         issues.push({ code: code === undefined || code === 'missing-evidence' ? missing : code, field });
       }
     }

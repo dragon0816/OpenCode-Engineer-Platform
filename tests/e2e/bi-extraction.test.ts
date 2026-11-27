@@ -393,7 +393,8 @@ test('extracts, verifies, reviews, publishes and cites synthetic documents', { t
       const byName = new Map(validation.candidates.map(candidate => [candidate.name, candidate]));
       assert.deepEqual(byName.get('ALPHA')?.issues, [{ code: 'duplicate' }]);
       assert.deepEqual(byName.get('BETA')?.issues, [{ code: 'invalid-quote', field: 'summary' }]);
-      assert.deepEqual(byName.get('GAMMA')?.issues, [{ code: 'missing-evidence', field: 'summary' }]);
+      // A synthesis requires a verified supporting passage even when it paraphrases the source.
+      assert.deepEqual(byName.get('GAMMA')?.issues, [{ code: 'missing-inference-evidence', field: 'summary' }]);
       assert.deepEqual(byName.get('DELTA')?.issues, [
         { code: 'unsupported-value', field: 'setting' }, { code: 'invalid-quote', field: 'summary' },
       ]);
