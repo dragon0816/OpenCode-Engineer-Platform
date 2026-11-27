@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { aborted } from 'node:util';
 import type { SearchEngine } from '../../adapter/src/opencode/search-engines.ts';
 import { publicAddress, resolvePublic, webReadMaxBytes, webURL } from '../../adapter/src/opencode/web-read.ts';
+import { acceptLanguage } from '../../adapter/src/opencode/web-identity.ts';
 import { searchResults, type SearchArgs } from '../../adapter/src/opencode/web-tools.ts';
 import { edgeExecutable, withEdge } from './edge-cdp.ts';
 
@@ -103,13 +104,6 @@ function publishedDate(date: string, now: number) {
   }
   const timestamp = Date.parse(date);
   return Number.isFinite(timestamp) && /\b\d{4}\b/.test(date) ? new Date(timestamp).toISOString() : null;
-}
-
-function acceptLanguage() {
-  const locale = Intl.DateTimeFormat().resolvedOptions().locale;
-  const language = locale.split('-')[0];
-  // Chromium adds the q-values itself.
-  return [...new Set([locale, language, 'en'])].join(',');
 }
 
 async function resultsPage(binary: string, url: URL, network: string[], engine: SearchEngine, signal: AbortSignal, authorize: () => void) {
