@@ -124,6 +124,7 @@ const assets = new Map([
   ['/knowledge-browser.js', ['src/knowledge-browser.js', 'text/javascript; charset=utf-8']],
   ['/knowledge.js', ['src/knowledge.js', 'text/javascript; charset=utf-8']],
   ['/knowledge-export.js', ['src/knowledge-export.js', 'text/javascript; charset=utf-8']],
+  ['/knowledge-git.js', ['src/knowledge-git.js', 'text/javascript; charset=utf-8']],
   ['/bi-documents.js', ['src/bi-documents.js', 'text/javascript; charset=utf-8']],
   ['/bi-ai-assist.js', ['src/bi-ai-assist.js', 'text/javascript; charset=utf-8']],
   ['/bi-builder.js', ['src/bi-builder.js', 'text/javascript; charset=utf-8']],

@@ -18,6 +18,8 @@ import { KnowledgeAsk } from '../../packages/knowledge/src/ask.ts';
 import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
 import { readPortable, writePortable } from '../../packages/knowledge/src/portable.ts';
 import { portableFixture } from '../fixtures/knowledge/portable.ts';
+import { gitSnapshot } from '../fixtures/knowledge/git.ts';
+import { GitRunner } from '../../apps/adapter/src/knowledge-git/git.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { largeKnowledgeFixture } from '../fixtures/knowledge/large.ts';
 import { goldFixture } from '../fixtures/knowledge/gold.ts';
@@ -1056,5 +1058,89 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
     const stopped = await runtime.stop();
     assert.equal(stopped.orphans, 0);
     assert.equal(stopped.supervisorExit, 0);
+  }
+});
+
+test('publishes a knowledge base through Git and subscribes from another OEP in both Chromium locales', { timeout: 120_000 }, async () => {
+  const root = dataDirectory();
+  const sender = join(root, 'git-sender');
+  const recipient = join(root, 'git-recipient');
+  mkdirSync(sender);
+  mkdirSync(recipient);
+  const remote = join(root, 'git-remote.git');
+  const git = new GitRunner(join(root, 'git-fixture'));
+  await git.run(['init', '--bare', '--quiet', '--template=', remote]);
+  const senderStore = new KnowledgeStore(join(sender, 'knowledge-fixture.sqlite'));
+  const recipientStore = new KnowledgeStore(join(recipient, 'knowledge-fixture.sqlite'));
+  const runtime = (area: string, reviewStore: KnowledgeStore) => ({
+    root: area, version: '2.3.2', alias: 'synthetic-knowledge', aliases: ['synthetic-knowledge'], builtInAliases: ['synthetic-knowledge'],
+    aliasHealth: () => [], redact: (value: string) => value,
+    knowledge: { reviewStore, overview: () => reviewStore.overview(), ask: new KnowledgeAsk(reviewStore, async () => ({ content: '{}' })) },
+    endpoint: { request: async () => new Response(null, { status: 503 }) },
+  }) as unknown as Runtime;
+  const snapshot = gitSnapshot();
+  senderStore.import(snapshot, Buffer.from(canonical(snapshot)));
+  const vault = snapshot.vault.id;
+  const server = await startAdapter(sender, runtime(sender, senderStore), () => {});
+  try {
+    const api = await webAPI(server.pairURL());
+    const invalid = await api.post('/api/capabilities/knowledge/git/configure', { vault,
+      remoteUrl: Object.assign(new URL('https://git.example.test/kb.git'), { username: 'synthetic', password: 'synthetic' }).href });
+    assert.equal(invalid.status, 400);
+    assert.equal((await invalid.json()).errorDetail.code, 'knowledge-git-invalid-remote');
+    const configured = await (await api.post('/api/capabilities/knowledge/git/configure',
+      { vault, remoteUrl: remote, windowDays: 90, dateFields: { event: 'event_date' } })).json();
+    assert.equal(configured.editions[0].state, 'committed');
+    const publicKey = configured.signer.publicKey as string;
+    const browser = await chromium(join(root, 'browser-git'));
+    try {
+      await browser.command('Page.navigate', { url: server.pairURL() });
+      await browser.ready('document.querySelector("#open-review")?.checkVisibility()');
+      await browser.evaluate('document.querySelector("#open-capabilities").click(); document.querySelector("#capability-knowledge").click()');
+      await browser.ready('document.querySelector("#knowledge-git-publish")?.checkVisibility()');
+      await inLocales(browser, async locale => {
+        assert.equal(await browser.evaluate('document.querySelector("#knowledge-publishing-title").textContent'),
+          locale === 'en' ? 'Publishing method' : '發布方式');
+        assert.equal(await browser.evaluate('document.querySelector("#knowledge-git-publish").textContent'),
+          locale === 'en' ? 'Publish to Git' : '發布到 Git');
+        assert.equal(await browser.evaluate('document.querySelector("#knowledge-git-public-key").value'), publicKey);
+      });
+      await browser.evaluate('window.confirm = () => true; document.querySelector("#knowledge-git-publish").click()');
+      await browser.ready('document.querySelector("#knowledge-publishing [role=status]")?.textContent.includes("1")' +
+        ' && !document.querySelector("#knowledge-git-publish")');
+      assert.ok((await git.text(['rev-parse', 'refs/tags/oep-release/1'], { gitDir: remote })).length >= 40);
+      const target = await startAdapter(recipient, runtime(recipient, recipientStore), () => {});
+      try {
+        await browser.command('Page.navigate', { url: target.pairURL() });
+        await browser.ready('document.querySelector("#open-review")?.checkVisibility()');
+        await browser.evaluate('document.querySelector("#open-capabilities").click(); document.querySelector("#capability-knowledge").click()');
+        await browser.ready('document.querySelector("#knowledge-git-subscribe-submit")');
+        await browser.evaluate(`(() => {
+          document.querySelector('.knowledge-git-subscribe').open = true;
+          document.querySelector('#knowledge-git-subscribe-url').value = ${JSON.stringify(remote)};
+          document.querySelector('#knowledge-git-subscribe-key').value = ${JSON.stringify(publicKey)};
+          document.querySelector('#knowledge-git-subscribe-submit').click();
+        })()`);
+        await browser.ready('document.querySelector("#knowledge-git-check")?.checkVisibility()');
+        const imported = recipientStore.overview()[0];
+        assert.match(imported.id, /^oepkb\//);
+        assert.equal(imported.modelEnabled, false, 'a subscribed edition needs model consent');
+        assert.equal(await browser.evaluate('document.querySelector("#vault").value'), imported.id);
+        await inLocales(browser, async locale => {
+          const text = await browser.evaluate<string>('document.querySelector(".knowledge-git-subscription").textContent');
+          assert.ok(text.includes(locale === 'en' ? 'Up to date and verified' : '已是最新，已驗證'), text);
+          assert.ok(text.includes(locale === 'en' ? 'Last 90 days' : '最近 90 天'), text);
+          assert.equal(await browser.evaluate('document.querySelector("#knowledge-git-check").textContent'),
+            locale === 'en' ? 'Update now' : '立即更新');
+        });
+        await browser.evaluate('document.querySelector("#knowledge-git-check").click()');
+        await browser.ready('document.querySelector("#knowledge-git-check") && !document.querySelector("#knowledge-git-check").disabled');
+        assert.equal(recipientStore.snapshot(imported.id)?.publication.revision, 'git-1');
+      } finally { await target.close(); }
+    } finally { await browser.close(); }
+  } finally {
+    await server.close();
+    senderStore.close();
+    recipientStore.close();
   }
 });
