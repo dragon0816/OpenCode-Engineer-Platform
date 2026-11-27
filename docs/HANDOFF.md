@@ -243,3 +243,10 @@
 - Package: `dist/OEP-1.0.12-windows-x64-bundled.zip` (bundled flavor, returns from the 1.0.11 standard install). Dry-run on a copy of real data: web 23→25, telegram 2→3, 7 DBs, 0 errors, no row-count changes.
 - Next version (not in 1.0.12): C9 Project (`f51882c`) + Project UI (`5bc9db0`); renumber its `024_project_settings.sql` to 026 and convert its Excel "chat mode" to the capability model on integration.
 - Upgraded 2026-11-27 (owner approved): `UPGRADE OK`, bundled flavor (vendor/node, vendor/python, vendor/opencode), 0 `.pyc` in the tree, OEP restarted, BI plugin 1.6.3 copied to the Desktop.
+
+## 2026-11-27: next steps after 1.0.12
+
+- 1.0.13 (integ/1.0.13, head 1dc848d): C9 Projects + Project UI, BI publish path + Skill-tab AI, local search classification + fallback (Google blocked: needs JavaScript; Bing fallback), compact transcript scrubber. Blocked on a deterministic `test:e2e:bi-plugin` failure (knowledge export download panel after publish), being fixed by Codex; then rerun, merge, bundled build, dry-run, owner approval.
+- 1.0.14: plugin intake rules (branch t3/plugin-intake-rules, 9a413a1; design docs/design/PLUGIN_INTAKE_RULES.md; BI plugin 1.6.4; its web migration 026 becomes 027 after 1.0.13) + plugin developer Skill/guide/template/validator (t3/plugin-developer-skill, 7cb9b07). Owner decision 2026-11-27: hand the plugin developer Skill and guide to colleagues together with 1.0.14, not before.
+- Owner chose Bing for local search on 1.0.12 (Google blocks headless queries). Longer term: ask the chatrs admin to enable a LiteLLM search tool.
+- Test-window hygiene: stop the installed OEP with /tmp/oep-stop.ps1 (ends the VBS starter first) so the "OEP could not start or stop" dialog does not appear.
