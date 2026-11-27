@@ -225,7 +225,7 @@ async function renderPage(lease: EdgeLease, url: URL, signal: AbortSignal, deadl
     }
     const status = guard.counters.status;
     if (status === undefined || status >= 400) throw new WebReadError('web-read-unavailable');
-    const text = page.text.replace(/[ \t ]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    const text = page.text.replace(/[ \t\u00a0]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
     let extracted = { title: page.title.trim().slice(0, 300), text: text.slice(0, webReadMaxText).toWellFormed(),
       truncated: text.length > webReadMaxText };
     // The visible text follows the page's own layout and hides what CSS hides, so it reads best for script-rendered data.
