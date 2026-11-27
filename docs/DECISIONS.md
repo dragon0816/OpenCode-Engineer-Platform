@@ -1159,3 +1159,92 @@ A primed session alone did not fix Chinese queries: Bing also degrades results f
 - Extraction: the page's visible text (`document.body.innerText`) is used, because it follows the page layout and leaves out what CSS hides. When it exceeds the text limit, the existing HTML-to-Markdown worker runs on the rendered DOM to drop navigation. Image attachment markers from the worker are reduced to their alternative text in both paths.
 - Search auto-read: the top two results are read in parallel within a 14 s budget, inside the 80 s tool limit. A result that still fails carries `readIssue`: `blocked`, `timeout`, `empty`, `unsupported` or `unavailable`. The guidance asks the model to read other results before it reports a limitation.
 - Known limit: the shared HTML-to-Markdown worker keeps Wikipedia's language list, about 3,000 characters, at the top of the extract. The 4,000-character search extract therefore holds little article text. `oep_web_read` returns the full 12,000 characters. Fixing the shared extractor is left for a separate change, because BI ingestion uses it too.
+## 2026-11-27 Project creation without a dedicated-agent name (owner decision, 1.0.15)
+
+- Creating a project no longer requires a name for its dedicated agent (專職智能體).
+- When the name is left blank, OEP fills it from the project:
+  - It uses the repo name or folder name, as「<名稱> 智能體」/「<name> Assistant」.
+  - It adds a numeric suffix when the name collides with an existing one.
+  - It falls back to「專案智能體」/「Project Assistant」when no name can be derived.
+- The name stays editable later.
+- Why: the owner considers a mandatory name an unnecessary barrier when creating a project.
+
+## 2026-11-27 Link reader panel has no site restriction (owner decision, 1.0.15)
+
+- When the owner clicks a link and it opens in the right-hand reader panel, OEP reads that page with no site allowlist. Public sites, company intranet sites and the BI-approved list are all treated the same. The only things refused are schemes that are not web pages: `file:`, `javascript:`, `data:` and similar.
+- The owner's reasoning: data classification is enforced by a separate system, and OEP must not add its own blocking here. Repeated restrictions in this path made links fail.
+- The panel uses the general web reader, which does a static read and falls back to rendering in a disposable Edge. Page scripts never run inside OEP.
+- This decision does not change the model's own `oep_web_read` and `oep_web_search` auto-reads, which still use the public-address rule. Change that only on an explicit owner decision.
+
+## 2026-11-27 Dedicated persistent Edge for web reading, with hand-off to the owner (owner decision, 1.0.15)
+
+- OEP reads web pages in stages:
+  1. It tries a static read with a regular Edge User-Agent.
+  2. If that read is refused, or the page needs JavaScript, it falls back to rendering in OEP's own **persistent** Edge profile, kept under the OEP data root.
+- The rendered read runs a real Edge with a normal window size, kept hidden. It keeps cookies, site consent and any sign-ins the owner makes there. It is separate from the owner's personal Edge profile.
+- When a page shows a CAPTCHA, a "verify you are human" check or a sign-in wall, OEP shows that Edge window. The owner handles it once, then reading continues. These checks are never bypassed automatically.
+- The same mechanism serves:
+  - the reader panel for clicked links, which has no site restriction (see the earlier entry);
+  - the model's web-read and auto-read after search.
+- Rejected:
+  - A disposable profile per read: strict sites still refuse a first-time visitor.
+  - Borrowing the owner's personal Edge profile: it exposes all personal sign-ins, and the profile lock conflicts while the owner has Edge open.
+
+## 2026-11-27 Restore agent-browser and searxng-search as default Skills (owner correction, 1.0.15)
+
+- The owner's original default-Skill list included both `agent-browser` and `searxng-search`. Neither has shipped:
+  - The tech lead removed `searxng-search` to keep the list at 20, assuming that agent-browser covers web search. That was not the owner's decision.
+  - `agent-browser` was never delivered.
+- Both ship in 1.0.15 as default Skills, backed by OEP tools.
+  - `agent-browser` is backed by OEP's dedicated persistent Edge (see the decision above).
+    - Agents may open pages, read rendered content, click, fill fields, scroll and take page snapshots, with no site allowlist.
+    - Sign-in walls and CAPTCHAs hand the window to the owner.
+    - Actions that submit data to external sites (form submit, purchase, post) follow the existing approval model for external write effects.
+  - `searxng-search` is backed by a new search source, **SearXNG**, under Settings → 模型提供者 → Search.
+    - The owner enters a SearXNG base URL; OEP uses its JSON API.
+    - When no SearXNG source is configured, the Skill falls back to OEP's existing search (Gateway search, otherwise Bing through Edge).
+- The default Skill list grows beyond 20 instead of dropping another Skill.
+
+## 2026-11-27 web-test default Skill and SearXNG without Docker (owner input)
+
+- `web-test` also becomes a default Skill. Workflow authoring needs it, for example to verify browser steps such as the Sales OI C4C read.
+  - It is backed by OEP's dedicated Edge: open a page, act, assert visible text or elements, and capture a screenshot as evidence.
+- SearXNG must work for the whole company, and most company PCs cannot install Docker. Plan:
+  - Preferred: one shared SearXNG server on the company network, run by IT or the Gateway admin. Every OEP points at its URL, and nothing is installed on individual PCs.
+  - Fallback, pending a spike: OEP runs SearXNG itself as a local background process using its bundled Python, with no Docker.
+    - SearXNG is AGPL-3.0. Running it unmodified as a separate process is acceptable. Ship its license and source reference, and confirm with the owner before bundling.
+    - Windows is not an officially supported SearXNG platform, so the spike must prove that it starts and searches reliably on Windows.
+  - Until either option exists, `searxng-search` uses OEP's existing search.
+- 2026-11-27 update: the owner confirmed that a shared company server (option A) is not possible. OEP will bundle and run SearXNG locally (option B), subject to the Windows spike result. Running AGPL-3.0 SearXNG unmodified as a separate local process is accepted. OEP ships its license and a source reference.
+
+## 2026-11-28 Standalone desktop application with Electron (owner decision)
+
+- After the items requested on 2026-11-27 are complete, OEP is packaged as a standalone Windows desktop application. Those items are:
+  - 1.0.15
+  - web reading through a dedicated Edge
+  - the link reader panel
+  - the agent-browser, web-test and searxng-search Skills
+  - local SearXNG
+- Shell: **Electron**, chosen by the owner over WebView2. Reasons:
+  - The browser engine version is pinned and verified by us, independent of company PC settings.
+  - A later macOS version is easier.
+- Accepted cost: the package grows to roughly 880 MB per version.
+- Architecture follows the packaging assessment (`docs/reviews/ELECTRON_PACKAGING_ASSESSMENT.md`, branch commit 4199919): a thin Electron shell.
+  - The existing Node service, Python, OpenCode and local SearXNG run as separate supervised processes.
+  - Security settings and behaviour: `contextIsolation`, `sandbox`, no `nodeIntegration`, single-instance lock, system tray for "keep running / stop and exit", and external links handed to the default browser.
+  - Install, upgrade, rollback and uninstall keep the existing maintenance scripts.
+  - Authenticode signing is required for company deployment.
+
+## 2026-11-28 SearXNG ships as a fallback search source (owner decision, 1.0.15)
+
+- Spike result (`docs/reviews/SEARXNG_WINDOWS_SPIKE.md`, branch commit 2e5fd1b):
+  - SearXNG runs on Windows with OEP's bundled Python 3.12.10. It needs no Docker, no admin rights and no compiler.
+  - Startup takes about 1–6 s and it uses about 70–80 MB of memory.
+  - It needs a 6-line shim to replace a Unix-only module.
+  - Only Bing is a dependable engine. Google refuses, DuckDuckGo shows a CAPTCHA, and Brave rate-limits.
+- Decision:
+  - Bundle SearXNG (about +95 MB) as a **fallback** source behind the `searxng-search` Skill.
+  - Primary search stays Bing through Edge, plus dedicated-Edge page reading.
+  - SearXNG is used only when primary search fails, or when the Skill is invoked explicitly.
+  - Follow the spike's design: on-demand start, 127.0.0.1 on a random port, a per-user secret, a parent-PID watchdog, engine settings rebuilt from OEP's template, and a pinned version updated with OEP releases.
+  - Ship the AGPL-3.0 license and the exact source including the shim, and add curl_cffi's bundled-library notices to the third-party notices.
