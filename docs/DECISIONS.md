@@ -859,3 +859,9 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 
 - Returning a controlled 404 for `GET /v1/model/info` reproduced the probe failure. The Gateway client fell back to `GET /model/info`, which the synthetic handler sent through its POST-only assertion. The probe printed a generic failure and set exit code 1 even though the browser assertions passed. The earlier three messages occurred in this fixture. Their exact request details were unavailable.
 - The synthetic Gateway serves both model metadata routes. The browser fixture now forces the unversioned fallback during refresh and verifies that the request arrived.
+
+## 2026-11-27 BI publication status and background refresh
+
+- In `3410a3b`, the card review workspace began displaying publication state inside the result of a separate evidence comparison. The publish request can succeed and the refreshed review row can already be published while the workspace still shows the old approved state. The synthetic Chromium replay at `bbe9369` held the comparison response after one successful publish request and reproduced the original `Published v` timeout. The diagnostic records HTTP statuses and response order.
+- The workspace updates its publication section from the refreshed review row as soon as the row is available. Evidence can finish loading independently. A preview that became inactive before its comparison was rendered can load the comparison when reactivated.
+- Closing the review refreshes the builder in the background. A fresh progress request supersedes any earlier poll, and only the current request may update state or schedule the next poll. Publication makes the export action available even while the run summary refreshes. The Chromium replay confirms that publication and export become available with the earlier approved response still held and remain available after it is delivered.
