@@ -14,7 +14,7 @@ import { awaitBrokerReady, createSession, promptID, submitOnce, validateSessionP
 import type { Agent } from '../opencode/sessions.ts';
 import { allowedModelTool, biQueryTool, delegateTool, knowledgeTool, readFileTool, retainsPermissions, sessionPermissions, webReadTool, webSearchTool, workflowTool, writeFileTool, writeWorkbookTool } from '../opencode/permissions.ts';
 import { hideWebEvidence, readArgs, searchArgs, webConfidential, webEvidence, webGuidance } from '../opencode/web-tools.ts';
-import { WebReadError, webURL } from '../opencode/web-read.ts';
+import { WebReadError, webReadIssue, webURL } from '../opencode/web-read.ts';
 import { activeWebSearch, failedSearchFallback, reportedSearch, runWebSearch, searchToolFailure, webSearchFailure,
   type SearchProvider, type SearchReport } from '../opencode/web-search.ts';
 import { biQuerySkill } from '../opencode/bi-query-skill.ts';
@@ -64,6 +64,8 @@ type DelegatedTurn = {
 type TurnLease = { id: string; start: () => void; signal: AbortSignal; delegation?: DelegatedTurn };
 export type DelegatedTurnLease = TurnLease & { delegation: DelegatedTurn };
 const active = new Set<RunState>(['accepted', 'running', 'awaiting_permission', 'background']);
+// Fits a static read plus a browser read of the top search results within the tool's own budget.
+const autoReadBudget = 14_000;
 
 type ToolCard = SearchReport & {
   id: string; name: string; status: 'running' | 'done' | 'failed' | 'cancelled'; startedAt: number; finishedAt?: number;
@@ -932,13 +934,15 @@ export class ChatService {
       const checkWebTarget = (target: string) => {
         if (this.runtime.redact(target) !== target || blockedExternalText.test(target)) throw new WebReadError('web-credentials');
       };
-      const readPage = async (value: string, toolSignal: AbortSignal, authorize: () => void) => {
+      const readPage = async (value: string, toolSignal: AbortSignal, authorize: () => void, budget?: number) => {
         authorize();
         checkWebTarget(value);
         const url = webURL(value);
         if (!url) throw new WebReadError('web-read-public-url-required');
         this.ledger.recordWebLookup(scope.agentID, 'read', url.href);
-        const result = await this.runtime.readWebPage!(url.href, toolSignal, authorize);
+        // A browser read after a refused or script-rendered static read is audited as its own read.
+        const result = await this.runtime.readWebPage!(url.href, toolSignal, authorize,
+          { budget, rendering: target => this.ledger.recordWebLookup(scope.agentID, 'read', target) });
         return { ...result, text: this.runtime.redact(result.text), title: this.runtime.redact(result.title),
           url: this.runtime.redact(result.url) };
       };
@@ -971,15 +975,18 @@ export class ChatService {
               if (!this.runtime.readWebPage || !allowedModelTool(scope.permissions, webReadTool)) {
                 return { ...report, results: evidence.hold(results) };
               }
-              const readSignal = AbortSignal.any([toolSignal, AbortSignal.timeout(5_000)]);
+              // Read the top results in parallel. The budget leaves room for a browser read after a refused static read.
+              const readSignal = AbortSignal.any([toolSignal, AbortSignal.timeout(autoReadBudget)]);
               const pages = await Promise.allSettled(results.slice(0, 2).map(async ({ url }) => {
-                const page = await readPage(url, readSignal, () => authorizeWeb(readSignal, name, webReadTool));
+                const page = await readPage(url, readSignal, () => authorizeWeb(readSignal, name, webReadTool), autoReadBudget);
                 return { ...page, text: page.text.slice(0, 4_000).toWellFormed(), truncated: page.truncated || page.text.length > 4_000 };
               }));
               authorizeWeb(toolSignal, name, webReadTool);
               return { ...report, results: evidence.hold(results.map((result, index) => {
                 const page = pages[index];
-                return page?.status === 'fulfilled' ? { ...result, page: page.value } : result;
+                if (!page) return result;
+                // A short reason lets the model read another result instead of giving up.
+                return page.status === 'fulfilled' ? { ...result, page: page.value } : { ...result, readIssue: webReadIssue(page.reason) };
               })) };
             }
           } catch (error) {

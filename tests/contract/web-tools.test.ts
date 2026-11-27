@@ -8,8 +8,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { brotliCompressSync, deflateRawSync, deflateSync, gzipSync } from 'node:zlib';
 import { gatewaySearch } from '../../apps/adapter/src/opencode/gateway.ts';
-import { requestPinned, WebReadError, webReader, webReadMaxBytes } from '../../apps/adapter/src/opencode/web-read.ts';
-import { hideWebEvidence, webEvidence } from '../../apps/adapter/src/opencode/web-tools.ts';
+import { readableMarkdown, requestPinned, WebReadError, webReader, webReadIssue, webReadMaxBytes } from '../../apps/adapter/src/opencode/web-read.ts';
+import { hideWebEvidence, webEvidence, webGuidance } from '../../apps/adapter/src/opencode/web-tools.ts';
 import { allowedModelTool, sessionPermissions, webReadTool, webSearchTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 
@@ -288,6 +288,18 @@ test('static reader hands refused, challenged and script-rendered pages to the b
       assert.equal(calls.length, 1);
     });
   } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+});
+
+test('read failures map to short reasons the model can act on', () => {
+  const timeout = new DOMException('The operation timed out.', 'TimeoutError');
+  assert.equal(webReadIssue(timeout), 'timeout');
+  assert.equal(webReadIssue(new WebReadError('web-read-timeout')), 'timeout');
+  assert.equal(webReadIssue(new WebReadError('web-read-unavailable')), 'blocked');
+  assert.equal(webReadIssue(new WebReadError('web-read-empty')), 'empty');
+  assert.equal(webReadIssue(new WebReadError('web-read-size-limit')), 'unsupported');
+  assert.equal(webReadIssue(new Error('socket hang up')), 'unavailable');
+  assert.match(webGuidance(true, true, true, false), /readIssue \(blocked, timeout, empty\).*call oep_web_read on the next most relevant result URLs/);
+  assert.equal(readableMarkdown('![晴時多雲](bi-asset:image:3) 19 - 24\n\n\n\n![SVG](bi-asset:image:4)'), '晴時多雲 19 - 24');
 });
 
 test('web excerpts can be expanded only for the active turn', () => {
