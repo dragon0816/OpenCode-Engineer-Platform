@@ -1693,7 +1693,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     renderConversion(run, openPanel('bi-conversion-' + run.id, label, opener));
   }
 
-  function renderConversion(run, panel, originalFirst = false) {
+  function renderConversion(run, panel, savedFirst = false) {
     const scope = packDomain;
     void conversionEditor(api, panel, sourceName(run), run, result => {
       for (const item of ledger.values()) {
@@ -1708,7 +1708,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       }
       if (current?.id === result.id) draw(result, false);
       else { ledger.set(result.id, result); drawSources(); }
-    }, () => !busy && scope === packDomain && matchingRuns(true).some(item => item.id === run.id && sourceInScope(item)), originalFirst);
+    }, () => !busy && scope === packDomain && matchingRuns(true).some(item => item.id === run.id && sourceInScope(item)), savedFirst);
   }
 
   async function reconvertSource(run) {
@@ -1735,16 +1735,18 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     }
     const title = message('preview.reader');
     const panel = openPanel('bi-source-reader-' + run.id, title, opener);
-    if (panel.body.childElementCount) return;
-    const actions = element('div');
-    actions.className = 'file-actions';
-    const address = externalURL(run.source.url);
-    if (address) confirmLink(address, message('chat.open-in-browser'), actions, panel.signal);
-    const body = element('div');
-    panel.body.append(actions, body);
+    const { body } = panel;
+    if (body.childElementCount) return;
     if (run.source.originalHTML) {
-      renderConversion(run, { ...panel, body }, true);
+      renderConversion(run, panel, true);
       return;
+    }
+    const address = externalURL(run.source.url);
+    if (address) {
+      const actions = element('div');
+      actions.className = 'file-actions';
+      confirmLink(address, message('biSource.original'), actions, panel.signal);
+      body.append(actions);
     }
     const status = element('p', run.scheduled ? message('biSource.originalMissing') : message('biSource.originalReconvert'));
     status.setAttribute('role', 'status');
@@ -1762,7 +1764,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
           panel.heading.tabIndex = -1;
           panel.heading.focus();
         }
-        renderConversion(result, { ...panel, body }, true);
+        renderConversion(result, panel, true);
       } else {
         setText(status, message('biSource.reconvertFailed'));
         reload.disabled = false;

@@ -298,7 +298,7 @@ export function biInspection(api, signal, target, showCards, editCard, scope, op
       values.append(element('dt', name), element('dd', typeof value === 'string' ? value : JSON.stringify(value)));
     }
     const citations = element('ul');
-    for (const { source, sourceId, locator, quote, originalRun } of result.citations) {
+    for (const { source, sourceId, locator, quote, originalRun, sourceUrl } of result.citations) {
       const item = element('li');
       const reference = button(joinText([source, sourceLocation(locator, { sourceId })]), async event => {
         const panel = openPanel('bi-passage-' + JSON.stringify([sourceId, locator, quote]), message('cards.source-passage'), event.currentTarget);
@@ -309,7 +309,7 @@ export function biInspection(api, signal, target, showCards, editCard, scope, op
         const place = element('p', joinText([source, sourceLocation(locator, { sourceId })]));
         panel.body.append(place);
         highlightQuote(passage, quote, quote);
-        sourceViews(api, panel, { id: originalRun, source: { originalHTML: Boolean(originalRun) } },
+        sourceViews(api, panel, { id: originalRun, source: { originalHTML: Boolean(originalRun), url: sourceUrl } },
           source || message('cards.source-passage'), passage, { quote, locator });
         const full = originalRun && !locator.startsWith('owner-markdown:') ?
           await api.call('bi.candidatepassage', { id: originalRun, segment: sourceSegment(sourceId) - 1 }, panel.signal)
