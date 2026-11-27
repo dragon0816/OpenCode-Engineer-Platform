@@ -293,3 +293,19 @@
     - The owner's exact failing query ("台北市 今天 天氣 中央氣象署", cwa.gov.tw, last week) falls back from Google to Bing and returns 5 cwa.gov.tw pages.
     - A plain Bing query returns CWA and AccuWeather pages.
   - Limitation: I cannot pair my own browser with the installed OEP. The pair URL goes only to the default browser, via an environment variable, and is single-use. So the GUI walk-through still needs the owner. TASKS has an item for a safe lead or test pairing path.
+
+## 2026-11-28: plan to finish 1.0.15 (owner instruction)
+
+- Owner instruction: run straight through to a finished Sales OI feature, then upgrade and run the complete test, so that only one full check run is needed. This is the owner's approval to upgrade to 1.0.15 once the full serial gate run and the data-copy dry run both pass. If anything fails, stop and report instead.
+- In flight:
+  - Part A (Codex): merges `t3/open-original-source-url` and `t3/rendered-web-page-reading`, fixes `test:bi-extraction` (0 vs 5 extraction regression), `test:e2e:capabilities` (oepkb label) and `test:e2e:delegation`, and makes the link reader panel unrestricted.
+  - Part B (Claude): builds the dedicated persistent Edge with CAPTCHA and sign-in hand-off, adds the agent-browser, web-test and searxng-search default Skills, and bundles SearXNG as a fallback search source (spike: docs/reviews/SEARXNG_WINDOWS_SPIKE.md).
+- Next:
+  1. Integrate Part A and Part B.
+  2. Run the full serial gates, including guard gates.
+  3. Build the bundled 1.0.15 and dry-run it.
+  4. Upgrade.
+  5. Run live checks on the installed build: web reads, search, the panel and project creation.
+  6. Install a separate test OEP on TP401555 and run the Sales OI comparison with AEP.
+  7. After that, build the Electron desktop prototype.
+- Housekeeping: 1,305 leaked test Edge processes (test profiles under %TEMP%, from 11/23–11/24) were stopped on 11/28.
