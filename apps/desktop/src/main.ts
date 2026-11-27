@@ -1,0 +1,173 @@
+// Electron main process of the OEP desktop application: a thin shell that starts the
+// existing OEP service as a separate Node process and shows its workbench in a window.
+import { app, BrowserWindow, Menu, Tray, dialog, nativeImage, session, shell } from 'electron';
+import type { MenuItemConstructorOptions, WebContents } from 'electron';
+import { fork } from 'node:child_process';
+import { appendFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { desktopOptions } from './options.ts';
+import { downloadAllowed, externalURL, navigationDecision, permissionAllowed, permissionCheckAllowed, sameOrigin } from './policy.ts';
+import { ServiceProcess } from './service.ts';
+import { DesktopShell } from './shell.ts';
+import { desktopText } from './text.ts';
+
+const options = desktopOptions(process.argv, process.env, process.execPath);
+// The end-to-end test drives the packaged app over a loopback DevTools port and records
+// external links and notices instead of opening the default browser or modal dialogs.
+const e2e = process.env.OEP_DESKTOP_E2E === '1';
+mkdirSync(options.profile, { recursive: true });
+app.setPath('userData', options.profile);
+app.setPath('sessionData', options.profile);
+app.setAppUserModelId('OEP.Desktop');
+if (!e2e) app.commandLine.removeSwitch('remote-debugging-port');
+
+const record = (name: string, value: unknown) => appendFileSync(join(options.profile, name), JSON.stringify(value) + '\n');
+
+if (!app.requestSingleInstanceLock()) {
+  // The running instance receives 'second-instance' and focuses its window.
+  app.exit(0);
+} else {
+  void app.whenReady().then(start, (error: unknown) => {
+    dialog.showErrorBox('OEP', error instanceof Error ? error.message : String(error));
+    app.exit(1);
+  });
+}
+
+function start() {
+  const text = desktopText(app.getLocale());
+  const icon = nativeImage.createFromPath(join(__dirname, 'icon.ico'));
+  const statePath = join(options.profile, 'desktop-state.json');
+  const readState = () => {
+    try { return JSON.parse(readFileSync(statePath, 'utf8')) as { closeNoticeShown?: boolean }; }
+    catch { return {}; }
+  };
+  let origin: string | undefined;
+  let service: ServiceProcess | undefined;
+
+  const openExternal = (url: string) => {
+    const target = externalURL(url);
+    if (!target) return;
+    if (e2e) record('e2e-external.jsonl', target);
+    else void shell.openExternal(target).catch(() => {});
+  };
+
+  const oep = session.fromPartition('oep');
+  oep.setSpellCheckerEnabled(false);
+  oep.setPermissionRequestHandler((_contents, permission, callback, details) => {
+    callback(permissionAllowed({ permission, origin, requestingUrl: details.requestingUrl, isMainFrame: details.isMainFrame,
+      mediaTypes: details.mediaTypes }));
+  });
+  oep.setPermissionCheckHandler((_contents, permission, requestingOrigin, details) =>
+    permissionCheckAllowed(permission, requestingOrigin, origin, details.mediaType));
+  oep.on('will-download', (event, item) => {
+    if (!downloadAllowed(item.getURL(), origin)) event.preventDefault();
+  });
+
+  const webPreferences = {
+    partition: 'oep', sandbox: true, contextIsolation: true, nodeIntegration: false, nodeIntegrationInSubFrames: false,
+    nodeIntegrationInWorker: false, webviewTag: false, webSecurity: true, allowRunningInsecureContent: false,
+    navigateOnDragDrop: false, spellcheck: false, safeDialogs: true, devTools: e2e,
+  };
+
+  const guard = (contents: WebContents) => {
+    contents.on('will-navigate', (event, url) => {
+      const decision = navigationDecision(url, origin);
+      if (decision === 'allow') return;
+      event.preventDefault();
+      if (decision === 'external') openExternal(url);
+    });
+    contents.on('will-redirect', (event, url) => {
+      if (!sameOrigin(url, origin)) event.preventDefault();
+    });
+    contents.on('will-frame-navigate', (event) => {
+      if (event.isMainFrame || sameOrigin(event.url, origin) || /^about:(?:blank|srcdoc)$/.test(event.url)) return;
+      event.preventDefault();
+    });
+    contents.on('will-attach-webview', (event) => event.preventDefault());
+    contents.setWindowOpenHandler(({ url }) => {
+      // Same-origin pages, such as a standalone preview, open in another sandboxed OEP window.
+      if (sameOrigin(url, origin)) {
+        return { action: 'allow', overrideBrowserWindowOptions: { icon, autoHideMenuBar: true, webPreferences } };
+      }
+      openExternal(url);
+      return { action: 'deny' };
+    });
+    contents.on('did-create-window', (child) => guard(child.webContents));
+  };
+
+  const menu: MenuItemConstructorOptions[] = [
+    { role: 'editMenu' },
+    { label: 'View', submenu: [{ role: 'reload' }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' },
+      { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }] },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(menu));
+
+  const window = new BrowserWindow({
+    width: 1280, height: 860, minWidth: 720, minHeight: 480, show: false, title: 'OEP', icon, autoHideMenuBar: true,
+    backgroundColor: '#ffffff', webPreferences,
+  });
+  guard(window.webContents);
+
+  const desktop = new DesktopShell({
+    text,
+    background: options.background,
+    window: () => window,
+    service: () => service,
+    setOrigin: (value) => { origin = value; },
+    setStatus: (status) => { if (!tray.isDestroyed()) tray.setToolTip(status); },
+    notify: async (title, message) => {
+      if (e2e) { record('e2e-notices.jsonl', { title }); return; }
+      await dialog.showMessageBox({ type: 'info', title, message: title, detail: message, buttons: [text.ok], noLink: true });
+    },
+    closeNoticeShown: () => readState().closeNoticeShown === true,
+    markCloseNoticeShown: () => writeFileSync(statePath, JSON.stringify({ ...readState(), closeNoticeShown: true })),
+    exit: (code) => app.exit(code),
+  });
+
+  const tray = new Tray(icon);
+  tray.setToolTip(text.starting);
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: text.open, click: () => desktop.open() },
+    { type: 'separator' },
+    { label: text.stopAndQuit, click: () => void desktop.stopAndQuit() },
+  ]));
+  tray.on('click', () => desktop.open());
+
+  window.on('close', (event) => desktop.onWindowClose(event));
+  window.on('session-end', () => void desktop.stopAndQuit());
+  window.webContents.on('render-process-gone', () => void desktop.onRendererGone());
+  app.on('second-instance', () => desktop.open());
+  app.on('before-quit', (event) => desktop.onBeforeQuit(event));
+  app.on('window-all-closed', () => { /* OEP keeps running in the notification area. */ });
+
+  if (!options.background) {
+    const splash = '<!doctype html><meta charset="utf-8"><title>OEP</title><body style="font:16px system-ui;display:grid;' +
+      'place-items:center;height:96vh;color:#184960">' + text.starting.replace(/[<&]/g, '') + '</body>';
+    void window.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(splash)).catch(() => {});
+    window.once('ready-to-show', () => desktop.open());
+  }
+
+  const logs = join(options.profile, 'logs');
+  mkdirSync(logs, { recursive: true });
+  const log = createWriteStream(join(logs, 'service.log'), { flags: 'w' });
+  const entry = join(options.releaseRoot, 'apps', 'launcher', 'src', 'web.ts');
+  if (!existsSync(entry)) throw new Error('OEP release files are missing');
+  const child = fork(entry, ['--desktop'], {
+    cwd: options.releaseRoot,
+    execPath: process.execPath,
+    execArgv: ['--use-system-ca', '--disable-warning=ExperimentalWarning'],
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', OEP_DATA_DIR: options.dataRoot },
+    stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+    // OEP.exe is a GUI-subsystem program, so the service gets no console window.
+    serialization: 'json',
+  });
+  child.stdout?.pipe(log, { end: false });
+  child.stderr?.pipe(log, { end: false });
+  service = new ServiceProcess(child, {
+    ready: (url) => desktop.onReady(url),
+    reopen: () => desktop.open(),
+    busy: () => desktop.onBusy(),
+    failed: (message) => desktop.onFailed(message),
+    exit: (code, requested) => void desktop.onServiceExit(code, requested),
+  });
+}
