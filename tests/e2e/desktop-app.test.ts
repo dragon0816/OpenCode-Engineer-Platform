@@ -322,6 +322,23 @@ test('the packaged desktop app pairs, guards its window, installs plugins and st
   }
   await until(async () => leftovers(releaseRoot, data).length === 0 || undefined, 20_000)
     .catch(() => assert.deepEqual(leftovers(releaseRoot, data), []));
+
+  // The tray menu's 「停止服務並結束」 stops the service first and then the shell, leaving nothing running.
+  const tray = launch(executable, data, [], true);
+  try {
+    page = await attach(tray.profile, (url) => /^http:\/\/127\.0\.0\.1:\d+\//.test(url));
+    await page.ready('document.querySelector("#stop")?.disabled === false', 90_000);
+    writeFileSync(join(tray.profile, 'e2e-tray.request'), 'stop');
+    assert.equal(await waitForExit(tray.exited, 60_000), 0);
+    assert.deepEqual(jsonLines(join(tray.profile, 'e2e-events.jsonl')).at(-1), { event: 'tray', item: 'stop' });
+  } finally {
+    page?.close();
+    if (tray.child.exitCode === null && tray.child.pid) {
+      spawnSync(join(process.env.SystemRoot!, 'System32/taskkill.exe'), ['/pid', String(tray.child.pid), '/t', '/f']);
+    }
+  }
+  await until(async () => leftovers(releaseRoot, data).length === 0 || undefined, 20_000)
+    .catch(() => assert.deepEqual(leftovers(releaseRoot, data), []));
 });
 
 // OEP_TEST_BROWSER_RELEASE names a bundled (browser flavor) ZIP of an older version.

@@ -3,7 +3,7 @@
 import { app, BrowserWindow, Menu, Tray, dialog, nativeImage, session, shell } from 'electron';
 import type { MenuItemConstructorOptions, WebContents } from 'electron';
 import { fork } from 'node:child_process';
-import { appendFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { desktopOptions } from './options.ts';
 import { downloadAllowed, externalURL, navigationDecision, permissionAllowed, permissionCheckAllowed, sameOrigin } from './policy.ts';
@@ -144,12 +144,22 @@ function start() {
 
   const tray = new Tray(icon);
   tray.setToolTip(text.starting);
-  tray.setContextMenu(Menu.buildFromTemplate([
-    { label: text.open, click: () => desktop.open() },
-    { type: 'separator' },
-    { label: text.stopAndQuit, click: () => void desktop.stopAndQuit() },
-  ]));
+  const trayOpen: MenuItemConstructorOptions = { label: text.open, click: () => desktop.open() };
+  const trayStop: MenuItemConstructorOptions = { label: text.stopAndQuit, click: () => void desktop.stopAndQuit() };
+  tray.setContextMenu(Menu.buildFromTemplate([trayOpen, { type: 'separator' }, trayStop]));
   tray.on('click', () => desktop.open());
+  if (e2e) {
+    // A test cannot click the notification area. It names a tray menu item ("open" or "stop")
+    // in a request file, and the shell runs that item's own click handler.
+    const request = join(options.profile, 'e2e-tray.request');
+    setInterval(() => {
+      if (!existsSync(request)) return;
+      const item = readFileSync(request, 'utf8').trim();
+      rmSync(request, { force: true });
+      record('e2e-events.jsonl', { event: 'tray', item });
+      ({ open: trayOpen, stop: trayStop } as Record<string, MenuItemConstructorOptions>)[item]?.click?.();
+    }, 250).unref();
+  }
 
   app.on('second-instance', () => {
     if (e2e) record('e2e-events.jsonl', { event: 'second-instance' });
