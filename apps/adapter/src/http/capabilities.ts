@@ -1,7 +1,6 @@
 import type { IncomingMessage } from 'node:http';
 import { basename } from 'node:path';
 import { atRepo } from '../../../launcher/src/paths.ts';
-import { maxSnapshotBytes, publishedBytes } from '../../../../packages/knowledge/src/convert-aep.ts';
 import { isLocalAbsoluteFolder } from '../../../../packages/knowledge/src/repository-files.ts';
 import { identifier } from '../../../../packages/knowledge/src/snapshot.ts';
 import { portableLimit } from '../../../../packages/knowledge/src/portable.ts';
@@ -198,27 +197,14 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
       if (typeof id !== 'string' || !identifier.test(id) || typeof revision !== 'string' || !identifier.test(revision) ||
         !knowledge.reviewStore.removePublishedImport(id, revision)) throw new HttpError(409, 'knowledge-import-changed');
       store.removeKnowledgeRead(id);
-    } else if (action === 'repository') {
-      const input = await body();
-      if (input.allowModel !== undefined && typeof input.allowModel !== 'boolean') throw new HttpError(400, 'invalid-repository-path');
-      const folder = await folderInput(input, signal);
-      if (folder === undefined) return null;
-      try { knowledge.importRepository(folder, input.allowModel === true, basename(folder)); }
-      catch { throw new HttpError(422, 'repository-import-failed'); }
     } else if (action === 'portable') {
       const name = sourceName(request, 'knowledge-package-invalid');
+      if (!/\.oepkb$/i.test(name)) throw new HttpError(422, 'knowledge-package-invalid');
       const bytes = await upload(request, portableLimit, 'knowledge-package-invalid');
       try {
         const imported = knowledge.reviewStore.importPortable(bytes, name);
         if (imported.changed) store.removeKnowledgeRead(imported.id);
       } catch (error) { portableFailure(error); }
-    } else if (action === 'package' || action === 'package-model') {
-      const source = sourceName(request, 'knowledge-package-invalid');
-      const bytes = await upload(request, maxSnapshotBytes, 'knowledge-package-invalid');
-      try {
-        const { snapshot, original } = publishedBytes(bytes);
-        knowledge.reviewStore.import(snapshot, original, action === 'package-model', source);
-      } catch { throw new HttpError(422, 'knowledge-package-invalid'); }
     } else throw missing();
     return knowledge.reviewStore.publishedImports();
   };

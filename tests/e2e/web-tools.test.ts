@@ -3,15 +3,17 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { connect, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
-import { webReadTool, webSearchTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { browserTool, webReadTool, webSearchTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { requestPinned, webReader } from '../../apps/adapter/src/opencode/web-read.ts';
 import { TelegramApi } from '../../apps/adapter/src/telegram/poller.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { BrowserSearchError, BrowserSearchRateLimit, browserSearch, type BrowserSearchReason } from '../../apps/launcher/src/browser-search.ts';
+import { renderedReader } from '../../apps/launcher/src/rendered-read.ts';
+import { WebEdge } from '../../apps/launcher/src/web-edge.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
 import { chromium } from './chromium.ts';
 import { selectLocale } from './gui-locales.ts';
@@ -31,6 +33,9 @@ const testQuery = 'Open source software definition';
 const initialQuery = 'synthetic AI semiconductor news';
 const followUp = 'synthetic semiconductor packaging verification';
 const upstreamDetail = 'synthetic private provider error';
+const staticReaderText = 'Static text from the synthetic loopback reader.';
+const renderedReaderText = 'Rendered text loaded by the synthetic script.';
+const verifiedReaderText = 'Synthetic article after the owner completes the check.';
 
 function modelEvidence(message: WireMessage) {
   const content = typeof message.content === 'string' ? message.content :
@@ -51,6 +56,7 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
   const alternateQueries: { engine: string; query: string | null; time: number }[] = [];
   const blockedRequests: string[] = [];
   const visits: string[] = [];
+  const readerVisits: string[] = [];
   const upstreamFailures: unknown[] = [];
   const deliveries: string[] = [];
   let update: object | undefined;
@@ -60,8 +66,40 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
   let unavailableChecked = false;
   let confidentialChecked = false;
   let expiredChecked = false;
+  let readerVerified = false;
+  let submissions = 0;
+  let browserApproval: string | undefined;
   const server = createServer(async (request, response) => {
     const target = new URL(request.url ?? '/', 'http://localhost');
+    if (target.pathname === '/submit-fixture') {
+      return response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+        .end('<title>Synthetic form</title><form method="post" action="/submit-fixture/done"><button>Submit sample</button></form>');
+    }
+    if (target.pathname === '/submit-fixture/done' && request.method === 'POST') {
+      submissions++;
+      return response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('<title>Submitted</title>Sample received.');
+    }
+    if (target.pathname.startsWith('/reader/')) {
+      readerVisits.push(target.pathname);
+      const text = (value: string) => response.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' }).end(value);
+      const html = (value: string) => response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(value);
+      if (target.pathname === '/reader/static') return html('<!--' + 'markup '.repeat(90_000) + '-->' +
+        `<article><h1>Loopback reader</h1><p>${staticReaderText}</p><p>${'Synthetic detail. '.repeat(30)}</p></article>`);
+      if (target.pathname === '/reader/script') return html(`<title>Script reader</title><main id="article">Loading</main>
+        <script>window.readerFixtureRan = true; fetch('/reader/data').then(reply => reply.text()).then(text => {
+          document.querySelector('#article').textContent = text;
+        });</script>`);
+      if (target.pathname === '/reader/data') return text(renderedReaderText + ' ' + 'Synthetic rendered detail. '.repeat(30));
+      if (target.pathname === '/reader/check') {
+        return html(readerVerified ? `<title>Synthetic article</title><article>${verifiedReaderText}
+          ${'Synthetic article details. '.repeat(20)}</article>` :
+          '<title>Verify you are human</title><div class="g-recaptcha" data-sitekey="synthetic"></div>Complete the check.');
+      }
+      if (target.pathname === '/reader/long') return text('Synthetic report '.repeat(12_000));
+      if (target.pathname === '/reader/limit') return text('Synthetic report '.repeat(160_000));
+      if (target.pathname === '/reader/empty') return text('');
+      return response.writeHead(451).end(upstreamDetail);
+    }
     if (target.pathname === '/') {
       assert.equal(request.url, '/');
       assert.equal(request.method, 'GET');
@@ -147,6 +185,19 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
   await once(server, 'listening');
   const port = (server.address() as AddressInfo).port;
   const urls = outlets.map((_, index) => `http://news.example.com:${port}/story/${index}`);
+  const staticReaderURL = `http://127.0.0.1:${port}/reader/static`;
+  const scriptedReaderURL = `http://localhost:${port}/reader/script`;
+  const challengeReaderURL = `http://127.0.0.1:${port}/reader/check`;
+  const submitOrigin = `http://actions.example.com:${port}`;
+  const edge = new WebEdge({ profile: join(root, 'reader-edge'), visibleHandoff: false,
+    lookup: async host => host === 'actions.example.com' ? ['8.8.8.8'] : [],
+    dial: (address, target) => {
+      assert.equal(address, '8.8.8.8');
+      assert.equal(target, port);
+      return connect({ host: '127.0.0.1', port: target });
+    },
+  });
+  context.after(() => edge.close());
   const local = browserSearch(value => value, {
     bing: new URL(`http://127.0.0.1:${port}/synthetic-results`),
     google: new URL(`http://127.0.0.1:${port}/synthetic-google`),
@@ -175,15 +226,17 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
   let adapter: Awaited<ReturnType<typeof startAdapter>> | undefined;
   let page: Awaited<ReturnType<typeof chromium>> | undefined;
   try {
-    runtime = await startRuntime(launch, { url: `http://127.0.0.1:${port}`, key: randomUUID(), alias, aliases: [alias], isolatedJob: true,
+    // Give the synthetic Gateway a distinct identity so its output redactor keeps the reader fixture's loopback links.
+    runtime = await startRuntime(launch, { url: 'http://gateway.example.invalid', key: randomUUID(), alias, aliases: [alias], isolatedJob: true,
+      webEdge: edge,
       browserSearch: { ...local, available: () => localAvailable && local.available() },
       readWebPage: webReader(async () => ['8.8.8.8'], (url, address, signal) => {
         assert.equal(address, '8.8.8.8');
         return requestPinned(url, '127.0.0.1', signal);
       }),
       async fetch(input, init) {
-        const { pathname } = new URL(String(input));
-        if (pathname.startsWith('/v1/search')) return fetch(input, init);
+        const { pathname, search } = new URL(String(input));
+        if (pathname.startsWith('/v1/search')) return fetch(`http://127.0.0.1:${port}${pathname}${search}`, init);
         if (pathname === '/v1/models') return Response.json({ object: 'list', data: [{ id: alias }] });
         if (pathname !== '/v1/chat/completions' || !init?.body) return new Response(null, { status: 404 });
         const request = JSON.parse(String(init.body)) as WireRequest & { stream?: boolean };
@@ -195,6 +248,27 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
           const system = messages.filter(message => message.role === 'system').map(message => message.content).join('\n');
           const offered = tools.map(tool => tool.function?.name);
           const reply = (content: string) => completion(model, [{ role: 'assistant', content }], 'stop');
+          if (prompt.includes('Request sample submission') || prompt.includes('確認送出 ')) {
+            assert.ok(offered.includes(browserTool));
+            const results = messages.slice(user + 1).filter(message => message.role === 'tool');
+            const call = (args: object) => completion(model, toolCall(0, 'synthetic_submit_' + results.length, browserTool, args), 'tool_calls');
+            const submit = { action: 'submit', label: 'Submit sample', kind: 'button' };
+            if (prompt.includes('Request sample submission')) {
+              if (!results.length) return call({ action: 'open', url: submitOrigin + '/submit-fixture' });
+              if (results.length === 1) return call(submit);
+              const approval = modelEvidence(results[1]);
+              assert.equal(approval.approvalRequired, true);
+              browserApproval = approval.code;
+              // The UI must show the actual code even if the model's reply omits it.
+              return reply('Waiting for approval.');
+            }
+            assert.ok(browserApproval && prompt.includes('確認送出 ' + browserApproval));
+            if (!results.length) return call({ ...submit, approval: browserApproval });
+            assert.equal(modelEvidence(results[0]).submitted, true);
+            return reply('Sample submitted.');
+          }
+          if (prompt.includes('Open reader fixtures')) return reply(
+            `Reader fixtures. [Static page](${staticReaderURL}), [Scripted page](${scriptedReaderURL}) and [Site check](${challengeReaderURL}).`);
           if (prompt.includes('Check Gateway setup')) {
             assert.ok(offered.includes(webReadTool));
             assert.ok(!offered.includes(webSearchTool));
@@ -294,14 +368,15 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
       writeFileSync(join(directory, name + '.png'), Buffer.from(data, 'base64'));
     };
     const ask = async (prompt: string, expected: string) => {
-      await page!.ready("!document.querySelector('#prompt').disabled");
+      await page!.ready("!document.querySelector('#prompt').disabled && !document.querySelector('#send').disabled");
       await page!.evaluate(`document.querySelector('#prompt').value = ${JSON.stringify(prompt)};
         document.querySelector('#prompt').dispatchEvent(new Event('input', { bubbles: true }));
         document.querySelector('#composer').requestSubmit();`);
       await page!.ready(`[...document.querySelectorAll('.message.assistant')].some(x => x.textContent.includes(${JSON.stringify(expected)})) &&
-        !document.querySelector('#send').disabled`, 30_000).catch(error => {
+        !document.querySelector('#send').disabled`, 30_000).catch(async cause => {
         assert.deepEqual(upstreamFailures, []);
-        throw error;
+        const status = await page!.evaluate(`['progress', 'error'].map(id => document.getElementById(id)?.textContent)`);
+        throw new Error('Chat did not finish the synthetic turn: ' + JSON.stringify(status), { cause });
       });
       assert.deepEqual(upstreamFailures, []);
     };
@@ -338,9 +413,64 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
     assert.equal(queries.length, 0);
     assert.equal(browserQueries.length, 0);
 
+    await context.test('opens owner-selected loopback links and renders script pages in the reader panel', async () => {
+      await ask('Open reader fixtures', 'Reader fixtures.');
+      assert.deepEqual(readerVisits, []);
+      const activePanel = '#file-preview > div:not([hidden])';
+      const open = async (url: string, expected: string) => {
+        await click(`.reader-link[data-reader-url="${url}"]`);
+        await page!.ready(`document.querySelector('${activePanel} .external-reader')?.textContent.includes(${JSON.stringify(expected)})`);
+        assert.equal(await page!.evaluate(`document.querySelector('${activePanel} .preview-browser').textContent`), '在瀏覽器開啟');
+        assert.equal(await page!.evaluate(`!!document.querySelector('${activePanel} :is(iframe, script)') || !!window.readerFixtureRan`), false);
+      };
+      await open(staticReaderURL, staticReaderText);
+      assert.deepEqual(readerVisits, ['/reader/static']);
+      await open(scriptedReaderURL, renderedReaderText);
+      assert.deepEqual(readerVisits, ['/reader/static', '/reader/script', '/reader/script', '/reader/data']);
+      const read = async (url: string) => {
+        const result = await api.post('/api/preview/reader', { url });
+        assert.equal(result.status, 200);
+        return result.json();
+      };
+      for (const url of ['file:///synthetic.txt', 'javascript:void(0)', 'data:text/plain,synthetic']) {
+        assert.deepEqual(await read(url), { issue: 'unsupported' });
+      }
+      const base = `http://127.0.0.1:${port}/reader/`;
+      assert.equal((await read(base + 'long')).markdown.length, 48_000);
+      for (const [path, issue] of [['limit', 'unsupported'], ['empty', 'empty'], ['blocked', 'blocked']]) {
+        assert.deepEqual(await read(base + path), { issue });
+      }
+    });
+
+    await context.test('shows an owner-selected loopback site check in both languages and retries after Continue', async () => {
+      const activePanel = '#file-preview > div:not([hidden])';
+      const handoff = activePanel + ' .browser-handoff';
+      await click(`.reader-link[data-reader-url="${challengeReaderURL}"]`);
+      await page!.ready(`document.querySelector('${handoff} p')?.textContent.includes('網站需要你確認') &&
+        document.querySelector('${handoff} button:not([disabled])')?.textContent === '繼續'`, 30_000);
+      const pending = await api.get('/api/web/browser-handoff');
+      assert.equal(pending.status, 200);
+      assert.equal((await pending.json()).handoff.kind, 'captcha');
+      await edge.handoffOpened();
+      assert.equal(edge.visible, true);
+      await selectLocale(page!, 'en');
+      await page!.ready(`document.querySelector('${handoff} p')?.textContent.includes('Finish in the OEP browser window') &&
+        document.querySelector('${handoff} button')?.textContent === 'Continue'`);
+      const previousVisits = readerVisits.filter(path => path === '/reader/check').length;
+      readerVerified = true;
+      await click(handoff + ' button');
+      await page!.ready(`document.querySelector('${activePanel} .external-reader')?.textContent.includes(${JSON.stringify(verifiedReaderText)}) &&
+        !document.querySelector('${handoff}')`, 30_000);
+      assert.deepEqual(await (await api.get('/api/web/browser-handoff')).json(), { handoff: null });
+      assert.equal(readerVisits.filter(path => path === '/reader/check').length, previousVisits + 1);
+      await selectLocale(page!, 'zh-TW');
+    });
+
     localAvailable = true;
     assert.deepEqual(await (await api.get('/api/settings/model/search')).json(),
-      { engine: 'bing', fallbackOrder: 'bing', available: true, provider: { kind: 'browser', engine: 'bing' } });
+      { engine: 'bing', fallbackOrder: 'bing', available: true, provider: { kind: 'browser', engine: 'bing', searxng: false },
+        // This build has no bundled SearXNG, so the fallback setting is on but unavailable.
+        searxng: { enabled: true, available: false, state: 'unavailable' } });
     assert.equal((await api.post('/api/settings/model/search', { engine: 'invalid' })).status, 400);
     assert.equal((await api.post('/api/settings/model/search', { engine: 'bing', fallbackOrder: 'google' })).status, 400);
     await openModel();
@@ -520,6 +650,26 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
       entry.assistant === 'settings:search-test' && entry.target === testQuery && entry.kind === 'search'));
     assert.ok(!JSON.stringify(entries).includes(privateExcerpt));
     assert.ok(!JSON.stringify(entries).includes(excerpts[0]));
+
+    await context.test('chat shows the submit command in both languages and sends only after owner approval', async () => {
+      await newSession();
+      await selectLocale(page!, 'zh-TW');
+      await ask('Request sample submission', 'Waiting for approval.');
+      assert.equal(submissions, 0);
+      assert.match(browserApproval ?? '', /^[A-Z2-9]{6}$/);
+      const command = '確認送出 ' + browserApproval;
+      const notice = '#chat-browser-approval:not([hidden])';
+      const commandVisible = `document.querySelector('${notice}')?.textContent.includes(${JSON.stringify(command)})`;
+      await page!.ready(`${commandVisible} && document.querySelector('${notice}').textContent.includes('智能體')`);
+      assert.ok(await page!.evaluate(`document.querySelector('${notice}').textContent.includes(${JSON.stringify(submitOrigin)})`));
+      await selectLocale(page!, 'en');
+      await page!.ready(`document.querySelector('${notice}')?.textContent.includes(${JSON.stringify('Confirm submit ' + browserApproval)}) &&
+        document.querySelector('${notice}').textContent.includes('To authorize this submission')`);
+      await selectLocale(page!, 'zh-TW');
+      await ask(command, 'Sample submitted.');
+      assert.equal(submissions, 1);
+      await page!.ready(`!document.querySelector('${notice}')`);
+    });
   } finally {
     server.closeAllConnections();
     await Promise.all([page?.close(), new Promise<void>(resolve => server.close(() => resolve()))]);
@@ -722,4 +872,161 @@ test('Edge primes a disposable Bing session before releasing the search request'
     assert.deepEqual(outbound.splice(0), [{ url: '/', method: 'GET', cookie: undefined, authorized: expected }]);
   }
   assert.deepEqual(crossOriginRequests, []);
+});
+
+test('the browser reader renders script pages in the dedicated Edge and denies private, popup, dialog and download effects', { timeout: 120_000 }, async t => {
+  const publicIP = [8, 8, 8, 8].join('.');
+  const loopback = [127, 0, 0, 1].join('.');
+  const marker = 'Rendered synthetic forecast: 19 to 24 degrees with light wind.';
+  const paragraph = (text: string) => `<p>${text} ${'Additional rendered sentence for the synthetic page. '.repeat(12)}</p>`;
+  const visits: { path: string; agent?: string; language?: string; cookie?: string }[] = [];
+  const server = createServer((request, response) => {
+    const path = request.url ?? '';
+    visits.push({ path, agent: request.headers['user-agent'], language: request.headers['accept-language'], cookie: request.headers.cookie });
+    const html = (body: string) => response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(body);
+    if (path === '/script-page') {
+      return html(`<title>Synthetic forecast</title><main id="app">Loading</main><script>
+        setTimeout(async () => {
+          const data = await (await fetch('/forecast.json')).json();
+          document.querySelector('#app').innerHTML = ${JSON.stringify(paragraph(''))}.replace('<p>', '<p>' + data.text);
+        }, 300);</script>`);
+    }
+    if (path === '/forecast.json') return response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ text: marker }));
+    if (path === '/private-page') {
+      return html(`<title>Private probes</title><main id="app">Loading</main>
+        <iframe src="http://localhost:${port}/secret-localhost"></iframe><script>
+        const probes = ['http://${loopback}:${port}/secret-literal', 'http://rebind.example.com:${port}/secret-rebind',
+          'http://mixed.example.com:${port}/secret-mixed', 'http://[::1]:${port}/secret-v6', 'file:///C:/Windows/win.ini'];
+        Promise.allSettled(probes.map(url => fetch(url))).then(() => {
+          new Image().src = '/secret-image.png';
+          document.querySelector('#app').innerHTML = ${JSON.stringify(paragraph('Private probes finished.'))};
+        });</script>`);
+    }
+    if (path === '/dialog-page') {
+      return html(`<title>Dialogs</title><main id="app">Loading</main><script>
+        alert('synthetic alert'); confirm('synthetic confirm');
+        const opened = window.open('/popup-open');
+        const link = Object.assign(document.createElement('a'), { href: '/popup-link', target: '_blank' });
+        document.body.append(link); link.click();
+        document.querySelector('#app').innerHTML = ${JSON.stringify(paragraph('Dialogs dismissed.'))} + (opened ? 'opened' : 'no window');
+        </script>`);
+    }
+    if (path === '/download-page') {
+      return html(`<title>Downloads</title><main id="app">Loading</main><script>
+        document.querySelector('#app').innerHTML = ${JSON.stringify(paragraph('Download page text.'))};
+        const link = Object.assign(document.createElement('a'), { href: '/download-link', download: 'synthetic.bin' });
+        document.body.append(link); link.click();
+        setTimeout(() => { location.href = '/download-navigation'; }, 100);</script>`);
+    }
+    if (path.startsWith('/download-')) {
+      return response.writeHead(200, { 'content-type': 'application/octet-stream',
+        'content-disposition': 'attachment; filename="synthetic.bin"' }).end('synthetic download body');
+    }
+    // A plain refusal. A human check such as "Just a moment..." is handed to the owner instead (tests/e2e/web-edge.test.ts).
+    if (path === '/refused') return response.writeHead(403, { 'content-type': 'text/html' }).end('<title>403 Forbidden</title>');
+    response.writeHead(404).end();
+  });
+  server.listen(0, loopback);
+  await once(server, 'listening');
+  const port = (server.address() as AddressInfo).port;
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise<void>(resolve => server.close(() => resolve()));
+  });
+  const lookups: string[] = [];
+  const dials: string[] = [];
+  const blocked: string[] = [];
+  const lookup = async (host: string) => {
+    lookups.push(host);
+    return host === 'rebind.example.com' ? [[10, 0, 0, 1].join('.')] :
+      host === 'mixed.example.com' ? [publicIP, [192, 168, 0, 10].join('.')] : [publicIP];
+  };
+  const render = renderedReader({
+    profile: join(mkdtempSync(join(dataDirectory(), 'web-edge-')), 'profile'),
+    lookup,
+    // Only the socket is replaced by the local fixture. Edge, CDP interception and the proxy checks still run.
+    dial: (address, target) => {
+      dials.push(`${address}:${target}`);
+      assert.equal(address, publicIP);
+      return connect({ host: loopback, port: target });
+    },
+    blocked: (kind, url) => blocked.push(`${kind} ${url}`),
+  });
+  assert.ok(render.available(), 'Microsoft Edge is required for the browser reader');
+  t.after(() => render.close());
+  const staticRead = webReader(lookup, (url, address, signal) => {
+    assert.equal(address, publicIP);
+    return requestPinned(url, loopback, signal);
+  });
+  const read = webReader(lookup, (url, address, signal) => requestPinned(url, loopback, signal), render);
+  const base = `http://pages.example.com:${port}`;
+  const audits: string[] = [];
+  let authorized = 0;
+  const get = (path: string, authorize = () => { authorized++; }) =>
+    read(base + path, new AbortController().signal, authorize, { rendering: url => audits.push(url) });
+  await t.test('a static read gets the script shell and the browser read gets the rendered text', async () => {
+    const shell = await staticRead(base + '/script-page', new AbortController().signal, () => {});
+    assert.match(shell.text, /Loading/);
+    assert.doesNotMatch(shell.text, /Rendered synthetic forecast/);
+    visits.length = 0;
+    const page = await get('/script-page');
+    assert.equal(page.rendered, true);
+    assert.equal(page.url, base + '/script-page');
+    assert.equal(page.title, 'Synthetic forecast');
+    assert.ok(page.text.includes(marker));
+    assert.ok(page.text.length <= 12_000);
+    assert.deepEqual(audits.splice(0), [base + '/script-page']);
+    assert.ok(authorized >= 4, String(authorized));
+    const browserVisits = visits.filter(visit => visit.path === '/script-page').slice(1);
+    assert.equal(browserVisits.length, 1);
+    for (const visit of [...browserVisits, ...visits.filter(visit => visit.path === '/forecast.json')]) {
+      assert.match(visit.agent ?? '', /Edg\//);
+      assert.doesNotMatch(visit.agent ?? '', /Headless/i);
+      assert.match(visit.language ?? '', new RegExp('^' + Intl.DateTimeFormat().resolvedOptions().locale));
+      assert.equal(visit.cookie, undefined);
+    }
+    assert.ok(dials.every(dial => dial.startsWith(publicIP + ':')));
+  });
+  await t.test('private, loopback, mixed and non-HTTP requests from the page never leave the browser', async () => {
+    blocked.length = visits.length = 0;
+    const page = await get('/private-page');
+    assert.match(page.text, /Private probes finished/);
+    assert.deepEqual(visits.filter(visit => visit.path.startsWith('/secret')), []);
+    const denied = blocked.join('\n');
+    // CDP denies literal private and loopback targets and local names. The proxy denies names whose DNS answers are private.
+    assert.match(denied, new RegExp(`address http://${loopback.replaceAll('.', '\\.')}:${port}/secret-literal`));
+    assert.match(denied, /address http:\/\/\[::1\]:\d+\/secret-v6/);
+    assert.match(denied, /address http:\/\/localhost:\d+\/secret-localhost/);
+    assert.match(denied, /address (?:http:\/\/)?rebind\.example\.com:\d+/);
+    assert.match(denied, /address (?:http:\/\/)?mixed\.example\.com:\d+/);
+    assert.match(denied, /resource http:\/\/pages\.example\.com:\d+\/secret-image\.png/);
+    assert.ok(lookups.includes('rebind.example.com') && lookups.includes('mixed.example.com'));
+    audits.length = 0;
+  });
+  await t.test('dialogs are dismissed and new windows never open', async () => {
+    blocked.length = visits.length = 0;
+    const page = await get('/dialog-page');
+    assert.match(page.text, /Dialogs dismissed\.[\s\S]*no window/);
+    assert.ok(blocked.filter(entry => entry.startsWith('dialog')).length >= 2, blocked.join('\n'));
+    assert.deepEqual(visits.filter(visit => visit.path.startsWith('/popup')), []);
+    audits.length = 0;
+  });
+  await t.test('downloads are abandoned and the page keeps its text', async () => {
+    blocked.length = 0;
+    const page = await get('/download-page');
+    assert.match(page.text, /Download page text/);
+    assert.equal(page.url, base + '/download-page');
+    assert.ok(blocked.some(entry => /^(?:download|resource) .*\/download-link$/.test(entry)), blocked.join('\n'));
+    assert.ok(blocked.some(entry => /^download .*\/download-navigation$/.test(entry)), blocked.join('\n'));
+    audits.length = 0;
+  });
+  await t.test('a page that stays refused in the browser fails as blocked', async () => {
+    await assert.rejects(get('/refused'), /web-read-unavailable/);
+    assert.deepEqual(audits.splice(0), [base + '/refused']);
+  });
+  await t.test('losing web access stops the browser read', async () => {
+    const denied = new Error('Web access changed');
+    let checks = 0;
+    await assert.rejects(get('/script-page', () => { if (++checks === 5) throw denied; }), error => error === denied);
+  });
 });

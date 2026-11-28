@@ -5,9 +5,11 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { assignDomain, cardDomains, domainList, unclassified } from '../../packages/knowledge/src/bi/domains.ts';
 import type { BiSchemaTemplate } from '../../packages/knowledge/src/bi/schema-template.ts';
-import type { Card } from '../../packages/knowledge/src/snapshot.ts';
+import { canonical, type Card } from '../../packages/knowledge/src/snapshot.ts';
 import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
 import { checkProposal } from '../../apps/adapter/src/bi/document-validation.ts';
+import { removeWorkingItems } from '../../apps/adapter/src/bi/working-deletions.ts';
+import { portableFixture } from '../fixtures/knowledge/portable.ts';
 
 const domains = domainList(['Wireless', 'Robotics', { id: 'bench', label: '校準測試' }]);
 
@@ -30,17 +32,20 @@ test('BI domain reads preserve AEP multi-domain values and unclassified legacy c
     [domains[1]]);
 });
 
-test('factual BI values match written values and schema aliases while reading fields require a located quote', () => {
+test('BI facts match written values, syntheses link a passage, and assessments validate without a quote', () => {
   const text = 'Flight trial on 民國115年10月13日. The cost is 1兆1,586億元.';
-  const verify = (kind: string, value: string, quote = text, klass = 'sourced') => checkProposal(
-    { value, quote, segment: 0 }, [{ text, locator: '#trial' }], { kind, class: klass });
+  const verify = (kind: string, value: string, quote = text, basis?: 'inference' | 'assessment') => checkProposal(
+    { value, quote, segment: 0 }, [{ text, locator: '#trial' }], { kind, class: 'sourced', basis });
   assert.equal(verify('date', '2026-10-13').evidence?.locator, '#trial');
   assert.equal(verify('int', '11586').evidence?.value, '11586');
   assert.equal(verify('float', '1.58').issue, 'unsupported-value');
   assert.equal(verify('str', 'This program is in evaluation.').issue, 'unsupported-value');
-  assert.equal(verify('str', 'This program is in evaluation.', text, 'judgement').evidence?.basis, 'inference');
-  assert.equal(verify('str', 'This program is in evaluation.', 'Invented quote.', 'judgement').issue, 'invalid-quote');
-  assert.equal(verify('str', 'This program is in evaluation.', '', 'judgement').issue, 'missing-inference-evidence');
+  assert.equal(verify('str', 'This program is in evaluation.', text, 'inference').evidence?.basis, 'inference');
+  assert.equal(verify('str', 'This program is in evaluation.', 'Invented quote.', 'inference').issue, 'invalid-quote');
+  assert.equal(verify('str', 'This program is in evaluation.', '', 'inference').issue, 'missing-inference-evidence');
+  assert.deepEqual(verify('date', '2027-01-03', '', 'assessment'), { assessment: true });
+  assert.deepEqual(verify('date', '2027-01-03', 'Invented quote.', 'assessment'), { assessment: true });
+  assert.equal(verify('date', '2027-02-30', '', 'assessment').issue, 'invalid-value');
 });
 
 test('a BI review keeps its evidence and schema after the knowledge base adopts another template', () => {
@@ -79,5 +84,32 @@ test('a BI review keeps its evidence and schema after the knowledge base adopts 
     assert.equal(store.compareReview('outdated-pending').candidate.passages[0].text, text);
     assert.throws(() => store.decideReview('outdated-pending', 0, 'approved'), /stale/);
     assert.throws(() => store.publishReview('outdated-approved'), /stale/);
+  } finally { store.close(); }
+});
+
+test('BI working-copy deletion invalidates pending reviews and preserves the published revision', () => {
+  const store = new KnowledgeStore(':memory:');
+  try {
+    const { snapshot } = portableFixture();
+    const { vault } = snapshot;
+    const parent = snapshot.publication.revision;
+    const provenance = { origin: 'owner' } as const;
+    store.import(snapshot, Buffer.from(canonical(snapshot)));
+    store.stageBiWorkingSnapshot('before-delete', { vault, parent, repositorySnapshot: snapshot, allowModel: false }, provenance);
+    store.decideReview('before-delete', 0, 'approved');
+    const card = snapshot.cards.find(card => snapshot.passages.some(passage => passage.cardId === card.id))!;
+    const revision = store.deleteBiWorking(vault.id, 0, [{ kind: 'card', id: card.id, name: card.title }], true);
+    assert.ok(revision > 0);
+    assert.throws(() => store.deleteBiWorking(vault.id, 0, [{ kind: 'card', id: card.id, name: card.title }], true), /changed/);
+    assert.throws(() => store.publishReview('before-delete'), /working copy changed/);
+    assert.deepEqual(store.snapshot(vault.id, parent), snapshot);
+    const working = removeWorkingItems(snapshot, store.biWorkingDeletions(vault.id).items);
+    assert.deepEqual(working.cards.map(({ id }) => id), snapshot.cards.filter(({ id }) => id !== card.id).map(({ id }) => id));
+    assert.ok(working.passages.every(({ cardId }) => cardId !== card.id));
+    store.stageBiWorkingSnapshot('after-delete', { vault, parent, repositorySnapshot: working, allowModel: false }, provenance);
+    store.decideReview('after-delete', 0, 'approved');
+    const { revision: next } = store.publishReview('after-delete');
+    assert.deepEqual(store.snapshot(vault.id, next)?.cards, working.cards);
+    assert.deepEqual(store.snapshot(vault.id, parent), snapshot);
   } finally { store.close(); }
 });

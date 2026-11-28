@@ -397,7 +397,7 @@ try {
   const texts = await evaluate<string>("document.querySelector('#mcp-servers').textContent");
 
   assert.match(texts, /已啟用/);
-  assert.match(texts, /已暫停提供給助理/);
+  assert.match(texts, /已暫停提供給智能體/);
   assert.match(texts, /仍可測試連線/);
   assert.equal(await evaluate("document.querySelector('#mcp-restart-bar').hidden"), true);
   if (marker) {
@@ -473,7 +473,7 @@ try {
       await evaluate("document.querySelector('#mcp-form [name=localService]').checked = true");
       await click('#mcp-form button[type=submit]');
       await page.ready("!document.querySelector('#mcp-editor').open");
-      assert.match(await evaluate<string>("document.querySelector('.mcp-badges').textContent"), /已暫停提供給助理/);
+      assert.match(await evaluate<string>("document.querySelector('.mcp-badges').textContent"), /已暫停提供給智能體/);
       await click('#mcp-servers .settings-actions button:nth-child(3)');
       await page.ready("document.querySelector('.mcp-result').textContent.length > 0 && " +
         "!document.querySelector('.mcp-result').textContent.includes('正在測試')", 22000);

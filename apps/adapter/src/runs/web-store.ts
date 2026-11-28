@@ -16,8 +16,10 @@ import type { SessionOrigin } from '../opencode/permissions.ts';
 import { defaultSearchEngine, searchEngine, searchFallbackOrder,
   type SearchEngine, type SearchFallbackOrder } from '../opencode/search-engines.ts';
 import { assistantSettingsVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, cursorAgentVersion,
-  externalHelperLimitsVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
-  webLedgerVersion, webToolsVersion, workbookCapabilityVersion, workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
+  externalHelperLimitsVersion, kbGitVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
+  pluginEventsVersion, pluginIntakeVersion, projectLocationsVersion, scheduledTasksVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
+  workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
+import { migrateScheduledTasks, ScheduledTaskStore } from './scheduled-task-store.ts';
 import { migrateWorkItems, verifyWorkItems, WorkItems } from './work-items.ts';
 import { migrateDelegations, verifyDelegations } from './delegation-schema.ts';
 import { DelegationLedger, migrateBudgetChoice, verifyBudgetChoice } from './delegation-ledger.ts';
@@ -33,6 +35,9 @@ import type { CustomMcp } from './custom-mcp.ts';
 import { HttpError } from '../http/errors.ts';
 import { migratePlugins, pluginRegistryVersion, verifyPluginRegistry } from '../plugins/schema.ts';
 import { PluginRegistry } from '../plugins/registry.ts';
+import { IntakeStore } from '../plugins/intake-store.ts';
+import { PluginEventStore } from '../plugins/event-store.ts';
+import { KnowledgeGitState, verifyKnowledgeGit } from '../knowledge-git/state.ts';
 import { insertLegacySessionOwner, legacyProjects, legacyWorkspace, migrateAgentLedger, replaceLegacyMcpGrants,
   verifyAgentLedger } from './agent-ledger.ts';
 
@@ -47,7 +52,7 @@ export type AgentSettings = {
   modelSource?: ModelSource;
   avatar?: { bytes: Buffer; mime: string } | null; knowledgeReads?: string[]; mcpGrants?: string[];
   skills?: string[]; workflows?: string[]; messageTrigger?: boolean; delegationEnabled?: boolean;
-  webRead?: boolean; webSearch?: boolean; workbookWrite?: boolean;
+  webRead?: boolean; webSearch?: boolean;
 };
 type WebOwner = { agentId: string; workspaceID: string; origin?: 'delegation' };
 export const previewFeatures = ['externalAgents', 'workflows', 'selfGrowth'] as const;
@@ -218,6 +223,11 @@ export class WebStore extends Ledger {
           for (const id of legacyWorkbookGrants(db, db, join(dirname(file), 'telegram-chat.sqlite'))) grant.run(id);
         }
         if (version < projectSettingsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/026_project_settings.sql'), 'utf8'));
+        if (version < pluginIntakeVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/027_plugin_intake.sql'), 'utf8'));
+        if (version < pluginEventsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/028_plugin_events.sql'), 'utf8'));
+        if (version < scheduledTasksVersion) migrateScheduledTasks(db, file);
+        if (version < kbGitVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/030_kb_git.sql'), 'utf8'));
+        if (version < projectLocationsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/031_project_repo_host.sql'), 'utf8'));
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
@@ -231,6 +241,8 @@ export class WebStore extends Ledger {
           verifyReferences(db);
           verifyAgentModelSources(db);
           verifyPluginRegistry(db);
+          IntakeStore.verify(db);
+          PluginEventStore.verify(db);
           db.prepare('SELECT agent_id, enabled FROM agent_workbook_settings');
           verifyModelNotes(db);
           verifyCapabilities(db);
@@ -243,6 +255,9 @@ export class WebStore extends Ledger {
           db.prepare('SELECT profile, runtime_sid, helper_sid, helper_access FROM assistant_project_grants LIMIT 0');
           db.prepare('SELECT binding_revision, binding_identity, state, files, regeneration FROM assistant_project_changes LIMIT 0');
           db.prepare('SELECT source_agent_id, target_agent_id, binding_identity FROM assistant_project_handovers LIMIT 0');
+          db.prepare('SELECT agent_id, host_id, repo_url, repo_origin, credential_ref FROM assistant_project_locations LIMIT 0');
+          ScheduledTaskStore.verify(db);
+          verifyKnowledgeGit(db);
         }
       },
     });
@@ -260,8 +275,39 @@ export class WebStore extends Ledger {
     return new PluginRegistry(this.db, dataRoot, oepVersion);
   }
 
+  pluginIntakes() { return new IntakeStore(this.db); }
+
+  pluginEvents() { return new PluginEventStore(this.db, (work) => this.transaction(work)); }
+  knowledgeGit() {
+    return new KnowledgeGitState(this.db, (work) => this.transaction(work));
+  }
+
   capabilityLibrary() {
     return new CapabilityLibrary(this.db, (operation) => this.transaction(operation));
+  }
+
+  scheduledTasks() {
+    return new ScheduledTaskStore(this.db, operation => this.transaction(operation));
+  }
+
+  beginAgentTaskConversation(session: string, origin: string, workflow: string, input: Record<string, unknown>) {
+    this.db.prepare('INSERT INTO agent_task_conversations VALUES (?,?,?,?,NULL)').run(session, origin, workflow, JSON.stringify(input));
+  }
+
+  linkAgentTaskWorkflow(session: string, run: string) {
+    this.db.prepare('UPDATE agent_task_conversations SET run_id=? WHERE session_id=?').run(run, session);
+  }
+
+  agentTaskConversation(session: string) {
+    if (this.runStore !== 'web') return;
+    const row = this.db.prepare('SELECT workflow_id AS workflow,input,run_id AS run FROM agent_task_conversations WHERE session_id=?')
+      .get(session) as { workflow: string; input: string; run: string | null } | undefined;
+    return row && { ...row, input: JSON.parse(row.input) as Record<string, unknown> };
+  }
+
+  taskSessionScope(session: string) {
+    return this.db.prepare('SELECT agent_id AS agentId,workspace_id AS workspaceId FROM session_ownership WHERE session_id=?')
+      .get(session) as { agentId: string; workspaceId: string } | undefined;
   }
 
   workflowStore() {
@@ -424,9 +470,13 @@ export class WebStore extends Ledger {
     return { webRead: row ? row.read_enabled === 1 : id === 'main', webSearch: row ? row.search_enabled === 1 : id === 'main' };
   }
 
-  workbookEnabled(id: string) {
-    const row = this.db.prepare('SELECT enabled FROM agent_workbook_settings WHERE agent_id=?').get(id);
-    return row ? row.enabled === 1 : id === 'main';
+  /**
+   * Every assistant may produce Excel files (DECISIONS 2026-11-27 Project dialog cleanup). The workbook goes to the
+   * conversation's managed files; folder writes stay behind write targets, project bindings and owner approval.
+   * The agent_workbook_settings rows are kept for rollback but are no longer read.
+   */
+  workbookEnabled(_id: string) {
+    return true;
   }
 
   gatewaySearchDefault() {
@@ -443,6 +493,18 @@ export class WebStore extends Ledger {
     const row = this.db.prepare("SELECT section FROM web_settings_audit WHERE section LIKE 'browser-search-fallback:%' ORDER BY id DESC LIMIT 1").get();
     const order = String(row?.section ?? '').slice('browser-search-fallback:'.length);
     return searchFallbackOrder(order) ? order : 'bing';
+  }
+
+  /** The bundled SearXNG may serve as the fallback search source. On unless the owner turned it off. */
+  searxngFallback() {
+    const row = this.db.prepare("SELECT section FROM web_settings_audit WHERE section LIKE 'searxng-fallback:%' ORDER BY id DESC LIMIT 1").get();
+    return row?.section !== 'searxng-fallback:off';
+  }
+
+  saveSearxngFallback(enabled: boolean) {
+    this.transaction(() => {
+      if (enabled !== this.searxngFallback()) this.auditSettings('searxng-fallback:' + (enabled ? 'on' : 'off'));
+    });
   }
 
   saveBrowserSearchEngine(engine: SearchEngine, order?: SearchFallbackOrder) {
@@ -484,7 +546,6 @@ export class WebStore extends Ledger {
     return {
       messageTrigger: this.messageTrigger(id),
       ...this.agentWebSettings(id),
-      workbookWrite: this.workbookEnabled(id),
       delegationEnabled: this.db.prepare('SELECT enabled FROM agent_delegation_settings WHERE agent_id=?').get(id)?.enabled !== 0,
       skills: this.capabilityLibrary().grants(id).map(({ name }) => name),
       workflows: this.workflowStore().grants(id),
@@ -498,8 +559,6 @@ export class WebStore extends Ledger {
   }
 
   private saveAgentBindings(id: string, settings: AgentSettings) {
-    if (settings.workbookWrite !== undefined) this.db.prepare(`INSERT INTO agent_workbook_settings VALUES (?,?)
-      ON CONFLICT(agent_id) DO UPDATE SET enabled=excluded.enabled`).run(id, Number(settings.workbookWrite));
     if (settings.webRead !== undefined || settings.webSearch !== undefined) {
       const current = this.agentWebSettings(id);
       this.db.prepare(`INSERT INTO agent_web_settings VALUES (?,?,?)

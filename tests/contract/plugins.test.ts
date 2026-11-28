@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -66,6 +66,61 @@ test('developer packaging produces an unsigned archive that the host accepts', (
   const archive = readFileSync(file);
   assert.equal(Object.hasOwn(unzipSync(archive), 'manifest.sig'), false);
   assert.ok(output.includes(verifyPackage(archive).digest));
+});
+
+test('plugin authoring validator and packer agree on the reproducible Hello archive', () => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'plugin-hello-pack-'));
+  const source = 'templates/oep-plugin-hello';
+  try {
+    const command = ['scripts/plugins/package.mjs'];
+    const validation = execFileSync(process.execPath, [...command, '--validate', source], { encoding: 'utf8' });
+    const file = join(root, 'hello.oepplugin');
+    const output = execFileSync(process.execPath, [...command, '--pack', source, file], { encoding: 'utf8' });
+    const { manifest, digest, payload } = verifyPackage(readFileSync(file));
+    assert.equal(manifest.id, 'example.hello');
+    assert.deepEqual(manifest.events.map(({ type, importance, handler }) => [type, importance, handler.kind]),
+      [['example.hello.greeting', 'normal', 'owner']]);
+    assert.match(validation, /example\.hello\.greeting \(normal\) → owner/);
+    assert.deepEqual(manifest.permissions.operations, ['worker.run']);
+    assert.equal(payload.has('manifest.sig'), false);
+    assert.match(output, /Unsigned development package/);
+    assert.ok(validation.includes(digest) && output.includes(digest));
+    const retry = spawnSync(process.execPath, [...command, '--pack', source, file], { encoding: 'utf8' });
+    assert.ifError(retry.error);
+    assert.equal(retry.status, 1);
+    assert.match(retry.stderr, /EEXIST/);
+    assert.equal(sha256(readFileSync(file)), digest);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('plugin authoring validator rejects an invented permission and a dangling action', () => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'plugin-hello-invalid-'));
+  try {
+    cpSync('templates/oep-plugin-hello', root, { recursive: true });
+    const manifest = join(root, 'manifest.json');
+    const view = join(root, 'payload/page.json');
+    const original = readFileSync(manifest, 'utf8');
+    const reject = () => {
+      const result = spawnSync(process.execPath, ['scripts/plugins/package.mjs', '--validate', root], { encoding: 'utf8' });
+      assert.ifError(result.error);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /invalid-package/);
+    };
+    writeFileSync(manifest, original.replace('"worker.run"', '"network.all"'));
+    reject();
+    writeFileSync(manifest, original);
+    writeFileSync(view, readFileSync(view, 'utf8').replace('example.hello.greet', 'example.hello.missing'));
+    reject();
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('plugin authoring Skill ZIP can be reproduced from the source folder', () => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'plugin-skill-zip-'));
+  try {
+    const output = join(root, 'authoring.zip');
+    execFileSync(process.execPath, ['scripts/plugins/pack-developer-skill.mjs', output]);
+    assert.deepEqual(readFileSync(output), readFileSync('dist/skills/oep-plugin-developer.zip'));
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('registry requires package-specific consent, warns on compatibility, and manages versions', () => {

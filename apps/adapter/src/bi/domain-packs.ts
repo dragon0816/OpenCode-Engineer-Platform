@@ -117,7 +117,7 @@ export function availableSkills(packs: DomainPacks | undefined, domain: string, 
   const builtin: Skill = { id: '', label: '', appliesTo: [], cardTypes: [], instructions: [
     'Extract distinct, named entities that match the requested card type and field rules.',
     'Quote the original passage for each value. Use schema aliases and normalized numbers or dates when the passage states them.',
-    'For assessments and narrative fields, cite a passage that supports the interpretation and mark the basis as inference.',
+    'For narrative fields, link an exact passage that supports the synthesis. For assessment fields, follow the schema values and omit the quote if it does not help explain the assessment.',
     'Omit fields the passage cannot support. Skip promotional filler and repeated mentions that add no evidence.',
   ].join('\n') };
   const folder = 'applications/' + domain + '/sources';

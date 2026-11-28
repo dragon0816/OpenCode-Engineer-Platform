@@ -1,7 +1,8 @@
 import { errorText, request } from './api.js';
 import { openBiBuilder } from './bi-builder.js';
 import { bindCapabilityTabs } from './capabilities.js';
-import { getLocale, message, setText } from './i18n.js';
+import { formatDate, getLocale, message, setAttribute, setText } from './i18n.js';
+import { effectLabel } from './scheduled-tasks.js';
 import { bindCapabilitySearch, capabilityBadge, capabilityCard } from './capability-cards.js';
 
 const find = (id) => document.getElementById(id);
@@ -40,6 +41,37 @@ const categories = new Map([
 const scopes = { none: message('plugins.scope.none'), 'plugin-workspace': message('plugins.scope.plugin-workspace') };
 const models = { none: message('plugins.model.none'), 'approved-gateway': message('plugins.model.approved-gateway') };
 const sources = { none: message('plugins.source.none'), 'approved-sources': message('plugins.source.approved-sources') };
+const intakeSources = { telegram: message('plugins.intake-telegram'), web: message('plugins.intake-web'),
+  schedule: message('plugins.intake-schedule'), delegation: message('plugins.intake-delegation') };
+const intakeKinds = { url: message('plugins.intake-url'), file: message('plugins.intake-file'), text: message('plugins.intake-text') };
+const intakeStatus = {
+  choice: message('plugins.intake-choice'), settings: message('plugins.intake-settings'), parked: message('plugins.intake-parked'),
+  running: message('plugins.job-running'), succeeded: message('plugins.job-succeeded'), failed: message('plugins.job-failed'),
+  interrupted: message('plugins.intake-interrupted'),
+};
+const mailboxStates = {
+  pending: message('plugins.mailbox-pending'), running: message('plugins.job-running'), handled: message('plugins.mailbox-handled'),
+  failed: message('plugins.job-failed'), dismissed: message('plugins.mailbox-dismissed'),
+};
+const mailboxActions = {
+  run: message('plugins.mailbox-run'), retry: message('plugins.mailbox-retry'),
+  acknowledge: message('plugins.mailbox-acknowledge'), dismiss: message('plugins.mailbox-dismiss'),
+};
+const eventImportance = { normal: message('plugins.event-normal'), important: message('plugins.event-important') };
+const mailboxFailures = {
+  'dispatch-failed': message('plugins.mailbox-dispatch-failed'), 'declaration-changed': message('plugins.mailbox-declaration-changed'),
+  'outcome-unknown': message('plugins.mailbox-outcome-unknown'), 'handler-unavailable': message('plugins.mailbox-handler-unavailable'),
+};
+const hasMailbox = plugin => Boolean(plugin.events?.length || plugin.mailbox);
+
+function eventHandler({ kind, assistantId, skill, workflow }) {
+  const params = { assistant: assistantId, name: skill ?? workflow };
+  const labels = {
+    owner: message('plugins.event-owner'), assistant: message('plugins.event-assistant', params),
+    skill: message('plugins.event-skill', params), workflow: message('plugins.event-workflow', params),
+  };
+  return labels[kind];
+}
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -70,6 +102,7 @@ function permissionRows(permissions) {
     ['model:' + permissions.modelBroker, models[permissions.modelBroker]],
     ['source:' + permissions.sourceBroker, sources[permissions.sourceBroker]],
     ...permissions.workers.map((id) => ['worker:' + id, message('plugins.worker', { id })]),
+    ...(permissions.intakeSources ?? []).map((source) => ['intake:' + source, intakeSources[source]]),
   ];
 }
 
@@ -78,7 +111,8 @@ function pageAPI(plugin, token, signal) {
   return {
     call: (method, params, stop) => request(path, { data: { method, params }, pluginToken: token,
       signal: stop ? AbortSignal.any([signal, stop]) : signal }),
-    source: (file) => request(path + '/sources', { bytes: file, pluginToken: token, pluginFile: file.name, signal }),
+    source: (file, withMime = false) => request(path + '/sources', { bytes: file, pluginToken: token,
+      pluginFile: file.name, pluginMime: withMime ? file.type : undefined, signal }),
     panel: (id) => request(path + '/panels/' + id, { pluginToken: token }),
     pdf: (id, stop) => request(path + '/pdf/' + id, { pluginToken: token, raw: true, signal: AbortSignal.any([signal, stop]) }),
     async stream(id, signal, update) {
@@ -120,8 +154,15 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
   let activePage;
   let fileTarget;
   let busy = false;
+  let mailboxTimer;
+  const mailboxBadge = element('small');
+  mailboxBadge.setAttribute('aria-live', 'polite');
+  mailboxBadge.hidden = true;
+  rail.append(mailboxBadge);
   const biDraft = {};
-  const tabs = bindCapabilityTabs(capabilityView, loadMcp, openPanel, openKnowledge, openSkillChat, activateKnowledge);
+  // Marketplace plugin installs use this same consent dialog, with the marketplace details added.
+  const tabs = bindCapabilityTabs(capabilityView, loadMcp, openPanel, openKnowledge, openSkillChat, activateKnowledge,
+    (consent, installed) => review(consent.preview, undefined, { ...consent.marketplace, token: consent.token, installed }));
   const filterPlugins = bindCapabilitySearch(find('plugin-search'), list);
 
   function chooseFile(id) {
@@ -143,20 +184,28 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
 
   async function openPage(plugin, page, opener) {
     if (!showView(pageView, pageTitle, opener)) return;
-    const selection = activePage = { id: page.id, digest: plugin.digest, stop: new AbortController() };
-    setText(pageTitle, localized(page.title));
+    const selection = activePage = { id: page?.id, digest: plugin.digest, stop: new AbortController() };
+    setText(pageTitle, localized(page?.title ?? plugin.name));
     setText(pageContent, message('plugins.loading'));
     pageActions.replaceChildren();
+    if (!page) {
+      pageContent.replaceChildren();
+      pageActions.append(mailboxPanel(plugin, selection.stop.signal).panel);
+      return;
+    }
     try {
       const view = await request(`/api/plugins/${plugin.id}/pages/${page.id}/${plugin.digest}`);
       if (activePage !== selection) return;
       pageContent.replaceChildren(...view.paragraphs.map((text) => element('p', localized(text))));
       const api = pageAPI(plugin, view.token, selection.stop.signal);
+      const mailbox = hasMailbox(plugin) ? mailboxPanel(plugin, selection.stop.signal) : undefined;
       if (view.biBuilder) {
         await openBiBuilder(pageActions, api, selection.stop.signal, openBiReview, biDraft, openPanel, openKnowledge);
-      } else if (view.actions?.length) {
-        pageActions.replaceChildren(...view.actions.map((action) => jobAction(api, action, view.approvedSources, selection.stop.signal)));
+      } else {
+        if (view.intake) pageActions.append(intakePanel(api, view.intakeKinds, selection.stop.signal));
+        pageActions.append(...(view.actions ?? []).map((action) => jobAction(api, action, view.approvedSources, selection.stop.signal, mailbox?.refresh)));
       }
+      if (mailbox && activePage === selection) pageActions.append(mailbox.panel);
     } catch (error) {
       if (activePage !== selection) return;
       setText(pageContent, errorText(error));
@@ -164,7 +213,214 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
     }
   }
 
-  function jobAction(api, action, approvedSources, signal) {
+  function mailboxPanel(plugin, signal) {
+    const path = `/api/plugins/${plugin.id}/mailbox`;
+    const panel = element('section', undefined, 'plugin-actions');
+    panel.dataset.pluginMailbox = '';
+    const progress = element('p');
+    progress.setAttribute('role', 'status');
+    const totals = element('p');
+    const alert = element('p');
+    alert.setAttribute('role', 'alert');
+    const accounting = element('p');
+    const review = element('section');
+    const rows = element('ul');
+    const fields = new Map();
+    const form = element('form');
+    const settings = element('details');
+    const save = element('button', message('ui.save'));
+    save.type = 'submit';
+    settings.append(element('summary', message('plugins.mailbox-settings')), form);
+    for (const [key, label, min, max] of [
+      ['capacity', message('plugins.mailbox-capacity'), 1, 100],
+      ['eventsPerMinute', message('plugins.mailbox-minute'), 1, 60],
+      ['dispatchesPerDay', message('plugins.mailbox-day'), 0, 100],
+    ]) {
+      const input = element('input');
+      input.type = 'number';
+      input.required = true;
+      input.min = min;
+      input.max = max;
+      fields.set(key, input);
+      const field = element('label', label);
+      field.append(input);
+      form.append(field);
+    }
+    form.append(save);
+    let busy = false;
+    let next;
+    const more = button(message('plugins.mailbox-older'), () => void load(next));
+    more.hidden = true;
+    const refresh = () => load();
+    const controls = button(message('plugins.intake-refresh'), refresh);
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      const values = Object.fromEntries([...fields].map(([key, input]) => [key, input.valueAsNumber]));
+      void load(undefined, { action: 'configure', ...values });
+    });
+    async function load(before, data) {
+      if (busy || signal.aborted) return;
+      busy = true;
+      panel.setAttribute('aria-busy', 'true');
+      try {
+        const view = await request(before ? path + '/' + before : path, { signal, data });
+        if (signal.aborted) return;
+        if (!before) {
+          for (const [key, input] of fields) input.value = view.settings[key];
+          setText(totals, message('plugins.mailbox-skipped', { count: view.summary.skipped }));
+          setText(alert, view.summary.overCapacity ? message('plugins.mailbox-overflow', { count: view.summary.important }) : '');
+          setText(accounting, message('plugins.mailbox-usage', { count: view.dispatchCount, max: view.settings.dispatchesPerDay }));
+          review.replaceChildren();
+          if (view.review) {
+            const { id, description, effect } = view.review;
+            review.append(element('strong', message('plugins.mailbox-effect-review')),
+              element('p', localized(description)), element('p', effectLabel(effect)));
+            if (effect.detail) review.append(element('p', effect.detail));
+            review.append(
+              button(message('plugins.mailbox-approve-once'), () => void load(undefined, { action: 'review', id, decision: true })),
+              button(message('jobs.reject'), () => void load(undefined, { action: 'review', id, decision: false })),
+            );
+          }
+          rows.replaceChildren();
+        }
+        rows.append(...view.events.map(row => {
+          const item = element('li');
+          const event = row.event;
+          item.append(element('strong', localized(event.description)), element('p', mailboxStates[row.state]));
+          if (event.importance === 'important') item.append(element('span', message('plugins.event-important')));
+          item.append(element('p', eventHandler(event.handler)));
+          item.append(element('small', () => new Intl.DateTimeFormat(getLocale(), { dateStyle: 'short', timeStyle: 'short' }).format(row.createdAt)));
+          if (row.reason) item.append(element('p', mailboxFailures[row.reason]));
+          if (row.state !== 'dismissed') {
+            const details = element('details');
+            const dataText = element('pre', JSON.stringify(row.payload, null, 2));
+            dataText.style.whiteSpace = 'pre-wrap';
+            dataText.style.overflowWrap = 'anywhere';
+            details.append(element('summary', message('plugins.mailbox-data')), dataText);
+            item.append(details);
+          }
+          const act = action => button(mailboxActions[action], () => {
+            if (action === 'retry' && row.reason === 'outcome-unknown' &&
+              !window.confirm(message('plugins.mailbox-confirm-retry')())) return;
+            void load(undefined, { action, id: row.id });
+          });
+          if (row.state === 'pending' && !row.ready) item.append(act(event.handler.kind === 'owner' ? 'acknowledge' : 'run'));
+          if (row.state === 'failed' && row.reason !== 'declaration-changed') item.append(act('retry'));
+          if (['pending', 'failed'].includes(row.state)) item.append(act('dismiss'));
+          return item;
+        }));
+        next = view.next;
+        more.hidden = !next;
+        setText(progress, rows.childElementCount ? '' : message('plugins.mailbox-empty'));
+        if (data) void refreshMailboxAlerts();
+      } catch (error) {
+        if (!signal.aborted) setText(progress, errorText(error));
+      } finally {
+        busy = false;
+        panel.removeAttribute('aria-busy');
+      }
+    }
+    panel.append(element('h3', message('plugins.mailbox')), totals, alert, accounting, controls, settings, progress, review, rows, more);
+    void refresh();
+    return { panel, refresh };
+  }
+
+  function intakePanel(api, kinds, signal) {
+    const panel = element('section', undefined, 'plugin-actions');
+    const status = element('p');
+    status.setAttribute('role', 'status');
+    const receipts = element('ul');
+    let pending = false;
+    const refresh = async () => {
+      const rows = await api.call('intake.list', {});
+      if (signal.aborted) return;
+      receipts.replaceChildren(...rows.map(receipt => {
+        const row = element('li');
+        row.append(element('p', receipt.reason === 'rule-changed' ? message('plugins.intake-rule-changed') : intakeStatus[receipt.state]));
+        row.append(element('small', () => [receipt.name ?? intakeSources[receipt.origin](),
+          new Intl.DateTimeFormat(getLocale(), { dateStyle: 'short', timeStyle: 'short' }).format(receipt.createdAt)].join(' · ')));
+        if (receipt.state === 'running') {
+          const progress = element('progress');
+          progress.max = 100;
+          progress.value = receipt.progress;
+          setAttribute(progress, 'aria-label', message('plugins.intake-progress'));
+          row.append(progress);
+        }
+        if (receipt.state === 'choice') {
+          for (const { description, rule, index } of receipt.candidates) {
+            row.append(button(description ? localized(description) : rule, () =>
+              perform(() => api.call('intake.resume', { id: receipt.id, choice: index }))));
+          }
+        }
+        if (receipt.state === 'settings' || receipt.state === 'parked') {
+          const settings = new Map();
+          for (const { key, label } of receipt.settings) {
+            const field = element('input');
+            field.maxLength = 240;
+            field.required = true;
+            const control = element('label', localized(label));
+            control.append(field);
+            settings.set(key, field);
+            row.append(control);
+          }
+          row.append(button(message('plugins.intake-resume'), () => {
+            if ([...settings.values()].every(field => field.reportValidity())) {
+              return perform(() => api.call('intake.resume', { id: receipt.id,
+                settings: Object.fromEntries([...settings].map(([key, field]) => [key, field.value])) }));
+            }
+          }));
+        }
+        return row;
+      }));
+    };
+    function report(error) { if (!signal.aborted) setText(status, errorText(error)); }
+    async function perform(action) {
+      if (pending) return;
+      pending = true;
+      setText(status, jobLabels.running);
+      const timer = setInterval(() => void refresh().catch(() => {}), 1000);
+      try {
+        await action();
+        setText(status, '');
+        await refresh();
+      } catch (error) { report(error); }
+      finally { clearInterval(timer); pending = false; }
+    }
+    panel.append(element('h3', message('plugins.intake')));
+    if (kinds.includes('file')) {
+      const file = element('input');
+      file.type = 'file';
+      const label = element('label', intakeKinds.file);
+      label.append(file);
+      panel.append(label, button(message('plugins.intake-submit'), () => {
+        const selected = file.files[0];
+        if (selected) return perform(async () => {
+          const source = await api.source(selected, true);
+          await api.call('intake.submit', { id: crypto.randomUUID(), source: source.id });
+          file.value = '';
+        });
+      }));
+    }
+    if (kinds.includes('url') || kinds.includes('text')) {
+      const label = element('label', kinds.includes('text') ? intakeKinds.text : intakeKinds.url);
+      const field = element('input');
+      field.type = kinds.includes('text') ? 'text' : 'url';
+      field.maxLength = 8192;
+      field.required = true;
+      label.append(field);
+      panel.append(label, button(message('plugins.intake-submit'), () => {
+        if (field.reportValidity()) return perform(async () => {
+          await api.call('intake.submit', { id: crypto.randomUUID(), text: field.value });
+          field.value = '';
+        });
+      }));
+    }
+    panel.append(button(message('plugins.intake-refresh'), () => refresh().catch(report)), status, receipts);
+    void refresh().catch(report);
+    return panel;
+  }
+
+  function jobAction(api, action, approvedSources, signal, refreshMailbox) {
     const form = element('div', undefined, 'plugin-actions');
     const source = element('input');
     source.type = 'file';
@@ -211,7 +467,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
         });
       } catch (error) {
         if (!signal.aborted) setText(state, errorText(error));
-      } finally { start.disabled = false; cancel.hidden = true; }
+      } finally { start.disabled = false; cancel.hidden = true; void refreshMailbox?.(); }
     });
     if (approvedSources) form.append(label);
     if (action.reviewType) form.append(titleLabel);
@@ -279,10 +535,38 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
       granted.append(...permissionRows(plugin.permissions).map(([, label]) => element('li', label)));
       permissions.append(element('summary', message('capabilities.plugin-permissions')), granted);
       row.append(primary, options, permissions);
+      if (hasMailbox(plugin)) {
+        const mailbox = button(message('plugins.mailbox'), () => void openPage(plugin, null, mailbox));
+        const notice = element('p');
+        notice.dataset.mailboxNotice = plugin.id;
+        row.append(mailbox, notice);
+      }
       return row;
     }));
     if (!installed.length) list.append(element('li', message('plugins.empty')));
     filterPlugins();
+    updateMailboxAlerts(installed);
+  }
+
+  function updateMailboxAlerts(plugins) {
+    const summaries = new Map(plugins.map(plugin => [plugin.id, plugin.mailbox]));
+    for (const notice of list.querySelectorAll('[data-mailbox-notice]')) {
+      const mailbox = summaries.get(notice.dataset.mailboxNotice);
+      const count = mailbox?.overCapacity ? mailbox.important : mailbox?.toReview;
+      const text = !count ? '' : mailbox.overCapacity ? message('plugins.mailbox-overflow', { count }) :
+        message('plugins.mailbox-attention', { count });
+      if (notice.textContent !== (typeof text === 'function' ? text() : text)) setText(notice, text);
+    }
+    const attention = plugins.filter(({ mailbox }) => mailbox?.toReview).length;
+    mailboxBadge.hidden = !attention;
+    const label = attention ? message('plugins.mailbox-badge', { count: attention }) : '';
+    if (mailboxBadge.textContent !== (typeof label === 'function' ? label() : label)) setText(mailboxBadge, label);
+  }
+
+  async function refreshMailboxAlerts() {
+    if (document.hidden || !installed.some(hasMailbox)) return;
+    try { updateMailboxAlerts(await request('/api/plugins')); }
+    catch { /* The next refresh can reconnect. */ }
   }
 
   async function refresh() {
@@ -342,16 +626,65 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
     setText(status, result.cleanupPending ? message('plugins.cleanup-pending') : message('plugins.saved'));
   }
 
-  function review(preview, target) {
+  function marketplaceDetails(source) {
+    return [element('h3', message('plugins.marketplace-heading')), element('p', message('plugins.marketplace-consent-note')),
+      element('p', message('plugins.marketplace-publisher', { publisher: source.publisher })),
+      element('p', source.reviewedAt ? message('plugins.marketplace-review', { date: formatDate(Date.parse(source.reviewedAt)) })
+        : message('plugins.marketplace-review-undated')),
+      element('p', message('plugins.marketplace-hash', { sha256: source.sha256 }))];
+  }
+
+  function review(preview, target, marketplace) {
     const sections = [element('p', localized(preview.name)), element('p', message('plugins.package-info', {
       publisher: preview.publisher, version: preview.version, current: preview.currentVersion ?? '—',
     })), element('p', message('plugins.local-trust')), element('p', message('plugins.preview-validity'))];
+    if (marketplace) sections.push(...marketplaceDetails(marketplace));
     const declared = element('ul');
     const previous = new Set(preview.previousPermissions ? permissionRows(preview.previousPermissions).map(([key]) => key) : []);
     for (const [key, label] of permissionRows(preview.permissions)) {
       declared.append(element('li', preview.previousPermissions && !previous.has(key) ? message('plugins.new-permission', { label }) : label));
     }
     sections.push(element('h3', message('plugins.permissions')), declared);
+    if (preview.intake?.length) {
+      const rules = element('ul');
+      rules.append(...preview.intake.map(rule => {
+        const item = element('li', localized(rule.description));
+        const conditions = element('ul');
+        conditions.append(...rule.sources.map(source => {
+          const detail = source.assistant ?? source.page ?? '';
+          return element('li', message('plugins.intake-binding', {
+            source: intakeSources[source.type], detail: [detail, source.account].filter(Boolean).join(' · '),
+          }));
+        }));
+        conditions.append(element('li', () => rule.match.kinds.map(kind => intakeKinds[kind]()).join(' · ')));
+        const restrictions = ['schemes', 'hosts', 'extensions', 'mimeTypes'].flatMap(field => rule.match[field] ?? []);
+        if (restrictions.length) conditions.append(element('li', restrictions.join(' · ')));
+        if (rule.match.maxBytes) conditions.append(element('li', message('plugins.intake-limit', { size: rule.match.maxBytes })));
+        for (const setting of rule.settings.filter(({ required, default: value }) => required && value === undefined)) {
+          conditions.append(element('li', message('plugins.intake-required-setting', { name: localized(setting.label) })));
+        }
+        conditions.append(element('li', message('plugins.worker', { id: rule.handler.worker })));
+        item.append(conditions);
+        return item;
+      }));
+      sections.push(element('h3', message('plugins.intake')), rules);
+    }
+    if (preview.events?.length) {
+      const events = element('ul');
+      for (const event of preview.events) {
+        const item = element('li');
+        item.append(element('strong', localized(event.description)), element('p', event.type),
+          element('p', eventImportance[event.importance]), element('p', eventHandler(event.handler)));
+        if (event.effects?.length) {
+          const effects = element('ul');
+          for (const id of event.effects) effects.append(element('li',
+            id === 'files' || id === 'workbook' ? effectLabel({ kind: id }) : id));
+          item.append(element('p', message('plugins.event-install-effects')), effects);
+        }
+        events.append(item);
+      }
+      sections.push(element('h3', message('plugins.events-declared')), events);
+    }
     const consent = checkbox(message('plugins.consent'));
     sections.push(consent.label);
     const override = checkbox(message('plugins.override'));
@@ -362,9 +695,14 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
       preview.currentVersion ? 'update-file' : 'install';
     openDialog(message('plugins.review-install'), sections, actionLabels[action],
       preview.compatible ? [consent.box] : [consent.box, override.box], async () => {
-        apply(await request('/api/plugins/install', { data: { token: preview.token, consent: consent.box.checked,
-          allowIncompatible: override.box.checked } }));
-      }, () => chooseFile(target));
+        const data = { token: marketplace?.token ?? preview.token, consent: consent.box.checked, allowIncompatible: override.box.checked };
+        if (!marketplace) {
+          apply(await request('/api/plugins/install', { data }));
+          return;
+        }
+        marketplace.installed(await request('/api/capabilities/share/install-plugin', { data }));
+        void refresh().catch(() => {});
+      }, marketplace ? undefined : () => chooseFile(target));
   }
 
   async function change(plugin, action, allowIncompatible = false) {
@@ -389,7 +727,10 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
     }
     const copy = [];
     const required = [];
-    if (action === 'uninstall') copy.push(element('p', message('plugins.uninstall-help')));
+    if (action === 'uninstall') {
+      copy.push(element('p', message('plugins.uninstall-help')));
+      if (hasMailbox(plugin)) copy.push(element('p', message('plugins.mailbox-uninstall')));
+    }
     if (action === 'rollback') copy.push(element('p', message('plugins.rollback-help', { version: plugin.previousVersion })));
     if (incompatible) {
       const override = checkbox(message('plugins.override'));
@@ -443,5 +784,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
   return { hide, open, showPreviews: tabs.showPreviews, openWorkflow: tabs.openWorkflow, connect: () => {
     tabs.connect();
     void refresh().catch((error) => { if (!capabilityView.hidden) setText(status, errorText(error)); });
+    clearInterval(mailboxTimer);
+    mailboxTimer = setInterval(() => void refreshMailboxAlerts(), 15_000);
   } };
 }

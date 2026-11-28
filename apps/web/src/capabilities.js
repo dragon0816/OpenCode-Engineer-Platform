@@ -79,8 +79,8 @@ function upload(button, input, send) {
   });
 }
 
-export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, openSkillChat, activateKnowledge) {
-  const openShare = bindSharePlatform(openPanel, () => !find('capability-workflows').hidden);
+export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, openSkillChat, activateKnowledge, reviewPlugin) {
+  const openShare = bindSharePlatform(openPanel, () => !find('capability-workflows').hidden, reviewPlugin);
   const assistant = find('skill-assistant');
   const skillDetails = bindSkillDetails(openPanel, openSkillChat, () => refreshSection('skills'));
   const skillList = find('skills-list');
@@ -203,7 +203,8 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
     const entry = states.get('workflows')?.find(workflow => workflow.id === id);
     const title = workflowTitle(entry?.revisionOf || id, entry?.title);
     const label = entry?.revisionOf ? message('capabilities.revision-title', { title, revision: id.split('@').at(-1) }) : title;
-    const offerKey = offer?.projectKey ? '-project-' + offer.assistant + '-' + offer.projectKey : offer ? '-chat-' + offer.assistant : '';
+    const offerKey = offer?.run ? '-run-' + offer.run :
+      offer?.projectKey ? '-project-' + offer.assistant + '-' + offer.projectKey : offer ? '-chat-' + offer.assistant : '';
     const { body, signal } = openPanel('workflow-' + id + offerKey, label, opener);
     if (body.classList.contains('workflow-preview')) return;
     body.classList.add('workflow-preview');
@@ -275,6 +276,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
     };
     const modeLabels = { preview: message('capabilities.workflow-mode-preview'), run: message('capabilities.workflow-mode-run') };
     const effectLabels = { read: message('capabilities.workflow-effect-read'), write: message('capabilities.workflow-effect-write'),
+      external: message('capabilities.workflow-effect-external'),
       stage: message('capabilities.workflow-effect-stage'),
       model: message('capabilities.workflow-effect-model') };
     const labeled = (labelText, control) => {
@@ -558,6 +560,13 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
             line.append(element('span', message('capabilities.workflow-step', { step: item.step })),
               document.createTextNode(' · '), target, document.createTextNode(' · '),
               element('span', stateLabels[item.state]));
+            // Fixed reason codes from the sales orders steps. They never contain page text.
+            if (item.reason) {
+              const reason = element('span', message('capabilities.workflow-step-reason', {
+                reason: item.reason + (Number.isInteger(item.action) ? ' #' + (item.action + 1) : '') }));
+              reason.dataset.workflowReason = item.reason;
+              line.append(document.createTextNode(' · '), reason);
+            }
             return line;
           }));
           outputDetails.hidden = job.outputs === undefined;
@@ -593,6 +602,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
 
     hideWhen();
     await work(refresh);
+    if (offer?.run && state && !signal.aborted) showRun(offer.run);
   }
 
   function createFromSop(opener) {
@@ -727,21 +737,12 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
   find('import-aep-cards').addEventListener('click', () => void mutate('workflows', 'import-aep-cards', { data: {} }));
   find('import-aep-company').addEventListener('click', () => void mutate('workflows', 'import-aep-company', { data: {} }));
   find('create-workflow-sop').addEventListener('click', () => createFromSop(find('workflow-add').firstElementChild));
-  upload('import-published-knowledge', 'published-knowledge-file', (file) => mutate('knowledge',
-    /\.oepkb$/i.test(file.name) ? 'portable' : find('published-knowledge-consent').checked ? 'package-model' : 'package',
-    { bytes: file, pluginFile: file.name }));
+  upload('import-published-knowledge', 'published-knowledge-file', (file) =>
+    mutate('knowledge', 'portable', { bytes: file, pluginFile: file.name }));
   find('pick-skill-folder').addEventListener('click', () => void pick('skills', 'folder'));
-  find('pick-published-knowledge-folder').addEventListener('click', () => void pick('knowledge', 'repository', {
-    allowModel: find('published-knowledge-consent').checked,
-  }));
   find('skill-folder-form').addEventListener('submit', (event) => {
     event.preventDefault();
     void mutate('skills', 'folder', { data: { folder: find('skill-folder').value.trim() } });
-  });
-  find('published-knowledge-folder-form').addEventListener('submit', (event) => {
-    event.preventDefault();
-    void mutate('knowledge', 'repository', { data: { folder: find('published-knowledge-folder').value.trim(),
-      allowModel: find('published-knowledge-consent').checked } });
   });
   for (const menu of view.querySelectorAll('.capability-add')) {
     const close = () => {

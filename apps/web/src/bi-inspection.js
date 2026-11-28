@@ -2,7 +2,7 @@ import { errorText } from './api.js';
 import { appendRatingHistory } from './bi-benchmark-review.js';
 import { highlightQuote, loadEditedPassage, sourceLocation, sourceSegment, sourceViews } from './bi-source-passage.js';
 import { appendMarkdown } from './markdown.js';
-import { formatDate, joinText, message, optionText, setText } from './i18n.js';
+import { formatDate, joinText, message, optionText, resolveText, setText } from './i18n.js';
 
 // Dashboard and Cards view structure adapted from AEP aep_bi/host/bi_page.py at 861d0c0ca0813073f3944d4aff88818980beff2a.
 function element(tag, content) {
@@ -61,7 +61,7 @@ export function assignmentReason(assignment) {
   return reasons[assignment?.basis] ?? message('biBuilder.domainLegacy');
 }
 
-export function biInspection(api, signal, target, showCards, editCard, scope, openPanel) {
+export function biInspection(api, signal, target, showCards, editCard, scope, openPanel, deleteCards) {
   const dashboard = element('div');
   const cards = element('div');
   dashboard.className = cards.className = 'bi-inspection';
@@ -82,6 +82,14 @@ export function biInspection(api, signal, target, showCards, editCard, scope, op
   const list = element('ul');
   list.id = 'bi-builder-inspection-cards';
   const cardTotal = element('p');
+  const selectedCards = new Set();
+  const deleteSelected = button(message('biBuilder.deleteSelectedCards'), async () => {
+    if (await deleteCards([...selectedCards])) {
+      selectedCards.clear();
+      await load({ offset: 0 });
+    }
+  });
+  deleteSelected.hidden = true;
   const detail = element('article');
   detail.id = 'bi-builder-inspection-card';
   const cardList = element('div');
@@ -90,7 +98,7 @@ export function biInspection(api, signal, target, showCards, editCard, scope, op
   const previous = button(message('biBuilder.previousCards'), () => load({ offset: offset - 50 }));
   const next = button(message('biBuilder.nextCards'), () => load({ offset: offset + 50 }));
   pager.append(previous, next);
-  cardList.append(cardTotal, list, pager);
+  cardList.append(cardTotal, deleteSelected, list, pager);
   const columns = element('div');
   columns.className = 'bi-split';
   columns.append(cardList, detail);
@@ -109,6 +117,7 @@ export function biInspection(api, signal, target, showCards, editCard, scope, op
   let packScope;
 
   edition.addEventListener('change', () => {
+    selectedCards.clear();
     type.value = '';
     return load({ offset: 0 });
   });
@@ -121,6 +130,12 @@ export function biInspection(api, signal, target, showCards, editCard, scope, op
     if (current?.id !== selection) {
       selection = current?.id;
       edition.value = type.value = search.value = '';
+      selectedCards.clear();
+      deleteSelected.hidden = true;
+      list.replaceChildren();
+      detail.replaceChildren();
+      dashboardBody.replaceChildren();
+      setText(cardTotal, '');
     }
     if (!active) {
       ++sequence;
@@ -245,6 +260,10 @@ export function biInspection(api, signal, target, showCards, editCard, scope, op
     previous.disabled = offset === 0;
     next.disabled = offset + result.cards.length >= result.total;
     pager.hidden = result.total <= 50;
+    const visible = new Set(result.cards.map(card => card.id));
+    for (const id of selectedCards) if (!visible.has(id) || !result.canDelete) selectedCards.delete(id);
+    deleteSelected.hidden = !result.canDelete || result.cards.length === 0;
+    deleteSelected.disabled = !selectedCards.size;
     const restore = list.contains(document.activeElement);
     let focused;
     list.replaceChildren(...result.cards.map(card => {
@@ -252,6 +271,18 @@ export function biInspection(api, signal, target, showCards, editCard, scope, op
       const show = button(joinText([card.title, card.type, ...(card.domains ?? []).map(domainName)]), () => load({ offset, card: card.id }));
       show.setAttribute('aria-pressed', String(card.id === selected));
       if (card.id === selected) focused = show;
+      if (result.canDelete) {
+        const pick = element('input');
+        pick.type = 'checkbox';
+        pick.checked = selectedCards.has(card.id);
+        pick.setAttribute('aria-label', resolveText(message('biBuilder.selectCandidate', { name: card.title })));
+        pick.onchange = () => {
+          if (pick.checked) selectedCards.add(card.id);
+          else selectedCards.delete(card.id);
+          deleteSelected.disabled = selectedCards.size === 0;
+        };
+        item.append(pick);
+      }
       item.append(show);
       return item;
     }));
@@ -267,7 +298,7 @@ export function biInspection(api, signal, target, showCards, editCard, scope, op
       values.append(element('dt', name), element('dd', typeof value === 'string' ? value : JSON.stringify(value)));
     }
     const citations = element('ul');
-    for (const { source, sourceId, locator, quote, originalRun } of result.citations) {
+    for (const { source, sourceId, locator, quote, originalRun, sourceUrl } of result.citations) {
       const item = element('li');
       const reference = button(joinText([source, sourceLocation(locator, { sourceId })]), async event => {
         const panel = openPanel('bi-passage-' + JSON.stringify([sourceId, locator, quote]), message('cards.source-passage'), event.currentTarget);
@@ -278,7 +309,7 @@ export function biInspection(api, signal, target, showCards, editCard, scope, op
         const place = element('p', joinText([source, sourceLocation(locator, { sourceId })]));
         panel.body.append(place);
         highlightQuote(passage, quote, quote);
-        sourceViews(api, panel, { id: originalRun, source: { originalHTML: Boolean(originalRun) } },
+        sourceViews(api, panel, { id: originalRun, source: { originalHTML: Boolean(originalRun), url: sourceUrl } },
           source || message('cards.source-passage'), passage, { quote, locator });
         const full = originalRun && !locator.startsWith('owner-markdown:') ?
           await api.call('bi.candidatepassage', { id: originalRun, segment: sourceSegment(sourceId) - 1 }, panel.signal)
@@ -297,9 +328,14 @@ export function biInspection(api, signal, target, showCards, editCard, scope, op
     relations.append(...result.relationships.map(({ from, to, kind }) => element('li', joinText([from, kind, to]))));
     detail.append(element('h4', result.card.title), element('p', joinText((result.cardDomains ?? []).map(domainName))));
     if (result.edition === 'working') {
-      const edit = button(message('biBuilder.editDraftCard'), event => editCard(result.card, event.currentTarget));
-      edit.id = 'bi-builder-edit-draft-card';
-      detail.append(edit);
+      if (result.canEdit) {
+        const edit = button(message('biBuilder.editDraftCard'), event => editCard(result.card, event.currentTarget));
+        edit.id = 'bi-builder-edit-draft-card';
+        detail.append(edit);
+      }
+      if (result.canDelete) detail.append(button(message('biBuilder.deleteCard'), async () => {
+        if (await deleteCards([result.card.id])) await load({ offset: 0 });
+      }));
     }
     if (result.card.markdownBody) appendMarkdown(detail, result.card.markdownBody);
     detail.append(values,

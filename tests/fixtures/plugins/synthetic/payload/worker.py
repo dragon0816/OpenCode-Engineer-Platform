@@ -6,7 +6,7 @@ from pathlib import Path
 
 def run(input):
     from example_support import as_quote
-    from oep_plugin import BrokerError, call, progress, read_source, write_data
+    from oep_plugin import BrokerError, call, post_event, progress, read_source, write_data
 
     def denied(operation, error):
         try:
@@ -20,6 +20,11 @@ def run(input):
         progress(35)
         time.sleep(60)
         return {}
+    if input.get("mode") == "event":
+        try:
+            return post_event(input["type"], input["payload"])
+        except BrokerError as error:
+            return {"error": str(error)}
     if input.get("mode") == "probe":
         def connect():
             with socket.socket() as connection:

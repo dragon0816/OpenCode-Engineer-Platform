@@ -10,7 +10,7 @@ export type WorkflowSource = { grant: LocalReference; write: boolean };
 export type WorkflowContinuation = {
   version: 1; prompt: WorkflowPrompt; manifest: string; arguments: Record<string, unknown>;
   results: [number, unknown][]; limits: WorkflowLimits; models: number; bytes: number;
-  model: string; gateway?: boolean; channel?: string; sources?: WorkflowSource[];
+  model: string; gateway?: boolean; channel?: string; sources?: WorkflowSource[]; skills?: readonly string[];
 };
 
 export const checkpointHash = (value: string) => createHash('sha256').update(value).digest('hex');

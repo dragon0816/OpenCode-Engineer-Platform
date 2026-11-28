@@ -31,7 +31,8 @@ const guideImages = new Set([
 const exact = new Set([
   'LICENSE', 'package.json', 'package-lock.json',
   'config/opencode.pin.json', 'config/opencode.example.jsonc',
-  'config/company-workflows.synthetic-chipset-map.json', 'docs/design/COMPANY_WORKFLOWS_LIVE_TEST.md',
+  'config/company-workflows.synthetic-chipset-map.json', 'config/company-workflows.synthetic-sales-orders.json',
+  'docs/design/COMPANY_WORKFLOWS_LIVE_TEST.md',
   'scripts/phase0/probe-http.ts', 'scripts/phase0/probe-listeners.ts', 'scripts/phase0/probe-redaction.ts',
   'scripts/phase0/secret-scan.mjs',
   'workers/plugins/bootstrap.py', 'workers/workflows/runner.py', 'workers/workflows/run_python.py', 'workers/workflows/check_change.py',
@@ -42,6 +43,7 @@ const exact = new Set([
   'tests/fixtures/knowledge/gold.ts', 'tests/fixtures/knowledge/gold.v1.json', 'tests/fixtures/knowledge/gold.v2.json',
   'workers/office/xlsx_to_text.py', 'workers/files/windows_write.py', 'workers/files/windows_probe.py', 'docs/OPERATIONS.md', 'docs/validation/p2-windows-web.md', 'workers/office/reference_extractors.py', 'workers/files/windows_reference.py', 'workers/bi/worker.py',
   'workers/files/windows_project.py', 'scripts/windows/project-folder-acl.ps1',
+  'workers/searxng/launcher.py', 'workers/searxng/shim/pwd.py', 'workers/searxng/settings.yml',
   'scripts/plugins/bi.mjs', 'scripts/plugins/package.mjs',
   'docs/guides/OEP_同事安裝與使用指南.md', 'docs/guides/OEP_快速開始.md', 'docs/releases/1.0.1-preview.md',
 ]);
@@ -102,7 +104,7 @@ function scan(files) {
       throw new Error('發行路徑未通過敏感資料掃描。');
     } else {
       const hits = detect(decodeText(bytes), secrets);
-      const upstream = path.startsWith('node_modules/') || /\bvendor\/(?:node|python)\//.test(path) ||
+      const upstream = path.startsWith('node_modules/') || /\bvendor\/(?:node|python|searxng)\//.test(path) ||
         path === 'vendor/opencode/openapi.json';
       // Locked upstream distributions include documentation examples and network test values.
       const blocked = upstream ? hits.filter((hit) =>
@@ -159,7 +161,7 @@ async function main() {
       text: [skillRoot + 'NOTICE.md', ...skillLicenses].map((path) => Buffer.from(files[path]).toString('utf8')).join('\n\n') });
     const wheels = pythonComponents(read('tests/oracles/requirements.txt').toString('utf8'));
     components.push(...wheels);
-    if (bundled) components.push(...await bundleRuntimes(files, JSON.parse(read('config/runtime.pin.json')), wheels, download));
+    if (bundled) components.push(...await bundleRuntimes(files, JSON.parse(read('config/runtime.pin.json')), wheels, download, read));
     Object.assign(files, complianceArtifacts(components));
 
     const manifestPath = 'config/release.manifest.json';

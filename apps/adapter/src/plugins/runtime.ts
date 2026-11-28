@@ -18,7 +18,10 @@ import { proposeReview } from '../http/review.ts';
 import type { ReferencePicker } from '../runs/reference-picker.ts';
 import type { WebStore } from '../runs/web-store.ts';
 import { checkDirectory, openWorkspaceFile, scopedPath } from '../runs/workspace.ts';
-import { digestPattern, sha256, strictJSON, type VerifiedPlugin } from './package.ts';
+import { digestPattern, sha256, strictJSON, type IntakeRule, type VerifiedPlugin } from './package.ts';
+import type { IntakeInput } from './intake-store.ts';
+import type { IntakeDispatcher } from './intake.ts';
+import type { PluginEvents } from './events.ts';
 import { runPython } from './python.ts';
 import type { PluginRegistry } from './registry.ts';
 import { PluginError, requirePlugin } from './zip.ts';
@@ -28,13 +31,14 @@ type Grant = { id: string; page: string; owner: string; generation: string; plug
 type BiBuilder = { extraction: DocumentExtraction; picker: ReferencePicker; modelNotes: WebStore['modelNotes']; assistModel: AssistModel;
   inbox?: { status(): unknown; save(vault: string, zone: string, time: string): unknown;
     state(value: unknown): unknown; resume(vault: string): unknown } };
-type Source = { id: string; name: string; sha256: string; confidential: boolean; bytes: Buffer };
+type Source = { id: string; name: string; sha256: string; confidential: boolean; bytes: Buffer; mime?: string };
 type Proposal = { draft: string; source: string; proposal: string };
 type State = 'starting' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'timed-out';
 type Update = { id: string; state: State; percent: number; error?: string; result?: unknown; review?: string };
 type Job = { plugin: string; owner: string; generation: string; sources: Map<string, Source>; controller: AbortController;
   dashboardRead?: true;
-  update: Update; done: Promise<void>; streams: Set<ServerResponse>; proposal?: Proposal; models: number; writes: number; drafts: number };
+  update: Update; done: Promise<void>; streams: Set<ServerResponse>; proposal?: Proposal; models: number; writes: number; drafts: number;
+  progress?: (percent: number) => void; beforeRequest?: () => void; signal: AbortSignal };
 type Draft = { id: string; title: string; reviewType: string };
 export const sourceLimit = 8 * 1024 * 1024;
 const dataLimit = 128 * 1024;
@@ -88,20 +92,25 @@ export class PluginRuntime {
   private readonly root: string;
   private readonly knowledge: Runtime['knowledge'];
   private readonly bi?: BiBuilder;
+  private readonly intake?: IntakeDispatcher;
+  private readonly mailbox?: PluginEvents;
   private readonly reference: (session: string, source: string, sha256: string) =>
     { name: string; bytes: Buffer; confidential: boolean };
 
   constructor(registry: PluginRegistry, root: string, knowledge: Runtime['knowledge'], reference: PluginRuntime['reference'],
-    bi?: BiBuilder) {
+    bi?: BiBuilder, intake?: IntakeDispatcher, mailbox?: PluginEvents) {
     this.registry = registry;
     this.root = root;
     this.knowledge = knowledge;
     this.reference = reference;
     this.bi = bi;
+    this.intake = intake;
+    this.mailbox = mailbox;
     registry.onDeactivate = (plugin) => this.deactivate(plugin);
   }
 
   private deactivate(plugin: string) {
+    this.mailbox?.stopPlugin(plugin);
     for (const [token, grant] of this.grants) if (grant.id === plugin) this.retire(token);
     for (const [key, job] of this.jobs) {
       if (job.plugin !== plugin) continue;
@@ -140,6 +149,10 @@ export class PluginRuntime {
     this.grants.set(token, { id: pluginId, page: component, owner, generation, plugin: verified, expires: now + expiresAfter,
       sources: new Map(), stop: new AbortController() });
     return { ...view, token, approvedSources: plugin.manifest.permissions.sourceBroker === 'approved-sources',
+      ...(this.intake && plugin.manifest.components.intake.some(rule => !rule.handler.pipeline) && {
+        intake: true, intakeKinds: [...new Set(plugin.manifest.components.intake.filter(rule => rule.sources
+          .some(selector => selector.type === 'web' && selector.page === component)).flatMap(rule => rule.match.kinds))],
+      }),
       ...(this.bi && pluginId === biPlugin && component === biPage && { biBuilder: true }) };
   }
 
@@ -154,13 +167,14 @@ export class PluginRuntime {
     requirePlugin(!this.closed && this.registry.current(grant.id, grant.generation), 'runtime-forbidden');
   }
 
-  addSource(grant: Grant, name: string, bytes: Buffer, confidential = false) {
+  addSource(grant: Grant, name: string, bytes: Buffer, confidential = false, mime?: string) {
     this.active(grant);
     requirePlugin(grant.plugin.manifest.permissions.sourceBroker === 'approved-sources', 'runtime-forbidden');
     requirePlugin(bytes.length > 0 && bytes.length <= sourceLimit && grant.sources.size < 16 &&
       [...grant.sources.values()].reduce((total, source) => total + source.bytes.length, bytes.length) <= 16 * 1024 * 1024 &&
       typeof name === 'string' && name.trim() && name.length <= 200 && !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(name), 'runtime-input');
-    const entry = { id: randomUUID(), name, sha256: sha256(bytes), bytes, confidential };
+    requirePlugin(!mime || mime.length <= 150 && /^[a-z\d][a-z\d.+-]*\/[a-z\d][a-z\d.+-]*$/i.test(mime), 'runtime-input');
+    const entry = { id: randomUUID(), name, sha256: sha256(bytes), bytes, confidential, ...(mime && { mime: mime.toLowerCase() }) };
     grant.sources.set(entry.id, entry);
     return describeSource(entry);
   }
@@ -175,6 +189,7 @@ export class PluginRuntime {
   private emit(job: Job, update: Partial<Update>) {
     job.update = { ...job.update, ...update };
     for (const response of job.streams) this.frame(job, response);
+    if (update.percent !== undefined) job.progress?.(update.percent);
   }
 
   private frame(job: Job, response: ServerResponse) {
@@ -209,7 +224,8 @@ export class PluginRuntime {
   }
 
   private launch(grant: Grant, worker: VerifiedPlugin['manifest']['components']['pythonWorkers'][number], input: unknown,
-    sources: Map<string, Source>, documentSignal?: AbortSignal, resultLimit?: number, recognize?: DocumentOcr, dashboardRead?: true) {
+    sources: Map<string, Source>, parent?: AbortSignal, resultLimit?: number, recognize?: DocumentOcr, dashboardRead?: true,
+    intake?: { progress: (percent: number) => void; beforeRequest?: () => void }) {
     const active = [...this.jobs.values()].filter(({ update }) => !terminal(update.state));
     requirePlugin(active.length < 3 && !active.some(job => job.plugin === grant.id && job.dashboardRead === dashboardRead), 'runtime-busy');
     if (this.jobs.size >= 32) {
@@ -218,11 +234,12 @@ export class PluginRuntime {
     }
     const controller = new AbortController();
     const update: Update = { id: randomUUID(), state: 'starting', percent: 0 };
-    const job: Job = { plugin: grant.id, owner: grant.owner, generation: grant.generation, sources, controller, update, dashboardRead,
+    const signal = parent ? AbortSignal.any([controller.signal, parent]) : controller.signal;
+    const job: Job = { plugin: grant.id, owner: grant.owner, generation: grant.generation, sources, controller, update, dashboardRead, signal,
+      ...intake,
       done: Promise.resolve(), streams: new Set(), models: 0, writes: 0, drafts: 0 };
     this.jobs.set(update.id, job);
     let timer = setTimeout(() => controller.abort('timed-out'), 30_000);
-    const signal = documentSignal ? AbortSignal.any([controller.signal, documentSignal]) : controller.signal;
     job.done = runPython(this.root, grant.plugin, worker, input, signal, () => {
       clearTimeout(timer);
       timer = setTimeout(() => controller.abort('timed-out'), worker.timeoutMs);
@@ -233,9 +250,9 @@ export class PluginRuntime {
         signal.throwIfAborted();
         return recognize(params, signal);
       }
-      requirePlugin(!documentSignal || method === 'sources.read', 'runtime-forbidden');
+      requirePlugin(!parent || intake || method === 'sources.read', 'runtime-forbidden');
       return this.call(grant, method, params, job);
-    }, resultLimit ?? (documentSignal ? 2 * 1024 * 1024 : undefined), recognize ? ocrFrameLimit : undefined).then(async (result) => {
+    }, resultLimit ?? (parent && !intake ? 2 * 1024 * 1024 : undefined), recognize ? ocrFrameLimit : undefined).then(async (result) => {
       this.active(grant);
       signal.throwIfAborted();
       const review = job.proposal && await this.propose(grant, job, job.proposal);
@@ -251,6 +268,26 @@ export class PluginRuntime {
       if (!this.registry.current(grant.id, grant.generation)) this.jobs.delete(update.id);
     });
     return job;
+  }
+
+  async runIntake(pluginId: string, rule: IntakeRule, input: IntakeInput, bytes: Buffer, settings: Record<string, string>,
+    signal: AbortSignal, progress: (percent: number) => void, beforeRequest?: () => void) {
+    const selected = this.registry.list().find(({ id }) => id === pluginId);
+    requirePlugin(selected, 'not-installed');
+    const { plugin, generation } = this.registry.active(pluginId, selected.digest);
+    const declared = plugin.manifest.components.intake.find(({ id }) => id === rule.id);
+    requirePlugin(!rule.handler.pipeline && JSON.stringify(declared) === JSON.stringify(rule), 'runtime-forbidden');
+    const worker = plugin.manifest.components.pythonWorkers.find(({ id }) => id === rule.handler.worker)!;
+    const grant: Grant = { id: pluginId, page: '', owner: 'plugin-intake', plugin, generation, expires: Date.now(),
+      sources: new Map(), stop: new AbortController() };
+    const source = this.addSource(grant, input.name ?? (input.kind === 'url' ? 'url.txt' : 'message.txt'), bytes, input.confidential);
+    const job = this.launch(grant, worker, { format: 'oep.plugin.intake.work/v1', kind: input.kind, source: source.id, settings },
+      grant.sources, signal, undefined, undefined, undefined, { progress, beforeRequest });
+    await job.done;
+    this.jobs.delete(job.update.id);
+    signal.throwIfAborted();
+    requirePlugin(job.update.state !== 'cancelled' && job.update.state !== 'timed-out', 'intake-interrupted');
+    requirePlugin(job.update.state === 'succeeded', 'worker-failed');
   }
 
   private biAccess(grant: Grant) {
@@ -356,15 +393,12 @@ export class PluginRuntime {
       case 'bi.importdraft': {
         requirePlugin(!extraction.busy(), 'runtime-busy');
         requirePlugin(typeof params.allowModel === 'boolean', 'runtime-input');
+        if (method === 'bi.create') requirePlugin(params.folder === undefined, 'runtime-input');
         const title = params.title === undefined ? undefined : text(params.title, 100);
-        const workspace = method === 'bi.create' ? await extraction.createWorkspace(title, params.schema, params.allowModel, run, signal,
-          params.folder === undefined ? undefined : text(params.folder, 2048), params.domains) :
+        const workspace = method === 'bi.create' ? extraction.createWorkspace(title, params.schema, params.allowModel, params.domains) :
           await extraction.importWorkspace(text(params.folder, 2048), title, params.schema, params.allowModel, signal, run);
         return { workspace, choices: extraction.choices(true) };
       }
-      case 'bi.exportschemas':
-        requirePlugin(!extraction.busy(), 'runtime-busy');
-        return extraction.selectExport(text(params.folder, 2048), text(params.schema, 64), run, signal);
       case 'bi.useschema':
         requirePlugin(!extraction.busy(), 'runtime-busy');
         return extraction.useSchema(text(params.schema, 64), text(params.template, 64), params.domain);
@@ -390,13 +424,10 @@ export class PluginRuntime {
       case 'bi.domain': return extraction.setDomain(text(params.schema, 64), params.id, params.label, params.confidential);
       case 'bi.editworkspace': return extraction.editWorkspace(text(params.vault, 192), params.version, params.card, params.title, params.fields);
       case 'bi.prepareworkspace': return extraction.prepareWorkspace(text(params.vault, 192), params.version);
-      case 'bi.repository': {
-        requirePlugin(!extraction.busy(), 'runtime-busy');
-        requirePlugin(typeof params.allowModel === 'boolean', 'runtime-input');
-        return extraction.importRepository(params.folder === undefined ? undefined : text(params.folder, 2048), params.allowModel,
-          params.title === undefined ? undefined : text(params.title, 100),
-          params.vault === undefined ? undefined : text(params.vault, 192));
-      }
+      case 'bi.workingdeletion':
+        return extraction.workingDeletion(text(params.schema, 64), params.kind, params.ids,
+          params.run === undefined ? undefined : id(params.run), params.includeDerived, params.token);
+      case 'bi.sourcepage': return extraction.sourcePage(text(params.schema, 64), params.before);
       case 'bi.start': {
         requirePlugin(!extraction.busy(), 'runtime-busy');
         requirePlugin(typeof params.allowModel === 'boolean', 'runtime-input');
@@ -408,10 +439,14 @@ export class PluginRuntime {
         const options = { worker: run, signal, title, mode, ocr, domain: params.domain, packDomain: params.packDomain } as const;
         if (params.url !== undefined) {
           requirePlugin(params.source === undefined, 'runtime-input');
-          return extraction.start({ url: text(params.url, 2048) }, params.schema, params.allowModel, options);
+          const url = text(params.url, 2048);
+          requirePlugin(!this.intake || this.intake.bi({ type: 'web', plugin: grant.id, page: grant.page }, { text: url }), 'runtime-forbidden');
+          return extraction.start({ url }, params.schema, params.allowModel, options);
         }
         const source = grant.sources.get(id(params.source));
         requirePlugin(source && !source.confidential, 'runtime-forbidden');
+        requirePlugin(!this.intake || this.intake.bi({ type: 'web', plugin: grant.id, page: grant.page },
+          { file: { name: source.name, size: source.bytes.length, read: async () => source.bytes } }), 'runtime-forbidden');
         const status = extraction.start({ ref: source.name, bytes: source.bytes }, params.schema, params.allowModel, options);
         grant.sources.delete(source.id);
         return status;
@@ -423,6 +458,8 @@ export class PluginRuntime {
       case 'bi.sourcedomain':
       case 'bi.reconvert':
       case 'bi.candidatepassage':
+      case 'bi.proposecandidate':
+      case 'bi.renamecandidate':
       case 'bi.correctcandidate':
       case 'bi.selectcandidates':
       case 'bi.savecandidatemarkdown':
@@ -439,6 +476,12 @@ export class PluginRuntime {
         if (method === 'bi.submit') return extraction.submit(key, undefined, grant.plugin.manifest.version);
         if (method === 'bi.assigndomain') return extraction.overrideDomain(key, params.candidate, params.domain);
         if (method === 'bi.candidatepassage') return extraction.candidatePassage(key, params.segment, params.conversion);
+        if (method === 'bi.proposecandidate') {
+          requirePlugin(aiAssist, 'runtime-forbidden');
+          return extraction.proposeCandidateRepair(key, params, client ? AbortSignal.any([signal, client]) : signal,
+            () => this.active(grant));
+        }
+        if (method === 'bi.renamecandidate') return extraction.repairCandidateName(key, params, run, signal);
         if (method === 'bi.conversionmarkdown') return extraction.conversionMarkdown(key);
         if (method === 'bi.conversionasset') return extraction.conversionAsset(key, params.asset);
         if (method === 'bi.originalhtml') return extraction.originalHTML(key);
@@ -528,7 +571,7 @@ export class PluginRuntime {
 
   async call(grant: Grant, method: string, params: Record<string, unknown>, job?: Job, client?: AbortSignal): Promise<unknown> {
     this.active(grant);
-    job?.controller.signal.throwIfAborted();
+    job?.signal.throwIfAborted();
     const { permissions, components } = grant.plugin.manifest;
     const allow = (operation: typeof permissions.operations[number]) =>
       requirePlugin(permissions.operations.includes(operation), 'runtime-forbidden');
@@ -581,6 +624,9 @@ export class PluginRuntime {
     }
     if (job) {
       switch (method) {
+        case 'event.post':
+          requirePlugin(this.mailbox && !job.dashboardRead && ![...sources.values()].some(source => source.confidential), 'runtime-forbidden');
+          return this.mailbox.post(grant.plugin.manifest, params);
         case 'progress.emit':
           allow('progress.emit');
           requirePlugin(typeof params.percent === 'number' && Number.isInteger(params.percent) &&
@@ -593,7 +639,7 @@ export class PluginRuntime {
           const prompt = text(params.prompt, 4_000);
           const input = params.input ?? null;
           requirePlugin(Buffer.byteLength(JSON.stringify(input)) <= 24_000, 'runtime-input');
-          const response = await this.knowledge.propose(prompt, input, job.controller.signal);
+          const response = await this.knowledge.propose(prompt, input, job.signal, undefined, job.beforeRequest);
           requirePlugin('content' in response && Buffer.byteLength(response.content) <= 24_000, 'model-unavailable');
           return { content: response.content };
         }
@@ -612,6 +658,25 @@ export class PluginRuntime {
         return { panels: components.panels.map(({ id }) => id), reviewTypes: components.reviewTypes,
           collections: components.collections, workers: components.pythonWorkers.map(({ id }) => id) };
       case 'jobs.start': return this.start(grant, params);
+      case 'intake.list':
+        requirePlugin(this.intake, 'runtime-forbidden');
+        return this.intake.list(grant.id, grant.page);
+      case 'intake.resume':
+        requirePlugin(this.intake, 'runtime-forbidden');
+        return this.intake.resume(grant.id, grant.page, id(params.id), params.choice, params.settings, grant.stop.signal);
+      case 'intake.submit': {
+        requirePlugin(this.intake && (params.source === undefined) !== (params.text === undefined), 'runtime-input');
+        const request = id(params.id);
+        const source = params.source === undefined ? undefined : selected();
+        const input = source ? { confidential: source.confidential,
+          file: { name: source.name, size: source.bytes.length, mime: source.mime, read: async () => source.bytes } } :
+          { text: text(params.text, 8_192).trim() };
+        try {
+          const result = await this.intake.submit({ type: 'web', plugin: grant.id, page: grant.page }, request, input, grant.stop.signal);
+          requirePlugin(result, 'runtime-input');
+          return result;
+        } finally { if (source) grant.sources.delete(source.id); }
+      }
       case 'jobs.status': return this.job(grant, params.id).update;
       case 'jobs.cancel': {
         const job = this.job(grant, params.id);

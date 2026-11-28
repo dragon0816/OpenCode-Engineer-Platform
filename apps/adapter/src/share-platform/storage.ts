@@ -8,7 +8,7 @@ import type { Endpoint } from './transport.ts';
 
 export const sharePlatformFolder = 'share-platform';
 export type EndpointName = 'portal' | 'bridge';
-type StateFile = 'settings.json' | 'catalog.json' | 'submissions.json';
+type StateFile = 'settings.json' | 'catalog.json' | 'submissions.json' | 'items.json';
 export type Binding = { ref: string; expiresAt?: string };
 export type Settings = {
   profile: string;

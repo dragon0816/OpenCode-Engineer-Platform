@@ -66,7 +66,7 @@ export const contentAttributes = [
   '.agent-row summary[aria-label], #sessions [data-agent-start][aria-label]',
 ].join(', ');
 
-const names = /\b(?:OEP|AEP|Atlas|OpenCode|Windows|Telegram|Excel|Python|Markdown|JSON|CSV|PNG|JPEG|JPG|PDF|HTML|HTM|TXT|MD|XLSX|ZIP|KiB|MiB|MB|URL|MCP|HTTPS?|TLS|SSH|stdio|SQLite|Schema|WAL|UTF|SHA|BI|IANA|D03|Marketplace|UTC|GMT|Ctrl|Shift|Enter|Esc|End|Home|Tab|ms|soul\.md|light|dark|Codex|Claude Code|Cursor Agent|Cursor CLI|Cursor)\b|\bSkill(?= 即將開放)/gi;
+const names = /\b(?:OEP|AEP|Atlas|OpenCode|Windows|Telegram|Git|SearXNG|Microsoft|LiteLLM|Bing|Edge|Wikipedia|Wikidata|Google|DuckDuckGo|Brave|Excel|Python|Markdown|JSON|CSV|PNG|JPEG|JPG|PDF|HTML|HTM|TXT|MD|XLSX|ZIP|KiB|MiB|MB|URL|MCP|HTTPS?|TLS|SSH|stdio|SQLite|Schema|WAL|UTF|SHA|BI|IANA|D03|Marketplace|UTC|GMT|Ctrl|Shift|Enter|Esc|End|Home|Tab|ms|soul\.md|light|dark|Codex|Claude Code|Cursor Agent|Cursor CLI|Cursor)\b|\bSkill(?= 即將開放)/gi;
 const fileNames = /\b[^\s<>]+\.(?:txt|md|markdown|xlsx|csv|html?|jpe?g|png|pdf|json|sqlite|exe)\b/gi;
 // Commands and paths are syntax or content. Aliases are the runtime model names.
 const syntax = /(?<![\w.])\.oepkb\b|\bAsia\/Taipei\b|\bfixture-notice\b|\bSYN-[A-Z0-9]+\b|\bsynthetic-(?:browser|knowledge|mcp-browser|model-[a-d])\b|(?:^|\s)\/(?:new|stop|model|theme|attach|ask|clear-search|help)\b|\b[A-Z]:[/\\][^\r\n ·]+|\b[0-9a-f]{8,}(?:-[\da-f]+)*\b/gi;
@@ -87,8 +87,8 @@ export function assertLanguage(text: string, locale: Locale, scope: string) {
   const capability = /(?:#capability-(?:skills|workflows)|#share-kind)$/.test(scope) ? mcp.replace(/\b(?:Skill|Workflow)\b/g, '') : mcp;
   // These provider section names use the owner's requested spelling.
   const provider = / h2#settings-model-title$| p#model-minimum$| h4#model-gateway-title$| h3#provider-gateway-title$/.test(scope)
-    ? capability.replace(/\b(?:Gateway|LLM\/Agent Provider)\b/g, '') :
-    /^(?:LLM\/Agent Provider|Providers|公司 Gateway(?: 為必要連線)?)$/.test(capability.trim()) ? '' : capability;
+    ? capability.replace(/\bGateway\b/g, '') :
+    /^(?:Providers|公司 Gateway(?: 為必要連線)?)$/.test(capability.trim()) ? '' : capability;
   const model =
     / p#gateway-search-status$/.test(scope) ? provider.replace(/\b(?:Gateway|LiteLLM|search tool)\b/g, '') :
     /#settings-model\s+(?:p#browser-search-(?:status|privacy)|select#browser-search-engine|option)$/.test(scope) ?

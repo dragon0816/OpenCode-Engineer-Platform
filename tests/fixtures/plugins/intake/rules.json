@@ -1,0 +1,31 @@
+[
+  {
+    "format": "oep.plugin.intake/v1",
+    "id": "oep.synthetic.summarize",
+    "description": { "en": "Summarize a synthetic URL", "zh-TW": "摘要合成網址" },
+    "sources": [
+      { "type": "telegram", "assistant": "main", "account": "telegram-main" },
+      { "type": "web", "page": "oep.synthetic.page" }
+    ],
+    "match": { "kinds": ["url"], "schemes": ["https"], "maxBytes": 2048 },
+    "handler": { "worker": "oep.synthetic.summary-worker" }
+  },
+  {
+    "format": "oep.plugin.intake/v1",
+    "id": "oep.synthetic.table",
+    "description": { "en": "Process a synthetic table", "zh-TW": "處理合成表格" },
+    "sources": [
+      { "type": "telegram", "assistant": "main", "account": "telegram-main" },
+      { "type": "web", "page": "oep.synthetic.page" }
+    ],
+    "match": {
+      "kinds": ["file", "url"], "schemes": ["https"], "hosts": ["*.tables.invalid"],
+      "extensions": [".csv"], "mimeTypes": ["text/csv"], "maxBytes": 5000
+    },
+    "handler": { "worker": "oep.synthetic.table-worker" },
+    "settings": [
+      { "key": "sheet", "label": { "en": "Sheet name", "zh-TW": "工作表名稱" }, "required": true },
+      { "key": "delimiter", "label": { "en": "Delimiter", "zh-TW": "分隔符號" }, "required": true, "default": "," }
+    ]
+  }
+]

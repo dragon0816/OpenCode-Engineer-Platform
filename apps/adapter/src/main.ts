@@ -11,10 +11,9 @@ import { openBrowser } from '../../launcher/src/browser.ts';
 import type { Runtime } from '../../launcher/src/runtime.ts';
 import { goldFixture } from '../../../tests/fixtures/knowledge/gold.ts';
 import { benchmarkQuestions } from '../../../packages/knowledge/src/benchmark.ts';
+import { knowledgeIntroduction } from '../../../packages/knowledge/src/introduction.ts';
 import { canonical, identifier, sha256 } from '../../../packages/knowledge/src/snapshot.ts';
 import { parseAsk } from '../../../packages/knowledge/src/ask.ts';
-import { repositoryErrorReport } from '../../../packages/knowledge/src/repository.ts';
-import { isLocalAbsoluteFolder, RepositoryError } from '../../../packages/knowledge/src/repository-files.ts';
 import { call } from './opencode/client.ts';
 import { knowledgeMcpName, knowledgeToolName } from './opencode/knowledge-mcp.ts';
 import { brokerMcpName } from './opencode/permissions.ts';
@@ -40,7 +39,7 @@ import { ChatService, publicSession } from './http/chat.ts';
 import type { Turn } from './http/chat.ts';
 import { reviewAction, uploadReviewSource } from './http/review.ts';
 import { HttpError, WebMessageError } from './http/errors.ts';
-import { codeForFallback, describeRepositoryIssue, webMessage } from './http/messages.ts';
+import { codeForFallback, webMessage } from './http/messages.ts';
 import { WebEvents } from './http/events.ts';
 import { download, reportClientUpload, sendDownload, upload, uploadFailure } from './http/files.ts';
 import { browserURL, readExternalPreview, sendDocumentPreview } from './http/document-preview.ts';
@@ -48,6 +47,8 @@ import { pdfAssetType, pdfPackage } from './http/pdf-assets.ts';
 import { convertWorkbook, isAttachmentImage, uploadType, uuid } from './runs/attachments.ts';
 import { workbookMime } from './runs/web-workbook.ts';
 import { previewFeatures, projects, WebStore } from './runs/web-store.ts';
+import { AgentTaskRunner } from './runs/agent-task.ts';
+import { ScheduledTasks } from './runs/scheduled-tasks.ts';
 import { gatewaySetup } from './http/gateway-setup.ts';
 import { assistantMcpPaused, customMcpTool, oauthMcpTool, oauthSettings, pinCustomRemoteMcp, validateCustomRemoteMcp, validateCustomStdioMcp } from './runs/custom-mcp.ts';
 import type { CustomMcp } from './runs/custom-mcp.ts';
@@ -56,6 +57,7 @@ import { LiveCompanyConnectors, loadChipsetMap, type CompanyConnectors } from '.
 import { CompanyReleaseFiles } from './runs/company-release-files.ts';
 import { CompanyOffice } from './runs/company-office.ts';
 import { CompanyWorkflowService } from './runs/company-workflow-service.ts';
+import { SalesOrdersService } from './runs/company-sales-orders.ts';
 import type { CredentialEnvironment } from './runs/custom-mcp-credentials.ts';
 import { foldersOverlap, validateProjectFolder } from './runs/project-folders.ts';
 import { publicReference } from './runs/local-references.ts';
@@ -73,11 +75,15 @@ import { knowledgeExport, type PortableContext } from './http/knowledge-portable
 import { WorkflowService } from './runs/workflow-service.ts';
 import { WorkflowAuthoring } from './runs/workflow-authoring.ts';
 import { sharePlatformManagement } from './http/share-platform.ts';
+import { knowledgeGitManagement } from './http/knowledge-git.ts';
 import { DocumentExtraction } from './bi/document-extraction.ts';
 import { parseCardMarkdown } from './bi/card-markdown.ts';
 import { receiveBiDocument } from './http/bi-documents.ts';
-import { servePlugins } from './plugins/http.ts';
+import { servePlugins, upload as pluginUpload } from './plugins/http.ts';
 import { biPlugin, PluginRuntime } from './plugins/runtime.ts';
+import { IntakeDispatcher } from './plugins/intake.ts';
+import { PluginEvents } from './plugins/events.ts';
+import { bindAgentTaskDispatch } from './plugins/dispatch-agent-task.ts';
 import { recoverPythonJobs } from './plugins/python.ts';
 import { monitorMcpTrust, sameStdioCommand } from './runs/mcp-trust.ts';
 import type { CustomStdioMcp } from './runs/custom-mcp.ts';
@@ -91,6 +97,8 @@ const assets = new Map([
   ['/app.js', ['src/app.js', 'text/javascript; charset=utf-8']],
   ['/document-preview.html', ['document-preview.html', 'text/html; charset=utf-8']],
   ['/document-preview.js', ['src/document-preview.js', 'text/javascript; charset=utf-8']],
+  ['/browser-handoff.js', ['src/browser-handoff.js', 'text/javascript; charset=utf-8']],
+  ['/scheduled-tasks.js', ['src/scheduled-tasks.js', 'text/javascript; charset=utf-8']],
   ['/document-preview-page.js', ['src/document-preview-page.js', 'text/javascript; charset=utf-8']],
   ['/pdf-preview.js', ['src/pdf-preview.js', 'text/javascript; charset=utf-8']],
   ['/local-paths.js', ['src/local-paths.js', 'text/javascript; charset=utf-8']],
@@ -123,6 +131,7 @@ const assets = new Map([
   ['/knowledge-browser.js', ['src/knowledge-browser.js', 'text/javascript; charset=utf-8']],
   ['/knowledge.js', ['src/knowledge.js', 'text/javascript; charset=utf-8']],
   ['/knowledge-export.js', ['src/knowledge-export.js', 'text/javascript; charset=utf-8']],
+  ['/knowledge-git.js', ['src/knowledge-git.js', 'text/javascript; charset=utf-8']],
   ['/bi-documents.js', ['src/bi-documents.js', 'text/javascript; charset=utf-8']],
   ['/bi-ai-assist.js', ['src/bi-ai-assist.js', 'text/javascript; charset=utf-8']],
   ['/bi-builder.js', ['src/bi-builder.js', 'text/javascript; charset=utf-8']],
@@ -187,7 +196,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   requestRestart?: () => void, channelEnvironment?: TelegramEnvironment, externalOptions?: ExternalWorkerOptions,
   mcpCredentials?: CredentialEnvironment, referencePicker?: ReferencePicker,
   pluginOptions?: { dataRoot?: string; version?: string; fetchBiPage?: ConstructorParameters<typeof DocumentExtraction>[3];
-    biScheduleClock?: () => number; colleaguePreview?: boolean; gatewayCredentials?: CredentialEnvironment; gatewayCurrent?: { url?: string; key?: string };
+    biScheduleClock?: () => number; agentScheduleClock?: () => number; colleaguePreview?: boolean; gatewayCredentials?: CredentialEnvironment; gatewayCurrent?: { url?: string; key?: string };
     fetchGateway?: typeof fetch; openPreviewBrowser?: typeof openBrowser; companyConnectors?: CompanyConnectors }) {
   const root = canonicalWorkspaceDirectory(dataRoot);
   const pluginRoot = pluginOptions?.dataRoot ? canonicalWorkspaceDirectory(pluginOptions.dataRoot) : root;
@@ -239,11 +248,19 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     catch (error) { void events.close(); store.close(); throw error; }
   })();
   let pluginRuntime: PluginRuntime;
+  let telegram: ReturnType<typeof startTelegram>;
+  const intake = new IntakeDispatcher(store.pluginIntakes(), plugins, (...args) => pluginRuntime.runIntake(...args), {
+    binding: destination => store.telegramAccounts().some(account => account.state === 'enabled' && account.accountId === destination.accountId &&
+      account.agentId === destination.agentId && account.bindingRevision === destination.bindingRevision),
+    origins: () => telegram.approvedBiOrigins(),
+    notify: (destination, receipt) => telegram.notifyIntake(destination, receipt),
+  });
   const companyConnectors = pluginOptions?.companyConnectors ?? new CompanyReleaseFiles(pluginRoot,
     new CompanyOffice(pluginRoot, new LiveCompanyConnectors(pluginRoot, (pluginOptions?.gatewayCredentials ?? mcpCredentials)?.readCredentials)));
   const companyWorkflows = new CompanyWorkflowService(companyConnectors, profile => loadChipsetMap(pluginRoot, profile));
-  const workflows = new WorkflowService(store, root, pluginRoot, runtime, referencePicker, companyWorkflows);
-  const telegram = (() => {
+  const workflows = new WorkflowService(store, root, pluginRoot, runtime, referencePicker, companyWorkflows,
+    new SalesOrdersService(pluginRoot));
+  telegram = (() => {
     try { return startTelegram(root, runtime, telegramEnabled, store, dispatcher, channelEnvironment, delegations, {
       status: () => {
         const plugin = plugins.list().find(({ id }) => id === biPlugin);
@@ -251,14 +268,20 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       },
       available: () => Boolean(pluginRuntime?.scheduledAvailable()),
       run: (input, target, review, provenance, signal, options) => pluginRuntime.runScheduled(input, target, review, provenance, signal, options),
-    }, pluginOptions?.biScheduleClock, workflows, () => auth?.workbenchURL(), events); }
+    }, pluginOptions?.biScheduleClock, workflows, () => auth?.workbenchURL(), events, intake); }
     catch (error) { void events.close(); store.close(); throw error; }
   })();
   const workflowAuthoring = new WorkflowAuthoring(store.capabilityLibrary(), pluginOptions?.dataRoot ?? root, runtime);
   const chat = new ChatService(store, runtime, root, join(runtime.root, 'web-turns.jsonl'), (id) => events.notify(id), store, dispatcher,
     delegations, referencePicker, workflows);
+  const agentTasks = new AgentTaskRunner(store, runtime, chat, workflows, session => {
+    sessions.set(session.id, session);
+    upstreamIDs.set(session.upstreamID, session.id);
+  });
+  const mailbox = new PluginEvents(store.pluginEvents(), plugins,
+    bindAgentTaskDispatch(agentTasks, workflows), runtime.redact);
+  const scheduled = new ScheduledTasks(store, dispatcher, agentTasks, chat, pluginOptions?.agentScheduleClock);
   const uploadAudit = join(runtime.root, 'web-uploads.jsonl');
-  delegations.registerWorker(store, chat, telegram.delegationBi);
   const knowledgeStore = runtime.knowledge?.reviewStore;
   const extraction = runtime.knowledge && new DocumentExtraction(join(root, 'bi-documents.sqlite'), runtime.knowledge,
     () => new Set(telegram.approvedBiOrigins()), pluginOptions?.fetchBiPage,
@@ -272,14 +295,18 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     if (!session || store.sessionOwner(session)?.origin !== 'web') throw new HttpError(404, 'plugin-not-installed');
     return externalSources.pluginFile(session, source, hash);
   }, extraction && { extraction, picker: referencePicker ?? pickLocalReference, inbox: telegram.inboxSchedule,
-    modelNotes: (aliases) => store.modelNotes(aliases), assistModel: external.biModel(runtime.redact) });
+    modelNotes: (aliases) => store.modelNotes(aliases), assistModel: external.biModel(runtime.redact) }, intake, mailbox);
+  plugins.onActivate = (id) => { intake.activated(id); mailbox.kick(); };
+  delegations.registerWorker(store, chat, telegram.delegationBi, intake);
   delegations.registerExternal(external);
   const management = agentManagement(root, store, runtime, telegram, external);
   const loginExchanges = new Map<string, { owner: string; relay: LoginExchange }>();
   const capabilities = capabilityManagement(store, runtime.knowledge, referencePicker ?? pickLocalReference, workflows, workflowAuthoring, () => runtime.alias);
   const portableContext: PortableContext = { domains: (vault) => extraction?.exportDomains(vault) ?? [],
+    benchmarkScore: (vault, revision) => extraction?.publishedBenchmarkScore(vault, revision),
     secret: (value) => runtime.redact(value) !== value };
-  const sharePlatform = sharePlatformManagement(root, store, knowledgeStore, portableContext);
+  const sharePlatform = sharePlatformManagement(root, store, knowledgeStore, portableContext, plugins);
+  const knowledgeGit = knowledgeStore && knowledgeGitManagement(root, store, knowledgeStore, portableContext);
   const sessionOwner = (session: Parameters<typeof publicSession>[0], agentID: string, workspaceID: string) => {
     const owner = store.sessionOwner(session);
     return owner?.origin === 'web' && owner.agentID === agentID && owner.workspaceID === workspaceID;
@@ -381,32 +408,42 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const telegramHistory = /^\/api\/agents\/([a-z\d_-]{1,80})\/telegram-history(?:\/([\da-f-]+))?$/.exec(path);
     const { csrf } = auth.authorize(request,
       path === '/api/settings/model/gateway' || path === '/api/settings/model/gateway/search' ||
-      path === '/api/settings/model/search' || path === '/api/settings/web-audit' ||
+      path === '/api/settings/model/search' || path === '/api/settings/web-audit' || path === '/api/web/browser-handoff' ||
       path === '/api/settings/channels' || path === '/api/settings/delegation-budgets' ||
       agentControl || Boolean(telegramHistory || projectChanges || projectFiles));
     if (method === 'POST' && (path === '/api/preview/reader' || path === '/api/preview/open')) {
       const input = await body(request, 8192);
-      const url = browserURL(input.url);
-      if (!url || Object.keys(input).length !== 1) throw new HttpError(400, 'invalid-json');
+      if (typeof input.url !== 'string' || Object.keys(input).length !== 1) throw new HttpError(400, 'invalid-json');
       if (path === '/api/preview/open') {
+        const url = browserURL(input.url);
+        if (!url) throw new HttpError(400, 'invalid-json');
         await (pluginOptions?.openPreviewBrowser ?? openBrowser)(url.href);
         send(response, 200, {});
       } else {
         const stop = new AbortController();
         response.once('close', () => stop.abort());
-        const extract = await readExternalPreview(url, new Set(telegram.approvedBiOrigins()), stop.signal, pluginOptions?.fetchBiPage);
+        const extract = await readExternalPreview(input.url, stop.signal, runtime.readPreviewPage);
         if (!response.destroyed) send(response, 200, extract);
       }
       return;
     }
     if (path === '/api/plugins' || path.startsWith('/api/plugins/')) {
       const limit = path === '/api/plugins/oep.bi-knowledge/runtime' ? 1024 * 1024 : 256 * 1024;
-      await servePlugins(plugins, pluginRuntime, path, request, response, csrf, () => body(request, limit));
+      await servePlugins(plugins, pluginRuntime, path, request, response, csrf, () => body(request, limit), mailbox);
       return;
     }
     const sharePath = '/api/capabilities/share';
+    if (path === sharePath + '/plugin-package' && method === 'POST') {
+      send(response, 200, await sharePlatform.stagePlugin(await pluginUpload(request)));
+      return;
+    }
     if (path === sharePath || path.startsWith(sharePath + '/')) {
-      send(response, 200, await sharePlatform(path.slice(sharePath.length), method, () => body(request, 8192)));
+      send(response, 200, await sharePlatform(path.slice(sharePath.length), method, () => body(request, 8192), csrf));
+      return;
+    }
+    const knowledgeGitPath = '/api/capabilities/knowledge/git';
+    if (knowledgeGit && (path === knowledgeGitPath || path.startsWith(knowledgeGitPath + '/'))) {
+      send(response, 200, await knowledgeGit.handle(path.slice(knowledgeGitPath.length), method, () => body(request, 16 * 1024)));
       return;
     }
     if (knowledgeStore && method === 'POST' &&
@@ -524,7 +561,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const detailRoute = /^\/api\/agents\/([a-z\d_-]{1,80})$/.exec(path);
     if (detailRoute) {
       const id = detailRoute[1];
-      send(response, 200, agentModels(method === 'GET' ? management.detail(id) : management.update(id, await body(request, 160 * 1024))));
+      send(response, 200, agentModels(method === 'GET' ? management.detail(id) : await management.update(id, await body(request, 160 * 1024))));
       return;
     }
     if (avatarRoute && method === 'GET') {
@@ -763,16 +800,47 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
     if (path === '/api/settings/model/search') {
       if (method === 'POST') {
-        const { engine, fallbackOrder, ...extra } = await body(request, 4096);
-        if (Object.keys(extra).length || !searchEngine(engine) || fallbackOrder !== undefined && !searchFallbackOrder(fallbackOrder)) {
+        const { engine, fallbackOrder, searxng, ...extra } = await body(request, 4096);
+        if (Object.keys(extra).length || !searchEngine(engine) || fallbackOrder !== undefined && !searchFallbackOrder(fallbackOrder) ||
+            searxng !== undefined && typeof searxng !== 'boolean') {
           throw new HttpError(400, 'browser-search-engine');
         }
         store.saveBrowserSearchEngine(engine, fallbackOrder);
+        if (searxng !== undefined) store.saveSearxngFallback(searxng);
       }
       const provider = await activeWebSearch(runtime, store);
       return send(response, 200, { engine: store.browserSearchEngine(), fallbackOrder: store.browserSearchFallbackOrder(),
         available: runtime.browserSearch?.available() ?? false,
-        provider: publicSearchProvider(provider) });
+        provider: publicSearchProvider(provider), searxng: searxngSettings() });
+    }
+    if (path === '/api/settings/model/search/searxng-test' && method === 'POST') {
+      // Starts the bundled SearXNG if needed and runs the built-in test query, so the owner sees its health.
+      if (Object.keys(await body(request, 4096)).length) throw new HttpError(400, 'web-search-test-invalid');
+      if (testingSearch) return send(response, 200, { issue: 'rate-limit', searxng: searxngSettings() });
+      if (!runtime.searxng?.available()) return send(response, 200, { issue: 'searxng-unavailable', searxng: searxngSettings() });
+      const caller = new AbortController();
+      response.once('close', () => caller.abort());
+      testingSearch = true;
+      try {
+        const query = 'Open source software definition';
+        store.recordWebLookup('settings:search-test', 'search', query);
+        const { rows } = await runtime.searxng.search(query, 'en', AbortSignal.any([caller.signal, AbortSignal.timeout(30_000)]));
+        return send(response, 200, { count: rows.length, ...(rows.length === 0 && { issue: 'no-results' }), searxng: searxngSettings() });
+      } catch {
+        return send(response, 200, { issue: 'searxng-unavailable', searxng: searxngSettings() });
+      } finally { testingSearch = false; }
+    }
+    function searxngSettings() {
+      return { enabled: store.searxngFallback(), ...runtime.searxng?.status() ?? { available: false, state: 'unavailable' } };
+    }
+    if (path === '/api/web/browser-handoff') {
+      // The owner finishes a CAPTCHA, human check or sign-in in OEP's Edge window, then may press Continue here.
+      if (method === 'POST') {
+        const { action, ...extra } = await body(request, 1024);
+        if (Object.keys(extra).length || action !== 'continue') throw new HttpError(400, 'browser-handoff-invalid');
+        await runtime.webEdge?.continueHandoff();
+      }
+      return send(response, 200, { handoff: runtime.webEdge?.handoff() ?? null });
     }
     if (path === '/api/settings/model/search/test' && method === 'POST') {
       if (Object.keys(await body(request, 4096)).length) throw new HttpError(400, 'web-search-test-invalid');
@@ -1146,11 +1214,27 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         catch { throw new HttpError(422, 'job-update-failed'); }
       }
       const status = telegram.status();
-      send(response, 200, { ...status, sources: status.sources.map(source => ({
+      const legacy = status.schedules ? status : scheduled.legacy();
+      send(response, 200, { ...status, schedules: (legacy.schedules ?? []).map(row => ({ ...row, type: 'bi' })),
+        occurrences: legacy.occurrences, agentTasks: scheduled.status(), sources: status.sources.map(source => ({
         ...source,
         reasonDetail: typeof source.reason === 'string' && source.reason ? intakeReason(source.reason) : undefined,
       })) });
       return;
+    }
+    const agentTaskHistory = /^\/api\/jobs\/agent-tasks\/history(?:\/([a-f0-9-]+))?$/.exec(path);
+    if (agentTaskHistory && method === 'GET') return send(response, 200, { history: scheduled.history(agentTaskHistory[1]) });
+    if (path === '/api/jobs/agent-tasks/reviews' && method === 'GET') return send(response, 200, { history: scheduled.history(undefined, true) });
+    if (path === '/api/jobs/agent-tasks' && method === 'POST') {
+      const input = await body(request);
+      if (input.action === 'options') return send(response, 200,
+        scheduled.options(typeof input.assistantId === 'string' ? input.assistantId : undefined));
+      if (input.action === 'preview') return send(response, 200, scheduled.preview(input));
+      if (input.action === 'save') return send(response, 200, scheduled.save(input));
+      if (input.action === 'state') scheduled.state(input);
+      else if (input.action === 'review') scheduled.review(input);
+      else throw new HttpError(422, 'scheduled-task-invalid');
+      return send(response, 200, { updated: true });
     }
     const source = path.match(/^\/api\/jobs\/source\/(-?\d+)$/);
     if (source && method === 'GET') {
@@ -1274,6 +1358,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
             } else send(response, 200, { ...comparison, domains });
           } else {
             const result = reviewAction(reviewStore, input);
+            if (input.action === 'publish') void knowledgeGit?.afterLocalPublish();
             if (input.action === 'publish' && typeof input.id === 'string') {
               const parent = store.delegations.publicationParent(input.id);
               if (parent?.parentStore === 'web') events.notify(parent.parentSessionId, 'delegation');
@@ -1389,36 +1474,20 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         const label = knowledgeStore?.vaultClassification(vault.id);
         const classification = label?.label === 'public' && !store.external.vaultApproved(vault.id, vault.revision, label.revision)
           ? 'unclassified' : label?.label;
-        return { ...vault, classification };
+        const benchmarkScore = vault.benchmarkScore ?? (vault.kind === 'bi' ? extraction?.publishedBenchmarkScore(vault.id, vault.revision) : undefined);
+        return { ...vault, classification, benchmarkScore };
       }) });
       return;
     }
-    if (runtime.knowledge && (path === '/api/knowledge/inspect' || path === '/api/knowledge/import') && method === 'POST') {
-      const input = await body(request);
-      const { folder, allowModel } = input;
-      const importing = path === '/api/knowledge/import';
-      if (Object.keys(input).some((key) => key !== 'folder' && (!importing || key !== 'allowModel')) ||
-          typeof folder !== 'string' || folder.length > 2048 || !isLocalAbsoluteFolder(folder) ||
-          (allowModel !== undefined && typeof allowModel !== 'boolean')) {
-        throw new HttpError(400, 'invalid-repository-path');
-      }
-      try {
-        if (importing) send(response, 200, runtime.knowledge.importRepository(folder, allowModel === true));
-        else {
-          const report = runtime.knowledge.inspectRepository(folder);
-          send(response, 200, { ...report, errors: report.errors.map(issue => {
-            const detail = describeRepositoryIssue(issue.message);
-            return { ...issue, message: detail.text, detail };
-          }) });
-        }
-      } catch (error) {
-        const report = repositoryErrorReport(error, importing);
-        const detail = error instanceof RepositoryError
-          ? describeRepositoryIssue(report.message) : webMessage('repository-import-failed');
-        send(response, 422, { error: [report.path, detail.text].filter(Boolean).join(' · '),
-          errorDetail: detail, errorPath: report.path });
-      }
-      return;
+    if (knowledgeStore && path === '/api/knowledge/introduction' && method === 'POST') {
+      const { vault, revision, introduction, ...extra } = await body(request, 32768);
+      if (typeof vault !== 'string' || !identifier.test(vault) || typeof revision !== 'string' || !identifier.test(revision) ||
+          Object.keys(extra).length) throw new HttpError(400, 'knowledge-introduction-invalid');
+      let value;
+      try { value = knowledgeIntroduction(introduction); }
+      catch { throw new HttpError(400, 'knowledge-introduction-invalid'); }
+      if (!knowledgeStore.setIntroduction(vault, revision, value)) throw new HttpError(409, 'knowledge-import-changed');
+      return send(response, 200, { introduction: value });
     }
     if (runtime.knowledge && path === '/api/knowledge/ask' && method === 'POST') {
       const input = parseAsk(await body(request));
@@ -1764,6 +1833,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   });
   try {
     await dispatcher.start();
+    for (const plugin of plugins.list()) if (plugin.status === 'enabled') intake.activated(plugin.id);
+    scheduled.start();
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
       server.listen(0, '127.0.0.1', () => {
@@ -1772,14 +1843,17 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         resolve();
       });
     });
+    mailbox.start();
   } catch (error) {
-    await Promise.all([pluginRuntime.close(), workflows.close(), workflowAuthoring.close()]);
+    scheduled.close();
+    await Promise.all([intake.close(), mailbox.close(), pluginRuntime.close(), workflows.close(), workflowAuthoring.close(), knowledgeGit?.stop()]);
     await dispatcher.close();
     await telegram.close();
     await events.close();
     store.close();
     throw error;
   }
+  knowledgeGit?.start();
   const trustTimer = setInterval(() => {
     try { refreshLocalMcpTrust(); } catch { /* Request-driven refresh will retry. */ }
   }, 2000);
@@ -1788,16 +1862,20 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     pairURL: () => auth.pairURL(),
     async close() {
       clearInterval(trustTimer);
+      scheduled.close();
       mcpOAuth.close();
       const closed = new Promise<void>((resolve) => server.close(() => resolve()));
       const stopped = chat.close();
       const pluginStopped = pluginRuntime.close();
+      const mailboxStopped = mailbox.close();
+      const intakeStopped = intake.close();
       const workflowStopped = Promise.all([workflows.close(), workflowAuthoring.close()]);
       await events.close();
       server.closeAllConnections();
       await closed;
       await dispatcher.close();
-      await Promise.all([stopped, pluginStopped, workflowStopped, telegram.close(), extraction?.close(), ...active]);
+      await intakeStopped;
+      await Promise.all([stopped, pluginStopped, mailboxStopped, workflowStopped, telegram.close(), extraction?.close(), knowledgeGit?.stop(), ...active]);
       store.close();
     },
   };

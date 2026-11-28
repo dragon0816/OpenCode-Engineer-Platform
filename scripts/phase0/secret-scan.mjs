@@ -30,7 +30,9 @@ function utf32(bytes, bigEndian) {
   return chunks.join('');
 }
 
-export function decodeText(bytes) {
+export function decodeText(input) {
+  // Release scans pass Uint8Array views; Buffer methods (hex, readUInt32) need a Buffer view of the same bytes.
+  const bytes = Buffer.isBuffer(input) ? input : Buffer.from(input.buffer, input.byteOffset, input.byteLength);
   const marker = bytes.subarray(0, 4).toString('hex');
   if (marker === 'fffe0000' || marker === '0000feff') return utf32(bytes.subarray(4), marker === '0000feff');
   if (marker.startsWith('fffe')) return new TextDecoder('utf-16le').decode(bytes);

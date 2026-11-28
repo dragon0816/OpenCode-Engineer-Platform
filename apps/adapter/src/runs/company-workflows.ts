@@ -3,6 +3,8 @@
 export const companyTargets = {
   prepare: 'company-workflows/prepare@1.0.0', apply: 'company-workflows/apply@1.0.0',
   mail: 'company-workflows/save-draft@1.0.0', export: 'company-workflows/export-weekly@1.0.0',
+  // Only fixed company definitions may drive the browser or write the sales report.
+  browse: 'oep/browser-operate@1.0.0', salesReport: 'company-workflows/sales-orders-report@1.0.0',
 } as const;
 export const companyIds = {
   weekly: 'engineering/sde-weekly-report@1.0.0',
@@ -14,6 +16,7 @@ export const companyIds = {
   releasePush: 'engineering/release-package-push@1.0.0',
   chipset: 'engineering/sales-to-chipset@1.0.0',
   chipsetPreview: 'engineering/sales-to-chipset-preview@1.0.0',
+  salesOrders: 'engineering/sap-sales-orders-report@1.0.0',
 } as const;
 // These are the exact local draft manifests from the previous company import.
 export const previousCompanyDigests = new Map([
@@ -106,6 +109,13 @@ export const companyWorkflows = {
     [salesProfile, maxRows, dryRun], [approval('審核要寫入的晶片組需求 / Review the chipset requirements to write'), ...apply]),
   chipsetPreview: workflow('chipsetPreview', '銷售轉晶片組預覽 / Sales to chipset preview. Inspect source differences and staging rows.',
     [salesProfile, maxRows]),
+  // Port of AEP engineering/sap-sales-orders-report@1.0.9. The browser script, fiscal year, rates, mapping workbook
+  // and output folder are fixed in the local profile. Preview reads and summarizes without writing a workbook.
+  salesOrders: { metadata: { identity: companyIds.salesOrders }, kind: 'workflow',
+    description: '銷售訂單月報 / Sales orders report. Read the CRM sales orders in Edge, then write a new Owner × month workbook in EUR.',
+    parameters: [setting('profile', '銷售訂單報表設定 / Sales orders report profile')],
+    steps: [{ capability: companyTargets.browse, inputs: { request: { source: 'run' } } },
+      { capability: companyTargets.salesReport, inputs: { read: from(0) } }] },
 } as const;
 
 export function companyWorkflowKind(id: string, definition: unknown) {

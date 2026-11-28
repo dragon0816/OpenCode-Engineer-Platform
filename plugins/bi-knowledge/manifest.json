@@ -1,7 +1,7 @@
 {
   "format": "oep.plugin/v1",
   "id": "oep.bi-knowledge",
-  "version": "1.6.3",
+  "version": "1.6.5",
   "name": {
     "en": "BI Knowledge",
     "zh-TW": "BI 知識庫"
@@ -20,7 +20,8 @@
       "oep.bi-knowledge.document"
     ],
     "modelBroker": "approved-gateway",
-    "sourceBroker": "approved-sources"
+    "sourceBroker": "approved-sources",
+    "intakeSources": ["telegram", "web", "schedule", "delegation"]
   },
   "components": {
     "skills": [],
@@ -58,6 +59,29 @@
     ],
     "panels": [],
     "reviewTypes": [],
-    "collections": []
+    "collections": [],
+    "intake": [
+      {
+        "format": "oep.plugin.intake/v1",
+        "id": "oep.bi-knowledge.inbox",
+        "description": {
+          "en": "Collect links, files and text for BI review",
+          "zh-TW": "收集網址、檔案與文字供 BI 審核"
+        },
+        "sources": [
+          { "type": "telegram", "assistant": "bi", "account": "telegram-bi" },
+          { "type": "web", "page": "oep.bi-knowledge.build" },
+          { "type": "schedule" },
+          { "type": "delegation", "assistant": "bi" }
+        ],
+        "match": { "kinds": ["url", "file", "text"] },
+        "handler": { "worker": "oep.bi-knowledge.document", "pipeline": "bi" },
+        "settings": [
+          { "key": "target", "label": { "en": "Target knowledge base", "zh-TW": "目標知識庫" }, "required": false },
+          { "key": "domain", "label": { "en": "Domain", "zh-TW": "領域" }, "required": false }
+        ],
+        "default": true
+      }
+    ]
   }
 }

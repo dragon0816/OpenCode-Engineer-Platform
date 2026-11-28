@@ -378,7 +378,7 @@ export async function verifyAgentWorkbench({ page, runtime, click, key, reload, 
   await key('Escape', 'Escape', 27);
   await page.ready(`!document.querySelector('#channel-dialog').open && !document.querySelector('#channel-dialog').firstElementChild &&
     document.activeElement.matches('${manage}')`);
-  for (const [agentId, assignment] of [['main', '合成助理'], [specialist, name], ['', '尚未指定助理'], [specialist, name]]) {
+  for (const [agentId, assignment] of [['main', '合成助理'], [specialist, name], ['', '尚未指定智能體'], [specialist, name]]) {
     await click(manage);
     await visible('#channel-agent');
     await setValue('#channel-agent', agentId);
@@ -397,7 +397,7 @@ export async function verifyAgentWorkbench({ page, runtime, click, key, reload, 
   await visible('#delete-agent');
   await click('#delete-agent');
   await page.ready("document.querySelector('#delete-agent-dialog').open && document.activeElement.id === 'cancel-delete-agent'");
-  assert.match(await page.evaluate<string>("document.querySelector('#delete-agent-help').textContent"), /解除綁定.*過去的會話.*還原助理/);
+  assert.match(await page.evaluate<string>("document.querySelector('#delete-agent-help').textContent"), /解除綁定.*過去的會話.*還原智能體/);
   await key('Escape', 'Escape', 27);
   await page.ready("!document.querySelector('#delete-agent-dialog').open && document.activeElement.id === 'delete-agent'");
   await click('#delete-agent');
@@ -408,7 +408,7 @@ export async function verifyAgentWorkbench({ page, runtime, click, key, reload, 
   await visible('#restore-agent');
   await page.ready(`!document.querySelector('#agent-list ${specialistRow}') && !document.querySelector('#archived-agents').open`);
   await openChannels();
-  await page.ready(`document.querySelector('${channelRow}')?.closest('#channel-accounts > li').querySelector('h3').textContent === '尚未指定助理'`);
+  await page.ready(`document.querySelector('${channelRow}')?.closest('#channel-accounts > li').querySelector('h3').textContent === '尚未指定智能體'`);
   await rail();
   await activate('#archived-agents > summary');
   await page.ready(`document.querySelector('#archived-agent-list ${specialistRow} .agent-row-open')?.textContent.includes('已刪除') &&
@@ -419,7 +419,7 @@ export async function verifyAgentWorkbench({ page, runtime, click, key, reload, 
   await click(`#archived-agent-list ${specialistRow} .agent-row-open`);
   await visible('#restore-agent');
   await click('#restore-agent');
-  await page.ready(`document.querySelector('#agent-list ${specialistRow}') && document.querySelector('#settings-status').textContent === '已還原助理。'`);
+  await page.ready(`document.querySelector('#agent-list ${specialistRow}') && document.querySelector('#settings-status').textContent === '已還原智能體。'`);
   await click('#close-agent');
   await click(`#sessions [data-session="${specialistSession}"]`);
   await page.ready("!document.querySelector('#prompt').disabled && document.querySelector('#messages .message.assistant')");

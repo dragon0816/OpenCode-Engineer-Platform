@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { delegateTool, readFileTool, workflowTool, writeFileTool, writeWorkbookTool } from '../../apps/adapter/src/opencode/permissions.ts';
@@ -22,7 +22,6 @@ const explorerFolder = guardedFixtureDirectory('oep-project-explorer-browser-');
 const target = join(project, 'sample.txt');
 writeFileSync(target, 'Synthetic before');
 const branch = 'synthetic-development';
-const command = 'python -m unittest discover -s tests';
 assert.equal(spawnSync('git', ['init', '-q', '-b', branch, project]).status, 0);
 const moduleFile = join(project, 'atlas.py');
 const measurement = (value: number) => 'def measure():\n    return ' + value + '\n';
@@ -156,7 +155,6 @@ try {
   await wait('#assistant-name');
   await fill('#assistant-name', '\u5408\u6210\u5c08\u6848\u52a9\u7406');
   await fill('#agent-project-path', project);
-  await fill('#agent-project-test-command', command);
   await fill('#agent-project-default-branch', branch);
   await click('#agent-next');
   await page.ready("document.querySelector('#settings-status').textContent.length > 0");
@@ -207,7 +205,10 @@ try {
     await details();
     await click('#agent-tab-project');
     assert.equal(await selected('#agent-project-path'), project);
-    assert.equal(await selected('#agent-project-test-command'), command);
+    assert.equal(await page.evaluate("document.querySelector('#agent-project-test-command')"), null);
+    assert.equal(await selected('#agent-project-host'), 'local');
+    assert.equal(await page.evaluate("document.querySelector('#agent-project-host').selectedOptions[0].textContent"), 'This computer');
+    assert.equal(await page.evaluate("document.querySelector('#agent-project-repository').textContent"), 'No Git remote recorded');
     assert.equal(await selected('#agent-project-default-branch'), branch);
     await click('#agent-tab-basic');
     await fill('#assistant-name', 'Synthetic project assistant');
@@ -259,19 +260,34 @@ async function verifyExplorer(db: WebStore) {
   assert.ok(await page.evaluate("![...document.querySelector('#project-create-assistant').options].some(option => option.value === 'main')"));
   await click('#project-pick-folder');
   await page.ready(`document.querySelector('#project-create-path').value === ${JSON.stringify(explorerFolder)}`);
-  await fill('#project-create-name', 'Synthetic explorer assistant');
-  await fill('#project-create-test', command);
+  // The dedicated-agent name is optional; a blank name is derived from the project folder.
+  assert.equal(await page.evaluate("document.querySelector('#project-create-name').required"), false);
   await fill('#project-create-branch', branch);
-  await click('#project-create-capabilities input[name=workbookWrite]');
+  // Owner order: Skills, MCP, knowledge bases, then the RAG placeholder. No Excel toggle or test command.
+  assert.deepEqual((await page.evaluate<string[]>(`[...document.querySelectorAll('#project-create-capabilities > fieldset > legend')]
+    .map(legend => legend.textContent)`)).slice(0, 4), ['Skills', 'MCP', 'Readable knowledge bases', 'RAG']);
+  assert.equal(await page.evaluate("document.querySelector('#project-create-capabilities [data-group=rag]').disabled"), true);
+  assert.match(await page.evaluate<string>("document.querySelector('#project-create-capabilities [data-group=rag]').textContent"), /Coming in 1\.0\.16/);
+  assert.equal(await page.evaluate("document.querySelector('#project-create-capabilities input[name=workbookWrite], #project-create-test')"), null);
+  assert.deepEqual(await page.evaluate("[...document.querySelector('#project-create-host').options].map(option => [option.value, option.textContent])"),
+    [['local', 'This computer']]);
+  assert.equal(await page.evaluate("document.querySelector('#project-create-clone').hidden"), true);
+  await click('#project-create-clone-mode');
+  assert.equal(await page.evaluate("!document.querySelector('#project-create-clone').hidden && document.querySelector('#project-create-repo-url').required"), true);
+  await page.evaluate("document.querySelector('input[name=repositoryMode][value=existing]').click()");
+  assert.equal(await page.evaluate("document.querySelector('#project-create-clone').hidden"), true);
   await click('#project-create-confirm');
   await click('#project-create-submit');
   const toggle = '#toggle-project-files';
   await wait(toggle);
-  const entry = db.agents().find(agent => agent.name === 'Synthetic explorer assistant')!;
+  const entry = db.agents().find(agent => agent.name === basename(explorerFolder) + ' Assistant')!;
+  assert.ok(entry, 'a blank name is derived from the folder name');
   const binding = db.assistantProjects!.view(entry.id)!;
   assert.equal(binding.path.toLowerCase(), explorerFolder.toLowerCase());
-  assert.equal(binding.testCommand, command);
+  assert.equal(Object.hasOwn(binding, 'testCommand'), false);
   assert.equal(binding.defaultBranch, branch);
+  assert.equal(binding.hostId, 'local');
+  assert.equal(binding.repository, null);
   assert.equal(db.workbookEnabled(entry.id), true);
   assert.equal(await page.evaluate("document.querySelector('#rail-assistants').nextElementSibling.id"), 'rail-projects');
   const projectRow = '[data-project-agent="' + entry.id + '"]';

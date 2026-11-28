@@ -20,6 +20,10 @@ test('scanner detects UTF BOMs, BOM-less UTF-16, and ASCII-compatible legacy tex
     Buffer.concat([Buffer.from([0, 0, 254, 255]), utf32]), Buffer.concat([Buffer.from([239, 187, 191]), Buffer.from(syntheticHost)]),
     Buffer.concat([Buffer.from([0xe9, 32]), Buffer.from(syntheticHost)])]) {
     assert.deepEqual(scanner.detect(scanner.decodeText(bytes)), ['internal hostname']);
+    // Release scans pass plain Uint8Array views over larger archives.
+    const padded = new Uint8Array(bytes.length + 8);
+    padded.set(bytes, 4);
+    assert.deepEqual(scanner.detect(scanner.decodeText(padded.subarray(4, 4 + bytes.length))), ['internal hostname']);
   }
   assert.deepEqual(scanner.detect(scanner.decodeText(Buffer.from('approved fixture', 'utf16le'))), []);
 });

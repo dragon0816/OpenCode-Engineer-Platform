@@ -2,7 +2,7 @@
 
 Use the candidate build with a separate OEP data directory on the company PC. The integrated 1.0.12 candidate uses Web schema 25 and Knowledge schema 6.
 
-1. Open **Capabilities → Workflow → Add → Import AEP company Workflows** (**能力 → 工作流程 → 新增 → 匯入 AEP 公司工作流程**). The bundle adds two weekly reports, five release stages, two sales definitions, and the SDE weekly Skill.
+1. Open **Capabilities → Workflow → Add → Import AEP company Workflows** (**能力 → 工作流程 → 新增 → 匯入 AEP 公司工作流程**). The bundle adds two weekly reports, five release stages, two sales definitions, the sales orders report, and the SDE weekly Skill.
 2. Find the Workflow by name or ID under **Engineering**. Open its card, enter the local profile name under **Workflow settings**, and select **Save settings**.
 3. Set the test inputs, select **Preview run**, and inspect the outputs in the run details. Select **Approve and install** for that definition, then **Run**. On write-enabled definitions choose **Apply after review** to receive the per-run approval form. Each release stage has its own definition and installation approval. The Preview stage is read-only.
 4. Inspect **Run history** for effects and receipts. Download the weekly v2 report files from the completed run. Reimporting an exact earlier weekly or sales draft preserves its settings and history and requires a fresh installation approval.
@@ -82,6 +82,113 @@ The owner may configure `endpoint` and an optional `credential` under `weekly.is
 | `weekly.mail` | Save the approved HTML and inline chart draft. Return `applied` and `receipt`. |
 | `chipset.snapshot` | Return `revision`, `targetSheet`, `sheet`, `capped`, source `rows`, optional `previous` baseline, and tracked `existing` entries. |
 | `chipset.apply` | Back up the target and update the staging copy and source snapshot. Return `applied`, `receipt`, and optional `workbook`. |
+
+## Sales orders report
+
+`engineering/sap-sales-orders-report@1.0.0` is the OEP port of AEP's `engineering/sap-sales-orders-report@1.0.9` ("Sales OI 樞紐分析"). It has no run-time form. It reads the CRM Sales Orders table for one fixed date range in OEP's own Edge, maps each Owner to a Sub-Dept, converts Net Value to EUR at fixed rates, and writes a new workbook with AEP's 8 sheets. Every company value lives in the profile on the company PC. The repository has only a [synthetic profile](../../config/company-workflows.synthetic-sales-orders.json) for a fake site.
+
+### Profile keys
+
+Add a profile, for example `sales-oi`, to `company-workflows.json` in the candidate's OEP data root. It has two keys.
+
+`sales.browser` is the browser script.
+
+| Key | Enter on the company PC |
+| --- | --- |
+| `allowedOrigins` | The exact `https://host` origin of the CRM tenant, taken from the URL of the `open` action in the AEP Workflow's browser step. OEP never accepts `*`. Actions run only on these origins. |
+| `identityOrigins` | The exact origins of the company sign-in pages that the tenant redirects through. OEP tolerates them only while a page loads or a wait runs. Integrated Windows sign-in is allowed only for these hosts and the CRM hosts. See "First preview" for how to find them. |
+| `headless` | `true` for normal runs. Use `false` once to watch the first sign-in. |
+| `actionTimeoutSeconds` | Optional. The default is 30, like AEP's `web.timeout_seconds`. Allowed: 5–300. |
+| `actions` | Copy the AEP browser step's actions in order (see the next table). |
+
+Copy each AEP action as follows. The verbs, CSS selectors, labels and kinds are the same.
+
+| AEP action field | OEP action field |
+| --- | --- |
+| `do`, `target.css`, `target.label`, `target.kind`, `trigger` | Same names and values. |
+| `open.url` | Same value. Its origin must be in `allowedOrigins`. |
+| A `fill.value` that holds the start or end date | `{from}` or `{to}`. OEP fills them as `dd.mm.yyyy` from `sales.report`. |
+| A `wait_for.value` that echoes the dates with escaped dots | Replace each escaped date with `{from}` or `{to}`. OEP escapes them. Keep the rest of the pattern, including a leading `(?s)`. |
+| `read_table.table`, `header_table`, `pagination.current`, `total`, `next`, `max_pages` | Same values. |
+| `read_table.pagination.key_columns: ["ID"]` | `"key_column": "ID"` |
+| `read_table.save_as` | Must be `sales_orders_all_pages`. |
+
+Remove AEP fields that OEP does not use, such as `workspace`. Any other field makes the profile invalid. The script must start with `open` and has at most 50 actions. OEP has no `evaluate` action and never runs caller JavaScript.
+
+`sales.report` holds the fixed report settings.
+
+| Key | Enter on the company PC |
+| --- | --- |
+| `dateFrom`, `dateTo` | The fiscal year as `YYYY-MM-DD`, 1 July to 30 June. Use the dates hardcoded in AEP's browser step. |
+| `rates` | Currency code to EUR rate, as text, for example `{"EUR": "1", "USD": "…", "TWD": "…"}`. Copy the constants from the AEP script. `EUR` must be `1`. A currency without a rate becomes `待確認 - Unsupported Currency`. |
+| `mapping` | Absolute path of the mapping `.xlsx`, for example the Downloads file AEP uses. OEP reads only its first sheet, with headers on row 1, and finds `Sales Name / Owner` and `Sub-Dept.` case-insensitively. The sheet may have up to 499 data rows and 50 columns, and those two columns must hold values, not formulas. |
+| `output` | An existing folder for the reports. Each run creates `sap_sales_orders_report_YYYYMMDD-HHMMSS.xlsx` and never replaces a file. |
+
+OEP keeps its own sign-in in a dedicated Edge profile at `<OEP data root>\browser-operate\profile`. It is separate from the throwaway web-search profile and from the user's Edge profile. OEP closes it with `Browser.close`, so cookies are saved.
+
+### First preview
+
+1. Install the candidate OEP with a separate data root. Fill in both keys with `"headless": false` and `"actionTimeoutSeconds": 120`.
+2. Open **Capabilities → Workflow → Add → Import AEP company Workflows** (**能力 → 工作流程 → 新增 → 匯入 AEP 公司工作流程**). Open **engineering/sap-sales-orders-report**, enter the profile name under **Workflow settings**, and select **Save settings**.
+3. Select **Preview run**. An Edge window opens. Watch the address bar during sign-in, and note every host other than the CRM host. If the run stops with reason code `browser_origin_not_allowed`, add the sign-in origins you saw to `identityOrigins` and repeat. If the company sign-in asks for a password, enter it in that window before the timeout. OEP never types or stores it.
+4. When the preview succeeds, check **Output**: `rows`, `counts`, `grandTotal`, `checks` and the Owner × month `summary`. A preview writes no workbook, and the raw rows are not saved anywhere.
+5. Set `"headless": true` and `"actionTimeoutSeconds": 30`, run the preview again, and select **Approve and install**. Then select **Run**. The workbook appears in `output`.
+
+A failed step shows a reason code in the run log, with the action number after `#`. Common codes:
+
+| Reason code | Meaning and fix |
+| --- | --- |
+| `browser_sign_in_required` | The page stayed on a sign-in origin. Run once with `"headless": false` and sign in. |
+| `browser_origin_not_allowed` | The page reached an origin in neither list. Check `allowedOrigins` and `identityOrigins`. |
+| `browser_target_missing`, `browser_target_ambiguous`, `browser_wait_timeout` | The page changed or a generated element ID changed. Compare that action with the current AEP Workflow. |
+| `browser_pagination_not_at_start`, `browser_pagination_did_not_advance`, `browser_duplicate_keys` | The table did not settle. Rows are never dropped. Run the preview again. |
+| `browser_dialog_opened`, `browser_popup_opened` | The site opened a dialog or a window. OEP stops instead of waiting. |
+| `sales-mapping-unavailable`, `sales-mapping-columns`, `sales-mapping-formula` | Check the mapping path, its two headers, and that they hold values. |
+| `sales-report-check-failed` | A critical check failed, for example a Document Date outside `dateFrom`–`dateTo` or duplicate IDs. Nothing was written. |
+| `sales-output-unavailable` | The output folder is missing or a file with the same name exists. |
+
+### Cell-by-cell comparison with AEP's last accepted run
+
+Use the same fiscal year, rates and mapping workbook as AEP's last accepted run (run-015 at the time of the study). CRM data changes over time, so run the AEP Workflow again in AEP first, then the OEP Workflow right after it, and compare the two new files.
+
+1. Compare the OEP preview **Output** with the AEP run's JSON result: `rows` with `row_count`, `counts.uniqueIds` with `unique_id_count`, `counts.unmatchedOwners`, `counts.blankOwners` and `counts.unsupportedCurrency` with the matching AEP counts, and `counts.owners` and `counts.months` with `monthly_owner_count` and `monthly_month_count`. They must be equal.
+2. Open both workbooks with the Python that runs AEP's Workflows (it has `openpyxl`). For each of the 8 sheets, compare the sheet name, the header row and the row count, then every cell. Treat an empty cell and `""` as equal. Compare numbers as decimals rounded to the cent. Ignore styles and column widths.
+3. These differences are expected. Record them; any other difference is a defect.
+   - `Enriched Detail` → `待確認` also flags `待確認 - Unmatched Owner`, `待確認 - Unparsable Document Date` and `待確認 - Unparsable Net Value`. Rows with the last two flags are the ones AEP dropped silently from the summary.
+   - `Enriched Detail` → `Mapping Method` holds `exact` or `reversed`. AEP may add more text after the word.
+   - `Checks` has OEP's 14 evaluated checks. AEP's check IDs differ, and several of its rows were constant `True`.
+   - `Unmatched Owners` → `待確認` reads `待確認 - Unmatched Owner`.
+4. If the `Monthly Owner Summary` differs, compare `Enriched Detail` → `EUR Net Value` row by row first. Then check how that row's Net Value text was parsed and which rate was used.
+
+This script prints up to 20 differences per sheet. Run it on the company PC with the AEP file path and then the OEP file path.
+
+```python
+import sys
+from decimal import Decimal
+from openpyxl import load_workbook
+
+def norm(value):
+    if value in (None, ""):
+        return ""
+    if isinstance(value, (int, float, Decimal)) and not isinstance(value, bool):
+        return Decimal(str(value)).quantize(Decimal("0.01"))
+    return str(value).strip()
+
+aep, oep = (load_workbook(path, read_only=True, data_only=True) for path in sys.argv[1:3])
+assert aep.sheetnames == oep.sheetnames, (aep.sheetnames, oep.sheetnames)
+for name in aep.sheetnames:
+    left = [[norm(cell) for cell in row] for row in aep[name].iter_rows(values_only=True)]
+    right = [[norm(cell) for cell in row] for row in oep[name].iter_rows(values_only=True)]
+    print(name, "rows", len(left), len(right))
+    shown = 0
+    for index, (a, b) in enumerate(zip(left, right), start=1):
+        width = max(len(a), len(b))
+        a, b = a + [""] * (width - len(a)), b + [""] * (width - len(b))
+        for column, (x, y) in enumerate(zip(a, b), start=1):
+            if x != y and shown < 20:
+                print(f"  {name}!R{index}C{column}: AEP={x!r} OEP={y!r}")
+                shown += 1
+```
 
 ## Live test order
 

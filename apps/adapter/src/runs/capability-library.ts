@@ -159,14 +159,21 @@ export class CapabilityLibrary {
     return { name: skill.name, inserted: Boolean(result.changes) };
   }
 
+  /**
+   * Installs the bundled default Skills once per default-set version. A new version (the "since" field in defaults.json)
+   * adds its Skills on upgrade without touching Skills the owner already has, including removed or edited defaults.
+   */
   seed() {
-    if (this.db.prepare("SELECT 1 FROM capability_defaults WHERE name='skills-v1'").get()) return;
+    const versions = [1, 2];
+    const pending = versions.filter(version => !this.db.prepare('SELECT 1 FROM capability_defaults WHERE name=?').get('skills-v' + version));
+    if (!pending.length) return;
     const root = atRepo('apps/adapter/default-skills');
-    const entries = JSON.parse(readFileSync(join(root, 'defaults.json'), 'utf8')) as { name: string; enabled: boolean; source?: string }[];
-    this.transaction(() => {
-      const marker = this.db.prepare("INSERT OR IGNORE INTO capability_defaults VALUES ('skills-v1')").run();
+    const entries = JSON.parse(readFileSync(join(root, 'defaults.json'), 'utf8')) as
+      { name: string; enabled: boolean; source?: string; since?: number }[];
+    for (const version of pending) this.transaction(() => {
+      const marker = this.db.prepare('INSERT OR IGNORE INTO capability_defaults VALUES (?)').run('skills-v' + version);
       if (!marker.changes) return;
-      for (const entry of entries) {
+      for (const entry of entries.filter(item => (item.since ?? 1) === version)) {
         const files: Files = new Map();
         const rootSkill = join(root, entry.name);
         for (const file of readdirSync(rootSkill, { recursive: true, withFileTypes: true })) {

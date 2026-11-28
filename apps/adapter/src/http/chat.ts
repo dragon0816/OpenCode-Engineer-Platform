@@ -12,10 +12,12 @@ import { providerID } from '../opencode/gateway.ts';
 import { submissionCount, waitForOutcome } from '../opencode/reconcile.ts';
 import { awaitBrokerReady, createSession, promptID, submitOnce, validateSessionProfile } from '../opencode/sessions.ts';
 import type { Agent } from '../opencode/sessions.ts';
-import { allowedModelTool, biQueryTool, delegateTool, knowledgeTool, readFileTool, retainsPermissions, sessionPermissions, webReadTool, webSearchTool, workflowTool, writeFileTool, writeWorkbookTool } from '../opencode/permissions.ts';
-import { hideWebEvidence, readArgs, searchArgs, webConfidential, webEvidence, webGuidance } from '../opencode/web-tools.ts';
-import { WebReadError, webURL } from '../opencode/web-read.ts';
-import { activeWebSearch, failedSearchFallback, reportedSearch, runWebSearch, searchToolFailure, webSearchFailure,
+import { allowedModelTool, biQueryTool, browserTool, delegateTool, knowledgeTool, readFileTool, retainsPermissions, searxngTool, sessionPermissions, webReadTool, webSearchTool, webTestTool, workflowTool, writeFileTool, writeWorkbookTool } from '../opencode/permissions.ts';
+import { approvalMessage, SubmitApprovals } from '../opencode/browser-tools.ts';
+import { actionCode, browserArgs, testSubmits, webTestArgs } from '../../../launcher/src/agent-browser.ts';
+import { hideWebEvidence, readArgs, searchArgs, webConfidential, webEvidence, webGuidance, webReadNotice } from '../opencode/web-tools.ts';
+import { WebReadError, webReadIssue, webURL } from '../opencode/web-read.ts';
+import { activeWebSearch, failedSearchFallback, reportedSearch, runWebSearch, searchToolFailure, searxngSearch, webSearchFailure,
   type SearchProvider, type SearchReport } from '../opencode/web-search.ts';
 import { biQuerySkill } from '../opencode/bi-query-skill.ts';
 import type { SessionOrigin } from '../opencode/permissions.ts';
@@ -50,10 +52,12 @@ import { externalTurnSnapshot } from '../runs/external-turn.ts';
 import { externalError } from './external-helpers.ts';
 import { blockedExternalName, blockedExternalText } from '../runs/external-sources.ts';
 import type { WorkflowService } from '../runs/workflow-service.ts';
+import type { AgentTaskExecution, AgentTaskPolicy } from '../runs/agent-task.ts';
 import { workflowPythonFiles } from '../runs/workflow-python.ts';
 import { parameterMatches, workflowFields, workflowId } from '../runs/workflow-definition.ts';
 
-export type Turn = { id: string; text: string; attachments: string[]; workbook: boolean; replyTo?: string; externalConfirmation?: string; projectFiles?: string[] };
+export type Turn = { id: string; text: string; attachments: string[]; workbook: boolean; replyTo?: string; externalConfirmation?: string;
+  projectFiles?: string[] };
 type DelegatedTurn = {
   id: string; toolCap: number; projectRevision?: number;
   beforeRequest: () => void; beforeTool: () => void;
@@ -62,11 +66,13 @@ type DelegatedTurn = {
 type TurnLease = { id: string; start: () => void; signal: AbortSignal; delegation?: DelegatedTurn };
 export type DelegatedTurnLease = TurnLease & { delegation: DelegatedTurn };
 const active = new Set<RunState>(['accepted', 'running', 'awaiting_permission', 'background']);
+// Fits a static read plus a browser read of the top search results within the tool's own budget.
+const autoReadBudget = 14_000;
 
 type ToolCard = SearchReport & {
   id: string; name: string; status: 'running' | 'done' | 'failed' | 'cancelled'; startedAt: number; finishedAt?: number;
   input: string; output: string;
-  workflow?: { id: string; assistant: string; prefill: Record<string, unknown> };
+  workflow?: { id: string; assistant: string; prefill: Record<string, unknown>; run?: string };
 };
 
 function workflowOffer(content: string[], input: unknown): ToolCard['workflow'] {
@@ -115,7 +121,7 @@ export function publicSession({ id, agent, alias, createdAt, title, project, kno
 }
 
 type RuntimeConnection = Pick<Runtime, 'client' | 'alias' | 'aliases' | 'setTurnBoundary' | 'gatewayCursor' | 'gatewaySince' | 'redact'> &
-  Partial<Pick<Runtime, 'remoteMcp' | 'knowledge' | 'modelSeat' | 'toolTickets' | 'webSearch' | 'browserSearch' | 'readWebPage'>>;
+  Partial<Pick<Runtime, 'remoteMcp' | 'knowledge' | 'modelSeat' | 'toolTickets' | 'webSearch' | 'browserSearch' | 'readWebPage' | 'agentBrowser' | 'webEdge' | 'searxng'>>;
 const standaloneDispatchers = new WeakMap<WebStore, { dispatcher: Dispatcher; users: number }>();
 
 export class ChatService {
@@ -128,6 +134,7 @@ export class ChatService {
   private readonly audit: string;
   private readonly notify: (sessionID: string) => void;
   private readonly stop = new AbortController();
+  private readonly submitApprovals = new SubmitApprovals();
   private readonly recovering = new Set<string>();
   private readonly switching = new Set<string>();
   private readonly executing = new Map<string, { stop: AbortController; done: Promise<void> }>();
@@ -163,7 +170,8 @@ export class ChatService {
       available: () => !this.stop.signal.aborted,
       execute: async (item, start, signal) => {
         const session = this.workSession(item);
-        return { state: await this.runTurn(session, this.store.get(item.runId!), item.payload.input as Turn, item.id, start, signal,
+        const input = item.payload.input as Turn;
+        return { state: await this.runTurn(session, this.store.get(item.runId!), input, item.id, start, signal,
           item.payload.channel as Destination | undefined) };
       },
       recover: (item) => this.recoverTurn(item),
@@ -213,17 +221,19 @@ export class ChatService {
 
   private permissions(session: Pick<WebSession, 'project' | 'knowledgeDisabled'>, agentID: string,
     workspaceID: string, origin: SessionOrigin, vaults: readonly string[], delegation: boolean, skills: readonly string[], biQuery: boolean,
-    workflow = false, webRead = false, webSearch = false) {
-    const custom = this.customMcpTools(agentID, workspaceID, session.project);
-    return sessionPermissions({ agentID, origin, custom, delegation, skills, workflow, webRead, webSearch,
+    workflow = false, webRead = false, webSearch = false, task?: AgentTaskPolicy,
+    browsing: { browser?: boolean; webTest?: boolean; searxng?: boolean } = {}) {
+    const custom = this.customMcpTools(agentID, workspaceID, session.project, task?.capabilities.mcp);
+    return sessionPermissions({ agentID, origin, custom, delegation, skills, workflow, webRead, webSearch, ...browsing,
       status: Boolean(this.runtime.toolTickets), files: Boolean(this.runtime.toolTickets),
       workbook: Boolean(this.runtime.toolTickets && this.ledger.workbookEnabled(agentID)),
       knowledge: Boolean(this.runtime.toolTickets && vaults.length), biQuery: Boolean(this.runtime.toolTickets && biQuery) });
   }
 
-  private customMcpTools(agentID: string, workspaceID: string, project: ProjectID) {
+  private customMcpTools(agentID: string, workspaceID: string, project: ProjectID, selected?: readonly string[]) {
     return this.runtime.remoteMcp?.tools.length
-      ? this.runtime.remoteMcp.names(this.ledger.executionMcpGrants(agentID, workspaceID), project) : [];
+      ? this.runtime.remoteMcp.names(this.ledger.executionMcpGrants(agentID, workspaceID)
+        .filter(({ id }) => !selected || selected.includes(id)), project) : [];
   }
 
   channelTurnBudget(agentID: string) {
@@ -252,7 +262,7 @@ export class ChatService {
   }
 
   private executionScope(session: WebSession, channel?: Destination, turnId?: string, delegated = false,
-    search?: SearchProvider, confidential = false, projectRevision?: number) {
+    search?: SearchProvider, confidential = false, projectRevision?: number, task?: AgentTaskPolicy) {
     const { owner, profile, origin } = this.executionOwner(session, channel, delegated);
     this.requireGateway(owner.agentID);
     if (!this.runtime.aliases.includes(session.alias)) throw new HttpError(400, 'unapproved-model');
@@ -262,19 +272,31 @@ export class ChatService {
       const permissions = sessionPermissions({ agentID: owner.agentID, origin, status: true, readOnlyFiles: true });
       return { ...owner, ...profile, model: session.alias, permissions, vaults: [], skills: [], bi: [], workflows: [] };
     }
-    const vaults = this.knowledgeVaults(owner.agentID, owner.workspaceID, session.knowledgeDisabled);
-    const skills = this.ledger.capabilityLibrary().grants(owner.agentID);
+    if (task && !task.current()) throw new HttpError(409, 'agent-inactive');
+    const vaults = this.knowledgeVaults(owner.agentID, owner.workspaceID, session.knowledgeDisabled)
+      .filter(id => !task || task.capabilities.knowledge.includes(id));
+    const skills = this.ledger.capabilityLibrary().grants(owner.agentID)
+      .filter(({ name }) => !task || task.capabilities.skills.includes(name));
     const workflows = this.workflows && this.runtime.toolTickets ? this.ledger.workflowStore().grants(owner.agentID) : [];
     const bi = this.runtime.knowledge?.biBindings(vaults) ?? [];
     const webSettings = this.runtime.toolTickets && this.ledger.agentWebSettings(owner.agentID);
-    const webRead = !confidential && Boolean(webSettings && webSettings.webRead && this.runtime.readWebPage);
-    const webSearch = !confidential && Boolean(webSettings && webSettings.webSearch &&
+    const webRead = !task && !confidential && Boolean(webSettings && webSettings.webRead && this.runtime.readWebPage);
+    const webSearch = !task && !confidential && Boolean(webSettings && webSettings.webSearch &&
       search && this.ledger.gatewaySearchDefault() === search.selected &&
-      (search.kind === 'gateway' || this.runtime.browserSearch?.available() && this.ledger.browserSearchEngine() === search.engine &&
+      (search.searxng ?? false) === (this.ledger.searxngFallback() && Boolean(this.runtime.searxng?.available())) &&
+      (search.kind === 'gateway' || search.kind === 'searxng' ||
+        this.runtime.browserSearch?.available() && this.ledger.browserSearchEngine() === search.engine &&
         this.ledger.browserSearchFallbackOrder() === search.fallbackOrder));
+    // The agent-browser and web-test tools come with their enabled Skills and the assistant's web reading setting.
+    const skillNames = skills.map(({ name }) => name);
+    const browsing = { browser: webRead && Boolean(this.runtime.agentBrowser) && skillNames.includes('agent-browser'),
+      webTest: webRead && Boolean(this.runtime.agentBrowser) && skillNames.includes('web-test'),
+      // searxng-search uses the local SearXNG, or OEP's other search when SearXNG is off or missing.
+      searxng: !task && !confidential && Boolean(webSettings && webSettings.webSearch) && skillNames.includes('searxng-search') &&
+        (webSearch || this.ledger.searxngFallback() && Boolean(this.runtime.searxng?.available())) };
     const permissions = this.permissions(session, owner.agentID, owner.workspaceID, origin, vaults,
-      Boolean(turnId && this.runtime.toolTickets && this.delegations?.allows(turnId, this.store.runStore)),
-      skills.map(({ name }) => name), bi.length > 0, workflows.length > 0, webRead, webSearch);
+      Boolean(!task && turnId && this.runtime.toolTickets && this.delegations?.allows(turnId, this.store.runStore)),
+      skillNames, bi.length > 0, workflows.length > 0, webRead, webSearch, task, browsing);
     return { ...owner, ...profile, model: session.alias, permissions, vaults, skills, bi, workflows };
   }
 
@@ -333,7 +355,7 @@ export class ChatService {
   }
 
   async create(agent: Agent, project: ProjectID = 'default', requestedAlias?: string, channel?: Destination,
-    owner?: { agentId: string; workspaceID: string; origin?: 'delegation' }, signal = AbortSignal.timeout(30_000)) {
+    owner?: { agentId: string; workspaceID: string; origin?: 'delegation' }, signal = AbortSignal.timeout(30_000), task?: AgentTaskPolicy) {
     if (agent !== 'inspector' && agent !== 'workbook') throw new HttpError(400, 'invalid-assistant');
     const agentID = channel?.agentId ?? owner?.agentId ?? 'main';
     const workspaceID = channel ? this.ledger.defaultWorkspace(agentID) : owner?.workspaceID ?? legacyWorkspace(project);
@@ -347,13 +369,16 @@ export class ChatService {
     const createdAt = Date.now();
     const knowledgeDisabled = !this.ledger.knowledgeSettings().toolbox;
     const local = { id, project, agent, alias, createdAt, knowledgeDisabled: Number(knowledgeDisabled) };
-    const skills = this.ledger.capabilityLibrary().grants(agentID);
+    const skills = this.ledger.capabilityLibrary().grants(agentID)
+      .filter(({ name }) => !task || task.capabilities.skills.includes(name));
     const modelWorkspace = await workspaceTask('prepareSession', [this.root, profile.directory, id, agentID === 'main', skills], signal);
     signal.throwIfAborted();
     if (this.profile(agentID, workspaceID, project).revision !== profile.revision) throw new HttpError(409, 'session-unavailable');
-    const vaults = this.knowledgeVaults(agentID, workspaceID, local.knowledgeDisabled);
+    const vaults = this.knowledgeVaults(agentID, workspaceID, local.knowledgeDisabled)
+      .filter(id => !task || task.capabilities.knowledge.includes(id));
     const bi = this.runtime.knowledge?.biBindings(vaults) ?? [];
-    const permissions = this.permissions(local, agentID, workspaceID, origin, vaults, false, skills.map(({ name }) => name), bi.length > 0);
+    const permissions = this.permissions(local, agentID, workspaceID, origin, vaults, false, skills.map(({ name }) => name), bi.length > 0,
+      false, false, false, task);
     const upstreamID = await createSession(this.runtime.client, modelWorkspace, agent, alias, permissions, signal);
     const session = { ...local, upstreamID };
     this.store.createSession(session, channel && { ...channel, workspaceID }, owner);
@@ -446,12 +471,34 @@ export class ChatService {
       }
       messages.sort((left, right) => (left.createdAt ?? 0) - (right.createdAt ?? 0));
     }
+    const task = this.store.agentTaskConversation(session.id);
+    if (task) {
+      const workflow = task.run && this.store.workflowStore().run(task.run);
+      const owner = this.store.sessionOwner(session);
+      messages ??= [];
+      messages.unshift({ id: session.id + '-task-input', role: 'user', createdAt: session.createdAt,
+        text: task.workflow + '\n' + JSON.stringify(task.input, null, 2) });
+      if (workflow && owner) {
+        const status = workflow.status === 'succeeded' ? 'done' : workflow.status === 'running' ||
+          workflow.status === 'awaiting-input' ? 'running' : 'failed';
+        const text = workflow.outputs === undefined ? '' : typeof workflow.outputs === 'string'
+          ? workflow.outputs : JSON.stringify(workflow.outputs, null, 2);
+        messages.splice(1, 0, { id: workflow.id, role: 'assistant', text, createdAt: workflow.started_at,
+          tools: [{ id: workflow.id, name: task.workflow, status, startedAt: workflow.started_at,
+            finishedAt: workflow.finished_at ?? undefined, input: toolText(task.input, this.runtime.redact),
+            output: toolText({ status: workflow.status, error: workflow.error,
+              log: workflow.log, outputs: workflow.outputs }, this.runtime.redact),
+            workflow: { id: task.workflow, assistant: owner.agentID, prefill: {}, run: workflow.id } }] });
+      }
+    }
     runs = this.store.turns(session.id);
     const owner = this.store.sessionOwner(session);
     const knowledgeAllowed = Boolean(owner && this.ledger.agentModelSource(owner.agentID) === 'gateway' && this.runtime.toolTickets &&
       this.knowledgeVaults(owner.agentID, owner.workspaceID, session.knowledgeDisabled).length);
     return { session: publicSession({ ...session, title: this.store.sessions(true, session.id)[0]?.title, knowledgeAllowed }), messages, stateError: stateErrorDetail?.text, stateErrorDetail, runs: runs.map(publicRun),
-      attachments: this.store.attachments(session.id).map(publicAttachment), annotations: this.store.annotations(session.id) };
+      attachments: this.store.attachments(session.id).map(publicAttachment), annotations: this.store.annotations(session.id),
+      browserHandoff: readOnly ? undefined : this.runtime.webEdge?.handoff()?.since,
+      browserApproval: readOnly ? undefined : this.submitApprovals.forConversation(session.id) };
   }
 
   modelSwitchPending(id: string) { return this.switching.has(id); }
@@ -574,8 +621,17 @@ export class ChatService {
     return this.acceptTurn(session, input, createHash('sha256').update(JSON.stringify(input)).digest('hex'), undefined, undefined, context);
   }
 
+  async runAgentInstruction(session: WebSession, text: string, policy: AgentTaskPolicy, lease: AgentTaskExecution) {
+    const input = { id: lease.id, text, attachments: [], workbook: false };
+    const run = this.acceptTurn(session, input, createHash('sha256').update(text).digest('hex'), undefined, undefined, lease);
+    const state = await this.runTurn(session, run, input, lease.id, lease.start, lease.signal, undefined, undefined, policy);
+    const transcript = state === 'succeeded' ? (await this.state(session, true)).messages : undefined;
+    const result = transcript?.filter(message => message.role === 'assistant' && message.text).map(({ text }) => text).join('\n');
+    return { state, reason: this.store.get(run.id).errors.at(-1), result };
+  }
+
   private async runTurn(session: WebSession, run: RunRecord, input: Turn, workId: string, start: () => void,
-    signal: AbortSignal, channel?: Destination, delegation?: DelegatedTurn): Promise<WorkOutcome> {
+    signal: AbortSignal, channel?: Destination, delegation?: DelegatedTurn, task?: AgentTaskPolicy): Promise<WorkOutcome> {
     if (run.state === 'verified') return 'succeeded';
     if (run.state === 'failed' || run.state === 'cancelled' || run.state === 'indeterminate') return run.state;
     const savedLimits = this.store.turnLimits();
@@ -585,7 +641,7 @@ export class ChatService {
     let timedOut = false;
     const done = this.modelSeat.run(async () => {
       timedOut = run.external ? await this.executeExternal(session, run, input, limits, waiting, start, channel, delegation) :
-        await this.execute(session, run, input, limits, waiting, start, channel, delegation);
+        await this.execute(session, run, input, limits, waiting, start, channel, delegation, task);
       if (!run.external && this.store.get(run.id).state === 'indeterminate') await this.inspectRuntime(workId, run);
     }, waiting);
     this.executing.set(run.id, { stop, done });
@@ -758,7 +814,7 @@ export class ChatService {
   }
 
   private async execute(session: WebSession, run: RunRecord, input: Turn, limits: TurnLimits, cancelled: AbortSignal,
-    start: () => void, channel?: Destination, delegation?: DelegatedTurn) {
+    start: () => void, channel?: Destination, delegation?: DelegatedTurn, task?: AgentTaskPolicy) {
     const { client } = this.runtime;
     const { upstreamID: sessionID } = session;
     const cursor = this.runtime.gatewayCursor();
@@ -794,9 +850,9 @@ export class ChatService {
       const confidential = () => Boolean(webSettings && this.confidentialWebContext(session, owner.workspaceID, owner.agentID, delegation));
       const initiallyConfidential = confidential();
       const projectRevision = delegation?.projectRevision;
-      const search = projectRevision === undefined && !initiallyConfidential && webSettings?.webSearch
+      const search = !task && projectRevision === undefined && !initiallyConfidential && webSettings?.webSearch
         ? await activeWebSearch(this.runtime, this.ledger, signal) : undefined;
-      const readScope = () => this.executionScope(session, channel, run.id, Boolean(delegation), search, initiallyConfidential, projectRevision);
+      const readScope = () => this.executionScope(session, channel, run.id, Boolean(delegation), search, initiallyConfidential, projectRevision, task);
       const upstream = await client.session.get({ sessionID }, call());
       if (upstream.id !== sessionID) throw new Error('Session ID mismatch');
       validateSessionProfile(upstream, run.workspace, session.agent, session.alias);
@@ -825,7 +881,8 @@ export class ChatService {
       };
       const checkScope = () => {
         const current = liveScope();
-        if (current && current.agentID === scope.agentID && current.workspaceID === scope.workspaceID && current.origin === scope.origin &&
+        if (current && current.agentID === scope.agentID &&
+            current.workspaceID === scope.workspaceID && current.origin === scope.origin &&
             current.conversationKey === scope.conversationKey && current.model === scope.model &&
             retainsPermissions(scope.permissions, current.permissions) && scope.vaults.every((vault) => current.vaults.includes(vault)) &&
             scope.workflows.every(id => current.workflows.includes(id))) return true;
@@ -850,9 +907,9 @@ export class ChatService {
         : input.workbook ? `Create the requested Excel file using ${writeWorkbookTool}. Then reply with a brief summary.` :
         delegation ? `Use ${writeFileTool} for UTF-8 files intended for the delegation result. Up to four tool-created files will be exported. Reply with a brief summary.` : '';
       const assistant = [
-        scope.name && `助理名稱：${scope.name}`,
+        scope.name && `智能體名稱：${scope.name}`,
         scope.introduction && `自我介紹：${scope.introduction}`,
-        scope.instructions && `本回合助理指示：\n${scope.instructions}`,
+        scope.instructions && `本回合智能體指示：\n${scope.instructions}`,
         scope.origin === 'channel' && channelText(scope.replyLocale).replyInstruction,
       ].filter(Boolean).join('\n');
       const reply = this.store.reply(run.id);
@@ -892,17 +949,32 @@ export class ChatService {
       const checkWebTarget = (target: string) => {
         if (this.runtime.redact(target) !== target || blockedExternalText.test(target)) throw new WebReadError('web-credentials');
       };
-      const readPage = async (value: string, toolSignal: AbortSignal, authorize: () => void) => {
+      const readPage = async (value: string, toolSignal: AbortSignal, authorize: () => void, budget?: number) => {
         authorize();
         checkWebTarget(value);
         const url = webURL(value);
         if (!url) throw new WebReadError('web-read-public-url-required');
         this.ledger.recordWebLookup(scope.agentID, 'read', url.href);
-        const result = await this.runtime.readWebPage!(url.href, toolSignal, authorize);
+        // A browser read after a refused or script-rendered static read is audited as its own read.
+        const result = await this.runtime.readWebPage!(url.href, toolSignal, authorize,
+          { budget, rendering: target => this.ledger.recordWebLookup(scope.agentID, 'read', target) }).catch(error => {
+          if (webReadIssue(error) === 'handoff') this.notify(session.id);
+          throw error;
+        });
         return { ...result, text: this.runtime.redact(result.text), title: this.runtime.redact(result.title),
           url: this.runtime.redact(result.url) };
       };
       const invoke: import('../opencode/tool-tickets.ts').RunTools = async (name, args, toolSignal) => {
+        if (task) {
+          const allowed = task.tool(name, args, toolSignal);
+          if (task.waiting() && this.store.get(run.id).state === 'running') update('awaiting_permission');
+          try {
+            if (!await allowed) return { isError: true, error: 'scheduled-effect-not-approved' };
+          } finally {
+            if (!task.waiting() && this.store.get(run.id).state === 'awaiting_permission') update('running');
+          }
+        }
+        if (task && !liveScope()) return { isError: true, error: 'scheduled-task-access-changed' };
         if (name === webReadTool || name === webSearchTool) {
           const reading = name === webReadTool;
           try {
@@ -921,22 +993,110 @@ export class ChatService {
               if (!this.runtime.readWebPage || !allowedModelTool(scope.permissions, webReadTool)) {
                 return { ...report, results: evidence.hold(results) };
               }
-              const readSignal = AbortSignal.any([toolSignal, AbortSignal.timeout(5_000)]);
+              // Read the top results in parallel. The budget leaves room for a browser read after a refused static read.
+              const readSignal = AbortSignal.any([toolSignal, AbortSignal.timeout(autoReadBudget)]);
               const pages = await Promise.allSettled(results.slice(0, 2).map(async ({ url }) => {
-                const page = await readPage(url, readSignal, () => authorizeWeb(readSignal, name, webReadTool));
+                const page = await readPage(url, readSignal, () => authorizeWeb(readSignal, name, webReadTool), autoReadBudget);
                 return { ...page, text: page.text.slice(0, 4_000).toWellFormed(), truncated: page.truncated || page.text.length > 4_000 };
               }));
               authorizeWeb(toolSignal, name, webReadTool);
               return { ...report, results: evidence.hold(results.map((result, index) => {
                 const page = pages[index];
-                return page?.status === 'fulfilled' ? { ...result, page: page.value } : result;
+                if (!page) return result;
+                // A short reason lets the model read another result instead of giving up.
+                return page.status === 'fulfilled' ? { ...result, page: page.value } :
+                  { ...result, readIssue: webReadIssue(page.reason), ...webReadNotice(page.reason) };
               })) };
             }
           } catch (error) {
             if (error instanceof WebReadError) return { isError: true, error: error.message,
-              ...(error.message === 'web-confidential' && { message: webConfidential }) };
+              ...(error.message === 'web-confidential' && { message: webConfidential }), ...webReadNotice(error) };
             return reading ? { isError: true, error: 'web-read-unavailable' } :
               searchToolFailure(webSearchFailure(search, error), failedSearchFallback(error));
+          }
+          return { isError: true, error: 'web-unavailable' };
+        }
+        if (name === searxngTool) {
+          try {
+            authorizeWeb(toolSignal, name);
+            if (!searchArgs(args)) return { isError: true, error: 'web-unavailable' };
+            checkWebTarget(args.query);
+            const before = () => {
+              authorizeWeb(toolSignal, name);
+              this.ledger.recordWebLookup(scope.agentID, 'search', args.query.trim());
+            };
+            let report: Awaited<ReturnType<typeof runWebSearch>> | undefined;
+            if (this.ledger.searxngFallback() && this.runtime.searxng?.available()) {
+              try {
+                const results = await searxngSearch(this.runtime, args, toolSignal, before);
+                if (results.length) report = { searchEngine: 'searxng', results };
+              } catch (error) { toolSignal.throwIfAborted(); if (!search) throw error; }
+              if (!report && search && search.kind !== 'searxng') {
+                const primary = await runWebSearch(this.runtime, { ...search, searxng: false }, args, toolSignal, before);
+                report = { ...primary, searchFallback: { from: 'searxng', to: search.kind === 'browser' ? search.engine : 'gateway',
+                  reason: 'searxng-unavailable' } };
+              }
+            } else if (search) report = await runWebSearch(this.runtime, search, args, toolSignal, before);
+            authorizeWeb(toolSignal, name);
+            const { results = [], ...rest } = report ?? {};
+            if (!results.length) return searchToolFailure('no-results', rest);
+            return { ...rest, results: evidence.hold(results) };
+          } catch (error) {
+            if (error instanceof WebReadError) return { isError: true, error: error.message,
+              ...(error.message === 'web-confidential' && { message: webConfidential }) };
+            return searchToolFailure(webSearchFailure(search, error), failedSearchFallback(error));
+          }
+        }
+        if (name === browserTool || name === webTestTool) {
+          const agent = this.runtime.agentBrowser;
+          try {
+            authorizeWeb(toolSignal, name);
+            if (!agent) return { isError: true, error: 'web-unavailable' };
+            const live = () => authorizeWeb(toolSignal, name);
+            const clean = <T>(value: T): T => JSON.parse(this.runtime.redact(JSON.stringify(value)));
+            if (name === browserTool && browserArgs(args)) {
+              if (args.url) checkWebTarget(args.url);
+              if (args.value) checkWebTarget(args.value);
+              if (args.action === 'open') this.ledger.recordWebLookup(scope.agentID, 'read', args.url!);
+              let approved;
+              if (args.action === 'submit' && args.approval) {
+                // Only the owner's own message in this turn can carry the code. Delegated turns never approve.
+                approved = delegation ? undefined : this.submitApprovals.approve(session.id, args.approval, input.text ?? '');
+                if (!approved) return { isError: true, error: 'browser-approval-invalid' };
+              }
+              const result = await agent.act(session.id, args, toolSignal, live, approved);
+                if ('handoff' in result) this.notify(session.id);
+              if ('approvalRequired' in result) {
+                const site = String(result.site ?? '');
+                const control = String(result.control ?? '');
+                const code = this.submitApprovals.request(session.id, site, control);
+                  this.notify(session.id);
+                return clean({ approvalRequired: true, site, control, code, message: approvalMessage(site, control, code) });
+              }
+              return clean(result);
+            }
+            if (name === webTestTool && webTestArgs(args)) {
+              checkWebTarget(args.url);
+              const site = URL.parse(args.url)?.origin ?? '';
+              let approved;
+              if (testSubmits(args)) {
+                if (!args.approval) {
+                  const code = this.submitApprovals.request(session.id, site, '*');
+                    this.notify(session.id);
+                  return clean({ approvalRequired: true, site, control: 'web-test submit steps', code,
+                    message: approvalMessage(site, 'web-test submit steps', code) });
+                }
+                approved = delegation ? undefined : this.submitApprovals.approve(session.id, args.approval, input.text ?? '');
+                if (!approved) return { isError: true, error: 'browser-approval-invalid' };
+              }
+              this.ledger.recordWebLookup(scope.agentID, 'read', args.url);
+                const result = await agent.test(args, toolSignal, live, approved);
+                if (result.handoff) this.notify(session.id);
+                return clean(result);
+            }
+          } catch (error) {
+            if (error instanceof WebReadError && error.message === 'web-confidential') return { isError: true, error: error.message, message: webConfidential };
+            return { isError: true, error: actionCode(error), ...webReadNotice(error) };
           }
           return { isError: true, error: 'web-unavailable' };
         }
@@ -967,7 +1127,8 @@ export class ChatService {
           try {
             const workflow = this.workflows.get(id);
             const job = this.workflows.start(workflow, 'run', args.parameters, undefined, {
-              assistant: scope.agentID, model: scope.model, signal: toolSignal, inTurn: true,
+              assistant: scope.agentID, model: scope.model, signal: toolSignal, inTurn: true, pluginEvent: task?.pluginEventData !== undefined,
+              skills: task?.capabilities.skills,
               current: () => checkScope() && Boolean(liveScope()?.workflows.includes(id)),
               beforeStep: () => { addTools(1); toolSignal.throwIfAborted(); delegation?.beforeTool(); },
               beforeModel: delegation?.beforeRequest,
@@ -1042,6 +1203,7 @@ export class ChatService {
       const marker = turnMarker(run.id);
       this.runtime.setTurnBoundary({ marker, limits, signal,
         beforeRequest: delegation?.beforeRequest,
+        pluginEventData: task?.pluginEventData,
         webEvidence: evidence.project,
         webGuidance: webSettings && webGuidance(allowedModelTool(scope.permissions, webReadTool),
           allowedModelTool(scope.permissions, webSearchTool), webSettings.webSearch, initiallyConfidential),
@@ -1054,7 +1216,8 @@ export class ChatService {
       update('running');
       sent = true;
       this.recovering.add(run.id);
-      const admission = await submitOnce(client, { sessionID, id: run.submissionID!, text, files: parts.files });
+      const admission = await submitOnce(client, { sessionID, id: run.submissionID!, text, files: parts.files,
+        ...(task?.eventSkill && { skills: [{ id: task.eventSkill }] }) });
       signal.throwIfAborted();
       if (admission === 'indeterminate') throw new Error('Uncertain admission');
       const outcome = await waitForOutcome(client, sessionID, update, timeoutMs + 1000, signal, run.submissionID);

@@ -1,6 +1,6 @@
 import { isMap, LineCounter, parseDocument } from 'yaml';
 import { canonical, string } from '../../../../packages/knowledge/src/snapshot.ts';
-import { biFieldDefinition, requiredReviewFields } from '../../../../packages/knowledge/src/bi/schema-template.ts';
+import { biFieldDefinition, requiredReviewFields, requiresFieldQuote } from '../../../../packages/knowledge/src/bi/schema-template.ts';
 import type { Snapshot } from '../../../../packages/knowledge/src/snapshot.ts';
 import { checkProposal, readingField } from './document-validation.ts';
 import type { CandidateIssue } from './document-validation.ts';
@@ -101,12 +101,13 @@ export function verifyCardMarkdown(card: CardMarkdown, schema: Snapshot['schema'
     seen.add(field);
     const segment = sources.get(source);
     if (!segment || segment.locator !== locator) {
+      if (definition?.basis === 'assessment') continue;
       errors.push({ line, code: 'invalid-quote', field });
       continue;
     }
     const value = card.fields[field];
     const values = Array.isArray(value) ? value : [value];
-    let issue: CandidateIssue = 'unsupported-value';
+    let issue: CandidateIssue | undefined = 'unsupported-value';
     let evidence: typeof verified[number]['evidence'] | undefined;
     for (const [index, entry] of values.entries()) {
       const literal = typeof entry === 'object' ? canonical(entry) : String(entry);
@@ -116,14 +117,18 @@ export function verifyCardMarkdown(card: CardMarkdown, schema: Snapshot['schema'
         const covered = supported.get(field) ?? new Set();
         covered.add(index);
         supported.set(field, covered);
-      } else issue = result.issue!;
+      } else issue = result.issue;
     }
     if (evidence) verified.push({ anchor, evidence });
-    else errors.push({ line, code: issue, field });
+    else if (issue) errors.push({ line, code: issue, field });
   }
   for (const [field, line] of card.fieldLines) {
     if (!allowed.includes(field)) errors.push({ line, code: 'unknown-field', field });
-    else if (biFieldDefinition(schema, field)?.basis === 'metadata') continue;
+    else if (!requiresFieldQuote(schema, field)) {
+      const definition = biFieldDefinition(schema, field);
+      if (definition?.basis === 'assessment' &&
+          checkProposal({ value: String(card.fields[field]), quote: '' }, [], definition).issue) errors.push({ line, code: 'invalid-value', field });
+    }
     else if (!seen.has(field) && !errors.some(issue => issue.field === field)) errors.push({ line, code: missing(field), field });
     else if (Array.isArray(card.fields[field]) && supported.get(field)?.size !== card.fields[field].length &&
         !errors.some(issue => issue.field === field)) errors.push({ line, code: 'unsupported-value', field });

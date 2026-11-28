@@ -502,7 +502,7 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 
 ## 2026-11-24 週四同事版改為 1.0.1、外部幫手知識庫範圍、週四後優先順序
 
-- **決策：** 週四交給同事的版本改用目前 main 重建，版本 1.0.1（colleague-preview 通道；Workflow 預設開啟，外部幫手、分享平台、自我成長仍預設隱藏），取代原本的 1.0.0。外部 coding 幫手可讀的知識庫依資料規則「只擋機密」，不再限於公開知識庫。週四之後第一優先為公司 Workflow（SDE 週報、release-package、sales-to-chipset）在 TP401555 實測與合併，其次為 R23 模型選擇視窗。
+- **決策：** 週四交給同事的版本改用目前 main 重建，版本 1.0.1（colleague-preview 通道；Workflow 預設開啟，外部幫手、分享平台、自我成長仍預設隱藏），取代原本的 1.0.0。外部 coding 幫手可讀的知識庫依資料規則「只擋機密」，不再限於公開知識庫。週四之後第一優先為公司 Workflow（SDE 週報、release-package、sales-to-chipset）在指定測試電腦實測與合併，其次為 R23 模型選擇視窗。
 - **理由：** 擁有者 2026-11-24 決定。新 main 已通過完整檢查（含 bundled 安裝），新增功能預設隱藏；知識庫規則與 2026-11-23 資料規則一致。
 - **捨棄的替代方案：** 交 1.0.0（功能較少）；外部幫手只讀公開知識庫。
 - **任務整理：** 同日完成任務清單復盤，見 `docs/reviews/TASKS_RETROSPECTIVE_2026-11-24.md`；`docs/TASKS.md` 開頭新增「目前有效任務」為準。
@@ -948,11 +948,133 @@ A primed session alone did not fix Chinese queries: Bing also degrades results f
   - Data is read by OEP driving Edge. OEP gains a browser-operation capability modeled on AEP's `browser/operate@1.0.0`, including reuse of the company SSO session.
   - The fiscal year, FX rates, mapping path and output folder stay fixed, as in AEP. Company-specific values (tenant host, paths, rates) live in a local company-workflows profile on the company PC, never in this public repo.
   - The summary layout follows AEP: Owner × month plus Total EUR, with a grand total.
-  - Live test: install a separate OEP on TP401555 and compare cell by cell with AEP's last accepted run output.
+  - Live test: install a separate OEP on the designated test PC and compare cell by cell with AEP's last accepted run output.
 - Rejected:
   - Reading a manual C4C Excel export.
   - A run-time parameter form.
   - Department grouping or a real Excel PivotTable, for now.
+
+## 2026-11-27 Manifest-driven plugin intake for 1.0.14
+
+- OEP checks local archive consent for both the source permission and each intake rule. A verified Telegram binding or owner page grant supplies the source scope. The host chooses by priority and default, or asks the owner. Intake receipts preserve the original binding and selected declaration across pending settings or a disabled installation.
+- BI Knowledge 1.6.4 uses the declaration with the existing target and domain configuration, exact owner-selected link approval, BI receipt keys, progress, scheduled resume and human publication approval. Previous BI archives retain their original inbox behavior.
+- Web migration `027_plugin_intake.sql` adds `plugin_intakes` after the 1.0.13 project settings migration. Telegram spool and Telegram chat both remain schema 3. [Design](design/PLUGIN_INTAKE_RULES.md)
+
+## 2026-11-27　OEP 外掛作者指引與本機開發包
+
+- 以 1.0.12 的實作及 11 月 23 日的本機信任決策作為作者指引。提供獨立可匯入的開發 Skill、雙語 Hello 範本和通用驗證及打包命令。驗證與打包共用現有套件解析器，摘要標示開發包為未簽章。
+- 首版範本使用通用頁面及隔離 Python worker。隨外掛啟用 Skill／Workflow、通用資料與審核、遷移工具、正式簽章及開發金鑰是後續工作。驗證範圍與限制記錄在 [外掛開發能力評估](reviews/PLUGIN_SDK_ASSESSMENT.md)。
+
+## 2026-11-27 外掛事件信箱實作
+
+- 安裝同意畫面列出事件類型、雙語說明、重要程度和處理對象。接收端只接受執行中的工作程序所屬外掛已宣告的事件，並核對資料大小、結構與來源。已排隊的事件若修改宣告，信箱顯示失敗並保留原宣告。
+- 每個外掛預設保留 20 則、每分鐘接收 10 則、每天派送 20 次。設定可在工作台調整。接收上限採滾動一分鐘，派送上限以 UTC 日計算，失敗嘗試也計入。重要事件保留至處理或忽略，積壓時在工作台顯示提醒。重要的自動工作先等擁有者確認。未確認結果的工作只由擁有者發起重試。
+- 助理事件以原助理的 Gateway 設定建立對話。宿主指示與事件 JSON 分開傳送。Skill 與工作流程沿用助理現有授權，工作流程事件只可提供助理可用的執行參數。模型指示、Python 請求和程式修改請求須使用工作流程的固定值，事件內容可作為模型輸入或程式參數。外掛停用或更新會中止它正在執行的事件。Web 遷移使用 `028_plugin_events.sql`，一般排程整合透過 `dispatchAgentTask` 接手。
+## 2026-11-27 Scheduled task execution and recurrence
+
+- The Web work queue admits assistant occurrences with a unique task and scheduled time. An active or unresolved occurrence blocks overlap. After downtime the latest due occurrence within 24 hours is eligible for catch-up. History records skipped and expired occurrences. Resuming a paused schedule starts checking from the time the owner resumes it.
+- Daily, weekly, monthly and once-only schedules use the selected time zone. At a daylight-saving fold OEP uses the earlier instant. At a gap it moves the requested time forward by the change in the clock. Hourly schedules use elapsed hours from the beginning of the selected start date or from the minute the schedule is saved. Start and end dates are inclusive in the selected zone.
+- The assistant scope is checked on admission and before tools execute. The owner can approve selected file actions, specific writing Workflow definitions and settings, and individual tools on selected MCP servers. MCP has no trusted side-effect declaration in this broker, so every MCP tool is treated as potentially changing data or sending a message. An unapproved request goes to Jobs and the existing Review page, where the owner can allow that invocation once. Model-driven tool reviews remain subject to the existing turn and MCP time limits. Workflow checkpoints use the existing durable Workflow review.
+- The reusable entry point is `AgentTaskRunner.runAgentTask({ assistantId, capabilities, workflow?, instruction?, input?, origin, approvedEffects }, execution?)` in `apps/adapter/src/runs/agent-task.ts`. A caller supplies an admitted origin, the approved effect IDs from its reviewed configuration, and optionally its durable dispatcher lease and review callback. Instruction input is untrusted event data. Workflow input binds declared parameters. The result includes the conversation ID, status, and available text or Workflow output. A Workflow checkpoint returns its Workflow run ID for continuation.
+- Scheduled assistants use the Gateway. Workflow parameters must be reusable across occurrences. File, folder and upload grants issued for a single run expire under the existing Workflow rules, so those grants are unavailable in schedules.
+- Web migration `029_scheduled_tasks.sql` stores assistant tasks and run links. It copies legacy BI schedules and their history from the channel database. The existing BI scheduler remains the source of live state and continues to dispatch those jobs. The upgrade reconciliation verifies the legacy copy against the original rows.
+
+| AEP design | OEP reuse |
+| --- | --- |
+| `workflow_forms.py` and `workflow_run_form.py` | `renderWorkflowFields` renders schedule inputs from Workflow inspection |
+| `workflow_settings.py` and `workflow_parameters.py` | Existing Workflow settings page and parameter binder |
+| `checkpoints.py` and `WORKFLOW_CHECKPOINTS.md` | Existing Workflow continuation and Review surfaces opened from the occurrence |
+## 2026-11-27 BI field evidence and working-copy deletion
+
+- The evidence policy comes from the selected BI schema and domain pack. **Assessments** include `domain` (separate assignment), `stage`, `time_to_demand`, `our_fit`, `confidence`, `review_due`, and other fields declared `judgement` or `judgment`. These fields keep their schema types, options, aliases and ranges. An optional quote is used only when verified.
+- **Syntheses** `body` and `summary` require a linked, verified passage. The synthesis can use different wording. **Sourced facts** include names, dates reported by the source, figures, and the other source fields declared in each schema. Facts must match the cited text or a supported schema normalization. The existing minimum-evidence setting still applies to the card.
+- The owner can ask for a repair through BI's Gateway assistance. A proposal is checked against the cited conversion and needs owner acceptance. The actions to edit a value, link a source, mark a schema-approved assessment, or delete a card are available from the extraction findings.
+- Confirmation names the selected working sources and cards. If the owner keeps a card, its existing citation excerpts stay available. OEP deletes saved raw files and conversions when no remaining run, card or review uses them. Each removed item records its ID, name, actor, time and batch. Working-copy changes require a fresh review. Earlier publications, their original attachments and their citation data stay intact.
+- Capabilities accepts `.oepkb` for published knowledge. The BI builder drops the published BI folder creation and staging paths. It still reads maintained/draft repositories and schema folders for their separate authoring workflows.
+- The published introduction belongs to the knowledge base. An owner can enter a rating or leave it blank to display the pass percentage from the publication's benchmark. The portable package carries the introduction and its benchmark score. A local owner edit takes precedence when the same package is imported again. Knowledge DB migrations 007 and 008 add the introduction and working-deletion records.
+## 2026-11-27 Git 知識庫發布區網試行實作
+
+- Scope: LAN pilot of docs/design/KB_GIT_PUBLISHING.md (D1–D7). No Cloudflare or other external exposure. The Share Platform catalog is a documented interface stub (`KnowledgeCatalogBinding` in `apps/adapter/src/knowledge-git/subscriber.ts`). Subscribers enter the repository location and the publisher's public key directly.
+- Signing spike (Windows, Git for Windows 2.53): OEP creates OpenSSH `SSHSIG` Ed25519 signatures in Node and builds the annotated tag object itself (`git mktag`). Native `git verify-tag` with `gpg.format=ssh` accepts these tags and rejects them for another key. The private key stays in DPAPI protected storage and in memory. It is never written to a key file and does not need ssh-agent or ssh-keygen. Subscribers verify in Node against the pinned key, so readers do not depend on ssh-keygen. Result: no blocker, and integrity requirements are unchanged.
+- When the commit happens: OEP creates the local Git commit when a reviewed edition is published locally. Before that point, card-level selection can still change the approved snapshot, so the exact edition does not exist yet. The poll loop also commits editions published by other paths, such as Telegram.
+- Projection: built from the slim `.oepkb` edition with `exportedAt` set to the preparation time. This keeps the existing scrubbing, secret checks, cited-source closure and confidential refusal, and adds no originals. Cards, evidence, sources and relationships are each stored as one canonical-JSON-plus-LF file, named by the SHA-256 of their identity and sorted by ID. The manifest binds every file, the `.oepkb` bytes and the window policy. Every Git edition re-packages byte-for-byte as an `.oepkb`, and readers import it through the existing portable path. Any copy that reconstructs this way can be exported again as an offline file.
+- Trust in the pilot: there is one publishing key per device, and readers pin it at subscribe time after an out-of-band fingerprint check. The repository ID and epoch are taken from the first verified release. Platform-signed key registries, rotation and server receipt validation remain with the Share Platform work.
+- Activation: the knowledge database version 9 adds `git_editions`. A receipt per publication records the sequence, commit, tag, manifest digest, signed publish time and window policy. It is written in the same transaction as the import, the activation and the consent reset. The signed sequence orders activation, and older or replayed sequences are rejected. A skipped range is verified release by release back to the last verified commit.
+- Consent (D7): every new edition starts with model use off. Auto-follow is stored per subscription as a list of assistants. A new edition is allowed automatically only if every active assistant with a read grant to that vault is in the list. This matters because the existing consent flag applies to the publication, not to a single assistant.
+- Offline (D7): checks run every 2 minutes with jitter, on start and on demand. A failed check never extends the lease. After 7 days without a successful verification, the vault is marked inactive. The next verified check reactivates it.
+- Window (D4): `retrieve` (Ask) and the BI query snapshot for assistants apply the edition's policy. Cards without a mapped, valid date, or with a future date, are excluded. Owner browsing and export still show the full edition. Local and file-imported knowledge bases are unchanged.
+- Git process: absolute executable lookup (`OEP_GIT` or PATH entries without the current directory), no shell, and a fixed argument list with `--` before remote locations. An empty global config is used, with no system config, hooks, credential helper, prompts, proxy or redirects. Only https and local or UNC file transports are allowed. `fsckObjects` and `core.longpaths` are on. Credentials go only into the child environment as `GIT_CONFIG_*` and are redacted from diagnostics. Errors are reduced to fixed reason codes.
+- Rejected alternatives:
+  - `git tag -s` with `user.signingkey`, because it needs a private key file on disk or ssh-agent.
+  - Storing subscription receipts only in the web database, because that cannot be atomic with knowledge activation.
+  - A window filter for every knowledge base, because the design keeps existing local and file retrieval compatible.
+  - Per-assistant consent rows, because that larger change belongs with the platform agreement model.
+- Known limits:
+  - No pack-size ceiling before fetch beyond Git defaults and the tree and blob limits.
+  - Restore and withdraw commits are not implemented.
+  - A conflict requires a new review, with no three-way merge.
+  - Local folders and UNC paths are accepted as remotes for the LAN pilot, in addition to HTTPS without TLS pinning.
+
+## 2026-11-27 Marketplace plugins and MCP servers (1.0.14, track 2)
+
+- Decision: OEP publishes and installs plugins (`.oepplugin`) and MCP servers through the Share Platform, using the contract in [MARKETPLACE_PLUGIN_MCP_CONTRACT.md](design/MARKETPLACE_PLUGIN_MCP_CONTRACT.md). The current marketplace does not support these kinds yet; the client is verified against the synthetic HTTPS marketplace only.
+- Feature detection: OEP asks `POST /v1/member/marketplace/features` after each catalog refresh and each publishing list. A 404 means "not supported". OEP then hides or disables plugin and MCP install and publish options with a plain-language note. Knowledge base, Skill and Workflow flows are unchanged.
+- Plugin install reuses the local consent path unchanged. OEP selects the version, downloads it with the new member download route, checks size and SHA-256 against the catalog, and passes the bytes to `PluginRegistry.preview`. The person confirms in the same dialog as a local file, with a marketplace section (marketplace publisher, publisher named in the package, review status and date, SHA-256). Confirming calls `PluginRegistry.install` with the same token. Marketplace approval never installs anything by itself.
+- Marketplace plugins are enabled after consent, exactly like local installs. Rejected: the 3F design's "Marketplace plugins start disabled", because this track must use the same consent semantics as a local install; the tech lead or owner can still decide otherwise (open question in the track report).
+- Plugins are delivered by `assets/download`, not Bridge `sync`, because a 16 MiB package does not fit the sync envelope. Approval must publish the exact submitted bytes so the catalog digest equals the package digest that the consent binds to.
+- MCP: only a descriptor (`oep.mcp/v1`) is published: program file name or URL, arguments, secret names, tools with effects, side effects, data scope. OEP never downloads executables. The installer picks a program already on the computer (same file name), and the server is created through the MCP settings validators, disabled and untrusted. Secrets are entered in the consent dialog and saved through the existing MCP credential action (Windows Credential Manager). OAuth remote servers and plain header values are not published in v1. Arguments with local paths are refused.
+- Receipts for marketplace plugins and MCP servers live in the Share Platform state folder (`items.json`) and count only while the local plugin (same digest) or MCP server still exists. No web migration is needed, so `034_marketplace_items.sql` is not used.
+- Both kinds use the knowledge-base publishing pattern: digest-bound preview, rights confirmation, journal and "result unknown" reconciliation, withdrawal, review states. Visibility is Private or Team; organization and public are not offered.
+- A 400 or 422 answer from `assets/submit` or `assets/submit-package` is now a refusal, not "result unknown", so a rejected MCP descriptor does not lock its family in the journal.
+- Rejected: publishing MCP executables (no signing or trust chain for binaries yet); a new web table for receipts (the plugin registry and MCP settings stay authoritative, and five tracks already compete for migration numbers).
+## 2026-11-27 Browser operation and the sales orders report port (1.0.15 track 6)
+
+- Profile home: the company-workflows mechanism from `t3/port-company-workflows` is already in main, so no merge was needed. The port adds two keys to a profile in `company-workflows.json`: `sales.browser` (the browser script) and `sales.report` (date range, rates, mapping workbook, output folder). The repository holds the generic definition `engineering/sap-sales-orders-report@1.0.0`, a documented schema in `docs/design/COMPANY_WORKFLOWS_LIVE_TEST.md` and a synthetic example profile. No Web migration was needed, so `035_browser_operate.sql` is unused.
+- Capability: `oep/browser-operate@1.0.0` ports AEP's action vocabulary over the existing raw CDP client in `apps/launcher/src/edge-cdp.ts`. It is a company target, so only the fixed built-in definitions can use it. User-authored and SOP-generated Workflows cannot drive the browser.
+- Browser: a dedicated persistent profile at `<data root>\browser-operate\profile`, separate from the throwaway search profile. Edge is launched per run, headless 1440×900 by default, and closed with `Browser.close` so cookies flush, then killed if it does not exit. Runs are serialized per OEP process. A profile locked by a leftover browser is asked to close once; otherwise the run fails with `browser_profile_in_use`.
+- Origins: explicit `allowedOrigins` and `identityOrigins`, exact origins only. `*` is rejected, and plain HTTP is accepted only for loopback test sites. Origins are checked at action checkpoints, not on every redirect:
+  - `open` must target an allowed origin.
+  - Click, fill, read and reload need the committed main-frame page to be on an allowed origin.
+  - While a navigation settles or a wait runs, an identity-provider origin is tolerated. If the deadline passes there, the code is `browser_sign_in_required`.
+  - Any other origin fails at once, and the script must also end on an allowed origin.
+  - Reason for not checking mid-flight: SSO chains bounce through federation and MFA hosts that are hard to predict. Blocking each redirect would make sign-in fail intermittently, as AEP saw with a strict list. The checkpoint rule still guarantees that OEP never clicks, types or reads on a page outside the lists.
+  - Integrated Windows sign-in is allowed only for the listed hosts (`--auth-server-allowlist`).
+- Page text: there is no `look` mode. Results contain only `read_table` rows, counts and a redacted final URL (origin, path and query with credential-like values replaced). Errors and run logs carry fixed reason codes and the action number. The page programs are fixed templates, and selectors, values and regex patterns arrive as JSON data. A `wait_for` regex runs inside the page, so its text never leaves the browser.
+- Dialogs, popups, crashes: `Page.javascriptDialogOpening` dismisses the dialog and fails with `browser_dialog_opened`. A new page target or `Page.windowOpen` fails with `browser_popup_opened`. Downloads are denied. Invalid CSS reports `browser_selector_invalid`, not AEP's misleading `navigation_failed`.
+- Timeouts: each action has `actionTimeoutSeconds` (default 30, 5–300), and each page of `read_table` gets its own action budget, as in AEP. The run budget for this Workflow is 600 seconds, AEP's `capability_timeout_seconds`, because 26 pages plus sign-in exceed the standard 90 seconds. The run's abort signal rejects pending CDP commands, and the browser is closed in `finally`, so a timeout really stops the browser work.
+- Approval: the browser step has a new effect label, "Read an external website", shown in the Workflow review. Preview runs both steps. Installation approval needs a successful preview, like every Workflow. The report step is a write that only creates a new file (the Windows writer never replaces an existing name), so it needs no per-run checkpoint. Other company writes keep their checkpoint rule.
+- Data retention: CRM rows pass from step 1 to step 2 through memory keyed by run ID, checked by a SHA-256 digest, and are released when the run ends. The run record keeps only counts, checks and, for a preview, the Owner × month summary. AEP kept `params.json` with the full export indefinitely.
+- Transform: typed and tested in `sales-orders-report.ts` instead of an embedded script. Rules follow the Cursor study of AEP 1.0.9:
+  - Owner names are normalized and may be reversed; the first mapping entry wins.
+  - Net Value parsing uses separator heuristics.
+  - Each line is converted with exact decimal arithmetic and rounded half up to the cent; totals sum the rounded lines.
+  - Months come from three date formats.
+  - The workbook has 8 sheets with AEP's names and columns, a bold `FFF2CC` centred header and widths of 10–45 from the first 100 rows and 30 columns.
+- Agreed improvements:
+  - All 14 checks are evaluated. Critical ones fail the run before anything is written: rows read, unique IDs, dates inside the range, mapping loaded, flags present, rounding, reconciliation, owner totals and workbook structure.
+  - Rows with an unparsable date or amount are flagged 待確認 in `Enriched Detail` instead of silently leaving the summary.
+  - Results and data are separate.
+- Mapping workbook: read through the existing standard-library XLSX projection (`workers/office/xlsx_to_text.py`). Limit: 499 data rows and 50 columns, and formulas are refused (`sales-mapping-formula`).
+- Unknown AEP details, chosen here and to be confirmed in the cell-by-cell comparison:
+  - the exact `Mapping Method` wording
+  - AEP's check IDs
+  - zero versus blank for months without orders (OEP writes 0.00)
+  - the exact width formula
+  - Net Value edge cases such as `0.125 EUR`
+- Rejected:
+  - Embedding the 14 KB AEP script in an asset.
+  - A Python step: the logic would stay untyped, and step values are limited to 96 KB.
+  - Keeping one browser open for the life of OEP like AEP: a lingering signed-in browser, and harder timeouts.
+  - `allowed_origins = ["*"]`.
+  - Intercepting every request with the CDP Fetch domain.
+  - Copying the C4C action sequence or element IDs into tests. The synthetic CRM uses different pages and labels.
+
+## 2026-11-27 OEP 1.0.15 integration
+
+- Starting from the 1.0.14 search hotfix and project settings at web 26, apply `027_plugin_intake.sql`, `028_plugin_events.sql`, `029_scheduled_tasks.sql` and `030_kb_git.sql` in that order. Knowledge 6 advances through introduction (7), BI working deletion (8) and Git edition receipts (9).
+- BI Knowledge 1.6.5 includes intake rules and the builder cleanup. Published knowledge keeps the introduction and its Advanced controls alongside Git publishing. Git editions carry the introduction and benchmark score when present.
+- The mailbox delegates to `AgentTaskRunner.runAgentTask`. The runner passes event JSON separately from instructions. Fixed workflow requests use event values only through permitted runtime inputs. The plugin's accepted event declaration scopes advance approval to the listed effect IDs. An additional operation waits for a one-time owner decision in the mailbox. Retention, rate and dispatch caps still apply.
+- A restored publisher can create a new device key in Git publishing under Advanced. The action shows the fingerprint and asks subscribers to verify it before subscribing with the new key.
 
 ## 2026-11-27 UI terminology: 模型提供者 and 智能體 (owner decision, 1.0.15)
 
@@ -986,6 +1108,58 @@ A primed session alone did not fix Chinese queries: Bing also degrades results f
   - Remote hosts are not implemented yet.
 - Applied after the 1.0.15 integration merges, together with the terminology change.
 
+## 2026-11-27 Project repository and host implementation (1.0.15)
+
+- Storage: Web migration `031_project_repo_host.sql` adds a separate `assistant_project_locations` table instead of new columns on `assistant_project_folders`. A new empty table follows the same upgrade allowlist, rollback and historical fixture path as migrations 027–030. A missing row means this computer with no recorded repository.
+  - Rejected: new columns. Every fixture that rewinds the Web schema would also need `DROP COLUMN` steps.
+- Git: project clones use their own runner (`ProjectGit`). It has an isolated, empty config, no hooks or credential helpers, HTTPS and SSH only, and `--` before the URL. It reuses the knowledge publishing pattern of passing the HTTPS credential only through the child environment.
+  - SSH keeps the Windows profile, so it can use the account's keys and known hosts.
+  - Existing checkouts are read with `git config --file` and are never entered.
+  - Rejected: reusing `GitRunner` directly. It replaces HOME, which breaks SSH keys, and it allows local file remotes.
+- Credentials go to the existing DPAPI storage, in a separate `project-git/credentials` folder. The reference is derived from the assistant ID. OEP deletes it when the location no longer references it.
+- Excel output: `WebStore.workbookEnabled` always returns true. The `agent_workbook_settings` rows and the migration that seeds them stay for rollback. The settings API no longer accepts `workbookWrite`. Scheduled and plugin tasks still list `workbook` as an effect that needs approval. Folder writes still need a project write binding and owner apply.
+- Test command: the API rejects `testCommand` and the view no longer returns it. A stored value is kept when the folder stays the same and is copied on handover, but nothing reads it. Coding Change already ran Python `unittest` discovery in its staged copy and never used the command, so no fallback was needed.
+- Capability groups in the dialog: Skills, MCP (the existing per-assistant `mcpGrants`), Knowledge bases, a disabled RAG placeholder, then Workflows when any are approved. Workflows stayed, because removing them would silently drop an existing grant path.
+
+## 2026-11-27 Rendered web page reading and its security model (1.0.15)
+
+- Problem: in real chats, reading a search result failed while AEP worked.
+  - The static reader sent no User-Agent or Accept-Language, so Wikipedia and AccuWeather answered 403. With a browser identity, AccuWeather still returns only a script shell.
+  - Pages that fill in their data with JavaScript, such as the CWA Taipei forecast, returned about 110 characters.
+  - The search tool read the top two results within 5 seconds, too short for anything slower than a plain fetch.
+- Static read:
+  - Sends the same reduced Edge User-Agent as browser search, without the `Headless` token. The Edge major version is read from the version folders beside `msedge.exe`.
+  - Sends Accept-Language from the OS locale.
+  - Accepts gzip, deflate (zlib and raw) and Brotli. The body is decoded with Node zlib with `maxOutputLength` set to the same 2 MB limit, so decompressed bytes count.
+  - DNS pinning, redirect limit, type and text limits are unchanged.
+  - With a browser fallback, the static read gets at most 8 s, or 60 % of the caller's budget, so the browser still has time.
+- Browser fallback: used when the static read gets 202, 401, 403, 429 or 503, a challenge header (`cf-mitigated`, `x-amzn-waf-action`), a JavaScript or captcha notice, an HTML extract under 400 characters, or a stalled or reset connection. If the browser read fails or reads less, the static extract is returned.
+- Original security model of the model's browser read (`apps/launcher/src/rendered-read.ts`). See the 2026-11-28 persistent Edge implementation for the current profile, network policy and hand-off.
+  - Profile: each read launches headless Edge with a new temporary profile, deleted afterwards. Cookies, logins and storage from the user's own browser are never present. Nothing the site stores survives the read.
+  - Network pinning: chose a per-read loopback proxy that checks every connection.
+    - Edge gets `--proxy-server` pointing at the proxy, with `--proxy-bypass-list=<-loopback>` so loopback also goes through it.
+    - The proxy resolves each host itself, requires all DNS answers to be public with the existing `publicAddress` check, pins the host to one checked answer for the rest of the read, and connects to that address. HTTPS is tunnelled end to end, so the site still sees Edge's own TLS.
+    - Edge's resolver maps every name to NOTFOUND (`--host-resolver-rules`) as a backstop.
+    - Rejected: `--host-resolver-rules` pins alone. Pages load subresources from hosts that are not known before launch.
+    - Rejected: CDP checks with Edge resolving names afterwards. DNS rebinding could change the answer between the check and Edge's own lookup.
+  - Request checks: CDP Fetch intercepts every page request first and denies:
+    - Schemes other than HTTP(S), and URLs with credentials.
+    - IP literals that are not public, and names that fail `publicHostname`.
+    - Images, media, fonts, beacons and other resource types that add no text. Service worker scripts.
+    - More than 400 requests, or more than 8 main-frame documents.
+  - Denied effects:
+    - Downloads: download behavior is denied, and an attachment or non-page document response is answered with 204, so the page stays as it is.
+    - Popups: `--block-new-web-contents`, `window.open` returns null, and any new page or worker target is closed.
+    - Dialogs are dismissed, file choosers intercepted, permission prompts denied.
+    - WebRTC is removed before page scripts run, and non-proxied UDP is disabled.
+  - Time: a hard budget of 15 s per browser read, capped by the caller's remaining budget, and at most two browser reads at a time.
+  - The proxy carries at most 32 MB per read. The rendered text keeps the 12,000-character limit.
+  - Authorization and audit: the turn's web authorization runs before Edge starts, for each main-frame navigation, at least every 250 ms while subresources load, and after extraction. Losing web access stops the read. Each browser read is recorded as its own `read` entry in the web lookup audit, so it needs no migration.
+  - Rendered text is untrusted tool data, returned like a static extract.
+- Extraction: the page's visible text (`document.body.innerText`) is used, because it follows the page layout and leaves out what CSS hides. When it exceeds the text limit, the existing HTML-to-Markdown worker runs on the rendered DOM to drop navigation. Image attachment markers from the worker are reduced to their alternative text in both paths.
+- Search auto-read: the top two results are read in parallel within a 14 s budget, inside the 80 s tool limit. A result that still fails carries `readIssue`: `blocked`, `timeout`, `empty`, `unsupported` or `unavailable`. The guidance asks the model to read other results before it reports a limitation.
+- Known limit: the shared HTML-to-Markdown worker keeps Wikipedia's language list, about 3,000 characters, at the top of the extract. The 4,000-character search extract therefore holds little article text. `oep_web_read` returns the full 12,000 characters. Fixing the shared extractor is left for a separate change, because BI ingestion uses it too.
+
 ## 2026-11-27 Project creation without a dedicated-agent name (owner decision, 1.0.15)
 
 - Creating a project no longer requires a name for its dedicated agent (專職智能體).
@@ -998,9 +1172,9 @@ A primed session alone did not fix Chinese queries: Bing also degrades results f
 
 ## 2026-11-27 Link reader panel has no site restriction (owner decision, 1.0.15)
 
-- When the owner clicks a link and it opens in the right-hand reader panel, OEP reads that page with no site allowlist. Public sites, company intranet sites and the BI-approved list are all treated the same. The only things refused are schemes that are not web pages: `file:`, `javascript:`, `data:` and similar.
+- When the owner clicks a link and it opens in the right-hand reader panel, OEP reads that page with no site allowlist. Public sites, company intranet sites and the BI-approved list are all treated the same. OEP refuses non-web schemes such as `file:`, `javascript:` and `data:`, and URLs with embedded credentials.
 - The owner's reasoning: data classification is enforced by a separate system, and OEP must not add its own blocking here. Repeated restrictions in this path made links fail.
-- The panel uses the general web reader, which does a static read and falls back to rendering in a disposable Edge. Page scripts never run inside OEP.
+- The panel uses the general web reader with `ownerInitiated: true` and the system resolver. It reads statically first, then falls back to OEP's dedicated Edge. It shows the Markdown extract and offers to open the link in the default browser. Page scripts run in Edge.
 - This decision does not change the model's own `oep_web_read` and `oep_web_search` auto-reads, which still use the public-address rule. Change that only on an explicit owner decision.
 
 ## 2026-11-27 Dedicated persistent Edge for web reading, with hand-off to the owner (owner decision, 1.0.15)
@@ -1082,3 +1256,97 @@ A primed session alone did not fix Chinese queries: Bing also degrades results f
 - The locale check (`tests/e2e/gui-locales.ts`) should only flag untranslated whole English sentences or phrases, not individual English words.
 - Until that check is relaxed, add new product names to its allowlist.
 - The relaxation happens after 1.0.15, so that the final gate run in progress is not disturbed.
+
+## 2026-11-28 Dedicated persistent Edge implementation (1.0.15 Part B)
+
+- Code: `apps/launcher/src/web-edge.ts` (browser, lock, proxy, hand-off), `rendered-read.ts` (reads in tabs of that browser). Tests: `tests/e2e/web-edge.test.ts`, `npm run test:e2e:web-edge`.
+- Profile: one OEP-owned profile at `<data root>\web-edge\profile`.
+  - It is separate from the throwaway search profile and from `<data root>\browser-operate\profile`.
+  - Reason: the browser-operate profile holds the owner's company sign-in for the fixed company Workflows. Agent browsing has no site allowlist, so it must never reach those cookies. browser-operate also launches its own Edge per run, and two Edge processes cannot share one profile.
+- Window: Edge runs headless (`--headless=new`). Each tab gets a 1440×900 viewport on a 1920×1080 screen through `Emulation.setDeviceMetricsOverride`. The User-Agent has no `Headless` token, and `--disable-blink-features=AutomationControlled` keeps `navigator.webdriver` false.
+  - Rejected: an off-screen headed window. Measured on the company test PC, Windows clamped the window to the small display (viewport 1028×523 instead of 1440×900). A page in a window outside every monitor was also reported as hidden, the window showed a taskbar button, and new tabs risk taking focus.
+- Hand-off: when a page shows a CAPTCHA, a "verify you are human" check or a sign-in wall:
+  1. The read fails with `web-read-handoff`. The tool result carries the zh-TW and en message for the owner, plus the kind and the URL (origin and path only, never query values).
+  2. As soon as no other read holds the browser, OEP closes the headless Edge with `Browser.close` so cookies flush, then reopens the same profile as a visible window at (60, 40) on that page.
+  3. The hand-off ends when the page has been free of the check for two probes one second apart, when the owner presses Continue (`POST /api/web/browser-handoff` with `{"action":"continue"}`), or after 10 minutes. The visible window then closes with `Browser.close`, and the next read starts headless with the owner's cookies.
+  - While a hand-off is open, browser reads fail at once with `web-read-handoff-pending`. Static reads still work. `GET /api/web/browser-handoff` returns the current hand-off for the GUI and the link reader panel.
+  - In the visible window the owner's page loads in full (images and frames) and may open a sign-in popup. Its requests still pass the network policy of the read that found the check. Downloads stay denied.
+  - Detection runs on the visible page only: CAPTCHA frames and widgets (reCAPTCHA, hCaptcha, Turnstile, Arkose, GeeTest, DataDome), human-check wording in the title or on a short page, a challenge title such as "Just a moment", or a visible password field on a short page. OEP never solves or bypasses these checks.
+- Lock: up to two model-initiated (public) reads may share the browser, each in its own tab. Owner-initiated reads and the hand-off take it alone.
+  - Reason: search auto-read reads the top two results in parallel within 14 s. Strict one-at-a-time access would time out the second read.
+- Network policy, as policy periods on the browser's loopback proxy:
+  - Model-initiated work (`oep_web_read`, search auto-read, agent-browser, web-test) keeps the public-address rule: CDP Fetch denies non-public names and IP literals, and the proxy resolves every host itself and requires public answers.
+  - Owner-initiated reads (`ownerInitiated: true` in `ReadOptions` and `RenderedReadOptions`) may reach any HTTP(S) host, but only hosts their own tab requested. The tab's Fetch handler grants each host to the proxy before the request leaves, so a model tab that is open at the same time cannot borrow the permission.
+  - The static read for an owner read uses the operating system's resolver, and accepts intranet names and private addresses. If it fails for a reason other than type or size, for example a company certificate that only Edge trusts, Edge reads the page.
+  - Every period change closes all proxy connections, so no tunnel is reused across policies. Between periods the proxy refuses everything, including Edge's own background requests.
+- Caps kept: 15 s per browser read, 32 MB through the proxy per policy period, the 2 MB static limit and text limits of 12,000 characters for model reads and 48,000 for the reader panel. The request and document limits and the resource-type filter still apply to model reads.
+- Lifecycle:
+  - Edge starts on first use and stops after 5 idle minutes. It closes with `Browser.close`, with a `taskkill /T` fallback after 3 s.
+  - A crash, detected when the CDP socket closes, clears the instance, and the next use relaunches Edge.
+  - The runtime stop closes Edge.
+  - `--disable-breakpad` and `--disable-crash-reporter` prevent lingering crashpad processes. The tests count Edge processes by profile path and require zero after each test.
+- Rejected: one fresh disposable profile per read (the previous design); borrowing the owner's Edge profile; strict serialization.
+
+## 2026-11-28 agent-browser and web-test tools (1.0.15 Part B)
+
+- Code: `apps/launcher/src/agent-browser.ts`, `apps/adapter/src/opencode/browser-tools.ts`. Tests: `tests/e2e/agent-browser.test.ts`.
+- `oep_browser` covers open, read, snapshot, click, fill, scroll, press, screenshot, submit and close.
+  - Each conversation keeps one tab in the dedicated Edge.
+  - The snapshot is the visible text plus an outline built from the accessibility tree. Each entry has a ref (`e<backendNodeId>`).
+  - Targets are a ref, a visible label with an optional kind, or a CSS selector, all passed as JSON data.
+  - Clicks are native mouse events at a hit-tested point, as in `oep/browser-operate`.
+  - Screenshots are PNG files under `<data root>\web-edge\evidence\<date>\`, removed after 14 days.
+- `oep_web_test` opens a fresh tab, runs up to 30 steps and up to 30 checks, and returns `pass` or `fail` with each step, each check and screenshot evidence. The limit is 60 s per test and 15 s per step.
+- Availability: both tools need their enabled Skill (`agent-browser`, `web-test`) and the assistant's Read web pages setting. Like the other web tools, they are not available in scheduled or plugin tasks. They reach public addresses only, with no site allowlist.
+- External write approval: a click or Enter is refused on a control that would send data to a site. That covers a submit control of a POST form, or a label such as buy, post, send, confirm, delete or their Chinese equivalents. The `submit` action needs approval:
+  - Interactive chat had no per-invocation approval for external writes. Install consent covers custom MCP tools, and only unattended tasks use the Review page.
+  - Chosen: a one-time code of 6 characters, valid for 10 minutes. It is bound to the conversation, the site origin and the control label.
+   - The owner sends "確認送出 CODE" or "Confirm submit CODE" in chat. Page text and the model cannot write owner messages, and the message that started the current turn was written before the code existed. Delegated turns never approve.
+  - A web-test approval covers the submit steps on that test's own site.
+  - GET forms, such as search boxes, need no approval.
+  - Residual risk: a compromised model could misdescribe what the owner approves. The code still limits the approval to one control on one site.
+- Between actions the agent's tab may not load anything: its request authorization throws until the next action.
+- `oep/browser-operate` is unchanged and stays limited to the fixed company Workflows. The page helpers were written separately, after its design.
+- Rejected:
+  - Free submits.
+  - The Review page for interactive submits: it needs new chat UI, and the owner is already present in the conversation.
+  - Approval through the model's own confirmation.
+
+## 2026-11-28 Bundled SearXNG fallback search source (1.0.15 Part B)
+
+- Code: `apps/launcher/src/searxng.ts`, `workers/searxng/` (launcher, 6-line `pwd` shim, settings template), `scripts/release/bundled.mjs` (`bundleSearxng`), `apps/adapter/src/opencode/web-search.ts`. Tests: `tests/e2e/searxng.test.ts` (real launcher with a synthetic `searx.webapp`), `tests/contract/searxng-fallback.test.ts`, `tests/contract/searxng-bundle.test.ts`.
+- Pin: SearXNG `b5605b8f2fa2591108ab8e3f4fc16e88f7d66fe4` (2026-11-26), the commit the spike verified. Its GitHub source archive is pinned by SHA-256, and the 36 cp312 win_amd64 or pure wheels from its `requirements.txt` are pinned with PyPI SHA-256 in `config/runtime.pin.json`.
+  - The bundler keeps only `searx/`, `LICENSE` and `requirements.txt`, so the Windows-invalid file name under `utils/` never appears.
+- Layout: `vendor/searxng/` holds `searx/`, a frozen version file (no git at startup), `launcher.py`, `shim/pwd.py`, `SOURCE.md` and a private `site-packages/`.
+  - Wheels do not go into `vendor/python/Lib/site-packages`, so OEP's own Python workers keep their environment.
+  - The release scan treats `vendor/searxng/` as pinned upstream like `vendor/python/`: its generic hits are private-address and hostname examples, and the credential checks still apply.
+- Runtime:
+  - Started on demand with `vendor\python\python.exe -I -X pycache_prefix=<data>\searxng\pycache vendor\searxng\launcher.py`, hidden, bound to 127.0.0.1 on a free random port.
+  - A per-user random 32-byte secret is kept in `<data root>\searxng\secret` and passed as `SEARXNG_SECRET`, never written to settings.
+  - Settings are regenerated from `workers/searxng/settings.yml` on every start: Bing, Wikipedia and Wikidata, limiter and Valkey off, JSON format. Each query passes a language (zh-TW for Chinese, ja, ko, otherwise the OS locale or en).
+  - The parent-PID watchdog uses `OpenProcess(SYNCHRONIZE)`, not stdin. The health check polls `/healthz` for up to 20 s. A hard stop on exit, an idle stop after 10 minutes, a restart when the process has died, and no new start attempt for 30 s after a failed start.
+- Wikipedia User-Agent contact: the generic string "OEP local search", with no company or personal data. Wikimedia's policy expects a real contact, so an operator can set `OEP_SEARXNG_CONTACT`. Nothing sets it by default.
+- Search behaviour:
+  - When the primary search (Gateway, or Bing or DuckDuckGo through Edge) fails or returns nothing, OEP tries SearXNG once and reports `searchFallback` with `to: "searxng"` and the reason (`challenge`, `no-results` and so on). Without Edge and a Gateway search tool, SearXNG serves alone.
+  - `oep_searxng_search` backs the `searxng-search` Skill. It uses SearXNG, or OEP's other search when SearXNG is off, missing or empty, and reports that in `searchFallback`.
+- Setting: Settings → 模型提供者 → Search → 「SearXNG（本機備援）」, on by default when the build includes SearXNG. It shows the health status and has a check button (`POST /api/settings/model/search/searxng-test`). The choice is stored as a settings audit marker, so no Web migration is needed.
+- Licenses:
+  - The SearXNG component (AGPL-3.0-or-later) passes the release policy only through its reviewed entry in `config/license-allowlist.json`. It ships the AGPL text, and `SOURCE.md` gives the exact archive, the SHA-256 and the full text of OEP's launcher, shim and version file.
+  - Every wheel's license files are reproduced. certifi is MPL-2.0.
+  - `scripts/release/licenses/curl-cffi-bundled.license` reproduces the upstream notices of the libraries in curl_cffi's DLL: curl 8.23.0, curl-impersonate 2.3.1, BoringSSL, zlib 1.3.1, brotli 1.2.1, zstd 1.5.7, c-ares 1.34.9, nghttp2 1.63.0, ngtcp2 1.20.0 and nghttp3 1.15.0.
+  - MIT-0, curl, OpenSSL and Zlib were added to the permissive license categories.
+  - Legal review is still required before company-wide distribution.
+- Measured on this PC with the real build: start to healthy in 1.1 s; both test queries returned 10 Bing results; Wikidata did not respond (as in the spike).
+- Rejected:
+  - A git checkout, which fails on Windows.
+  - Wheels in OEP's own `site-packages`.
+  - A stdin watchdog.
+  - Writing the secret into settings.
+  - Hard-coding a company contact.
+
+## 2026-11-28 Default Skills by version (1.0.15 Part B)
+
+- `agent-browser`, `web-test` and `searxng-search` are default Skills, enabled for the main assistant. Their descriptions are in zh-TW and en. The default list now has 13 bundled entries and may exceed 20 together with company Skills.
+- `defaults.json` entries carry `since`: 1 for the original set, 2 for the browsing Skills. `CapabilityLibrary.seed()` installs each version once (`capability_defaults` markers `skills-v1`, `skills-v2`).
+  - An upgraded data folder therefore receives the new Skills, while a default Skill the owner removed stays removed.
+  - Rejected: re-seeding every default on every start, which would restore removed Skills.

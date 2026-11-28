@@ -77,10 +77,10 @@ let syntheticReadOnlyFile: string | undefined;
 const pinged: string[] = [];
 const aliases = ['synthetic-browser', gatewayAliases[1]] as const;
 const settingsPages = [
-  ['assistant', '助理', ['#open-main-agent']],
-  ['channels', '助理與通道', ['#channel-accounts', '[data-channel-action=add]', '#channel-accounts button', '#delegation-budget-presets', '#delegation-budget-advanced']],
+  ['assistant', '智能體', ['#open-main-agent']],
+  ['channels', '智能體與通道', ['#channel-accounts', '[data-channel-action=add]', '#channel-accounts button', '#delegation-budget-presets', '#delegation-budget-advanced']],
   ['appearance', '外觀', ['#theme', '#density', '#save-appearance', '#appearance-status']],
-  ['model', 'LLM/Agent Provider', ['#default-alias', '#save-model', '#recheck-model', '#model-settings-status', '#model-credentials', '#model-health li',
+  ['model', '模型提供者', ['#default-alias', '#save-model', '#recheck-model', '#model-settings-status', '#model-credentials', '#model-health li',
     '#provider-list', '#recheck-providers', '#external-helper-settings fieldset input', '#external-helper-settings-status']],
   ['limits', '回合限制', ['#limit-recentMessages', '#limit-historyBytes', '#limit-toolCalls', '#limit-timeoutSeconds', '#limit-fields small', '#save-limits', '#limits-status']],
   ['projects', '專案與資料夾', ['#folder-project option', '#project-working-root', '#project-folder-list', '#project-folder', '#project-folder-form button[type=submit]', '#project-folder-status']],
@@ -269,6 +269,13 @@ try {
   let helperSignedIn = true;
   const previewLaunches: string[] = [];
   const previewReads: string[] = [];
+  if (!real) runtime.readPreviewPage = async (url) => {
+    assert.equal(url, readerFixture);
+    previewReads.push(url);
+    return { url, title: 'Synthetic measurement procedure', fetchedAt: new Date(0).toISOString(), truncated: false,
+      text: '# Synthetic measurement procedure\n\nUse the reference sample and record readings from points A and B.\n\n' +
+        'Reference setup diagram\n\n## Acceptance criteria\n\nConfirm both readings fall between 12 and 13 dB.' };
+  };
   let subscriptionLogin = false;
   const subscription = real ? undefined : subscriptionHelper(root, join(dirname(root), 'synthetic-subscription-profile'));
   const helper = real ? undefined : memoryHelper(root, undefined, () => subscriptionLogin ? subscription?.isolation : undefined);
@@ -285,16 +292,6 @@ try {
   referenceFixtures ? async (kind) => [kind === 'file' ? referenceFixtures.picked : referenceFixtures.folder] : undefined,
   real ? undefined : {
     openPreviewBrowser: async (url) => { previewLaunches.push(url); },
-    fetchBiPage: async (url, approved) => {
-      assert.equal(url, readerFixture);
-      assert.ok(approved.has(new URL(url).origin));
-      previewReads.push(url);
-      return { url, type: 'text/html', charset: 'utf-8', fetchedAt: new Date(0).toISOString(), bytes: Buffer.from(
-        '<title>Synthetic methods</title><nav>Navigation chrome</nav><article><h1>Synthetic measurement procedure</h1>' +
-        '<p>Use the reference sample and record readings from points A and B.</p>' +
-        '<img src="/setup.png" alt="Reference setup diagram">' +
-        '<h2>Acceptance criteria</h2><p>Confirm both readings fall between 12 and 13 dB.</p></article>') };
-    },
   });
   try {
     const page = await chromium(join(root, 'chromium'));
@@ -1143,20 +1140,14 @@ try {
         await openMainAgent();
         assert.equal(await page.evaluate("document.querySelector('#assistant-name').value"), '合成助理');
         await click('#agent-tab-ability');
-        const workbookToggle = '#assistant-workbook-write';
-        await page.ready(`document.querySelector('${workbookToggle}')?.checked`);
-        assert.match(await page.evaluate<string>(`document.querySelector('${workbookToggle}').closest('label').textContent`), /產出 Excel 檔/);
-        for (const enabled of [false, true]) {
-          await click(workbookToggle);
-          await click('#save-assistant');
-          await page.ready(`document.querySelector('#settings-status').textContent === '已儲存' &&
-            document.querySelector('${workbookToggle}').checked === ${enabled}`);
-          const settings = await page.evaluate<{ agent: { workbookWrite: boolean } }>(`(async () => {
-            const { csrf } = await fetch('/api/bootstrap').then(response => response.json());
-            return fetch('/api/agents/main', { headers: { 'X-OEP-CSRF': csrf } }).then(response => response.json());
-          })()`);
-          assert.equal(settings.agent.workbookWrite, enabled);
-        }
+        // Every assistant may produce Excel files, so the ability tab no longer has a workbook toggle.
+        await page.ready("document.querySelector('#assistant-web-read')");
+        assert.equal(await page.evaluate("document.querySelector('#assistant-workbook-write')"), null);
+        const settings = await page.evaluate<{ agent: object }>(`(async () => {
+          const { csrf } = await fetch('/api/bootstrap').then(response => response.json());
+          return fetch('/api/agents/main', { headers: { 'X-OEP-CSRF': csrf } }).then(response => response.json());
+        })()`);
+        assert.equal(Object.hasOwn(settings.agent, 'workbookWrite'), false);
         await page.evaluate("document.querySelector('#open-settings').click()");
 
         assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('#settings-nav button')]
@@ -1477,17 +1468,8 @@ try {
           await page.ready(ready);
         }
         const openSourceReader = () => page.evaluate("document.querySelector(`.reader-link[data-reader-url='https://docs.invalid/reference']`).click()");
-        await openSourceReader();
-        await page.ready("document.querySelector('#file-preview > div:not([hidden]) .preview-browser') && " +
-          "document.querySelector('#file-preview > div:not([hidden]) p[role=status]')?.textContent.includes('此 HTTPS 來源尚未核准讀取')");
         assert.deepEqual(previewReads, []);
-        assert.equal(await page.evaluate("!!document.querySelector('#file-preview > div:not([hidden]) :is(.external-reader,iframe)')"), false);
-        await page.evaluate("document.querySelector('#panel-tabs [aria-selected=true]').parentElement.querySelector('.close-tab').click()");
-        const api = await webAPI(web.pairURL());
-        const jobs = await (await api.get('/api/jobs')).json();
-        assert.equal((await api.post('/api/jobs', { action: 'configure', domain: jobs.domain || 'synthetic', origins: ['https://docs.invalid'], target: jobs.target })).status, 200);
         await verifyDocumentPreviews(page, previewAttachment, openSourceReader, previewLaunches, previewReads);
-        assert.equal((await api.post('/api/jobs', { action: 'configure', domain: jobs.domain || 'synthetic', origins: jobs.origins, target: jobs.target })).status, 200);
         const panelLayouts = async (diff: boolean) => {
           for (const [width, height, layout] of screenshotViewports) {
             await page.command('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });

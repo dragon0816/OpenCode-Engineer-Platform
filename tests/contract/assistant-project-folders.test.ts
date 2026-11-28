@@ -9,6 +9,8 @@ import { test } from 'node:test';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { webLedgerVersion } from '../../apps/adapter/src/runs/ledger.ts';
 import { parseProjectFolder, projectDirectory } from '../../apps/adapter/src/runs/assistant-project-folders.ts';
+import { ProjectGit } from '../../apps/adapter/src/runs/project-repository.ts';
+import { sessionPermissions, allowedModelTool, writeFileTool, writeWorkbookTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { HttpError } from '../../apps/adapter/src/http/errors.ts';
 import { guardedFixtureDirectory } from '../project-test-directory.ts';
 
@@ -32,8 +34,9 @@ test('project permissions, writer reservation, explicit apply, remote staging an
   });
   const store = new WebStore(file);
   const settings = store.assistantProjects!;
+  settings.git = new ProjectGit(join(root, 'project-git'));
   const consent = { path: folder, mode: 'review', classification: 'unclassified', confirm: true,
-    testCommand: 'python -m unittest discover', defaultBranch: 'synthetic-dev' } as const;
+    defaultBranch: 'synthetic-dev' } as const;
   const writer = 'synthetic-writer';
   const recipient = 'synthetic-recipient';
   for (const id of [writer, recipient]) store.createAgent(store.agentCreation(id, { name: id }, () => {}));
@@ -66,8 +69,21 @@ test('project permissions, writer reservation, explicit apply, remote staging an
     assert.equal(settings.view('main'), null);
     assert.equal(dacl(), prior);
     assert.throws(() => parseProjectFolder({ ...consent, defaultBranch: 'refs/../bad' }), error('project-folder-invalid'));
-    assert.throws(() => parseProjectFolder({ ...consent, testCommand: 'python\nscript' }), error('project-folder-invalid'));
+    // The test command is no longer accepted. Coding Change keeps running unittest discovery in its staged copy.
+    assert.throws(() => parseProjectFolder({ ...consent, testCommand: 'python -m unittest discover' }), error('project-folder-invalid'));
+    assert.throws(() => parseProjectFolder({ ...consent, hostId: 'synthetic-remote' }), error('project-host-unavailable'));
+    for (const url of ['file:///C:/synthetic/repo.git', 'ext::sh -c touch% /tmp/pwned', 'C:\\synthetic\\repo']) {
+      assert.throws(() => parseProjectFolder({ ...consent, repository: { mode: 'clone', url } }), error('project-git-url-invalid'));
+    }
+    assert.throws(() => parseProjectFolder({ ...consent, repository: { mode: 'clone', url: 'git@example.invalid:team/repo.git',
+      username: 'synthetic', token: 'synthetic-token' } }), error('project-git-credential-invalid'));
+    assert.equal(parseProjectFolder(consent)?.hostId, 'local');
     configure(writer, consent);
+    assert.equal(settings.view(writer)?.hostId, 'local');
+    assert.equal(settings.view(writer)?.repository, null);
+    assert.equal(Object.hasOwn(settings.view(writer)!, 'testCommand'), false);
+    // A value saved before 1.0.15 stays stored but unused.
+    record.prepare("UPDATE assistant_project_folders SET test_command='python -m unittest discover' WHERE agent_id=?").run(writer);
     const grant = record.prepare('SELECT runtime_sid AS sid FROM assistant_project_grants').get()!;
     assert.ok(dacl().includes(String(grant.sid)));
     assert.equal(settings.view(writer)?.access, 'write');
@@ -89,6 +105,8 @@ test('project permissions, writer reservation, explicit apply, remote staging an
     assert.equal(record.prepare('SELECT helper_access FROM assistant_project_grants').get()?.helper_access, 'deny');
     assert.equal(settings.hasLegacyHelperReads(), false);
     assert.equal(settings.view(writer)?.helperAccessReview, undefined);
+    assert.equal(record.prepare('SELECT test_command FROM assistant_project_folders WHERE agent_id=?').get(writer)?.test_command,
+      'python -m unittest discover');
     configure('bi', { ...consent, path: folder.toUpperCase() });
     assert.equal(settings.view('bi')?.access, 'read');
     assert.throws(() => configure('bi', { ...consent, classification: 'confidential' }), error('project-folder-conflict'));
@@ -101,7 +119,17 @@ test('project permissions, writer reservation, explicit apply, remote staging an
     assert.equal(read(), 'original');
     const readOnly = randomUUID();
     await stage(readOnly, 'local', 'original', 'read-only change', 'bi');
+    // Excel output is always on, but writing into folders still needs a write binding and owner apply.
+    record.prepare("INSERT INTO agent_workbook_settings VALUES ('bi',0) ON CONFLICT(agent_id) DO UPDATE SET enabled=0").run();
+    for (const id of ['bi', recipient]) {
+      assert.equal(store.workbookEnabled(id), true);
+      const rules = sessionPermissions({ origin: 'web', agentID: id, workbook: store.workbookEnabled(id) });
+      assert.equal(allowedModelTool(rules, writeWorkbookTool), true);
+      assert.equal(allowedModelTool(rules, writeFileTool), false);
+    }
     await assert.rejects(() => settings.apply('bi', readOnly, 'apply'), error('project-folder-conflict'));
+    await assert.rejects(() => stage(randomUUID(), 'local', 'original', 'unbound change', recipient), error('project-folder-conflict'));
+    assert.equal(read(), 'original');
     assert.equal((await settings.apply(writer, copied, 'apply')).state, 'applied');
     assert.equal((await settings.apply(writer, copied, 'apply')).state, 'applied');
     assert.equal(read(), 'helper change');
@@ -111,7 +139,14 @@ test('project permissions, writer reservation, explicit apply, remote staging an
     const direct = { ...consent, mode: 'direct', confirmDirect: true } as const;
     assert.throws(() => configure(writer, direct), error('project-folder-git-required'));
     assert.equal(spawnSync('git', ['init', '--quiet', folder], { windowsHide: true }).status, 0);
+    const remoteUrl = new URL('https://example.invalid/team/synthetic.git');
+    remoteUrl.username = 'synthetic';
+    remoteUrl.password = 'synthetic-secret';
+    assert.equal(spawnSync('git', ['-C', folder, 'remote', 'add', 'origin', remoteUrl.href], { windowsHide: true }).status, 0);
     configure(writer, direct);
+    // OEP records the existing checkout's remote without its credentials.
+    assert.deepEqual(settings.view(writer)?.repository, { url: 'https://example.invalid/team/synthetic.git', origin: 'existing' });
+    assert.ok(!JSON.stringify(record.prepare('SELECT * FROM assistant_project_locations').all()).includes('synthetic-secret'));
     const remote = randomUUID();
     assert.equal((await stage(remote, 'remote', 'original', 'remote proposal')).state, 'pending');
     assert.equal(read(), 'original');
@@ -141,14 +176,17 @@ test('project permissions, writer reservation, explicit apply, remote staging an
     assert.equal(undo.length, 0);
     assert.equal(settings.view('main'), null);
     assert.equal(settings.view(recipient)?.access, 'write');
-    assert.equal(settings.view(recipient)?.testCommand, consent.testCommand);
+    assert.equal(record.prepare('SELECT test_command FROM assistant_project_folders WHERE agent_id=?').get(recipient)?.test_command,
+      'python -m unittest discover');
     assert.equal(settings.view(recipient)?.defaultBranch, consent.defaultBranch);
+    assert.equal(settings.view(recipient)?.hostId, 'local');
     assert.equal(settings.view('bi')?.access, 'read');
     assert.equal(dacl(), oldDacl);
     assert.equal(record.prepare('SELECT target_agent_id FROM assistant_project_handovers').get()?.target_agent_id, recipient);
     assert.equal((await settings.apply(recipient, remote, 'revert')).state, 'reverted');
     assert.equal(read(), 'original');
     configure(recipient, null);
+    assert.equal(settings.location(recipient), undefined);
     assert.ok(dacl().includes(String(grant.sid)), 'a shared reader keeps the ACL');
     configure('bi', { ...consent, classification: 'confidential' });
     assert.equal(settings.classificationForPath(folder), 'confidential');
@@ -167,9 +205,13 @@ test('v20 assistant settings migration preserves legacy ownership and rolls back
   new WebStore(file).close();
   const fixture = new DatabaseSync(file);
   fixture.exec(`
+    DROP TABLE plugin_events;
+    DROP TABLE plugin_event_admissions;
+    DROP TABLE plugin_mailbox_settings;
+    DROP TABLE plugin_intakes;
     DROP TABLE external_helper_limits;
     DROP TABLE agent_workbook_settings;
-    DROP TABLE assistant_project_handovers;
+    DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer; DROP TABLE assistant_project_handovers;
     DROP TABLE web_confidential_sessions;
     DROP TABLE web_tool_audit;
     DROP TABLE gateway_search_settings;
@@ -200,6 +242,12 @@ test('v23 project settings migrate existing bindings with empty metadata and han
   {
     using db = new DatabaseSync(file);
     db.exec(`
+      DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer;
+      DROP TABLE agent_task_conversations; DROP TABLE scheduled_agent_occurrences; DROP TABLE scheduled_agent_tasks;
+      DROP TABLE plugin_events;
+      DROP TABLE plugin_event_admissions;
+      DROP TABLE plugin_mailbox_settings;
+      DROP TABLE plugin_intakes;
       DROP TABLE assistant_project_handovers;
       ALTER TABLE assistant_project_folders DROP COLUMN test_command;
       ALTER TABLE assistant_project_folders DROP COLUMN default_branch;
@@ -215,7 +263,7 @@ test('v23 project settings migrate existing bindings with empty metadata and han
   try {
     assert.deepEqual(migrated.assistantProjects!.view('main'), {
       path: folder, classification: 'public', mode: 'review', access: 'write', revision: 1,
-      testCommand: null, defaultBranch: null,
+      defaultBranch: null, hostId: 'local', repository: null,
     });
   } finally { migrated.close(); }
   using db = new DatabaseSync(file);

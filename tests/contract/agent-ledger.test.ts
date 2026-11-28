@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { webLedgerVersion } from '../../apps/adapter/src/runs/ledger.ts';
-import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
+import { knowledgeSchemaVersion, KnowledgeStore } from '../../packages/knowledge/src/store.ts';
 import { fixtureMcpId, seedPhase3bFixture } from '../fixtures/upgrade/phase3b.ts';
 
 function directory(t: { after: (callback: () => void) => void }) {
@@ -79,7 +79,10 @@ test('v25 migrates workbook history from both stores and keeps explicit revocati
       { agentId: 'channel-writer', workspaceID: 'channel-writer', accountId: 'synthetic-chat', conversationKey: 'topic:1', bindingRevision: 1 });
   } finally { channel.close(); old.close(); }
   using fixture = new DatabaseSync(file);
-  fixture.exec(`DROP TABLE assistant_project_handovers; ALTER TABLE assistant_project_folders DROP COLUMN test_command;
+  fixture.exec(`DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer;
+    DROP TABLE agent_task_conversations; DROP TABLE scheduled_agent_occurrences; DROP TABLE scheduled_agent_tasks;
+    DROP TABLE plugin_events; DROP TABLE plugin_event_admissions; DROP TABLE plugin_mailbox_settings;
+    DROP TABLE plugin_intakes; DROP TABLE assistant_project_handovers; ALTER TABLE assistant_project_folders DROP COLUMN test_command;
     ALTER TABLE assistant_project_folders DROP COLUMN default_branch; ALTER TABLE assistant_project_changes DROP COLUMN regeneration;
     DROP TABLE agent_workbook_settings; DROP TABLE external_helper_limits; PRAGMA user_version=23`);
 
@@ -93,14 +96,17 @@ test('v25 migrates workbook history from both stores and keeps explicit revocati
     assert.deepEqual(oldSessions.map(({ upstreamID, agent, alias }) => [upstreamID, agent, alias]),
       [['web-upstream', 'workbook', 'synthetic'], ['inspector-upstream', 'inspector', 'synthetic']]);
     assert.equal(migrated.workbookEnabled('main'), true);
-    assert.equal(migrated.workbookEnabled('inspector-only'), false);
-    migrated.updateAgent('web-writer', 1, { workbookWrite: false }, 'available');
+    // Every assistant may produce Excel files. The migrated rows stay for rollback but are no longer read.
+    assert.equal(migrated.workbookEnabled('inspector-only'), true);
+    fixture.exec("UPDATE agent_workbook_settings SET enabled=0 WHERE agent_id='web-writer'");
   } finally { migrated.close(); }
 
   const reopened = new WebStore(file);
   try {
-    assert.equal(reopened.workbookEnabled('web-writer'), false);
+    assert.equal(reopened.workbookEnabled('web-writer'), true);
     assert.equal(reopened.workbookEnabled('channel-writer'), true);
+    assert.deepEqual(values(fixture, 'SELECT * FROM agent_workbook_settings ORDER BY agent_id'),
+      [['channel-writer', 1], ['web-writer', 0]]);
   } finally { reopened.close(); }
 });
 
@@ -108,7 +114,10 @@ test('v25 preserves configured helper limits when upgrading a v24 store', (t) =>
   const file = join(directory(t), 'web.sqlite');
   new WebStore(file).close();
   using fixture = new DatabaseSync(file);
-  fixture.exec(`DROP TABLE assistant_project_handovers; ALTER TABLE assistant_project_folders DROP COLUMN test_command;
+  fixture.exec(`DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer;
+    DROP TABLE agent_task_conversations; DROP TABLE scheduled_agent_occurrences; DROP TABLE scheduled_agent_tasks;
+    DROP TABLE plugin_events; DROP TABLE plugin_event_admissions; DROP TABLE plugin_mailbox_settings;
+    DROP TABLE plugin_intakes; DROP TABLE assistant_project_handovers; ALTER TABLE assistant_project_folders DROP COLUMN test_command;
     ALTER TABLE assistant_project_folders DROP COLUMN default_branch; ALTER TABLE assistant_project_changes DROP COLUMN regeneration;
     DROP TABLE agent_workbook_settings; PRAGMA user_version=24;
     INSERT INTO external_helper_settings VALUES ('claude_code', 1, 1, 1, 2);
@@ -145,7 +154,7 @@ test('fresh stores seed built-ins and enforce identity, default workspace, class
   using db = new DatabaseSync(file);
   using telegram = new DatabaseSync(chatPath);
   using knowledge = new DatabaseSync(knowledgePath);
-  assert.deepEqual([version(db), version(telegram), version(knowledge)], [webLedgerVersion, 3, 6]);
+  assert.deepEqual([version(db), version(telegram), version(knowledge)], [webLedgerVersion, 3, knowledgeSchemaVersion]);
   assert.deepEqual(values(db, 'SELECT id, role, state, name, default_model_id, reply_locale FROM agents ORDER BY id'), [
     ['bi', 'specialist', 'active', 'BI 資料處理', null, 'zh-TW'],
     ['main', 'orchestrator', 'active', '', null, 'zh-TW'],
@@ -296,7 +305,7 @@ test('a failed slice migration rolls back each owned DB and resumes earlier comm
   }
   migrate(root);
   using db = open('knowledge');
-  assert.equal(version(db), 6);
+  assert.equal(version(db), knowledgeSchemaVersion);
   assert.ok(table(db, 'review_card_decisions'));
   assert.ok(table(db, 'benchmark_sets'));
   assert.ok(table(db, 'vault_classifications'));
@@ -304,7 +313,7 @@ test('a failed slice migration rolls back each owned DB and resumes earlier comm
   assert.deepEqual(paths.map((name) => {
     using db = open(name);
     return version(db);
-  }), [webLedgerVersion, 3, 6, 3]);
+  }), [webLedgerVersion, 3, knowledgeSchemaVersion, 3]);
 });
 
 test('opening a current session ledger rejects absent owners and invalid central references', (t) => {

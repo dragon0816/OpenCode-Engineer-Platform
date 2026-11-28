@@ -13,7 +13,7 @@ const readOperations = {
   weekly: ['weekly.issues', 'weekly.workbook'], weeklyV2: ['weekly.repository-issues'],
   releasePreview: releaseSnapshot, releasePrepare: releaseSnapshot, releaseApply: releaseSnapshot,
   releaseCommit: ['release.inspect-commit'], releasePush: ['release.inspect-push'],
-  chipset: chipsetSnapshot, chipsetPreview: chipsetSnapshot,
+  chipset: chipsetSnapshot, chipsetPreview: chipsetSnapshot, salesOrders: [],
 } as const satisfies Record<CompanyWorkflow, readonly CompanyOperation[]>;
 const writeOperations: Partial<Record<CompanyWorkflow, CompanyWrite>> = {
   weekly: 'weekly.apply', releasePrepare: 'release.prepare', releaseApply: 'release.apply',

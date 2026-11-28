@@ -8,6 +8,7 @@ import { bindCommands } from './commands.js';
 import { bindKnowledge } from './knowledge.js';
 import { bindMcpSettings } from './mcp-settings.js';
 import { bindJobs, loadJobSummary } from './jobs.js';
+import { scheduleHistory } from './scheduled-tasks.js';
 import { agentAvatar, agentIntroduction, agentName, bindAgents, codingChangeWorkflow } from './agents.js';
 import { bindProjectDialog } from './project-dialog.js';
 import { openProjectExplorer } from './project-explorer.js';
@@ -20,6 +21,7 @@ import { bindExternalSettings, classificationControl, confirmExternalTurn, exter
   openExternalLogin } from './external-helpers.js';
 import { pastedLocalPaths } from './local-paths.js';
 import { bindReaderLinks, htmlFile, renderHTML, standaloneHTML } from './document-preview.js';
+import { showBrowserHandoff } from './browser-handoff.js';
 
 document.getElementById('capability-mcp-panel').append(document.getElementById('capability-mcp-content').content);
 document.getElementById('settings-mcp').append(document.getElementById('mcp-knowledge-group'));
@@ -276,6 +278,11 @@ const delegationResults = bindDelegationResults({ node, action, openPreview, ope
 
 function render(context) {
   const { state, id } = context;
+  renderBrowserApproval(state.browserApproval);
+  if (state.browserHandoff && state.browserHandoff !== context.browserHandoff) {
+    context.browserHandoff = state.browserHandoff;
+    void showBrowserHandoff(find('chat-browser-handoff'), context.abort.signal);
+  }
   const listed = knownSessions.get(id);
   if (state.session.alias !== listed?.alias || state.session.title !== listed?.title) {
     knownSessions.set(id, state.session);
@@ -868,8 +875,18 @@ function renderDiffChoices(context) {
   target.append(choice, action(message('chat.compare-versions'), () => void compare()), body);
 }
 
+function renderBrowserApproval(approval) {
+  const notice = find('chat-browser-approval');
+  const pending = approval && approval.expires > Date.now();
+  notice.hidden = !pending;
+  const text = !pending ? '' : approval.control === '*'
+    ? message('browser.approvalTest', approval) : message('browser.approval', approval);
+  if (notice.textContent !== resolveText(text)) setText(notice, text);
+}
+
 function updateProgress() {
   if (!current || stopped) return;
+  if (current.state?.browserApproval?.expires <= Date.now()) renderBrowserApproval();
   const latest = current.state?.runs.at(-1);
   const startedAt = current.pendingAt ?? (activeStates.has(latest?.state) ? latest.createdAt : undefined);
   const elapsed = startedAt ? Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) : undefined;
@@ -1272,6 +1289,8 @@ function select(id) {
   if (current) drafts.set(current.id, { text: prompt.value });
   current?.events.close();
   current?.abort.abort();
+  find('chat-browser-handoff').replaceChildren();
+  renderBrowserApproval();
   const session = knownSessions.get(id);
   const scope = sessionScopes.get(id);
   current = undefined;
@@ -3372,7 +3391,25 @@ try {
   if (pairedLaunch) void modelBootstrap.then((value) => value && confirmModelApply(value))
     .catch(() => { setText(modelStatus, message('chat.could-not-load-model-settings-refresh-the')); });
   stop.disabled = find('new-agent').disabled = find('new-project').disabled = false;
-  bindJobs(openFeaturePreview);
+  const openScheduledConversation = async ({ sessionId, assistantId, workspaceId }) => {
+    const entries = await request(sessionsPath(assistantId, workspaceId));
+    const session = entries.find(({ id }) => id === sessionId);
+    if (!session) throw new LocalizedError(message('server.session-unavailable'));
+    addSession(session, assistantId, workspaceId);
+    find('open-chat').click();
+    if (!find('chat-view').hidden) select(session.id);
+    renderSessions();
+  };
+  bindJobs(openFeaturePreview, openScheduledConversation, plugins.openWorkflow);
+  const pendingSchedules = find('review-scheduled-tasks');
+  const drawScheduledReviews = () => {
+    const body = pendingSchedules.querySelector('div');
+    body.replaceChildren();
+    void scheduleHistory(body, undefined, { pendingOnly: true, openConversation: openScheduledConversation,
+      openWorkflow: plugins.openWorkflow, updated: async () => {} }).then(() => { pendingSchedules.hidden = body.hidden; });
+  };
+  find('open-review').addEventListener('click', drawScheduledReviews);
+  find('review-refresh').addEventListener('click', drawScheduledReviews);
   if (bootstrap.knowledge) {
     knowledge = bindKnowledge(openFeaturePreview, () => closePanel(false), () => current?.path,
       () => plugins.open('knowledge'), refreshAgents);

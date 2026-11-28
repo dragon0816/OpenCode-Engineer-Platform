@@ -1,5 +1,5 @@
-import { existsSync, readdirSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { zipSync } from 'fflate';
 import { strictJSON, verifyPackage } from '../../apps/adapter/src/plugins/package.ts';
@@ -40,15 +40,29 @@ export function packPlugin(input) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const [input, output, ...extra] = process.argv.slice(2);
-  if (!input || !output?.endsWith('.oepplugin') || extra.length) {
+  const args = process.argv.slice(2);
+  const mode = ['--validate', '--pack'].includes(args[0]) ? args.shift() : undefined;
+  const [input, output, ...extra] = args;
+  if (!input || extra.length || (mode === '--validate' && output !== undefined) ||
+    (output !== undefined ? !output.endsWith('.oepplugin') : mode === undefined)) {
     console.error('Usage: node scripts/plugins/package.mjs <source-directory> <output.oepplugin>');
+    console.error('       npm run plugin:validate -- <source-directory>');
+    console.error('       npm run plugin:pack -- <source-directory> [output.oepplugin]');
     process.exit(1);
   }
   try {
-    const { bytes, digest } = packPlugin(input);
-    writeFileSync(output, bytes, { flag: 'wx' });
-    console.log('Packed OEP plugin SHA-256 ' + digest);
+    const { bytes, digest, manifest } = packPlugin(input);
+    if (mode === '--validate') {
+      console.log(`Validated ${manifest.id} ${manifest.version} against the OEP v1 package parser. SHA-256 ${digest}`);
+      for (const { type, importance, handler } of manifest.events) {
+        console.log(`Event ${type} (${importance}) → ${handler.kind}`);
+      }
+    } else {
+      const target = output ?? join('dist', 'plugins', `${manifest.id}-${manifest.version}-unsigned-dev.oepplugin`);
+      if (!output) mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, bytes, { flag: 'wx' });
+      console.log(`Packed OEP plugin SHA-256 ${digest}\nUnsigned development package: ${target}`);
+    }
   } catch (error) {
     console.error('Plugin packaging failed' + (error?.code ? ' (' + error.code + ')' : '. Check the source manifest and payload.'));
     process.exitCode = 1;

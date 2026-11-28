@@ -145,7 +145,7 @@ test('Telegram Main and BI route durable notices to the original bot and topic',
     const central = new WebStore(join(root, 'web.sqlite'));
     let workspace: string;
     try {
-      central.createAgent(central.agentCreation(specialist, { name: 'Synthetic verifier', knowledgeReads: [vault], workbookWrite: true }, () => {}));
+      central.createAgent(central.agentCreation(specialist, { name: 'Synthetic verifier', knowledgeReads: [vault] }, () => {}));
       workspace = central.defaultWorkspace(specialist)!;
     } finally { central.close(); }
     adapter = await start();
@@ -439,7 +439,8 @@ test('pinned OpenCode authorizes and admits specialist work through the SSE brok
     assert.deepEqual(afterRestart.handoff.read(delegation.id, manifest[0]).data, contents);
 
     const denial = await run('Synthetic specialist forbidden', [request('specialist')], [], specialist, 'failed');
-    assert.ok(denial.schemas?.every(({ name }) => name !== delegateTool && name !== listSpecialistsTool && name !== writeWorkbookTool));
+    assert.ok(denial.schemas?.every(({ name }) => name !== delegateTool && name !== listSpecialistsTool));
+    assert.ok(denial.schemas?.some(({ name }) => name === writeWorkbookTool), 'Specialists can produce Excel files');
     assert.deepEqual(denial.results, []);
     const forgery = await run('Synthetic extra parent field', [{ name: delegateTool, args: {
       ...request('forged').args, parentRunId: allowed.input.id,

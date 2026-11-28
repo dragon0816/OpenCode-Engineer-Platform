@@ -6,7 +6,7 @@ import type { WorkItem } from '../runs/work-items.ts';
 import type { TelegramAccounts } from './accounts.ts';
 import type { Intake, Message, TelegramInbox } from './inbox.ts';
 import { maxWorkAttempts, retryInterval } from './poller.ts';
-import { biProgressResult, turnId } from './router.ts';
+import { biProgressResult, intakeProgressResult, turnId } from './router.ts';
 import type { TelegramRouter } from './router.ts';
 import { TurnProgress, type ProgressResult } from './progress.ts';
 
@@ -55,20 +55,20 @@ export function dispatchTelegram(dispatcher: Dispatcher, inbox: TelegramInbox, c
       const live = connection(item);
       if (!saved || !live) return { state: 'failed', reason: 'channel-unavailable' };
       if (!messageTrigger(item.agentId)) {
-        finish(item, locale(item.agentId) === 'en' ? 'This assistant has paused incoming messages.' : '這位助理已暫停接收訊息。', true);
+        finish(item, locale(item.agentId) === 'en' ? 'This assistant has paused incoming messages.' : '這個智能體已暫停接收訊息。', true);
         return { state: 'failed', reason: 'channel-unavailable' };
       }
       const budget = AbortSignal.timeout(Math.max(0, item.expiresAt! - Date.now()));
       const signal = AbortSignal.any([budget, stop, live.stop.signal]);
       const { bot, id, destination } = envelope(item);
       const progress = new TurnProgress(locale(item.agentId), text => inbox.progress.update(destination.accountId, id, text));
-      progress.step(bot === 'bi' ? 'receive' : 'think');
+      progress.step(bot === 'bi' || item.payload.pluginIntake === true ? 'receive' : 'think');
       if (!item.runId) start();
       let reply: ChannelReply | undefined;
       let result: ProgressResult = 'completed';
       try {
         reply = await router.handle(rowFor(item, String(saved.payload)), signal, {
-          id: item.id, start, signal, progress, result: state => { result = state; },
+          id: item.id, start, signal, progress, pluginIntake: item.payload.pluginIntake === true, result: state => { result = state; },
         });
       } catch (error) {
         if (!budget.aborted || !item.runId || !await chat.recoverTurn(item)) throw error;
@@ -103,6 +103,14 @@ export function dispatchTelegram(dispatcher: Dispatcher, inbox: TelegramInbox, c
             return outcome;
           }
         }
+      } else if (item.state === 'running' && saved && item.payload.pluginIntake === true) {
+        const { id, destination } = envelope(item);
+        const { callback } = JSON.parse(String(saved.payload)) as Message;
+        const landed = router.recoverIntake(destination, id, callback);
+        if (landed) {
+          finish(item, router.intakeReply(locale(item.agentId), landed), false, intakeProgressResult(landed));
+          return { state: 'succeeded' };
+        }
       } else if (item.state === 'running' && typeof item.payload.sourceId === 'number') {
         const state = router.bi.recover(item.payload.sourceId, item.id);
         if (state) {
@@ -127,22 +135,25 @@ export function dispatchTelegram(dispatcher: Dispatcher, inbox: TelegramInbox, c
   function handoff(row: Intake, now: number, expiresAt: number) {
     const { bot, id, topic, destination } = row;
     if (!destination) throw new Error('Missing verified Telegram binding');
-    const text = (JSON.parse(row.payload) as Message).text ?? '';
+    const message = JSON.parse(row.payload) as Message;
+    const text = message.text ?? '';
     const ask = bot === 'main' && /^\/ask(?:\s|$)/.test(text);
     const status = bot === 'bi' && /^\/status(?:\s|$)/.test(text.trim());
     const supplement = bot === 'bi' && /^\/supplement(?:\s|$)/.test(text.trim());
     const sourceId = bot === 'bi' && !status ? supplement ? Number(text.trim().match(/^\/supplement\s+(\d+)\s+/)?.[1]) : id : undefined;
-    const run = bot === 'main' && !ask && text.trim() && !router.workflows?.wants(destination, text)
+    const pluginIntake = bot === 'main' && !router.workflows?.wants(destination, text) && router.wantsIntake(destination, message);
+    const run = bot === 'main' && !ask && !pluginIntake && text.trim() && !router.workflows?.wants(destination, text)
       ? { store: 'channel' as const, id: turnId(destination.accountId, id) } : undefined;
     const item = dispatcher.enqueue({
       agentId: destination.agentId, source: 'direct', sourceKey: JSON.stringify(['telegram', destination.accountId, id]),
       effectClass: ask || status ? 'verified_read' : 'write',
       expiresAt: run ? Math.max(expiresAt, now + chat.channelTurnBudget(destination.agentId)) : expiresAt, run,
-      payload: { kind, intake: { bot, id, topic, destination }, sourceId: Number.isSafeInteger(sourceId) ? sourceId : undefined,
+      payload: { kind, intake: { bot, id, topic, destination }, pluginIntake, sourceId: Number.isSafeInteger(sourceId) ? sourceId : undefined,
         serialKey: JSON.stringify(['telegram', destination.accountId, destination.conversationKey, destination.bindingRevision]) },
     });
     inbox.handOff(row, item.id, now);
-    new TurnProgress(locale(item.agentId), text => inbox.progress.begin(destination, id, text)).step(bot === 'bi' ? 'receive' : 'think', now);
+    new TurnProgress(locale(item.agentId), text => inbox.progress.begin(destination, id, text))
+      .step(bot === 'bi' || pluginIntake ? 'receive' : 'think', now);
     if (item.state === 'timed_out') deadline(item);
   }
 

@@ -88,8 +88,17 @@ function signInError(error, mode) {
 }
 
 const signedInActor = (state) => state?.member?.needsSignIn ? undefined : state?.member?.actor;
+// Plugin and MCP items appear only when the marketplace advertises them.
+const itemKinds = ['plugin', 'mcp'];
+const isItem = (kind) => itemKinds.includes(kind);
+const noFeatures = { plugin: { install: false, submit: false }, mcp: { install: false, submit: false } };
+const effectLabels = { read: message('share.mcp-effect.read'), write: message('share.mcp-effect.write'), send: message('share.mcp-effect.send') };
+const stripQuotes = (value) => value.trim().replace(/^"(.*)"$/, '$1');
+const manageLabels = { plugin: message('share.manage-plugin'), mcp: message('share.manage-mcp') };
+const transportLabels = { stdio: message('share.mcp-transport.stdio'), remote: message('share.mcp-transport.remote') };
+const mcpConsentLabels = { stdio: message('share.mcp-consent.stdio'), remote: message('share.mcp-consent.remote') };
 
-export function bindSharePlatform(openPanel, canReviewWorkflow) {
+export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
   const workspace = find('workspace');
   const settings = find('settings');
   const detail = find('detail');
@@ -111,6 +120,7 @@ export function bindSharePlatform(openPanel, canReviewWorkflow) {
   let publishRows = [];
   let unresolvedSubmissions = [];
   let publishRevision = 0;
+  let features = noFeatures;
 
   function setBusy(value, action) {
     busy = value;
@@ -345,8 +355,19 @@ export function bindSharePlatform(openPanel, canReviewWorkflow) {
     return run();
   }
 
+  function showAvailability() {
+    const none = itemKinds.every((kind) => !features[kind].install);
+    find('availability').hidden = !none;
+    for (const kind of itemKinds) {
+      find('availability-' + kind).hidden = none || features[kind].install;
+      find('kind').querySelector(`option[value="${kind}"]`).disabled = !features[kind].install;
+    }
+  }
+
   function catalog(view) {
     listing = view;
+    features = view.features ?? noFeatures;
+    showAvailability();
     find('refresh-catalog').disabled = !view.ready;
     const category = find('category');
     const selected = category.value;
@@ -472,8 +493,24 @@ export function bindSharePlatform(openPanel, canReviewWorkflow) {
     });
   }
 
+  function installed(view, text) {
+    catalog(view);
+    setText(feedback, text);
+  }
+
+  // Plugins and MCP descriptors are confirmed in their own local consent dialogs after download.
+  function consentStep(result) {
+    if (result.consent?.kind === 'plugin') reviewPlugin(result.consent, (view) => installed(view, message('share.plugin-installed')));
+    else if (result.consent?.kind === 'mcp') mcpConsent(result.consent);
+    else catalog(result);
+  }
+
   function installItem(item, allowModel = false) {
     if (busy) return;
+    if (isItem(item.kind)) {
+      void run('/install', { asset: item.asset, sha256: item.sha256, confirmed: true }, consentStep);
+      return;
+    }
     const consent = t('share.install-confirm', { asset: exactIdentity(item.asset) });
     const permissions = item.permissions.join(', ') || t('share.none');
     const dependencies = item.dependencies.map(exactIdentity).join(', ') || t('share.none');
@@ -510,6 +547,8 @@ export function bindSharePlatform(openPanel, canReviewWorkflow) {
     if (item.categories.length) field(info, message('share.category'), item.categories.join(', '));
     if (item.risk) field(info, message('share.risk'), item.risk);
     if (item.sha256) field(info, message('share.artifact-hash'), item.sha256);
+    if (item.reviewedAt) field(info, message('share.review-status'),
+      message('share.review-approved-date', { date: formatDate(Date.parse(item.reviewedAt)) }));
     if (item.versions?.length) field(info, message('share.versions'), item.versions.join(', '));
     if (item.deprecated) field(info, message('share.state'), message('share.deprecated'));
     else if (item.installed) field(info, message('share.state'), message('share.installed'));
@@ -517,7 +556,8 @@ export function bindSharePlatform(openPanel, canReviewWorkflow) {
     else if (item.selected) field(info, message('share.state'), message('share.selected'));
     controls.id = 'share-asset-actions';
     if (item.hashConflict) controls.append(element('p', message('server.share-hash-mismatch')));
-    if (item.installed) controls.append(button(message('share.uninstall'), () => {
+    if (item.installed && isItem(item.kind)) controls.append(element('p', manageLabels[item.kind]));
+    if (item.installed && !isItem(item.kind)) controls.append(button(message('share.uninstall'), () => {
       if (window.confirm(t('share.uninstall-confirm', { asset: exactIdentity(item.asset) }))) {
         void run('/remove', { asset: item.asset }, catalog);
       }
@@ -534,7 +574,9 @@ export function bindSharePlatform(openPanel, canReviewWorkflow) {
       const action = button(installLabel(item), () => installItem(item, Boolean(consent?.checked)));
       action.className = 'button-primary';
       controls.append(action);
-    } else if (!item.installed && !item.deprecated) controls.append(element('p', message('share.unsupported')));
+    } else if (!item.installed && !item.deprecated) {
+      controls.append(element('p', isItem(item.kind) ? message('share.item-unsupported-detail') : message('share.unsupported')));
+    }
     if (item.selected) controls.append(button(message('share.revoke-selection'), () => {
       if (window.confirm(t('share.revoke-selection-confirm', { asset: exactIdentity(item.asset) }))) {
         void run('/revoke', { asset: item.asset }, catalog);
@@ -561,6 +603,114 @@ export function bindSharePlatform(openPanel, canReviewWorkflow) {
     if (focusedVersion) versionControls.querySelector('[aria-pressed="true"]').focus();
   }
 
+  const mcpDialog = find('mcp-dialog');
+
+  function mcpConsent({ token, descriptor, marketplace }) {
+    const opener = document.activeElement;
+    const local = descriptor.transport === 'stdio';
+    const heading = element('h2', message('share.mcp-dialog-title'));
+    heading.id = 'share-mcp-title';
+    const info = element('dl');
+    info.className = 'share-asset-info';
+    field(info, message('share.kind'), 'MCP');
+    field(info, message('share.publisher'), marketplace.publisher);
+    field(info, message('share.review-status'), marketplace.reviewedAt
+      ? message('share.review-approved-date', { date: formatDate(Date.parse(marketplace.reviewedAt)) }) : message('share.review.approved'));
+    field(info, message('share.mcp-transport'), transportLabels[descriptor.transport]);
+    if (local) {
+      field(info, message('share.mcp-program'), descriptor.command.program);
+      field(info, message('share.mcp-arguments'), descriptor.command.args.join(' ') || message('share.none'));
+    } else field(info, message('share.mcp-url'), descriptor.url);
+    const tools = element('ul');
+    tools.append(...descriptor.tools.map((tool) => {
+      const row = element('li');
+      row.append(element('strong', tool.name), ' · ', element('span', effectLabels[tool.effect]));
+      if (tool.description) row.append(' — ', element('span', tool.description));
+      return row;
+    }));
+    field(info, message('share.mcp-tools')).append(tools);
+    field(info, message('share.mcp-side-effects'), descriptor.side_effects);
+    field(info, message('share.mcp-data-scope'), descriptor.data_scope);
+    field(info, message('share.mcp-secrets'), descriptor.env.map(({ name }) => name).join(', ') || message('share.none'));
+    const labelled = (text, control) => {
+      const label = element('label');
+      label.append(element('span', text), control);
+      return label;
+    };
+    const textInput = (id) => {
+      const control = element('input');
+      control.id = id;
+      control.autocomplete = 'off';
+      control.spellcheck = false;
+      return control;
+    };
+    const program = textInput('share-mcp-program');
+    const folder = textInput('share-mcp-cwd');
+    const fields = local ? [labelled(message('share.mcp-program-path', { program: descriptor.command.program }), program),
+      element('p', message('share.mcp-program-help')), labelled(message('share.mcp-working-folder'), folder)] : [];
+    const secrets = descriptor.env.map(({ name, description }, index) => {
+      const control = element('input');
+      control.type = 'password';
+      control.autocomplete = 'new-password';
+      control.id = 'share-mcp-secret-' + index;
+      const label = labelled(message('share.mcp-secret-label', { name }), control);
+      if (description) label.append(element('small', description));
+      return { name, control, label };
+    });
+    if (secrets.length) fields.push(element('p', message('share.mcp-secret-help')), ...secrets.map(({ label }) => label));
+    const consent = element('input');
+    consent.type = 'checkbox';
+    consent.id = 'share-mcp-consent';
+    const consentLabel = element('label');
+    consentLabel.className = 'capability-consent';
+    consentLabel.append(consent, element('span', mcpConsentLabels[descriptor.transport]));
+    const alert = element('p');
+    alert.className = 'share-error';
+    alert.setAttribute('role', 'alert');
+    const cancel = button(message('ui.cancel'), () => mcpDialog.close());
+    const confirm = button(message('share.mcp-install'), async () => {
+      confirm.disabled = cancel.disabled = true;
+      alert.replaceChildren();
+      try {
+        const result = await request(endpoint + '/install-mcp', { data: { token, consent: true,
+          ...(local && { executable: stripQuotes(program.value), cwd: stripQuotes(folder.value) }) } });
+        // Secrets go straight to the existing MCP credential storage, never through the marketplace.
+        let failure;
+        for (const { name, control } of secrets) {
+          const value = control.value;
+          control.value = '';
+          if (!value || failure) continue;
+          try { await request('/api/settings/mcp/custom', { data: { action: 'credential', id: result.server.id, name, value } }); }
+          catch (error) { failure = message('share.mcp-secret-failed', { name, error: errorText(error) }); }
+        }
+        mcpDialog.close();
+        installed(result, failure ?? message('share.mcp-installed'));
+      } catch (error) {
+        setText(alert, errorText(error));
+        cancel.disabled = false;
+        update();
+      }
+    });
+    confirm.className = 'button-primary';
+    confirm.id = 'share-mcp-install';
+    const update = () => {
+      confirm.disabled = !consent.checked || local && (!program.value.trim() || !folder.value.trim());
+    };
+    for (const control of [consent, program, folder]) control.addEventListener('input', update);
+    consent.addEventListener('change', update);
+    update();
+    const actions = element('div');
+    actions.className = 'settings-actions';
+    actions.append(cancel, confirm);
+    mcpDialog.replaceChildren(heading, element('p', message('share.mcp-intro')), info, ...fields, consentLabel, alert, actions);
+    mcpDialog.addEventListener('close', () => {
+      for (const { control } of secrets) control.value = '';
+      if (opener?.isConnected) opener.focus();
+    }, { once: true });
+    mcpDialog.showModal();
+    cancel.focus();
+  }
+
   const publishForm = find('publish-form');
   const publishSource = find('publish-source');
   const authorization = find('publish-authorization');
@@ -569,6 +719,9 @@ export function bindSharePlatform(openPanel, canReviewWorkflow) {
 
   function publishing(view) {
     const selected = publishSource.value;
+    const submittable = view.features ?? noFeatures;
+    find('publish-availability').hidden = !view.ready || itemKinds.some((kind) => submittable[kind].submit);
+    find('choose-plugin').hidden = !view.ready || !submittable.plugin.submit;
     const counts = new Map();
     for (const { title } of view.sources) if (title) counts.set(title, (counts.get(title) ?? 0) + 1);
     const sources = view.sources.map(({ kind, id, title, revision }) => {
@@ -647,15 +800,25 @@ export function bindSharePlatform(openPanel, canReviewWorkflow) {
   function updateNamespace() {
     const kind = publishSource.value && JSON.parse(publishSource.value).kind;
     const knowledge = kind === 'bi_dataset';
+    const item = isItem(kind);
     const namespace = publishForm.elements.namedItem('namespace');
-    find('namespace-field').hidden = !knowledge && kind !== 'skill';
+    find('namespace-field').hidden = !knowledge && kind !== 'skill' && !item;
     namespace.required = !find('namespace-field').hidden;
-    find('knowledge-submission').hidden = !knowledge;
-    find('change-field').hidden = knowledge;
-    publishForm.elements.namedItem('change').disabled = knowledge;
+    find('knowledge-submission').hidden = !knowledge && !item;
+    find('knowledge-visibility-help').hidden = !knowledge;
+    find('item-visibility-help').hidden = !item;
+    // A plugin's version comes from its package, so there is no change level to choose.
+    find('change-field').hidden = knowledge || kind === 'plugin';
+    publishForm.elements.namedItem('change').disabled = knowledge || kind === 'plugin';
+    find('mcp-submission').hidden = kind !== 'mcp';
+    for (const name of ['tools', 'effect', 'sideEffects']) {
+      const control = publishForm.elements.namedItem(name);
+      control.disabled = kind !== 'mcp';
+      control.required = kind === 'mcp' && name !== 'effect';
+    }
     const visibility = publishForm.elements.namedItem('visibility');
     const team = publishForm.elements.namedItem('team');
-    visibility.disabled = team.disabled = !knowledge;
+    visibility.disabled = team.disabled = !knowledge && !item;
     const note = publishForm.elements.namedItem('note');
     note.maxLength = knowledge ? 500 : 1024;
   }
@@ -675,16 +838,25 @@ export function bindSharePlatform(openPanel, canReviewWorkflow) {
       if (revision !== publishRevision) return;
       publishInput = { ...data, digest, exportedAt };
       const knowledge = data.kind === 'bi_dataset';
+      const plugin = data.kind === 'plugin';
       find('classification-field').hidden = !knowledge;
-      setText(find('authorization-label'), knowledge ? message('share.knowledge-rights-confirm') : message('share.authorize-submission'));
+      setText(find('authorization-label'), knowledge ? message('share.knowledge-rights-confirm')
+        : isItem(data.kind) ? message('share.item-rights-confirm') : message('share.authorize-submission'));
       const info = find('publish-info');
       info.replaceChildren();
       field(info, message('share.portal'), origin);
       field(info, message('share.next-version'), identity(asset) + '@' + nextVersion);
       field(info, message('share.visibility'), visibility === 'team' ? message('share.team') : message('share.private'));
       const preview = find('publish-payload');
-      preview.hidden = knowledge;
-      if (knowledge) {
+      preview.hidden = knowledge || plugin;
+      if (plugin) {
+        field(info, message('share.plugin-id'), payload.pluginId);
+        field(info, message('share.package-publisher'), payload.publisher);
+        field(info, message('share.permissions'), payload.permissions.operations.join(', ') || message('share.none'));
+        field(info, message('share.package-files'), String(payload.files));
+        field(info, message('share.package-size'), message('share.package-size-value', { size: Math.ceil(payload.size / 1024) }));
+        field(info, message('share.artifact-hash'), payload.sha256);
+      } else if (knowledge) {
         field(info, message('ui.knowledge-base'), payload.title);
         field(info, message('knowledge.release'), payload.revision);
         field(info, message('references.classification'), classificationLabels[payload.classification]);
@@ -734,6 +906,31 @@ export function bindSharePlatform(openPanel, canReviewWorkflow) {
     },
   });
   find('refresh-submissions').addEventListener('click', () => void run('/submissions', {}, publishing));
+  const pluginFile = find('plugin-file');
+  find('choose-plugin').addEventListener('click', () => {
+    if (busy) return;
+    pluginFile.value = '';
+    pluginFile.click();
+  });
+  pluginFile.addEventListener('change', async () => {
+    const file = pluginFile.files[0];
+    if (!file || busy) return;
+    setBusy(true);
+    feedback.replaceChildren();
+    try {
+      const view = await request(endpoint + '/plugin-package', { bytes: file });
+      publishing(view);
+      const option = [...publishSource.options].find(({ value }) => value && JSON.parse(value).id === view.staged.id);
+      if (option) {
+        publishSource.value = option.value;
+        publishSource.dispatchEvent(new Event('change', { bubbles: true }));
+        const { revision } = JSON.parse(option.value);
+        const source = view.sources.find(({ id }) => id === view.staged.id);
+        setText(find('publish-status'), message('share.plugin-file-loaded', { id: source?.title ?? '', version: revision ?? '' }));
+      }
+    } catch (error) { setText(feedback, errorText(error)); }
+    finally { setBusy(false); }
+  });
   find('refresh-catalog').addEventListener('click', () => void run('/catalog', {}, catalog));
   find('search').addEventListener('input', renderItems);
   find('kind').addEventListener('change', renderItems);

@@ -1,5 +1,8 @@
 import { ShareConnection } from '../share-platform/connection.ts';
 import { ShareCatalog } from '../share-platform/catalog.ts';
+import { ShareFeatures } from '../share-platform/features.ts';
+import { ShareItems } from '../share-platform/items.ts';
+import type { PluginRegistry } from '../plugins/registry.ts';
 import { ShareInstallations } from '../share-platform/install.ts';
 import { ShareKnowledge } from '../share-platform/knowledge.ts';
 import { SharePublishing } from '../share-platform/publish.ts';
@@ -9,11 +12,16 @@ import type { KnowledgeStore } from '../../../../packages/knowledge/src/store.ts
 import { HttpError } from './errors.ts';
 import type { PortableContext } from './knowledge-portable.ts';
 
-export function sharePlatformManagement(root: string, store: WebStore, knowledge?: KnowledgeStore, portable?: PortableContext) {
+export function sharePlatformManagement(root: string, store: WebStore, knowledge?: KnowledgeStore, portable?: PortableContext,
+  plugins?: PluginRegistry) {
   const connection = new ShareConnection(new ShareStorage(root));
-  const catalog = new ShareCatalog(connection);
-  const installations = new ShareInstallations(store, catalog, knowledge && new ShareKnowledge(knowledge, store));
-  const publishing = new SharePublishing(connection, store.capabilityLibrary(), knowledge, portable);
+  const features = new ShareFeatures(connection);
+  const catalog = new ShareCatalog(connection, features);
+  // Plugin and MCP items reuse the Plugins registry consent and the MCP settings validators.
+  const items = new ShareItems(connection.storage, store, plugins);
+  const installations = new ShareInstallations(store, catalog, knowledge && new ShareKnowledge(knowledge, store), items);
+  const publishing = new SharePublishing(connection, store.capabilityLibrary(), knowledge, portable,
+    { registry: plugins, mcpServers: () => store.customMcpServers(), features });
   const enrollAndRefresh = async () => {
     const state = await connection.enroll();
     if (state.enrollmentError) return state;
@@ -24,7 +32,7 @@ export function sharePlatformManagement(root: string, store: WebStore, knowledge
       return { ...connection.status(), catalogError: error instanceof HttpError ? error.detail.code : 'share-storage' };
     }
   };
-  return async (action: string, method: string, body: () => Promise<Record<string, unknown>>) => {
+  const handle = async (action: string, method: string, body: () => Promise<Record<string, unknown>>, owner = '') => {
     if (method === 'GET' && action === '') return connection.status();
     if (method === 'GET' && action === '/catalog') return installations.view();
     if (method === 'GET' && action === '/submissions') return publishing.localState();
@@ -40,7 +48,15 @@ export function sharePlatformManagement(root: string, store: WebStore, knowledge
         case '/retry-enrollment': return enrollAndRefresh();
         case '/catalog': return catalog.refresh().then(() => installations.view(true));
         case '/detail': return catalog.detail(input.asset);
-        case '/install': return installations.install(input.asset, input.sha256, input.confirmed, input.allowModel);
+        case '/install': return installations.install(input.asset, input.sha256, input.confirmed, input.allowModel, owner);
+        case '/install-plugin': {
+          const installed = items.installPlugin(input.token, input.consent, input.allowIncompatible, owner);
+          return { ...installations.view(true), ...installed };
+        }
+        case '/install-mcp': {
+          const installed = items.installMcp(input.token, input, owner);
+          return { ...installations.view(true), ...installed };
+        }
         case '/remove': return installations.remove(input.asset);
         case '/revoke': return installations.revoke(input.asset);
         case '/submissions': return publishing.list();
@@ -61,4 +77,6 @@ export function sharePlatformManagement(root: string, store: WebStore, knowledge
       }
     });
   };
+  // A packed .oepplugin chosen in the publish form arrives as raw bytes.
+  return Object.assign(handle, { stagePlugin: (bytes: Buffer) => connection.operate(() => publishing.stagePlugin(bytes)) });
 }

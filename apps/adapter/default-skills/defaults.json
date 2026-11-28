@@ -8,5 +8,8 @@
   { "name": "hermes-systematic-debugging", "enabled": true },
   { "name": "hermes-test-driven-development", "enabled": true },
   { "name": "hermes-xlsx", "enabled": true },
-  { "name": "oep-skill-creator", "enabled": true, "source": "OEP · AEP creator guidance" }
+  { "name": "oep-skill-creator", "enabled": true, "source": "OEP · AEP creator guidance" },
+  { "name": "agent-browser", "enabled": true, "source": "OEP · Web browsing", "since": 2 },
+  { "name": "web-test", "enabled": true, "source": "OEP · Web browsing", "since": 2 },
+  { "name": "searxng-search", "enabled": true, "source": "OEP · Web browsing", "since": 2 }
 ]

@@ -327,15 +327,25 @@ export function searchIssueText(issue) {
     case 'rate-limit': return message('web.rate-limit');
     case 'gateway-unavailable': return message('web.gateway-unavailable');
     case 'no-results': return message('web.no-results');
+    case 'searxng-unavailable': return message('web.searxng-unavailable');
     default: return message('web.browser-unreachable');
   }
 }
 
-const searchEngines = { bing: 'Bing', duckduckgo: 'DuckDuckGo', google: 'Google' };
+const searchEngines = { bing: 'Bing', duckduckgo: 'DuckDuckGo', google: 'Google', searxng: 'SearXNG', gateway: 'Gateway' };
 
 export function searchFallbackText({ from, to, reason }, succeeded) {
   const params = { from: searchEngines[from], to: searchEngines[to], reason };
   return succeeded ? message('web.fallback-success', params) : message('web.fallback-failed', params);
+}
+
+function searxngStateText({ state, error = '' }) {
+  switch (state) {
+    case 'running': return message('web.searxng-state-running');
+    case 'starting': return message('web.searxng-state-starting');
+    case 'failed': return message('web.searxng-state-failed', { error });
+    default: return message('web.searxng-state-stopped');
+  }
 }
 
 export function bindBrowserSearch() {
@@ -348,15 +358,23 @@ export function bindBrowserSearch() {
   const path = find('active-search-path');
   const test = find('test-search');
   const testStatus = find('test-search-status');
+  const searxng = find('searxng-fallback');
+  const searxngTest = find('searxng-test');
+  const searxngStatus = find('searxng-status');
   const api = '/api/settings/model/search';
   let saved;
+  let local;
+  let checking = false;
   let busy = false;
   let testing = false;
   let refreshPending = false;
 
   function controls() {
     order.disabled = select.disabled = busy || saved === undefined;
-    save.disabled = select.disabled || select.value === saved.engine && order.value === saved.fallbackOrder;
+    searxng.disabled = select.disabled || !local?.available;
+    searxngTest.disabled = busy || checking || !local?.available || !searxng.checked;
+    save.disabled = select.disabled || select.value === saved.engine && order.value === saved.fallbackOrder &&
+      (searxng.disabled || searxng.checked === saved.searxng);
     test.disabled = busy || testing || saved === undefined;
     if (saved) {
       const { engine, fallbackOrder } = saved;
@@ -375,10 +393,11 @@ export function bindBrowserSearch() {
     busy = true;
     controls();
     try {
-      const { engine, fallbackOrder, available, provider } = await request(api, { data });
-      saved = { engine, fallbackOrder };
+      const { engine, fallbackOrder, available, provider, searxng: searxngState } = await request(api, { data });
+      saved = { engine, fallbackOrder, searxng: Boolean(searxngState?.enabled) };
       select.value = engine;
       order.value = fallbackOrder;
+      showSearxng(searxngState);
       const label = searchEngines[engine];
       setText(status, !available ? message('web.browser-unavailable') : data ? message('web.browser-saved') : '');
       setText(path, !provider ? message('web.active-unavailable') : provider.kind === 'gateway'
@@ -394,11 +413,31 @@ export function bindBrowserSearch() {
       }
     }
   }
+  function showSearxng(status, extra) {
+    local = status;
+    searxng.checked = Boolean(status?.enabled);
+    const state = !status?.available ? message('web.searxng-state-unavailable') : !status.enabled ? message('web.searxng-off') :
+      searxngStateText(status);
+    setText(searxngStatus, joinText([state, status?.unresponsive?.length ?
+      message('web.searxng-unresponsive', { engines: status.unresponsive.join(', ') }) : '', extra ?? ''], ' '));
+  }
   select.addEventListener('change', controls);
   order.addEventListener('change', controls);
+  searxng.addEventListener('change', controls);
   find('browser-search-settings').addEventListener('submit', event => {
     event.preventDefault();
-    if (!save.disabled) void load({ engine: select.value, fallbackOrder: order.value });
+    if (!save.disabled) void load({ engine: select.value, fallbackOrder: order.value, ...(!searxng.disabled && { searxng: searxng.checked }) });
+  });
+  searxngTest.addEventListener('click', async () => {
+    if (searxngTest.disabled) return;
+    checking = true;
+    controls();
+    setText(searxngStatus, message('web.searxng-state-starting'));
+    try {
+      const { count, issue, searxng: status } = await request(api + '/searxng-test', { data: {} });
+      showSearxng(status, issue ? () => `${searchIssueText(issue)()} (${issue})` : message('web.test-count', { count }));
+    } catch (error) { setText(searxngStatus, errorText(error)); }
+    finally { checking = false; controls(); }
   });
   test.addEventListener('click', async () => {
     if (test.disabled) return;

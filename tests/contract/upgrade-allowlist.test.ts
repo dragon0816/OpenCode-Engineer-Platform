@@ -17,7 +17,8 @@ import { migrateAgentModelSources, migrateCursorAgent, migrateExternalHelpers } 
 import { migrateReferences, ReferenceLedger } from '../../apps/adapter/src/runs/reference-ledger.ts';
 import { mcpOAuthCredentialName } from '../../apps/adapter/src/runs/custom-mcp-credentials.ts';
 import { migratePlugins } from '../../apps/adapter/src/plugins/schema.ts';
-import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
+import { legacyScheduledRows } from '../../apps/adapter/src/runs/scheduled-task-store.ts';
+import { knowledgeSchemaVersion, KnowledgeStore } from '../../packages/knowledge/src/store.ts';
 
 // Tables present before any upgrade-tracked addition; everything else must be allow-listed.
 const original = new Set(['runs', 'run_events']);
@@ -45,6 +46,42 @@ const backup = (data: string, copy: string) => {
   run(snapshot, ['copy', data, copy]);
   run(snapshot, ['describe', copy, join(copy, 'backup.manifest.json')]);
 };
+
+test('fresh stores and the 1.0.14 upgrade converge on Web 31 and knowledge 9', (t) => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'schema-chain-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = join(root, 'data');
+  const copy = join(root, 'backup');
+  mkdirSync(data);
+  const web = join(data, 'web.sqlite');
+  const knowledge = join(data, 'knowledge.sqlite');
+  new WebStore(web).close();
+  new KnowledgeStore(knowledge).close();
+  const historical = [
+    { file: web, prior: 26, latest: 31, tables: [27, 28, 29, 30, 31].flatMap(version => allowedEmptyTables(`webV${version}Empty`)) },
+    { file: knowledge, prior: 6, latest: 9, tables: [7, 8, 9].flatMap(version => allowedEmptyTables(`knowledgeV${version}Empty`)) },
+  ];
+  for (const { file, prior, latest, tables } of historical) {
+    using db = new DatabaseSync(file);
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, latest);
+    for (const table of [...tables].reverse()) {
+      assert.equal(db.prepare(`SELECT count(*) AS total FROM ${table}`).get()?.total, 0);
+      db.exec(`DROP TABLE ${table}`);
+    }
+    db.exec(`PRAGMA user_version=${prior}`);
+  }
+  backup(data, copy);
+  const result = JSON.parse(migrate(data));
+  for (const { file, prior, latest, tables } of historical) {
+    const { before, after } = result[file === web ? 'web.sqlite' : 'knowledge.sqlite'];
+    assert.deepEqual([before.userVersion, after.userVersion], [prior, latest]);
+    for (const table of tables) {
+      assert.equal(before.counts[table], undefined);
+      assert.equal(after.counts[table], 0);
+    }
+  }
+  run(snapshot, ['reconcile-upgrade', data, copy]);
+});
 
 const v8Session = '11111111-1111-4111-8111-111111111111';
 const v10Reference = { id: '22222222-2222-4222-8222-222222222222', revision: 'synthetic-revision',
@@ -93,7 +130,7 @@ test('0.9.0 and Web v13 reconcile Web and Knowledge with data intact and migrati
     const web = first['web/web.sqlite'];
     const kb = first['web/knowledge.sqlite'];
     assert.deepEqual([web.before.userVersion, web.after.userVersion], [prior, webLedgerVersion]);
-    assert.deepEqual([kb.before.userVersion, kb.after.userVersion], [3, 6]);
+    assert.deepEqual([kb.before.userVersion, kb.after.userVersion], [3, knowledgeSchemaVersion]);
     assert.equal(Object.hasOwn(web.before.counts, 'web_model_notes'), prior === 13);
     assert.equal(web.after.counts.web_model_notes, Number(prior === 13));
     for (const table of [...allowedEmptyTables('webV14Empty'), ...allowedEmptyTables('webV15Empty'), ...allowedEmptyTables('webV16Empty'), ...allowedEmptyTables('webV17Empty'), ...allowedEmptyTables('webV18Empty'), ...allowedEmptyTables('webV19Empty')]) {
@@ -104,7 +141,7 @@ test('0.9.0 and Web v13 reconcile Web and Knowledge with data intact and migrati
     assert.equal(kb.after.counts.published_imports, 0);
     assert.equal(Object.hasOwn(kb.before.counts, 'review_card_decisions'), false);
     assert.equal(kb.after.counts.review_card_decisions, 0);
-    for (const table of ['bi_conversion_revisions', 'stale_bi_reviews']) {
+    for (const table of ['bi_conversion_revisions', 'stale_bi_reviews', 'knowledge_introductions', 'bi_working_deletions', 'stale_bi_working_reviews']) {
       assert.equal(Object.hasOwn(kb.before.counts, table), false);
       assert.equal(kb.after.counts[table], 0);
     }
@@ -125,7 +162,7 @@ test('0.9.0 and Web v13 reconcile Web and Knowledge with data intact and migrati
   }
 });
 
-test('standalone Share v15 and Workflow v16 reconcile to v26 and preserve existing data', (t) => {
+test('standalone Share v15 and Workflow v16 reconcile and preserve existing data', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'oep-preview-upgrade-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const prior of [15, 16]) {
@@ -197,10 +234,10 @@ test('mid-migration failures roll back the 0.10 schema changes and permit a clea
   }
   const result = JSON.parse(migrate(root));
   assert.equal(result['web/web.sqlite'].after.userVersion, webLedgerVersion);
-  assert.equal(result['web/knowledge.sqlite'].after.userVersion, 6);
+  assert.equal(result['web/knowledge.sqlite'].after.userVersion, knowledgeSchemaVersion);
 });
 
-test('0.7.0 and the intermediate ledgers reconcile to v26 and remain stable on the second run', (t) => {
+test('0.7.0 and the intermediate ledgers reconcile and remain stable on the second run', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'oep-integration-upgrade-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const [state, prior, model, references] of [
@@ -228,7 +265,7 @@ test('0.7.0 and the intermediate ledgers reconcile to v26 and remain stable on t
     backup(data, copy);
     const first = JSON.parse(migrate(data));
     const second = JSON.parse(migrate(data));
-    const versions = { web: [prior, webLedgerVersion], 'telegram-chat': [3, 3], knowledge: [3, 6], telegram: [2, 3], runs: [1, 1] };
+    const versions = { web: [prior, webLedgerVersion], 'telegram-chat': [3, 3], knowledge: [3, knowledgeSchemaVersion], telegram: [2, 3], runs: [1, 1] };
     for (const [store, expected] of Object.entries(versions)) {
       const name = `web/${store}.sqlite`;
       const { before, after } = first[name];
@@ -237,7 +274,7 @@ test('0.7.0 and the intermediate ledgers reconcile to v26 and remain stable on t
     }
     assert.equal(first['web/web.sqlite'].after.counts.agent_model_sources, Number(model));
     assert.equal(first['web/web.sqlite'].after.counts.local_references, Number(references));
-    for (const introduced of [12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 24, 26]) {
+    for (const introduced of [12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 24, 26, 27, 28, 29, 30, 31]) {
       for (const table of allowedEmptyTables(`webV${introduced}Empty`)) {
         assert.equal(Object.hasOwn(first['web/web.sqlite'].before.counts, table), prior >= introduced);
         assert.equal(first['web/web.sqlite'].after.counts[table], 0);
@@ -265,7 +302,10 @@ test('Project settings reconcile from Web v23 and v25 and restore the original s
     new WebStore(file).close();
     {
       using db = new DatabaseSync(file);
-      db.exec(`DROP TABLE assistant_project_handovers;
+      db.exec(`DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer;
+        DROP TABLE agent_task_conversations; DROP TABLE scheduled_agent_occurrences; DROP TABLE scheduled_agent_tasks;
+        DROP TABLE plugin_events; DROP TABLE plugin_event_admissions; DROP TABLE plugin_mailbox_settings;
+        DROP TABLE plugin_intakes; DROP TABLE assistant_project_handovers;
         ALTER TABLE assistant_project_folders DROP COLUMN test_command;
         ALTER TABLE assistant_project_folders DROP COLUMN default_branch;
         ALTER TABLE assistant_project_changes DROP COLUMN regeneration;
@@ -278,7 +318,7 @@ test('Project settings reconcile from Web v23 and v25 and restore the original s
     }
     backup(data, copy);
     const { before, after } = JSON.parse(migrate(data))['web.sqlite'];
-    assert.deepEqual([before.userVersion, after.userVersion], [prior, 26]);
+    assert.deepEqual([before.userVersion, after.userVersion], [prior, webLedgerVersion]);
     assert.equal(after.counts.assistant_project_folders, 1);
     assert.equal(after.counts.assistant_project_handovers, 0);
     run(snapshot, ['reconcile-upgrade', data, copy]);
@@ -310,7 +350,10 @@ test('Web v18 rolls back partial card table creation and upgrades cleanly from t
   migrate(data);
   {
     using db = new DatabaseSync(file);
-    db.exec(`DROP TABLE agent_workbook_settings; DROP TABLE external_helper_limits; DROP TABLE assistant_project_handovers;
+    db.exec(`DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer;
+      DROP TABLE agent_task_conversations; DROP TABLE scheduled_agent_occurrences; DROP TABLE scheduled_agent_tasks;
+      DROP TABLE plugin_events; DROP TABLE plugin_event_admissions; DROP TABLE plugin_mailbox_settings;
+      DROP TABLE plugin_intakes; DROP TABLE agent_workbook_settings; DROP TABLE external_helper_limits; DROP TABLE assistant_project_handovers;
       DROP TABLE web_confidential_sessions; DROP TABLE web_tool_audit; DROP TABLE gateway_search_settings; DROP TABLE agent_web_settings;
       DROP TABLE assistant_project_changes; DROP TABLE assistant_project_grants; DROP TABLE assistant_project_folders;
       DROP TABLE agent_delegation_settings; DROP TABLE skill_revisions; DROP TABLE workflow_revisions;
@@ -464,7 +507,7 @@ test('1.0.1 through 1.0.5 migrate and restore exact Web and Knowledge schemas', 
     const web = first[name];
     const kb = first[knowledgeName];
     assert.deepEqual([web.before.userVersion, web.after.userVersion], [priorWeb, webLedgerVersion], release);
-    assert.deepEqual([kb.before.userVersion, kb.after.userVersion], [4, 6], release);
+    assert.deepEqual([kb.before.userVersion, kb.after.userVersion], [4, knowledgeSchemaVersion], release);
     for (const table of newWebTables) {
       assert.equal(Object.hasOwn(web.before.counts, table), false, release);
       assert.equal(web.after.counts[table], 0, release);
@@ -551,7 +594,9 @@ test('every web store table is accepted by the upgrade reconciliation allowlist'
       ...allowedEmptyTables('webV16Empty'),
       ...allowedEmptyTables('webV17Empty'), ...allowedEmptyTables('webV18Empty'), ...allowedEmptyTables('webV19Empty'),
       ...allowedEmptyTables('webV21Empty'), ...allowedEmptyTables('webV22Empty'), ...allowedEmptyTables('webV23Empty'), ...allowedEmptyTables('webV24Empty'), ...allowedEmptyTables('webV26Empty'),
-      'channel_accounts', 'agent_workbook_settings', ...Object.keys(legacyAgentRows(undefined, root, false))]);
+      ...allowedEmptyTables('webV27Empty'), ...allowedEmptyTables('webV28Empty'), ...allowedEmptyTables('webV29Empty'), ...allowedEmptyTables('webV30Empty'),
+      ...allowedEmptyTables('webV31Empty'),
+      'channel_accounts', 'agent_workbook_settings', ...Object.keys(legacyAgentRows(undefined, root, false)), ...Object.keys(legacyScheduledRows(root))]);
     const missing = tables.filter((name) => !original.has(name) && !allowed.has(name));
     assert.deepEqual(missing, [], 'Register new Web tables for empty-table or seeded-data reconciliation');
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -723,7 +768,7 @@ test('Phase 3B reconciles all pre-slice ledgers twice and rejects changed data',
     backup(data, copy);
     const result = JSON.parse(migrate(data));
     const reconcile = (failure?: RegExp) => run(snapshot, ['reconcile-upgrade', data, copy], failure);
-    const expectedVersions = { web: [2, webLedgerVersion], 'telegram-chat': [2, 3], knowledge: [1, 6], telegram: [1, 3] };
+    const expectedVersions = { web: [2, webLedgerVersion], 'telegram-chat': [2, 3], knowledge: [1, knowledgeSchemaVersion], telegram: [1, 3] };
     for (const [name, versions] of Object.entries(expectedVersions)) {
       const { before, after } = result['web/' + name + '.sqlite'];
       assert.deepEqual([before.userVersion, after.userVersion], versions);
@@ -734,7 +779,7 @@ test('Phase 3B reconciles all pre-slice ledgers twice and rejects changed data',
       using db = new DatabaseSync(join(web, 'knowledge.sqlite'));
       db.exec('PRAGMA user_version=1');
       reconcile(/【web\/knowledge.sqlite】.*SQLite user_version 與新版不符/);
-      db.exec('PRAGMA user_version=6');
+      db.exec(`PRAGMA user_version=${knowledgeSchemaVersion}`);
     }
     const repeat = JSON.parse(migrate(data));
     for (const { before, after } of Object.values(repeat) as { before: unknown; after: unknown }[]) {

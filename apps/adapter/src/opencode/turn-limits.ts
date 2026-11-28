@@ -69,5 +69,6 @@ export type TurnBoundary = {
   beforeRequest?: () => void;
   webEvidence?: (content: unknown, current: boolean) => unknown;
   webGuidance?: string;
+  pluginEventData?: string;
   scope?: RelayScope;
 };

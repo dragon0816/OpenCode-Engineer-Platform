@@ -894,7 +894,7 @@ test('uses the synthetic Marketplace for installation, publishing and credential
       assert.equal(await page.evaluate('document.querySelectorAll("#share-catalog-items details").length'), 0);
       assert.match(await page.evaluate<string>(`${card('Synthetic Calibration')}.textContent`), /技能.*不相容.*Synthetic search term.*calibration.*v1\.10\.0.*synthetic-team/s);
       assert.match(await page.evaluate<string>(`${card('Instructions')}.textContent`), /技能.*未安裝/s);
-      assert.match(await page.evaluate<string>(`${card('Unsupported Agent')}.textContent`), /助理.*不相容/s);
+      assert.match(await page.evaluate<string>(`${card('Unsupported Agent')}.textContent`), /智能體.*不相容/s);
       const capture = process.env.REVIEW_NAV_CAPTURE;
       if (capture) {
         mkdirSync(capture, { recursive: true });

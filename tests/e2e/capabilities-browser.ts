@@ -1,14 +1,22 @@
+import { canonical, sha256 } from '../../packages/knowledge/src/snapshot.ts';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { mock } from 'node:test';
 import { strToU8, zipSync } from 'fflate';
+import { writePortable } from '../../packages/knowledge/src/portable.ts';
 import { goldFixture } from '../fixtures/knowledge/gold.ts';
 import { samplePlugin } from '../fixtures/plugins/package.ts';
 import type { chromium } from './chromium.ts';
 import { assertWorkbenchFits, inLocales } from './gui-locales.ts';
 import { mappingChecks } from './gui-mapping.ts';
 import { assertUiTextInThemes } from './forbidden-shell-text.ts';
+
+export async function putBrowserFile(page: Awaited<ReturnType<typeof chromium>>, selector: string, filename: string) {
+  const { root } = await page.command<{ root: { nodeId: number } }>('DOM.getDocument');
+  const { nodeId } = await page.command<{ nodeId: number }>('DOM.querySelector', { nodeId: root.nodeId, selector });
+  await page.command('DOM.setFileInputFiles', { nodeId, files: [filename] });
+}
 
 export async function verifyCapabilityWorkbench(page: Awaited<ReturnType<typeof chromium>>, root: string, useSkill = false) {
   const click = (selector: string) => page.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
@@ -34,11 +42,7 @@ export async function verifyCapabilityWorkbench(page: Awaited<ReturnType<typeof 
       if (wide) await page.command('Emulation.clearDeviceMetricsOverride');
     }
   };
-  const putFile = async (selector: string, filename: string) => {
-    const { root: documentRoot } = await page.command<{ root: { nodeId: number } }>('DOM.getDocument');
-    const { nodeId } = await page.command<{ nodeId: number }>('DOM.querySelector', { nodeId: documentRoot.nodeId, selector });
-    await page.command('DOM.setFileInputFiles', { nodeId, files: [filename] });
-  };
+  const putFile = (selector: string, filename: string) => putBrowserFile(page, selector, filename);
   const confirmPlugin = async () => {
     await page.ready('document.querySelector("#plugin-dialog").open');
     await page.evaluate(`{
@@ -115,7 +119,7 @@ export async function verifyCapabilityWorkbench(page: Awaited<ReturnType<typeof 
   await page.ready("document.querySelector('#skills-list').textContent.includes('hermes-test-driven-development')");
   await inLocales(page, async locale => {
     assert.equal(await page.evaluate("document.querySelector('#skill-assistant').selectedOptions[0].textContent"),
-      locale === 'en' ? 'Main assistant' : '主助理');
+      locale === 'en' ? 'Main assistant' : '主智能體');
   });
   await mapping.check('capabilities-skills', '#capability-skill-panel', { selectors: ['#skill-add summary', '#install-skill', '#pick-skill-folder', '#skill-assistant',
     '#skill-search', '#skills-list input:checked'] });
@@ -333,8 +337,7 @@ export async function verifyCapabilityWorkbench(page: Awaited<ReturnType<typeof 
       locale === 'en' ? 'Paste SOP text' : '貼上 SOP 文字');
   });
   await click('#panel-tabs [aria-selected=true] + .close-tab');
-  await mapping.check('capabilities-knowledge', '#capability-knowledge-panel', { selectors: ['#import-published-knowledge', '#pick-published-knowledge-folder',
-    '#published-knowledge-consent', '#published-knowledge-list', '#published-knowledge-search'] });
+  await mapping.check('capabilities-knowledge', '#capability-knowledge-panel', { selectors: ['#import-published-knowledge', '#published-knowledge-list', '#published-knowledge-search'] });
   await mapping.check('capabilities-mcp', '#capability-mcp-panel', { selectors: ['#mcp-add', '#mcp-import', '#mcp-servers',
     '#mcp-restart-bar #mcp-restart', '#mcp-status', '#mcp-search'] });
 
@@ -407,9 +410,9 @@ export async function verifyCapabilityWorkbench(page: Awaited<ReturnType<typeof 
   await click('#capability-knowledge');
   if (useSkill) {
     const { snapshot } = goldFixture();
-    const publication = join(root, 'inspection-knowledge.json');
+    const publication = join(root, 'inspection-knowledge.oepkb');
     snapshot.vault.title = '樣件檢驗指南';
-    writeFileSync(publication, JSON.stringify(snapshot));
+    writeFileSync(publication, writePortable(snapshot, { classification: 'public' }));
     await putFile('#published-knowledge-file', publication);
     await page.ready("document.querySelector('#published-knowledge-list h3')?.textContent === '樣件檢驗指南'");
     await set('#published-knowledge-search', '項目不存在');
@@ -418,7 +421,7 @@ export async function verifyCapabilityWorkbench(page: Awaited<ReturnType<typeof 
     await assertUiTextInThemes(page, '#published-knowledge-list');
     await screenshot('knowledge-zh-tw');
     await click('#published-knowledge-list .button-primary');
-    await page.ready(`document.querySelector('#knowledge-view').checkVisibility() && document.querySelector('#vault').value === ${JSON.stringify(snapshot.vault.id)}`);
+    await page.ready(`document.querySelector('#knowledge-view').checkVisibility() && document.querySelector('#vault').value === ${JSON.stringify('oepkb/' + sha256(canonical(['file', snapshot.vault.id])))}`);
     await click('#open-capabilities');
     await click('#capability-mcp');
     await page.evaluate(`(async () => {

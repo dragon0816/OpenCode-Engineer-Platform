@@ -6,9 +6,10 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { brotliCompressSync, deflateRawSync, deflateSync, gzipSync } from 'node:zlib';
 import { gatewaySearch } from '../../apps/adapter/src/opencode/gateway.ts';
-import { requestPinned, webReader, webReadMaxBytes } from '../../apps/adapter/src/opencode/web-read.ts';
-import { hideWebEvidence, webEvidence } from '../../apps/adapter/src/opencode/web-tools.ts';
+import { readableMarkdown, requestPinned, WebReadError, webReader, webReadIssue, webReadMaxBytes } from '../../apps/adapter/src/opencode/web-read.ts';
+import { hideWebEvidence, webEvidence, webGuidance } from '../../apps/adapter/src/opencode/web-tools.ts';
 import { allowedModelTool, sessionPermissions, webReadTool, webSearchTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 
@@ -151,6 +152,154 @@ test('public reader validates each DNS answer and redirect, pins the address, an
       assert.equal(result.url, base + '/paper');
     });
   } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+});
+
+test('static reader presents a browser identity and decodes compressed pages under the same byte limit', async t => {
+  const html = (body: string) => `<title>Fixture</title><main><article><h1>Fixture</h1><p>${body}</p></article></main>`;
+  const long = (marker: string) => html(marker + ' ' + 'Readable sentence for the fixture page. '.repeat(20));
+  const seen: { path: string; agent?: string; language?: string; encoding?: string }[] = [];
+  const server = createServer((request, response) => {
+    const path = request.url!;
+    const agent = request.headers['user-agent'];
+    seen.push({ path, agent, language: request.headers['accept-language'], encoding: request.headers['accept-encoding'] });
+    // Like Wikipedia, refuse clients that do not name a browser.
+    if (path === '/needs-agent') {
+      if (!agent || !/Edg\//.test(agent) || /Headless/i.test(agent)) return response.writeHead(403).end('Forbidden');
+      return response.writeHead(200, { 'content-type': 'text/html' }).end(long('Agent accepted.'));
+    }
+    const accepted = String(request.headers['accept-encoding']).split(/\s*,\s*/);
+    const send = (encoding: string, data: Buffer) =>
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-encoding': encoding }).end(data);
+    if (path === '/gzip-only') {
+      if (!accepted.includes('gzip')) return response.writeHead(406).end();
+      return send('gzip', gzipSync(long('Gzip evidence.')));
+    }
+    if (path === '/brotli') return send('br', brotliCompressSync(long('Brotli evidence.')));
+    if (path === '/deflate') return send('deflate', deflateSync(long('Deflate evidence.')));
+    if (path === '/raw-deflate') return send('deflate', deflateRawSync(long('Raw deflate evidence.')));
+    // A small compressed body that expands past the byte limit.
+    if (path === '/bomb') return send('gzip', gzipSync(Buffer.alloc(webReadMaxBytes + 1, 32)));
+    if (path === '/corrupt') return send('gzip', Buffer.from('not gzip data'));
+    if (path === '/unknown') return send('compress', Buffer.from(long('Unknown encoding.')));
+    response.writeHead(404).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const base = `http://${host}:${(server.address() as AddressInfo).port}`;
+    const read = webReader(async () => [publicIP], (url, _address, signal) => requestPinned(url, '127.0.0.1', signal));
+    const get = (path: string) => read(base + path, new AbortController().signal, () => {});
+    await t.test('sends the regular Edge user agent and the OS language', async () => {
+      const result = await get('/needs-agent');
+      assert.match(result.text, /Agent accepted/);
+      const { agent = '', language = '', encoding } = seen.at(-1)!;
+      assert.match(agent, /^Mozilla\/5\.0 \(Windows NT 10\.0; Win64; x64\) .* Chrome\/\d+\.0\.0\.0 Safari\/537\.36 Edg\/\d+\.0\.0\.0$/);
+      assert.doesNotMatch(agent, /Headless/i);
+      assert.equal(language.split(',')[0], Intl.DateTimeFormat().resolvedOptions().locale);
+      assert.match(language, /(?:^|,)en(?:;q=0\.\d)?$/);
+      assert.equal(encoding, 'gzip, deflate, br');
+    });
+    await t.test('decodes gzip, Brotli and both deflate forms', async () => {
+      for (const [path, marker] of [['/gzip-only', 'Gzip evidence'], ['/brotli', 'Brotli evidence'], ['/deflate', 'Deflate evidence'],
+        ['/raw-deflate', 'Raw deflate evidence']]) {
+        assert.match((await get(path)).text, new RegExp(marker));
+      }
+    });
+    await t.test('counts decompressed bytes and rejects broken or unknown encodings', async () => {
+      await assert.rejects(get('/bomb'), /size-limit/);
+      await assert.rejects(get('/corrupt'), /web-read-encoding/);
+      await assert.rejects(get('/unknown'), /content-type/);
+    });
+  } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+});
+
+test('static reader hands refused, challenged and script-rendered pages to the browser reader', async t => {
+  const shell = '<title>Forecast</title><main><div id="app">Loading</div></main><script src="/app.js"></script>';
+  const article = '<title>Article</title><main><article><h1>Article</h1><p>' + 'Complete static text. '.repeat(30) + '</p></article></main>';
+  const server = createServer((request, response) => {
+    const path = request.url!;
+    if (path === '/refused') return response.writeHead(403, { 'content-type': 'text/html' }).end('<title>Access denied</title>');
+    if (path === '/limited') return response.writeHead(429).end();
+    if (path === '/missing') return response.writeHead(404, { 'content-type': 'text/html' }).end('<title>Not found</title>');
+    if (path === '/challenge') return response.writeHead(200, { 'content-type': 'text/html', 'cf-mitigated': 'challenge' }).end(article);
+    if (path === '/text-challenge') return response.writeHead(200, { 'content-type': 'text/plain' }).end('Please enable JavaScript to continue.');
+    if (path === '/shell') return response.writeHead(200, { 'content-type': 'text/html' }).end(shell);
+    if (path === '/image-only') return response.writeHead(200, { 'content-type': 'text/html' }).end('<main><img src="/a.png" alt="SVG"></main>');
+    if (path === '/redirect-shell') return response.writeHead(302, { location: '/shell' }).end();
+    response.writeHead(200, { 'content-type': 'text/html' }).end(article);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const base = `http://${host}:${(server.address() as AddressInfo).port}`;
+    const calls: { url: string; limit?: number }[] = [];
+    const audits: string[] = [];
+    let renderer: (url: URL, authorize: () => void) => Promise<{ title: string; text: string; truncated: boolean; url: string }> =
+      async url => ({ title: 'Rendered', text: 'Rendered forecast: 19 to 24 degrees. '.repeat(20), truncated: false, url: url.href });
+    const read = webReader(async () => [publicIP], (url, _address, signal) => requestPinned(url, '127.0.0.1', signal),
+      async (url, _signal, authorize, limit) => {
+        calls.push({ url: url.href, limit });
+        return renderer(url, authorize);
+      });
+    const get = (path: string, authorize = () => {}, budget?: number) =>
+      read(base + path, new AbortController().signal, authorize, { budget, rendering: url => audits.push(url) });
+    const rendered = ['/refused', '/limited', '/challenge', '/text-challenge', '/shell', '/image-only'];
+    await t.test('renders after 401/403/429/503, a challenge header or a JavaScript notice, and audits each browser read', async () => {
+      for (const path of rendered) {
+        const result = await get(path);
+        assert.equal(result.rendered, true, path);
+        assert.match(result.text, /Rendered forecast/);
+        assert.equal(result.title, 'Rendered');
+      }
+      assert.deepEqual(calls.splice(0).map(call => call.url), rendered.map(path => base + path));
+      assert.deepEqual(audits.splice(0), rendered.map(path => base + path));
+    });
+    await t.test('renders the final URL after a redirect and passes the remaining budget', async () => {
+      const result = await get('/redirect-shell', () => {}, 14_000);
+      assert.equal(result.url, base + '/shell');
+      const [call] = calls.splice(0);
+      assert.equal(call.url, base + '/shell');
+      assert.ok(call.limit! > 12_000 && call.limit! < 14_000, String(call.limit));
+      audits.length = 0;
+    });
+    await t.test('does not render complete pages or plain failures', async () => {
+      assert.match((await get('/article')).text, /Complete static text/);
+      await assert.rejects(get('/missing'), /web-read-unavailable/);
+      assert.deepEqual(calls, []);
+      assert.deepEqual(audits, []);
+    });
+    await t.test('keeps the static extract when the browser read fails or reads less', async () => {
+      renderer = async () => { throw new Error('Edge failed'); };
+      const shellText = await get('/shell');
+      assert.equal(shellText.rendered, undefined);
+      assert.match(shellText.text, /Loading/);
+      await assert.rejects(get('/refused'), /web-read-unavailable/);
+      renderer = async url => ({ title: 'Rendered', text: 'x', truncated: false, url: url.href });
+      assert.match((await get('/shell')).text, /Loading/);
+      renderer = async () => { throw new WebReadError('web-read-empty'); };
+      await assert.rejects(get('/refused'), /web-read-empty/);
+      calls.length = audits.length = 0;
+    });
+    await t.test('stops when the turn loses web access during the browser read', async () => {
+      const denied = new Error('Web access changed');
+      renderer = async (_url, authorize) => { authorize(); return { title: '', text: 'never', truncated: false, url: '' }; };
+      let checks = 0;
+      await assert.rejects(get('/refused', () => { if (++checks === 4) throw denied; }), error => error === denied);
+      assert.equal(calls.length, 1);
+    });
+  } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+});
+
+test('read failures map to short reasons the model can act on', () => {
+  const timeout = new DOMException('The operation timed out.', 'TimeoutError');
+  assert.equal(webReadIssue(timeout), 'timeout');
+  assert.equal(webReadIssue(new WebReadError('web-read-timeout')), 'timeout');
+  assert.equal(webReadIssue(new WebReadError('web-read-unavailable')), 'blocked');
+  assert.equal(webReadIssue(new WebReadError('web-read-empty')), 'empty');
+  assert.equal(webReadIssue(new WebReadError('web-read-size-limit')), 'unsupported');
+  assert.equal(webReadIssue(new Error('socket hang up')), 'unavailable');
+  assert.match(webGuidance(true, true, true, false), /readIssue \(blocked, timeout, empty\).*call oep_web_read on the next most relevant result URLs/);
+  assert.equal(readableMarkdown('![晴時多雲](bi-asset:image:3) 19 - 24\n\n\n\n![SVG](bi-asset:image:4)'), '晴時多雲 19 - 24');
 });
 
 test('web excerpts can be expanded only for the active turn', () => {

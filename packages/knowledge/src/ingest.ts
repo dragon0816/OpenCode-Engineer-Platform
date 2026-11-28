@@ -1,7 +1,7 @@
 import { canonical, identifier, record, sha256, snapshotFormat, string, validateSnapshot } from './snapshot.ts';
 import type { Snapshot } from './snapshot.ts';
 import { domainList } from './bi/domains.ts';
-import { biFieldDefinition, requiredReviewFields, type BiSchemaTemplate } from './bi/schema-template.ts';
+import { requiredReviewFields, requiresFieldQuote, type BiSchemaTemplate } from './bi/schema-template.ts';
 
 export type Candidate = {
   vault: Snapshot['vault'];
@@ -63,9 +63,9 @@ export function materialize(value: unknown, schema: Snapshot['schema'], revision
       }
       return { ...card, fieldProvenance: provenance };
     }
-    if (!byField || required.some((field) => !Object.hasOwn(card.fields, field) || !byField.has(field)) ||
+    if (!byField || required.some((field) => !Object.hasOwn(card.fields, field)) ||
         Object.keys(card.fields).some((field) => !allowed.includes(field) ||
-          !byField.has(field) && biFieldDefinition(schema, field)?.basis !== 'metadata')) {
+          !byField.has(field) && requiresFieldQuote(schema, field))) {
       throw new Error('Card fields require schema-matched evidence');
     }
     return { ...card, fieldProvenance: Object.fromEntries(byField) };

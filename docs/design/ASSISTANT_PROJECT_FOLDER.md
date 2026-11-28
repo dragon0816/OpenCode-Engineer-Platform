@@ -29,3 +29,25 @@ Direct mode creates a restore point before each write, covering the exact prior 
 ## Conversations
 
 Render one list per assistant across managed and legacy session workspaces. New sessions use the assistant's default managed location. Previously created sessions continue resolving attachments and artifacts at their stored locations. A new unnamed session shows the localized New conversation label. The first accepted user message supplies a short title. An explicit rename takes precedence, including when the first message and rename overlap.
+
+## Git repository and run-on host (1.0.15)
+
+The [Project dialog cleanup decision](../DECISIONS.md) lets a project name a Git repository and the computer that runs it. Web migration `031_project_repo_host.sql` adds `assistant_project_locations`, keyed by assistant. A missing row means the project runs on this computer and has no recorded repository. The row holds the host ID, the repository URL, how the folder got its repository (`clone` or `existing`), and an opaque reference to a protected HTTPS credential.
+
+- Clone: the owner picks an empty local folder and enters an `https://` or SSH URL and an optional branch, which is the existing default branch field. OEP validates the folder like any project folder, clones into it, and then saves the binding in the usual settings transaction. If saving fails, OEP removes what the clone created and deletes the stored credential.
+- Existing checkout: when the folder already has a `.git` directory or file, OEP reads the remote from the checkout's config file with `git config --file`, without running Git inside the checkout. It prefers `origin`, removes any credentials from the URL, and shows the result in the project settings.
+- Git runs as an external process with fixed argument arrays and no shell. `--` ends option parsing before the URL and folder. Every call uses an empty global config, no system config, no hooks, credential helpers or prompts, and allows only the HTTPS and SSH transports (`GIT_ALLOW_PROTOCOL=https:ssh`). OEP rejects `file:`, `ext::`, `git://`, `http://`, local paths and URLs with embedded passwords before Git starts.
+- An HTTPS token goes only to DPAPI protected storage under the OEP data folder and to the Git child environment as an HTTP header. It never appears in arguments, URLs, the clone's config, logs or error messages. SSH uses the Windows account's own keys and known hosts, in batch mode.
+- Errors show plain-language messages for a missing Git, an unreachable server, refused sign-in, an unknown SSH host key, a missing repository or branch, and a non-empty folder.
+
+### Run-on host extension point
+
+`apps/adapter/src/runs/project-host.ts` defines the `ProjectHost` interface: `{ id, label, kind: 'local' | 'remote', reachable(), orchestratorHere }`. The only implementation is `local` ("This computer"), and each project stores its `hostId`, which defaults to `local`. The project's orchestrator runs on the project's host. For the local host that is this OEP instance, so `orchestratorHere` is true.
+
+To add a remote host later:
+
+1. Register a `ProjectHost` with `kind: 'remote'` and `orchestratorHere: false`, whose `reachable()` probes the remote OEP agent.
+2. Route clone, folder validation, ACL changes, proposals and Coding Change runs for that project to the remote host's orchestrator instead of running them here.
+3. Keep owner approval and the review-and-apply rules on the remote host, so cross-machine integration tests stay behind the same write gates.
+
+Saving a project checks that its host exists, and cloning first checks that the host is reachable.

@@ -1,0 +1,36 @@
+# OEP regenerates this file from its template on every start, so upstream default changes cannot silently re-enable
+# engines. Placeholders in double braces are filled by apps/launcher/src/searxng.ts. The secret key comes from the
+# SEARXNG_SECRET environment variable and is never written here.
+use_default_settings:
+  engines:
+    keep_only: [bing, wikipedia, wikidata]
+general:
+  debug: false
+  instance_name: "OEP local search"
+  # Wikipedia requires a contact in its User-Agent. OEP sends a generic string without company or personal data.
+  contact_url: "{{contact}}"
+  enable_metrics: true
+search:
+  safe_search: 0
+  autocomplete: ""
+  default_lang: "{{language}}"
+  formats: [html, json]
+server:
+  bind_address: "127.0.0.1"
+  port: {{port}}
+  limiter: false
+  public_instance: false
+  image_proxy: false
+  method: "GET"
+valkey:
+  url: false
+outgoing:
+  request_timeout: 4.0
+  max_request_timeout: 8.0
+engines:
+  - name: bing
+    disabled: false
+  - name: wikipedia
+    disabled: false
+  - name: wikidata
+    disabled: false

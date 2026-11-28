@@ -2,6 +2,15 @@
 
 更新日期 2026-11-22 夜（Asia/Taipei）。先前版本見 git 歷史（`git log -p docs/HANDOFF.md`）。
 
+## 2026-11-28 Part B：專用持久 Edge、agent-browser／web-test、SearXNG 備援（分支 `t3/persistent-edge-searxng-skills`）
+
+- 範圍：網頁讀取改用 OEP 專用的持久 Edge 設定檔（`<資料根>\web-edge\profile`，無頭、1440×900），遇到人機驗證或登入時重開成可見視窗交給擁有者；新增 `oep_browser`、`oep_web_test` 工具與 agent-browser、web-test、searxng-search 三個預設 Skill；內建 SearXNG 做為備援搜尋來源。設計與理由見 DECISIONS 2026-11-28 四則 Part B 紀錄。
+- 給 Part A（連結閱讀面板）：呼叫 `runtime.readWebPage(url, signal, authorize, { ownerInitiated: true })` 即可讀任何 HTTP(S) 主機（內網、私有位址）；`GET /api/web/browser-handoff` 取得目前交接（類型、網址、中英文訊息），`POST {"action":"continue"}` 是「繼續」按鈕。
+- 已驗證（本分支，2026-11-28）：lint、typecheck、`npm test` 269/269、scan、`test:e2e:web-tools` 10/10、`test:release:determinism` 1/1、`test:compliance` 3/3、`test:e2e:web-edge` 8/8、`test:e2e:searxng` 4/4；測試後沒有殘留的 Edge 或 Python 程序。真實網站 LIVE 檢查 6/6 通過，真實 SearXNG 兩個查詢各 10 筆結果。
+- 未驗證（技術負責人執行）：`OEP_TEST_BUNDLED=1` 的 determinism 與 `test:release:bundled`（真正下載並打包 vendor/searxng）、安裝、升級、備份、瀏覽器、Windows、Excel 關卡；已安裝 OEP 上的交接視窗與設定頁實機走查。
+- 已知風險：GitHub 原始碼壓縮檔的 SHA-256 若被 GitHub 改變，打包會安全地失敗，需要重新釘選；Wikipedia 聯絡字串是通用字串，可用 `OEP_SEARXNG_CONTACT` 設成公司聯絡方式；SearXNG 為 AGPL-3.0，公司內發布前需法務確認；交接期間瀏覽器讀取會暫停（靜態讀取仍可用）。
+- 建議下一步：1. 合併 Part A 後接上面板與交接 API；2. 跑 bundled 發行關卡；3. 在已安裝的 OEP 走一次交接與 SearXNG 檢查按鈕。
+
 ## 角色與工作方式
 
 - 技術負責人（Claude Code）審查、自行重跑所有檢查、以 `npm run merge-check -- --merge <sha>` 在本機合併；推送只在擁有者指示時做。
@@ -273,11 +282,11 @@
 
 | Track | Agent | Web migration |
 | --- | --- | --- |
-| 1. Plugin event mailbox; also merges t3/plugin-intake-rules (intake migration becomes 029) and t3/plugin-developer-skill | Codex | 030 |
-| 2. Marketplace plugin + MCP publish/install, client side and contract doc | Claude | 034 |
-| 3. Git KB publishing, LAN pilot | Claude | 033 |
-| 4. KB builder cleanup + KB introduction page; BI plugin 1.6.5 | Codex | 031 |
-| 5. General scheduled tasks | Codex | 032 |
+| 1. Plugin event mailbox, intake rules and plugin developer skill | Codex | 027, 028 |
+| 2. Marketplace plugin + MCP publish/install, client side and contract doc | Claude | None |
+| 3. Git KB publishing, LAN pilot | Claude | 030 |
+| 4. KB builder cleanup + KB introduction page; BI plugin 1.6.5 | Codex | None |
+| 5. General scheduled tasks | Codex | 029 |
 
 - Known overlaps to resolve at integration:
   - Mailbox `dispatchAgentTask` → scheduler `runAgentTask`.
@@ -287,7 +296,7 @@
 - RAG knowledge-base type (Gateway embeddings) is planned for 1.0.15.
 - Search hotfix packaged as **1.0.14**, because release versions must have three parts. Main is `fd0f9fa`. Package `dist/OEP-1.0.14-windows-x64-bundled.zip`, SHA-256 4fe8db2d…; BI plugin 1.6.3 unchanged. Dry run on a copy of real data: no schema change (web 26, knowledge 6, telegram 3), 7 DBs, 0 errors, no row changes. Awaiting owner approval to upgrade.
 - Renumbering: the five parallel tracks ship as **1.0.15**, and RAG moves to **1.0.16**.
-- Sales OI pivot: a Cursor agent on TP401555 (the owner's ".59") is reading AEP's implementation read-only. Port to OEP after the spec arrives.
+- Sales OI pivot: an agent on the designated test PC is reading AEP's implementation read-only. Port to OEP after the spec arrives.
 - Upgraded to **1.0.14** on 2026-11-27, with owner approval. `UPGRADE OK` (1.0.13 → 1.0.14), 0 `.pyc`, server ready.
   - Live probe with the installed 1.0.14 search code against real Google and Bing:
     - The owner's exact failing query ("台北市 今天 天氣 中央氣象署", cwa.gov.tw, last week) falls back from Google to Bing and returns 5 cwa.gov.tw pages.
@@ -346,3 +355,66 @@
     - The setup is unsigned, so colleagues see a SmartScreen warning. Authenticode needs a certificate from IT.
     - 2 of 4 runs showed an intermittent 「尚未連線」 after an upgrade with synthetic data. Check it against a real 1.0.15 data copy.
   - During development the agent once launched the packaged OEP.exe without a data dir. It created `%LOCALAPPDATA%\OEP.desktop`, which has been deleted, and may have opened one extra browser tab. No data was touched.
+
+## OEP 1.0.15 integration
+
+- Candidate branch `t3/integrate-oep-1-0-15` starts at `d877daa`. It merges the plugin event mailbox with intake rules and the developer Skill, general scheduled assistant tasks, BI builder cleanup and the published knowledge introduction, Git knowledge publishing, Marketplace plugins and MCP, and the Sales OI browser workflow.
+- BI Knowledge 1.6.5 retains intake rules and adds the cleanup. Published knowledge displays its introduction, Advanced controls and Git publishing. Git editions can carry the introduction and benchmark score.
+- The mailbox uses the scheduled task runner with separate untrusted event data, per-event install consent for effects and one-time owner review for additional effects. Its retention, admission and dispatch caps still apply.
+- In Git publishing, **Advanced → Regenerate publishing key** replaces the key after a restore on another PC. The action displays the new fingerprint for subscribers to verify. Subscribers can use the new key after a new Git edition is published.
+
+| Store | Released baseline | 1.0.15 migration chain |
+| --- | --- | --- |
+| Web | 26 | 027 plugin intake → 028 plugin events → 029 scheduled tasks → 030 Git publishing |
+| Knowledge | 6 | 7 introduction → 8 BI working deletion → 9 Git edition receipts |
+
+Fresh stores and the upgrade from Web 26 and Knowledge 6 reached versions 30 and 9. The upgrade fixture used the candidate sources and cached dependencies with matching pins. The BI fixture used the merged 1.6.5 archive. The fixture roots and archives were temporary.
+
+| Gate | Result |
+| --- | --- |
+| `npm run lint` | Passed, 622 files |
+| `npm run typecheck` | Passed, 0 errors |
+| `npm test` | Passed, 243/243 |
+| `npm run scan` | Passed, 1,335 files and 0 hits |
+| `npm run test:plugins` | Passed, 21/21 |
+| `npm run test:e2e:bi-plugin` | Passed, 12/12 |
+| `npm run test:knowledge` | Passed, 32/32 |
+| `npm run test:e2e:knowledge` | Passed, 3/3 |
+| `npm run test:share-platform` | Passed, 14/14 |
+| `npm run test:e2e:scheduled-tasks` | Passed, 1/1 |
+| `npm run test:e2e:sales-orders` | Passed, 17/17 |
+| `npm run test:e2e:company-workflows` | Passed, 8/8 |
+| `npm run test:upgrade` | Passed, 5/5 |
+
+The tech lead owns the browser, install, backup, Windows, Excel and release gates, plus live Sales OI comparison on the designated test PC.
+
+## OEP 1.0.15 final changes: terminology and project dialog
+
+- Branch `t3/oep-1015-final-terminology-dialog`, from `t3/integrate-oep-1-0-15` (`a738b23`) with local `main` merged. The docs conflicts were resolved by keeping both sides' entries.
+- Terminology (DECISIONS "UI terminology: 模型提供者 and 智能體"):
+  - The Settings section is 「模型提供者」 / "LLM Provider". Stale "Settings → External Helpers" links now point to it.
+  - Every zh-TW 「助理」 in the product is now 「智能體」. 這位/一位 became 這個/一個.
+  - English, identifiers, stored data, and design and decision docs are unchanged. `docs/GUI_LAYOUT.md` still uses the old words, because it is a design doc that `tests/e2e/gui-mapping.ts` reads.
+- Project dialog (DECISIONS "Project dialog cleanup" and "Project repository and host implementation"):
+  - Capabilities are grouped as Skills, MCP, knowledge bases and a disabled RAG placeholder, followed by Workflows.
+  - Excel output is always on. Folder writes still need a write binding and owner apply.
+  - The test command is gone from the UI and API, and stored values are kept.
+  - A project can clone an HTTPS or SSH repository into an empty folder, or record the remote of an existing checkout. Projects also store a run-on host, and today the only host is this computer. Web migration 031 adds `assistant_project_locations`. See [ASSISTANT_PROJECT_FOLDER](design/ASSISTANT_PROJECT_FOLDER.md#git-repository-and-run-on-host-1015).
+
+| Gate | Result |
+| --- | --- |
+| `npm run lint` | Passed, 626 files |
+| `npm run typecheck` | Passed, 0 errors |
+| `npm test` | Passed, 250/250 |
+| `npm run scan` | Passed, 1,339 files and 0 hits |
+| `npm run test:e2e:knowledge` | Passed, 3/3 |
+| `npm run test:e2e:bi-plugin` | Passed, 12/12, after `npm run build:plugin:bi` |
+| `npm run test:plugins` | Passed, 21/21 |
+| `npm run test:e2e:scheduled-tasks` | Passed, 1/1 |
+| `npm run test:upgrade` | Passed, 5/5, with `OEP_TEST_ISOLATED_INSTALL=1` and a candidate `dist/OEP-0.0.0-windows-x64.zip` built from this branch. Without the switch, 2/3 passed. The upgrade scenario stopped at the guard that detects the installed OEP running on this PC. |
+| `tests/e2e/assistant-project-browser.test.ts` (project and Coding Change) | Passed in Chromium |
+
+- Not run here: `test:e2e:browser` (which includes the zh text changes in `web-browser`, `agent-browser`, `gui-locales` and `custom-mcp-browser`), `test:e2e:web`, and the install, backup, Windows, Excel and release gates.
+- Next steps:
+  1. The tech lead runs the remaining gates.
+  2. The tech lead walks through Add project in the installed GUI, with a synthetic Git repository over HTTPS and SSH and an existing checkout.

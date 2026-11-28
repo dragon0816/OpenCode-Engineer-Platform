@@ -9,14 +9,17 @@ import { helpers, isProvider, type Provider } from '../runs/external-ledger.ts';
 import type { ExternalDelegations } from '../runs/external-delegations.ts';
 import type { AgentSettings, WebStore } from '../runs/web-store.ts';
 import { checkDirectory } from '../runs/workspace.ts';
-import { parseProjectFolder } from '../runs/assistant-project-folders.ts';
+import { parseProjectFolder, projectDirectory, type ProjectSelection } from '../runs/assistant-project-folders.ts';
+import { projectHost, projectHostChoices } from '../runs/project-host.ts';
+import { ProjectGit, ProjectRepositories, type Secrets } from '../runs/project-repository.ts';
+import { dpapiStorage } from '../opencode/mcp-oauth-storage.ts';
 import type { startTelegram } from '../telegram/service.ts';
 import { parseAvatar } from './avatar.ts';
 import { HttpError } from './errors.ts';
 
 const invalid = () => new HttpError(400, 'agent-settings-invalid');
 const stale = () => new HttpError(409, 'agent-revision-conflict');
-const fields = ['name', 'introduction', 'instructions', 'defaultModel', 'modelSource', 'replyLocale', 'avatar', 'knowledgeReads', 'mcpGrants', 'skills', 'workflows', 'messageTrigger', 'delegationEnabled', 'webRead', 'webSearch', 'workbookWrite'];
+const fields = ['name', 'introduction', 'instructions', 'defaultModel', 'modelSource', 'replyLocale', 'avatar', 'knowledgeReads', 'mcpGrants', 'skills', 'workflows', 'messageTrigger', 'delegationEnabled', 'webRead', 'webSearch'];
 type Input = Record<string, unknown>;
 
 function parseSettings(input: Input, redact: Runtime['redact'], requireName: boolean): AgentSettings {
@@ -44,7 +47,7 @@ function parseSettings(input: Input, redact: Runtime['redact'], requireName: boo
     result.replyLocale = replyLocale;
   }
   if ('avatar' in input) result.avatar = parseAvatar(input.avatar);
-  for (const field of ['messageTrigger', 'delegationEnabled', 'webRead', 'webSearch', 'workbookWrite'] as const) {
+  for (const field of ['messageTrigger', 'delegationEnabled', 'webRead', 'webSearch'] as const) {
     if (input[field] === undefined) continue;
     if (typeof input[field] !== 'boolean') throw invalid();
     result[field] = input[field];
@@ -74,16 +77,38 @@ function bindInput(value: unknown) {
   return { action: 'bind', credentialRef, accountId, bindingRevision, handler: 'chat' };
 }
 
+export const projectGitFolder = 'project-git';
+export type AgentManagementOptions = { secrets?: Secrets; git?: ProjectGit };
+
 export function agentManagement(root: string, store: WebStore, runtime: Runtime, telegram: ReturnType<typeof startTelegram>,
-  external: ExternalDelegations) {
+  external: ExternalDelegations, options: AgentManagementOptions = {}) {
   const projects = store.assistantProjects!;
+  const gitFolder = join(root, projectGitFolder);
+  const repositories = new ProjectRepositories(options.git ?? new ProjectGit(gitFolder),
+    options.secrets ?? dpapiStorage(gitFolder, 'credentials'));
+  projects.git = repositories.git;
 
   function projectSelection(value: unknown) {
     const project = parseProjectFolder(value);
-    if (project && [project.testCommand, project.defaultBranch].some(value => value && runtime.redact(value) !== value)) {
+    if (project && [project.defaultBranch, project.clone?.url].some(value => value && runtime.redact(value) !== value)) {
       throw new HttpError(400, 'assistant-credentials');
     }
     return project;
+  }
+
+  /** Clones before the settings transaction. The caller rolls back the clone if saving fails. */
+  async function cloneProject(agent: string, project: ProjectSelection | null | undefined, undo: (() => void)[]) {
+    if (!project?.clone) return;
+    if (!await projectHost(project.hostId ?? 'local')?.reachable()) throw new HttpError(409, 'project-host-unavailable');
+    const folder = projectDirectory(project.path, root);
+    const { record, rollback } = await repositories.clone(agent, folder, project.clone, project.defaultBranch ?? null);
+    undo.unshift(rollback);
+    return record;
+  }
+
+  function releaseCredential(agent: string) {
+    try { repositories.release(agent, Boolean(projects.location(agent)?.credential_ref)); }
+    catch { /* A leftover protected credential is unreadable without this Windows account and is replaced on the next clone. */ }
   }
 
   function compensate(undo: (() => void)[]) {
@@ -122,7 +147,7 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
       definitions.map(({ id, updatedAt }) => [id, updatedAt]), store.agents().map(({ id, revision }) => [id, revision])]));
     const modelNotes = store.modelNotes(models);
     return { revision, models, ...(Object.keys(modelNotes).length ? { modelNotes } : {}),
-      externalModels, appliedModels: runtime.aliases, vaults, tools, skills, workflows };
+      externalModels, appliedModels: runtime.aliases, vaults, tools, skills, workflows, hosts: projectHostChoices() };
   }
 
   function validate(settings: AgentSettings, available: ReturnType<typeof choices>, id?: string) {
@@ -191,6 +216,8 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
     const parent = join(root, 'agents');
     const folder = join(parent, id);
     const created: string[] = [];
+    if (input.revision !== choices().revision) throw stale();
+    const cloned = await cloneProject(id, project, undo);
     const prepare = store.agentCreation(id, settings, () => {
       const available = choices();
       if (input.revision !== available.revision) throw stale();
@@ -201,7 +228,7 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
         created.push(path);
         checkDirectory(path);
       }
-    }, project ? () => projects.configure(id, project, undo) : undefined);
+    }, project ? () => projects.configure(id, project, undo, cloned) : undefined);
     try {
       if (channel) {
         if (channel.accountId && !telegram.channels().some(({ accountId, verified, state }) =>
@@ -218,7 +245,7 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
     return detail(id);
   }
 
-  function update(id: string, input: Input) {
+  async function update(id: string, input: Input) {
     const { revision, action, ...changes } = input;
     if (typeof revision !== 'number' || !Number.isSafeInteger(revision)) throw invalid();
     const keys = Object.keys(changes);
@@ -245,8 +272,11 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
         if (current.revision !== revision) throw stale();
         validate(settings, choices(), id);
         const project = changes.projectFolder === undefined ? undefined : projectSelection(changes.projectFolder);
+        const cloned = await cloneProject(id, project, undo);
+        const latest = store.agents().find((agent) => agent.id === id);
+        if (latest?.revision !== revision) throw stale();
         store.updateAgent(id, revision, settings, telegram.agentStatus(id), false,
-          project === undefined ? undefined : () => projects.configure(id, project, undo));
+          project === undefined ? undefined : () => projects.configure(id, project, undo, cloned));
       } else {
         if (keys.length) throw invalid();
         if (action === 'archive') store.updateAgent(id, revision, null, telegram.agentStatus(id), false, removeProject);
@@ -258,6 +288,7 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
       compensate(undo);
       throw error;
     }
+    releaseCredential(id);
     return detail(id);
   }
 

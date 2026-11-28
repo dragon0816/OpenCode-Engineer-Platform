@@ -5,14 +5,14 @@ import { cancelTelegramSetup, setupReady, telegramSetup } from './telegram-setup
 
 const steps = ['basic', 'model', 'knowledge', 'ability', 'channel', 'trigger', 'confirm'];
 const detailTabs = ['basic', 'model', 'knowledge', 'channel', 'trigger', 'ability', 'project'];
-const detailFields = ['name', 'introduction', 'instructions', 'avatar', 'defaultModel', 'modelSource', 'replyLocale', 'knowledgeReads', 'mcpGrants', 'skills', 'workflows', 'messageTrigger', 'delegationEnabled', 'webRead', 'webSearch', 'workbookWrite', 'projectFolder'];
+const detailFields = ['name', 'introduction', 'instructions', 'avatar', 'defaultModel', 'modelSource', 'replyLocale', 'knowledgeReads', 'mcpGrants', 'skills', 'workflows', 'messageTrigger', 'delegationEnabled', 'webRead', 'webSearch', 'projectFolder'];
 const stepLabels = { basic: message('agents.step-basic'), model: message('agents.tab-model'), knowledge: message('agents.tab-knowledge'),
   ability: message('agents.tab-ability'), channel: message('agents.tab-channel'), trigger: message('agents.tab-trigger'), confirm: message('agents.step-confirm') };
 const tabLabels = { ...stepLabels, basic: message('agents.tab-basic'), project: message('project.folder') };
 const fieldLabels = { defaultModel: message('agents.defaultModel'), replyLocale: message('agents.replyLocale') };
 export const newAgentValues = () => ({ name: '', introduction: '', instructions: '', defaultModel: null, modelSource: 'gateway',
   replyLocale: 'zh-TW', knowledgeReads: [], mcpGrants: [], skills: [], workflows: [], messageTrigger: true, delegationEnabled: true,
-  webRead: false, webSearch: false, workbookWrite: false, projectFolder: null });
+  webRead: false, webSearch: false, projectFolder: null });
 
 function builtinText(agent, field, label, original = '') {
   return agent?.builtin && (!agent[field] || agent[field] === original) ? label : agent?.[field] || '';
@@ -250,20 +250,29 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
     classification.append(optionText(message('project.unclassified'), 'unclassified'),
       optionText(message('project.public'), 'public'), optionText(message('project.confidential'), 'confidential'));
     classification.value = draft.projectFolder?.classification ?? 'unclassified';
-    const testCommand = node('input');
-    testCommand.id = 'agent-project-test-command';
-    testCommand.maxLength = 512;
-    testCommand.value = draft.projectFolder?.testCommand ?? '';
+    const host = node('select');
+    host.id = 'agent-project-host';
+    host.append(...(snapshot.hosts ?? [{ id: 'local' }]).map(({ id, label }) =>
+      optionText(id === 'local' ? message('project.host-local') : label, id)));
+    host.value = draft.projectFolder?.hostId ?? 'local';
     const defaultBranch = node('input');
     defaultBranch.id = 'agent-project-default-branch';
     defaultBranch.maxLength = 240;
     defaultBranch.value = draft.projectFolder?.defaultBranch ?? '';
-    for (const [input, text] of [[path, message('project.path')], [mode, message('project.write-mode')],
-      [classification, message('project.classification')], [testCommand, message('project.test-command')],
-      [defaultBranch, message('project.default-branch')]]) {
+    for (const [input, text] of [[host, message('project.host')], [path, message('project.path')], [mode, message('project.write-mode')],
+      [classification, message('project.classification')], [defaultBranch, message('project.default-branch')]]) {
       const label = node('label', text);
       label.htmlFor = input.id;
       group.append(label, input);
+    }
+    if (current) {
+      const repository = current.repository;
+      const remote = node('p', repository?.url ? repository.origin === 'clone' ?
+        message('project.repository-cloned', { url: repository.url }) : `${message('project.repository')}: ${repository.url}` :
+        message('project.repository-none'));
+      remote.id = 'agent-project-repository';
+      if (repository?.url) remote.setAttribute('data-ui-content', '');
+      group.append(remote);
     }
     const confirmation = node('div');
     const list = node('ul');
@@ -289,7 +298,7 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
     const changed = () => !current || path.value.trim() !== current.path || mode.value !== current.mode || classification.value !== current.classification;
     const show = (reset = false) => {
       const filled = Boolean(path.value.trim());
-      mode.disabled = classification.disabled = testCommand.disabled = defaultBranch.disabled = !filled;
+      mode.disabled = classification.disabled = host.disabled = defaultBranch.disabled = !filled;
       confirmation.hidden = !filled || !changed() && liveAccess !== 'read' && !current?.helperAccessReview;
       removal.hidden = filled || !current;
       direct.line.hidden = mode.value !== 'direct';
@@ -299,11 +308,12 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
     show();
     controls.set('projectFolder', { read() {
       if (!path.value.trim()) return null;
-      const command = testCommand.value.trim() || null;
       const branch = defaultBranch.value.trim() || null;
-      if (!changed() && !confirmed.control.checked && command === current.testCommand && branch === current.defaultBranch) return current;
+      if (!changed() && !confirmed.control.checked && branch === current.defaultBranch && host.value === (current.hostId ?? 'local')) {
+        return current;
+      }
       return { path: path.value.trim(), mode: mode.value, classification: classification.value,
-        testCommand: command, defaultBranch: branch, confirm: !changed() || confirmed.control.checked,
+        defaultBranch: branch, hostId: host.value, confirm: !changed() || confirmed.control.checked,
         ...(mode.value === 'direct' && { confirmDirect: !changed() || direct.control.checked }) };
     } });
     if (current) {
@@ -372,7 +382,6 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
   }
 
   function ability(parent) {
-    checkbox(parent, 'workbookWrite', 'assistant-workbook-write', message('agents.workbook-write'));
     const web = node('fieldset');
     web.append(node('legend', message('web.lookup')));
     checkbox(web, 'webRead', 'assistant-web-read', message('web.read'));

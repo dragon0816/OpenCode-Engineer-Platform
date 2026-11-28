@@ -318,6 +318,12 @@
                         </select>
                         <button id="browser-search-save" type="submit" data-i18n="ui.save" disabled></button>
                       </div>
+                      <div class="settings-actions">
+                        <label><input id="searxng-fallback" type="checkbox" aria-describedby="searxng-help" disabled> <span data-i18n="web.searxng-fallback"></span></label>
+                        <button id="searxng-test" type="button" data-i18n="web.searxng-test" disabled></button>
+                      </div>
+                      <p class="settings-help" id="searxng-help" data-i18n="web.searxng-help"></p>
+                      <p id="searxng-status" role="status"></p>
                       <p class="settings-help" data-i18n="web.browser-preference"></p>
                       <p class="settings-help" id="browser-search-privacy"></p>
                       <p id="browser-search-status" role="status"></p>
@@ -606,6 +612,8 @@
         </form>
       </dialog>
       <form id="composer">
+        <div id="chat-browser-handoff"></div>
+        <p id="chat-browser-approval" class="browser-approval" role="status" hidden></p>
         <label id="composer-project-input" hidden>
           <span data-i18n="project.helper-files"></span>
           <textarea id="composer-project-files" rows="2" maxlength="3600"></textarea>
@@ -684,6 +692,10 @@
         <p id="review-status" role="status"></p>
         <section class="review-list" aria-labelledby="review-pending-title">
           <h2 id="review-pending-title" data-i18n="ui.pending"></h2>
+          <section id="review-scheduled-tasks" hidden>
+            <h3 data-i18n="scheduledTasks.agent-type"></h3>
+            <div></div>
+          </section>
           <div data-workflow-review hidden>
             <h3 data-i18n="review.business-cards"></h3>
             <ul id="review-business-pending" class="feature-list"></ul>
@@ -805,13 +817,26 @@
       </header>
       <div class="knowledge-body">
         <section id="knowledge-overview" role="tabpanel" aria-labelledby="knowledge-tab-overview">
-          <div id="vault-classification" class="external-classification"></div>
-          <p class="page-help" data-i18n="ui.browse-published-cards-or-search-source-passages"></p>
           <dl id="vault-details"></dl>
-          <div id="knowledge-access"></div>
+          <form id="knowledge-introduction-form" hidden>
+            <label><span data-i18n="knowledge.intro-description"></span><textarea name="description" maxlength="2000" rows="3"></textarea></label>
+            <label><span data-i18n="knowledge.intro-ranking"></span><input name="rating" type="number" min="0" max="100" step="1" aria-describedby="knowledge-intro-rating-help"></label>
+            <p id="knowledge-intro-rating-help" data-i18n="knowledge.intro-rating-help"></p>
+            <label><span data-i18n="knowledge.intro-use-cases"></span><textarea name="useCases" maxlength="6020" rows="4" aria-describedby="knowledge-intro-cases-help"></textarea></label>
+            <p id="knowledge-intro-cases-help" data-i18n="knowledge.intro-cases-help"></p>
+            <label><span data-i18n="knowledge.intro-developer"></span><textarea name="developer" maxlength="1000" rows="2"></textarea></label>
+            <div class="knowledge-pager">
+              <button type="submit" data-i18n="knowledge.intro-save"></button>
+              <button id="knowledge-introduction-cancel" type="button" data-i18n="ui.cancel"></button>
+            </div>
+          </form>
+          <p id="knowledge-introduction-status" role="status"></p>
+          <div id="knowledge-overview-actions" class="knowledge-pager"></div>
           <details id="vault-advanced">
             <summary data-i18n="ui.advanced"></summary>
             <dl id="vault-technical"></dl>
+            <div id="vault-classification" class="external-classification"></div>
+            <div id="knowledge-access"></div>
             <button type="button" id="knowledge-rebuild" hidden data-i18n="ui.rebuild-search-index"></button>
             <p id="knowledge-rebuild-status" role="status"></p>
           </details>
@@ -824,6 +849,7 @@
               <span id="knowledge-demo-status" role="status"></span>
             </div>
           </details>
+          <section id="knowledge-publishing" class="knowledge-publishing" aria-labelledby="knowledge-publishing-title" hidden></section>
           <p id="knowledge-overview-empty" data-i18n="ui.use-build-to-import-a-published-knowledge"></p>
           <div id="knowledge-browser" hidden>
             <h2 data-i18n="ui.card-preview"></h2>
@@ -939,38 +965,15 @@
             <div id="bi-document-candidates"></div>
             <button id="bi-document-review" type="button" data-i18n="biDocument.review" hidden></button>
           </details>
-          <details id="knowledge-repository">
-          <summary data-i18n="ui.import-from-a-local-folder"></summary>
-          <form id="knowledge-repository-form">
-            <label for="knowledge-folder" data-i18n="ui.full-path-to-the-local-folder-2"></label>
-            <input type="text" id="knowledge-folder" maxlength="2048" autocomplete="off" spellcheck="false" required>
-            <label><input type="checkbox" id="knowledge-model-consent"> <span data-i18n="ui.allow-evidence-from-this-release-to-be"></span></label>
-            <div class="compose-actions">
-              <button id="knowledge-check-folder" type="submit" data-i18n="ui.check-folder"></button>
-              <button id="knowledge-import-folder" type="submit" data-i18n="ui.import-release"></button>
-            </div>
-          </form>
-          <p id="knowledge-repository-status" role="status"></p>
-          <details id="knowledge-repository-diagnostics" hidden>
-            <summary data-i18n="ui.advanced"></summary>
-            <p></p>
-          </details>
-        </details>
         </section>
       </div>
     </section>
           <h2 id="published-knowledge-import-title" data-i18n="capabilities.knowledge-import"></h2>
-          <label class="capability-consent"><input type="checkbox" id="published-knowledge-consent"> <span data-i18n="capabilities.knowledge-legacy-consent"></span></label>
           <div class="capability-toolbar">
             <input id="published-knowledge-search" class="capability-search" type="search" autocomplete="off" data-i18n-placeholder="capabilities.search" data-i18n-aria-label="capabilities.search-knowledge">
-            <input id="published-knowledge-file" type="file" accept=".oepkb,.json,.gz,.gzip" hidden>
+            <input id="published-knowledge-file" type="file" accept=".oepkb" hidden>
             <button id="import-published-knowledge" class="button-primary" type="button" data-i18n="capabilities.import-package"></button>
-            <button id="pick-published-knowledge-folder" type="button" data-i18n="capabilities.import-bi"></button>
           </div>
-          <form id="published-knowledge-folder-form" class="capability-toolbar">
-            <label><span data-i18n="capabilities.bi-path"></span> <input id="published-knowledge-folder" maxlength="2048" required></label>
-            <button type="submit" data-i18n="capabilities.import"></button>
-          </form>
           <p id="published-knowledge-status" role="status"></p>
           <ul id="published-knowledge-list" class="capability-cards"></ul>
         </section>
@@ -1067,7 +1070,9 @@
                   </label>
                   <button id="share-refresh-catalog" type="button" data-i18n="share.refresh"></button>
                 </div>
-                <p class="share-muted share-availability" data-i18n="share.marketplace-availability"></p>
+                <p id="share-availability" class="share-muted share-availability" data-i18n="share.marketplace-availability"></p>
+                <p id="share-availability-plugin" class="share-muted share-availability" data-i18n="share.availability.plugin" hidden></p>
+                <p id="share-availability-mcp" class="share-muted share-availability" data-i18n="share.availability.mcp" hidden></p>
                 <p id="share-catalog-status" role="status"></p>
                 <p id="share-catalog-empty" class="share-muted" role="status"></p>
                 <ul id="share-catalog-items" class="share-catalog-grid"></ul>
@@ -1077,7 +1082,10 @@
                 <p id="share-publish-status" role="status"></p>
                 <div class="capability-toolbar">
                   <button id="share-refresh-submissions" type="button" data-i18n="share.refresh-submissions"></button>
+                  <button id="share-choose-plugin" type="button" data-i18n="share.choose-plugin-file" hidden></button>
+                  <input id="share-plugin-file" type="file" accept=".oepplugin" hidden>
                 </div>
+                <p id="share-publish-availability" class="share-muted" data-i18n="share.publish-availability" hidden></p>
                 <ul id="share-submission-list" class="feature-list"></ul>
                 <div id="share-submission-recovery" class="capability-toolbar"></div>
                 <form id="share-publish-form" class="share-form" autocomplete="off" hidden>
@@ -1091,7 +1099,8 @@
                         <option value="team" data-i18n="share.team"></option>
                       </select>
                     </label>
-                    <p data-i18n="share.knowledge-visibility-help"></p>
+                    <p id="share-knowledge-visibility-help" data-i18n="share.knowledge-visibility-help"></p>
+                    <p id="share-item-visibility-help" data-i18n="share.item-visibility-help" hidden></p>
                     <label><span data-i18n="share.knowledge-team"></span> <input name="team" maxlength="128"
                       pattern="[A-Za-z_][A-Za-z0-9_.\-]*" disabled></label>
                   </section>
@@ -1102,6 +1111,18 @@
                       <option value="major" data-i18n="share.major"></option>
                     </select>
                   </label>
+                  <section id="share-mcp-submission" hidden>
+                    <p data-i18n="share.mcp-publish-help"></p>
+                    <label><span data-i18n="share.mcp-publish-tools"></span> <textarea name="tools" maxlength="8000" rows="3" disabled></textarea></label>
+                    <label><span data-i18n="share.mcp-publish-effect"></span>
+                      <select name="effect" disabled>
+                        <option value="read" data-i18n="share.mcp-effect.read"></option>
+                        <option value="write" data-i18n="share.mcp-effect.write"></option>
+                        <option value="send" data-i18n="share.mcp-effect.send"></option>
+                      </select>
+                    </label>
+                    <label><span data-i18n="share.mcp-publish-side-effects"></span> <input name="sideEffects" maxlength="500" disabled></label>
+                  </section>
                   <label><span data-i18n="share.release-note"></span> <textarea name="note" maxlength="1024"></textarea></label>
                   <div class="capability-toolbar"><button type="submit" data-i18n="share.preview-submission"></button></div>
                 </form>
@@ -1142,6 +1163,7 @@
       <div id="plugin-page-actions" class="knowledge-body"></div>
     </section>
     <dialog id="plugin-dialog" class="settings-dialog" aria-labelledby="plugin-dialog-title"></dialog>
+    <dialog id="share-mcp-dialog" class="settings-dialog" aria-labelledby="share-mcp-title"></dialog>
     <dialog id="channel-dialog" class="settings-dialog" aria-labelledby="channel-dialog-title"></dialog>
     <dialog id="delete-agent-dialog" class="settings-dialog" aria-labelledby="delete-agent-question" aria-describedby="delete-agent-help">
       <form>
@@ -1210,16 +1232,38 @@
       <form id="project-create-form">
         <h2 id="project-dialog-title" data-i18n="project.create-title"></h2>
         <fieldset id="project-create-fields" disabled>
+          <label for="project-create-host" data-i18n="project.host"></label>
+          <select id="project-create-host" aria-describedby="project-create-host-help"></select>
+          <small id="project-create-host-help" data-i18n="project.host-help"></small>
           <label for="project-create-path" data-i18n="project.local-folder"></label>
           <div class="project-folder-choice">
             <input id="project-create-path" maxlength="1024" autocomplete="off" required>
             <button id="project-pick-folder" type="button" data-i18n="project.pick-folder"></button>
           </div>
+          <fieldset id="project-create-repository">
+            <legend data-i18n="project.repository-source"></legend>
+            <label class="agent-checkbox"><input type="radio" name="repositoryMode" value="existing" checked>
+              <span data-i18n="project.repo-existing"></span></label>
+            <label class="agent-checkbox"><input id="project-create-clone-mode" type="radio" name="repositoryMode" value="clone">
+              <span data-i18n="project.repo-clone"></span></label>
+            <div id="project-create-clone" hidden>
+              <label for="project-create-repo-url" data-i18n="project.repo-url"></label>
+              <input id="project-create-repo-url" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="https://">
+              <label for="project-create-repo-username" data-i18n="project.repo-username"></label>
+              <input id="project-create-repo-username" maxlength="200" autocomplete="off" spellcheck="false">
+              <label for="project-create-repo-token" data-i18n="project.repo-token"></label>
+              <input id="project-create-repo-token" type="password" maxlength="4096" autocomplete="off"
+                aria-describedby="project-create-repo-token-help">
+              <small id="project-create-repo-token-help" data-i18n="project.repo-token-help"></small>
+            </div>
+            <label for="project-create-branch" data-i18n="project.default-branch"></label>
+            <input id="project-create-branch" maxlength="240" autocomplete="off" spellcheck="false">
+          </fieldset>
           <label for="project-create-assistant" data-i18n="ui.assistant"></label>
           <select id="project-create-assistant" aria-describedby="project-main-note"></select>
           <small id="project-main-note" data-i18n="server.project-main-binding"></small>
           <label id="project-create-name-label" for="project-create-name" data-i18n="project.assistant-name"></label>
-          <input id="project-create-name" maxlength="80" autocomplete="off" required>
+          <input id="project-create-name" maxlength="80" autocomplete="off" data-i18n-placeholder="project.assistant-name-optional">
           <label for="project-create-classification" data-i18n="project.classification"></label>
           <select id="project-create-classification">
             <option value="unclassified" data-i18n="project.unclassified"></option>
@@ -1229,10 +1273,6 @@
           <label for="project-create-helper" data-i18n="project.external-helper"></label>
           <select id="project-create-helper"></select>
           <div id="project-create-capabilities"></div>
-          <label for="project-create-test" data-i18n="project.test-command"></label>
-          <input id="project-create-test" maxlength="512">
-          <label for="project-create-branch" data-i18n="project.default-branch"></label>
-          <input id="project-create-branch" maxlength="240">
           <div class="project-consent">
             <ul>
               <li data-i18n="project.runtime-read"></li>

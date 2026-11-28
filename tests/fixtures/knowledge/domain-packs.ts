@@ -40,7 +40,7 @@ export function syntheticDomainPacks(root: string, extraRoboticsCard = false) {
         types: [{ name: type, label: home === 'aerospace' ? 'Flight trend' : 'Robot machine', fields: [
           { name: 'stage', label: 'Stage', kind: 'enum', class: 'judgement', required: true, enum: ['trial', 'launch'] },
           { name: 'summary', label: 'Summary', kind: 'str', class: 'judgement' },
-          { name: 'scope', label: 'Scope', kind: 'str', class: 'judgement' },
+          { name: 'scope', label: 'Scope', kind: 'str', class: 'sourced' },
           { name: 'time_to_demand', label: 'Demand', kind: 'enum', class: 'judgement', enum: ['0-6m', '6-18m'] },
         ] }] });
     }

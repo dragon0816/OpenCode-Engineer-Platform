@@ -55,9 +55,10 @@ Wave B：依擁有者決定（共識文件第 3 節 D1–D5）
 - [ ] 其他擁有者驗收：Edge 麥克風（L293）、Gmail MCP（L308）、本機附件參照（L331）、真實掃描文件 OCR（L380）、授權與來源審查（L182）。
 - [ ] 決定推送 GitHub 的時機（推送後確認第一次 Windows CI）。
 
-### 公司電腦（TP401555）（P1，週四後第一優先）
+### 公司測試電腦（P1，週四後第一優先）
 
-- [ ] 公司 Workflow：SDE 週報（原版讀 GitHub Projects、v2 讀 Issues）、release-package（五個獨立階段）、sales-to-chipset（依擁有者的活頁簿與規則彙整晶片組需求）。已移植至以 1.0.11 為基礎的分支，沿用 Web schema 23。待 TP401555 依 [實機驗收步驟](design/COMPANY_WORKFLOWS_LIVE_TEST.md) 先預覽、再核准，確認 Sales OI 預期的輸出後合併。
+- [ ] 公司 Workflow：SDE 週報（原版讀 GitHub Projects、v2 讀 Issues）、release-package（五個獨立階段）、sales-to-chipset（依擁有者的活頁簿與規則彙整晶片組需求）。已移植至以 1.0.11 為基礎的分支，沿用 Web schema 23。待技術負責人在指定測試電腦依 [實機驗收步驟](design/COMPANY_WORKFLOWS_LIVE_TEST.md) 先預覽、再核准，確認 Sales OI 預期的輸出後合併。
+- [ ] Sales OI 樞紐分析（AEP `sap-sales-orders-report@1.0.9`）：OEP 版 `engineering/sap-sales-orders-report@1.0.0` 與瀏覽器操作能力 `oep/browser-operate@1.0.0` 已在分支 `t3/sales-oi-browser-workflow` 完成，合成測試通過，未新增 Web 遷移。待技術負責人在指定測試電腦依 [銷售訂單報表步驟](design/COMPANY_WORKFLOWS_LIVE_TEST.md#sales-orders-report) 填寫本機設定、先試跑、再與 AEP 最後一次通過的結果逐格比對。 [決策](DECISIONS.md#2026-11-27-browser-operation-and-the-sales-orders-report-port-1015-track-6)
 - [ ] 公司 MXO AI MCP 與真實儀器驗收（L396）。
 - [ ] Share Platform 實機安裝與送審（需測試帳號）。
 
@@ -111,7 +112,10 @@ Wave B：依擁有者決定（共識文件第 3 節 D1–D5）
 - [x] 修正 BI 來源指定領域無效、重新轉檔、送審時設定基準測試與 Dashboard（外掛 1.4.0，OEP 1.0.4，main `66411d8`）；擁有者已升級至 1.0.4，待驗收。
 - [x] 市集連線設定支援單一主機、各端點網址覆寫、欄位錯誤保留輸入、連線結果與共用憑證一次核對。使用本機合成 HTTPS 驗證。 [繁中畫面](validation/share-connection/connection-zh-TW.png) · [英文畫面](validation/share-connection/connection-en.png)
 - [x] 市集憑證改由確認對話框釘選，登入後自動連結本機與重新整理目錄。目錄使用可鍵盤操作的卡片及右側詳情分頁，保留篩選和安裝確認。 [擁有者決議](DECISIONS.md#2026-11-26-擁有者決議登入市集即連結本機)
-- [ ] 分享平台分頁：用 oep-test 實測連線與安裝 Skill／Workflow／知識庫；MCP 安裝需 AEP 市集提供 MCP 發佈路線（目前沒有），先確認市集支援方式。
+- [ ] 分享平台分頁：用 oep-test 實測連線與安裝 Skill／Workflow／知識庫。外掛與 MCP 的用戶端已完成（見下方 1.0.14 市集外掛與 MCP），仍需市集端依合約新增路由。
+- [x] 1.0.14 市集外掛與 MCP（track 2，分支 `t3/marketplace-plugin-mcp`）：OEP 可送審與安裝 `.oepplugin` 及 MCP 描述檔；外掛安裝沿用本機同意流程（雜湊綁定、權限、收件與事件宣告），MCP 安裝為關閉且未信任狀態、密鑰存 Windows 認證管理員；市集未宣告支援時隱藏並以白話說明。以合成 HTTPS 市集驗證（`tests/e2e/share-platform-items.test.ts`）。無 Web 遷移。 [合約](design/MARKETPLACE_PLUGIN_MCP_CONTRACT.md) · [決策](DECISIONS.md#2026-11-27-marketplace-plugins-and-mcp-servers-1014-track-2)
+- [ ] AEP 市集端依[合約](design/MARKETPLACE_PLUGIN_MCP_CONTRACT.md)第 3 節新增：功能宣告、外掛／MCP 目錄項目、`assets/download`、`assets/submit` 接受 `mcp`、`assets/submit-package`（平台擁有者）。
+- [ ] 技術負責人整合後以測試帳號依合約第 6 節清單實機測試外掛與 MCP 的送審與安裝。
 - [x] 查明瀏覽器測試 `gateway-models-browser.ts:281`（切換模型後等待回合 verified）偶發逾時的原因（2026-11-24 在 `feat/bi-knowledge-domains` 出現 1 次，之後連續 2 次通過；與已修的 MCP broker 時序問題不同處）。 已於 `fix/hook-cache-and-flakes` 修正（1.0.7）。
 - [x] BI 知識庫「知識領域」、網頁本文擷取、schema 範本預設（外掛 1.3.0，OEP 1.0.3，main `530aad6`），擁有者已升級至 1.0.3，待驗收。
 - [ ] 知識庫建置與分析可依知識庫／領域選用外部幫手，預設 Gateway，機密只用 Gateway（DECISIONS 2026-11-24）。
@@ -550,6 +554,8 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [x] Gateway 未設定可用搜尋工具時，以獨立 Edge 設定檔提供本機搜尋。使用合成結果頁驗證引文、服務優先順序與機密會話阻擋，並提供雙語設定截圖。 [繁體中文](validation/assistant-web-tools/zh-TW-local-search.png) · [English](validation/assistant-web-tools/en-local-search.png)
 - [x] 修正 1.0.11 對話查詢的接續搜尋與來源摘錄，並加入搜尋方式及測試結果。以合成模型、結果頁和來源頁驗證雙語對話、Telegram、服務失敗及機密會話阻擋。 [決策紀錄](DECISIONS.md#2026-11-26-助理搜尋後的來源查證)
 - [x] 修正 1.0.12 本機搜尋失敗原因、Google 提示和可設定的單次備援。以合成結果頁和對話驗證原因代碼、備援引擎、測試搜尋和來源網址。 [決策紀錄](DECISIONS.md#2026-11-27-本機搜尋失敗原因與備援)
+- [x] 網頁讀取改用 Edge 身分與壓縮解碼；被拒或需 JavaScript 的頁面改由一次性無頭 Edge 讀取，搜尋自動讀取改為 14 秒並回報失敗原因。以合成頁與真實公開網站（中央氣象署、AccuWeather、Wikipedia、BBC）驗證。 [決策紀錄](DECISIONS.md#2026-11-27-rendered-web-page-reading-and-its-security-model-1015)
+- [ ] 改善共用 HTML 擷取器，去掉 Wikipedia 語言清單等導覽雜訊（BI 匯入也使用，需另行評估）。
 - [ ] 下一版安裝後，由擁有者從正式環境測試搜尋，並確認一般對話可附上可點選的來源網址。
 - [ ] 擁有者請 Gateway 管理員在 LiteLLM 設定一個搜尋工具並授權 OEP 的金鑰使用，再從「設定 → 模型 → Gateway」選為優先使用的搜尋工具。
 
@@ -557,7 +563,7 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 
 - [x] 在對話左側加入雙語訊息刻度、使用者與助理預覽、鍵盤跳轉及窄版隱藏。Chromium 合成會話涵蓋 520 則使用者訊息、歷史分頁、內容更新、切換會話及「跳到最新訊息」。 [決策紀錄](DECISIONS.md#2026-11-27-對話訊息導覽)
 
-- [ ] 擁有者請 Gateway 管理員在 LiteLLM 設定一個搜尋工具並授權 OEP 的金鑰使用，再從「設定 → LLM/Agent Provider → Gateway」選為優先使用的搜尋工具。
+- [ ] 擁有者請 Gateway 管理員在 LiteLLM 設定一個搜尋工具並授權 OEP 的金鑰使用，再從「設定 → 模型提供者 → Gateway」選為優先使用的搜尋工具。
 
 ## 主功能與供應商設定
 
@@ -565,17 +571,53 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [x] 整合 Gateway 與外部幫手設定，加入模型篩選、預設星號、順序與啟用開關，沿用既有資料格式。
 - [x] 保留搜尋測試與稽核、模型備註、外部幫手登入及執行限制和交辦額度。
 
-- [ ] Git 知識庫發布：依 `docs/design/KB_GIT_PUBLISHING.md`（擁有者 2026-11-27 核准）在 1.0.14 之後開發區網試行；開工前請公司 IT 確認 Cloudflare 對外政策與離線期限。
-- [ ] 外掛事件信箱（雙向通訊）：依 DECISIONS 2026-11-27 併入 1.0.14；1.0.13 升級完成後開工。
+- [x] 外掛事件信箱（雙向通訊）：驗證宣告與安裝同意、提供可調容量與派送上限、在外掛頁處理與重試事件。Web 遷移為 `028_plugin_events.sql`。
+- [x] Git 知識庫發布區網試行（1.0.15，分支 `t3/git-kb-publishing`）：本機發布後自動存成 Git 提交，按「發布到 Git」才簽章推送；機密庫在設定、提交和推送時都拒絕；訂閱端每 2 分鐘檢查，驗證簽章、版本鏈、檔案摘要後才啟用，失敗時保留上一版；離線上限 7 天；每版重新同意模型使用，除非所有使用中的助理都設定自動跟版；助理只引用最近 90 天（每庫可設）且有日期的卡片。Web 遷移 030、知識庫版本 9。 [決策紀錄](DECISIONS.md#2026-11-27-git-知識庫發布區網試行實作)
+- [ ] Git 知識庫：整合後由擁有者在已安裝的 OEP 走一次「發布到 Git → 另一台訂閱」（共享資料夾或內網 HTTPS Git 庫，合成資料）。
+- [ ] Git 知識庫：Share Platform 目錄綁定（`KnowledgeCatalogBinding` 介面已留）與平台簽署的發布者名冊、伺服器端收件檢查、Cloudflare 對外存取，待公司 IT 核准後另案開發。
 - [x] Bing 搜尋回不相關結果：搜尋前先取得匿名工作階段，並移除 Headless 識別。已在 1.0.14 發布並升級（2026-11-27），用已安裝的程式實測真實 Bing 正常。
-- [ ] 介面用語（1.0.15）：設定的「LLM/Agent Provider」改為「模型提供者」，英文改為「LLM Provider」；所有中文「助理」改為「智能體」，英文不變（DECISIONS 2026-11-27）。
-- [ ] 新增專案視窗整理（1.0.15）：拿掉「能力」框與「產出 Excel 檔」、拿掉「測試指令」、加上 MCP 群組、可指定 Git repo、加上「執行電腦」（目前只有這台電腦，保留 ProjectHost 接口）（DECISIONS 2026-11-27）。
-- [ ] 建立專案時專職智能體名稱改為選填，留空自動以專案（repo／資料夾）名稱命名（1.0.15，DECISIONS 2026-11-27）。
-- [ ] 預設 Skill 補上 agent-browser（OEP 專用 Edge）與 searxng-search（新增 SearXNG 搜尋來源，未設定時退回現有搜尋）（1.0.15，DECISIONS 2026-11-27）。
-- [ ] 預設 Skill 加 web-test（OEP 專用 Edge：開頁、操作、檢查、截圖），供 Workflow 製作驗證網頁步驟（1.0.15）。
-- [ ] SearXNG 不靠 Docker：優先請 IT 架一台全公司共用；備案驗證 OEP 用內建 Python 在本機背景執行 SearXNG（AGPL-3.0，需擁有者確認）。
+- [x] 介面用語（1.0.15）：設定的「LLM/Agent Provider」改為「模型提供者」，英文改為「LLM Provider」；所有中文「助理」改為「智能體」，英文不變（DECISIONS 2026-11-27）。已套用到網頁介面、伺服器訊息、Telegram 回覆與使用指南，分支 `t3/oep-1015-final-terminology-dialog`。
+- [x] 新增專案視窗整理（1.0.15）：拿掉「能力」框與「產出 Excel 檔」、拿掉「測試指令」、加上 MCP 群組、可指定 Git repo、加上「執行電腦」（目前只有這台電腦，保留 ProjectHost 接口）（DECISIONS 2026-11-27）。Web 遷移 `031_project_repo_host.sql`；設計見 [ASSISTANT_PROJECT_FOLDER](design/ASSISTANT_PROJECT_FOLDER.md#git-repository-and-run-on-host-1015)。
+- [ ] 技術負責人在已安裝的 OEP 走一次新增專案：用合成 Git 庫測試「複製到空資料夾」與「使用現有資料夾」，並確認瀏覽器關卡。
+- [x] 建立專案時專職智能體名稱改為選填，留空自動以專案（repo／資料夾）名稱命名（1.0.15，DECISIONS 2026-11-27）。
+- [x] 預設 Skill 補上 agent-browser（OEP 專用 Edge）與 searxng-search（新增 SearXNG 搜尋來源，未設定時退回現有搜尋）（1.0.15，DECISIONS 2026-11-27；實作見 DECISIONS 2026-11-28 Part B，分支 `t3/persistent-edge-searxng-skills`）。
+- [x] 預設 Skill 加 web-test（OEP 專用 Edge：開頁、操作、檢查、截圖），供 Workflow 製作驗證網頁步驟（1.0.15，同上分支）。
+- [x] SearXNG 不靠 Docker：OEP 用內建 Python 在本機背景執行，做為備援搜尋來源（DECISIONS 2026-11-28；同上分支）。
+- [x] 網頁讀取改用 OEP 專用的持久 Edge 設定檔（無頭、1440×900），遇到人機驗證或登入時把視窗交給擁有者；連結閱讀面板可用 `ownerInitiated: true` 讀任何主機（DECISIONS 2026-11-28 Part B；同上分支）。
+- [x] 連結閱讀面板使用 `ownerInitiated: true`，面板與聊天透過 `GET/POST /api/web/browser-handoff` 顯示交接訊息與「繼續」按鈕。交接結束後自動重新讀取面板中的網址。
+- [ ] 技術負責人：執行 bundled 發行、安裝、升級、瀏覽器關卡（含 `OEP_TEST_BUNDLED=1` 的 determinism，確認 vendor/searxng 與授權檔），並在已安裝的 OEP 實際走一次交接視窗與 SearXNG 設定頁。
+- [ ] 公司內部發布前請法務確認 SearXNG（AGPL-3.0）與 curl_cffi 內含函式庫的授權處理；若要符合 Wikimedia 規範，可設定 `OEP_SEARXNG_CONTACT` 為公司聯絡方式。
 - [ ] 桌面程式（Electron 薄外殼）：今天交代事項完成後開始；先合併封裝評估報告（4199919），再做原型（評估 3–5 人日）並在乾淨 Windows 11 驗證（DECISIONS 2026-11-28）。
 - [ ] 放寬中文畫面語言檢查：只抓整句未翻譯英文，不抓個別英文詞（擁有者 2026-11-28：中英混用沒關係）。
 - [ ] 讓技術負責人能把自己的測試瀏覽器安全地配對到已安裝的 OEP（目前配對連結只送到預設瀏覽器），以便自行在 GUI 上驗收。
-- [ ] 知識庫建置清理（1.0.14，見 DECISIONS 2026-11-27）：刪除來源與卡片；「評估型」欄位不需原文引用；每個待處理問題附處理按鈕；修好卡片刪不掉的問題；移除舊格式與資料夾匯入。
-- [ ] 已發布知識庫介紹頁：只顯示應用描述、排名、使用案例、開發者，技術資訊移到「進階」；先給擁有者看設計再做。
+
+## 1.0.15 外掛收件規則
+
+- [x] 在外掛清單驗證收件來源、輸入條件、worker 和設定，並於安裝時向擁有者顯示。
+- [x] 接通 Telegram 與 Web 的共用派送器，保存待選、缺設定與停用收件，沿用受控 worker。
+- [x] 在 BI Knowledge 1.6.5 宣告既有收件來源，沿用收件台帳、排程與審核。 [開發指南](guides/OEP_外掛開發指南.md)
+- [x] 外掛收件採用 Web 遷移 `027_plugin_intake.sql`，升級比對保留 1.0.13 的專案設定。
+
+## 外掛開發者工具
+
+- [x] 評估 1.0.12 外掛契約，交付可匯入的作者 Skill、Hello 範本、驗證及打包命令與繁中指南。 [能力評估](reviews/PLUGIN_SDK_ASSESSMENT.md) · [開發指南](guides/OEP_外掛開發指南.md)
+- [ ] 確認正式發行信任模型，若採用簽章，設計僅當機有效的開發金鑰與辨識標籤。
+- [ ] 訂定版本化通用 RPC、工作區及助理授權，接通套件 Skill／Workflow 與宣告式結果元件。
+- [ ] 規劃通用資料集合、審核及宿主控制的資料遷移與回退。
+
+## 1.0.15 助理排程
+
+- [x] 加入雙語排程表單、逐助理能力篩選、工作流程輸入、五種執行頻率，以及暫停和恢復。
+- [x] 儲存操作核准，執行時查核權限，並從執行紀錄開啟對話及工作流程檢查點。
+- [x] 沿用既有補跑期限及工作佇列，保留 BI 排程與紀錄，新增 Web 遷移 `029_scheduled_tasks.sql`。
+- [x] 外掛事件信箱透過 `dispatchAgentTask` 呼叫 `AgentTaskRunner.runAgentTask`。執行時只沿用安裝已核准的操作，新增操作等候擁有者核准。
+- [x] 知識庫建置清理（1.0.15，見 DECISIONS 2026-11-27）：刪除來源與卡片；「評估型」欄位不需原文引用；每個待處理問題附處理按鈕；修好卡片刪不掉的問題；移除舊格式與資料夾匯入。
+- [x] 已發布知識庫介紹頁（1.0.15）：編輯應用描述、排名、使用案例及開發者，隨 .oepkb 匯出及匯入。技術資訊與模型管理移到「進階」。
+
+## 1.0.15 整合
+
+- [x] 依序合併外掛信箱、助理排程、BI 知識庫清理、Git 知識庫發布、Marketplace 外掛／MCP、Sales OI 工作流程。BI Knowledge 1.6.5 同時包含收件與清理。
+- [x] Web 連續使用 027–030。Knowledge 7–9 分別加入介紹、BI 工作副本刪除紀錄和 Git 版本收據。
+- [x] 在 Git 發布的「進階」加入「重新產生發布金鑰」，顯示新指紋和重新核對提醒。
+- [x] 依序通過整合驗證，含 Web 26 → 30、Knowledge 6 → 9、新建資料庫與回退。 [關卡結果](HANDOFF.md#oep-1015-integration)
+- [ ] 技術負責人執行瀏覽器、安裝、備份、Windows、Excel 和發行關卡。
