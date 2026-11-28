@@ -736,6 +736,13 @@ test('the packaged desktop app checks external helpers one at a time and saves m
       Object.keys(versions).map((provider) => [provider, unchecked]));
     await page.evaluate(`document.querySelector('#open-settings').click(); document.querySelector('[data-section=model]').click(); true`);
     await page.ready('!document.querySelector("#settings-model").hidden');
+    // 1.0.x releases are colleague previews, where external helpers are a preview the owner switches on. Switching it on
+    // while 模型提供者 is open lists the helpers right away.
+    const preview = 'document.querySelector("#preview-features input[value=externalAgents]")';
+    if (!await page.evaluate<boolean>(`${preview}.checked`)) {
+      assert.equal(await page.evaluate(`document.querySelectorAll('#provider-list [data-provider]').length`), 1);
+      await page.evaluate(`${preview}.checked = true; document.querySelector('#preview-features').requestSubmit(); true`);
+    }
     await page.ready(`[...document.querySelectorAll('#provider-list [data-provider]')].map((entry) => entry.dataset.provider).join() ===
       'gateway,codex_cli,claude_code,cursor_agent'`);
 

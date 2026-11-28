@@ -2811,6 +2811,9 @@ function applyPreviews(enabled) {
   document.documentElement.classList.toggle('external-agents-hidden', !showExternalProviders);
   if (!showExternalProviders) selectedProvider = 'gateway';
   renderProviders();
+  // The provider list may already be open, for example after the preview was switched on there or when the
+  // previews arrive after the settings page opened. Load the helper rows then too.
+  if (showExternalProviders && !settingsView.hidden && activeSettingsSection === 'model') void externalSettings.load();
   plugins.showPreviews(enabled);
   for (const section of document.querySelectorAll('[data-workflow-review]')) section.hidden = !enabled.includes('workflows');
   find('preview-self-growth').hidden = !enabled.includes('selfGrowth');
