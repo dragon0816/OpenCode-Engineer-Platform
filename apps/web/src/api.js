@@ -28,7 +28,7 @@ export function errorText(error, fallback = message('api.could-not-complete-the-
   return typeof text === 'string' && /\p{Script=Han}/u.test(text) ? () => getLocale() === 'zh-TW' ? text : resolveText(fallback) : fallback;
 }
 
-export async function request(path, { data, file, bytes, sha256, signal, pluginToken, pluginFile, pluginMime, download, raw } = {}) {
+export async function request(path, { data, file, bytes, sha256, audio, signal, pluginToken, pluginFile, pluginMime, download, raw } = {}) {
   const headers = {};
   let body;
   if (data !== undefined) {
@@ -38,6 +38,12 @@ export async function request(path, { data, file, bytes, sha256, signal, pluginT
     headers['Content-Type'] = 'application/octet-stream';
     if (sha256 !== undefined) headers['X-OEP-SHA256'] = sha256;
     body = bytes;
+  } else if (audio) {
+    headers['Content-Type'] = audio.blob.type;
+    headers['X-OEP-Voice-Model'] = audio.model;
+    headers['X-OEP-Voice-Language'] = audio.language;
+    headers['X-OEP-Voice-Duration-Ms'] = String(audio.durationMs);
+    body = audio.blob;
   } else if (file) {
     headers['Content-Type'] = file.type || 'application/octet-stream';
     headers['X-OEP-Filename'] = encodeURIComponent(file.name);
