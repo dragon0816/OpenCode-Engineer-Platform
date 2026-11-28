@@ -86,6 +86,7 @@ import { IntakeDispatcher } from './plugins/intake.ts';
 import { PluginEvents } from './plugins/events.ts';
 import { bindAgentTaskDispatch } from './plugins/dispatch-agent-task.ts';
 import { recoverPythonJobs } from './plugins/python.ts';
+import { Attention, attentionScope } from './runs/attention.ts';
 import { monitorMcpTrust, sameStdioCommand } from './runs/mcp-trust.ts';
 import type { CustomStdioMcp } from './runs/custom-mcp.ts';
 
@@ -104,6 +105,7 @@ const assets = new Map([
   ['/pdf-preview.js', ['src/pdf-preview.js', 'text/javascript; charset=utf-8']],
   ['/local-paths.js', ['src/local-paths.js', 'text/javascript; charset=utf-8']],
   ['/plugins.js', ['src/plugins.js', 'text/javascript; charset=utf-8']],
+  ['/attention.js', ['src/attention.js', 'text/javascript; charset=utf-8']],
   ['/capabilities.js', ['src/capabilities.js', 'text/javascript; charset=utf-8']],
   ['/tabs.js', ['src/tabs.js', 'text/javascript; charset=utf-8']],
   ['/capability-cards.js', ['src/capability-cards.js', 'text/javascript; charset=utf-8']],
@@ -285,6 +287,24 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const scheduled = new ScheduledTasks(store, dispatcher, agentTasks, chat, pluginOptions?.agentScheduleClock);
   const uploadAudit = join(runtime.root, 'web-uploads.jsonl');
   const knowledgeStore = runtime.knowledge?.reviewStore;
+  const attention = new Attention(store.attention(), {
+    knowledgeReviews: knowledgeStore && (() => (knowledgeStore.reviews() as { id: string; vault: string; status: string;
+      publication: unknown; staleSource: unknown; draft: string }[])
+      // The same rows the 審核 page lists under 待審核.
+      .filter(row => !row.staleSource && (row.status === 'pending' || row.status === 'approved' && !row.publication))
+      .map(row => ({ id: row.id, title: (JSON.parse(row.draft) as { vault?: { title?: string } }).vault?.title || row.vault }))),
+    businessCards: () => enabledPreviews().includes('workflows') ? store.businessCards().proposals()
+      .filter(card => card.status === 'pending').map(card => ({ id: card.id, createdAt: card.created_at })) : [],
+    scheduled: () => {
+      const tasks = store.scheduledTasks();
+      return tasks.history(undefined, true).map(run => ({ id: run.id, name: tasks.get(run.taskId)?.name, state: run.state,
+        at: run.startedAt ?? run.dueAt, workflowRunId: run.workflowRunId }));
+    },
+    workflows: () => workflows.attention(),
+    submitApprovals: () => chat.pendingSubmitApprovals(),
+    pluginEvents: () => store.pluginEvents().attention(),
+    plugins: () => plugins.list().map(({ id, name }) => ({ id, name })),
+  });
   const extraction = runtime.knowledge && new DocumentExtraction(join(root, 'bi-documents.sqlite'), runtime.knowledge,
     () => new Set(telegram.approvedBiOrigins()), pluginOptions?.fetchBiPage,
     () => store.executionProfile('bi', 'bi')?.defaultModel ?? undefined, pluginRoot);
@@ -754,6 +774,21 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         .map(({ id, agentId, source, enqueuedAt, leaseId, runStore, runId, scheduleRef, reasonCode }) =>
           ({ id, agentId, source, enqueuedAt, leaseId, runStore, runId, scheduleRef, reasonCode })) });
       return;
+    }
+    if (path === '/api/attention' && method === 'GET') return send(response, 200, attention.summary());
+    if (path === '/api/attention/seen' && method === 'POST') {
+      const input = await body(request, 1024);
+      const scope = attentionScope(input.scope);
+      if (!scope || Object.keys(input).length !== 1) throw new HttpError(400, 'invalid-attention');
+      return send(response, 200, attention.markSeen(scope));
+    }
+    if (path === '/api/attention/settings' && method === 'POST') {
+      const input = await body(request, 1024);
+      const { badges, desktop } = input;
+      if (typeof badges !== 'boolean' || typeof desktop !== 'boolean' || Object.keys(input).length !== 2) {
+        throw new HttpError(400, 'invalid-attention');
+      }
+      return send(response, 200, attention.savePreferences({ badges, desktop }));
     }
     if (path === '/api/settings') {
       if (method === 'POST') {
@@ -1880,6 +1915,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   trustTimer.unref();
   return {
     pairURL: () => auth.pairURL(),
+    desktopAttention: () => attention.desktop(),
     async close() {
       clearInterval(trustTimer);
       scheduled.close();

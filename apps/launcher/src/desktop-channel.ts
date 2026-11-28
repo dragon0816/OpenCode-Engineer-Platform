@@ -1,13 +1,16 @@
 // Private parent-child channel between the Electron shell and the Node service.
 // The shell starts the service with an inherited IPC pipe, so the pairing URL never
 // appears on a command line, in a file or in a log.
+import type { DesktopUpdate } from '../../adapter/src/runs/attention.ts';
 
 export type ServiceMessage =
   | { type: 'ready'; url: string }
   | { type: 'pair'; id: number; url?: string }
   | { type: 'reopen' }
   | { type: 'busy' }
-  | { type: 'failed'; message: string };
+  | { type: 'failed'; message: string }
+  // The new-item count and generic alerts for the taskbar, tray and Windows notifications.
+  | { type: 'attention'; update: DesktopUpdate };
 
 export type ShellMessage = { type: 'stop' } | { type: 'pair'; id: number };
 
@@ -64,6 +67,7 @@ export function desktopChannel(port: Port = process as unknown as Port) {
     reopen: () => post({ type: 'reopen' }),
     busy: () => post({ type: 'busy' }),
     failed: (message: string) => post({ type: 'failed', message }),
+    attention: (update: DesktopUpdate) => post({ type: 'attention', update }),
     attach(onStop: () => void, currentPair: () => string | undefined) {
       stop = onStop;
       pair = currentPair;

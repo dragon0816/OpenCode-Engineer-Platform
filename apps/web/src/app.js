@@ -15,6 +15,7 @@ import { openProjectExplorer } from './project-explorer.js';
 import { bindChannels, channelName } from './channels.js';
 import { bindDelegationResults } from './delegations.js';
 import { bindPlugins } from './plugins.js';
+import { attentionTarget, bindAttention } from './attention.js';
 import { bindGatewaySetup, bindGatewaySettings, bindGatewaySearch, bindBrowserSearch, bindWebLookupAudit, confirmGatewayApply,
   searchFallbackText, searchIssueText } from './gateway-setup.js';
 import { bindExternalSettings, classificationControl, confirmExternalTurn, externalModelBlock, gatewayModelOption, groupModelOptions, modelChoice,
@@ -114,6 +115,7 @@ let uploadBusy = false;
 let sending = false;
 let stopped = false;
 let knowledge;
+let attention;
 const voice = bindVoice(find('enable-microphone'), find('microphone'), find('microphone-settings-status'), prompt, () => current, showError);
 
 const limitErrors = {
@@ -1291,6 +1293,7 @@ function select(id) {
   current?.abort.abort();
   find('chat-browser-handoff').replaceChildren();
   renderBrowserApproval();
+  void attention?.visit('session:' + id);
   const session = knownSessions.get(id);
   const scope = sessionScopes.get(id);
   current = undefined;
@@ -3287,6 +3290,7 @@ stop.addEventListener('click', async () => {
     stopped = true;
     current?.events.close();
     current?.abort.abort();
+    attention?.stop();
     setText(connection, message('chat.service-stopped'));
     knowledge?.disable();
     renderSessions();
@@ -3309,6 +3313,8 @@ window.addEventListener('hashchange', () => {
 
 try {
   const pairedLaunch = new URLSearchParams(location.hash.slice(1)).has('pair');
+  // A desktop notification can reopen the workbench at an item; connect() clears the address.
+  const attentionLink = attentionTarget(location.hash);
   const legacyKnowledge = legacyKnowledgeLink(location.hash) ||
     ['oep.activeView', 'oep.view'].some(key => localStorage.getItem(key) === 'knowledge');
   const bootstrap = await connect();
@@ -3407,6 +3413,19 @@ try {
     renderSessions();
   };
   bindJobs(openFeaturePreview, openScheduledConversation, plugins.openWorkflow);
+  attention = bindAttention({ open: (target, opener) => {
+    if (stopped) return;
+    if (target.view === 'review') find('open-review').click();
+    else if (target.view === 'plugin') void plugins.openPlugin(target.plugin).catch(showError);
+    else if (target.view === 'capabilities') {
+      plugins.open('workflows');
+      if (target.workflow) void Promise.resolve(plugins.openWorkflow(target.workflow, opener)).catch(showError);
+    } else if (target.view === 'session') {
+      void openScheduledConversation({ sessionId: target.session, assistantId: target.assistant, workspaceId: target.workspace })
+        .catch(showError);
+    }
+  } });
+  attention.connect();
   const pendingSchedules = find('review-scheduled-tasks');
   const drawScheduledReviews = () => {
     const body = pendingSchedules.querySelector('div');
@@ -3431,6 +3450,7 @@ try {
     if (!narrowNavigation.matches) find('open-chat').focus();
   });
   for (const id of ['open-chat', 'open-jobs', 'open-review']) find(id).addEventListener('click', syncNavigation);
+  if (attentionLink) attention.show(attentionLink);
   window.setInterval(() => {
     if (!stopped && !document.hidden) void refreshAgents().catch(() => {});
   }, 10_000);

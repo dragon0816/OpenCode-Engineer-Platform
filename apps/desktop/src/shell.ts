@@ -56,11 +56,12 @@ export class DesktopShell {
     return window && !window.isDestroyed() ? window : undefined;
   }
 
-  // A window that has not loaded the workbench yet gets a fresh one-time pairing URL.
-  async #pair(window: WindowLike) {
+  // A window that has not loaded the workbench yet gets a fresh one-time pairing URL. A fragment
+  // such as attention=<item> rides along, so the page opens that item once it has paired.
+  async #pair(window: WindowLike, fragment?: string) {
     this.#paired.add(window);
     const url = await this.#deps.service()?.requestPair();
-    if (url && !window.isDestroyed() && !this.#quitting) await window.loadURL(url).catch(() => {});
+    if (url && !window.isDestroyed() && !this.#quitting) await window.loadURL(fragment ? url + '&' + fragment : url).catch(() => {});
   }
 
   #notify(title: string, message: string) {
@@ -82,13 +83,15 @@ export class DesktopShell {
     if (this.#wanted) this.open();
   }
 
-  open() {
+  open(fragment?: string) {
     if (this.#quitting) return;
     this.#wanted = true;
     const window = this.#window(true);
     if (!window) return;
     // A page can close its own window outright; reopening then builds and pairs a new one.
-    if (this.#origin && !this.#paired.has(window)) void this.#pair(window);
+    if (this.#origin && !this.#paired.has(window)) void this.#pair(window, fragment);
+    // A paired page handles a changed fragment in place, without reloading.
+    else if (this.#origin && fragment) void window.loadURL(this.#origin + '/#' + fragment).catch(() => {});
     if (window.isMinimized()) window.restore();
     window.show();
     window.focus();

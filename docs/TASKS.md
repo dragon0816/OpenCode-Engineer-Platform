@@ -57,6 +57,14 @@ Wave B：依擁有者決定（共識文件第 3 節 D1–D5）
 - [x] 依選項 A 啟用 Claude Code 與 Codex 原生子代理，分供應商設定執行時限，Claude Code 另可設定回合上限。新增合成子程序測試，涵蓋取消、時限、原始資料拒讀及檔案驗證。分支 `t3/external-helper-native-capabilities`。 [擁有者決策](DECISIONS.md#2026-11-26-外部幫手原生能力擁有者選項-a)
 - [ ] 如需擴大 shell 範圍，先實作並驗證 Windows 子程序的網路限制。確認 Cursor 的供應商原生網頁搜尋是否有可驗證的停用控制。整合時確認與 C3 的 Web 遷移順序。
 
+### 新訊息提示（2026-11-29，分支 `t3/owner-attention-badges`）
+
+- [x] `GET /api/attention` 統一計算需要擁有者處理的項目：審核頁草稿、名片變更、等待核准的 Workflow 草稿、排程工作核准、Workflow 檢查點、瀏覽器送出確認碼，以及外掛信箱中待處理、重要或失敗的事件。Web 遷移 `033_attention_seen.sql`記錄「已看過」時間，開啟頁面即清除數字。 [決策](DECISIONS.md#2026-11-29-owner-attention-badges-and-notifications)
+- [x] 工作台右上角身分區塊加入「新訊息」按鈕與最新項目清單；左側「審核」「能力」「外掛」與各外掛項目、外掛信箱標題顯示數字，重要項目使用較醒目樣式；每 20 秒更新，以 aria-live 播報。設定 → 外觀 → 通知可關閉數字與桌面通知。
+- [x] 桌面版在工作列圖示與系統匣提示顯示數字，重要外掛事件、失敗與等待核准時跳出只有標題的 Windows 通知，點擊後開啟該項目；鎖定畫面與視窗在前景時不顯示。
+- [ ] 打包後的桌面版實機驗收（`build:desktop` 後跑 `test:e2e:desktop`，並在安裝版 GUI 實際點擊通知）。本分支未建置桌面安裝包。
+- [ ] 外掛事件失敗的時間點以 OEP 首次察覺為準（每 20 秒檢查一次）；若日後需要精確失敗時間，再為 `plugin_events` 加欄位。
+
 ### 同事預覽版（P0；不設硬期限，品質優先，見 DECISIONS 2026-11-24）
 
 - [ ] 以 main 重建 1.0.1 colleague-preview（擁有者 2026-11-24 決定），更新發行說明與指南（Gateway 可用 http），外掛預覽過期提示改善。分支 `release/1.0.1-preview`。

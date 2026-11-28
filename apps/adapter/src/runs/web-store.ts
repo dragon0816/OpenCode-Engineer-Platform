@@ -15,7 +15,7 @@ import type { TurnLimits } from '../opencode/turn-limits.ts';
 import type { SessionOrigin } from '../opencode/permissions.ts';
 import { defaultSearchEngine, searchEngine, searchFallbackOrder,
   type SearchEngine, type SearchFallbackOrder } from '../opencode/search-engines.ts';
-import { assistantSettingsVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, cursorAgentVersion,
+import { assistantSettingsVersion, attentionVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, cursorAgentVersion,
   externalHelperLimitsVersion, geminiCliVersion, kbGitVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
   pluginEventsVersion, pluginIntakeVersion, projectLocationsVersion, scheduledTasksVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
   workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
@@ -37,6 +37,7 @@ import { migratePlugins, pluginRegistryVersion, verifyPluginRegistry } from '../
 import { PluginRegistry } from '../plugins/registry.ts';
 import { IntakeStore } from '../plugins/intake-store.ts';
 import { PluginEventStore } from '../plugins/event-store.ts';
+import { AttentionStore } from './attention-store.ts';
 import { KnowledgeGitState, verifyKnowledgeGit } from '../knowledge-git/state.ts';
 import { insertLegacySessionOwner, legacyProjects, legacyWorkspace, migrateAgentLedger, replaceLegacyMcpGrants,
   verifyAgentLedger } from './agent-ledger.ts';
@@ -231,6 +232,7 @@ export class WebStore extends Ledger {
         if (version < kbGitVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/030_kb_git.sql'), 'utf8'));
         if (version < projectLocationsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/031_project_repo_host.sql'), 'utf8'));
         if (version < geminiCliVersion) migrateGeminiCli(db);
+        if (version < attentionVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/033_attention_seen.sql'), 'utf8'));
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
@@ -261,6 +263,7 @@ export class WebStore extends Ledger {
           db.prepare('SELECT agent_id, host_id, repo_url, repo_origin, credential_ref FROM assistant_project_locations LIMIT 0');
           ScheduledTaskStore.verify(db);
           verifyKnowledgeGit(db);
+          AttentionStore.verify(db);
         }
       },
     });
@@ -281,6 +284,7 @@ export class WebStore extends Ledger {
   pluginIntakes() { return new IntakeStore(this.db); }
 
   pluginEvents() { return new PluginEventStore(this.db, (work) => this.transaction(work)); }
+  attention() { return new AttentionStore(this.db, (work) => this.transaction(work)); }
   knowledgeGit() {
     return new KnowledgeGitState(this.db, (work) => this.transaction(work));
   }

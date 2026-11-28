@@ -81,6 +81,7 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
         { gateway: settings && { ...settings, fetch: test?.fetchGateway }, isolatedJob: Boolean(test) || Boolean(process.env.NODE_TEST_CONTEXT) });
       let adapter: Awaited<ReturnType<typeof startAdapter>> | undefined;
       let reopen: NodeJS.Timeout | undefined;
+      let attention: NodeJS.Timeout | undefined;
       try {
         if (stopping) break;
         // Tests leave the real helper boundary alone; the packaged desktop test may name a synthetic supervisor.
@@ -91,6 +92,15 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
         requestedReopen(root, service.pairURL);
         current = service;
         await handoff(service.pairURL());
+        if (desktop) {
+          // The desktop shell shows the count on the taskbar and tray even while its window is hidden.
+          const post = () => {
+            try { void desktop.attention(service.desktopAttention()); }
+            catch { console.error('OEP could not read the new items for the desktop shell'); }
+          };
+          post();
+          attention = setInterval(post, 20_000);
+        }
         reopen = setInterval(() => {
           try {
             if (install && existsSync(join(install, 'stop-' + process.pid + '.request'))) requestStop();
@@ -103,6 +113,7 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
         await Promise.race([stop.promise, restart.promise, runtime.finished.then(() => { throw new Error('OpenCode stopped'); })]);
       } finally {
         if (reopen) clearInterval(reopen);
+        if (attention) clearInterval(attention);
         current = undefined;
         try { await adapter?.close(); }
         finally {

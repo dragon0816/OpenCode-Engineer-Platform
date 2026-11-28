@@ -184,6 +184,8 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
 
   async function openPage(plugin, page, opener) {
     if (!showView(pageView, pageTitle, opener)) return;
+    // Opening any page of a plugin, or its mailbox, counts as seeing its new events.
+    document.dispatchEvent(new CustomEvent('oep:plugin-opened', { detail: plugin.id }));
     const selection = activePage = { id: page?.id, digest: plugin.digest, stop: new AbortController() };
     setText(pageTitle, localized(page?.title ?? plugin.name));
     setText(pageContent, message('plugins.loading'));
@@ -216,7 +218,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
   function mailboxPanel(plugin, signal) {
     const path = `/api/plugins/${plugin.id}/mailbox`;
     const panel = element('section', undefined, 'plugin-actions');
-    panel.dataset.pluginMailbox = '';
+    panel.dataset.pluginMailbox = plugin.id;
     const progress = element('p');
     progress.setAttribute('role', 'status');
     const totals = element('p');
@@ -500,6 +502,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
       for (const plugin of group) for (const page of plugin.pages) {
         const entry = button(localized(page.title), () => void openPage(plugin, page, entry));
         entry.dataset.pluginPage = page.id;
+        entry.dataset.pluginId = plugin.id;
         if (plugin.status !== 'enabled') {
           entry.disabled = true;
           const label = element('span', localized(page.title));
@@ -537,6 +540,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
       row.append(primary, options, permissions);
       if (hasMailbox(plugin)) {
         const mailbox = button(message('plugins.mailbox'), () => void openPage(plugin, null, mailbox));
+        mailbox.dataset.pluginId = plugin.id;
         const notice = element('p');
         notice.dataset.mailboxNotice = plugin.id;
         row.append(mailbox, notice);
@@ -572,6 +576,15 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
   async function refresh() {
     installed = await request('/api/plugins');
     render();
+  }
+
+  // Opens a plugin's mailbox from the 新訊息 list or a desktop notification.
+  async function openPlugin(id) {
+    if (!installed.some(plugin => plugin.id === id)) await refresh();
+    const plugin = installed.find(item => item.id === id);
+    if (!plugin) return open();
+    const entry = document.querySelector(`#plugin-navigation [data-plugin-id="${CSS.escape(id)}"]`);
+    await openPage(plugin, null, entry && !entry.disabled ? entry : rail);
   }
 
   function openDialog(title, content, actionText, required, complete, selectAgain) {
@@ -781,7 +794,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
   });
   dialog.addEventListener('cancel', (event) => { if (busy) event.preventDefault(); });
 
-  return { hide, open, showPreviews: tabs.showPreviews, openWorkflow: tabs.openWorkflow, connect: () => {
+  return { hide, open, openPlugin, showPreviews: tabs.showPreviews, openWorkflow: tabs.openWorkflow, connect: () => {
     tabs.connect();
     void refresh().catch((error) => { if (!capabilityView.hidden) setText(status, errorText(error)); });
     clearInterval(mailboxTimer);

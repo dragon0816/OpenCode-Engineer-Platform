@@ -8,7 +8,7 @@ declare module 'electron' {
   export interface FrameNavigateEvent extends Event { url: string; isMainFrame: boolean }
 
   export interface NativeImage { isEmpty(): boolean }
-  export const nativeImage: { createFromPath(path: string): NativeImage };
+  export const nativeImage: { createFromPath(path: string): NativeImage; createFromBuffer(buffer: Buffer): NativeImage };
 
   export interface DownloadItem { getURL(): string }
 
@@ -54,11 +54,13 @@ declare module 'electron' {
     isDestroyed(): boolean;
     isVisible(): boolean;
     isMinimized(): boolean;
+    isFocused(): boolean;
     restore(): void;
     show(): void;
     hide(): void;
     focus(): void;
     loadURL(url: string): Promise<void>;
+    setOverlayIcon(overlay: NativeImage | null, description: string): void;
     on(event: 'close', listener: (event: Event) => void): this;
     on(event: 'session-end', listener: () => void): this;
     once(event: 'ready-to-show', listener: () => void): this;
@@ -83,6 +85,18 @@ declare module 'electron' {
     setContextMenu(menu: Menu): void;
     on(event: 'click', listener: () => void): this;
   }
+
+  export class Notification {
+    constructor(options: { title: string; body?: string; silent?: boolean; icon?: NativeImage });
+    static isSupported(): boolean;
+    show(): void;
+    on(event: 'click', listener: () => void): this;
+  }
+
+  export const powerMonitor: {
+    getSystemIdleState(idleThreshold: number): 'active' | 'idle' | 'locked' | 'unknown';
+    on(event: 'lock-screen' | 'unlock-screen', listener: () => void): void;
+  };
 
   export const dialog: {
     showErrorBox(title: string, content: string): void;

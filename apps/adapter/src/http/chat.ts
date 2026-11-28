@@ -507,6 +507,15 @@ export class ChatService {
 
   modelSwitchPending(id: string) { return this.switching.has(id); }
 
+  // Web conversations waiting for the owner's browser submit code. Only identifiers leave this method.
+  pendingSubmitApprovals() {
+    return this.submitApprovals.active().flatMap(({ conversation, at }) => {
+      const session = this.store.sessions(false, conversation)[0];
+      const owner = session && this.store.sessionOwner(session);
+      return owner?.origin === 'web' ? [{ session: session.id, assistant: owner.agentID, workspace: owner.workspaceID, at }] : [];
+    });
+  }
+
   private async applyModel<T>(session: WebSession, alias: string, complete: () => T) {
     this.switching.add(session.id);
     try {
