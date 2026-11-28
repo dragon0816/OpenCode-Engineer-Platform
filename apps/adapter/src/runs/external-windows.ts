@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DelegationError } from './delegation-ledger.ts';
 import { validCliVersion, type IsolationIssue } from './external-cli.ts';
@@ -38,12 +38,22 @@ export class HelperBoundaryError extends DelegationError {
   }
 }
 
+// The packaged desktop end-to-end test runs a synthetic supervisor that speaks the same protocol. It needs both
+// variables; OEP_DESKTOP_E2E also opens a DevTools port, so it is never set for a person's installation.
+export function supervisorScript(env: NodeJS.ProcessEnv = process.env) {
+  const synthetic = env.OEP_DESKTOP_E2E === '1' ? env.OEP_TEST_HELPER_SUPERVISOR : undefined;
+  return synthetic && isAbsolute(synthetic) && synthetic.endsWith('.ps1') ? synthetic : supervisor;
+}
+
+export const syntheticSupervisor = (env: NodeJS.ProcessEnv = process.env) => supervisorScript(env) !== supervisor;
+
 function startSupervisor() {
   const windows = process.env.SystemRoot;
   if (process.platform !== 'win32' || !windows) throw invalid();
   const powershell = join(windows, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  return spawn(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', supervisor], {
-    cwd: dirname(supervisor), stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true,
+  const script = supervisorScript();
+  return spawn(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script], {
+    cwd: dirname(script), stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true,
     env: { SystemRoot: windows, WINDIR: windows, TEMP: process.env.TEMP, TMP: process.env.TMP },
   });
 }

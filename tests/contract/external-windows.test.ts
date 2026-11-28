@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { ExternalExecutor } from '../../apps/adapter/src/runs/external-executor.ts';
-import { windowsExternalIsolation, windowsHelperOs, type WindowsHelperOs } from '../../apps/adapter/src/runs/external-windows.ts';
+import { supervisorScript, windowsExternalIsolation, windowsHelperOs, type WindowsHelperOs } from '../../apps/adapter/src/runs/external-windows.ts';
 
 // A cold Windows PowerShell process also compiles the native helper used by this fixture.
 const setupFixtureTimeout = 60_000;
@@ -102,6 +102,14 @@ test('Windows helper checks name supervisor refusals by exit code and never read
       assert.deepEqual(await new ExternalExecutor(folder, isolation).refresh('claude_code', stop),
         { isolation: 'unavailable', installation: 'unknown', issue, login: 'unknown' });
     }
+    // Only the packaged desktop end-to-end mode can name a synthetic supervisor, and only by an absolute script path.
+    const real = supervisorScript({});
+    assert.match(real, /[\\/]scripts[\\/]windows[\\/]external-helper-job\.ps1$/);
+    const synthetic = join(folder, 'synthetic-supervisor.ps1');
+    assert.equal(supervisorScript({ OEP_TEST_HELPER_SUPERVISOR: synthetic }), real);
+    assert.equal(supervisorScript({ OEP_DESKTOP_E2E: '1', OEP_TEST_HELPER_SUPERVISOR: synthetic }), synthetic);
+    assert.equal(supervisorScript({ OEP_DESKTOP_E2E: '1', OEP_TEST_HELPER_SUPERVISOR: 'synthetic-supervisor.ps1' }), real);
+    assert.equal(supervisorScript({ OEP_DESKTOP_E2E: '1', OEP_TEST_HELPER_SUPERVISOR: join(folder, 'synthetic.exe') }), real);
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
