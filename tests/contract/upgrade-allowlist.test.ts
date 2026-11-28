@@ -276,7 +276,7 @@ test('0.7.0 and the intermediate ledgers reconcile and remain stable on the seco
     }
     assert.equal(first['web/web.sqlite'].after.counts.agent_model_sources, Number(model));
     assert.equal(first['web/web.sqlite'].after.counts.local_references, Number(references));
-    for (const introduced of [12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 24, 26, 27, 28, 29, 30, 31, 32]) {
+    for (const introduced of [12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 24, 26, 27, 28, 29, 30, 31, 33, 34]) {
       for (const table of allowedEmptyTables(`webV${introduced}Empty`)) {
         assert.equal(Object.hasOwn(first['web/web.sqlite'].before.counts, table), prior >= introduced);
         assert.equal(first['web/web.sqlite'].after.counts[table], 0);
@@ -506,11 +506,7 @@ test('Web v22 preserves legacy helper rows from release schemas and the capabili
     backup(data, copy);
     const { before, after } = JSON.parse(migrate(data))['web/web.sqlite'];
     assert.deepEqual([before.userVersion, after.userVersion], [prior, webLedgerVersion]);
-    for (const table of [...allowedEmptyTables('webV33Empty'), ...allowedEmptyTables('webV34Empty')]) {
-    assert.equal(Object.hasOwn(before.counts, table), false);
-    assert.equal(after.counts[table], 0);
-  }
-  for (const [table, count] of Object.entries({ external_helper_settings: 2, external_snapshots: 1,
+    for (const [table, count] of Object.entries({ external_helper_settings: 2, external_snapshots: 1,
       external_confirmations: 1, agent_model_sources: 1 })) {
       assert.deepEqual([before.counts[table], after.counts[table]], [count, count]);
     }

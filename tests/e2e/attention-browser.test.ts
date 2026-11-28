@@ -44,6 +44,8 @@ test('new items show badges and a top bar list that clear when opened, in zh-TW 
     { version });
   try {
     const api = await webAPI(server.pairURL());
+    const { version: releaseVersion } = await (await api.get('/api/settings/about')).json();
+    const displayedVersion = 'v' + releaseVersion.replace(/-preview$/, '');
     const summary = await (await api.get('/api/attention')).json();
     assert.equal(summary.total, 2);
     assert.equal(summary.plugins[sampleID].important, 1);
@@ -61,7 +63,7 @@ test('new items show badges and a top bar list that clear when opened, in zh-TW 
           toggle: document.querySelector('#attention-toggle').getBoundingClientRect().toJSON(),
           top: document.querySelector('header.top').getBoundingClientRect().toJSON(),
         }))()`);
-        assert.equal(await text('#top-version'), 'v' + version);
+        assert.equal(await text('#top-version'), displayedVersion);
         assert.ok(versionRect.width > 0 && versionRect.height > 0 && versionRect.left >= 0 &&
           versionRect.top >= top.top && versionRect.bottom <= top.bottom &&
           versionRect.right <= toggle.left && toggle.right <= width, JSON.stringify({ versionRect, toggle, top }));
@@ -72,6 +74,7 @@ test('new items show badges and a top bar list that clear when opened, in zh-TW 
       await page.command('Page.navigate', { url: server.pairURL() });
       await page.ready("document.querySelector('#attention-toggle .attention-count')?.hidden === false");
       await selectLocale(page, 'zh-TW');
+      await page.ready("document.querySelector('#top-version')?.hidden === false");
 
       await assertIdentityLayout(1440);
 

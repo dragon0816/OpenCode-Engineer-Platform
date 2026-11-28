@@ -276,6 +276,9 @@ test('the packaged desktop app pairs, chats, guards its window, installs plugins
     const origin = new URL(page.url).origin;
     await page.ready('document.querySelector("#stop")?.disabled === false', 90_000);
     assert.equal(await page.evaluate('location.origin'), origin);
+    assert.ok(await page.evaluate('screenX + outerWidth < -1000 && screenY + outerHeight < -1000'), 'desktop test window is off-screen');
+    await page.ready("document.querySelector('#top-version')?.hidden === false");
+    assert.equal(await page.evaluate("document.querySelector('#top-version').textContent"), 'v' + version);
     // The pairing ticket is consumed and removed from the address.
     assert.equal(await page.evaluate('location.hash.includes("pair=")'), false);
     assert.equal(await page.evaluate('fetch("/api/bootstrap").then((r) => r.status)'), 200);
