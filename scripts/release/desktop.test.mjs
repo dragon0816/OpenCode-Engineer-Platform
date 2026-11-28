@@ -29,6 +29,8 @@ test('fuses keep run-as-Node for the service and turn off Node options and inspe
   assert.equal(desktopFuses[FuseV1Options.EnableCookieEncryption], true);
   assert.ok(electronFile('OEP.exe') && electronFile('locales/zh-TW.pak') && electronFile('LICENSES.chromium.html'));
   assert.ok(!electronFile('apps/web/index.html') && !electronFile('vendor/python/python.exe'));
+  // WebGPU's shader compiler is not shipped; OEP does not use WebGPU.
+  assert.ok(electronFile('d3dcompiler_47.dll') && !electronFile('dxcompiler.dll'));
 });
 
 test('package imports are collected per specifier, ignoring type-only imports', () => {

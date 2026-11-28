@@ -13,8 +13,9 @@ import { desktopIcon } from './desktop-icon.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 
-// Electron runtime files kept next to OEP.exe. Other locales fall back to en-US.
-const runtimeFiles = new Set(['chrome_100_percent.pak', 'chrome_200_percent.pak', 'd3dcompiler_47.dll', 'dxcompiler.dll',
+// Electron runtime files kept next to OEP.exe. Other locales fall back to en-US. dxcompiler.dll (25 MB) is left
+// out: only WebGPU device creation needs it, and OEP does not use WebGPU (DECISIONS 2026-11-28).
+const runtimeFiles = new Set(['chrome_100_percent.pak', 'chrome_200_percent.pak', 'd3dcompiler_47.dll',
   'electron_wer.dll', 'ffmpeg.dll', 'icudtl.dat', 'resources.pak', 'snapshot_blob.bin', 'v8_context_snapshot.bin',
   'vk_swiftshader.dll', 'vk_swiftshader_icd.json', 'vulkan-1.dll']);
 const locales = ['en-US', 'zh-CN', 'zh-TW'];
