@@ -147,7 +147,7 @@ test('the scheduler form lists knowledge bases by title and keeps the ID as the 
       return ['bi-work-synthetic', 'untitled-synthetic'];
     };
     const knowledge = { overview: () => [{ id: 'bi-work-synthetic', title: 'Synthetic Market Intel' }, { id: 'untitled-synthetic', title: '' }] };
-    const runner = new AgentTaskRunner(store, { redact: value => value.replace('Synthetic ', ''), remoteMcp: undefined, toolTickets: undefined,
+    const runner = new AgentTaskRunner(store, { redact: (value: string) => value.replace('Synthetic ', ''), remoteMcp: undefined, toolTickets: undefined,
       knowledge } as unknown as ConstructorParameters<typeof AgentTaskRunner>[1], {} as ChatService,
     { libraryEntries: () => [] } as unknown as WorkflowService, () => {});
     // The title is redacted like every other label; a base without a title falls back to its ID.
