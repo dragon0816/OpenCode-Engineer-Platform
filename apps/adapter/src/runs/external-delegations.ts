@@ -17,6 +17,8 @@ export type ExternalWorkerOptions = {
   executor?: ExternalExecutor;
   synthetic?: (snapshot: Snapshot) => void;
   intakeFixture?: (provider: Provider) => HelperStatus | undefined;
+  // Check the enabled helpers in the background when the adapter starts, as after an upgrade or a settings restart.
+  checkOnStart?: boolean;
 };
 
 export class ExternalDelegations {
@@ -26,6 +28,8 @@ export class ExternalDelegations {
   private readonly notify: (id: string) => void;
   private readonly options: ExternalWorkerOptions;
   private readonly active = new Map<string, { stop: AbortController; checkPolicy: () => void }>();
+  private checks: Promise<unknown> = Promise.resolve();
+  private readonly closing = new AbortController();
 
   constructor(store: WebStore, dispatcher: Dispatcher, sources: ExternalSources,
     notify: (id: string) => void, options: ExternalWorkerOptions = {},
@@ -196,10 +200,31 @@ export class ExternalDelegations {
   }
 
   async refresh(provider: Provider) {
-    if (!this.store.assistantProjects?.hasLegacyHelperReads()) {
-      await this.options.executor?.refresh(provider, AbortSignal.timeout(30_000));
-    }
+    if (!this.store.assistantProjects?.hasLegacyHelperReads()) await this.check(provider);
     return this.status(provider);
+  }
+
+  // Checks run one at a time. The Windows helper boundary admits a single operation and turns a concurrent one
+  // away, so parallel checks of several helpers (「全部重新檢查」) would leave all but one unavailable. Each check
+  // gets its own deadline when its turn comes.
+  private check(provider: Provider) {
+    const turn = this.checks.then(() => this.closing.signal.aborted ? undefined :
+      this.options.executor?.refresh(provider, AbortSignal.any([AbortSignal.timeout(30_000), this.closing.signal])));
+    this.checks = turn.catch(() => {});
+    return turn;
+  }
+
+  // A start or restart forgets every check, so the helpers the owner enabled are checked again in the background.
+  checkEnabled() {
+    if (!this.options.checkOnStart || !this.options.executor || this.store.assistantProjects?.hasLegacyHelperReads()) return;
+    for (const provider of Object.keys(helpers) as Provider[]) {
+      if (this.store.external.settings(provider).enabled) void this.check(provider).catch(() => {});
+    }
+  }
+
+  close() {
+    this.closing.abort();
+    return this.checks;
   }
 
   async authenticate(provider: Provider, action: HelperAuthAction, signal: AbortSignal, relay?: LoginRelay) {

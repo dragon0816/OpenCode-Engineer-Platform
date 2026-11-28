@@ -84,7 +84,7 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
       try {
         if (stopping) break;
         const external = test || process.env.NODE_TEST_CONTEXT ? undefined :
-          { executor: new ExternalExecutor(root, windowsExternalIsolation(dirname(root))) };
+          { executor: new ExternalExecutor(root, windowsExternalIsolation(dirname(root))), checkOnStart: true };
         const service = adapter = await startAdapter(root, runtime, requestStop, !test && !process.env.NODE_TEST_CONTEXT, restart.resolve,
           undefined, external, undefined, undefined, { dataRoot: dirname(root), colleaguePreview, gatewayCredentials: credentials, gatewayCurrent: gateway, fetchGateway: test?.fetchGateway });
         requestedReopen(root, service.pairURL);

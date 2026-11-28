@@ -4,11 +4,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { AttachmentService } from '../../apps/adapter/src/runs/attachments.ts';
 import { HttpError } from '../../apps/adapter/src/http/errors.ts';
 import { helperSettings } from '../../apps/adapter/src/http/external-helpers.ts';
 import { Dispatcher } from '../../apps/adapter/src/runs/dispatcher.ts';
 import { ExternalDelegations } from '../../apps/adapter/src/runs/external-delegations.ts';
+import { ExternalExecutor, type ExternalIsolation } from '../../apps/adapter/src/runs/external-executor.ts';
 import { helpers, type Snapshot } from '../../apps/adapter/src/runs/external-ledger.ts';
 import { ExternalSources } from '../../apps/adapter/src/runs/external-sources.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
@@ -215,6 +217,56 @@ test('public snapshots pin selected bytes, inherit provenance, and release only 
   } finally {
     await dispatcher.close();
     knowledge.close();
+    store.close();
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test('helper checks run one at a time and a start checks only the enabled helpers', async () => {
+  const folder = canonicalWorkspaceDirectory(mkdtempSync(join(tmpdir(), 'oep-helper-checks-')));
+  const root = join(folder, 'web');
+  mkdirSync(root);
+  const store = new WebStore(join(root, 'web.sqlite'));
+  const dispatchers = [new Dispatcher(store.workItems), new Dispatcher(store.workItems)];
+  try {
+    const sources = new ExternalSources(store, { attachments: new AttachmentService(store), workspace: () => root }, root);
+    let active = 0;
+    let most = 0;
+    const seen: string[] = [];
+    // Like the Windows supervisor, this boundary works on one request at a time; overlapping requests are counted.
+    const isolation: ExternalIsolation = {
+      async connect(name, signal) {
+        most = Math.max(most, ++active);
+        seen.push(name);
+        await delay(30);
+        active--;
+        signal.throwIfAborted();
+        return { isolation: 'unavailable', installation: 'unknown', issue: 'setup' };
+      },
+    };
+    const executor = new ExternalExecutor(root, isolation);
+    const providers = ['codex_cli', 'claude_code', 'cursor_agent'] as const;
+    const manual = new ExternalDelegations(store, dispatchers[0], sources, () => {}, { executor });
+    const statuses = await Promise.all(providers.map((name) => manual.refresh(name)));
+    assert.equal(most, 1);
+    assert.deepEqual(seen, providers);
+    for (const status of statuses) assert.deepEqual(status, { isolation: 'unavailable', installation: 'unknown', issue: 'setup', login: 'unknown' });
+    // Without the start option nothing is checked by itself.
+    store.external.saveSettings({ ...store.external.settings(provider), enabled: true });
+    manual.checkEnabled();
+    await manual.close();
+    assert.deepEqual(seen, providers);
+    seen.splice(0);
+    const started = new ExternalDelegations(store, dispatchers[1], sources, () => {}, { executor, checkOnStart: true });
+    started.checkEnabled();
+    await started.refresh('cursor_agent');
+    assert.deepEqual(seen, ['codex_cli', 'cursor_agent']);
+    assert.equal(most, 1);
+    await started.close();
+    await started.refresh('claude_code');
+    assert.deepEqual(seen, ['codex_cli', 'cursor_agent']);
+  } finally {
+    for (const dispatcher of dispatchers) await dispatcher.close();
     store.close();
     rmSync(folder, { recursive: true, force: true });
   }

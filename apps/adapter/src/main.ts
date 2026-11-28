@@ -1872,6 +1872,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     throw error;
   }
   knowledgeGit?.start();
+  external.checkEnabled();
   const trustTimer = setInterval(() => {
     try { refreshLocalMcpTrust(); } catch { /* Request-driven refresh will retry. */ }
   }, 2000);
@@ -1893,7 +1894,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       await closed;
       await dispatcher.close();
       await intakeStopped;
-      await Promise.all([stopped, pluginStopped, mailboxStopped, workflowStopped, telegram.close(), extraction?.close(), knowledgeGit?.stop(), ...active]);
+      await Promise.all([stopped, pluginStopped, mailboxStopped, workflowStopped, telegram.close(), extraction?.close(), knowledgeGit?.stop(),
+        external.close(), ...active]);
       store.close();
     },
   };
