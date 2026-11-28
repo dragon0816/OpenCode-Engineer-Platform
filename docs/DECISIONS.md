@@ -1484,3 +1484,14 @@ Implements the owner decision "Standalone desktop application with Electron" (re
   - Gemini's official spark is a gradient; the single Simple Icons colour is used until Gemini CLI is added.
 - Desktop end-to-end windows: a run showed its window on the owner's screen. With `OEP_DESKTOP_E2E` the shell opens windows at (-20000, -20000), without focus and outside the taskbar, and turns off Chromium's native occlusion tracking so page visibility still follows show and hide. Rejected: `backgroundThrottling: false`, which keeps `document.visibilityState` at `visible` while the window is hidden and breaks the test of the close-to-tray behaviour.
 - Test environment note: keep `OEP_DATA_DIR` short for the desktop upgrade tests. With `.phase0\tmp\data-test-e2e-desktop` the backup path to `web\telegram-chat.sqlite` passed 260 characters and SQLite failed with error 14 (cannot open), which looked like an upgrade failure. A short folder passes.
+
+## 2026-11-29 External helpers must include Gemini CLI (owner decision)
+
+- OEP's external helpers (外部幫手) must support Claude Code, Codex CLI, Cursor Agent **and Gemini CLI**, in both the browser and the desktop flavors.
+- Gemini CLI follows the same model as the others:
+  - a pinned CLI version and SHA-256;
+  - an AppContainer-isolated helper account with copy-in and copy-out;
+  - sign-in through OEP's login relay;
+  - per-run limits;
+  - selection in the composer model menu and in project dialogs.
+- Order of work: first fix the desktop isolation regression (in progress), then add Gemini CLI.
