@@ -1,3 +1,5 @@
+// Must stay the first import: later modules resolve release files when they load.
+import './release-root.mjs';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, readdirSync, mkdirSync, copyFileSync, lstatSync } from 'node:fs';
 import { basename, dirname, join, relative, sep } from 'node:path';

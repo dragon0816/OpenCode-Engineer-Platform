@@ -88,11 +88,7 @@ try {
     Interrupt-Upgrade 'backup'
     if ($repair) { Complete-Repair $InstallRoot $journal }
     else { Stage-ReleaseOEP $release $target $stage }
-    $previousRepo = $env:OEP_REPO_ROOT
-    try {
-        $env:OEP_REPO_ROOT = $target
-        $result = Invoke-OEPDataTool (Node-OEP $target) (Entry-OEP $target $migration) @($DataRoot) '新版資料庫遷移失敗。' $migration
-    } finally { $env:OEP_REPO_ROOT = $previousRepo }
+    $result = Invoke-OEPDataTool (Node-OEP $target) (Entry-OEP $target $migration) @($DataRoot) '新版資料庫遷移失敗。' $migration
     Check-OEP '解析遷移結果 JSON 失敗。' $migration
     $journal.migration = $result | ConvertFrom-Json -AsHashtable
     Write-OEP $journalPath $journal

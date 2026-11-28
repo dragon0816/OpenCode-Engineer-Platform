@@ -332,8 +332,10 @@ function Quote-ArgumentOEP([string]$Value) {
 # OEP.exe is a Windows GUI program, so PowerShell's call operator neither waits for it nor
 # captures its output. Run it as Node through redirected pipes instead. Standard error lines
 # come back as error records, like the 2>&1 form used for node.exe.
-function Invoke-NodeOEP($Node, [string[]]$Arguments) {
+function Invoke-NodeOEP($Node, [string[]]$Arguments, [string]$WorkingDirectory) {
     $info = [Diagnostics.ProcessStartInfo]::new($Node, (($Arguments | ForEach-Object { Quote-ArgumentOEP $_ }) -join ' '))
+    # A started process does not follow PowerShell's location, so pass the folder explicitly.
+    if ($WorkingDirectory) { $info.WorkingDirectory = $WorkingDirectory }
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
     $info.RedirectStandardOutput = $true
