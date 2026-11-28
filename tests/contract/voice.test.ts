@@ -128,3 +128,11 @@ test('voice routes authorize requests and forward bounded audio with metadata-on
   for (const marker of [key, gateway.url, ...Object.values(voiceText), audio.toString('base64')]) assert.ok(!audit.includes(marker));
   assert.ok(readdirSync(root, { recursive: true }).every(name => !/\.(?:webm|wav)$/.test(name.toString())));
 });
+
+test('Chinese transcripts get full-width punctuation while English stays ASCII', async () => {
+  const { chinesePunctuation } = await import('../../apps/adapter/src/opencode/gateway-voice.ts');
+  assert.equal(chinesePunctuation('今天天氣很好,我們下午開會!'), '今天天氣很好，我們下午開會！');
+  assert.equal(chinesePunctuation('你好. 明天見?'), '你好。明天見？');
+  assert.equal(chinesePunctuation('The weather is nice today. See you at 3:30, OK?'), 'The weather is nice today. See you at 3:30, OK?');
+  assert.equal(chinesePunctuation('版本 1.0.16 已發布'), '版本 1.0.16 已發布');
+});

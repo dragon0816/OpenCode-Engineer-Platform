@@ -6,6 +6,14 @@ export type VoiceLanguage = 'zh' | 'en' | 'auto';
 export const voiceModelName = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-z\d_][a-z\d_.:/@+~-]{0,159}$/i.test(value) && !value.includes('://');
 
+const cjk = '\u3400-\u9fff\uf900-\ufaff';
+const fullWidth: Record<string, string> = { ',': '，', '.': '。', '!': '！', '?': '？', ':': '：', ';': '；' };
+// Whisper often emits ASCII punctuation in Chinese text. Convert it when it follows a CJK character.
+export function chinesePunctuation(text: string) {
+  return text.replace(new RegExp(`([${cjk}])\\s*([,.!?:;])(?=\\s|[${cjk}]|$)`, 'gu'), (_, char: string, mark: string) => char + fullWidth[mark])
+    .replace(new RegExp(`([，。！？：；])\\s+(?=[${cjk}])`, 'gu'), '$1');
+}
+
 type VoiceFailure = 'no-model' | 'unreachable' | 'timeout' | 'too-long' | 'failed';
 export class GatewayVoiceError extends Error {
   readonly outcome: VoiceFailure;
@@ -66,7 +74,7 @@ export function gatewayVoice(options: GatewayConnection, catalog = (): GatewayMo
         const value = upstreamJson(await boundedUpstreamText(response)) as { text?: unknown } | null;
         signal.throwIfAborted();
         if (typeof value?.text !== 'string' || redact(value.text) !== value.text) throw new GatewayVoiceError('failed');
-        return value.text.trim();
+        return chinesePunctuation(value.text.trim());
       } catch (error) {
         if (error instanceof GatewayVoiceError) throw error;
         throw new GatewayVoiceError(timeout.aborted ? 'timeout' : response?.ok ? 'failed' : 'unreachable');
