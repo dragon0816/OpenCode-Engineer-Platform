@@ -1,37 +1,47 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
-import { join, parse } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, parse, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
+import { restoreCursorHelperSchema } from '../fixtures/upgrade/cursor-helper-schema.ts';
 import { webLedgerVersion } from '../../apps/adapter/src/runs/ledger.ts';
-import { parseProjectFolder, projectDirectory } from '../../apps/adapter/src/runs/assistant-project-folders.ts';
+import { parseProjectFolder, projectDirectory, projectRootDirectory } from '../../apps/adapter/src/runs/assistant-project-folders.ts';
 import { ProjectGit } from '../../apps/adapter/src/runs/project-repository.ts';
 import { sessionPermissions, allowedModelTool, writeFileTool, writeWorkbookTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { HttpError } from '../../apps/adapter/src/http/errors.ts';
-import { guardedFixtureDirectory } from '../project-test-directory.ts';
 
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 const error = (code: string) => (issue: unknown) => issue instanceof HttpError && issue.detail.code === code;
 
-function scaffold(folder?: string) {
-  const root = mkdtempSync(join(tmpdir(), 'oep-assistant-project-contract-'));
+function scaffold() {
+  const scratch = resolve('.phase0/tmp');
+  mkdirSync(scratch, { recursive: true });
+  const root = mkdtempSync(join(scratch, 'oep-assistant-project-contract-'));
   const data = join(root, 'data');
   mkdirSync(data);
-  return { root, data, folder: folder ?? join(root, 'Synthetic project'), file: join(data, 'web.sqlite') };
+  return { root, data, folder: join(root, 'Synthetic project'), file: join(data, 'web.sqlite') };
 }
+
+test('the default projects root stays absent until the owner creates a project', { skip: process.platform !== 'win32' }, (t) => {
+  const { root, data } = scaffold();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(root, 'Documents', 'OEP Projects');
+  assert.deepEqual(projectRootDirectory(path, data, true), { path, exists: false });
+  assert.equal(existsSync(join(root, 'Documents')), false);
+  assert.deepEqual(projectRootDirectory(path, data, true, true), { path, exists: true });
+  assert.equal(existsSync(path), true);
+});
 
 test('project permissions, writer reservation, explicit apply, remote staging and direct Git revert', {
   skip: process.platform !== 'win32',
 }, async (t) => {
-  const { root, data, folder, file } = scaffold(guardedFixtureDirectory('oep-synthetic-project-'));
-  t.after(() => {
-    rmSync(root, { recursive: true, force: true });
-    rmSync(folder, { recursive: true, force: true });
-  });
+  const { root, data, folder, file } = scaffold();
+  mkdirSync(folder);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
   const store = new WebStore(file);
   const settings = store.assistantProjects!;
   settings.git = new ProjectGit(join(root, 'project-git'));
@@ -204,14 +214,15 @@ test('v20 assistant settings migration preserves legacy ownership and rolls back
   const { file } = scaffold();
   new WebStore(file).close();
   const fixture = new DatabaseSync(file);
+  restoreCursorHelperSchema(fixture, false);
   fixture.exec(`
     DROP TABLE plugin_events;
     DROP TABLE plugin_event_admissions;
     DROP TABLE plugin_mailbox_settings;
     DROP TABLE plugin_intakes;
-    DROP TABLE external_helper_limits;
+    DROP TABLE attention_seen; DROP TABLE attention_observed; DROP TABLE attention_preferences;
     DROP TABLE agent_workbook_settings;
-    DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer; DROP TABLE assistant_project_handovers;
+    DROP TABLE web_project_settings; DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer; DROP TABLE assistant_project_handovers;
     DROP TABLE web_confidential_sessions;
     DROP TABLE web_tool_audit;
     DROP TABLE gateway_search_settings;
@@ -241,8 +252,9 @@ test('v23 project settings migrate existing bindings with empty metadata and han
   new WebStore(file).close();
   {
     using db = new DatabaseSync(file);
+    restoreCursorHelperSchema(db, false);
     db.exec(`
-      DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer;
+      DROP TABLE web_project_settings; DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer;
       DROP TABLE agent_task_conversations; DROP TABLE scheduled_agent_occurrences; DROP TABLE scheduled_agent_tasks;
       DROP TABLE plugin_events;
       DROP TABLE plugin_event_admissions;
@@ -253,7 +265,7 @@ test('v23 project settings migrate existing bindings with empty metadata and han
       ALTER TABLE assistant_project_folders DROP COLUMN default_branch;
       ALTER TABLE assistant_project_changes DROP COLUMN regeneration;
       DROP TABLE agent_workbook_settings;
-      DROP TABLE external_helper_limits;
+      DROP TABLE attention_seen; DROP TABLE attention_observed; DROP TABLE attention_preferences;
       PRAGMA user_version=23;
     `);
     db.prepare('INSERT INTO assistant_project_folders VALUES (?,?,?,?,?,?,?,?)')

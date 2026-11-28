@@ -17,7 +17,7 @@ import { openBiReviewStore, verifyBiSourceOwners, verifyBiSourceReceipts } from 
 import { biOwnershipTables, legacyBiOwnership, openBiChannelStore, verifyBiOwnership } from '../../packages/knowledge/src/bi/ownership.ts';
 import { dataMigrations } from './data-migrations.ts';
 import { assistantSettingsVersion, attentionVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, externalHelperLimitsVersion,
-  kbGitVersion, modelNotesVersion, pluginEventsVersion, pluginIntakeVersion, projectFoldersVersion, projectLocationsVersion, projectSettingsVersion,
+  kbGitVersion, modelNotesVersion, pluginEventsVersion, pluginIntakeVersion, projectFoldersVersion, projectLocationsVersion, projectsRootVersion, projectSettingsVersion,
   scheduledTasksVersion,
   shareInstallationsVersion, webToolsVersion, workbookCapabilityVersion,
   workflowFormsVersion, workflowRunsVersion } from '../../apps/adapter/src/runs/ledger.ts';
@@ -258,6 +258,7 @@ const webV29Empty = new Set(['scheduled_agent_tasks', 'scheduled_agent_occurrenc
 const webV30Empty = new Set(['kb_git_signer', 'kb_git_publishers', 'kb_git_editions', 'kb_git_subscriptions']);
 const webV31Empty = new Set(['assistant_project_locations']);
 const webV33Empty = new Set(['attention_seen', 'attention_observed', 'attention_preferences']);
+const webV34Empty = new Set(['web_project_settings']);
 const knowledgeV2Empty = new Set(['vault_classifications']);
 const knowledgeV4Empty = new Set(['published_imports']);
 const knowledgeV5Empty = new Set(['review_card_decisions']);
@@ -344,7 +345,7 @@ async function verifyNewCentralStore(name, next, before) {
     const empty = new Set(['runs', 'run_events', ...webAdditions, ...webV3Empty, ...webV5Empty, ...webV6Empty,
       ...webV7Empty, ...webV8Empty, ...webV9Empty, ...webV10Empty, ...webV12Empty, ...webV13Empty, ...webV14Empty, ...webV15Empty,
       ...webV16Empty, ...webV17Empty, ...webV18Empty, ...webV19Empty, ...webV21Empty, ...webV22Empty, ...webV23Empty, ...webV24Empty,
-      ...webV26Empty, ...webV27Empty, ...webV28Empty, ...webV29Empty, ...webV30Empty, ...webV31Empty, ...webV33Empty]);
+      ...webV26Empty, ...webV27Empty, ...webV28Empty, ...webV29Empty, ...webV30Empty, ...webV31Empty, ...webV33Empty, ...webV34Empty]);
     verifyEmptyAdditions(name, next.counts, empty);
     if (Object.keys(next.counts).some((table) => table !== 'channel_accounts' && table !== 'agent_workbook_settings' &&
         !empty.has(table) && !Object.hasOwn(seeds, table) && !Object.hasOwn(schedules, table))) {
@@ -437,6 +438,7 @@ async function reconcileUpgrade() {
     const addKbGit = file === 'web.sqlite' && prior.userVersion < kbGitVersion && next.userVersion >= kbGitVersion;
     const addProjectLocations = file === 'web.sqlite' && prior.userVersion < projectLocationsVersion && next.userVersion >= projectLocationsVersion;
     const addAttention = file === 'web.sqlite' && prior.userVersion < attentionVersion && next.userVersion >= attentionVersion;
+    const addProjectsRoot = file === 'web.sqlite' && prior.userVersion < projectsRootVersion && next.userVersion >= projectsRootVersion;
     const seedKnowledge = knowledge && [0, 1].includes(prior.userVersion) && next.userVersion >= 2;
     const seedBi = knowledge && [0, 1, 2].includes(prior.userVersion) && next.userVersion >= 3;
     const addPublishedImports = knowledge && prior.userVersion < importedKnowledgeVersion && next.userVersion >= importedKnowledgeVersion;
@@ -495,6 +497,7 @@ async function reconcileUpgrade() {
         if (addKbGit) verifyEmptyAdditions(name, next.counts, webV30Empty);
         if (addProjectLocations) verifyEmptyAdditions(name, next.counts, webV31Empty);
         if (addAttention) verifyEmptyAdditions(name, next.counts, webV33Empty);
+        if (addProjectsRoot) verifyEmptyAdditions(name, next.counts, webV34Empty);
         if (addGitEditions) verifyEmptyAdditions(name, next.counts, knowledgeV9Empty);
         if (addIntroductions) verifyEmptyAdditions(name, next.counts, knowledgeV7Empty);
         if (addWorkingDeletions) verifyEmptyAdditions(name, next.counts, knowledgeV8Empty);
@@ -520,6 +523,7 @@ async function reconcileUpgrade() {
               !(addPluginEvents && webV28Empty.has(table)) &&
               !(addScheduledTasks && webV29Empty.has(table)) && !(addKbGit && webV30Empty.has(table)) &&
               !(addProjectLocations && webV31Empty.has(table)) && !(addAttention && webV33Empty.has(table)) &&
+              !(addProjectsRoot && webV34Empty.has(table)) &&
               !(addPublishedImports && knowledgeV4Empty.has(table)) && !(addCardDecisions && knowledgeV5Empty.has(table)) &&
               !(addConversionReviews && knowledgeV6Empty.has(table)) && !(addIntroductions && knowledgeV7Empty.has(table)) &&
               !(addWorkingDeletions && knowledgeV8Empty.has(table)) && !(addGitEditions && knowledgeV9Empty.has(table)) && !(addTelegramProgress && table === 'telegram_progress')) {

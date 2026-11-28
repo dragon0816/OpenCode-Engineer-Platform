@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstatSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, parse, posix, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, parse, posix, resolve, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { atRepo } from '../../../launcher/src/paths.ts';
 import { HttpError } from '../http/errors.ts';
@@ -43,13 +43,14 @@ const pathKey = (path: string) => path.normalize('NFC').toLowerCase();
 const contains = (parent: string, child: string) => child === parent || child.startsWith(parent + sep);
 const overlaps = (a: string, b: string) => contains(a, b) || contains(b, a);
 
-export function parseProjectFolder(value: unknown): ProjectSelection | null {
+export function parseProjectFolder(value: unknown, pathForMissing?: (clone?: CloneRequest) => string): ProjectSelection | null {
   if (value === null) return null;
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid();
   const { path, mode = 'review', classification = 'unclassified', confirm, confirmDirect,
     defaultBranch, hostId = localHostId, repository, ...unknown } = value as Record<string, unknown>;
-  if (Object.keys(unknown).length || typeof path !== 'string' || !path.trim() || path.length > 1024 ||
-      !path.isWellFormed() || /[\x00-\x1f]/.test(path) || !isAbsolute(path) ||
+  const automatic = path === undefined || path === '' ? pathForMissing : undefined;
+  if (Object.keys(unknown).length || !automatic && (typeof path !== 'string' || path.length > 1024 ||
+      !path.isWellFormed() || /[\x00-\x1f]/.test(path) || !isAbsolute(path)) ||
       mode !== 'review' && mode !== 'direct' ||
       classification !== 'unclassified' && classification !== 'public' && classification !== 'confidential') throw invalid();
   if (typeof hostId !== 'string' || !projectHost(hostId)) throw new HttpError(400, 'project-host-unavailable');
@@ -59,7 +60,7 @@ export function parseProjectFolder(value: unknown): ProjectSelection | null {
   if (branch && (branch === '@' || branch.startsWith('-') || branch.includes('..') || branch.includes('@{') ||
       /[\s~^:?*\[\\]/.test(branch) || branch.endsWith('.') ||
       branch.split('/').some(part => !part || part.startsWith('.') || part.endsWith('.lock')))) throw invalid();
-  return { path, mode, classification, confirm, defaultBranch: branch, hostId,
+  return { path: automatic ? automatic(clone) : path as string, mode, classification, confirm, defaultBranch: branch, hostId,
     ...(clone && { clone }), ...(mode === 'direct' && { confirmDirect: true }) };
 }
 
@@ -110,22 +111,31 @@ function gitRoot(path: string) {
   return result.status === 0 && pathKey(resolve(result.stdout.trim())) === pathKey(path);
 }
 
-function inspectProjectDirectory(input: string, dataRoot: string) {
-  if (process.platform !== 'win32' || !/^[a-z]:\\/i.test(input)) throw invalid();
-  let directory: ReturnType<typeof inspectWorkspaceDirectory>;
-  try { directory = inspectWorkspaceDirectory(input); }
-  catch { throw invalid(); }
-  const { path, info: { dev, ino, birthtimeNs } } = directory;
+function checkProjectLocation(path: string, dataRoot: string) {
   const key = pathKey(path);
   const drive = parse(path).root;
   const localApp = process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local');
-  const forbidden = [dataRoot, atRepo(), process.env.SystemRoot, process.env.WINDIR, process.env.ProgramFiles,
+  const packaged = existsSync(atRepo('config/release.manifest.json'));
+  const install = packaged && /^\d+\.\d+\.\d+$/.test(basename(atRepo())) ? dirname(atRepo()) : atRepo();
+  // Source checkouts keep synthetic fixtures in this ignored directory. An installation stays protected in full.
+  const checkoutScratch = !packaged && contains(pathKey(atRepo('.phase0/tmp')), key) && existsSync(atRepo('.git'));
+  const forbidden = [dataRoot, checkoutScratch ? undefined : install, process.env.SystemRoot, process.env.WINDIR, process.env.ProgramFiles,
     process.env['ProgramFiles(x86)'], process.env.ProgramData, process.env.APPDATA, join(localApp, 'OEP'),
     join(localApp, 'Programs', 'OEP'), join(localApp, 'Packages'), join(drive, '$Recycle.Bin'),
     join(drive, 'System Volume Information')].filter((item): item is string => Boolean(item));
   if (path === drive ||
       contains(key, pathKey(homedir())) || forbidden.some((item) => overlaps(key, pathKey(resolve(item))))) throw invalid();
-  return { path, key, identity: [dev, ino, birthtimeNs].join(':') };
+}
+
+function inspectProjectDirectory(input: string, dataRoot: string) {
+  if (process.platform !== 'win32' || !/^[a-z]:\\/i.test(input)) throw invalid();
+  checkProjectLocation(resolve(input), dataRoot);
+  let directory: ReturnType<typeof inspectWorkspaceDirectory>;
+  try { directory = inspectWorkspaceDirectory(input); }
+  catch { throw invalid(); }
+  const { path, info: { dev, ino, birthtimeNs } } = directory;
+  checkProjectLocation(path, dataRoot);
+  return { path, key: pathKey(path), identity: [dev, ino, birthtimeNs].join(':') };
 }
 
 function validateProjectDirectory(input: string, dataRoot: string) {
@@ -136,6 +146,26 @@ function validateProjectDirectory(input: string, dataRoot: string) {
 }
 
 export const projectDirectory = (input: string, dataRoot: string) => validateProjectDirectory(input, dataRoot).path;
+
+export function projectRootDirectory(input: string, dataRoot: string, useDefault: boolean, create = false) {
+  const invalidRoot = () => new HttpError(400, 'projects-root-invalid');
+  if (typeof input !== 'string' || input.length > 900 || !input.isWellFormed() || /[\x00-\x1f]/.test(input) ||
+      !/^[a-z]:\\/i.test(input)) throw invalidRoot();
+  const path = resolve(input);
+  try {
+    checkProjectLocation(path, dataRoot);
+    if (!useDefault || existsSync(path)) return { path: projectDirectory(path, dataRoot), exists: true };
+    // A fresh profile may have neither Documents nor the default projects root yet.
+    const parent = dirname(path);
+    const anchor = existsSync(parent) ? parent : dirname(parent);
+    const { info, path: canonical } = inspectWorkspaceDirectory(anchor);
+    worker(['validate', canonical, [info.dev, info.ino, info.birthtimeNs].join(':')]);
+    if (pathKey(canonical) !== pathKey(anchor)) throw invalidRoot();
+    if (!create) return { path, exists: false };
+    mkdirSync(path, { recursive: true });
+    return { path: projectDirectory(path, dataRoot), exists: true };
+  } catch { throw invalidRoot(); }
+}
 
 function projectPath(root: string, name: string) {
   if (name.length > 240 || name.split('/').length > 16 ||

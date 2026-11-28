@@ -13,6 +13,8 @@ const messages = {
   'project-file-conflict': '{path} 已變更。請檢查檔案後再套用或還原。',
   'project-view-path': '請選擇專案內的相對路徑。',
   'project-folder-invalid': '請選擇支援的本機專案資料夾。',
+  'projects-root-invalid': '請選擇 OEP 安裝目錄、資料目錄及系統資料夾以外的本機專案根目錄。',
+  'project-path-changed': '專案資料夾路徑已變更。請確認新路徑及資料夾權限。',
   'project-folder-conflict': '資料夾或檔案已變更，或目前無法使用要求的存取權限。請重新載入並檢查設定。',
   'project-folder-confirm': '請確認專案資料夾權限。若選擇直接寫入，請另行確認。',
   'project-folder-git-required': '直接寫入需要本機 Git 專案的根資料夾。',

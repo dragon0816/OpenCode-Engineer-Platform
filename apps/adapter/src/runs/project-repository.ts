@@ -44,6 +44,13 @@ export function projectRepoUrl(value: unknown) {
 
 export const isHttpsRepo = (url: string) => /^https:\/\//i.test(url);
 
+export function projectRepoName(url: string) {
+  const path = scpLike.exec(url)?.[3] ?? new URL(url).pathname;
+  const name = path.replace(/\/+$/, '').split('/').at(-1) ?? '';
+  try { return decodeURIComponent(name).replace(/\.git$/i, ''); }
+  catch { return name.replace(/\.git$/i, ''); }
+}
+
 export function projectCredential(username: unknown, token: unknown): GitCredential | undefined {
   if ((username === undefined || username === '') && (token === undefined || token === '')) return;
   if (typeof username !== 'string' || typeof token !== 'string' || !username.trim() || !token || username.length > 200 ||

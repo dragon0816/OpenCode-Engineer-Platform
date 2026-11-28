@@ -1735,6 +1735,27 @@ let attachedFolders = [];
 const folderForm = find('project-folder-form');
 const folderProject = find('folder-project');
 const folderStatus = find('project-folder-status');
+const projectsRootField = find('settings-projects-root');
+const projectsRootPicker = find('settings-pick-projects-root');
+const projectsRootStatus = find('settings-projects-root-status');
+const projectsRootRoute = '/api/settings/projects/root';
+
+async function loadProjectsRoot() {
+  if (projectsRootPicker.disabled) return;
+  try { projectsRootField.value = (await request(projectsRootRoute)).path; }
+  catch (error) { setText(projectsRootStatus, errorText(error)); }
+}
+
+projectsRootPicker.addEventListener('click', async () => {
+  projectsRootPicker.disabled = true;
+  setText(projectsRootStatus, message('biBuilder.openingPicker'));
+  try {
+    const { folder } = await request('/api/agents/project-folder-picker', { data: { locale: getLocale() } });
+    if (folder) projectsRootField.value = (await request(projectsRootRoute, { data: { path: folder } })).path;
+    setText(projectsRootStatus, folder ? message('project.projects-root-saved') : message('biBuilder.pickerCancelled'));
+  } catch (error) { setText(projectsRootStatus, errorText(error)); }
+  finally { projectsRootPicker.disabled = false; }
+});
 
 function updateProjectRead() {
   const folders = !current || sessionAgent(current.id)?.builtin === 'main' ? projectFolders.find((entry) => entry.id === project)?.folders ?? [] : [];
@@ -2922,7 +2943,10 @@ providerCheck.addEventListener('click', async () => {
 
 function loadActiveSettingsSection() {
   if (activeSettingsSection === 'input') void voice.refresh();
-  if (activeSettingsSection === 'projects') void loadAttachedFolders();
+  if (activeSettingsSection === 'projects') {
+    void loadAttachedFolders();
+    void loadProjectsRoot();
+  }
   if (activeSettingsSection === 'model') {
     loadGatewaySearch();
     loadBrowserSearch();

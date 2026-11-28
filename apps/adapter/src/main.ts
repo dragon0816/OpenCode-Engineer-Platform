@@ -205,7 +205,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   pluginOptions?: { dataRoot?: string; version?: string; fetchBiPage?: ConstructorParameters<typeof DocumentExtraction>[3];
     biScheduleClock?: () => number; agentScheduleClock?: () => number; colleaguePreview?: boolean; gatewayCredentials?: CredentialEnvironment; gatewayCurrent?: { url?: string; key?: string };
     fetchGateway?: typeof fetch; openPreviewBrowser?: typeof openBrowser; companyConnectors?: CompanyConnectors;
-    attachmentGit?: Pick<ProjectGit, 'output'> }) {
+    projectGit?: ProjectGit; attachmentGit?: Pick<ProjectGit, 'output'> }) {
   const root = canonicalWorkspaceDirectory(dataRoot);
   const pluginRoot = pluginOptions?.dataRoot ? canonicalWorkspaceDirectory(pluginOptions.dataRoot) : root;
   for (const project of projects) {
@@ -326,9 +326,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   delegations.registerWorker(store, chat, telegram.delegationBi, intake);
   delegations.registerExternal(external);
   const projectGitState = join(root, projectGitFolder);
-  const projectGit = new ProjectGit(projectGitState);
+  const projectGit = pluginOptions?.projectGit ?? new ProjectGit(projectGitState);
   const projectSecrets = dpapiStorage(projectGitState, 'credentials');
-  const management = agentManagement(root, store, runtime, telegram, external, { git: projectGit, secrets: projectSecrets });
+  const management = agentManagement(root, store, runtime, telegram, external, { dataRoot: pluginRoot, git: projectGit, secrets: projectSecrets });
   const gitReferences = new GitReferences(root, pluginOptions?.attachmentGit ?? projectGit);
   const loginExchanges = new Map<string, { owner: string; relay: LoginExchange }>();
   const capabilities = capabilityManagement(store, runtime.knowledge, referencePicker ?? pickLocalReference, workflows, workflowAuthoring, () => runtime.alias);
@@ -526,6 +526,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         const [folder] = await (referencePicker ?? pickLocalReference)('folder', locale, client.signal);
         send(response, 200, { folder: folder ?? null });
       } finally { pickingProjectFolder = false; }
+      return;
+    }
+    if (path === '/api/agents/project-folder-preview' && method === 'POST') {
+      send(response, 200, management.previewProjectFolder(await body(request, 8192)));
       return;
     }
     if (projectFiles) {
@@ -1013,6 +1017,11 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         store.saveTurnLimits(limits);
       }
       send(response, 200, { values: store.turnLimits(), fields: turnLimitFields });
+      return;
+    }
+    if (path === '/api/settings/projects/root') {
+      if (method !== 'GET' && method !== 'POST') throw new HttpError(405, 'method-not-allowed');
+      send(response, 200, method === 'GET' ? management.projectsRoot() : management.saveProjectsRoot(await body(request, 8192)));
       return;
     }
     if (path === '/api/settings/projects') {

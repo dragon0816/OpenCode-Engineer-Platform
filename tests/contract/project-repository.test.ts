@@ -56,7 +56,9 @@ test('read-only Git attachment keeps each fetched revision and removes only the 
 });
 
 function scratch(t: { after: (fn: () => void) => void }) {
-  const root = mkdtempSync(join(tmpdir(), 'oep-project-repository-'));
+  const base = resolve('.phase0/tmp');
+  mkdirSync(base, { recursive: true });
+  const root = mkdtempSync(join(base, 'oep-project-repository-'));
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
   return root;
 }
