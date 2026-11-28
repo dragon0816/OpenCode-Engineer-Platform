@@ -418,3 +418,35 @@ The tech lead owns the browser, install, backup, Windows, Excel and release gate
 - Next steps:
   1. The tech lead runs the remaining gates.
   2. The tech lead walks through Add project in the installed GUI, with a synthetic Git repository over HTTPS and SSH and an existing checkout.
+
+## 2026-11-28: 1.0.15 upgraded and phase 1 verified on the installed build
+
+- Main `dfe1d89`, merging integration `0789128`.
+- Package `dist/OEP-1.0.15-windows-x64-bundled.zip`, SHA-256 2f1515cd…, 556 MB. It includes SearXNG.
+- Full serial gates passed. The run was split in three:
+  - Part 1: 15/15. The browser locale check needed product names allowlisted.
+  - Part 2: 15/15. A test-only fix matches BI intake replies by the whole number.
+  - Part 3: build, bundled build, windows, web, excel and release:bundled passed. The bundled build first exposed a secret-scan crash on SearXNG files: Uint8Array input to `decodeText`. That is fixed, with a test.
+  - install, upgrade and backup first failed because the `Local\OEP.Maintenance` mutex was held by an unknown process. They passed on rerun once the mutex was free.
+- Dry run on a copy of real data: web 26→31, knowledge 6→9, telegram unchanged, 0 errors, no row changes.
+- Upgraded 1.0.14 → 1.0.15 (`UPGRADE OK`).
+- Live walk-through with my own browser, paired through `Get-OEPPairUrl.ps1`:
+  - Web search: Taipei weather returned 19–24°C from CWA. TAIEX returned 39,308.08 from Yahoo.
+  - Link reader panel: the Yahoo quote page rendered in the panel.
+  - Knowledge citations: I granted model consent and bound Market Intel to 有容. 上銀科技 is answered with card citations. SpaceX is not in the published edition, and the agent correctly abstains.
+  - Skill: agent-browser (`oep_browser`) read the CWA page.
+  - Capabilities tabs: plugins, Skill, Workflow, MCP and Marketplace render. Marketplace shows signed in.
+  - Project creation: with a blank name, it is auto-named "oep-verify-project 智能體".
+  - Scheduled task: a run-once instruction executed at 16:17. The result was saved as a conversation and linked from the run history.
+  - Settings: 模型提供者 shows "SearXNG（本機備援）" running, with wikidata not responding. The search engine was switched to Bing, per the owner's earlier choice.
+- Settings I changed on the owner's install, all reversible:
+  - Market Intel model consent turned on, and the KB bound to 有容.
+  - Local search engine set to Bing.
+  - Test schedule "OEP 驗收測試排程（可刪除）" created.
+  - Test project and agent "oep-verify-project 智能體" created, on a scratch folder.
+- Not verified:
+  - MCP inside chat: no MCP server is configured on the owner's install. The automated `test:e2e:mcp` passed.
+  - The BI plugin on the install is still 1.6.3. 1.6.5 (KB cleanup) is on the Desktop and should be installed through Capabilities → 外掛 → 從檔案更新.
+- Found issues to fix next:
+  - The scheduler form shows the RAG placeholder as 「RAG（1.0.15 提供）」. It should say 1.0.16.
+  - The scheduler knowledge checkbox shows the vault ID instead of 「Market Intel」.
