@@ -494,3 +494,42 @@ Branch `t3/build-oep-electron-desktop`, based on `t3/oep-1015-final-terminology-
 2. Build the release version with `npm run build:desktop -- <version>`, signed if the certificate is ready.
 3. Clean Windows 11 walk-through from `RELEASE_CHECKLIST.md` (desktop section), including a real 1.0.15 → desktop upgrade.
 4. Later: desktop speech recognizer, Windows notifications, auto-update, measuring whether `dxcompiler.dll` (25 MB) can go.
+
+## 2026-11-28: desktop app integrated into 1.0.15 main (1.0.16 release build)
+
+Branch `t3/integrate-electron-desktop` (from local main dfe1d89 plus 043f8a6). Decisions: [integration](DECISIONS.md#2026-11-28-desktop-app-integrated-into-1015-main-1016), [dictation (temporary)](DECISIONS.md#2026-11-28-dictation-hidden-in-the-desktop-app-temporary-pending-the-owner), [dxcompiler.dll](DECISIONS.md#2026-11-28-desktop-package-leaves-out-dxcompilerdll).
+
+### Done
+
+- Merged `t3/build-oep-electron-desktop` (03c3444) with `--no-ff` (d98ebbf). Conflicts in `web.ts`, `runtime.pin.json`, `build-release.mjs`, `bundled.mjs`, `compliance.mjs`, DECISIONS and HANDOFF; both sides kept (details in the merge commit and DECISIONS).
+- Scheduler form: RAG placeholder says 1.0.16 in both locales; knowledge-base checkboxes show the title and keep the vault ID as value (contract tests added).
+- Desktop window hides dictation and explains it in Settings → 輸入; browser mode unchanged.
+- 「尚未連線」 root cause: the upgrade fixture's MCP server had no `name`, `/api/agents` threw (503) in both modes. Fixture completed; the upgrade e2e now requires a finished start.
+- Packaged e2e: chat through a loopback synthetic Gateway, default Skills, bundled SearXNG start, dedicated-Edge rendered read, plugin install with the real buttons (synthetic, BI 1.6.3 then 「從檔案更新」 to 1.6.5), tray 「停止服務並結束」, no leftover processes.
+- `dxcompiler.dll` removed after measuring (only WebGPU needs it).
+- Colleague guide: data locations, tray, SmartScreen, dictation note.
+- Release build `npm run build:desktop -- 1.0.16`, unsigned: `dist/OEP-1.0.16-windows-x64-desktop-setup.exe` 228,438,941 bytes (217.9 MiB), SHA-256 `640f75f8…36bb`; ZIP 695,048,805 bytes; installed 694,036,003 bytes (661.9 MiB, 5,525 files). Build log reports the payload matches the release manifest.
+
+### Verification (isolated data under `.phase0/tmp`, synthetic Gateway)
+
+- lint pass; typecheck pass; `npm test` 291/291; scan 0 hits (1,390 files); `test:desktop` 25/25.
+- `test:e2e:desktop` 2/2 against the 1.0.16 ZIP, with `OEP_TEST_BROWSER_RELEASE` = the 1.0.15 bundled ZIP (isolated 1.0.15 → desktop upgrade and rollback).
+- `test:release:determinism` 1/1 plain and 1/1 with `OEP_TEST_DESKTOP=1`.
+- `test:e2e:scheduled-tasks` 1/1; `test:plugins` 21/21; `test:e2e:bi-plugin` 12/12.
+- Extra: `tests/e2e/web-browser.test.ts` (browser mode, includes the dictation flow) passed, exit 0.
+- Not run here (tech lead): install, upgrade, backup, windows, excel, `test:release:bundled`. `setup.exe` itself was not run, because it installs into the real `%LOCALAPPDATA%\Programs\OEP`; the e2e runs the same bootstrap (`Install-OEPDesktop.ps1`) into an isolated folder.
+
+### Known issues and risks
+
+- The shared gate venv `%TEMP%\oep-verify-venv` has a broken `openpyxl` (no `__init__.py`, changed 2026-11-28 12:13). `test:plugins` then fails its dependency check. I used a fresh venv in `.phase0/tmp/venv` from `tests/oracles/requirements.txt`. Reinstall openpyxl in the shared venv before the next gate run.
+- Windows 260-character path limit: SearXNG's libcurl DLL fails to load when the version folder path exceeds about 155 characters. Default installs are far below this; deep test folders are not (keep `OEP_DATA_DIR` short).
+- NSIS prints warning 9000 about the file name containing "setup" (Windows compatibility shims). Pre-existing on the desktop branch; harmless for this installer, can be revisited with signing.
+- `/api/agents` still fails as a whole on a malformed MCP row (no supported version writes one).
+- Real-PC items unchanged from the desktop branch: native file dialog, microphone, tray clicks, logon autostart, clean-VM install, real 1.0.15 data upgrade.
+
+### Next steps
+
+1. Tech lead: review the branch; run install, upgrade, backup, windows, excel and `test:release:bundled`; merge.
+2. Owner/IT: Authenticode certificate, then rebuild with `OEP_SIGN_COMMAND` set.
+3. Clean Windows 11 walk-through of `setup.exe` (desktop section of RELEASE_CHECKLIST), including SmartScreen 「仍要執行」 and a real 1.0.15 → 1.0.16 upgrade.
+4. Owner: choose the desktop speech recognizer (then revisit the temporary dictation decision).

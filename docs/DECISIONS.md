@@ -1387,3 +1387,40 @@ Implements the owner decision "Standalone desktop application with Electron" (re
 - The shell's audio-only permission for the OEP page stays, so a later recognizer needs no new permission work.
 - Temporary: the owner still has to choose a desktop recognizer. Options include a local speech model, the company Gateway's transcription endpoint or the Windows speech API. Revisit this entry when that choice is made.
 - Rejected: leaving the button visible and failing on first use. Colleagues would see an error for a feature that cannot work.
+
+## 2026-11-28 Desktop app integrated into 1.0.15 main (1.0.16)
+
+- Merge: `t3/build-oep-electron-desktop` (03c3444) merged into main with `--no-ff`. Conflicts were resolved by keeping both sides:
+  - `bundleRuntimes(files, pin, wheels, download, read, { node })` keeps main's `read` argument for SearXNG and the desktop option that leaves out `vendor/node`. The desktop flavor therefore carries `vendor/searxng` exactly as the bundled browser flavor does.
+  - The release secret scan treats `vendor/searxng/` and the Electron runtime files as pinned upstream files. In those files only credential and private-key hits block a build, as for the other pinned runtimes.
+  - Same-user pairing (`Get-OEPPairUrl.ps1`) works in the desktop flavor: `requestedReopen(root, pairURL)` writes the pairing URL for a request with an output file, and an empty request reopens the desktop window.
+- The packaged end-to-end test checks the 1.0.15 additions from the package itself:
+  - the default `agent-browser`, `web-test` and `searxng-search` Skills are seeded;
+  - the SearXNG test starts the bundled SearXNG from `vendor/python` and `vendor/searxng` (state `running`);
+  - the link reader reads a script-rendered page through the dedicated Edge, whose profile is under `<data root>\web-edge`;
+  - no Python or Edge process is left after a stop.
+- 「尚未連線」 after the synthetic upgrade, root cause:
+  - `GET /api/agents` threw a `TypeError` and answered 503. The upgrade fixture (`tests/fixtures/upgrade/phase3b.ts`) stored a local MCP server without a `name`. `runtime.redact(server.name)` failed on `undefined`, and the workbench start stopped at 「尚未連線」.
+  - It failed every time on that data, in the desktop window (3 of 3 launches) and in browser mode (same 503). The earlier "2 of 4" came from the old test check, which waited only for model names. Those render before the assistants request fails, so the test sometimes stopped the app before the banner appeared.
+  - OEP has required `name` for local MCP servers since it first supported them (5b63531), so real data cannot contain such a row. The fix completes the fixture's MCP definition. The upgrade e2e now requires a finished start: the stop button is enabled, `/api/agents` returns 200, and a new conversation shows 「已連線」.
+  - The fixture's seeded sessions have no OpenCode sessions behind them. Opening one shows 「重新連線中」 with a 404 in both modes. This is expected for that synthetic data, so the test checks the connection on a new conversation instead.
+  - Not changed: the agents API still fails as a whole on a malformed MCP row. Hardening it would mean changing shared code for data no supported version writes.
+  - Rejected: a retry in the workbench start. It would hide a deterministic server error.
+- Test-only hooks in the packaged e2e, active only with `OEP_DESKTOP_E2E=1`, like the existing DevTools port:
+  - The shell runs a tray menu item's own click handler when the test writes `open` or `stop` to `<profile>\e2e-tray.request`. A test cannot click the Windows notification area.
+  - Plugin installs click the real 「從檔案安裝」 and 「從檔案更新」 buttons. DevTools file chooser interception supplies the file in place of the native dialog. The native dialog itself still needs a person on a real PC.
+- Windows path length: long paths are off on standard Windows. In the packaged SearXNG, `curl_cffi.libs/libcurl-impersonate-….dll` is 100 characters below the version folder. With a version folder longer than about 155 characters, the DLL does not load ("檔名或副檔名太長"), and SearXNG exits at start (`searxng-exited`).
+  - The default version folder `%LOCALAPPDATA%\Programs\OEP\<version>\` is about 50–60 characters, so real installs keep more than 90 characters of headroom.
+  - Deeply nested test folders can cross the limit. That is why the e2e failed only with long test folder names. Keep test data roots short.
+
+## 2026-11-28 Desktop package leaves out dxcompiler.dll
+
+- Electron's `dxcompiler.dll` (25.8 MB) is the DirectX shader compiler for WebGPU on Direct3D 12.
+- Measured on the packaged app (Electron 45.5.0) with and without it, on this PC:
+  - Chromium's GPU feature status is identical: GPU compositing, rasterization, 2D canvas, WebGL/WebGL2 and video decoding.
+  - Skia Graphite is off.
+  - Only WebGPU device creation fails without it (`DynamicLib.Open: dxcompiler.dll`).
+- OEP's workbench, plugins and PDF.js do not use WebGPU. The full packaged e2e passes without the file: chat, plugin pages, document preview window, BI update, tray stop.
+- Decision: leave it out (`scripts/release/desktop.mjs`). Installed size drops by 25.8 MB; setup size measured in the release build.
+- Revisit if OEP or a plugin starts using WebGPU, or if a later Electron turns on Skia Graphite with Dawn on Direct3D 12. Restoring it is a one-line change.
+- Rejected: keeping it "just in case". No OEP feature reaches it, and the size matters for colleagues' downloads.
