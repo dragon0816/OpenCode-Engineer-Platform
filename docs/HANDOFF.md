@@ -533,3 +533,25 @@ Branch `t3/integrate-electron-desktop` (from local main dfe1d89 plus 043f8a6). D
 2. Owner/IT: Authenticode certificate, then rebuild with `OEP_SIGN_COMMAND` set.
 3. Clean Windows 11 walk-through of `setup.exe` (desktop section of RELEASE_CHECKLIST), including SmartScreen 「仍要執行」 and a real 1.0.15 → 1.0.16 upgrade.
 4. Owner: choose the desktop speech recognizer (then revisit the temporary dictation decision).
+
+## 2026-11-28: phase 2, desktop 1.0.16 release candidate
+
+- Main `9e7025c` merges the desktop integration `ca447d7`. That integration covers the Electron shell, SearXNG, the persistent Edge and the Skills in the desktop app, plus:
+  - The scheduler shows the RAG placeholder as 1.0.16 and shows knowledge bases by title.
+  - Dictation is hidden in desktop mode. This is a temporary decision.
+  - The 「尚未連線」 root cause was invalid synthetic MCP test data; the test now waits for the connected state.
+  - `dxcompiler.dll` was removed.
+- Gates on the integration, run serially:
+  - lint, typecheck, test 291/291, scan, plugins, web-edge, searxng, web-tools, desktop 25/25, e2e:desktop and capabilities: all pass.
+  - Knowledge: a stale 1.0.15 RAG assertion was fixed, then it passed.
+  - Browser: one load-related failure, then a pass when rerun alone.
+  - build:release, build bundled, install, upgrade, backup, windows, web, excel and release:bundled: all pass.
+- Shared test venv `%TEMP%\oep-verify-venv` had corrupted openpyxl and pip. It was recreated with the same pinned packages, and the broken copy was renamed to `oep-verify-venv.broken-*`.
+- Release candidate: `dist/OEP-1.0.16-windows-x64-desktop-setup.exe`. It is 217.9 MiB, 661.9 MiB installed, and unsigned. Its SHA-256 starts with 640f75f8, the same as the integration build, so the build is deterministic.
+- Colleague release folder: `dist/OEP-1.0.16-desktop-release/`. It holds the setup, BI-Knowledge.oepplugin (1.6.5), the zh-TW colleague guide, the plugin developer Skill zip and SHA256SUMS.txt.
+- Release blockers and decisions for the owner:
+  1. Authenticode certificate from IT. Unsigned builds show SmartScreen 「仍要執行」, which the guide explains.
+  2. Whether to upgrade the owner's own PC to the desktop flavor. This needs approval.
+  3. Run a clean Windows 11 install test with the real setup.exe.
+  4. Dictation in desktop mode.
+  5. The NSIS build warns that the inner payload is named "setup.exe" (compatibility-shim loading). Consider renaming it.
