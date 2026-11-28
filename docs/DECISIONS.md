@@ -1452,3 +1452,26 @@ Implements the owner decision "Standalone desktop application with Electron" (re
   - It writes `STOPPED LEFTOVER PROCESSES <name>=<count>` to `maintenance.log`. It does nothing under `-WhatIf`.
 - Ending the supervisor closes its Windows job, which ends the OpenCode and worker processes in it (`KillOnJobClose`).
 - Rejected: matching by executable or any mention of the install root. The owner's personal Edge and other OEP installations must never be touched.
+
+## 2026-11-29 External helper checks run one at a time and report their failure reason (desktop 1.0.16 regression)
+
+- Symptom: in the owner's desktop app 1.0.16, `GET /api/settings/external-helpers` reported `isolation: 'unavailable', installation: 'unknown'` for Codex, Claude Code and Cursor Agent, before and after 「全部重新檢查」. The browser flavor 1.0.15 on the same PC had shown them installed and signed in.
+- Verified causes (this PC has no administrator helper setup, so the owner's real boundary could not be reproduced; see the open item below):
+  - Statuses live only in memory and nothing checked them after a start. Each restart (the upgrade to the desktop app, every 「儲存並套用」) left every helper unavailable and out of the composer until someone rechecked. The browser flavor had the same gap, but its long-running service hid it.
+  - 「全部重新檢查」 sent the three checks at once (`Promise.allSettled`). `external-helper-job.ps1` takes `Global\OEP.ExternalHelper.<sid>` with `WaitOne(0)` and exited 1 when another check held it, so all but one check reported isolation unavailable. Evidence: the real supervisor on this PC returned two refusals for missing setup and one for a busy boundary for three parallel checks; the packaged desktop test with the synthetic supervisor and the old adapter code verified only Claude Code, with Codex and Cursor turned away as busy.
+  - Every supervisor refusal exited 1, so neither Settings nor the tech lead could tell a missing setup from a busy boundary, a wrong data folder, a failed access probe or a timeout.
+- Checked and ruled out for the desktop flavor:
+  - The supervisor path and its files are in the desktop package. With `ELECTRON_RUN_AS_NODE`, OEP.exe starts Windows PowerShell, compiles the native helper, opens the owner process and assigns a job exactly like node.exe (probe from both hosts).
+  - The supervisor and the helper never check the owner's image name, hash or path. Neither depends on `vendor\node`.
+  - `receipt.ts` and `job-object.ts` add `ELECTRON_RUN_AS_NODE` through `nodeChildEnvironment()`. `runtime-worker.mjs`, `custom-mcp-bridge.mjs` and `custom-mcp-probe.mjs` spawn `process.execPath` with the inherited environment, which already carries it.
+  - A rollback replaces the data root from the backup and drops its deny entry, but the backup restores the sentinel and the owner-profile denial still blocks the helper. Not a cause.
+- Decisions:
+  - `ExternalDelegations.refresh` queues checks. Each check gets its 30-second deadline when its turn starts. `close()` cancels queued checks and waits for the running one.
+  - With `checkOnStart` (set by `web.ts`), the adapter checks the enabled helpers in the background after it starts.
+  - `external-helper-job.ps1` exits with 10 (another operation holds the boundary), 11 (setup missing or unfinished), 12 (another owner or data folder) or 13 (sentinel missing or access probe failed). The adapter maps these, or its own deadline, to `status.issue` (`busy`, `setup`, `mismatch`, `probe`, `timeout`, `failed`) and never reads the script's output. Settings shows the reason in both locales.
+  - The packaged desktop test runs `tests/fixtures/external-helpers/fake-supervisor.ps1` through `OEP_TEST_HELPER_SUPERVISOR`, honoured only with `OEP_DESKTOP_E2E=1` and only for an absolute `.ps1` path. That flag already opens a DevTools port, so a person's installation never sets it, and anyone who can set the owner's environment can already run code as the owner. Under `node --test` the service still leaves the real boundary alone unless such a synthetic supervisor is named.
+  - Rejected: making the supervisor wait for its mutex. A helper run holds it for up to 30 minutes, and the adapter's 14-second deadline would turn the wait into a timeout anyway.
+  - Rejected: queueing inside `windowsHelperOs`. A queued check would spend its deadline waiting behind a long helper run.
+- Open: the owner's PC showed all three helpers unavailable after the recheck, but a parallel recheck turns away only all but one. A second cause on that PC is likely (setup, data folder, probe or a deadline). 1.0.17 shows it as the reason under each helper in Settings.
+- Second report (「預設搜尋工具 → 儲存」 and 「儲存並套用」 showed 「無法讀取 OEP 的回覆」): not reproduced. In the packaged desktop app both saves succeed, including the restart on a new port. The new desktop test covers both. The message means the page's request got no JSON answer, for example while the service restarts or after it stopped. The owner's `%LOCALAPPDATA%\OEP.desktop\logs\service.log` would show which.
+- Third item: `tests/contract/voice.test.ts` passes (2/2) with `OEP_DATA_DIR` set. The earlier failure was the test-data guard, which requires a data directory.
