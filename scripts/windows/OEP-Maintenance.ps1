@@ -134,8 +134,11 @@ function Test-IsolatedMaintenanceOEP([string]$InstallRoot) {
         (Within-OEP $DataRoot (Root-OEP $env:OEP_DATA_DIR))
 }
 function Find-OEPLeftovers([string]$InstallRoot, [string]$DataRoot) {
-    $scripts = '(?i)"(?<path>[^"]+\\scripts\\windows\\(?:Start-OEP\.ps1|runtime-job\.ps1|Start-Bundled-OEP\.vbs|Start-OEP\.vbs))"|' +
-        '(?<path>[a-z]:\\[^"]*?\\scripts\\windows\\(?:Start-OEP\.ps1|runtime-job\.ps1|Start-Bundled-OEP\.vbs|Start-OEP\.vbs))(?=[\s"]|$)'
+    # A starter of one of this installation's versions: <install root>\<version>\scripts\windows\<starter>,
+    # however the command line quotes it, including \" inside a nested command. Other installations and look-alike
+    # paths never match.
+    $starter = if ($InstallRoot) { '(?i)(?:^|[\s"])' + [regex]::Escape($InstallRoot) +
+        '\\[^\\"]+\\scripts\\windows\\(?:Start-OEP\.ps1|runtime-job\.ps1|Start-Bundled-OEP\.vbs|Start-OEP\.vbs)(?=\\?"|\s|$)' }
     $edgeProfile = if ($DataRoot) { '(?i)--user-data-dir="?' + [regex]::Escape((Join-Path $DataRoot 'web-edge\profile')) + '\\?(?:"|\s|$)' }
     @(Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe' OR Name = 'pwsh.exe' OR Name = 'wscript.exe' OR Name = 'msedge.exe'" |
         Where-Object {
@@ -143,10 +146,7 @@ function Find-OEPLeftovers([string]$InstallRoot, [string]$DataRoot) {
             $line = "$($_.CommandLine)".Replace('/', '\')
             if ($_.ProcessId -eq $PID) { $false }
             elseif ($_.Name -eq 'msedge.exe') { $edgeProfile -and $line -match $edgeProfile }
-            else {
-                $InstallRoot -and @([regex]::Matches($line, $scripts) | Where-Object {
-                    try { Within-OEP ([IO.Path]::GetFullPath($_.Groups['path'].Value)) $InstallRoot } catch { $false } }).Count
-            }
+            else { $starter -and $line -match $starter }
         })
 }
 # The browser flavor runs its service from wscript.exe and Windows PowerShell starters (Start-OEP.ps1 and the
