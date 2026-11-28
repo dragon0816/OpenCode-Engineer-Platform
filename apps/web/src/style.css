@@ -77,6 +77,7 @@ body { margin: 0; }
 .top-model span { margin-inline-start: var(--space-1); }
 .top-actions { display: flex; align-items: center; gap: var(--space-2); }
 .top-identity { display: grid; text-align: end; white-space: nowrap; font-size: var(--text-xs); }
+.top-version { color: var(--muted, inherit); font-variant-numeric: tabular-nums; }
 :is(#top-menu, .session-list details, #shortcuts) { position: relative; }
 .menu-trigger {
   display: grid; place-items: center; width: 34px; height: 34px;

@@ -3335,6 +3335,8 @@ try {
     updateProjectRead();
   }).catch(() => { setText(folderStatus, message('chat.could-not-load-project-folders-refresh-the')); });
   request('/api/settings/about').then(({ version, license, pin, root }) => {
+    const topVersion = find('top-version');
+    if (typeof version === 'string' && version) { topVersion.textContent = 'v' + version; topVersion.title = t('chat.oep-version'); topVersion.hidden = false; }
     const details = find('about-details');
     for (const [term, value] of [[message('chat.oep-version'), version], [message('chat.data-directory'), root], [message('chat.pinned-opencode-version'), pin], [message('chat.license'), license]]) {
       details.append(node('dt', term), node('dd', value));
