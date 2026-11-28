@@ -7,7 +7,11 @@ const definitions = () => readFileSync(atRepo('apps/adapter/migrations/006_exter
 const modelSources = () => readFileSync(atRepo('apps/adapter/migrations/007_agent_model_sources.sql'), 'utf8');
 const cursorAgent = () => readFileSync(atRepo('apps/adapter/migrations/020_cursor_agent.sql'), 'utf8');
 const helperLimits = () => readFileSync(atRepo('apps/adapter/migrations/024_external_helper_limits.sql'), 'utf8');
-const cursorDefinitions = () => cursorAgent().split(';').map((sql) => sql.trim()).filter((sql) => sql.startsWith('CREATE '));
+const geminiCli = () => readFileSync(atRepo('apps/adapter/migrations/032_gemini_cli.sql'), 'utf8');
+const creates = (sql: string) => sql.split(';').map((part) => part.trim()).filter((part) => part.startsWith('CREATE '));
+const cursorDefinitions = () => creates(cursorAgent());
+const geminiDefinitions = () => creates(geminiCli());
+const notTable = (...tables: string[]) => (sql: string) => !tables.some((table) => sql.startsWith(`CREATE TABLE ${table} `));
 
 export function migrateExternalHelpers(db: DatabaseSync) {
   db.exec(definitions());
@@ -15,7 +19,7 @@ export function migrateExternalHelpers(db: DatabaseSync) {
 
 export function verifyExternalHelpers(db: DatabaseSync) {
   const sources = definitions().split(';').find((sql) => sql.trim().startsWith('CREATE TABLE external_sources '))!;
-  verifyDefinitions(db, externalTables, [sources, ...cursorDefinitions().filter((sql) => !sql.startsWith('CREATE TABLE agent_model_sources '))].join(';'));
+  verifyDefinitions(db, externalTables, [sources, ...geminiDefinitions().filter(notTable('agent_model_sources', 'external_helper_limits'))].join(';'));
 }
 
 export function migrateExternalHelperLimits(db: DatabaseSync) {
@@ -23,7 +27,7 @@ export function migrateExternalHelperLimits(db: DatabaseSync) {
 }
 
 export function verifyExternalHelperLimits(db: DatabaseSync) {
-  verifyDefinitions(db, ['external_helper_limits'], helperLimits());
+  verifyDefinitions(db, ['external_helper_limits'], geminiDefinitions().find((sql) => sql.startsWith('CREATE TABLE external_helper_limits '))!);
 }
 
 export function migrateAgentModelSources(db: DatabaseSync) {
@@ -31,13 +35,30 @@ export function migrateAgentModelSources(db: DatabaseSync) {
 }
 
 export function verifyAgentModelSources(db: DatabaseSync) {
-  verifyDefinitions(db, ['agent_model_sources'], cursorDefinitions().find((sql) => sql.startsWith('CREATE TABLE agent_model_sources '))!);
+  verifyDefinitions(db, ['agent_model_sources'], geminiDefinitions().find((sql) => sql.startsWith('CREATE TABLE agent_model_sources '))!);
 }
 
 export function migrateCursorAgent(db: DatabaseSync) {
   verifyDefinitions(db, externalTables, definitions());
   verifyDefinitions(db, ['agent_model_sources'], modelSources());
   db.exec(cursorAgent());
+}
+
+// Adds Gemini CLI to the provider checks. SQLite cannot change a CHECK constraint, so the tables are rebuilt from the
+// Cursor Agent definitions (020) and the helper limits (024), which must match exactly before the copy. Tables that
+// already have the Gemini CLI definitions are left as they are.
+export function migrateGeminiCli(db: DatabaseSync) {
+  try {
+    verifyExternalHelpers(db);
+    verifyAgentModelSources(db);
+    verifyExternalHelperLimits(db);
+    return;
+  } catch { /* Rebuild the Cursor Agent tables below. */ }
+  const sources = definitions().split(';').find((sql) => sql.trim().startsWith('CREATE TABLE external_sources '))!;
+  verifyDefinitions(db, externalTables, [sources, ...cursorDefinitions().filter(notTable('agent_model_sources'))].join(';'));
+  verifyDefinitions(db, ['agent_model_sources'], cursorDefinitions().find((sql) => sql.startsWith('CREATE TABLE agent_model_sources '))!);
+  verifyDefinitions(db, ['external_helper_limits'], helperLimits());
+  db.exec(geminiCli());
 }
 
 function verifyDefinitions(db: DatabaseSync, tables: string[], definitions: string) {
