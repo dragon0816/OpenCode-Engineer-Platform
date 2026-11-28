@@ -572,3 +572,20 @@ Branch `t3/integrate-electron-desktop` (from local main dfe1d89 plus 043f8a6). D
   3. Run a clean Windows 11 install test with the real setup.exe.
   4. Dictation in desktop mode.
   5. The NSIS build warns that the inner payload is named "setup.exe" (compatibility-shim loading). Consider renaming it.
+
+## 2026-11-28: owner PC switched to the desktop flavor (1.0.16)
+
+- Two earlier desktop upgrade attempts failed with 「無法讀取 SQLite 欄位或工作狀態」 and auto-rolled back. Root cause: the reconcile step resolved `apps/adapter/migrations/*.sql` from the working directory, and setup.exe starts in its temp dir. Fixed in `t3/d2fecd32`, merged as main `e387ab5`. That fix:
+  - runs the data tools from their own release root;
+  - gives clearer failure causes;
+  - ends leftover browser-flavor starters and web-edge Edge processes on stop.
+- Final gates: the agent's full set, plus my windows, excel and release:bundled runs: all pass.
+- Rebuilt setup from main. SHA-256 13e3c141…, identical to the agent build.
+- Upgrade: `setup.exe /S` gave `已升級至 1.0.16。資料比對通過。`, exit 0, `UPGRADE OK`. The Start-menu shortcut now targets `Programs\OEP\1.0.16\OEP.exe`, and the desktop window 「OEP 工程工作台」 opens.
+- Live check in the desktop flavor, paired via Get-OEPPairUrl:
+  - The data is intact: 7 sessions, 3 agents, and the test project.
+  - Web search returned the Kaohsiung forecast from CWA.
+  - BI plugin updated 1.6.3 → 1.6.5 through 能力 → 外掛 → 從檔案更新, with the consent dialog.
+- Colleague release folder `dist/OEP-1.0.16-desktop-release/` now holds the fixed setup, with SHA256SUMS.txt regenerated.
+- Pending owner approval: deleting the leftover safety copies `%LOCALAPPDATA%\OEP.oep-restore-original-*` (2) and the extra `upgrade-backups`.
+- In progress on TP401555: a Cursor agent is adding a faster-whisper `speech-to-text` model to the owner's LiteLLM proxy (`customized_llm_proxy`), with backup and rollback.
