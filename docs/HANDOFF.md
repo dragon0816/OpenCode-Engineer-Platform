@@ -589,3 +589,4 @@ Branch `t3/integrate-electron-desktop` (from local main dfe1d89 plus 043f8a6). D
 - Colleague release folder `dist/OEP-1.0.16-desktop-release/` now holds the fixed setup, with SHA256SUMS.txt regenerated.
 - Pending owner approval: deleting the leftover safety copies `%LOCALAPPDATA%\OEP.oep-restore-original-*` (2) and the extra `upgrade-backups`.
 - In progress on TP401555: a Cursor agent is adding a faster-whisper `speech-to-text` model to the owner's LiteLLM proxy (`customized_llm_proxy`), with backup and rollback.
+- 2026-11-28: with owner approval, deleted the leftovers of the two failed desktop upgrade attempts. That was 2 `OEP.oep-restore-original-*` folders and the 2 backups from 20:05 and 20:14, freeing 3,254 MB. Kept: the latest backup, which the committed 1.0.16 journal uses for rollback, and the older backup history.
