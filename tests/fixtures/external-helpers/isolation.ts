@@ -35,7 +35,7 @@ export function restrictedJobFixture(root: string) {
   };
   execFileSync(ps, [...baseArgs, '-Canary', canary], runOptions);
   const profiles = new Map<Provider, string>();
-  for (const provider of ['codex_cli', 'claude_code', 'cursor_agent'] as const) {
+  for (const provider of ['codex_cli', 'claude_code', 'cursor_agent', 'gemini_cli'] as const) {
     const rootPath = join(root, provider);
     mkdirSync(rootPath);
     for (const part of ['local', 'roaming', 'home']) mkdirSync(join(rootPath, part));

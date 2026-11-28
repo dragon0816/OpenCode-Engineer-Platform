@@ -32,7 +32,7 @@ try {
     if (!$held) { exit 10 }
     # The real supervisor compiles its native launcher on every start. Hold the boundary for a comparable time.
     Start-Sleep -Milliseconds 1500
-    $versions = @{ codex_cli = '1.2.3'; claude_code = '1.2.3'; cursor_agent = '2026.11.22-e9042b2' }
+    $versions = @{ codex_cli = '1.2.3'; claude_code = '1.2.3'; cursor_agent = '2026.11.22-e9042b2'; gemini_cli = '1.2.3' }
     $provider = [string]$request.provider
     if (!$versions.ContainsKey($provider)) { exit 1 }
     $cli = Join-Path $PSScriptRoot 'fake-cli.mjs'

@@ -724,7 +724,7 @@ test('the packaged desktop app checks external helpers one at a time and saves m
     status: { isolation: string; installation: string; login: string; version?: string; issue?: string } };
   const ready = (found: string) => ({ installation: 'detected', isolation: 'verified', login: 'signedIn', version: found });
   const unchecked = { installation: 'unknown', isolation: 'unavailable', login: 'unknown', version: undefined };
-  const versions: Record<string, string> = { codex_cli: '1.2.3', claude_code: '1.2.3', cursor_agent: '2026.11.22-e9042b2' };
+  const versions: Record<string, string> = { codex_cli: '1.2.3', claude_code: '1.2.3', cursor_agent: '2026.11.22-e9042b2', gemini_cli: '1.2.3' };
   const statuses = (helpers: Helper[]) => helpers.map(({ provider, status: { installation, isolation, login, version: found } }) =>
     [provider, { installation, isolation, login, version: found }]);
   let page: Page | undefined;
@@ -744,9 +744,9 @@ test('the packaged desktop app checks external helpers one at a time and saves m
       await page.evaluate(`${preview}.checked = true; document.querySelector('#preview-features').requestSubmit(); true`);
     }
     await page.ready(`[...document.querySelectorAll('#provider-list [data-provider]')].map((entry) => entry.dataset.provider).join() ===
-      'gateway,codex_cli,claude_code,cursor_agent'`);
+      'gateway,codex_cli,claude_code,cursor_agent,gemini_cli'`);
 
-    // 「全部重新檢查」 asks for all three helpers at once. The service runs the checks one after another, so the
+    // 「全部重新檢查」 asks for all four helpers at once. The service runs the checks one after another, so the
     // supervisor turns none away and every helper is verified, installed and signed in.
     // Element actions, not pointer coordinates: the settings layout moves while helper rows render.
     await page.evaluate(`document.querySelector('#recheck-providers').click(); true`);
@@ -754,7 +754,7 @@ test('the packaged desktop app checks external helpers one at a time and saves m
     const checked = await page.api<Helper[]>('/api/settings/external-helpers');
     assert.deepEqual(statuses(checked), Object.entries(versions).map(([provider, found]) => [provider, ready(found)]));
     assert.equal(await page.evaluate(`document.querySelector('#external-helper-settings-status').textContent`), '');
-    await page.ready(`document.querySelectorAll('#provider-list [data-helper-row] .provider-ready').length === 3 &&
+    await page.ready(`document.querySelectorAll('#provider-list [data-helper-row] .provider-ready').length === 4 &&
       !document.querySelector('#provider-list [data-helper-row] .provider-warning')`);
     assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('#provider-list [data-helper-row] .provider-copy > small:first-of-type')]
       .map((entry) => entry.textContent)`), Object.values(versions));
@@ -789,7 +789,7 @@ test('the packaged desktop app checks external helpers one at a time and saves m
     await until(async () => (await current.api<{ externalModels: { provider: string; available: boolean }[] }>('/api/agents'))
       .externalModels.some(({ provider, available }) => provider === 'codex_cli' && available) || undefined, 60_000);
     assert.deepEqual(statuses(await page.api<Helper[]>('/api/settings/external-helpers')),
-      [['codex_cli', ready(versions.codex_cli)], ['claude_code', unchecked], ['cursor_agent', unchecked]]);
+      [['codex_cli', ready(versions.codex_cli)], ['claude_code', unchecked], ['cursor_agent', unchecked], ['gemini_cli', unchecked]]);
     assert.deepEqual(await page.api('/api/settings/model/gateway/search'), search);
     await page.evaluate('document.querySelector("#stop").click(); true');
     assert.equal(await waitForExit(app.exited, 60_000), 0);

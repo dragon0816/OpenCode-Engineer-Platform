@@ -17,9 +17,10 @@ test('Windows helper provisioning and token probes exercise platform fakes witho
   const powershell = join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const fixture = fileURLToPath(new URL('../fixtures/external-helpers/setup-fake.ps1', import.meta.url));
   const output = execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', fixture],
-    { encoding: 'utf8', timeout: setupFixtureTimeout, windowsHide: true });
+    { encoding: 'utf8', timeout: setupFixtureTimeout, windowsHide: true, env: { ...process.env, OEP_TEST_NODE: process.execPath } });
   assert.match(output, /Synthetic setup, repair, removal and verification passed\./);
   assert.match(output, /Synthetic Cursor package verification passed\./);
+  assert.match(output, /Synthetic Gemini package verification passed\./);
 });
 
 test('Windows helper boundary fails closed and forwards credentials and release only to the pinned OS connection', async () => {

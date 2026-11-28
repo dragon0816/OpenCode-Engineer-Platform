@@ -6,6 +6,9 @@ import { fileURLToPath } from 'node:url';
 const [provider, mode, ...flags] = process.argv.slice(2);
 const file = fileURLToPath(import.meta.url);
 const cursor = provider === 'cursor_agent';
+const gemini = provider === 'gemini_cli';
+const geminiRun = ['--output-format', 'json', '--approval-mode', 'auto_edit', '--skip-trust', '--extensions', 'none',
+  '--exclude-tools', 'run_shell_command,web_fetch,google_web_search,save_memory'];
 if (provider === 'grandchild') {
   if (mode === 'edit') {
     const canary = fileURLToPath(new URL('../private/canary.txt', import.meta.url));
@@ -18,7 +21,13 @@ if (provider === 'grandchild') {
   child.once('spawn', () => writeFileSync('child-ready.txt', JSON.stringify([process.pid, child.pid])));
   setInterval(() => {}, 1000);
 } else if (flags.includes('--version')) {
-  console.log(cursor ? '2026.11.22-e9042b2' : provider === 'codex_cli' ? 'codex-cli 1.2.3' : '1.2.3 (Claude Code)');
+  console.log(cursor ? '2026.11.22-e9042b2' : provider === 'codex_cli' ? 'codex-cli 1.2.3' : gemini ? '1.2.3' : '1.2.3 (Claude Code)');
+} else if (gemini && flags.length === 0) {
+  // The helper launcher answers Gemini sign-in status without arguments.
+  assert.equal(Object.keys(process.env).some((key) => key.startsWith('OEP_')), false);
+  const signedIn = mode !== 'signed-out';
+  console.log(JSON.stringify({ authType: signedIn ? 'oauth-personal' : 'none', ...(signedIn && { account: 'synthetic@example.test' }) }));
+  process.exitCode = signedIn ? 0 : 1;
 } else if (flags.includes('status')) {
   assert.equal(Object.keys(process.env).some((key) => key.startsWith('OEP_')), false);
   const signedIn = mode !== 'signed-out';
@@ -30,7 +39,13 @@ if (provider === 'grandchild') {
 } else {
   const task = readFileSync(0, 'utf8');
   assert.match(task, /^Synthetic owner task/);
-  if (cursor) {
+  if (gemini) {
+    assert.deepEqual(flags, geminiRun);
+    assert.equal(process.env.GEMINI_CLI_HOME, process.env.USERPROFILE + '\\home');
+    assert.ok(process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH.endsWith('\\gemini-package\\oep-settings.json'));
+    assert.equal(process.env.GEMINI_CLI_NO_RELAUNCH, 'true');
+    assert.equal(process.env.NO_BROWSER, 'true');
+  } else if (cursor) {
     assert.deepEqual(flags, ['--print', '--output-format', 'json', '--sandbox', 'disabled']);
     assert.equal(process.env.CURSOR_DATA_DIR, process.env.TEMP);
     assert.equal(process.env.NO_OPEN_BROWSER, '1');
@@ -53,7 +68,8 @@ if (provider === 'grandchild') {
     assert.equal(flags[flags.indexOf('--max-turns') + 1], '64');
   }
   const keys = ['SystemRoot', 'WINDIR', 'PATH', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA',
-    ...(cursor ? ['CURSOR_CONFIG_DIR', 'CURSOR_DATA_DIR', 'CURSOR_INVOKED_AS', 'NO_OPEN_BROWSER'] :
+    ...(gemini ? ['GEMINI_CLI_HOME', 'GEMINI_CLI_SYSTEM_SETTINGS_PATH', 'GEMINI_CLI_NO_RELAUNCH', 'NO_BROWSER'] :
+      cursor ? ['CURSOR_CONFIG_DIR', 'CURSOR_DATA_DIR', 'CURSOR_INVOKED_AS', 'NO_OPEN_BROWSER'] :
       provider === 'codex_cli' ? ['CODEX_HOME'] : ['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'])];
   assert.deepEqual(Object.keys(process.env).map((key) => key.toUpperCase()).sort(), keys.map((key) => key.toUpperCase()).sort());
   if (task.includes('probe boundaries')) {
@@ -92,6 +108,8 @@ if (provider === 'grandchild') {
       if (task.includes('alternate stream')) writeFileSync('added.txt:hidden', 'Synthetic ignored stream');
       if (provider === 'codex_cli') {
         for (const type of ['thread.started', 'turn.started', 'turn.completed']) console.log(JSON.stringify({ type }));
+      } else if (gemini) {
+        console.log(JSON.stringify({ session_id: 'synthetic', response: 'Synthetic summary', stats: { tools: { totalCalls: 2 } } }, null, 2));
       } else console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'Synthetic summary' }));
     }
   }

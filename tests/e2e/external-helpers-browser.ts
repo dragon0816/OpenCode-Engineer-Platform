@@ -67,11 +67,13 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
       assert.equal(await page.evaluate('document.querySelector("#external-helper-strict").closest("label").textContent'), labels.strict);
       if (locale === 'zh-TW' && width === 1440) {
         // Each helper shows its provider's logo, inline and in the vendor colours, also in the composer model menu.
-        assert.deepEqual(await page.evaluate(`['codex_cli', 'claude_code', 'cursor_agent'].map((provider) => document.querySelector(
-          '#provider-' + provider + ' .provider-icon svg.provider-logo')?.dataset.mark)`), ['OpenAI', 'Claude', 'Cursor']);
+        assert.deepEqual(await page.evaluate(`['codex_cli', 'claude_code', 'cursor_agent', 'gemini_cli'].map((provider) => document.querySelector(
+          '#provider-' + provider + ' .provider-icon svg.provider-logo')?.dataset.mark)`), ['OpenAI', 'Claude', 'Cursor', 'Google Gemini']);
         assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('#session-alias option[value^="external:"]')]
           .map((option) => [option.value, option.querySelector('svg.provider-logo')?.dataset.logo])`),
-        [['external:codex_cli', 'codex_cli'], ['external:claude_code', 'claude_code'], ['external:cursor_agent', 'cursor_agent']]);
+        [['external:codex_cli', 'codex_cli'], ['external:claude_code', 'claude_code'], ['external:cursor_agent', 'cursor_agent'],
+          ['external:gemini_cli', 'gemini_cli']]);
+        assert.equal(await page.evaluate("getComputedStyle(document.querySelector('#provider-gemini_cli .provider-logo')).color"), 'rgb(142, 117, 178)');
         const colours = await page.evaluate<string[]>(`(() => {
           const root = document.documentElement;
           const previous = root.dataset.theme;
@@ -264,6 +266,10 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
     const option = document.querySelector('#session-alias option[value="external:cursor_agent"]');
     return [option.textContent, option.disabled];
   })()`), ['Cursor Agent (enable in Settings)', true]);
+  assert.deepEqual(await page.evaluate(`(() => {
+    const option = document.querySelector('#session-alias option[value="external:gemini_cli"]');
+    return [option.textContent, option.disabled];
+  })()`), ['Gemini CLI (enable in Settings)', true]);
   await page.evaluate(`(() => {
     const menu = document.querySelector('#session-alias');
     menu.focus();
@@ -310,7 +316,7 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
   const claude = (await json(await api.get(helpers)))[1];
   await json(await api.post(helpers, { provider: claude.provider, enabled: claude.enabled, confirmEachRun: claude.confirmEachRun,
     termsConfirmed: true, revision: claude.revision }));
-  for (const provider of ['codex_cli', 'claude_code', 'cursor_agent']) await json(await api.post(helpers + '/recheck', { provider }));
+  for (const provider of ['codex_cli', 'claude_code', 'cursor_agent', 'gemini_cli']) await json(await api.post(helpers + '/recheck', { provider }));
   await selectSetting('projects');
   await selectSetting('model');
   await chooseProvider('codex_cli');
@@ -411,6 +417,42 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
       await page.ready(contains('已使用供應商帳號登入'));
     }
     await closeRefreshedLogin('cursor_agent');
+  }
+
+  // Gemini CLI signs in with Google through a loopback callback on this computer, or with a Gemini API key.
+  const geminiGroup = '#external-helper-settings fieldset:has([data-external-login="gemini_cli"])';
+  await chooseProvider('gemini_cli');
+  for (const [locale, install, setup, signIn, keyLabel, signedIn] of [
+    ['en', 'Gemini CLI installation guide', '@google/gemini-cli', 'Sign in with Google', 'Gemini API key', 'Signed in (owner@example.test)'],
+    ['zh-TW', 'Gemini CLI 安裝指南', '@google/gemini-cli', '使用 Google 帳號登入', 'Gemini API 金鑰', '已登入（owner@example.test）'],
+  ] as const) {
+    await selectLocale(page, locale);
+    await page.ready(`document.querySelector('${geminiGroup} a')?.textContent === ${JSON.stringify(install)}`);
+    assert.equal(await page.evaluate(`document.querySelector('${geminiGroup} a').href`), 'https://github.com/google-gemini/gemini-cli#readme');
+    assert.ok(await page.evaluate(`document.querySelector('${geminiGroup}').textContent.includes(${JSON.stringify(setup)})`));
+    assert.equal(await page.evaluate("document.querySelector('#provider-gemini_cli-enabled').checked"), false);
+    assert.equal(await page.evaluate("document.querySelectorAll('#provider-gemini_cli-detail input[type=number]').length"), 1);
+    await activate(manage('gemini_cli'));
+    await page.ready(contains(signIn));
+    await activate(advanced + ' summary');
+    await page.ready(`document.querySelector('${advanced} input').checkVisibility()`);
+    assert.equal(await page.evaluate(`document.querySelector('${advanced} label').textContent`), keyLabel);
+    await activate(advanced + ' summary');
+    assert.equal(await page.evaluate(`document.querySelector('${device}').hidden`), true);
+    await activate(accept);
+    await page.ready(`document.querySelector('${link}')?.checkVisibility()`);
+    const authorize = new URL(await page.evaluate<string>(`document.querySelector('${link}').href`));
+    assert.equal(authorize.origin + authorize.pathname, 'https://accounts.google.com/o/oauth2/v2/auth');
+    assert.deepEqual(await page.evaluate(`[document.querySelector('${prompt} code').checkVisibility(),
+      document.querySelector('${prompt} input').checkVisibility()]`), [false, false]);
+    if (locale === 'en') {
+      await activate(dialog + ' [data-login-cancel]');
+      await page.ready(contains('Sign-in cancelled.'));
+    } else {
+      assert.equal((await fetch(authorize.searchParams.get('redirect_uri') + '?state=synthetic-state&code=synthetic')).status, 200);
+      await page.ready(contains(signedIn));
+    }
+    await closeRefreshedLogin('gemini_cli');
   }
   await selectLocale(page, 'zh-TW');
   await page.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });

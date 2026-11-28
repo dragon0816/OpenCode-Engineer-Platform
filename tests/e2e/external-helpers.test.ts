@@ -70,6 +70,7 @@ async function assertDirectPolicy(provider: Provider) {
 
 test('Codex direct input policy names blocked attachments and rejects changes at release', () => assertDirectPolicy('codex_cli'));
 test('Cursor direct input policy names blocked attachments and rejects changes at release', () => assertDirectPolicy('cursor_agent'));
+test('Gemini direct input policy names blocked attachments and rejects changes at release', () => assertDirectPolicy('gemini_cli'));
 
 test('the adapter answers health requests during confirmed external project work', { timeout: 120_000 }, async (t) => {
   const root = dataDirectory();
@@ -104,6 +105,8 @@ test('the adapter answers health requests during confirmed external project work
     const saved = await json(await api.post(settingsRoute, { ...update, timeoutSeconds: 1200 }));
     assert.equal(saved[0].timeoutSeconds, 1200);
     assert.equal(saved.find(({ provider }: { provider: string }) => provider === 'cursor_agent').timeoutSeconds, 900);
+    const geminiSetting = saved.find(({ provider }: { provider: string }) => provider === 'gemini_cli');
+    assert.deepEqual([geminiSetting.timeoutSeconds, geminiSetting.maxTurns, geminiSetting.limitFields.maxTurns], [900, undefined, undefined]);
     const { revision: choices } = await json(await api.get('/api/agents'));
     const { agent } = await json(await api.post('/api/agents', { revision: choices, name: 'Synthetic responsive Project',
       modelSource: provider, projectFolder: { path: project, confirm: true } }), 201);
@@ -240,7 +243,8 @@ test('external CLI jobs use synthetic Windows restricted tokens and settle the d
   writeFileSync(path, original);
   const session = { project: 'default' as const, id: randomUUID(), upstreamID: 'synthetic-parent', createdAt: Date.now(),
     agent: 'inspector' as const, alias: 'synthetic' };
-  const syntheticVariables = ['OEP_GATEWAY_KEY', 'OEP_TELEGRAM_TEST_TOKEN', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'CURSOR_API_KEY', 'NODE_OPTIONS'];
+  const syntheticVariables = ['OEP_GATEWAY_KEY', 'OEP_TELEGRAM_TEST_TOKEN', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'CURSOR_API_KEY', 'GEMINI_API_KEY',
+    'GOOGLE_API_KEY', 'GOOGLE_GENAI_USE_GCA', 'NODE_OPTIONS'];
   const saved = syntheticVariables.map((variable) => process.env[variable]);
   for (const variable of syntheticVariables) process.env[variable] = 'synthetic-environment-canary';
   try {
@@ -300,8 +304,12 @@ test('external CLI jobs use synthetic Windows restricted tokens and settle the d
       assert.throws(() => external.requiresReady('claude_code'), { code: 'external-cli-login-unavailable' });
       assert.equal((await external.refresh('cursor_agent')).login, 'signedOut');
       assert.throws(() => external.requiresReady('cursor_agent'), { code: 'external-cli-login-unavailable' });
+      assert.deepEqual(await external.refresh('gemini_cli'),
+        { installation: 'detected', isolation: 'verified', version: '1.2.3', pinnedVersion: '1.2.3', login: 'signedOut' });
+      assert.throws(() => external.requiresReady('gemini_cli'), { code: 'external-cli-login-unavailable' });
       fake.mode('normal');
-      for (const provider of ['codex_cli', 'claude_code', 'cursor_agent'] as const) {
+      assert.equal((await external.refresh('gemini_cli')).account, 'synthetic@example.test');
+      for (const provider of ['codex_cli', 'claude_code', 'cursor_agent', 'gemini_cli'] as const) {
         assert.equal((await external.refresh(provider)).login, 'signedIn');
         store.external.ensureTarget(provider);
         store.external.classifyWorkspace(helpers[provider].id, 'public');
@@ -329,7 +337,7 @@ test('external CLI jobs use synthetic Windows restricted tokens and settle the d
     });
 
     await t.test('all CLIs see scrubbed environments and read-only input, then record verified changes', async () => {
-      for (const provider of ['codex_cli', 'claude_code', 'cursor_agent'] as const) {
+      for (const provider of ['codex_cli', 'claude_code', 'cursor_agent', 'gemini_cli'] as const) {
         const job = intake(provider, 'probe boundaries grandchildren');
         job.confirm();
         const info = await settle(job);
@@ -349,7 +357,7 @@ test('external CLI jobs use synthetic Windows restricted tokens and settle the d
         assert.equal(info.result && info.result.changes?.count, 3);
         assert.deepEqual(JSON.parse(manifest.toString()).find(({ path: name }: { path: string }) => name === 'folder/Example.txt'),
           { path: 'folder/Example.txt', before: sha256(original), after: sha256('Synthetic verified modification\r\n') });
-        if (provider === 'cursor_agent') {
+        if (provider === 'cursor_agent' || provider === 'gemini_cli') {
           assert.equal(info.result && info.result.summary, 'Synthetic summary');
           const download = info.result && info.result.files?.find(({ name }) => name === 'added.txt');
           assert.ok(download);
@@ -418,16 +426,17 @@ test('external CLI jobs use synthetic Windows restricted tokens and settle the d
       store.external.saveSettings({ ...shortened, timeoutSeconds: settings.timeoutSeconds });
     });
 
-    await t.test('Cursor failures, cancellation and deadline discard changes and stop the Job', async () => {
-      for (const [task, reason] of [['nonzero', 'external-cli-failed'], ['bad output', 'external-cli-invalid-output']]) {
-        const job = intake('cursor_agent', task);
+    for (const helper of ['cursor_agent', 'gemini_cli'] as const) await t.test(`${helpers[helper].name} failures, cancellation and deadline discard changes and stop the Job`, async () => {
+      for (const [task, reason] of [['nonzero', 'external-cli-failed'], ['bad output', 'external-cli-invalid-output'],
+        ['output flood', 'external-cli-output-limit']]) {
+        const job = intake(helper, task);
         job.confirm();
         const result = (await settle(job)).result;
         assert.equal(result && result.reasonCode, reason);
         assert.equal(fake.receipts.at(-1)?.orphans, 0);
         assert.equal(existsSync(job.copy), false);
       }
-      const cancelled = intake('cursor_agent', 'grandchildren hang');
+      const cancelled = intake(helper, 'grandchildren hang');
       cancelled.confirm();
       const descendants = await until(() => readDescendants(cancelled.copy), 20_000);
       await delegations.cancel(cancelled.id);
@@ -436,9 +445,10 @@ test('external CLI jobs use synthetic Windows restricted tokens and settle the d
       assert.ok(descendants.every((pid) => fake.receipts.at(-1)?.observed.includes(pid)));
       assert.equal(fake.receipts.at(-1)?.orphans, 0);
       assert.equal(existsSync(cancelled.copy), false);
-      const settings = store.external.settings('cursor_agent');
+      const settings = store.external.settings(helper);
       const shortened = store.external.saveSettings({ ...settings, timeoutSeconds: 15 });
-      const stalled = intake('cursor_agent', 'hang');
+      const stalled = intake(helper, 'hang');
+      assert.equal(store.delegations.get(stalled.id)!.reservedMs, 15_000);
       stalled.confirm();
       const stalledResult = (await settle(stalled)).result;
       assert.equal(stalledResult && stalledResult.status, 'timed_out');
