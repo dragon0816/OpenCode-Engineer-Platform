@@ -16,14 +16,14 @@ import type { SessionOrigin } from '../opencode/permissions.ts';
 import { defaultSearchEngine, searchEngine, searchFallbackOrder,
   type SearchEngine, type SearchFallbackOrder } from '../opencode/search-engines.ts';
 import { assistantSettingsVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, cursorAgentVersion,
-  externalHelperLimitsVersion, kbGitVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
+  externalHelperLimitsVersion, geminiCliVersion, kbGitVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
   pluginEventsVersion, pluginIntakeVersion, projectLocationsVersion, scheduledTasksVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
   workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
 import { migrateScheduledTasks, ScheduledTaskStore } from './scheduled-task-store.ts';
 import { migrateWorkItems, verifyWorkItems, WorkItems } from './work-items.ts';
 import { migrateDelegations, verifyDelegations } from './delegation-schema.ts';
 import { DelegationLedger, migrateBudgetChoice, verifyBudgetChoice } from './delegation-ledger.ts';
-import { migrateAgentModelSources, migrateCursorAgent, migrateExternalHelperLimits, migrateExternalHelpers, verifyAgentModelSources, verifyExternalHelperLimits, verifyExternalHelpers } from './external-schema.ts';
+import { migrateAgentModelSources, migrateCursorAgent, migrateExternalHelperLimits, migrateExternalHelpers, migrateGeminiCli, verifyAgentModelSources, verifyExternalHelperLimits, verifyExternalHelpers } from './external-schema.ts';
 import { ExternalLedger, externalProvider, type Provider } from './external-ledger.ts';
 import { migrateReferences, ReferenceLedger, verifyReferences } from './reference-ledger.ts';
 import type { WorkRequest } from './work-items.ts';
@@ -230,6 +230,7 @@ export class WebStore extends Ledger {
         if (version < scheduledTasksVersion) migrateScheduledTasks(db, file);
         if (version < kbGitVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/030_kb_git.sql'), 'utf8'));
         if (version < projectLocationsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/031_project_repo_host.sql'), 'utf8'));
+        if (version < geminiCliVersion) migrateGeminiCli(db);
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
@@ -435,7 +436,7 @@ export class WebStore extends Ledger {
     return this.db.prepare(`SELECT id, role, builtin_key AS builtin, state, name, introduction, instructions,
       avatar IS NOT NULL AS hasAvatar, default_model_id AS defaultModel, reply_locale AS replyLocale,
       COALESCE((SELECT source FROM agent_model_sources WHERE agent_id=agents.id), 'gateway') AS modelSource,
-      config_revision AS revision FROM agents WHERE id NOT IN ('external-codex-cli','external-claude-code','external-cursor-agent')
+      config_revision AS revision FROM agents WHERE id NOT IN ('external-codex-cli','external-claude-code','external-cursor-agent','external-gemini-cli')
       ORDER BY builtin_key IS NULL, id<>'main', created_at, id`).all() as {
         id: string; role: 'orchestrator' | 'specialist'; builtin: 'main' | 'bi' | null; state: 'active' | 'archived';
         name: string; introduction: string; instructions: string; hasAvatar: number; defaultModel: string | null;

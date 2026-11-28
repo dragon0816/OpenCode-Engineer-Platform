@@ -47,7 +47,7 @@ const backup = (data: string, copy: string) => {
   run(snapshot, ['describe', copy, join(copy, 'backup.manifest.json')]);
 };
 
-test('fresh stores and the 1.0.14 upgrade converge on Web 31 and knowledge 9', (t) => {
+test('fresh stores and the 1.0.14 upgrade converge on Web 32 and knowledge 9', (t) => {
   const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'schema-chain-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const data = join(root, 'data');
@@ -58,7 +58,7 @@ test('fresh stores and the 1.0.14 upgrade converge on Web 31 and knowledge 9', (
   new WebStore(web).close();
   new KnowledgeStore(knowledge).close();
   const historical = [
-    { file: web, prior: 26, latest: 31, tables: [27, 28, 29, 30, 31].flatMap(version => allowedEmptyTables(`webV${version}Empty`)) },
+    { file: web, prior: 26, latest: 32, tables: [27, 28, 29, 30, 31].flatMap(version => allowedEmptyTables(`webV${version}Empty`)) },
     { file: knowledge, prior: 6, latest: 9, tables: [7, 8, 9].flatMap(version => allowedEmptyTables(`knowledgeV${version}Empty`)) },
   ];
   for (const { file, prior, latest, tables } of historical) {
@@ -379,6 +379,65 @@ test('Web v18 rolls back partial card table creation and upgrades cleanly from t
   assert.deepEqual([result.before.userVersion, result.after.userVersion], [17, webLedgerVersion]);
   for (const table of [...allowedEmptyTables('webV18Empty'), ...allowedEmptyTables('webV19Empty')]) assert.equal(result.after.counts[table], 0);
   run(snapshot, ['reconcile-upgrade', data, copy]);
+});
+
+test('Web v31 helper settings, limits, snapshots and Cursor sources move to the Gemini CLI schema intact', (t) => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'oep-gemini-upgrade-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = join(root, 'data');
+  const copy = join(root, 'backup');
+  mkdirSync(data);
+  const file = join(data, 'web.sqlite');
+  const session = '09000000-0000-4000-8000-000000000032';
+  const fresh = new WebStore(file);
+  fresh.createSession({ project: 'default', id: session, upstreamID: 'synthetic', createdAt: 1, agent: 'inspector', alias: 'synthetic' });
+  fresh.close();
+  const creates = (name: string) => readFileSync('apps/adapter/migrations/' + name + '.sql', 'utf8').split(';')
+    .map((sql) => sql.trim()).filter((sql) => sql.startsWith('CREATE '));
+  {
+    using db = new DatabaseSync(file);
+    // Web v31 has the Cursor Agent tables (020) and the helper limits (024).
+    db.exec(`DROP TABLE external_helper_limits; DROP TABLE external_confirmations; DROP TABLE external_snapshots;
+      DROP TABLE external_helper_settings; DROP TABLE agent_model_sources;`);
+    db.exec([...creates('020_cursor_agent'), ...creates('024_external_helper_limits')].join(';\n'));
+    db.exec(`INSERT INTO external_helper_settings VALUES ('cursor_agent',1,1,0,4);
+      INSERT INTO external_helper_settings VALUES ('claude_code',1,0,1,3);
+      INSERT INTO external_helper_limits VALUES ('cursor_agent',300,NULL);
+      INSERT INTO external_helper_limits VALUES ('claude_code',240,12);
+      INSERT INTO agent_model_sources VALUES ('main','cursor_agent');
+      INSERT INTO external_snapshots VALUES ('cursor-snapshot','${session}','cursor-parent','cursor_agent',4,printf('%064d',0),'{}',X'AB',1);
+      PRAGMA user_version=31;`);
+    assert.throws(() => db.exec("INSERT INTO external_helper_settings VALUES ('gemini_cli',0,0,0,1)"), /CHECK constraint failed/);
+  }
+  backup(data, copy);
+  const { before, after } = JSON.parse(migrate(data))['web.sqlite'];
+  assert.deepEqual([before.userVersion, after.userVersion], [31, webLedgerVersion]);
+  for (const [table, count] of Object.entries({ external_helper_settings: 2, external_helper_limits: 2, external_snapshots: 1,
+    agent_model_sources: 1 })) {
+    assert.deepEqual([before.counts[table], after.counts[table]], [count, count], table);
+  }
+  run(snapshot, ['reconcile-upgrade', data, copy]);
+  const store = new WebStore(file);
+  try {
+    assert.equal(store.agentModelSource('main'), 'cursor_agent');
+    assert.deepEqual([store.external.settings('cursor_agent').revision, store.external.settings('cursor_agent').timeoutSeconds], [4, 300]);
+    assert.equal(store.external.settings('claude_code').maxTurns, 12);
+    const gemini = store.external.saveSettings({ ...store.external.settings('gemini_cli'), enabled: true, timeoutSeconds: 60 });
+    assert.deepEqual([gemini.enabled, gemini.timeoutSeconds, gemini.maxTurns], [true, 60, undefined]);
+  } finally { store.close(); }
+  using db = new DatabaseSync(file);
+  db.exec("INSERT INTO agent_model_sources VALUES ('bi','gemini_cli')");
+  db.exec(`INSERT INTO external_snapshots VALUES ('gemini-snapshot','${session}','gemini-parent','gemini_cli',2,printf('%064d',0),'{}',X'CD',2)`);
+  assert.throws(() => db.exec("INSERT INTO external_helper_limits VALUES ('gemini_cli',60,5) ON CONFLICT(provider) DO UPDATE SET max_turns=5"),
+    /CHECK constraint failed/);
+  assert.equal(db.prepare("SELECT hex(content) AS content FROM external_snapshots WHERE id='cursor-snapshot'").get()?.content, 'AB');
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  assert.equal(db.prepare("SELECT count(*) AS total FROM sqlite_schema WHERE name LIKE 'old_%'").get()?.total, 0);
+  db.exec("DELETE FROM external_snapshots WHERE id='gemini-snapshot'; DELETE FROM agent_model_sources WHERE agent_id='bi'");
+  db.close();
+  const repeated = JSON.parse(migrate(data))['web.sqlite'];
+  assert.equal(repeated.after.userVersion, webLedgerVersion);
+  assert.deepEqual(repeated.before, repeated.after);
 });
 
 test('Web v22 preserves legacy helper rows from release schemas and the capability revisions schema', (t) => {

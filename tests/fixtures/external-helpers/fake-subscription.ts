@@ -24,9 +24,18 @@ type Receipt = (exit: number | null, stdout?: string, stderr?: string, reason?: 
 function probe(profile: string, provider: Provider, operation: string, receipt: Receipt) {
   const codex = provider === 'codex_cli';
   const cursor = provider === 'cursor_agent';
+  const gemini = provider === 'gemini_cli';
   const credentialFile = join(profile, provider + '.credential');
+  const keyFile = join(profile, provider + '.key');
   if (operation === 'version') {
-    return receipt(0, cursor ? cursorVersion + '\n' : codex ? 'codex-cli 1.2.3\n' : '1.2.3 (Claude Code)\n');
+    return receipt(0, cursor ? cursorVersion + '\n' : codex ? 'codex-cli 1.2.3\n' : gemini ? '1.2.3\n' : '1.2.3 (Claude Code)\n');
+  }
+  if (gemini && operation === 'status') {
+    // The helper launcher's own answer: an API key first, then the Google credentials Gemini keeps in the profile.
+    if (existsSync(keyFile)) return receipt(0, JSON.stringify({ authType: 'gemini-api-key' }) + '\n');
+    if (!existsSync(credentialFile)) return receipt(1, JSON.stringify({ authType: 'none' }) + '\n');
+    return receipt(0, JSON.stringify({ authType: 'oauth-personal',
+      account: providerMode(profile, provider) === 'odd-account' ? 'not an address' : 'owner@example.test' }) + '\n');
   }
   if (operation === 'status') {
     const signedIn = existsSync(credentialFile);
@@ -46,6 +55,7 @@ function probe(profile: string, provider: Provider, operation: string, receipt: 
   }
   assert.equal(operation, 'logout');
   rmSync(credentialFile, { force: true });
+  rmSync(keyFile, { force: true });
   receipt(0);
 }
 
@@ -59,6 +69,10 @@ function cli(profile: string, provider: string, operation: string) {
     return;
   }
   const signIn = () => writeFileSync(credentialFile, syntheticCredential);
+  if (provider === 'gemini_cli') {
+    geminiSignIn(profile, signIn);
+    return;
+  }
   const malicious = 'https://auth.openai.com/oauth/authorize?response_type=code&state=state&access_token=' + syntheticCredential;
   console.log(malicious);
   if (operation === 'device' || cursor) {
@@ -112,9 +126,42 @@ function cli(profile: string, provider: string, operation: string) {
   });
 }
 
+// Gemini CLI's headless Google sign-in: it asks before opening the browser, which the launcher answers, then waits for
+// the loopback callback. It also ends successfully when the sign-in did not finish ('incomplete').
+function geminiSignIn(profile: string, signIn: () => void) {
+  const incomplete = providerMode(profile, 'gemini_cli') === 'incomplete';
+  process.stdout.write('Opening authentication page in your browser. Do you want to continue? [Y/n]: ');
+  const lines = createInterface({ input: process.stdin });
+  lines.once('line', (answer) => {
+    assert.equal(answer, 'Y');
+    lines.close();
+    process.stdin.destroy();
+    const server = createServer((request, response) => {
+      const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+      if (url.pathname !== '/oauth2callback' || url.searchParams.get('state') !== 'synthetic-state' ||
+          url.searchParams.get('code') !== 'synthetic') { response.writeHead(404).end(); return; }
+      if (!incomplete) signIn();
+      response.writeHead(200, { connection: 'close' }).end('Synthetic browser callback');
+      server.close(() => console.log(JSON.stringify([{ id: 'synthetic-model' }])));
+    });
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      assert.ok(address && typeof address === 'object');
+      const redirect = encodeURIComponent('http://127.0.0.1:' + address.port + '/oauth2callback');
+      const authorize = 'https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=' + redirect +
+        '&access_type=offline&scope=openid%20https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcloud-platform&state=synthetic-state' +
+        '&response_type=code&client_id=synthetic.apps.googleusercontent.com';
+      console.error(authorize + '&access_token=' + syntheticCredential);
+      console.error(authorize.replace('accounts.google.com', 'accounts.google.com.example.test'));
+      console.error('\n\nAttempting to open authentication page in your browser.\nOtherwise navigate to:\n\n' + authorize + '\n\n');
+      console.error('Waiting for authentication...');
+    });
+  });
+}
+
 type Request = {
   provider: Provider;
-  operation: 'inspect' | 'version' | 'status' | 'logout' | 'cli' | 'device';
+  operation: 'inspect' | 'version' | 'status' | 'logout' | 'cli' | 'device' | 'key';
   pin: { version: string; sha256: string };
   arguments: string[];
   relay: boolean;
@@ -149,6 +196,7 @@ export function subscriptionSupervisor(profile: string) {
     const request = JSON.parse(line) as Request;
     const { provider, operation, relay, arguments: args } = request;
     const cursor = provider === 'cursor_agent';
+    const gemini = provider === 'gemini_cli';
     const pin = { version: cursor ? cursorVersion : '1.2.3', sha256: 'a'.repeat(64) };
     if (operation === 'inspect') {
       write(JSON.stringify({ isolation: 'verified', pin, copyRoot: join(profile, 'runs') }));
@@ -156,12 +204,23 @@ export function subscriptionSupervisor(profile: string) {
       return;
     }
     assert.deepEqual(request.pin, pin);
+    if (operation === 'key') {
+      // The launcher stores the key in the helper's credential store; it never reaches the CLI arguments.
+      assert.deepEqual(args, []);
+      assert.match(request.input ?? '', /^synthetic-[a-f\d-]{36}\n$/);
+      writeFileSync(join(profile, provider + '.key'), '');
+      receipt(0);
+      close();
+      return;
+    }
     const codex = provider === 'codex_cli';
     const codexConfig = ['-c', 'cli_auth_credentials_store="keyring"', '-c', 'check_for_update_on_startup=false'];
     const exact = {
-      version: ['--version'], status: cursor ? ['status', '--format', 'json'] : codex ? [...codexConfig, 'login', 'status'] : ['auth', 'status'],
-      cli: cursor ? ['login'] : codex ? [...codexConfig, 'login'] : ['auth', 'login'], device: [...codexConfig, 'login', '--device-auth'],
-      logout: cursor ? ['logout'] : codex ? [...codexConfig, 'logout'] : ['auth', 'logout'],
+      version: ['--version'],
+      status: gemini ? [] : cursor ? ['status', '--format', 'json'] : codex ? [...codexConfig, 'login', 'status'] : ['auth', 'status'],
+      cli: gemini ? ['--list-models', '--output-format', 'json'] : cursor ? ['login'] : codex ? [...codexConfig, 'login'] : ['auth', 'login'],
+      device: [...codexConfig, 'login', '--device-auth'],
+      logout: gemini ? [] : cursor ? ['logout'] : codex ? [...codexConfig, 'logout'] : ['auth', 'logout'],
     };
     assert.deepEqual(args, exact[operation]);
     assert.equal(relay, operation === 'cli' || operation === 'device');
@@ -188,6 +247,8 @@ export function subscriptionSupervisor(profile: string) {
       stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
     });
     cliProcess = proc;
+    // Like the helper launcher, answer Gemini's question before its browser sign-in.
+    if (gemini) proc.stdin.write('Y\n');
     stdin.on('close', () => { if (proc.exitCode === null) proc.kill(); });
     stdin.on('line', (command) => {
       assert.match(command, /^code:/);

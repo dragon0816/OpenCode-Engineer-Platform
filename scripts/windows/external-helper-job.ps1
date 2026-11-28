@@ -51,6 +51,14 @@ function Get-HelperEnvironment($Policy, $Runtime, $Work, $Scratch, $Provider, $O
         $paths.CURSOR_INVOKED_AS = 'cursor-agent'
         $paths.NO_OPEN_BROWSER = '1'
     }
+    if ($Provider -eq 'gemini_cli') {
+        # Gemini keeps its state in GEMINI_CLI_HOME\.gemini and reads the pinned system settings with the highest
+        # precedence. Only the Google sign-in may start the loopback browser flow.
+        $paths.GEMINI_CLI_HOME = $profile
+        $paths.GEMINI_CLI_SYSTEM_SETTINGS_PATH = Join-Path $Runtime 'gemini-package\oep-settings.json'
+        $paths.GEMINI_CLI_NO_RELAUNCH = 'true'
+        if ($Operation -ne 'cli') { $paths.NO_BROWSER = 'true' }
+    }
     foreach ($value in $paths.Values) {
         if ($value -match '[\x00-\x1f]' -or ($value.Contains(';') -and $value -ne $paths.PATH)) {
             throw 'Invalid helper environment.'
@@ -70,7 +78,7 @@ function Clear-HelperRun($Runs, $Marker, $Policy) {
 
 function Get-HelperProvider($Request, $Policy, $Runtime) {
     $provider = $Request.provider
-    if ($provider -cnotin @('codex_cli', 'claude_code', 'cursor_agent')) { throw 'Invalid helper provider.' }
+    if ($provider -cnotin @('codex_cli', 'claude_code', 'cursor_agent', 'gemini_cli')) { throw 'Invalid helper provider.' }
     $version = $Policy.("${provider}Version")
     $hash = $Policy.("${provider}Hash")
     if (!$version -and !$hash) { return @{ installation = 'missing' } }
@@ -84,6 +92,11 @@ function Get-HelperProvider($Request, $Policy, $Runtime) {
             $package = Get-HelperDirectory (Join-Path $Runtime 'cursor-package')
             $handles.Add([OepHelperNative]::Pin((Get-HelperFile (Join-Path $package 'node.exe')), $Policy.cursorNodeHash))
             $handles.Add([OepHelperNative]::Pin((Get-HelperFile (Join-Path $package 'index.js')), $Policy.cursorIndexHash))
+        } elseif ($provider -eq 'gemini_cli') {
+            $package = Get-HelperDirectory (Join-Path $Runtime 'gemini-package')
+            $handles.Add([OepHelperNative]::Pin((Get-HelperFile (Join-Path $package 'node.exe')), $Policy.geminiNodeHash))
+            $handles.Add([OepHelperNative]::Pin((Get-HelperFile (Join-Path $package 'bundle\gemini.js')), $Policy.geminiEntryHash))
+            $handles.Add([OepHelperNative]::Pin((Get-HelperFile (Join-Path $package 'oep-settings.json')), $Policy.geminiSettingsHash))
         } else {
             $handles.Add([OepHelperNative]::Pin((Get-HelperFile (Join-Path $Runtime "$provider.exe")), $hash))
         }
@@ -98,11 +111,13 @@ function Invoke-HelperJob($Request, $Policy) {
     $root = Get-HelperDirectory $Policy.InstallRoot
     $runtime = Get-HelperDirectory (Join-Path $root 'runtime')
     $runs = Get-HelperDirectory (Join-Path $root 'runs')
+    $script:failure = 13
     foreach ($path in (@($Policy.OwnerProfile, $Policy.DefaultRoot, $Policy.DataRoot) | Select-Object -Unique)) {
         if ([IO.File]::ReadAllText((Get-HelperFile (Join-Path $path $helperSentinel))) -cne $helperSentinelContent) {
             throw 'Missing helper access probe.'
         }
     }
+    $script:failure = 1
     $null = Get-HelperDirectory $Policy.HelperProfile
     $marker = Join-Path $runs 'active-copy'
     Clear-HelperRun $runs $marker $Policy
@@ -125,7 +140,7 @@ function Invoke-HelperJob($Request, $Policy) {
                     $timeout = [int]$Request.timeoutMs
                 }
                 'cli' {
-                    if ($Request.provider -eq 'cursor_agent' -and $Request.relay -ne $true) { throw 'Cursor requires browser relay.' }
+                    if ($Request.provider -cin @('cursor_agent', 'gemini_cli') -and $Request.relay -ne $true) { throw 'This sign-in requires browser relay.' }
                     $timeout = 170000
                     $mode = if ($Request.relay -eq $true) { 'relay' } else { 'interactive' }
                 }
@@ -169,7 +184,10 @@ function Invoke-HelperJob($Request, $Policy) {
             if ($temporary -and [IO.Directory]::Exists($run)) { Remove-HelperTree (Get-HelperDirectory $run) }
         }
         if ($Request.operation -eq 'inspect') {
-            if ($result.exit -ne 0 -or $result.orphans -ne 0 -or $result.reason) { throw 'Helper access probe failed.' }
+            if ($result.exit -ne 0 -or $result.orphans -ne 0 -or $result.reason) {
+                $script:failure = 13
+                throw 'Helper access probe failed.'
+            }
             if ($provider.pin) { return @{ isolation = 'verified'; pin = $provider.pin; copyRoot = $runs } }
             return @{ isolation = 'verified'; installation = $provider.installation }
         }
@@ -177,6 +195,9 @@ function Invoke-HelperJob($Request, $Policy) {
     } finally { foreach ($handle in $provider.handles) { $handle.Dispose() } }
 }
 
+# Exit codes OEP can name without output: 10 another helper operation holds the boundary, 11 the administrator
+# setup is missing or unfinished, 12 it belongs to another owner or data folder, 13 the access probe failed.
+$failure = 1
 $held = $false
 $mutex = $null
 try {
@@ -184,16 +205,19 @@ try {
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $mutex = New-HelperMutex $sid
     $held = Enter-HelperMutex $mutex
-    if (!$held) { exit 1 }
+    if (!$held) { exit 10 }
     $policy = Get-HelperPolicy
+    if (!$policy -or $policy.Ready -ne 1) { exit 11 }
+    $failure = 12
     Assert-HelperOwner $policy $sid
-    if (!$policy -or $policy.Ready -ne 1 -or $policy.DataRoot -ne (Get-HelperDirectory $request.dataRoot)) { exit 1 }
+    if ($policy.DataRoot -ne (Get-HelperDirectory $request.dataRoot)) { exit 12 }
+    $failure = 1
     Import-HelperNative
     $result = Invoke-HelperJob $request $policy
     [Console]::WriteLine(($result | ConvertTo-Json -Depth 5 -Compress))
 } catch {
     # Do not emit PowerShell error records, request fields, inherited environment, or provider output.
-    exit 1
+    exit $failure
 } finally {
     if ($held) { $mutex.ReleaseMutex() }
     if ($mutex) { $mutex.Dispose() }

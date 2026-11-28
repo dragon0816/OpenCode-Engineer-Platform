@@ -20,6 +20,7 @@ public static class OepHelperNative
     public const string LaunchCredential = "OEP/ExternalHelper/WindowsLogon";
     private const string ClaudeCredential = "OEP/ExternalHelper/ClaudeConsole";
     private const string CursorCredential = "OEP/ExternalHelper/CursorApiKey";
+    private const string GeminiCredential = "OEP/ExternalHelper/GeminiApiKey";
     private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -500,10 +501,13 @@ public static class OepHelperNative
             }
             if (args[0] == "verify") return 0;
             string provider = args[1];
-            if (provider != "codex_cli" && provider != "claude_code" && provider != "cursor_agent") return 1;
+            if (provider != "codex_cli" && provider != "claude_code" && provider != "cursor_agent" && provider != "gemini_cli") return 1;
             bool cursor = provider == "cursor_agent";
+            bool gemini = provider == "gemini_cli";
             string runtime = AppDomain.CurrentDomain.BaseDirectory;
-            string file = cursor ? Path.Combine(runtime, "cursor-package", "node.exe") : Path.Combine(runtime, provider + ".exe");
+            // Cursor and Gemini CLI are JavaScript packages that run on their pinned node.exe.
+            string package = cursor ? Path.Combine(runtime, "cursor-package") : gemini ? Path.Combine(runtime, "gemini-package") : null;
+            string file = package != null ? Path.Combine(package, "node.exe") : Path.Combine(runtime, provider + ".exe");
             string operation = args[2];
             if (!interactive)
             {
@@ -511,7 +515,7 @@ public static class OepHelperNative
                 Console.OutputEncoding = Utf8;
             }
             string data = interactive || relay ? null : Console.In.ReadToEnd();
-            string keyCredential = cursor ? CursorCredential : provider == "claude_code" ? ClaudeCredential : null;
+            string keyCredential = cursor ? CursorCredential : gemini ? GeminiCredential : provider == "claude_code" ? ClaudeCredential : null;
             bool removedKey = false;
             if (keyCredential != null)
             {
@@ -530,23 +534,37 @@ public static class OepHelperNative
                 if (operation == "status" && HasCredential(keyCredential))
                 {
                     Console.WriteLine(cursor ? "{\"status\":\"authenticated\",\"isAuthenticated\":true}" :
-                        "{\"loggedIn\":true,\"authMethod\":\"api_key\"}");
+                        gemini ? "{\"authType\":\"gemini-api-key\"}" : "{\"loggedIn\":true,\"authMethod\":\"api_key\"}");
                     return 0;
                 }
             }
-            int prefix = cursor ? 1 : 0;
+            // Gemini CLI has no status or sign-out command. Its Google sign-in is the oauth_creds.json file it keeps in
+            // the helper profile, so the launcher answers from that file and never starts the CLI for either.
+            if (gemini && operation == "status") return GeminiStatus();
+            if (gemini && operation == "logout")
+            {
+                DeleteGeminiAccount();
+                return 0;
+            }
+            int prefix = package != null ? 1 : 0;
             var flags = new string[args.Length - 3 + prefix];
-            if (cursor) flags[0] = Path.Combine(runtime, "cursor-package", "index.js");
+            if (cursor) flags[0] = Path.Combine(package, "index.js");
+            if (gemini) flags[0] = Path.Combine(package, "bundle", "gemini.js");
             Array.Copy(args, 3, flags, prefix, args.Length - 3);
             var start = new ProcessStartInfo(file, Arguments(flags));
             start.UseShellExecute = false;
             start.RedirectStandardInput = !interactive;
+            bool usesKey = false;
             if (keyCredential != null && operation == "run")
-                AddApiKey(start, keyCredential, cursor ? "CURSOR_API_KEY" : "ANTHROPIC_API_KEY");
+                usesKey = AddApiKey(start, keyCredential, cursor ? "CURSOR_API_KEY" : gemini ? "GEMINI_API_KEY" : "ANTHROPIC_API_KEY");
+            // Without a Gemini API key, Gemini CLI signs in with Google.
+            if (gemini && !usesKey && (operation == "run" || operation == "cli")) start.EnvironmentVariables["GOOGLE_GENAI_USE_GCA"] = "true";
             using (var child = Process.Start(start))
             {
                 if (relay)
                 {
+                    // Gemini asks before its loopback browser sign-in. The owner already chose to sign in.
+                    if (gemini) { child.StandardInput.WriteLine("Y"); child.StandardInput.Flush(); }
                     Task.Run(() => ForwardInput(child.StandardInput));
                 }
                 else if (!interactive)
@@ -557,25 +575,79 @@ public static class OepHelperNative
                     }
                 }
                 child.WaitForExit();
-                if (relay && keyCredential != null && operation == "cli" && child.ExitCode == 0) DeleteCredential(keyCredential);
+                // Gemini CLI also ends successfully when the Google sign-in did not finish, so it signed in only if
+                // its credentials exist.
+                bool signedIn = child.ExitCode == 0 && (!gemini || GeminiSignedIn());
+                if (relay && keyCredential != null && operation == "cli" && signedIn) DeleteCredential(keyCredential);
+                if (gemini && relay && operation == "cli") return signedIn ? 0 : 1;
                 return removedKey && child.ExitCode == 1 ? 0 : child.ExitCode;
             }
         }
         catch { return 1; }
     }
 
-    private static void AddApiKey(ProcessStartInfo child, string target, string variable)
+    private static string GeminiFolder()
+    {
+        string home = Environment.GetEnvironmentVariable("GEMINI_CLI_HOME");
+        if (String.IsNullOrEmpty(home) || !Path.IsPathRooted(home)) throw new InvalidOperationException("Invalid Gemini home.");
+        return Path.Combine(home, ".gemini");
+    }
+
+    private static bool GeminiSignedIn()
+    {
+        var info = new FileInfo(Path.Combine(GeminiFolder(), "oauth_creds.json"));
+        return info.Exists && info.Length > 0 && (info.Attributes & FileAttributes.ReparsePoint) == 0;
+    }
+
+    private static int GeminiStatus()
+    {
+        if (!GeminiSignedIn())
+        {
+            Console.WriteLine("{\"authType\":\"none\"}");
+            return 1;
+        }
+        // Gemini records the signed-in Google account in google_accounts.json. Only a plain address is passed on.
+        string account = null;
+        try
+        {
+            var accounts = new FileInfo(Path.Combine(GeminiFolder(), "google_accounts.json"));
+            if (accounts.Exists && accounts.Length <= 65536 && (accounts.Attributes & FileAttributes.ReparsePoint) == 0)
+            {
+                var match = System.Text.RegularExpressions.Regex.Match(File.ReadAllText(accounts.FullName, Utf8),
+                    "\"active\"\\s*:\\s*\"([A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9.-]{1,189})\"");
+                if (match.Success) account = match.Groups[1].Value;
+            }
+        }
+        catch (IOException) { }
+        catch (DecoderFallbackException) { }
+        Console.WriteLine(account == null ? "{\"authType\":\"oauth-personal\"}" :
+            "{\"authType\":\"oauth-personal\",\"account\":\"" + account + "\"}");
+        return 0;
+    }
+
+    private static void DeleteGeminiAccount()
+    {
+        string folder = GeminiFolder();
+        foreach (string name in new[] { "oauth_creds.json", "google_accounts.json" })
+        {
+            var info = new FileInfo(Path.Combine(folder, name));
+            if (info.Exists && (info.Attributes & FileAttributes.ReparsePoint) == 0) info.Delete();
+        }
+    }
+
+    private static bool AddApiKey(ProcessStartInfo child, string target, string variable)
     {
         IntPtr pointer;
         if (!CredRead(target, 1, 0, out pointer))
         {
-            if (Marshal.GetLastWin32Error() == 1168) return;
+            if (Marshal.GetLastWin32Error() == 1168) return false;
             throw new Win32Exception();
         }
         try
         {
             var credential = (Credential)Marshal.PtrToStructure(pointer, typeof(Credential));
             child.EnvironmentVariables[variable] = Marshal.PtrToStringUni(credential.Blob);
+            return true;
         }
         finally { CredFree(pointer); }
     }

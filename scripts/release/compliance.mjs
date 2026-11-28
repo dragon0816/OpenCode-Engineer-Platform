@@ -64,8 +64,13 @@ export function classify(license) {
   return ['strong copyleft', 'unknown', 'custom', 'weak copyleft', 'permissive'].find((kind) => classes.includes(kind));
 }
 
+export const trademarkNotice = 'Product logos are trademarks of their respective owners and are used only to identify the provider.';
+const logoSource = 'The OpenAI, Claude, Cursor and Google Gemini marks in apps/web/src/provider-logos.js are drawn from Simple Icons ' +
+  '(https://simpleicons.org, CC0-1.0): the OpenAI mark from release 14.15.0, the others from release 16.38.1.';
+
 export function complianceArtifacts(components) {
-  const notices = ['# NOTICE', 'OpenCode-Engineer-Platform is distributed under the MIT license. See LICENSE.', 'Third-party terms and copyright notices are reproduced in THIRD_PARTY_LICENSES.md.'];
+  const notices = ['# NOTICE', 'OpenCode-Engineer-Platform is distributed under the MIT license. See LICENSE.', 'Third-party terms and copyright notices are reproduced in THIRD_PARTY_LICENSES.md.',
+    trademarkNotice];
   const licenses = ['# Third-party licenses'];
   const tools = ['## Build tools', 'These tools build the desktop release. They are not part of the installed files, ' +
     'except the NSIS installer stub inside the desktop setup program.'];
@@ -90,6 +95,7 @@ export function complianceArtifacts(components) {
   });
   const sbom = { $schema: 'http://cyclonedx.org/schema/bom-1.5.schema.json', bomFormat: 'CycloneDX', specVersion: '1.5',
     version: 1, components: inventory.filter(Boolean) };
+  licenses.push('## Provider logos', trademarkNotice, logoSource);
   if (tools.length > 2) licenses.push(...tools);
   return { 'sbom.cdx.json': Buffer.from(JSON.stringify(sbom, null, 2) + '\n'),
     'THIRD_PARTY_LICENSES.md': Buffer.from(licenses.join('\n\n') + '\n'),

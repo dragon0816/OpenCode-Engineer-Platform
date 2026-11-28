@@ -1,11 +1,22 @@
 import { errorText, request } from './api.js';
-import { message, optionText, setAttribute, setText } from './i18n.js';
+import { joinText, message, optionText, setAttribute, setText } from './i18n.js';
+import { providerLogo } from './provider-logos.js';
 
 const classifications = {
   public: message('externalHelpers.label.public'),
   unclassified: message('externalHelpers.label.unclassified'),
   confidential: message('externalHelpers.label.confidential'),
 };
+// Why the last isolation check failed, as reported by the adapter without paths or output.
+const isolationIssues = {
+  busy: message('externalHelpers.issue.busy'),
+  setup: message('externalHelpers.issue.setup'),
+  mismatch: message('externalHelpers.issue.mismatch'),
+  probe: message('externalHelpers.issue.probe'),
+  timeout: message('externalHelpers.issue.timeout'),
+  failed: message('externalHelpers.issue.failed'),
+};
+const issueText = (issue) => isolationIssues[issue] ?? '';
 const node = (tag, text) => {
   const element = document.createElement(tag);
   if (text !== undefined) setText(element, text);
@@ -63,6 +74,8 @@ export function groupModelOptions(select, gatewayOptions, externalModels, select
   setAttribute(external, 'label', message('externalHelpers.models.external'));
   for (const { provider, name, enabled } of externalModels) {
     const option = optionText(enabled ? name : message('externalHelpers.models.disabled', { provider: name }), modelChoice(provider));
+    const logo = providerLogo(provider);
+    if (logo) option.prepend(logo);
     option.disabled = !enabled;
     external.append(option);
   }
@@ -129,6 +142,14 @@ function modal(title, opener) {
   } };
 }
 
+// Helpers whose CLI the owner installs from a package rather than a single executable.
+const installGuides = {
+  cursor_agent: () => ({ link: message('externalHelpers.settings.cursorInstall'), setup: message('externalHelpers.settings.cursorSetup'),
+    href: 'https://cursor.com/docs/cli/installation' }),
+  gemini_cli: () => ({ link: message('externalHelpers.settings.geminiInstall'), setup: message('externalHelpers.settings.geminiSetup'),
+    href: 'https://github.com/google-gemini/gemini-cli#readme' }),
+};
+
 export function openExternalLogin(setting, opener, onChange) {
   const view = modal(message('externalHelpers.login.title', { provider: setting.name }), opener);
   const close = view.actions.querySelector('button');
@@ -136,7 +157,8 @@ export function openExternalLogin(setting, opener, onChange) {
   const stop = new AbortController();
   const isClaude = setting.provider === 'claude_code';
   const isCursor = setting.provider === 'cursor_agent';
-  const account = isCursor ? message('externalHelpers.login.cursor') :
+  const isGemini = setting.provider === 'gemini_cli';
+  const account = isCursor ? message('externalHelpers.login.cursor') : isGemini ? message('externalHelpers.login.google') :
     isClaude ? message('externalHelpers.login.claudeCli') : message('externalHelpers.login.chatgpt');
   const live = node('p');
   live.setAttribute('role', 'status');
@@ -149,7 +171,7 @@ export function openExternalLogin(setting, opener, onChange) {
   const cancel = button(message('externalHelpers.login.cancel'), () => promptAction('cancel'));
   cancel.dataset.loginCancel = '';
   const advanced = node('details');
-  const keyChoice = isCursor ? message('externalHelpers.login.cursorKey') :
+  const keyChoice = isCursor ? message('externalHelpers.login.cursorKey') : isGemini ? message('externalHelpers.login.geminiKey') :
     isClaude ? message('externalHelpers.login.consoleKey') : message('externalHelpers.login.apiKey');
   const password = (length) => {
     const input = node('input');
@@ -396,7 +418,9 @@ export function bindExternalSettings({ list, root, policyRoot, status, onRender,
     entry.id = 'provider-' + provider;
     entry.dataset.provider = provider;
     entry.setAttribute('aria-controls', entry.id + '-detail');
-    const icon = node('span', { codex_cli: '❯_', claude_code: '✳', cursor_agent: '◈' }[provider]);
+    const icon = node('span');
+    const logo = providerLogo(provider);
+    if (logo) icon.append(logo);
     icon.className = 'provider-icon';
     icon.setAttribute('aria-hidden', 'true');
     const copy = node('span');
@@ -407,7 +431,7 @@ export function bindExternalSettings({ list, root, policyRoot, status, onRender,
       const warning = node('span', '⚠');
       warning.className = 'provider-warning';
       const warningText = check.projectAccessReview ? message('server.external-project-access-review') :
-        !isolated ? message('externalHelpers.status.isolationUnavailable') : detected[check.installation];
+        !isolated ? joinText([message('externalHelpers.status.isolationUnavailable'), issueText(check.issue)]) : detected[check.installation];
       setAttribute(warning, 'title', warningText);
       setAttribute(warning, 'aria-label', warningText);
       warning.setAttribute('role', 'img');
@@ -440,13 +464,20 @@ export function bindExternalSettings({ list, root, policyRoot, status, onRender,
     const installation = check.installation === 'detected' && check.version ?
       message('externalHelpers.status.version', { version: check.version }) : detected[check.installation];
     group.append(node('p', isolated ? message('externalHelpers.status.isolationVerified') :
-      message('externalHelpers.status.isolationUnavailable')), node('p', installation), node('p', loginLabel(check)));
-    if (provider === 'cursor_agent') {
-      const install = node('a', message('externalHelpers.settings.cursorInstall'));
-      install.href = 'https://cursor.com/docs/cli/installation';
+      message('externalHelpers.status.isolationUnavailable')));
+    if (!isolated && isolationIssues[check.issue]) {
+      const issue = node('p', issueText(check.issue));
+      issue.dataset.isolationIssue = check.issue;
+      group.append(issue);
+    }
+    group.append(node('p', installation), node('p', loginLabel(check)));
+    const guide = Object.hasOwn(installGuides, provider) ? installGuides[provider]() : undefined;
+    if (guide) {
+      const install = node('a', guide.link);
+      install.href = guide.href;
       install.target = '_blank';
       install.rel = 'noopener noreferrer';
-      group.append(node('p', message('externalHelpers.settings.cursorSetup')), install);
+      group.append(node('p', guide.setup), install);
     }
     if (check.projectAccessReview) group.append(node('p', message('server.external-project-access-review')));
     else if (!isolated) group.append(node('p', message('externalHelpers.settings.setup')), content('code', helperSetupScript));

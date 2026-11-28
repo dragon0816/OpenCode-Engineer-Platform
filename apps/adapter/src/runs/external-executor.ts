@@ -1,6 +1,6 @@
 import { DelegationError } from './delegation-ledger.ts';
 import { checkCliResult, cliArgs, cliAuthArgs, cliLoginDetails, cliVersion, helperReady, unavailableHelper, type CliVersion, type HelperAuthAction,
-  type HelperStatus } from './external-cli.ts';
+  type HelperStatus, type IsolationIssue } from './external-cli.ts';
 import type { Provider, Snapshot } from './external-ledger.ts';
 import type { LoginRelay } from './external-login.ts';
 import { UnverifiedWorkspaceCleanup, workspaceTask } from './workspace-task.ts';
@@ -27,7 +27,7 @@ export interface ExternalIsolation {
   // Connect only after verifying the dedicated OS identity, effective ACLs and binary.
   // A stopped receipt requires the live Job member count to be checked.
   connect(provider: Provider, signal: AbortSignal): Promise<
-    { isolation: HelperStatus['isolation']; installation: 'unknown' | 'missing' | 'unsupported' } | VerifiedCli>;
+    { isolation: HelperStatus['isolation']; installation: 'unknown' | 'missing' | 'unsupported'; issue?: IsolationIssue } | VerifiedCli>;
 }
 
 export class ExternalExecutionUnknown extends Error {

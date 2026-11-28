@@ -175,3 +175,72 @@ test('Cursor subscription relays the owner-only browser challenge and reports st
 
   assertPrivate();
 });
+
+test('Gemini CLI signs in with Google through the loopback relay or with an API key and reports the launcher status', { timeout: 30_000 }, async (t) => {
+  const { fixture, otherBrowser, auth, control, json, post, recheck, logout, start, assertPrivate } = await subscriptionFixture(t);
+  const gemini = 'gemini_cli';
+  assert.deepEqual(await recheck(gemini), {
+    installation: 'detected', isolation: 'verified', version: '1.2.3', pinnedVersion: '1.2.3', login: 'signedOut',
+  });
+  // Google sign-in needs the browser relay; Gemini has no device code.
+  assert.equal((await post(auth, { provider: gemini, action: 'cli' }, 400)).errorDetail.code, 'external-invalid-input');
+  assert.equal((await post(auth, { provider: gemini, action: 'device', exchange: randomUUID() }, 400)).errorDetail.code,
+    'external-invalid-input');
+
+  const login = start(gemini);
+  const prompt = await login.poll();
+  const url = new URL(prompt.url!);
+  assert.equal(url.origin + url.pathname, 'https://accounts.google.com/o/oauth2/v2/auth');
+  assert.equal(url.searchParams.get('access_token'), null);
+  assert.deepEqual([prompt.pasteCode, prompt.deviceCode, prompt.matchingCode], [undefined, undefined, undefined]);
+  const relayed: LoginPrompt[] = [];
+  const receive = loginOutput(gemini, (next) => relayed.push(next));
+  const redirect = url.searchParams.get('redirect_uri')!;
+  for (const invalid of [url.href + '&access_token=synthetic', url.href.replace('accounts.google.com', 'accounts.google.com.example.test'),
+    url.href.replace(encodeURIComponent(redirect), encodeURIComponent(redirect.replace('127.0.0.1', 'example.test'))),
+    url.href.replace(encodeURIComponent(redirect), encodeURIComponent(redirect.replace('/oauth2callback', '/elsewhere'))),
+    url.href.replace('response_type=code', 'response_type=token'), url.href.replace('/o/oauth2/v2/auth', '/o/oauth2/auth')]) {
+    receive(1, Buffer.from(invalid + '\n'));
+  }
+  assert.deepEqual(relayed, []);
+  assert.deepEqual(await json(await otherBrowser.post(control, { exchange: login.exchange, action: 'poll' })), {});
+  assert.equal((await post(control, { exchange: login.exchange, action: 'code', code: 'synthetic' }, 409)).errorDetail.code,
+    'external-auth-code-unavailable');
+  assert.equal((await fetch(redirect + '?state=synthetic-state&code=synthetic')).status, 200);
+  const signedIn = await json(await login.result);
+  assert.equal(signedIn.login, 'signedIn');
+  assert.equal(signedIn.account, 'owner@example.test');
+  assert.deepEqual(await post(control, { exchange: login.exchange, action: 'poll' }), {});
+  fixture.mode(gemini, 'odd-account');
+  const odd = await recheck(gemini);
+  assert.deepEqual([odd.login, odd.account], ['signedIn', undefined]);
+  fixture.mode(gemini, '');
+  await logout(gemini);
+
+  const key = 'synthetic-' + randomUUID();
+  const keyed = await post(auth, { provider: gemini, action: 'key', key });
+  assert.deepEqual([keyed.login, keyed.account], ['signedIn', undefined]);
+  assert.equal(JSON.stringify(keyed).includes(key), false);
+  await logout(gemini);
+  assert.equal((await recheck(gemini)).login, 'signedOut');
+
+  // Gemini also ends successfully when the browser sign-in did not finish; OEP checks the status afterwards.
+  fixture.mode(gemini, 'incomplete');
+  const incomplete = start(gemini);
+  const incompleteUrl = new URL((await incomplete.poll()).url!);
+  assert.equal((await fetch(incompleteUrl.searchParams.get('redirect_uri') + '?state=synthetic-state&code=synthetic')).status, 200);
+  assert.equal((await json(await incomplete.result, 409)).errorDetail.code, 'external-auth-failed');
+  fixture.mode(gemini, 'failure');
+  assert.equal((await json(await start(gemini).result, 409)).errorDetail.code, 'external-auth-failed');
+  fixture.mode(gemini, 'timeout');
+  assert.equal((await json(await start(gemini).result, 409)).errorDetail.code, 'external-auth-timeout');
+  fixture.mode(gemini, '');
+  const cancelled = start(gemini);
+  const cancelledUrl = new URL((await cancelled.poll()).url!);
+  await post(control, { exchange: cancelled.exchange, action: 'cancel' });
+  assert.equal((await json(await cancelled.result, 409)).errorDetail.code, 'external-auth-cancelled');
+  await assert.rejects(fetch(cancelledUrl.searchParams.get('redirect_uri') + '?state=synthetic-state&code=synthetic'), TypeError);
+  assert.equal((await recheck(gemini)).login, 'signedOut');
+
+  assertPrivate();
+});

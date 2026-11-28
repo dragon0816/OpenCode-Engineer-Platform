@@ -112,6 +112,7 @@ const assets = new Map([
   ['/share-platform.js', ['src/share-platform.js', 'text/javascript; charset=utf-8']],
   ['/agents.js', ['src/agents.js', 'text/javascript; charset=utf-8']],
   ['/project-explorer.js', ['src/project-explorer.js', 'text/javascript; charset=utf-8']],
+  ['/provider-logos.js', ['src/provider-logos.js', 'text/javascript; charset=utf-8']],
   ['/project-dialog.js', ['src/project-dialog.js', 'text/javascript; charset=utf-8']],
   ['/channels.js', ['src/channels.js', 'text/javascript; charset=utf-8']],
   ['/telegram-setup.js', ['src/telegram-setup.js', 'text/javascript; charset=utf-8']],
@@ -1872,6 +1873,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     throw error;
   }
   knowledgeGit?.start();
+  external.checkEnabled();
   const trustTimer = setInterval(() => {
     try { refreshLocalMcpTrust(); } catch { /* Request-driven refresh will retry. */ }
   }, 2000);
@@ -1893,7 +1895,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       await closed;
       await dispatcher.close();
       await intakeStopped;
-      await Promise.all([stopped, pluginStopped, mailboxStopped, workflowStopped, telegram.close(), extraction?.close(), knowledgeGit?.stop(), ...active]);
+      await Promise.all([stopped, pluginStopped, mailboxStopped, workflowStopped, telegram.close(), extraction?.close(), knowledgeGit?.stop(),
+        external.close(), ...active]);
       store.close();
     },
   };

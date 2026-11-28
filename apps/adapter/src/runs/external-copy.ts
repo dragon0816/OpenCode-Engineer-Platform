@@ -11,8 +11,9 @@ type Entry = { path: string; sha256: string };
 type Change = { path: string; before: string | null; after: string | null };
 const maxFiles = 256;
 const maxTreeBytes = 40 * MiB;
-// Keep project startup files, credential material and executable policy out of the copy.
-const blocked = /^(?:agents(?:\.override)?\.md|claude(?:\.local)?\.md|\.cursor$|\.cursorrules$|mcp\.json|auth\.json|config\.toml|hooks\.json|credentials(?:[._-]|$)|secrets(?:[._-]|$))|\.(?:pem|pfx|key)$/i;
+// Keep project startup files, credential material and executable policy out of the copy. Gemini CLI also loads
+// environment variables from a .env file in the folder it runs in.
+const blocked = /^(?:agents(?:\.override)?\.md|claude(?:\.local)?\.md|\.cursor$|\.cursorrules$|\.gemini$|gemini\.md$|\.env$|mcp\.json|auth\.json|config\.toml|hooks\.json|credentials(?:[._-]|$)|secrets(?:[._-]|$))|\.(?:pem|pfx|key)$/i;
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 
 export function verifiedExternalChanges(directory: string, sha: string) {

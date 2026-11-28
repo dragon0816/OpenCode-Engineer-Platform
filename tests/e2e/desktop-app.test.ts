@@ -38,7 +38,7 @@ function extract(zip: string, destination: string) {
 
 // A loopback stand-in for the company Gateway: the model list, the startup check and chat turns with a fixed
 // reply. It also serves one page whose text exists only after its script runs, for the dedicated Edge reader.
-async function syntheticGateway(reply: string, rendered: string) {
+async function syntheticGateway(reply: string, rendered: string, models: string[] = [alias]) {
   const chats: string[] = [];
   const voice = voiceGatewayFixture();
   voice.available(false);
@@ -48,7 +48,10 @@ async function syntheticGateway(reply: string, rendered: string) {
     request.on('end', () => {
       const path = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
       const json = (value: unknown) => response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
-      if (request.method === 'GET' && path === '/v1/models') return json({ object: 'list', data: [{ id: alias }] });
+      if (request.method === 'GET' && path === '/v1/models') return json({ object: 'list', data: models.map((id) => ({ id })) });
+      if (request.method === 'GET' && path === '/v1/search/tools') {
+        return json({ object: 'list', data: [{ search_tool_name: 'synthetic-search' }, { search_tool_name: 'synthetic-news' }] });
+      }
       if (path === '/v1/audio/transcriptions' || /^(?:\/v1)?\/model\/info$/.test(path)) {
         void voice.respond(request, response, path, Buffer.concat(chunks)).catch(() => response.writeHead(400).end());
         return;
@@ -96,13 +99,13 @@ function previousBiPackage(root: string, ref: string, version: string) {
 const jsonLines = (path: string) => existsSync(path) ?
   readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : [];
 
-function launch(executable: string, data: string, args: string[] = [], primary = false) {
+function launch(executable: string, data: string, args: string[] = [], primary = false, extra: Record<string, string> = {}) {
   // A port file left by the previous run of the same profile must not be mistaken for this one.
   if (primary) rmSync(join(data + '.desktop', 'DevToolsActivePort'), { force: true });
   const child = spawn(executable, [`--data-root=${data}`, '--remote-debugging-port=0', '--use-fake-device-for-media-stream', ...args], {
     cwd: dirname(executable), stdio: 'ignore',
     env: { ...process.env, OEP_DESKTOP_E2E: '1', OEP_DATA_DIR: data, OEP_LITELLM_BASE_URL: gatewayURL,
-      OEP_LITELLM_API_KEY: randomUUID(), OEP_MODEL_ALIAS: alias },
+      OEP_LITELLM_API_KEY: randomUUID(), OEP_MODEL_ALIAS: alias, ...extra },
   });
   const exited = new Promise<number | null>((done, fail) => { child.once('error', fail); child.once('exit', done); });
   return { child, exited, profile: data + '.desktop' };
@@ -697,4 +700,105 @@ test('setup upgrades a current browser-flavor installation from its temporary fo
     try { rmSync(fixture.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 }); }
     catch { console.warn('Isolated test folder is still locked; remove it after the run: ' + fixture.root); }
   }
+});
+
+
+// The desktop service checks external helpers through a synthetic supervisor (tests/fixtures/external-helpers/
+// fake-supervisor.ps1). Like the real one it admits one operation at a time and turns a concurrent one away, and its
+// probes run the fake helper CLI on OEP.exe. The test also saves the Gateway search tool and applies a model change.
+test('the packaged desktop app checks external helpers one at a time and saves model settings', { skip, timeout: 600_000 }, async (t) => {
+  const root = dataDirectory();
+  const gateway = await syntheticGateway('SYNTHETIC-SETTINGS-REPLY', 'SYNTHETIC-SETTINGS-PAGE', [alias, 'gpt-5.5']);
+  gatewayURL = gateway.url;
+  t.after(async () => { gatewayURL = 'http://example.invalid/v1'; await gateway.close(); });
+  const version = JSON.parse(Buffer.from(unzipSync(readFileSync(release), { filter: ({ name }) => name === 'config/release.manifest.json' })
+    ['config/release.manifest.json']).toString('utf8')).version as string;
+  const releaseRoot = join(root, 'install', version);
+  extract(release, releaseRoot);
+  const executable = join(releaseRoot, 'OEP.exe');
+  const data = join(root, 'data');
+  mkdirSync(data);
+  const supervisor = resolve('tests/fixtures/external-helpers/fake-supervisor.ps1');
+  const app = launch(executable, data, [], true, { OEP_TEST_HELPER_SUPERVISOR: supervisor });
+  type Helper = { provider: string; enabled: boolean; revision: number; available: boolean;
+    status: { isolation: string; installation: string; login: string; version?: string; issue?: string } };
+  const ready = (found: string) => ({ installation: 'detected', isolation: 'verified', login: 'signedIn', version: found });
+  const unchecked = { installation: 'unknown', isolation: 'unavailable', login: 'unknown', version: undefined };
+  const versions: Record<string, string> = { codex_cli: '1.2.3', claude_code: '1.2.3', cursor_agent: '2026.11.22-e9042b2', gemini_cli: '1.2.3' };
+  const statuses = (helpers: Helper[]) => helpers.map(({ provider, status: { installation, isolation, login, version: found } }) =>
+    [provider, { installation, isolation, login, version: found }]);
+  let page: Page | undefined;
+  try {
+    page = await attach(app.profile, (url) => /^http:\/\/127\.0\.0\.1:\d+\//.test(url));
+    await page.ready('document.querySelector("#stop")?.disabled === false', 90_000);
+    // Nothing is enabled yet, so the start checks nothing.
+    assert.deepEqual(statuses(await page.api<Helper[]>('/api/settings/external-helpers')),
+      Object.keys(versions).map((provider) => [provider, unchecked]));
+    await page.evaluate(`document.querySelector('#open-settings').click(); document.querySelector('[data-section=model]').click(); true`);
+    await page.ready('!document.querySelector("#settings-model").hidden');
+    // 1.0.x releases are colleague previews, where external helpers are a preview the owner switches on. Switching it on
+    // while 模型提供者 is open lists the helpers right away.
+    const preview = 'document.querySelector("#preview-features input[value=externalAgents]")';
+    if (!await page.evaluate<boolean>(`${preview}.checked`)) {
+      assert.equal(await page.evaluate(`document.querySelectorAll('#provider-list [data-provider]').length`), 1);
+      await page.evaluate(`${preview}.checked = true; document.querySelector('#preview-features').requestSubmit(); true`);
+    }
+    await page.ready(`[...document.querySelectorAll('#provider-list [data-provider]')].map((entry) => entry.dataset.provider).join() ===
+      'gateway,codex_cli,claude_code,cursor_agent,gemini_cli'`);
+
+    // 「全部重新檢查」 asks for all four helpers at once. The service runs the checks one after another, so the
+    // supervisor turns none away and every helper is verified, installed and signed in.
+    // Element actions, not pointer coordinates: the settings layout moves while helper rows render.
+    await page.evaluate(`document.querySelector('#recheck-providers').click(); true`);
+    await page.ready(`document.querySelector('#providers-checked').textContent === '剛剛檢查'`, 120_000);
+    const checked = await page.api<Helper[]>('/api/settings/external-helpers');
+    assert.deepEqual(statuses(checked), Object.entries(versions).map(([provider, found]) => [provider, ready(found)]));
+    assert.equal(await page.evaluate(`document.querySelector('#external-helper-settings-status').textContent`), '');
+    await page.ready(`document.querySelectorAll('#provider-list [data-helper-row] .provider-ready').length === 4 &&
+      !document.querySelector('#provider-list [data-helper-row] .provider-warning')`);
+    assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('#provider-list [data-helper-row] .provider-copy > small:first-of-type')]
+      .map((entry) => entry.textContent)`), Object.values(versions));
+
+    // Enable Codex. A restart forgets every check; the service checks enabled helpers again by itself.
+    const codex = checked.find(({ provider }) => provider === 'codex_cli')!;
+    await page.api('/api/settings/external-helpers', { provider: 'codex_cli', enabled: true, confirmEachRun: false,
+      termsConfirmed: false, revision: codex.revision, warningAccepted: true });
+
+    // 「預設搜尋工具 → 儲存」 stores the Gateway search tool.
+    await page.ready(`document.querySelectorAll('#gateway-search-default option[value="synthetic-search"]').length === 1`);
+    await page.evaluate(`{ const select = document.querySelector('#gateway-search-default'); select.value = 'synthetic-search';
+      select.dispatchEvent(new Event('change')); true }`);
+    await page.ready(`document.querySelector('#gateway-search-save').disabled === false`);
+    await page.evaluate(`document.querySelector('#gateway-search-settings').requestSubmit(); true`);
+    await page.ready(`document.querySelector('#gateway-search-status').textContent === '已儲存預設搜尋工具。'`);
+    const search = { tools: ['synthetic-search', 'synthetic-news'], selected: 'synthetic-search', available: true };
+    assert.deepEqual(await page.api('/api/settings/model/gateway/search'), search);
+
+    // 「儲存並套用」 with a newly selected model restarts the service on a new port, and the window follows it.
+    const origin = await page.evaluate<string>('location.origin');
+    await page.evaluate(`document.querySelector('#model-health input[type=checkbox][value="gpt-5.5"]').click(); true`);
+    await page.ready(`document.querySelector('#save-model').disabled === false`);
+    await page.evaluate(`document.querySelector('#model-settings').requestSubmit(); true`);
+    page.close();
+    page = await attach(app.profile, (url) => /^http:\/\/127\.0\.0\.1:\d+\//.test(url) && !url.startsWith(origin + '/'));
+    await page.ready('document.querySelector("#stop")?.disabled === false', 120_000);
+    await page.evaluate(`document.querySelector('#open-settings').click(); document.querySelector('[data-section=model]').click(); true`);
+    await page.ready(`document.querySelector('#model-settings-status').textContent === '已套用'`, 60_000);
+    assert.ok((await page.api<{ selected: string[] }>('/api/settings/model')).selected.includes('gpt-5.5'));
+    const current = page;
+    await until(async () => (await current.api<{ externalModels: { provider: string; available: boolean }[] }>('/api/agents'))
+      .externalModels.some(({ provider, available }) => provider === 'codex_cli' && available) || undefined, 60_000);
+    assert.deepEqual(statuses(await page.api<Helper[]>('/api/settings/external-helpers')),
+      [['codex_cli', ready(versions.codex_cli)], ['claude_code', unchecked], ['cursor_agent', unchecked], ['gemini_cli', unchecked]]);
+    assert.deepEqual(await page.api('/api/settings/model/gateway/search'), search);
+    await page.evaluate('document.querySelector("#stop").click(); true');
+    assert.equal(await waitForExit(app.exited, 60_000), 0);
+  } finally {
+    page?.close();
+    if (app.child.exitCode === null && app.child.pid) {
+      spawnSync(join(process.env.SystemRoot!, 'System32/taskkill.exe'), ['/pid', String(app.child.pid), '/t', '/f']);
+    }
+  }
+  await until(async () => leftovers(releaseRoot, data).length === 0 || undefined, 20_000)
+    .catch(() => assert.deepEqual(leftovers(releaseRoot, data), []));
 });

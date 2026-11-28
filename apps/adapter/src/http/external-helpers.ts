@@ -37,7 +37,7 @@ export function helperAuth(input: Record<string, unknown>) {
   const { provider, action, key, exchange, ...extra } = input;
   if (!isProvider(provider) || Object.keys(extra).length ||
       exchange !== undefined && (!id(exchange) || action !== 'cli' && action !== 'device') ||
-      provider === 'cursor_agent' && action === 'cli' && !id(exchange)) throw invalidExternal();
+      (provider === 'cursor_agent' || provider === 'gemini_cli') && action === 'cli' && !id(exchange)) throw invalidExternal();
   let request: HelperAuthAction;
   if (action === 'key' && typeof key === 'string' && /^[\x21-\x7e]{8,1024}$/.test(key)) request = { action, key };
   else if ((action === 'cli' || action === 'logout') && key === undefined) request = { action };

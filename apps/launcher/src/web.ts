@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { startAdapter } from '../../adapter/src/main.ts';
 import { ExternalExecutor } from '../../adapter/src/runs/external-executor.ts';
-import { windowsExternalIsolation } from '../../adapter/src/runs/external-windows.ts';
+import { syntheticSupervisor, windowsExternalIsolation } from '../../adapter/src/runs/external-windows.ts';
 import { WebStore } from '../../adapter/src/runs/web-store.ts';
 import { canonicalWorkspaceDirectory, checkDirectory } from '../../adapter/src/runs/workspace.ts';
 import { acquireBrowserLauncher, openBrowser, requestedReopen } from './browser.ts';
@@ -83,8 +83,9 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
       let reopen: NodeJS.Timeout | undefined;
       try {
         if (stopping) break;
-        const external = test || process.env.NODE_TEST_CONTEXT ? undefined :
-          { executor: new ExternalExecutor(root, windowsExternalIsolation(dirname(root))) };
+        // Tests leave the real helper boundary alone; the packaged desktop test may name a synthetic supervisor.
+        const external = test || process.env.NODE_TEST_CONTEXT && !syntheticSupervisor() ? undefined :
+          { executor: new ExternalExecutor(root, windowsExternalIsolation(dirname(root))), checkOnStart: true };
         const service = adapter = await startAdapter(root, runtime, requestStop, !test && !process.env.NODE_TEST_CONTEXT, restart.resolve,
           undefined, external, undefined, undefined, { dataRoot: dirname(root), colleaguePreview, gatewayCredentials: credentials, gatewayCurrent: gateway, fetchGateway: test?.fetchGateway });
         requestedReopen(root, service.pairURL);

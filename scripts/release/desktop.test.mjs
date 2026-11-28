@@ -107,4 +107,9 @@ test('desktop licenses classify, and build tools stay out of the SBOM', () => {
   const licenses = Buffer.from(artifacts['THIRD_PARTY_LICENSES.md']).toString('utf8');
   assert.match(licenses, /## Electron 45\.5\.0[\s\S]*## Build tools[\s\S]*### esbuild 0\.28\.2/);
   assert.match(Buffer.from(artifacts.NOTICE).toString('utf8'), /esbuild 0\.28\.2 \(MIT\), build tool/);
+  // Provider logos in the workbench are identified as trademarks in both notices.
+  const trademark = 'Product logos are trademarks of their respective owners and are used only to identify the provider.';
+  assert.ok(Buffer.from(artifacts.NOTICE).toString('utf8').includes(trademark));
+  assert.ok(licenses.includes('## Provider logos\n\n' + trademark + '\n\nThe OpenAI, Claude, Cursor and Google Gemini marks'));
+  assert.match(licenses, /Simple Icons \(https:\/\/simpleicons\.org, CC0-1\.0\)/);
 });

@@ -4,11 +4,15 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { AttachmentService } from '../../apps/adapter/src/runs/attachments.ts';
 import { HttpError } from '../../apps/adapter/src/http/errors.ts';
-import { helperSettings } from '../../apps/adapter/src/http/external-helpers.ts';
+import { helperAuth, helperSettings } from '../../apps/adapter/src/http/external-helpers.ts';
+import { checkCliResult, cliArgs, cliAuthArgs, cliEnvironment, cliLoginDetails, cliVersion } from '../../apps/adapter/src/runs/external-cli.ts';
+import { loginOutput, type LoginPrompt } from '../../apps/adapter/src/runs/external-login.ts';
 import { Dispatcher } from '../../apps/adapter/src/runs/dispatcher.ts';
 import { ExternalDelegations } from '../../apps/adapter/src/runs/external-delegations.ts';
+import { ExternalExecutor, type ExternalIsolation } from '../../apps/adapter/src/runs/external-executor.ts';
 import { helpers, type Snapshot } from '../../apps/adapter/src/runs/external-ledger.ts';
 import { ExternalSources } from '../../apps/adapter/src/runs/external-sources.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
@@ -51,6 +55,14 @@ test('external helpers default off and Claude requires persisted owner terms con
     assert.equal(store.external.settings('claude_code').timeoutSeconds, 15);
     assert.equal(store.external.settings('claude_code').maxTurns, 100);
     assert.equal(store.external.settings('cursor_agent').timeoutSeconds, 900);
+    const gemini = store.external.settings('gemini_cli');
+    assert.deepEqual([gemini.enabled, gemini.timeoutSeconds, gemini.maxTurns], [false, 900, undefined]);
+    const geminiSaved = store.external.saveSettings({ ...gemini, enabled: true, timeoutSeconds: 120 });
+    assert.deepEqual([geminiSaved.enabled, geminiSaved.timeoutSeconds, geminiSaved.maxTurns, geminiSaved.revision], [true, 120, undefined, 2]);
+    assert.throws(() => store.external.saveSettings({ ...geminiSaved, maxTurns: 10 }));
+    store.close();
+    store = new WebStore(path);
+    assert.deepEqual(store.external.settings('gemini_cli'), geminiSaved);
     const { timeoutSeconds, maxTurns, ...legacy } = store.external.settings('claude_code');
     const updated = store.external.saveSettings(helperSettings({ ...legacy, confirmEachRun: true }).settings);
     assert.equal(updated.timeoutSeconds, timeoutSeconds);
@@ -68,10 +80,75 @@ test('helper settings accept bounded integer limits and reject an unsupported tu
   assert.equal(helperSettings({ ...input, timeoutSeconds: 1800, maxTurns: 100 }).settings.timeoutSeconds, 1800);
   for (const values of [{ timeoutSeconds: 14 }, { timeoutSeconds: 1801 }, { timeoutSeconds: 20.5 },
     { maxTurns: 0 }, { maxTurns: 101 }, { maxTurns: '40' }, { provider: 'codex_cli', maxTurns: 40 },
-    { provider: 'cursor_agent', maxTurns: 40 }]) {
+    { provider: 'cursor_agent', maxTurns: 40 }, { provider: 'gemini_cli', maxTurns: 40 }, { provider: 'gemini_cli', termsConfirmed: true }]) {
     assert.throws(() => helperSettings({ ...input, ...values }),
       (error) => error instanceof HttpError && error.status === 400 && error.detail.code === 'external-invalid-input');
   }
+});
+
+test('Gemini CLI runs headless with excluded tools and parses only its own sign-in and result protocol', () => {
+  assert.deepEqual(cliArgs('gemini_cli', 'version'), ['--version']);
+  assert.deepEqual(cliArgs('gemini_cli', 'login'), []);
+  assert.deepEqual(cliArgs('gemini_cli', 'run', 40), ['--output-format', 'json', '--approval-mode', 'auto_edit', '--skip-trust',
+    '--extensions', 'none', '--exclude-tools', 'run_shell_command,web_fetch,google_web_search,save_memory']);
+  assert.deepEqual(cliAuthArgs('gemini_cli', 'cli'), ['--list-models', '--output-format', 'json']);
+  for (const action of ['key', 'logout', 'device'] as const) assert.deepEqual(cliAuthArgs('gemini_cli', action), []);
+  const environment: Record<string, string> = cliEnvironment('gemini_cli', { windows: 'C:\\Windows', runtime: 'C:\\Helper\\runtime', profile: 'C:\\Helper\\profile',
+    localAppData: 'C:\\Helper\\profile\\local', roaming: 'C:\\Helper\\profile\\roaming', home: 'C:\\Helper\\profile', scratch: 'C:\\Helper\\scratch' });
+  assert.deepEqual([environment.GEMINI_CLI_HOME, environment.GEMINI_CLI_SYSTEM_SETTINGS_PATH, environment.GEMINI_CLI_NO_RELAUNCH, environment.NO_BROWSER],
+    ['C:\\Helper\\profile', 'C:\\Helper\\runtime\\gemini-package\\oep-settings.json', 'true', 'true']);
+  assert.equal(Object.keys(environment).some((key) => /API_KEY|GOOGLE_|CODEX|CLAUDE|CURSOR/.test(key)), false);
+
+  assert.equal(cliVersion('gemini_cli', '0.71.1\r\n'), '0.71.1');
+  for (const output of ['0.71', 'v0.71.1', '0.71.1-nightly', 'gemini 0.71.1', '1.2.3 (Claude Code)']) {
+    assert.equal(cliVersion('gemini_cli', output), undefined, output);
+  }
+  const status = (exit: number, value: unknown) => cliLoginDetails('gemini_cli', exit, JSON.stringify(value));
+  assert.deepEqual(status(0, { authType: 'oauth-personal', account: 'owner@example.test' }), { login: 'signedIn', account: 'owner@example.test' });
+  assert.deepEqual(status(0, { authType: 'oauth-personal', account: 'not an address' }), { login: 'signedIn' });
+  assert.deepEqual(status(0, { authType: 'gemini-api-key', account: 'owner@example.test' }), { login: 'signedIn' });
+  assert.deepEqual(status(1, { authType: 'none' }), { login: 'signedOut' });
+  for (const [exit, value] of [[1, { authType: 'oauth-personal' }], [0, { authType: 'none' }], [0, { authType: 'vertex-ai' }], [0, []], [2, {}]] as const) {
+    assert.deepEqual(status(exit, value), { login: 'probeFailed' }, JSON.stringify(value));
+  }
+  assert.deepEqual(cliLoginDetails('gemini_cli', 0, 'Logged in'), { login: 'probeFailed' });
+
+  const reply = JSON.stringify({ session_id: 'synthetic', response: 'Synthetic summary', stats: { models: {} } }, null, 2);
+  assert.equal(checkCliResult('gemini_cli', reply), 'Synthetic summary');
+  for (const output of [JSON.stringify({ error: { type: 'Error', message: 'synthetic', code: 41 } }),
+    JSON.stringify({ response: 'partial', error: { message: 'synthetic' } }), JSON.stringify({ response: 7 }),
+    JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'Claude-shaped' }), '{broken']) {
+    assert.throws(() => checkCliResult('gemini_cli', output), code('cli-invalid-output'), output);
+  }
+
+  const relayed: LoginPrompt[] = [];
+  const receive = loginOutput('gemini_cli', (prompt) => relayed.push(prompt));
+  const authorize = 'https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback' +
+    '&access_type=offline&scope=openid&state=synthetic&response_type=code&client_id=synthetic.apps.googleusercontent.com';
+  for (const invalid of [authorize.replace('127.0.0.1', 'example.test'), authorize.replace('%3A49152', ''), authorize + '&state=again',
+    authorize.replace('&client_id=synthetic.apps.googleusercontent.com', ''), 'http' + authorize.slice(5),
+    authorize.replace('oauth2callback', 'oauth2callback%3Fnext%3Dx'), authorize + '#fragment']) {
+    receive(1, Buffer.from(invalid + '\n'));
+  }
+  assert.deepEqual(relayed, []);
+  receive(1, Buffer.from('Otherwise navigate to:\n\n' + authorize + '\n'));
+  assert.deepEqual(relayed, [{ url: authorize }]);
+  // Codex and Claude sign-in pages are not accepted for Gemini, nor Google for the others.
+  const others: LoginPrompt[] = [];
+  loginOutput('codex_cli', (prompt) => others.push(prompt))(1, Buffer.from(authorize + '\n'));
+  loginOutput('gemini_cli', (prompt) => others.push(prompt))(1,
+    Buffer.from('https://auth.openai.com/oauth/authorize?response_type=code&state=s&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback\n'));
+  assert.deepEqual(others, []);
+
+  const invalid = (input: Record<string, unknown>) => assert.throws(() => helperAuth(input),
+    (error) => error instanceof HttpError && error.status === 400 && error.detail.code === 'external-invalid-input');
+  invalid({ provider: 'gemini_cli', action: 'cli' });
+  invalid({ provider: 'gemini_cli', action: 'device', exchange: randomUUID() });
+  invalid({ provider: 'gemini_cli', action: 'key', key: 'short' });
+  assert.deepEqual(helperAuth({ provider: 'gemini_cli', action: 'key', key: 'synthetic-gemini-key' }).request,
+    { action: 'key', key: 'synthetic-gemini-key' });
+  const exchange = randomUUID();
+  assert.deepEqual(helperAuth({ provider: 'gemini_cli', action: 'cli', exchange }), { provider: 'gemini_cli', request: { action: 'cli' }, exchange });
 });
 
 test('public snapshots pin selected bytes, inherit provenance, and release only the confirmed synthetic run', async () => {
@@ -215,6 +292,56 @@ test('public snapshots pin selected bytes, inherit provenance, and release only 
   } finally {
     await dispatcher.close();
     knowledge.close();
+    store.close();
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test('helper checks run one at a time and a start checks only the enabled helpers', async () => {
+  const folder = canonicalWorkspaceDirectory(mkdtempSync(join(tmpdir(), 'oep-helper-checks-')));
+  const root = join(folder, 'web');
+  mkdirSync(root);
+  const store = new WebStore(join(root, 'web.sqlite'));
+  const dispatchers = [new Dispatcher(store.workItems), new Dispatcher(store.workItems)];
+  try {
+    const sources = new ExternalSources(store, { attachments: new AttachmentService(store), workspace: () => root }, root);
+    let active = 0;
+    let most = 0;
+    const seen: string[] = [];
+    // Like the Windows supervisor, this boundary works on one request at a time; overlapping requests are counted.
+    const isolation: ExternalIsolation = {
+      async connect(name, signal) {
+        most = Math.max(most, ++active);
+        seen.push(name);
+        await delay(30);
+        active--;
+        signal.throwIfAborted();
+        return { isolation: 'unavailable', installation: 'unknown', issue: 'setup' };
+      },
+    };
+    const executor = new ExternalExecutor(root, isolation);
+    const providers = ['codex_cli', 'claude_code', 'cursor_agent', 'gemini_cli'] as const;
+    const manual = new ExternalDelegations(store, dispatchers[0], sources, () => {}, { executor });
+    const statuses = await Promise.all(providers.map((name) => manual.refresh(name)));
+    assert.equal(most, 1);
+    assert.deepEqual(seen, providers);
+    for (const status of statuses) assert.deepEqual(status, { isolation: 'unavailable', installation: 'unknown', issue: 'setup', login: 'unknown' });
+    // Without the start option nothing is checked by itself.
+    store.external.saveSettings({ ...store.external.settings(provider), enabled: true });
+    manual.checkEnabled();
+    await manual.close();
+    assert.deepEqual(seen, providers);
+    seen.splice(0);
+    const started = new ExternalDelegations(store, dispatchers[1], sources, () => {}, { executor, checkOnStart: true });
+    started.checkEnabled();
+    await started.refresh('cursor_agent');
+    assert.deepEqual(seen, ['codex_cli', 'cursor_agent']);
+    assert.equal(most, 1);
+    await started.close();
+    await started.refresh('claude_code');
+    assert.deepEqual(seen, ['codex_cli', 'cursor_agent']);
+  } finally {
+    for (const dispatcher of dispatchers) await dispatcher.close();
     store.close();
     rmSync(folder, { recursive: true, force: true });
   }

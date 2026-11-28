@@ -608,7 +608,9 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [ ] 公司內部發布前請法務確認 SearXNG（AGPL-3.0）與 curl_cffi 內含函式庫的授權處理；若要符合 Wikimedia 規範，可設定 `OEP_SEARXNG_CONTACT` 為公司聯絡方式。
 - [ ] 桌面程式（Electron 薄外殼）：今天交代事項完成後開始；先合併封裝評估報告（4199919），再做原型（評估 3–5 人日）並在乾淨 Windows 11 驗證（DECISIONS 2026-11-28）。
 - [ ] 放寬中文畫面語言檢查：只抓整句未翻譯英文，不抓個別英文詞（擁有者 2026-11-28：中英混用沒關係）。
-- [ ] 外部幫手支援 Gemini CLI（與 Claude Code、Codex、Cursor 同一套隔離／登入／限制），桌面版與瀏覽器版都要可用（擁有者 2026-11-29）。
+- [x] 外部幫手支援 Gemini CLI（與 Claude Code、Codex、Cursor 同一套隔離／登入／限制），桌面版與瀏覽器版都要可用（擁有者 2026-11-29）。分支 `t3/add-gemini-cli-helper`：固定 npm 套件與 node.exe、Google 登入轉送與 API 金鑰、複本執行與時間上限、Web v32、設定與選單，假 CLI 測試通過。見 [決策紀錄](DECISIONS.md#2026-11-29-gemini-cli-runs-from-a-pinned-npm-tarball-on-a-pinned-nodeexe)。
+  - [ ] 擁有者／系統管理員：在實機以 `Setup-OEPExternalHelper.ps1 -GeminiPackage … -GeminiNodeExe …` 固定版本，依 [Gemini CLI 驗收步驟](reviews/GEMINI_CLI_HELPER_REPORT.md#owner-verification-on-a-real-pc-open) 驗證 Google 登入、API 金鑰、執行、取消與時間上限。
+  - [ ] 技術負責人：審查後跑 `test:e2e:desktop`（需發行建置，本分支未跑）與 install／upgrade／backup 關卡，再合併。
 - [ ] 專案根目錄：新增專案未選資料夾時自動建立「根目錄\專案名稱」，Git 網址則下載到「根目錄
 epo 名稱」（擁有者 2026-11-29）。
 - [ ] 「附加」選單加入「Git 儲存庫」唯讀引用；設定頁唯讀資料夾改為已引用清單（擁有者 2026-11-29）。
@@ -645,3 +647,16 @@ epo 名稱」（擁有者 2026-11-29）。
 - [x] 在 Git 發布的「進階」加入「重新產生發布金鑰」，顯示新指紋和重新核對提醒。
 - [x] 依序通過整合驗證，含 Web 26 → 30、Knowledge 6 → 9、新建資料庫與回退。 [關卡結果](HANDOFF.md#oep-1015-integration)
 - [ ] 技術負責人執行瀏覽器、安裝、備份、Windows、Excel 和發行關卡。
+
+## 1.0.17 桌面版外部幫手修正
+
+- [x] 外部幫手檢查改為依序執行；「全部重新檢查」不再讓檢查程式拒絕其中兩個（DECISIONS 2026-11-29）。
+- [x] 服務啟動或重新啟動後，自動在背景重新檢查已啟用的外部幫手。
+- [x] 隔離檢查失敗時，設定頁顯示原因：另一作業進行中、尚未設定、設定屬於其他帳號或資料夾、存取探測未通過、逾時。
+- [x] 桌面版 e2e 以假的檢查程式驗證三個幫手、設定頁顯示、重新啟動後自動檢查、Gateway 搜尋工具與模型「儲存並套用」。
+- [ ] 技術負責人在擁有者電腦安裝 1.0.17，按「全部重新檢查」，記下每個幫手顯示的原因；若仍不可用，依原因處理（例如重新執行設定指令碼）。
+- [ ] 「無法讀取 OEP 的回覆」在隔離環境未重現；若擁有者再遇到，取得 `%LOCALAPPDATA%\OEP.desktop\logs\service.log`。
+- [x] 1.0.x 同事預覽：模型提供者頁開著時開啟「外部幫手」預覽，會立刻載入幫手列（原本只顯示「公司 Gateway」）。
+- [x] 桌面版 e2e 測試視窗開在畫面外，不搶焦點。
+- [x] 外部幫手改用各家官方標誌（OpenAI、Claude、Cursor，另備 Gemini），NOTICE 加入商標聲明。
+- [x] 重建 `OEP-1.0.17-windows-x64-desktop-setup.exe`（未簽署，見 HANDOFF 2026-11-29）。

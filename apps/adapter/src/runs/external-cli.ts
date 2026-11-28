@@ -9,9 +9,14 @@ export const validCliVersion = (provider: Provider, version: unknown): version i
   typeof version === 'string' && (provider === 'cursor_agent' ? cursorVersion : semver).test(version);
 export type LoginState = 'unknown' | 'signedIn' | 'signedOut' | 'probeFailed' | 'reauthRequired';
 export type HelperAuthAction = { action: 'cli' | 'device' | 'logout' } | { action: 'key'; key: string };
+// Why the last isolation check did not verify the boundary: another helper operation held it, the
+// administrator setup is missing or belongs to another owner or data folder, the access probe failed, or the
+// check timed out. It carries no paths or provider output.
+export type IsolationIssue = 'busy' | 'setup' | 'mismatch' | 'probe' | 'timeout' | 'failed';
 export type HelperStatus = {
   installation: 'unknown' | 'missing' | 'detected' | 'unsupported';
   isolation: 'unavailable' | 'verified';
+  issue?: IsolationIssue;
   login: LoginState;
   version?: CliVersion;
   pinnedVersion?: CliVersion;
@@ -31,6 +36,17 @@ const codexConfig = [
   'features.goals=false', 'features.multi_agent=true', 'web_search="disabled"', 'mcp_servers={}',
   'sandbox_workspace_write.network_access=false', 'check_for_update_on_startup=false', 'windows.sandbox="mxc"',
 ];
+// Gemini CLI runs headless from the piped task. Edits are approved automatically; the shell, web and memory tools are
+// excluded here and again by the pinned system settings file that the helper setup installs next to the package.
+// The copy is trusted for the session because Gemini refuses untrusted folders in headless mode; the copy never
+// contains .gemini, GEMINI.md or .env files.
+const geminiExcludedTools = 'run_shell_command,web_fetch,google_web_search,save_memory';
+const geminiRun = ['--output-format', 'json', '--approval-mode', 'auto_edit', '--skip-trust', '--extensions', 'none',
+  '--exclude-tools', geminiExcludedTools];
+// Gemini CLI has no sign-in command. Signing in with Google runs a model listing, which needs the account, and ends
+// without a model turn. Gemini CLI also has no status or sign-out command: the helper launcher answers both itself from
+// its credential store and the helper profile, so they take no arguments.
+const geminiLogin = ['--list-models', '--output-format', 'json'];
 
 export function cliEnvironment(provider: Provider, paths: {
   windows: string; runtime: string; profile: string; localAppData: string; roaming: string; home: string; scratch: string;
@@ -42,13 +58,16 @@ export function cliEnvironment(provider: Provider, paths: {
     SystemRoot: paths.windows, WINDIR: paths.windows, PATH: `${paths.runtime};${win32.join(paths.windows, 'System32')}`,
     USERPROFILE: paths.profile, APPDATA: paths.roaming, LOCALAPPDATA: paths.localAppData, TMP: paths.scratch, TEMP: paths.scratch,
     ...(provider === 'codex_cli' ? { CODEX_HOME: paths.home } : provider === 'claude_code' ?
-      { CLAUDE_CONFIG_DIR: paths.home, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' } :
+      { CLAUDE_CONFIG_DIR: paths.home, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' } : provider === 'gemini_cli' ?
+      { GEMINI_CLI_HOME: paths.home, GEMINI_CLI_SYSTEM_SETTINGS_PATH: win32.join(paths.runtime, 'gemini-package', 'oep-settings.json'),
+        GEMINI_CLI_NO_RELAUNCH: 'true', NO_BROWSER: 'true' } :
       { CURSOR_CONFIG_DIR: paths.home, CURSOR_DATA_DIR: paths.scratch, CURSOR_INVOKED_AS: 'cursor-agent', NO_OPEN_BROWSER: '1' }),
   };
 }
 
 export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'run', turns = 0) {
   if (operation === 'version') return ['--version'];
+  if (provider === 'gemini_cli') return operation === 'login' ? [] : [...geminiRun];
   if (provider === 'cursor_agent') {
     if (operation === 'login') return ['status', '--format', 'json'];
     return ['--print', '--output-format', 'json', '--sandbox', 'disabled'];
@@ -68,6 +87,7 @@ export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'ru
 export function cliAuthArgs(provider: Provider, action: HelperAuthAction['action']) {
   if (provider === 'claude_code') return action === 'key' ? [] : ['auth', action === 'logout' ? 'logout' : 'login'];
   if (provider === 'cursor_agent') return action === 'key' ? [] : [action === 'logout' ? 'logout' : 'login'];
+  if (provider === 'gemini_cli') return action === 'cli' ? [...geminiLogin] : [];
   const config = [...codexAuth, '-c', 'check_for_update_on_startup=false'];
   if (action === 'logout') return [...config, 'logout'];
   const flag = action === 'key' ? '--with-api-key' : action === 'device' ? '--device-auth' : undefined;
@@ -75,7 +95,7 @@ export function cliAuthArgs(provider: Provider, action: HelperAuthAction['action
 }
 
 export function cliVersion(provider: Provider, output: string): CliVersion | undefined {
-  if (provider === 'cursor_agent') {
+  if (provider === 'cursor_agent' || provider === 'gemini_cli') {
     const value = output.trim();
     return validCliVersion(provider, value) ? value : undefined;
   }
@@ -94,6 +114,18 @@ const accountEmail = (email: unknown) => typeof email === 'string' && email.leng
 
 export function cliLoginDetails(provider: Provider, exit: number, output: string): Pick<HelperStatus, 'login' | 'account'> {
   const value = output.trim();
+  if (provider === 'gemini_cli') {
+    // The helper launcher's own answer: the Gemini auth type it would use, and the Google account Gemini recorded.
+    try {
+      const { authType, account } = object(value);
+      if (exit === 0 && (authType === 'oauth-personal' || authType === 'gemini-api-key')) {
+        const email = authType === 'oauth-personal' ? accountEmail(account) : undefined;
+        return { login: 'signedIn', ...(email && { account: email }) };
+      }
+      if (exit === 1 && authType === 'none') return { login: 'signedOut' };
+    } catch { /* Discard raw status output. */ }
+    return { login: 'probeFailed' };
+  }
   if (provider === 'cursor_agent') {
     if (exit === 0) {
       try {
@@ -138,7 +170,10 @@ export const cliLogin = (provider: Provider, exit: number, output: string) => cl
 
 export function checkCliResult(provider: Provider, output: string) {
   try {
-    if (provider !== 'codex_cli') {
+    if (provider === 'gemini_cli') {
+      const { response, error } = object(output);
+      if (error === undefined && typeof response === 'string') return response;
+    } else if (provider !== 'codex_cli') {
       const result = object(output);
       if (result.type === 'result' && result.subtype === 'success' && result.is_error === false && typeof result.result === 'string') {
         return result.result;
