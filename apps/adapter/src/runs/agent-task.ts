@@ -65,7 +65,7 @@ export async function authorizeAgentTaskEffect(effect: AgentTaskEffect | undefin
 
 export class AgentTaskRunner {
   private readonly store: WebStore;
-  private readonly runtime: Pick<Runtime, 'remoteMcp' | 'toolTickets' | 'redact'>;
+  private readonly runtime: Pick<Runtime, 'remoteMcp' | 'toolTickets' | 'redact'> & Partial<Pick<Runtime, 'knowledge'>>;
   private readonly chat: ChatService;
   private readonly workflows: WorkflowService;
   private readonly onConversation: (session: WebSession) => void;
@@ -91,8 +91,10 @@ export class AgentTaskRunner {
     const mcp = this.store.executionMcpGrants(assistant, workspace).filter(server =>
       !assistantMcpPaused(server) && server.appliesToProjects.includes('default'))
       .map(({ id, name }) => ({ id, name }));
+    // The form shows each knowledge base by its title; the ID stays the stored value.
+    const titles = new Map((this.runtime.knowledge?.overview() ?? []).map(({ id, title }) => [id, this.runtime.redact(title)]));
     const knowledge = this.store.knowledgeSettings().toolbox ? this.store.executionKnowledgeReads(assistant, workspace)
-      .map(id => ({ id, name: id })) : [];
+      .map(id => ({ id, name: titles.get(id) || id })) : [];
     const grants = this.store.workflowStore().grants(assistant);
     const workflows = this.workflows.libraryEntries().filter(({ id }) => grants.includes(id))
       .filter(({ id }) => this.store.workflowStore().approved(this.workflows.get(id)))

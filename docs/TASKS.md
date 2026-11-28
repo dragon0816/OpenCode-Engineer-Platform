@@ -10,6 +10,23 @@
 - [ ] 1.0.11 發行前重跑安裝、升級及 bundled 關卡，驗證 1.0.10 Python 快取的清理與回退，以及安裝、啟動、XLSX／PDF 工作程序執行後的發行清單。 [決策紀錄](DECISIONS.md#2026-11-26-bundled-python-安裝完整性)
 - [x] 依擁有者方案 A 改以助理能力控制 Excel 產出，移除對話用途選單，並以 Web migration `025_workbook_capability.sql` 保留舊會話授權。上線前由技術負責人執行 live Excel 關卡。 [決策紀錄](DECISIONS.md#2026-11-26-excel-產出改為助理能力擁有者方案-a)
 
+### 桌面版（Electron，2026-11-28；已整合進 1.0.15 main，分支 `t3/integrate-electron-desktop`，1.0.16）
+
+設計見 [決策紀錄](DECISIONS.md#2026-11-28-desktop-application-design-electron-thin-shell-1016-track)，操作見 [OPERATIONS](OPERATIONS.md#desktop-application-electron)。
+
+- [x] Electron 薄外殼：服務以 `OEP.exe` 的內建 Node 另開程序執行，私有 IPC 交付配對網址；單一實例、系統匣「開啟 OEP／停止服務並結束」、關窗提醒、導覽與外連限制、權限只給 OEP 的麥克風。
+- [x] 發行：`npm run build:desktop` 產出 setup.exe（NSIS LZMA）與 ZIP，不帶 `vendor/node`，`node_modules` 改為 tree-shaken bundle，安裝程式內容逐檔比對發行清單。
+- [x] 維護腳本認得 `OEP.exe`：安裝、升級（含瀏覽器版 → 桌面版）、回退、解除安裝、捷徑、登入排程、Windows「應用程式」項目。
+- [x] 自動測試：`npm run test:desktop`、`npm run test:e2e:desktop`（打包後的 App、合成 Gateway、外掛安裝、維護停止、無遺留程序）。
+- [x] 整合進 1.0.15 main（含 SearXNG、專用 Edge、預設 Skill、browser-operate）；排程表單 RAG 版本與知識庫標題修正；「尚未連線」根因（升級測試資料的 MCP 缺 `name`）已修。見 [決策紀錄](DECISIONS.md#2026-11-28-desktop-app-integrated-into-1015-main-1016)。
+- [x] 桌面版暫時隱藏語音聽寫，設定頁說明改用瀏覽器版（暫時決策，待擁有者決定辨識方案）。
+- [x] 移除 `dxcompiler.dll`（只有 WebGPU 用，OEP 未使用；量測與 e2e 通過）。
+- [x] `npm run build:desktop -- 1.0.16`（未簽署）。
+- [ ] 技術負責人：跑 install、upgrade、backup、windows、excel、`test:release:bundled` 關卡；審查整合分支後合併。
+- [ ] 擁有者或 IT：申請 Authenticode 憑證並設定 `OEP_SIGN_COMMAND`；未簽署前同事會看到 SmartScreen 提示。
+- [ ] 乾淨 Windows 11 實機：原生選檔視窗、實體麥克風收音、系統匣操作、登入自動啟動、1.0.15 瀏覽器版實機升級（見 [發行檢核](RELEASE_CHECKLIST.md)）。
+- [ ] 後續：桌面版的語音辨識服務（擁有者決定方案）、Windows 通知、自動更新。
+
 ### 核心功能計畫（共識）
 
 依據 [審查共識](reviews/CORE_PLAN_CONSENSUS.md)（2026-11-26）。每項的範圍、檔案、遷移編號、測試、驗收與回退以該文件第 2 節為準。整合版已使用 `024` 及 `025`，後續遷移從 `026` 起。

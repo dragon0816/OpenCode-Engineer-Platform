@@ -450,3 +450,86 @@ The tech lead owns the browser, install, backup, Windows, Excel and release gate
 - Found issues to fix next:
   - The scheduler form shows the RAG placeholder as 「RAG（1.0.15 提供）」. It should say 1.0.16.
   - The scheduler knowledge checkbox shows the vault ID instead of 「Market Intel」.
+
+## 2026-11-28: desktop application (Electron) track
+
+Branch `t3/build-oep-electron-desktop`, based on `t3/oep-1015-final-terminology-dialog` (88ef743). The owner decision entry "Standalone desktop application with Electron" lives on main (bba60eb) and is not on this branch; merge it in at integration. Design and rejected alternatives: [DECISIONS](DECISIONS.md#2026-11-28-desktop-application-design-electron-thin-shell-1016-track). Operations: [OPERATIONS](OPERATIONS.md#desktop-application-electron). Colleague steps: [同事指南](guides/OEP_同事安裝與使用指南.md).
+
+### What exists
+
+- `apps/desktop/src/`: Electron main process (window, tray, single instance, navigation/link/permission policy, service supervision). Pure logic in `policy.ts`, `shell.ts`, `service.ts`, `options.ts`; Electron wiring in `main.ts`; API types in `electron.d.ts` (no `electron` npm package).
+- `apps/launcher/src/desktop-channel.ts` + `web.ts --desktop`: private IPC handoff of the pairing URL, stop and re-pair requests.
+- `scripts/release/desktop.mjs`, `build-desktop.mjs`, `desktop-installer.nsi`, `desktop-icon.mjs`: `npm run build:desktop -- <version>` → `dist/OEP-<version>-windows-x64-desktop-setup.exe`, `…-desktop.zip`, `…-desktop.build.json`, `SHA256SUMS`.
+- `scripts/windows/Install-OEPDesktop.ps1` (installer bootstrap) and desktop support in `OEP-Maintenance.ps1`, `OEP-Upgrade.ps1`, `OEP-Snapshot.ps1`, `Uninstall-OEP.ps1`, `Start-OEP.ps1`.
+- Pins in `config/runtime.pin.json`: Electron 45.5.0, NSIS 3.11.
+
+### Measured (1.0.16 test build, unsigned)
+
+- Installer `setup.exe`: 216,873,820 bytes (206.8 MiB). ZIP (stored, portable): 630,794,145 bytes.
+- Installed: 630,604,015 bytes (601.4 MiB, 1,110 files). OpenCode 248.5 MiB, `OEP.exe` 238.8 MiB, other Electron files 71.4 MiB, Python 32.2 MiB, PDF.js assets 4.7 MiB, apps 3.7 MiB, package bundles 0.3 MiB.
+- Compared with the bundled browser flavor (about 455 MB): `vendor/node` (88 MB) and 79 MB of `node_modules` are gone; Electron adds about 310 MiB after dropping 52 of 55 locales.
+- `build:desktop` takes about 9 minutes (LZMA about 8).
+
+### Verification on this branch (all with isolated data, synthetic Gateway)
+
+- lint, typecheck, `npm test` 269/269, scan 0 hits, `test:desktop` 25/25.
+- `test:release:determinism` standard 1/1 and `OEP_TEST_DESKTOP=1` 1/1 (two desktop ZIP builds byte-identical).
+- `test:e2e:desktop` main test: pairs, renderer isolation, navigation guard, external links recorded instead of opened, permissions, two plugin installs through the file input (synthetic and BI), close-to-tray notice, second launch focus, window rebuilt after a page closes it, stop through `Stop-UpgradeLauncher`, logon start hidden, stop button, no leftover processes.
+- Browser flavor 1.0.15 → desktop upgrade test (passes): install bundled 1.0.15, seed data, run the installer bootstrap (Upgrade-OEP with migration run by `OEP.exe`), data and shortcut checks, desktop app shows the upgraded data and is stopped by `Stop-UpgradeLauncher`, rollback restores 1.0.15, data and the VBS shortcut.
+- Open item: on the seeded upgrade fixture the desktop workbench loaded the migrated data but sometimes stayed 「尚未連線」 with 「OEP 無法完成操作」 (2 of 4 runs). The fixture's sessions point at OpenCode sessions that do not exist; whether the browser flavor behaves the same on that data was not checked. Worth one look by the tech lead with a real 1.0.15 data copy.
+- Occasionally the test's temporary folder stays locked until the test process exits; the test then prints a warning and leaves it under `OEP_DATA_DIR`.
+- Not run here (tech lead): `test:install`, `test:upgrade`, `test:backup`, `test:e2e:windows`, excel, `test:release:bundled`.
+
+### Known gaps and risks
+
+- Not verified on real hardware here: the native file dialog behind 「從檔案安裝」 (the e2e sets the file input through DevTools), real microphone capture (this PC has only remote audio; the permission handler was verified), tray clicks, logon autostart, clean-VM install.
+- Dictation: Electron has no speech service, so the desktop window shows dictation as unavailable.
+- Unsigned: SmartScreen warns on the downloaded `setup.exe`. Set `OEP_SIGN_COMMAND` for release.
+- Upgrades through `setup.exe` need PowerShell 7 (same as `Upgrade-OEP.ps1`). First installs do not.
+- A packaged `OEP.exe` started without `--data-root`/`OEP_DATA_DIR` uses the real `%LOCALAPPDATA%\OEP`. During development one such accidental start happened on 2026-11-28; it only created `%LOCALAPPDATA%\OEP.desktop` (removed) and, because the installed OEP held the data root, at most dropped one reopen request into `%LOCALAPPDATA%\OEP\web`.
+
+### Next steps
+
+1. Tech lead: merge main's owner decision entry, review, run the Windows maintenance and release gates.
+2. Build the release version with `npm run build:desktop -- <version>`, signed if the certificate is ready.
+3. Clean Windows 11 walk-through from `RELEASE_CHECKLIST.md` (desktop section), including a real 1.0.15 → desktop upgrade.
+4. Later: desktop speech recognizer, Windows notifications, auto-update, measuring whether `dxcompiler.dll` (25 MB) can go.
+
+## 2026-11-28: desktop app integrated into 1.0.15 main (1.0.16 release build)
+
+Branch `t3/integrate-electron-desktop` (from local main dfe1d89 plus 043f8a6). Decisions: [integration](DECISIONS.md#2026-11-28-desktop-app-integrated-into-1015-main-1016), [dictation (temporary)](DECISIONS.md#2026-11-28-dictation-hidden-in-the-desktop-app-temporary-pending-the-owner), [dxcompiler.dll](DECISIONS.md#2026-11-28-desktop-package-leaves-out-dxcompilerdll).
+
+### Done
+
+- Merged `t3/build-oep-electron-desktop` (03c3444) with `--no-ff` (d98ebbf). Conflicts in `web.ts`, `runtime.pin.json`, `build-release.mjs`, `bundled.mjs`, `compliance.mjs`, DECISIONS and HANDOFF; both sides kept (details in the merge commit and DECISIONS).
+- Scheduler form: RAG placeholder says 1.0.16 in both locales; knowledge-base checkboxes show the title and keep the vault ID as value (contract tests added).
+- Desktop window hides dictation and explains it in Settings → 輸入; browser mode unchanged.
+- 「尚未連線」 root cause: the upgrade fixture's MCP server had no `name`, `/api/agents` threw (503) in both modes. Fixture completed; the upgrade e2e now requires a finished start.
+- Packaged e2e: chat through a loopback synthetic Gateway, default Skills, bundled SearXNG start, dedicated-Edge rendered read, plugin install with the real buttons (synthetic, BI 1.6.3 then 「從檔案更新」 to 1.6.5), tray 「停止服務並結束」, no leftover processes.
+- `dxcompiler.dll` removed after measuring (only WebGPU needs it).
+- Colleague guide: data locations, tray, SmartScreen, dictation note.
+- Release build `npm run build:desktop -- 1.0.16`, unsigned: `dist/OEP-1.0.16-windows-x64-desktop-setup.exe` 228,438,941 bytes (217.9 MiB), SHA-256 `640f75f8…36bb`; ZIP 695,048,805 bytes; installed 694,036,003 bytes (661.9 MiB, 5,525 files). Build log reports the payload matches the release manifest.
+
+### Verification (isolated data under `.phase0/tmp`, synthetic Gateway)
+
+- lint pass; typecheck pass; `npm test` 291/291; scan 0 hits (1,390 files); `test:desktop` 25/25.
+- `test:e2e:desktop` 2/2 against the 1.0.16 ZIP, with `OEP_TEST_BROWSER_RELEASE` = the 1.0.15 bundled ZIP (isolated 1.0.15 → desktop upgrade and rollback).
+- `test:release:determinism` 1/1 plain and 1/1 with `OEP_TEST_DESKTOP=1`.
+- `test:e2e:scheduled-tasks` 1/1; `test:plugins` 21/21; `test:e2e:bi-plugin` 12/12.
+- Extra: `tests/e2e/web-browser.test.ts` (browser mode, includes the dictation flow) passed, exit 0.
+- Not run here (tech lead): install, upgrade, backup, windows, excel, `test:release:bundled`. `setup.exe` itself was not run, because it installs into the real `%LOCALAPPDATA%\Programs\OEP`; the e2e runs the same bootstrap (`Install-OEPDesktop.ps1`) into an isolated folder.
+
+### Known issues and risks
+
+- The shared gate venv `%TEMP%\oep-verify-venv` has a broken `openpyxl` (no `__init__.py`, changed 2026-11-28 12:13). `test:plugins` then fails its dependency check. I used a fresh venv in `.phase0/tmp/venv` from `tests/oracles/requirements.txt`. Reinstall openpyxl in the shared venv before the next gate run.
+- Windows 260-character path limit: SearXNG's libcurl DLL fails to load when the version folder path exceeds about 155 characters. Default installs are far below this; deep test folders are not (keep `OEP_DATA_DIR` short).
+- NSIS prints warning 9000 about the file name containing "setup" (Windows compatibility shims). Pre-existing on the desktop branch; harmless for this installer, can be revisited with signing.
+- `/api/agents` still fails as a whole on a malformed MCP row (no supported version writes one).
+- Real-PC items unchanged from the desktop branch: native file dialog, microphone, tray clicks, logon autostart, clean-VM install, real 1.0.15 data upgrade.
+
+### Next steps
+
+1. Tech lead: review the branch; run install, upgrade, backup, windows, excel and `test:release:bundled`; merge.
+2. Owner/IT: Authenticode certificate, then rebuild with `OEP_SIGN_COMMAND` set.
+3. Clean Windows 11 walk-through of `setup.exe` (desktop section of RELEASE_CHECKLIST), including SmartScreen 「仍要執行」 and a real 1.0.15 → 1.0.16 upgrade.
+4. Owner: choose the desktop speech recognizer (then revisit the temporary dictation decision).

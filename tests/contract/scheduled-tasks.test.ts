@@ -136,3 +136,33 @@ test('migration copies the legacy BI definitions and history without changing th
     assert.deepEqual(destination.prepare(runs + 'scheduled_bi_legacy_occurrences').all(), source.prepare(runs + 'bi_occurrences').all());
   } finally { rmSync(dir, { recursive: true }); }
 });
+
+test('the scheduler form lists knowledge bases by title and keeps the ID as the value', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'oep-task-knowledge-'));
+  const store = new WebStore(join(dir, 'web.sqlite'));
+  try {
+    const workspace = store.defaultWorkspace('main')!;
+    store.executionKnowledgeReads = (agent, selected) => {
+      assert.deepEqual([agent, selected], ['main', workspace]);
+      return ['bi-work-synthetic', 'untitled-synthetic'];
+    };
+    const knowledge = { overview: () => [{ id: 'bi-work-synthetic', title: 'Synthetic Market Intel' }, { id: 'untitled-synthetic', title: '' }] };
+    const runner = new AgentTaskRunner(store, { redact: (value: string) => value.replace('Synthetic ', ''), remoteMcp: undefined, toolTickets: undefined,
+      knowledge } as unknown as ConstructorParameters<typeof AgentTaskRunner>[1], {} as ChatService,
+    { libraryEntries: () => [] } as unknown as WorkflowService, () => {});
+    // The title is redacted like every other label; a base without a title falls back to its ID.
+    assert.deepEqual(runner.options('main').knowledge, [
+      { id: 'bi-work-synthetic', name: 'Market Intel' }, { id: 'untitled-synthetic', name: 'untitled-synthetic' }]);
+    store.saveKnowledgeSettings('', false);
+    assert.deepEqual(runner.options('main').knowledge, []);
+  } finally { store.close(); rmSync(dir, { recursive: true }); }
+});
+
+test('the scheduler RAG placeholder names the same release as the project dialog in both locales', async () => {
+  for (const locale of ['en', 'zh-TW']) {
+    const { default: text } = await import(`../../apps/web/src/i18n/${locale}.js`) as { default: Record<string, string> };
+    const release = /\d+\.\d+\.\d+/.exec(text['project.rag-soon'])?.[0];
+    assert.equal(release, '1.0.16', locale);
+    assert.equal(/\d+\.\d+\.\d+/.exec(text['scheduledTasks.rag'])?.[0], release, locale);
+  }
+});

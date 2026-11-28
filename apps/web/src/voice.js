@@ -10,6 +10,9 @@ const mediaErrors = new Map([
   ['NotFoundError', message('voice.microphone-not-found')],
   ['NotReadableError', message('voice.microphone-not-readable')],
 ]);
+// The OEP desktop window runs on Electron, which has no browser speech service. Until a desktop
+// recognizer is chosen, dictation is hidden there (DECISIONS 2026-11-28, temporary).
+const desktop = /\bElectron\//.test(navigator.userAgent);
 const speechErrors = new Map([
   ['not-allowed', permissionDenied],
   ['service-not-allowed', unavailableMessage],
@@ -48,10 +51,17 @@ export function bindVoice(enabled, button, status, composer, getContext, report)
   let permissionCheck;
   let url;
   let serviceUnavailable = sessionStorage.getItem(unavailableKey) === '1';
-  enabled.checked = localStorage.getItem('oep.microphone') === 'on';
+  enabled.checked = !desktop && localStorage.getItem('oep.microphone') === 'on';
+  if (desktop) {
+    // Settings explains the gap instead of offering a switch that cannot work.
+    enabled.disabled = true;
+    enabled.closest('label').hidden = true;
+    document.getElementById('microphone-settings-help').hidden = true;
+    document.getElementById('microphone-desktop-note').hidden = false;
+  }
 
   function update() {
-    button.hidden = !enabled.checked;
+    button.hidden = desktop || !enabled.checked;
     button.disabled = composer.disabled;
     if (!enabled.checked || composer.disabled) cancel();
   }

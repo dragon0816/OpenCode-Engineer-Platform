@@ -136,7 +136,11 @@ function Test-IsolatedMaintenanceOEP([string]$InstallRoot) {
 function Stopped-OEP([string]$InstallRoot) {
     Check-OEP '無法檢查 OEP 執行程序或取得執行鎖。' 'current.json'
     $isolated = Test-IsolatedMaintenanceOEP $InstallRoot
-    foreach ($process in Get-CimInstance Win32_Process -Filter "Name = 'node.exe' OR Name = 'opencode.exe'") {
+    foreach ($process in Get-CimInstance Win32_Process -Filter "Name = 'node.exe' OR Name = 'opencode.exe' OR Name = 'OEP.exe'") {
+        # The desktop window, its browser processes and its service all run as OEP.exe.
+        if ($process.Name -eq 'OEP.exe' -and $InstallRoot -and $process.ExecutablePath -and (Within-OEP $process.ExecutablePath $InstallRoot)) {
+            Fail-OEP '這套 OEP 正在執行。請先在系統匣的 OEP 圖示上按右鍵，選「停止服務並結束」。' 'current.json'
+        }
         if ($process.Name -eq 'opencode.exe' -or $process.CommandLine -match '(?i)apps[/\\]+launcher[/\\]+src[/\\]+(?:web|main)\.ts|scripts[/\\]+windows[/\\]+runtime-worker\.mjs') {
             if ($InstallRoot -and $process.ExecutablePath -and (Within-OEP $process.ExecutablePath $InstallRoot)) {
                 Fail-OEP '這套 OEP 正在執行。請先從網頁停止服務。' 'current.json'
@@ -235,17 +239,49 @@ function Publish-OEPUninstallShortcut($Target, $InstallRoot, $DataRoot) {
     $shortcut.WorkingDirectory = $InstallRoot
     $shortcut.Save()
 }
+function UninstallKey-OEP { 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\OEP' }
+# The desktop flavor appears in Windows Settings > Apps, where Uninstall runs the same script as the Start menu entry.
+function Publish-OEPUninstallEntry($Target, $InstallRoot, $DataRoot) {
+    if ($env:OEP_MAINTENANCE_TEST -eq '1') { return }
+    $key = UninstallKey-OEP
+    $exe = Join-Path $Target 'OEP.exe'
+    Check-OEP '更新 Windows 應用程式清單失敗。' 'current.json'
+    if (![IO.File]::Exists($exe)) {
+        if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Recurse -Force }
+        return
+    }
+    $script = Join-Path $Target 'scripts/windows/Uninstall-OEP.ps1'
+    $arguments = foreach ($value in @($script, $InstallRoot, $DataRoot)) { "'" + $value.Replace("'", "''") + "'" }
+    $uninstall = """$(WindowsPowerShell-OEP)"" -NoProfile -NoExit -ExecutionPolicy RemoteSigned -Command ""& $($arguments[0]) -All -InstallRoot $($arguments[1]) -DataRoot $($arguments[2])"""
+    $size = [int](((Get-ChildItem -LiteralPath $Target -Recurse -File -Force | Measure-Object Length -Sum).Sum) / 1KB)
+    [void](New-Item -Path $key -Force)
+    $values = @{
+        DisplayName = 'OEP'; DisplayVersion = [IO.Path]::GetFileName($Target); Publisher = 'OpenCode-Engineer-Platform'
+        DisplayIcon = "$exe,0"; InstallLocation = $InstallRoot; UninstallString = $uninstall
+    }
+    foreach ($name in $values.Keys) { Set-ItemProperty -LiteralPath $key -Name $name -Value $values[$name] -Type String }
+    foreach ($name in @('NoModify', 'NoRepair')) { Set-ItemProperty -LiteralPath $key -Name $name -Value 1 -Type DWord }
+    Set-ItemProperty -LiteralPath $key -Name 'EstimatedSize' -Value $size -Type DWord
+}
 function Publish-OEPShortcuts($Target, $DataRoot) {
     $links = @(Links-OEP)
     if (!$links.Count) { return }
     $start = Join-Path $Target 'scripts/windows/Start-OEP.ps1'
     $arguments = "-NoProfile -ExecutionPolicy RemoteSigned -WindowStyle Hidden -File ""$start"" -DataRoot ""$DataRoot"""
     $launcher = WindowsPowerShell-OEP
-    if ([IO.File]::Exists((Join-Path $Target 'vendor/node/node.exe'))) {
+    $taskArguments = $null
+    $desktop = Join-Path $Target 'OEP.exe'
+    if ([IO.File]::Exists($desktop)) {
+        # The desktop flavor opens its own window. A logon start waits in the notification area.
+        $launcher = $desktop
+        $arguments = """--data-root=$DataRoot"""
+        $taskArguments = "$arguments --background"
+    } elseif ([IO.File]::Exists((Join-Path $Target 'vendor/node/node.exe'))) {
         $launcher = Join-Path $env:SystemRoot 'System32/wscript.exe'
         $start = Join-Path $Target 'scripts/windows/Start-Bundled-OEP.vbs'
         $arguments = """$start"" ""$DataRoot"""
     }
+    if (!$taskArguments) { $taskArguments = $arguments }
     Check-OEP '建立捷徑管理物件失敗。' 'OEP.lnk'
     $shell = New-Object -ComObject WScript.Shell
     foreach ($link in $links) {
@@ -260,11 +296,12 @@ function Publish-OEPShortcuts($Target, $DataRoot) {
     }
     Publish-OEPUninstallShortcut $Target (Split-Path $Target -Parent) $DataRoot
     if ($env:OEP_MAINTENANCE_TEST -eq '1') { return }
+    Publish-OEPUninstallEntry $Target (Split-Path $Target -Parent) $DataRoot
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $name = "OEP-Logon-$sid"
     Check-OEP '更新 OEP 登入排程失敗。' 'current.json'
     if ($AutoStart) {
-        $action = New-ScheduledTaskAction -Execute $launcher -Argument $arguments
+        $action = New-ScheduledTaskAction -Execute $launcher -Argument $taskArguments
         $trigger = New-ScheduledTaskTrigger -AtLogOn -User $sid
         $principal = New-ScheduledTaskPrincipal -UserId $sid -LogonType Interactive -RunLevel Limited
         $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
@@ -276,15 +313,50 @@ function Publish-OEPShortcuts($Target, $DataRoot) {
 
 function Node-OEP($Root) {
     if ($Root) {
+        # The desktop flavor ships no separate Node.js; its Electron executable runs Node scripts.
+        $desktop = Join-Path $Root 'OEP.exe'
+        if ([IO.File]::Exists($desktop)) { return $desktop }
         $bundledNode = Join-Path $Root 'vendor/node/node.exe'
         if ([IO.File]::Exists($bundledNode)) { return $bundledNode }
     }
     (Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
 }
+function DesktopNode-OEP($Node) {
+    $Node -and [IO.Path]::GetFileName($Node) -ieq 'OEP.exe'
+}
+function Quote-ArgumentOEP([string]$Value) {
+    if ($Value -and $Value -notmatch '[\s"]') { return $Value }
+    # Windows command-line quoting: double the backslashes before a quote or the closing quote.
+    '"' + ($Value -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
+}
+# OEP.exe is a Windows GUI program, so PowerShell's call operator neither waits for it nor
+# captures its output. Run it as Node through redirected pipes instead. Standard error lines
+# come back as error records, like the 2>&1 form used for node.exe.
+function Invoke-NodeOEP($Node, [string[]]$Arguments) {
+    $info = [Diagnostics.ProcessStartInfo]::new($Node, (($Arguments | ForEach-Object { Quote-ArgumentOEP $_ }) -join ' '))
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $info.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+    $info.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+    $info.EnvironmentVariables['ELECTRON_RUN_AS_NODE'] = '1'
+    $process = [Diagnostics.Process]::Start($info)
+    try {
+        $errors = $process.StandardError.ReadToEndAsync()
+        $output = $process.StandardOutput.ReadToEnd()
+        $process.WaitForExit()
+        $global:LASTEXITCODE = $process.ExitCode
+        foreach ($line in $output -split '\r?\n') { if ($line) { $line } }
+        foreach ($line in $errors.GetAwaiter().GetResult() -split '\r?\n') {
+            if ($line) { [Management.Automation.ErrorRecord]::new([Exception]::new($line), 'NativeCommandError', 'NotSpecified', $null) }
+        }
+    } finally { $process.Dispose() }
+}
 function Maintenance-Node {
     $root = Split-Path (Split-Path $PSScriptRoot)
-    $node = Join-Path $root 'vendor/node/node.exe'
-    if ([IO.File]::Exists($node)) { return $node }
+    $node = Node-OEP $root
+    if ($node -and (Within-OEP $node $root)) { return $node }
     if ($InstallRoot) {
         $pointer = Join-Path $InstallRoot 'current.json'
         if ([IO.File]::Exists($pointer)) {
@@ -299,10 +371,18 @@ function Check-Prerequisites($Release) {
     if ($env:OS -ne 'Windows_NT' -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
         Fail-OEP '需要 Windows x64。'
     }
-    $bundled = $Release.manifest.variant -ceq 'bundled'
-    $node = if ($bundled) { Entry-OEP $Release.root 'vendor/node/node.exe' } else { Node-OEP $null }
-    Check-OEP '執行 Node.js 版本檢查失敗。' 'vendor/node/node.exe'
-    if (!$node -or ![IO.File]::Exists($node) -or (& $node -p "process.versions.node.split('.')[0]+'/'+process.arch" 2>$null) -ne '24/x64') {
+    # The desktop flavor bundles Python like the bundled flavor and runs Node on OEP.exe.
+    $desktop = $Release.manifest.variant -ceq 'desktop'
+    $bundled = $desktop -or $Release.manifest.variant -ceq 'bundled'
+    $node = if ($desktop) { Entry-OEP $Release.root 'OEP.exe' } elseif ($bundled) { Entry-OEP $Release.root 'vendor/node/node.exe' } else { Node-OEP $null }
+    $nodePath = if ($desktop) { 'OEP.exe' } else { 'vendor/node/node.exe' }
+    Check-OEP '執行 Node.js 版本檢查失敗。' $nodePath
+    $check = "process.versions.node.split('.')[0]+'/'+process.arch"
+    $found = if (!$node -or ![IO.File]::Exists($node)) { $null }
+        elseif ($desktop) { Invoke-NodeOEP $node @('-p', $check) | Where-Object { $_ -is [string] } | Select-Object -First 1 }
+        else { & $node -p $check 2>$null }
+    if ($found -ne '24/x64') {
+        if ($desktop) { Fail-OEP '發行套件內的 OEP 桌面程式無法執行 Node.js 檢查。' 'OEP.exe' }
         if ($bundled) { Fail-OEP '發行套件內的 Node.js 執行環境無法使用。' 'vendor/node/node.exe' }
         Fail-OEP '需要 Node.js 24 x64。請安裝後重新執行。' 'node.exe'
     }
@@ -383,7 +463,9 @@ function Stage-ReleaseOEP($Release, $target, $stage) {
             Check-OEP '複製或解除封鎖發行檔案失敗。' (Join-Path $target $relative)
             [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
             [IO.File]::Copy((Entry-OEP $sourcePath $relative), $destination)
-            if ($relative -match '\.(?:ps1|vbs)$') { Unblock-File -LiteralPath $destination }
+            # Files are verified against the release manifest; drop the download mark so the
+            # desktop executable starts from its shortcut without a security prompt.
+            if ($relative -match '\.(?:ps1|vbs|exe|dll)$') { Unblock-File -LiteralPath $destination }
         }
         Verify-StagedRelease $Release $stage
         Check-OEP '將暫存目錄移入發行版本目錄失敗。' $target

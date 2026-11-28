@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { nodeChildEnvironment } from '../../adapter/src/node-child.ts';
 import { atRepo } from './paths.ts';
 import { until, waitForExit } from '../../../scripts/phase0/probe-http.ts';
 
@@ -10,7 +11,7 @@ export function startJob(control: string, workspace: string, env: NodeJS.Process
   const powershell = process.env.OEP_PWSH || join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const processHandle = spawn(powershell, ['-NoProfile', '-NonInteractive', '-File', atRepo('scripts/windows/runtime-job.ps1')], {
     cwd: workspace, windowsHide: true, stdio: 'ignore',
-    env: { ...env, OEP_JOB_NODE: process.execPath, OEP_JOB_CONTROL: control, OEP_JOB_OWNER: String(process.pid) },
+    env: { ...env, ...nodeChildEnvironment(), OEP_JOB_NODE: process.execPath, OEP_JOB_CONTROL: control, OEP_JOB_OWNER: String(process.pid) },
   });
   let exited = false;
   const finished = new Promise<number | null>((resolve) => {

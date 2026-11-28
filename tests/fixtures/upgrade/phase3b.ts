@@ -52,8 +52,13 @@ export function seedPhase3bFixture(root: string) {
   sessions.prepare("INSERT INTO web_appearance VALUES (1, 'dark', 'compact', ?, 'image/png')").run(avatar);
   sessions.prepare('INSERT INTO web_project_folders VALUES (?, ?), (?, ?)')
     .run('default', join(root, 'external-default'), 'secondary', join(root, 'external-secondary'));
+  // A complete definition, as OEP has saved every local MCP server since it first supported them:
+  // the name, timeouts, data scope, command and working folder are required fields.
   sessions.prepare('INSERT INTO mcp_servers VALUES (?, ?, 1, 1)').run(fixtureMcpId, JSON.stringify({
-    id: fixtureMcpId, transport: 'stdio', enabled: false, appliesToProjects: ['default', 'secondary'], environment: [],
+    id: fixtureMcpId, name: 'Synthetic MCP', enabled: false,
+    timeouts: { startup: 10_000, catalog: 10_000, execution: 60_000 }, dataScope: 'Synthetic fixture data only.',
+    appliesToProjects: ['default', 'secondary'], deniedTools: [], transport: 'stdio',
+    command: ['C:\\Synthetic\\mcp-server.exe'], cwd: 'C:\\Synthetic', environment: [],
   }));
   const record = JSON.stringify({ id: 'hidden-run', state: 'failed', workspace: join(web, 'secondary', 'model-work', 'hidden'),
     artifacts: [{ name: 'synthetic.xlsx', ...artifact }] });

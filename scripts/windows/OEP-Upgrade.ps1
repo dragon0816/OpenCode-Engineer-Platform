@@ -212,9 +212,13 @@ function Stop-UpgradeLauncher($InstallRoot, $Pointer) {
     Check-OEP '無法檢查 OEP 執行程序。' $launcher
     $isolated = Test-IsolatedMaintenanceOEP $InstallRoot
     $launchers = @()
-    foreach ($process in Get-CimInstance Win32_Process -Filter "Name = 'node.exe' OR Name = 'opencode.exe'") {
+    foreach ($process in Get-CimInstance Win32_Process -Filter "Name = 'node.exe' OR Name = 'opencode.exe' OR Name = 'OEP.exe'") {
         $entry = $null
-        if ($process.Name -eq 'node.exe') {
+        if ($process.Name -eq 'OEP.exe' -and $process.CommandLine -notmatch '(?i)apps[/\\]+launcher[/\\]+src[/\\]+(?:web|main)\.ts|scripts[/\\]+windows[/\\]+runtime-worker\.mjs') {
+            # The desktop window and its browser processes close when their service stops.
+            continue
+        }
+        if ($process.Name -ne 'opencode.exe') {
             if ($process.CommandLine -match '(?i)apps[/\\]+launcher[/\\]+src[/\\]+(?:web|main)\.ts|scripts[/\\]+windows[/\\]+runtime-worker\.mjs') {
                 if ($process.ExecutablePath -eq $nodeImage) {
                     foreach ($candidate in @($launcher,$worker)) {
@@ -245,5 +249,15 @@ function Stop-UpgradeLauncher($InstallRoot, $Pointer) {
             if (!$launcherProcess.WaitForExit(30000)) { Fail-OEP 'OEP 未在 30 秒內停止。請從網頁停止服務後重試。' $request }
         } finally { Clear-OEPArtifact $request; $launcherProcess.Dispose() }
     }
+    Wait-DesktopShellOEP $target
     Stopped-OEP $InstallRoot
+}
+function Wait-DesktopShellOEP($Target) {
+    Check-OEP 'OEP 桌面視窗未在 15 秒內結束。請在系統匣的 OEP 圖示上按右鍵，選「停止服務並結束」後重試。' 'OEP.exe'
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    while (@(Get-CimInstance Win32_Process -Filter "Name = 'OEP.exe'" | Where-Object {
+        $_.ExecutablePath -and (Within-OEP $_.ExecutablePath $Target) }).Count) {
+        if ($watch.ElapsedMilliseconds -ge 15000) { throw 'Maintenance failed' }
+        Start-Sleep -Milliseconds 250
+    }
 }
