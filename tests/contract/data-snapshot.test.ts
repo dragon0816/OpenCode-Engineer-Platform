@@ -54,7 +54,9 @@ test('snapshot copies and hashes unknown SQLite files and sidecars without openi
     const invalid = snapshot('reconcile-restore', copied, manifest);
     assert.ifError(invalid.error);
     assert.equal(invalid.status, 1);
-    assert.equal(invalid.stderr.trim(), '【backup.manifest.json】備份清單讀取或 JSON 結構檢查失敗。');
+    // The reason names the error and the failing checks, never a path or a value.
+    assert.equal(invalid.stderr.trim(), '【backup.manifest.json】備份清單讀取或 JSON 結構檢查失敗。' +
+      '原因：Error Invalid backup manifest，位置 check < backupManifest < reconcileRestore。');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -72,7 +74,8 @@ test('snapshot diagnostics name a broken OEP database in the console and journal
     const direct = snapshot('describe', data, report);
     assert.ifError(direct.error);
     assert.equal(direct.status, 1);
-    const diagnostic = '【web/web.sqlite】SQLite 結構、筆數或發布修訂讀取失敗。';
+    const diagnostic = '【web/web.sqlite】SQLite 結構、筆數或發布修訂讀取失敗。' +
+      '原因：Error ERR_SQLITE_ERROR errcode 26 file is not a database，位置 check < describe。';
     assert.equal(direct.stderr.trim(), diagnostic);
     const journal = join(install, 'upgrade.journal.json');
     const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', [
