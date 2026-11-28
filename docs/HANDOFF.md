@@ -1,6 +1,30 @@
 # OEP 交接
 
-更新日期 2026-11-22 夜（Asia/Taipei）。先前版本見 git 歷史（`git log -p docs/HANDOFF.md`）。
+更新日期 2026-11-29（Asia/Taipei）。先前版本見 git 歷史（`git log -p docs/HANDOFF.md`）。
+
+## 2026-11-29：桌面版外部幫手無法使用的修正與 1.0.17（分支 `t3/fix-desktop-helper-isolation`，基於 main `0edd6ee`）
+
+- 問題：擁有者的桌面版 1.0.16 中，Codex、Claude Code、Cursor Agent 都顯示「Windows 隔離未驗證」，設定頁一開始只列出「公司 Gateway」；「預設搜尋工具 → 儲存」與「儲存並套用」曾出現「無法讀取 OEP 的回覆」。
+- 已找到並修正（細節見 DECISIONS 2026-11-29 兩則）：
+  1. 「全部重新檢查」同時送出三個檢查，而隔離檢查程式一次只容許一個，其餘直接回報不可用。現在檢查依序執行。修正前後的桌面版測試對照：修正前只有 Claude Code 通過，修正後三個都通過。
+  2. 服務每次啟動或重新啟動（升級、「儲存並套用」）都會清空檢查結果，幫手必須手動重新檢查才會出現在模型選單。現在服務啟動後，會在背景重新檢查已啟用的幫手。
+  3. 1.0.x 是「同事預覽」版本，外部幫手屬於預覽功能。若模型提供者頁已開著才收到預覽設定，或在該頁開啟預覽，幫手列不會載入，只看到「公司 Gateway」。現在會自動載入。
+  4. 隔離檢查失敗時，設定頁會顯示原因：另一作業進行中、尚未設定、設定屬於其他帳號或資料夾、存取探測未通過、逾時。
+  5. 桌面版 e2e 測試視窗改開在畫面外，不搶焦點、不出現在工作列（先前曾出現在擁有者螢幕上）。
+  6. 擁有者追加：設定頁、對話模型選單、專案對話框的外部幫手選單改用各家官方標誌（OpenAI、Claude、Cursor，另備 Gemini）。NOTICE 與 THIRD_PARTY_LICENSES 加入商標聲明。
+- 未在本機重現：擁有者電腦上三個幫手全部不可用。依序檢查只能解釋其中兩個，第三個應另有原因（設定、資料夾、存取探測或逾時）。1.0.17 的設定頁會直接顯示原因。「無法讀取 OEP 的回覆」在隔離環境也未重現；新的桌面版測試涵蓋這兩個儲存動作，都成功。
+- 關卡（2026-11-29，最終程式 `1f3e2f5`，依序執行，全部通過）：lint、typecheck、`npm test` 299/299、scan（0 命中）、`test:e2e:external-helpers` 14/14、`test:contract:native:isolation` 5/5、`test:desktop` 25/25、`test:e2e:desktop` 4/4（以 1.0.17 ZIP 及主 checkout 的 1.0.15 bundled ZIP，含兩個升級測試）、`test:e2e:browser` 1/1 + 13/13。
+  - 注意：桌面版升級測試的 `OEP_DATA_DIR` 路徑要短；過長時備份內的 SQLite 路徑超過 260 字元，會誤判為升級失敗。
+  - 瀏覽器關卡在其他 worktree 同時跑測試時，曾三次在不同位置的模擬對話逾時；機器空閒時通過。
+- 產物（未簽署，在此 worktree 的 `dist/`）：
+  - `OEP-1.0.17-windows-x64-desktop-setup.exe`，SHA-256 `25d48d0d249eb337449cc28862acf69d53aeae8dca55d4e6725923dada0052af`
+  - `OEP-1.0.17-windows-x64-desktop.zip`，SHA-256 `5a0fbedb1b133175b723bce4a53afdac03cd34a303b17debfab5bfca834adc34`
+  - 內含 main 上已合併的 Gateway 語音聽寫。
+- 建議下一步：
+  1. 技術負責人審查並合併本分支。
+  2. 在擁有者電腦安裝 1.0.17，到「設定 → 模型提供者」按「全部重新檢查」，記下每個幫手底下顯示的原因。
+  3. 若原因是「尚未設定」或「存取探測未通過」，以系統管理員身分重新執行 `scripts/windows/Setup-OEPExternalHelper.ps1`。若是「設定屬於其他帳號或資料夾」，先執行移除指令碼再重新設定。若是「逾時」，回報給開發端評估延長時限。
+  4. 若再出現「無法讀取 OEP 的回覆」，取得 `%LOCALAPPDATA%\OEP.desktop\logs\service.log`。
 
 ## 2026-11-28 晚：setup.exe 從瀏覽器版升級失敗的修正（分支 `t3/d2fecd32`，基於 main `f11fca8`）
 
