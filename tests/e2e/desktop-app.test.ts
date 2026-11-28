@@ -377,9 +377,19 @@ test('the desktop installer upgrades a browser-flavor installation, keeps its da
     let page: Page | undefined;
     try {
       page = await attach(app.profile, (url) => /^http:\/\/127\.0\.0\.1:\d+\//.test(url));
-      // The seeded project and model names come from the migrated Web database. The schema fixture's sessions
-      // point at OpenCode sessions that do not exist, so the workbench can report errors after loading.
+      // The seeded project and model names come from the migrated Web database.
       await page.ready('document.body.innerText.includes("synthetic-secondary") && document.body.innerText.includes("synthetic-default")', 180_000);
+      // The workbench finishes starting: assistants and sessions load (the stop button is enabled only then).
+      // Model names render before the assistants request, so they alone do not prove a working start.
+      await page.ready('document.querySelector("#stop")?.disabled === false', 60_000);
+      assert.equal(await page.evaluate(`fetch('/api/bootstrap').then((r) => r.json())
+        .then(({ csrf }) => fetch('/api/agents', { headers: { 'X-OEP-CSRF': csrf } })).then((r) => r.status)`), 200);
+      // The fixture's seeded sessions have no OpenCode sessions behind them, so a new conversation shows the connection.
+      await page.ready('document.querySelector("#new-session")?.disabled === false');
+      const seeded = await page.evaluate<string | undefined>('document.querySelector("[aria-current=true]")?.dataset.session');
+      await page.evaluate('document.querySelector("#new-session").click(); true');
+      await page.ready(`document.querySelector("[aria-current=true]")?.dataset.session !== ${JSON.stringify(seeded ?? null)} &&
+        ["已連線", "Connected"].includes(document.querySelector("#connection").textContent)`, 60_000);
       // An upgrade or rollback stops the desktop app through the maintenance scripts.
       const command = `$DataRoot = '${fixture.data}'; . ./OEP-Maintenance.ps1; . ./OEP-Snapshot.ps1; . ./OEP-Upgrade.ps1; ` +
         `Stop-UpgradeLauncher '${fixture.install}' @{ version = '${desktopVersion}' }; 'stopped'`;
