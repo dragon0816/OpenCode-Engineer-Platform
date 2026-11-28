@@ -374,6 +374,12 @@
           </section>
           <section id="settings-projects" aria-labelledby="settings-projects-title" hidden>
             <h2 id="settings-projects-title" data-i18n="ui.projects-folders"></h2>
+            <label for="settings-projects-root" data-i18n="project.projects-root"></label>
+            <div class="project-folder-choice">
+              <input id="settings-projects-root" type="text" readonly>
+              <button id="settings-pick-projects-root" type="button" data-i18n="project.pick-folder"></button>
+            </div>
+            <p id="settings-projects-root-status" role="status"></p>
             <p class="settings-help" data-i18n="ui.view-the-projects-working-folder-and-choose"></p>
             <label><span data-i18n="ui.project"></span> <select id="folder-project"></select></label>
             <p id="project-working-root"></p>
@@ -1255,9 +1261,11 @@
           <label for="project-create-host" data-i18n="project.host"></label>
           <select id="project-create-host" aria-describedby="project-create-host-help"></select>
           <small id="project-create-host-help" data-i18n="project.host-help"></small>
-          <label for="project-create-path" data-i18n="project.local-folder"></label>
+          <label for="project-create-project-name" data-i18n="project.name"></label>
+          <input id="project-create-project-name" maxlength="80" autocomplete="off">
+          <label for="project-create-path" data-i18n="project.path"></label>
           <div class="project-folder-choice">
-            <input id="project-create-path" maxlength="1024" autocomplete="off" required>
+            <input id="project-create-path" maxlength="1024" autocomplete="off">
             <button id="project-pick-folder" type="button" data-i18n="project.pick-folder"></button>
           </div>
           <fieldset id="project-create-repository">
@@ -1294,6 +1302,10 @@
           <select id="project-create-helper"></select>
           <div id="project-create-capabilities"></div>
           <div class="project-consent">
+            <div>
+              <span id="project-create-preview-label" data-i18n="project.path-preview"></span>
+              <output id="project-create-preview" aria-labelledby="project-create-preview-label"></output>
+            </div>
             <ul>
               <li data-i18n="project.runtime-read"></li>
               <li id="project-create-helper-permission"></li>

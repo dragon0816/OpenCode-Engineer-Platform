@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { HttpError } from '../../apps/adapter/src/http/errors.ts';
 import { findGit } from '../../apps/adapter/src/knowledge-git/git.ts';
@@ -22,7 +21,9 @@ const code = (expected: string) => (issue: unknown) => issue instanceof HttpErro
 const token = 'synthetic-token-7f3a9c';
 
 function scratch(t: { after: (fn: () => void) => void }) {
-  const root = mkdtempSync(join(tmpdir(), 'oep-project-repository-'));
+  const base = resolve('.phase0/tmp');
+  mkdirSync(base, { recursive: true });
+  const root = mkdtempSync(join(base, 'oep-project-repository-'));
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
   return root;
 }

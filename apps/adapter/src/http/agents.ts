@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, rmdirSync } from 'node:fs';
+import { lstatSync, mkdirSync, rmdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Runtime } from '../../../launcher/src/runtime.ts';
 import { canonical, sha256 } from '../../../../packages/knowledge/src/snapshot.ts';
@@ -9,9 +9,10 @@ import { helpers, isProvider, type Provider } from '../runs/external-ledger.ts';
 import type { ExternalDelegations } from '../runs/external-delegations.ts';
 import type { AgentSettings, WebStore } from '../runs/web-store.ts';
 import { checkDirectory } from '../runs/workspace.ts';
-import { parseProjectFolder, projectDirectory, type ProjectSelection } from '../runs/assistant-project-folders.ts';
+import { parseProjectFolder, projectDirectory, projectRootDirectory, type ProjectSelection } from '../runs/assistant-project-folders.ts';
+import { automaticProjectPath, defaultProjectAssistant, defaultProjectsRoot, type ProjectLocale } from '../runs/project-creation.ts';
 import { projectHost, projectHostChoices } from '../runs/project-host.ts';
-import { ProjectGit, ProjectRepositories, type Secrets } from '../runs/project-repository.ts';
+import { ProjectGit, ProjectRepositories, projectRepoUrl, type Secrets } from '../runs/project-repository.ts';
 import { dpapiStorage } from '../opencode/mcp-oauth-storage.ts';
 import type { startTelegram } from '../telegram/service.ts';
 import { parseAvatar } from './avatar.ts';
@@ -78,22 +79,90 @@ function bindInput(value: unknown) {
 }
 
 export const projectGitFolder = 'project-git';
-export type AgentManagementOptions = { secrets?: Secrets; git?: ProjectGit };
+export type AgentManagementOptions = { secrets?: Secrets; git?: ProjectGit; dataRoot?: string };
 
 export function agentManagement(root: string, store: WebStore, runtime: Runtime, telegram: ReturnType<typeof startTelegram>,
   external: ExternalDelegations, options: AgentManagementOptions = {}) {
   const projects = store.assistantProjects!;
+  const projectsDataRoot = options.dataRoot ?? root;
   const gitFolder = join(root, projectGitFolder);
   const repositories = new ProjectRepositories(options.git ?? new ProjectGit(gitFolder),
     options.secrets ?? dpapiStorage(gitFolder, 'credentials'));
   projects.git = repositories.git;
 
-  function projectSelection(value: unknown) {
-    const project = parseProjectFolder(value);
+  function projectSelection(value: unknown, pathForMissing?: Parameters<typeof parseProjectFolder>[1]) {
+    const project = parseProjectFolder(value, pathForMissing);
     if (project && [project.defaultBranch, project.clone?.url].some(value => value && runtime.redact(value) !== value)) {
       throw new HttpError(400, 'assistant-credentials');
     }
     return project;
+  }
+
+  function projectsRoot() { return { path: store.projectsRoot() ?? defaultProjectsRoot() }; }
+
+  function saveProjectsRoot(input: Input) {
+    if (Object.keys(input).length !== 1 || typeof input.path !== 'string' || runtime.redact(input.path) !== input.path) {
+      throw new HttpError(400, 'projects-root-invalid');
+    }
+    store.saveProjectsRoot(projectRootDirectory(input.path, projectsDataRoot, false).path);
+    return projectsRoot();
+  }
+
+  function projectLocale(value: unknown): ProjectLocale {
+    if (value !== 'en' && value !== 'zh-TW') throw invalid();
+    return value;
+  }
+
+  function projectName(value: unknown) {
+    if (value === undefined) return '';
+    if (typeof value !== 'string' || value.length > 80 || !value.isWellFormed()) throw invalid();
+    if (runtime.redact(value) !== value) throw new HttpError(400, 'assistant-credentials');
+    return value.trim();
+  }
+
+  function previewProjectFolder(input: Input) {
+    const { locale, name, assistantName, repositoryUrl, ...extra } = input;
+    if (Object.keys(extra).length) throw invalid();
+    const url = repositoryUrl === undefined ? undefined : projectRepoUrl(repositoryUrl);
+    if (repositoryUrl !== undefined && !url) throw new HttpError(400, 'project-git-url-invalid');
+    if (url && runtime.redact(url) !== url) throw new HttpError(400, 'assistant-credentials');
+    const { path } = automaticProjectPath(projectsDataRoot, store.projectsRoot(), projectLocale(locale),
+      projectName(name), projectName(assistantName), url);
+    return { path };
+  }
+
+  function prepareProject(value: unknown, creation: unknown, assistantName = '') {
+    if (creation === undefined) return { project: projectSelection(value) };
+    if (!creation || typeof creation !== 'object' || Array.isArray(creation)) throw invalid();
+    const { locale: requestedLocale, name: requestedName, expectedPath, ...extra } = creation as Input;
+    if (Object.keys(extra).length || expectedPath !== undefined && (typeof expectedPath !== 'string' || expectedPath.length > 1024)) throw invalid();
+    const locale = projectLocale(requestedLocale);
+    const name = projectName(requestedName);
+    const configuredRoot = store.projectsRoot();
+    let automatic: ReturnType<typeof automaticProjectPath> | undefined;
+    const project = projectSelection(value, clone => {
+      automatic = automaticProjectPath(projectsDataRoot, configuredRoot, locale, name, assistantName, clone?.url);
+      if (automatic.path !== expectedPath) throw new HttpError(409, 'project-path-changed');
+      return automatic.path;
+    });
+    if (!project) throw invalid();
+    return { project, automatic, name, locale };
+  }
+
+  function reserveProjectFolder(automatic: ReturnType<typeof automaticProjectPath> | undefined, undo: (() => void)[]) {
+    if (!automatic) return;
+    const { path, root: directory } = automatic;
+    if (!directory.exists) projectRootDirectory(directory.path, projectsDataRoot, true, true);
+    try { mkdirSync(path); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new HttpError(409, 'project-path-changed');
+      throw new HttpError(400, 'projects-root-invalid');
+    }
+    const created = lstatSync(path, { bigint: true });
+    undo.push(() => {
+      const current = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+      if (current?.ino === created.ino && current.dev === created.dev && current.birthtimeNs === created.birthtimeNs) rmdirSync(path);
+    });
   }
 
   /** Clones before the settings transaction. The caller rolls back the clone if saving fails. */
@@ -102,7 +171,7 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
     if (!await projectHost(project.hostId ?? 'local')?.reachable()) throw new HttpError(409, 'project-host-unavailable');
     const folder = projectDirectory(project.path, root);
     const { record, rollback } = await repositories.clone(agent, folder, project.clone, project.defaultBranch ?? null);
-    undo.unshift(rollback);
+    undo.push(rollback);
     return record;
   }
 
@@ -205,11 +274,10 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
   }
 
   async function create(input: Input, browser: string) {
-    if (typeof input.revision !== 'string' || Object.keys(input).some((field) => ![...fields, 'revision', 'channel', 'projectFolder'].includes(field))) {
+    if (typeof input.revision !== 'string' || Object.keys(input).some((field) => ![...fields, 'revision', 'channel', 'projectFolder', 'projectCreation'].includes(field))) {
       throw invalid();
     }
-    const settings = parseSettings(input, runtime.redact, true);
-    const project = projectSelection(input.projectFolder ?? null);
+    const settings = parseSettings(input, runtime.redact, input.projectCreation === undefined);
     const undo: (() => void)[] = [];
     const id = 'agent-' + randomUUID();
     const channel = input.channel === undefined ? undefined : bindInput(input.channel);
@@ -217,19 +285,25 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
     const folder = join(parent, id);
     const created: string[] = [];
     if (input.revision !== choices().revision) throw stale();
-    const cloned = await cloneProject(id, project, undo);
-    const prepare = store.agentCreation(id, settings, () => {
-      const available = choices();
-      if (input.revision !== available.revision) throw stale();
-      validate(settings, available);
-      checkDirectory(parent);
-      for (const path of [folder, ...['sessions', 'model-work', 'artifacts'].map((name) => join(folder, name))]) {
-        mkdirSync(path);
-        created.push(path);
-        checkDirectory(path);
-      }
-    }, project ? () => projects.configure(id, project, undo, cloned) : undefined);
+    const { project, automatic, name, locale } = prepareProject(input.projectFolder ?? null, input.projectCreation, settings.name);
+    if (project && locale && !settings.name) {
+      const generated = defaultProjectAssistant(locale, name, project.path, store.agents().map(entry => entry.name), project.clone?.url);
+      settings.name = parseSettings({ name: generated }, runtime.redact, true).name;
+    }
     try {
+      reserveProjectFolder(automatic, undo);
+      const cloned = await cloneProject(id, project, undo);
+      const prepare = store.agentCreation(id, settings, () => {
+        const available = choices();
+        if (input.revision !== available.revision) throw stale();
+        validate(settings, available);
+        checkDirectory(parent);
+        for (const path of [folder, ...['sessions', 'model-work', 'artifacts'].map((name) => join(folder, name))]) {
+          mkdirSync(path);
+          created.push(path);
+          checkDirectory(path);
+        }
+      }, project ? () => projects.configure(id, project, undo, cloned) : undefined);
       if (channel) {
         if (channel.accountId && !telegram.channels().some(({ accountId, verified, state }) =>
           accountId === channel.accountId && verified && state === 'disabled')) throw new HttpError(409, 'channel-binding-stale');
@@ -265,13 +339,16 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
         }
         store.updateAgent(id, revision, {}, 'available', false, () => projects.handover(target, targetRevision, undo));
       } else if (action === 'edit') {
-        if (!keys.length || keys.some((field) => field !== 'projectFolder' && !fields.includes(field))) throw invalid();
+        if (!keys.length || keys.some((field) => !['projectFolder', 'projectCreation', ...fields].includes(field))) throw invalid();
         const settings = parseSettings(changes, runtime.redact, id !== 'main' && 'name' in changes);
         const current = store.agents().find((agent) => agent.id === id);
         if (!current) throw new HttpError(404, 'agent-not-found');
         if (current.revision !== revision) throw stale();
         validate(settings, choices(), id);
-        const project = changes.projectFolder === undefined ? undefined : projectSelection(changes.projectFolder);
+        if (changes.projectCreation !== undefined && (changes.projectFolder === undefined || id === 'main' || projects.get(id))) throw invalid();
+        const prepared = changes.projectFolder === undefined ? undefined : prepareProject(changes.projectFolder, changes.projectCreation, current.name);
+        const project = prepared?.project;
+        reserveProjectFolder(prepared?.automatic, undo);
         const cloned = await cloneProject(id, project, undo);
         const latest = store.agents().find((agent) => agent.id === id);
         if (latest?.revision !== revision) throw stale();
@@ -292,5 +369,5 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
     return detail(id);
   }
 
-  return { list, detail, create, update };
+  return { list, detail, create, update, projectsRoot, saveProjectsRoot, previewProjectFolder };
 }

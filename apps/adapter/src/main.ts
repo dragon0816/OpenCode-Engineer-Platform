@@ -61,6 +61,7 @@ import { CompanyWorkflowService } from './runs/company-workflow-service.ts';
 import { SalesOrdersService } from './runs/company-sales-orders.ts';
 import type { CredentialEnvironment } from './runs/custom-mcp-credentials.ts';
 import { foldersOverlap, validateProjectFolder } from './runs/project-folders.ts';
+import type { ProjectGit } from './runs/project-repository.ts';
 import { publicReference } from './runs/local-references.ts';
 import { pickLocalReference, type ReferencePicker } from './runs/reference-picker.ts';
 import { canonicalWorkspaceDirectory, checkDirectory, openWorkspaceFile } from './runs/workspace.ts';
@@ -198,7 +199,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   mcpCredentials?: CredentialEnvironment, referencePicker?: ReferencePicker,
   pluginOptions?: { dataRoot?: string; version?: string; fetchBiPage?: ConstructorParameters<typeof DocumentExtraction>[3];
     biScheduleClock?: () => number; agentScheduleClock?: () => number; colleaguePreview?: boolean; gatewayCredentials?: CredentialEnvironment; gatewayCurrent?: { url?: string; key?: string };
-    fetchGateway?: typeof fetch; openPreviewBrowser?: typeof openBrowser; companyConnectors?: CompanyConnectors }) {
+    fetchGateway?: typeof fetch; openPreviewBrowser?: typeof openBrowser; companyConnectors?: CompanyConnectors; projectGit?: ProjectGit }) {
   const root = canonicalWorkspaceDirectory(dataRoot);
   const pluginRoot = pluginOptions?.dataRoot ? canonicalWorkspaceDirectory(pluginOptions.dataRoot) : root;
   for (const project of projects) {
@@ -300,7 +301,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   plugins.onActivate = (id) => { intake.activated(id); mailbox.kick(); };
   delegations.registerWorker(store, chat, telegram.delegationBi, intake);
   delegations.registerExternal(external);
-  const management = agentManagement(root, store, runtime, telegram, external);
+  const management = agentManagement(root, store, runtime, telegram, external, { dataRoot: pluginRoot, git: pluginOptions?.projectGit });
   const loginExchanges = new Map<string, { owner: string; relay: LoginExchange }>();
   const capabilities = capabilityManagement(store, runtime.knowledge, referencePicker ?? pickLocalReference, workflows, workflowAuthoring, () => runtime.alias);
   const portableContext: PortableContext = { domains: (vault) => extraction?.exportDomains(vault) ?? [],
@@ -497,6 +498,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         const [folder] = await (referencePicker ?? pickLocalReference)('folder', locale, client.signal);
         send(response, 200, { folder: folder ?? null });
       } finally { pickingProjectFolder = false; }
+      return;
+    }
+    if (path === '/api/agents/project-folder-preview' && method === 'POST') {
+      send(response, 200, management.previewProjectFolder(await body(request, 8192)));
       return;
     }
     if (projectFiles) {
@@ -967,6 +972,11 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         store.saveTurnLimits(limits);
       }
       send(response, 200, { values: store.turnLimits(), fields: turnLimitFields });
+      return;
+    }
+    if (path === '/api/settings/projects/root') {
+      if (method !== 'GET' && method !== 'POST') throw new HttpError(405, 'method-not-allowed');
+      send(response, 200, method === 'GET' ? management.projectsRoot() : management.saveProjectsRoot(await body(request, 8192)));
       return;
     }
     if (path === '/api/settings/projects') {

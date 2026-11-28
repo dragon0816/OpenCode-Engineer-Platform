@@ -16,7 +16,7 @@ import type { SessionOrigin } from '../opencode/permissions.ts';
 import { defaultSearchEngine, searchEngine, searchFallbackOrder,
   type SearchEngine, type SearchFallbackOrder } from '../opencode/search-engines.ts';
 import { assistantSettingsVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, cursorAgentVersion,
-  externalHelperLimitsVersion, kbGitVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
+  externalHelperLimitsVersion, kbGitVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectsRootVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
   pluginEventsVersion, pluginIntakeVersion, projectLocationsVersion, scheduledTasksVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
   workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
 import { migrateScheduledTasks, ScheduledTaskStore } from './scheduled-task-store.ts';
@@ -230,6 +230,7 @@ export class WebStore extends Ledger {
         if (version < scheduledTasksVersion) migrateScheduledTasks(db, file);
         if (version < kbGitVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/030_kb_git.sql'), 'utf8'));
         if (version < projectLocationsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/031_project_repo_host.sql'), 'utf8'));
+        if (version < projectsRootVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/033_projects_root.sql'), 'utf8'));
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
@@ -258,6 +259,7 @@ export class WebStore extends Ledger {
           db.prepare('SELECT binding_revision, binding_identity, state, files, regeneration FROM assistant_project_changes LIMIT 0');
           db.prepare('SELECT source_agent_id, target_agent_id, binding_identity FROM assistant_project_handovers LIMIT 0');
           db.prepare('SELECT agent_id, host_id, repo_url, repo_origin, credential_ref FROM assistant_project_locations LIMIT 0');
+          db.prepare('SELECT projects_root FROM web_project_settings LIMIT 0');
           ScheduledTaskStore.verify(db);
           verifyKnowledgeGit(db);
         }
@@ -869,6 +871,14 @@ export class WebStore extends Ledger {
   projectFolders() {
     return this.db.prepare('SELECT project, folder FROM web_project_folders ORDER BY folder')
       .all() as { project: ProjectID; folder: string }[];
+  }
+
+  projectsRoot() {
+    return (this.db.prepare('SELECT projects_root FROM web_project_settings WHERE id=1').get()?.projects_root as string | undefined) ?? null;
+  }
+
+  saveProjectsRoot(path: string) {
+    this.db.prepare(`INSERT INTO web_project_settings VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET projects_root=excluded.projects_root`).run(path);
   }
 
   addProjectFolder(project: ProjectID, folder: string) {

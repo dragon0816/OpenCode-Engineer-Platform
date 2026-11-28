@@ -1,17 +1,6 @@
 import { errorText, request } from './api.js';
 import { agentName } from './agents.js';
-import { getLocale, message, optionText, resolveText, setText, t } from './i18n.js';
-
-// A blank dedicated-agent name is derived from the repository or folder name, then made unique.
-export function defaultAssistantName(repositoryUrl, folder, agents = []) {
-  const source = (repositoryUrl || folder || '').trim().replace(/[\\/]+$/, '');
-  const base = source.split(/[\\/:]/).pop()?.replace(/\.git$/i, '').trim().slice(0, 60) ?? '';
-  const name = base ? t('project.assistant-default-name', { name: base }) : t('project.assistant-fallback-name');
-  const taken = new Set(agents.map(entry => resolveText(agentName(entry)).trim().toLowerCase()));
-  let candidate = name;
-  for (let index = 2; taken.has(candidate.toLowerCase()); index++) candidate = `${name} ${index}`;
-  return candidate.slice(0, 80);
-}
+import { getLocale, message, optionText, setText } from './i18n.js';
 
 export function bindProjectDialog(onSaved) {
   const get = id => document.getElementById('project-' + id);
@@ -20,7 +9,9 @@ export function bindProjectDialog(onSaved) {
   const fields = get('create-fields');
   const assistant = get('create-assistant');
   const name = get('create-name');
+  const projectName = get('create-project-name');
   const path = get('create-path');
+  const preview = get('create-preview');
   const classification = get('create-classification');
   const helper = get('create-helper');
   const consent = get('create-confirm');
@@ -34,7 +25,7 @@ export function bindProjectDialog(onSaved) {
   const repoUrl = get('create-repo-url');
   const repoUser = get('create-repo-username');
   const repoToken = get('create-repo-token');
-  let snapshot, controller, opener, saving;
+  let snapshot, controller, opener, saving, previewPath, previewRequest, previewTimer;
   const selected = () => snapshot.agents.find(({ id }) => id === assistant.value);
 
   // Capability groups follow the owner's order: Skills, MCP, knowledge bases and RAG (DECISIONS 2026-11-27 Project dialog cleanup).
@@ -99,22 +90,49 @@ export function bindProjectDialog(onSaved) {
   }
 
   const cloning = () => form.elements.repositoryMode.value === 'clone';
-  const showClone = () => {
+  function showClone() {
     cloneFields.hidden = !cloning();
     repoUrl.required = cloning();
     if (!cloning()) repoToken.value = '';
-  };
-  for (const radio of form.elements.repositoryMode) radio.addEventListener('change', showClone);
-  assistant.addEventListener('change', useAssistant);
+  }
+
+  function updatePreview() {
+    clearTimeout(previewTimer);
+    previewRequest?.abort();
+    consent.checked = false;
+    previewPath = path.value.trim();
+    consent.disabled = !previewPath;
+    submit.disabled = !previewPath || saving;
+    setText(preview, previewPath);
+    if (previewPath || cloning() && !repoUrl.value.trim()) return;
+    const requestController = new AbortController();
+    previewRequest = requestController;
+    const signal = AbortSignal.any([controller.signal, requestController.signal]);
+    const data = { name: projectName.value.trim(), assistantName: selected()?.name ?? name.value.trim(), locale: getLocale(),
+      ...(cloning() && { repositoryUrl: repoUrl.value.trim() }) };
+    previewTimer = setTimeout(async () => {
+      try {
+        const result = await request('/api/agents/project-folder-preview', { data, signal });
+        if (signal.aborted) return;
+        previewPath = result.path;
+        setText(preview, previewPath);
+        consent.disabled = false;
+        submit.disabled = saving;
+      } catch (error) { if (!signal.aborted) setText(preview, errorText(error)); }
+    }, 150);
+  }
+
+  for (const radio of form.elements.repositoryMode) radio.addEventListener('change', () => { showClone(); updatePreview(); });
+  assistant.addEventListener('change', () => { useAssistant(); updatePreview(); });
   classification.addEventListener('change', () => { consent.checked = false; helperChoices(helper.value); });
-  path.addEventListener('input', () => { consent.checked = false; });
+  for (const input of [path, name, projectName, repoUrl]) input.addEventListener('input', updatePreview);
   picker.addEventListener('click', async () => {
     const { signal } = controller;
     picker.disabled = true;
     setText(status, message('biBuilder.openingPicker'));
     try {
       const { folder } = await request('/api/agents/project-folder-picker', { data: { locale: getLocale() }, signal });
-      if (folder) { path.value = folder; consent.checked = false; }
+      if (folder) { path.value = folder; updatePreview(); }
       setText(status, folder ? '' : message('biBuilder.pickerCancelled'));
       path.focus();
     } catch (error) { if (!signal.aborted) setText(status, errorText(error)); }
@@ -123,31 +141,36 @@ export function bindProjectDialog(onSaved) {
   cancel.addEventListener('click', () => dialog.close());
   dialog.addEventListener('cancel', event => { if (saving) event.preventDefault(); });
   dialog.addEventListener('close', () => {
+    clearTimeout(previewTimer);
     controller.abort();
     opener?.focus();
   });
   form.addEventListener('submit', async event => {
     event.preventDefault();
-    if (saving || picker.disabled) return;
+    if (saving || picker.disabled || !previewPath) return;
     const entry = selected();
     const values = new FormData(form);
     const repository = cloning() ? { mode: 'clone', url: repoUrl.value.trim(),
       ...(repoUser.value.trim() || repoToken.value ? { username: repoUser.value.trim(), token: repoToken.value } : {}) } : undefined;
     const data = { modelSource: helper.value, skills: values.getAll('skills'), knowledgeReads: values.getAll('knowledgeReads'),
       mcpGrants: values.getAll('mcpGrants'), workflows: values.getAll('workflows'),
+      projectCreation: { name: projectName.value.trim(), locale: getLocale(), ...(!path.value.trim() && { expectedPath: previewPath }) },
       projectFolder: { path: path.value.trim(), mode: 'review', classification: classification.value, confirm: consent.checked,
         defaultBranch: get('create-branch').value.trim() || null, hostId: host.value, ...(repository && { repository }) } };
     if (entry) Object.assign(data, { action: 'edit', revision: entry.revision });
-    else Object.assign(data, { name: name.value.trim() || defaultAssistantName(repository?.url, path.value, snapshot.agents),
-      revision: snapshot.revision });
+    else Object.assign(data, { name: name.value.trim(), revision: snapshot.revision });
     saving = fields.disabled = submit.disabled = cancel.disabled = true;
     setText(status, repository ? message('project.cloning') : message('project.saving'));
     let result;
     try {
       result = await request('/api/agents' + (entry ? '/' + entry.id : ''), { data, signal: controller.signal });
-    } catch (error) { setText(status, errorText(error)); }
+    } catch (error) {
+      setText(status, errorText(error));
+      if (error.detail?.code === 'project-path-changed') updatePreview();
+    }
     finally {
-      saving = fields.disabled = submit.disabled = cancel.disabled = false;
+      saving = fields.disabled = cancel.disabled = false;
+      submit.disabled = !previewPath;
       repoToken.value = '';
     }
     if (result) {
@@ -161,6 +184,8 @@ export function bindProjectDialog(onSaved) {
     const { signal } = controller;
     form.reset();
     showClone();
+    previewPath = '';
+    setText(preview, '');
     picker.disabled = false;
     fields.disabled = submit.disabled = true;
     capabilities.replaceChildren();
@@ -175,9 +200,10 @@ export function bindProjectDialog(onSaved) {
         optionText(id === 'local' ? message('project.host-local') : label, id)));
       host.value = 'local';
       useAssistant();
-      fields.disabled = submit.disabled = false;
+      fields.disabled = false;
+      updatePreview();
       setText(status, '');
-      path.focus();
+      projectName.focus();
     } catch (error) { if (!signal.aborted) setText(status, errorText(error)); }
   };
 }
