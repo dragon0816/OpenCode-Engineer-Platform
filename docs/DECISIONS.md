@@ -1452,3 +1452,14 @@ Implements the owner decision "Standalone desktop application with Electron" (re
   - It writes `STOPPED LEFTOVER PROCESSES <name>=<count>` to `maintenance.log`. It does nothing under `-WhatIf`.
 - Ending the supervisor closes its Windows job, which ends the OpenCode and worker processes in it (`KillOnJobClose`).
 - Rejected: matching by executable or any mention of the install root. The owner's personal Edge and other OEP installations must never be touched.
+
+## 2026-11-29 External helpers must include Gemini CLI (owner decision)
+
+- OEP's external helpers (外部幫手) must support Claude Code, Codex CLI, Cursor Agent **and Gemini CLI**, in both the browser and the desktop flavors.
+- Gemini CLI follows the same model as the others:
+  - a pinned CLI version and SHA-256;
+  - an AppContainer-isolated helper account with copy-in and copy-out;
+  - sign-in through OEP's login relay;
+  - per-run limits;
+  - selection in the composer model menu and in project dialogs.
+- Order of work: first fix the desktop isolation regression (in progress), then add Gemini CLI.
