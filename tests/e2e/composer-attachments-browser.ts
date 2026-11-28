@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { until } from '../../scripts/phase0/probe-http.ts';
 import { benchmarkJson, benchmarkNames } from '../fixtures/benchmark-upload.ts';
+import type { attachmentGitFixture } from '../fixtures/attachment-git.ts';
 import type { chromium } from './chromium.ts';
+import type { webAPI } from './web-api.ts';
 import { selectLocale } from './gui-locales.ts';
 
 type Page = Awaited<ReturnType<typeof chromium>>;
@@ -28,9 +30,16 @@ export async function verifyLocalReferences(page: Page, files: ReferenceFixtures
   };
   const attachMenu = async (kind: 'file' | 'folder', labels: readonly string[], selected: string[]) => {
     selectNative(selected);
+    await page.ready(`(() => {
+      const button = document.querySelector('#pick');
+      if (button.disabled) return false;
+      const { x, y, width, height } = button.getBoundingClientRect();
+      return document.elementFromPoint(x + width / 2, y + height / 2)?.closest('#pick') === button;
+    })()`);
     assert.equal(await page.evaluate("document.querySelector('#pick').textContent"), labels[0]);
     assert.equal(await page.evaluate("document.querySelector('#reference-picker')"), null);
     await click('#pick');
+    await page.ready("document.querySelector('#pick').getAttribute('aria-expanded') === 'true'");
     assert.deepEqual(await page.evaluate("[...document.querySelectorAll('#attach-menu [role=menuitem]')].map(button => button.textContent)"),
       labels.slice(1));
     assert.equal(await page.evaluate("document.querySelector('#pick').getAttribute('aria-expanded')"), 'true');
@@ -44,10 +53,11 @@ export async function verifyLocalReferences(page: Page, files: ReferenceFixtures
       await page.ready('innerWidth === ' + width);
       for (const locale of ['zh-TW', 'en'] as const) {
         await selectLocale(page, locale);
-        const labels = locale === 'en' ? ['Attach', 'File', 'Folder', 'Uploaded', 'Local reference'] : ['附加', '檔案', '資料夾', '已上傳', '引用本機'];
-        await attachMenu('file', labels, [files.pdf, files.large, files.unsupported]);
+        const labels = locale === 'en' ? ['Attach', 'File', 'Folder', 'Git repository', 'Uploaded', 'Local reference'] :
+          ['附加', '檔案', '資料夾', 'Git 儲存庫', '已上傳', '引用本機'];
+        await attachMenu('file', labels.slice(0, 4), [files.pdf, files.large, files.unsupported]);
         for (const [name, kind, label] of [
-          ['reference-pdf.pdf', 'upload', labels[3]], ['oversized.csv', 'reference', labels[4]], ['unsupported.bin', 'reference', labels[4]],
+          ['reference-pdf.pdf', 'upload', labels[4]], ['oversized.csv', 'reference', labels[5]], ['unsupported.bin', 'reference', labels[5]],
         ] as const) await expectChip(name, kind, label);
         const localPath = await page.evaluate<string>(element(chip('oversized.csv', 'reference')) + '.firstElementChild.title');
         assert.equal(localPath, files.large);
@@ -55,8 +65,8 @@ export async function verifyLocalReferences(page: Page, files: ReferenceFixtures
         await click(preview);
         await page.ready("document.querySelector('#file-preview > div:not([hidden]) .pdf-paper')?.dataset.rendered === '1'");
         await click('#close-files');
-        await attachMenu('folder', labels, [files.folder]);
-        await expectChip('synthetic folder', 'reference', labels[4]);
+        await attachMenu('folder', labels.slice(0, 4), [files.folder]);
+        await expectChip('synthetic folder', 'reference', labels[5]);
         await click(chip('synthetic folder', 'reference') + ' button:first-child');
         await page.ready("document.querySelector('#file-preview > div:not([hidden]) .preview-body p')?.textContent === " +
           JSON.stringify(locale === 'en' ? 'No available entries in this folder.' : '此資料夾沒有可讀取的項目。'));
@@ -76,7 +86,7 @@ export async function verifyLocalReferences(page: Page, files: ReferenceFixtures
     const clip = [files.pasted, files.large, files.folder].map(path => '"' + path + '"').join('\r\n');
     assert.equal(await page.evaluate(`(() => {
       const prompt = ${prompt};
-      prompt.value = 'Synthetic instructions\n';
+      prompt.value = 'Synthetic instructions\\n';
       prompt.focus();
       prompt.setSelectionRange(prompt.value.length, prompt.value.length);
       const data = new DataTransfer();
@@ -127,7 +137,7 @@ export async function verifyLocalReferences(page: Page, files: ReferenceFixtures
       await page.ready(check);
       await click('#close-files');
     }
-    await attachMenu('file', ['Attach', 'File', 'Folder'], [files.pasted]);
+    await attachMenu('file', ['Attach', 'File', 'Folder', 'Git repository'], [files.pasted]);
     await expectChip('pasted-reference.json', 'reference', 'Local reference');
     assert.equal(await page.evaluate("document.querySelectorAll('#attachments label:not(.reference-chip)').length > 0 && " +
       "[...document.querySelectorAll('#attachments label:not(.reference-chip)')].filter(label => label.textContent === 'pasted-reference.json').length"), 1);
@@ -138,6 +148,82 @@ export async function verifyLocalReferences(page: Page, files: ReferenceFixtures
     await page.command('Emulation.clearDeviceMetricsOverride');
   }
   console.log('Attachment routing passed in Chromium (native picker, pasted paths, previews, file and folder drops, both locales and widths).');
+}
+
+export async function verifyGitAttachments(page: Page, api: Awaited<ReturnType<typeof webAPI>>, session: string,
+  fixture: ReturnType<typeof attachmentGitFixture>, folder: string, click: (selector: string) => Promise<void>,
+  selectSetting: (section: string) => Promise<unknown>) {
+  const route = '/api/sessions/' + session;
+  const withPassword = Object.assign(new URL(fixture.url), { username: 'user', password: 'synthetic' }).href;
+  for (const url of ['file:///C:/synthetic/repo', 'ext::synthetic', 'git://synthetic.invalid/repo', 'http://synthetic.invalid/repo', withPassword]) {
+    const rejected = await api.post(route + '/attach-git', { url });
+    assert.equal(rejected.status, 400);
+    assert.equal((await rejected.json()).errorDetail.code, 'project-git-url-invalid');
+  }
+  const invalidBranch = await api.post(route + '/attach-git', { url: fixture.url, branch: '--not-a-branch' });
+  assert.equal(invalidBranch.status, 400);
+  assert.deepEqual(fixture.operations, []);
+
+  const chips = "document.querySelectorAll('#composer-attachment-chips [data-kind=git]')";
+  const attach = async (locale: 'zh-TW' | 'en', count: number) => {
+    await selectLocale(page, locale);
+    await click('#pick');
+    await click('#attach-git');
+    await page.ready("document.querySelector('#attach-git-dialog').open");
+    assert.equal(await page.evaluate("document.querySelector('#attach-git-title').textContent"), locale === 'en' ? 'Git repository' : 'Git 儲存庫');
+    await page.evaluate("document.querySelector('#attach-git-url').value = " + JSON.stringify(fixture.url));
+    await page.evaluate("document.querySelector('#attach-git-branch').value = 'main'");
+    await click('#confirm-attach-git');
+    await page.ready(`${chips}.length === ${count} && !document.querySelector('#attach-git-dialog').open ||
+      document.querySelector('#attach-git-dialog').open && !document.querySelector('#confirm-attach-git').disabled &&
+      document.querySelector('#attach-git-status').textContent`, 30_000);
+    assert.equal(await page.evaluate("document.querySelector('#attach-git-dialog').open"), false,
+      await page.evaluate("document.querySelector('#attach-git-status').textContent"));
+    assert.equal(await page.evaluate(`${chips}[0].querySelector('small').textContent`), locale === 'en' ? 'Git reference' : '引用 Git');
+    const state = await (await api.get(route + '/state')).json();
+    return state.attachments.filter((entry: { git?: unknown }) => entry.git).at(-1) as {
+      id: string; revision: string; location: string; folder: boolean; classification: string;
+    };
+  };
+  const first = await attach('zh-TW', 1);
+  assert.equal(first.folder, true);
+  assert.equal(readFileSync(join(first.location, 'README.md'), 'utf8').replaceAll('\r\n', '\n'), 'Synthetic first version\n');
+  const preview = await api.get(route + '/references/' + first.id + '/preview');
+  assert.equal(preview.status, 200);
+  assert.deepEqual((await preview.json()).entries, [{ name: 'README.md', kind: 'file' }]);
+  assert.equal((await api.post(route + '/references/' + first.id, {
+    action: 'classify', revision: first.revision, classification: 'confidential',
+  })).status, 200);
+  fixture.update('Synthetic second version\n');
+  const second = await attach('en', 2);
+  assert.equal(second.classification, 'confidential');
+  assert.deepEqual(fixture.operations, ['clone', 'fetch']);
+  assert.notEqual(second.location, first.location);
+  assert.equal(dirname(second.location), dirname(first.location));
+  assert.equal(readFileSync(join(second.location, 'README.md'), 'utf8').replaceAll('\r\n', '\n'), 'Synthetic second version\n');
+  assert.equal(readFileSync(join(first.location, 'README.md'), 'utf8').replaceAll('\r\n', '\n'), 'Synthetic first version\n');
+
+  await page.evaluate("document.querySelector('#open-settings').click()");
+  await selectSetting('projects');
+  const gitRow = '#project-folder-list [data-reference=' + JSON.stringify(second.id) + ']';
+  await page.ready(`document.querySelector(${JSON.stringify(gitRow)})?.textContent.includes(${JSON.stringify(fixture.url)})`);
+  const { references } = await (await api.get('/api/settings/attachment-references')).json();
+  const folderEntry = references.find((entry: { location: string }) => entry.location === folder);
+  assert.ok(folderEntry);
+  await page.evaluate('window.confirm = () => true');
+  await click(gitRow + ' button');
+  await page.ready(`!document.querySelector(${JSON.stringify(gitRow)})`);
+  assert.equal(existsSync(dirname(first.location)), false);
+  assert.equal(existsSync(fixture.remote), true);
+  for (const id of [first.id, second.id]) assert.equal((await api.get(route + '/references/' + id + '/preview')).status, 404);
+  const folderRow = '#project-folder-list [data-reference=' + JSON.stringify(folderEntry.id) + ']';
+  await click(folderRow + ' button');
+  await page.ready(`!document.querySelector(${JSON.stringify(folderRow)})`);
+  assert.equal(existsSync(folder), true);
+  await page.evaluate("document.querySelector('#open-chat').click()");
+  await page.ready(`${chips}.length === 0`);
+  await selectLocale(page, 'zh-TW');
+  console.log('Git attachments passed in Chromium (offline clone and fetch, rejected transports, preview and removal).');
 }
 
 const paste = (page: Page, name: string, content: string | number[], type: string) => page.evaluate(`(() => {

@@ -528,8 +528,8 @@ function updateAttachmentCount() {
     setAttribute(remove, 'aria-label', message('chat.remove-selected-attachment', { name: file.name }));
     const chip = node('li', undefined, 'composer-attachment-chip');
     chip.dataset.attachment = file.id;
-    chip.dataset.kind = local ? 'reference' : 'upload';
-    const label = local ? message('chat.attachment-local') : message('chat.attachment-uploaded');
+    chip.dataset.kind = file.git ? 'git' : local ? 'reference' : 'upload';
+    const label = file.git ? message('chat.attachment-git') : local ? message('chat.attachment-local') : message('chat.attachment-uploaded');
     chip.append(preview, node('small', label), remove);
     return chip;
   });
@@ -1576,7 +1576,7 @@ function renderAssistantSessions(group, entry, query) {
 }
 
 
-async function attachItems(add, onAttach) {
+async function attachItems(add, onAttach, reportError) {
   const context = current;
   if (pick.disabled) return;
   uploadBusy = true;
@@ -1595,8 +1595,12 @@ async function attachItems(add, onAttach) {
         counts.failures.length ? message('chat.attach-files-failed', { count: counts.failures.length }) : '',
       ], ' '));
       if (counts.failures.length) {
-        context.requestError = true;
-        showError(joinText(counts.failures, '\n'));
+        const detail = joinText(counts.failures, '\n');
+        if (reportError) reportError(detail);
+        else {
+          context.requestError = true;
+          showError(detail);
+        }
       }
       if (counts.uploads || counts.references) {
         if (!counts.failures.length) onAttach?.();
@@ -1608,9 +1612,9 @@ async function attachItems(add, onAttach) {
   }
 }
 
-async function selectLocalItems(context, counts, data, statusText, route = '/attach-local') {
+async function selectLocalItems(context, counts, data, { statusText, route = '/attach-local', signal = context.abort.signal } = {}) {
   setText(uploadStatus, statusText ?? '');
-  const { uploads = [], references, failures = [] } = await request(context.path + route, { data, signal: context.abort.signal });
+  const { uploads = [], references, failures = [] } = await request(context.path + route, { data, signal });
   for (const file of [...uploads, ...references]) context.selected.add(file.id);
   counts.uploads += uploads.length;
   counts.references += references.length;
@@ -1619,7 +1623,7 @@ async function selectLocalItems(context, counts, data, statusText, route = '/att
 }
 
 function pickLocalItems(context, counts, kind, statusText = message('references.waiting-picker')) {
-  return selectLocalItems(context, counts, { picker: kind, locale: getLocale() }, statusText);
+  return selectLocalItems(context, counts, { picker: kind, locale: getLocale() }, { statusText });
 }
 
 function upload(files, folders = []) {
@@ -1666,12 +1670,50 @@ function setAttachMenu(open) {
 function selectAttachmentKind(kind) {
   setAttachMenu(false);
   pick.focus();
+  if (kind === 'git') {
+    gitForm.reset();
+    setText(gitStatus, '');
+    gitDialog.showModal();
+    return;
+  }
   if (kind === 'file' && !attachmentPolicy.nativePicker) {
     fileInput.click();
     return;
   }
   void attachItems((context, counts) => pickLocalItems(context, counts, kind));
 }
+
+const gitDialog = find('attach-git-dialog');
+const gitForm = find('attach-git-form');
+const gitStatus = find('attach-git-status');
+let gitRequest;
+find('cancel-attach-git').addEventListener('click', () => gitDialog.close());
+gitDialog.addEventListener('close', () => {
+  gitRequest?.abort();
+  if (!pick.disabled) pick.focus();
+});
+gitForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (gitRequest || pick.disabled) return;
+  gitRequest = new AbortController();
+  const controller = gitRequest;
+  const fields = find('attach-git-fields');
+  const submit = find('confirm-attach-git');
+  const data = { url: find('attach-git-url').value.trim(), branch: find('attach-git-branch').value.trim() || null };
+  fields.disabled = submit.disabled = true;
+  setText(gitStatus, message('chat.attaching-git'));
+  try {
+    await attachItems(async (context, counts) => {
+      const signal = AbortSignal.any([context.abort.signal, controller.signal]);
+      try { await selectLocalItems(context, counts, data, { route: '/attach-git', signal }); }
+      catch (error) { if (!signal.aborted) throw error; }
+    }, () => gitDialog.close(), (error) => { if (gitDialog.open) setText(gitStatus, error); });
+  } finally {
+    gitRequest = undefined;
+    fields.disabled = submit.disabled = false;
+    if (!gitDialog.open && !pick.disabled) pick.focus();
+  }
+});
 
 function namePastedFile(file) {
   const extension = imageExtensions.get(file.type);
@@ -1686,6 +1728,7 @@ function namePastedFile(file) {
 }
 
 let projectFolders = [];
+let attachedFolders = [];
 const folderForm = find('project-folder-form');
 const folderProject = find('folder-project');
 const folderStatus = find('project-folder-status');
@@ -1708,7 +1751,32 @@ function displayProjectFolders() {
     row.append(node('span', folder));
     row.append(' ', sessionButton(message('chat.remove'), () => void changeProjectFolder('remove', folder)));
     return row;
+  }), ...attachedFolders.map((file) => {
+    const row = node('li');
+    const name = file.git ? [file.git.url, file.git.branch].filter(Boolean).join(' · ') : file.location;
+    const remove = action(message('chat.remove'), async () => {
+      if (!confirm(t('chat.remove-name', { name }))) return;
+      remove.disabled = true;
+      try {
+        const result = await request('/api/settings/attachment-references', { data: { id: file.id } });
+        attachedFolders = result.references;
+        for (const selected of selections.values()) for (const id of result.removed) selected.delete(id);
+        if (current) refresh(current);
+        displayProjectFolders();
+        setText(folderStatus, message('chat.read-only-folder-removed'));
+      } catch (error) { setText(folderStatus, errorText(error)); remove.disabled = false; }
+    });
+    row.dataset.reference = file.id;
+    row.append(node('span', name), ' ', node('small', file.git ? message('chat.attachment-git') : message('chat.attachment-local')), ' ', remove);
+    return row;
   }));
+}
+
+async function loadAttachedFolders() {
+  try {
+    ({ references: attachedFolders } = await request('/api/settings/attachment-references'));
+    displayProjectFolders();
+  } catch (error) { setText(folderStatus, errorText(error)); }
 }
 async function changeProjectFolder(action, folder) {
   try {
@@ -2851,6 +2919,7 @@ providerCheck.addEventListener('click', async () => {
 
 function loadActiveSettingsSection() {
   if (activeSettingsSection === 'input') void voice.refresh();
+  if (activeSettingsSection === 'projects') void loadAttachedFolders();
   if (activeSettingsSection === 'model') {
     loadGatewaySearch();
     loadBrowserSearch();
@@ -3110,7 +3179,7 @@ pick.addEventListener('click', () => {
   if (open) attachOptions[0].focus();
 });
 const attachmentPicker = pick.parentElement;
-for (const kind of ['file', 'folder']) find('attach-' + kind).addEventListener('click', () => selectAttachmentKind(kind));
+for (const kind of ['file', 'folder', 'git']) find('attach-' + kind).addEventListener('click', () => selectAttachmentKind(kind));
 attachmentPicker.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && !attachMenu.hidden) {
     event.preventDefault();
@@ -3120,7 +3189,9 @@ attachmentPicker.addEventListener('keydown', (event) => {
     event.preventDefault();
     const index = attachOptions.indexOf(document.activeElement);
     setAttachMenu(true);
-    attachOptions[index < 0 ? Number(event.key === 'ArrowUp') : 1 - index].focus();
+    const step = event.key === 'ArrowUp' ? -1 : 1;
+    const next = index < 0 ? (step < 0 ? attachOptions.length - 1 : 0) : (index + step + attachOptions.length) % attachOptions.length;
+    attachOptions[next].focus();
   }
 });
 attachmentPicker.addEventListener('focusout', (event) => {
@@ -3130,7 +3201,7 @@ document.addEventListener('click', (event) => {
   if (!attachmentPicker.contains(event.target)) setAttachMenu(false);
 });
 find('project-reference-button').addEventListener('click', () =>
-  void attachItems((context, counts) => selectLocalItems(context, counts, { folder: find('project-read-folder').value }, '', '/references'),
+  void attachItems((context, counts) => selectLocalItems(context, counts, { folder: find('project-read-folder').value }, { route: '/references' }),
     () => { find('project-read').open = false; }));
 attachPastedPaths.addEventListener('click', () => {
   const context = current;

@@ -7,6 +7,7 @@ import { HttpError } from '../http/errors.ts';
 import type { WebMessageCode } from '../http/messages.ts';
 import { maxUpload, uploadType, uuid } from './attachments.ts';
 import type { Classification } from './delegation-ledger.ts';
+import { gitCheckout, gitReferenceFolder, gitReferenceName, type GitReference } from './git-references.ts';
 import type { LocalReference, ReferenceIdentity, ReferenceLedger } from './reference-ledger.ts';
 import { pickLocalReference } from './reference-picker.ts';
 import type { PickerKind, ReferencePicker } from './reference-picker.ts';
@@ -88,15 +89,23 @@ function covers(parent: LocalReference, path: string) {
   return tail === '' || parent.directory && !isAbsolute(tail) && tail !== '..' && !tail.startsWith('..' + sep);
 }
 
+function within(parent: string, path: string) {
+  const tail = relative(parent, path);
+  return tail === '' || !isAbsolute(tail) && tail !== '..' && !tail.startsWith('..' + sep);
+}
+
 export class LocalReferences {
   private readonly ledger: ReferenceLedger;
   private readonly protected: string[];
+  private readonly gitRoot: string;
   private readonly picker: ReferencePicker;
   private picking = false;
 
   constructor(ledger: ReferenceLedger, root: string, picker: ReferencePicker = pickLocalReference) {
     this.ledger = ledger;
-    this.protected = protectedRoots(canonicalWorkspaceDirectory(root));
+    const canonical = canonicalWorkspaceDirectory(root);
+    this.protected = protectedRoots(canonical);
+    this.gitRoot = join(canonical, gitReferenceFolder);
     this.picker = picker;
   }
 
@@ -119,8 +128,15 @@ export class LocalReferences {
     });
   }
 
-  private async inspect(path: string, directory?: boolean, signal?: AbortSignal) {
-    const reply = await this.worker(path, { action: 'inspect', directory }, signal);
+  private protection(path: string, git?: GitReference) {
+    if (!git) return this.protected;
+    if (gitCheckout(this.gitRoot, git, basename(path)) !== path) throw failure('reference-unavailable');
+    // The checked folder is the worker's root. Its relative members never expand outside it.
+    return this.protected.filter(root => !within(root, this.gitRoot));
+  }
+
+  private async inspect(path: string, directory?: boolean, signal?: AbortSignal, git?: GitReference) {
+    const reply = await this.worker(path, { action: 'inspect', directory, protected: this.protection(path, git) }, signal);
     if (!('identity' in reply)) throw failure('reference-unavailable');
     return reply;
   }
@@ -165,6 +181,14 @@ export class LocalReferences {
     return records;
   }
 
+  async attachGit(session: string, path: string, git: GitReference, classification: Classification, current: () => boolean, signal: AbortSignal) {
+    const inspected = await this.inspect(path, true, signal, git);
+    const file = { id: randomUUID(), revision: randomUUID(), path, name: gitReferenceName(git), ...inspected, git,
+      mime: 'inode/directory', hash: identityHash(inspected.identity), classification, createdAt: Date.now() };
+    this.saveSelection(session, [file], current, signal);
+    return file;
+  }
+
   workflowSource(kind: PickerKind, locale: 'en' | 'zh-TW', signal: AbortSignal) {
     return this.choose(kind, locale, signal, async ([selected]) => {
       if (!selected) return;
@@ -182,7 +206,8 @@ export class LocalReferences {
   list(session: string, includeRevoked = false) { return this.ledger.list(session, includeRevoked); }
 
   confidential(path: string, selection?: LocalReference) {
-    return this.ledger.protectedLocations().some((file) => covers(file, path) || selection && covers(selection, file.path));
+    return this.ledger.protectedLocations().some((file) => covers(file, path) ||
+      selection && (covers(selection, file.path) || Boolean(selection.git && file.git?.url === selection.git.url)));
   }
 
   // The helper release callback is synchronous. Use the same pinned Windows reader at admission and release.
@@ -192,7 +217,7 @@ export class LocalReferences {
     if (process.platform !== 'win32') return unavailable;
     const result = spawnSync(process.env.OEP_PYTHON || 'python',
       ['-I', '-B', atRepo('workers/files/windows_reference.py')], {
-        input: JSON.stringify({ path: file.path, protected: this.protected, action: 'external', expected: file.identity,
+        input: JSON.stringify({ path: file.path, protected: this.protection(file.path, file.git), action: 'external', expected: file.identity,
         directory: file.directory, maxBytes, maxFileBytes, maxFiles, filter }),
         encoding: 'utf8', windowsHide: true, timeout: 12_000, maxBuffer: Math.ceil(maxBytes / 3) * 4 + 2 * 1024 * 1024,
         env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, PATH: process.env.PATH },
@@ -209,7 +234,7 @@ export class LocalReferences {
   }
 
   async reconfirm(session: string, file: LocalReference, current: () => boolean) {
-    const { identity } = await this.inspect(file.path, file.directory);
+    const { identity } = await this.inspect(file.path, file.directory, undefined, file.git);
     if (!current()) throw failure('session-not-found', 404);
     const updated = { ...file, revision: randomUUID(), identity, hash: identityHash(identity),
       classification: file.classification === 'public' ? 'unclassified' as const : file.classification };
@@ -228,7 +253,7 @@ export class LocalReferences {
   }
 
   async openExplorer(session: string, file: LocalReference) {
-    const { identity } = await this.inspect(file.path, file.directory);
+    const { identity } = await this.inspect(file.path, file.directory, undefined, file.git);
     const windows = process.env.SystemRoot;
     if (!windows || JSON.stringify(identity) !== JSON.stringify(file.identity) ||
         !this.ledger.recordAccess(session, file, 'open')) throw failure('reference-changed', 409);
@@ -250,6 +275,7 @@ export class LocalReferences {
     const mode = type === 'application/pdf' ? 'pdf' : type.endsWith('spreadsheetml.sheet') ? 'xlsx' :
       type === 'text/csv' ? 'csv' : type === 'application/json' ? 'json' : type.startsWith('text/') ? 'text' : 'unsupported';
     const result = await this.worker(file.path, { action: args.list ? 'list' : 'read', expected: file.identity,
+      protected: this.protection(file.path, file.git),
       directory: file.directory, child: args.path, member: memberKey && this.ledger.member(file.id, memberKey),
       cursor: args.after ?? '', mode, offset: args.offset ?? 0, length: args.length ?? rangeLimit, page: args.page ?? 1 }, signal);
     if ('error' in result) throw workerFailure(result.error);
@@ -291,6 +317,6 @@ export class LocalReferences {
 export function publicReference(file: LocalReference, workspaceClassification?: Classification, confidential = false) {
   return { id: file.id, revision: file.revision, kind: 'reference', folder: file.directory, name: file.name, location: file.path, mime: file.mime,
     bytes: file.identity.size ?? 0, modifiedAt: file.identity.modified ? filetimeToMs(file.identity.modified) : null,
-    createdAt: file.createdAt, hash: file.hash, ownClassification: file.classification,
+    createdAt: file.createdAt, hash: file.hash, ownClassification: file.classification, ...(file.git && { git: file.git }),
     classification: confidential || workspaceClassification === 'confidential' ? 'confidential' : file.classification };
 }

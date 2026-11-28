@@ -61,6 +61,8 @@ import { CompanyWorkflowService } from './runs/company-workflow-service.ts';
 import { SalesOrdersService } from './runs/company-sales-orders.ts';
 import type { CredentialEnvironment } from './runs/custom-mcp-credentials.ts';
 import { foldersOverlap, validateProjectFolder } from './runs/project-folders.ts';
+import { GitReferences, gitReferenceKey, parseGitReference } from './runs/git-references.ts';
+import { isHttpsRepo, ProjectGit, projectCredential } from './runs/project-repository.ts';
 import { publicReference } from './runs/local-references.ts';
 import { pickLocalReference, type ReferencePicker } from './runs/reference-picker.ts';
 import { canonicalWorkspaceDirectory, checkDirectory, openWorkspaceFile } from './runs/workspace.ts';
@@ -70,7 +72,8 @@ import type { TelegramEnvironment } from './telegram/accounts.ts';
 import { Dispatcher } from './runs/dispatcher.ts';
 import type { Candidate } from '../../../packages/knowledge/src/ingest.ts';
 import { legacyWorkspace, prepareBiWorkspace } from './runs/agent-ledger.ts';
-import { agentManagement } from './http/agents.ts';
+import { agentManagement, projectGitFolder } from './http/agents.ts';
+import { dpapiStorage } from './opencode/mcp-oauth-storage.ts';
 import { capabilityManagement } from './http/capabilities.ts';
 import { knowledgeExport, type PortableContext } from './http/knowledge-portable.ts';
 import { WorkflowService } from './runs/workflow-service.ts';
@@ -198,7 +201,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   mcpCredentials?: CredentialEnvironment, referencePicker?: ReferencePicker,
   pluginOptions?: { dataRoot?: string; version?: string; fetchBiPage?: ConstructorParameters<typeof DocumentExtraction>[3];
     biScheduleClock?: () => number; agentScheduleClock?: () => number; colleaguePreview?: boolean; gatewayCredentials?: CredentialEnvironment; gatewayCurrent?: { url?: string; key?: string };
-    fetchGateway?: typeof fetch; openPreviewBrowser?: typeof openBrowser; companyConnectors?: CompanyConnectors }) {
+    fetchGateway?: typeof fetch; openPreviewBrowser?: typeof openBrowser; companyConnectors?: CompanyConnectors;
+    attachmentGit?: Pick<ProjectGit, 'output'> }) {
   const root = canonicalWorkspaceDirectory(dataRoot);
   const pluginRoot = pluginOptions?.dataRoot ? canonicalWorkspaceDirectory(pluginOptions.dataRoot) : root;
   for (const project of projects) {
@@ -300,7 +304,11 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   plugins.onActivate = (id) => { intake.activated(id); mailbox.kick(); };
   delegations.registerWorker(store, chat, telegram.delegationBi, intake);
   delegations.registerExternal(external);
-  const management = agentManagement(root, store, runtime, telegram, external);
+  const projectGitState = join(root, projectGitFolder);
+  const projectGit = new ProjectGit(projectGitState);
+  const projectSecrets = dpapiStorage(projectGitState, 'credentials');
+  const management = agentManagement(root, store, runtime, telegram, external, { git: projectGit, secrets: projectSecrets });
+  const gitReferences = new GitReferences(root, pluginOptions?.attachmentGit ?? projectGit);
   const loginExchanges = new Map<string, { owner: string; relay: LoginExchange }>();
   const capabilities = capabilityManagement(store, runtime.knowledge, referencePicker ?? pickLocalReference, workflows, workflowAuthoring, () => runtime.alias);
   const portableContext: PortableContext = { domains: (vault) => extraction?.exportDomains(vault) ?? [],
@@ -994,6 +1002,29 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       })));
       return;
     }
+    if (path === '/api/settings/attachment-references') {
+      const remove = method === 'POST' ? await body(request) : undefined;
+      const ledger = store.references!;
+      const groups = Map.groupBy(ledger.folders().filter(({ file }) => !file.git || gitReferences.cached(file.git)),
+        ({ file }) => file.git ? gitReferenceKey(file.git) : file.path.toLowerCase());
+      let removed: string[] = [];
+      if (remove) {
+        const { id, ...extra } = remove;
+        const group = !Object.keys(extra).length && typeof id === 'string' &&
+          [...groups.entries()].find(([, entries]) => entries.some(({ file }) => file.id === id));
+        if (!group) throw new HttpError(404, 'reference-not-found');
+        const [key, entries] = group;
+        const git = entries[0].file.git;
+        if (git) gitReferences.remove(git, () => ledger.revokeFolders(entries));
+        else ledger.revokeFolders(entries);
+        removed = entries.map(({ file }) => file.id);
+        groups.delete(key);
+        for (const session of new Set(entries.map(entry => entry.session))) events.notify(session);
+      }
+      send(response, 200, { removed, references: [...groups.values()].map(([{ file }]) =>
+        ({ id: file.id, name: file.name, location: file.path, git: file.git })) });
+      return;
+    }
     if (path === '/api/settings/about' && method === 'GET') {
       const { version, license } = JSON.parse(readFileSync(atRepo('package.json'), 'utf8'));
       const releasePath = atRepo('config/release.manifest.json');
@@ -1572,7 +1603,27 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
     const references = chat.references!;
     const referenceView = (file: ReturnType<typeof references.list>[number]) =>
-      publicReference(file, store.external.workspace(workspaceID), references.confidential(file.path));
+      publicReference(file, store.external.workspace(workspaceID), references.confidential(file.path, file.git ? file : undefined));
+    if (resource === 'attach-git' && method === 'POST' && item === undefined && extra === undefined) {
+      const source = parseGitReference(await body(request));
+      if ([source.url, source.branch].some(value => value && runtime.redact(value) !== value)) {
+        throw new HttpError(400, 'assistant-credentials');
+      }
+      if (process.platform !== 'win32') throw new HttpError(503, 'reference-unavailable');
+      const client = new AbortController();
+      response.once('close', () => client.abort());
+      const location = store.assistantProjects?.location(agentID);
+      const ownRepository = location?.repo_url === source.url;
+      const credential = ownRepository && location.credential_ref && isHttpsRepo(source.url)
+        ? projectSecrets.read(location.credential_ref) as { username?: unknown; token?: unknown } | undefined : undefined;
+      const classification = ownRepository && store.assistantProjects?.get(agentID)?.classification === 'confidential' ? 'confidential' : 'unclassified';
+      const live = () => sessions.has(id) && Boolean(store.executionProfile(agentID, workspaceID));
+      const file = await gitReferences.attach(source, projectCredential(credential?.username, credential?.token), client.signal,
+        (folder, signal) => references.attachGit(id, folder, source, classification, live, signal));
+      events.notify(id);
+      if (!response.destroyed) send(response, 201, { references: [referenceView(file)] });
+      return;
+    }
     if (resource === 'attach-local' && method === 'POST' && item === undefined && extra === undefined) {
       const input = await body(request);
       const { picker, locale, paths } = input;
@@ -1629,7 +1680,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
           references.remove(id, file);
           send(response, 200, {});
         } else if (action === 'classify' && labelInput(classification)) {
-          if (classification !== 'confidential' && references.confidential(file.path)) throw new HttpError(409, 'external-confidential');
+          if (classification !== 'confidential' && references.confidential(file.path, file.git ? file : undefined)) {
+            throw new HttpError(409, 'external-confidential');
+          }
           send(response, 200, referenceView(references.classify(id, file, classification)));
         } else if (action === 'reconfirm') {
           send(response, 200, referenceView(await references.reconfirm(id, file, () => sessions.has(id))));

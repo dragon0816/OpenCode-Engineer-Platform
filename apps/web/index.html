@@ -378,7 +378,7 @@
             <label><span data-i18n="ui.project"></span> <select id="folder-project"></select></label>
             <p id="project-working-root"></p>
             <div id="project-classification" class="external-classification"></div>
-            <h3 data-i18n="ui.read-only-folders"></h3>
+            <h3 data-i18n="chat.read-only-sources"></h3>
             <ul id="project-folder-list"></ul>
             <form id="project-folder-form">
               <label for="project-folder" data-i18n="ui.full-path-to-the-local-folder"></label>
@@ -629,6 +629,22 @@
           <button value="accept" class="button-danger" data-i18n="ui.confirm-deletion"></button>
         </form>
       </dialog>
+      <dialog id="attach-git-dialog" aria-labelledby="attach-git-title">
+        <form id="attach-git-form">
+          <h2 id="attach-git-title" data-i18n="chat.attach-git"></h2>
+          <fieldset id="attach-git-fields">
+            <label for="attach-git-url" data-i18n="chat.attach-git-url"></label>
+            <input id="attach-git-url" type="url" maxlength="2048" required>
+            <label for="attach-git-branch" data-i18n="chat.attach-git-branch"></label>
+            <input id="attach-git-branch" type="text" maxlength="240">
+          </fieldset>
+          <p id="attach-git-status" role="status"></p>
+          <div class="settings-actions">
+            <button type="button" id="cancel-attach-git" data-i18n="ui.cancel"></button>
+            <button type="submit" id="confirm-attach-git" data-i18n="chat.attach"></button>
+          </div>
+        </form>
+      </dialog>
       <form id="composer">
         <div id="chat-browser-handoff"></div>
         <p id="chat-browser-approval" class="browser-approval" role="status" hidden></p>
@@ -659,8 +675,9 @@
               <div class="attachment-picker">
                 <button id="pick" type="button" aria-describedby="attachment-help" aria-haspopup="menu" aria-controls="attach-menu" aria-expanded="false" disabled data-i18n="chat.attach"></button>
                 <div id="attach-menu" class="menu-actions" role="menu" aria-labelledby="pick" hidden>
-                  <button id="attach-file" type="button" role="menuitem" data-i18n="chat.attach-file"></button>
-                  <button id="attach-folder" type="button" role="menuitem" data-i18n="chat.attach-folder"></button>
+                  <button id="attach-file" type="button" role="menuitem" tabindex="-1" data-i18n="chat.attach-file"></button>
+                  <button id="attach-folder" type="button" role="menuitem" tabindex="-1" data-i18n="chat.attach-folder"></button>
+                  <button id="attach-git" type="button" role="menuitem" tabindex="-1" data-i18n="chat.attach-git"></button>
                 </div>
               </div>
               <input id="file-input" type="file" accept=".png,.jpg,.jpeg,.gif,.webp,.pdf,.xlsx,.txt,.md,.csv,.htm,.json,.jsonc,.yaml,.yml,.xml,.log,.ini,.cfg,.conf,.toml,.tsv,.py,.js,.mjs,.cjs,.ts,.tsx,.jsx,.c,.h,.cpp,.hpp,.cs,.java,.go,.rs,.ps1,.sh,.bat,.sql,.html,.css,.scpi,.m" multiple hidden>

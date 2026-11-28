@@ -13,7 +13,7 @@ import { TelegramApi } from '../../apps/adapter/src/telegram/poller.ts';
 import type { Update } from '../../apps/adapter/src/telegram/inbox.ts';
 import { verifyAgentWorkbench } from './agent-browser.ts';
 import { verifyCapabilityWorkbench } from './capabilities-browser.ts';
-import { verifyBenchmarkUploads, verifyComposerAttachments, verifyLocalReferences } from './composer-attachments-browser.ts';
+import { verifyBenchmarkUploads, verifyComposerAttachments, verifyGitAttachments, verifyLocalReferences } from './composer-attachments-browser.ts';
 import { verifyDictation } from './dictation-browser.ts';
 import { verifyGatewayDictation } from './gateway-dictation-browser.ts';
 import { startVoiceGateway, voiceAlias } from '../fixtures/voice-gateway.ts';
@@ -37,6 +37,7 @@ import { delegateTool, writeFileTool, writeWorkbookTool } from '../../apps/adapt
 import { memoryHelper } from '../fixtures/external-helpers/memory-cli.ts';
 import { subscriptionHelper } from '../fixtures/external-helpers/subscription.ts';
 import { guardedFixtureDirectory } from '../project-test-directory.ts';
+import { attachmentGitFixture } from '../fixtures/attachment-git.ts';
 
 const real = process.argv.includes('--real');
 const referencesRoot = !real && process.platform === 'win32'
@@ -56,6 +57,9 @@ const capturePanels = captureGallery || captureEnglish || process.env.OEP_CAPTUR
 const root = join(dataDirectory(), 'OEP 瀏覽器驗收');
 mkdirSync(root);
 const audit = mkdtempSync(join(root, 'launch-'));
+mkdirSync(resolve('.phase0/tmp'), { recursive: true });
+const gitFixtureRoot = referencesRoot ? mkdtempSync(join(resolve('.phase0/tmp'), 'git-')) : undefined;
+const gitFixture = gitFixtureRoot ? attachmentGitFixture(join(gitFixtureRoot, 'source')) : undefined;
 const profile = join(root, 'profile');
 const downloads = join(audit, 'downloads');
 const previewPdfPath = join(root, 'preview-report.pdf');
@@ -304,6 +308,7 @@ try {
   referenceFixtures ? async () => nativeSelection : undefined,
   real ? undefined : {
     openPreviewBrowser: async (url) => { previewLaunches.push(url); },
+    attachmentGit: gitFixture?.git,
   });
   try {
     const page = await chromium(join(root, 'chromium'));
@@ -1773,6 +1778,7 @@ try {
             const note = await page.evaluate<string>("document.querySelector('.message.user > div > p').textContent.trim().slice(0, 120)");
             assert.ok(note && note !== '合成筆記');
             const useNote = async () => {
+              await page.evaluate(`document.querySelector(${JSON.stringify(userNote)}).scrollIntoView({ block: 'center', behavior: 'instant' })`);
               if (layout === 'wide') return click(userNote);
               const point = await mousePoint(userNote);
               await page.command('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
@@ -1940,6 +1946,7 @@ try {
             assert.equal(protectedFile.status, 422);
             assert.equal((await protectedFile.json()).errorDetail.code, 'reference-unavailable');
           });
+          if (gitFixture) await verifyGitAttachments(page, api, benchmarkSession, gitFixture, referenceFixtures.folder, click, selectSetting);
         }
         await slash('/attach');
         await page.ready("!document.querySelector('#attach-menu').hidden && document.activeElement.id === 'attach-file'");
@@ -1989,6 +1996,7 @@ try {
 } finally {
   await voiceGateway?.close();
   if (referencesRoot) rmSync(referencesRoot, { recursive: true, force: true });
+  if (gitFixtureRoot) rmSync(gitFixtureRoot, { recursive: true, force: true, maxRetries: 3 });
   const stopped = await runtime.stop();
   console.log(JSON.stringify(stopped));
   assert.equal(stopped.orphans, 0);
