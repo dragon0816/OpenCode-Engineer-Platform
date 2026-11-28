@@ -1463,3 +1463,21 @@ Implements the owner decision "Standalone desktop application with Electron" (re
   - per-run limits;
   - selection in the composer model menu and in project dialogs.
 - Order of work: first fix the desktop isolation regression (in progress), then add Gemini CLI.
+
+## 2026-11-29 Owner attention badges and notifications
+
+- One source of truth: `GET /api/attention` (`apps/adapter/src/runs/attention.ts`) builds every badge, the 新訊息 list and the desktop notifications. It counts:
+  - review: knowledge drafts listed under 待審核, pending business card changes, Workflow drafts whose preview succeeded and wait for approval (`needs-approval`);
+  - approvals: scheduled task occurrences in `awaiting_approval`, `awaiting_input` or `indeterminate`, Workflow runs paused at a checkpoint (a scheduled run is listed once, under its task), and unexpired browser submit codes;
+  - plugins: mailbox events that wait for the owner (`pending` and not ready), important events still open, and failed events.
+- Items carry identifiers, names and targets only. Event payloads, document text and submit codes never leave their stores.
+- "New" means first noticed after the owner last opened the item's scope (`review`, `capabilities`, `plugin:<id>`, `session:<id>`). Web migration `032_attention_seen.sql` adds `attention_seen` (per owner and scope), `attention_observed` (when OEP first noticed an item; rows go away with the item) and `attention_preferences` (badges, desktop notifications, the newest item a notification covered). All tables are additive and use `IF NOT EXISTS`; the tech lead renumbers at integration. The owner key is the fixed local owner `local`.
+  - Newness uses the first-noticed time, not the item's own timestamp. A scheduled run can reach `awaiting_approval` long after its due time, and a plugin event can fail after the owner looked. A failed event gets its own item identifier for that reason.
+  - Marking a scope seen records the current items first, so items already on the page do not come back as new.
+- The web polls every 20 seconds (and when the tab becomes visible). The existing SSE stream is per conversation and could not carry these counts.
+- The 新訊息 button sits in the top bar identity block (`.top-identity`), to the right of the identity lines, created by `attention.js` so `index.html` stays unchanged for the parallel `#top-version` work. At 390 px it shows the bell and count only, and the list spans the screen below the button.
+- Desktop: the service posts the summary to the Electron shell over the existing IPC channel every 20 seconds. The shell sets a taskbar overlay (a generated 32×32 PNG, 1–9 then 9+) and the tray tooltip, and shows a title-only Windows notification for new important plugin events, failures and approvals. The first update after installation only records a starting point, so existing items do not flood the owner. Notices wait while the computer is locked and are skipped while the OEP window has focus. Windows Focus assist suppresses them as for any app. A click focuses the window and opens the item through `#attention=<target>`, pairing a new window first when needed.
+- Rejected:
+  - A browser `Notification` from the page: the shell denies web notification permissions, and a hidden window stops polling.
+  - `executeJavaScript` from the shell to open items: a same-document fragment change needs no script injection.
+  - Clearing badges only when items are resolved: the owner asked that opening the page or item clears them.
