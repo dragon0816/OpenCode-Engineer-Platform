@@ -105,6 +105,7 @@ const assets = new Map([
   ['/pdf-preview.js', ['src/pdf-preview.js', 'text/javascript; charset=utf-8']],
   ['/local-paths.js', ['src/local-paths.js', 'text/javascript; charset=utf-8']],
   ['/plugins.js', ['src/plugins.js', 'text/javascript; charset=utf-8']],
+  ['/attention.js', ['src/attention.js', 'text/javascript; charset=utf-8']],
   ['/capabilities.js', ['src/capabilities.js', 'text/javascript; charset=utf-8']],
   ['/tabs.js', ['src/tabs.js', 'text/javascript; charset=utf-8']],
   ['/capability-cards.js', ['src/capability-cards.js', 'text/javascript; charset=utf-8']],

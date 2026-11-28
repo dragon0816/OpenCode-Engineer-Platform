@@ -128,14 +128,15 @@ export class Attention {
     const settings: AttentionPreferences = (({ badges, desktop }) => ({ badges, desktop }))(this.#store.preferences());
     const groups = { review: emptyCount(), approvals: emptyCount(), plugins: emptyCount() };
     const scopes: Record<string, Count> = {};
-    const plugins: Record<string, Count & { failed: number }> = {};
+    const plugins: Record<string, Count & { failed: number; name: LocalizedText }> = {};
+    const names = new Map(read(this.#sources.plugins).map(plugin => [plugin.id, plugin.name]));
     const total = emptyCount();
     for (const item of items) {
       add(total, item);
       add(groups[item.group], item);
       add(scopes[item.scope] ??= emptyCount(), item);
       if (item.plugin) {
-        const plugin = plugins[item.plugin] ??= { ...emptyCount(), failed: 0 };
+        const plugin = plugins[item.plugin] ??= { ...emptyCount(), failed: 0, name: names.get(item.plugin) ?? item.plugin };
         add(plugin, item);
         if (item.kind === 'plugin-failed') plugin.failed++;
       }

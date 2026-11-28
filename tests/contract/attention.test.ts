@@ -54,7 +54,8 @@ test('one summary counts reviews, approvals and plugin mailbox events by group, 
   assert.deepEqual(summary.groups.plugins, { count: 2, unseen: 2, important: 1, latestAt: 900 });
   assert.deepEqual(Object.keys(summary.scopes).sort(), ['capabilities', 'plugin:' + sampleID, 'review', 'session:' + session]);
   assert.deepEqual(summary.scopes.review, { count: 2, unseen: 2, important: 1, latestAt: 1_000 });
-  assert.deepEqual(summary.plugins[sampleID], { count: 2, unseen: 2, important: 1, latestAt: 900, failed: 0 });
+  assert.deepEqual(summary.plugins[sampleID], { count: 2, unseen: 2, important: 1, latestAt: 900, failed: 0,
+    name: { en: 'Synthetic plugin', 'zh-TW': '合成外掛' } });
   assert.equal(summary.items.length, 7);
   // Items carry names and targets only, never codes, payloads or document text.
   assert.ok(!JSON.stringify(summary).includes('payload'));
@@ -76,7 +77,8 @@ test('opening a page clears its badge while the items remain until they are reso
     description: { en: 'Ready', 'zh-TW': '就緒' } });
   state.events[0] = { ...state.events[0], state: 'failed' };
   summary = attention.summary();
-  assert.deepEqual(summary.plugins[sampleID], { count: 3, unseen: 2, important: 1, latestAt: 1_002, failed: 1 });
+  assert.deepEqual(summary.plugins[sampleID], { count: 3, unseen: 2, important: 1, latestAt: 1_002, failed: 1,
+    name: { en: 'Synthetic plugin', 'zh-TW': '合成外掛' } });
   // Opening the review page clears scheduled approvals and drafts listed there.
   tick();
   summary = attention.markSeen('review');
