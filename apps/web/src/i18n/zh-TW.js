@@ -2392,7 +2392,7 @@ export default {
   'scheduledTasks.skills': "技能",
   'scheduledTasks.mcp': "已連接的服務",
   'scheduledTasks.knowledge': "知識庫",
-  'scheduledTasks.rag': "（1.0.15 提供）",
+  'scheduledTasks.rag': "（1.0.16 推出）",
   'scheduledTasks.task': "工作",
   'scheduledTasks.task-type': "智能體要做什麼？",
   'scheduledTasks.instruction': "用文字交代工作",

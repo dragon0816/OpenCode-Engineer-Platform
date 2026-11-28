@@ -2392,7 +2392,7 @@ export default {
   'scheduledTasks.skills': "Skills",
   'scheduledTasks.mcp': "Connected services",
   'scheduledTasks.knowledge': "Knowledge bases",
-  'scheduledTasks.rag': " (coming in 1.0.15)",
+  'scheduledTasks.rag': " (coming in 1.0.16)",
   'scheduledTasks.task': "Task",
   'scheduledTasks.task-type': "What should the assistant do?",
   'scheduledTasks.instruction': "Instruction",

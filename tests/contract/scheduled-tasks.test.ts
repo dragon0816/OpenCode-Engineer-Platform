@@ -157,3 +157,12 @@ test('the scheduler form lists knowledge bases by title and keeps the ID as the 
     assert.deepEqual(runner.options('main').knowledge, []);
   } finally { store.close(); rmSync(dir, { recursive: true }); }
 });
+
+test('the scheduler RAG placeholder names the same release as the project dialog in both locales', async () => {
+  for (const locale of ['en', 'zh-TW']) {
+    const { default: text } = await import(`../../apps/web/src/i18n/${locale}.js`) as { default: Record<string, string> };
+    const release = /\d+\.\d+\.\d+/.exec(text['project.rag-soon'])?.[0];
+    assert.equal(release, '1.0.16', locale);
+    assert.equal(/\d+\.\d+\.\d+/.exec(text['scheduledTasks.rag'])?.[0], release, locale);
+  }
+});
