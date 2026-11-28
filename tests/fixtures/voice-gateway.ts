@@ -48,9 +48,11 @@ export function voiceGatewayFixture() {
 
 export async function startVoiceGateway() {
   const fixture = voiceGatewayFixture();
+  const paths: string[] = [];
   let redirects = 0;
   const server = createServer(async (request, response) => {
     const path = request.url ?? '';
+    paths.push(path);
     if (path === '/redirect-target') { redirects++; response.writeHead(200).end(); return; }
     if (path === '/v1/models') { response.end(JSON.stringify({ object: 'list', data: [{ id: voiceAlias }] })); return; }
     try {
@@ -61,6 +63,6 @@ export async function startVoiceGateway() {
   });
   await new Promise<void>((done, fail) => server.once('error', fail).listen(0, '127.0.0.1', done));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  return { ...fixture, url, redirects: () => redirects,
+  return { ...fixture, url, paths, redirects: () => redirects,
     close: () => new Promise<void>(done => { server.close(() => done()); server.closeAllConnections(); }) };
 }

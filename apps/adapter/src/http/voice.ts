@@ -48,12 +48,17 @@ function silence() {
 }
 
 export async function voiceStatus(gateway: VoiceGateway | undefined, input: Record<string, unknown>, client: AbortSignal) {
-  if (Object.keys(input).some(key => key !== 'model') || input.model !== undefined && !voiceModelName(input.model)) throw errors['no-model'];
+  const { model: requested, startup, ...extra } = input;
+  if (Object.keys(extra).length || startup !== undefined && typeof startup !== 'boolean') throw new HttpError(400, 'invalid-json');
+  if (requested !== undefined && !voiceModelName(requested)) throw errors['no-model'];
   const signal = AbortSignal.any([client, AbortSignal.timeout(10_000)]);
-  const models = await gateway?.models(signal) ?? [];
-  const model = input.model ?? (models.includes(defaultVoiceModel) ? defaultVoiceModel : models[0] ?? defaultVoiceModel);
+  const catalog = startup ? gateway?.catalog() : undefined;
+  const models = (startup ? catalog?.transcriptionModels : await gateway?.models(signal)) ?? [];
+  const model = requested ?? (models.includes(defaultVoiceModel) ? defaultVoiceModel : models[0] ?? defaultVoiceModel);
   try {
-    if (!gateway) throw new GatewayVoiceError('no-model');
+    if (!gateway || startup && !requested && !models.length && !catalog?.ids.includes(defaultVoiceModel)) {
+      throw new GatewayVoiceError('no-model');
+    }
     await gateway.transcribe(silence(), 'test.wav', model, 'zh', signal, 6_000);
     return { models, model, available: true };
   } catch (error) {

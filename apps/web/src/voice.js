@@ -116,25 +116,28 @@ export function bindVoice(enabled, button, status, composer, getContext, report)
     if (button.hidden || composer.disabled || (attempt && attempt.source !== selected)) cancel();
   }
 
-  async function refresh() {
-    if (checking) return;
+  async function refresh(startup = false) {
+    if (checking && (startup || !checking.startup)) return;
+    checking?.controller.abort();
     const controller = new AbortController();
-    checking = controller;
+    checking = { controller, startup };
     test.disabled = true;
     setText(testStatus, message('voice.testing'));
     try {
-      const result = await request('/api/voice/status', { data: preferredModel ? { model: preferredModel } : {}, signal: controller.signal });
-      if (checking !== controller) return;
+      const result = await request('/api/voice/status', {
+        data: { ...(preferredModel && { model: preferredModel }), ...(startup && { startup }) }, signal: controller.signal,
+      });
+      if (checking?.controller !== controller) return;
       models.replaceChildren(...result.models.map(id => new Option(id, id)));
       model.value = preferredModel || result.model;
       verifiedModel = result.available ? result.model : undefined;
       setText(testStatus, result.available ? message('voice.test-passed') : serverText(result.issue, genericError));
     } catch (error) {
-      if (checking !== controller) return;
+      if (checking?.controller !== controller) return;
       verifiedModel = undefined;
       setText(testStatus, errorText(error, genericError));
     } finally {
-      if (checking === controller) {
+      if (checking?.controller === controller) {
         checking = undefined;
         test.disabled = false;
         update();
@@ -321,7 +324,7 @@ export function bindVoice(enabled, button, status, composer, getContext, report)
     preferredModel = model.value.trim() || defaultModel;
     if (!desktop) preferred = 'gateway';
     save({ ...(!desktop && { source: preferred }), model: preferredModel });
-    checking?.abort();
+    checking?.controller.abort();
     checking = undefined;
     verifiedModel = undefined;
     test.disabled = false;

@@ -1,5 +1,5 @@
 import { boundedUpstreamText, redactFields, upstreamJson } from '../../../../scripts/phase0/probe-redaction.ts';
-import { gatewayDiscoveryJson, gatewayEndpoint, maxDiscoveredModels, type GatewayConnection } from './gateway.ts';
+import { gatewayDiscoveryJson, gatewayEndpoint, maxDiscoveredModels, type GatewayConnection, type GatewayModelCatalog } from './gateway.ts';
 
 export const defaultVoiceModel = 'speech-to-text';
 export type VoiceLanguage = 'zh' | 'en' | 'auto';
@@ -15,12 +15,13 @@ export class GatewayVoiceError extends Error {
   }
 }
 
-export function gatewayVoice(options: GatewayConnection) {
+export function gatewayVoice(options: GatewayConnection, catalog = (): GatewayModelCatalog | undefined => undefined) {
   const { target, markers } = gatewayEndpoint(options, 'audio/transcriptions');
   const redact = redactFields(markers);
   const safeModel = (id: unknown): id is string => voiceModelName(id) && redact(id) === id;
   return {
     safeModel,
+    catalog,
     async models(parent: AbortSignal) {
       const signal = AbortSignal.any([parent, AbortSignal.timeout(4_000)]);
       for (const [endpoint, versioned] of [['models', true], ['model/info', true], ['model/info', false]] as const) {

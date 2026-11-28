@@ -3317,7 +3317,7 @@ try {
   applyPreviews(bootstrap.previewFeatures);
   gatewayConfigured = !bootstrap.gatewaySetup;
   await voice.loadSettings();
-  void voice.refresh();
+  void voice.refresh(true);
   bindGatewaySetup(bootstrap.gatewaySetup);
   bindGatewaySettings(openFeaturePreview, closeTab);
   plugins.connect();

@@ -6,6 +6,7 @@ import { resolve, join } from 'node:path';
 import { test } from 'node:test';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { maxVoiceBytes } from '../../apps/adapter/src/http/voice.ts';
+import { discoverGatewayModels, type GatewayModelCatalog } from '../../apps/adapter/src/opencode/gateway.ts';
 import { gatewayVoice } from '../../apps/adapter/src/opencode/gateway-voice.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
@@ -23,10 +24,12 @@ test('voice routes authorize requests and forward bounded audio with metadata-on
     rmSync(root, { recursive: true, force: true });
   });
   const key = randomUUID();
+  const connection = { url: gateway.url + '/v1/', key };
+  let catalog: GatewayModelCatalog | undefined;
   const runtime = {
     root, alias: 'synthetic-chat', aliases: ['synthetic-chat'], credentialsConfigured: true,
     endpoint: { request: async () => new Response(null, { status: 503 }) }, redact: (text: string) => text.replaceAll(key, '[redacted]'),
-    voice: gatewayVoice({ url: gateway.url + '/v1/', key }),
+    voice: gatewayVoice(connection, () => catalog),
     client: { session: { create: async (input: object) => ({ ...input, id: randomUUID() }) } },
   } as unknown as Runtime;
   server = await startAdapter(root, runtime, () => {});
@@ -55,6 +58,8 @@ test('voice routes authorize requests and forward bounded audio with metadata-on
   await failure(await transcribe({ 'x-oep-csrf': '' }), 403, 'pairing-expired');
   await failure(await transcribe({ origin: 'https://example.invalid' }), 403, 'unexpected-origin');
   assert.equal(gateway.calls.length, 0);
+  assert.equal((await (await post('/api/voice/status', { startup: true })).json()).available, false);
+  assert.deepEqual(gateway.paths, [], 'launch without a configured model makes no Gateway requests');
   assert.deepEqual(await (await post('/api/voice/status', {})).json(), { models: [voiceAlias], model: voiceAlias, available: true });
   assert.deepEqual(gateway.calls[0], { model: voiceAlias, language: 'zh', format: 'json', filename: 'test.wav', mime: 'audio/wav',
     size: 32044, authorization: `Bearer ${key}` });
@@ -109,6 +114,13 @@ test('voice routes authorize requests and forward bounded audio with metadata-on
     ['synthetic-slow', 504, 'voice-timeout'], ['synthetic-redirect', 502, 'voice-unreachable'], ['synthetic-echo', 502, 'voice-failed'],
   ] as const) await failure(await transcribe({ 'x-oep-voice-model': model }), status, code);
   assert.equal(gateway.redirects(), 0);
+  gateway.metadata(true);
+  catalog = await discoverGatewayModels(connection);
+  assert.deepEqual(catalog?.transcriptionModels, [voiceAlias]);
+  const beforeStartup = gateway.paths.length;
+  assert.deepEqual(await (await post('/api/voice/status', { startup: true })).json(),
+    { models: [voiceAlias], model: voiceAlias, available: true });
+  assert.deepEqual(gateway.paths.slice(beforeStartup), ['/v1/audio/transcriptions'], 'launch reuses catalog discovery');
   const audit = readFileSync(join(root, 'voice.jsonl'), 'utf8');
   const rows = audit.trim().split('\n').map(line => JSON.parse(line));
   assert.deepEqual(rows.slice(0, 3), Array.from({ length: 3 }, () => ({ durationMs: 250, model: voiceAlias, outcome: 'ok' })));
