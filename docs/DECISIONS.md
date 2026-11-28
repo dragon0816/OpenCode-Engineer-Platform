@@ -1075,3 +1075,10 @@ A primed session alone did not fix Chinese queries: Bing also degrades results f
   - SearXNG is used only when primary search fails, or when the Skill is invoked explicitly.
   - Follow the spike's design: on-demand start, 127.0.0.1 on a random port, a per-user secret, a parent-PID watchdog, engine settings rebuilt from OEP's template, and a pinned version updated with OEP releases.
   - Ship the AGPL-3.0 license and the exact source including the shim, and add curl_cffi's bundled-library notices to the third-party notices.
+
+## 2026-11-28 Mixed Chinese and English UI text is acceptable (owner decision)
+
+- The owner accepts zh-TW screens that mix in English words, such as product names and technical terms.
+- The locale check (`tests/e2e/gui-locales.ts`) should only flag untranslated whole English sentences or phrases, not individual English words.
+- Until that check is relaxed, add new product names to its allowlist.
+- The relaxation happens after 1.0.15, so that the final gate run in progress is not disturbed.
