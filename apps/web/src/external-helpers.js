@@ -142,6 +142,14 @@ function modal(title, opener) {
   } };
 }
 
+// Helpers whose CLI the owner installs from a package rather than a single executable.
+const installGuides = {
+  cursor_agent: { link: 'externalHelpers.settings.cursorInstall', setup: 'externalHelpers.settings.cursorSetup',
+    href: 'https://cursor.com/docs/cli/installation' },
+  gemini_cli: { link: 'externalHelpers.settings.geminiInstall', setup: 'externalHelpers.settings.geminiSetup',
+    href: 'https://github.com/google-gemini/gemini-cli#readme' },
+};
+
 export function openExternalLogin(setting, opener, onChange) {
   const view = modal(message('externalHelpers.login.title', { provider: setting.name }), opener);
   const close = view.actions.querySelector('button');
@@ -149,7 +157,8 @@ export function openExternalLogin(setting, opener, onChange) {
   const stop = new AbortController();
   const isClaude = setting.provider === 'claude_code';
   const isCursor = setting.provider === 'cursor_agent';
-  const account = isCursor ? message('externalHelpers.login.cursor') :
+  const isGemini = setting.provider === 'gemini_cli';
+  const account = isCursor ? message('externalHelpers.login.cursor') : isGemini ? message('externalHelpers.login.google') :
     isClaude ? message('externalHelpers.login.claudeCli') : message('externalHelpers.login.chatgpt');
   const live = node('p');
   live.setAttribute('role', 'status');
@@ -162,7 +171,7 @@ export function openExternalLogin(setting, opener, onChange) {
   const cancel = button(message('externalHelpers.login.cancel'), () => promptAction('cancel'));
   cancel.dataset.loginCancel = '';
   const advanced = node('details');
-  const keyChoice = isCursor ? message('externalHelpers.login.cursorKey') :
+  const keyChoice = isCursor ? message('externalHelpers.login.cursorKey') : isGemini ? message('externalHelpers.login.geminiKey') :
     isClaude ? message('externalHelpers.login.consoleKey') : message('externalHelpers.login.apiKey');
   const password = (length) => {
     const input = node('input');
@@ -462,12 +471,13 @@ export function bindExternalSettings({ list, root, policyRoot, status, onRender,
       group.append(issue);
     }
     group.append(node('p', installation), node('p', loginLabel(check)));
-    if (provider === 'cursor_agent') {
-      const install = node('a', message('externalHelpers.settings.cursorInstall'));
-      install.href = 'https://cursor.com/docs/cli/installation';
+    const guide = installGuides[provider];
+    if (guide) {
+      const install = node('a', message(guide.link));
+      install.href = guide.href;
       install.target = '_blank';
       install.rel = 'noopener noreferrer';
-      group.append(node('p', message('externalHelpers.settings.cursorSetup')), install);
+      group.append(node('p', message(guide.setup)), install);
     }
     if (check.projectAccessReview) group.append(node('p', message('server.external-project-access-review')));
     else if (!isolated) group.append(node('p', message('externalHelpers.settings.setup')), content('code', helperSetupScript));

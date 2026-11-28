@@ -4,7 +4,7 @@ import { formatDate, message, optionText, setText } from './i18n.js';
 // Adapted from dragon0816/agentic-engineering-platform feature_plugins/bi_knowledge/python/aep_bi/host/bi_page.py @ 861d0c0ca0813073f3944d4aff88818980beff2a, used with the rights holder's permission
 const providersById = {
   gateway: message('biAssist.gateway'), codex_cli: message('biAssist.codex'),
-  claude_code: message('biAssist.claude'), cursor_agent: message('biAssist.cursor'),
+  claude_code: message('biAssist.claude'), cursor_agent: message('biAssist.cursor'), gemini_cli: message('biAssist.gemini'),
 };
 const classifications = {
   unclassified: message('biAssist.unclassified'), public: message('biAssist.public'), confidential: message('biAssist.confidential'),
