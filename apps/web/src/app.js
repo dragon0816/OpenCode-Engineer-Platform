@@ -2781,6 +2781,7 @@ providerCheck.addEventListener('click', async () => {
 });
 
 function loadActiveSettingsSection() {
+  if (activeSettingsSection === 'input') void voice.refresh();
   if (activeSettingsSection === 'model') {
     loadGatewaySearch();
     loadBrowserSearch();
@@ -3315,6 +3316,8 @@ try {
   projects = bootstrap.projects;
   applyPreviews(bootstrap.previewFeatures);
   gatewayConfigured = !bootstrap.gatewaySetup;
+  await voice.loadSettings();
+  void voice.refresh(true);
   bindGatewaySetup(bootstrap.gatewaySetup);
   bindGatewaySettings(openFeaturePreview, closeTab);
   plugins.connect();

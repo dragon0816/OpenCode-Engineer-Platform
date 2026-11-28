@@ -13,6 +13,8 @@ import { until, waitForExit } from '../../scripts/phase0/probe-http.ts';
 import { samplePlugin } from '../fixtures/plugins/package.ts';
 import { currentVault, seedCurrentBrowserFixture } from '../fixtures/upgrade/current-browser.ts';
 import { seedPhase3bFixture } from '../fixtures/upgrade/phase3b.ts';
+import { voiceAlias, voiceGatewayFixture } from '../fixtures/voice-gateway.ts';
+import { verifyGatewayDictation } from './gateway-dictation-browser.ts';
 import { maintenanceFixture } from './maintenance-fixture.ts';
 import { completion } from './synthetic-completion.ts';
 import { dataDirectory } from './test-data.ts';
@@ -38,21 +40,26 @@ function extract(zip: string, destination: string) {
 // reply. It also serves one page whose text exists only after its script runs, for the dedicated Edge reader.
 async function syntheticGateway(reply: string, rendered: string) {
   const chats: string[] = [];
+  const voice = voiceGatewayFixture();
+  voice.available(false);
   const server = createServer((request, response) => {
     const chunks: Buffer[] = [];
     request.on('data', (chunk: Buffer) => chunks.push(chunk));
     request.on('end', () => {
-      const body = Buffer.concat(chunks).toString('utf8');
       const path = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
       const json = (value: unknown) => response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
       if (request.method === 'GET' && path === '/v1/models') return json({ object: 'list', data: [{ id: alias }] });
-      if (request.method === 'GET' && path === '/v1/model/info') return json({ data: [{ model_name: alias }] });
+      if (path === '/v1/audio/transcriptions' || /^(?:\/v1)?\/model\/info$/.test(path)) {
+        void voice.respond(request, response, path, Buffer.concat(chunks)).catch(() => response.writeHead(400).end());
+        return;
+      }
       if (request.method === 'GET' && path === '/rendered') {
         response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('<!doctype html><title>Synthetic rendered page</title>' +
           `<main id="content"></main><script>document.getElementById('content').textContent = ${JSON.stringify(rendered + ' ')}.repeat(40);</script>`);
         return;
       }
       if (request.method === 'POST' && path === '/v1/chat/completions') {
+        const body = Buffer.concat(chunks).toString('utf8');
         if (body.includes('Reply with exactly OEP-READY.')) return json({ choices: [{ message: { content: 'OEP-READY' }, finish_reason: 'stop' }] });
         chats.push(body);
         const { model, stream } = JSON.parse(body) as { model: string; stream?: boolean };
@@ -66,7 +73,7 @@ async function syntheticGateway(reply: string, rendered: string) {
   });
   await new Promise<void>((done, fail) => server.once('error', fail).listen(0, '127.0.0.1', () => done()));
   const origin = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
-  return { url: origin + '/v1', page: origin + '/rendered', chats,
+  return { url: origin + '/v1', page: origin + '/rendered', chats, voice,
     close: () => new Promise<void>((done) => { server.closeAllConnections(); server.close(() => done()); }) };
 }
 
@@ -92,7 +99,7 @@ const jsonLines = (path: string) => existsSync(path) ?
 function launch(executable: string, data: string, args: string[] = [], primary = false) {
   // A port file left by the previous run of the same profile must not be mistaken for this one.
   if (primary) rmSync(join(data + '.desktop', 'DevToolsActivePort'), { force: true });
-  const child = spawn(executable, [`--data-root=${data}`, '--remote-debugging-port=0', ...args], {
+  const child = spawn(executable, [`--data-root=${data}`, '--remote-debugging-port=0', '--use-fake-device-for-media-stream', ...args], {
     cwd: dirname(executable), stdio: 'ignore',
     env: { ...process.env, OEP_DESKTOP_E2E: '1', OEP_DATA_DIR: data, OEP_LITELLM_BASE_URL: gatewayURL,
       OEP_LITELLM_API_KEY: randomUUID(), OEP_MODEL_ALIAS: alias },
@@ -273,19 +280,24 @@ test('the packaged desktop app pairs, chats, guards its window, installs plugins
     assert.deepEqual(await page.evaluate('[typeof require, typeof process, typeof module, typeof window.electron]'),
       ['undefined', 'undefined', 'undefined', 'undefined']);
     assert.match(await page.evaluate<string>('navigator.userAgent'), /Electron\//);
-    // Dictation is hidden in the desktop window; Settings says why (temporary decision, DECISIONS 2026-11-28).
+    // Desktop dictation stays hidden until the Gateway speech model is available.
     await page.evaluate(`document.querySelector('#open-settings').click(); document.querySelector('[data-section=input]').click(); true`);
     await page.ready('!document.querySelector("#settings-input").hidden');
+    await page.ready('document.querySelector("#voice-test-status").textContent.includes("沒有可用的 Gateway 語音模型")');
     assert.deepEqual(await page.evaluate(`[document.querySelector('#microphone').hidden, document.querySelector('#enable-microphone').disabled,
       document.querySelector('#enable-microphone').closest('label').hidden, document.querySelector('#microphone-settings-help').hidden,
       document.querySelector('#microphone-desktop-note').hidden, document.querySelector('#microphone-desktop-note').textContent]`),
-    [true, true, true, true, false, '桌面版暫不支援語音聽寫；需要時可用瀏覽器版開啟 OEP。']);
+    [true, true, true, true, false, '桌面版需要可用的 Gateway 語音模型才能聽寫。請在這裡選擇模型並測試連線。']);
     await page.evaluate(`document.querySelector('#close-settings').click(); true`);
 
     // A chat turn: the desktop service runs OpenCode, whose model requests go through OEP's relay to the Gateway.
     await page.ready('document.querySelector("#new-session")?.disabled === false');
     await page.evaluate('document.querySelector("#new-session").click(); true');
     await page.ready('Boolean(document.querySelector("[aria-current=true]")?.dataset.session) && !document.querySelector("#prompt").disabled', 60_000);
+    gateway.voice.available(true);
+    await verifyGatewayDictation(page, { desktop: true });
+    assert.deepEqual(gateway.voice.calls.filter(call => call.filename === 'dictation.webm').map(call => [call.model, call.language, call.mime]),
+      [[voiceAlias, 'zh', 'audio/webm']]);
     await page.evaluate(`document.querySelector('#prompt').value = 'Synthetic desktop question';
       document.querySelector('#composer').requestSubmit(); true`);
     await page.ready(`document.querySelector('#messages').textContent.includes(${JSON.stringify(reply)})`, 120_000);

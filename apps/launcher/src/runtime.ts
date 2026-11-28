@@ -1,7 +1,9 @@
 import { appendFileSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
-import { discoverGatewayModels, gatewayAliases, gatewayPing, gatewaySearch, gatewaySettings, startGateway } from '../../adapter/src/opencode/gateway.ts';
+import { discoverGatewayModels, gatewayAliases, gatewayPing, gatewaySearch, gatewaySettings, startGateway,
+  type GatewayModelCatalog } from '../../adapter/src/opencode/gateway.ts';
+import { gatewayVoice } from '../../adapter/src/opencode/gateway-voice.ts';
 import type { GatewayConnection, GatewayTrace } from '../../adapter/src/opencode/gateway.ts';
 import { assistantMessages, createSession, promptID, submitOnce } from '../../adapter/src/opencode/sessions.ts';
 import { waitForOutcome } from '../../adapter/src/opencode/reconcile.ts';
@@ -50,10 +52,12 @@ export async function startRuntime(root: string, synthetic?: SyntheticGateway, p
   const builtInAliases = synthetic ? synthetic.aliases ?? [synthetic.alias] : gatewayAliases;
   let alias = synthetic?.alias ?? process.env.OEP_MODEL_ALIAS ?? gatewayAliases[0];
   let aliases = builtInAliases;
+  let modelCatalog: GatewayModelCatalog | undefined;
   async function refreshModels(store: WebStore) {
     if (!credentialsConfigured) return false;
     const catalog = await discoverGatewayModels(settings);
     if (!catalog) return false;
+    modelCatalog = catalog;
     store.saveModelCatalog(catalog, builtInAliases, alias);
     return true;
   }
@@ -213,6 +217,7 @@ export async function startRuntime(root: string, synthetic?: SyntheticGateway, p
       endpoint: supervisor.endpoint, client, stop, finished: supervisor.finished, redact: relay.redact, knowledge, customMcp, remoteMcp, mcpOAuth, mcpFingerprint,
       gatewayCursor: relay.requestCursor, setTurnBoundary: relay.setTurnBoundary, gatewaySince, modelSeat, toolTickets,
       webSearch: credentialsConfigured ? gatewaySearch(settings) : undefined,
+      voice: credentialsConfigured ? gatewayVoice(settings, () => modelCatalog) : undefined,
       browserSearch: localSearch,
       // Pages that refuse plain HTTP clients or render their text with scripts are read in OEP's dedicated Edge.
       webEdge, agentBrowser, searxng,

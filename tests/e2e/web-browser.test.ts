@@ -15,6 +15,8 @@ import { verifyAgentWorkbench } from './agent-browser.ts';
 import { verifyCapabilityWorkbench } from './capabilities-browser.ts';
 import { verifyBenchmarkUploads, verifyComposerAttachments, verifyLocalReferences } from './composer-attachments-browser.ts';
 import { verifyDictation } from './dictation-browser.ts';
+import { verifyGatewayDictation } from './gateway-dictation-browser.ts';
+import { startVoiceGateway, voiceAlias } from '../fixtures/voice-gateway.ts';
 import { htmlReady, previewPDF, readerFixture, verifyDocumentPreviews } from './document-previews-browser.ts';
 import { delegationExport, verifyDelegationWorkbench } from './delegation-browser.ts';
 import { verifyExternalHelpersInBrowser } from './external-helpers-browser.ts';
@@ -126,11 +128,17 @@ const settingsRows: Record<string, Record<string, string[]>> = {
 };
 const syntheticKey = randomUUID();
 const syntheticURL = 'http://example.invalid/v1';
+const voiceGateway = real ? undefined : await startVoiceGateway();
+voiceGateway?.available(false);
 const delegationTargets: string[] = [];
 let biAttachment: string;
 const synthetic: typeof fetch = async (target, init) => {
   if (String(target) === `${syntheticURL}/models` && init?.method === 'GET') {
     return Response.json({ object: 'list', data: aliases.map((id) => ({ object: 'model', id })) });
+  }
+  const path = new URL(String(target)).pathname;
+  if (voiceGateway && (path === '/v1/audio/transcriptions' || /^(?:\/v1)?\/model\/info$/.test(path))) {
+    return fetch(voiceGateway.url + path, init);
   }
   const { model, messages, tools } = JSON.parse(String(init?.body)) as WireRequest;
   const user = JSON.stringify(messages.findLast((message) => message.role === 'user')?.content);
@@ -235,7 +243,7 @@ const synthetic: typeof fetch = async (target, init) => {
 console.log(JSON.stringify({ browser: real ? 'real' : 'synthetic', audit }));
 const runtime = await startRuntime(audit, real ? undefined : {
   url: syntheticURL, key: syntheticKey, alias: aliases[0], aliases, fetch: synthetic, isolatedJob: true,
-}, profile);
+}, profile).catch(async error => { await voiceGateway?.close(); throw error; });
 const fixtureBrokerReady = (sessionId: string) => waitForFixtureBroker(runtime.client, join(root, 'model-work', sessionId));
 try {
   const stopping = Promise.withResolvers<void>();
@@ -1714,6 +1722,11 @@ try {
         await page.ready("document.querySelector('#about-details').textContent.includes('MIT')");
         await page.evaluate("document.querySelector('#close-settings').click()");
         await verifyDictation(page, reload);
+        voiceGateway!.available(true);
+        await verifyGatewayDictation(page);
+        assert.deepEqual(voiceGateway!.calls.filter(call => call.filename === 'dictation.webm').map(call => [call.model, call.language]),
+          [[voiceAlias, 'zh'], [voiceAlias, 'en']]);
+        console.log('Gateway dictation: model discovery, recording and cursor insertion passed in zh-TW and en.');
         const annotationIsolation = await page.evaluate<number[]>(`(async () => {
           const first = '/api/projects/default/sessions/' + ${JSON.stringify(selected)};
           const second = '/api/projects/secondary/sessions/' + ${JSON.stringify(other)};
@@ -1959,6 +1972,7 @@ try {
     } finally { await page.close(); }
   } finally { await web.close(); }
 } finally {
+  await voiceGateway?.close();
   if (referencesRoot) rmSync(referencesRoot, { recursive: true, force: true });
   const stopped = await runtime.stop();
   console.log(JSON.stringify(stopped));

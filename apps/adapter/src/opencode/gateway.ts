@@ -19,7 +19,9 @@ export const maxDiscoveredModels = 256;
 export const maxSelectedModels = 8;
 export type GatewayTrace = ModelCall;
 export type GatewayConnection = { url: string; key: string; fetch?: typeof fetch };
-export type GatewayModelCatalog = { ids: string[]; discoveredAt: number; mappedModels?: Record<string, string> };
+export type GatewayModelCatalog = {
+  ids: string[]; discoveredAt: number; mappedModels?: Record<string, string>; transcriptionModels?: string[];
+};
 
 export const gatewayCredentialNames = ['OEP_LITELLM_BASE_URL', 'OEP_LITELLM_API_KEY'] as const;
 export const gatewayCredentialEnvironment: CredentialEnvironment = {
@@ -78,7 +80,7 @@ function observeCompletion(frames: unknown[]) {
   return observation;
 }
 
-function gatewayEndpoint(options: GatewayConnection, endpoint: string, versioned = true) {
+export function gatewayEndpoint(options: GatewayConnection, endpoint: string, versioned = true) {
   let configured: URL;
   try { configured = new URL(options.url); }
   catch { throw new Error('Gateway URL is invalid'); }
@@ -90,7 +92,7 @@ function gatewayEndpoint(options: GatewayConnection, endpoint: string, versioned
   return { target, markers: [options.key, options.url, configured.origin, configured.host, configured.hostname] };
 }
 
-async function gatewayDiscoveryJson(target: URL, options: GatewayConnection, signal: AbortSignal) {
+export async function gatewayDiscoveryJson(target: URL, options: GatewayConnection, signal: AbortSignal) {
   signal.throwIfAborted();
   const response = await (options.fetch ?? fetch)(target, {
     method: 'GET', redirect: 'manual', signal, headers: { authorization: `Bearer ${options.key}` },
@@ -113,7 +115,7 @@ function mappedGatewayModel(params: { model?: unknown; api_base?: unknown; api_k
   return /^[a-z\d_][a-z\d_.+~-]*(?:[/:][a-z\d_][a-z\d_.+~-]*)*$/i.test(model) ? model : null;
 }
 
-async function discoverMappedModels(options: GatewayConnection, ids: Set<string>, signal: AbortSignal) {
+async function discoverModelInfo(options: GatewayConnection, ids: Set<string>, signal: AbortSignal) {
   for (const versioned of [true, false]) {
     const { target, markers } = gatewayEndpoint(options, 'model/info', versioned);
     try {
@@ -121,14 +123,17 @@ async function discoverMappedModels(options: GatewayConnection, ids: Set<string>
       if (!Array.isArray(value?.data)) continue;
       const redact = redactFields(markers);
       const models = new Map<string, string | null>();
+      const transcriptionModels = new Set<string>();
       for (const row of value.data) {
         const name = row?.model_name;
         if (typeof name !== 'string' || !ids.has(name)) continue;
+        if ((row.model_info?.mode ?? row.mode) === 'audio_transcription') transcriptionModels.add(name);
         const mapped = mappedGatewayModel(row.litellm_params, redact);
         // A model group can route to several deployments. A single ID is meaningful only if they agree.
         models.set(name, !models.has(name) || models.get(name) === mapped ? mapped : null);
       }
-      if (models.size) return Object.fromEntries([...models].filter((entry): entry is [string, string] => entry[1] !== null && entry[0] !== entry[1]));
+      if (models.size) return { transcriptionModels,
+        mappedModels: Object.fromEntries([...models].filter((entry): entry is [string, string] => entry[1] !== null && entry[0] !== entry[1])) };
     } catch { /* Model info is optional. Discard upstream failures and try the other route. */ }
   }
 }
@@ -140,17 +145,21 @@ export async function discoverGatewayModels(options: GatewayConnection, signal =
     const value = await gatewayDiscoveryJson(target, options, signal) as { object?: unknown; data?: unknown } | null | undefined;
     if (value?.object !== 'list' || !Array.isArray(value.data)) return;
     const ids = new Set<string>();
+    const transcriptionModels = new Set<string>();
     for (const row of value.data) {
       if (!row || typeof row.id !== 'string') return;
       if (/^[a-z\d_][a-z\d_.:/@+~-]{0,159}$/i.test(row.id) && !row.id.includes('://') && redact(row.id) === row.id) {
         ids.add(row.id);
+        if ((row.model_info?.mode ?? row.mode) === 'audio_transcription') transcriptionModels.add(row.id);
       }
       if (ids.size === maxDiscoveredModels) break;
     }
     if (ids.size) {
-      const mappedModels = await discoverMappedModels(options, ids, signal);
+      const info = await discoverModelInfo(options, ids, signal);
+      for (const id of info?.transcriptionModels ?? []) transcriptionModels.add(id);
       return { ids: [...ids], discoveredAt: Date.now(),
-        ...(mappedModels && Object.keys(mappedModels).length ? { mappedModels } : {}) };
+        ...(info && Object.keys(info.mappedModels).length && { mappedModels: info.mappedModels }),
+        ...(transcriptionModels.size > 0 && { transcriptionModels: [...transcriptionModels] }) };
     }
   } catch { /* Return a fixed failure without upstream details or credentials. */ }
 }
