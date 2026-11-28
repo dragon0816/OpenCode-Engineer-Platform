@@ -76,11 +76,23 @@ function settingsForm() {
   return { form, badges: badges.input, desktop: desktop.input, status };
 }
 
+const kindText = {
+  'knowledge-review': (values) => message('attention.kind.knowledge-review', values),
+  'business-card': (values) => message('attention.kind.business-card', values),
+  'capability-draft': (values) => message('attention.kind.capability-draft', values),
+  'scheduled-approval': (values) => message('attention.kind.scheduled-approval', values),
+  'workflow-checkpoint': (values) => message('attention.kind.workflow-checkpoint', values),
+  'browser-submit': (values) => message('attention.kind.browser-submit', values),
+  'plugin-event': (values) => message('attention.kind.plugin-event', values),
+  'plugin-important': (values) => message('attention.kind.plugin-important', values),
+  'plugin-failed': (values) => message('attention.kind.plugin-failed', values),
+};
+
 // Names follow the language picker, like every other bound text.
 function itemText(item, plugins) {
   const subject = () => localized(item.subject);
   const plugin = () => item.plugin ? localized(plugins[item.plugin]?.name) || item.plugin : '';
-  return message('attention.kind.' + item.kind, { subject, plugin });
+  return (kindText[item.kind] ?? kindText['plugin-event'])({ subject, plugin });
 }
 
 export function bindAttention({ open }) {
@@ -142,7 +154,7 @@ export function bindAttention({ open }) {
     const important = counts.important > 0;
     node.toggleAttribute('data-important', important);
     setText(node.firstChild, unseen > 99 ? '99+' : String(unseen));
-    setText(node.lastChild, message(important ? 'attention.badge-important' : 'attention.badge', { count: unseen }));
+    setText(node.lastChild, important ? message('attention.badge-important', { count: unseen }) : message('attention.badge', { count: unseen }));
   }
 
   function applyBadges() {
