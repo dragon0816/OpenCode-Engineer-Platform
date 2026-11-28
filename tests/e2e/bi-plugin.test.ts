@@ -2846,7 +2846,8 @@ test('keeps Telegram originals while BI Knowledge is missing or disabled and res
         const jobs = async (signal?: AbortSignal) => (await (await api.get('/api/jobs', signal)).json()).sources as
           { id: number; ref: string; state: string; hasFile: number; needsSupplement?: string }[];
         const received = (id: number, topic = 7) => until(async () =>
-          replies.find(reply => reply.topic === topic && reply.text.includes(String(id)))?.text, 25_000);
+          // Match the whole intake number; a random port such as 58078 must not match 807.
+          replies.find(reply => reply.topic === topic && new RegExp(`(?<!\\d)${id}(?!\\d)`).test(reply.text))?.text, 25_000);
         add(801, { text: intakeText });
         attach(802, 'markdown', 'synthetic.md');
         attach(803, 'pdf', 'synthetic.pdf');
