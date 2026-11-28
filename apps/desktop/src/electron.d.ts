@@ -34,6 +34,7 @@ declare module 'electron' {
   export interface BrowserWindowConstructorOptions {
     width?: number; height?: number; minWidth?: number; minHeight?: number; show?: boolean; title?: string;
     icon?: NativeImage; autoHideMenuBar?: boolean; backgroundColor?: string; webPreferences?: WebPreferences;
+    x?: number; y?: number; focusable?: boolean; skipTaskbar?: boolean;
   }
   export type WindowOpenHandlerResponse = { action: 'deny' } |
     { action: 'allow'; overrideBrowserWindowOptions?: BrowserWindowConstructorOptions };
@@ -92,7 +93,7 @@ declare module 'electron' {
   export const shell: { openExternal(url: string): Promise<void> };
 
   export const app: {
-    readonly commandLine: { removeSwitch(name: string): void };
+    readonly commandLine: { removeSwitch(name: string): void; appendSwitch(name: string, value?: string): void };
     setPath(name: 'userData' | 'sessionData', path: string): void;
     setAppUserModelId(id: string): void;
     requestSingleInstanceLock(): boolean;

@@ -20,6 +20,9 @@ app.setPath('userData', options.profile);
 app.setPath('sessionData', options.profile);
 app.setAppUserModelId('OEP.Desktop');
 if (!e2e) app.commandLine.removeSwitch('remote-debugging-port');
+// Test windows stay off-screen (see placement below). Without occlusion tracking a page is visible while its
+// window is shown and hidden while it is hidden, as on a person's screen.
+else app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 
 const record = (name: string, value: unknown) => appendFileSync(join(options.profile, name), JSON.stringify(value) + '\n');
 
@@ -73,6 +76,9 @@ function start() {
     nodeIntegrationInWorker: false, webviewTag: false, webSecurity: true, allowRunningInsecureContent: false,
     navigateOnDragDrop: false, spellcheck: false, safeDialogs: true, devTools: e2e,
   };
+  // Test windows open far off-screen, outside the taskbar and unable to take focus, so a test run never covers or
+  // interrupts the person's desktop. Windows still reports them as shown, which the test checks.
+  const placement = e2e ? { x: -20_000, y: -20_000, focusable: false, skipTaskbar: true } : {};
 
   const guard = (contents: WebContents) => {
     contents.on('will-navigate', (event, url) => {
@@ -92,7 +98,7 @@ function start() {
     contents.setWindowOpenHandler(({ url }) => {
       // Same-origin pages, such as a standalone preview, open in another sandboxed OEP window.
       if (sameOrigin(url, origin)) {
-        return { action: 'allow', overrideBrowserWindowOptions: { icon, autoHideMenuBar: true, webPreferences } };
+        return { action: 'allow', overrideBrowserWindowOptions: { icon, autoHideMenuBar: true, webPreferences, ...placement } };
       }
       openExternal(url);
       return { action: 'deny' };
@@ -114,7 +120,7 @@ function start() {
     if (!create) return undefined;
     const created = new BrowserWindow({
       width: 1280, height: 860, minWidth: 720, minHeight: 480, show: false, title: 'OEP', icon, autoHideMenuBar: true,
-      backgroundColor: '#ffffff', webPreferences,
+      backgroundColor: '#ffffff', webPreferences, ...placement,
     });
     guard(created.webContents);
     created.on('close', (event) => desktop.onWindowClose(event));
