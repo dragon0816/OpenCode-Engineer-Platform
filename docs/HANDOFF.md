@@ -2,6 +2,23 @@
 
 更新日期 2026-11-22 夜（Asia/Taipei）。先前版本見 git 歷史（`git log -p docs/HANDOFF.md`）。
 
+## 2026-11-28 晚：setup.exe 從瀏覽器版升級失敗的修正（分支 `t3/d2fecd32`，基於 main `f11fca8`）
+
+- 問題：擁有者電腦用 `OEP-1.0.16-windows-x64-desktop-setup.exe` 從瀏覽器版 1.0.15 升級，兩次都在比對步驟失敗（【web/web.sqlite】升級比對失敗。無法讀取 SQLite 欄位或工作狀態。）並自動回退成功。
+- 根因：比對程式要讀 `apps/adapter/migrations/*.sql`，路徑依「目前工作目錄」解析（只有遷移時才設 `OEP_REPO_ROOT`）。setup.exe 的工作目錄是 `%TEMP%\ns….tmp`，發行檔在下一層 `release\`，所以找不到檔案。手動重跑、既有 e2e 都是在 repo 或發行資料夾裡執行，剛好找得到，因此重現不出來。詳細證據見 DECISIONS「Upgrade data tools run from their own release root」。
+- 修正：資料工具一律在自己的發行根目錄執行（`OEP_REPO_ROOT` 與工作目錄），工具本身也會預設自己的發行根目錄；比對失敗訊息附上原因（錯誤種類、代碼、出錯的檢查函式，不含路徑或資料）；升級與維護停止時結束這套安裝留下的舊版啟動程式（wscript、Start-OEP.ps1、runtime-job.ps1）與資料根下的專用 Edge，並寫入 maintenance.log。
+- 重建產物：`dist/OEP-1.0.16-windows-x64-desktop-setup.exe`（SHA-256 `13e3c1412672d08aafc0bf3202523debe618eafeebd4c081aac4dff86dcd1723`）、ZIP（`39522b3ab0cbeac01031572b49f88e7d63e8ea0796a12702aead34d7de5e95f7`），在此 worktree 的 `dist/`。未簽署。
+- 關卡（2026-11-28，依序執行，全部通過）：lint、typecheck、`npm test` 294/294、scan（0 命中）、`test:desktop` 25/25、`test:e2e:desktop` 3/3（以重建的 1.0.16 ZIP 與 1.0.15 bundled ZIP，含新的「目前瀏覽器版 → setup 升級」測試）、`test:upgrade` 5/5、`test:install` 1/1、`test:backup` 1/1（後三者以 `OEP_TEST_ISOLATED_INSTALL=1` 與重建的 0.0.0 ZIP）。未跑：`test:release:bundled`、windows、excel 關卡。
+- 已驗證：另在隔離安裝（`.phase0/tmp`）以接近擁有者狀態的合成資料、模擬 setup.exe 的執行方式（32 位元父程序、Sysnative PowerShell、工作目錄為暫存資料夾）：舊版 setup 內容失敗並回退（訊息與擁有者相同），新 setup.exe 解出的內容升級成功，殘留的 2 個 PowerShell 與 11 個 Edge 程序被結束。
+- 未驗證：擁有者電腦實機重試（需技術負責人執行，步驟見下）。
+- 擁有者電腦重試步驟：
+  1. 確認 OEP 1.0.15 已停止（網頁按「停止服務」）；若工作管理員仍有 `Start-OEP.ps1`／`runtime-job.ps1` 的 PowerShell 或資料根下的 Edge，新版升級會自動結束它們。
+  2. 把此 worktree 的 `dist/OEP-1.0.16-windows-x64-desktop-setup.exe` 複製到擁有者電腦，核對 SHA-256 與上方相同。
+  3. 執行 `OEP-1.0.16-windows-x64-desktop-setup.exe /S`（或雙擊照畫面操作）。
+  4. 看 `%TEMP%\OEP-setup-1.0.16.log`：應有「已升級至 1.0.16。資料比對通過。」與 `exit 0`；`%LOCALAPPDATA%\Programs\OEP\maintenance.log` 最後一行應為 `UPGRADE OK`（若有殘留程序，前面會多一行 `STOPPED LEFTOVER PROCESSES …`）。
+  5. 若仍失敗，訊息現在會帶「原因：…，位置 …」，把那一行貼回來即可判斷，不需要再手動重現。
+- 已知風險：`%LOCALAPPDATA%\OEP.oep-restore-original-<id>`（兩次失敗留下的安全複本）與 `upgrade-backups` 會佔空間，清理需擁有者同意；主 repo `.git\packed-refs.lock`（17:21 起）是其他程序留下的過期鎖，commit 會出現警告但成功，未處理。
+
 ## 2026-11-28 Part B：專用持久 Edge、agent-browser／web-test、SearXNG 備援（分支 `t3/persistent-edge-searxng-skills`）
 
 - 範圍：網頁讀取改用 OEP 專用的持久 Edge 設定檔（`<資料根>\web-edge\profile`，無頭、1440×900），遇到人機驗證或登入時重開成可見視窗交給擁有者；新增 `oep_browser`、`oep_web_test` 工具與 agent-browser、web-test、searxng-search 三個預設 Skill；內建 SearXNG 做為備援搜尋來源。設計與理由見 DECISIONS 2026-11-28 四則 Part B 紀錄。

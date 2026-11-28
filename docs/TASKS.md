@@ -22,6 +22,8 @@
 - [x] 桌面版暫時隱藏語音聽寫，設定頁說明改用瀏覽器版（暫時決策，待擁有者決定辨識方案）。
 - [x] 移除 `dxcompiler.dll`（只有 WebGPU 用，OEP 未使用；量測與 e2e 通過）。
 - [x] `npm run build:desktop -- 1.0.16`（未簽署）。
+- [x] 修正 setup.exe 從瀏覽器版 1.0.15 升級時在比對步驟必定失敗並回退：資料工具改在自己的發行根目錄執行（原本依工作目錄找 SQL 定義檔，setup.exe 的工作目錄是暫存資料夾）；比對失敗訊息附上原因；升級與維護停止時結束這套安裝留下的舊版啟動程式與專用 Edge。已重建 1.0.16。見 [決策紀錄](DECISIONS.md#2026-11-28-upgrade-data-tools-run-from-their-own-release-root-setupexe-upgrade-failure)。
+- [ ] 技術負責人：以重建後的 setup.exe 在擁有者電腦重試升級（步驟見 [交接](HANDOFF.md)），通過後合併 `t3/d2fecd32`。
 - [ ] 技術負責人：跑 install、upgrade、backup、windows、excel、`test:release:bundled` 關卡；審查整合分支後合併。
 - [ ] 擁有者或 IT：申請 Authenticode 憑證並設定 `OEP_SIGN_COMMAND`；未簽署前同事會看到 SmartScreen 提示。
 - [ ] 乾淨 Windows 11 實機：原生選檔視窗、實體麥克風收音、系統匣操作、登入自動啟動、1.0.15 瀏覽器版實機升級（見 [發行檢核](RELEASE_CHECKLIST.md)）。
