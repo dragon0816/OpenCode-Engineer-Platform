@@ -47,6 +47,8 @@ export type ProjectID = typeof projects[number]['id'];
 export type WebSession = { project: ProjectID; id: string; upstreamID: string; agent: Agent; alias: string; createdAt: number; title?: string | null; knowledgeDisabled?: number };
 export type Attachment = { id: string; name: string; mime: string; original: FileIdentity; projection?: FileIdentity };
 export type ModelSource = 'gateway' | Provider;
+export type VoiceSettings = { source?: 'gateway' | 'browser'; model?: string; language?: 'locale' | 'auto'; enabled?: boolean };
+
 export type AgentSettings = {
   name?: string; introduction?: string; instructions?: string; defaultModel?: string | null; replyLocale?: 'zh-TW' | 'en';
   modelSource?: ModelSource;
@@ -973,6 +975,21 @@ export class WebStore extends Ledger {
   gatewaySetupLocale() {
     const row = this.db.prepare("SELECT section FROM web_settings_audit WHERE section LIKE 'gateway-setup-locale:%' ORDER BY id DESC LIMIT 1").get();
     return row ? String(row.section).slice('gateway-setup-locale:'.length) : null;
+  }
+
+  voiceSettings(): VoiceSettings {
+    const prefix = 'voice-settings:';
+    const row = this.db.prepare("SELECT section FROM web_settings_audit WHERE section LIKE 'voice-settings:%' ORDER BY id DESC LIMIT 1").get();
+    return row ? JSON.parse(String(row.section).slice(prefix.length)) as VoiceSettings : {};
+  }
+
+  saveVoiceSettings(settings: VoiceSettings) {
+    return this.transaction(() => {
+      const previous = this.voiceSettings();
+      const next = { ...previous, ...settings };
+      if (JSON.stringify(previous) !== JSON.stringify(next)) this.auditSettings('voice-settings:' + JSON.stringify(next));
+      return next;
+    });
   }
 
   appearance() {

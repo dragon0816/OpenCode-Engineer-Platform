@@ -324,6 +324,10 @@ export class ChatService {
     return Boolean(confidential);
   }
 
+  allowsBrowserSpeech(session: WebSession, workspace: string, agent: string) {
+    return !this.confidentialWebContext(session, workspace, agent);
+  }
+
   channelProgressDetails(session: WebSession, channel: Destination) {
     const { owner } = this.executionOwner(session, channel, false);
     return !this.confidentialWebContext(session, owner.workspaceID, owner.agentID);

@@ -78,7 +78,7 @@ function observeCompletion(frames: unknown[]) {
   return observation;
 }
 
-function gatewayEndpoint(options: GatewayConnection, endpoint: string, versioned = true) {
+export function gatewayEndpoint(options: GatewayConnection, endpoint: string, versioned = true) {
   let configured: URL;
   try { configured = new URL(options.url); }
   catch { throw new Error('Gateway URL is invalid'); }
@@ -90,7 +90,7 @@ function gatewayEndpoint(options: GatewayConnection, endpoint: string, versioned
   return { target, markers: [options.key, options.url, configured.origin, configured.host, configured.hostname] };
 }
 
-async function gatewayDiscoveryJson(target: URL, options: GatewayConnection, signal: AbortSignal) {
+export async function gatewayDiscoveryJson(target: URL, options: GatewayConnection, signal: AbortSignal) {
   signal.throwIfAborted();
   const response = await (options.fetch ?? fetch)(target, {
     method: 'GET', redirect: 'manual', signal, headers: { authorization: `Bearer ${options.key}` },

@@ -50,6 +50,7 @@ import { previewFeatures, projects, WebStore } from './runs/web-store.ts';
 import { AgentTaskRunner } from './runs/agent-task.ts';
 import { ScheduledTasks } from './runs/scheduled-tasks.ts';
 import { gatewaySetup } from './http/gateway-setup.ts';
+import { transcribeVoice, voiceSettingsInput, voiceStatus } from './http/voice.ts';
 import { assistantMcpPaused, customMcpTool, oauthMcpTool, oauthSettings, pinCustomRemoteMcp, validateCustomRemoteMcp, validateCustomStdioMcp } from './runs/custom-mcp.ts';
 import type { CustomMcp } from './runs/custom-mcp.ts';
 import { configuredCustomMcpCredentials, saveCustomMcpCredential } from './runs/custom-mcp-credentials.ts';
@@ -410,7 +411,21 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       path === '/api/settings/model/gateway' || path === '/api/settings/model/gateway/search' ||
       path === '/api/settings/model/search' || path === '/api/settings/web-audit' || path === '/api/web/browser-handoff' ||
       path === '/api/settings/channels' || path === '/api/settings/delegation-budgets' ||
-      agentControl || Boolean(telegramHistory || projectChanges || projectFiles));
+      agentControl || Boolean(telegramHistory || projectChanges || projectFiles) || path.endsWith('/voice-policy'));
+    if (path === '/api/voice/settings') {
+      const { model, ...settings } = method === 'POST' ?
+        store.saveVoiceSettings(voiceSettingsInput(await body(request, 1024), runtime.redact)) : store.voiceSettings();
+      send(response, 200, { ...settings, ...(model && runtime.redact(model) === model && { model }) });
+      return;
+    }
+    if (method === 'POST' && (path === '/api/voice/status' || path === '/api/voice/transcribe')) {
+      const client = new AbortController();
+      response.once('close', () => client.abort());
+      const result = path === '/api/voice/status' ? await voiceStatus(runtime.voice, await body(request, 1024), client.signal) :
+        await transcribeVoice(runtime.voice, request, client.signal, join(runtime.root, 'voice.jsonl'));
+      if (!response.destroyed) send(response, 200, result);
+      return;
+    }
     if (method === 'POST' && (path === '/api/preview/reader' || path === '/api/preview/open')) {
       const input = await body(request, 8192);
       if (typeof input.url !== 'string' || Object.keys(input).length !== 1) throw new HttpError(400, 'invalid-json');
@@ -1755,7 +1770,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       send(response, 200, { annotations: store.annotations(id) });
       return;
     }
-    if (method === 'GET' && resource === 'action-decisions') send(response, 200, store.actionDecisions(id));
+    if (method === 'GET' && resource === 'voice-policy' && item === undefined) {
+      send(response, 200, { browserSpeech: Boolean(execution) && chat.allowsBrowserSpeech(session, workspaceID, agentID) });
+    }
+    else if (method === 'GET' && resource === 'action-decisions') send(response, 200, store.actionDecisions(id));
     else if (method === 'GET' && resource === 'state') {
       const state = await chat.state(session, !execution, { fullTranscript: true });
       const cards = agentID === 'main' ? store.delegations.cards(id) : [];
