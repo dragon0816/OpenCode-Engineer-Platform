@@ -1007,6 +1007,12 @@ summary { cursor: pointer; }
   border-radius: var(--radius-control); background: var(--code-surface); color: var(--link);
 }
 .provider-copy { min-inline-size: 0; }
+/* Provider logos keep their brand colours; the black OpenAI and Cursor marks turn white in the dark theme. */
+.provider-logo { inline-size: 1.05rem; block-size: 1.05rem; flex: none; vertical-align: -.15em; }
+.provider-logo:is([data-logo="codex_cli"], [data-logo="cursor_agent"]) { color: light-dark(#000000, #ffffff); }
+.provider-logo[data-logo="claude_code"] { color: #d97757; }
+.provider-logo[data-logo="gemini_cli"] { color: #8e75b2; }
+option .provider-logo { margin-inline-end: var(--space-1); }
 .provider-copy small > span + span { margin-inline-start: var(--space-1); }
 .provider-warning { color: var(--error-text); }
 .provider-ready { color: var(--addition-text); }
@@ -1056,14 +1062,15 @@ summary { cursor: pointer; }
 #model-health li small:empty, #session-model-fallback:empty { display: none; }
 .model-annotation { color: var(--muted); }
 @supports (appearance: base-select) {
-  select:has(.model-annotation), select:has(.model-annotation)::picker(select) { appearance: base-select; }
-  select:has(.model-annotation)::picker(select) {
+  select:is(:has(.model-annotation), :has(.provider-logo)),
+  select:is(:has(.model-annotation), :has(.provider-logo))::picker(select) { appearance: base-select; }
+  select:is(:has(.model-annotation), :has(.provider-logo))::picker(select) {
     max-width: calc(100vw - var(--page-gutter) * 2);
     background: var(--surface);
     border: 1px solid var(--line);
     color: var(--text);
   }
-  select:has(.model-annotation) option { display: block; overflow-wrap: anywhere; }
+  select:is(:has(.model-annotation), :has(.provider-logo)) option { display: block; overflow-wrap: anywhere; }
 }
 #limit-fields input { width: min(100%, 12ch); font: inherit; }
 #settings-integrations li { margin-bottom: var(--space-2); }

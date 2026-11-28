@@ -1,5 +1,6 @@
 import { errorText, request } from './api.js';
 import { joinText, message, optionText, setAttribute, setText } from './i18n.js';
+import { providerLogo } from './provider-logos.js';
 
 const classifications = {
   public: message('externalHelpers.label.public'),
@@ -73,6 +74,8 @@ export function groupModelOptions(select, gatewayOptions, externalModels, select
   setAttribute(external, 'label', message('externalHelpers.models.external'));
   for (const { provider, name, enabled } of externalModels) {
     const option = optionText(enabled ? name : message('externalHelpers.models.disabled', { provider: name }), modelChoice(provider));
+    const logo = providerLogo(provider);
+    if (logo) option.prepend(logo);
     option.disabled = !enabled;
     external.append(option);
   }
@@ -406,7 +409,9 @@ export function bindExternalSettings({ list, root, policyRoot, status, onRender,
     entry.id = 'provider-' + provider;
     entry.dataset.provider = provider;
     entry.setAttribute('aria-controls', entry.id + '-detail');
-    const icon = node('span', { codex_cli: '❯_', claude_code: '✳', cursor_agent: '◈' }[provider]);
+    const icon = node('span');
+    const logo = providerLogo(provider);
+    if (logo) icon.append(logo);
     icon.className = 'provider-icon';
     icon.setAttribute('aria-hidden', 'true');
     const copy = node('span');

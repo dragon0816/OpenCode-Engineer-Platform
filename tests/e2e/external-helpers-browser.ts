@@ -65,6 +65,26 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
       await page.ready('document.querySelector(' + JSON.stringify(settings + ' input') + ')?.checkVisibility()');
       await page.ready('!!document.querySelector("#external-helper-strict")');
       assert.equal(await page.evaluate('document.querySelector("#external-helper-strict").closest("label").textContent'), labels.strict);
+      if (locale === 'zh-TW' && width === 1440) {
+        // Each helper shows its provider's logo, inline and in the vendor colours, also in the composer model menu.
+        assert.deepEqual(await page.evaluate(`['codex_cli', 'claude_code', 'cursor_agent'].map((provider) => document.querySelector(
+          '#provider-' + provider + ' .provider-icon svg.provider-logo')?.dataset.mark)`), ['OpenAI', 'Claude', 'Cursor']);
+        assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('#session-alias option[value^="external:"]')]
+          .map((option) => [option.value, option.querySelector('svg.provider-logo')?.dataset.logo])`),
+        [['external:codex_cli', 'codex_cli'], ['external:claude_code', 'claude_code'], ['external:cursor_agent', 'cursor_agent']]);
+        const colours = await page.evaluate<string[]>(`(() => {
+          const root = document.documentElement;
+          const previous = root.dataset.theme;
+          const colour = (provider) => getComputedStyle(document.querySelector('#provider-' + provider + ' .provider-logo')).color;
+          root.dataset.theme = 'light';
+          const light = [colour('codex_cli'), colour('claude_code')];
+          root.dataset.theme = 'dark';
+          const dark = [colour('codex_cli'), colour('claude_code')];
+          if (previous === undefined) delete root.dataset.theme; else root.dataset.theme = previous;
+          return [...light, ...dark];
+        })()`);
+        assert.deepEqual(colours, ['rgb(0, 0, 0)', 'rgb(217, 119, 87)', 'rgb(255, 255, 255)', 'rgb(217, 119, 87)']);
+      }
       const verified = locale === 'zh-TW' ? '已驗證 Windows 隔離' : 'Windows isolation verified';
       const unavailable = locale === 'zh-TW' ? '尚未驗證 Windows 隔離' : 'Windows isolation is unverified';
       const setupIssue = locale === 'zh-TW' ? '這台電腦找不到一次性的幫手設定，或設定沒有完成。' :

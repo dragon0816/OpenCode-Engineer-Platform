@@ -112,6 +112,7 @@ const assets = new Map([
   ['/share-platform.js', ['src/share-platform.js', 'text/javascript; charset=utf-8']],
   ['/agents.js', ['src/agents.js', 'text/javascript; charset=utf-8']],
   ['/project-explorer.js', ['src/project-explorer.js', 'text/javascript; charset=utf-8']],
+  ['/provider-logos.js', ['src/provider-logos.js', 'text/javascript; charset=utf-8']],
   ['/project-dialog.js', ['src/project-dialog.js', 'text/javascript; charset=utf-8']],
   ['/channels.js', ['src/channels.js', 'text/javascript; charset=utf-8']],
   ['/telegram-setup.js', ['src/telegram-setup.js', 'text/javascript; charset=utf-8']],

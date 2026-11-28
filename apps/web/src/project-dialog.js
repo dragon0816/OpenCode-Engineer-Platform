@@ -1,6 +1,7 @@
 import { errorText, request } from './api.js';
 import { agentName } from './agents.js';
 import { getLocale, message, optionText, resolveText, setText, t } from './i18n.js';
+import { providerLogo } from './provider-logos.js';
 
 // A blank dedicated-agent name is derived from the repository or folder name, then made unique.
 export function defaultAssistantName(repositoryUrl, folder, agents = []) {
@@ -75,7 +76,11 @@ export function bindProjectDialog(onSaved) {
     const confidential = classification.value === 'confidential';
     helper.replaceChildren(optionText(message('project.no-helper'), 'gateway'));
     if (!confidential) for (const { provider, enabled, name } of snapshot.externalModels) {
-      if (enabled || provider === source) helper.append(optionText(name, provider));
+      if (!enabled && provider !== source) continue;
+      const option = optionText(name, provider);
+      const logo = providerLogo(provider);
+      if (logo) option.prepend(logo);
+      helper.append(option);
     }
     helper.value = [...helper.options].some(option => option.value === source) ? source : 'gateway';
     helper.disabled = confidential;
