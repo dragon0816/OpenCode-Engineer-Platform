@@ -16,6 +16,7 @@ export type ServiceEvents = {
   reopen(): void;
   busy(): void;
   failed(message: string): void;
+  attention(update: unknown): void;
   exit(code: number | null, requested: boolean): void;
 };
 
@@ -61,6 +62,7 @@ export class ServiceProcess {
       case 'reopen': this.#events.reopen(); break;
       case 'busy': this.#events.busy(); break;
       case 'failed': this.#events.failed(text('message') ?? ''); break;
+      case 'attention': this.#events.attention(message.update); break;
     }
   }
 

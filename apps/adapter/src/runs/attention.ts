@@ -33,6 +33,7 @@ export type AttentionSources = {
   plugins: () => { id: string; name: LocalizedText }[];
 };
 
+export type DesktopUpdate = { badges: boolean; total: number; important: number; alerts: DesktopAlert[] };
 export type DesktopAlert =
   | { kind: 'plugin'; plugin: string; name: LocalizedText; important: number; failed: number; target: AttentionTarget }
   | { kind: 'approval'; count: number; target: AttentionTarget };
@@ -161,7 +162,7 @@ export class Attention {
 
   // The desktop shell shows the count and notifies once per new important item. The first call
   // after installation only records a starting point, so existing items do not flood the owner.
-  desktop() {
+  desktop(): DesktopUpdate {
     const items = this.#observe();
     const summary = this.#summarize(items);
     const { desktop, notifiedAt } = this.#store.preferences();

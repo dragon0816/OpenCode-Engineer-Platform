@@ -9,6 +9,8 @@ import {
 import { ServiceProcess, type ChildLike } from '../../apps/desktop/src/service.ts';
 import { DesktopShell, type ShellDeps, type WindowLike } from '../../apps/desktop/src/shell.ts';
 import { desktopText } from '../../apps/desktop/src/text.ts';
+import { attentionFragment, attentionUpdate, DesktopAttention, type AttentionDeps } from '../../apps/desktop/src/attention.ts';
+import { badgeLabel, badgePng } from '../../apps/desktop/src/badge.ts';
 
 const origin = 'http://127.0.0.1:49152';
 const pair = origin + '/#pair=ticket';
@@ -103,6 +105,7 @@ function serviceWith(child: FakeChild) {
     reopen: () => events.push('reopen'),
     busy: () => events.push('busy'),
     failed: (message) => events.push('failed ' + message),
+    attention: (update) => events.push('attention ' + JSON.stringify(update)),
     exit: (code, requested) => events.push(`exit ${code} ${requested}`),
   });
   return { service, events };
@@ -329,4 +332,108 @@ test('a window the page closed outright is rebuilt and paired again on the next 
   shell.open();
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(current.loaded, [origin + '/#pair=rebuilt']);
+});
+
+const pluginAlert = { kind: 'plugin', plugin: 'oep.bi-knowledge', name: { en: 'BI Knowledge Base', 'zh-TW': 'BI 知識庫' },
+  important: 1, failed: 0, target: { view: 'plugin', plugin: 'oep.bi-knowledge' } };
+
+function attentionWith(overrides: Partial<AttentionDeps> = {}, locale = 'zh-TW') {
+  // A fake of Electron's Notification API: each requested notice and its click handler are kept.
+  const notices: { title: string; click: () => void }[] = [];
+  const overlays: [number, string][] = [];
+  const tooltips: string[] = [];
+  const opened: string[] = [];
+  const state = { locked: false, focused: false };
+  const attention = new DesktopAttention({
+    text: desktopText(locale), locale,
+    setOverlay: (count, description) => overlays.push([count, description]),
+    setTooltip: (label) => tooltips.push(label),
+    notify: (title, click) => notices.push({ title, click }),
+    locked: () => state.locked, focused: () => state.focused,
+    openItem: (fragment) => opened.push(fragment),
+    ...overrides,
+  });
+  return { attention, notices, overlays, tooltips, opened, state };
+}
+
+test('the main process requests a notification for a new important plugin event and opens it on click', () => {
+  const { attention, notices, overlays, tooltips, opened } = attentionWith();
+  attention.update({ badges: true, total: 3, important: 1, alerts: [pluginAlert] });
+  assert.deepEqual(overlays, [[3, 'OEP · 3 則新訊息']]);
+  assert.deepEqual(tooltips, ['OEP · 3 則新訊息']);
+  // A generic title only: the source and a count, never event data or document text.
+  assert.deepEqual(notices.map(({ title }) => title), ['BI 知識庫有 1 則重要訊息']);
+  notices[0].click();
+  assert.deepEqual(opened, [attentionFragment({ view: 'plugin', plugin: 'oep.bi-knowledge' })]);
+  assert.equal(decodeURIComponent(opened[0]), 'attention={"view":"plugin","plugin":"oep.bi-knowledge"}');
+  // Failures and approvals have their own generic titles; English follows the Windows language.
+  const english = attentionWith({}, 'en-US');
+  english.attention.update({ badges: true, total: 4, important: 3, alerts: [{ ...pluginAlert, important: 0, failed: 2 },
+    { kind: 'approval', count: 1, target: { view: 'review' } }] });
+  assert.deepEqual(english.notices.map(({ title }) => title), ['BI Knowledge Base: failed events (2)', 'Waiting for your approval (1)']);
+  assert.deepEqual(english.tooltips, ['OEP · 4 new items']);
+});
+
+test('notifications wait for unlock, skip a focused window, and badges can be turned off', () => {
+  const { attention, notices, overlays, state } = attentionWith();
+  state.locked = true;
+  attention.update({ badges: true, total: 1, important: 1, alerts: [pluginAlert] });
+  attention.update({ badges: true, total: 1, important: 1, alerts: [pluginAlert] });
+  assert.deepEqual(notices, []);
+  state.locked = false;
+  attention.unlocked();
+  assert.deepEqual(notices.map(({ title }) => title), ['BI 知識庫有 1 則重要訊息']);
+  state.focused = true;
+  attention.update({ badges: true, total: 2, important: 2, alerts: [pluginAlert] });
+  assert.equal(notices.length, 1);
+  attention.update({ badges: false, total: 2, important: 2, alerts: [] });
+  assert.deepEqual(overlays.at(-1), [0, 'OEP']);
+});
+
+test('the shell accepts only well-formed new-item updates', () => {
+  const valid = { badges: true, total: 1, important: 0, alerts: [] };
+  assert.deepEqual(attentionUpdate(valid), valid);
+  for (const update of [null, [], { ...valid, extra: 1 }, { ...valid, total: -1 }, { ...valid, total: 1.5 },
+    { ...valid, alerts: [{ ...pluginAlert, body: 'document text' }] },
+    { ...valid, alerts: [{ ...pluginAlert, target: { view: 'external', url: 'https://example.com/' } }] },
+    { ...valid, alerts: [{ kind: 'approval', count: 1, target: { view: 'review', extra: 'x' } }] },
+    { ...valid, alerts: Array(21).fill({ kind: 'approval', count: 1, target: { view: 'review' } }) }]) {
+    assert.equal(attentionUpdate(update), undefined, JSON.stringify(update));
+  }
+  const { attention, overlays, notices } = attentionWith();
+  attention.update({ ...valid, alerts: [{ ...pluginAlert, body: 'document text' }] });
+  assert.deepEqual([overlays, notices], [[], []]);
+});
+
+test('the service relays new-item updates to the shell', () => {
+  const child = new FakeChild();
+  const { events } = serviceWith(child);
+  child.emit('message', { type: 'attention', update: { badges: true, total: 2, important: 0, alerts: [] } });
+  assert.deepEqual(events, ['attention {"badges":true,"total":2,"important":0,"alerts":[]}']);
+});
+
+test('a notification click focuses the window and opens the item, pairing a new window first', async () => {
+  const { shell, window } = shellWith();
+  shell.onReady(pair);
+  window.hide();
+  shell.open('attention=x');
+  assert.equal(window.visible, true);
+  assert.deepEqual(window.loaded, [pair, origin + '/#attention=x']);
+  const service = { running: true, stop: async () => 0, requestPair: async () => origin + '/#pair=fresh' };
+  let current = new FakeWindow();
+  const rebuilt = shellWith({ window: () => current }, service);
+  rebuilt.shell.onReady(pair);
+  current = new FakeWindow();
+  rebuilt.shell.open('attention=y');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(current.loaded, [origin + '/#pair=fresh&attention=y']);
+});
+
+test('the taskbar overlay is a 32×32 PNG with the count, capped at 9+', () => {
+  assert.deepEqual([1, 9, 10, 250].map(badgeLabel), ['1', '9', '9+', '9+']);
+  const png = badgePng(3);
+  assert.deepEqual([...png.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [32, 32]);
+  assert.notDeepEqual(badgePng(3), badgePng(4));
+  assert.deepEqual(badgePng(12), badgePng(99));
 });

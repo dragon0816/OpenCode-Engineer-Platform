@@ -1,10 +1,12 @@
 // Electron main process of the OEP desktop application: a thin shell that starts the
 // existing OEP service as a separate Node process and shows its workbench in a window.
-import { app, BrowserWindow, Menu, Tray, dialog, nativeImage, session, shell } from 'electron';
+import { app, BrowserWindow, Menu, Notification, Tray, dialog, nativeImage, powerMonitor, session, shell } from 'electron';
 import type { MenuItemConstructorOptions, WebContents } from 'electron';
 import { fork } from 'node:child_process';
 import { appendFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DesktopAttention } from './attention.ts';
+import { badgePng } from './badge.ts';
 import { desktopOptions } from './options.ts';
 import { downloadAllowed, externalURL, navigationDecision, permissionAllowed, permissionCheckAllowed, sameOrigin } from './policy.ts';
 import { ServiceProcess } from './service.ts';
@@ -109,6 +111,12 @@ function start() {
 
   let window: BrowserWindow | undefined;
   let windows = 0;
+  // The taskbar overlay lives on the window, so a rebuilt window gets the current count again.
+  let overlay = { count: 0, description: '' };
+  const applyOverlay = (target: BrowserWindow | undefined) => {
+    if (!target || target.isDestroyed()) return;
+    target.setOverlayIcon(overlay.count ? nativeImage.createFromBuffer(badgePng(overlay.count)) : null, overlay.description);
+  };
   const mainWindow = (create: boolean) => {
     if (window && !window.isDestroyed()) return window;
     if (!create) return undefined;
@@ -123,6 +131,7 @@ function start() {
     // A rebuilt window is shown again once its page can paint, so Windows brings it to the front.
     if (windows++) created.once('ready-to-show', () => desktop.open());
     window = created;
+    applyOverlay(created);
     return created;
   };
 
@@ -161,6 +170,36 @@ function start() {
     }, 250).unref();
   }
 
+  // New items: the taskbar count, the tray tooltip and Windows notifications for new important items.
+  // Windows itself holds notifications back while Focus assist (Do not disturb) is on.
+  let locked = false;
+  const notices = new Set<Notification>();
+  const attention = new DesktopAttention({
+    text, locale: app.getLocale(),
+    setOverlay: (count, description) => {
+      overlay = { count, description };
+      if (e2e) record('e2e-attention.jsonl', { overlay: count });
+      applyOverlay(mainWindow(false));
+    },
+    setTooltip: (label) => { if (!tray.isDestroyed() && desktop.origin && !desktop.quitting) tray.setToolTip(label); },
+    notify: (title, onClick) => {
+      if (e2e) { record('e2e-attention.jsonl', { notification: title }); return; }
+      if (!Notification.isSupported()) return;
+      // A title only: the body stays empty so no document text reaches the notification center.
+      const notice = new Notification({ title, body: '', icon });
+      // Keep a reference until it is clicked, or the click handler can be collected.
+      notices.add(notice);
+      if (notices.size > 10) notices.delete(notices.values().next().value!);
+      notice.on('click', () => { notices.delete(notice); onClick(); });
+      notice.show();
+    },
+    locked: () => locked || powerMonitor.getSystemIdleState(1) === 'locked',
+    focused: () => Boolean(window && !window.isDestroyed() && window.isVisible() && window.isFocused()),
+    openItem: (fragment) => desktop.open(fragment),
+  });
+  powerMonitor.on('lock-screen', () => { locked = true; });
+  powerMonitor.on('unlock-screen', () => { locked = false; attention.unlocked(); });
+
   app.on('second-instance', () => {
     if (e2e) record('e2e-events.jsonl', { event: 'second-instance' });
     desktop.open();
@@ -197,6 +236,7 @@ function start() {
     reopen: () => desktop.open(),
     busy: () => desktop.onBusy(),
     failed: (message) => desktop.onFailed(message),
+    attention: (update) => attention.update(update),
     exit: (code, requested) => void desktop.onServiceExit(code, requested),
   });
 }
