@@ -598,3 +598,16 @@ Branch `t3/integrate-electron-desktop` (from local main dfe1d89 plus 043f8a6). D
 - Second regression: the settings saves for the gateway search tool and 「儲存並套用」 showed 「無法讀取 OEP 的回覆」.
 - A Claude agent is fixing both and will build 1.0.17.
 - **Do not hand the desktop build to colleagues until 1.0.17 passes.**
+
+## 2026-11-29: MCP live test with the owner's MXO AI MCP (desktop 1.0.16)
+
+- The owner placed `templates/MXO_AI_MCP.exe` in the repo. It is the R&S oscilloscope MCP, signed by Rohde & Schwarz. It was excluded via `.git/info/exclude` so it can never be committed, and copied to `%LOCALAPPDATA%\OEP-tools\MXO_AI_MCP\` for OEP use.
+- It supports stdio and streamable-http, serverInfo "MXO AI MCP" 1.1.0, with 12 tools:
+  - scpi_connect, scpi_disconnect, scpi_enable_user_interaction, scpi_write, scpi_query, scpi_list_connections, scpi_get_screenshot, scpi_help_layout
+  - help_list_device_types, help_search, help_get_page, help_list_keywords
+- Steps in the installed desktop OEP: 能力 → MCP → 新增伺服器, a local program with `--transport stdio` and cwd set to the tool folder; 測試連線 found 12 tools; 信任 (signature shown); granted to 有容 · 主要工作區; restarted the runtime.
+- Chat test passed. 有容 chained help_list_device_types (MXO3, MXO4, MXO5, MXO5C, ScopeStudio), help_search and help_get_page, and returned TIMebase:SCALe with its format, range 200E-12…10E+3 s/div, *RST 20E-9, an example and the page ID.
+- Issues found:
+  1. The first chat turn right after the runtime restart failed in 1.1 s with no model calls (「這次處理未完成」). Later turns worked. Investigate.
+  2. The MCP form requires a working folder (`cwd`) even for a local exe. It should default to the exe's folder.
+  3. SCPI instrument tools are not tested; they need a reachable oscilloscope VISA address from the owner. Only query tools should be used unless the owner approves writes.
