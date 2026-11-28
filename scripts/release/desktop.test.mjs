@@ -4,11 +4,12 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { FuseV1Options } from '@electron/fuses';
 import { verifyInstallerPayload } from './build-desktop.mjs';
 import { classify, complianceArtifacts } from './compliance.mjs';
 import { desktopIcon } from './desktop-icon.mjs';
-import { desktopFuses, electronFile, packageImports, slimNodeModules } from './desktop.mjs';
+import { desktopFuses, desktopShell, electronFile, packageImports, slimNodeModules } from './desktop.mjs';
 
 const text = (value) => Buffer.from(value);
 
@@ -31,6 +32,37 @@ test('fuses keep run-as-Node for the service and turn off Node options and inspe
   assert.ok(!electronFile('apps/web/index.html') && !electronFile('vendor/python/python.exe'));
   // WebGPU's shader compiler is not shipped; OEP does not use WebGPU.
   assert.ok(electronFile('d3dcompiler_47.dll') && !electronFile('dxcompiler.dll'));
+});
+
+test('the packaged workbench forwards trusted file and folder drops from the sandboxed preload', async () => {
+  const files = await desktopShell('1.0.0');
+  assert.match(files['resources/app/main.cjs'].toString(), /preload:.*attachment-drop\.cjs/);
+  const paths = ['C:\\synthetic\\report.pdf', 'C:\\synthetic\\folder'];
+  const events = [];
+  let drop;
+  const location = new URL('http://127.0.0.1:47123/');
+  runInNewContext(files['resources/app/attachment-drop.cjs'].toString(), {
+    require(name) {
+      assert.equal(name, 'electron');
+      return { webUtils: { getPathForFile: (file) => file.path } };
+    },
+    window: { addEventListener(name, handler, capture) { assert.equal(name, 'drop'); assert.equal(capture, true); drop = handler; } },
+    location,
+    CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } },
+  });
+  const event = { isTrusted: true, dataTransfer: { files: paths.map((path) => ({ path })) },
+    target: { closest: (selector) => selector === '#chat-view', dispatchEvent: (event) => events.push(event) },
+    preventDefault: () => events.push('prevented'), stopImmediatePropagation: () => events.push('stopped') };
+  drop({ ...event, isTrusted: false });
+  drop({ ...event, dataTransfer: { files: [{ path: '' }] } });
+  location.pathname = '/document-preview.html';
+  drop(event);
+  assert.deepEqual(events, []);
+  location.pathname = '/';
+  drop(event);
+  assert.deepEqual(events.slice(0, 2), ['prevented', 'stopped']);
+  assert.equal(events[2].type, 'oep-desktop-drop');
+  assert.deepEqual(JSON.parse(events[2].detail), paths);
 });
 
 test('package imports are collected per specifier, ignoring type-only imports', () => {

@@ -41,10 +41,10 @@ import { reviewAction, uploadReviewSource } from './http/review.ts';
 import { HttpError, WebMessageError } from './http/errors.ts';
 import { codeForFallback, webMessage } from './http/messages.ts';
 import { WebEvents } from './http/events.ts';
-import { download, reportClientUpload, sendDownload, upload, uploadFailure } from './http/files.ts';
+import { attachLocalFiles, download, reportClientUpload, sendDownload, upload, uploadFailure } from './http/files.ts';
 import { browserURL, readExternalPreview, sendDocumentPreview } from './http/document-preview.ts';
 import { pdfAssetType, pdfPackage } from './http/pdf-assets.ts';
-import { convertWorkbook, isAttachmentImage, uploadType, uuid } from './runs/attachments.ts';
+import { convertWorkbook, isAttachmentImage, maxUpload, uploadExtensions, uploadType, uuid } from './runs/attachments.ts';
 import { workbookMime } from './runs/web-workbook.ts';
 import { previewFeatures, projects, WebStore } from './runs/web-store.ts';
 import { AgentTaskRunner } from './runs/agent-task.ts';
@@ -547,6 +547,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
     if (path === '/api/bootstrap' && method === 'GET') {
       send(response, 200, { csrf, agents, alias: runtime.alias, version: runtime.version,
+        attachments: { maxBytes: maxUpload, extensions: uploadExtensions, nativePicker: Boolean(referencePicker) ||
+          process.platform === 'win32' && Boolean(process.env.SystemRoot) },
         previewFeatures: enabledPreviews(), setupLocale: store.gatewaySetupLocale(),
         gatewaySetup: setup ? setupSaved ? 'saved' : store.gatewaySetupSkipped() ? 'skipped' : 'required' : null,
         knowledge: Boolean(runtime.knowledge),
@@ -1571,6 +1573,31 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const references = chat.references!;
     const referenceView = (file: ReturnType<typeof references.list>[number]) =>
       publicReference(file, store.external.workspace(workspaceID), references.confidential(file.path));
+    if (resource === 'attach-local' && method === 'POST' && item === undefined && extra === undefined) {
+      const input = await body(request);
+      const { picker, locale, paths } = input;
+      const fields = Object.keys(input).length;
+      const client = new AbortController();
+      response.once('close', () => client.abort());
+      const access = {
+        signal: client.signal, live: () => sessions.has(id) && Boolean(store.executionProfile(agentID, workspaceID)),
+        confidential: (file: ReturnType<typeof references.list>[number]) => store.external.workspace(workspaceID) === 'confidential' ||
+          references.confidential(file.path, file) || store.assistantProjects?.classificationForPath(file.path) === 'confidential',
+        audit: uploadAudit,
+      };
+      const selected = fields === 2 && (picker === 'file' || picker === 'folder') && (locale === 'en' || locale === 'zh-TW')
+        ? await references.choose(picker, locale, client.signal,
+          (paths) => attachLocalFiles(chat, session, paths, access, picker === 'folder'))
+        : fields === 1 && Array.isArray(paths) && paths.length && paths.every((path) => typeof path === 'string')
+          ? await attachLocalFiles(chat, session, paths, access)
+          : undefined;
+      if (!selected) throw new HttpError(400, 'reference-unavailable');
+      const { uploads, local, failures } = selected;
+      const added = Boolean(uploads.length || local.length);
+      if (added) events.notify(id);
+      if (!response.destroyed) send(response, added ? 201 : 200, { uploads, references: local.map(referenceView), failures });
+      return;
+    }
     if (resource === 'references') {
       if (item && uuid.test(item)) {
         const file = references.get(id, item);

@@ -36,6 +36,7 @@ let projectBusy = false;
 let assistantEntries = [];
 let externalModels = [];
 let gatewayConfigured = true;
+let attachmentPolicy;
 const sessionScopes = new Map();
 const sessionsPath = (agentId, workspaceId) => `/api/agents/${agentId}/workspaces/${workspaceId}/sessions`;
 const sessionPath = (id) => {
@@ -44,6 +45,7 @@ const sessionPath = (id) => {
 };
 const sessionAgent = (id) => assistantEntries.find(({ id: agentId }) => agentId === sessionScopes.get(id)?.agentId);
 const pick = find('pick');
+const attachMenu = find('attach-menu');
 const fileInput = find('file-input');
 const chatView = find('chat-view');
 const prompt = find('prompt');
@@ -56,9 +58,10 @@ const activityList = find('activity');
 const sessionTitle = find('session-title');
 const projectFilesToggle = find('toggle-project-files');
 const attachmentList = find('attachments');
+const attachmentChips = find('composer-attachment-chips');
+let attachmentChipKey;
 const artifactList = find('artifacts');
 const uploadStatus = find('upload-status');
-const referencePicker = find('reference-picker');
 const attachPastedPaths = find('attach-pasted-paths');
 const connection = find('connection');
 const notice = find('error');
@@ -142,7 +145,10 @@ function setControls() {
   cancelTurn.hidden = !cancellable;
   cancelTurn.disabled = !cancellable || Boolean(current?.cancelling);
   pick.disabled = !current || uploadBusy || stopped || inactive;
-  if (pick.disabled) chatView.classList.remove('dragging');
+  if (pick.disabled) {
+    chatView.classList.remove('dragging');
+    setAttachMenu(false);
+  }
   prompt.disabled = !current || stopped || inactive;
   find('session-alias').disabled = !current || !modelSettings || Boolean(current.aliasUpdating) || stopped || inactive;
   voice.update();
@@ -154,9 +160,6 @@ function setControls() {
     assistant.modelSource === 'gateway' || stopped || inactive;
   find('project-read').hidden = !current || !find('project-read-folder').options.length || stopped || inactive;
   find('project-read-button').disabled = uploadBusy;
-  referencePicker.hidden = !current || stopped || inactive;
-  find('pick-reference-file').disabled = pick.disabled;
-  find('pick-reference-folder').disabled = pick.disabled;
   find('project-reference-button').disabled = pick.disabled;
   attachPastedPaths.hidden = !current?.pathPaste;
   attachPastedPaths.disabled = pick.disabled;
@@ -432,6 +435,7 @@ function renderPanel(context) {
     const label = node('label');
     label.append(checkbox, node('span', attachment.name));
     const entry = node('li');
+    entry.dataset.attachment = attachment.id;
     entry.append(label);
     if (attachment.converted) entry.append(node('small', message('chat.converted-to-csv-with-worksheet-names-and')));
     const url = `${path}/${attachment.kind === 'reference' ? 'references' : 'attachments'}/${attachment.id}`;
@@ -497,9 +501,40 @@ function renderPanel(context) {
 }
 
 function updateAttachmentCount() {
+  const context = current;
   const button = find('manage-attachments');
-  button.hidden = !current?.state?.attachments.length;
-  setText(button, message('chat.selected-attachments-count', { count: current?.selected.size ?? 0 }));
+  button.hidden = !context?.state?.attachments.length;
+  setText(button, message('chat.selected-attachments-count', { count: context?.selected.size ?? 0 }));
+  const files = new Map(context?.state?.attachments.map((file) => [file.id, file]));
+  const selected = [...(context?.selected ?? [])].map((id) => files.get(id)).filter(Boolean);
+  const key = JSON.stringify([context?.id, selected.map(({ id, revision }) => [id, revision])]);
+  if (key === attachmentChipKey) return;
+  attachmentChipKey = key;
+  const chips = selected.map((file) => {
+    const local = file.kind === 'reference';
+    const url = `${context.path}/${local ? 'references' : 'attachments'}/${file.id}`;
+    const preview = action(file.name, () => void openPreview(file, url, context, preview));
+    setAttribute(preview, 'aria-label', message('chat.preview-name', { name: file.name }));
+    preview.title = file.location ?? file.name;
+    const remove = action('✕', () => {
+      const next = chip.nextElementSibling ?? chip.previousElementSibling;
+      const nextId = next?.dataset.attachment;
+      context.selected.delete(file.id);
+      const checkbox = attachmentList.querySelector(`[data-attachment="${CSS.escape(file.id)}"] input`);
+      if (checkbox) checkbox.checked = false;
+      updateAttachmentCount();
+      (attachmentChips.querySelector(`[data-attachment="${CSS.escape(nextId ?? '')}"] button:last-child`) ?? prompt).focus();
+    });
+    setAttribute(remove, 'aria-label', message('chat.remove-selected-attachment', { name: file.name }));
+    const chip = node('li', undefined, 'composer-attachment-chip');
+    chip.dataset.attachment = file.id;
+    chip.dataset.kind = local ? 'reference' : 'upload';
+    const label = local ? message('chat.attachment-local') : message('chat.attachment-uploaded');
+    chip.append(preview, node('small', label), remove);
+    return chip;
+  });
+  attachmentChips.replaceChildren(...chips);
+  attachmentChips.hidden = !chips.length;
 }
 
 function action(text, handler) {
@@ -1285,7 +1320,7 @@ function select(id) {
   if (!closePanel(false)) return;
   voice.cancel();
   find('project-read').open = false;
-  referencePicker.open = false;
+  setAttachMenu(false);
   if (current) drafts.set(current.id, { text: prompt.value });
   current?.events.close();
   current?.abort.abort();
@@ -1541,67 +1576,101 @@ function renderAssistantSessions(group, entry, query) {
 }
 
 
-async function upload(files) {
+async function attachItems(add, onAttach) {
   const context = current;
-  if (pick.disabled || !files.length) return;
+  if (pick.disabled) return;
   uploadBusy = true;
   context.requestError = false;
   showError();
   setControls();
-  let succeeded = 0;
-  let oversized = 0;
-  const failures = [];
+  const counts = { uploads: 0, references: 0, failures: [] };
   try {
-    for (const file of files) {
-      if (current !== context || stopped) break;
-      if (file.size > 20 * 1024 * 1024) { oversized++; continue; }
-      setText(uploadStatus, message('chat.uploading-name', { name: file.name }));
-      try {
-        const result = await uploadAttachment(context.path, file);
-        context.selected.add(result.id);
-        succeeded++;
-      } catch (error) { failures.push(joinText([file.name, errorText(error)])); }
-    }
+    await add(context, counts);
+  } catch (error) { counts.failures.push(errorText(error)); }
+  finally {
     if (current === context && !stopped) {
       setText(uploadStatus, joinText([
-        succeeded ? message('chat.upload-complete-files-count-select-the-files', { count: succeeded }) : '',
-        failures.length ? message('chat.attach-files-failed', { count: failures.length }) : '',
-        oversized ? message('references.oversized') : '',
+        counts.uploads ? message('chat.upload-complete', { count: counts.uploads }) : '',
+        counts.references ? message('references.attached', { count: counts.references }) : '',
+        counts.failures.length ? message('chat.attach-files-failed', { count: counts.failures.length }) : '',
       ], ' '));
-      if (failures.length) { context.requestError = true; showError(joinText(failures, '\n')); }
-      refresh(context);
+      if (counts.failures.length) {
+        context.requestError = true;
+        showError(joinText(counts.failures, '\n'));
+      }
+      if (counts.uploads || counts.references) {
+        if (!counts.failures.length) onAttach?.();
+        refresh(context);
+      }
     }
-  } finally {
     uploadBusy = false;
     setControls();
   }
 }
 
-async function addReferences(data, onAttach) {
-  const context = current;
-  if (pick.disabled) return;
-  uploadBusy = true;
-  setControls();
-  showError();
-  setText(uploadStatus, 'picker' in data ? message('references.waiting-picker') : '');
-  try {
-    const result = await request(context.path + '/references', { data, signal: context.abort.signal });
-    if (current !== context) return;
-    for (const file of result.references) context.selected.add(file.id);
-    setText(uploadStatus, result.references.length ? message('references.attached', { count: result.references.length }) : '');
-    if (result.references.length) {
-      onAttach?.();
-      refresh(context);
+async function selectLocalItems(context, counts, data, statusText, route = '/attach-local') {
+  setText(uploadStatus, statusText ?? '');
+  const { uploads = [], references, failures = [] } = await request(context.path + route, { data, signal: context.abort.signal });
+  for (const file of [...uploads, ...references]) context.selected.add(file.id);
+  counts.uploads += uploads.length;
+  counts.references += references.length;
+  counts.failures.push(...failures.map(({ name, detail }) => joinText([name, serverText(detail)])));
+  return uploads.length + references.length + failures.length;
+}
+
+function pickLocalItems(context, counts, kind, statusText = message('references.waiting-picker')) {
+  return selectLocalItems(context, counts, { picker: kind, locale: getLocale() }, statusText);
+}
+
+function upload(files, folders = []) {
+  if (!files.length && !folders.length) return;
+  return attachItems(async (context, counts) => {
+    const localFiles = [];
+    for (const file of files) {
+      if (current !== context || stopped) return;
+      const dot = file.name.lastIndexOf('.');
+      const extension = dot > 0 ? file.name.slice(dot).toLowerCase() : '';
+      const ineligible = file.size > attachmentPolicy.maxBytes
+        ? message('server.upload-too-large', { size: attachmentPolicy.maxBytes / (1024 * 1024) })
+        : !attachmentPolicy.extensions.includes(extension) ? message('server.attachment-type') : null;
+      if (ineligible) {
+        localFiles.push(joinText([file.name, ineligible]));
+        continue;
+      }
+      setText(uploadStatus, message('chat.uploading-name', { name: file.name }));
+      try {
+        const result = await uploadAttachment(context.path, file);
+        context.selected.add(result.id);
+        counts.uploads++;
+      } catch (error) {
+        const failures = error instanceof RequestError && error.detail?.code === 'attachment-type' ? localFiles : counts.failures;
+        failures.push(joinText([file.name, errorText(error)]));
+      }
     }
-  } catch (error) {
-    if (current === context) {
-      setText(uploadStatus, '');
-      showError(error);
+    if (current !== context || stopped) return;
+    if (localFiles.length && (!attachmentPolicy.nativePicker || !await pickLocalItems(context, counts, 'file', message('chat.confirm-attachment-file')))) {
+      counts.failures.push(...localFiles);
     }
-  } finally {
-    uploadBusy = false;
-    setControls();
+    for (const folder of folders) {
+      if (current !== context || stopped) return;
+      await pickLocalItems(context, counts, 'folder', message('chat.confirm-attachment-folder', { name: folder }));
+    }
+  });
+}
+
+function setAttachMenu(open) {
+  attachMenu.hidden = !open;
+  pick.setAttribute('aria-expanded', String(open));
+}
+
+function selectAttachmentKind(kind) {
+  setAttachMenu(false);
+  pick.focus();
+  if (kind === 'file' && !attachmentPolicy.nativePicker) {
+    fileInput.click();
+    return;
   }
+  void attachItems((context, counts) => pickLocalItems(context, counts, kind));
 }
 
 function namePastedFile(file) {
@@ -3034,18 +3103,40 @@ async function createAgentSession(agentId) {
   }
   return current;
 }
-pick.addEventListener('click', () => fileInput.click());
-for (const kind of ['file', 'folder']) find('pick-reference-' + kind).addEventListener('click', () => {
-  referencePicker.open = false;
-  void addReferences({ picker: kind, locale: getLocale() });
+const attachOptions = [...attachMenu.querySelectorAll('button')];
+pick.addEventListener('click', () => {
+  const open = attachMenu.hidden;
+  setAttachMenu(open);
+  if (open) attachOptions[0].focus();
+});
+const attachmentPicker = pick.parentElement;
+for (const kind of ['file', 'folder']) find('attach-' + kind).addEventListener('click', () => selectAttachmentKind(kind));
+attachmentPicker.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !attachMenu.hidden) {
+    event.preventDefault();
+    setAttachMenu(false);
+    pick.focus();
+  } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault();
+    const index = attachOptions.indexOf(document.activeElement);
+    setAttachMenu(true);
+    attachOptions[index < 0 ? Number(event.key === 'ArrowUp') : 1 - index].focus();
+  }
+});
+attachmentPicker.addEventListener('focusout', (event) => {
+  if (!attachmentPicker.contains(event.relatedTarget)) setAttachMenu(false);
+});
+document.addEventListener('click', (event) => {
+  if (!attachmentPicker.contains(event.target)) setAttachMenu(false);
 });
 find('project-reference-button').addEventListener('click', () =>
-  void addReferences({ folder: find('project-read-folder').value }, () => { find('project-read').open = false; }));
+  void attachItems((context, counts) => selectLocalItems(context, counts, { folder: find('project-read-folder').value }, '', '/references'),
+    () => { find('project-read').open = false; }));
 attachPastedPaths.addEventListener('click', () => {
   const context = current;
   const paste = context?.pathPaste;
   if (!paste) return;
-  void addReferences({ paths: paste.paths }, () => {
+  void attachItems((context, counts) => selectLocalItems(context, counts, { paths: paste.paths }), () => {
     if (prompt.value.slice(paste.start, paste.start + paste.text.length) === paste.text) {
       prompt.setRangeText('', paste.start, paste.start + paste.text.length, 'end');
     }
@@ -3073,8 +3164,23 @@ document.addEventListener('drop', (event) => {
   chatView.classList.remove('dragging');
   if (!event.dataTransfer?.types.includes('Files')) return;
   event.preventDefault();
-  if (canDrop(event.target)) void upload([...event.dataTransfer.files]);
+  if (!canDrop(event.target)) return;
+  const items = [...event.dataTransfer.items].filter((item) => item.kind === 'file');
+  const folders = [];
+  const files = items.length ? items.flatMap((item) => {
+    const entry = item.webkitGetAsEntry?.();
+    if (entry?.isDirectory) { folders.push(entry.name); return []; }
+    const file = item.getAsFile();
+    return file ? [file] : [];
+  }) : [...event.dataTransfer.files];
+  void upload(files, folders);
 }, true);
+document.addEventListener('oep-desktop-drop', (event) => {
+  chatView.classList.remove('dragging');
+  if (canDrop(event.target)) {
+    void attachItems((context, counts) => selectLocalItems(context, counts, { paths: JSON.parse(event.detail) }));
+  }
+});
 prompt.addEventListener('paste', (event) => {
   const data = event.clipboardData;
   if (!data || pick.disabled) return;
@@ -3153,7 +3259,8 @@ const executeCommand = bindCommands(prompt, find('slash-palette'), find('command
   },
   '/attach'() {
     if (pick.disabled) throw new LocalizedError(message('chat.could-not-select-attachments-open-a-session'));
-    pick.click();
+    setAttachMenu(true);
+    attachOptions[0].focus();
   },
   async '/ask'(argument) {
     const [, vault, question] = /^(\S+)\s+([\s\S]+)$/.exec(argument) ?? [];
@@ -3172,7 +3279,10 @@ const executeCommand = bindCommands(prompt, find('slash-palette'), find('command
       renderSessions();
     } : undefined };
   },
-}, showError);
+}, (error) => {
+  if (current) current.requestError = Boolean(error);
+  showError(error);
+});
 
 prompt.addEventListener('keydown', (event) => {
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
@@ -3314,6 +3424,7 @@ try {
     find('menu-locale').value = getLocale();
   }
   projects = bootstrap.projects;
+  attachmentPolicy = bootstrap.attachments;
   applyPreviews(bootstrap.previewFeatures);
   gatewayConfigured = !bootstrap.gatewaySetup;
   await voice.loadSettings();

@@ -125,16 +125,20 @@ export class LocalReferences {
     return reply;
   }
 
-  async pick(session: string, kind: PickerKind, locale: 'en' | 'zh-TW', signal: AbortSignal, current: () => boolean) {
+  async choose<T>(kind: PickerKind, locale: 'en' | 'zh-TW', signal: AbortSignal, use: (paths: string[]) => Promise<T>) {
     if (this.picking) throw failure('reference-picker-busy', 409);
     this.picking = true;
     try {
-      const paths = await this.picker(kind, locale, signal);
-      return paths.length ? await this.attach(session, paths, current, signal, kind === 'folder') : [];
+      return await use(await this.picker(kind, locale, signal));
     } finally { this.picking = false; }
   }
 
-  async attach(session: string, paths: string[], current: () => boolean, signal?: AbortSignal, directory?: boolean) {
+  pick(session: string, kind: PickerKind, locale: 'en' | 'zh-TW', signal: AbortSignal, current: () => boolean) {
+    return this.choose(kind, locale, signal, async (paths) =>
+      paths.length ? this.attach(session, paths, current, signal, kind === 'folder') : []);
+  }
+
+  async inspectSelection(paths: string[], signal?: AbortSignal, directory?: boolean) {
     if (paths.length < 1 || paths.length > batchLimit) throw failure('reference-count', 400);
     const unique = new Map(paths.map((value) => {
       const path = absolutePath(value);
@@ -147,16 +151,22 @@ export class LocalReferences {
         mime: inspected.directory ? 'inode/directory' : referenceType(path), hash: identityHash(inspected.identity),
         classification: 'unclassified', createdAt: Date.now() });
     }
-    if (!current() || signal?.aborted) throw failure('session-not-found', 404);
-    this.ledger.add(session, records);
     return records;
   }
 
-  async workflowSource(kind: PickerKind, locale: 'en' | 'zh-TW', signal: AbortSignal) {
-    if (this.picking) throw failure('reference-picker-busy', 409);
-    this.picking = true;
-    try {
-      const [selected] = await this.picker(kind, locale, signal);
+  saveSelection(session: string, records: LocalReference[], current: () => boolean, signal?: AbortSignal) {
+    if (!current() || signal?.aborted) throw failure('session-not-found', 404);
+    if (records.length) this.ledger.add(session, records);
+  }
+
+  async attach(session: string, paths: string[], current: () => boolean, signal?: AbortSignal, directory?: boolean) {
+    const records = await this.inspectSelection(paths, signal, directory);
+    this.saveSelection(session, records, current, signal);
+    return records;
+  }
+
+  workflowSource(kind: PickerKind, locale: 'en' | 'zh-TW', signal: AbortSignal) {
+    return this.choose(kind, locale, signal, async ([selected]) => {
       if (!selected) return;
       const path = absolutePath(selected);
       const inspected = await this.inspect(path, kind === 'folder', signal);
@@ -164,7 +174,7 @@ export class LocalReferences {
       return { id: randomUUID(), revision: randomUUID(), path, name: basename(path), ...inspected,
         mime: inspected.directory ? 'inode/directory' : referenceType(path), hash: identityHash(inspected.identity),
         classification: 'unclassified', createdAt: Date.now() } satisfies LocalReference;
-    } finally { this.picking = false; }
+    });
   }
 
   get(session: string, id: string) { return this.ledger.get(session, id); }
@@ -254,8 +264,8 @@ export class LocalReferences {
     return { reference: file.id, name: args.path ?? file.name, identityHash: hash, ...result.result };
   }
 
-  async readDocument(session: string, file: LocalReference, signal: AbortSignal) {
-    if (file.directory || !/\.(?:pdf|html?)$/i.test(file.name)) throw failure('reference-format');
+  async readSelectedFile(file: LocalReference, signal: AbortSignal) {
+    if (file.directory) throw failure('reference-format');
     if (!file.identity.size || file.identity.size > maxUpload) throw failure('reference-range');
     const reply = await this.worker(file.path, { action: 'document', expected: file.identity, directory: false }, signal,
       Math.ceil(file.identity.size / 3) * 4 + 4096);
@@ -266,9 +276,14 @@ export class LocalReferences {
     signal.throwIfAborted();
     if (!result.base64 || !result.chunkSha256) throw failure('reference-unavailable');
     const bytes = Buffer.from(result.base64, 'base64');
-    if (bytes.length !== file.identity.size || !this.ledger.recordAccess(session, file, 'read', undefined, result.chunkSha256)) {
-      throw failure('reference-changed', 409);
-    }
+    if (bytes.length !== file.identity.size) throw failure('reference-changed', 409);
+    return { bytes, hash: result.chunkSha256 };
+  }
+
+  async readDocument(session: string, file: LocalReference, signal: AbortSignal) {
+    if (!/\.(?:pdf|html?)$/i.test(file.name)) throw failure('reference-format');
+    const { bytes, hash } = await this.readSelectedFile(file, signal);
+    if (!this.ledger.recordAccess(session, file, 'read', undefined, hash)) throw failure('reference-changed', 409);
     return bytes;
   }
 }

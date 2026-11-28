@@ -13,59 +13,131 @@ const prompt = "document.querySelector('#prompt')";
 const status = "document.querySelector('#upload-status')";
 const picker = "document.querySelector('#file-input')";
 
-export async function verifyLocalReferences(page: Page, files: { picked: string; pasted: string; folder: string; pdf: string; html: string },
-  click: (selector: string) => Promise<void>) {
-  const label = () => page.evaluate<string>("document.querySelector('#reference-picker summary').textContent");
-  assert.equal(await label(), '附加本機檔案／資料夾');
-  await click('#reference-picker summary');
-  await click('#pick-reference-file');
-  await page.ready("document.querySelector('.reference-chip[title$=\"picker-reference.csv\"]')");
-  const picked = await page.evaluate<string>("document.querySelector('#chat-resources .reference-chip').title");
-  assert.equal(picked, files.picked);
-  await selectLocale(page, 'en');
-  assert.equal(await label(), 'Attach local files or folder');
-  await click('#reference-picker summary');
-  await click('#pick-reference-folder');
-  await page.ready("document.querySelector('#chat-resources .reference-chip[title$=\"synthetic folder\"]')");
-  const clip = [files.pasted, files.picked, files.pdf, files.html].map(path => `"${path}"`).join('\r\n');
-  assert.equal(await page.evaluate(`(() => {
-    ${prompt}.value = 'Synthetic instructions\\n';
-    ${prompt}.setSelectionRange(${prompt}.value.length, ${prompt}.value.length);
-    const data = new DataTransfer();
-    data.setData('text/plain', ${JSON.stringify(clip)});
-    return !${prompt}.dispatchEvent(new ClipboardEvent('paste', {bubbles:true, cancelable:true, clipboardData:data}));
-  })()`), true);
-  assert.equal(await page.evaluate("document.querySelector('#attach-pasted-paths').textContent"), 'Attach as file references');
-  await click('#attach-pasted-paths');
-  await page.ready("document.querySelector('#chat-resources .reference-chip[title$=\"pasted-reference.json\"]')");
-  assert.equal(await page.evaluate(`${prompt}.value`), 'Synthetic instructions\n');
-  await click('#chat-resources .reference-chip[title$="pasted-reference.json"]');
-  await page.ready("document.querySelector('#file-preview pre')?.textContent.includes('Synthetic JSON preview')");
-  await click('#chat-resources .reference-chip[title$="reference-pdf.pdf"]');
-  await page.ready("document.querySelector('#file-preview > div:not([hidden]) .pdf-paper')?.dataset.rendered === '1'");
-  await click('#chat-resources .reference-chip[title$="reference-report.html"]');
-  await page.ready("document.querySelector('#file-preview > div:not([hidden]) iframe.html-preview')?.dataset.loaded === 'true'");
-  await click('#chat-resources .reference-chip[title$="synthetic folder"]');
-  await page.ready("document.querySelector('#file-preview > div:not([hidden]) .preview-body p')?.textContent === 'No available entries in this folder.'");
-  await click('#close-files');
-  for (const locale of ['en', 'zh-TW'] as const) {
-    await selectLocale(page, locale);
-    for (const kind of ['drop', 'paste']) {
-      assert.equal(await page.evaluate(`(() => {
-        const data = new DataTransfer();
-        data.items.add(new File([new Uint8Array(20 * 1024 * 1024 + 1)], 'oversized.csv', {type:'text/csv'}));
-        const event = ${JSON.stringify(kind)} === 'paste'
-          ? new ClipboardEvent('paste', {bubbles:true, cancelable:true, clipboardData:data})
-          : new DragEvent('drop', {bubbles:true, cancelable:true, dataTransfer:data});
-        return !${prompt}.dispatchEvent(event);
-      })()`), true);
-      assert.match(await page.evaluate<string>(`${status}.textContent`),
-        locale === 'en' ? /20 MiB.*Attach local files or folder/ : /20 MiB.*附加本機檔案／資料夾/);
-      assert.equal(await page.evaluate("document.querySelector('#error').hidden"), true);
+type ReferenceFixtures = { pasted: string; folder: string; pdf: string; html: string; large: string; unsupported: string };
+
+export async function verifyLocalReferences(page: Page, files: ReferenceFixtures, click: (selector: string) => Promise<void>,
+  selectNative: (paths: string[]) => void, registerReferences: (paths: string[], confidential: string) => Promise<void>) {
+  const chip = (name: string, kind: 'upload' | 'reference') =>
+    '#composer-attachment-chips [data-kind="' + kind + '"]:has(button[title$="' + name + '"])';
+  const element = (selector: string) => 'document.querySelector(' + JSON.stringify(selector) + ')';
+  const expectChip = async (name: string, kind: 'upload' | 'reference', label: string) => {
+    const target = element(chip(name, kind));
+    await page.ready(target + '?.checkVisibility()');
+    assert.equal(await page.evaluate(target + ".querySelector('small').textContent"), label);
+    assert.equal(await page.evaluate(target + '?.compareDocumentPosition(' + prompt + ')'), 4);
+  };
+  const attachMenu = async (kind: 'file' | 'folder', labels: readonly string[], selected: string[]) => {
+    selectNative(selected);
+    assert.equal(await page.evaluate("document.querySelector('#pick').textContent"), labels[0]);
+    assert.equal(await page.evaluate("document.querySelector('#reference-picker')"), null);
+    await click('#pick');
+    assert.deepEqual(await page.evaluate("[...document.querySelectorAll('#attach-menu [role=menuitem]')].map(button => button.textContent)"),
+      labels.slice(1));
+    assert.equal(await page.evaluate("document.querySelector('#pick').getAttribute('aria-expanded')"), 'true');
+    assert.equal(await page.evaluate("document.querySelector('#attach-menu').checkVisibility()"), true);
+    await click('#attach-' + kind);
+    assert.equal(await page.evaluate("document.querySelector('#pick').getAttribute('aria-expanded')"), 'false');
+  };
+  try {
+    for (const width of [390, 1440]) {
+      await page.command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      await page.ready('innerWidth === ' + width);
+      for (const locale of ['zh-TW', 'en'] as const) {
+        await selectLocale(page, locale);
+        const labels = locale === 'en' ? ['Attach', 'File', 'Folder', 'Uploaded', 'Local reference'] : ['附加', '檔案', '資料夾', '已上傳', '引用本機'];
+        await attachMenu('file', labels, [files.pdf, files.large, files.unsupported]);
+        for (const [name, kind, label] of [
+          ['reference-pdf.pdf', 'upload', labels[3]], ['oversized.csv', 'reference', labels[4]], ['unsupported.bin', 'reference', labels[4]],
+        ] as const) await expectChip(name, kind, label);
+        const localPath = await page.evaluate<string>(element(chip('oversized.csv', 'reference')) + '.firstElementChild.title');
+        assert.equal(localPath, files.large);
+        const preview = chip('reference-pdf.pdf', 'upload') + ' button:first-child';
+        await click(preview);
+        await page.ready("document.querySelector('#file-preview > div:not([hidden]) .pdf-paper')?.dataset.rendered === '1'");
+        await click('#close-files');
+        await attachMenu('folder', labels, [files.folder]);
+        await expectChip('synthetic folder', 'reference', labels[4]);
+        await click(chip('synthetic folder', 'reference') + ' button:first-child');
+        await page.ready("document.querySelector('#file-preview > div:not([hidden]) .preview-body p')?.textContent === " +
+          JSON.stringify(locale === 'en' ? 'No available entries in this folder.' : '此資料夾沒有可讀取的項目。'));
+        await click('#close-files');
+        for (const [name, kind] of [
+          ['reference-pdf.pdf', 'upload'], ['oversized.csv', 'reference'], ['unsupported.bin', 'reference'], ['synthetic folder', 'reference'],
+        ] as const) {
+          const selector = chip(name, kind);
+          const id = await page.evaluate<string>(element(selector) + '.dataset.attachment');
+          await click(selector + ' button:last-child');
+          assert.equal(await page.evaluate(element(selector)), null);
+          assert.equal(await page.evaluate(element('#attachments [data-attachment="' + id + '"] input') + '.checked'), false);
+        }
+        assert.equal(await page.evaluate("document.querySelector('#composer-attachment-chips').hidden"), true);
+      }
     }
+    const clip = [files.pasted, files.large, files.folder].map(path => '"' + path + '"').join('\r\n');
+    assert.equal(await page.evaluate(`(() => {
+      const prompt = ${prompt};
+      prompt.value = 'Synthetic instructions\n';
+      prompt.focus();
+      prompt.setSelectionRange(prompt.value.length, prompt.value.length);
+      const data = new DataTransfer();
+      data.setData('text/plain', ${JSON.stringify(clip)});
+      return !prompt.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
+    })()`), true);
+    assert.equal(await page.evaluate("document.querySelector('#attach-pasted-paths').textContent"), 'Attach pasted paths');
+    await click('#attach-pasted-paths');
+    await expectChip('pasted-reference.json', 'upload', 'Uploaded');
+    await expectChip('oversized.csv', 'reference', 'Local reference');
+    await expectChip('synthetic folder', 'reference', 'Local reference');
+    assert.equal(await page.evaluate(prompt + '.value'), 'Synthetic instructions\n');
+    await click(chip('pasted-reference.json', 'upload') + ' button:first-child');
+    await page.ready("document.querySelector('#file-preview pre')?.textContent.includes('Synthetic JSON preview')");
+    await click('#close-files');
+
+    const drop = async (path: string, name: string, kind: 'upload' | 'reference') => {
+      const at = await page.evaluate<{ x: number; y: number }>("(() => {const box = " + prompt +
+        ".getBoundingClientRect(); return {x: Math.floor(box.x + box.width / 2), y: Math.floor(box.y + box.height / 2)};})()");
+      selectNative([path]);
+      const data = { items: [], files: [path], dragOperationsMask: 1 };
+      for (const type of ['dragEnter', 'dragOver', 'drop']) await page.command('Input.dispatchDragEvent', { type, ...at, data });
+      await expectChip(name, kind, kind === 'upload' ? 'Uploaded' : 'Local reference');
+      await click(chip(name, kind) + ' button:last-child');
+    };
+    await click(chip('synthetic folder', 'reference') + ' button:last-child');
+    await click(chip('oversized.csv', 'reference') + ' button:last-child');
+    await drop(files.folder, 'synthetic folder', 'reference');
+    await drop(files.large, 'oversized.csv', 'reference');
+    await drop(files.pdf, 'reference-pdf.pdf', 'upload');
+
+    selectNative([files.large]);
+    assert.equal(await page.evaluate("(() => {const data = new DataTransfer(); data.items.add(new File([" +
+      "new Uint8Array(20 * 1024 * 1024 + 1)], 'oversized.csv', {type: 'text/csv'})); return !" + prompt +
+      ".dispatchEvent(new ClipboardEvent('paste', {bubbles:true, cancelable:true, clipboardData:data}));})()"), true);
+    await expectChip('oversized.csv', 'reference', 'Local reference');
+    assert.equal(await page.evaluate("document.querySelector('#error').hidden"), true);
+
+    await registerReferences([files.pasted, files.pdf, files.html], files.pasted);
+    for (const [name, check] of [
+      ['pasted-reference.json', "document.querySelector('#file-preview pre')?.textContent.includes('Synthetic JSON preview')"],
+      ['reference-pdf.pdf', "document.querySelector('#file-preview > div:not([hidden]) .pdf-paper')?.dataset.rendered === '1'"],
+      ['reference-report.html', "document.querySelector('#file-preview > div:not([hidden]) iframe.html-preview')?.dataset.loaded === 'true'"],
+    ]) {
+      const resource = '#chat-resources .reference-chip[title$="' + name + '"]';
+      await page.ready(element(resource));
+      await click(resource);
+      await page.ready(check);
+      await click('#close-files');
+    }
+    await attachMenu('file', ['Attach', 'File', 'Folder'], [files.pasted]);
+    await expectChip('pasted-reference.json', 'reference', 'Local reference');
+    assert.equal(await page.evaluate("document.querySelectorAll('#attachments label:not(.reference-chip)').length > 0 && " +
+      "[...document.querySelectorAll('#attachments label:not(.reference-chip)')].filter(label => label.textContent === 'pasted-reference.json').length"), 1);
+    await page.evaluate(prompt + ".value = ''");
+  } finally {
+    selectNative([]);
+    await selectLocale(page, 'zh-TW');
+    await page.command('Emulation.clearDeviceMetricsOverride');
   }
-  await page.evaluate(`${prompt}.value = ''`);
-  console.log('Local references passed in Chromium (fake native picker, pasted paths, preview, oversized drop/paste, zh-TW and en).');
+  console.log('Attachment routing passed in Chromium (native picker, pasted paths, previews, file and folder drops, both locales and widths).');
 }
 
 const paste = (page: Page, name: string, content: string | number[], type: string) => page.evaluate(`(() => {
@@ -94,7 +166,8 @@ export async function verifyBenchmarkUploads(page: Page, audit: string, click: (
   });`);
   const openPicker = async () => {
     const count = await page.evaluate<number>(`Number(${picker}.dataset.observedPickerClicks ?? 0)`);
-    await click('#pick');
+    if (process.platform === 'win32') await page.evaluate(`${picker}.click()`);
+    else { await click('#pick'); await click('#attach-file'); }
     assert.equal(await page.evaluate<number>(`Number(${picker}.dataset.observedPickerClicks)`), count + 1);
   };
   await page.command('Page.setInterceptFileChooserDialog', { enabled: true });

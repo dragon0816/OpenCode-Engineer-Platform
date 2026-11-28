@@ -39,6 +39,16 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
   };
   const session = await json(await api.post('/api/sessions', { agent: 'inspector' }), 201);
   const path = '/api/sessions/' + session.id;
+  async function selectReference() {
+    const { references: [reference] } = await json(await api.post(path + '/references', { picker: 'file', locale: 'zh-TW' }), 201);
+    const checkbox = `#attachments [data-attachment="${reference.id}"] .reference-chip[title$="picker-reference.csv"] input`;
+    await activate('#manage-attachments');
+    await focus(checkbox);
+    await key(' ', 'Space', 32);
+    await page.ready('!!document.querySelector(' + JSON.stringify(checkbox + ':checked') + ')');
+    await escape();
+    await page.ready(closePanel);
+  }
   await page.evaluate('localStorage.setItem("oep.activeSession", ' + JSON.stringify(session.id) + ')');
   await reload();
   await page.evaluate('document.querySelector("#open-settings").click()');
@@ -130,11 +140,7 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
         await page.ready(closePanel);
       }
       const includeReference = referencePicker && locale === 'zh-TW' && width === 1440;
-      if (includeReference) {
-        await activate('#reference-picker summary');
-        await activate('#pick-reference-file');
-        await page.ready(`document.querySelector('#attachments .reference-chip[title$="picker-reference.csv"] input:checked')`);
-      }
+      if (includeReference) await selectReference();
       assert.equal(await page.evaluate('!!document.querySelector("#prepare-external-helper")'), false);
       const task = 'Synthetic public coding task ' + locale + ' ' + width;
       await page.evaluate('document.querySelector("#prompt").value = ' + JSON.stringify(task));
@@ -173,11 +179,7 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
   await setSource('codex_cli');
   await reload('Connected');
   await page.ready("document.querySelector('#session-alias').value === 'external:codex_cli'");
-  if (referencePicker) {
-    await activate('#reference-picker summary');
-    await activate('#pick-reference-file');
-    await page.ready(`document.querySelector('#attachments .reference-chip[title$="picker-reference.csv"] input:checked')`);
-  }
+  if (referencePicker) await selectReference();
   await page.evaluate("document.querySelector('#prompt').value = 'Synthetic direct external chat'");
   await activate('#send');
   await page.ready("document.querySelector('#messages').textContent.includes('Synthetic external reply')");
