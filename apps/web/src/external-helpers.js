@@ -144,10 +144,10 @@ function modal(title, opener) {
 
 // Helpers whose CLI the owner installs from a package rather than a single executable.
 const installGuides = {
-  cursor_agent: { link: 'externalHelpers.settings.cursorInstall', setup: 'externalHelpers.settings.cursorSetup',
-    href: 'https://cursor.com/docs/cli/installation' },
-  gemini_cli: { link: 'externalHelpers.settings.geminiInstall', setup: 'externalHelpers.settings.geminiSetup',
-    href: 'https://github.com/google-gemini/gemini-cli#readme' },
+  cursor_agent: () => ({ link: message('externalHelpers.settings.cursorInstall'), setup: message('externalHelpers.settings.cursorSetup'),
+    href: 'https://cursor.com/docs/cli/installation' }),
+  gemini_cli: () => ({ link: message('externalHelpers.settings.geminiInstall'), setup: message('externalHelpers.settings.geminiSetup'),
+    href: 'https://github.com/google-gemini/gemini-cli#readme' }),
 };
 
 export function openExternalLogin(setting, opener, onChange) {
@@ -471,13 +471,13 @@ export function bindExternalSettings({ list, root, policyRoot, status, onRender,
       group.append(issue);
     }
     group.append(node('p', installation), node('p', loginLabel(check)));
-    const guide = installGuides[provider];
+    const guide = Object.hasOwn(installGuides, provider) ? installGuides[provider]() : undefined;
     if (guide) {
-      const install = node('a', message(guide.link));
+      const install = node('a', guide.link);
       install.href = guide.href;
       install.target = '_blank';
       install.rel = 'noopener noreferrer';
-      group.append(node('p', message(guide.setup)), install);
+      group.append(node('p', guide.setup), install);
     }
     if (check.projectAccessReview) group.append(node('p', message('server.external-project-access-review')));
     else if (!isolated) group.append(node('p', message('externalHelpers.settings.setup')), content('code', helperSetupScript));
