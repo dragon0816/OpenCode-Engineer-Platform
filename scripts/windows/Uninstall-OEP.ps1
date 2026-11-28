@@ -55,6 +55,8 @@ try {
                     Unregister-ScheduledTask -TaskName $name -Confirm:$false
                 }
             }
+            Check-OEP '移除 Windows 應用程式清單項目失敗。' 'current.json'
+            if (Test-Path -LiteralPath (UninstallKey-OEP)) { Remove-Item -LiteralPath (UninstallKey-OEP) -Recurse -Force }
         }
         Check-OEP '移除目前版本指標失敗。' $pointer
         [IO.File]::Delete($pointer)
@@ -64,6 +66,14 @@ try {
             Check-OEP '移除發行版本目錄失敗。' $path
             [IO.Directory]::Delete($path, $true)
         }
+    }
+    # The desktop window's browser profile holds only caches and window preferences.
+    $desktopProfile = Root-OEP "$DataRoot.desktop"
+    Guard-OEP $desktopProfile
+    if (($All -or $RemoveData) -and [IO.Directory]::Exists($desktopProfile)) {
+        [void]@(Tree-OEP $desktopProfile)
+        Check-OEP '移除桌面版瀏覽器設定資料夾失敗。' $desktopProfile
+        [IO.Directory]::Delete($desktopProfile, $true)
     }
     if ([IO.Directory]::Exists($DataRoot)) {
         if ($RemoveData) {

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { nodeChildEnvironment } from '../node-child.ts';
 import type { FileDigest, Receipt } from '../../../../packages/contracts/src/run.ts';
 
 export function localFile(workspace: string, name: 'program.js' | 'output.xlsx', maxBytes: number) {
@@ -21,7 +22,7 @@ export function executeWorkbook(runID: string, workspace: string, program: Retur
   const worker = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? './program-worker.ts' : './program-worker.js', import.meta.url));
   const child = spawn(process.execPath, ['--max-old-space-size=96', worker], {
     cwd: workspace, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
-    env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.SystemRoot },
+    env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.SystemRoot, ...nodeChildEnvironment() },
   });
   let stdout = '';
   let stderr = '';

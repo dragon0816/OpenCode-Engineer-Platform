@@ -24,7 +24,8 @@ function Invoke-Snapshot($Mode, $Source, $Destination) {
 function Invoke-OEPDataTool($Node, $Program, $Arguments, $Fallback, $Path) {
     Check-OEP $Fallback $Path
     $PSNativeCommandUseErrorActionPreference = $false
-    $output = @(& $Node --disable-warning=ExperimentalWarning $Program @Arguments 2>&1)
+    $output = if (DesktopNode-OEP $Node) { @(Invoke-NodeOEP $Node (@('--disable-warning=ExperimentalWarning', $Program) + $Arguments)) }
+        else { @(& $Node --disable-warning=ExperimentalWarning $Program @Arguments 2>&1) }
     if ($LASTEXITCODE) {
         foreach ($line in $output) {
             if ($line -is [Management.Automation.ErrorRecord] -and

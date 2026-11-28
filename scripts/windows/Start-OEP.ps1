@@ -5,6 +5,14 @@ $root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 Set-Location -LiteralPath $root
 
 try {
+    # The desktop flavor opens its own window. Older shortcuts and logon tasks still land here.
+    $desktop = Join-Path $root 'OEP.exe'
+    if ([IO.File]::Exists($desktop)) {
+        $arguments = if ($env:OEP_DATA_DIR) { @("""--data-root=$($env:OEP_DATA_DIR.TrimEnd('\'))""") } else { @() }
+        if ($arguments) { Start-Process -FilePath $desktop -ArgumentList $arguments -WorkingDirectory $root }
+        else { Start-Process -FilePath $desktop -WorkingDirectory $root }
+        exit 0
+    }
     $bundledNode = Join-Path $root 'vendor/node/node.exe'
     $bundled = [IO.File]::Exists($bundledNode)
     $node = if ($bundled) { $bundledNode } else { (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source }
