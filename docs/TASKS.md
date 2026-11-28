@@ -608,7 +608,9 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [ ] 公司內部發布前請法務確認 SearXNG（AGPL-3.0）與 curl_cffi 內含函式庫的授權處理；若要符合 Wikimedia 規範，可設定 `OEP_SEARXNG_CONTACT` 為公司聯絡方式。
 - [ ] 桌面程式（Electron 薄外殼）：今天交代事項完成後開始；先合併封裝評估報告（4199919），再做原型（評估 3–5 人日）並在乾淨 Windows 11 驗證（DECISIONS 2026-11-28）。
 - [ ] 放寬中文畫面語言檢查：只抓整句未翻譯英文，不抓個別英文詞（擁有者 2026-11-28：中英混用沒關係）。
-- [ ] 外部幫手支援 Gemini CLI（與 Claude Code、Codex、Cursor 同一套隔離／登入／限制），桌面版與瀏覽器版都要可用（擁有者 2026-11-29）。
+- [x] 外部幫手支援 Gemini CLI（與 Claude Code、Codex、Cursor 同一套隔離／登入／限制），桌面版與瀏覽器版都要可用（擁有者 2026-11-29）。分支 `t3/add-gemini-cli-helper`：固定 npm 套件與 node.exe、Google 登入轉送與 API 金鑰、複本執行與時間上限、Web v32、設定與選單，假 CLI 測試通過。見 [決策紀錄](DECISIONS.md#2026-11-29-gemini-cli-runs-from-a-pinned-npm-tarball-on-a-pinned-nodeexe)。
+  - [ ] 擁有者／系統管理員：在實機以 `Setup-OEPExternalHelper.ps1 -GeminiPackage … -GeminiNodeExe …` 固定版本，依 [Gemini CLI 驗收步驟](reviews/GEMINI_CLI_HELPER_REPORT.md#owner-verification-on-a-real-pc-open) 驗證 Google 登入、API 金鑰、執行、取消與時間上限。
+  - [ ] 技術負責人：審查後跑 `test:e2e:desktop`（需發行建置，本分支未跑）與 install／upgrade／backup 關卡，再合併。
 - [ ] 讓技術負責人能把自己的測試瀏覽器安全地配對到已安裝的 OEP（目前配對連結只送到預設瀏覽器），以便自行在 GUI 上驗收。
 
 ## 1.0.15 外掛收件規則
