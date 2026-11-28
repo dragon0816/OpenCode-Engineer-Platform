@@ -107,6 +107,7 @@ export async function desktopShell(version) {
   const manifest = { name: 'oep-desktop', productName: 'OEP', version, private: true, main: 'main.cjs' };
   return {
     'resources/app/main.cjs': main,
+    'resources/app/attachment-drop.cjs': readFileSync(join(root, 'apps/desktop/src/attachment-drop.cjs')),
     'resources/app/package.json': Buffer.from(JSON.stringify(manifest, null, 2) + '\n'),
     'resources/app/icon.ico': desktopIcon(),
   };

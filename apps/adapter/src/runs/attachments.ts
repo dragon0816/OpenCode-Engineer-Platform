@@ -34,6 +34,7 @@ const textApplicationTypes = new Set([
   'application/xml', 'application/yaml', 'application/x-yaml', 'application/toml', 'application/sql',
   'application/x-python', 'application/x-powershell', 'application/x-sh', 'application/x-shellscript', 'application/x-bat',
 ]);
+export const uploadExtensions = [...files.keys(), ...textExtensions];
 
 export const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/;
 const sourceName = (id: string) => `attachments/${id}.source`;
@@ -150,7 +151,8 @@ export class AttachmentService {
     return id;
   }
 
-  async upload(sessionID: string, workspace: string, name: string, mime: string, bytes: number, body: () => Promise<Buffer>, ownerUpload = true) {
+  async upload(sessionID: string, workspace: string, name: string, mime: string, bytes: number, body: () => Promise<Buffer>,
+    ownerUpload = true, authorize?: () => void) {
     if (this.pending >= 3) throw new HttpError(429, 'upload-busy');
     if (this.store.attachmentBytes(sessionID) + bytes > quota) throw new HttpError(413, 'session-storage-full');
     this.pending++;
@@ -158,6 +160,7 @@ export class AttachmentService {
       const data = await body();
       validateAttachment(data, mime);
       const projection = mime === workbookType ? await convertWorkbook(data) : undefined;
+      authorize?.();
       if (this.store.attachmentBytes(sessionID) + data.length + (projection?.length ?? 0) > quota) {
         throw new HttpError(413, 'session-storage-full');
       }

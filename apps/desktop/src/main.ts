@@ -128,7 +128,7 @@ function start() {
     if (!create) return undefined;
     const created = new BrowserWindow({
       width: 1280, height: 860, minWidth: 720, minHeight: 480, show: false, title: 'OEP', icon, autoHideMenuBar: true,
-      backgroundColor: '#ffffff', webPreferences, ...placement,
+      backgroundColor: '#ffffff', webPreferences: { ...webPreferences, preload: join(app.getAppPath(), 'attachment-drop.cjs') }, ...placement,
     });
     guard(created.webContents);
     created.on('close', (event) => desktop.onWindowClose(event));

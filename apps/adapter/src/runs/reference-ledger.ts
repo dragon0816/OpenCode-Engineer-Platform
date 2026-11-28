@@ -2,10 +2,12 @@ import { readFileSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { atRepo } from '../../../launcher/src/paths.ts';
 import type { Classification } from './delegation-ledger.ts';
+import type { GitReference } from './git-references.ts';
 
 export type ReferenceIdentity = { key: string[]; size?: number; modified?: string; changed?: string; sha256?: string };
 export type LocalReference = { id: string; revision: string; path: string; name: string; directory: boolean; mime: string;
-  identity: ReferenceIdentity; hash: string; classification: Classification; createdAt: number };
+  identity: ReferenceIdentity; hash: string; classification: Classification; createdAt: number; git?: GitReference };
+export type FolderReference = { session: string; file: LocalReference; revoked: boolean };
 
 const referenceSchema = () => readFileSync(atRepo('apps/adapter/migrations/010_local_references.sql'), 'utf8');
 
@@ -44,6 +46,12 @@ export class ReferenceLedger {
       .map(({ record }) => JSON.parse(String(record)) as LocalReference);
   }
 
+  folders(): FolderReference[] {
+    return this.db.prepare(`SELECT session_id, record, revoked FROM local_references
+      WHERE json_extract(record,'$.directory')=1 AND (revoked=0 OR json_type(record,'$.git')='object') ORDER BY rowid DESC`)
+      .all().map(({ session_id, record, revoked }) => ({ session: String(session_id), file: JSON.parse(String(record)), revoked: Boolean(revoked) }));
+  }
+
   protectedLocations() {
     return this.db.prepare(`SELECT record FROM local_references WHERE json_extract(record,'$.classification')='confidential'
       OR session_id IN (SELECT s.session_id FROM session_ownership s JOIN agent_workspaces w ON w.id=s.workspace_id
@@ -71,13 +79,23 @@ export class ReferenceLedger {
   }
 
   revoke(session: string, file: LocalReference) {
-    return this.atomic(() => {
-      if (!this.db.prepare('UPDATE local_references SET revoked=1 WHERE session_id=? AND id=? AND revision=? AND revoked=0')
-        .run(session, file.id, file.revision).changes) return false;
-      this.db.prepare('DELETE FROM local_reference_members WHERE reference_id=?').run(file.id);
-      this.audit(file, 'revoke');
-      return true;
+    return this.atomic(() => this.revokeRecord(session, file));
+  }
+
+  revokeFolders(entries: FolderReference[]) {
+    this.atomic(() => {
+      for (const { session, file, revoked } of entries) {
+        if (!revoked && !this.revokeRecord(session, file)) throw new Error('Folder reference changed');
+      }
     });
+  }
+
+  private revokeRecord(session: string, file: LocalReference) {
+    if (!this.db.prepare('UPDATE local_references SET revoked=1 WHERE session_id=? AND id=? AND revision=? AND revoked=0')
+      .run(session, file.id, file.revision).changes) return false;
+    this.db.prepare('DELETE FROM local_reference_members WHERE reference_id=?').run(file.id);
+    this.audit(file, 'revoke');
+    return true;
   }
 
   member(id: string, key: string) {

@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { maxUpload, uploadName, uploadType } from '../runs/attachments.ts';
 import { WorkspacePathError } from '../runs/workspace.ts';
 import type { ChatService } from './chat.ts';
+import type { LocalReference } from '../runs/reference-ledger.ts';
 import type { WebSession } from '../runs/web-store.ts';
 import { header } from './auth.ts';
 import { HttpError } from './errors.ts';
@@ -61,6 +62,49 @@ export function upload(request: IncomingMessage, chat: ChatService, session: Web
     if (received !== length) throw new HttpError(400, 'upload-incomplete');
     return buffer;
   });
+}
+
+export async function attachLocalFiles(chat: ChatService, session: WebSession, paths: string[],
+  access: { signal: AbortSignal; live: () => boolean; confidential: (file: LocalReference) => boolean; audit: string },
+  directory?: boolean) {
+  const references = chat.references!;
+  const uploads: Awaited<ReturnType<typeof chat.attachments.upload>>[] = [];
+  const local: LocalReference[] = [];
+  const failures: { name: string; detail: HttpError['detail'] }[] = [];
+  if (!paths.length) return { uploads, local, failures };
+  const files = await references.inspectSelection(paths, access.signal, directory);
+  const copies = files.flatMap((file) => {
+    const size = file.identity.size ?? 0;
+    if (!file.directory && size <= maxUpload && !access.confidential(file)) {
+      try {
+        const mime = uploadType(file.name, 'application/octet-stream');
+        return [{ file, size, mime }];
+      } catch (error) {
+        if (!(error instanceof HttpError) || error.detail.code !== 'attachment-type') throw error;
+      }
+    }
+    local.push(file);
+    return [];
+  });
+  references.saveSelection(session.id, local, access.live, access.signal);
+  for (const { file, size, mime } of copies) {
+    if (!access.live() || access.signal.aborted) break;
+    try {
+      const name = uploadName(encodeURIComponent(file.name));
+      if (!size) throw new HttpError(400, 'upload-empty');
+      const authorize = () => {
+        if (!access.live() || access.signal.aborted) throw new HttpError(404, 'session-not-found');
+        if (access.confidential(file)) throw new HttpError(409, 'external-confidential');
+      };
+      authorize();
+      uploads.push(await chat.attachments.upload(session.id, chat.workspace(session), name, mime, size,
+        async () => (await references.readSelectedFile(file, access.signal)).bytes, true, authorize));
+    } catch (error) {
+      const failure = uploadFailure(error, access.audit);
+      failures.push({ name: file.name, detail: (failure instanceof HttpError ? failure : new HttpError(500, 'unavailable')).detail });
+    }
+  }
+  return { uploads, local, failures };
 }
 
 export function download(response: ServerResponse, chat: ChatService, session: WebSession, id: string) {

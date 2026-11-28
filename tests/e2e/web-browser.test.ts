@@ -13,7 +13,7 @@ import { TelegramApi } from '../../apps/adapter/src/telegram/poller.ts';
 import type { Update } from '../../apps/adapter/src/telegram/inbox.ts';
 import { verifyAgentWorkbench } from './agent-browser.ts';
 import { verifyCapabilityWorkbench } from './capabilities-browser.ts';
-import { verifyBenchmarkUploads, verifyComposerAttachments, verifyLocalReferences } from './composer-attachments-browser.ts';
+import { verifyBenchmarkUploads, verifyComposerAttachments, verifyGitAttachments, verifyLocalReferences } from './composer-attachments-browser.ts';
 import { verifyDictation } from './dictation-browser.ts';
 import { verifyGatewayDictation } from './gateway-dictation-browser.ts';
 import { startVoiceGateway, voiceAlias } from '../fixtures/voice-gateway.ts';
@@ -37,13 +37,16 @@ import { delegateTool, writeFileTool, writeWorkbookTool } from '../../apps/adapt
 import { memoryHelper } from '../fixtures/external-helpers/memory-cli.ts';
 import { subscriptionHelper } from '../fixtures/external-helpers/subscription.ts';
 import { guardedFixtureDirectory } from '../project-test-directory.ts';
+import { attachmentGitFixture } from '../fixtures/attachment-git.ts';
 
 const real = process.argv.includes('--real');
 const referencesRoot = !real && process.platform === 'win32'
   ? canonicalWorkspaceDirectory(guardedFixtureDirectory('oep-browser-reference-')) : undefined;
 const referenceFixtures = referencesRoot && { picked: join(referencesRoot, 'picker-reference.csv'),
   pasted: join(referencesRoot, 'pasted-reference.json'), folder: join(referencesRoot, 'synthetic folder'),
-  pdf: join(referencesRoot, 'reference-pdf.pdf'), html: join(referencesRoot, 'reference-report.html') };
+  pdf: join(referencesRoot, 'reference-pdf.pdf'), html: join(referencesRoot, 'reference-report.html'),
+  large: join(referencesRoot, 'oversized.csv'), unsupported: join(referencesRoot, 'unsupported.bin') };
+let nativeSelection: string[] = [];
 const captureGallery = process.env.OEP_CAPTURE_GUI_POLISH === '1';
 const captureEnglish = process.env.OEP_CAPTURE_GUI_EN === '1';
 const captureAgentManagement = process.env.OEP_CAPTURE_AGENT_MANAGEMENT === '1';
@@ -54,6 +57,9 @@ const capturePanels = captureGallery || captureEnglish || process.env.OEP_CAPTUR
 const root = join(dataDirectory(), 'OEP 瀏覽器驗收');
 mkdirSync(root);
 const audit = mkdtempSync(join(root, 'launch-'));
+mkdirSync(resolve('.phase0/tmp'), { recursive: true });
+const gitFixtureRoot = referencesRoot ? mkdtempSync(join(resolve('.phase0/tmp'), 'git-')) : undefined;
+const gitFixture = gitFixtureRoot ? attachmentGitFixture(join(gitFixtureRoot, 'source')) : undefined;
 const profile = join(root, 'profile');
 const downloads = join(audit, 'downloads');
 const previewPdfPath = join(root, 'preview-report.pdf');
@@ -274,6 +280,8 @@ try {
     writeFileSync(referenceFixtures.pasted, '{"name":"Synthetic JSON preview"}');
     writeFileSync(referenceFixtures.pdf, previewPDF());
     copyFileSync(asset('preview-report.html'), referenceFixtures.html);
+    writeFileSync(referenceFixtures.large, Buffer.alloc(20 * 1024 * 1024 + 1, 0x61));
+    writeFileSync(referenceFixtures.unsupported, 'Synthetic file with an unsupported extension');
   }
   let helperSignedIn = true;
   const previewLaunches: string[] = [];
@@ -298,9 +306,10 @@ try {
   }, real ? undefined : { executor: helper!.executor, intakeFixture: (provider) => subscriptionLogin ? undefined : provider === 'codex_cli'
     ? { installation: 'detected', isolation: 'verified', login: helperSignedIn ? 'signedIn' : 'signedOut', version: '1.2.3', pinnedVersion: '1.2.3' }
     : { installation: 'unknown', isolation: 'unavailable', login: 'unknown', issue: 'setup' } }, undefined,
-  referenceFixtures ? async (kind) => [kind === 'file' ? referenceFixtures.picked : referenceFixtures.folder] : undefined,
+  referenceFixtures ? async () => nativeSelection : undefined,
   real ? undefined : {
     openPreviewBrowser: async (url) => { previewLaunches.push(url); },
+    attachmentGit: gitFixture?.git,
   });
   try {
     const page = await chromium(join(root, 'chromium'));
@@ -1770,6 +1779,7 @@ try {
             const note = await page.evaluate<string>("document.querySelector('.message.user > div > p').textContent.trim().slice(0, 120)");
             assert.ok(note && note !== '合成筆記');
             const useNote = async () => {
+              await page.evaluate(`document.querySelector(${JSON.stringify(userNote)}).scrollIntoView({ block: 'center', behavior: 'instant' })`);
               if (layout === 'wide') return click(userNote);
               const point = await mousePoint(userNote);
               await page.command('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
@@ -1924,12 +1934,23 @@ try {
         rmdirSync(join(benchmarkWorkspace, 'attachments'));
         rmdirSync(benchmarkWorkspace);
         await verifyBenchmarkUploads(page, audit, click);
-        if (referenceFixtures) await verifyLocalReferences(page, referenceFixtures, click);
-        await page.evaluate(`
-          document.querySelector('#file-input').click = () => { window.syntheticPicker = true; };
-        `);
+        if (referenceFixtures) {
+          const api = await webAPI(web.pairURL());
+          await verifyLocalReferences(page, referenceFixtures, click, (paths) => { nativeSelection = paths; }, async (paths, confidential) => {
+            const route = '/api/sessions/' + benchmarkSession + '/references';
+            const result = await api.post(route, { paths });
+            assert.equal(result.status, 201);
+            const { references } = await result.json();
+            const { id, revision } = references.find(({ location }: { location: string }) => location === confidential);
+            assert.equal((await api.post(route + '/' + id, { action: 'classify', revision, classification: 'confidential' })).status, 200);
+            const protectedFile = await api.post('/api/sessions/' + benchmarkSession + '/attach-local', { paths: [previewPdfPath] });
+            assert.equal(protectedFile.status, 422);
+            assert.equal((await protectedFile.json()).errorDetail.code, 'reference-unavailable');
+          });
+          if (gitFixture) await verifyGitAttachments(page, api, benchmarkSession, gitFixture, referenceFixtures.folder, click, selectSetting);
+        }
         await slash('/attach');
-        await page.ready('window.syntheticPicker === true');
+        await page.ready("!document.querySelector('#attach-menu').hidden && document.activeElement.id === 'attach-file'");
         await slash('/theme light');
         await page.ready("document.documentElement.dataset.theme === 'light'");
         await page.evaluate("document.querySelector('#command-toast button')?.click()");
@@ -1961,6 +1982,7 @@ try {
           } });
         await verifyDelegationWorkbench({ page, api: await webAPI(web.pairURL()), targets: delegationTargets,
           fileId: (id) => { biAttachment = id; }, click, key, reload, brokerReady: fixtureBrokerReady, captures: process.env.OEP_CAPTURE_SLICE6 === '1' });
+        if (referenceFixtures) nativeSelection = [referenceFixtures.picked];
         await verifyExternalHelpersInBrowser({ page, api: await webAPI(web.pairURL()), key, reload, selectSetting,
           signOut: () => { helperSignedIn = false; }, referencePicker: Boolean(referenceFixtures),
           startSubscriptionTests: () => { subscriptionLogin = true; return subscription!; } });
@@ -1975,6 +1997,7 @@ try {
 } finally {
   await voiceGateway?.close();
   if (referencesRoot) rmSync(referencesRoot, { recursive: true, force: true });
+  if (gitFixtureRoot) rmSync(gitFixtureRoot, { recursive: true, force: true, maxRetries: 3 });
   const stopped = await runtime.stop();
   console.log(JSON.stringify(stopped));
   assert.equal(stopped.orphans, 0);

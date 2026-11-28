@@ -29,7 +29,7 @@ declare module 'electron' {
     partition?: string; sandbox?: boolean; contextIsolation?: boolean; nodeIntegration?: boolean;
     nodeIntegrationInSubFrames?: boolean; nodeIntegrationInWorker?: boolean; webviewTag?: boolean; webSecurity?: boolean;
     allowRunningInsecureContent?: boolean; navigateOnDragDrop?: boolean; spellcheck?: boolean; safeDialogs?: boolean;
-    devTools?: boolean;
+    devTools?: boolean; preload?: string;
   }
   export interface BrowserWindowConstructorOptions {
     width?: number; height?: number; minWidth?: number; minHeight?: number; show?: boolean; title?: string;
@@ -113,6 +113,7 @@ declare module 'electron' {
     requestSingleInstanceLock(): boolean;
     whenReady(): Promise<void>;
     getLocale(): string;
+    getAppPath(): string;
     exit(code?: number): void;
     on(event: 'second-instance' | 'window-all-closed', listener: () => void): void;
     on(event: 'before-quit', listener: (event: Event) => void): void;

@@ -217,6 +217,23 @@ h2 { font-size: var(--text-base); margin-bottom: var(--space-2); }
 .composer-tools { flex: 1; }
 .composer-tools > * { max-width: 100%; }
 .composer-tools :is(button, select), #send, #cancel-turn { padding: var(--space-1) var(--space-2); }
+.attachment-picker { position: relative; }
+#attach-menu { top: auto; bottom: calc(100% + 6px); inset-inline: 0 auto; }
+#attach-git-fields { display: grid; gap: var(--space-1); }
+#project-folder-list li { overflow-wrap: anywhere; }
+#composer-attachment-chips {
+  display: flex; flex-wrap: wrap; gap: var(--space-1); max-height: 5.5rem; overflow: auto;
+  margin: var(--space-1) 0; padding: 0; list-style: none;
+}
+.composer-attachment-chip {
+  display: flex; align-items: center; min-width: 0; max-width: 100%;
+  border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--surface);
+}
+.composer-attachment-chip button {
+  border: 0; color: var(--text); background: transparent; font-size: var(--text-sm); padding: var(--space-1) var(--space-2);
+}
+.composer-attachment-chip button:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-attachment-chip small { flex: none; white-space: nowrap; color: var(--muted); }
 #send, #cancel-turn { flex: none; white-space: nowrap; }
 .composer-model { display: flex; align-items: center; gap: var(--space-1); min-width: 0; white-space: nowrap; }
 .composer-model select { width: auto; min-width: 0; }
@@ -497,8 +514,6 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
 ul { list-style: none; margin: var(--space-1) 0 0; padding: 0; }
 li { padding: var(--space-1) 0; overflow-wrap: anywhere; }
 #attachments label { display: flex; align-items: baseline; gap: var(--space-1); }
-.reference-picker summary { cursor: pointer; }
-.reference-picker[open] .file-actions { margin-block: var(--space-1); }
 .reference-chip::before { content: '↗'; padding-inline-end: var(--space-1); }
 a { color: var(--link); }
 @media (max-width: 800px) {

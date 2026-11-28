@@ -20,6 +20,8 @@
 - [x] 自動測試：`npm run test:desktop`、`npm run test:e2e:desktop`（打包後的 App、合成 Gateway、外掛安裝、維護停止、無遺留程序）。
 - [x] 整合進 1.0.15 main（含 SearXNG、專用 Edge、預設 Skill、browser-operate）；排程表單 RAG 版本與知識庫標題修正；「尚未連線」根因（升級測試資料的 MCP 缺 `name`）已修。見 [決策紀錄](DECISIONS.md#2026-11-28-desktop-app-integrated-into-1015-main-1016)。
 - [x] 桌面版與瀏覽器版使用 Gateway 語音聽寫，輸入設定可測試與選擇模型；瀏覽器版保留內建聽寫。 [決策紀錄](DECISIONS.md#2026-11-28-gateway-dictation-in-desktop-and-browser-mode)
+- [x] 統一對話輸入區的檔案與資料夾選取，依格式、大小與保密規則上傳或引用本機。在輸入框上方顯示可預覽與移除的附件。 [決策紀錄](DECISIONS.md#2026-11-29對話輸入區統一附件操作)
+- [x] 在「附加」提供唯讀 Git 儲存庫參照，並可從「專案與資料夾」移除資料夾參照或刪除 Git 快取。 [決策紀錄](DECISIONS.md#2026-11-29-project-root-folder-and-git-references-through-attach)
 - [x] 移除 `dxcompiler.dll`（只有 WebGPU 用，OEP 未使用；量測與 e2e 通過）。
 - [x] `npm run build:desktop -- 1.0.16`（未簽署）。
 - [x] 修正 setup.exe 從瀏覽器版 1.0.15 升級時在比對步驟必定失敗並回退：資料工具改在自己的發行根目錄執行（原本依工作目錄找 SQL 定義檔，setup.exe 的工作目錄是暫存資料夾）；比對失敗訊息附上原因；升級與維護停止時結束這套安裝留下的舊版啟動程式與專用 Edge。已重建 1.0.16。見 [決策紀錄](DECISIONS.md#2026-11-28-upgrade-data-tools-run-from-their-own-release-root-setupexe-upgrade-failure)。

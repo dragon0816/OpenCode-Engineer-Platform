@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { HttpError } from '../../apps/adapter/src/http/errors.ts';
 import { findGit } from '../../apps/adapter/src/knowledge-git/git.ts';
+import { GitReferences, parseGitReference } from '../../apps/adapter/src/runs/git-references.ts';
 import { localProjectHost, projectHost, projectHostChoices, projectHosts } from '../../apps/adapter/src/runs/project-host.ts';
 import { cloneFailure, displayRemote, ProjectGit, ProjectRepositories, projectCredentialRef, projectRepoUrl,
   type Secrets } from '../../apps/adapter/src/runs/project-repository.ts';
+import { attachmentGitFixture } from '../fixtures/attachment-git.ts';
 
 // Builds a remote URL with user info at run time, like the custom MCP fixtures, so no credential-shaped literal is stored.
 function withUserInfo(href: string, username: string, password = '') {
@@ -20,6 +22,38 @@ function withUserInfo(href: string, username: string, password = '') {
 
 const code = (expected: string) => (issue: unknown) => issue instanceof HttpError && issue.detail.code === expected;
 const token = 'synthetic-token-7f3a9c';
+
+test('read-only Git attachment keeps each fetched revision and removes only the managed cache', { skip: !findGit() }, async (t) => {
+  const scratch = resolve('.phase0/tmp');
+  mkdirSync(scratch, { recursive: true });
+  const root = mkdtempSync(join(scratch, 'attachment-git-'));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+  const fixture = attachmentGitFixture(join(root, 'fixture'));
+  const source = parseGitReference({ url: fixture.url });
+  const data = join(root, 'nested data path', 'synthetic workbench');
+  mkdirSync(data, { recursive: true });
+  const cache = new GitReferences(data, fixture.git);
+  const signal = AbortSignal.timeout(30_000);
+  const first = await cache.attach(source, undefined, signal, async folder => folder);
+  fixture.update('Synthetic second version\n');
+  const second = await cache.attach(source, undefined, signal, async folder => folder);
+  assert.deepEqual(fixture.operations, ['clone', 'fetch']);
+  assert.deepEqual(readdirSync(first), ['README.md']);
+  assert.notEqual(first, second);
+  assert.equal(readFileSync(join(first, 'README.md'), 'utf8').trim(), 'Synthetic first version');
+  assert.equal(readFileSync(join(second, 'README.md'), 'utf8').trim(), 'Synthetic second version');
+  assert.equal(cache.remove(source, () => true), true);
+  assert.equal(existsSync(dirname(first)), false);
+  assert.equal(existsSync(fixture.remote), true);
+
+  const restricted = new GitReferences(data, { output(args, credential, signal, cwd) {
+    if (args.includes('ls-tree')) return Promise.resolve(Buffer.from('100644 blob ' + 'a'.repeat(40) + ' 52428801\tlarge.bin\0'));
+    return fixture.git.output(args, credential, signal, cwd);
+  } });
+  await assert.rejects(restricted.attach(source, undefined, signal, async () => assert.fail('oversized Git tree was saved')),
+    code('attachment-git-size'));
+  assert.equal(restricted.cached(source), false);
+});
 
 function scratch(t: { after: (fn: () => void) => void }) {
   const root = mkdtempSync(join(tmpdir(), 'oep-project-repository-'));
