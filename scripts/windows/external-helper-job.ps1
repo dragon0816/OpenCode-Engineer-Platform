@@ -98,11 +98,13 @@ function Invoke-HelperJob($Request, $Policy) {
     $root = Get-HelperDirectory $Policy.InstallRoot
     $runtime = Get-HelperDirectory (Join-Path $root 'runtime')
     $runs = Get-HelperDirectory (Join-Path $root 'runs')
+    $script:failure = 13
     foreach ($path in (@($Policy.OwnerProfile, $Policy.DefaultRoot, $Policy.DataRoot) | Select-Object -Unique)) {
         if ([IO.File]::ReadAllText((Get-HelperFile (Join-Path $path $helperSentinel))) -cne $helperSentinelContent) {
             throw 'Missing helper access probe.'
         }
     }
+    $script:failure = 1
     $null = Get-HelperDirectory $Policy.HelperProfile
     $marker = Join-Path $runs 'active-copy'
     Clear-HelperRun $runs $marker $Policy
@@ -169,7 +171,10 @@ function Invoke-HelperJob($Request, $Policy) {
             if ($temporary -and [IO.Directory]::Exists($run)) { Remove-HelperTree (Get-HelperDirectory $run) }
         }
         if ($Request.operation -eq 'inspect') {
-            if ($result.exit -ne 0 -or $result.orphans -ne 0 -or $result.reason) { throw 'Helper access probe failed.' }
+            if ($result.exit -ne 0 -or $result.orphans -ne 0 -or $result.reason) {
+                $script:failure = 13
+                throw 'Helper access probe failed.'
+            }
             if ($provider.pin) { return @{ isolation = 'verified'; pin = $provider.pin; copyRoot = $runs } }
             return @{ isolation = 'verified'; installation = $provider.installation }
         }
@@ -177,6 +182,9 @@ function Invoke-HelperJob($Request, $Policy) {
     } finally { foreach ($handle in $provider.handles) { $handle.Dispose() } }
 }
 
+# Exit codes OEP can name without output: 10 another helper operation holds the boundary, 11 the administrator
+# setup is missing or unfinished, 12 it belongs to another owner or data folder, 13 the access probe failed.
+$failure = 1
 $held = $false
 $mutex = $null
 try {
@@ -184,16 +192,19 @@ try {
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $mutex = New-HelperMutex $sid
     $held = Enter-HelperMutex $mutex
-    if (!$held) { exit 1 }
+    if (!$held) { exit 10 }
     $policy = Get-HelperPolicy
+    if (!$policy -or $policy.Ready -ne 1) { exit 11 }
+    $failure = 12
     Assert-HelperOwner $policy $sid
-    if (!$policy -or $policy.Ready -ne 1 -or $policy.DataRoot -ne (Get-HelperDirectory $request.dataRoot)) { exit 1 }
+    if ($policy.DataRoot -ne (Get-HelperDirectory $request.dataRoot)) { exit 12 }
+    $failure = 1
     Import-HelperNative
     $result = Invoke-HelperJob $request $policy
     [Console]::WriteLine(($result | ConvertTo-Json -Depth 5 -Compress))
 } catch {
     # Do not emit PowerShell error records, request fields, inherited environment, or provider output.
-    exit 1
+    exit $failure
 } finally {
     if ($held) { $mutex.ReleaseMutex() }
     if ($mutex) { $mutex.Dispose() }

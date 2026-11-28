@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { ExternalExecutor } from '../../apps/adapter/src/runs/external-executor.ts';
-import { windowsExternalIsolation, type WindowsHelperOs } from '../../apps/adapter/src/runs/external-windows.ts';
+import { windowsExternalIsolation, windowsHelperOs, type WindowsHelperOs } from '../../apps/adapter/src/runs/external-windows.ts';
 
 // A cold Windows PowerShell process also compiles the native helper used by this fixture.
 const setupFixtureTimeout = 60_000;
@@ -83,6 +83,40 @@ test('Windows helper boundary fails closed and forwards credentials and release 
     let releases = 0;
     assert.equal((await cli.run([], copy, stop, () => { releases++; }, 900_000)).stdout, 'synthetic result');
     assert.equal(releases, 1);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test('Windows helper checks name supervisor refusals by exit code and never read its output', async () => {
+  const folder = mkdtempSync(join(process.env.OEP_DATA_DIR || tmpdir(), 'oep-helper-issues-'));
+  try {
+    // Each fake supervisor prints a private-looking path before it exits; only the exit code may reach the status.
+    const exiting = (code: number) => () => spawn(process.execPath, ['-e',
+      `process.stdin.once('data', () => { process.stdout.write('C:/Users/synthetic/private'); process.exit(${code}); })`],
+    { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+    const stop = new AbortController().signal;
+    for (const [code, issue] of [[10, 'busy'], [11, 'setup'], [12, 'mismatch'], [13, 'probe'], [1, 'failed'], [23, 'failed']] as const) {
+      const isolation = windowsExternalIsolation(folder, windowsHelperOs(folder, exiting(code)));
+      assert.deepEqual(await isolation.connect('codex_cli', stop), { isolation: 'unavailable', installation: 'unknown', issue });
+      assert.deepEqual(await new ExternalExecutor(folder, isolation).refresh('claude_code', stop),
+        { isolation: 'unavailable', installation: 'unknown', issue, login: 'unknown' });
+    }
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+// On a PC without the administrator setup, the real supervisor refuses with its own exit code before any other step.
+const helperSetupPresent = process.platform === 'win32' && spawnSync(join(process.env.SystemRoot!, 'System32', 'reg.exe'),
+  ['query', String.raw`HKLM\SOFTWARE\OEP\ExternalHelper`], { stdio: 'ignore', windowsHide: true }).status === 0;
+test('the Windows helper supervisor names a missing administrator setup', {
+  skip: process.platform !== 'win32' || helperSetupPresent, timeout: 30_000,
+}, async () => {
+  const folder = mkdtempSync(join(process.env.OEP_DATA_DIR || tmpdir(), 'oep-helper-setup-'));
+  try {
+    assert.deepEqual(await windowsExternalIsolation(folder).connect('cursor_agent', AbortSignal.timeout(20_000)),
+      { isolation: 'unavailable', installation: 'unknown', issue: 'setup' });
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }

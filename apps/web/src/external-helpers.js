@@ -1,11 +1,21 @@
 import { errorText, request } from './api.js';
-import { message, optionText, setAttribute, setText } from './i18n.js';
+import { joinText, message, optionText, setAttribute, setText } from './i18n.js';
 
 const classifications = {
   public: message('externalHelpers.label.public'),
   unclassified: message('externalHelpers.label.unclassified'),
   confidential: message('externalHelpers.label.confidential'),
 };
+// Why the last isolation check failed, as reported by the adapter without paths or output.
+const isolationIssues = {
+  busy: message('externalHelpers.issue.busy'),
+  setup: message('externalHelpers.issue.setup'),
+  mismatch: message('externalHelpers.issue.mismatch'),
+  probe: message('externalHelpers.issue.probe'),
+  timeout: message('externalHelpers.issue.timeout'),
+  failed: message('externalHelpers.issue.failed'),
+};
+const issueText = (issue) => isolationIssues[issue] ?? '';
 const node = (tag, text) => {
   const element = document.createElement(tag);
   if (text !== undefined) setText(element, text);
@@ -407,7 +417,7 @@ export function bindExternalSettings({ list, root, policyRoot, status, onRender,
       const warning = node('span', '⚠');
       warning.className = 'provider-warning';
       const warningText = check.projectAccessReview ? message('server.external-project-access-review') :
-        !isolated ? message('externalHelpers.status.isolationUnavailable') : detected[check.installation];
+        !isolated ? joinText([message('externalHelpers.status.isolationUnavailable'), issueText(check.issue)]) : detected[check.installation];
       setAttribute(warning, 'title', warningText);
       setAttribute(warning, 'aria-label', warningText);
       warning.setAttribute('role', 'img');
@@ -440,7 +450,13 @@ export function bindExternalSettings({ list, root, policyRoot, status, onRender,
     const installation = check.installation === 'detected' && check.version ?
       message('externalHelpers.status.version', { version: check.version }) : detected[check.installation];
     group.append(node('p', isolated ? message('externalHelpers.status.isolationVerified') :
-      message('externalHelpers.status.isolationUnavailable')), node('p', installation), node('p', loginLabel(check)));
+      message('externalHelpers.status.isolationUnavailable')));
+    if (!isolated && isolationIssues[check.issue]) {
+      const issue = node('p', issueText(check.issue));
+      issue.dataset.isolationIssue = check.issue;
+      group.append(issue);
+    }
+    group.append(node('p', installation), node('p', loginLabel(check)));
     if (provider === 'cursor_agent') {
       const install = node('a', message('externalHelpers.settings.cursorInstall'));
       install.href = 'https://cursor.com/docs/cli/installation';

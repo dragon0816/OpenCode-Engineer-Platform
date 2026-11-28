@@ -9,9 +9,14 @@ export const validCliVersion = (provider: Provider, version: unknown): version i
   typeof version === 'string' && (provider === 'cursor_agent' ? cursorVersion : semver).test(version);
 export type LoginState = 'unknown' | 'signedIn' | 'signedOut' | 'probeFailed' | 'reauthRequired';
 export type HelperAuthAction = { action: 'cli' | 'device' | 'logout' } | { action: 'key'; key: string };
+// Why the last isolation check did not verify the boundary: another helper operation held it, the
+// administrator setup is missing or belongs to another owner or data folder, the access probe failed, or the
+// check timed out. It carries no paths or provider output.
+export type IsolationIssue = 'busy' | 'setup' | 'mismatch' | 'probe' | 'timeout' | 'failed';
 export type HelperStatus = {
   installation: 'unknown' | 'missing' | 'detected' | 'unsupported';
   isolation: 'unavailable' | 'verified';
+  issue?: IsolationIssue;
   login: LoginState;
   version?: CliVersion;
   pinnedVersion?: CliVersion;

@@ -296,7 +296,7 @@ try {
     createApi: (value) => new SyntheticTelegram(value, Number(value.split(':', 1)[0])),
   }, real ? undefined : { executor: helper!.executor, intakeFixture: (provider) => subscriptionLogin ? undefined : provider === 'codex_cli'
     ? { installation: 'detected', isolation: 'verified', login: helperSignedIn ? 'signedIn' : 'signedOut', version: '1.2.3', pinnedVersion: '1.2.3' }
-    : { installation: 'unknown', isolation: 'unavailable', login: 'unknown' } }, undefined,
+    : { installation: 'unknown', isolation: 'unavailable', login: 'unknown', issue: 'setup' } }, undefined,
   referenceFixtures ? async (kind) => [kind === 'file' ? referenceFixtures.picked : referenceFixtures.folder] : undefined,
   real ? undefined : {
     openPreviewBrowser: async (url) => { previewLaunches.push(url); },

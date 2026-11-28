@@ -67,11 +67,17 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
       assert.equal(await page.evaluate('document.querySelector("#external-helper-strict").closest("label").textContent'), labels.strict);
       const verified = locale === 'zh-TW' ? '已驗證 Windows 隔離' : 'Windows isolation verified';
       const unavailable = locale === 'zh-TW' ? '尚未驗證 Windows 隔離' : 'Windows isolation is unverified';
+      const setupIssue = locale === 'zh-TW' ? '這台電腦找不到一次性的幫手設定，或設定沒有完成。' :
+        'The one-time helper setup was not found on this PC, or it did not finish.';
       assert.ok(await page.evaluate(`document.querySelector('#provider-codex_cli-detail').innerText.includes(${JSON.stringify(verified)}) &&
         document.querySelector('#provider-codex_cli').innerText.includes('1.2.3')`));
       await chooseProvider('claude_code');
       assert.ok(await page.evaluate(`document.querySelector('#provider-claude_code-detail').innerText.includes(${JSON.stringify(unavailable)}) &&
         document.querySelector('#provider-claude_code .provider-warning').checkVisibility()`));
+      // The reason of the last failed check is shown in the details and in the warning's label.
+      assert.ok(await page.evaluate(`document.querySelector('#provider-claude_code-detail [data-isolation-issue=setup]').textContent
+        .startsWith(${JSON.stringify(setupIssue)}) &&
+        document.querySelector('#provider-claude_code .provider-warning').getAttribute('aria-label').includes(${JSON.stringify(setupIssue)})`));
       await chooseProvider('codex_cli');
       assert.equal(await page.evaluate(`(() => {
         const list = document.querySelector('#provider-list').getBoundingClientRect();
