@@ -767,7 +767,7 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
         await inLocales(browser, async locale => {
           const summary = await browser.evaluate<string>(`document.querySelector('${previewBody}').textContent`);
           assert.ok(summary.includes(locale === 'en' ? 'Capabilities this run may use' : '這次工作可使用的能力'));
-          assert.ok(summary.includes(locale === 'en' ? 'RAG (coming in 1.0.15)' : 'RAG（1.0.15 提供）'));
+          assert.ok(summary.includes(locale === 'en' ? 'RAG (coming in 1.0.16)' : 'RAG（1.0.16 推出）'));
         });
         assert.equal(await browser.evaluate(`document.querySelector('${previewBody}').textContent.includes('JSON')`), false);
         await featureText(preview);
