@@ -1463,3 +1463,16 @@ Implements the owner decision "Standalone desktop application with Electron" (re
   - per-run limits;
   - selection in the composer model menu and in project dialogs.
 - Order of work: first fix the desktop isolation regression (in progress), then add Gemini CLI.
+
+## 2026-11-29 Project root folder and Git references through Attach (owner decision)
+
+- **Project root:** a new setting 「專案根目錄 / Projects root」, default `Documents\OEP Projects`. When the owner creates a project:
+  - With no folder and no Git URL, OEP creates `<root>\<project name>`. The name is sanitized for Windows, with a numeric suffix if it already exists.
+  - With a Git URL, OEP clones into `<root>\<repo name>`, unless the owner picks a folder.
+  - With an existing folder, OEP uses it as today.
+- Files the project's agent produces go into that project folder, under the existing write-binding and review rules.
+- The managed workspace (受管工作區) stays the output folder for chats outside a project.
+- **Attach menu:** the composer 「附加」 menu offers 檔案 / 資料夾 / Git 儲存庫.
+  - A Git repository is cloned, or fetched if already cached, into an OEP cache as a read-only reference for the agent. The original repo is never modified.
+  - Same safe Git rules as project clone: https or ssh only, no shell, isolated config, credentials only through secret storage.
+  - Settings → 專案與資料夾 「唯讀資料夾」 becomes the list of referenced folders and repos, where the owner can manage or remove entries.
