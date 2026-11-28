@@ -51,6 +51,14 @@ function Get-HelperEnvironment($Policy, $Runtime, $Work, $Scratch, $Provider, $O
         $paths.CURSOR_INVOKED_AS = 'cursor-agent'
         $paths.NO_OPEN_BROWSER = '1'
     }
+    if ($Provider -eq 'gemini_cli') {
+        # Gemini keeps its state in GEMINI_CLI_HOME\.gemini and reads the pinned system settings with the highest
+        # precedence. Only the Google sign-in may start the loopback browser flow.
+        $paths.GEMINI_CLI_HOME = $profile
+        $paths.GEMINI_CLI_SYSTEM_SETTINGS_PATH = Join-Path $Runtime 'gemini-package\oep-settings.json'
+        $paths.GEMINI_CLI_NO_RELAUNCH = 'true'
+        if ($Operation -ne 'cli') { $paths.NO_BROWSER = 'true' }
+    }
     foreach ($value in $paths.Values) {
         if ($value -match '[\x00-\x1f]' -or ($value.Contains(';') -and $value -ne $paths.PATH)) {
             throw 'Invalid helper environment.'
@@ -70,7 +78,7 @@ function Clear-HelperRun($Runs, $Marker, $Policy) {
 
 function Get-HelperProvider($Request, $Policy, $Runtime) {
     $provider = $Request.provider
-    if ($provider -cnotin @('codex_cli', 'claude_code', 'cursor_agent')) { throw 'Invalid helper provider.' }
+    if ($provider -cnotin @('codex_cli', 'claude_code', 'cursor_agent', 'gemini_cli')) { throw 'Invalid helper provider.' }
     $version = $Policy.("${provider}Version")
     $hash = $Policy.("${provider}Hash")
     if (!$version -and !$hash) { return @{ installation = 'missing' } }
@@ -84,6 +92,11 @@ function Get-HelperProvider($Request, $Policy, $Runtime) {
             $package = Get-HelperDirectory (Join-Path $Runtime 'cursor-package')
             $handles.Add([OepHelperNative]::Pin((Get-HelperFile (Join-Path $package 'node.exe')), $Policy.cursorNodeHash))
             $handles.Add([OepHelperNative]::Pin((Get-HelperFile (Join-Path $package 'index.js')), $Policy.cursorIndexHash))
+        } elseif ($provider -eq 'gemini_cli') {
+            $package = Get-HelperDirectory (Join-Path $Runtime 'gemini-package')
+            $handles.Add([OepHelperNative]::Pin((Get-HelperFile (Join-Path $package 'node.exe')), $Policy.geminiNodeHash))
+            $handles.Add([OepHelperNative]::Pin((Get-HelperFile (Join-Path $package 'bundle\gemini.js')), $Policy.geminiEntryHash))
+            $handles.Add([OepHelperNative]::Pin((Get-HelperFile (Join-Path $package 'oep-settings.json')), $Policy.geminiSettingsHash))
         } else {
             $handles.Add([OepHelperNative]::Pin((Get-HelperFile (Join-Path $Runtime "$provider.exe")), $hash))
         }
@@ -127,7 +140,7 @@ function Invoke-HelperJob($Request, $Policy) {
                     $timeout = [int]$Request.timeoutMs
                 }
                 'cli' {
-                    if ($Request.provider -eq 'cursor_agent' -and $Request.relay -ne $true) { throw 'Cursor requires browser relay.' }
+                    if ($Request.provider -cin @('cursor_agent', 'gemini_cli') -and $Request.relay -ne $true) { throw 'This sign-in requires browser relay.' }
                     $timeout = 170000
                     $mode = if ($Request.relay -eq $true) { 'relay' } else { 'interactive' }
                 }

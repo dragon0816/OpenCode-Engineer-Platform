@@ -243,3 +243,136 @@ function Install-CursorPackage($Runtime, $Package, $Version, $Hash) {
         if ([IO.Directory]::Exists($temporary)) { Remove-HelperTree $temporary }
     }
 }
+
+function Test-GeminiVersion($Version) {
+    $Version -cmatch '^\d{1,5}\.\d{1,5}\.\d{1,5}$'
+}
+
+function Read-GeminiBlock($Stream, [byte[]]$Buffer, [int]$Count) {
+    $offset = 0
+    while ($offset -lt $Count) {
+        $read = $Stream.Read($Buffer, $offset, $Count - $offset)
+        if ($read -le 0) { throw 'The Gemini package ended early.' }
+        $offset += $read
+    }
+}
+
+function Get-GeminiField([byte[]]$Header, [int]$Offset, [int]$Length) {
+    $end = [Array]::IndexOf($Header, [byte]0, $Offset, $Length)
+    if ($end -lt 0) { $end = $Offset + $Length }
+    [Text.Encoding]::UTF8.GetString($Header, $Offset, $end - $Offset)
+}
+
+# Read the npm registry tarball (gzip and POSIX ustar) without a tar tool. Only regular files and folders under
+# package/ are accepted; links, devices and anything outside the package are rejected.
+function Expand-GeminiPackage($Source, $Destination) {
+    $gzip = [IO.Compression.GZipStream]::new($Source, [IO.Compression.CompressionMode]::Decompress, $true)
+    try {
+        $header = [byte[]]::new(512)
+        $buffer = [byte[]]::new(65536)
+        $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $total = 0L
+        $count = 0
+        $longPath = $null
+        while ($true) {
+            Read-GeminiBlock $gzip $header 512
+            if ([Array]::FindIndex($header, [Predicate[byte]] { param($value) $value -ne 0 }) -lt 0) { break }
+            if ((Get-GeminiField $header 257 6) -cne 'ustar') { throw 'Invalid Gemini package entry.' }
+            $sizeText = (Get-GeminiField $header 124 12).Trim()
+            if ($sizeText -cnotmatch '^[0-7]{1,11}$') { throw 'Invalid Gemini package entry.' }
+            $size = [Convert]::ToInt64($sizeText, 8)
+            $type = $header[156]
+            $padding = [int]((512 - ($size % 512)) % 512)
+            if ($type -eq 0x78 -or $type -eq 0x67) {
+                # A pax header ('x') can carry a long path for the next entry; a global one ('g') is ignored.
+                if ($size -gt 65536) { throw 'Invalid Gemini package entry.' }
+                $data = [byte[]]::new($size + $padding)
+                Read-GeminiBlock $gzip $data ($size + $padding)
+                if ($type -eq 0x78) {
+                    foreach ($record in [Text.Encoding]::UTF8.GetString($data, 0, $size).Split("`n")) {
+                        if ($record -cmatch '^\d+ path=(.+)$') { $longPath = $Matches[1] }
+                    }
+                }
+                continue
+            }
+            $name = Get-GeminiField $header 0 100
+            $prefix = Get-GeminiField $header 345 155
+            if ($prefix) { $name = "$prefix/$name" }
+            if ($longPath) { $name = $longPath; $longPath = $null }
+            $directory = $type -eq 0x35
+            if (!$directory -and $type -ne 0x30 -and $type -ne 0) { throw 'Unsupported Gemini package entry.' }
+            $count++
+            $total += $size
+            if ($count -gt 10000 -or $total -gt 1GB -or !$name.StartsWith('package/', [StringComparison]::Ordinal) -or
+                ($directory -and $size -ne 0)) { throw 'Invalid Gemini package entry.' }
+            $path = $name.Substring('package/'.Length).TrimEnd('/')
+            if (!$path) {
+                if ($directory) { continue }
+                throw 'Invalid Gemini package entry.'
+            }
+            foreach ($part in $path.Split('/')) {
+                if (!$part -or $part -match '[\\:\x00-\x1f<>|?*"]|[. ]$|^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9\u00b9\u00b2\u00b3])(?:\.|$)') {
+                    throw 'Unsafe Gemini package path.'
+                }
+            }
+            if (!$seen.Add($path)) { throw 'Duplicate Gemini package path.' }
+            $target = Join-Path $Destination $path.Replace('/', '\')
+            if ($directory) { $null = [IO.Directory]::CreateDirectory($target); continue }
+            $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+            $output = [IO.File]::Open($target, 'CreateNew', 'Write', 'None')
+            try {
+                $remaining = $size
+                while ($remaining -gt 0) {
+                    $chunk = [int][Math]::Min($remaining, $buffer.Length)
+                    Read-GeminiBlock $gzip $buffer $chunk
+                    $output.Write($buffer, 0, $chunk)
+                    $remaining -= $chunk
+                }
+            } finally { $output.Dispose() }
+            if ($padding) { Read-GeminiBlock $gzip $buffer $padding }
+        }
+    } finally { $gzip.Dispose() }
+}
+
+# Gemini CLI is the npm package @google/gemini-cli. Its bundle has no runtime dependencies but needs Node.js 20 or
+# later, so the owner pins the registry tarball and a separate official node.exe. Both are copied from pinned open
+# handles; nothing is downloaded.
+function Install-GeminiPackage($Runtime, $Package, $Version, $Hash, $NodeExe, $NodeHash) {
+    $source = [OepHelperNative]::Pin((Get-HelperFile $Package), $Hash)
+    $node = $null
+    $temporary = Join-Path $Runtime ([Guid]::NewGuid().ToString('N'))
+    $destination = Join-Path $Runtime 'gemini-package'
+    try {
+        $node = [OepHelperNative]::Pin((Get-HelperFile $NodeExe), $NodeHash)
+        $nodeVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($node.Name)
+        if ($nodeVersion.ProductName -cne 'Node.js' -or $nodeVersion.FileMajorPart -lt 20) { throw 'Gemini CLI needs Node.js 20 or later.' }
+        $null = [IO.Directory]::CreateDirectory($temporary)
+        $source.Position = 0
+        Expand-GeminiPackage $source $temporary
+        $manifest = [IO.File]::ReadAllText((Get-HelperFile (Join-Path $temporary 'package.json'))) | ConvertFrom-Json
+        if ($manifest.name -cne '@google/gemini-cli' -or $manifest.version -cne $Version -or $manifest.bin.gemini -cne 'bundle/gemini.js') {
+            throw 'The Gemini package does not match the pinned version.'
+        }
+        $node.Position = 0
+        $copy = [IO.File]::Open((Join-Path $temporary 'node.exe'), 'CreateNew', 'Write', 'None')
+        try { $node.CopyTo($copy) } finally { $copy.Dispose() }
+        Copy-Item -LiteralPath (Get-HelperFile (Join-Path $PSScriptRoot 'gemini-system-settings.json')) `
+            -Destination (Join-Path $temporary 'oep-settings.json')
+        $entryHash = (Get-FileHash -LiteralPath (Get-HelperFile (Join-Path $temporary 'bundle\gemini.js'))).Hash.ToLowerInvariant()
+        $settingsHash = (Get-FileHash -LiteralPath (Get-HelperFile (Join-Path $temporary 'oep-settings.json'))).Hash.ToLowerInvariant()
+        if ([IO.Directory]::Exists($destination)) {
+            $null = Get-HelperDirectory $destination
+            Remove-HelperTree $destination
+        }
+        [IO.Directory]::Move($temporary, $destination)
+        Set-ItemProperty -LiteralPath $helperRegistry -Name gemini_cliVersion -Value $Version
+        Set-ItemProperty -LiteralPath $helperRegistry -Name gemini_cliHash -Value $Hash
+        Set-ItemProperty -LiteralPath $helperRegistry -Name geminiNodeHash -Value $NodeHash
+        Set-ItemProperty -LiteralPath $helperRegistry -Name geminiEntryHash -Value $entryHash
+        Set-ItemProperty -LiteralPath $helperRegistry -Name geminiSettingsHash -Value $settingsHash
+    } finally {
+        $source.Dispose()
+        if ($node) { $node.Dispose() }
+        if ([IO.Directory]::Exists($temporary)) { Remove-HelperTree $temporary }
+    }
+}

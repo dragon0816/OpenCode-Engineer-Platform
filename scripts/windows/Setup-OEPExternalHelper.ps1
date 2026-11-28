@@ -8,7 +8,12 @@ param(
     [string]$ClaudeSha256,
     [string]$CursorPackage,
     [string]$CursorVersion,
-    [string]$CursorSha256
+    [string]$CursorSha256,
+    [string]$GeminiPackage,
+    [string]$GeminiVersion,
+    [string]$GeminiSha256,
+    [string]$GeminiNodeExe,
+    [string]$GeminiNodeSha256
 )
 
 $ErrorActionPreference = 'Stop'
@@ -44,6 +49,11 @@ try {
         (!$CursorPackage -or $CursorPackage -notmatch '^[a-zA-Z]:\\.+\.zip$' -or
         !(Test-CursorVersion $CursorVersion) -or $CursorSha256 -cnotmatch '^[a-f0-9]{64}$')) {
         throw 'Provide the absolute Cursor Windows ZIP path, exact build version, and lowercase ZIP SHA-256.'
+    }
+    if (($GeminiPackage -or $GeminiVersion -or $GeminiSha256 -or $GeminiNodeExe -or $GeminiNodeSha256) -and
+        ($GeminiPackage -notmatch '^[a-zA-Z]:\\.+\.tgz$' -or !(Test-GeminiVersion $GeminiVersion) -or $GeminiSha256 -cnotmatch '^[a-f0-9]{64}$' -or
+        $GeminiNodeExe -notmatch '^[a-zA-Z]:\\.+\\node\.exe$' -or $GeminiNodeSha256 -cnotmatch '^[a-f0-9]{64}$')) {
+        throw 'Provide the absolute Gemini CLI npm tarball path, exact version and lowercase SHA-256, and the absolute node.exe path and lowercase SHA-256.'
     }
     $root = Get-HelperInstallRoot
     $null = Get-HelperDirectory ([IO.Path]::GetDirectoryName($root))
@@ -112,6 +122,9 @@ try {
             } finally { [IO.File]::Delete($temporary) }
             Install-HelperBinary $runtime $providers
             if ($CursorPackage) { Install-CursorPackage $runtime $CursorPackage $CursorVersion $CursorSha256 }
+            if ($GeminiPackage) {
+                Install-GeminiPackage $runtime $GeminiPackage $GeminiVersion $GeminiSha256 $GeminiNodeExe $GeminiNodeSha256
+            }
         }
         Complete = { Set-ItemProperty -LiteralPath $helperRegistry -Name Ready -Value 1 }
     }
