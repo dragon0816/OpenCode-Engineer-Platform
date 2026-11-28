@@ -590,3 +590,11 @@ Branch `t3/integrate-electron-desktop` (from local main dfe1d89 plus 043f8a6). D
 - Pending owner approval: deleting the leftover safety copies `%LOCALAPPDATA%\OEP.oep-restore-original-*` (2) and the extra `upgrade-backups`.
 - In progress on TP401555: a Cursor agent is adding a faster-whisper `speech-to-text` model to the owner's LiteLLM proxy (`customized_llm_proxy`), with backup and rollback.
 - 2026-11-28: with owner approval, deleted the leftovers of the two failed desktop upgrade attempts. That was 2 `OEP.oep-restore-original-*` folders and the 2 backups from 20:05 and 20:14, freeing 3,254 MB. Kept: the latest backup, which the committed 1.0.16 journal uses for rollback, and the older backup history.
+
+## 2026-11-29: desktop regressions found on the owner PC
+
+- Gateway dictation merged into main `0edd6ee`, with the Chinese full-width punctuation fix. The owner's LiteLLM on TP401555 now serves `speech-to-text`, a faster-whisper small model on 127.0.0.1:8001. That is commit df2028f in the live `customized_LLM_vscode_plugin`, local only.
+- Regression in the desktop flavor 1.0.16: the external helpers Codex, Claude Code and Cursor report `isolation: unavailable` and are hidden, until a re-check shows them with warnings.
+- Second regression: the settings saves for the gateway search tool and 「儲存並套用」 showed 「無法讀取 OEP 的回覆」.
+- A Claude agent is fixing both and will build 1.0.17.
+- **Do not hand the desktop build to colleagues until 1.0.17 passes.**
