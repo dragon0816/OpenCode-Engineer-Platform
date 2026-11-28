@@ -1377,3 +1377,13 @@ Implements the owner decision "Standalone desktop application with Electron" (re
 - Signing: `OEP_SIGN_COMMAND` (a command line with `{file}`) signs `OEP.exe` before the manifest records hashes, and signs `setup.exe` last. Unset, builds are unsigned and reproducible. Unsigned `setup.exe` downloaded from a browser triggers SmartScreen ("Windows protected your PC" → More info → Run anyway) until the file is signed and has reputation; files installed from the ZIP have the download mark removed after manifest verification, so the installed `OEP.exe` starts from its shortcut without a prompt.
 - Microphone: the window can capture audio, but Electron has no browser speech service. The web workbench treats the recognizer's `network` error in the desktop window as "dictation unavailable" and hides the browser-settings link. Real dictation in the desktop app needs a separate recognizer decision.
 - New build tools (all dev-only, MIT unless noted, listed under "Build tools" in the release `THIRD_PARTY_LICENSES.md`): esbuild 0.28.2, resedit 3.1.0 with pe-library, @electron/fuses 2.1.3, NSIS 3.11 (zlib; LZMA module CPL-1.0; its stub ships inside `setup.exe`). Shipped additions: Electron (MIT), Chromium (BSD-3-Clause plus the notices in `LICENSES.chromium.html`), FFmpeg (LGPL-2.1-or-later). The `electron` npm package is not a dependency; `apps/desktop/src/electron.d.ts` declares the API subset used, and the build downloads the pinned official ZIP and checks it against Electron's `SHASUMS256.txt`.
+
+## 2026-11-28 Dictation hidden in the desktop app (temporary, pending the owner)
+
+- Electron has no browser speech recognition service. In the desktop window the recognizer only fails with a network error.
+- For 1.0.16 the desktop window hides the dictation button and the microphone switch. Settings → 輸入 shows instead: 「桌面版暫不支援語音聽寫；需要時可用瀏覽器版開啟 OEP。」 (English: "The desktop app does not support dictation yet. When you need it, open OEP in a browser.")
+- Browser mode is unchanged: the switch, the button and the permission help still work there.
+- Detection uses the `Electron/` token in the user agent, the same signal the workbench already used for the desktop window.
+- The shell's audio-only permission for the OEP page stays, so a later recognizer needs no new permission work.
+- Temporary: the owner still has to choose a desktop recognizer. Options include a local speech model, the company Gateway's transcription endpoint or the Windows speech API. Revisit this entry when that choice is made.
+- Rejected: leaving the button visible and failing on first use. Colleagues would see an error for a feature that cannot work.

@@ -184,6 +184,14 @@ test('the packaged desktop app pairs, guards its window, installs plugins and st
     assert.deepEqual(await page.evaluate('[typeof require, typeof process, typeof module, typeof window.electron]'),
       ['undefined', 'undefined', 'undefined', 'undefined']);
     assert.match(await page.evaluate<string>('navigator.userAgent'), /Electron\//);
+    // Dictation is hidden in the desktop window; Settings says why (temporary decision, DECISIONS 2026-11-28).
+    await page.evaluate(`document.querySelector('#open-settings').click(); document.querySelector('[data-section=input]').click(); true`);
+    await page.ready('!document.querySelector("#settings-input").hidden');
+    assert.deepEqual(await page.evaluate(`[document.querySelector('#microphone').hidden, document.querySelector('#enable-microphone').disabled,
+      document.querySelector('#enable-microphone').closest('label').hidden, document.querySelector('#microphone-settings-help').hidden,
+      document.querySelector('#microphone-desktop-note').hidden, document.querySelector('#microphone-desktop-note').textContent]`),
+    [true, true, true, true, false, '桌面版暫不支援語音聽寫；需要時可用瀏覽器版開啟 OEP。']);
+    await page.evaluate(`document.querySelector('#close-settings').click(); true`);
 
     // Top-level navigation stays on the OEP origin; web addresses go to the default browser.
     const external = join(first.profile, 'e2e-external.jsonl');

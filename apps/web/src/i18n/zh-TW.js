@@ -2998,6 +2998,7 @@ export default {
   'voice.reload-or-recheck': "重新載入 OEP 頁面，或在這裡選擇「重新檢查」再試一次。",
   'voice.settings-url': "麥克風設定網址",
   'voice.settings-url-copied': "已複製設定網址。請貼到瀏覽器的網址列。",
+  'voice.desktop-unsupported': "桌面版暫不支援語音聽寫；需要時可用瀏覽器版開啟 OEP。",
   'voice.speech-service-unavailable': "這台電腦無法使用瀏覽器的語音辨識服務，可能是公司政策停用了這項功能。您仍可直接輸入訊息。",
   'voice.could-not-complete-dictation-try-again': "無法完成聽寫。請再試一次。",
   'voice.no-speech-detected-try-again-or-type': "沒有聽到語音。請再試一次，或直接輸入。",
