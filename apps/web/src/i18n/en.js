@@ -1923,6 +1923,7 @@ export default {
   'server.intake-text-required': "Provide UTF-8 text that can be reviewed.",
   'server.invalid-annotation': "The note or rating format is invalid.",
   'server.invalid-appearance': "Choose a valid theme and display density.",
+  'server.invalid-attention': "Could not update the new items. Refresh the page and try again.",
   'server.invalid-assistant': "Choose a supported assistant.",
   'server.invalid-card-query': "Check the Knowledge Base and query filters.",
   'server.invalid-delete-choice': "Choose Confirm or Cancel.",

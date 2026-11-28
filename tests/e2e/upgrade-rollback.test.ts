@@ -89,7 +89,8 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
       'workflow_channel_forms', 'share_installations', 'business_card_people', 'business_card_proposals', 'business_card_history',
       'skill_revisions', 'workflow_revisions', 'agent_delegation_settings', 'assistant_project_folders',
       'assistant_project_grants', 'assistant_project_changes', 'external_helper_limits', 'assistant_project_handovers',
-      'kb_git_signer', 'kb_git_publishers', 'kb_git_editions', 'kb_git_subscriptions', 'assistant_project_locations'];
+      'kb_git_signer', 'kb_git_publishers', 'kb_git_editions', 'kb_git_subscriptions', 'assistant_project_locations',
+      'attention_seen', 'attention_observed', 'attention_preferences'];
     const pointer = join(fixture.install, 'current.json');
     const journalPath = join(fixture.install, 'upgrade.journal.json');
     const oldRoot = join(fixture.install, oldVersion);
@@ -322,7 +323,8 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
         } finally { store.close(); }
         {
           using db = new DatabaseSync(webDatabase);
-          db.exec(`DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer;
+          db.exec(`DROP TABLE attention_seen; DROP TABLE attention_observed; DROP TABLE attention_preferences;
+            DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer;
             DROP TABLE agent_task_conversations; DROP TABLE scheduled_agent_occurrences; DROP TABLE scheduled_agent_tasks;
             DROP TABLE plugin_events; DROP TABLE plugin_event_admissions; DROP TABLE plugin_mailbox_settings;
             DROP TABLE plugin_intakes;

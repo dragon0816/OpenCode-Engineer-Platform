@@ -47,7 +47,7 @@ const backup = (data: string, copy: string) => {
   run(snapshot, ['describe', copy, join(copy, 'backup.manifest.json')]);
 };
 
-test('fresh stores and the 1.0.14 upgrade converge on Web 31 and knowledge 9', (t) => {
+test('fresh stores and the 1.0.14 upgrade converge on Web 32 and knowledge 9', (t) => {
   const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'schema-chain-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const data = join(root, 'data');
@@ -58,7 +58,7 @@ test('fresh stores and the 1.0.14 upgrade converge on Web 31 and knowledge 9', (
   new WebStore(web).close();
   new KnowledgeStore(knowledge).close();
   const historical = [
-    { file: web, prior: 26, latest: 31, tables: [27, 28, 29, 30, 31].flatMap(version => allowedEmptyTables(`webV${version}Empty`)) },
+    { file: web, prior: 26, latest: 32, tables: [27, 28, 29, 30, 31, 32].flatMap(version => allowedEmptyTables(`webV${version}Empty`)) },
     { file: knowledge, prior: 6, latest: 9, tables: [7, 8, 9].flatMap(version => allowedEmptyTables(`knowledgeV${version}Empty`)) },
   ];
   for (const { file, prior, latest, tables } of historical) {
@@ -274,7 +274,7 @@ test('0.7.0 and the intermediate ledgers reconcile and remain stable on the seco
     }
     assert.equal(first['web/web.sqlite'].after.counts.agent_model_sources, Number(model));
     assert.equal(first['web/web.sqlite'].after.counts.local_references, Number(references));
-    for (const introduced of [12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 24, 26, 27, 28, 29, 30, 31]) {
+    for (const introduced of [12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 24, 26, 27, 28, 29, 30, 31, 32]) {
       for (const table of allowedEmptyTables(`webV${introduced}Empty`)) {
         assert.equal(Object.hasOwn(first['web/web.sqlite'].before.counts, table), prior >= introduced);
         assert.equal(first['web/web.sqlite'].after.counts[table], 0);
@@ -595,7 +595,7 @@ test('every web store table is accepted by the upgrade reconciliation allowlist'
       ...allowedEmptyTables('webV17Empty'), ...allowedEmptyTables('webV18Empty'), ...allowedEmptyTables('webV19Empty'),
       ...allowedEmptyTables('webV21Empty'), ...allowedEmptyTables('webV22Empty'), ...allowedEmptyTables('webV23Empty'), ...allowedEmptyTables('webV24Empty'), ...allowedEmptyTables('webV26Empty'),
       ...allowedEmptyTables('webV27Empty'), ...allowedEmptyTables('webV28Empty'), ...allowedEmptyTables('webV29Empty'), ...allowedEmptyTables('webV30Empty'),
-      ...allowedEmptyTables('webV31Empty'),
+      ...allowedEmptyTables('webV31Empty'), ...allowedEmptyTables('webV32Empty'),
       'channel_accounts', 'agent_workbook_settings', ...Object.keys(legacyAgentRows(undefined, root, false)), ...Object.keys(legacyScheduledRows(root))]);
     const missing = tables.filter((name) => !original.has(name) && !allowed.has(name));
     assert.deepEqual(missing, [], 'Register new Web tables for empty-table or seeded-data reconciliation');

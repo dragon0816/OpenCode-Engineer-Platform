@@ -309,6 +309,7 @@ const messages = {
   'invalid-annotation': "筆記或評價格式不正確。",
   'invalid-appearance': "請選擇有效的主題及顯示密度。",
   'invalid-assistant': "請選擇可用的智能體。",
+  'invalid-attention': "無法更新新訊息狀態。請重新整理頁面後再試。",
   'invalid-card-query': "請確認知識庫及查詢條件。",
   'invalid-delete-choice': "請選擇確認或取消。",
   'invalid-folder-action': "請選擇資料夾操作。",

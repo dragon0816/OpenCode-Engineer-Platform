@@ -69,6 +69,16 @@ export class PluginEventStore {
     return { important, toReview, overCapacity: important > settings.capacity, skipped: settings.skipped };
   }
 
+  // Events that wait for the owner: unhandled owner events, open important events and failures.
+  attention() {
+    return this.db.prepare(`SELECT id, plugin_id AS plugin, declaration, importance, state, created_at AS createdAt
+      FROM plugin_events WHERE state='failed' OR (state='pending' AND ready=0) OR (importance='important' AND state IN ('pending','running'))
+      ORDER BY sequence DESC LIMIT 500`).all().map(({ declaration, ...row }) => ({
+      ...row, description: (JSON.parse(String(declaration)) as PluginEvent).description,
+    })) as { id: string; plugin: string; importance: 'normal' | 'important'; state: EventState; createdAt: number;
+      description: PluginEvent['description'] }[];
+  }
+
   list(plugin: string, now: number, before?: number) {
     const { capacity, eventsPerMinute, dispatchesPerDay, dispatchDay, dispatchCount } = this.settings(plugin) ??
       { ...mailboxDefaults, dispatchDay: 0, dispatchCount: 0 };

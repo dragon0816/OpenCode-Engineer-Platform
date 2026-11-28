@@ -1923,6 +1923,7 @@ export default {
   'server.intake-text-required': "請提供可審核的 UTF-8 文字。",
   'server.invalid-annotation': "筆記或評價格式不正確。",
   'server.invalid-appearance': "請選擇有效的主題及顯示密度。",
+  'server.invalid-attention': "無法更新新訊息狀態。請重新整理頁面後再試。",
   'server.invalid-assistant': "請選擇可用的智能體。",
   'server.invalid-card-query': "請確認知識庫及查詢條件。",
   'server.invalid-delete-choice': "請選擇確認或取消。",
