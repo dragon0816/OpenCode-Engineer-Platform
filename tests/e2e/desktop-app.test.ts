@@ -741,7 +741,8 @@ test('the packaged desktop app checks external helpers one at a time and saves m
 
     // 「全部重新檢查」 asks for all three helpers at once. The service runs the checks one after another, so the
     // supervisor turns none away and every helper is verified, installed and signed in.
-    await page.click('#recheck-providers');
+    // Element actions, not pointer coordinates: the settings layout moves while helper rows render.
+    await page.evaluate(`document.querySelector('#recheck-providers').click(); true`);
     await page.ready(`document.querySelector('#providers-checked').textContent === '剛剛檢查'`, 120_000);
     const checked = await page.api<Helper[]>('/api/settings/external-helpers');
     assert.deepEqual(statuses(checked), Object.entries(versions).map(([provider, found]) => [provider, ready(found)]));
@@ -760,7 +761,8 @@ test('the packaged desktop app checks external helpers one at a time and saves m
     await page.ready(`document.querySelectorAll('#gateway-search-default option[value="synthetic-search"]').length === 1`);
     await page.evaluate(`{ const select = document.querySelector('#gateway-search-default'); select.value = 'synthetic-search';
       select.dispatchEvent(new Event('change')); true }`);
-    await page.click('#gateway-search-save');
+    await page.ready(`document.querySelector('#gateway-search-save').disabled === false`);
+    await page.evaluate(`document.querySelector('#gateway-search-settings').requestSubmit(); true`);
     await page.ready(`document.querySelector('#gateway-search-status').textContent === '已儲存預設搜尋工具。'`);
     const search = { tools: ['synthetic-search', 'synthetic-news'], selected: 'synthetic-search', available: true };
     assert.deepEqual(await page.api('/api/settings/model/gateway/search'), search);
@@ -769,7 +771,7 @@ test('the packaged desktop app checks external helpers one at a time and saves m
     const origin = await page.evaluate<string>('location.origin');
     await page.evaluate(`document.querySelector('#model-health input[type=checkbox][value="gpt-5.5"]').click(); true`);
     await page.ready(`document.querySelector('#save-model').disabled === false`);
-    await page.click('#save-model');
+    await page.evaluate(`document.querySelector('#model-settings').requestSubmit(); true`);
     page.close();
     page = await attach(app.profile, (url) => /^http:\/\/127\.0\.0\.1:\d+\//.test(url) && !url.startsWith(origin + '/'));
     await page.ready('document.querySelector("#stop")?.disabled === false', 120_000);
