@@ -1,3 +1,5 @@
+// Must stay the first import: later modules resolve release files when they load.
+import './release-root.mjs';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, readdirSync, mkdirSync, copyFileSync, lstatSync } from 'node:fs';
 import { basename, dirname, join, relative, sep } from 'node:path';
@@ -42,11 +44,33 @@ class SnapshotError extends Error {
   }
 }
 
+// A short reason for an unexpected failure. It carries no data values, file contents, paths or URLs:
+// only the error class and code, SQLite's result code and text, an allowlisted message of our own
+// checks, and the names of the functions that failed.
+function failureDetail(error) {
+  if (!(error instanceof Error)) return '原因：非 Error 例外 ' + typeof error + '。';
+  const safe = (text, limit = 120) => typeof text === 'string' && text.length <= limit &&
+    /^[A-Za-z][A-Za-z0-9 _.,:()'-]*$/.test(text) ? text : undefined;
+  const parts = [safe(error.name, 40) ?? 'Error'];
+  if (typeof error.code === 'string' && /^[A-Z][A-Z0-9_]{1,40}$/.test(error.code)) parts.push(error.code);
+  if (typeof error.syscall === 'string' && /^[a-z_]{1,20}$/.test(error.syscall)) parts.push(error.syscall);
+  if (Number.isInteger(error.errcode)) parts.push('errcode ' + error.errcode);
+  const sqlite = error.code === 'ERR_SQLITE_ERROR';
+  // System errors name paths and JSON errors quote data, so only SQLite and plain errors keep their message.
+  const message = sqlite || error.constructor === Error && !error.code ? safe(error.message) : undefined;
+  if (message) parts.push(message);
+  else if (sqlite && safe(error.errstr)) parts.push(error.errstr);
+  const frames = String(error.stack ?? '').split('\n').slice(1)
+    .map((line) => /^\s*at (?:async )?(?:new )?([A-Za-z_$][\w$.<>]{0,60}) \(/.exec(line)?.[1])
+    .filter((name) => name && !/^(?:Object|Module|ModuleJob|process|node:)/.test(name)).slice(0, 4);
+  return '原因：' + parts.join(' ') + (frames.length ? '，位置 ' + frames.join(' < ') : '') + '。';
+}
+
 async function check(path, description, operation) {
   try { return await operation(); }
   catch (error) {
     if (error instanceof SnapshotError) throw error;
-    throw new SnapshotError(path, description);
+    throw new SnapshotError(path, description + failureDetail(error));
   }
 }
 
@@ -590,6 +614,6 @@ try {
   else if (mode === 'intent-diff') await intentDiff(process.argv[5]);
   else throw new SnapshotError('scripts/windows/data-snapshot.mjs', '快照作業參數無效。');
 } catch (error) {
-  console.error(error instanceof SnapshotError ? error.message : '【.】SQLite 快照或資料比對失敗。');
+  console.error(error instanceof SnapshotError ? error.message : '【.】SQLite 快照或資料比對失敗。' + failureDetail(error));
   process.exitCode = 1;
 }

@@ -1,3 +1,5 @@
+// Must stay the first import: later modules resolve release files when they load.
+import './release-root.mjs';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';

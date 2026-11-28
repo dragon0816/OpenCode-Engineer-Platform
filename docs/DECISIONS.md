@@ -1424,3 +1424,33 @@ Implements the owner decision "Standalone desktop application with Electron" (re
 - Decision: leave it out (`scripts/release/desktop.mjs`). Installed size drops by 25.8 MB; setup size measured in the release build.
 - Revisit if OEP or a plugin starts using WebGPU, or if a later Electron turns on Skia Graphite with Dawn on Direct3D 12. Restoring it is a one-line change.
 - Rejected: keeping it "just in case". No OEP feature reaches it, and the size matters for colleagues' downloads.
+
+## 2026-11-28 Upgrade data tools run from their own release root (setup.exe upgrade failure)
+
+- Symptom: on the owner's PC, `OEP-1.0.16-windows-x64-desktop-setup.exe` (browser flavor 1.0.15 → desktop 1.0.16) failed twice at the reconcile step with 【web/web.sqlite】升級比對失敗。無法讀取 SQLite 欄位或工作狀態。 and rolled back. Manual reruns of `reconcile-upgrade` passed.
+- Root cause:
+  - `apps/launcher/src/paths.ts` resolves release files from `OEP_REPO_ROOT`, otherwise from the working directory.
+  - `Upgrade-OEP.ps1` set `OEP_REPO_ROOT` only around the migration. The reconcile ran without it.
+  - `reconcile-upgrade` calls `verifyWorkItems` (and other schema checks) for `web.sqlite`. They read `apps/adapter/migrations/*.sql` through `atRepo`.
+  - setup.exe starts the bootstrap with its temporary plugins folder (`%TEMP%\ns….tmp`) as the working directory. The release tree is one level down, in `release\`, so the read failed with `ENOENT`. The generic check text hid the cause.
+  - Every earlier upgrade ran from the repository or the extracted release folder, where the relative path happened to resolve. So did the tech lead's manual reruns and the existing e2e, which ran from the repository root.
+- Evidence (isolated install under `.phase0/tmp`, never the real data):
+  - The original 1.0.16 release, run setup.exe-style (32-bit parent, Sysnative Windows PowerShell, working directory = temporary folder), fails with the owner's exact message, both on the Phase 3B fixture and on an owner-like data set. The same release run from the repository root passes.
+  - The original `data-snapshot.mjs` on the same post-migration copy: fails from a foreign folder, passes from the repository root.
+  - With the new diagnostics the message reads `原因：Error ENOENT open，位置 readFileSync < definitions < verifyWorkItems。`
+- Decisions:
+  - `Invoke-OEPDataTool` runs every data tool with `OEP_REPO_ROOT` and the working directory set to the release that holds the tool (`scripts/windows/<tool>` three levels down), for `node.exe` and for `OEP.exe` (`Invoke-NodeOEP -WorkingDirectory`), and restores the caller's value and location.
+  - The data tools also import `scripts/windows/release-root.mjs` first. It defaults `OEP_REPO_ROOT` to their own release before the other modules load, so a manual run from any folder behaves like maintenance.
+  - Snapshot diagnostics append a reason to unexpected failures: the error class and code, SQLite's result code and text, an allowlisted message of our own checks, and the failing function names. No paths, URLs, file contents or data values.
+  - Rejected: making `paths.ts` default to its own location. It is shared by every component, and esbuild bundles would change `import.meta.url`. The maintenance layer and the two offline tools are the only callers started from arbitrary folders.
+  - Rejected: only changing setup.exe's working directory. Any other caller (a manual upgrade from another folder, a future installer) would hit the same failure.
+
+## 2026-11-28 Maintenance ends leftover browser-flavor starters and the web-edge Edge
+
+- The browser flavor's `wscript.exe` starter, `Start-OEP.ps1` and the `runtime-job.ps1` supervisor, and the dedicated Edge under `<data root>\web-edge\profile`, can outlive their service after a crash or a forced stop. A surviving supervisor keeps the runtime lock and its OpenCode job; a live Edge changes profile files while the backup is taken.
+- `Stop-UpgradeLauncher` (after the launcher stopped, or when none runs) and `Stopped-OEP` (once no service of the installation runs) call `Stop-OEPLeftovers`:
+  - It matches only `<install root>\<version>\scripts\windows\<starter>` in a PowerShell or wscript command line, however it is quoted, and Edge processes whose `--user-data-dir` is this data root's `web-edge\profile`.
+  - They get 5 seconds to exit on their own, are then stopped (starter host first, Edge last), and maintenance fails with 「無法結束舊版 OEP 留下的背景程序。請重新開機後再試。」 if any is alive 10 seconds later.
+  - It writes `STOPPED LEFTOVER PROCESSES <name>=<count>` to `maintenance.log`. It does nothing under `-WhatIf`.
+- Ending the supervisor closes its Windows job, which ends the OpenCode and worker processes in it (`KillOnJobClose`).
+- Rejected: matching by executable or any mention of the install root. The owner's personal Edge and other OEP installations must never be touched.

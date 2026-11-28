@@ -24,8 +24,21 @@ function Invoke-Snapshot($Mode, $Source, $Destination) {
 function Invoke-OEPDataTool($Node, $Program, $Arguments, $Fallback, $Path) {
     Check-OEP $Fallback $Path
     $PSNativeCommandUseErrorActionPreference = $false
-    $output = if (DesktopNode-OEP $Node) { @(Invoke-NodeOEP $Node (@('--disable-warning=ExperimentalWarning', $Program) + $Arguments)) }
-        else { @(& $Node --disable-warning=ExperimentalWarning $Program @Arguments 2>&1) }
+    # The data tools read their SQL definitions from the release that holds them (OEP_REPO_ROOT, else the
+    # working directory). Maintenance can start anywhere, for example in the desktop installer's temporary
+    # folder, so run each tool from its own release root: scripts/windows/<tool> three levels down.
+    $release = Split-Path (Split-Path (Split-Path $Program))
+    $previousRepo = $env:OEP_REPO_ROOT
+    $env:OEP_REPO_ROOT = $release
+    Push-Location -LiteralPath $release
+    try {
+        $output = if (DesktopNode-OEP $Node) {
+            @(Invoke-NodeOEP $Node (@('--disable-warning=ExperimentalWarning', $Program) + $Arguments) $release)
+        } else { @(& $Node --disable-warning=ExperimentalWarning $Program @Arguments 2>&1) }
+    } finally {
+        Pop-Location
+        $env:OEP_REPO_ROOT = $previousRepo
+    }
     if ($LASTEXITCODE) {
         foreach ($line in $output) {
             if ($line -is [Management.Automation.ErrorRecord] -and

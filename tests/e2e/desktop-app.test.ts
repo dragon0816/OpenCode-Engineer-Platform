@@ -11,6 +11,7 @@ import { unzipSync } from 'fflate';
 import { verifyPackage } from '../../apps/adapter/src/plugins/package.ts';
 import { until, waitForExit } from '../../scripts/phase0/probe-http.ts';
 import { samplePlugin } from '../fixtures/plugins/package.ts';
+import { currentVault, seedCurrentBrowserFixture } from '../fixtures/upgrade/current-browser.ts';
 import { seedPhase3bFixture } from '../fixtures/upgrade/phase3b.ts';
 import { maintenanceFixture } from './maintenance-fixture.ts';
 import { completion } from './synthetic-completion.ts';
@@ -475,9 +476,9 @@ test('the desktop installer upgrades a browser-flavor installation, keeps its da
     const shortcuts = join(fixture.root, 'shortcuts');
     for (const folder of ['start', 'desktop']) mkdirSync(join(shortcuts, folder), { recursive: true });
     Object.assign(fixture.env, { OEP_TEST_SHORTCUTS: shortcuts, OEP_DATA_DIR: fixture.root, OEP_TEST_ISOLATED_INSTALL: '1' });
-    const run = (shell: string, args: string[]) => {
+    const run = (shell: string, args: string[], cwd?: string) => {
       const result = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', ...args],
-        { encoding: 'utf8', timeout: 600_000, env: fixture.env });
+        { encoding: 'utf8', timeout: 600_000, env: fixture.env, cwd });
       assert.equal(result.status, 0, result.stdout + result.stderr);
       return result.stdout;
     };
@@ -493,13 +494,15 @@ test('the desktop installer upgrades a browser-flavor installation, keeps its da
     };
     assert.deepEqual(sessions(), ['hidden', 'visible']);
 
-    // The same bootstrap that setup.exe runs, from the extracted desktop release.
-    const source = join(fixture.root, 'desktop-source');
+    // The same bootstrap that setup.exe runs, from the extracted desktop release. setup.exe starts it in its
+    // temporary plugins folder, which holds the release tree one level down, never in a release root.
+    const plugins = join(fixture.root, 'nsSetup.tmp');
+    const source = join(plugins, 'release');
     extract(release, source);
     const log = join(fixture.root, 'setup.log');
     run(join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe'), ['-File',
       join(source, 'scripts/windows/Install-OEPDesktop.ps1'), '-Source', source, '-Log', log,
-      '-InstallRoot', fixture.install, '-DataRoot', fixture.data]);
+      '-InstallRoot', fixture.install, '-DataRoot', fixture.data], plugins);
     const current = JSON.parse(readFileSync(join(fixture.install, 'current.json'), 'utf8'));
     const desktopVersion = JSON.parse(readFileSync(join(source, 'config/release.manifest.json'), 'utf8')).version;
     assert.equal(current.version, desktopVersion, readFileSync(log, 'utf8'));
@@ -558,6 +561,127 @@ test('the desktop installer upgrades a browser-flavor installation, keeps its da
   } finally {
     // On Windows some files of the isolated data stay locked until this test process exits, although no
     // OEP, OpenCode or Python process is left (checked above). The folder is inside OEP_DATA_DIR.
+    try { rmSync(fixture.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 }); }
+    catch { console.warn('Isolated test folder is still locked; remove it after the run: ' + fixture.root); }
+  }
+});
+
+// The owner's upgrade: a browser-flavor installation that has run the previous version for a while (same schema, many
+// kinds of saved state), upgraded by setup.exe from its temporary folder while the browser flavor's starters and its
+// dedicated Edge are still running. Before the fix the reconcile step could not find its SQL definitions and rolled back.
+test('setup upgrades a current browser-flavor installation from its temporary folder and ends leftovers', {
+  skip: skip || !browserRelease || !existsSync(powershell7), timeout: 900_000,
+}, async () => {
+  const fixture = maintenanceFixture();
+  const edge = join(process.env['ProgramFiles(x86)']!, 'Microsoft', 'Edge', 'Application', 'msedge.exe');
+  const profile = join(fixture.data, 'web-edge', 'profile');
+  const killTree = (pid?: number) => {
+    if (pid) spawnSync(join(process.env.SystemRoot!, 'System32/taskkill.exe'), ['/pid', String(pid), '/t', '/f']);
+  };
+  const started: number[] = [];
+  try {
+    const shortcuts = join(fixture.root, 'shortcuts');
+    for (const folder of ['start', 'desktop']) mkdirSync(join(shortcuts, folder), { recursive: true });
+    Object.assign(fixture.env, { OEP_TEST_SHORTCUTS: shortcuts, OEP_DATA_DIR: fixture.root, OEP_TEST_ISOLATED_INSTALL: '1' });
+    const install = spawnSync(powershell7, ['-NoProfile', '-NonInteractive', '-File', 'scripts/windows/Install-OEP.ps1',
+      '-Source', browserRelease!, '-InstallRoot', fixture.install, '-DataRoot', fixture.data],
+    { encoding: 'utf8', timeout: 600_000, env: fixture.env });
+    assert.equal(install.status, 0, install.stdout + install.stderr);
+    const previous = JSON.parse(readFileSync(join(fixture.install, 'current.json'), 'utf8')).version as string;
+    const old = join(fixture.install, previous);
+    // The previous version's own migration brings the seeded stores to its schema, as daily use would have.
+    seedPhase3bFixture(fixture.data);
+    const migrated = spawnSync(join(old, 'vendor/node/node.exe'), ['--disable-warning=ExperimentalWarning',
+      join(old, 'scripts/windows/migrate-data.ts'), fixture.data],
+    { encoding: 'utf8', timeout: 120_000, env: { ...fixture.env, OEP_REPO_ROOT: old } });
+    assert.equal(migrated.status, 0, migrated.stderr);
+    const project = join(fixture.root, 'project');
+    mkdirSync(project);
+    seedCurrentBrowserFixture(fixture.data, project);
+    const hasEdge = existsSync(edge);
+    const edgeArgs = ['--headless=new', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', 'about:blank'];
+    if (hasEdge) {
+      // Real Edge profile files, written by a browser that then went away.
+      const writer = spawn(edge, edgeArgs, { stdio: 'ignore' });
+      await until(async () => existsSync(join(profile, 'Local State')) || undefined, 30_000);
+      await new Promise((done) => setTimeout(done, 3_000));
+      killTree(writer.pid);
+      await until(async () => leftovers(profile).length === 0 || undefined, 20_000);
+    }
+    const stores = ['web.sqlite', 'knowledge.sqlite', 'telegram.sqlite', 'telegram-chat.sqlite'];
+    const counts = () => Object.fromEntries(stores.map((name) => {
+      using db = new DatabaseSync(join(fixture.data, 'web', name), { readOnly: true });
+      return [name, Object.fromEntries(db.prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").all()
+        .map(({ name: table }) => [table, db.prepare(`SELECT count(*) AS total FROM "${String(table)}"`).get()?.total]))];
+    }));
+    const before = counts();
+    assert.ok(Number(before['web.sqlite'].installed_skills) >= 14);
+    assert.equal(before['web.sqlite'].scheduled_agent_tasks, 1);
+    const skills = () => {
+      using db = new DatabaseSync(join(fixture.data, 'web', 'web.sqlite'), { readOnly: true });
+      return db.prepare('SELECT name FROM installed_skills ORDER BY name').all().map(({ name }) => name);
+    };
+    const skillsBefore = skills();
+    for (const name of ['agent-browser', 'web-test', 'searxng-search', 'synthetic-owner-notes']) assert.ok(skillsBefore.includes(name));
+
+    // Leftovers of the browser flavor: its Edge on the dedicated profile and two starters of this installation.
+    if (hasEdge) started.push(spawn(edge, edgeArgs, { stdio: 'ignore' }).pid!);
+    const powershell = join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+    for (const script of ['runtime-job.ps1', 'Start-OEP.ps1']) {
+      started.push(spawn(powershell, ['-NoProfile', '-NonInteractive', '-Command',
+        `Start-Sleep -Seconds 900 # ${join(old, 'scripts', 'windows', script)}`], { stdio: 'ignore', windowsHide: true }).pid!);
+    }
+    const leftoverRoots = [join(old, 'scripts', 'windows'), profile];
+    await until(async () => leftovers(...leftoverRoots).length >= (hasEdge ? 3 : 2) || undefined, 30_000);
+
+    const plugins = join(fixture.root, 'nsCurrent.tmp');
+    const source = join(plugins, 'release');
+    extract(release, source);
+    const log = join(fixture.root, 'setup.log');
+    const setup = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+      join(source, 'scripts/windows/Install-OEPDesktop.ps1'), '-Source', source, '-Log', log,
+      '-InstallRoot', fixture.install, '-DataRoot', fixture.data], { encoding: 'utf8', timeout: 600_000, env: fixture.env, cwd: plugins });
+    const setupLog = readFileSync(log, 'utf8');
+    assert.equal(setup.status, 0, setupLog + setup.stderr);
+    const desktopVersion = JSON.parse(readFileSync(join(source, 'config/release.manifest.json'), 'utf8')).version as string;
+    assert.ok(setupLog.includes('已升級至 ' + desktopVersion + '。資料比對通過。'), setupLog);
+    assert.equal(JSON.parse(readFileSync(join(fixture.install, 'current.json'), 'utf8')).version, desktopVersion);
+    assert.equal(JSON.parse(readFileSync(join(fixture.install, 'upgrade.journal.json'), 'utf8')).state, 'committed');
+    assert.deepEqual(leftovers(...leftoverRoots), []);
+    assert.match(readFileSync(join(fixture.install, 'maintenance.log'), 'utf8'), /STOPPED LEFTOVER PROCESSES .*powershell\.exe=2/);
+    // Same schema, so every table keeps its rows; the Skills, the published vault and the Edge profile stay.
+    assert.deepEqual(counts(), before);
+    assert.deepEqual(skills(), skillsBefore);
+    if (hasEdge) assert.ok(existsSync(join(profile, 'Local State')));
+    {
+      using db = new DatabaseSync(join(fixture.data, 'web', 'web.sqlite'), { readOnly: true });
+      assert.deepEqual(db.prepare('SELECT vault_id FROM agent_knowledge_reads WHERE agent_id=? ORDER BY vault_id').all('main')
+        .map(({ vault_id }) => vault_id), ['synthetic-bench', currentVault]);
+    }
+
+    // The upgraded data opens in the desktop window and the workbench finishes starting.
+    const app = launch(join(fixture.install, desktopVersion, 'OEP.exe'), fixture.data, [], true);
+    let page: Page | undefined;
+    try {
+      page = await attach(app.profile, (url) => /^http:\/\/127\.0\.0\.1:\d+\//.test(url));
+      await page.ready('document.querySelector("#stop")?.disabled === false', 180_000);
+      assert.equal(await page.evaluate(`fetch('/api/bootstrap').then((r) => r.json())
+        .then(({ csrf }) => fetch('/api/agents', { headers: { 'X-OEP-CSRF': csrf } })).then((r) => r.status)`), 200);
+      const command = `$DataRoot = '${fixture.data}'; . ./OEP-Maintenance.ps1; . ./OEP-Snapshot.ps1; . ./OEP-Upgrade.ps1; ` +
+        `Stop-UpgradeLauncher '${fixture.install}' @{ version = '${desktopVersion}' }; 'stopped'`;
+      const stop = spawnSync(powershell7, ['-NoProfile', '-NonInteractive', '-Command', command], {
+        cwd: join(fixture.install, desktopVersion, 'scripts', 'windows'), encoding: 'utf8', timeout: 120_000, env: fixture.env,
+      });
+      assert.equal(stop.status, 0, stop.stderr);
+      assert.equal(await waitForExit(app.exited, 60_000), 0);
+    } finally {
+      page?.close();
+      if (app.child.exitCode === null) killTree(app.child.pid);
+    }
+    await until(async () => leftovers(fixture.install, fixture.data).length === 0 || undefined, 20_000)
+      .catch(() => assert.deepEqual(leftovers(fixture.install, fixture.data), []));
+  } finally {
+    for (const pid of started) killTree(pid);
     try { rmSync(fixture.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 }); }
     catch { console.warn('Isolated test folder is still locked; remove it after the run: ' + fixture.root); }
   }

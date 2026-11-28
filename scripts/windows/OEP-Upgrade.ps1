@@ -235,6 +235,8 @@ function Stop-UpgradeLauncher($InstallRoot, $Pointer) {
         }
     }
     if (!$launchers) {
+        # A supervisor left without its launcher still holds the runtime lock and its OpenCode job.
+        Stop-OEPLeftovers $InstallRoot $DataRoot
         Stopped-OEP $InstallRoot
         return
     }
@@ -250,6 +252,7 @@ function Stop-UpgradeLauncher($InstallRoot, $Pointer) {
         } finally { Clear-OEPArtifact $request; $launcherProcess.Dispose() }
     }
     Wait-DesktopShellOEP $target
+    Stop-OEPLeftovers $InstallRoot $DataRoot
     Stopped-OEP $InstallRoot
 }
 function Wait-DesktopShellOEP($Target) {

@@ -133,6 +133,48 @@ function Test-IsolatedMaintenanceOEP([string]$InstallRoot) {
         $env:OEP_DATA_DIR -and (Within-OEP $InstallRoot (Root-OEP $env:OEP_DATA_DIR)) -and
         (Within-OEP $DataRoot (Root-OEP $env:OEP_DATA_DIR))
 }
+function Find-OEPLeftovers([string]$InstallRoot, [string]$DataRoot) {
+    # A starter of one of this installation's versions: <install root>\<version>\scripts\windows\<starter>,
+    # however the command line quotes it, including \" inside a nested command. Other installations and look-alike
+    # paths never match.
+    $starter = if ($InstallRoot) { '(?i)(?:^|[\s"])' + [regex]::Escape($InstallRoot) +
+        '\\[^\\"]+\\scripts\\windows\\(?:Start-OEP\.ps1|runtime-job\.ps1|Start-Bundled-OEP\.vbs|Start-OEP\.vbs)(?=\\?"|\s|$)' }
+    $edgeProfile = if ($DataRoot) { '(?i)--user-data-dir="?' + [regex]::Escape((Join-Path $DataRoot 'web-edge\profile')) + '\\?(?:"|\s|$)' }
+    @(Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe' OR Name = 'pwsh.exe' OR Name = 'wscript.exe' OR Name = 'msedge.exe'" |
+        Where-Object {
+            # Shortcuts name the browser flavor's starter with forward slashes.
+            $line = "$($_.CommandLine)".Replace('/', '\')
+            if ($_.ProcessId -eq $PID) { $false }
+            elseif ($_.Name -eq 'msedge.exe') { $edgeProfile -and $line -match $edgeProfile }
+            else { $starter -and $line -match $starter }
+        })
+}
+# The browser flavor runs its service from wscript.exe and Windows PowerShell starters (Start-OEP.ps1 and the
+# runtime-job.ps1 supervisor), and both flavors read web pages in a dedicated Edge profile under the data root.
+# They end with the service, but after a crash or a forced stop they can stay behind, keep the runtime lock or
+# change data files during a backup. Only this installation's starters and this data root's Edge are ended.
+function Stop-OEPLeftovers([string]$InstallRoot, [string]$DataRoot) {
+    if ($WhatIfPreference -or (!$InstallRoot -and !$DataRoot)) { return }
+    Check-OEP '無法結束舊版 OEP 留下的背景程序。請重新開機後再試。' 'current.json'
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    # Starters exit on their own right after the service stops; give them that moment first.
+    while (($left = Find-OEPLeftovers $InstallRoot $DataRoot).Count -and $watch.ElapsedMilliseconds -lt 5000) {
+        Start-Sleep -Milliseconds 250
+    }
+    if (!$left.Count) { return }
+    # The starter host first, so its "could not start" message never appears; Edge last.
+    $order = @{ 'wscript.exe' = 0; 'powershell.exe' = 1; 'pwsh.exe' = 1; 'msedge.exe' = 2 }
+    foreach ($process in $left | Sort-Object { $order[$_.Name] }) {
+        Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+    $watch.Restart()
+    while ((Find-OEPLeftovers $InstallRoot $DataRoot).Count) {
+        if ($watch.ElapsedMilliseconds -ge 10000) { throw 'Maintenance failed' }
+        Start-Sleep -Milliseconds 250
+    }
+    $names = ($left | Group-Object Name | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', '
+    if ($InstallRoot -and [IO.Directory]::Exists($InstallRoot)) { Log-OEP $InstallRoot "STOPPED LEFTOVER PROCESSES $names" }
+}
 function Stopped-OEP([string]$InstallRoot) {
     Check-OEP '無法檢查 OEP 執行程序或取得執行鎖。' 'current.json'
     $isolated = Test-IsolatedMaintenanceOEP $InstallRoot
@@ -148,6 +190,9 @@ function Stopped-OEP([string]$InstallRoot) {
             if (!$isolated) { Fail-OEP '偵測到正在執行的 OEP 或 OpenCode。請先停止服務。' 'current.json' }
         }
     }
+    # No service of this installation runs, so whatever it left behind is ended before the lock check.
+    Stop-OEPLeftovers $InstallRoot $DataRoot
+    Check-OEP '無法檢查 OEP 執行程序或取得執行鎖。' 'current.json'
     if ($isolated) { return }
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $script:runtimeMutex = [Threading.Mutex]::new($false, "Global\OEP.Runtime.$sid")
@@ -332,8 +377,10 @@ function Quote-ArgumentOEP([string]$Value) {
 # OEP.exe is a Windows GUI program, so PowerShell's call operator neither waits for it nor
 # captures its output. Run it as Node through redirected pipes instead. Standard error lines
 # come back as error records, like the 2>&1 form used for node.exe.
-function Invoke-NodeOEP($Node, [string[]]$Arguments) {
+function Invoke-NodeOEP($Node, [string[]]$Arguments, [string]$WorkingDirectory) {
     $info = [Diagnostics.ProcessStartInfo]::new($Node, (($Arguments | ForEach-Object { Quote-ArgumentOEP $_ }) -join ' '))
+    # A started process does not follow PowerShell's location, so pass the folder explicitly.
+    if ($WorkingDirectory) { $info.WorkingDirectory = $WorkingDirectory }
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
     $info.RedirectStandardOutput = $true
