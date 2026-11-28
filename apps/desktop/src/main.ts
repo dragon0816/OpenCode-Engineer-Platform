@@ -33,7 +33,9 @@ if (!app.requestSingleInstanceLock()) {
   app.exit(0);
 } else {
   void app.whenReady().then(start, (error: unknown) => {
-    dialog.showErrorBox('OEP', error instanceof Error ? error.message : String(error));
+    const message = error instanceof Error ? error.message : String(error);
+    if (e2e) console.error(message);
+    else dialog.showErrorBox('OEP', message);
     app.exit(1);
   });
 }

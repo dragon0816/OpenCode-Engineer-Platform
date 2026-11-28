@@ -47,7 +47,7 @@ export const contentText = [
   '.tool-details pre', '#chat-resources button', '#attachments label', '#artifacts a[download]',
   '#file-preview .preview-title', '#chat-files .table-scroll td', '#file-preview pre',
   '#panel-notes li label', '[data-file-name]', '#project-folder-list li > span', '#project-read-folder',
-  '#about-details dd', '#runtime-details dd', '#runtime-fingerprints dd',
+  '#top-version', '#about-details dd', '#runtime-details dd', '#runtime-fingerprints dd',
   '#vault', '#vault-details dd:nth-of-type(-n+2)', '#vault-technical dd:nth-of-type(-n+3)',
   '#knowledge-answer .knowledge-reference', '#knowledge-answer strong', '#knowledge-answer small',
   '#knowledge-answer h2 + p', '#knowledge-cards td', '#knowledge-matches p:not(:only-child)',

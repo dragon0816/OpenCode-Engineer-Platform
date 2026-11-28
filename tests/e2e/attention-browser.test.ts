@@ -55,12 +55,25 @@ test('new items show badges and a top bar list that clear when opened, in zh-TW 
         `document.querySelector(${JSON.stringify(selector)})?.textContent ?? null`);
       const attribute = (selector: string, name: string) => page.evaluate<string | null>(
         `document.querySelector(${JSON.stringify(selector)})?.getAttribute(${JSON.stringify(name)}) ?? null`);
+      async function assertIdentityLayout(width: number) {
+        const { versionRect, toggle, top } = await page.evaluate<{ versionRect: DOMRect; toggle: DOMRect; top: DOMRect }>(`(() => ({
+          versionRect: document.querySelector('.top-identity > #top-version').getBoundingClientRect().toJSON(),
+          toggle: document.querySelector('#attention-toggle').getBoundingClientRect().toJSON(),
+          top: document.querySelector('header.top').getBoundingClientRect().toJSON(),
+        }))()`);
+        assert.equal(await text('#top-version'), 'v' + version);
+        assert.ok(versionRect.width > 0 && versionRect.height > 0 && versionRect.left >= 0 &&
+          versionRect.top >= top.top && versionRect.bottom <= top.bottom &&
+          versionRect.right <= toggle.left && toggle.right <= width, JSON.stringify({ versionRect, toggle, top }));
+      }
       const refresh = () => page.evaluate("document.dispatchEvent(new Event('visibilitychange'))");
       const pluginBadge = `#plugin-navigation [data-plugin-id="${sampleID}"] .attention-badge`;
       await page.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
       await page.command('Page.navigate', { url: server.pairURL() });
       await page.ready("document.querySelector('#attention-toggle .attention-count')?.hidden === false");
       await selectLocale(page, 'zh-TW');
+
+      await assertIdentityLayout(1440);
 
       // The indicator sits in the top bar identity block, next to the connection status.
       assert.equal(await page.evaluate("document.querySelector('#attention').parentElement.className"), 'top-identity');
@@ -138,6 +151,7 @@ test('new items show badges and a top bar list that clear when opened, in zh-TW 
       // At phone width the indicator stays in the top bar and its list fits the screen.
       await page.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
       await page.ready('innerWidth === 390');
+      await assertIdentityLayout(390);
       await page.evaluate("document.querySelector('#attention-toggle').click()");
       const layout = await page.evaluate<{ toggle: DOMRect; top: DOMRect; panel: DOMRect; scroll: number; width: number; label: string }>(`(() => ({
         toggle: document.querySelector('#attention-toggle').getBoundingClientRect().toJSON(),

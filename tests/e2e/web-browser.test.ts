@@ -414,6 +414,8 @@ try {
       await page.ready("!document.querySelector('#new-session')?.disabled && location.hash === ''");
       assert.equal(await page.evaluate("document.cookie.includes('oep_session')"), false);
       await page.ready("document.querySelector('#connection').textContent === '已連線'");
+      // The OEP version is visible in the top-right identity block.
+      await page.ready("/^v\\d+\\.\\d+\\.\\d+$/.test(document.querySelector('#top-version').textContent) && !document.querySelector('#top-version').hidden");
       assert.equal(await page.evaluate("document.documentElement.lang"), 'zh-TW');
       assert.equal(await page.evaluate("localStorage.getItem('oep.locale')"), null);
       await assertUiTextInThemes(page);
