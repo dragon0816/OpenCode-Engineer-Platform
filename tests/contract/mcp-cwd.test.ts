@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { win32 } from 'node:path';
 import { executableFolder } from '../../apps/web/src/mcp-config.js';
 import { validateCustomStdioMcp } from '../../apps/adapter/src/runs/custom-mcp.ts';
+import { WebMessageError } from '../../apps/adapter/src/http/errors.ts';
 
 test('MCP editor defaults to the executable folder, including drive roots', () => {
   assert.equal(executableFolder('C:/local tools/server.exe'), 'C:/local tools');
@@ -20,5 +21,6 @@ test('MCP server validation defaults missing and blank cwd and preserves explici
     assert.equal(validateCustomStdioMcp(id, { ...input, cwd: '' }, []).cwd, folder);
     const override = win32.dirname(folder);
     assert.equal(validateCustomStdioMcp(id, { ...input, cwd: override }, []).cwd, override);
-    assert.throws(() => validateCustomStdioMcp(id, { ...input, cwd: 'relative' }, []), /mcp-working-folder/);
+    assert.throws(() => validateCustomStdioMcp(id, { ...input, cwd: 'relative' }, []),
+      error => error instanceof WebMessageError && error.detail.code === 'mcp-working-folder');
   });

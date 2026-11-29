@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { OpenCodeClient } from '@opencode/client';
 import { brokerMcpName } from '../../apps/adapter/src/opencode/permissions.ts';
-import { awaitBrokerReady, submitOnce } from '../../apps/adapter/src/opencode/sessions.ts';
+import { awaitBrokerReady, submitOnce, withReadyPeer } from '../../apps/adapter/src/opencode/sessions.ts';
 import { waitForOutcome } from '../../apps/adapter/src/opencode/reconcile.ts';
 import { PeerOwnershipTimeout } from '../../scripts/phase0/probe-listeners.ts';
 import { ProbeTransportError } from '../../scripts/phase0/probe-http.ts';
@@ -76,6 +76,9 @@ test('cold MCP startup reconnects a socket that failed verification before sendi
   assert.equal(await submitOnce(client, { id: 'msg_test', sessionID: 'ses_test', text: 'Synthetic' }), 'accepted');
   assert.equal(sockets, 2);
   assert.equal(submissions, 1);
+  let permissionUpdates = 0;
+  await withReadyPeer(async () => { permissionUpdates++; }, AbortSignal.timeout(500));
+  assert.equal(permissionUpdates, 1);
 });
 
 test('turn cancellation aborts both in-flight submission checks', async (t) => {

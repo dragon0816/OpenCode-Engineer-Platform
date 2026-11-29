@@ -36,12 +36,12 @@ export function withReadyPeer<T>(operation: (signal: AbortSignal) => Promise<T>,
   return until(async deadline => {
     const active = AbortSignal.any([deadline, signal]);
     active.throwIfAborted();
-    try { return await operation(active); }
+    try { return { result: await operation(active) }; }
     catch (error) {
       active.throwIfAborted();
       if (!(transportCause(error) instanceof PeerOwnershipTimeout)) throw error;
     }
-  }, 8_000);
+  }, 8_000).then(({ result }) => result);
 }
 
 export async function awaitBrokerReady(client: Pick<OpenCodeClient, 'mcp'>, directory: string, signal: AbortSignal) {
