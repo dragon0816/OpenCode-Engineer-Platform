@@ -94,6 +94,14 @@ public sealed class PhaseZeroJob : IDisposable
     private static extern IntPtr CreateJobObject(IntPtr attributes, IntPtr name);
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool SetInformationJobObject(IntPtr job, int kind, ref ExtendedLimits data, uint size);
+    [DllImport("kernel32.dll", EntryPoint = "SetInformationJobObject", SetLastError = true)]
+    private static extern bool SetCpuRateJobObject(IntPtr job, int kind, ref CpuRate data, uint size);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CpuRate
+    {
+        public uint ControlFlags, Rate;
+    }
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool InitializeProcThreadAttributeList(IntPtr list, int count, uint flags, ref IntPtr size);
     [DllImport("kernel32.dll", SetLastError = true)]
@@ -180,6 +188,26 @@ public sealed class PhaseZeroJob : IDisposable
             Dispose();
             throw new Win32Exception(error);
         }
+    }
+
+    // Tightens a plugin Job for sandboxed builder Python: one process, a per-process memory cap,
+    // a total user-mode CPU time cap and a hard CPU rate cap. Call before StartPlugin.
+    public void LimitSandbox(ulong processMemory, long userTimeLimit, uint cpuRatePercent)
+    {
+        if (processMemory < 64ul * 1024 * 1024 || userTimeLimit <= 0 || cpuRatePercent < 1 || cpuRatePercent > 100)
+            throw new ArgumentOutOfRangeException("Sandbox limits");
+        const int ExtendedLimitInformation = 9;
+        const int CpuRateControlInformation = 15;
+        var limits = new ExtendedLimits { Basic = new BasicLimits { Flags = 0x2000 | 0x8 | 0x100 | 0x4 } };
+        limits.Basic.ActiveLimit = 1;
+        limits.Basic.JobTime = userTimeLimit;
+        limits.ProcessMemory = new UIntPtr(processMemory);
+        if (!SetInformationJobObject(job, ExtendedLimitInformation, ref limits, (uint)Marshal.SizeOf(typeof(ExtendedLimits))))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        // JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP, in 1/100 of a percent.
+        var rate = new CpuRate { ControlFlags = 0x1 | 0x4, Rate = cpuRatePercent * 100 };
+        if (!SetCpuRateJobObject(job, CpuRateControlInformation, ref rate, (uint)Marshal.SizeOf(typeof(CpuRate))))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
     }
 
     // Used by the synthetic helper fixture. A low-integrity token does not enforce provider egress or host-wide read isolation.
