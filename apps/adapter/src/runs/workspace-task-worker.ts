@@ -38,8 +38,8 @@ const tasks = {
     mkdirSync(join(workspace, 'attachments'));
     mkdirSync(modelWorkspace);
     mkdirSync(join(modelWorkspace, 'generated'));
-    projectSkills(modelWorkspace, skills, check);
-    return modelWorkspace;
+    const { rejected } = projectSkills(modelWorkspace, skills, check);
+    return { modelWorkspace, rejected };
   },
   projectSkills: (workspace: string, skills: Parameters<typeof projectSkills>[1]) => projectSkills(workspace, skills, check),
   checkDirectory: (directory: string) => { checkDirectory(directory); },

@@ -1,6 +1,6 @@
 import { unzipSync } from 'fflate';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
@@ -9,7 +9,7 @@ import { parseDocument, stringify } from 'yaml';
 import { atRepo } from '../../../launcher/src/paths.ts';
 import { HttpError } from '../http/errors.ts';
 import { payloadPath } from '../plugins/zip.ts';
-import { canonicalWorkspaceDirectory, checkDirectory, openWorkspaceFile } from './workspace.ts';
+import { batchWorkspaceChecks, canonicalWorkspaceDirectory, checkDirectory, openWorkspaceFile } from './workspace.ts';
 
 export const skillZipLimit = 16 * 1024 * 1024;
 const expandedLimit = 32 * 1024 * 1024;
@@ -590,29 +590,58 @@ export function projectSkills(workspace: string, skills: readonly Pick<Skill, 'n
   const root = join(workspace, skillDiscovery);
   mkdirSync(root, { recursive: true });
   checkDirectory(root);
-  let changed = false;
-  for (const skill of skills) {
+  const enabled = new Map(skills.map(({ name, instructions }) => [name, instructions]));
+  const entries = new Map<string, { folder: string; target: string }>();
+  for (const name of enabled.keys()) {
     check();
-    const folder = join(root, skill.name);
-    mkdirSync(folder, { recursive: true });
-    checkDirectory(folder);
-    const target = join(folder, 'SKILL.md');
-    if (existsSync(target) && openWorkspaceFile(folder, 'SKILL.md', skillTextLimit + 8192).data.toString('utf8') === skill.instructions) continue;
+    const folder = join(root, name);
+    if (!lstatSync(folder, { throwIfNoEntry: false })) mkdirSync(folder);
+    entries.set(name, { folder, target: join(folder, 'SKILL.md') });
+  }
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    check();
+    if (entry.isDirectory() && skillName.test(entry.name) && !enabled.has(entry.name)) {
+      const folder = join(root, entry.name);
+      entries.set(entry.name, { folder, target: join(folder, 'SKILL.md') });
+    }
+  }
+  const rejected: string[] = [];
+  if (!entries.size) return { changed: false, rejected };
+  const paths = [root];
+  for (const [name, { folder, target }] of entries) {
+    paths.push(folder);
+    if (enabled.has(name)) paths.push(target);
+  }
+  const batch = batchWorkspaceChecks(paths);
+  batch.directory(root);
+  let changed = false;
+  for (const [name, { folder, target }] of entries) {
+    check();
+    const instructions = enabled.get(name);
+    try {
+      batch.directory(folder);
+      if (instructions !== undefined && existsSync(target) &&
+          batch.file(folder, 'SKILL.md', skillTextLimit + 8192).data.toString('utf8') === instructions) continue;
+    } catch {
+      // Move the directory entry itself out of discovery without opening or deleting the rejected content.
+      batch.directory(root);
+      if (lstatSync(folder, { throwIfNoEntry: false })) {
+        renameSync(folder, join(workspace, `.oep-rejected-skill-${randomUUID()}`));
+        changed = true;
+      }
+      if (instructions !== undefined) rejected.push(name);
+      continue;
+    }
+    if (instructions === undefined) {
+      if (existsSync(target)) { rmSync(target); changed = true; }
+      continue;
+    }
     const temporary = target + '.' + randomUUID() + '.new';
     try {
-      writeFileSync(temporary, skill.instructions, { flag: 'wx' });
+      writeFileSync(temporary, instructions, { flag: 'wx' });
       renameSync(temporary, target);
       changed = true;
     } finally { rmSync(temporary, { force: true }); }
   }
-  for (const entry of readdirSync(root, { withFileTypes: true })) {
-    check();
-    if (entry.isDirectory() && skillName.test(entry.name) && !skills.some(({ name }) => name === entry.name)) {
-      const folder = join(root, entry.name);
-      checkDirectory(folder);
-      const target = join(folder, 'SKILL.md');
-      if (existsSync(target)) { rmSync(target); changed = true; }
-    }
-  }
-  return changed;
+  return { changed, rejected };
 }

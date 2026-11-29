@@ -31,17 +31,23 @@ export function scopedPath(root: string, name: string, kind: 'workspace' | 'pyth
   return path;
 }
 
+const windowsProbeTimeout = 2_000;
+const batchInputLimit = 1024 * 1024;
+
+function windowsProbe(args: string[], timeout: number, input?: string) {
+  return spawnSync(process.env.OEP_PYTHON || 'python', ['-I', '-B', atRepo('workers/files/windows_probe.py'), ...args], {
+    windowsHide: true, timeout, encoding: 'utf8', input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'],
+    env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, PATH: process.env.PATH },
+  });
+}
+
 function windowsAttributes(path: string, mode?: 'expand' | 'plain') {
   if (process.platform !== 'win32') return path;
   // libuv recognises symlinks and junctions. Check the Windows attribute for other reparse tags too.
-  const worker = atRepo('workers/files/windows_probe.py');
-  const probe = (timeout: number) => spawnSync(process.env.OEP_PYTHON || 'python', ['-I', '-B', worker, path, ...(mode ? [mode] : [])], {
-    windowsHide: true, timeout, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
-    env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, PATH: process.env.PATH },
-  });
-  let result = probe(2_000);
+  const args = mode ? [path, mode] : [path];
+  let result = windowsProbe(args, windowsProbeTimeout);
   // Windows can delay a cold Python launch. Retry the same check only after a timeout.
-  if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT') result = probe(5_000);
+  if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT') result = windowsProbe(args, 5_000);
   if (result.status !== 0 || mode === 'expand' && !result.stdout) throw unsafe();
   return result.stdout && normalized(result.stdout) !== normalized(path) ? result.stdout : path;
 }
@@ -67,6 +73,32 @@ export function checkDirectory(path: string, plain = false) {
   return inspectPath(full, true);
 }
 
+// The Windows ancestry results belong to this operation. Directory and file identity checks still run at use time.
+export function batchWorkspaceChecks(paths: readonly string[]) {
+  const checked = new Set(paths.map(path => resolve(path)));
+  if (process.platform === 'win32' && checked.size) {
+    const input = JSON.stringify([...checked]);
+    if (Buffer.byteLength(input) > batchInputLimit) throw unsafe();
+    const result = windowsProbe(['--batch'], windowsProbeTimeout, input);
+    if (result.error || result.status !== 0 || result.stdout.length !== checked.size || /[^01]/.test(result.stdout)) throw unsafe();
+    let index = 0;
+    for (const path of checked) if (result.stdout[index++] === '0') checked.delete(path);
+  }
+  const verify = (path: string) => { if (!checked.has(path)) throw unsafe(); };
+  return {
+    directory(path: string) {
+      const full = resolve(path);
+      verify(full);
+      return inspectPath(full, true);
+    },
+    file(root: string, name: string, maximum: number) {
+      const path = resolve(scopedPath(root, name));
+      verify(path);
+      return readWorkspaceFile(path, maximum);
+    },
+  };
+}
+
 // Data roots can arrive in DOS 8.3 form. Expand the name independently of realpath's link resolution.
 export function inspectWorkspaceDirectory(path: string) {
   const full = resolve(path);
@@ -88,6 +120,10 @@ export function openWorkspaceFile(root: string, name: string, maximum: number, e
   plain: boolean | 'python-payload' = false): OpenFile {
   const path = resolve(scopedPath(root, name, plain === 'python-payload' ? plain : undefined));
   windowsAttributes(path, plain === true ? 'plain' : undefined);
+  return readWorkspaceFile(path, maximum, expected);
+}
+
+function readWorkspaceFile(path: string, maximum: number, expected?: FileIdentity): OpenFile {
   const before = metadata(inspectPath(path, false));
   if (before.bytes > maximum || expected && !same(before, expected)) throw unsafe();
   const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));

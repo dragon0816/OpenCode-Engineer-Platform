@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { strFromU8, unzipSync, zipSync } from 'fflate';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { biQueryTool, knowledgeTool, readFileTool, statusTool, workflowTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { skillDiscovery } from '../../apps/adapter/src/runs/capability-library.ts';
 import { targets } from '../../apps/adapter/src/runs/workflow-definition.ts';
 import { cardTargets } from '../../apps/adapter/src/runs/business-card-workflows.ts';
 import { nccPlanId, nccPrepare, nccRender } from '../../apps/adapter/src/runs/ncc-workflow.ts';
@@ -1010,6 +1011,15 @@ test('imports Skills and AEP Workflows, loads only enabled Skill text, and binds
       seenSkill = true;
       return completion(model, [{ role: 'assistant', content: 'Synthetic Skill verified' }], 'stop');
     }
+    if (user.includes('SYNTHETIC-SKILL-REJECTED')) {
+      assert.ok(skill, 'Other enabled Skills remain available');
+      assert.match(instructions, /hermes-test-driven-development/);
+      assert.doesNotMatch(instructions, new RegExp(skillName));
+      if (latest?.role !== 'tool') return completion(model, toolCall(0, 'call_rejected_skill_resource', readFileTool,
+        { skill: skillName, resource: 'references/procedure.md' }), 'tool_calls');
+      assert.match(JSON.stringify(latest.content), /This Skill resource is unavailable/);
+      return completion(model, [{ role: 'assistant', content: 'Synthetic Skill rejected' }], 'stop');
+    }
     assert.doesNotMatch(instructions, new RegExp(skillName));
     return completion(model, [{ role: 'assistant', content: 'Synthetic Skill unavailable' }], 'stop');
   };
@@ -1041,6 +1051,12 @@ test('imports Skills and AEP Workflows, loads only enabled Skill text, and binds
       await json(await api.post(cap + 'skills/enable', { name: skillName, assistant: 'main', enabled: true }));
       await turn(api, route, 'SYNTHETIC-SKILL-LOAD', 'Synthetic Skill verified');
       assert.equal(seenSkill, true);
+      const projected = join(runtime.root, 'model-work', route.split('/').at(-1)!, skillDiscovery, skillName, 'SKILL.md');
+      const original = join(folder, 'SKILL.md');
+      unlinkSync(projected);
+      linkSync(original, projected);
+      await turn(api, route, 'SYNTHETIC-SKILL-REJECTED', 'Synthetic Skill rejected');
+      assert.equal(readFileSync(original, 'utf8'), sample(skillName));
       await json(await api.post(cap + 'skills/remove', { name: skillName }));
       await turn(api, await session(api, runtime), 'SYNTHETIC-SKILL-REMOVED', 'Synthetic Skill unavailable');
       const workflow = { metadata: { identity: { namespace: 'synthetic', name: 'inventory', version: '1.0.0' } },
