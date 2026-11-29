@@ -44,6 +44,13 @@ export function projectRepoUrl(value: unknown) {
 
 export const isHttpsRepo = (url: string) => /^https:\/\//i.test(url);
 
+export function projectRepoName(url: string) {
+  const path = scpLike.exec(url)?.[3] ?? new URL(url).pathname;
+  const name = path.replace(/\/+$/, '').split('/').at(-1) ?? '';
+  try { return decodeURIComponent(name).replace(/\.git$/i, ''); }
+  catch { return name.replace(/\.git$/i, ''); }
+}
+
 export function projectCredential(username: unknown, token: unknown): GitCredential | undefined {
   if ((username === undefined || username === '') && (token === undefined || token === '')) return;
   if (typeof username !== 'string' || typeof token !== 'string' || !username.trim() || !token || username.length > 200 ||
@@ -131,18 +138,34 @@ export class ProjectGit {
   }
 
   /** Runs Git. Errors carry only a mapped message code; the redacted output stays on the error for tests. */
-  run(args: readonly string[], credential?: GitCredential) {
+  async run(args: readonly string[], credential?: GitCredential) {
+    await this.output(args, credential);
+  }
+
+  output(args: readonly string[], credential?: GitCredential, signal?: AbortSignal, cwd = this.home) {
     if (!this.executable) return Promise.reject(cloneFailure('', true));
+    if (signal?.aborted) return Promise.reject(signal.reason);
     const env = this.environment(credential);
     const secrets = credential ? [credential.token, env.GIT_CONFIG_VALUE_0 ?? ''] : [];
-    return new Promise<void>((done, fail) => {
+    return new Promise<Buffer>((done, fail) => {
       const child = execFile(this.executable!, [...this.baseArgs(), ...args], { shell: false, windowsHide: true, encoding: 'buffer', env,
-        maxBuffer: 8 * 1024 * 1024, timeout: this.timeout, cwd: this.home }, (error, _stdout, stderr) => {
-        if (!error) { done(); return; }
+        maxBuffer: 8 * 1024 * 1024, timeout: this.timeout, cwd }, (error, stdout, stderr) => {
+        signal?.removeEventListener('abort', cancel);
+        if (signal?.aborted) { fail(signal.reason); return; }
+        if (!error) { done(stdout); return; }
         const diagnostic = redact(Buffer.from(stderr ?? '').toString('utf8'), secrets);
         fail(Object.assign(cloneFailure(diagnostic, (error as NodeJS.ErrnoException).code === 'ENOENT'),
           { diagnostic: diagnostic.slice(0, 2000) }));
       });
+      const cancel = () => {
+        if (child.exitCode !== null || child.signalCode !== null) return;
+        if (child.pid && process.platform === 'win32' && process.env.SystemRoot) {
+          spawnSync(join(process.env.SystemRoot, 'System32/taskkill.exe'), ['/T', '/F', '/PID', String(child.pid)],
+            { windowsHide: true, stdio: 'ignore', timeout: 5000 });
+        }
+        child.kill();
+      };
+      signal?.addEventListener('abort', cancel, { once: true });
       child.stdin?.end();
     });
   }

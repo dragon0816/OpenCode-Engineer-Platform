@@ -14,6 +14,10 @@ const oauthParameters = new Set([
   'nonce', 'flow', 'resource', 'include_granted_scopes', 'utm_source',
 ]);
 
+const googleParameters = new Set([
+  'access_type', 'client_id', 'code_challenge', 'code_challenge_method', 'prompt', 'redirect_uri', 'response_type', 'scope', 'state',
+]);
+
 function authorizationUrl(provider: Provider, value: string) {
   const url = URL.parse(value);
   if (!url || url.protocol !== 'https:' || url.username || url.password || url.port || url.hash) return;
@@ -25,6 +29,17 @@ function authorizationUrl(provider: Provider, value: string) {
         params.get('mode') !== 'login' || params.get('redirectTarget') !== 'cli' ||
         [...params].some(([name, value]) => params.getAll(name).length !== 1 ||
           !['challenge', 'uuid', 'mode', 'redirectTarget'].includes(name) && !(name === 'supportsSelectedTeamLogin' && value === 'true'))) return;
+    return url.href;
+  }
+  if (provider === 'gemini_cli') {
+    // Gemini CLI signs in with Google through a loopback callback, so the browser must run on this computer.
+    const params = url.searchParams;
+    const redirect = URL.parse(params.get('redirect_uri') ?? '');
+    if (url.origin !== 'https://accounts.google.com' || url.pathname !== '/o/oauth2/v2/auth' ||
+        params.get('response_type') !== 'code' || !params.get('state') || !params.get('client_id') || !params.get('scope') ||
+        [...params].some(([name]) => params.getAll(name).length !== 1 || !googleParameters.has(name)) ||
+        redirect?.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(redirect.hostname) || !redirect.port ||
+        redirect.pathname !== '/oauth2callback' || redirect.username || redirect.password || redirect.search || redirect.hash) return;
     return url.href;
   }
   if (provider === 'codex_cli' && url.origin === 'https://auth.openai.com' && url.pathname === '/codex/device') {

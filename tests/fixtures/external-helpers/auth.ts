@@ -11,10 +11,18 @@ export function fakeHelperAuth() {
     async connect(provider) {
       const codex = provider === 'codex_cli';
       const cursor = provider === 'cursor_agent';
+      const gemini = provider === 'gemini_cli';
       return {
         pin: { version: cursor ? '2026.11.22-e9042b2' : '1.2.3', sha256 }, sha256,
         async probe(args) {
           const session = sessions.get(provider);
+          if (gemini) {
+            if (args[0] === '--version') return receipt('1.2.3');
+            // The helper launcher answers Gemini sign-in status itself; it takes no arguments.
+            assert.deepEqual(args, []);
+            return receipt(JSON.stringify({ authType: session === 'cli' ? 'oauth-personal' : session === 'key' ? 'gemini-api-key' : 'none' }),
+              session ? 0 : 1);
+          }
           if (cursor) {
             if (args[0] === '--version') return receipt('2026.11.22-e9042b2');
             assert.deepEqual(args, ['status', '--format', 'json']);
@@ -31,10 +39,11 @@ export function fakeHelperAuth() {
           const { action } = input;
           const codexConfig = ['-c', 'cli_auth_credentials_store="keyring"', '-c', 'check_for_update_on_startup=false'];
           if (action === 'logout') {
-            assert.deepEqual(args, codex ? [...codexConfig, 'logout'] : cursor ? ['logout'] : ['auth', 'logout']);
+            assert.deepEqual(args, codex ? [...codexConfig, 'logout'] : cursor ? ['logout'] : gemini ? [] : ['auth', 'logout']);
             sessions.delete(provider);
           } else if (action === 'cli') {
-            assert.deepEqual(args, codex ? [...codexConfig, 'login'] : cursor ? ['login'] : ['auth', 'login']);
+            assert.deepEqual(args, codex ? [...codexConfig, 'login'] : cursor ? ['login'] :
+              gemini ? ['--list-models', '--output-format', 'json'] : ['auth', 'login']);
             sessions.set(provider, 'cli');
           } else if ('key' in input) {
             assert.deepEqual(args, codex ? [...codexConfig, 'login', '--with-api-key'] : []);

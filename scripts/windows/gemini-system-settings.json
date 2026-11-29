@@ -1,0 +1,28 @@
+{
+  "general": {
+    "enableAutoUpdate": false,
+    "enableAutoUpdateNotification": false,
+    "checkpointing": { "enabled": false }
+  },
+  "privacy": { "usageStatisticsEnabled": false },
+  "telemetry": { "enabled": false },
+  "model": { "maxSessionTurns": 100 },
+  "context": { "includeDirectoryTree": false },
+  "tools": {
+    "sandbox": false,
+    "exclude": ["run_shell_command", "web_fetch", "google_web_search", "save_memory"],
+    "discoveryCommand": "",
+    "callCommand": ""
+  },
+  "mcpServers": {},
+  "mcp": { "allowed": [], "serverCommand": "" },
+  "security": {
+    "disableYoloMode": true,
+    "blockGitExtensions": true
+  },
+  "advanced": { "ignoreLocalEnv": true },
+  "experimental": { "enableAgents": false },
+  "skills": { "enabled": false },
+  "hooksConfig": { "enabled": false },
+  "hooks": {}
+}

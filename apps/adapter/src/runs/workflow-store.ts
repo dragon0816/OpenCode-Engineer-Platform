@@ -142,6 +142,12 @@ export class WorkflowStore {
     return saved;
   }
 
+  waitingRuns() {
+    return this.db.prepare(`SELECT r.id, r.workflow_id AS workflowId, r.started_at AS startedAt
+      FROM workflow_runs r JOIN workflow_inputs w ON w.run_id=r.id WHERE r.status='running' ORDER BY r.started_at DESC LIMIT 100`)
+      .all() as { id: string; workflowId: string; startedAt: number }[];
+  }
+
   claim(id: string, key: string) {
     return Boolean(this.db.prepare('DELETE FROM workflow_inputs WHERE run_id=? AND prompt_id=?').run(id, key).changes);
   }

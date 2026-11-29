@@ -8,7 +8,7 @@ declare module 'electron' {
   export interface FrameNavigateEvent extends Event { url: string; isMainFrame: boolean }
 
   export interface NativeImage { isEmpty(): boolean }
-  export const nativeImage: { createFromPath(path: string): NativeImage };
+  export const nativeImage: { createFromPath(path: string): NativeImage; createFromBuffer(buffer: Buffer): NativeImage };
 
   export interface DownloadItem { getURL(): string }
 
@@ -29,11 +29,12 @@ declare module 'electron' {
     partition?: string; sandbox?: boolean; contextIsolation?: boolean; nodeIntegration?: boolean;
     nodeIntegrationInSubFrames?: boolean; nodeIntegrationInWorker?: boolean; webviewTag?: boolean; webSecurity?: boolean;
     allowRunningInsecureContent?: boolean; navigateOnDragDrop?: boolean; spellcheck?: boolean; safeDialogs?: boolean;
-    devTools?: boolean;
+    devTools?: boolean; preload?: string;
   }
   export interface BrowserWindowConstructorOptions {
     width?: number; height?: number; minWidth?: number; minHeight?: number; show?: boolean; title?: string;
     icon?: NativeImage; autoHideMenuBar?: boolean; backgroundColor?: string; webPreferences?: WebPreferences;
+    x?: number; y?: number; focusable?: boolean; skipTaskbar?: boolean;
   }
   export type WindowOpenHandlerResponse = { action: 'deny' } |
     { action: 'allow'; overrideBrowserWindowOptions?: BrowserWindowConstructorOptions };
@@ -53,11 +54,13 @@ declare module 'electron' {
     isDestroyed(): boolean;
     isVisible(): boolean;
     isMinimized(): boolean;
+    isFocused(): boolean;
     restore(): void;
     show(): void;
     hide(): void;
     focus(): void;
     loadURL(url: string): Promise<void>;
+    setOverlayIcon(overlay: NativeImage | null, description: string): void;
     on(event: 'close', listener: (event: Event) => void): this;
     on(event: 'session-end', listener: () => void): this;
     once(event: 'ready-to-show', listener: () => void): this;
@@ -83,6 +86,18 @@ declare module 'electron' {
     on(event: 'click', listener: () => void): this;
   }
 
+  export class Notification {
+    constructor(options: { title: string; body?: string; silent?: boolean; icon?: NativeImage });
+    static isSupported(): boolean;
+    show(): void;
+    on(event: 'click', listener: () => void): this;
+  }
+
+  export const powerMonitor: {
+    getSystemIdleState(idleThreshold: number): 'active' | 'idle' | 'locked' | 'unknown';
+    on(event: 'lock-screen' | 'unlock-screen', listener: () => void): void;
+  };
+
   export const dialog: {
     showErrorBox(title: string, content: string): void;
     showMessageBox(options: { type?: 'info' | 'error'; title?: string; message: string; detail?: string;
@@ -92,12 +107,13 @@ declare module 'electron' {
   export const shell: { openExternal(url: string): Promise<void> };
 
   export const app: {
-    readonly commandLine: { removeSwitch(name: string): void };
+    readonly commandLine: { removeSwitch(name: string): void; appendSwitch(name: string, value?: string): void };
     setPath(name: 'userData' | 'sessionData', path: string): void;
     setAppUserModelId(id: string): void;
     requestSingleInstanceLock(): boolean;
     whenReady(): Promise<void>;
     getLocale(): string;
+    getAppPath(): string;
     exit(code?: number): void;
     on(event: 'second-instance' | 'window-all-closed', listener: () => void): void;
     on(event: 'before-quit', listener: (event: Event) => void): void;

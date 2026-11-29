@@ -1,8 +1,8 @@
 import { spawn } from 'node:child_process';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DelegationError } from './delegation-ledger.ts';
-import { validCliVersion } from './external-cli.ts';
+import { validCliVersion, type IsolationIssue } from './external-cli.ts';
 import type { CliReceipt, ExternalIsolation, VerifiedCli } from './external-executor.ts';
 import { helperLimitFields, type Provider } from './external-ledger.ts';
 import { loginOutput, type LoginRelay } from './external-login.ts';
@@ -10,7 +10,7 @@ import { loginOutput, type LoginRelay } from './external-login.ts';
 type Pin = VerifiedCli['pin'];
 type Release = Parameters<VerifiedCli['run']>[3];
 type Inspection =
-  | { isolation: 'unavailable'; installation: 'unknown' }
+  | { isolation: 'unavailable'; installation: 'unknown'; issue?: IsolationIssue }
   | { isolation: 'verified'; installation: 'missing' | 'unsupported' }
   | { isolation: 'verified'; pin: Pin; copyRoot: string };
 type Invocation = {
@@ -26,13 +26,34 @@ const unavailable = { isolation: 'unavailable', installation: 'unknown' } as con
 const invalid = () => new DelegationError('external-isolation-unavailable');
 const supervisor = fileURLToPath(new URL('../../../../scripts/windows/external-helper-job.ps1', import.meta.url));
 const maximumOutput = 200_000;
+// Exit codes of external-helper-job.ps1 for refusals it can name. Any other failure exits with 1.
+const supervisorIssues: Record<number, IsolationIssue> = { 10: 'busy', 11: 'setup', 12: 'mismatch', 13: 'probe' };
+
+// A supervisor exit without a receipt. The issue is a fixed code, never script output.
+export class HelperBoundaryError extends DelegationError {
+  readonly issue: IsolationIssue;
+  constructor(issue: IsolationIssue) {
+    super('external-isolation-unavailable');
+    this.issue = issue;
+  }
+}
+
+// The packaged desktop end-to-end test runs a synthetic supervisor that speaks the same protocol. It needs both
+// variables; OEP_DESKTOP_E2E also opens a DevTools port, so it is never set for a person's installation.
+export function supervisorScript(env: NodeJS.ProcessEnv = process.env) {
+  const synthetic = env.OEP_DESKTOP_E2E === '1' ? env.OEP_TEST_HELPER_SUPERVISOR : undefined;
+  return synthetic && isAbsolute(synthetic) && synthetic.endsWith('.ps1') ? synthetic : supervisor;
+}
+
+export const syntheticSupervisor = (env: NodeJS.ProcessEnv = process.env) => supervisorScript(env) !== supervisor;
 
 function startSupervisor() {
   const windows = process.env.SystemRoot;
   if (process.platform !== 'win32' || !windows) throw invalid();
   const powershell = join(windows, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  return spawn(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', supervisor], {
-    cwd: dirname(supervisor), stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true,
+  const script = supervisorScript();
+  return spawn(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script], {
+    cwd: dirname(script), stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true,
     env: { SystemRoot: windows, WINDIR: windows, TEMP: process.env.TEMP, TMP: process.env.TMP },
   });
 }
@@ -52,6 +73,7 @@ export function windowsHelperOs(dataRoot: string, launch = startSupervisor): Win
       let releasing: Promise<void> | undefined;
       let closed = false;
       let failure: unknown;
+      let expired = false;
       let killAfter: NodeJS.Timeout | undefined;
       const cancel = () => {
         if (closed) return;
@@ -60,6 +82,7 @@ export function windowsHelperOs(dataRoot: string, launch = startSupervisor): Win
       };
       const login = data.operation === 'cli' || data.operation === 'device';
       const deadline = setTimeout(() => {
+        expired = true;
         if (login) failure ??= new DelegationError('external-auth-timeout');
         cancel();
       }, data.operation === 'run' ? Number(data.timeoutMs) + 5_000 : login ? 174_000 : 14_000);
@@ -97,7 +120,7 @@ export function windowsHelperOs(dataRoot: string, launch = startSupervisor): Win
         signal.removeEventListener('abort', cancel);
         await releasing;
         if (failure) { reject(failure); return; }
-        if (exit !== 0) { reject(invalid()); return; }
+        if (exit !== 0) { reject(new HelperBoundaryError(expired ? 'timeout' : supervisorIssues[exit ?? -1] ?? 'failed')); return; }
         try { done(JSON.parse(buffer)); }
         catch { reject(invalid()); }
       });
@@ -133,7 +156,10 @@ export function windowsExternalIsolation(dataRoot: string, os = windowsHelperOs(
     async connect(provider, signal) {
       let result: Inspection;
       try { result = await os.inspect(provider, signal); }
-      catch { signal.throwIfAborted(); return unavailable; }
+      catch (error) {
+        signal.throwIfAborted();
+        return { ...unavailable, issue: error instanceof HelperBoundaryError ? error.issue : 'failed' };
+      }
       if (!('pin' in result)) return result;
       const { pin, copyRoot } = result;
       const invoke = (operation: Invocation['operation'], args: string[], stop: AbortSignal, input?: string,

@@ -20,6 +20,8 @@
 - [x] 自動測試：`npm run test:desktop`、`npm run test:e2e:desktop`（打包後的 App、合成 Gateway、外掛安裝、維護停止、無遺留程序）。
 - [x] 整合進 1.0.15 main（含 SearXNG、專用 Edge、預設 Skill、browser-operate）；排程表單 RAG 版本與知識庫標題修正；「尚未連線」根因（升級測試資料的 MCP 缺 `name`）已修。見 [決策紀錄](DECISIONS.md#2026-11-28-desktop-app-integrated-into-1015-main-1016)。
 - [x] 桌面版與瀏覽器版使用 Gateway 語音聽寫，輸入設定可測試與選擇模型；瀏覽器版保留內建聽寫。 [決策紀錄](DECISIONS.md#2026-11-28-gateway-dictation-in-desktop-and-browser-mode)
+- [x] 統一對話輸入區的檔案與資料夾選取，依格式、大小與保密規則上傳或引用本機。在輸入框上方顯示可預覽與移除的附件。 [決策紀錄](DECISIONS.md#2026-11-29對話輸入區統一附件操作)
+- [x] 在「附加」提供唯讀 Git 儲存庫參照，並可從「專案與資料夾」移除資料夾參照或刪除 Git 快取。 [決策紀錄](DECISIONS.md#2026-11-29-project-root-folder-and-git-references-through-attach)
 - [x] 移除 `dxcompiler.dll`（只有 WebGPU 用，OEP 未使用；量測與 e2e 通過）。
 - [x] `npm run build:desktop -- 1.0.16`（未簽署）。
 - [x] 修正 setup.exe 從瀏覽器版 1.0.15 升級時在比對步驟必定失敗並回退：資料工具改在自己的發行根目錄執行（原本依工作目錄找 SQL 定義檔，setup.exe 的工作目錄是暫存資料夾）；比對失敗訊息附上原因；升級與維護停止時結束這套安裝留下的舊版啟動程式與專用 Edge。已重建 1.0.16。見 [決策紀錄](DECISIONS.md#2026-11-28-upgrade-data-tools-run-from-their-own-release-root-setupexe-upgrade-failure)。
@@ -28,6 +30,11 @@
 - [ ] 擁有者或 IT：申請 Authenticode 憑證並設定 `OEP_SIGN_COMMAND`；未簽署前同事會看到 SmartScreen 提示。
 - [ ] 乾淨 Windows 11 實機：原生選檔視窗、實體麥克風收音、系統匣操作、登入自動啟動、1.0.15 瀏覽器版實機升級（見 [發行檢核](RELEASE_CHECKLIST.md)）。
 - [ ] 後續：Windows 通知、自動更新。
+
+### OEP 1.0.17 整合
+
+- [x] 合併外部幫手隔離修正與 Gemini CLI、新訊息、統一附件、專案根目錄與右上角版本。遷移 032–034 使新資料庫及 v31 資料庫到達 Web v34。 [整合交接](HANDOFF.md#2026-11-29-oep-1017-整合)
+- [x] 建置 1.0.17 桌面 setup.exe，以 1.0.15 bundled ZIP 驗證升級、回退、Web v34 與背景程序清理，並確認端對端測試視窗在畫面外。
 
 ### 核心功能計畫（共識）
 
@@ -48,6 +55,7 @@ Wave B：依擁有者決定（共識文件第 3 節 D1–D5）
 
 - [x] C9 Project 入口：已實作專職助理＋資料夾、測試指令與預設分支、`main` 移交與 ACL 對帳、衝突後重新產生提案與唯讀委派。1.0.13 整合採用 `026_project_settings.sql`。外部 CLI 實機驗收（T8）待擁有者帳號設定完成。 [決策與回退](DECISIONS.md#2026-11-27-c9-project-entry)
 - [x] C9 工作台專案側欄與唯讀檔案瀏覽器。新增及解除綁定沿用助理權限，檔案樹支援鍵盤操作、提案標記與窄版面板。 [決策](DECISIONS.md#2026-11-27-c9-projects-sidebar-and-file-explorer)
+- [x] C9 專案根目錄：在「專案與資料夾」選擇本機根目錄。新增專案時預覽最終路徑，可建立空資料夾或複製 Git 儲存庫，沿用專職智能體的寫入綁定與變更審核。Web 遷移 `034_projects_root.sql`。 [決策](DECISIONS.md#2026-11-29-project-root-folder-and-git-references-through-attach-owner-decision)
 - [ ] C10 Sales 的 Telegram 情境：沿用現有 BI 收件 bot（D3）。
 - [ ] C11 同一助理可同時處理多個對話（D5）：寫入型會話各自使用獨立工作副本（git worktree 或複本），合併回專案前經審查；排在 C9 之後。
 - [x] 擁有者回覆 D1–D5（2026-11-26）：D1 專職助理＋資料夾；D2 主助理不再新綁、已綁移交；D3 現有 BI 收件 bot；D4 核准的新版 Skill 立即套用到已開對話；D5 **不接受排隊，同一助理要能同時做**（新增 C11）。
@@ -56,6 +64,15 @@ Wave B：依擁有者決定（共識文件第 3 節 D1–D5）
 
 - [x] 依選項 A 啟用 Claude Code 與 Codex 原生子代理，分供應商設定執行時限，Claude Code 另可設定回合上限。新增合成子程序測試，涵蓋取消、時限、原始資料拒讀及檔案驗證。分支 `t3/external-helper-native-capabilities`。 [擁有者決策](DECISIONS.md#2026-11-26-外部幫手原生能力擁有者選項-a)
 - [ ] 如需擴大 shell 範圍，先實作並驗證 Windows 子程序的網路限制。確認 Cursor 的供應商原生網頁搜尋是否有可驗證的停用控制。整合時確認與 C3 的 Web 遷移順序。
+
+### 新訊息提示（2026-11-29，分支 `t3/owner-attention-badges`）
+
+- [x] `GET /api/attention` 統一計算需要擁有者處理的項目：審核頁草稿、名片變更、等待核准的 Workflow 草稿、排程工作核准、Workflow 檢查點、瀏覽器送出確認碼，以及外掛信箱中待處理、重要或失敗的事件。Web 遷移 `033_attention_seen.sql` 記錄「已看過」時間，開啟頁面即清除數字。 [決策](DECISIONS.md#2026-11-29-owner-attention-badges-and-notifications)
+- [x] 工作台右上角身分區塊加入「新訊息」按鈕與最新項目清單；左側「審核」「能力」「外掛」與各外掛項目、外掛信箱標題顯示數字，重要項目使用較醒目樣式；每 20 秒更新，以 aria-live 播報。設定 → 外觀 → 通知可關閉數字與桌面通知。
+- [x] 桌面版在工作列圖示與系統匣提示顯示數字，重要外掛事件、失敗與等待核准時跳出只有標題的 Windows 通知，點擊後開啟該項目；鎖定畫面與視窗在前景時不顯示。
+- [x] 1.0.17 整合分支通過打包後的桌面端對端情境。 [整合交接](HANDOFF.md#2026-11-29-oep-1017-整合)
+- [ ] 在安裝版 GUI 實際點擊 Windows 通知。
+- [ ] 外掛事件失敗的時間點以 OEP 首次察覺為準（每 20 秒檢查一次）；若日後需要精確失敗時間，再為 `plugin_events` 加欄位。
 
 ### 同事預覽版（P0；不設硬期限，品質優先，見 DECISIONS 2026-11-24）
 
@@ -608,10 +625,11 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [ ] 公司內部發布前請法務確認 SearXNG（AGPL-3.0）與 curl_cffi 內含函式庫的授權處理；若要符合 Wikimedia 規範，可設定 `OEP_SEARXNG_CONTACT` 為公司聯絡方式。
 - [ ] 桌面程式（Electron 薄外殼）：今天交代事項完成後開始；先合併封裝評估報告（4199919），再做原型（評估 3–5 人日）並在乾淨 Windows 11 驗證（DECISIONS 2026-11-28）。
 - [ ] 放寬中文畫面語言檢查：只抓整句未翻譯英文，不抓個別英文詞（擁有者 2026-11-28：中英混用沒關係）。
-- [ ] 外部幫手支援 Gemini CLI（與 Claude Code、Codex、Cursor 同一套隔離／登入／限制），桌面版與瀏覽器版都要可用（擁有者 2026-11-29）。
-- [ ] 專案根目錄：新增專案未選資料夾時自動建立「根目錄\專案名稱」，Git 網址則下載到「根目錄
-epo 名稱」（擁有者 2026-11-29）。
-- [ ] 「附加」選單加入「Git 儲存庫」唯讀引用；設定頁唯讀資料夾改為已引用清單（擁有者 2026-11-29）。
+- [x] 外部幫手支援 Gemini CLI（與 Claude Code、Codex、Cursor 同一套隔離／登入／限制），桌面版與瀏覽器版都要可用（擁有者 2026-11-29）。分支 `t3/add-gemini-cli-helper`：固定 npm 套件與 node.exe、Google 登入轉送與 API 金鑰、複本執行與時間上限、Web v32、設定與選單，假 CLI 測試通過。見 [決策紀錄](DECISIONS.md#2026-11-29-gemini-cli-runs-from-a-pinned-npm-tarball-on-a-pinned-nodeexe)。
+  - [ ] 擁有者／系統管理員：在實機以 `Setup-OEPExternalHelper.ps1 -GeminiPackage … -GeminiNodeExe …` 固定版本，依 [Gemini CLI 驗收步驟](reviews/GEMINI_CLI_HELPER_REPORT.md#owner-verification-on-a-real-pc-open) 驗證 Google 登入、API 金鑰、執行、取消與時間上限。
+  - [ ] 技術負責人：審查後跑 `test:e2e:desktop`（需發行建置，本分支未跑）與 install／upgrade／backup 關卡，再合併。
+- [x] 新增專案未選資料夾時建立 `<根目錄>\<專案名稱>`，Git 儲存庫複製到 `<根目錄>\<儲存庫名稱>`（擁有者 2026-11-29）。
+- [x] 「附加」選單支援「Git 儲存庫」唯讀引用，「專案與資料夾」可管理已引用項目（擁有者 2026-11-29）。
 - [ ] 自訂 MCP：執行環境重啟後第一個對話回合 1.1 秒失敗（無模型呼叫），需查原因；表單「工作資料夾」預設為執行檔所在資料夾（2026-11-29 MXO MCP 實測發現）。
 - [ ] 讓技術負責人能把自己的測試瀏覽器安全地配對到已安裝的 OEP（目前配對連結只送到預設瀏覽器），以便自行在 GUI 上驗收。
 
@@ -645,3 +663,16 @@ epo 名稱」（擁有者 2026-11-29）。
 - [x] 在 Git 發布的「進階」加入「重新產生發布金鑰」，顯示新指紋和重新核對提醒。
 - [x] 依序通過整合驗證，含 Web 26 → 30、Knowledge 6 → 9、新建資料庫與回退。 [關卡結果](HANDOFF.md#oep-1015-integration)
 - [ ] 技術負責人執行瀏覽器、安裝、備份、Windows、Excel 和發行關卡。
+
+## 1.0.17 桌面版外部幫手修正
+
+- [x] 外部幫手檢查改為依序執行；「全部重新檢查」不再讓檢查程式拒絕其中兩個（DECISIONS 2026-11-29）。
+- [x] 服務啟動或重新啟動後，自動在背景重新檢查已啟用的外部幫手。
+- [x] 隔離檢查失敗時，設定頁顯示原因：另一作業進行中、尚未設定、設定屬於其他帳號或資料夾、存取探測未通過、逾時。
+- [x] 桌面版 e2e 以假的檢查程式驗證三個幫手、設定頁顯示、重新啟動後自動檢查、Gateway 搜尋工具與模型「儲存並套用」。
+- [ ] 技術負責人在擁有者電腦安裝 1.0.17，按「全部重新檢查」，記下每個幫手顯示的原因；若仍不可用，依原因處理（例如重新執行設定指令碼）。
+- [ ] 「無法讀取 OEP 的回覆」在隔離環境未重現；若擁有者再遇到，取得 `%LOCALAPPDATA%\OEP.desktop\logs\service.log`。
+- [x] 1.0.x 同事預覽：模型提供者頁開著時開啟「外部幫手」預覽，會立刻載入幫手列（原本只顯示「公司 Gateway」）。
+- [x] 桌面版 e2e 測試視窗開在畫面外，不搶焦點。
+- [x] 外部幫手改用各家官方標誌（OpenAI、Claude、Cursor，另備 Gemini），NOTICE 加入商標聲明。
+- [x] 重建 `OEP-1.0.17-windows-x64-desktop-setup.exe`（未簽署，見 HANDOFF 2026-11-29）。

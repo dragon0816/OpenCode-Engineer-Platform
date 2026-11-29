@@ -16,6 +16,10 @@ const zh = {
   failed: 'OEP 無法啟動或停止。請確認 OEP 資料資料夾，並參考同事安裝與使用指南的疑難排解。',
   exitedTitle: 'OEP 已停止',
   exited: 'OEP 服務意外停止。請重新開啟 OEP；若持續發生，請參考同事安裝與使用指南的疑難排解。',
+  attentionCount: 'OEP · {count} 則新訊息',
+  attentionImportant: '{name}有 {count} 則重要訊息',
+  attentionFailed: '{name}有 {count} 則處理失敗',
+  attentionApprovals: '有 {count} 項工作等待您核准',
 } as const;
 
 const en: Record<keyof typeof zh, string> = {
@@ -35,6 +39,10 @@ const en: Record<keyof typeof zh, string> = {
   failed: 'OEP could not start or stop. Check the OEP data folder and the troubleshooting section of the colleague guide.',
   exitedTitle: 'OEP stopped',
   exited: 'The OEP service stopped unexpectedly. Open OEP again; if this keeps happening, see the colleague guide.',
+  attentionCount: 'OEP · {count} new items',
+  attentionImportant: '{name}: important messages ({count})',
+  attentionFailed: '{name}: failed events ({count})',
+  attentionApprovals: 'Waiting for your approval ({count})',
 };
 
 export type Text = Record<keyof typeof zh, string>;

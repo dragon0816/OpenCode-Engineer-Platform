@@ -13,6 +13,8 @@ export function memoryHelper(root: string, beforeRelease?: () => void, authFixtu
       return {
         pin, sha256: pin.sha256,
         async probe(args) {
+          if (provider === 'gemini_cli') return { exit: 0, members: 1, orphans: 0, stdout: args[0] === '--version' ? '1.2.3' :
+            '{"authType":"oauth-personal"}' };
           if (cursor) return { exit: 0, members: 1, orphans: 0, stdout: args[0] === '--version' ? pin.version :
             '{"status":"authenticated","isAuthenticated":true}' };
           const stdout = args[0] === '--version'
@@ -31,7 +33,7 @@ export function memoryHelper(root: string, beforeRelease?: () => void, authFixtu
           const stdout = provider === 'codex_cli' ? [
             { type: 'thread.started' }, { type: 'turn.started' }, { type: 'item.completed', item: { type: 'agent_message', text: reply } },
             { type: 'turn.completed' },
-          ].map((event) => JSON.stringify(event)).join('\n') :
+          ].map((event) => JSON.stringify(event)).join('\n') : provider === 'gemini_cli' ? JSON.stringify({ response: reply, stats: {} }) :
             JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: reply });
           return { exit: 0, stdout, members: 1, orphans: 0 };
         },

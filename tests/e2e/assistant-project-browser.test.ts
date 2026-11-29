@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { delegateTool, readFileTool, workflowTool, writeFileTool, writeWorkbookTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
+import { ProjectGit } from '../../apps/adapter/src/runs/project-repository.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
-import { guardedFixtureDirectory } from '../project-test-directory.ts';
 import { chromium } from './chromium.ts';
 import { projectSessionTransport } from '../fixtures/project-session-runtime.ts';
 import type { WireRequest } from './synthetic-completion.ts';
@@ -17,8 +18,13 @@ import { waitForFixtureBroker, webAPI } from './web-api.ts';
 
 const root = process.env.OEP_DATA_DIR!;
 mkdirSync(root, { recursive: true });
-const project = guardedFixtureDirectory('oep-project-browser-');
-const explorerFolder = guardedFixtureDirectory('oep-project-explorer-browser-');
+const scratch = resolve('.phase0/tmp');
+mkdirSync(scratch, { recursive: true });
+const fixture = mkdtempSync(join(scratch, 'oep-project-browser-'));
+const project = join(fixture, 'coding');
+const explorerFolder = join(fixture, 'explorer');
+const projectsRoot = join(fixture, 'projects');
+for (const folder of [project, explorerFolder, projectsRoot]) mkdirSync(folder);
 const target = join(project, 'sample.txt');
 writeFileSync(target, 'Synthetic before');
 const branch = 'synthetic-development';
@@ -89,11 +95,25 @@ const start = async () => projectSessionTransport(await startRuntime(runtimeRoot
   key: randomUUID(), alias: models[0], aliases: models, isolatedJob: true, fetch: testGateway }, profile),
 join(root, 'synthetic-upstream-sessions.json'), projectScript);
 let runtime = await start();
+let pickedFolder = projectsRoot;
+const repoUrl = 'https://git.example.test/team/fixture%3F.git';
+const bare = join(fixture, 'remote.git');
+const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(fixture, 'no-git-config') };
+assert.equal(spawnSync('git', ['init', '--bare', '--quiet', bare], { env: gitEnv }).status, 0);
+const projectGit = new ProjectGit(join(root, 'project-git'));
+projectGit.run = async (args, credential) => {
+  const folder = args.at(-1)!;
+  assert.deepEqual(args, projectGit.cloneArgs(repoUrl, folder, null));
+  assert.equal(credential, undefined);
+  // Substitute a local fixture for the remote transport while using the normal clone and binding flow.
+  const result = spawnSync('git', [...args.slice(0, -2), bare, folder], { env: gitEnv, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+};
 let server = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined, async (kind, locale) => {
   assert.equal(kind, 'folder');
-  assert.equal(locale, 'en');
-  return [explorerFolder];
-});
+  assert.equal(locale, pickedFolder === projectsRoot ? 'zh-TW' : 'en');
+  return [pickedFolder];
+}, { projectGit });
 const page = await chromium(join(root, 'chromium'));
 const capture = process.env.OEP_CAPTURE_ASSISTANT_SETTINGS === '1';
 const screenshotRoot = join('docs', 'validation', 'assistant-settings');
@@ -124,6 +144,7 @@ try {
   await page.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 940, deviceScaleFactor: 1, mobile: false });
   await page.command('Page.navigate', { url: server.pairURL() });
   await wait(assistant('main') + ' .agent-row-settings');
+  await verifyDefaultProjects();
   await click(assistant('main') + ' .agent-row-settings');
   await details();
   await fill('#assistant-name', '\u5408\u6210\u4e3b\u52a9\u7406');
@@ -245,8 +266,108 @@ try {
   await page.close();
   await server.close();
   await runtime.stop();
-  rmSync(project, { recursive: true, force: true });
-  rmSync(explorerFolder, { recursive: true, force: true });
+  rmSync(fixture, { recursive: true, force: true, maxRetries: 3 });
+}
+
+async function verifyDefaultProjects() {
+  const rootRoute = '/api/settings/projects/root';
+  const previewRoute = '/api/agents/project-folder-preview';
+  const api = await webAPI(server.pairURL());
+  const result = async (response: Response, status = 200) => {
+    const json = await response.json();
+    assert.equal(response.status, status, JSON.stringify(json));
+    return json;
+  };
+  assert.deepEqual(await result(await api.get(rootRoute)), { path: join(homedir(), 'Documents', 'OEP Projects') });
+  for (const path of [root, resolve('apps'), 'projects', '\\\\example.invalid\\projects']) {
+    assert.equal((await result(await api.post(rootRoute, { path }), 400)).errorDetail.code, 'projects-root-invalid');
+  }
+  await click('#open-settings');
+  await click('#settings-nav [data-section="projects"]');
+  assert.equal(await page.evaluate("document.querySelector('[for=settings-projects-root]').textContent"), '專案根目錄');
+  await click('#settings-pick-projects-root');
+  await page.ready(`document.querySelector('#settings-projects-root').value === ${JSON.stringify(projectsRoot)}`);
+  assert.deepEqual(await result(await api.get(rootRoute)), { path: projectsRoot });
+  await click('#close-settings');
+
+  const preview = async (path: string) => {
+    try { await page.ready(`document.querySelector('#project-create-preview').textContent === ${JSON.stringify(path)}`); }
+    catch (cause) {
+      const displayed = await page.evaluate<string>("document.querySelector('#project-create-preview').textContent");
+      throw new Error(`Expected project folder preview ${path}, got ${displayed}`, { cause });
+    }
+  };
+  const open = async () => {
+    await click('#new-project');
+    await page.ready("document.querySelector('#project-dialog').open && !document.querySelector('#project-create-fields').disabled");
+  };
+  const projectName = 'Synthetic project';
+  const finalPath = join(projectsRoot, projectName);
+  await open();
+  assert.equal(await page.evaluate("document.querySelector('#project-create-preview-label').textContent"), '專案資料夾路徑');
+  await fill('#project-create-project-name', projectName);
+  await preview(finalPath);
+  assert.equal(await selected('#project-create-path'), '');
+  assert.equal(existsSync(finalPath), false);
+  await click('#project-create-submit');
+  assert.equal(existsSync(finalPath), false);
+  await click('#project-create-confirm');
+  await click('#project-create-submit');
+  await page.ready("!document.querySelector('#project-dialog').open");
+  const { agents } = await result(await api.get('/api/agents'));
+  const created = agents.find((entry: { name: string }) => entry.name === `${projectName} 智能體`);
+  assert.ok(created);
+  assert.equal(created.projectFolder.path, finalPath);
+  assert.equal(created.projectFolder.access, 'write');
+  assert.equal(created.projectFolder.mode, 'review');
+  const db = new WebStore(join(root, 'web.sqlite'));
+  try {
+    const filename = join(finalPath, 'output.txt');
+    const proposal = randomUUID();
+    await db.assistantProjects!.stage(created.id, proposal, 'workflow', 'local', [{ path: 'output.txt', before: null, after: Buffer.from('Synthetic output') }]);
+    assert.equal(existsSync(filename), false);
+    await db.assistantProjects!.apply(created.id, proposal, 'apply');
+    assert.equal(readFileSync(filename, 'utf8'), 'Synthetic output');
+  } finally { db.close(); }
+
+  await page.evaluate("localStorage.setItem('oep.locale', 'en')");
+  await reload();
+  await open();
+  assert.equal(await page.evaluate("document.querySelector('#project-create-preview-label').textContent"), 'Project folder path');
+  await fill('#project-create-project-name', ' ..Synthetic? project*.. ');
+  const second = finalPath + ' 2';
+  await preview(second);
+  mkdirSync(second);
+  await click('#project-create-confirm');
+  await click('#project-create-submit');
+  await preview(finalPath + ' 3');
+  assert.equal(await page.evaluate("document.querySelector('#project-create-confirm').checked"), false);
+  await click('#project-create-confirm');
+  await click('#project-create-submit');
+  await page.ready("!document.querySelector('#project-dialog').open");
+  assert.ok(existsSync(finalPath + ' 3'));
+
+  assert.match((await result(await api.post(previewRoute, { name: 'CON.txt', locale: 'zh-TW' }))).path, /[\\/]新專案 \d{4}-\d{2}-\d{2}$/);
+  assert.equal((await result(await api.post(previewRoute, { assistantName: 'Specialist', locale: 'en' }))).path, join(projectsRoot, 'Specialist'));
+  const repoFolder = join(projectsRoot, 'fixture');
+  assert.equal((await result(await api.post(previewRoute, { repositoryUrl: repoUrl, locale: 'en' }))).path, repoFolder);
+  await open();
+  await fill('#project-create-project-name', 'Clone specialist');
+  await click('#project-create-clone-mode');
+  await fill('#project-create-repo-url', repoUrl);
+  await preview(repoFolder);
+  await click('#project-create-confirm');
+  await click('#project-create-submit');
+  await page.ready("!document.querySelector('#project-dialog').open");
+  assert.ok(existsSync(join(repoFolder, '.git', 'config')));
+  const cloned = (await result(await api.get('/api/agents'))).agents.find((entry: { name: string }) => entry.name === 'Clone specialist Assistant');
+  assert.deepEqual(cloned.projectFolder.repository, { url: repoUrl, origin: 'clone' });
+  assert.equal(cloned.projectFolder.path, repoFolder);
+
+  pickedFolder = explorerFolder;
+  await page.evaluate("localStorage.setItem('oep.locale', 'zh-TW')");
+  await reload();
+  console.log('Projects root setting, bilingual previews, collision confirmation, project review and offline Git clone passed in Chromium.');
 }
 
 async function verifyExplorer(db: WebStore) {
@@ -531,6 +652,8 @@ async function verifyDevelopment() {
 async function verifyHandover() {
   using db = new DatabaseSync(join(root, 'web.sqlite'));
   // Seed a legacy Main binding while retaining the ACL granted to the synthetic folder.
+  const binding = db.prepare('SELECT identity FROM assistant_project_folders WHERE agent_id=?').get(specialist);
+  assert.ok(binding);
   assert.equal(db.prepare("UPDATE assistant_project_folders SET agent_id='main' WHERE agent_id=?").run(specialist).changes, 1);
   await reload();
   await wait('#open-project-handover');
@@ -539,8 +662,12 @@ async function verifyHandover() {
   assert.equal(await selected('#project-handover-target'), specialist);
   await page.evaluate("window.confirm = () => true; document.getElementById('project-handover-submit').click()");
   await page.ready("!document.querySelector('#project-handover-submit') && document.querySelector('#settings-status').textContent.length > 0");
-  assert.equal(db.prepare("SELECT agent_id FROM assistant_project_folders").get()?.agent_id, specialist);
-  const record = db.prepare('SELECT source_agent_id, target_agent_id FROM assistant_project_handovers').get();
+  const owners = db.prepare("SELECT agent_id FROM assistant_project_folders WHERE identity=? AND access='write'")
+    .all(binding.identity).map(({ agent_id }) => agent_id);
+  assert.deepEqual(owners, [specialist]);
+  assert.equal(db.prepare("SELECT agent_id FROM assistant_project_folders WHERE agent_id='main'").get(), undefined);
+  const record = db.prepare('SELECT source_agent_id, target_agent_id FROM assistant_project_handovers WHERE binding_identity=?')
+    .get(binding.identity);
   assert.equal(record?.source_agent_id, 'main');
   assert.equal(record?.target_agent_id, specialist);
   console.log('Legacy Main binding handed over through the Project entry after restart.');

@@ -1,10 +1,12 @@
 // Electron main process of the OEP desktop application: a thin shell that starts the
 // existing OEP service as a separate Node process and shows its workbench in a window.
-import { app, BrowserWindow, Menu, Tray, dialog, nativeImage, session, shell } from 'electron';
+import { app, BrowserWindow, Menu, Notification, Tray, dialog, nativeImage, powerMonitor, session, shell } from 'electron';
 import type { MenuItemConstructorOptions, WebContents } from 'electron';
 import { fork } from 'node:child_process';
 import { appendFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DesktopAttention } from './attention.ts';
+import { badgePng } from './badge.ts';
 import { desktopOptions } from './options.ts';
 import { downloadAllowed, externalURL, navigationDecision, permissionAllowed, permissionCheckAllowed, sameOrigin } from './policy.ts';
 import { ServiceProcess } from './service.ts';
@@ -20,6 +22,9 @@ app.setPath('userData', options.profile);
 app.setPath('sessionData', options.profile);
 app.setAppUserModelId('OEP.Desktop');
 if (!e2e) app.commandLine.removeSwitch('remote-debugging-port');
+// Test windows stay off-screen (see placement below). Without occlusion tracking a page is visible while its
+// window is shown and hidden while it is hidden, as on a person's screen.
+else app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 
 const record = (name: string, value: unknown) => appendFileSync(join(options.profile, name), JSON.stringify(value) + '\n');
 
@@ -28,7 +33,9 @@ if (!app.requestSingleInstanceLock()) {
   app.exit(0);
 } else {
   void app.whenReady().then(start, (error: unknown) => {
-    dialog.showErrorBox('OEP', error instanceof Error ? error.message : String(error));
+    const message = error instanceof Error ? error.message : String(error);
+    if (e2e) console.error(message);
+    else dialog.showErrorBox('OEP', message);
     app.exit(1);
   });
 }
@@ -73,6 +80,9 @@ function start() {
     nodeIntegrationInWorker: false, webviewTag: false, webSecurity: true, allowRunningInsecureContent: false,
     navigateOnDragDrop: false, spellcheck: false, safeDialogs: true, devTools: e2e,
   };
+  // Test windows open far off-screen, outside the taskbar and unable to take focus, so a test run never covers or
+  // interrupts the person's desktop. Windows still reports them as shown, which the test checks.
+  const placement = e2e ? { x: -20_000, y: -20_000, focusable: false, skipTaskbar: true } : {};
 
   const guard = (contents: WebContents) => {
     contents.on('will-navigate', (event, url) => {
@@ -92,7 +102,7 @@ function start() {
     contents.setWindowOpenHandler(({ url }) => {
       // Same-origin pages, such as a standalone preview, open in another sandboxed OEP window.
       if (sameOrigin(url, origin)) {
-        return { action: 'allow', overrideBrowserWindowOptions: { icon, autoHideMenuBar: true, webPreferences } };
+        return { action: 'allow', overrideBrowserWindowOptions: { icon, autoHideMenuBar: true, webPreferences, ...placement } };
       }
       openExternal(url);
       return { action: 'deny' };
@@ -109,12 +119,18 @@ function start() {
 
   let window: BrowserWindow | undefined;
   let windows = 0;
+  // The taskbar overlay lives on the window, so a rebuilt window gets the current count again.
+  let overlay = { count: 0, description: '' };
+  const applyOverlay = (target: BrowserWindow | undefined) => {
+    if (!target || target.isDestroyed()) return;
+    target.setOverlayIcon(overlay.count ? nativeImage.createFromBuffer(badgePng(overlay.count)) : null, overlay.description);
+  };
   const mainWindow = (create: boolean) => {
     if (window && !window.isDestroyed()) return window;
     if (!create) return undefined;
     const created = new BrowserWindow({
       width: 1280, height: 860, minWidth: 720, minHeight: 480, show: false, title: 'OEP', icon, autoHideMenuBar: true,
-      backgroundColor: '#ffffff', webPreferences,
+      backgroundColor: '#ffffff', webPreferences: { ...webPreferences, preload: join(app.getAppPath(), 'attachment-drop.cjs') }, ...placement,
     });
     guard(created.webContents);
     created.on('close', (event) => desktop.onWindowClose(event));
@@ -123,6 +139,7 @@ function start() {
     // A rebuilt window is shown again once its page can paint, so Windows brings it to the front.
     if (windows++) created.once('ready-to-show', () => desktop.open());
     window = created;
+    applyOverlay(created);
     return created;
   };
 
@@ -161,6 +178,36 @@ function start() {
     }, 250).unref();
   }
 
+  // New items: the taskbar count, the tray tooltip and Windows notifications for new important items.
+  // Windows itself holds notifications back while Focus assist (Do not disturb) is on.
+  let locked = false;
+  const notices = new Set<Notification>();
+  const attention = new DesktopAttention({
+    text, locale: app.getLocale(),
+    setOverlay: (count, description) => {
+      overlay = { count, description };
+      if (e2e) record('e2e-attention.jsonl', { overlay: count });
+      applyOverlay(mainWindow(false));
+    },
+    setTooltip: (label) => { if (!tray.isDestroyed() && desktop.origin && !desktop.quitting) tray.setToolTip(label); },
+    notify: (title, onClick) => {
+      if (e2e) { record('e2e-attention.jsonl', { notification: title }); return; }
+      if (!Notification.isSupported()) return;
+      // A title only: the body stays empty so no document text reaches the notification center.
+      const notice = new Notification({ title, body: '', icon });
+      // Keep a reference until it is clicked, or the click handler can be collected.
+      notices.add(notice);
+      if (notices.size > 10) notices.delete(notices.values().next().value!);
+      notice.on('click', () => { notices.delete(notice); onClick(); });
+      notice.show();
+    },
+    locked: () => locked || powerMonitor.getSystemIdleState(1) === 'locked',
+    focused: () => Boolean(window && !window.isDestroyed() && window.isVisible() && window.isFocused()),
+    openItem: (fragment) => desktop.open(fragment),
+  });
+  powerMonitor.on('lock-screen', () => { locked = true; });
+  powerMonitor.on('unlock-screen', () => { locked = false; attention.unlocked(); });
+
   app.on('second-instance', () => {
     if (e2e) record('e2e-events.jsonl', { event: 'second-instance' });
     desktop.open();
@@ -197,6 +244,7 @@ function start() {
     reopen: () => desktop.open(),
     busy: () => desktop.onBusy(),
     failed: (message) => desktop.onFailed(message),
+    attention: (update) => attention.update(update),
     exit: (code, requested) => void desktop.onServiceExit(code, requested),
   });
 }

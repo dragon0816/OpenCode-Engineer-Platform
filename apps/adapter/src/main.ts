@@ -41,10 +41,10 @@ import { reviewAction, uploadReviewSource } from './http/review.ts';
 import { HttpError, WebMessageError } from './http/errors.ts';
 import { codeForFallback, webMessage } from './http/messages.ts';
 import { WebEvents } from './http/events.ts';
-import { download, reportClientUpload, sendDownload, upload, uploadFailure } from './http/files.ts';
+import { attachLocalFiles, download, reportClientUpload, sendDownload, upload, uploadFailure } from './http/files.ts';
 import { browserURL, readExternalPreview, sendDocumentPreview } from './http/document-preview.ts';
 import { pdfAssetType, pdfPackage } from './http/pdf-assets.ts';
-import { convertWorkbook, isAttachmentImage, uploadType, uuid } from './runs/attachments.ts';
+import { convertWorkbook, isAttachmentImage, maxUpload, uploadExtensions, uploadType, uuid } from './runs/attachments.ts';
 import { workbookMime } from './runs/web-workbook.ts';
 import { previewFeatures, projects, WebStore } from './runs/web-store.ts';
 import { AgentTaskRunner } from './runs/agent-task.ts';
@@ -61,6 +61,8 @@ import { CompanyWorkflowService } from './runs/company-workflow-service.ts';
 import { SalesOrdersService } from './runs/company-sales-orders.ts';
 import type { CredentialEnvironment } from './runs/custom-mcp-credentials.ts';
 import { foldersOverlap, validateProjectFolder } from './runs/project-folders.ts';
+import { GitReferences, gitReferenceKey, parseGitReference } from './runs/git-references.ts';
+import { isHttpsRepo, ProjectGit, projectCredential } from './runs/project-repository.ts';
 import { publicReference } from './runs/local-references.ts';
 import { pickLocalReference, type ReferencePicker } from './runs/reference-picker.ts';
 import { canonicalWorkspaceDirectory, checkDirectory, openWorkspaceFile } from './runs/workspace.ts';
@@ -70,7 +72,8 @@ import type { TelegramEnvironment } from './telegram/accounts.ts';
 import { Dispatcher } from './runs/dispatcher.ts';
 import type { Candidate } from '../../../packages/knowledge/src/ingest.ts';
 import { legacyWorkspace, prepareBiWorkspace } from './runs/agent-ledger.ts';
-import { agentManagement } from './http/agents.ts';
+import { agentManagement, projectGitFolder } from './http/agents.ts';
+import { dpapiStorage } from './opencode/mcp-oauth-storage.ts';
 import { capabilityManagement } from './http/capabilities.ts';
 import { knowledgeExport, type PortableContext } from './http/knowledge-portable.ts';
 import { WorkflowService } from './runs/workflow-service.ts';
@@ -86,6 +89,7 @@ import { IntakeDispatcher } from './plugins/intake.ts';
 import { PluginEvents } from './plugins/events.ts';
 import { bindAgentTaskDispatch } from './plugins/dispatch-agent-task.ts';
 import { recoverPythonJobs } from './plugins/python.ts';
+import { Attention, attentionScope } from './runs/attention.ts';
 import { monitorMcpTrust, sameStdioCommand } from './runs/mcp-trust.ts';
 import type { CustomStdioMcp } from './runs/custom-mcp.ts';
 
@@ -104,6 +108,7 @@ const assets = new Map([
   ['/pdf-preview.js', ['src/pdf-preview.js', 'text/javascript; charset=utf-8']],
   ['/local-paths.js', ['src/local-paths.js', 'text/javascript; charset=utf-8']],
   ['/plugins.js', ['src/plugins.js', 'text/javascript; charset=utf-8']],
+  ['/attention.js', ['src/attention.js', 'text/javascript; charset=utf-8']],
   ['/capabilities.js', ['src/capabilities.js', 'text/javascript; charset=utf-8']],
   ['/tabs.js', ['src/tabs.js', 'text/javascript; charset=utf-8']],
   ['/capability-cards.js', ['src/capability-cards.js', 'text/javascript; charset=utf-8']],
@@ -112,6 +117,7 @@ const assets = new Map([
   ['/share-platform.js', ['src/share-platform.js', 'text/javascript; charset=utf-8']],
   ['/agents.js', ['src/agents.js', 'text/javascript; charset=utf-8']],
   ['/project-explorer.js', ['src/project-explorer.js', 'text/javascript; charset=utf-8']],
+  ['/provider-logos.js', ['src/provider-logos.js', 'text/javascript; charset=utf-8']],
   ['/project-dialog.js', ['src/project-dialog.js', 'text/javascript; charset=utf-8']],
   ['/channels.js', ['src/channels.js', 'text/javascript; charset=utf-8']],
   ['/telegram-setup.js', ['src/telegram-setup.js', 'text/javascript; charset=utf-8']],
@@ -198,7 +204,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   mcpCredentials?: CredentialEnvironment, referencePicker?: ReferencePicker,
   pluginOptions?: { dataRoot?: string; version?: string; fetchBiPage?: ConstructorParameters<typeof DocumentExtraction>[3];
     biScheduleClock?: () => number; agentScheduleClock?: () => number; colleaguePreview?: boolean; gatewayCredentials?: CredentialEnvironment; gatewayCurrent?: { url?: string; key?: string };
-    fetchGateway?: typeof fetch; openPreviewBrowser?: typeof openBrowser; companyConnectors?: CompanyConnectors }) {
+    fetchGateway?: typeof fetch; openPreviewBrowser?: typeof openBrowser; companyConnectors?: CompanyConnectors;
+    projectGit?: ProjectGit; attachmentGit?: Pick<ProjectGit, 'output'> }) {
   const root = canonicalWorkspaceDirectory(dataRoot);
   const pluginRoot = pluginOptions?.dataRoot ? canonicalWorkspaceDirectory(pluginOptions.dataRoot) : root;
   for (const project of projects) {
@@ -284,6 +291,24 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const scheduled = new ScheduledTasks(store, dispatcher, agentTasks, chat, pluginOptions?.agentScheduleClock);
   const uploadAudit = join(runtime.root, 'web-uploads.jsonl');
   const knowledgeStore = runtime.knowledge?.reviewStore;
+  const attention = new Attention(store.attention(), {
+    knowledgeReviews: knowledgeStore && (() => (knowledgeStore.reviews() as { id: string; vault: string; status: string;
+      publication: unknown; staleSource: unknown; draft: string }[])
+      // The same rows the 審核 page lists under 待審核.
+      .filter(row => !row.staleSource && (row.status === 'pending' || row.status === 'approved' && !row.publication))
+      .map(row => ({ id: row.id, title: (JSON.parse(row.draft) as { vault?: { title?: string } }).vault?.title || row.vault }))),
+    businessCards: () => enabledPreviews().includes('workflows') ? store.businessCards().proposals()
+      .filter(card => card.status === 'pending').map(card => ({ id: card.id, createdAt: card.created_at })) : [],
+    scheduled: () => {
+      const tasks = store.scheduledTasks();
+      return tasks.history(undefined, true).map(run => ({ id: run.id, name: tasks.get(run.taskId)?.name, state: run.state,
+        at: run.startedAt ?? run.dueAt, workflowRunId: run.workflowRunId }));
+    },
+    workflows: () => workflows.attention(),
+    submitApprovals: () => chat.pendingSubmitApprovals(),
+    pluginEvents: () => store.pluginEvents().attention(),
+    plugins: () => plugins.list().map(({ id, name }) => ({ id, name })),
+  });
   const extraction = runtime.knowledge && new DocumentExtraction(join(root, 'bi-documents.sqlite'), runtime.knowledge,
     () => new Set(telegram.approvedBiOrigins()), pluginOptions?.fetchBiPage,
     () => store.executionProfile('bi', 'bi')?.defaultModel ?? undefined, pluginRoot);
@@ -300,7 +325,11 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   plugins.onActivate = (id) => { intake.activated(id); mailbox.kick(); };
   delegations.registerWorker(store, chat, telegram.delegationBi, intake);
   delegations.registerExternal(external);
-  const management = agentManagement(root, store, runtime, telegram, external);
+  const projectGitState = join(root, projectGitFolder);
+  const projectGit = pluginOptions?.projectGit ?? new ProjectGit(projectGitState);
+  const projectSecrets = dpapiStorage(projectGitState, 'credentials');
+  const management = agentManagement(root, store, runtime, telegram, external, { dataRoot: pluginRoot, git: projectGit, secrets: projectSecrets });
+  const gitReferences = new GitReferences(root, pluginOptions?.attachmentGit ?? projectGit);
   const loginExchanges = new Map<string, { owner: string; relay: LoginExchange }>();
   const capabilities = capabilityManagement(store, runtime.knowledge, referencePicker ?? pickLocalReference, workflows, workflowAuthoring, () => runtime.alias);
   const portableContext: PortableContext = { domains: (vault) => extraction?.exportDomains(vault) ?? [],
@@ -499,6 +528,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       } finally { pickingProjectFolder = false; }
       return;
     }
+    if (path === '/api/agents/project-folder-preview' && method === 'POST') {
+      send(response, 200, management.previewProjectFolder(await body(request, 8192)));
+      return;
+    }
     if (projectFiles) {
       const [, assistant] = projectFiles;
       if (!store.agents().some(({ id, role, state }) => id === assistant && role === 'specialist' && state === 'active')) {
@@ -547,6 +580,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
     if (path === '/api/bootstrap' && method === 'GET') {
       send(response, 200, { csrf, agents, alias: runtime.alias, version: runtime.version,
+        attachments: { maxBytes: maxUpload, extensions: uploadExtensions, nativePicker: Boolean(referencePicker) ||
+          process.platform === 'win32' && Boolean(process.env.SystemRoot) },
         previewFeatures: enabledPreviews(), setupLocale: store.gatewaySetupLocale(),
         gatewaySetup: setup ? setupSaved ? 'saved' : store.gatewaySetupSkipped() ? 'skipped' : 'required' : null,
         knowledge: Boolean(runtime.knowledge),
@@ -753,6 +788,21 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         .map(({ id, agentId, source, enqueuedAt, leaseId, runStore, runId, scheduleRef, reasonCode }) =>
           ({ id, agentId, source, enqueuedAt, leaseId, runStore, runId, scheduleRef, reasonCode })) });
       return;
+    }
+    if (path === '/api/attention' && method === 'GET') return send(response, 200, attention.summary());
+    if (path === '/api/attention/seen' && method === 'POST') {
+      const input = await body(request, 1024);
+      const scope = attentionScope(input.scope);
+      if (!scope || Object.keys(input).length !== 1) throw new HttpError(400, 'invalid-attention');
+      return send(response, 200, attention.markSeen(scope));
+    }
+    if (path === '/api/attention/settings' && method === 'POST') {
+      const input = await body(request, 1024);
+      const { badges, desktop } = input;
+      if (typeof badges !== 'boolean' || typeof desktop !== 'boolean' || Object.keys(input).length !== 2) {
+        throw new HttpError(400, 'invalid-attention');
+      }
+      return send(response, 200, attention.savePreferences({ badges, desktop }));
     }
     if (path === '/api/settings') {
       if (method === 'POST') {
@@ -969,6 +1019,11 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       send(response, 200, { values: store.turnLimits(), fields: turnLimitFields });
       return;
     }
+    if (path === '/api/settings/projects/root') {
+      if (method !== 'GET' && method !== 'POST') throw new HttpError(405, 'method-not-allowed');
+      send(response, 200, method === 'GET' ? management.projectsRoot() : management.saveProjectsRoot(await body(request, 8192)));
+      return;
+    }
     if (path === '/api/settings/projects') {
       if (method === 'POST') {
         const input = await body(request);
@@ -990,6 +1045,29 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         classification: store.external.workspace(legacyWorkspace(project.id)),
         folders: saved.filter((entry) => entry.project === project.id).map((entry) => entry.folder),
       })));
+      return;
+    }
+    if (path === '/api/settings/attachment-references') {
+      const remove = method === 'POST' ? await body(request) : undefined;
+      const ledger = store.references!;
+      const groups = Map.groupBy(ledger.folders().filter(({ file }) => !file.git || gitReferences.cached(file.git)),
+        ({ file }) => file.git ? gitReferenceKey(file.git) : file.path.toLowerCase());
+      let removed: string[] = [];
+      if (remove) {
+        const { id, ...extra } = remove;
+        const group = !Object.keys(extra).length && typeof id === 'string' &&
+          [...groups.entries()].find(([, entries]) => entries.some(({ file }) => file.id === id));
+        if (!group) throw new HttpError(404, 'reference-not-found');
+        const [key, entries] = group;
+        const git = entries[0].file.git;
+        if (git) gitReferences.remove(git, () => ledger.revokeFolders(entries));
+        else ledger.revokeFolders(entries);
+        removed = entries.map(({ file }) => file.id);
+        groups.delete(key);
+        for (const session of new Set(entries.map(entry => entry.session))) events.notify(session);
+      }
+      send(response, 200, { removed, references: [...groups.values()].map(([{ file }]) =>
+        ({ id: file.id, name: file.name, location: file.path, git: file.git })) });
       return;
     }
     if (path === '/api/settings/about' && method === 'GET') {
@@ -1570,7 +1648,52 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
     const references = chat.references!;
     const referenceView = (file: ReturnType<typeof references.list>[number]) =>
-      publicReference(file, store.external.workspace(workspaceID), references.confidential(file.path));
+      publicReference(file, store.external.workspace(workspaceID), references.confidential(file.path, file.git ? file : undefined));
+    if (resource === 'attach-git' && method === 'POST' && item === undefined && extra === undefined) {
+      const source = parseGitReference(await body(request));
+      if ([source.url, source.branch].some(value => value && runtime.redact(value) !== value)) {
+        throw new HttpError(400, 'assistant-credentials');
+      }
+      if (process.platform !== 'win32') throw new HttpError(503, 'reference-unavailable');
+      const client = new AbortController();
+      response.once('close', () => client.abort());
+      const location = store.assistantProjects?.location(agentID);
+      const ownRepository = location?.repo_url === source.url;
+      const credential = ownRepository && location.credential_ref && isHttpsRepo(source.url)
+        ? projectSecrets.read(location.credential_ref) as { username?: unknown; token?: unknown } | undefined : undefined;
+      const classification = ownRepository && store.assistantProjects?.get(agentID)?.classification === 'confidential' ? 'confidential' : 'unclassified';
+      const live = () => sessions.has(id) && Boolean(store.executionProfile(agentID, workspaceID));
+      const file = await gitReferences.attach(source, projectCredential(credential?.username, credential?.token), client.signal,
+        (folder, signal) => references.attachGit(id, folder, source, classification, live, signal));
+      events.notify(id);
+      if (!response.destroyed) send(response, 201, { references: [referenceView(file)] });
+      return;
+    }
+    if (resource === 'attach-local' && method === 'POST' && item === undefined && extra === undefined) {
+      const input = await body(request);
+      const { picker, locale, paths } = input;
+      const fields = Object.keys(input).length;
+      const client = new AbortController();
+      response.once('close', () => client.abort());
+      const access = {
+        signal: client.signal, live: () => sessions.has(id) && Boolean(store.executionProfile(agentID, workspaceID)),
+        confidential: (file: ReturnType<typeof references.list>[number]) => store.external.workspace(workspaceID) === 'confidential' ||
+          references.confidential(file.path, file) || store.assistantProjects?.classificationForPath(file.path) === 'confidential',
+        audit: uploadAudit,
+      };
+      const selected = fields === 2 && (picker === 'file' || picker === 'folder') && (locale === 'en' || locale === 'zh-TW')
+        ? await references.choose(picker, locale, client.signal,
+          (paths) => attachLocalFiles(chat, session, paths, access, picker === 'folder'))
+        : fields === 1 && Array.isArray(paths) && paths.length && paths.every((path) => typeof path === 'string')
+          ? await attachLocalFiles(chat, session, paths, access)
+          : undefined;
+      if (!selected) throw new HttpError(400, 'reference-unavailable');
+      const { uploads, local, failures } = selected;
+      const added = Boolean(uploads.length || local.length);
+      if (added) events.notify(id);
+      if (!response.destroyed) send(response, added ? 201 : 200, { uploads, references: local.map(referenceView), failures });
+      return;
+    }
     if (resource === 'references') {
       if (item && uuid.test(item)) {
         const file = references.get(id, item);
@@ -1602,7 +1725,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
           references.remove(id, file);
           send(response, 200, {});
         } else if (action === 'classify' && labelInput(classification)) {
-          if (classification !== 'confidential' && references.confidential(file.path)) throw new HttpError(409, 'external-confidential');
+          if (classification !== 'confidential' && references.confidential(file.path, file.git ? file : undefined)) {
+            throw new HttpError(409, 'external-confidential');
+          }
           send(response, 200, referenceView(references.classify(id, file, classification)));
         } else if (action === 'reconfirm') {
           send(response, 200, referenceView(await references.reconfirm(id, file, () => sessions.has(id))));
@@ -1872,12 +1997,14 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     throw error;
   }
   knowledgeGit?.start();
+  external.checkEnabled();
   const trustTimer = setInterval(() => {
     try { refreshLocalMcpTrust(); } catch { /* Request-driven refresh will retry. */ }
   }, 2000);
   trustTimer.unref();
   return {
     pairURL: () => auth.pairURL(),
+    desktopAttention: () => attention.desktop(),
     async close() {
       clearInterval(trustTimer);
       scheduled.close();
@@ -1893,7 +2020,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       await closed;
       await dispatcher.close();
       await intakeStopped;
-      await Promise.all([stopped, pluginStopped, mailboxStopped, workflowStopped, telegram.close(), extraction?.close(), knowledgeGit?.stop(), ...active]);
+      await Promise.all([stopped, pluginStopped, mailboxStopped, workflowStopped, telegram.close(), extraction?.close(), knowledgeGit?.stop(),
+        external.close(), ...active]);
       store.close();
     },
   };

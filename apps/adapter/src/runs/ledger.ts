@@ -35,7 +35,10 @@ export const pluginEventsVersion = 28;
 export const scheduledTasksVersion = 29;
 export const kbGitVersion = 30;
 export const projectLocationsVersion = 31;
-export const webLedgerVersion = projectLocationsVersion;
+export const geminiCliVersion = 32;
+export const attentionVersion = 33;
+export const projectsRootVersion = 34;
+export const webLedgerVersion = projectsRootVersion;
 type WebMigration = { version: number; migrate: (db: DatabaseSync, version: number) => void; verify: (db: DatabaseSync) => void };
 
 export class Ledger {

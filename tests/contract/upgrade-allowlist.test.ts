@@ -18,6 +18,7 @@ import { migrateReferences, ReferenceLedger } from '../../apps/adapter/src/runs/
 import { mcpOAuthCredentialName } from '../../apps/adapter/src/runs/custom-mcp-credentials.ts';
 import { migratePlugins } from '../../apps/adapter/src/plugins/schema.ts';
 import { legacyScheduledRows } from '../../apps/adapter/src/runs/scheduled-task-store.ts';
+import { restoreCursorHelperSchema } from '../fixtures/upgrade/cursor-helper-schema.ts';
 import { knowledgeSchemaVersion, KnowledgeStore } from '../../packages/knowledge/src/store.ts';
 
 // Tables present before any upgrade-tracked addition; everything else must be allow-listed.
@@ -47,7 +48,7 @@ const backup = (data: string, copy: string) => {
   run(snapshot, ['describe', copy, join(copy, 'backup.manifest.json')]);
 };
 
-test('fresh stores and the 1.0.14 upgrade converge on Web 31 and knowledge 9', (t) => {
+test('fresh stores and the 1.0.14 upgrade converge on Web 34 and knowledge 9', (t) => {
   const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'schema-chain-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const data = join(root, 'data');
@@ -58,7 +59,7 @@ test('fresh stores and the 1.0.14 upgrade converge on Web 31 and knowledge 9', (
   new WebStore(web).close();
   new KnowledgeStore(knowledge).close();
   const historical = [
-    { file: web, prior: 26, latest: 31, tables: [27, 28, 29, 30, 31].flatMap(version => allowedEmptyTables(`webV${version}Empty`)) },
+    { file: web, prior: 26, latest: 34, tables: [27, 28, 29, 30, 31, 33, 34].flatMap(version => allowedEmptyTables(`webV${version}Empty`)) },
     { file: knowledge, prior: 6, latest: 9, tables: [7, 8, 9].flatMap(version => allowedEmptyTables(`knowledgeV${version}Empty`)) },
   ];
   for (const { file, prior, latest, tables } of historical) {
@@ -68,6 +69,7 @@ test('fresh stores and the 1.0.14 upgrade converge on Web 31 and knowledge 9', (
       assert.equal(db.prepare(`SELECT count(*) AS total FROM ${table}`).get()?.total, 0);
       db.exec(`DROP TABLE ${table}`);
     }
+    if (file === web) restoreCursorHelperSchema(db, true);
     db.exec(`PRAGMA user_version=${prior}`);
   }
   backup(data, copy);
@@ -274,7 +276,7 @@ test('0.7.0 and the intermediate ledgers reconcile and remain stable on the seco
     }
     assert.equal(first['web/web.sqlite'].after.counts.agent_model_sources, Number(model));
     assert.equal(first['web/web.sqlite'].after.counts.local_references, Number(references));
-    for (const introduced of [12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 24, 26, 27, 28, 29, 30, 31]) {
+    for (const introduced of [12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 24, 26, 27, 28, 29, 30, 31, 33, 34]) {
       for (const table of allowedEmptyTables(`webV${introduced}Empty`)) {
         assert.equal(Object.hasOwn(first['web/web.sqlite'].before.counts, table), prior >= introduced);
         assert.equal(first['web/web.sqlite'].after.counts[table], 0);
@@ -302,7 +304,9 @@ test('Project settings reconcile from Web v23 and v25 and restore the original s
     new WebStore(file).close();
     {
       using db = new DatabaseSync(file);
-      db.exec(`DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer;
+      restoreCursorHelperSchema(db, prior >= 24);
+      db.exec(`DROP TABLE attention_seen; DROP TABLE attention_observed; DROP TABLE attention_preferences; DROP TABLE web_project_settings;
+        DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer;
         DROP TABLE agent_task_conversations; DROP TABLE scheduled_agent_occurrences; DROP TABLE scheduled_agent_tasks;
         DROP TABLE plugin_events; DROP TABLE plugin_event_admissions; DROP TABLE plugin_mailbox_settings;
         DROP TABLE plugin_intakes; DROP TABLE assistant_project_handovers;
@@ -312,7 +316,7 @@ test('Project settings reconcile from Web v23 and v25 and restore the original s
         INSERT INTO assistant_project_folders VALUES ('main','synthetic','synthetic','1:2:3','public','review','write',1);
         INSERT INTO external_helper_settings VALUES ('claude_code',1,1,1,2);
         PRAGMA user_version=${prior};`);
-      if (prior === 23) db.exec('DROP TABLE agent_workbook_settings; DROP TABLE external_helper_limits');
+      if (prior === 23) db.exec('DROP TABLE agent_workbook_settings');
       else db.exec(`INSERT INTO agent_workbook_settings VALUES ('main',0);
         INSERT INTO external_helper_limits VALUES ('claude_code',240,12)`);
     }
@@ -350,7 +354,8 @@ test('Web v18 rolls back partial card table creation and upgrades cleanly from t
   migrate(data);
   {
     using db = new DatabaseSync(file);
-    db.exec(`DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer;
+    db.exec(`DROP TABLE attention_seen; DROP TABLE attention_observed; DROP TABLE attention_preferences; DROP TABLE web_project_settings;
+      DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer;
       DROP TABLE agent_task_conversations; DROP TABLE scheduled_agent_occurrences; DROP TABLE scheduled_agent_tasks;
       DROP TABLE plugin_events; DROP TABLE plugin_event_admissions; DROP TABLE plugin_mailbox_settings;
       DROP TABLE plugin_intakes; DROP TABLE agent_workbook_settings; DROP TABLE external_helper_limits; DROP TABLE assistant_project_handovers;
@@ -379,6 +384,66 @@ test('Web v18 rolls back partial card table creation and upgrades cleanly from t
   assert.deepEqual([result.before.userVersion, result.after.userVersion], [17, webLedgerVersion]);
   for (const table of [...allowedEmptyTables('webV18Empty'), ...allowedEmptyTables('webV19Empty')]) assert.equal(result.after.counts[table], 0);
   run(snapshot, ['reconcile-upgrade', data, copy]);
+});
+
+test('Web v31 helper settings, limits, snapshots and Cursor sources move to the Gemini CLI schema intact', (t) => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'oep-gemini-upgrade-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = join(root, 'data');
+  const copy = join(root, 'backup');
+  mkdirSync(data);
+  const file = join(data, 'web.sqlite');
+  const session = '09000000-0000-4000-8000-000000000032';
+  const fresh = new WebStore(file);
+  fresh.createSession({ project: 'default', id: session, upstreamID: 'synthetic', createdAt: 1, agent: 'inspector', alias: 'synthetic' });
+  fresh.close();
+  {
+    using db = new DatabaseSync(file);
+    // Web v31 has the Cursor Agent tables (020) and the helper limits (024).
+    db.exec(`DROP TABLE attention_seen; DROP TABLE attention_observed; DROP TABLE attention_preferences; DROP TABLE web_project_settings;`);
+    restoreCursorHelperSchema(db, true);
+    db.exec(`INSERT INTO external_helper_settings VALUES ('cursor_agent',1,1,0,4);
+      INSERT INTO external_helper_settings VALUES ('claude_code',1,0,1,3);
+      INSERT INTO external_helper_limits VALUES ('cursor_agent',300,NULL);
+      INSERT INTO external_helper_limits VALUES ('claude_code',240,12);
+      INSERT INTO agent_model_sources VALUES ('main','cursor_agent');
+      INSERT INTO external_snapshots VALUES ('cursor-snapshot','${session}','cursor-parent','cursor_agent',4,printf('%064d',0),'{}',X'AB',1);
+      PRAGMA user_version=31;`);
+    assert.throws(() => db.exec("INSERT INTO external_helper_settings VALUES ('gemini_cli',0,0,0,1)"), /CHECK constraint failed/);
+  }
+  backup(data, copy);
+  const { before, after } = JSON.parse(migrate(data))['web.sqlite'];
+  assert.deepEqual([before.userVersion, after.userVersion], [31, webLedgerVersion]);
+  for (const table of [...allowedEmptyTables('webV33Empty'), ...allowedEmptyTables('webV34Empty')]) {
+    assert.equal(Object.hasOwn(before.counts, table), false);
+    assert.equal(after.counts[table], 0);
+  }
+  for (const [table, count] of Object.entries({ external_helper_settings: 2, external_helper_limits: 2, external_snapshots: 1,
+    agent_model_sources: 1 })) {
+    assert.deepEqual([before.counts[table], after.counts[table]], [count, count], table);
+  }
+  run(snapshot, ['reconcile-upgrade', data, copy]);
+  const store = new WebStore(file);
+  try {
+    assert.equal(store.agentModelSource('main'), 'cursor_agent');
+    assert.deepEqual([store.external.settings('cursor_agent').revision, store.external.settings('cursor_agent').timeoutSeconds], [4, 300]);
+    assert.equal(store.external.settings('claude_code').maxTurns, 12);
+    const gemini = store.external.saveSettings({ ...store.external.settings('gemini_cli'), enabled: true, timeoutSeconds: 60 });
+    assert.deepEqual([gemini.enabled, gemini.timeoutSeconds, gemini.maxTurns], [true, 60, undefined]);
+  } finally { store.close(); }
+  using db = new DatabaseSync(file);
+  db.exec("INSERT INTO agent_model_sources VALUES ('bi','gemini_cli')");
+  db.exec(`INSERT INTO external_snapshots VALUES ('gemini-snapshot','${session}','gemini-parent','gemini_cli',2,printf('%064d',0),'{}',X'CD',2)`);
+  assert.throws(() => db.exec("INSERT INTO external_helper_limits VALUES ('gemini_cli',60,5) ON CONFLICT(provider) DO UPDATE SET max_turns=5"),
+    /CHECK constraint failed/);
+  assert.equal(db.prepare("SELECT hex(content) AS content FROM external_snapshots WHERE id='cursor-snapshot'").get()?.content, 'AB');
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  assert.equal(db.prepare("SELECT count(*) AS total FROM sqlite_schema WHERE name LIKE 'old_%'").get()?.total, 0);
+  db.exec("DELETE FROM external_snapshots WHERE id='gemini-snapshot'; DELETE FROM agent_model_sources WHERE agent_id='bi'");
+  db.close();
+  const repeated = JSON.parse(migrate(data))['web.sqlite'];
+  assert.equal(repeated.after.userVersion, webLedgerVersion);
+  assert.deepEqual(repeated.before, repeated.after);
 });
 
 test('Web v22 preserves legacy helper rows from release schemas and the capability revisions schema', (t) => {
@@ -595,7 +660,7 @@ test('every web store table is accepted by the upgrade reconciliation allowlist'
       ...allowedEmptyTables('webV17Empty'), ...allowedEmptyTables('webV18Empty'), ...allowedEmptyTables('webV19Empty'),
       ...allowedEmptyTables('webV21Empty'), ...allowedEmptyTables('webV22Empty'), ...allowedEmptyTables('webV23Empty'), ...allowedEmptyTables('webV24Empty'), ...allowedEmptyTables('webV26Empty'),
       ...allowedEmptyTables('webV27Empty'), ...allowedEmptyTables('webV28Empty'), ...allowedEmptyTables('webV29Empty'), ...allowedEmptyTables('webV30Empty'),
-      ...allowedEmptyTables('webV31Empty'),
+      ...allowedEmptyTables('webV31Empty'), ...allowedEmptyTables('webV33Empty'), ...allowedEmptyTables('webV34Empty'),
       'channel_accounts', 'agent_workbook_settings', ...Object.keys(legacyAgentRows(undefined, root, false)), ...Object.keys(legacyScheduledRows(root))]);
     const missing = tables.filter((name) => !original.has(name) && !allowed.has(name));
     assert.deepEqual(missing, [], 'Register new Web tables for empty-table or seeded-data reconciliation');

@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { unzipSync } from 'fflate';
 import { verifyPackage } from '../../apps/adapter/src/plugins/package.ts';
+import { webLedgerVersion } from '../../apps/adapter/src/runs/ledger.ts';
 import { until, waitForExit } from '../../scripts/phase0/probe-http.ts';
 import { samplePlugin } from '../fixtures/plugins/package.ts';
 import { currentVault, seedCurrentBrowserFixture } from '../fixtures/upgrade/current-browser.ts';
@@ -38,7 +39,7 @@ function extract(zip: string, destination: string) {
 
 // A loopback stand-in for the company Gateway: the model list, the startup check and chat turns with a fixed
 // reply. It also serves one page whose text exists only after its script runs, for the dedicated Edge reader.
-async function syntheticGateway(reply: string, rendered: string) {
+async function syntheticGateway(reply: string, rendered: string, models: string[] = [alias]) {
   const chats: string[] = [];
   const voice = voiceGatewayFixture();
   voice.available(false);
@@ -48,7 +49,10 @@ async function syntheticGateway(reply: string, rendered: string) {
     request.on('end', () => {
       const path = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
       const json = (value: unknown) => response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
-      if (request.method === 'GET' && path === '/v1/models') return json({ object: 'list', data: [{ id: alias }] });
+      if (request.method === 'GET' && path === '/v1/models') return json({ object: 'list', data: models.map((id) => ({ id })) });
+      if (request.method === 'GET' && path === '/v1/search/tools') {
+        return json({ object: 'list', data: [{ search_tool_name: 'synthetic-search' }, { search_tool_name: 'synthetic-news' }] });
+      }
       if (path === '/v1/audio/transcriptions' || /^(?:\/v1)?\/model\/info$/.test(path)) {
         void voice.respond(request, response, path, Buffer.concat(chunks)).catch(() => response.writeHead(400).end());
         return;
@@ -81,7 +85,7 @@ async function syntheticGateway(reply: string, rendered: string) {
 function previousBiPackage(root: string, ref: string, version: string) {
   const prefix = 'plugins/bi-knowledge/';
   const source = join(root, 'bi-' + version);
-  for (const [file, bytes] of Object.entries(unzipSync(execFileSync('git', ['archive', '--format=zip', ref, 'plugins/bi-knowledge'])))) {
+  for (const [file, bytes] of Object.entries(unzipSync(execFileSync('git', ['archive', '--format=zip', ref, 'plugins/bi-knowledge'], { windowsHide: true })))) {
     if (!file.startsWith(prefix) || file.endsWith('/')) continue;
     const target = join(source, file.slice(prefix.length));
     mkdirSync(dirname(target), { recursive: true });
@@ -96,13 +100,13 @@ function previousBiPackage(root: string, ref: string, version: string) {
 const jsonLines = (path: string) => existsSync(path) ?
   readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : [];
 
-function launch(executable: string, data: string, args: string[] = [], primary = false) {
+function launch(executable: string, data: string, args: string[] = [], primary = false, extra: Record<string, string> = {}) {
   // A port file left by the previous run of the same profile must not be mistaken for this one.
   if (primary) rmSync(join(data + '.desktop', 'DevToolsActivePort'), { force: true });
   const child = spawn(executable, [`--data-root=${data}`, '--remote-debugging-port=0', '--use-fake-device-for-media-stream', ...args], {
-    cwd: dirname(executable), stdio: 'ignore',
+    cwd: dirname(executable), stdio: 'ignore', windowsHide: true,
     env: { ...process.env, OEP_DESKTOP_E2E: '1', OEP_DATA_DIR: data, OEP_LITELLM_BASE_URL: gatewayURL,
-      OEP_LITELLM_API_KEY: randomUUID(), OEP_MODEL_ALIAS: alias },
+      OEP_LITELLM_API_KEY: randomUUID(), OEP_MODEL_ALIAS: alias, ...extra },
   });
   const exited = new Promise<number | null>((done, fail) => { child.once('error', fail); child.once('exit', done); });
   return { child, exited, profile: data + '.desktop' };
@@ -234,14 +238,14 @@ public static class OepE2eWindows {
 '@
 [OepE2eWindows]::Close(${pid}, ${close ? '$true' : '$false'})`;
   return Number(execFileSync(join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
-    ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8' }).trim());
+    ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true }).trim());
 }
 
 // Processes started from the release or working on the isolated data, which must all be gone after a stop.
 function leftovers(...roots: string[]) {
   const listing = execFileSync(join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe'), ['-NoProfile',
     '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process | Select-Object ProcessId,Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress'],
-  { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true });
   const processes = JSON.parse(listing) as { ProcessId: number; Name: string; ExecutablePath: string | null; CommandLine: string | null }[];
   const lower = roots.map((path) => path.toLowerCase());
   return processes.filter(({ ExecutablePath, CommandLine }) =>
@@ -273,6 +277,9 @@ test('the packaged desktop app pairs, chats, guards its window, installs plugins
     const origin = new URL(page.url).origin;
     await page.ready('document.querySelector("#stop")?.disabled === false', 90_000);
     assert.equal(await page.evaluate('location.origin'), origin);
+    assert.ok(await page.evaluate('screenX + outerWidth < -1000 && screenY + outerHeight < -1000'), 'desktop test window is off-screen');
+    await page.ready("document.querySelector('#top-version')?.hidden === false");
+    assert.equal(await page.evaluate("document.querySelector('#top-version').textContent"), 'v' + version);
     // The pairing ticket is consumed and removed from the address.
     assert.equal(await page.evaluate('location.hash.includes("pair=")'), false);
     assert.equal(await page.evaluate('fetch("/api/bootstrap").then((r) => r.status)'), 200);
@@ -418,7 +425,7 @@ test('the packaged desktop app pairs, chats, guards its window, installs plugins
       const command = `$DataRoot = '${data}'; . ./OEP-Maintenance.ps1; . ./OEP-Snapshot.ps1; . ./OEP-Upgrade.ps1; ` +
         `Stop-UpgradeLauncher '${install}' @{ version = '${version}' }; 'stopped'`;
       const stop = spawnSync(powershell7, ['-NoProfile', '-NonInteractive', '-Command', command], {
-        cwd: join(releaseRoot, 'scripts', 'windows'), encoding: 'utf8', timeout: 120_000,
+        cwd: join(releaseRoot, 'scripts', 'windows'), encoding: 'utf8', timeout: 120_000, windowsHide: true,
         env: { ...process.env, OEP_MAINTENANCE_TEST: '1', OEP_TEST_ISOLATED_INSTALL: '1', OEP_DATA_DIR: root },
       });
       assert.equal(stop.status, 0, stop.stderr);
@@ -430,7 +437,7 @@ test('the packaged desktop app pairs, chats, guards its window, installs plugins
   } finally {
     page?.close();
     if (first.child.exitCode === null && first.child.pid) {
-      spawnSync(join(process.env.SystemRoot!, 'System32/taskkill.exe'), ['/pid', String(first.child.pid), '/t', '/f']);
+      spawnSync(join(process.env.SystemRoot!, 'System32/taskkill.exe'), ['/pid', String(first.child.pid), '/t', '/f'], { windowsHide: true });
     }
   }
   await until(async () => leftovers(releaseRoot, data).length === 0 || undefined, 20_000)
@@ -454,7 +461,7 @@ test('the packaged desktop app pairs, chats, guards its window, installs plugins
   } finally {
     page?.close();
     if (background.child.exitCode === null && background.child.pid) {
-      spawnSync(join(process.env.SystemRoot!, 'System32/taskkill.exe'), ['/pid', String(background.child.pid), '/t', '/f']);
+      spawnSync(join(process.env.SystemRoot!, 'System32/taskkill.exe'), ['/pid', String(background.child.pid), '/t', '/f'], { windowsHide: true });
     }
   }
   await until(async () => leftovers(releaseRoot, data).length === 0 || undefined, 20_000)
@@ -471,7 +478,7 @@ test('the packaged desktop app pairs, chats, guards its window, installs plugins
   } finally {
     page?.close();
     if (tray.child.exitCode === null && tray.child.pid) {
-      spawnSync(join(process.env.SystemRoot!, 'System32/taskkill.exe'), ['/pid', String(tray.child.pid), '/t', '/f']);
+      spawnSync(join(process.env.SystemRoot!, 'System32/taskkill.exe'), ['/pid', String(tray.child.pid), '/t', '/f'], { windowsHide: true });
     }
   }
   await until(async () => leftovers(releaseRoot, data).length === 0 || undefined, 20_000)
@@ -490,7 +497,7 @@ test('the desktop installer upgrades a browser-flavor installation, keeps its da
     Object.assign(fixture.env, { OEP_TEST_SHORTCUTS: shortcuts, OEP_DATA_DIR: fixture.root, OEP_TEST_ISOLATED_INSTALL: '1' });
     const run = (shell: string, args: string[], cwd?: string) => {
       const result = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', ...args],
-        { encoding: 'utf8', timeout: 600_000, env: fixture.env, cwd });
+        { encoding: 'utf8', timeout: 600_000, windowsHide: true, env: fixture.env, cwd });
       assert.equal(result.status, 0, result.stdout + result.stderr);
       return result.stdout;
     };
@@ -523,7 +530,7 @@ test('the desktop installer upgrades a browser-flavor installation, keeps its da
     assert.equal(readFileSync(profileFile, 'utf8'), 'original profile');
     const shortcut = (name: string) => execFileSync(join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
       ['-NoProfile', '-Command', `$s = (New-Object -ComObject WScript.Shell).CreateShortcut('${join(shortcuts, name)}'); $s.TargetPath + '|' + $s.Arguments`],
-      { encoding: 'utf8' }).trim();
+      { encoding: 'utf8', windowsHide: true }).trim();
     const executable = join(fixture.install, desktopVersion, 'OEP.exe');
     // In maintenance test mode an upgrade does not carry the desktop shortcut over; real installs keep its state.
     assert.equal(shortcut('start/OEP.lnk'), executable + '|"--data-root=' + fixture.data + '"');
@@ -550,14 +557,14 @@ test('the desktop installer upgrades a browser-flavor installation, keeps its da
       const command = `$DataRoot = '${fixture.data}'; . ./OEP-Maintenance.ps1; . ./OEP-Snapshot.ps1; . ./OEP-Upgrade.ps1; ` +
         `Stop-UpgradeLauncher '${fixture.install}' @{ version = '${desktopVersion}' }; 'stopped'`;
       const stop = spawnSync(powershell7, ['-NoProfile', '-NonInteractive', '-Command', command], {
-        cwd: join(fixture.install, desktopVersion, 'scripts', 'windows'), encoding: 'utf8', timeout: 120_000, env: fixture.env,
+        cwd: join(fixture.install, desktopVersion, 'scripts', 'windows'), encoding: 'utf8', timeout: 120_000, windowsHide: true, env: fixture.env,
       });
       assert.equal(stop.status, 0, stop.stderr);
       assert.equal(await waitForExit(app.exited, 60_000), 0);
     } finally {
       page?.close();
       if (app.child.exitCode === null && app.child.pid) {
-        spawnSync(join(process.env.SystemRoot!, 'System32/taskkill.exe'), ['/pid', String(app.child.pid), '/t', '/f']);
+        spawnSync(join(process.env.SystemRoot!, 'System32/taskkill.exe'), ['/pid', String(app.child.pid), '/t', '/f'], { windowsHide: true });
       }
     }
 
@@ -588,7 +595,7 @@ test('setup upgrades a current browser-flavor installation from its temporary fo
   const edge = join(process.env['ProgramFiles(x86)']!, 'Microsoft', 'Edge', 'Application', 'msedge.exe');
   const profile = join(fixture.data, 'web-edge', 'profile');
   const killTree = (pid?: number) => {
-    if (pid) spawnSync(join(process.env.SystemRoot!, 'System32/taskkill.exe'), ['/pid', String(pid), '/t', '/f']);
+    if (pid) spawnSync(join(process.env.SystemRoot!, 'System32/taskkill.exe'), ['/pid', String(pid), '/t', '/f'], { windowsHide: true });
   };
   const started: number[] = [];
   try {
@@ -597,7 +604,7 @@ test('setup upgrades a current browser-flavor installation from its temporary fo
     Object.assign(fixture.env, { OEP_TEST_SHORTCUTS: shortcuts, OEP_DATA_DIR: fixture.root, OEP_TEST_ISOLATED_INSTALL: '1' });
     const install = spawnSync(powershell7, ['-NoProfile', '-NonInteractive', '-File', 'scripts/windows/Install-OEP.ps1',
       '-Source', browserRelease!, '-InstallRoot', fixture.install, '-DataRoot', fixture.data],
-    { encoding: 'utf8', timeout: 600_000, env: fixture.env });
+    { encoding: 'utf8', timeout: 600_000, windowsHide: true, env: fixture.env });
     assert.equal(install.status, 0, install.stdout + install.stderr);
     const previous = JSON.parse(readFileSync(join(fixture.install, 'current.json'), 'utf8')).version as string;
     const old = join(fixture.install, previous);
@@ -605,7 +612,7 @@ test('setup upgrades a current browser-flavor installation from its temporary fo
     seedPhase3bFixture(fixture.data);
     const migrated = spawnSync(join(old, 'vendor/node/node.exe'), ['--disable-warning=ExperimentalWarning',
       join(old, 'scripts/windows/migrate-data.ts'), fixture.data],
-    { encoding: 'utf8', timeout: 120_000, env: { ...fixture.env, OEP_REPO_ROOT: old } });
+    { encoding: 'utf8', timeout: 120_000, windowsHide: true, env: { ...fixture.env, OEP_REPO_ROOT: old } });
     assert.equal(migrated.status, 0, migrated.stderr);
     const project = join(fixture.root, 'project');
     mkdirSync(project);
@@ -614,7 +621,7 @@ test('setup upgrades a current browser-flavor installation from its temporary fo
     const edgeArgs = ['--headless=new', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', 'about:blank'];
     if (hasEdge) {
       // Real Edge profile files, written by a browser that then went away.
-      const writer = spawn(edge, edgeArgs, { stdio: 'ignore' });
+      const writer = spawn(edge, edgeArgs, { stdio: 'ignore', windowsHide: true });
       await until(async () => existsSync(join(profile, 'Local State')) || undefined, 30_000);
       await new Promise((done) => setTimeout(done, 3_000));
       killTree(writer.pid);
@@ -637,7 +644,7 @@ test('setup upgrades a current browser-flavor installation from its temporary fo
     for (const name of ['agent-browser', 'web-test', 'searxng-search', 'synthetic-owner-notes']) assert.ok(skillsBefore.includes(name));
 
     // Leftovers of the browser flavor: its Edge on the dedicated profile and two starters of this installation.
-    if (hasEdge) started.push(spawn(edge, edgeArgs, { stdio: 'ignore' }).pid!);
+    if (hasEdge) started.push(spawn(edge, edgeArgs, { stdio: 'ignore', windowsHide: true }).pid!);
     const powershell = join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
     for (const script of ['runtime-job.ps1', 'Start-OEP.ps1']) {
       started.push(spawn(powershell, ['-NoProfile', '-NonInteractive', '-Command',
@@ -652,17 +659,23 @@ test('setup upgrades a current browser-flavor installation from its temporary fo
     const log = join(fixture.root, 'setup.log');
     const setup = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
       join(source, 'scripts/windows/Install-OEPDesktop.ps1'), '-Source', source, '-Log', log,
-      '-InstallRoot', fixture.install, '-DataRoot', fixture.data], { encoding: 'utf8', timeout: 600_000, env: fixture.env, cwd: plugins });
+      '-InstallRoot', fixture.install, '-DataRoot', fixture.data], { encoding: 'utf8', timeout: 600_000, windowsHide: true, env: fixture.env, cwd: plugins });
     const setupLog = readFileSync(log, 'utf8');
     assert.equal(setup.status, 0, setupLog + setup.stderr);
     const desktopVersion = JSON.parse(readFileSync(join(source, 'config/release.manifest.json'), 'utf8')).version as string;
     assert.ok(setupLog.includes('已升級至 ' + desktopVersion + '。資料比對通過。'), setupLog);
     assert.equal(JSON.parse(readFileSync(join(fixture.install, 'current.json'), 'utf8')).version, desktopVersion);
-    assert.equal(JSON.parse(readFileSync(join(fixture.install, 'upgrade.journal.json'), 'utf8')).state, 'committed');
+    const journal = JSON.parse(readFileSync(join(fixture.install, 'upgrade.journal.json'), 'utf8'));
+    assert.equal(journal.state, 'committed');
+    const webMigration = journal.migration['web/web.sqlite'];
+    assert.deepEqual([webMigration.before.userVersion, webMigration.after.userVersion], [31, webLedgerVersion]);
     assert.deepEqual(leftovers(...leftoverRoots), []);
     assert.match(readFileSync(join(fixture.install, 'maintenance.log'), 'utf8'), /STOPPED LEFTOVER PROCESSES .*powershell\.exe=2/);
-    // Same schema, so every table keeps its rows; the Skills, the published vault and the Edge profile stay.
-    assert.deepEqual(counts(), before);
+    // Existing tables keep their rows, and only the explicitly migrated Web tables are added.
+    assert.deepEqual(counts(), {
+      ...before,
+      'web.sqlite': { ...before['web.sqlite'], attention_seen: 0, attention_observed: 0, attention_preferences: 0, web_project_settings: 0 },
+    });
     assert.deepEqual(skills(), skillsBefore);
     if (hasEdge) assert.ok(existsSync(join(profile, 'Local State')));
     {
@@ -682,7 +695,7 @@ test('setup upgrades a current browser-flavor installation from its temporary fo
       const command = `$DataRoot = '${fixture.data}'; . ./OEP-Maintenance.ps1; . ./OEP-Snapshot.ps1; . ./OEP-Upgrade.ps1; ` +
         `Stop-UpgradeLauncher '${fixture.install}' @{ version = '${desktopVersion}' }; 'stopped'`;
       const stop = spawnSync(powershell7, ['-NoProfile', '-NonInteractive', '-Command', command], {
-        cwd: join(fixture.install, desktopVersion, 'scripts', 'windows'), encoding: 'utf8', timeout: 120_000, env: fixture.env,
+        cwd: join(fixture.install, desktopVersion, 'scripts', 'windows'), encoding: 'utf8', timeout: 120_000, windowsHide: true, env: fixture.env,
       });
       assert.equal(stop.status, 0, stop.stderr);
       assert.equal(await waitForExit(app.exited, 60_000), 0);
@@ -697,4 +710,105 @@ test('setup upgrades a current browser-flavor installation from its temporary fo
     try { rmSync(fixture.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 }); }
     catch { console.warn('Isolated test folder is still locked; remove it after the run: ' + fixture.root); }
   }
+});
+
+
+// The desktop service checks external helpers through a synthetic supervisor (tests/fixtures/external-helpers/
+// fake-supervisor.ps1). Like the real one it admits one operation at a time and turns a concurrent one away, and its
+// probes run the fake helper CLI on OEP.exe. The test also saves the Gateway search tool and applies a model change.
+test('the packaged desktop app checks external helpers one at a time and saves model settings', { skip, timeout: 600_000 }, async (t) => {
+  const root = dataDirectory();
+  const gateway = await syntheticGateway('SYNTHETIC-SETTINGS-REPLY', 'SYNTHETIC-SETTINGS-PAGE', [alias, 'gpt-5.5']);
+  gatewayURL = gateway.url;
+  t.after(async () => { gatewayURL = 'http://example.invalid/v1'; await gateway.close(); });
+  const version = JSON.parse(Buffer.from(unzipSync(readFileSync(release), { filter: ({ name }) => name === 'config/release.manifest.json' })
+    ['config/release.manifest.json']).toString('utf8')).version as string;
+  const releaseRoot = join(root, 'install', version);
+  extract(release, releaseRoot);
+  const executable = join(releaseRoot, 'OEP.exe');
+  const data = join(root, 'data');
+  mkdirSync(data);
+  const supervisor = resolve('tests/fixtures/external-helpers/fake-supervisor.ps1');
+  const app = launch(executable, data, [], true, { OEP_TEST_HELPER_SUPERVISOR: supervisor });
+  type Helper = { provider: string; enabled: boolean; revision: number; available: boolean;
+    status: { isolation: string; installation: string; login: string; version?: string; issue?: string } };
+  const ready = (found: string) => ({ installation: 'detected', isolation: 'verified', login: 'signedIn', version: found });
+  const unchecked = { installation: 'unknown', isolation: 'unavailable', login: 'unknown', version: undefined };
+  const versions: Record<string, string> = { codex_cli: '1.2.3', claude_code: '1.2.3', cursor_agent: '2026.11.22-e9042b2', gemini_cli: '1.2.3' };
+  const statuses = (helpers: Helper[]) => helpers.map(({ provider, status: { installation, isolation, login, version: found } }) =>
+    [provider, { installation, isolation, login, version: found }]);
+  let page: Page | undefined;
+  try {
+    page = await attach(app.profile, (url) => /^http:\/\/127\.0\.0\.1:\d+\//.test(url));
+    await page.ready('document.querySelector("#stop")?.disabled === false', 90_000);
+    // Nothing is enabled yet, so the start checks nothing.
+    assert.deepEqual(statuses(await page.api<Helper[]>('/api/settings/external-helpers')),
+      Object.keys(versions).map((provider) => [provider, unchecked]));
+    await page.evaluate(`document.querySelector('#open-settings').click(); document.querySelector('[data-section=model]').click(); true`);
+    await page.ready('!document.querySelector("#settings-model").hidden');
+    // 1.0.x releases are colleague previews, where external helpers are a preview the owner switches on. Switching it on
+    // while 模型提供者 is open lists the helpers right away.
+    const preview = 'document.querySelector("#preview-features input[value=externalAgents]")';
+    if (!await page.evaluate<boolean>(`${preview}.checked`)) {
+      assert.equal(await page.evaluate(`document.querySelectorAll('#provider-list [data-provider]').length`), 1);
+      await page.evaluate(`${preview}.checked = true; document.querySelector('#preview-features').requestSubmit(); true`);
+    }
+    await page.ready(`[...document.querySelectorAll('#provider-list [data-provider]')].map((entry) => entry.dataset.provider).join() ===
+      'gateway,codex_cli,claude_code,cursor_agent,gemini_cli'`);
+
+    // 「全部重新檢查」 asks for all four helpers at once. The service runs the checks one after another, so the
+    // supervisor turns none away and every helper is verified, installed and signed in.
+    // Element actions, not pointer coordinates: the settings layout moves while helper rows render.
+    await page.evaluate(`document.querySelector('#recheck-providers').click(); true`);
+    await page.ready(`document.querySelector('#providers-checked').textContent === '剛剛檢查'`, 120_000);
+    const checked = await page.api<Helper[]>('/api/settings/external-helpers');
+    assert.deepEqual(statuses(checked), Object.entries(versions).map(([provider, found]) => [provider, ready(found)]));
+    assert.equal(await page.evaluate(`document.querySelector('#external-helper-settings-status').textContent`), '');
+    await page.ready(`document.querySelectorAll('#provider-list [data-helper-row] .provider-ready').length === 4 &&
+      !document.querySelector('#provider-list [data-helper-row] .provider-warning')`);
+    assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('#provider-list [data-helper-row] .provider-copy > small:first-of-type')]
+      .map((entry) => entry.textContent)`), Object.values(versions));
+
+    // Enable Codex. A restart forgets every check; the service checks enabled helpers again by itself.
+    const codex = checked.find(({ provider }) => provider === 'codex_cli')!;
+    await page.api('/api/settings/external-helpers', { provider: 'codex_cli', enabled: true, confirmEachRun: false,
+      termsConfirmed: false, revision: codex.revision, warningAccepted: true });
+
+    // 「預設搜尋工具 → 儲存」 stores the Gateway search tool.
+    await page.ready(`document.querySelectorAll('#gateway-search-default option[value="synthetic-search"]').length === 1`);
+    await page.evaluate(`{ const select = document.querySelector('#gateway-search-default'); select.value = 'synthetic-search';
+      select.dispatchEvent(new Event('change')); true }`);
+    await page.ready(`document.querySelector('#gateway-search-save').disabled === false`);
+    await page.evaluate(`document.querySelector('#gateway-search-settings').requestSubmit(); true`);
+    await page.ready(`document.querySelector('#gateway-search-status').textContent === '已儲存預設搜尋工具。'`);
+    const search = { tools: ['synthetic-search', 'synthetic-news'], selected: 'synthetic-search', available: true };
+    assert.deepEqual(await page.api('/api/settings/model/gateway/search'), search);
+
+    // 「儲存並套用」 with a newly selected model restarts the service on a new port, and the window follows it.
+    const origin = await page.evaluate<string>('location.origin');
+    await page.evaluate(`document.querySelector('#model-health input[type=checkbox][value="gpt-5.5"]').click(); true`);
+    await page.ready(`document.querySelector('#save-model').disabled === false`);
+    await page.evaluate(`document.querySelector('#model-settings').requestSubmit(); true`);
+    page.close();
+    page = await attach(app.profile, (url) => /^http:\/\/127\.0\.0\.1:\d+\//.test(url) && !url.startsWith(origin + '/'));
+    await page.ready('document.querySelector("#stop")?.disabled === false', 120_000);
+    await page.evaluate(`document.querySelector('#open-settings').click(); document.querySelector('[data-section=model]').click(); true`);
+    await page.ready(`document.querySelector('#model-settings-status').textContent === '已套用'`, 60_000);
+    assert.ok((await page.api<{ selected: string[] }>('/api/settings/model')).selected.includes('gpt-5.5'));
+    const current = page;
+    await until(async () => (await current.api<{ externalModels: { provider: string; available: boolean }[] }>('/api/agents'))
+      .externalModels.some(({ provider, available }) => provider === 'codex_cli' && available) || undefined, 60_000);
+    assert.deepEqual(statuses(await page.api<Helper[]>('/api/settings/external-helpers')),
+      [['codex_cli', ready(versions.codex_cli)], ['claude_code', unchecked], ['cursor_agent', unchecked], ['gemini_cli', unchecked]]);
+    assert.deepEqual(await page.api('/api/settings/model/gateway/search'), search);
+    await page.evaluate('document.querySelector("#stop").click(); true');
+    assert.equal(await waitForExit(app.exited, 60_000), 0);
+  } finally {
+    page?.close();
+    if (app.child.exitCode === null && app.child.pid) {
+      spawnSync(join(process.env.SystemRoot!, 'System32/taskkill.exe'), ['/pid', String(app.child.pid), '/t', '/f'], { windowsHide: true });
+    }
+  }
+  await until(async () => leftovers(releaseRoot, data).length === 0 || undefined, 20_000)
+    .catch(() => assert.deepEqual(leftovers(releaseRoot, data), []));
 });

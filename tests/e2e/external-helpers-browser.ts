@@ -39,6 +39,16 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
   };
   const session = await json(await api.post('/api/sessions', { agent: 'inspector' }), 201);
   const path = '/api/sessions/' + session.id;
+  async function selectReference() {
+    const { references: [reference] } = await json(await api.post(path + '/references', { picker: 'file', locale: 'zh-TW' }), 201);
+    const checkbox = `#attachments [data-attachment="${reference.id}"] .reference-chip[title$="picker-reference.csv"] input`;
+    await activate('#manage-attachments');
+    await focus(checkbox);
+    await key(' ', 'Space', 32);
+    await page.ready('!!document.querySelector(' + JSON.stringify(checkbox + ':checked') + ')');
+    await escape();
+    await page.ready(closePanel);
+  }
   await page.evaluate('localStorage.setItem("oep.activeSession", ' + JSON.stringify(session.id) + ')');
   await reload();
   await page.evaluate('document.querySelector("#open-settings").click()');
@@ -65,13 +75,41 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
       await page.ready('document.querySelector(' + JSON.stringify(settings + ' input') + ')?.checkVisibility()');
       await page.ready('!!document.querySelector("#external-helper-strict")');
       assert.equal(await page.evaluate('document.querySelector("#external-helper-strict").closest("label").textContent'), labels.strict);
+      if (locale === 'zh-TW' && width === 1440) {
+        // Each helper shows its provider's logo, inline and in the vendor colours, also in the composer model menu.
+        assert.deepEqual(await page.evaluate(`['codex_cli', 'claude_code', 'cursor_agent', 'gemini_cli'].map((provider) => document.querySelector(
+          '#provider-' + provider + ' .provider-icon svg.provider-logo')?.dataset.mark)`), ['OpenAI', 'Claude', 'Cursor', 'Google Gemini']);
+        assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('#session-alias option[value^="external:"]')]
+          .map((option) => [option.value, option.querySelector('svg.provider-logo')?.dataset.logo])`),
+        [['external:codex_cli', 'codex_cli'], ['external:claude_code', 'claude_code'], ['external:cursor_agent', 'cursor_agent'],
+          ['external:gemini_cli', 'gemini_cli']]);
+        assert.equal(await page.evaluate("getComputedStyle(document.querySelector('#provider-gemini_cli .provider-logo')).color"), 'rgb(142, 117, 178)');
+        const colours = await page.evaluate<string[]>(`(() => {
+          const root = document.documentElement;
+          const previous = root.dataset.theme;
+          const colour = (provider) => getComputedStyle(document.querySelector('#provider-' + provider + ' .provider-logo')).color;
+          root.dataset.theme = 'light';
+          const light = [colour('codex_cli'), colour('claude_code')];
+          root.dataset.theme = 'dark';
+          const dark = [colour('codex_cli'), colour('claude_code')];
+          if (previous === undefined) delete root.dataset.theme; else root.dataset.theme = previous;
+          return [...light, ...dark];
+        })()`);
+        assert.deepEqual(colours, ['rgb(0, 0, 0)', 'rgb(217, 119, 87)', 'rgb(255, 255, 255)', 'rgb(217, 119, 87)']);
+      }
       const verified = locale === 'zh-TW' ? '已驗證 Windows 隔離' : 'Windows isolation verified';
       const unavailable = locale === 'zh-TW' ? '尚未驗證 Windows 隔離' : 'Windows isolation is unverified';
+      const setupIssue = locale === 'zh-TW' ? '這台電腦找不到一次性的幫手設定，或設定沒有完成。' :
+        'The one-time helper setup was not found on this PC, or it did not finish.';
       assert.ok(await page.evaluate(`document.querySelector('#provider-codex_cli-detail').innerText.includes(${JSON.stringify(verified)}) &&
         document.querySelector('#provider-codex_cli').innerText.includes('1.2.3')`));
       await chooseProvider('claude_code');
       assert.ok(await page.evaluate(`document.querySelector('#provider-claude_code-detail').innerText.includes(${JSON.stringify(unavailable)}) &&
         document.querySelector('#provider-claude_code .provider-warning').checkVisibility()`));
+      // The reason of the last failed check is shown in the details and in the warning's label.
+      assert.ok(await page.evaluate(`document.querySelector('#provider-claude_code-detail [data-isolation-issue=setup]').textContent
+        .startsWith(${JSON.stringify(setupIssue)}) &&
+        document.querySelector('#provider-claude_code .provider-warning').getAttribute('aria-label').includes(${JSON.stringify(setupIssue)})`));
       await chooseProvider('codex_cli');
       assert.equal(await page.evaluate(`(() => {
         const list = document.querySelector('#provider-list').getBoundingClientRect();
@@ -130,11 +168,7 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
         await page.ready(closePanel);
       }
       const includeReference = referencePicker && locale === 'zh-TW' && width === 1440;
-      if (includeReference) {
-        await activate('#reference-picker summary');
-        await activate('#pick-reference-file');
-        await page.ready(`document.querySelector('#attachments .reference-chip[title$="picker-reference.csv"] input:checked')`);
-      }
+      if (includeReference) await selectReference();
       assert.equal(await page.evaluate('!!document.querySelector("#prepare-external-helper")'), false);
       const task = 'Synthetic public coding task ' + locale + ' ' + width;
       await page.evaluate('document.querySelector("#prompt").value = ' + JSON.stringify(task));
@@ -173,11 +207,7 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
   await setSource('codex_cli');
   await reload('Connected');
   await page.ready("document.querySelector('#session-alias').value === 'external:codex_cli'");
-  if (referencePicker) {
-    await activate('#reference-picker summary');
-    await activate('#pick-reference-file');
-    await page.ready(`document.querySelector('#attachments .reference-chip[title$="picker-reference.csv"] input:checked')`);
-  }
+  if (referencePicker) await selectReference();
   await page.evaluate("document.querySelector('#prompt').value = 'Synthetic direct external chat'");
   await activate('#send');
   await page.ready("document.querySelector('#messages').textContent.includes('Synthetic external reply')");
@@ -238,6 +268,10 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
     const option = document.querySelector('#session-alias option[value="external:cursor_agent"]');
     return [option.textContent, option.disabled];
   })()`), ['Cursor Agent (enable in Settings)', true]);
+  assert.deepEqual(await page.evaluate(`(() => {
+    const option = document.querySelector('#session-alias option[value="external:gemini_cli"]');
+    return [option.textContent, option.disabled];
+  })()`), ['Gemini CLI (enable in Settings)', true]);
   await page.evaluate(`(() => {
     const menu = document.querySelector('#session-alias');
     menu.focus();
@@ -284,7 +318,7 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
   const claude = (await json(await api.get(helpers)))[1];
   await json(await api.post(helpers, { provider: claude.provider, enabled: claude.enabled, confirmEachRun: claude.confirmEachRun,
     termsConfirmed: true, revision: claude.revision }));
-  for (const provider of ['codex_cli', 'claude_code', 'cursor_agent']) await json(await api.post(helpers + '/recheck', { provider }));
+  for (const provider of ['codex_cli', 'claude_code', 'cursor_agent', 'gemini_cli']) await json(await api.post(helpers + '/recheck', { provider }));
   await selectSetting('projects');
   await selectSetting('model');
   await chooseProvider('codex_cli');
@@ -385,6 +419,42 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
       await page.ready(contains('已使用供應商帳號登入'));
     }
     await closeRefreshedLogin('cursor_agent');
+  }
+
+  // Gemini CLI signs in with Google through a loopback callback on this computer, or with a Gemini API key.
+  const geminiGroup = '#external-helper-settings fieldset:has([data-external-login="gemini_cli"])';
+  await chooseProvider('gemini_cli');
+  for (const [locale, install, setup, signIn, keyLabel, signedIn] of [
+    ['en', 'Gemini CLI installation guide', '@google/gemini-cli', 'Sign in with Google', 'Gemini API key', 'Signed in (owner@example.test)'],
+    ['zh-TW', 'Gemini CLI 安裝指南', '@google/gemini-cli', '使用 Google 帳號登入', 'Gemini API 金鑰', '已登入（owner@example.test）'],
+  ] as const) {
+    await selectLocale(page, locale);
+    await page.ready(`document.querySelector('${geminiGroup} a')?.textContent === ${JSON.stringify(install)}`);
+    assert.equal(await page.evaluate(`document.querySelector('${geminiGroup} a').href`), 'https://github.com/google-gemini/gemini-cli#readme');
+    assert.ok(await page.evaluate(`document.querySelector('${geminiGroup}').textContent.includes(${JSON.stringify(setup)})`));
+    assert.equal(await page.evaluate("document.querySelector('#provider-gemini_cli-enabled').checked"), false);
+    assert.equal(await page.evaluate("document.querySelectorAll('#provider-gemini_cli-detail input[type=number]').length"), 1);
+    await activate(manage('gemini_cli'));
+    await page.ready(contains(signIn));
+    await activate(advanced + ' summary');
+    await page.ready(`document.querySelector('${advanced} input').checkVisibility()`);
+    assert.equal(await page.evaluate(`document.querySelector('${advanced} label').textContent`), keyLabel);
+    await activate(advanced + ' summary');
+    assert.equal(await page.evaluate(`document.querySelector('${device}').hidden`), true);
+    await activate(accept);
+    await page.ready(`document.querySelector('${link}')?.checkVisibility()`);
+    const authorize = new URL(await page.evaluate<string>(`document.querySelector('${link}').href`));
+    assert.equal(authorize.origin + authorize.pathname, 'https://accounts.google.com/o/oauth2/v2/auth');
+    assert.deepEqual(await page.evaluate(`[document.querySelector('${prompt} code').checkVisibility(),
+      document.querySelector('${prompt} input').checkVisibility()]`), [false, false]);
+    if (locale === 'en') {
+      await activate(dialog + ' [data-login-cancel]');
+      await page.ready(contains('Sign-in cancelled.'));
+    } else {
+      assert.equal((await fetch(authorize.searchParams.get('redirect_uri') + '?state=synthetic-state&code=synthetic')).status, 200);
+      await page.ready(contains(signedIn));
+    }
+    await closeRefreshedLogin('gemini_cli');
   }
   await selectLocale(page, 'zh-TW');
   await page.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });

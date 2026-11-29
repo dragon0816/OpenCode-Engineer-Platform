@@ -14,6 +14,7 @@ import { canonical, sha256 } from '../../packages/knowledge/src/snapshot.ts';
 import { goldFixture } from '../fixtures/knowledge/gold.ts';
 import { historicalKnowledgeStore, knowledgeStorePath as storeFile } from '../fixtures/upgrade/historical-knowledge.ts';
 import { seedPhase3bFixture } from '../fixtures/upgrade/phase3b.ts';
+import { restoreCursorHelperSchema } from '../fixtures/upgrade/cursor-helper-schema.ts';
 import { maintenanceFixture } from './maintenance-fixture.ts';
 
 const manifestName = 'config/release.manifest.json';
@@ -89,7 +90,8 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
       'workflow_channel_forms', 'share_installations', 'business_card_people', 'business_card_proposals', 'business_card_history',
       'skill_revisions', 'workflow_revisions', 'agent_delegation_settings', 'assistant_project_folders',
       'assistant_project_grants', 'assistant_project_changes', 'external_helper_limits', 'assistant_project_handovers',
-      'kb_git_signer', 'kb_git_publishers', 'kb_git_editions', 'kb_git_subscriptions', 'assistant_project_locations'];
+      'kb_git_signer', 'kb_git_publishers', 'kb_git_editions', 'kb_git_subscriptions', 'assistant_project_locations',
+      'attention_seen', 'attention_observed', 'attention_preferences', 'web_project_settings'];
     const pointer = join(fixture.install, 'current.json');
     const journalPath = join(fixture.install, 'upgrade.journal.json');
     const oldRoot = join(fixture.install, oldVersion);
@@ -322,7 +324,9 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
         } finally { store.close(); }
         {
           using db = new DatabaseSync(webDatabase);
-          db.exec(`DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer;
+          restoreCursorHelperSchema(db, prior >= 24);
+          db.exec(`DROP TABLE attention_seen; DROP TABLE attention_observed; DROP TABLE attention_preferences; DROP TABLE web_project_settings;
+            DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer;
             DROP TABLE agent_task_conversations; DROP TABLE scheduled_agent_occurrences; DROP TABLE scheduled_agent_tasks;
             DROP TABLE plugin_events; DROP TABLE plugin_event_admissions; DROP TABLE plugin_mailbox_settings;
             DROP TABLE plugin_intakes;
@@ -333,7 +337,7 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
             INSERT INTO assistant_project_folders VALUES ('synthetic-writer','synthetic','synthetic','1:2:3','public','review','write',1);
             INSERT INTO external_helper_settings VALUES ('claude_code', 1, 1, 1, 2);
             PRAGMA user_version=${prior};`);
-          if (prior === 23) db.exec('DROP TABLE agent_workbook_settings; DROP TABLE external_helper_limits;');
+          if (prior === 23) db.exec('DROP TABLE agent_workbook_settings;');
           else db.exec(`INSERT INTO agent_workbook_settings VALUES ('synthetic-writer',0);
             INSERT INTO external_helper_limits VALUES ('claude_code',240,12);`);
         }

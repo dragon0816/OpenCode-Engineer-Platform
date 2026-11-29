@@ -58,6 +58,12 @@ export class SubmitApprovals {
     this.pending.delete(conversation);
   }
 
+  /** Conversations with an unexpired code, and when each code was issued, for the owner's attention list. */
+  active(now = Date.now()) {
+    return [...this.pending].filter(([, entry]) => entry.expires > now)
+      .map(([conversation, entry]) => ({ conversation, at: entry.expires - lifetime }));
+  }
+
   /** Consumes the code when the owner sends the confirmation command in this turn. */
   approve(conversation: string, code: string, ownerText: string): ApprovedSubmit | undefined {
     const entry = this.forConversation(conversation);

@@ -106,7 +106,7 @@
         <p id="progress" role="status"></p>
       </div>
       <div class="top-actions">
-        <div class="top-identity"><strong id="top-agent" data-i18n="agents.main"></strong><span data-i18n="ui.oep-local-user"></span><span id="connection" role="status" data-i18n="ui.connecting"></span></div>
+        <div class="top-identity"><strong id="top-agent" data-i18n="agents.main"></strong><span data-i18n="ui.oep-local-user"></span><span id="top-version" class="top-version" data-i18n-title="chat.oep-version" hidden></span><span id="connection" role="status" data-i18n="ui.connecting"></span></div>
         <details id="top-menu">
           <summary id="top-menu-trigger" class="menu-trigger" data-i18n-aria-label="ui.more-workbench-options" data-i18n-title="ui.more">⋯</summary>
           <div class="menu-actions">
@@ -374,11 +374,17 @@
           </section>
           <section id="settings-projects" aria-labelledby="settings-projects-title" hidden>
             <h2 id="settings-projects-title" data-i18n="ui.projects-folders"></h2>
+            <label for="settings-projects-root" data-i18n="project.projects-root"></label>
+            <div class="project-folder-choice">
+              <input id="settings-projects-root" type="text" readonly>
+              <button id="settings-pick-projects-root" type="button" data-i18n="project.pick-folder"></button>
+            </div>
+            <p id="settings-projects-root-status" role="status"></p>
             <p class="settings-help" data-i18n="ui.view-the-projects-working-folder-and-choose"></p>
             <label><span data-i18n="ui.project"></span> <select id="folder-project"></select></label>
             <p id="project-working-root"></p>
             <div id="project-classification" class="external-classification"></div>
-            <h3 data-i18n="ui.read-only-folders"></h3>
+            <h3 data-i18n="chat.read-only-sources"></h3>
             <ul id="project-folder-list"></ul>
             <form id="project-folder-form">
               <label for="project-folder" data-i18n="ui.full-path-to-the-local-folder"></label>
@@ -629,6 +635,22 @@
           <button value="accept" class="button-danger" data-i18n="ui.confirm-deletion"></button>
         </form>
       </dialog>
+      <dialog id="attach-git-dialog" aria-labelledby="attach-git-title">
+        <form id="attach-git-form">
+          <h2 id="attach-git-title" data-i18n="chat.attach-git"></h2>
+          <fieldset id="attach-git-fields">
+            <label for="attach-git-url" data-i18n="chat.attach-git-url"></label>
+            <input id="attach-git-url" type="url" maxlength="2048" required>
+            <label for="attach-git-branch" data-i18n="chat.attach-git-branch"></label>
+            <input id="attach-git-branch" type="text" maxlength="240">
+          </fieldset>
+          <p id="attach-git-status" role="status"></p>
+          <div class="settings-actions">
+            <button type="button" id="cancel-attach-git" data-i18n="ui.cancel"></button>
+            <button type="submit" id="confirm-attach-git" data-i18n="chat.attach"></button>
+          </div>
+        </form>
+      </dialog>
       <form id="composer">
         <div id="chat-browser-handoff"></div>
         <p id="chat-browser-approval" class="browser-approval" role="status" hidden></p>
@@ -648,6 +670,7 @@
         <div id="reply-chip" hidden><span id="reply-chip-text"></span> <button type="button" id="clear-reply" data-i18n="ui.remove-quote"></button></div>
         <div id="command-toast" role="status"></div>
         <ul id="slash-palette" role="listbox" data-i18n-aria-label="ui.commands" hidden></ul>
+        <ul id="composer-attachment-chips" data-i18n-aria-label="ui.selected-attachments" hidden></ul>
         <div class="composer-entry">
           <textarea aria-controls="slash-palette" id="prompt" rows="3" maxlength="16000" data-i18n-placeholder="ui.tell-the-assistant-what-to-do" disabled required></textarea>
           <span id="drop-hint" aria-hidden="true" data-i18n="chat.release-to-attach-files"></span>
@@ -655,16 +678,16 @@
         <div class="composer-toolbar">
           <div class="composer-tools">
             <div class="composer-attachments">
-              <button id="pick" type="button" aria-describedby="attachment-help" disabled data-i18n="ui.attach-files"></button>
-              <input id="file-input" type="file" accept=".png,.jpg,.jpeg,.gif,.webp,.pdf,.xlsx,.txt,.md,.csv,.htm,.json,.jsonc,.yaml,.yml,.xml,.log,.ini,.cfg,.conf,.toml,.tsv,.py,.js,.mjs,.cjs,.ts,.tsx,.jsx,.c,.h,.cpp,.hpp,.cs,.java,.go,.rs,.ps1,.sh,.bat,.sql,.html,.css,.scpi,.m" multiple hidden>
-              <span id="attachment-help" hidden data-i18n="ui.select-or-drop-images-pdf-excel-web"></span>
-              <details id="reference-picker" class="reference-picker" hidden>
-                <summary data-i18n="references.picker"></summary>
-                <div class="file-actions">
-                  <button id="pick-reference-file" type="button" data-i18n="references.pick-files"></button>
-                  <button id="pick-reference-folder" type="button" data-i18n="references.pick-folder"></button>
+              <div class="attachment-picker">
+                <button id="pick" type="button" aria-describedby="attachment-help" aria-haspopup="menu" aria-controls="attach-menu" aria-expanded="false" disabled data-i18n="chat.attach"></button>
+                <div id="attach-menu" class="menu-actions" role="menu" aria-labelledby="pick" hidden>
+                  <button id="attach-file" type="button" role="menuitem" tabindex="-1" data-i18n="chat.attach-file"></button>
+                  <button id="attach-folder" type="button" role="menuitem" tabindex="-1" data-i18n="chat.attach-folder"></button>
+                  <button id="attach-git" type="button" role="menuitem" tabindex="-1" data-i18n="chat.attach-git"></button>
                 </div>
-              </details>
+              </div>
+              <input id="file-input" type="file" accept=".png,.jpg,.jpeg,.gif,.webp,.pdf,.xlsx,.txt,.md,.csv,.htm,.json,.jsonc,.yaml,.yml,.xml,.log,.ini,.cfg,.conf,.toml,.tsv,.py,.js,.mjs,.cjs,.ts,.tsx,.jsx,.c,.h,.cpp,.hpp,.cs,.java,.go,.rs,.ps1,.sh,.bat,.sql,.html,.css,.scpi,.m" multiple hidden>
+              <span id="attachment-help" hidden data-i18n="chat.attachment-help"></span>
               <button id="manage-attachments" type="button" aria-controls="chat-files" hidden data-i18n="ui.selected-attachments"></button>
             </div>
             <label class="composer-model"><span data-i18n="ui.model"></span> <select id="session-alias" aria-describedby="session-model-help session-model-status session-model-fallback session-external-model-reason" disabled></select></label>
@@ -684,7 +707,7 @@
           <small id="session-external-model-status" hidden><span id="session-external-model-reason" role="status"></span>
             <button id="session-external-model-settings" type="button" data-i18n="externalHelpers.settings.title"></button></small>
           <small id="upload-status" role="status"></small>
-          <button id="attach-pasted-paths" type="button" data-i18n="references.attach-paste" hidden></button>
+          <button id="attach-pasted-paths" type="button" data-i18n="chat.attach-pasted-paths" hidden></button>
         </div>
         </div>
         <div class="composer-footer">
@@ -1255,9 +1278,11 @@
           <label for="project-create-host" data-i18n="project.host"></label>
           <select id="project-create-host" aria-describedby="project-create-host-help"></select>
           <small id="project-create-host-help" data-i18n="project.host-help"></small>
-          <label for="project-create-path" data-i18n="project.local-folder"></label>
+          <label for="project-create-project-name" data-i18n="project.name"></label>
+          <input id="project-create-project-name" maxlength="80" autocomplete="off">
+          <label for="project-create-path" data-i18n="project.path"></label>
           <div class="project-folder-choice">
-            <input id="project-create-path" maxlength="1024" autocomplete="off" required>
+            <input id="project-create-path" maxlength="1024" autocomplete="off">
             <button id="project-pick-folder" type="button" data-i18n="project.pick-folder"></button>
           </div>
           <fieldset id="project-create-repository">
@@ -1294,6 +1319,10 @@
           <select id="project-create-helper"></select>
           <div id="project-create-capabilities"></div>
           <div class="project-consent">
+            <div>
+              <span id="project-create-preview-label" data-i18n="project.path-preview"></span>
+              <output id="project-create-preview" aria-labelledby="project-create-preview-label"></output>
+            </div>
             <ul>
               <li data-i18n="project.runtime-read"></li>
               <li id="project-create-helper-permission"></li>

@@ -7,6 +7,7 @@ import { HttpError } from '../http/errors.ts';
 import type { WebMessageCode } from '../http/messages.ts';
 import { maxUpload, uploadType, uuid } from './attachments.ts';
 import type { Classification } from './delegation-ledger.ts';
+import { gitCheckout, gitReferenceFolder, gitReferenceName, type GitReference } from './git-references.ts';
 import type { LocalReference, ReferenceIdentity, ReferenceLedger } from './reference-ledger.ts';
 import { pickLocalReference } from './reference-picker.ts';
 import type { PickerKind, ReferencePicker } from './reference-picker.ts';
@@ -88,15 +89,23 @@ function covers(parent: LocalReference, path: string) {
   return tail === '' || parent.directory && !isAbsolute(tail) && tail !== '..' && !tail.startsWith('..' + sep);
 }
 
+function within(parent: string, path: string) {
+  const tail = relative(parent, path);
+  return tail === '' || !isAbsolute(tail) && tail !== '..' && !tail.startsWith('..' + sep);
+}
+
 export class LocalReferences {
   private readonly ledger: ReferenceLedger;
   private readonly protected: string[];
+  private readonly gitRoot: string;
   private readonly picker: ReferencePicker;
   private picking = false;
 
   constructor(ledger: ReferenceLedger, root: string, picker: ReferencePicker = pickLocalReference) {
     this.ledger = ledger;
-    this.protected = protectedRoots(canonicalWorkspaceDirectory(root));
+    const canonical = canonicalWorkspaceDirectory(root);
+    this.protected = protectedRoots(canonical);
+    this.gitRoot = join(canonical, gitReferenceFolder);
     this.picker = picker;
   }
 
@@ -119,22 +128,33 @@ export class LocalReferences {
     });
   }
 
-  private async inspect(path: string, directory?: boolean, signal?: AbortSignal) {
-    const reply = await this.worker(path, { action: 'inspect', directory }, signal);
+  private protection(path: string, git?: GitReference) {
+    if (!git) return this.protected;
+    if (gitCheckout(this.gitRoot, git, basename(path)) !== path) throw failure('reference-unavailable');
+    // The checked folder is the worker's root. Its relative members never expand outside it.
+    return this.protected.filter(root => !within(root, this.gitRoot));
+  }
+
+  private async inspect(path: string, directory?: boolean, signal?: AbortSignal, git?: GitReference) {
+    const reply = await this.worker(path, { action: 'inspect', directory, protected: this.protection(path, git) }, signal);
     if (!('identity' in reply)) throw failure('reference-unavailable');
     return reply;
   }
 
-  async pick(session: string, kind: PickerKind, locale: 'en' | 'zh-TW', signal: AbortSignal, current: () => boolean) {
+  async choose<T>(kind: PickerKind, locale: 'en' | 'zh-TW', signal: AbortSignal, use: (paths: string[]) => Promise<T>) {
     if (this.picking) throw failure('reference-picker-busy', 409);
     this.picking = true;
     try {
-      const paths = await this.picker(kind, locale, signal);
-      return paths.length ? await this.attach(session, paths, current, signal, kind === 'folder') : [];
+      return await use(await this.picker(kind, locale, signal));
     } finally { this.picking = false; }
   }
 
-  async attach(session: string, paths: string[], current: () => boolean, signal?: AbortSignal, directory?: boolean) {
+  pick(session: string, kind: PickerKind, locale: 'en' | 'zh-TW', signal: AbortSignal, current: () => boolean) {
+    return this.choose(kind, locale, signal, async (paths) =>
+      paths.length ? this.attach(session, paths, current, signal, kind === 'folder') : []);
+  }
+
+  async inspectSelection(paths: string[], signal?: AbortSignal, directory?: boolean) {
     if (paths.length < 1 || paths.length > batchLimit) throw failure('reference-count', 400);
     const unique = new Map(paths.map((value) => {
       const path = absolutePath(value);
@@ -147,16 +167,30 @@ export class LocalReferences {
         mime: inspected.directory ? 'inode/directory' : referenceType(path), hash: identityHash(inspected.identity),
         classification: 'unclassified', createdAt: Date.now() });
     }
-    if (!current() || signal?.aborted) throw failure('session-not-found', 404);
-    this.ledger.add(session, records);
     return records;
   }
 
-  async workflowSource(kind: PickerKind, locale: 'en' | 'zh-TW', signal: AbortSignal) {
-    if (this.picking) throw failure('reference-picker-busy', 409);
-    this.picking = true;
-    try {
-      const [selected] = await this.picker(kind, locale, signal);
+  saveSelection(session: string, records: LocalReference[], current: () => boolean, signal?: AbortSignal) {
+    if (!current() || signal?.aborted) throw failure('session-not-found', 404);
+    if (records.length) this.ledger.add(session, records);
+  }
+
+  async attach(session: string, paths: string[], current: () => boolean, signal?: AbortSignal, directory?: boolean) {
+    const records = await this.inspectSelection(paths, signal, directory);
+    this.saveSelection(session, records, current, signal);
+    return records;
+  }
+
+  async attachGit(session: string, path: string, git: GitReference, classification: Classification, current: () => boolean, signal: AbortSignal) {
+    const inspected = await this.inspect(path, true, signal, git);
+    const file = { id: randomUUID(), revision: randomUUID(), path, name: gitReferenceName(git), ...inspected, git,
+      mime: 'inode/directory', hash: identityHash(inspected.identity), classification, createdAt: Date.now() };
+    this.saveSelection(session, [file], current, signal);
+    return file;
+  }
+
+  workflowSource(kind: PickerKind, locale: 'en' | 'zh-TW', signal: AbortSignal) {
+    return this.choose(kind, locale, signal, async ([selected]) => {
       if (!selected) return;
       const path = absolutePath(selected);
       const inspected = await this.inspect(path, kind === 'folder', signal);
@@ -164,7 +198,7 @@ export class LocalReferences {
       return { id: randomUUID(), revision: randomUUID(), path, name: basename(path), ...inspected,
         mime: inspected.directory ? 'inode/directory' : referenceType(path), hash: identityHash(inspected.identity),
         classification: 'unclassified', createdAt: Date.now() } satisfies LocalReference;
-    } finally { this.picking = false; }
+    });
   }
 
   get(session: string, id: string) { return this.ledger.get(session, id); }
@@ -172,7 +206,8 @@ export class LocalReferences {
   list(session: string, includeRevoked = false) { return this.ledger.list(session, includeRevoked); }
 
   confidential(path: string, selection?: LocalReference) {
-    return this.ledger.protectedLocations().some((file) => covers(file, path) || selection && covers(selection, file.path));
+    return this.ledger.protectedLocations().some((file) => covers(file, path) ||
+      selection && (covers(selection, file.path) || Boolean(selection.git && file.git?.url === selection.git.url)));
   }
 
   // The helper release callback is synchronous. Use the same pinned Windows reader at admission and release.
@@ -182,7 +217,7 @@ export class LocalReferences {
     if (process.platform !== 'win32') return unavailable;
     const result = spawnSync(process.env.OEP_PYTHON || 'python',
       ['-I', '-B', atRepo('workers/files/windows_reference.py')], {
-        input: JSON.stringify({ path: file.path, protected: this.protected, action: 'external', expected: file.identity,
+        input: JSON.stringify({ path: file.path, protected: this.protection(file.path, file.git), action: 'external', expected: file.identity,
         directory: file.directory, maxBytes, maxFileBytes, maxFiles, filter }),
         encoding: 'utf8', windowsHide: true, timeout: 12_000, maxBuffer: Math.ceil(maxBytes / 3) * 4 + 2 * 1024 * 1024,
         env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, PATH: process.env.PATH },
@@ -199,7 +234,7 @@ export class LocalReferences {
   }
 
   async reconfirm(session: string, file: LocalReference, current: () => boolean) {
-    const { identity } = await this.inspect(file.path, file.directory);
+    const { identity } = await this.inspect(file.path, file.directory, undefined, file.git);
     if (!current()) throw failure('session-not-found', 404);
     const updated = { ...file, revision: randomUUID(), identity, hash: identityHash(identity),
       classification: file.classification === 'public' ? 'unclassified' as const : file.classification };
@@ -218,7 +253,7 @@ export class LocalReferences {
   }
 
   async openExplorer(session: string, file: LocalReference) {
-    const { identity } = await this.inspect(file.path, file.directory);
+    const { identity } = await this.inspect(file.path, file.directory, undefined, file.git);
     const windows = process.env.SystemRoot;
     if (!windows || JSON.stringify(identity) !== JSON.stringify(file.identity) ||
         !this.ledger.recordAccess(session, file, 'open')) throw failure('reference-changed', 409);
@@ -240,6 +275,7 @@ export class LocalReferences {
     const mode = type === 'application/pdf' ? 'pdf' : type.endsWith('spreadsheetml.sheet') ? 'xlsx' :
       type === 'text/csv' ? 'csv' : type === 'application/json' ? 'json' : type.startsWith('text/') ? 'text' : 'unsupported';
     const result = await this.worker(file.path, { action: args.list ? 'list' : 'read', expected: file.identity,
+      protected: this.protection(file.path, file.git),
       directory: file.directory, child: args.path, member: memberKey && this.ledger.member(file.id, memberKey),
       cursor: args.after ?? '', mode, offset: args.offset ?? 0, length: args.length ?? rangeLimit, page: args.page ?? 1 }, signal);
     if ('error' in result) throw workerFailure(result.error);
@@ -254,8 +290,8 @@ export class LocalReferences {
     return { reference: file.id, name: args.path ?? file.name, identityHash: hash, ...result.result };
   }
 
-  async readDocument(session: string, file: LocalReference, signal: AbortSignal) {
-    if (file.directory || !/\.(?:pdf|html?)$/i.test(file.name)) throw failure('reference-format');
+  async readSelectedFile(file: LocalReference, signal: AbortSignal) {
+    if (file.directory) throw failure('reference-format');
     if (!file.identity.size || file.identity.size > maxUpload) throw failure('reference-range');
     const reply = await this.worker(file.path, { action: 'document', expected: file.identity, directory: false }, signal,
       Math.ceil(file.identity.size / 3) * 4 + 4096);
@@ -266,9 +302,14 @@ export class LocalReferences {
     signal.throwIfAborted();
     if (!result.base64 || !result.chunkSha256) throw failure('reference-unavailable');
     const bytes = Buffer.from(result.base64, 'base64');
-    if (bytes.length !== file.identity.size || !this.ledger.recordAccess(session, file, 'read', undefined, result.chunkSha256)) {
-      throw failure('reference-changed', 409);
-    }
+    if (bytes.length !== file.identity.size) throw failure('reference-changed', 409);
+    return { bytes, hash: result.chunkSha256 };
+  }
+
+  async readDocument(session: string, file: LocalReference, signal: AbortSignal) {
+    if (!/\.(?:pdf|html?)$/i.test(file.name)) throw failure('reference-format');
+    const { bytes, hash } = await this.readSelectedFile(file, signal);
+    if (!this.ledger.recordAccess(session, file, 'read', undefined, hash)) throw failure('reference-changed', 409);
     return bytes;
   }
 }
@@ -276,6 +317,6 @@ export class LocalReferences {
 export function publicReference(file: LocalReference, workspaceClassification?: Classification, confidential = false) {
   return { id: file.id, revision: file.revision, kind: 'reference', folder: file.directory, name: file.name, location: file.path, mime: file.mime,
     bytes: file.identity.size ?? 0, modifiedAt: file.identity.modified ? filetimeToMs(file.identity.modified) : null,
-    createdAt: file.createdAt, hash: file.hash, ownClassification: file.classification,
+    createdAt: file.createdAt, hash: file.hash, ownClassification: file.classification, ...(file.git && { git: file.git }),
     classification: confidential || workspaceClassification === 'confidential' ? 'confidential' : file.classification };
 }

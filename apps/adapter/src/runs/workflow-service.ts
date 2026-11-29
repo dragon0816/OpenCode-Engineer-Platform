@@ -284,6 +284,17 @@ export class WorkflowService {
     return workflow;
   }
 
+  // Workflow runs paused at a checkpoint, and drafts whose successful preview waits for approval.
+  attention() {
+    // libraryEntries adds each Workflow's approval state to the library rows.
+    const entries = this.libraryEntries() as { id: string; title?: string; state?: string }[];
+    const titles = new Map(entries.map(entry => [entry.id, entry]));
+    return {
+      checkpoints: this.store.waitingRuns().map(run => ({ ...run, title: titles.get(run.workflowId)?.title })),
+      drafts: [...titles.values()].filter(entry => entry.state === 'needs-approval').map(({ id, title }) => ({ id, title })),
+    };
+  }
+
   libraryEntries() {
     return this.library.workflows(workflow => ({
       state: this.store.approved(workflow) ? 'installed' :

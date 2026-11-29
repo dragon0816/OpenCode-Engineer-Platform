@@ -15,15 +15,15 @@ import type { TurnLimits } from '../opencode/turn-limits.ts';
 import type { SessionOrigin } from '../opencode/permissions.ts';
 import { defaultSearchEngine, searchEngine, searchFallbackOrder,
   type SearchEngine, type SearchFallbackOrder } from '../opencode/search-engines.ts';
-import { assistantSettingsVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, cursorAgentVersion,
-  externalHelperLimitsVersion, kbGitVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
+import { assistantSettingsVersion, attentionVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, cursorAgentVersion,
+  externalHelperLimitsVersion, geminiCliVersion, kbGitVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectsRootVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
   pluginEventsVersion, pluginIntakeVersion, projectLocationsVersion, scheduledTasksVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
   workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
 import { migrateScheduledTasks, ScheduledTaskStore } from './scheduled-task-store.ts';
 import { migrateWorkItems, verifyWorkItems, WorkItems } from './work-items.ts';
 import { migrateDelegations, verifyDelegations } from './delegation-schema.ts';
 import { DelegationLedger, migrateBudgetChoice, verifyBudgetChoice } from './delegation-ledger.ts';
-import { migrateAgentModelSources, migrateCursorAgent, migrateExternalHelperLimits, migrateExternalHelpers, verifyAgentModelSources, verifyExternalHelperLimits, verifyExternalHelpers } from './external-schema.ts';
+import { migrateAgentModelSources, migrateCursorAgent, migrateExternalHelperLimits, migrateExternalHelpers, migrateGeminiCli, verifyAgentModelSources, verifyExternalHelperLimits, verifyExternalHelpers } from './external-schema.ts';
 import { ExternalLedger, externalProvider, type Provider } from './external-ledger.ts';
 import { migrateReferences, ReferenceLedger, verifyReferences } from './reference-ledger.ts';
 import type { WorkRequest } from './work-items.ts';
@@ -37,6 +37,7 @@ import { migratePlugins, pluginRegistryVersion, verifyPluginRegistry } from '../
 import { PluginRegistry } from '../plugins/registry.ts';
 import { IntakeStore } from '../plugins/intake-store.ts';
 import { PluginEventStore } from '../plugins/event-store.ts';
+import { AttentionStore } from './attention-store.ts';
 import { KnowledgeGitState, verifyKnowledgeGit } from '../knowledge-git/state.ts';
 import { insertLegacySessionOwner, legacyProjects, legacyWorkspace, migrateAgentLedger, replaceLegacyMcpGrants,
   verifyAgentLedger } from './agent-ledger.ts';
@@ -230,6 +231,9 @@ export class WebStore extends Ledger {
         if (version < scheduledTasksVersion) migrateScheduledTasks(db, file);
         if (version < kbGitVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/030_kb_git.sql'), 'utf8'));
         if (version < projectLocationsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/031_project_repo_host.sql'), 'utf8'));
+        if (version < geminiCliVersion) migrateGeminiCli(db);
+        if (version < attentionVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/033_attention_seen.sql'), 'utf8'));
+        if (version < projectsRootVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/034_projects_root.sql'), 'utf8'));
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
@@ -258,8 +262,10 @@ export class WebStore extends Ledger {
           db.prepare('SELECT binding_revision, binding_identity, state, files, regeneration FROM assistant_project_changes LIMIT 0');
           db.prepare('SELECT source_agent_id, target_agent_id, binding_identity FROM assistant_project_handovers LIMIT 0');
           db.prepare('SELECT agent_id, host_id, repo_url, repo_origin, credential_ref FROM assistant_project_locations LIMIT 0');
+          db.prepare('SELECT projects_root FROM web_project_settings LIMIT 0');
           ScheduledTaskStore.verify(db);
           verifyKnowledgeGit(db);
+          AttentionStore.verify(db);
         }
       },
     });
@@ -280,6 +286,7 @@ export class WebStore extends Ledger {
   pluginIntakes() { return new IntakeStore(this.db); }
 
   pluginEvents() { return new PluginEventStore(this.db, (work) => this.transaction(work)); }
+  attention() { return new AttentionStore(this.db, (work) => this.transaction(work)); }
   knowledgeGit() {
     return new KnowledgeGitState(this.db, (work) => this.transaction(work));
   }
@@ -435,7 +442,7 @@ export class WebStore extends Ledger {
     return this.db.prepare(`SELECT id, role, builtin_key AS builtin, state, name, introduction, instructions,
       avatar IS NOT NULL AS hasAvatar, default_model_id AS defaultModel, reply_locale AS replyLocale,
       COALESCE((SELECT source FROM agent_model_sources WHERE agent_id=agents.id), 'gateway') AS modelSource,
-      config_revision AS revision FROM agents WHERE id NOT IN ('external-codex-cli','external-claude-code','external-cursor-agent')
+      config_revision AS revision FROM agents WHERE id NOT IN ('external-codex-cli','external-claude-code','external-cursor-agent','external-gemini-cli')
       ORDER BY builtin_key IS NULL, id<>'main', created_at, id`).all() as {
         id: string; role: 'orchestrator' | 'specialist'; builtin: 'main' | 'bi' | null; state: 'active' | 'archived';
         name: string; introduction: string; instructions: string; hasAvatar: number; defaultModel: string | null;
@@ -869,6 +876,14 @@ export class WebStore extends Ledger {
   projectFolders() {
     return this.db.prepare('SELECT project, folder FROM web_project_folders ORDER BY folder')
       .all() as { project: ProjectID; folder: string }[];
+  }
+
+  projectsRoot() {
+    return (this.db.prepare('SELECT projects_root FROM web_project_settings WHERE id=1').get()?.projects_root as string | undefined) ?? null;
+  }
+
+  saveProjectsRoot(path: string) {
+    this.db.prepare(`INSERT INTO web_project_settings VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET projects_root=excluded.projects_root`).run(path);
   }
 
   addProjectFolder(project: ProjectID, folder: string) {

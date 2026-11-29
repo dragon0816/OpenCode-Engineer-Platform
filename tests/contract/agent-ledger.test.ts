@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
+import { restoreCursorHelperSchema } from '../fixtures/upgrade/cursor-helper-schema.ts';
 import { webLedgerVersion } from '../../apps/adapter/src/runs/ledger.ts';
 import { knowledgeSchemaVersion, KnowledgeStore } from '../../packages/knowledge/src/store.ts';
 import { fixtureMcpId, seedPhase3bFixture } from '../fixtures/upgrade/phase3b.ts';
@@ -79,12 +80,14 @@ test('v25 migrates workbook history from both stores and keeps explicit revocati
       { agentId: 'channel-writer', workspaceID: 'channel-writer', accountId: 'synthetic-chat', conversationKey: 'topic:1', bindingRevision: 1 });
   } finally { channel.close(); old.close(); }
   using fixture = new DatabaseSync(file);
-  fixture.exec(`DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer;
+  restoreCursorHelperSchema(fixture, false);
+  fixture.exec(`DROP TABLE attention_seen; DROP TABLE attention_observed; DROP TABLE attention_preferences;
+    DROP TABLE web_project_settings; DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer;
     DROP TABLE agent_task_conversations; DROP TABLE scheduled_agent_occurrences; DROP TABLE scheduled_agent_tasks;
     DROP TABLE plugin_events; DROP TABLE plugin_event_admissions; DROP TABLE plugin_mailbox_settings;
     DROP TABLE plugin_intakes; DROP TABLE assistant_project_handovers; ALTER TABLE assistant_project_folders DROP COLUMN test_command;
     ALTER TABLE assistant_project_folders DROP COLUMN default_branch; ALTER TABLE assistant_project_changes DROP COLUMN regeneration;
-    DROP TABLE agent_workbook_settings; DROP TABLE external_helper_limits; PRAGMA user_version=23`);
+    DROP TABLE agent_workbook_settings; PRAGMA user_version=23`);
 
   const migrated = new WebStore(file);
   try {
@@ -114,7 +117,9 @@ test('v25 preserves configured helper limits when upgrading a v24 store', (t) =>
   const file = join(directory(t), 'web.sqlite');
   new WebStore(file).close();
   using fixture = new DatabaseSync(file);
-  fixture.exec(`DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer;
+  restoreCursorHelperSchema(fixture, true);
+  fixture.exec(`DROP TABLE attention_seen; DROP TABLE attention_observed; DROP TABLE attention_preferences;
+    DROP TABLE web_project_settings; DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer;
     DROP TABLE agent_task_conversations; DROP TABLE scheduled_agent_occurrences; DROP TABLE scheduled_agent_tasks;
     DROP TABLE plugin_events; DROP TABLE plugin_event_admissions; DROP TABLE plugin_mailbox_settings;
     DROP TABLE plugin_intakes; DROP TABLE assistant_project_handovers; ALTER TABLE assistant_project_folders DROP COLUMN test_command;
