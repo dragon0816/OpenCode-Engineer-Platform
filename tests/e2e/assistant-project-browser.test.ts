@@ -520,6 +520,19 @@ async function verifyExplorer(db: WebStore) {
   for (const directory of ['docs', '.git', '__pycache__', '.pytest_cache', 'node_modules']) mkdirSync(join(explorerFolder, directory));
   writeFileSync(join(explorerFolder, 'docs', 'Read me.md'), '# Synthetic Markdown\n\nRead-only content.\n');
   writeFileSync(join(explorerFolder, 'existing.txt'), 'Synthetic original');
+  writeFileSync(join(explorerFolder, 'schema.py'), '# Synthetic schema\ndef measure():\n    return 42\n');
+  writeFileSync(join(explorerFolder, 'large.py'), 'print("' + 'a'.repeat(70 * 1024) + '")\n');
+  writeFileSync(join(explorerFolder, 'docs', 'View page.html'), `<!doctype html>
+    <h2>Project HTML</h2>
+    <a href="https://example.invalid/page" target="_top">Inactive link</a>
+    <form><input value="Blocked form"></form>
+    <script>parent.postMessage('project-preview-script', '*')</script>
+    <img alt="project image" src="../sample.png">
+    <img alt="outside project" src="../../outside.png">
+    <img alt="remote image" src="https://example.invalid/pixel.png">
+    <img alt="inline image" src="data:image/png;base64,AAAA">
+    <img alt="percent encoded separator" src="..%2Fsample.png">`);
+  writeFileSync(join(explorerFolder, 'other.html'), '<h2>Preferred view</h2>');
   writeFileSync(join(explorerFolder, 'sample.png'), Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=', 'base64'));
   await click('#new-project');
@@ -584,12 +597,68 @@ async function verifyExplorer(db: WebStore) {
   await key(item('docs'), 'ArrowRight');
   assert.equal(await page.evaluate('document.activeElement.dataset.projectPath'), 'docs/Read me.md');
   await key(item('docs/Read me.md'), 'Enter');
-  await wait('.project-code');
-  assert.equal(await page.evaluate("document.querySelector('#panel-tabs [aria-selected=true]').textContent"), 'Read me.md');
-  assert.match(await page.evaluate<string>("document.querySelector('.project-code').textContent"), /1\n2\n3/);
-  await click('.preview-body:has(.project-code) > button');
   await wait('.project-markdown h2');
   assert.equal(await page.evaluate("document.querySelector('.project-markdown h2').textContent"), 'Synthetic Markdown');
+  const active = '.feature-preview:not([hidden]) > .preview-body';
+  const sourceMode = active + ' .project-preview-controls button:first-child';
+  const previewMode = active + ' .project-preview-controls button:last-child';
+  await click(sourceMode);
+  await wait(active + ' .project-code');
+  assert.match(await page.evaluate<string>("document.querySelector('.project-code').textContent"), /1\n2\n3/);
+  const openProjectFile = async (path: string) => {
+    await page.evaluate("[...document.querySelectorAll('#panel-tabs [role=tab]')].find(tab => tab.textContent === 'Project files').click()");
+    await wait(item(path));
+    await click(item(path) + ' .project-tree-line');
+  };
+  await openProjectFile('schema.py');
+  await wait(active + ' .project-source .hljs-keyword');
+  const colors = await page.evaluate<string[]>(`(() => {
+    const root = document.documentElement;
+    const current = root.getAttribute('data-theme');
+    const keyword = document.querySelector('${active} .hljs-keyword');
+    const colors = ['light', 'dark'].map(theme => {
+      root.setAttribute('data-theme', theme);
+      return getComputedStyle(keyword).color;
+    });
+    if (current === null) root.removeAttribute('data-theme');
+    else root.setAttribute('data-theme', current);
+    return colors;
+  })()`);
+  assert.notEqual(...colors as [string, string]);
+  assert.equal(await page.evaluate(`document.querySelector('${active} .project-source').textContent`),
+    '# Synthetic schema\ndef measure():\n    return 42\n');
+  assert.equal(await page.evaluate(`document.querySelector('${active} .project-line-numbers').textContent`), '1\n2\n3\n4');
+  await openProjectFile('large.py');
+  await wait(active + ' .project-code');
+  assert.equal(await page.evaluate(`document.querySelector('${active} .project-source').children.length`), 0);
+  assert.equal(await page.evaluate(`document.querySelector('${active} .project-source').textContent.length`), 70 * 1024 + 10);
+
+  await openProjectFile('docs/View page.html');
+  await wait(active + ' .project-code');
+  await wait(active + ' .project-source .hljs-tag');
+  assert.match(await page.evaluate<string>(`document.querySelector('${active} .project-source').textContent`), /<script>/);
+  assert.equal(await page.evaluate(`document.querySelector('${active} .project-source script')`), null);
+  await click(previewMode);
+  await wait(active + ' iframe[data-loaded=true]');
+  const iframe = await page.evaluate<{ sandbox: string; source: string }>(`(() => {
+    const frame = document.querySelector('${active} iframe');
+    return { sandbox: frame.getAttribute('sandbox'), source: frame.srcdoc };
+  })()`);
+  assert.equal(iframe.sandbox, '');
+  assert.match(iframe.source, /default-src 'none'; script-src 'none';.*img-src data:; base-uri 'none'; form-action 'none'/);
+  assert.match(iframe.source, /<h2>Project HTML<\/h2>/);
+  assert.match(iframe.source, /<img alt="project image" src="data:image\/png;base64,/);
+  for (const alt of ['outside project', 'remote image', 'inline image', 'percent encoded separator']) {
+    assert.ok(iframe.source.includes('<img alt="' + alt + '">'), alt);
+  }
+  assert.doesNotMatch(iframe.source, /<script|<form|<input|href=|target=/i);
+  await openProjectFile('other.html');
+  await wait(active + ' iframe[data-loaded=true]');
+  assert.match(await page.evaluate<string>(`document.querySelector('${active} iframe').srcdoc`), /Preferred view/);
+  await openProjectFile('docs/Read me.md');
+  await wait(active + ' .project-code');
+  await click(previewMode);
+  await wait(active + ' .project-markdown h2');
   await click(toggle);
   await wait(toggle + '[aria-pressed=false]');
   assert.equal(await page.evaluate("document.querySelector('#chat-files').hidden"), true);

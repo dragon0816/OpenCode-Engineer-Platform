@@ -710,6 +710,8 @@ summary { cursor: pointer; }
 }
 .project-source .hljs-emphasis { font-style: italic; }
 .project-source .hljs-strong { font-weight: 700; }
+.project-preview-controls { display: flex; gap: var(--space-1); margin-block-end: var(--space-2); }
+.project-preview-controls [aria-pressed="true"] { color: var(--link); border-color: var(--link); background: var(--selected); }
 .project-markdown { overflow: auto; max-block-size: 70dvh; padding: var(--space-2); }
 .project-markdown pre { white-space: pre-wrap; }
 .project-preview-image { display: block; max-inline-size: 100%; max-block-size: 70dvh; object-fit: contain; }

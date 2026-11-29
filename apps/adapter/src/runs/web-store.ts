@@ -59,6 +59,8 @@ export type AgentSettings = {
 };
 type WebOwner = { agentId: string; workspaceID: string; origin?: 'delegation' };
 export const previewFeatures = ['externalAgents', 'workflows', 'selfGrowth'] as const;
+const workbenchDefaults = { sidebarExpanded: true, sidebarOverlayOpen: false, markdownPreview: true, htmlPreview: false };
+const workbenchSettingsPrefix = 'workbench-settings:';
 
 const webSchema = `CREATE TABLE IF NOT EXISTS web_session_display (
       id TEXT PRIMARY KEY REFERENCES web_sessions(id),
@@ -977,6 +979,26 @@ export class WebStore extends Ledger {
     if (!Array.isArray(input) || new Set(input).size !== input.length ||
         !input.every((name) => previewFeatures.some((feature) => feature === name))) throw new HttpError(400, 'invalid-preview');
     this.auditSettings('preview-features:' + previewFeatures.filter((name) => input.includes(name)).join(','));
+  }
+
+  workbenchSettings(): typeof workbenchDefaults {
+    const row = this.db.prepare("SELECT section FROM web_settings_audit WHERE section LIKE 'workbench-settings:%' ORDER BY id DESC LIMIT 1").get();
+    return { ...workbenchDefaults, ...(row && JSON.parse(String(row.section).slice(workbenchSettingsPrefix.length))) };
+  }
+
+  saveWorkbenchSetting(input: Record<string, unknown>) {
+    const { name, value, ...extra } = input;
+    if (typeof name !== 'string' || !Object.hasOwn(workbenchDefaults, name) ||
+        typeof value !== 'boolean' || Object.keys(extra).length) throw new HttpError(400, 'invalid-json');
+    return this.transaction(() => {
+      const settings = this.workbenchSettings();
+      const key = name as keyof typeof workbenchDefaults;
+      if (settings[key] !== value) {
+        settings[key] = value;
+        this.auditSettings(workbenchSettingsPrefix + JSON.stringify(settings));
+      }
+      return settings;
+    });
   }
 
   gatewaySetupSkipped() {
