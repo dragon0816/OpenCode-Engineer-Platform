@@ -164,7 +164,7 @@ export class CapabilityLibrary {
    * adds its Skills on upgrade without touching Skills the owner already has, including removed or edited defaults.
    */
   seed() {
-    const versions = [1, 2];
+    const versions = [1, 2, 3];
     const pending = versions.filter(version => !this.db.prepare('SELECT 1 FROM capability_defaults WHERE name=?').get('skills-v' + version));
     if (!pending.length) return;
     const root = atRepo('apps/adapter/default-skills');

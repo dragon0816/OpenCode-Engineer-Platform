@@ -11,5 +11,7 @@
   { "name": "oep-skill-creator", "enabled": true, "source": "OEP · AEP creator guidance" },
   { "name": "agent-browser", "enabled": true, "source": "OEP · Web browsing", "since": 2 },
   { "name": "web-test", "enabled": true, "source": "OEP · Web browsing", "since": 2 },
-  { "name": "searxng-search", "enabled": true, "source": "OEP · Web browsing", "since": 2 }
+  { "name": "searxng-search", "enabled": true, "source": "OEP · Web browsing", "since": 2 },
+  { "name": "oep-workflow-builder", "enabled": true, "source": "OEP · Capability builder", "since": 3 },
+  { "name": "oep-log-analyzer", "enabled": true, "source": "OEP · Capability builder", "since": 3 }
 ]
