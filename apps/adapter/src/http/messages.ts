@@ -498,7 +498,7 @@ const messages = {
   'python-env-full': "這個 Python 環境的套件數已達上限。",
   'python-package-missing': "找不到這個套件。",
   'python-mirror-invalid': "請輸入不含帳密與查詢參數的 https:// 套件鏡像網址。",
-  'python-mirror-unavailable': "內部套件鏡像尚未啟用。請改用匯入 wheel 檔。",
+  'python-mirror-unavailable': "無法從內部套件鏡像下載。請檢查鏡像設定或匯入 wheel 檔。",
   'python-mirror-approval-required': "請核准這個 wheel 及其 SHA-256。",
   'host-grant-invalid': "請選擇有效的本機資料夾或權限。資料夾路徑不可經過連結，也不可涵蓋 OEP 資料或程式。",
   'host-grant-required': "需要有效的主機權限。請在設定中檢查該權限。",

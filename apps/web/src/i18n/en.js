@@ -3265,7 +3265,7 @@ export default {
   'server.python-env-full': "This Python environment has reached its package limit.",
   'server.python-package-missing': "This package was not found.",
   'server.python-mirror-invalid': "Enter an https:// package mirror address without credentials or query parameters.",
-  'server.python-mirror-unavailable': "The internal package mirror is not available yet. Import a wheel file instead.",
+  'server.python-mirror-unavailable': "OEP could not download from the internal package mirror. Check its settings or import a wheel file.",
   'server.python-limits-invalid': "The sandbox Python limits are outside the allowed range.",
   'server.python-code-invalid': "The Python code is empty or larger than 256 KiB.",
   'server.python-input-invalid': "An input name is invalid, or the inputs exceed the size limit.",

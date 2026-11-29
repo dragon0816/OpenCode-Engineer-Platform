@@ -3265,7 +3265,7 @@ export default {
   'server.python-env-full': "這個 Python 環境的套件數已達上限。",
   'server.python-package-missing': "找不到這個套件。",
   'server.python-mirror-invalid': "請輸入不含帳密與查詢參數的 https:// 套件鏡像網址。",
-  'server.python-mirror-unavailable': "內部套件鏡像尚未啟用。請改用匯入 wheel 檔。",
+  'server.python-mirror-unavailable': "無法從內部套件鏡像下載。請檢查鏡像設定或匯入 wheel 檔。",
   'server.python-limits-invalid': "隔離 Python 的上限超出允許範圍。",
   'server.python-code-invalid': "Python 程式為空或超過 256 KiB。",
   'server.python-input-invalid': "輸入檔名稱無效，或總大小超過上限。",

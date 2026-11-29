@@ -133,7 +133,7 @@ test('the data pack requires a manifest and the internal mirror installs only ap
     await assert.rejects(environments.installFromMirror(id, relative, 'b'.repeat(64), signal, download), HttpError);
     const unsafe = wheel({ extra: { 'blocked.pth': 'import os' } });
     await assert.rejects(environments.installFromMirror(id, relative, sha(unsafe), signal, async () => new Response(new Uint8Array(unsafe))), HttpError);
-    const installed = await environments.installFromMirror(id, relative, sha(bytes), signal, download);
+    const installed = await environments.installFromMirror(id, relative, sha(bytes).toUpperCase(), signal, download);
     assert.equal(installed.source, 'mirror');
     assert.equal(installed.sha256, sha(bytes));
     assert.deepEqual(environments.lock(id).packages, [installed]);

@@ -279,8 +279,9 @@ export class PythonEnvironments {
     const base = mirrorUrl(mirror);
     if (!base) throw unavailable();
     this.meta(id);
+    const pin = typeof expectedSha256 === 'string' ? expectedSha256.toLowerCase() : '';
     if (typeof path !== 'string' || path.length > 1024 || !path.split('/').every(segment => /^[\w+-][\w.+!-]*$/.test(segment)) ||
-        typeof expectedSha256 !== 'string' || !sha256Pattern.test(expectedSha256)) {
+        !sha256Pattern.test(pin)) {
       throw new HttpError(422, 'python-wheel-invalid', { reason: 'pin' });
     }
     const filename = path.split('/').at(-1)!;
@@ -318,7 +319,7 @@ export class PythonEnvironments {
     }
     signal.throwIfAborted();
     if (this.mirror().url !== mirror) throw unavailable();
-    return this.installWheel(id, filename, bytes, expectedSha256, 'mirror');
+    return this.installWheel(id, filename, bytes, pin, 'mirror');
   }
 }
 
