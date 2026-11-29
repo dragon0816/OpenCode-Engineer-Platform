@@ -20,7 +20,7 @@ FORBIDDEN_MODULES = {
     '_ctypes', '_winapi', 'ctypes', 'ftplib', 'http', 'marshal', 'multiprocessing',
     'pip', 'requests', 'subprocess', 'urllib', 'winreg',
 }
-FORBIDDEN_NAMES = {'compile', 'eval', 'exec', '__import__', '__builtins__'}
+FORBIDDEN_NAMES = {'compile', 'eval', 'exec', '__import__', '__builtins__', '__stdin__', '__stdout__', '__stderr__'}
 FORBIDDEN_EVENTS = {
     'ctypes.dlopen', 'ctypes.dlsym', 'ctypes.dlsym/handle', 'os.add_dll_directory',
     'os.link', 'os.symlink', 'os.system', 'os.startfile', 'os.startfile/2',
@@ -50,6 +50,15 @@ def validate_source(source, filename):
     return compile(tree, filename, 'exec')
 
 
+def normalized_path(value):
+    path = str(Path(value).resolve())
+    if path.startswith('\\\\?\\UNC\\'):
+        path = '\\\\' + path[8:]
+    elif path.startswith('\\\\?\\'):
+        path = path[4:]
+    return Path(path)
+
+
 class ProjectSource(importlib.machinery.SourceFileLoader):
     def get_code(self, fullname):
         path = self.get_filename(fullname)
@@ -58,11 +67,11 @@ class ProjectSource(importlib.machinery.SourceFileLoader):
 
 class ProjectImports:
     def __init__(self, project):
-        self.project = project
+        self.project = normalized_path(project)
 
     def find_spec(self, fullname, path=None, target=None):
         spec = importlib.machinery.PathFinder.find_spec(fullname, path, target)
-        if spec and spec.origin and Path(spec.origin).resolve().is_relative_to(self.project):
+        if spec and spec.origin and normalized_path(spec.origin).is_relative_to(self.project):
             if not isinstance(spec.loader, importlib.machinery.SourceFileLoader):
                 raise CommandRefused('Only Python source modules can be loaded from the project.')
             spec.loader = ProjectSource(fullname, spec.origin)
@@ -71,9 +80,10 @@ class ProjectImports:
 
 def policy(project, runtime):
     write_flags = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+    project, runtime = normalized_path(project), normalized_path(runtime)
 
     def inside(value, root):
-        return isinstance(value, (str, bytes, os.PathLike)) and Path(os.fsdecode(value)).resolve().is_relative_to(root)
+        return isinstance(value, (str, bytes, os.PathLike)) and normalized_path(os.fsdecode(value)).is_relative_to(root)
 
     def audit(event, args):
         if event in FORBIDDEN_EVENTS or event.startswith(('winreg.', 'os.exec', 'os.spawn')):
@@ -113,8 +123,7 @@ def run(request):
                 for name in FORBIDDEN_MODULES:
                     sys.modules.pop(name, None)
                 sys.addaudithook(policy(project, runtime))
-                sys.stdin = sys.__stdin__ = io.StringIO()
-                sys.__stdout__, sys.__stderr__ = stdout, stderr
+                sys.stdin = io.StringIO()
                 sys.path.append(str(project))
                 sys.meta_path.remove(importlib.machinery.PathFinder)
                 sys.meta_path.append(ProjectImports(project))

@@ -233,6 +233,7 @@ export async function runPythonJob(root: string, payload: ReadonlyMap<string, Ui
       probe.listen(0, '127.0.0.1', () => { probe.off('error', reject); resolve(); });
     });
     signal.throwIfAborted();
+    if (git) ready();
     const child = spawn(powershell(), argumentsToJob(), {
         cwd: scratch, windowsHide: true, stdio: ['pipe', 'pipe', git ? 'pipe' : 'ignore'],
         env: { ...jobEnvironment(scratch, instance), OEP_PLUGIN_STAGE: stage, OEP_PLUGIN_STOP: stop, OEP_PLUGIN_CLEAN: clean,
@@ -274,7 +275,6 @@ export async function runPythonJob(root: string, payload: ReadonlyMap<string, Ui
         requirePlugin(code === 0, 'isolation-unavailable');
         const exitCode = Number(await readFile(join(scratch, 'exit-code'), 'utf8'));
         requirePlugin(Number.isSafeInteger(exitCode) && exitCode >= 0, 'worker-failed');
-        ready();
         return { stdout: stdout.text, stderr: stderr.text, truncated: stdout.truncated || stderr.truncated, exitCode };
       }
       send({ port: (probe.address() as AddressInfo).port, sentinel });

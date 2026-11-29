@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { discoverTerminalShells } from '../../apps/adapter/src/http/project-terminal.ts';
 import { allowedModelTool, brokerToolNames, sessionPermissions } from '../../apps/adapter/src/opencode/permissions.ts';
+import { terminalTool } from '../../apps/adapter/src/opencode/terminal-tools.ts';
 
 const { commandIssue, commandShell, supportsCommandPaste } = await import(new URL('../../apps/web/src/shell-command.js', import.meta.url).href) as {
   commandIssue: (text: string) => string | undefined;
@@ -65,11 +66,13 @@ test('terminal discovers only standard PowerShell, Command Prompt and Git for Wi
 });
 
 test('the agent broker and every origin lack an owner terminal tool', () => {
-  assert.ok(!brokerToolNames.some(name => /terminal|shell|bash/.test(name)));
+  assert.deepEqual(brokerToolNames.filter(name => /terminal|shell|bash/.test(name)), [terminalTool]);
   for (const origin of ['web', 'channel', 'delegation', 'schedule'] as const) {
     const rules = sessionPermissions({ agentID: 'synthetic', origin, status: true, builder: true, python: true });
+    const isolated = sessionPermissions({ agentID: 'synthetic', origin, status: true, builder: true, python: true, terminal: true });
     for (const tool of ['terminal', 'bash', 'oep_terminal', 'oep_terminal_input', 'oep_terminal_output']) {
       assert.equal(allowedModelTool(rules, tool), false, origin + '/' + tool);
+      assert.equal(allowedModelTool(isolated, tool), origin === 'web' && tool === terminalTool, origin + '/' + tool);
     }
   }
 });
