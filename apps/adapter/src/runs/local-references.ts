@@ -203,6 +203,12 @@ export class LocalReferences {
 
   get(session: string, id: string) { return this.ledger.get(session, id); }
 
+  async isCurrentFolder(session: string, file: LocalReference, signal: AbortSignal) {
+    if (!file.directory || this.get(session, file.id)?.revision !== file.revision) return false;
+    const { identity } = await this.inspect(file.path, true, signal, file.git);
+    return JSON.stringify(identity) === JSON.stringify(file.identity);
+  }
+
   list(session: string, includeRevoked = false) { return this.ledger.list(session, includeRevoked); }
 
   confidential(path: string, selection?: LocalReference) {

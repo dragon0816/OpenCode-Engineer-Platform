@@ -760,6 +760,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
   return {
     open: (section = 'plugins') => select(section),
     openWorkflow: manageWorkflow,
+    openMarketProposal: openShare.propose,
     plugins: () => select('plugins'),
     showPreviews(enabled) {
       find('capability-workflows').hidden = !enabled.includes('workflows');

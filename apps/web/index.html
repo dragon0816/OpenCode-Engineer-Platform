@@ -610,6 +610,43 @@
             <p class="settings-help" data-i18n="ui.view-the-oep-version-data-location-license"></p>
             <dl id="about-details"></dl>
             <p id="about-status" role="status"></p>
+            <button id="open-product-docs" type="button" data-i18n="productDocs.title"></button>
+            <dialog id="product-docs">
+              <form method="dialog"><button data-i18n="doctor.close"></button></form>
+              <h2 data-i18n="productDocs.title"></h2>
+              <p id="product-docs-status" role="status"></p>
+              <label><span data-i18n="productDocs.section"></span> <select id="product-docs-section"></select></label>
+              <article id="product-docs-content"></article>
+            </dialog>
+            <button id="open-doctor" type="button" data-i18n="doctor.title"></button>
+            <dialog id="doctor-panel">
+              <form method="dialog"><button data-i18n="doctor.close"></button></form>
+              <h2 data-i18n="doctor.title"></h2>
+              <p id="doctor-status" role="status"></p>
+              <div id="doctor-areas"></div>
+              <h3 data-i18n="doctor.report"></h3>
+              <div id="doctor-report-areas"></div>
+              <button id="doctor-preview" type="button" data-i18n="doctor.preview"></button>
+              <button id="doctor-download" type="button" data-i18n="doctor.download" disabled></button>
+              <div id="doctor-report-preview"></div>
+            </dialog>
+            <dialog id="doctor-helper-panel">
+              <form method="dialog"><button data-i18n="doctor.close"></button></form>
+              <h2 data-i18n="doctor.helper"></h2>
+              <p data-i18n="doctor.helper-instructions"></p>
+              <form id="doctor-helper-form" class="settings-form">
+                <label><span data-i18n="doctor.provider"></span> <select name="provider">
+                  <option value="codex_cli">Codex CLI</option><option value="claude_code">Claude Code</option>
+                  <option value="cursor_agent">Cursor Agent</option><option value="gemini_cli">Gemini CLI</option>
+                </select></label>
+                <label><span data-i18n="doctor.version"></span> <input name="version" maxlength="80" autocomplete="off"></label>
+                <label><input type="checkbox" name="confirmed" required> <span data-i18n="doctor.verified"></span></label>
+                <button type="submit" data-i18n="doctor.choose"></button>
+              </form>
+              <p id="doctor-helper-status" role="status"></p>
+              <textarea id="doctor-helper-command" rows="8" readonly hidden data-i18n-aria-label="doctor.helper"></textarea>
+              <button id="doctor-helper-copy" type="button" data-i18n="doctor.copy" hidden></button>
+            </dialog>
             <form id="preview-features" class="settings-form">
               <h3 data-i18n="preview.title"></h3>
               <label><input type="checkbox" value="externalAgents"><span data-i18n="preview.externalAgents"></span></label>
@@ -632,6 +669,16 @@
         </button>
       </header>
       <div id="error" role="alert" hidden></div>
+      <dialog id="chat-proposal-review">
+        <h2 id="chat-proposal-title"></h2>
+        <p id="chat-proposal-source"></p>
+        <pre id="chat-proposal-summary" hidden></pre>
+        <p id="chat-proposal-status" role="status"></p>
+        <div class="settings-actions">
+          <button id="chat-proposal-cancel" type="button" data-i18n="ui.cancel"></button>
+          <button id="chat-proposal-confirm" type="button" class="button-primary"></button>
+        </div>
+      </dialog>
       <div class="chat-transcript">
         <div id="transcript-navigation" role="slider" tabindex="0" aria-orientation="vertical"
           data-i18n-aria-label="chat.navigation" data-i18n-aria-description="chat.navigation-keys" hidden></div>
@@ -701,7 +748,7 @@
                   <button id="attach-git" type="button" role="menuitem" tabindex="-1" data-i18n="chat.attach-git"></button>
                 </div>
               </div>
-              <input id="file-input" type="file" accept=".png,.jpg,.jpeg,.gif,.webp,.pdf,.xlsx,.txt,.md,.csv,.htm,.json,.jsonc,.yaml,.yml,.xml,.log,.ini,.cfg,.conf,.toml,.tsv,.py,.js,.mjs,.cjs,.ts,.tsx,.jsx,.c,.h,.cpp,.hpp,.cs,.java,.go,.rs,.ps1,.sh,.bat,.sql,.html,.css,.scpi,.m" multiple hidden>
+              <input id="file-input" type="file" accept=".png,.jpg,.jpeg,.gif,.webp,.pdf,.xlsx,.txt,.md,.csv,.htm,.json,.jsonc,.yaml,.yml,.xml,.log,.ini,.cfg,.conf,.toml,.tsv,.py,.js,.mjs,.cjs,.ts,.tsx,.jsx,.c,.h,.cpp,.hpp,.cs,.java,.go,.rs,.ps1,.sh,.bat,.sql,.html,.css,.scpi,.m,.zip,.oepplugin,.oepkb" multiple hidden>
               <span id="attachment-help" hidden data-i18n="chat.attachment-help"></span>
               <button id="manage-attachments" type="button" aria-controls="chat-files" hidden data-i18n="ui.selected-attachments"></button>
             </div>

@@ -1,5 +1,6 @@
 export const credentialPlaceholder: string;
 export const missingCredential: string;
+export const executableFolder: (path: string) => string;
 
 type Header = { name: string; value: string };
 type Secret = Header & { placeholder?: string; configured?: boolean };
@@ -16,3 +17,4 @@ export function serverSnippet(text: string, options?: { secretNames?: string[]; 
   defaults?: Partial<Omit<Common, 'credentials'>> }): { definition: Definition; warnings: Issue[];
   lineFor: (...keys: string[]) => number; error?: never } | { error: Issue; warnings?: Issue[] };
 export function formatMcpConfig(definition: Definition & { timeouts: Timeouts }): string;
+export function splitMcpImport(text: string): string[];

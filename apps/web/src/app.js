@@ -16,6 +16,9 @@ import { bindChannels, channelName } from './channels.js';
 import { bindDelegationResults } from './delegations.js';
 import { bindPlugins } from './plugins.js';
 import { attentionTarget, bindAttention } from './attention.js';
+import { bindProductDocs } from './product-docs.js';
+import { bindDoctor } from './doctor.js';
+import { bindChatProposals } from './chat-proposals.js';
 import { bindGatewaySetup, bindGatewaySettings, bindGatewaySearch, bindBrowserSearch, bindWebLookupAudit, confirmGatewayApply,
   searchFallbackText, searchIssueText } from './gateway-setup.js';
 import { bindExternalSettings, classificationControl, confirmExternalTurn, externalModelBlock, gatewayModelOption, groupModelOptions, modelChoice,
@@ -301,6 +304,7 @@ function render(context) {
     const offset = messages.scrollTop;
     const previous = new Map([...messages.querySelectorAll('.tool-card')].map((card) => [card.dataset.tool, card]));
     const eventCards = new Map([...messages.querySelectorAll('.event-card')].map((card) => [card.dataset.event, card]));
+    const priorProposals = new Map([...messages.querySelectorAll('[data-proposal]')].map(card => [card.dataset.proposal, card]));
     const activity = [...(state.activity ?? [])].sort((left, right) => left.createdAt - right.createdAt);
     let eventIndex = 0;
     const appendEvents = (through) => {
@@ -362,6 +366,7 @@ function render(context) {
       if (item.runId) anchors.set(item.runId, entry);
     }
     appendEvents(Infinity);
+    fragment.append(...renderChatProposals(state.proposals, priorProposals));
     delegationResults.place(context, fragment, anchors);
     messages.replaceChildren(fragment);
     if (focused) {
@@ -3559,8 +3564,40 @@ function legacyKnowledgeLink(hash) {
   return hash === '#knowledge' || new URLSearchParams(hash.slice(1)).get('view') === 'knowledge';
 }
 
+const showProductDocs = bindProductDocs();
+const renderChatProposals = bindChatProposals({
+  project: openProjectDialog,
+  plugin: (preview, continuation, decline) => plugins.reviewProposal(preview, continuation, decline),
+  market: (item, continuation, opener, decline) => plugins.openMarketProposal(item, continuation, opener, decline),
+  mcp: (offer, opener) => {
+    plugins.open('mcp');
+    loadCustomMcp.propose(offer, opener);
+  },
+  git: offer => knowledge.proposeSubscription(offer),
+  open: section => plugins.open(section),
+});
+const showDoctorTarget = bindDoctor(area => {
+  if (area === 'mcp' || area === 'plugins' || area === 'marketplace') {
+    plugins.open(area === 'marketplace' ? 'share' : area);
+    if (area === 'marketplace') find('share-open-connection').focus();
+    return;
+  }
+  const section = { gateway: 'model', search: 'model', 'web-reading': 'runtime', settings: 'runtime',
+    helpers: 'model', maintenance: 'about', backups: 'about', versions: 'about' }[area];
+  if (!section || !switchSettingsSection(section)) return;
+  showSettings();
+  if (settingsView.hidden) return;
+  if (section === 'model') selectProvider(area === 'helpers' && showExternalProviders ? 'codex_cli' : 'gateway');
+  const target = find({ search: 'browser-search-engine', helpers: 'external-helper-settings',
+    maintenance: 'open-doctor', backups: 'open-doctor', versions: 'about-details' }[area] ?? 'settings-' + section + '-title');
+  if (target) { target.tabIndex = -1; target.focus(); }
+}, () => showProductDocs('#oep-doc=1.0.18/operations/upgrade'));
 window.addEventListener('hashchange', () => {
-  if (!knowledge || !legacyKnowledgeLink(location.hash)) return;
+  const hash = location.hash;
+  showProductDocs(hash);
+  showDoctorTarget(hash);
+  if (/^#(?:oep-doc=|doctor=)/.test(hash)) history.replaceState(null, '', '/');
+  if (!knowledge || !legacyKnowledgeLink(hash)) return;
   plugins.open('knowledge');
   history.replaceState(null, '', '/');
 });
@@ -3569,6 +3606,7 @@ try {
   const pairedLaunch = new URLSearchParams(location.hash.slice(1)).has('pair');
   // A desktop notification can reopen the workbench at an item; connect() clears the address.
   const attentionLink = attentionTarget(location.hash);
+  const docsLink = location.hash;
   const legacyKnowledge = legacyKnowledgeLink(location.hash) ||
     ['oep.activeView', 'oep.view'].some(key => localStorage.getItem(key) === 'knowledge');
   const bootstrap = await connect();
@@ -3712,6 +3750,8 @@ try {
   });
   for (const id of ['open-chat', 'open-jobs', 'open-review']) find(id).addEventListener('click', syncNavigation);
   if (attentionLink) attention.show(attentionLink);
+  showProductDocs(docsLink);
+  showDoctorTarget(docsLink);
   window.setInterval(() => {
     if (!stopped && !document.hidden) void refreshAgents().catch(() => {});
   }, 10_000);

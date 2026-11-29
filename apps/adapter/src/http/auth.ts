@@ -44,6 +44,7 @@ export class LocalAuth {
   }
 
   workbenchURL() { return this.origin + '/'; }
+  stillPaired(csrf: string) { return [...this.browsers.values()].some(value => equal(value, csrf)); }
 
   private browser(request: IncomingMessage) {
     const entries = header(request, 'cookie').split(';').map((item) => item.trim())

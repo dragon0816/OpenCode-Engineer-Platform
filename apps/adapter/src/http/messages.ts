@@ -1,5 +1,14 @@
 // Stable workbench message codes and Traditional Chinese text for older clients.
 const messages = {
+  'proposal.request_expired': '這次請求已到期或屬於另一個瀏覽器。',
+  'proposal.consent_required': '請在已配對的 OEP 畫面查看並確認。',
+  'proposal.unsupported_source': '不支援此來源或套件格式。',
+  'proposal.source_gone': '所選來源已變更或無法使用。',
+  'proposal.item_too_large': '套件超出匯入大小上限。',
+  'proposal.target_changed': '來源或目標已變更，請重新準備請求。',
+  'proposal.source_trust_failed': '無法確認此來源的下載目的地安全。',
+  'proposal.source_offline': '無法從此來源取得套件。',
+  'proposal.outcome_unknown': '無法確認操作結果。請檢查市集選取與本機安裝後再試。',
   'scheduled-task-invalid': '請檢查工作、執行時間和日期。若只執行一次，請選擇未來的時間。',
   'scheduled-task-access-changed': '智能體、能力或工作流程已無法使用。請檢查這個排程的設定。',
   'scheduled-task-changed': '排程已變更，或這個核准請求已結束。請重新整理。',

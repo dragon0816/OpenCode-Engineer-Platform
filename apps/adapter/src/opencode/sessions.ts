@@ -1,6 +1,7 @@
 import type { OpenCodeClient, SessionPromptInput } from '@opencode/client';
 import { randomBytes } from 'node:crypto';
-import { until } from '../../../../scripts/phase0/probe-http.ts';
+import { transportCause, until } from '../../../../scripts/phase0/probe-http.ts';
+import { PeerOwnershipTimeout } from '../../../../scripts/phase0/probe-listeners.ts';
 import { call } from './client.ts';
 import { providerID } from './gateway.ts';
 import { submissionCount } from './reconcile.ts';
@@ -29,12 +30,26 @@ export function validateSessionProfile(session: Awaited<ReturnType<OpenCodeClien
   }
 }
 
+export function withReadyPeer<T>(operation: (signal: AbortSignal) => Promise<T>, signal: AbortSignal) {
+  // A PeerOwnershipTimeout is raised before the guarded socket sends any request bytes.
+  // Reconnect and verify its new peer. Uncertain submissions and other failures stay terminal.
+  return until(async deadline => {
+    const active = AbortSignal.any([deadline, signal]);
+    active.throwIfAborted();
+    try { return { result: await operation(active) }; }
+    catch (error) {
+      active.throwIfAborted();
+      if (!(transportCause(error) instanceof PeerOwnershipTimeout)) throw error;
+    }
+  }, 8_000).then(({ result }) => result);
+}
+
 export async function awaitBrokerReady(client: Pick<OpenCodeClient, 'mcp'>, directory: string, signal: AbortSignal) {
   // OpenCode registers and connects MCP servers asynchronously for each location.
   await until(async (deadline) => {
     const requestSignal = AbortSignal.any([deadline, signal]);
     requestSignal.throwIfAborted();
-    const { data, location } = await client.mcp.list({ location: { directory } }, { signal: requestSignal });
+    const { data, location } = await withReadyPeer(active => client.mcp.list({ location: { directory } }, { signal: active }), requestSignal);
     if (location.directory !== directory) throw new Error('Broker location mismatch');
     const status = data.find(({ name }) => name === brokerMcpName)?.status.status;
     if (status === 'connected') return true;
@@ -45,7 +60,7 @@ export async function awaitBrokerReady(client: Pick<OpenCodeClient, 'mcp'>, dire
 export async function submitOnce(client: OpenCodeClient, input: SessionPromptInput & { id: string }) {
   const { sessionID, id } = input;
   try {
-    const response = await client.session.prompt(input, call());
+    const response = await withReadyPeer(active => client.session.prompt(input, { signal: active }), call().signal);
     if (response.id === id && response.sessionID === sessionID) return 'accepted' as const;
   } catch {
     // The server might already have committed the admission before the response was lost.

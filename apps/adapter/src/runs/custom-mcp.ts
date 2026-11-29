@@ -59,7 +59,7 @@ function validateCommon(id: string, input: Record<string, unknown>, projects: re
 
 export function validateCustomStdioMcp(id: string, input: Record<string, unknown>, projects: readonly ProjectID[]) {
   const common = validateCommon(id, input, projects);
-  const { transport, command, cwd, environment } = input;
+  const { transport, command, environment } = input;
   if (transport !== 'stdio') throw new WebMessageError('mcp-invalid-transport');
   if (!Array.isArray(command) || command.length < 1 || command.length > 51 ||
       !command.every((argument): argument is string => typeof argument === 'string' && argument.length <= 2048 && !argument.includes('\0'))) {
@@ -70,6 +70,7 @@ export function validateCustomStdioMcp(id: string, input: Record<string, unknown
       win32.extname(executable).toLowerCase() !== '.exe') {
     throw new WebMessageError('mcp-executable-path');
   }
+  const cwd = input.cwd === undefined || input.cwd === '' ? win32.dirname(executable) : input.cwd;
   if (typeof cwd !== 'string' || cwd.length > 2048 || !localPath.test(cwd) ||
       /[\u0000-\u001f<>:"|?*]/.test(cwd.slice(2)) || !statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
     throw new WebMessageError('mcp-working-folder');

@@ -11,6 +11,7 @@ import { collectPDFAssets } from './pdf-assets.mjs';
 import { bundleRuntimes } from './bundled.mjs';
 import { desktopBuildTools, electronFile, electronRuntime, slimNodeModules } from './desktop.mjs';
 import { biArtifact, packBiPlugin, writeBiPlugin } from '../plugins/bi.mjs';
+import { buildProductDocs, docsIndexPath } from '../../apps/adapter/src/runs/product-docs.ts';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const read = (path) => readFileSync(join(root, path));
@@ -184,8 +185,11 @@ async function main() {
     Object.assign(files, complianceArtifacts(components));
 
     const manifestPath = 'config/release.manifest.json';
+    const corpusCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+    files[docsIndexPath] = json(buildProductDocs(root, version, corpusCommit));
     files[manifestPath] = json({ format: 1, version, platform: 'windows-x64', ...(variant ? { variant } : {}),
       ...(/^1\.0\.\d+$/.test(version) ? { channel: 'colleague-preview' } : {}),
+      documentation: { path: docsIndexPath, sha256: sha256(files[docsIndexPath]), corpusCommit },
       components: components.map(({ text, ...component }) => component),
       files: Object.keys(files).sort().map((path) => ({ path, size: files[path].byteLength, sha256: sha256(files[path]) })) });
     const zip = zipSync(Object.fromEntries(Object.keys(files).sort().map((path) =>

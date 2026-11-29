@@ -69,6 +69,12 @@ export class PluginEventStore {
     return { important, toReview, overCapacity: important > settings.capacity, skipped: settings.skipped };
   }
 
+  doctorCounts(plugin: string) {
+    return this.db.prepare(`SELECT COUNT(*) FILTER (WHERE state='running') AS running,
+      COUNT(*) FILTER (WHERE state='failed') AS failed FROM plugin_events WHERE plugin_id=?`)
+      .get(plugin) as { running: number; failed: number };
+  }
+
   // Events that wait for the owner: unhandled owner events, open important events and failures.
   attention() {
     return this.db.prepare(`SELECT id, plugin_id AS plugin, declaration, importance, state, created_at AS createdAt

@@ -1680,3 +1680,11 @@ Implements the owner decision above. Gemini CLI (`gemini_cli`, 「Gemini CLI」)
   - Never exposed to other machines, plugins or external helpers.
 - Implementation candidates: xterm.js (MIT) and a ConPTY backend (node-pty, MIT, with prebuilt binaries matching Electron and Node). Work in the desktop flavor, and in the browser flavor through the local adapter.
 - Scheduled after the current UI fix batch, to avoid conflicts in the composer area.
+
+## 2026-11-29 Implement OEP Doctor and chat self-service for 1.0.18
+
+- Compile an explicit section list into the versioned release documentation manifest. Citations carry the source section and release and open in the paired workbench, including when the Gateway is unavailable.
+- Use `ChatProposals` as the integration point with B0. The broker calls `prepare` and receives a review state. The paired browser calls `review` and obtains a one-time continuation. The existing operation calls `claim` and records its result with `finish`. Workflow approval and MCP testing, trust and runtime grants retain their own controls.
+- Project proposals use the existing path preview and creation validators. Downloads pin the validated public address and require same-origin redirects. A different origin needs a fresh proposal. Marketplace staging uses the existing catalog digest and restores a temporary selection on explicit cancellation or failure when the previous state can be identified.
+- Doctor reads redacted observations and bounded local metadata. The problem report preview and ZIP come from the same snapshot. OEP computes helper pins from the chosen local files without executing them. A helper with ambiguous version metadata requires a verified original source or an owner-confirmed exact version where supported.
+- OpenCode's per-location broker setup can coincide with a missed peer ownership check on a cold socket. Only the specific pre-send failure can reconnect. The same ownership checks must pass before sending request bytes. A request with uncertain delivery still uses reconciliation. The synthetic regression establishes this failure mode, and the original MXO incident needs owner re-verification.

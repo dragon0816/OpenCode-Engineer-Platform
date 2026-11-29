@@ -83,6 +83,7 @@ const kindText = {
   'scheduled-approval': (values) => message('attention.kind.scheduled-approval', values),
   'workflow-checkpoint': (values) => message('attention.kind.workflow-checkpoint', values),
   'browser-submit': (values) => message('attention.kind.browser-submit', values),
+  'chat-proposal': () => message('chatProposal.review_required'),
   'plugin-event': (values) => message('attention.kind.plugin-event', values),
   'plugin-important': (values) => message('attention.kind.plugin-important', values),
   'plugin-failed': (values) => message('attention.kind.plugin-failed', values),
