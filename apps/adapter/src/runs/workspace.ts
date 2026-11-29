@@ -79,7 +79,9 @@ export function batchWorkspaceChecks(paths: readonly string[]) {
   if (process.platform === 'win32' && checked.size) {
     const input = JSON.stringify([...checked]);
     if (Buffer.byteLength(input) > batchInputLimit) throw unsafe();
-    const result = windowsProbe(['--batch'], windowsProbeTimeout, input);
+    let result = windowsProbe(['--batch'], windowsProbeTimeout, input);
+    // Same cold-launch allowance as the single-path check: retry once, only after a timeout.
+    if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT') result = windowsProbe(['--batch'], 5_000, input);
     if (result.error || result.status !== 0 || result.stdout.length !== checked.size || /[^01]/.test(result.stdout)) throw unsafe();
     let index = 0;
     for (const path of checked) if (result.stdout[index++] === '0') checked.delete(path);
