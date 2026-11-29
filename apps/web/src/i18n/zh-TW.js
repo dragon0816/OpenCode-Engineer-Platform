@@ -535,6 +535,7 @@ export default {
   'capabilities.import': "匯入",
   'capabilities.source': "來源 · {source}",
   'capabilities.skill-bundled': "內附 · {source}",
+  'capabilities.skill-kept-default': "已保留您的技能，並略過同名的新內建技能。",
   'capabilities.skill-enable': "啟用 {name}",
   'capabilities.skill-empty': "尚未安裝 Skill。",
   'capabilities.skill-limit': "此智能體將啟用超過 20 個 Skill。建議只啟用所需的 Skill。要繼續嗎？",

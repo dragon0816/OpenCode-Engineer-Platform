@@ -144,6 +144,7 @@ const defaultSkillSets = [1, 2, 3];
 let defaultSkillList: DefaultSkill[] | undefined;
 const defaultSkills = () => defaultSkillList ??=
   JSON.parse(readFileSync(atRepo('apps/adapter/default-skills/defaults.json'), 'utf8')) as DefaultSkill[];
+const keptDefaultPrefix = 'skill-default-kept:';
 
 function bundledSkillFiles(name: string) {
   const files: Files = new Map();
@@ -201,6 +202,8 @@ export class CapabilityLibrary {
         const { name, inserted } = this.saveSkill(bundledSkillFiles(entry.name), entry.source ?? 'AEP · Hermes Skill Pack', true);
         if (name !== entry.name) throw new Error('Bundled skill name mismatch');
         if (entry.enabled && inserted) this.enable('main', name, true);
+        if (!inserted) this.db.prepare(`INSERT OR IGNORE INTO capability_defaults SELECT ? FROM installed_skills
+          WHERE name=? AND bundled=0`).run(keptDefaultPrefix + name, name);
       }
     });
     for (const refresh of bundledRefreshes) {
@@ -237,9 +240,10 @@ export class CapabilityLibrary {
   }
 
   list(assistants: readonly { id: string; name: string; builtin?: 'main' | 'bi' | null }[]) {
-    const skills = this.db.prepare(`SELECT s.name,s.description,s.source,s.bundled,COALESCE(r.revision,1) AS revision
+    const skills = this.db.prepare(`SELECT s.name,s.description,s.source,s.bundled,COALESCE(r.revision,1) AS revision,
+      EXISTS(SELECT 1 FROM capability_defaults d WHERE d.name=? || s.name) AS keptDefault
       FROM installed_skills s LEFT JOIN skill_revisions r ON r.name=s.name AND r.state='installed' ORDER BY s.name`)
-      .all() as (Omit<StoredSkill, 'instructions'> & { revision: number })[];
+      .all(keptDefaultPrefix) as (Omit<StoredSkill, 'instructions'> & { revision: number; keptDefault: number })[];
     const drafts = this.db.prepare("SELECT name,revision,state,description FROM skill_revisions WHERE state IN ('draft','checked') ORDER BY name").all();
     const grants = this.db.prepare("SELECT capability_id AS name,agent_id AS id FROM agent_capabilities WHERE kind='skill' AND enabled=1")
       .all() as { name: string; id: string }[];
@@ -249,7 +253,7 @@ export class CapabilityLibrary {
       const order = skill.bundled ? defaults.findIndex(({ name }) => name === skill.name) : -1;
       return order < 0 ? {} : { category: defaults[order].category, order };
     };
-    return { skills: skills.map((skill) => ({ ...skill, ...placement(skill),
+    return { skills: skills.map(({ keptDefault, ...skill }) => ({ ...skill, ...placement(skill), keptDefault: Boolean(keptDefault),
       enabledFor: grants.filter(({ name }) => name === skill.name).map(({ id }) => id) })),
     drafts, assistants, warningLimit: warnAbove };
   }
@@ -363,6 +367,7 @@ export class CapabilityLibrary {
   private deleteSkill(name: string) {
     if (!this.db.prepare('DELETE FROM installed_skills WHERE name=?').run(name).changes) throw new HttpError(404, 'skill-or-assistant-missing');
     this.db.prepare("DELETE FROM agent_capabilities WHERE kind='skill' AND capability_id=?").run(name);
+    this.db.prepare('DELETE FROM capability_defaults WHERE name=?').run(keptDefaultPrefix + name);
   }
 
   private localDigest(kind: ShareContent['kind'], id: string) {

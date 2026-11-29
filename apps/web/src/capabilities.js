@@ -154,6 +154,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
       const title = skillNames.get(name) ?? nameFromSlug(name);
       const row = capabilityCard({ title, identity: name + '@' + revision, description, state: checked ? 'enabled' : 'disabled',
         badge: capabilityBadge(message(checked ? 'jobs.enabled' : 'chat.disabled'), checked ? 'active' : 'neutral') });
+      if (skill.keptDefault) row.append(element('p', message('capabilities.skill-kept-default'), 'capability-description'));
       const controls = element('div', undefined, 'plugin-actions');
       const toggle = element('input');
       toggle.type = 'checkbox';

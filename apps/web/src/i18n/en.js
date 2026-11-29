@@ -535,6 +535,7 @@ export default {
   'capabilities.import': "Import",
   'capabilities.source': "Source · {source}",
   'capabilities.skill-bundled': "Bundled · {source}",
+  'capabilities.skill-kept-default': "Your Skill was kept. The new built-in Skill with the same name was skipped.",
   'capabilities.skill-enable': "Enable {name}",
   'capabilities.skill-empty': "No Skills installed.",
   'capabilities.skill-limit': "More than 20 Skills are enabled for this assistant. Enable only the Skills this assistant needs. Continue?",

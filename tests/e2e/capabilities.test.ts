@@ -61,6 +61,10 @@ test('Chromium reviews capability cards, runs workflows and revises local capabi
   const root = mkdtempSync(join(dataDirectory(), 'capability-workbench-'));
   const profile = join(root, 'profile');
   mkdirSync(profile);
+  const store = new WebStore(join(root, 'web.sqlite'));
+  try {
+    store.capabilityLibrary().install(new Map([['SKILL.md', Buffer.from(sample('step-back'))]]), 'Synthetic owner upload');
+  } finally { store.close(); }
   const runtime = await startRuntime(root, { ...common, key: randomUUID(),
     fetch: checkedGateway(async () => assert.fail('Unexpected model request from the workbench fixtures')) }, profile);
   try {
@@ -84,7 +88,7 @@ test('Chromium reviews capability cards, runs workflows and revises local capabi
         assert.equal(await page.evaluate("document.querySelector('#share-enroll')"), null);
         await page.evaluate("document.querySelector('#share-open-connection').click()");
         await page.ready("document.querySelector('#share-open-connection').matches('[aria-selected=true]') && !document.querySelector('#share-workspace').hasAttribute('aria-busy')");
-        await verifyCapabilityWorkbench(page, root, true);
+        await verifyCapabilityWorkbench(page, root, true, 'step-back');
       } finally { await page.close(); }
     } finally { await app.close(); }
   } finally { await runtime.stop(); }

@@ -119,6 +119,7 @@ test('a new data folder gets every default set, the referenced Hermes Skill and 
     const skill = fresh.find(item => item.name === entry.name);
     assert.ok(skill, entry.name);
     assert.equal(skill.bundled, 1, entry.name);
+    assert.equal(skill.keptDefault, false, entry.name);
     assert.deepEqual(skill.enabledFor, entry.enabled ? ['main'] : [], entry.name);
     assert.equal(skill.source, entry.source ?? 'AEP · Hermes Skill Pack', entry.name);
     assert.equal((skill as { category?: string }).category, entry.category, entry.name);
@@ -155,8 +156,10 @@ test('an upgrade from a 1.0.17 folder adds set 3, keeps removals, edits and same
   const ownPlan = upgraded.find(item => item.name === 'writing-plans')!;
   assert.equal(ownPlan.source, 'Owner upload');
   assert.equal(ownPlan.bundled, 0);
+  assert.equal(ownPlan.keptDefault, true);
   assert.deepEqual(ownPlan.enabledFor, [], 'seeding never enables an owner Skill of the same name');
   assert.equal(upgraded.find(item => item.name === 'simplify')?.source, 'Owner upload');
+  assert.equal(upgraded.find(item => item.name === 'simplify')?.keptDefault, false);
   assert.equal(upgraded.find(item => item.name === 'slim-simplify')?.bundled, 1, 'slim-simplify installs next to an owner Skill named simplify');
   assert.equal(upgraded.some(item => item.name === 'hermes-docx'), false, 'a removed default stays removed');
   withStore(path, store => assert.match(store.capabilityLibrary().skillDetail('hermes-pdf').instructions, /Owner rule: keep page numbers\./));
@@ -165,6 +168,13 @@ test('an upgrade from a 1.0.17 folder adds set 3, keeps removals, edits and same
   // Seeding again changes nothing: a set-3 Skill the owner removes later stays removed.
   withStore(path, store => store.capabilityLibrary().remove('codemap'));
   assert.equal(skills(path).some(item => item.name === 'codemap'), false);
+  assert.equal(skills(path).find(item => item.name === 'writing-plans')?.keptDefault, true, 'the notice survives reopening the store');
+  withStore(path, store => {
+    const library = store.capabilityLibrary();
+    library.remove('writing-plans');
+    library.install(ownSkill('writing-plans', 'A later owner upload.'), 'Owner upload');
+  });
+  assert.equal(skills(path).find(item => item.name === 'writing-plans')?.keptDefault, false, 'a later upload gets no collision notice');
 });
 
 test('the Hermes refresh leaves edited, removed, replaced or drafted copies alone and keeps a disabled copy disabled', t => {

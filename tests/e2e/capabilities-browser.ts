@@ -18,7 +18,7 @@ export async function putBrowserFile(page: Awaited<ReturnType<typeof chromium>>,
   await page.command('DOM.setFileInputFiles', { nodeId, files: [filename] });
 }
 
-export async function verifyCapabilityWorkbench(page: Awaited<ReturnType<typeof chromium>>, root: string, useSkill = false) {
+export async function verifyCapabilityWorkbench(page: Awaited<ReturnType<typeof chromium>>, root: string, useSkill = false, keptSkill?: string) {
   const click = (selector: string) => page.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
   const set = (selector: string, value: string, event = 'input') => page.evaluate(`{
     const element = document.querySelector(${JSON.stringify(selector)});
@@ -120,6 +120,12 @@ export async function verifyCapabilityWorkbench(page: Awaited<ReturnType<typeof 
   await inLocales(page, async locale => {
     assert.equal(await page.evaluate("document.querySelector('#skill-assistant').selectedOptions[0].textContent"),
       locale === 'en' ? 'Main assistant' : '主智能體');
+    if (keptSkill) {
+      const card = `#skills-list .capability-card:has([data-feature-focus="skill-${keptSkill}"])`;
+      const text = locale === 'en' ? 'Your Skill was kept. The new built-in Skill with the same name was skipped.' :
+        '已保留您的技能，並略過同名的新內建技能。';
+      assert.ok((await page.evaluate<string>(`document.querySelector(${JSON.stringify(card)}).textContent`)).includes(text));
+    }
   });
   await mapping.check('capabilities-skills', '#capability-skill-panel', { selectors: ['#skill-add summary', '#install-skill', '#pick-skill-folder', '#skill-assistant',
     '#skill-search', '#skills-list input:checked'] });
