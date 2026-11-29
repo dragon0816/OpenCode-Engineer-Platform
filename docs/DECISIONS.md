@@ -1572,3 +1572,21 @@ Implements the owner decision above. Gemini CLI (`gemini_cli`, 「Gemini CLI」)
   - A browser `Notification` from the page: the shell denies web notification permissions, and a hidden window stops polling.
   - `executeJavaScript` from the shell to open items: a same-document fragment change needs no script injection.
   - Clearing badges only when items are resolved: the owner asked that opening the page or item clears them.
+
+## 2026-11-29 Company-internal Skills dropped; OEP self-service assistant ("OEP Doctor") planned (owner decision)
+
+- The company-internal Skills (aicc-*, maas/gpuaas/reqm/skill-mgr FAQs, codingagent-user-faq) are NOT added. The owner's department cannot access those services. The public Skills, coding first, remain planned.
+- New requirement, inspired by aicc-platform-manager: users get help with OEP itself through an AI session.
+  1. **Explain OEP.** The agent can answer how OEP works, from OEP's own bundled documentation: guides, settings, capabilities, security model.
+  2. **Operate OEP through chat.** The agent can create a project and install a Skill, plugin, Workflow, knowledge base or MCP server. Every change still goes through the owner's existing consent and approval UI, and never bypasses it.
+  3. **OEP Doctor.** A diagnostic helper that inspects and explains problems:
+     - Gateway connection and models
+     - search (Bing, SearXNG)
+     - settings
+     - external helpers (reason codes, setup steps)
+     - Marketplace connection
+     - installs and upgrades (maintenance.log causes)
+     - plugins and MCP
+
+     It proposes fixes. It reads status through redacted APIs only: no keys, no URLs with credentials, no document contents.
+- Scheduled for 1.0.18. Design first, then implementation.
