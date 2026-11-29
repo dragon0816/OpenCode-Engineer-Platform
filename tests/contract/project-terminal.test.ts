@@ -3,6 +3,53 @@ import { test } from 'node:test';
 import { discoverTerminalShells } from '../../apps/adapter/src/http/project-terminal.ts';
 import { allowedModelTool, brokerToolNames, sessionPermissions } from '../../apps/adapter/src/opencode/permissions.ts';
 
+const { commandIssue, commandShell, supportsCommandPaste } = await import(new URL('../../apps/web/src/shell-command.js', import.meta.url).href) as {
+  commandIssue: (text: string) => string | undefined;
+  commandShell: (language: string) => string | undefined;
+  supportsCommandPaste: (shell: string, text: string) => boolean;
+};
+
+test('assistant command fences map to the owner terminal shells', () => {
+  for (const [shell, languages] of Object.entries({
+    powershell: ['powershell', 'PowerShell', 'pwsh', 'ps1', 'shell', 'console'],
+    cmd: ['cmd', 'bat'], 'git-bash': ['bash', 'sh'],
+  })) {
+    for (const language of languages) assert.equal(commandShell(language), shell, language);
+  }
+  for (const language of ['', 'python', 'zsh', 'shell-session', '__proto__']) {
+    assert.equal(commandShell(language), undefined, language);
+  }
+});
+
+test('assistant command integrity permits ordinary text and rejects all invisible character classes', () => {
+  assert.equal(commandIssue("Write-Output 文字\r\n\tWrite-Output '🙂'\nWrite-Output done"), undefined);
+  const controls = Array.from({ length: 160 }, (_, code) => code)
+    .filter(code => (code < 32 || code >= 127) && ![9, 10, 13].includes(code));
+  const format = [0x00ad, 0x061c, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f,
+    0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2060, 0x2066, 0x2067, 0x2068, 0x2069, 0xfeff];
+  const defaultIgnorable = [0x034f, 0x115f, 0x17b4, 0xfe0f, 0xe0100];
+  for (const code of [...controls, ...format, ...defaultIgnorable, 0xd800]) {
+    assert.equal(commandIssue('echo ' + String.fromCodePoint(code) + 'text'), 'invisible', code.toString(16));
+  }
+});
+
+test('assistant command size limit counts UTF-8 bytes', () => {
+  assert.equal(commandIssue('a'.repeat(8192)), undefined);
+  assert.equal(commandIssue('a'.repeat(8193)), 'too-large');
+  assert.equal(commandIssue('🙂'.repeat(2048)), undefined);
+  assert.equal(commandIssue('🙂'.repeat(2048) + 'a'), 'too-large');
+});
+
+test('shells offer Copy when their editors cannot preserve the displayed block in one paste', () => {
+  assert.equal(supportsCommandPaste('cmd', 'echo ready'), true);
+  for (const separator of ['\r', '\n', '\r\n', '\t']) {
+    const text = `echo one${separator}echo two`;
+    assert.equal(supportsCommandPaste('cmd', text), false);
+    assert.equal(supportsCommandPaste('powershell', text), true);
+    assert.equal(supportsCommandPaste('git-bash', text), !separator.includes('\r'));
+  }
+});
+
 test('terminal discovers only standard PowerShell, Command Prompt and Git for Windows locations', () => {
   const env = { SystemRoot: 'C:\\Windows', ProgramFiles: 'C:\\Program Files', LOCALAPPDATA: 'C:\\Users\\synthetic\\AppData\\Local',
     PATH: 'C:\\unreviewed', SHELL: 'C:\\unreviewed\\bash.exe' };

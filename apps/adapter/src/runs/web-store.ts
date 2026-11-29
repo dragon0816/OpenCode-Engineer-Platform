@@ -59,7 +59,7 @@ export type AgentSettings = {
 };
 type WebOwner = { agentId: string; workspaceID: string; origin?: 'delegation' };
 export const previewFeatures = ['externalAgents', 'workflows', 'selfGrowth'] as const;
-const workbenchDefaults = { sidebarExpanded: true, sidebarOverlayOpen: false, markdownPreview: true, htmlPreview: false };
+const workbenchDefaults = { sidebarExpanded: true, sidebarOverlayOpen: false, markdownPreview: true, htmlPreview: false, wrapCommands: false };
 const workbenchSettingsPrefix = 'workbench-settings:';
 
 const webSchema = `CREATE TABLE IF NOT EXISTS web_session_display (

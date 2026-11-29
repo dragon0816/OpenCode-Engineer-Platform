@@ -1,5 +1,6 @@
 import { errorText, request } from './api.js';
-import { message, optionText, setAttribute, setText } from './i18n.js';
+import { LocalizedError, message, optionText, setText } from './i18n.js';
+import { commandIssue, supportsCommandPaste } from './shell-command.js';
 import { bindTabs } from './tabs.js';
 
 const find = id => document.getElementById(id);
@@ -36,6 +37,7 @@ export function bindProjectTerminal(prompt, transferSelection) {
   let workspace;
   let active;
   let emulator;
+  let selectingForCommand = false;
 
   function disconnect() {
     active?.connection?.abort();
@@ -114,20 +116,24 @@ export function bindProjectTerminal(prompt, transferSelection) {
     }
   }
 
-  function sendInput(session, text) {
-    if (!session.connection || session.ended || session.closing) return;
-    if (session.queued + text.length > 64 * 1024) {
-      if (active === session) showStatus(message('server.terminal-input-busy'));
-      return;
-    }
+  function queueInput(session, text, paste = false) {
+    if (session.queued + text.length > 64 * 1024) throw new LocalizedError(message('server.terminal-input-busy'));
     session.queued += text.length;
-    session.input = session.input.then(async () => {
-      for (const frame of text.match(/[\s\S]{1,2048}/gu) ?? []) {
-        if (session.closing || session.ended) return;
-        await request(session.path + '/input', { data: { text: frame } });
+    const input = session.input.then(async () => {
+      const frames = paste ? [text] : text.match(/[\s\S]{1,2048}/gu) ?? [];
+      for (const frame of frames) {
+        if (session.closing || session.ended) throw new LocalizedError(message('server.terminal-ended'));
+        await request(session.path + '/input', { data: { text: frame, ...(paste && { paste }) } });
       }
-    }).catch(error => { if (active === session && !session.closing) showStatus(errorText(error)); })
-      .finally(() => { session.queued -= text.length; });
+    }).finally(() => { session.queued -= text.length; });
+    session.input = input.catch(() => {});
+    return input;
+  }
+
+  async function sendInput(session, text) {
+    if (!session.connection || session.ended || session.closing) return;
+    try { await queueInput(session, text); }
+    catch (error) { if (active === session && !session.closing) showStatus(errorText(error)); }
   }
 
   function makeSession(target, record, Terminal, FitAddon) {
@@ -142,7 +148,7 @@ export function bindProjectTerminal(prompt, transferSelection) {
     const fit = new FitAddon();
     terminal.loadAddon(fit);
     const session = { id: record.id, shell: record.shell, path: route(target) + record.id, number: ++target.ordinal,
-      display, terminal, fit, cursor: 0, queued: 0, input: Promise.resolve() };
+      display, terminal, fit, cursor: 0, queued: 0, input: Promise.resolve(), alreadyEnded: record.ended };
     terminal.onData(text => sendInput(session, text));
     terminal.onSelectionChange(controls);
     terminal.onResize(({ cols, rows }) => {
@@ -201,7 +207,7 @@ export function bindProjectTerminal(prompt, transferSelection) {
   }
 
   async function start(target, type) {
-    if (target.busy) return;
+    if (target.busy) throw new LocalizedError(message('server.terminal-input-busy'));
     target.busy = true;
     controls();
     try {
@@ -211,17 +217,15 @@ export function bindProjectTerminal(prompt, transferSelection) {
       if (projects.get(target.key) !== target) return;
       const session = makeSession(target, record, Terminal, FitAddon);
       render(target, session);
-    } catch (error) {
-      if (target === workspace && !pane.hidden) showStatus(errorText(error));
+      return session;
     } finally {
       target.busy = false;
       controls();
     }
   }
 
-  async function open(target) {
-    if (target.loaded) return render(target, target.selected ?? target.sessions[0]);
-    if (target.busy) return;
+  async function load(target) {
+    if (target.loaded || target.busy) return;
     target.busy = true;
     tab.focus();
     controls();
@@ -233,22 +237,57 @@ export function bindProjectTerminal(prompt, transferSelection) {
       target.shells = shells;
       target.loaded = true;
       for (const record of sessions) makeSession(target, record, Terminal, FitAddon);
-      render(target, target.sessions[0]);
-      if (!shells.length && workspace === target && !pane.hidden) showStatus(message('server.terminal-unavailable'));
-    } catch (error) {
-      if (workspace === target && !pane.hidden) showStatus(errorText(error));
     } finally {
       target.busy = false;
       controls();
     }
-    if (workspace === target && !pane.hidden && target.loaded && !target.sessions.length && target.shells.length) {
-      await start(target, target.shells[0]);
-    }
+  }
+
+  function terminalError(target, error) {
+    if (workspace === target && !pane.hidden) showStatus(errorText(error));
+  }
+
+  async function open(target) {
+    if (target.busy) return;
+    const firstOpen = !target.loaded;
+    await load(target);
+    if (workspace !== target || pane.hidden) return;
+    if (firstOpen && !target.sessions.length && target.shells.length) await start(target, target.shells[0]);
+    else render(target, target.selected ?? target.sessions[0]);
+    if (!target.shells.length) showStatus(message('server.terminal-unavailable'));
+  }
+
+  function availableShells(target, show) {
+    const known = target.loaded ? target.shells : target.availableShells;
+    if (known) return show(known);
+    target.availability ??= call(target, 'list').then(({ shells }) => target.availableShells = shells)
+      .catch(() => []).finally(() => { target.availability = undefined; });
+    void target.availability.then(show);
+  }
+
+  async function waitForBashPaste(session) {
+    if (session.terminal.modes.bracketedPasteMode) return;
+    const unavailable = new LocalizedError(message('chat.command-paste-unavailable'));
+    if (!session.connection) throw unavailable;
+    // A new terminal can emit output before Bash starts accepting bracketed paste. An owner's configuration can also disable it.
+    const signal = AbortSignal.any([session.connection.signal, AbortSignal.timeout(10_000)]);
+    await new Promise((resolve, reject) => {
+      const subscription = session.terminal.onWriteParsed(() => {
+        if (!session.terminal.modes.bracketedPasteMode) return;
+        subscription.dispose();
+        signal.removeEventListener('abort', aborted);
+        resolve();
+      });
+      const aborted = () => { subscription.dispose(); reject(unavailable); };
+      signal.addEventListener('abort', aborted, { once: true });
+    });
   }
 
   const selectPanel = bindTabs(tabs, { onSelect(selected) {
-    if (selected === tab && workspace) void open(workspace);
-    else {
+    if (selected === tab) {
+      const target = workspace;
+      if (target && !selectingForCommand) void open(target).catch(error => terminalError(target, error));
+    } else {
       disconnect();
       active = undefined;
       if (!tabs.hidden) prompt.focus();
@@ -263,7 +302,10 @@ export function bindProjectTerminal(prompt, transferSelection) {
     event.preventDefault();
     buttons[(next + buttons.length) % buttons.length].click();
   });
-  add.addEventListener('click', () => { if (workspace) void start(workspace, shell.value); });
+  add.addEventListener('click', () => {
+    const target = workspace;
+    if (target) void start(target, shell.value).catch(error => terminalError(target, error));
+  });
   close.addEventListener('click', async () => {
     const target = workspace;
     const session = active;
@@ -305,7 +347,34 @@ export function bindProjectTerminal(prompt, transferSelection) {
     if (!event.repeat) selectPanel(pane.hidden ? tab : chat);
   }, { capture: true });
 
-  return (assistant, assistants) => {
+  function commands(assistant, isCurrent) {
+    const key = projectKey(assistant);
+    const target = workspace?.key === key && workspace;
+    const currentProject = () => target && target === workspace && isCurrent();
+    const unavailable = () => new LocalizedError(message('chat.command-shell-unavailable'));
+    return {
+      showShells: show => { if (currentProject()) availableShells(target, show); },
+      async run(type, text) {
+        if (!currentProject() || commandIssue(text) || !supportsCommandPaste(type, text)) return;
+        if (target.busy) throw new LocalizedError(message('server.terminal-input-busy'));
+        selectingForCommand = true;
+        selectPanel(tab);
+        selectingForCommand = false;
+        await load(target);
+        if (!currentProject() || pane.hidden) return;
+        if (!target.shells.includes(type)) throw unavailable();
+        let session = target.selected ?? target.sessions[0];
+        if (session?.shell === type && !session.ended && !session.alreadyEnded && !session.closing) render(target, session);
+        else session = await start(target, type);
+        if (!session || !currentProject() || pane.hidden || active !== session) return;
+        if (type === 'git-bash') await waitForBashPaste(session);
+        if (!currentProject() || pane.hidden || active !== session) return;
+        await queueInput(session, text, true);
+      },
+    };
+  }
+
+  function update(assistant, assistants) {
     const key = projectKey(assistant);
     if (key !== workspace?.key) {
       if (!pane.hidden) selectPanel(chat);
@@ -331,5 +400,7 @@ export function bindProjectTerminal(prompt, transferSelection) {
       }
       projects.delete(id);
     }
-  };
+  }
+
+  return { update, commands };
 }

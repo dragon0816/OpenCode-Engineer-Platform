@@ -1771,3 +1771,10 @@ Implements the owner decision above. Gemini CLI (`gemini_cli`, 「Gemini CLI」)
 - **Redaction.** The relay's redaction markers can now grow at runtime (`runtime.addRedactionMarker`). Every value the save route or `projectSecretEnvironment` handles is added. Values shorter than 8 characters are not added, because substring masking would hide unrelated text. Rejected: refusing short secrets.
 - **Doctor Skill.** The `oep-doctor` Skill gains the instruction to use `oep_request_secret`; existing installs get it through the compare-and-set refresh `oep-doctor-secret-entry-v1`, which replaces only the untouched 1.0.18/1.0.19 copy and keeps the grant. Every turn that has the tool also gets the same instruction in its turn guidance, because the tool reaches assistants without the Doctor Skill.
 - **Not built here:** the owner terminal wiring that reads `projectSecretEnvironment` (owner terminal track), and removing a project's secrets when the project itself is removed (follow-up).
+
+## 2026-11-29 Paste runnable command blocks through the owner terminal
+
+- `shell` and `console` use the default PowerShell terminal. `ps1` uses PowerShell and `bat` uses Command Prompt.
+- The paired terminal input route receives the displayed command as one UTF-8 input frame. The terminal worker uses PSReadLine’s Shift+Enter and literal character inputs to preserve PowerShell line endings and tabs. It uses bracketed paste for Git Bash. The worker sends one Enter after the paste.
+- Command Prompt submits lines separately and interprets Tab as completion. Git Bash converts carriage returns to line feeds and can accept input before the line editor enables bracketed paste. These blocks offer Copy with a notice when the shell would change them. For runnable Git Bash blocks, OEP waits for bracketed paste to become available before sending any command text.
+- Wrap is saved with the owner’s workbench preferences across restarts.

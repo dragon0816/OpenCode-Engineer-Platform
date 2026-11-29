@@ -667,6 +667,15 @@ summary { cursor: pointer; }
 .message :is(h2, h3, h4, h5, h6, ul, ol, p) { margin-block: var(--space-1) var(--space-2); }
 .message :is(pre, .message-table) { overflow: auto; margin: var(--space-1) 0; }
 .message pre { padding: var(--space-2); background: var(--code-surface); border-radius: 6px; }
+.shell-command { margin-block: var(--space-1); border-radius: 6px; background: var(--code-surface); }
+.shell-command-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); padding: var(--space-1) var(--space-2); }
+.shell-command-actions svg { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 1.7; color: var(--muted); }
+.shell-command-actions button { padding: var(--space-1); font-size: var(--text-sm); }
+.shell-command-wrap[aria-pressed="true"] { background: var(--selected); border-color: var(--focus); }
+.shell-command-status { display: block; padding-inline: var(--space-2); color: var(--muted); }
+.shell-command-status:empty { display: none; }
+.message .shell-command pre { margin: 0; }
+.wrap-commands .shell-command pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 :is(.message > div, .preview-body) :not(pre) > code { background: var(--code-surface); border-radius: 3px; padding-inline: .2em; }
 .message table { border-collapse: collapse; }
 .message :is(th, td) { padding: var(--space-1) var(--space-2); border: 1px solid var(--control-border); }
