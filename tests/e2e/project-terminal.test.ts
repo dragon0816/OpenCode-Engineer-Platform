@@ -4,6 +4,7 @@ import { mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
+import { projectSecretTarget } from '../../apps/adapter/src/runs/secret-entry.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
 import { guardedFixtureDirectory } from '../project-test-directory.ts';
@@ -39,7 +40,11 @@ test('the paired Chromium project terminal preserves output and copies selection
       message: { list: async () => ({ data: [] }) },
     },
   } as unknown as Runtime;
-  const adapter = await startAdapter(root, runtime, () => {});
+  // Keep the real Windows Credential Manager out of the test; the terminal reads project secrets when a shell opens.
+  const secrets = new Map<string, string>();
+  const projectSecretStore = { read: (target: string) => secrets.get(target), write: (target: string, value: string) => { secrets.set(target, value); },
+    remove: (target: string) => { secrets.delete(target); }, list: (prefix: string) => [...secrets.keys()].filter(target => target.startsWith(prefix)) };
+  const adapter = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined, undefined, { projectSecretStore });
   const pids = new Set<number>();
   try {
     const browser = await chromium(join(root, 'terminal-browser'));
@@ -61,6 +66,8 @@ test('the paired Chromium project terminal preserves output and copies selection
         projectFolder: { path: workspace, classification: 'unclassified', confirm: true } });
       assert.equal(project.status, 201);
       const projectSelector = '[data-project-agent="' + project.result.agent.id + '"] .project-rail-open';
+      const secretValue = 'synthetic-' + randomUUID();
+      secrets.set(projectSecretTarget(project.result.agent.id, 'SYNTHETIC_TOKEN'), secretValue);
       for (const locale of ['zh-TW', 'en']) for (const width of [390, 1440]) {
         await t.test(locale + ' at ' + width + ' px', async () => {
           await browser.command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -93,7 +100,8 @@ test('the paired Chromium project terminal preserves output and copies selection
           assert.ok(geometry.width > 0 && geometry.right <= geometry.viewport && geometry.scroll <= geometry.viewport, JSON.stringify(geometry));
           const marker = 'OEP-' + randomUUID().slice(0, 8);
           const command = "[Console]::WriteLine(('PW'+'D=') + (Get-Location).Path); " +
-            "[Console]::WriteLine(('SH'+'ELL=') + $PID); [Console]::WriteLine(('OEP'+'" + marker.slice(3) + "'))";
+            "[Console]::WriteLine(('SH'+'ELL=') + $PID); [Console]::WriteLine(('SEC'+'LEN=') + $env:SYNTHETIC_TOKEN.Length); " +
+            "[Console]::WriteLine(('OEP'+'" + marker.slice(3) + "'))";
           await browser.evaluate(`(() => {
             const clipboardData = new DataTransfer();
             clipboardData.setData('text/plain', ${JSON.stringify(command)});
@@ -104,6 +112,8 @@ test('the paired Chromium project terminal preserves output and copies selection
           await browser.ready(`${screen}.includes(${JSON.stringify(marker)})`);
           const lines = await browser.evaluate<string[]>(screen);
           assert.ok(lines.join('').includes('PWD=' + workspace), JSON.stringify(lines));
+          // The project's saved secret reaches its shell as an environment variable.
+          assert.ok(lines.join('').includes('SECLEN=' + secretValue.length), JSON.stringify(lines));
           const pid = Number(lines.join('').match(/SHELL=(\d+)/)?.[1]);
           assert.ok(Number.isSafeInteger(pid) && pid > 0 && alive(pid));
           pids.add(pid);

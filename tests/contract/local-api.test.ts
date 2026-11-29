@@ -34,7 +34,12 @@ test('local API restricts routing, pairing, mutations, file intake and session o
     },
   } as unknown as Runtime;
   let stops = 0;
-  const server = await startAdapter(root, runtime, () => { stops++; });
+  // The owner terminal reads project secrets; keep the real Windows Credential Manager out of this test.
+  const secrets = new Map<string, string>();
+  const projectSecretStore = { read: (target: string) => secrets.get(target), write: (target: string, value: string) => { secrets.set(target, value); },
+    remove: (target: string) => { secrets.delete(target); }, list: (prefix: string) => [...secrets.keys()].filter(target => target.startsWith(prefix)) };
+  const server = await startAdapter(root, runtime, () => { stops++; }, false, undefined, undefined, undefined, undefined, undefined,
+    { projectSecretStore });
   try {
     const url = new URL(server.pairURL());
     const origin = url.origin;

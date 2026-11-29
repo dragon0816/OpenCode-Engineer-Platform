@@ -95,7 +95,7 @@ export class ProjectTerminals {
       .map(({ id, shell, ended }) => ({ id, shell, ended })) };
   }
 
-  open(project: string, binding: Binding, owner: string, input: Record<string, unknown>, secrets: Record<string, string> = {}) {
+  open(project: string, binding: Binding, owner: string, input: Record<string, unknown>, secrets: () => Record<string, string> = () => ({})) {
     const { shell, ...dimensions } = input;
     const shells = this.shells();
     const executable = shells.get(shell as Shell);
@@ -106,7 +106,7 @@ export class ProjectTerminals {
     const { cols, rows } = size(dimensions);
     const child = spawn(systemPowerShell(process.env), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
       '-File', atRepo('scripts/windows/project-terminal.ps1'), '-Node', process.execPath, '-OwnerProcess', String(process.pid)],
-    { cwd: binding.path, windowsHide: true, env: { ...withSecrets(shellEnvironment(), secrets), OEP_TERMINAL_SHELL: executable,
+    { cwd: binding.path, windowsHide: true, env: { ...withSecrets(shellEnvironment(), secrets()), OEP_TERMINAL_SHELL: executable,
       OEP_TERMINAL_COLS: String(cols), OEP_TERMINAL_ROWS: String(rows), ...(process.versions.electron && { ELECTRON_RUN_AS_NODE: '1' }) } });
     const finished = new Promise<void>(resolve => child.once('close', resolve));
     const id = randomUUID();

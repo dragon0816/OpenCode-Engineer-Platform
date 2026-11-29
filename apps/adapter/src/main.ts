@@ -775,8 +775,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       if (action === 'list') return send(response, 200, terminals.list(project, csrf));
       if (action === 'open') {
         const path = store.assistantProjects!.terminalDirectory(project, binding.revision);
-        // Owner-saved project secrets (names validated and reserved names refused at save time) reach only this project's shells.
-        return send(response, 201, terminals.open(project, { path, revision: binding.revision }, csrf, input, projectEnvSecrets.environment(project)));
+        // Owner-saved project secrets reach only this project's shells, and are read only after the request passes every check.
+        return send(response, 201, terminals.open(project, { path, revision: binding.revision }, csrf, input, () => projectEnvSecrets.environment(project)));
       }
       if (operation === 'stream') return terminals.stream(project, csrf, id, input, response);
       if (operation === 'input') terminals.input(project, csrf, id, input);
