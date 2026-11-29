@@ -1,6 +1,7 @@
 // Broker MCP tools for the capability builder (design OEP_AGENT_CAPABILITY_BUILDER A.2) and sandbox Python.
 // Every tool is proposal-only: there is no tool that approves, installs, enables or grants anything.
 import { readFileSync } from 'node:fs';
+import type { DocumentOcr } from '../../bi/document-ocr.ts';
 import { atRepo } from '../../../../launcher/src/paths.ts';
 import { HttpError } from '../../http/errors.ts';
 import { objectRecord } from '../../opencode/tool-transport.ts';
@@ -111,7 +112,9 @@ export const pythonToolDefinition = {
 
 export const builderToolNames = new Set<string>(builderTools.map(({ name }) => name));
 
-export type BuilderInvocation = BuilderContext & { readAttachment: (id: string) => { name: string; data: Buffer } };
+export type BuilderInvocation = BuilderContext & { readAttachment: (id: string) => { name: string; data: Buffer };
+  /** OCR for sandbox Python (documents.ocr), built for this turn's assistant and classification. */
+  ocr?: () => DocumentOcr };
 
 function formatText(kind: string) {
   return readFileSync(atRepo(`apps/adapter/src/runs/builder/formats/${kind}.md`), 'utf8');
@@ -142,7 +145,7 @@ export async function invokeBuilderTool(name: string, args: Args, context: Build
       // One in-chat call must finish within the broker tool timeout, so it stops at 75 s even when the owner
       // allows longer sandbox runs. Long runs need asynchronous sandbox jobs (follow-up).
       const result = await sandbox.run(environment, args.code as string, inputs, context.signal, context.current,
-        Math.min(Number(args.timeoutSeconds ?? sandboxChatSeconds), sandboxChatSeconds));
+        Math.min(Number(args.timeoutSeconds ?? sandboxChatSeconds), sandboxChatSeconds), context.ocr?.());
       return { ...result, ...(result.status === 'failed' && { isError: true }),
         files: result.files.map(file => ({ ...file, ref: `${result.run}/${file.path}` })) };
     }

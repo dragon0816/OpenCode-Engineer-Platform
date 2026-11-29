@@ -10,7 +10,7 @@ import { HttpError } from '../http/errors.ts';
 
 /** The JSON-RPC method sandbox and plugin Python use for OCR. `bi.ocr` stays as the BI plugin's older name. */
 export const documentsOcrMethod = 'documents.ocr';
-export const ocrMethods = new Set([documentsOcrMethod, 'bi.ocr']);
+export { ocrMethods } from '../bi/document-ocr.ts';
 
 export type OcrEngine = 'auto' | 'local' | 'model';
 export type OcrBox = [number, number, number, number];

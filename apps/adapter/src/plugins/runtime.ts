@@ -8,7 +8,7 @@ import { sourceUploadLimit } from '../../../../packages/knowledge/src/ingest.ts'
 import type { Runtime } from '../../../launcher/src/runtime.ts';
 import type { AssistModel } from '../bi/assist.ts';
 import type { DocumentExtraction, DocumentInput } from '../bi/document-extraction.ts';
-import { ocrFrameLimit, parseOcr } from '../bi/document-ocr.ts';
+import { ocrFrameLimit, ocrMethods, parseOcr } from '../bi/document-ocr.ts';
 import type { DocumentOcr } from '../bi/document-ocr.ts';
 import type { BiProvenance } from '../../../../packages/knowledge/src/bi/ownership.ts';
 import { documentResult } from '../bi/document-worker.ts';
@@ -245,7 +245,7 @@ export class PluginRuntime {
       timer = setTimeout(() => controller.abort('timed-out'), worker.timeoutMs);
       this.emit(job, { state: 'running' });
     }, (method, params) => {
-      if (recognize && method === 'bi.ocr') {
+      if (recognize && ocrMethods.has(method)) {
         this.active(grant);
         signal.throwIfAborted();
         return recognize(params, signal);

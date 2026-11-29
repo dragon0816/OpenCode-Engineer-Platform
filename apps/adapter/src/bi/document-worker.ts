@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { atRepo } from '../../../launcher/src/paths.ts';
-import { ocrFrameLimit } from './document-ocr.ts';
+import { ocrFrameLimit, ocrMethods } from './document-ocr.ts';
 import type { DocumentOcr, OcrProvenance } from './document-ocr.ts';
 import type { OcrLine } from './windows-ocr.ts';
 import type { BiSchemaTemplate } from '../../../../packages/knowledge/src/bi/schema-template.ts';
@@ -53,7 +53,7 @@ export async function documentWorker<T>(args: string[], input: Buffer, parent: A
         if (Object.hasOwn(frame, 'result') && newline <= 2 * 1024 * 1024) {
           result = frame.result;
           worker.stdin.end();
-        } else if (recognize && frame.method === 'bi.ocr' && frame.jsonrpc === '2.0' && frame.id === ++sequence && sequence <= 120) {
+        } else if (recognize && ocrMethods.has(frame.method) && frame.jsonrpc === '2.0' && frame.id === ++sequence && sequence <= 120) {
           send({ id: sequence, result: await recognize(frame.params, signal) });
         } else throw new DocumentWorkerError('invalid');
       }
