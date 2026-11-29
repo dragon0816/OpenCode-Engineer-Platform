@@ -1448,5 +1448,22 @@
       </div>
     </aside>
   </div>
+  <dialog id="secret-entry" aria-labelledby="secret-entry-title" aria-describedby="secret-entry-intro">
+    <form id="secret-entry-form" method="dialog" autocomplete="off">
+      <h2 id="secret-entry-title" data-i18n="secretEntry.title"></h2>
+      <p id="secret-entry-intro" data-i18n="secretEntry.intro"></p>
+      <dl id="secret-entry-details"></dl>
+      <label for="secret-entry-value" data-i18n="secretEntry.value"></label>
+      <div class="secret-entry-field">
+        <input id="secret-entry-value" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="4096" required>
+        <button id="secret-entry-toggle" type="button" aria-controls="secret-entry-value" aria-pressed="false" data-i18n="secretEntry.show"></button>
+      </div>
+      <p id="secret-entry-status" role="status"></p>
+      <div class="settings-actions">
+        <button id="secret-entry-cancel" type="button" data-i18n="ui.cancel"></button>
+        <button id="secret-entry-save" type="submit" value="save" class="button-primary" data-i18n="secretEntry.save"></button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

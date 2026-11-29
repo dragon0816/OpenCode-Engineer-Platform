@@ -1804,3 +1804,13 @@ li[data-important] .attention-flag:last-child { background: var(--danger); color
     max-block-size: calc(100dvh - var(--attention-top, 64px) - var(--space-3));
   }
 }
+
+/* Secure secret entry: masked dialog and the facts on its chat card. */
+#secret-entry { width: min(560px, calc(100vw - 32px)); }
+.secret-entry-field { display: flex; gap: 8px; align-items: center; }
+.secret-entry-field input { flex: 1; min-width: 0; }
+#secret-entry-details, .secret-card { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 8px 0; }
+#secret-entry-details dt, .secret-card dt { font-weight: 600; }
+#secret-entry-details dd, .secret-card dd { margin: 0; overflow-wrap: anywhere; }
+.project-secrets ul { padding-left: 0; list-style: none; }
+.project-secrets li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0; }
