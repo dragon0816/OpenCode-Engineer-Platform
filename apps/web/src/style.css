@@ -671,6 +671,7 @@ summary { cursor: pointer; }
 .shell-command-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); padding: var(--space-1) var(--space-2); }
 .shell-command-actions svg { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 1.7; color: var(--muted); }
 .shell-command-actions button { padding: var(--space-1); font-size: var(--text-sm); }
+.shell-command-wrap[aria-pressed="true"] { background: var(--selected); border-color: var(--focus); }
 .shell-command-status { display: block; padding-inline: var(--space-2); color: var(--muted); }
 .shell-command-status:empty { display: none; }
 .message .shell-command pre { margin: 0; }
