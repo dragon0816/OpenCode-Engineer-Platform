@@ -14,6 +14,8 @@ export const maxUpload = 20 * MiB;
 const quota = 200 * MiB;
 export const maxProjection = MiB;
 const workbookType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+export const proposalPackageType = 'application/x-oep-install-package';
+const proposalExtensions = new Set(['.zip', '.oepplugin', '.oepkb']);
 const png = Buffer.from('89504e470d0a1a0a', 'hex');
 const jpeg = Buffer.from('ffd8ff', 'hex');
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
@@ -34,7 +36,7 @@ const textApplicationTypes = new Set([
   'application/xml', 'application/yaml', 'application/x-yaml', 'application/toml', 'application/sql',
   'application/x-python', 'application/x-powershell', 'application/x-sh', 'application/x-shellscript', 'application/x-bat',
 ]);
-export const uploadExtensions = [...files.keys(), ...textExtensions];
+export const uploadExtensions = [...files.keys(), ...textExtensions, ...proposalExtensions];
 
 export const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/;
 const sourceName = (id: string) => `attachments/${id}.source`;
@@ -55,6 +57,8 @@ export function uploadType(name: string, declared: string) {
   const extension = extname(name).toLowerCase();
   const input = declared.split(';')[0].trim().toLowerCase();
   const generic = input === 'application/octet-stream';
+  if (proposalExtensions.has(extension) && (generic || input === 'application/zip' ||
+      input === 'application/x-zip-compressed' || input === proposalPackageType)) return proposalPackageType;
   // File pickers can report these extensions using their Windows media or executable associations.
   const ambiguous = extension === '.ts' && input === 'video/mp2t' || extension === '.bat' && input === 'application/x-msdownload';
   if (textExtensions.has(extension) && (generic || input.startsWith('text/') || textApplicationTypes.has(input) || ambiguous)) return 'text/plain';
@@ -99,7 +103,8 @@ export function validateAttachment(data: Buffer, mime: string) {
     mime === 'image/webp' && !(startsWith(data, 'RIFF') && data.subarray(8, 12).toString() === 'WEBP' &&
       ['VP8 ', 'VP8L', 'VP8X'].includes(data.subarray(12, 16).toString())) ||
     mime === 'application/pdf' && !startsWith(data, '%PDF-') ||
-    mime === workbookType && !startsWith(data, Buffer.from('504b0304', 'hex'))) {
+    mime === workbookType && !startsWith(data, Buffer.from('504b0304', 'hex')) ||
+    mime === proposalPackageType && !startsWith(data, Buffer.from('504b0304', 'hex')) && !startsWith(data, 'OEPKB/1\n')) {
     throw new HttpError(415, 'attachment-type-mismatch');
   }
 }
@@ -226,19 +231,24 @@ export class AttachmentService {
   prompt(sessionID: string, workspace: string, references: string[]) {
     const parts: NonNullable<SessionPromptInput['files']>[number][] = [];
     const text: string[] = [];
-    for (const { record, data, projection, decoded } of this.verifiedSelection(sessionID, workspace, references)) {
+    for (const { record, data, projection, decoded } of this.verifiedSelection(sessionID, workspace, references, true)) {
+      if (record.mime === proposalPackageType) {
+        text.push(`Install package ${JSON.stringify(record.name)} (owner review only). Attachment ID: ${record.id}.`);
+        continue;
+      }
       if (decoded === undefined) parts.push({ uri: `data:${record.mime};base64,${data.toString('base64')}`, name: record.name });
       else text.push(`Attachment ${JSON.stringify(record.name)} (${projection ? 'sheet/row CSV' : 'UTF-8 text'}):\n${decoded}`);
     }
     return { files: parts, text: text.join('\n\n') };
   }
 
-  *verifiedSelection(sessionID: string, workspace: string, references: readonly string[]) {
+  *verifiedSelection(sessionID: string, workspace: string, references: readonly string[], allowPackages = false) {
     let mediaBytes = 0;
     let textBytes = 0;
     for (const id of references) {
       const record = this.store.attachment(sessionID, id);
       if (!record) throw new HttpError(404, 'session-attachment-not-found');
+      if (record.mime === proposalPackageType && !allowPackages) throw new HttpError(415, 'attachment-type');
       try {
         const { data } = openWorkspaceFile(workspace, sourceName(id), maxUpload, record.original);
         let projection: Buffer | undefined;
@@ -246,7 +256,7 @@ export class AttachmentService {
         if (media(record.mime)) {
           mediaBytes += data.length;
           if (mediaBytes > 40 * MiB) throw new HttpError(413, 'message-media-limit');
-        } else {
+        } else if (record.mime !== proposalPackageType) {
           projection = record.projection && openWorkspaceFile(workspace, projectionName(id), maxProjection, record.projection).data;
           const bytes = projection ?? data;
           textBytes += bytes.length;

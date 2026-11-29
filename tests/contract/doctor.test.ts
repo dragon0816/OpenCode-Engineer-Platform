@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { strFromU8, unzipSync } from 'fflate';
@@ -48,8 +48,11 @@ test('Doctor projects all areas to fixed redacted fields and exports the preview
 });
 
 test('helper setup computes a pin from selected x64 bytes and checks the current setup script',
-  { skip: process.platform !== 'win32' }, () => {
-    const dir = mkdtempSync(join(resolve(process.env.OEP_DATA_DIR ?? '.phase0/tmp'), 'doctor-pin-'));
+  { skip: process.platform !== 'win32' }, t => {
+    const root = resolve(process.env.OEP_DATA_DIR ?? '.phase0/tmp');
+    mkdirSync(root, { recursive: true });
+    const dir = mkdtempSync(join(root, 'doctor-pin-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
     const script = join(dir, 'setup.ps1');
     const cli = join(dir, "synthetic owner's cli.exe");
     const scriptBytes = Buffer.from('# Synthetic setup fixture');

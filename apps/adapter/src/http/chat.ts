@@ -25,7 +25,7 @@ import { skillResourceArgs } from '../runs/capability-library.ts';
 import { legacyWorkspace } from '../runs/agent-ledger.ts';
 import { ModelSeat } from '../opencode/model-seat.ts';
 import { nonceMarker, objectRecord, stripTransportText, transportField } from '../opencode/tool-transport.ts';
-import { AttachmentService, publicAttachment } from '../runs/attachments.ts';
+import { AttachmentService, proposalPackageType, publicAttachment } from '../runs/attachments.ts';
 import { LocalReferences, referenceReadArgs } from '../runs/local-references.ts';
 import type { LocalReference } from '../runs/reference-ledger.ts';
 import type { ReferencePicker } from '../runs/reference-picker.ts';
@@ -35,7 +35,8 @@ import type { Destination } from '../channels/transport.ts';
 import type { ProjectID, WebSession, WebStore } from '../runs/web-store.ts';
 import { publishWorkbook, workbookLimit, workbookMime, workbookName } from '../runs/web-workbook.ts';
 import { readFileResult, runFiles, workbookInput } from '../runs/controlled-files.ts';
-import { until } from '../../../../scripts/phase0/probe-http.ts';
+import { ProbeDeadlineError, transportCause, until } from '../../../../scripts/phase0/probe-http.ts';
+import { PeerOwnershipTimeout } from '../../../../scripts/phase0/probe-listeners.ts';
 import { HttpError } from './errors.ts';
 import { describeTurnError, webMessage } from './messages.ts';
 import { turnMarker } from '../opencode/turn-limits.ts';
@@ -51,8 +52,10 @@ import { ExternalExecutionUnknown } from '../runs/external-executor.ts';
 import { externalTurnSnapshot } from '../runs/external-turn.ts';
 import { externalError } from './external-helpers.ts';
 import { blockedExternalName, blockedExternalText } from '../runs/external-sources.ts';
-import { docsTool } from '../opencode/product-tools.ts';
+import { docsTool, doctorTool, helperCommandTool, proposalAction, proposalStatusTool } from '../opencode/product-tools.ts';
 import { searchProductDocs, type ProductDocs } from '../runs/product-docs.ts';
+import type { Doctor, DoctorArea } from '../runs/doctor.ts';
+import type { ChatProposals } from '../runs/chat-proposals.ts';
 import type { WorkflowService } from '../runs/workflow-service.ts';
 import type { AgentTaskExecution, AgentTaskPolicy } from '../runs/agent-task.ts';
 import { workflowPythonFiles } from '../runs/workflow-python.ts';
@@ -123,7 +126,7 @@ export function publicSession({ id, agent, alias, createdAt, title, project, kno
 }
 
 type RuntimeConnection = Pick<Runtime, 'client' | 'alias' | 'aliases' | 'setTurnBoundary' | 'gatewayCursor' | 'gatewaySince' | 'redact'> &
-  Partial<Pick<Runtime, 'remoteMcp' | 'knowledge' | 'modelSeat' | 'toolTickets' | 'webSearch' | 'browserSearch' | 'readWebPage' | 'agentBrowser' | 'webEdge' | 'searxng'>>;
+  Partial<Pick<Runtime, 'remoteMcp' | 'knowledge' | 'modelSeat' | 'toolTickets' | 'webSearch' | 'browserSearch' | 'readWebPage' | 'agentBrowser' | 'webEdge' | 'searxng' | 'startupReadiness'>>;
 const standaloneDispatchers = new WeakMap<WebStore, { dispatcher: Dispatcher; users: number }>();
 
 export class ChatService {
@@ -138,6 +141,7 @@ export class ChatService {
   private readonly stop = new AbortController();
   private readonly submitApprovals = new SubmitApprovals();
   private readonly recovering = new Set<string>();
+  private readonly pairedTurns = new Map<string, { owner: string; current: () => boolean }>();
   private readonly switching = new Set<string>();
   private readonly executing = new Map<string, { stop: AbortController; done: Promise<void> }>();
   private readonly modelSeat: ModelSeat;
@@ -146,10 +150,13 @@ export class ChatService {
   private readonly workKind: string;
   private readonly delegations?: DelegationService;
   private readonly workflows?: WorkflowService;
+  private readonly productDocs?: ProductDocs;
+  private readonly doctor?: Doctor;
+  private readonly proposals?: ChatProposals;
 
   constructor(store: WebStore, runtime: RuntimeConnection, root: string, audit: string, notify: (sessionID: string) => void,
     ledger = store, dispatcher?: Dispatcher, delegations?: DelegationService, picker?: ReferencePicker, workflows?: WorkflowService,
-    private readonly productDocs?: ProductDocs) {
+    productDocs?: ProductDocs, doctor?: Doctor, proposals?: ChatProposals) {
     this.store = store;
     this.ledger = ledger;
     this.runtime = runtime;
@@ -161,6 +168,9 @@ export class ChatService {
     if (store.references) this.references = new LocalReferences(store.references, root, picker);
     this.delegations = delegations;
     this.workflows = workflows;
+    this.productDocs = productDocs;
+    this.doctor = doctor;
+    this.proposals = proposals;
     if (!dispatcher) {
       const shared = standaloneDispatchers.get(ledger) ?? { dispatcher: new Dispatcher(ledger.workItems), users: 0 };
       standaloneDispatchers.set(ledger, shared);
@@ -225,7 +235,7 @@ export class ChatService {
   private permissions(session: Pick<WebSession, 'project' | 'knowledgeDisabled'>, agentID: string,
     workspaceID: string, origin: SessionOrigin, vaults: readonly string[], delegation: boolean, skills: readonly string[], biQuery: boolean,
     workflow = false, webRead = false, webSearch = false, task?: AgentTaskPolicy,
-    browsing: { browser?: boolean; webTest?: boolean; searxng?: boolean } = {}) {
+    browsing: { browser?: boolean; webTest?: boolean; searxng?: boolean; ownerProductTools?: boolean } = {}) {
     const custom = this.customMcpTools(agentID, workspaceID, session.project, task?.capabilities.mcp);
     return sessionPermissions({ agentID, origin, custom, delegation, skills, workflow, webRead, webSearch, ...browsing,
       productDocs: Boolean(this.runtime.toolTickets && !task && session.project === 'default'),
@@ -296,6 +306,7 @@ export class ChatService {
     const browsing = { browser: webRead && Boolean(this.runtime.agentBrowser) && skillNames.includes('agent-browser'),
       webTest: webRead && Boolean(this.runtime.agentBrowser) && skillNames.includes('web-test'),
       // searxng-search uses the local SearXNG, or OEP's other search when SearXNG is off or missing.
+      ownerProductTools: !task && session.project === 'default' && Boolean(turnId && this.pairedTurns.get(turnId)?.current()),
       searxng: !task && !confidential && Boolean(webSettings && webSettings.webSearch) && skillNames.includes('searxng-search') &&
         (webSearch || this.ledger.searxngFallback() && Boolean(this.runtime.searxng?.available())) };
     const permissions = this.permissions(session, owner.agentID, owner.workspaceID, origin, vaults,
@@ -541,7 +552,7 @@ export class ChatService {
   }
 
   async submit(session: WebSession, input: Turn, reply?: { id: string; text: string }, channel?: Destination,
-    lease?: TurnLease, signal = lease?.signal ?? AbortSignal.timeout(30_000)) {
+    lease?: TurnLease, signal = lease?.signal ?? AbortSignal.timeout(30_000), pair?: { owner: string; current: () => boolean }) {
     if (this.switching.has(session.id)) throw new HttpError(409, 'model-changing');
     const hash = createHash('sha256').update(JSON.stringify({ ...input, externalConfirmation: undefined })).digest('hex');
     const existing = this.store.turn(session.id, input.id);
@@ -591,7 +602,9 @@ export class ChatService {
     const modelFallback = this.runtime.aliases.includes(session.alias) ? undefined : this.runtime.alias;
     const accept = () => {
       if (this.store.hasTurn(input.id)) throw new HttpError(409, 'message-id-unavailable');
-      return this.acceptTurn(session, input, hash, reply, channel, lease);
+      if (pair && !channel && !lease && owner.agentID === 'main' && session.project === 'default') this.pairedTurns.set(input.id, pair);
+      try { return this.acceptTurn(session, input, hash, reply, channel, lease); }
+      catch (error) { this.pairedTurns.delete(input.id); throw error; }
     };
     const run = modelFallback ? await this.applyModel(session, modelFallback, accept) : accept();
     if (lease) {
@@ -668,6 +681,7 @@ export class ChatService {
       if (this.store.get(run.id).state === 'accepted') this.store.change(run.id, 'cancelled', { finishedAt: Date.now() });
     } finally {
       this.executing.delete(run.id);
+      this.pairedTurns.delete(run.id);
       this.notify(session.id);
     }
     const state = this.store.get(run.id).state;
@@ -859,6 +873,10 @@ export class ChatService {
     let unsubscribe: (() => void) | undefined;
     let closeTickets: (() => void) | undefined;
     let workbookWritten = false;
+    const paired = this.pairedTurns.get(run.id);
+    const startup = paired?.current() && this.runtime.startupReadiness?.begin();
+    let gatewayAttempted = false;
+    let startupFailure: 'peer-ownership-timeout' | 'deadline' | 'broker-unavailable' | 'invalid-profile' | 'other' | undefined;
     const update = (state: RunState) => { this.store.change(run.id, state); this.notify(session.id); };
     try {
       this.stop.signal.throwIfAborted();
@@ -884,6 +902,7 @@ export class ChatService {
         timeout = setTimeout(expire, Math.max(0, timeoutMs - (Date.now() - startedAt)));
       }
       if (scope.model !== run.alias || run.workspace !== this.modelWorkspace(session)) throw new Error('Dispatch scope mismatch');
+      if (startup) startup.phase('skills');
       if (await workspaceTask('projectSkills', [run.workspace, scope.skills], signal)) {
         await until(async (deadline) => {
           const { data } = await client.skill.list({ location: { directory: run.workspace } }, { signal: AbortSignal.any([deadline, signal]) });
@@ -891,6 +910,7 @@ export class ChatService {
           return scope.skills.every(({ name }) => names.has(name)) ? true : undefined;
         }, 3000);
       }
+      if (startup) startup.phase('permissions');
       await withReadyPeer(active => client.session.update({ sessionID, permissions: scope.permissions }, { signal: active }), signal);
       const liveScope = () => {
         try { return readScope(); }
@@ -909,8 +929,14 @@ export class ChatService {
       checkScope();
       unsubscribe = this.ledger.onExecutionChange(checkScope);
       recheck = setInterval(checkScope, 250);
+      if (startup) startup.phase('workspace');
       await workspaceTask('checkDirectory', [run.workspace], signal);
-      if (this.runtime.toolTickets) await awaitBrokerReady(client, run.workspace, signal);
+      if (this.runtime.toolTickets) {
+        if (startup) startup.phase('broker');
+        await awaitBrokerReady(client, run.workspace, signal);
+      }
+      if (startup) startup.phase('prompt');
+      if (startup && this.runtime.toolTickets) this.doctor?.event('mcp', 'broker-ready');
       const files = runFiles(run.workspace, run.id);
       const selected = this.pendingFiles(session, input.attachments, scope.origin === 'web');
       const parts = this.attachments.prompt(session.id, this.workspace(session), selected.uploads);
@@ -944,7 +970,10 @@ export class ChatService {
         })).slice(0, 12_000)}` : '';
       const docsGuidance = allowedModelTool(scope.permissions, docsTool) ?
         'For OEP product questions, call oep_docs_search and cite the returned title, heading, release and local link. Keep documented behavior separate from local observations.' : '';
-      const additional = [quote, parts.text, fileReferences, referenceContext, output, assistant, biQuerySkill(scope.bi), resultContext, workflowContext, docsGuidance]
+      const proposalGuidance = allowedModelTool(scope.permissions, proposalStatusTool) ?
+        'Use prepare tools when the owner asks to create an OEP project or install a capability. The owner can review the resulting card. Report only the adapter-confirmed outcome from oep_proposal_status.' : '';
+      const additional = [quote, parts.text, fileReferences, referenceContext, output, assistant, biQuerySkill(scope.bi), resultContext,
+        workflowContext, docsGuidance, proposalGuidance]
         .filter(Boolean).join('\n\n');
       signal.throwIfAborted();
       const write = (name: string, content: string) => {
@@ -977,15 +1006,27 @@ export class ChatService {
         // A browser read after a refused or script-rendered static read is audited as its own read.
         const result = await this.runtime.readWebPage!(url.href, toolSignal, authorize,
           { budget, rendering: target => this.ledger.recordWebLookup(scope.agentID, 'read', target) }).catch(error => {
+          this.doctor?.observe('web-reading', { status: 'degraded', reason: webReadIssue(error) });
           if (webReadIssue(error) === 'handoff') this.notify(session.id);
           throw error;
         });
+        this.doctor?.observe('web-reading', { status: 'ok' });
         return { ...result, text: this.runtime.redact(result.text), title: this.runtime.redact(result.title),
           url: this.runtime.redact(result.url) };
       };
       const invoke: import('../opencode/tool-tickets.ts').RunTools = async (name, args, toolSignal) => {
+        if (startup) startup.phase('tools');
         if (name === docsTool) return searchProductDocs(this.productDocs, args.query as string,
           args.locale as 'en' | 'zh-TW' | undefined, args.limit as number | undefined);
+        if (name === doctorTool && paired?.current()) return this.doctor?.status(args.area as DoctorArea, args.itemRef as string | undefined);
+        if (name === helperCommandTool && paired?.current()) return { state: 'choose_source', settingsTarget: 'helpers', href: '/#doctor=helpers' };
+        if (name === proposalStatusTool && paired?.current()) {
+          return this.proposals?.cards(paired.owner, session.id).find(card => card.requestId === args.requestId) ??
+            { state: 'error', code: 'request_expired' };
+        }
+        const proposal = proposalAction(name);
+        if (proposal && paired?.current()) return this.proposals?.prepare(proposal, args,
+          { ...paired, conversation: session.id }, toolSignal);
         if (task) {
           const allowed = task.tool(name, args, toolSignal);
           if (task.waiting() && this.store.get(run.id).state === 'running') update('awaiting_permission');
@@ -1209,6 +1250,7 @@ export class ChatService {
         }
         if (typeof args.attachment === 'string') {
           const file = this.attachments.read(session.id, this.workspace(session), args.attachment, true);
+          if (file.mime === proposalPackageType) return { state: 'error', code: 'owner_review_only' };
           return readFileResult(file.name, file.data, file.sha256, file.mime.startsWith('text/'));
         }
         if (typeof args.artifact === 'string') {
@@ -1223,7 +1265,11 @@ export class ChatService {
       const nonce = attempt?.nonce ?? randomBytes(32).toString('hex');
       const marker = turnMarker(run.id);
       this.runtime.setTurnBoundary({ marker, limits, signal,
-        beforeRequest: delegation?.beforeRequest,
+        beforeRequest: () => {
+          if (startup && !gatewayAttempted) startup.phase('model');
+          gatewayAttempted = true;
+          delegation?.beforeRequest();
+        },
         pluginEventData: task?.pluginEventData,
         webEvidence: evidence.project,
         webGuidance: webSettings && webGuidance(allowedModelTool(scope.permissions, webReadTool),
@@ -1281,6 +1327,13 @@ export class ChatService {
         state = 'verified';
       }
     } catch (reason) {
+      if (startup) {
+        const cause = transportCause(reason);
+        startupFailure = cause instanceof PeerOwnershipTimeout ? 'peer-ownership-timeout' :
+          cause instanceof ProbeDeadlineError || cause instanceof DOMException && cause.name === 'TimeoutError' ? 'deadline' :
+          cause instanceof Error && cause.message === 'Tool broker unavailable' ? 'broker-unavailable' :
+          cause instanceof Error && cause.message === 'Session profile mismatch' ? 'invalid-profile' : 'other';
+      }
       closeTickets?.();
       if (cancelled.aborted || exceeded) state = 'cancelled';
       else if (sent) {
@@ -1315,6 +1368,16 @@ export class ChatService {
       }
     }
     const modelCalls = this.runtime.gatewaySince(cursor);
+    if (startup) {
+      startup.finish(state, gatewayAttempted || Boolean(modelCalls.length), startupFailure);
+      const evidence = this.runtime.startupReadiness?.status();
+      if (evidence?.reason) this.doctor?.event('mcp', evidence.reason);
+      else if (state === 'verified') this.doctor?.event('mcp', 'verified');
+      if (evidence?.values.recovered) this.doctor?.event('mcp', 'recovered');
+      if (evidence) appendFileSync(join(this.audit, '..', 'startup-readiness.jsonl'), JSON.stringify({
+        at: Date.now(), generation: this.runtime.startupReadiness?.generation, ...evidence,
+      }) + '\n');
+    }
     try {
       if (this.store.get(run.id).state !== 'cancelled') {
         this.store.change(run.id, state, { ...result, finishedAt: Date.now(), errors: error ? [error] : [],

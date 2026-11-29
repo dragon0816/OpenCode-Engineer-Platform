@@ -17,3 +17,4 @@ export function serverSnippet(text: string, options?: { secretNames?: string[]; 
   defaults?: Partial<Omit<Common, 'credentials'>> }): { definition: Definition; warnings: Issue[];
   lineFor: (...keys: string[]) => number; error?: never } | { error: Issue; warnings?: Issue[] };
 export function formatMcpConfig(definition: Definition & { timeouts: Timeouts }): string;
+export function splitMcpImport(text: string): string[];

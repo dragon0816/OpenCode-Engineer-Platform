@@ -5,6 +5,7 @@ import { appendMarkdown } from './markdown.js';
 export function bindProductDocs() {
   const find = id => document.getElementById(id);
   const dialog = find('product-docs');
+  document.body.append(dialog);
   const pick = find('product-docs-section');
   const content = find('product-docs-content');
   const status = find('product-docs-status');

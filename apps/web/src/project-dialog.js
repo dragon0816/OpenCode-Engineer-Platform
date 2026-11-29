@@ -26,7 +26,7 @@ export function bindProjectDialog(onSaved) {
   const repoUrl = get('create-repo-url');
   const repoUser = get('create-repo-username');
   const repoToken = get('create-repo-token');
-  let snapshot, controller, opener, saving, previewPath, previewRequest, previewTimer;
+  let snapshot, controller, opener, saving, previewPath, previewRequest, previewTimer, proposed;
   const selected = () => snapshot.agents.find(({ id }) => id === assistant.value);
 
   // Capability groups follow the owner's order: Skills, MCP, knowledge bases and RAG (DECISIONS 2026-11-27 Project dialog cleanup).
@@ -148,10 +148,12 @@ export function bindProjectDialog(onSaved) {
   dialog.addEventListener('close', () => {
     clearTimeout(previewTimer);
     controller.abort();
+    if (proposed) void proposed.decline();
     opener?.focus();
   });
   form.addEventListener('submit', async event => {
     event.preventDefault();
+    if (proposed && (!event.isTrusted || !navigator.userActivation.isActive || selected())) return;
     if (saving || picker.disabled || !previewPath) return;
     const entry = selected();
     const values = new FormData(form);
@@ -168,7 +170,8 @@ export function bindProjectDialog(onSaved) {
     setText(status, repository ? message('project.cloning') : message('project.saving'));
     let result;
     try {
-      result = await request('/api/agents' + (entry ? '/' + entry.id : ''), { data, signal: controller.signal });
+      result = await request('/api/agents' + (entry ? '/' + entry.id : ''), { data, signal: controller.signal,
+        proposal: proposed?.continuation });
     } catch (error) {
       setText(status, errorText(error));
       if (error.detail?.code === 'project-path-changed') updatePreview();
@@ -183,8 +186,9 @@ export function bindProjectDialog(onSaved) {
       onSaved(result.agent.id);
     }
   });
-  return async trigger => {
+  return async (trigger, proposal) => {
     opener = trigger;
+    proposed = proposal;
     controller = new AbortController();
     const { signal } = controller;
     form.reset();
@@ -205,6 +209,16 @@ export function bindProjectDialog(onSaved) {
         optionText(id === 'local' ? message('project.host-local') : label, id)));
       host.value = 'local';
       useAssistant();
+      if (proposed) {
+        const { prefill } = proposed;
+        projectName.value = prefill.name;
+        path.value = prefill.path ?? '';
+        if (prefill.url) {
+          form.elements.repositoryMode.value = 'clone';
+          repoUrl.value = prefill.url;
+          showClone();
+        }
+      }
       fields.disabled = false;
       updatePreview();
       setText(status, '');

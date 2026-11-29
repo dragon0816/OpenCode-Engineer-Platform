@@ -162,7 +162,8 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
   const biDraft = {};
   // Marketplace plugin installs use this same consent dialog, with the marketplace details added.
   const tabs = bindCapabilityTabs(capabilityView, loadMcp, openPanel, openKnowledge, openSkillChat, activateKnowledge,
-    (consent, installed) => review(consent.preview, undefined, { ...consent.marketplace, token: consent.token, installed }));
+    (consent, installed, proposal, decline) => review(consent.preview, undefined,
+      { ...consent.marketplace, token: consent.token, installed }, proposal, decline));
   const filterPlugins = bindCapabilitySearch(find('plugin-search'), list);
 
   function chooseFile(id) {
@@ -587,7 +588,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
     await openPage(plugin, null, entry && !entry.disabled ? entry : rail);
   }
 
-  function openDialog(title, content, actionText, required, complete, selectAgain) {
+  function openDialog(title, content, actionText, required, complete, selectAgain, proposal, decline) {
     const opener = document.activeElement;
     const heading = element('h2', title);
     heading.id = 'plugin-dialog-title';
@@ -602,13 +603,16 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
     });
     retry.hidden = true;
     let expired = false;
-    const confirm = button(actionText, async () => {
+    let completed = false;
+    const confirm = button(actionText, async event => {
+      if (proposal && !event.isTrusted) return;
       confirm.disabled = cancel.disabled = true;
       for (const input of required) input.disabled = true;
       alert.replaceChildren();
       busy = true;
       try {
         await complete();
+        completed = true;
         dialog.close();
       } catch (error) {
         setText(alert, errorText(error));
@@ -629,7 +633,10 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
     update();
     controls.append(cancel, retry, confirm);
     dialog.replaceChildren(heading, ...content, alert, controls);
-    dialog.addEventListener('close', () => (opener?.isConnected && opener.checkVisibility() ? opener : installFile).focus(), { once: true });
+    dialog.addEventListener('close', () => {
+      if (!completed) void decline?.(proposal);
+      (opener?.isConnected && opener.checkVisibility() ? opener : installFile).focus();
+    }, { once: true });
     dialog.showModal();
   }
 
@@ -647,7 +654,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
       element('p', message('plugins.marketplace-hash', { sha256: source.sha256 }))];
   }
 
-  function review(preview, target, marketplace) {
+  function review(preview, target, marketplace, proposal, decline) {
     const sections = [element('p', localized(preview.name)), element('p', message('plugins.package-info', {
       publisher: preview.publisher, version: preview.version, current: preview.currentVersion ?? '—',
     })), element('p', message('plugins.local-trust')), element('p', message('plugins.preview-validity'))];
@@ -710,12 +717,12 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
       preview.compatible ? [consent.box] : [consent.box, override.box], async () => {
         const data = { token: marketplace?.token ?? preview.token, consent: consent.box.checked, allowIncompatible: override.box.checked };
         if (!marketplace) {
-          apply(await request('/api/plugins/install', { data }));
+          apply(await request('/api/plugins/install', { data, proposal }));
           return;
         }
-        marketplace.installed(await request('/api/capabilities/share/install-plugin', { data }));
+        marketplace.installed(await request('/api/capabilities/share/install-plugin', { data, proposal }));
         void refresh().catch(() => {});
-      }, marketplace ? undefined : () => chooseFile(target));
+      }, marketplace || proposal ? undefined : () => chooseFile(target), proposal, decline);
   }
 
   async function change(plugin, action, allowIncompatible = false) {
@@ -794,7 +801,9 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
   });
   dialog.addEventListener('cancel', (event) => { if (busy) event.preventDefault(); });
 
-  return { hide, open, openPlugin, showPreviews: tabs.showPreviews, openWorkflow: tabs.openWorkflow, connect: () => {
+  return { hide, open, openPlugin, showPreviews: tabs.showPreviews, openWorkflow: tabs.openWorkflow,
+    reviewProposal: (preview, continuation, decline) => review(preview, undefined, undefined, continuation, decline),
+    openMarketProposal: tabs.openMarketProposal, connect: () => {
     tabs.connect();
     void refresh().catch((error) => { if (!capabilityView.hidden) setText(status, errorText(error)); });
     clearInterval(mailboxTimer);

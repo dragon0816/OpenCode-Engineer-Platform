@@ -22,6 +22,7 @@ import { companyWorkflows, previousCompanyDigests } from '../runs/company-workfl
 import { header } from './auth.ts';
 import { HttpError } from './errors.ts';
 import type { WebMessageCode } from './messages.ts';
+import type { ProposalPlan } from '../runs/chat-proposals.ts';
 
 async function upload(request: IncomingMessage, limit: number, code: WebMessageCode) {
   if (header(request, 'content-type') !== 'application/octet-stream' || header(request, 'content-encoding')) throw new HttpError(415, code);
@@ -64,7 +65,8 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
     return folder;
   }
 
-  return async (path: string, request: IncomingMessage, body: () => Promise<Record<string, unknown>>, signal: AbortSignal) => {
+  return async (path: string, request: IncomingMessage, body: () => Promise<Record<string, unknown>>, signal: AbortSignal,
+    artifact?: ProposalPlan['artifact']) => {
     const [, , , section, action, ...rest] = path.split('/');
     const get = request.method === 'GET';
     const missing = () => new HttpError(404, 'route-not-found');
@@ -72,8 +74,8 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
     if (section === 'skills') {
       if (get) return skills();
       if (action === 'zip') {
-        const filename = sourceName(request, 'skill-package-invalid');
-        const bytes = await upload(request, skillZipLimit, 'skill-package-invalid');
+        const filename = artifact?.name ?? sourceName(request, 'skill-package-invalid');
+        const bytes = artifact?.bytes ?? await upload(request, skillZipLimit, 'skill-package-invalid');
         library.install(readSkillZip(bytes), filename);
       } else if (action === 'folder') {
         const folder = await folderInput(await body(), signal);
@@ -102,7 +104,7 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
       return skills();
     }
     if (section === 'workflows') {
-      if (action === 'import') library.importWorkflow(await upload(request, 1024 * 1024, 'workflow-package-invalid'));
+      if (action === 'import') library.importWorkflow(artifact?.bytes ?? await upload(request, 1024 * 1024, 'workflow-package-invalid'));
       else if (action === 'upload') {
         const filename = sourceName(request, 'workflow-upload-invalid');
         const bytes = await upload(request, workflowUploadLimit, 'workflow-upload-invalid');
@@ -198,9 +200,9 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
         !knowledge.reviewStore.removePublishedImport(id, revision)) throw new HttpError(409, 'knowledge-import-changed');
       store.removeKnowledgeRead(id);
     } else if (action === 'portable') {
-      const name = sourceName(request, 'knowledge-package-invalid');
+      const name = artifact?.name ?? sourceName(request, 'knowledge-package-invalid');
       if (!/\.oepkb$/i.test(name)) throw new HttpError(422, 'knowledge-package-invalid');
-      const bytes = await upload(request, portableLimit, 'knowledge-package-invalid');
+      const bytes = artifact?.bytes ?? await upload(request, portableLimit, 'knowledge-package-invalid');
       try {
         const imported = knowledge.reviewStore.importPortable(bytes, name);
         if (imported.changed) store.removeKnowledgeRead(imported.id);

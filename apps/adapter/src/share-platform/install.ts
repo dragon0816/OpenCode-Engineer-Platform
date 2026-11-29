@@ -14,6 +14,7 @@ import { isItemKind } from './features.ts';
 import type { ShareItems } from './items.ts';
 import { descriptorLimit } from './mcp-descriptor.ts';
 import { archiveLimit } from '../plugins/zip.ts';
+import { ProposalFault } from '../runs/chat-proposals.ts';
 
 type Device = { actor: string; id: string };
 const digest = (bytes: Uint8Array | string) => createHash('sha256').update(bytes).digest('hex');
@@ -173,7 +174,8 @@ export class ShareInstallations {
     }) };
   }
 
-  async install(requested: unknown, expectedHash: unknown, confirmed: unknown, allowModel: unknown, owner = '') {
+  async install(requested: unknown, expectedHash: unknown, confirmed: unknown, allowModel: unknown, owner = '',
+    holdSelection?: (undo: () => Promise<void>) => void) {
     const shown = this.catalog.find(requested);
     if (confirmed !== true || expectedHash !== shown.sha256 || allowModel !== undefined && typeof allowModel !== 'boolean') {
       throw new HttpError(400, 'share-invalid-input');
@@ -199,7 +201,36 @@ export class ShareInstallations {
       if (allowModel === true) this.knowledge!.allowModel(binding.key, item.asset);
       return this.view(true);
     }
-    await this.select(item, device);
+    const previous = holdSelection && !item.selected && this.catalog.entries()
+      .find(entry => entry.selected && familyKey(entry) === family);
+    const undo = holdSelection && !item.selected ? async () => {
+      if (this.catalog.binding()?.key !== binding.key) throw new ProposalFault('outcome_unknown');
+      await this.catalog.refresh();
+      const selected = this.catalog.entries().filter(entry => entry.selected && familyKey(entry) === family);
+      if (!selected.length && !previous || previous && selected.length === 1 && assetKey(selected[0].asset) === assetKey(previous.asset)) return;
+      if (selected.length !== 1 || assetKey(selected[0].asset) !== exact || selected[0].sha256 !== item.sha256 ||
+          this.receipts(binding).some(receipt => assetKey(receipt.asset) === exact)) throw new ProposalFault('outcome_unknown');
+      if (previous) await this.select(this.catalog.find(previous.asset), device);
+      else await this.revoke(item.asset);
+    } : undefined;
+    try {
+      await this.select(item, device);
+      const result = await this.installSelected(item, binding.key, device, receipts, exact, family, dataset, allowModel, owner);
+      if (undo && 'consent' in result) holdSelection!(() => connection.operate(undo));
+      return result;
+    } catch (error) {
+      if (undo) {
+        try { await undo(); }
+        catch { throw new ProposalFault('outcome_unknown'); }
+      }
+      throw error;
+    }
+  }
+
+  private async installSelected(item: CatalogItem, binding: string, device: Device, receipts: Installed[],
+    exact: string, family: string, dataset: boolean, allowModel: unknown, owner: string) {
+    const connection = this.catalog.connection;
+    const library = this.store.capabilityLibrary();
     if (isItemKind(item.kind)) {
       // Plugins and MCP descriptors are downloaded directly and then go through the same local consent as a local file.
       const limit = item.kind === 'plugin' ? archiveLimit : descriptorLimit;
@@ -210,7 +241,7 @@ export class ShareInstallations {
       const artifact = Buffer.from(reply.content, 'base64');
       if (artifact.toString('base64') !== reply.content) throw invalidReply();
       if (artifact.length !== reply.size) throw hashMismatch();
-      return this.items!.consent(item, binding.key, artifact, owner);
+      return this.items!.consent(item, binding, artifact, owner);
     }
     if (dataset) {
       const reply = await connection.memberRequest(portalRoutes.datasetDownload, { asset: item.asset });
@@ -219,14 +250,14 @@ export class ShareInstallations {
           typeof reply.size !== 'number' || reply.size < 1 || reply.size > datasetLimit) throw invalidReply();
       const artifact = Buffer.from(reply.snapshot, 'base64');
       if (artifact.toString('base64') !== reply.snapshot || artifact.length !== reply.size || digest(artifact) !== item.sha256) throw hashMismatch();
-      this.knowledge!.installDataset(item, binding.key, artifact);
+      this.knowledge!.installDataset(item, binding, artifact);
       return this.view(true);
     }
     const present = receipts.map((receipt) => receipt.asset);
     const bytes = syncArtifact(await connection.sync(present), item, device, new Set(present.map(assetKey)));
-    if (item.kind === 'knowledge') this.knowledge!.install(item, binding.key, bytes, artifactManifest(bytes), allowModel === true);
+    if (item.kind === 'knowledge') this.knowledge!.install(item, binding, bytes, artifactManifest(bytes), allowModel === true);
     else {
-      library.installShare({ binding: binding.key, family, identity: exact, sha256: item.sha256 }, libraryContent(item, bytes, binding.key));
+      library.installShare({ binding, family, identity: exact, sha256: item.sha256 }, libraryContent(item, bytes, binding));
       this.store.capabilitiesChanged();
     }
     return this.view(true);

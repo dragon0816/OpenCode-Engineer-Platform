@@ -30,6 +30,7 @@ import { WebEdge } from './web-edge.ts';
 import { AgentBrowser } from './agent-browser.ts';
 import { bundledSearxng, LocalSearxng } from './searxng.ts';
 import { repo } from './paths.ts';
+import { StartupReadiness } from '../../adapter/src/runs/startup-readiness.ts';
 
 export type Runtime = Awaited<ReturnType<typeof startRuntime>>;
 
@@ -86,6 +87,7 @@ export async function startRuntime(root: string, synthetic?: SyntheticGateway, p
   const startupFailed = () => writeFileSync(join(root, 'startup-failed'),
     'OpenCode startup or model health failed. Inspect status-only audit records.\n');
   let supervisor: Awaited<ReturnType<typeof supervise>>;
+  const startupReadiness = new StartupReadiness();
   let knowledge: Awaited<ReturnType<typeof startKnowledgeRuntime>> | undefined;
   const toolTickets = profile ? new ToolTickets() : undefined;
   const mcpOAuth = profile ? new McpOAuth(dirname(profile), synthetic?.openMcpBrowser ?? openBrowser, synthetic?.mcpCredentials) : undefined;
@@ -115,9 +117,11 @@ export async function startRuntime(root: string, synthetic?: SyntheticGateway, p
         { trusted: monitorMcpTrust(mcpFingerprint), open: (definition) => startCustomMcpBridge(definition, synthetic?.mcpCredentials?.readCredentials) },
         synthetic?.mcpCredentials?.readCredentials);
       broker = await startBrokerMcp(toolTickets, remoteMcp);
+      startupReadiness.broker();
     }
     supervisor = await supervise(root, relay, aliases, profile, synthetic?.isolatedJob ?? web?.isolatedJob,
       broker && { name: brokerMcpName, config: broker.config });
+    startupReadiness.runtime();
   } catch (error) {
     try { await closeRelays(); }
     catch (cleanup) { throw new AggregateError([error, cleanup], 'Supervisor and relay cleanup failed'); }
@@ -175,6 +179,8 @@ export async function startRuntime(root: string, synthetic?: SyntheticGateway, p
       if (health !== 'passed') throw new Error('Model health turn failed');
     }
     const health = new Map(aliases.map((name) => [name, false]));
+    let gatewayCheckedAt: number | undefined;
+    let gatewayDuration: number | undefined;
     const aliasHealth = () => aliases.map((name) => ({ alias: name, healthy: health.get(name) ?? false }));
     const testModel = gatewayPing(settings);
     let testing = false;
@@ -182,8 +188,11 @@ export async function startRuntime(root: string, synthetic?: SyntheticGateway, p
       if (checking || testing) return;
       testing = true;
       try {
+        const startedAt = Date.now();
         const healthy = await testModel(name);
         health.set(name, healthy);
+        gatewayCheckedAt = Date.now();
+        gatewayDuration = gatewayCheckedAt - startedAt;
         return { healthy };
       } finally { testing = false; }
     }
@@ -194,7 +203,10 @@ export async function startRuntime(root: string, synthetic?: SyntheticGateway, p
       checking = true;
       nextCheck = Date.now() + 30_000;
       try {
+        const startedAt = Date.now();
         await Promise.all(aliases.map(async (name) => { health.set(name, await relay.ping(name)); }));
+        gatewayCheckedAt = Date.now();
+        gatewayDuration = gatewayCheckedAt - startedAt;
         audit('health.jsonl', { checkedAt: Date.now(), aliases: aliasHealth() });
         return true;
       } finally { checking = false; }
@@ -215,6 +227,7 @@ export async function startRuntime(root: string, synthetic?: SyntheticGateway, p
         alias = name;
       },
       endpoint: supervisor.endpoint, client, stop, finished: supervisor.finished, redact: relay.redact, knowledge, customMcp, remoteMcp, mcpOAuth, mcpFingerprint,
+      startupReadiness, gatewayObservation: () => ({ at: gatewayCheckedAt, duration: gatewayDuration }),
       gatewayCursor: relay.requestCursor, setTurnBoundary: relay.setTurnBoundary, gatewaySince, modelSeat, toolTickets,
       webSearch: credentialsConfigured ? gatewaySearch(settings) : undefined,
       voice: credentialsConfigured ? gatewayVoice(settings, () => modelCatalog) : undefined,

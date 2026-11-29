@@ -196,6 +196,18 @@ export function serverSnippet(text, { secretNames = [], discardSecrets = false, 
   }
 }
 
+export function splitMcpImport(text) {
+  propertyLines(text); // Reject duplicate keys before normalizing descriptors.
+  const parsed = JSON.parse(text);
+  if (!record(parsed)) return [];
+  const wrapper = ['mcpServers', 'servers', 'mcp'].find(key => Object.hasOwn(parsed, key));
+  if (!wrapper && ['url', 'command', 'type'].some(key => Object.hasOwn(parsed, key))) return [text];
+  if (wrapper && Object.keys(parsed).length !== 1) return [];
+  const entries = wrapper ? parsed[wrapper] : parsed;
+  if (!record(entries) || Object.keys(entries).length > 20) return [];
+  return Object.entries(entries).map(([name, value]) => JSON.stringify({ mcpServers: { [name]: value } }));
+}
+
 export function formatMcpConfig(definition) {
   const { name, enabled, transport, command, cwd, url, plainHeaders, credentials, oauth, timeouts, localService,
     appliesToProjects, dataScope } = definition;

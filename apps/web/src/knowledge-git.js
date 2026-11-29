@@ -77,6 +77,7 @@ const when = (value) => value ? formatDate(value) : message('knowledge.git-never
 
 export function bindKnowledgeGit(container, refreshVaults) {
   let selected;
+  let proposal;
   let generation = 0;
 
   function select(vault) {
@@ -304,7 +305,9 @@ export function bindKnowledgeGit(container, refreshVaults) {
       return;
     }
     const form = element('form');
-    const url = input('text', '', { id: 'knowledge-git-subscribe-url', maxLength: 2048, required: true, autocomplete: 'off', spellcheck: false });
+    const offered = proposal;
+    const url = input('text', offered?.prefill.url ?? '', { id: 'knowledge-git-subscribe-url', maxLength: 2048, required: true,
+      readOnly: Boolean(offered), autocomplete: 'off', spellcheck: false });
     const key = element('textarea');
     Object.assign(key, { id: 'knowledge-git-subscribe-key', rows: 2, required: true, spellcheck: false });
     const fingerprint = input('text', '', { id: 'knowledge-git-subscribe-fingerprint', maxLength: 80, autocomplete: 'off', spellcheck: false });
@@ -318,19 +321,26 @@ export function bindKnowledgeGit(container, refreshVaults) {
       field(message('knowledge.git-token'), token), submit);
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
+      if (offered && (!event.isTrusted || !navigator.userActivation.isActive)) return;
       submit.disabled = true;
       setText(status, message('capabilities.working'));
       try {
-        const result = await request(endpoint + '/subscribe', { data: { url: url.value.trim(), publicKey: key.value.trim(),
+        const result = await request(endpoint + '/subscribe', { proposal: offered?.continuation, data: { url: url.value.trim(), publicKey: key.value.trim(),
           ...(fingerprint.value.trim() && { fingerprint: fingerprint.value.trim() }),
           ...(token.value && { username: username.value, token: token.value }) } });
         token.value = '';
+        proposal = undefined;
         if (result.vault) await refreshVaults(result.vault);
         else await render(message('knowledge.git-subscribed'));
       } catch (error) { if (live()) setText(status, errorText(error)); }
       finally { submit.disabled = false; }
     });
     box.append(form);
+    if (offered) {
+      box.open = true;
+      box.append(button(message('ui.cancel'), () => { void offered.decline(); proposal = undefined; void render(); }));
+      requestAnimationFrame(() => url.focus());
+    }
     const others = overview.subscriptions.filter(item => !item.vault || !item.active);
     if (others.length) {
       const list = element('ul', undefined, 'knowledge-git-pending');
@@ -360,5 +370,5 @@ export function bindKnowledgeGit(container, refreshVaults) {
     body.append(box);
   }
 
-  return { select };
+  return { select, propose: offer => { proposal = offer; selected = undefined; return render(); } };
 }

@@ -240,6 +240,7 @@ export class WebEdge {
   }
 
   get running() { return Boolean(this.instance); }
+  get controlConnected() { return Boolean(this.live && !this.live.dead); }
 
   /** True while the hand-off window is open for the owner. */
   get visible() { return Boolean(this.live?.visible && !this.live.dead); }
