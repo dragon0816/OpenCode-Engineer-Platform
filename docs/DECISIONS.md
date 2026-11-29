@@ -1611,3 +1611,12 @@ Implements the owner decision above. Gemini CLI (`gemini_cli`, 「Gemini CLI」)
   - The optional MIT set: api-and-interface-design, performance-optimization, git-workflow-and-versioning, documentation-and-adrs, accessibility-engineering.
   - The Trail of Bits security Skills (CC-BY-SA-4.0).
 - Check whether hermes-systematic-debugging includes superpowers' root-cause-tracing, defense-in-depth, condition-based-waiting and find-polluter attachments, and add them if missing.
+
+## 2026-11-29 Built-in agent must grow OEP's capabilities (owner direction)
+
+- OEP's built-in agent (OpenCode + Gateway LLM) must be able to develop, test and install new capabilities for users:
+  1. Workflows that operate web pages, a terminal, Outlook, Excel, Word and OCR (business cards, questionnaire values).
+  2. Instrument and device control over TCP/IP, UART and ADB, and vendor DLLs wrapped as Python functions.
+  3. Log and test-result processing (txt, CSV, JSON: analysis, extraction, reformatting).
+  4. OEP plugin development.
+- A design and gap analysis is in progress: `docs/design/OEP_AGENT_CAPABILITY_BUILDER.md`. It covers execution tiers (sandbox vs owner-granted host capabilities), device grants, the authoring loop (draft → check → trial → approval → install) and the owner decisions. Implementation follows owner approval.
