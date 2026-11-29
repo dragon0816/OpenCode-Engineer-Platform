@@ -29,7 +29,12 @@ function inlineMarkdown(target, text, allowLinks = true, renderImage) {
       let url;
       try { url = new URL(href); }
       catch { /* An invalid destination is displayed as source text. */ }
-      if (allowLinks && ['http:', 'https:'].includes(url?.protocol)) {
+      if (allowLinks && /^\/#(?:oep-doc=\d+\.\d+\.\d+\/[a-z0-9-]+\/[a-z0-9-]+|doctor=[a-z-]+)$/.test(href)) {
+        const link = node('a');
+        link.href = href;
+        inlineMarkdown(link, label, false);
+        parent().append(link);
+      } else if (allowLinks && ['http:', 'https:'].includes(url?.protocol)) {
         const link = node('a');
         link.href = url.href;
         link.target = '_blank';

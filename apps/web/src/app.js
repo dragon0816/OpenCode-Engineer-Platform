@@ -1,6 +1,6 @@
 import { appendMarkdown } from './markdown.js';
 import { formatDate, formatNumber, getLocale, initializeLocale, joinText, LocalizedError, message, optionText, resolveText, setAttribute, setLocale, setText, t, textNode } from './i18n.js';
-import { connect, errorText, projectLabel, request, RequestError, serverText, uploadAttachment } from './api.js';
+import { connect, errorText, rememberWorkbenchPreference, workbenchPreference, projectLabel, request, RequestError, serverText, uploadAttachment } from './api.js';
 import { bindVoice } from './voice.js';
 import { bindNotes, messageActions, saveAnnotation, syncMessageActions } from './message-operations.js';
 import { atTranscriptEnd, bindTranscriptNavigation } from './transcript-navigation.js';
@@ -16,6 +16,9 @@ import { bindChannels, channelName } from './channels.js';
 import { bindDelegationResults } from './delegations.js';
 import { bindPlugins } from './plugins.js';
 import { attentionTarget, bindAttention } from './attention.js';
+import { bindProductDocs } from './product-docs.js';
+import { bindDoctor } from './doctor.js';
+import { bindChatProposals } from './chat-proposals.js';
 import { bindGatewaySetup, bindGatewaySettings, bindGatewaySearch, bindBrowserSearch, bindWebLookupAudit, confirmGatewayApply,
   searchFallbackText, searchIssueText } from './gateway-setup.js';
 import { bindExternalSettings, classificationControl, confirmExternalTurn, externalModelBlock, gatewayModelOption, groupModelOptions, modelChoice,
@@ -23,6 +26,7 @@ import { bindExternalSettings, classificationControl, confirmExternalTurn, exter
 import { pastedLocalPaths } from './local-paths.js';
 import { bindReaderLinks, htmlFile, renderHTML, standaloneHTML } from './document-preview.js';
 import { showBrowserHandoff } from './browser-handoff.js';
+import { bindBuilderReview } from './builder-review.js';
 
 document.getElementById('capability-mcp-panel').append(document.getElementById('capability-mcp-content').content);
 document.getElementById('settings-mcp').append(document.getElementById('mcp-knowledge-group'));
@@ -256,6 +260,7 @@ function toolCard(tool, previous) {
     fields.append(open);
     card.open = true;
   }
+  if (tool.python?.files.length) fields.append(builderReview.pythonFiles(tool.python));
   for (const [label, value] of [[message('ui.input'), tool.input], [message('chat.output'), tool.output]]) {
     fields.append(node('strong', label));
     const excerpt = node('pre', value ? value.slice(0, 800) : '—');
@@ -301,6 +306,7 @@ function render(context) {
     const offset = messages.scrollTop;
     const previous = new Map([...messages.querySelectorAll('.tool-card')].map((card) => [card.dataset.tool, card]));
     const eventCards = new Map([...messages.querySelectorAll('.event-card')].map((card) => [card.dataset.event, card]));
+    const priorProposals = new Map([...messages.querySelectorAll('[data-proposal]')].map(card => [card.dataset.proposal, card]));
     const activity = [...(state.activity ?? [])].sort((left, right) => left.createdAt - right.createdAt);
     let eventIndex = 0;
     const appendEvents = (through) => {
@@ -362,6 +368,7 @@ function render(context) {
       if (item.runId) anchors.set(item.runId, entry);
     }
     appendEvents(Infinity);
+    fragment.append(...renderChatProposals(state.proposals, priorProposals));
     delegationResults.place(context, fragment, anchors);
     messages.replaceChildren(fragment);
     if (focused) {
@@ -984,7 +991,7 @@ const panelShell = panelSplitter.parentElement;
 const panelStyles = getComputedStyle(panelShell);
 const minPanelWidth = parseFloat(panelStyles.getPropertyValue('--side-panel-min-width'));
 const defaultPanelWidth = parseFloat(panelStyles.getPropertyValue('--side-panel-width'));
-const reservedPanelWidth = ['--navigation-width', '--work-area-min-width', '--panel-splitter-width']
+const reservedPanelWidth = ['--work-area-min-width', '--panel-splitter-width']
   .reduce((total, name) => total + parseFloat(panelStyles.getPropertyValue(name)), 0);
 const panelWidthKey = 'oep.sidePanelWidth';
 const panelWidthStep = 24;
@@ -1002,7 +1009,8 @@ function clampPanelWidth(width) {
 }
 
 function updatePanelWidth() {
-  maxPanelWidth = Math.max(minPanelWidth, panelShell.clientWidth - reservedPanelWidth);
+  const navigationWidth = parseFloat(panelStyles.getPropertyValue('--navigation-width'));
+  maxPanelWidth = Math.max(minPanelWidth, Math.floor(panelShell.clientWidth - navigationWidth - reservedPanelWidth));
   panelWidth = clampPanelWidth(preferredPanelWidth);
   panelSplitter.setAttribute('aria-valuemax', String(maxPanelWidth));
   panelSplitter.setAttribute('aria-valuenow', String(panelWidth));
@@ -2416,8 +2424,8 @@ function applyModel(value, draft) {
     const row = node('li');
     row.dataset.alias = alias;
     const savedNote = value.modelNotes?.[alias];
-    const label = node('div');
-    label.className = 'model-identity';
+    const label = node('label', undefined, 'model-identity');
+    const identity = node('span');
     const choice = node('input');
     choice.type = 'checkbox';
     choice.value = alias;
@@ -2428,12 +2436,13 @@ function applyModel(value, draft) {
     if (savedNote?.mappedModel && savedNote.mappedModel !== alias) {
       const name = node('strong', savedNote.mappedModel);
       name.dataset.uiContent = '';
-      label.append(name);
+      identity.append(name);
     }
     const id = node('code', alias);
     id.id = 'model-note-alias-' + index;
     id.dataset.uiContent = '';
-    label.append(id);
+    identity.append(id);
+    label.append(choice, identity);
     const note = node('input');
     note.type = 'text';
     note.className = 'model-note';
@@ -2483,7 +2492,7 @@ function applyModel(value, draft) {
     };
     actions.append(favorite,
       action('model-up', '↑', message('providers.move-up', { model: alias }), (event) => move(-1, event)),
-      action('model-down', '↓', message('providers.move-down', { model: alias }), (event) => move(1, event)), choice);
+      action('model-down', '↓', message('providers.move-down', { model: alias }), (event) => move(1, event)));
     choice.addEventListener('change', () => {
       selectedModels = new Set([...modelList.querySelectorAll('input[type="checkbox"]:checked')].map((input) => input.value));
       updateDefaultAliasOptions(defaultAlias.value);
@@ -3061,20 +3070,65 @@ document.addEventListener('keydown', (event) => {
   showSettings();
 });
 
-const narrowNavigation = matchMedia('(max-width: 800px)');
+const narrowNavigation = matchMedia('(max-width: 900px)');
 const sidebarToggle = find('toggle-sidebar');
-function setSidebar(open) {
-  find('session-sidebar').hidden = !open;
-  sidebarToggle.setAttribute('aria-expanded', String(open));
+const sidebarContent = find('session-sidebar');
+const sidebarIcons = find('sidebar-icons');
+const primaryNavigation = find('primary-navigation');
+
+for (const button of primaryNavigation.querySelectorAll('button')) {
+  setAttribute(button, 'title', message(button.querySelector('[data-i18n]').dataset.i18n));
 }
-setSidebar(!narrowNavigation.matches);
-narrowNavigation.addEventListener('change', () => setSidebar(!narrowNavigation.matches));
-sidebarToggle.addEventListener('click', () => setSidebar(find('session-sidebar').hidden));
-sidebarToggle.closest('.navigation').addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape' || event.defaultPrevented || !narrowNavigation.matches || find('session-sidebar').hidden) return;
-  event.preventDefault();
-  setSidebar(false);
-  sidebarToggle.focus();
+function setSidebar(open, remember = true) {
+  const iconRail = !open && !narrowNavigation.matches;
+  const container = iconRail ? sidebarIcons : find('rail-functions');
+  const focused = document.activeElement;
+  if (primaryNavigation.parentElement !== container) {
+    container.insertBefore(primaryNavigation, iconRail ? null : find('rail-plugins'));
+  }
+  sidebarIcons.hidden = !iconRail;
+  sidebarContent.inert = sidebarContent.hidden = !open;
+  if (remember) rememberWorkbenchPreference(narrowNavigation.matches ? 'sidebarOverlayOpen' : 'sidebarExpanded', open);
+  sidebarToggle.setAttribute('aria-expanded', String(open));
+  const label = open ? message('ui.collapse-sidebar') : message('ui.expand-sidebar');
+  setAttribute(sidebarToggle, 'aria-label', label);
+  setAttribute(sidebarToggle, 'title', label);
+  if (primaryNavigation.contains(focused) && (open || iconRail) && focused.checkVisibility()) {
+    focused.focus({ preventScroll: true });
+  } else if (!open && sidebarContent.contains(focused)) sidebarToggle.focus({ preventScroll: true });
+  updatePanelWidth();
+}
+function restoreSidebar() {
+  const narrow = narrowNavigation.matches;
+  setSidebar(workbenchPreference(narrow ? 'sidebarOverlayOpen' : 'sidebarExpanded', !narrow), false);
+}
+function toggleSidebar() {
+  setSidebar(sidebarContent.hidden);
+}
+restoreSidebar();
+narrowNavigation.addEventListener('change', restoreSidebar);
+panelShell.addEventListener('transitionend', event => {
+  if (event.propertyName === '--navigation-width') updatePanelWidth();
+});
+sidebarToggle.addEventListener('click', toggleSidebar);
+document.addEventListener('keydown', event => {
+  if (event.defaultPrevented || document.querySelector('dialog[open]')) return;
+  if (event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && event.code === 'KeyB') {
+    event.preventDefault();
+    if (!event.repeat) {
+      toggleSidebar();
+      if (narrowNavigation.matches && !sidebarContent.hidden) sidebarToggle.focus();
+    }
+  } else if (event.key === 'Escape' && narrowNavigation.matches && !sidebarContent.hidden) {
+    event.preventDefault();
+    setSidebar(false);
+    sidebarToggle.focus();
+  }
+});
+document.addEventListener('pointerdown', event => {
+  if (narrowNavigation.matches && !sidebarContent.hidden && !sidebarToggle.closest('.navigation').contains(event.target)) {
+    setSidebar(false);
+  }
 });
 for (const section of document.querySelectorAll('details.rail-section, #rail-functions, #rail-plugins')) {
   const key = `oep.${section.id}.open`;
@@ -3100,7 +3154,7 @@ const plugins = bindPlugins((view, title, entry) => {
   plugins.hide();
   for (const id of ['chat-view', 'jobs-view', 'review-view', 'settings-view']) find(id).hidden = true;
   agentView.hidden = true;
-  for (const button of find('main-features').querySelectorAll('[aria-current]')) button.removeAttribute('aria-current');
+  for (const button of document.querySelectorAll(':is(#primary-navigation, #plugin-navigation) [aria-current]')) button.removeAttribute('aria-current');
   view.hidden = false;
   entry.setAttribute('aria-current', 'page');
   if (narrowNavigation.matches) setSidebar(false);
@@ -3119,6 +3173,10 @@ const plugins = bindPlugins((view, title, entry) => {
   prompt.setSelectionRange(prompt.value.length, prompt.value.length);
 }, () => knowledge?.open());
 find('settings-open-mcp').addEventListener('click', () => plugins.open('mcp'));
+const builderReview = bindBuilderReview({ openPanel: openFeaturePreview, openWorkflow: (id, opener) => plugins.openWorkflow(id, opener),
+  openSkillRevision: (name, title, revision, opener) => plugins.openSkillRevision(name, title, revision, opener),
+  refresh: () => { if (current) refresh(current); } });
+find('open-python-envs').addEventListener('click', () => void builderReview.pythonEnvironments(find('open-python-envs')));
 for (const id of ['open-chat', 'open-jobs']) {
   find(id).addEventListener('click', () => { find('review-view').hidden = true; });
 }
@@ -3484,12 +3542,14 @@ document.addEventListener('keydown', (event) => {
     cancelTurn.click();
   }
 });
-stop.addEventListener('click', async () => {
+const stopDialog = find('stop-dialog');
+stop.addEventListener('click', () => stopDialog.showModal());
+stopDialog.addEventListener('submit', async event => {
+  if (event.submitter?.value !== 'stop') return;
+  event.preventDefault();
+  if (stop.disabled) return;
   stop.disabled = true;
-  if (topMenu.open) {
-    topMenu.open = false;
-    menuTrigger.focus();
-  }
+  stopDialog.close();
   try {
     await request('/api/stop', { data: {} });
     stopped = true;
@@ -3510,8 +3570,41 @@ function legacyKnowledgeLink(hash) {
   return hash === '#knowledge' || new URLSearchParams(hash.slice(1)).get('view') === 'knowledge';
 }
 
+const showProductDocs = bindProductDocs();
+const renderChatProposals = bindChatProposals({
+  project: openProjectDialog,
+  plugin: (preview, continuation, decline) => plugins.reviewProposal(preview, continuation, decline),
+  market: (item, continuation, opener, decline) => plugins.openMarketProposal(item, continuation, opener, decline),
+  mcp: (offer, opener) => {
+    plugins.open('mcp');
+    loadCustomMcp.propose(offer, opener);
+  },
+  git: offer => knowledge.proposeSubscription(offer),
+  open: section => plugins.open(section),
+  builder: (offer, opener) => builderReview.openProposal(offer, opener),
+});
+const showDoctorTarget = bindDoctor(area => {
+  if (area === 'mcp' || area === 'plugins' || area === 'marketplace') {
+    plugins.open(area === 'marketplace' ? 'share' : area);
+    if (area === 'marketplace') find('share-open-connection').focus();
+    return;
+  }
+  const section = { gateway: 'model', search: 'model', 'web-reading': 'runtime', settings: 'runtime',
+    helpers: 'model', maintenance: 'about', backups: 'about', versions: 'about' }[area];
+  if (!section || !switchSettingsSection(section)) return;
+  showSettings();
+  if (settingsView.hidden) return;
+  if (section === 'model') selectProvider(area === 'helpers' && showExternalProviders ? 'codex_cli' : 'gateway');
+  const target = find({ search: 'browser-search-engine', helpers: 'external-helper-settings',
+    maintenance: 'open-doctor', backups: 'open-doctor', versions: 'about-details' }[area] ?? 'settings-' + section + '-title');
+  if (target) { target.tabIndex = -1; target.focus(); }
+}, () => showProductDocs('#oep-doc=1.0.18/operations/upgrade'));
 window.addEventListener('hashchange', () => {
-  if (!knowledge || !legacyKnowledgeLink(location.hash)) return;
+  const hash = location.hash;
+  showProductDocs(hash);
+  showDoctorTarget(hash);
+  if (/^#(?:oep-doc=|doctor=)/.test(hash)) history.replaceState(null, '', '/');
+  if (!knowledge || !legacyKnowledgeLink(hash)) return;
   plugins.open('knowledge');
   history.replaceState(null, '', '/');
 });
@@ -3520,9 +3613,11 @@ try {
   const pairedLaunch = new URLSearchParams(location.hash.slice(1)).has('pair');
   // A desktop notification can reopen the workbench at an item; connect() clears the address.
   const attentionLink = attentionTarget(location.hash);
+  const docsLink = location.hash;
   const legacyKnowledge = legacyKnowledgeLink(location.hash) ||
     ['oep.activeView', 'oep.view'].some(key => localStorage.getItem(key) === 'knowledge');
   const bootstrap = await connect();
+  restoreSidebar();
   if (!localStorage.getItem('oep.locale') && bootstrap.setupLocale) {
     setLocale(bootstrap.setupLocale);
     find('menu-locale').value = getLocale();
@@ -3662,6 +3757,8 @@ try {
   });
   for (const id of ['open-chat', 'open-jobs', 'open-review']) find(id).addEventListener('click', syncNavigation);
   if (attentionLink) attention.show(attentionLink);
+  showProductDocs(docsLink);
+  showDoctorTarget(docsLink);
   window.setInterval(() => {
     if (!stopped && !document.hidden) void refreshAgents().catch(() => {});
   }, 10_000);

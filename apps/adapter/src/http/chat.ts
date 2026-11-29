@@ -10,7 +10,7 @@ import { knowledgeMcpName, knowledgeToolName } from '../opencode/knowledge-mcp.t
 import { call } from '../opencode/client.ts';
 import { providerID } from '../opencode/gateway.ts';
 import { submissionCount, waitForOutcome } from '../opencode/reconcile.ts';
-import { awaitBrokerReady, createSession, promptID, submitOnce, validateSessionProfile } from '../opencode/sessions.ts';
+import { awaitBrokerReady, createSession, promptID, submitOnce, validateSessionProfile, withReadyPeer } from '../opencode/sessions.ts';
 import type { Agent } from '../opencode/sessions.ts';
 import { allowedModelTool, biQueryTool, browserTool, delegateTool, knowledgeTool, readFileTool, retainsPermissions, searxngTool, sessionPermissions, webReadTool, webSearchTool, webTestTool, workflowTool, writeFileTool, writeWorkbookTool } from '../opencode/permissions.ts';
 import { approvalMessage, SubmitApprovals } from '../opencode/browser-tools.ts';
@@ -25,7 +25,7 @@ import { skillResourceArgs } from '../runs/capability-library.ts';
 import { legacyWorkspace } from '../runs/agent-ledger.ts';
 import { ModelSeat } from '../opencode/model-seat.ts';
 import { nonceMarker, objectRecord, stripTransportText, transportField } from '../opencode/tool-transport.ts';
-import { AttachmentService, publicAttachment } from '../runs/attachments.ts';
+import { AttachmentService, proposalPackageType, publicAttachment } from '../runs/attachments.ts';
 import { LocalReferences, referenceReadArgs } from '../runs/local-references.ts';
 import type { LocalReference } from '../runs/reference-ledger.ts';
 import type { ReferencePicker } from '../runs/reference-picker.ts';
@@ -35,7 +35,8 @@ import type { Destination } from '../channels/transport.ts';
 import type { ProjectID, WebSession, WebStore } from '../runs/web-store.ts';
 import { publishWorkbook, workbookLimit, workbookMime, workbookName } from '../runs/web-workbook.ts';
 import { readFileResult, runFiles, workbookInput } from '../runs/controlled-files.ts';
-import { until } from '../../../../scripts/phase0/probe-http.ts';
+import { ProbeDeadlineError, transportCause, until } from '../../../../scripts/phase0/probe-http.ts';
+import { PeerOwnershipTimeout } from '../../../../scripts/phase0/probe-listeners.ts';
 import { HttpError } from './errors.ts';
 import { describeTurnError, webMessage } from './messages.ts';
 import { turnMarker } from '../opencode/turn-limits.ts';
@@ -51,10 +52,24 @@ import { ExternalExecutionUnknown } from '../runs/external-executor.ts';
 import { externalTurnSnapshot } from '../runs/external-turn.ts';
 import { externalError } from './external-helpers.ts';
 import { blockedExternalName, blockedExternalText } from '../runs/external-sources.ts';
+import { docsTool, doctorTool, helperCommandTool, proposalAction, proposalStatusTool } from '../opencode/product-tools.ts';
+import { searchProductDocs, type ProductDocs } from '../runs/product-docs.ts';
+import type { Doctor, DoctorArea } from '../runs/doctor.ts';
+import type { ChatProposals } from '../runs/chat-proposals.ts';
 import type { WorkflowService } from '../runs/workflow-service.ts';
 import type { AgentTaskExecution, AgentTaskPolicy } from '../runs/agent-task.ts';
 import { workflowPythonFiles } from '../runs/workflow-python.ts';
 import { parameterMatches, workflowFields, workflowId } from '../runs/workflow-definition.ts';
+import { builderToolNames, pythonTool } from '../opencode/permissions.ts';
+import type { Builder } from '../runs/builder/builder.ts';
+import { invokeBuilderTool } from '../runs/builder/build-tools.ts';
+import { PythonEnvironments } from '../runs/python-env.ts';
+import type { PythonSandbox } from '../runs/python-sandbox.ts';
+
+// Assistants get the builder tools with one of these Skills, and sandbox Python with the last two.
+const builderSkills = ['oep-workflow-builder', 'oep-skill-creator'];
+export const sandboxTurnSeconds = 75;
+const pythonSkills = ['oep-log-analyzer', 'oep-workflow-builder'];
 
 export type Turn = { id: string; text: string; attachments: string[]; workbook: boolean; replyTo?: string; externalConfirmation?: string;
   projectFiles?: string[] };
@@ -73,6 +88,7 @@ type ToolCard = SearchReport & {
   id: string; name: string; status: 'running' | 'done' | 'failed' | 'cancelled'; startedAt: number; finishedAt?: number;
   input: string; output: string;
   workflow?: { id: string; assistant: string; prefill: Record<string, unknown>; run?: string };
+  python?: { env: string; run: string; files: { path: string; bytes: number; sha256: string }[] };
 };
 
 function workflowOffer(content: string[], input: unknown): ToolCard['workflow'] {
@@ -121,7 +137,7 @@ export function publicSession({ id, agent, alias, createdAt, title, project, kno
 }
 
 type RuntimeConnection = Pick<Runtime, 'client' | 'alias' | 'aliases' | 'setTurnBoundary' | 'gatewayCursor' | 'gatewaySince' | 'redact'> &
-  Partial<Pick<Runtime, 'remoteMcp' | 'knowledge' | 'modelSeat' | 'toolTickets' | 'webSearch' | 'browserSearch' | 'readWebPage' | 'agentBrowser' | 'webEdge' | 'searxng'>>;
+  Partial<Pick<Runtime, 'remoteMcp' | 'knowledge' | 'modelSeat' | 'toolTickets' | 'webSearch' | 'browserSearch' | 'readWebPage' | 'agentBrowser' | 'webEdge' | 'searxng' | 'startupReadiness'>>;
 const standaloneDispatchers = new WeakMap<WebStore, { dispatcher: Dispatcher; users: number }>();
 
 export class ChatService {
@@ -136,17 +152,34 @@ export class ChatService {
   private readonly stop = new AbortController();
   private readonly submitApprovals = new SubmitApprovals();
   private readonly recovering = new Set<string>();
+  // The paired owner browser that sent each web turn. `product` marks turns of Main in the default project, which get the
+  // Doctor product tools; every paired web turn can submit capability builder drafts to that pairing.
+  private readonly pairedTurns = new Map<string, { owner: string; current: () => boolean; product: boolean }>();
   private readonly switching = new Set<string>();
   private readonly executing = new Map<string, { stop: AbortController; done: Promise<void> }>();
+  private building?: { builder: Builder; sandbox: PythonSandbox; environments: PythonEnvironments };
+
+  /** Enables the capability builder and sandbox Python tools (design OEP_AGENT_CAPABILITY_BUILDER, phase B0). */
+  useBuilder(building: NonNullable<ChatService['building']>) {
+    this.building = building;
+  }
+
+  private pythonEnvironment(agentID: string, project: ProjectID) {
+    return this.building?.environments.ensure(agentID, project).id;
+  }
   private readonly modelSeat: ModelSeat;
   private readonly dispatcher: Dispatcher;
   private readonly standalone?: { dispatcher: Dispatcher; users: number };
   private readonly workKind: string;
   private readonly delegations?: DelegationService;
   private readonly workflows?: WorkflowService;
+  private readonly productDocs?: ProductDocs;
+  private readonly doctor?: Doctor;
+  private readonly proposals?: ChatProposals;
 
   constructor(store: WebStore, runtime: RuntimeConnection, root: string, audit: string, notify: (sessionID: string) => void,
-    ledger = store, dispatcher?: Dispatcher, delegations?: DelegationService, picker?: ReferencePicker, workflows?: WorkflowService) {
+    ledger = store, dispatcher?: Dispatcher, delegations?: DelegationService, picker?: ReferencePicker, workflows?: WorkflowService,
+    productDocs?: ProductDocs, doctor?: Doctor, proposals?: ChatProposals) {
     this.store = store;
     this.ledger = ledger;
     this.runtime = runtime;
@@ -158,6 +191,9 @@ export class ChatService {
     if (store.references) this.references = new LocalReferences(store.references, root, picker);
     this.delegations = delegations;
     this.workflows = workflows;
+    this.productDocs = productDocs;
+    this.doctor = doctor;
+    this.proposals = proposals;
     if (!dispatcher) {
       const shared = standaloneDispatchers.get(ledger) ?? { dispatcher: new Dispatcher(ledger.workItems), users: 0 };
       standaloneDispatchers.set(ledger, shared);
@@ -222,9 +258,10 @@ export class ChatService {
   private permissions(session: Pick<WebSession, 'project' | 'knowledgeDisabled'>, agentID: string,
     workspaceID: string, origin: SessionOrigin, vaults: readonly string[], delegation: boolean, skills: readonly string[], biQuery: boolean,
     workflow = false, webRead = false, webSearch = false, task?: AgentTaskPolicy,
-    browsing: { browser?: boolean; webTest?: boolean; searxng?: boolean } = {}) {
+    browsing: { browser?: boolean; webTest?: boolean; searxng?: boolean; ownerProductTools?: boolean; builder?: boolean; python?: boolean } = {}) {
     const custom = this.customMcpTools(agentID, workspaceID, session.project, task?.capabilities.mcp);
     return sessionPermissions({ agentID, origin, custom, delegation, skills, workflow, webRead, webSearch, ...browsing,
+      productDocs: Boolean(this.runtime.toolTickets && !task && session.project === 'default'),
       status: Boolean(this.runtime.toolTickets), files: Boolean(this.runtime.toolTickets),
       workbook: Boolean(this.runtime.toolTickets && this.ledger.workbookEnabled(agentID)),
       knowledge: Boolean(this.runtime.toolTickets && vaults.length), biQuery: Boolean(this.runtime.toolTickets && biQuery) });
@@ -292,8 +329,15 @@ export class ChatService {
     const browsing = { browser: webRead && Boolean(this.runtime.agentBrowser) && skillNames.includes('agent-browser'),
       webTest: webRead && Boolean(this.runtime.agentBrowser) && skillNames.includes('web-test'),
       // searxng-search uses the local SearXNG, or OEP's other search when SearXNG is off or missing.
+      ownerProductTools: !task && session.project === 'default' && Boolean(turnId && this.pairedTurns.get(turnId)?.product &&
+        this.pairedTurns.get(turnId)?.current()),
       searxng: !task && !confidential && Boolean(webSettings && webSettings.webSearch) && skillNames.includes('searxng-search') &&
-        (webSearch || this.ledger.searxngFallback() && Boolean(this.runtime.searxng?.available())) };
+        (webSearch || this.ledger.searxngFallback() && Boolean(this.runtime.searxng?.available())),
+      // Builder tools are proposal-only. Sandbox Python has no network, so confidential context may use it.
+      // Builder submissions are bound to the paired owner browser that sent the turn, so only paired web turns get them.
+      builder: !task && !delegated && origin === 'web' && Boolean(turnId && this.pairedTurns.get(turnId)?.current()) &&
+        Boolean(this.building && this.runtime.toolTickets) && skillNames.some(name => builderSkills.includes(name)),
+      python: !task && !delegated && Boolean(this.building && this.runtime.toolTickets) && skillNames.some(name => pythonSkills.includes(name)) };
     const permissions = this.permissions(session, owner.agentID, owner.workspaceID, origin, vaults,
       Boolean(!task && turnId && this.runtime.toolTickets && this.delegations?.allows(turnId, this.store.runStore)),
       skillNames, bi.length > 0, workflows.length > 0, webRead, webSearch, task, browsing);
@@ -375,13 +419,14 @@ export class ChatService {
     const local = { id, project, agent, alias, createdAt, knowledgeDisabled: Number(knowledgeDisabled) };
     const skills = this.ledger.capabilityLibrary().grants(agentID)
       .filter(({ name }) => !task || task.capabilities.skills.includes(name));
-    const modelWorkspace = await workspaceTask('prepareSession', [this.root, profile.directory, id, agentID === 'main', skills], signal);
+    const { modelWorkspace, rejected } = await workspaceTask('prepareSession', [this.root, profile.directory, id, agentID === 'main', skills], signal);
     signal.throwIfAborted();
     if (this.profile(agentID, workspaceID, project).revision !== profile.revision) throw new HttpError(409, 'session-unavailable');
     const vaults = this.knowledgeVaults(agentID, workspaceID, local.knowledgeDisabled)
       .filter(id => !task || task.capabilities.knowledge.includes(id));
     const bi = this.runtime.knowledge?.biBindings(vaults) ?? [];
-    const permissions = this.permissions(local, agentID, workspaceID, origin, vaults, false, skills.map(({ name }) => name), bi.length > 0,
+    const projectedSkills = skills.map(({ name }) => name).filter(name => !rejected.includes(name));
+    const permissions = this.permissions(local, agentID, workspaceID, origin, vaults, false, projectedSkills, bi.length > 0,
       false, false, false, task);
     const upstreamID = await createSession(this.runtime.client, modelWorkspace, agent, alias, permissions, signal);
     const session = { ...local, upstreamID };
@@ -404,6 +449,30 @@ export class ChatService {
       cursor = page.cursor?.next;
     }
     return { data };
+  }
+
+  // Sandbox output links come from server records, never from model text alone. Builder consent cards are ChatProposals
+  // cards, listed with the conversation state like the Doctor cards.
+  private toolExtras(session: WebSession, name: string, content: string[]): Pick<ToolCard, 'python'> {
+    if (!this.building) return {};
+    let result: Record<string, unknown> | undefined;
+    for (const text of content) {
+      try { result = objectRecord(JSON.parse(text)); if (result) break; } catch { /* Plain text output. */ }
+    }
+    if (!result) return {};
+    if (name.endsWith(pythonTool) && typeof result.run === 'string' && /^[a-f\d]{32}$/.test(result.run) && Array.isArray(result.files)) {
+      const owner = this.store.sessionOwner(session);
+      const env = owner && this.pythonEnvironment(owner.agentID, session.project);
+      if (env) {
+        const files = result.files.flatMap(file => {
+          const item = objectRecord(file);
+          return item && typeof item.path === 'string' && typeof item.bytes === 'number' && typeof item.sha256 === 'string' &&
+            /^[a-f\d]{64}$/.test(item.sha256) ? [{ path: item.path, bytes: item.bytes, sha256: item.sha256 }] : [];
+        }).slice(0, 50);
+        return { python: { env, run: result.run, files } };
+      }
+    }
+    return {};
   }
 
   async state(session: WebSession, readOnly = false, { fullTranscript = readOnly } = {}) {
@@ -447,7 +516,8 @@ export class ChatService {
             startedAt: part.time.created, finishedAt: part.time.completed ?? (status === 'cancelled' ? turn?.finishedAt : undefined),
             input: toolText(state.input, this.runtime.redact),
             output: toolText(output, this.runtime.redact), ...searchReport,
-            ...(part.name === workflowTool && status === 'done' && { workflow: workflowOffer(content, state.input) }) }];
+            ...(part.name === workflowTool && status === 'done' && { workflow: workflowOffer(content, state.input) }),
+            ...(status === 'done' && this.toolExtras(session, part.name, content)) }];
         });
         return text.trim() || tools.length ? [{ id: message.id, role: 'assistant', runId: turn?.id,
           text: stripTransportText(this.runtime.redact(text)), createdAt: message.time?.created, tools }] : [];
@@ -537,7 +607,7 @@ export class ChatService {
   }
 
   async submit(session: WebSession, input: Turn, reply?: { id: string; text: string }, channel?: Destination,
-    lease?: TurnLease, signal = lease?.signal ?? AbortSignal.timeout(30_000)) {
+    lease?: TurnLease, signal = lease?.signal ?? AbortSignal.timeout(30_000), pair?: { owner: string; current: () => boolean }) {
     if (this.switching.has(session.id)) throw new HttpError(409, 'model-changing');
     const hash = createHash('sha256').update(JSON.stringify({ ...input, externalConfirmation: undefined })).digest('hex');
     const existing = this.store.turn(session.id, input.id);
@@ -587,7 +657,11 @@ export class ChatService {
     const modelFallback = this.runtime.aliases.includes(session.alias) ? undefined : this.runtime.alias;
     const accept = () => {
       if (this.store.hasTurn(input.id)) throw new HttpError(409, 'message-id-unavailable');
-      return this.acceptTurn(session, input, hash, reply, channel, lease);
+      if (pair && !channel && !lease) {
+        this.pairedTurns.set(input.id, { ...pair, product: owner.agentID === 'main' && session.project === 'default' });
+      }
+      try { return this.acceptTurn(session, input, hash, reply, channel, lease); }
+      catch (error) { this.pairedTurns.delete(input.id); throw error; }
     };
     const run = modelFallback ? await this.applyModel(session, modelFallback, accept) : accept();
     if (lease) {
@@ -664,6 +738,7 @@ export class ChatService {
       if (this.store.get(run.id).state === 'accepted') this.store.change(run.id, 'cancelled', { finishedAt: Date.now() });
     } finally {
       this.executing.delete(run.id);
+      this.pairedTurns.delete(run.id);
       this.notify(session.id);
     }
     const state = this.store.get(run.id).state;
@@ -846,6 +921,7 @@ export class ChatService {
     const startedAt = Date.now();
     let timeoutMs = limits.timeoutSeconds * 1000;
     let timeout = setTimeout(expire, timeoutMs);
+    let extendForSandbox = () => {};
     const signal = AbortSignal.any([this.stop.signal, cancelled, boundary.signal]);
     let state: 'verified' | 'failed' | 'indeterminate' | 'cancelled' = 'failed';
     let error: string | undefined;
@@ -855,6 +931,11 @@ export class ChatService {
     let unsubscribe: (() => void) | undefined;
     let closeTickets: (() => void) | undefined;
     let workbookWritten = false;
+    const pairing = this.pairedTurns.get(run.id);
+    const paired = pairing?.product ? pairing : undefined;
+    const startup = paired?.current() && this.runtime.startupReadiness?.begin();
+    let gatewayAttempted = false;
+    let startupFailure: 'peer-ownership-timeout' | 'deadline' | 'broker-unavailable' | 'invalid-profile' | 'other' | undefined;
     const update = (state: RunState) => { this.store.change(run.id, state); this.notify(session.id); };
     try {
       this.stop.signal.throwIfAborted();
@@ -866,30 +947,57 @@ export class ChatService {
       const search = !task && projectRevision === undefined && !initiallyConfidential && webSettings?.webSearch
         ? await activeWebSearch(this.runtime, this.ledger, signal) : undefined;
       const readScope = () => this.executionScope(session, channel, run.id, Boolean(delegation), search, initiallyConfidential, projectRevision, task);
-      const upstream = await client.session.get({ sessionID }, call());
+      const upstream = await withReadyPeer(active => client.session.get({ sessionID }, { signal: active }), signal);
       if (upstream.id !== sessionID) throw new Error('Session ID mismatch');
       validateSessionProfile(upstream, run.workspace, session.agent, session.alias);
-      const scope = readScope();
-      const canWriteWorkbook = allowedModelTool(scope.permissions, writeWorkbookTool);
+      const admitted = readScope();
+      const canWriteWorkbook = allowedModelTool(admitted.permissions, writeWorkbookTool);
       if (input.workbook && !canWriteWorkbook) throw new HttpError(403, 'workbook-capability-disabled');
       const remoteBudget = delegation ? 0 : this.runtime.remoteMcp?.longExecutionBudget(
-        scope.permissions.filter(({ effect }) => effect === 'allow').map(({ action }) => action)) ?? 0;
+        admitted.permissions.filter(({ effect }) => effect === 'allow').map(({ action }) => action)) ?? 0;
       if (remoteBudget) {
         timeoutMs += remoteBudget;
         clearTimeout(timeout);
         timeout = setTimeout(expire, Math.max(0, timeoutMs - (Date.now() - startedAt)));
       }
-      if (scope.model !== run.alias || run.workspace !== this.modelWorkspace(session)) throw new Error('Dispatch scope mismatch');
-      if (await workspaceTask('projectSkills', [run.workspace, scope.skills], signal)) {
+      // A sandbox run or builder trial may use up to 75 s of sandbox time per call. The turn limit grows by that
+      // budget once, when the first such call starts, so turns that never use the sandbox keep the owner's limit.
+      let sandboxExtended = remoteBudget > 0;
+      extendForSandbox = () => {
+        if (sandboxExtended || !this.building) return;
+        sandboxExtended = true;
+        timeoutMs += Math.min(this.building.sandbox.limits().timeoutSeconds, sandboxTurnSeconds) * 1000 + 15_000;
+        clearTimeout(timeout);
+        timeout = setTimeout(expire, Math.max(0, timeoutMs - (Date.now() - startedAt)));
+      };
+      if (admitted.model !== run.alias || run.workspace !== this.modelWorkspace(session)) throw new Error('Dispatch scope mismatch');
+      if (startup) startup.phase('skills');
+      const { changed, rejected } = await workspaceTask('projectSkills', [run.workspace, admitted.skills], signal);
+      const rejectedNames = new Set(rejected);
+      const skillTools = new Map([['agent-browser', browserTool], ['web-test', webTestTool], ['searxng-search', searxngTool]]);
+      const rejectedTools = new Set(rejected.map(name => skillTools.get(name)));
+      // Builder and sandbox Python tools come with their Skills; withhold them when every such Skill was rejected.
+      const kept = admitted.skills.map(({ name }) => name).filter(name => !rejectedNames.has(name));
+      if (!kept.some(name => builderSkills.includes(name))) for (const tool of builderToolNames) rejectedTools.add(tool);
+      if (!kept.some(name => pythonSkills.includes(name))) rejectedTools.add(pythonTool);
+      const projectedScope = (scope: typeof admitted) => rejected.length ? {
+        ...scope,
+        skills: scope.skills.filter(({ name }) => !rejectedNames.has(name)),
+        permissions: scope.permissions.filter(({ action, resource }) =>
+          !rejectedTools.has(action) && !(action === 'skill' && rejectedNames.has(resource))),
+      } : scope;
+      const scope = projectedScope(admitted);
+      if (changed) {
         await until(async (deadline) => {
           const { data } = await client.skill.list({ location: { directory: run.workspace } }, { signal: AbortSignal.any([deadline, signal]) });
           const names = new Set(data.map(({ id }) => id));
           return scope.skills.every(({ name }) => names.has(name)) ? true : undefined;
         }, 3000);
       }
-      await client.session.update({ sessionID, permissions: scope.permissions }, call());
+      if (startup) startup.phase('permissions');
+      await withReadyPeer(active => client.session.update({ sessionID, permissions: scope.permissions }, { signal: active }), signal);
       const liveScope = () => {
-        try { return readScope(); }
+        try { return projectedScope(readScope()); }
         catch { /* Invalid live ownership or configuration revokes this turn. */ }
       };
       const checkScope = () => {
@@ -905,8 +1013,14 @@ export class ChatService {
       checkScope();
       unsubscribe = this.ledger.onExecutionChange(checkScope);
       recheck = setInterval(checkScope, 250);
+      if (startup) startup.phase('workspace');
       await workspaceTask('checkDirectory', [run.workspace], signal);
-      if (this.runtime.toolTickets) await awaitBrokerReady(client, run.workspace, signal);
+      if (this.runtime.toolTickets) {
+        if (startup) startup.phase('broker');
+        await awaitBrokerReady(client, run.workspace, signal);
+      }
+      if (startup) startup.phase('prompt');
+      if (startup && this.runtime.toolTickets) this.doctor?.event('mcp', 'broker-ready');
       const files = runFiles(run.workspace, run.id);
       const selected = this.pendingFiles(session, input.attachments, scope.origin === 'web');
       const parts = this.attachments.prompt(session.id, this.workspace(session), selected.uploads);
@@ -938,7 +1052,12 @@ export class ChatService {
           return { id, description, parameters: parameters.filter(param => (param as { scope?: string }).scope !== 'static')
             .map(param => { const { name, label, kind, required } = param as Record<string, unknown>; return { name, label, kind, required }; }) };
         })).slice(0, 12_000)}` : '';
-      const additional = [quote, parts.text, fileReferences, referenceContext, output, assistant, biQuerySkill(scope.bi), resultContext, workflowContext]
+      const docsGuidance = allowedModelTool(scope.permissions, docsTool) ?
+        'For OEP product questions, call oep_docs_search and cite the returned title, heading, release and local link. Keep documented behavior separate from local observations.' : '';
+      const proposalGuidance = allowedModelTool(scope.permissions, proposalStatusTool) ?
+        'Use prepare tools when the owner asks to create an OEP project or install a capability. The owner can review the resulting card. Report only the adapter-confirmed outcome from oep_proposal_status.' : '';
+      const additional = [quote, parts.text, fileReferences, referenceContext, output, assistant, biQuerySkill(scope.bi), resultContext,
+        workflowContext, docsGuidance, proposalGuidance]
         .filter(Boolean).join('\n\n');
       signal.throwIfAborted();
       const write = (name: string, content: string) => {
@@ -971,13 +1090,28 @@ export class ChatService {
         // A browser read after a refused or script-rendered static read is audited as its own read.
         const result = await this.runtime.readWebPage!(url.href, toolSignal, authorize,
           { budget, rendering: target => this.ledger.recordWebLookup(scope.agentID, 'read', target) }).catch(error => {
+          this.doctor?.observe('web-reading', { status: 'degraded', reason: webReadIssue(error) });
           if (webReadIssue(error) === 'handoff') this.notify(session.id);
           throw error;
         });
+        this.doctor?.observe('web-reading', { status: 'ok' });
         return { ...result, text: this.runtime.redact(result.text), title: this.runtime.redact(result.title),
           url: this.runtime.redact(result.url) };
       };
       const invoke: import('../opencode/tool-tickets.ts').RunTools = async (name, args, toolSignal) => {
+        if (startup) startup.phase('tools');
+        if (name === docsTool) return searchProductDocs(this.productDocs, args.query as string,
+          args.locale as 'en' | 'zh-TW' | undefined, args.limit as number | undefined);
+        if (name === doctorTool && paired?.current()) return this.doctor?.status(args.area as DoctorArea, args.itemRef as string | undefined,
+          paired.owner + ':' + session.id);
+        if (name === helperCommandTool && paired?.current()) return { state: 'choose_source', settingsTarget: 'helpers', href: '/#doctor=helpers' };
+        if (name === proposalStatusTool && paired?.current()) {
+          return this.proposals?.cards(paired.owner, session.id).find(card => card.requestId === args.requestId) ??
+            { state: 'error', code: 'request_expired' };
+        }
+        const proposal = proposalAction(name);
+        if (proposal && paired?.current()) return this.proposals?.prepare(proposal, args,
+          { ...paired, conversation: session.id }, toolSignal);
         if (task) {
           const allowed = task.tool(name, args, toolSignal);
           if (task.waiting() && this.store.get(run.id).state === 'running') update('awaiting_permission');
@@ -1168,6 +1302,19 @@ export class ChatService {
             return { isError: true, error: error instanceof HttpError ? error.detail.code : 'workflow-run-failed' };
           }
         }
+        if ((builderToolNames as readonly string[]).includes(name) || name === pythonTool) {
+          const building = this.building;
+          if (!building || !liveScope() || !allowedModelTool(scope.permissions, name)) return { isError: true, error: 'builder-unavailable' };
+          if (name === pythonTool || name === 'oep_build_trial') extendForSandbox();
+          const owner = { agent: scope.agentID, project: session.project, session: session.id };
+          return invokeBuilderTool(name, args, { owner, model: scope.model, signal: toolSignal,
+            pairing: pairing && { owner: pairing.owner, current: pairing.current },
+            current: () => { if (!liveScope()) throw new Error('Tool authorization changed'); toolSignal.throwIfAborted(); },
+            readAttachment: id => {
+              const file = this.attachments.read(session.id, this.workspace(session), id, true);
+              return { name: file.name, data: file.data };
+            } }, building.builder, building.sandbox, this.pythonEnvironment(scope.agentID, session.project));
+        }
         if (name === delegateTool) confidential();
         if (name !== readFileTool) return this.delegations?.invoke(name, args, {
           store: this.store, session, input, channel, attachments: this.attachments, workspace: () => this.workspace(session),
@@ -1201,6 +1348,7 @@ export class ChatService {
         }
         if (typeof args.attachment === 'string') {
           const file = this.attachments.read(session.id, this.workspace(session), args.attachment, true);
+          if (file.mime === proposalPackageType) return { state: 'error', code: 'owner_review_only' };
           return readFileResult(file.name, file.data, file.sha256, file.mime.startsWith('text/'));
         }
         if (typeof args.artifact === 'string') {
@@ -1215,12 +1363,16 @@ export class ChatService {
       const nonce = attempt?.nonce ?? randomBytes(32).toString('hex');
       const marker = turnMarker(run.id);
       this.runtime.setTurnBoundary({ marker, limits, signal,
-        beforeRequest: delegation?.beforeRequest,
+        beforeRequest: () => {
+          if (startup && !gatewayAttempted) startup.phase('model');
+          gatewayAttempted = true;
+          delegation?.beforeRequest();
+        },
         pluginEventData: task?.pluginEventData,
         webEvidence: evidence.project,
         webGuidance: webSettings && webGuidance(allowedModelTool(scope.permissions, webReadTool),
           allowedModelTool(scope.permissions, webSearchTool), webSettings.webSearch, initiallyConfidential),
-        scope: { nonce, model: scope.model, permissions: scope.permissions, live: checkScope, issue: attempt?.issue,
+        scope: { nonce, model: scope.model, permissions: scope.permissions, live: checkScope, rejectedSkills: rejectedNames, issue: attempt?.issue,
           brokered: this.runtime.toolTickets?.brokered },
         addTools,
       });
@@ -1273,6 +1425,13 @@ export class ChatService {
         state = 'verified';
       }
     } catch (reason) {
+      if (startup) {
+        const cause = transportCause(reason);
+        startupFailure = cause instanceof PeerOwnershipTimeout ? 'peer-ownership-timeout' :
+          cause instanceof ProbeDeadlineError || cause instanceof DOMException && cause.name === 'TimeoutError' ? 'deadline' :
+          cause instanceof Error && cause.message === 'Tool broker unavailable' ? 'broker-unavailable' :
+          cause instanceof Error && cause.message === 'Session profile mismatch' ? 'invalid-profile' : 'other';
+      }
       closeTickets?.();
       if (cancelled.aborted || exceeded) state = 'cancelled';
       else if (sent) {
@@ -1307,6 +1466,16 @@ export class ChatService {
       }
     }
     const modelCalls = this.runtime.gatewaySince(cursor);
+    if (startup) {
+      startup.finish(state, gatewayAttempted || Boolean(modelCalls.length), startupFailure);
+      const evidence = this.runtime.startupReadiness?.status();
+      if (evidence?.reason) this.doctor?.event('mcp', evidence.reason);
+      else if (state === 'verified') this.doctor?.event('mcp', 'verified');
+      if (evidence?.values.recovered) this.doctor?.event('mcp', 'recovered');
+      if (evidence) appendFileSync(join(this.audit, '..', 'startup-readiness.jsonl'), JSON.stringify({
+        at: Date.now(), generation: this.runtime.startupReadiness?.generation, ...evidence,
+      }) + '\n');
+    }
     try {
       if (this.store.get(run.id).state !== 'cancelled') {
         this.store.change(run.id, state, { ...result, finishedAt: Date.now(), errors: error ? [error] : [],

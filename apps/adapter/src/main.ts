@@ -1,9 +1,10 @@
-import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync } from 'node:fs';
 import { createServer, validateHeaderValue } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { homedir } from 'node:os';
 import { jsonInput, send } from '../../../scripts/phase0/probe-http.ts';
 import { testCustomMcp } from '../../launcher/src/custom-mcp-probe.ts';
 import { atRepo } from '../../launcher/src/paths.ts';
@@ -75,6 +76,11 @@ import { legacyWorkspace, prepareBiWorkspace } from './runs/agent-ledger.ts';
 import { agentManagement, projectGitFolder } from './http/agents.ts';
 import { dpapiStorage } from './opencode/mcp-oauth-storage.ts';
 import { capabilityManagement } from './http/capabilities.ts';
+import { pythonEnvironmentRoutes } from './http/python-envs.ts';
+import { Builder } from './runs/builder/builder.ts';
+import { BuildStore } from './runs/builder/build-store.ts';
+import { PythonEnvironments } from './runs/python-env.ts';
+import { PythonSandbox } from './runs/python-sandbox.ts';
 import { knowledgeExport, type PortableContext } from './http/knowledge-portable.ts';
 import { WorkflowService } from './runs/workflow-service.ts';
 import { WorkflowAuthoring } from './runs/workflow-authoring.ts';
@@ -92,6 +98,15 @@ import { recoverPythonJobs } from './plugins/python.ts';
 import { Attention, attentionScope } from './runs/attention.ts';
 import { monitorMcpTrust, sameStdioCommand } from './runs/mcp-trust.ts';
 import type { CustomStdioMcp } from './runs/custom-mcp.ts';
+import { loadProductDocs } from './runs/product-docs.ts';
+import { Doctor, doctorArea, doctorAreas } from './runs/doctor.ts';
+import { maintenanceReaders, plainPath } from './runs/doctor-maintenance.ts';
+import { helperSetupCommand } from './runs/doctor-helper-command.ts';
+import { webLedgerVersion } from './runs/ledger.ts';
+import { ChatProposals, ProposalFault, type ProposalPlan } from './runs/chat-proposals.ts';
+import { fetchProposalFile, proposalPlan, withProposalArtifact } from './http/chat-proposal-plans.ts';
+import { assetKey } from './share-platform/catalog.ts';
+import { objectRecord } from './opencode/tool-transport.ts';
 
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -100,6 +115,9 @@ const assets = new Map([
   ['/message-operations.js', ['src/message-operations.js', 'text/javascript; charset=utf-8']],
   ['/transcript-navigation.js', ['src/transcript-navigation.js', 'text/javascript; charset=utf-8']],
   ['/app.js', ['src/app.js', 'text/javascript; charset=utf-8']],
+  ['/product-docs.js', ['src/product-docs.js', 'text/javascript; charset=utf-8']],
+  ['/doctor.js', ['src/doctor.js', 'text/javascript; charset=utf-8']],
+  ['/chat-proposals.js', ['src/chat-proposals.js', 'text/javascript; charset=utf-8']],
   ['/document-preview.html', ['document-preview.html', 'text/html; charset=utf-8']],
   ['/document-preview.js', ['src/document-preview.js', 'text/javascript; charset=utf-8']],
   ['/browser-handoff.js', ['src/browser-handoff.js', 'text/javascript; charset=utf-8']],
@@ -110,6 +128,7 @@ const assets = new Map([
   ['/plugins.js', ['src/plugins.js', 'text/javascript; charset=utf-8']],
   ['/attention.js', ['src/attention.js', 'text/javascript; charset=utf-8']],
   ['/capabilities.js', ['src/capabilities.js', 'text/javascript; charset=utf-8']],
+  ['/builder-review.js', ['src/builder-review.js', 'text/javascript; charset=utf-8']],
   ['/tabs.js', ['src/tabs.js', 'text/javascript; charset=utf-8']],
   ['/capability-cards.js', ['src/capability-cards.js', 'text/javascript; charset=utf-8']],
   ['/skill-details.js', ['src/skill-details.js', 'text/javascript; charset=utf-8']],
@@ -117,6 +136,7 @@ const assets = new Map([
   ['/share-platform.js', ['src/share-platform.js', 'text/javascript; charset=utf-8']],
   ['/agents.js', ['src/agents.js', 'text/javascript; charset=utf-8']],
   ['/project-explorer.js', ['src/project-explorer.js', 'text/javascript; charset=utf-8']],
+  ['/project-highlight.js', ['vendor/project-highlight.js', 'text/javascript; charset=utf-8']],
   ['/provider-logos.js', ['src/provider-logos.js', 'text/javascript; charset=utf-8']],
   ['/project-dialog.js', ['src/project-dialog.js', 'text/javascript; charset=utf-8']],
   ['/channels.js', ['src/channels.js', 'text/javascript; charset=utf-8']],
@@ -153,6 +173,17 @@ const assets = new Map([
   ['/i18n/zh-TW.js', ['src/i18n/zh-TW.js', 'text/javascript; charset=utf-8']],
   ['/style.css', ['src/style.css', 'text/css; charset=utf-8']],
 ]);
+const proposalMessages = new Map([
+  ['request_expired', 'proposal.request_expired'],
+  ['consent_required', 'proposal.consent_required'],
+  ['unsupported_source', 'proposal.unsupported_source'],
+  ['source_gone', 'proposal.source_gone'],
+  ['item_too_large', 'proposal.item_too_large'],
+  ['target_changed', 'proposal.target_changed'],
+  ['source_trust_failed', 'proposal.source_trust_failed'],
+  ['source_offline', 'proposal.source_offline'],
+  ['outcome_unknown', 'proposal.outcome_unknown'],
+] as const);
 
 const agents = ['inspector', 'workbook'] as const;
 
@@ -280,8 +311,68 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     catch (error) { void events.close(); store.close(); throw error; }
   })();
   const workflowAuthoring = new WorkflowAuthoring(store.capabilityLibrary(), pluginOptions?.dataRoot ?? root, runtime);
-  const chat = new ChatService(store, runtime, root, join(runtime.root, 'web-turns.jsonl'), (id) => events.notify(id), store, dispatcher,
-    delegations, referencePicker, workflows);
+  const productDocs = loadProductDocs(atRepo());
+  const doctor = new Doctor();
+  const proposalsAudit = join(root, 'chat-proposals.jsonl');
+  const proposals: ChatProposals = new ChatProposals((action, source, context, signal) => {
+    const session = sessions.get(context.conversation);
+    if (!session || store.sessionOwner(session)?.agentID !== 'main') throw new ProposalFault('owner_ui_required');
+    const references = chat.references;
+    return proposalPlan(action, source, {
+      async folder(id) {
+        const selected = references?.get(session.id, id);
+        if (!references || !selected?.directory || Date.now() - selected.createdAt > 15 * 60_000) throw new ProposalFault('local_reference_required');
+        if (!await references.isCurrentFolder(session.id, selected, signal)) throw new ProposalFault('source_gone');
+        return { path: selected.path, current: () => references.isCurrentFolder(session.id, selected, AbortSignal.timeout(5000)) };
+      },
+      async file(id) {
+        const original = store.attachment(session.id, id);
+        if (original) {
+          const read = () => chat.attachments.read(session.id, chat.workspace(session), id, false);
+          const { name, data, sha256 } = read();
+          return { name, bytes: data, current: async () => read().sha256 === sha256 };
+        }
+        const selected = references?.get(session.id, id);
+        if (!selected || selected.directory || !references || Date.now() - selected.createdAt > 15 * 60_000) {
+          throw new ProposalFault('local_reference_required');
+        }
+        const { bytes, hash } = await references.readSelectedFile(selected, signal);
+        return { name: selected.name, bytes, current: async () => references.get(session.id, id)?.revision === selected.revision &&
+          (await references.readSelectedFile(selected, AbortSignal.timeout(5000))).hash === hash };
+      },
+      projectPath: (name, repositoryUrl) => management.previewProjectFolder({ locale: 'zh-TW', name,
+        ...(repositoryUrl && { repositoryUrl }) }).path,
+      market: selection => {
+        const binding = sharePlatform.cachedBinding();
+        const item = sharePlatform.cachedCatalog().items.find(entry => assetKey(entry.asset) === assetKey(selection.asset!) &&
+          (entry.kind === action || action === 'knowledge' && entry.kind === 'bi_dataset'));
+        if (binding && item) return { binding, item };
+      },
+    });
+  }, id => events.notify(id), entry => appendFileSync(proposalsAudit, JSON.stringify(entry) + '\n'));
+  if (existsSync(proposalsAudit)) {
+    try {
+      plainPath(proposalsAudit);
+      const descriptor = openSync(proposalsAudit, 'r');
+      try {
+        const size = fstatSync(descriptor).size;
+        const tail = Buffer.alloc(Math.min(size, 256 * 1024));
+        const read = readSync(descriptor, tail, 0, tail.length, size - tail.length);
+        proposals.recover(tail.subarray(0, read).toString('utf8').split('\n'));
+      } finally { closeSync(descriptor); }
+    } catch { /* Independent domain receipts remain available when the proposal audit cannot be read. */ }
+  }
+  const chat: ChatService = new ChatService(store, runtime, root, join(runtime.root, 'web-turns.jsonl'), (id) => events.notify(id), store, dispatcher,
+    delegations, referencePicker, workflows, productDocs, doctor, proposals);
+  // Capability builder (B0): per-project sandbox Python and builder tools. Submissions are ChatProposals cards.
+  const pythonEnvironments = new PythonEnvironments(pluginRoot);
+  const pythonSandbox = new PythonSandbox(pluginRoot, pythonEnvironments);
+  const builder = new Builder({ store: new BuildStore(pluginRoot), library: () => store.capabilityLibrary(),
+    workflowStore: () => store.workflowStore(), workflows, sandbox: pythonSandbox, proposals, plugins,
+    environment: owner => pythonEnvironments.ensure(owner.agent, owner.project).id,
+    workflowsEnabled: () => enabledPreviews().includes('workflows'), redact: runtime.redact });
+  chat.useBuilder({ builder, sandbox: pythonSandbox, environments: pythonEnvironments });
+  const pythonApi = pythonEnvironmentRoutes(pythonEnvironments, pythonSandbox);
   const agentTasks = new AgentTaskRunner(store, runtime, chat, workflows, session => {
     sessions.set(session.id, session);
     upstreamIDs.set(session.upstreamID, session.id);
@@ -306,6 +397,11 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     },
     workflows: () => workflows.attention(),
     submitApprovals: () => chat.pendingSubmitApprovals(),
+    chatProposals: () => proposals.pending().flatMap(proposal => {
+      const session = sessions.get(proposal.session);
+      const owner = session && store.sessionOwner(session);
+      return owner?.origin === 'web' ? [{ ...proposal, assistant: owner.agentID, workspace: owner.workspaceID }] : [];
+    }),
     pluginEvents: () => store.pluginEvents().attention(),
     plugins: () => plugins.list().map(({ id, name }) => ({ id, name })),
   });
@@ -331,7 +427,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const management = agentManagement(root, store, runtime, telegram, external, { dataRoot: pluginRoot, git: projectGit, secrets: projectSecrets });
   const gitReferences = new GitReferences(root, pluginOptions?.attachmentGit ?? projectGit);
   const loginExchanges = new Map<string, { owner: string; relay: LoginExchange }>();
-  const capabilities = capabilityManagement(store, runtime.knowledge, referencePicker ?? pickLocalReference, workflows, workflowAuthoring, () => runtime.alias);
+  const capabilities = capabilityManagement(store, runtime.knowledge, referencePicker ?? pickLocalReference, workflows, workflowAuthoring, () => runtime.alias,
+    { workflow: id => builder.proofForWorkflow(id), skillRevision: (name, revision) => builder.proofForSkillRevision(name, revision) });
   const portableContext: PortableContext = { domains: (vault) => extraction?.exportDomains(vault) ?? [],
     benchmarkScore: (vault, revision) => extraction?.publishedBenchmarkScore(vault, revision),
     secret: (value) => runtime.redact(value) !== value };
@@ -359,6 +456,140 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       restartRequired: !sameModels(selection.ids), canRestart: Boolean(requestRestart),
       ...(store.gatewayDefaultNeedsReview() && { gatewayDefaultNeedsReview: true }) };
   };
+  const releaseManifest = (() => {
+    try { return JSON.parse(readFileSync(atRepo('config/release.manifest.json'), 'utf8')); }
+    catch { return undefined; }
+  })();
+  maintenanceReaders(doctor, pluginRoot, releaseManifest ? dirname(atRepo()) : undefined,
+    releaseManifest ? join(homedir(), 'Documents', 'OEP-Backups') : undefined);
+  doctor.event('mcp', 'runtime-ready');
+  if (runtime.toolTickets) doctor.event('mcp', 'broker-listening');
+  doctor.readFrom('gateway', () => {
+    const { at, duration } = runtime.gatewayObservation();
+    const aliases = runtime.aliasHealth();
+    const available = at === undefined ? undefined : aliases.filter(entry => entry.healthy).length;
+    const defaultAvailable = at === undefined ? undefined : aliases.find(entry => entry.alias === runtime.alias)?.healthy;
+    return { at: at ?? null, status: !runtime.credentialsConfigured ? 'unavailable' : at === undefined ? 'unknown' : defaultAvailable ? 'ok' : 'degraded',
+      reason: !runtime.credentialsConfigured ? 'unconfigured' : defaultAvailable === false ? 'check-failed' : undefined,
+      values: { configured: runtime.credentialsConfigured, approved: modelSelection().ids.length, available, defaultAvailable,
+        latency: duration === undefined ? undefined : duration < 1000 ? 'under-1s' : duration < 5000 ? '1-5s' : 'over-5s' } };
+  });
+  doctor.readFrom('search', () => {
+    const searxng = runtime.searxng?.status();
+    return { values: { source: store.gatewaySearchDefault() ? 'gateway' : store.browserSearchEngine(),
+      fallback: store.browserSearchFallbackOrder(), searxngAvailable: searxng?.available ?? false,
+      searxngState: searxng?.state ?? 'unavailable', searxngEnabled: store.searxngFallback() } };
+  });
+  doctor.readFrom('web-reading', () => {
+    const edge = runtime.webEdge;
+    const edgeDetected = edge?.available() ?? false;
+    const handingOff = Boolean(edge?.handoff());
+    const profileBusy = edge?.profileBusy;
+    return { status: handingOff || profileBusy ? 'degraded' : edgeDetected ? 'unknown' : 'unavailable',
+      reason: handingOff ? 'handoff' : profileBusy ? 'profile-busy' : edgeDetected ? undefined : 'edge-missing',
+      values: { edgeDetected, handingOff, profileBusy, running: edge?.running, controlConnected: edge?.controlConnected } };
+  });
+  doctor.readFrom('settings', () => {
+    const previews = enabledPreviews();
+    const restartRequired = !sameModels(modelSelection().ids);
+    return { status: restartRequired ? 'degraded' : 'ok', reason: restartRequired ? 'restart-required' : undefined,
+      values: { externalHelpers: previews.includes('externalAgents'), workflows: previews.includes('workflows'),
+        selfGrowth: previews.includes('selfGrowth'), knowledgeTools: store.knowledgeSettings().toolbox,
+        searxng: store.searxngFallback(), ...store.agentWebSettings('main'), timeoutSeconds: store.turnLimits().timeoutSeconds,
+        schema: webLedgerVersion, restartRequired } };
+  });
+  const helperProviders = Object.keys(helpers) as Provider[];
+  const helperRefs = new Map(helperProviders.map(provider => [provider, doctor.setItem('helpers', provider, () => {
+    const status = external.status(provider);
+    const active = store.external.settings(provider).enabled;
+    return { reason: status.issue, status: helperReady(status) ? 'ok' : status.issue ? 'degraded' : 'unknown',
+      values: { provider, preview: enabledPreviews().includes('externalAgents'), active, ...status } };
+  })]));
+  doctor.readFrom('helpers', () => {
+    const enabled = helperProviders.filter(provider => store.external.settings(provider).enabled);
+    const ready = enabled.filter(provider => helperReady(external.status(provider))).length;
+    return { status: enabled.length ? ready === enabled.length ? 'ok' : 'degraded' : 'unknown',
+      values: { total: helperProviders.length, enabled: enabled.length, ready } };
+  });
+  doctor.readFrom('marketplace', () => {
+    const state = sharePlatform.cachedStatus();
+    const catalog = sharePlatform.cachedCatalog();
+    const health = (value?: string) => ({ 'share-certificate-untrusted': 'trust-required',
+      'share-certificate-changed': 'certificate-changed', 'share-offline': 'offline' }[value ?? ''] ?? value);
+    const portal = health(state.portal?.health);
+    const bridge = health(state.bridge?.health);
+    const known = [portal, bridge].find(value => value && ['offline', 'trust-required', 'certificate-changed'].includes(value));
+    const reason = known ?? (state.member?.needsSignIn ? 'sign-in-required' : undefined);
+    return { status: reason ? 'degraded' : portal === 'online' && bridge === 'online' ? 'ok' : 'unknown', reason,
+      at: catalog.refreshed ? Date.parse(catalog.refreshed) : undefined,
+      values: { portal, bridge, signedIn: Boolean(state.member && !state.member.needsSignIn),
+        enrolled: Boolean(state.device && !state.device.needsEnrollment), mcp: catalog.features.mcp.install,
+        plugins: catalog.features.plugin.install, skills: catalog.ready ? catalog.items.some(item => item.kind === 'skill') : undefined,
+        workflows: catalog.ready ? catalog.items.some(item => item.kind === 'workflow') : undefined,
+        knowledge: catalog.ready ? catalog.items.some(item => item.kind === 'knowledge' || item.kind === 'bi_dataset') : undefined } };
+  });
+  doctor.readFrom('plugins', () => {
+    const list = plugins.list();
+    const eventStore = store.pluginEvents();
+    const entries = list.map(plugin => ({ box: mailbox.summary(plugin.id), ...eventStore.doctorCounts(plugin.id) }));
+    for (const plugin of list) {
+      doctor.setItem('plugins', plugin.id, () => {
+        const current = plugins.list().find(entry => entry.id === plugin.id);
+        if (!current) return;
+        const counts = eventStore.doctorCounts(current.id);
+        const box = mailbox.summary(current.id);
+        const reason = current.status === 'integrity-failed' ? 'integrity' : !current.compatible ? 'compatibility' :
+          box?.overCapacity ? 'mailbox-capacity' : counts.failed ? 'events-failed' : undefined;
+        return { status: reason ? 'degraded' : 'ok', reason,
+          values: { active: current.status === 'enabled', compatible: current.compatible, integrity: current.status,
+            pending: box?.toReview, skipped: box?.skipped, ...counts } };
+      });
+    }
+    const incompatible = list.filter(entry => !entry.compatible).length;
+    const integrityFailed = list.filter(entry => entry.status === 'integrity-failed').length;
+    const overCapacity = entries.filter(({ box }) => box?.overCapacity).length;
+    const failed = entries.reduce((total, entry) => total + entry.failed, 0);
+    const reason = integrityFailed ? 'integrity' : incompatible ? 'compatibility' : overCapacity ? 'mailbox-capacity' :
+      failed ? 'events-failed' : undefined;
+    return { status: reason ? 'degraded' : 'ok', reason, values: { total: list.length,
+      enabled: list.filter(entry => entry.status === 'enabled').length, incompatible, integrityFailed, overCapacity, failed,
+      running: entries.reduce((total, entry) => total + entry.running, 0),
+      pending: entries.reduce((total, { box }) => total + (box?.toReview ?? 0), 0),
+      skipped: entries.reduce((total, { box }) => total + (box?.skipped ?? 0), 0) } };
+  });
+  const mcpGranted = () => new Set(store.customMcpWorkspaceGrants().flatMap(workspace => workspace.servers));
+  const mcpItem = (id: string) => doctor.setItem('mcp', id, () => {
+    const server = store.customMcpServers().find(entry => entry.id === id);
+    if (!server) return;
+    const connectedItem = runtime.remoteMcp?.status.get(id) === 'connected';
+    return { status: connectedItem ? 'ok' : server.enabled ? 'unknown' : 'unavailable',
+      values: { transport: server.transport, active: server.enabled, trustedItem: !assistantMcpPaused(server),
+        grantedItem: mcpGranted().has(id), connectedItem,
+        tools: runtime.remoteMcp?.tools.filter(entry => entry.name.startsWith('oep_custom_' + id + '_')).length } };
+  });
+  doctor.readFrom('mcp', () => {
+    const servers = store.customMcpServers();
+    servers.forEach(server => mcpItem(server.id));
+    const startup = runtime.startupReadiness.status();
+    const connected = servers.filter(server => runtime.remoteMcp?.status.get(server.id) === 'connected').length;
+    const enabled = servers.filter(server => server.enabled).length;
+    const pending = restartNeededMcp(servers);
+    const reason = startup.reason ?? (pending ? 'restart-required' : undefined);
+    return { status: reason ? 'degraded' : connected === enabled ? 'ok' : 'unknown', reason,
+      values: { ...startup.values, total: servers.length, enabled, connected, appliedVersion: runtime.version,
+        trusted: servers.filter(server => !assistantMcpPaused(server)).length,
+        granted: mcpGranted().size, restartRequired: pending } };
+  });
+  doctor.readFrom('versions', () => {
+    const oep = releaseManifest?.version ?? productDocs?.release;
+    const mismatch = Boolean(oep && productDocs?.release !== oep);
+    return { status: mismatch ? 'degraded' : 'ok', reason: mismatch ? 'version-mismatch' : undefined,
+      values: { oep, openCode: runtime.version, node: process.versions.node, electron: process.versions.electron,
+        docs: productDocs?.release, schema: webLedgerVersion, skills: store.capabilityLibrary().defaultGeneration(),
+        channel: releaseManifest?.channel, install: releaseManifest?.variant ?? (releaseManifest ? 'standard' : 'source') } };
+  });
+  const doctorReports = new Map<string, { owner: string; expires: number; report: ReturnType<Doctor['report']> }>();
+  let pickingHelperSource = false;
 
   let restarting = false;
   function restartRuntime(response: ServerResponse, save?: () => void) {
@@ -396,6 +627,14 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     return { ...status, needsRestart: status.state === 'signed-in' && server.enabled && !assistantMcpPaused(server) &&
       server.appliesToProjects.length > 0 && runtime.remoteMcp?.status.get(server.id) !== 'connected' };
   };
+  const appliedMcp = (server: CustomMcp) => (runtime.customMcp ?? []).some(entry =>
+    Object.entries(server).every(([key, value]) => key === 'createdAt' || key === 'updatedAt' ||
+      JSON.stringify(value) === JSON.stringify(entry[key as keyof typeof entry])));
+  const definitionChanged = (server: CustomMcp) => !appliedMcp(server) || changedCredentials.has(server.id) ||
+    server.transport === 'stdio' && Boolean(server.trust && !server.trust.changed && server.enabled &&
+      !runtime.remoteMcp?.status.has(server.id));
+  const restartNeededMcp = (servers: readonly CustomMcp[]) => servers.some(definitionChanged) ||
+    (runtime.customMcp ?? []).some(({ id }) => !servers.some(server => server.id === id)) || changedCredentials.size > 0;
   let benchmarksInFlight = 0;
   let pickingProjectFolder = false;
   async function handle(request: IncomingMessage, response: ServerResponse) {
@@ -441,6 +680,84 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       path === '/api/settings/model/search' || path === '/api/settings/web-audit' || path === '/api/web/browser-handoff' ||
       path === '/api/settings/channels' || path === '/api/settings/delegation-budgets' ||
       agentControl || Boolean(telegramHistory || projectChanges || projectFiles) || path.endsWith('/voice-policy'));
+    const proposalHeader = header(request, 'x-oep-chat-proposal');
+    function claimProposal(input?: Record<string, unknown>) {
+      if (proposalHeader) return proposals.claim(proposalHeader, csrf, path, input);
+    }
+    const proposalRoute = /^\/api\/chat-proposals\/([a-f0-9-]{36})\/(review|fetch|plugin|decline)$/.exec(path);
+    if (proposalRoute && method === 'POST') {
+      const [, id, action] = proposalRoute;
+      const input = await body(request, 1024);
+      if (action === 'review') return send(response, 200, proposals.review(id, csrf));
+      if (action === 'decline') { await proposals.decline(id, csrf, input.continuation); return send(response, 200, {}); }
+      if (action === 'fetch') {
+        const caller = new AbortController();
+        response.once('close', () => caller.abort());
+        const review = await proposals.fetch(id, csrf, input.continuation, async (kind, url, plan) => {
+          if (kind === 'project') throw new ProposalFault('unsupported_source');
+          try { return withProposalArtifact(kind, plan, await fetchProposalFile(kind, url, caller.signal)); }
+          catch (error) { throw error instanceof ProposalFault ? error : new ProposalFault('source_offline'); }
+        });
+        return send(response, 200, review);
+      }
+      const artifact = proposals.artifact(id, csrf, input.continuation);
+      if (!/\.oepplugin$/i.test(artifact.name)) throw new ProposalFault('unsupported_source');
+      const preview = plugins.preview(artifact.bytes, csrf);
+      proposals.bindInstall(id, csrf, input.continuation, { route: '/api/plugins/install', label: artifact.name, prefill: {},
+        check: candidate => candidate.token === preview.token && candidate.consent === true });
+      return send(response, 200, preview);
+    }
+    if (path === '/api/product-docs' && method === 'GET') {
+      if (!productDocs) throw new HttpError(404, 'route-not-found');
+      send(response, 200, { release: productDocs.release, sections: productDocs.sections.map(({ terms: _terms, sha256: _hash, ...section }) => section) });
+      return;
+    }
+    if (path === '/api/doctor/v1/status' && method === 'GET') {
+      const query = new URL(request.url!, auth.workbenchURL()).searchParams;
+      const area = query.get('area');
+      const itemRef = query.get('itemRef') ?? undefined;
+      if (!doctorArea(area)) return send(response, 400, { state: 'error', code: 'unknown_area' });
+      const result = doctor.status(area, itemRef, csrf);
+      return send(response, 'state' in result ? 404 : 200, result);
+    }
+    if (path === '/api/doctor/v1/report' && method === 'POST') {
+      const { areas, reportId } = await body(request, 4096);
+      const now = Date.now();
+      for (const [id, entry] of doctorReports) if (entry.expires <= now || !auth.stillPaired(entry.owner)) doctorReports.delete(id);
+      if (typeof reportId === 'string') {
+        const entry = doctorReports.get(reportId);
+        if (entry?.owner !== csrf) throw new HttpError(404, 'route-not-found');
+        doctorReports.delete(reportId);
+        const data = Buffer.from(entry.report.zip);
+        return sendDownload(response, { data, name: 'oep-doctor-report.zip', sha256: createHash('sha256').update(data).digest('hex') }, 'application/zip');
+      }
+      if (!Array.isArray(areas) || areas.length > doctorAreas.length || !areas.every(doctorArea)) throw new HttpError(400, 'invalid-json');
+      for (const [id, entry] of doctorReports) if (entry.owner === csrf) doctorReports.delete(id);
+      const report = doctor.report(areas);
+      const id = randomUUID();
+      doctorReports.set(id, { owner: csrf, expires: now + 5 * 60_000, report });
+      return send(response, 200, { reportId: id, files: report.files });
+    }
+    if (path === '/api/doctor/v1/helper-command' && method === 'POST') {
+      const { provider, locale, version, confirmed, ...extra } = await body(request, 4096);
+      if (!isProvider(provider) || locale !== 'en' && locale !== 'zh-TW' || confirmed !== true ||
+          version !== undefined && typeof version !== 'string' || Object.keys(extra).length) throw new HttpError(400, 'invalid-json');
+      if (pickingHelperSource) throw new HttpError(409, 'reference-picker-busy');
+      const pin = releaseManifest?.files?.find((file: { path: string }) => file.path === 'scripts/windows/Setup-OEPExternalHelper.ps1');
+      if (!pin?.sha256) return send(response, 200, { state: 'pin_unavailable' });
+      const caller = new AbortController();
+      response.once('close', () => caller.abort());
+      pickingHelperSource = true;
+      try {
+        const pick = referencePicker ?? pickLocalReference;
+        const [source] = await pick('file', locale, caller.signal);
+        const [node] = provider === 'gemini_cli' && source ? await pick('file', locale, caller.signal) : [];
+        if (!source || provider === 'gemini_cli' && !node) return send(response, 200, { state: 'missing_source' });
+        const command = helperSetupCommand(provider, atRepo(pin.path), pluginRoot, source, version, node, pin.sha256);
+        return send(response, 200, { state: 'ready_in_settings', command });
+      } catch { return send(response, 200, { state: 'pin_unavailable' }); }
+      finally { pickingHelperSource = false; }
+    }
     if (path === '/api/voice/settings') {
       const { model, ...settings } = method === 'POST' ?
         store.saveVoiceSettings(voiceSettingsInput(await body(request, 1024), runtime.redact)) : store.voiceSettings();
@@ -473,7 +790,12 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
     if (path === '/api/plugins' || path.startsWith('/api/plugins/')) {
       const limit = path === '/api/plugins/oep.bi-knowledge/runtime' ? 1024 * 1024 : 256 * 1024;
-      await servePlugins(plugins, pluginRuntime, path, request, response, csrf, () => body(request, limit), mailbox);
+      const input = proposalHeader && method === 'POST' ? await body(request, limit) : undefined;
+      const approved = await claimProposal(input);
+      try {
+        await servePlugins(plugins, pluginRuntime, path, request, response, csrf, () => input ? Promise.resolve(input) : body(request, limit), mailbox);
+        approved?.finish(response.statusCode < 300);
+      } finally { approved?.finish(false); }
       return;
     }
     const sharePath = '/api/capabilities/share';
@@ -482,12 +804,37 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       return;
     }
     if (path === sharePath || path.startsWith(sharePath + '/')) {
-      send(response, 200, await sharePlatform(path.slice(sharePath.length), method, () => body(request, 8192), csrf));
+      const input = proposalHeader && method === 'POST' ? await body(request, 8192) : undefined;
+      const approved = await claimProposal(input);
+      try {
+        let cancel: (() => Promise<void>) | undefined;
+        const result = await sharePlatform(path.slice(sharePath.length), method, () => input ? Promise.resolve(input) : body(request, 8192),
+          csrf, approved ? undo => { cancel = undo; } : undefined);
+        let next: ProposalPlan | undefined;
+        const consent = objectRecord(objectRecord(result)?.consent);
+        if (consent && (consent.kind === 'plugin' || consent.kind === 'mcp')) {
+          next = { route: sharePath + '/install-' + consent.kind, label: '', prefill: {}, cancel,
+            check: candidate => candidate.token === consent.token && candidate.consent === true };
+        }
+        const proposalContinuation = approved?.finish(true, next);
+        send(response, 200, proposalContinuation ? { ...objectRecord(result), proposalContinuation } : result);
+      } catch (error) {
+        let uncertain = error instanceof ProposalFault && error.message === 'outcome_unknown';
+        try { await approved?.cancel?.(); } catch { uncertain = true; }
+        approved?.finish(false, undefined, uncertain);
+        throw uncertain ? new ProposalFault('outcome_unknown') : error;
+      }
       return;
     }
     const knowledgeGitPath = '/api/capabilities/knowledge/git';
     if (knowledgeGit && (path === knowledgeGitPath || path.startsWith(knowledgeGitPath + '/'))) {
-      send(response, 200, await knowledgeGit.handle(path.slice(knowledgeGitPath.length), method, () => body(request, 16 * 1024)));
+      const input = proposalHeader && method === 'POST' ? await body(request, 16 * 1024) : undefined;
+      const approved = await claimProposal(input);
+      try {
+        const result = await knowledgeGit.handle(path.slice(knowledgeGitPath.length), method, () => input ? Promise.resolve(input) : body(request, 16 * 1024));
+        approved?.finish(true);
+        send(response, 200, result);
+      } finally { approved?.finish(false); }
       return;
     }
     if (knowledgeStore && method === 'POST' &&
@@ -497,6 +844,15 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         response.setHeader('Cache-Control', 'no-store');
         sendDownload(response, result.download);
       } else send(response, 200, result.preview);
+      return;
+    }
+    if (path.startsWith('/api/python-envs')) {
+      const limit = /\/wheels$/.test(path) ? undefined : 16 * 1024;
+      const result = await pythonApi(path, method, request, () => body(request, limit));
+      if (result && typeof result === 'object' && 'download' in result) {
+        response.setHeader('Cache-Control', 'no-store');
+        sendDownload(response, (result as { download: Parameters<typeof sendDownload>[1] }).download);
+      } else send(response, 200, result ?? null);
       return;
     }
     if (path.startsWith('/api/capabilities/')) {
@@ -512,7 +868,13 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const caller = new AbortController();
       response.once('close', () => caller.abort());
       const limit = path === '/api/capabilities/skills/save' ? 2 * 1024 * 1024 : undefined;
-      send(response, 200, await capabilities(path, request, () => body(request, limit), caller.signal));
+      const input = proposalHeader && method === 'POST' ? await body(request, 4096) : undefined;
+      const approved = await claimProposal(input);
+      try {
+        const result = await capabilities(path, request, () => input ? Promise.resolve(input) : body(request, limit), caller.signal, approved?.artifact);
+        approved?.finish(true);
+        send(response, 200, result);
+      } finally { approved?.finish(false); }
       return;
     }
     if (path === '/api/agents/project-folder-picker' && method === 'POST') {
@@ -582,7 +944,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       send(response, 200, { csrf, agents, alias: runtime.alias, version: runtime.version,
         attachments: { maxBytes: maxUpload, extensions: uploadExtensions, nativePicker: Boolean(referencePicker) ||
           process.platform === 'win32' && Boolean(process.env.SystemRoot) },
-        previewFeatures: enabledPreviews(), setupLocale: store.gatewaySetupLocale(),
+        previewFeatures: enabledPreviews(), setupLocale: store.gatewaySetupLocale(), workbenchSettings: store.workbenchSettings(),
         gatewaySetup: setup ? setupSaved ? 'saved' : store.gatewaySetupSkipped() ? 'skipped' : 'required' : null,
         knowledge: Boolean(runtime.knowledge),
         projects, sessions: [...sessions.values()].filter((session) => sessionOwner(session, 'main', legacyWorkspace('default')))
@@ -600,12 +962,23 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       else throw new HttpError(404, 'route-not-found');
       return send(response, 200, {});
     }
+    if (path === '/api/settings/workbench' && method === 'POST') {
+      send(response, 200, store.saveWorkbenchSetting(await body(request, 512)));
+      return;
+    }
     if (path === '/api/settings/preview') {
       if (method === 'POST') store.savePreviewSettings((await body(request)).enabled);
       return send(response, 200, { enabled: enabledPreviews(), available: previewFeatures });
     }
     if (path === '/api/agents') {
-      send(response, method === 'GET' ? 200 : 201, agentModels(method === 'GET' ? management.list() : await management.create(await body(request, 160 * 1024), csrf)));
+      if (method === 'GET') return send(response, 200, agentModels(management.list()));
+      const input = await body(request, 160 * 1024);
+      const approved = await claimProposal(input);
+      try {
+        const result = await management.create(input, csrf);
+        approved?.finish(true);
+        send(response, 201, agentModels(result));
+      } finally { approved?.finish(false); }
       return;
     }
     const detailRoute = /^\/api\/agents\/([a-z\d_-]{1,80})$/.exec(path);
@@ -673,7 +1046,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     if (path === '/api/settings/external-helpers/recheck' && method === 'POST') {
       const { provider, ...extra } = await body(request);
       if (!isProvider(provider) || Object.keys(extra).length) throw invalidExternal();
-      send(response, 200, await external.refresh(provider));
+      const result = await external.refresh(provider);
+      doctor.observe('helpers', { status: helperReady(result) ? 'ok' : 'degraded', reason: result.issue }, helperRefs.get(provider));
+      send(response, 200, result);
       return;
     }
     if (path === '/api/settings/external-helpers/auth' && method === 'POST') {
@@ -852,6 +1227,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     if (path === '/api/settings/model/gateway/search') {
       const input = method === 'POST' ? await body(request, 4096) : undefined;
       const tools = runtime.webSearch ? await runtime.webSearch.discover() : [];
+      doctor.observe('search', { values: { gatewayTools: tools?.length,
+        gatewayDefaultAvailable: Boolean(tools?.includes(store.gatewaySearchDefault() ?? '')) } });
       if (input) {
         const { tool, ...extra } = input;
         if (Object.keys(extra).length || tool !== null && (!searchToolName(tool) || !tools?.includes(tool))) {
@@ -890,8 +1267,11 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         const query = 'Open source software definition';
         store.recordWebLookup('settings:search-test', 'search', query);
         const { rows } = await runtime.searxng.search(query, 'en', AbortSignal.any([caller.signal, AbortSignal.timeout(30_000)]));
+        doctor.observe('search', { status: rows.length ? 'ok' : 'degraded', reason: rows.length ? undefined : 'no-results',
+          values: { resultCount: rows.length } });
         return send(response, 200, { count: rows.length, ...(rows.length === 0 && { issue: 'no-results' }), searxng: searxngSettings() });
       } catch {
+        doctor.observe('search', { status: 'degraded', reason: 'searxng-unavailable' });
         return send(response, 200, { issue: 'searxng-unavailable', searxng: searxngSettings() });
       } finally { testingSearch = false; }
     }
@@ -917,7 +1297,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       testingSearch = true;
       try {
         const provider = await activeWebSearch(runtime, store, signal);
-        if (!provider) return send(response, 200, { provider: null, issue: 'edge-missing' });
+        if (!provider) {
+          doctor.observe('search', { status: 'unavailable', reason: 'edge-missing' });
+          return send(response, 200, { provider: null, issue: 'edge-missing' });
+        }
         try {
           const { results, ...report } = await runWebSearch(runtime, provider, { query }, signal, () => {
             signal.throwIfAborted();
@@ -928,11 +1311,14 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
             }
             store.recordWebLookup('settings:search-test', 'search', query);
           });
+          doctor.observe('search', { status: results.length ? 'ok' : 'degraded', reason: results.length ? undefined : 'no-results',
+            values: { resultCount: results.length } });
           return send(response, 200, { provider: publicSearchProvider(provider), ...report, count: results.length,
             ...(results.length === 0 && { issue: 'no-results' }) });
         } catch (error) {
-          return send(response, 200, { provider: publicSearchProvider(provider), ...failedSearchFallback(error),
-            issue: webSearchFailure(provider, error) });
+          const issue = webSearchFailure(provider, error);
+          doctor.observe('search', { status: 'degraded', reason: issue });
+          return send(response, 200, { provider: publicSearchProvider(provider), ...failedSearchFallback(error), issue });
         }
       } finally { testingSearch = false; }
     }
@@ -1118,13 +1504,17 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       try {
         if (server.transport === 'remote' && server.oauth) {
           const tools = await probeOAuthMcp(server, mcpOAuth, runtime.redact);
+          doctor.observe('mcp', { status: 'ok', values: { testPassed: true, tools: tools.length } }, mcpItem(server.id));
           send(response, 200, { ok: true, tools });
           return;
         }
         const results = await testCustomMcp(server, mcpCredentials?.readCredentials, runtime.redact);
+        doctor.observe('mcp', { status: results.ok ? 'ok' : 'degraded', reason: results.ok ? undefined : 'test-failed',
+          values: { testPassed: results.ok, tools: results.ok ? results.tools.length : undefined } }, mcpItem(server.id));
         send(response, 200, results.ok ? results :
           { ...results, reasonDetail: webMessage(codeForFallback(results.reason) ?? 'mcp-probe-failed') });
       } catch (error) {
+        doctor.observe('mcp', { status: 'degraded', reason: 'test-failed', values: { testPassed: false } }, mcpItem(server.id));
         if (server.transport === 'remote' && server.oauth) {
           const reasonDetail = webMessage(remoteMcpProbeError(error));
           send(response, 200, { ok: false, reason: reasonDetail.text, reasonDetail });
@@ -1145,6 +1535,13 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       let changedId: string | undefined;
       if (method === 'POST') {
         const input = await body(request);
+        const approved = await claimProposal(input);
+        if (approved) {
+          response.once('finish', () => approved.finish(response.statusCode < 300));
+          response.once('close', () => {
+            if (!response.writableFinished) approved.finish(false, undefined, true);
+          });
+        }
         const existing = store.customMcpServers().find(({ id }) => id === input.id);
         if (input.action !== 'create' && !existing) throw new HttpError(404, 'server-not-found');
         if (input.action === 'remove' && existing) {
@@ -1247,18 +1644,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const servers = store.customMcpServers();
       const credentialNames = servers.flatMap(({ environment }) => environment.map(({ reference }) => reference));
       const configured = configuredCustomMcpCredentials(credentialNames, mcpCredentials?.readCredentials);
-      const applied = runtime.customMcp ?? [];
-      const matches = (server: typeof servers[number]) => applied.some((entry) => {
-        const { createdAt: _createdAt, updatedAt: _updatedAt, ...definition } = server;
-        return Object.entries(definition).every(([key, value]) =>
-          JSON.stringify(value) === JSON.stringify(entry[key as keyof typeof entry]));
-      });
       const oauthStatuses = new Map(servers.map((server) => [server.id, oauthStatus(server)]));
-      const definitionChanged = (server: typeof servers[number]) => !matches(server) || changedCredentials.has(server.id) ||
-        server.transport === 'stdio' && Boolean(server.trust && !server.trust.changed && server.enabled &&
-          !runtime.remoteMcp?.status.has(server.id));
-      const baseRestartRequired = servers.some(definitionChanged) ||
-        applied.some(({ id }) => !servers.some((server) => server.id === id)) || changedCredentials.size > 0;
+      const baseRestartRequired = restartNeededMcp(servers);
       send(response, 200, {
         changedId,
         workspaces: store.customMcpWorkspaceGrants(),
@@ -1269,7 +1656,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
           baseRestartRequired: definitionChanged(server),
           oauthStatus: oauthStatuses.get(server.id),
           status: assistantMcpPaused(server) ? 'paused' : !server.enabled ? 'disabled' :
-            matches(server) ? runtime.remoteMcp?.status.get(server.id) ?? 'pending' : 'pending',
+            appliedMcp(server) ? runtime.remoteMcp?.status.get(server.id) ?? 'pending' : 'pending',
           environment: server.environment.map(({ name, reference }) => ({ name, configured: configured.has(reference) })),
         })),
       });
@@ -1915,7 +2302,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         return { ...file, sourceId, classification: store.delegations.attachmentClassification(workspaceID, file.id, file.sha256) };
       });
       send(response, 200, { ...state, attachments: [...uploads, ...references.list(id).map(referenceView)],
-        workspaceClassification: store.external.workspace(workspaceID), activity: events.cards(id), delegations });
+        workspaceClassification: store.external.workspace(workspaceID), activity: events.cards(id), delegations,
+        proposals: execution ? proposals.cards(csrf, id) : [] });
     }
     else if (method === 'GET' && resource === 'events') events.add(response, session.id);
     else if (method === 'POST' && resource === 'delegation-seen') {
@@ -1943,7 +2331,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       response.once('close', () => client.abort());
       const timeout = AbortSignal.timeout(30_000);
       const result = await chat.submit(session, input, reference ? { id: reference.id, text: reference.text.slice(0, 8000) } : undefined,
-        undefined, undefined, AbortSignal.any([client.signal, timeout]));
+        undefined, undefined, AbortSignal.any([client.signal, timeout]), { owner: csrf, current: () => auth.stillPaired(csrf) });
       session.title = store.sessions(true, id)[0]?.title;
       send(response, 202, result);
     }
@@ -1961,6 +2349,12 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       if (!request.complete) {
         response.setHeader('Connection', 'close');
         request.resume();
+      }
+      if (error instanceof ProposalFault) {
+        const code = [...proposalMessages].find(([key]) => key === error.message)?.[1] ?? 'proposal.consent_required';
+        const detail = webMessage(code);
+        send(response, 409, { error: detail.text, errorDetail: detail });
+        return;
       }
       const detail = error instanceof HttpError ? error : error instanceof DelegationError ? externalError(error) : new HttpError(503, 'unavailable');
       send(response, detail.status, { error: detail.message, errorDetail: detail.detail });

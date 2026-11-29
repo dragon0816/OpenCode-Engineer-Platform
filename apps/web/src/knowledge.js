@@ -392,6 +392,11 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
   return {
     ...review,
     open: refreshVaults,
+    proposeSubscription(offer) {
+      if (!visible()) navigate();
+      selectTab(find('knowledge-tab-overview'));
+      return publishing.propose(offer);
+    },
     openVault,
     disable: leave,
     async ask(id, text, path) {

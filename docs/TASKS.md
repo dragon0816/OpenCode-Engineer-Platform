@@ -31,6 +31,10 @@
 - [ ] 乾淨 Windows 11 實機：原生選檔視窗、實體麥克風收音、系統匣操作、登入自動啟動、1.0.15 瀏覽器版實機升級（見 [發行檢核](RELEASE_CHECKLIST.md)）。
 - [ ] 後續：Windows 通知、自動更新。
 
+### 1.0.17 擁有者回報的工作台修正
+
+- [x] 移動停止服務、統一選項排列、預設 Coding 智能體、專案檔案語法與預覽、可收合的側邊欄。 [決策紀錄](DECISIONS.md#2026-11-29擁有者回報的-1017-工作台修正)
+
 ### OEP 1.0.17 整合
 
 - [x] 合併外部幫手隔離修正與 Gemini CLI、新訊息、統一附件、專案根目錄與右上角版本。遷移 032–034 使新資料庫及 v31 資料庫到達 Web v34。 [整合交接](HANDOFF.md#2026-11-29-oep-1017-整合)
@@ -48,8 +52,8 @@ Wave A：不需擁有者決定（依序；C1、C2 可並行）
 - [ ] C4 首頁 workflow 候選選擇、修正清單截斷、缺輸入不建 Run，以合成 RF log → XLSX 驗收。
 - [ ] C5 聊天卡片接手的 run 標記 `entry='web-chat'` 與來源會話，接手時重新檢查授權。
 - [ ] C6 Telegram `/run` 建 Run 與存 Run ID 之間崩潰的對帳（`request_key`）。
-- [ ] C7 Skill 回復上一版與新 Skill 草稿表（migration `028_skill_drafts.sql`），記錄使用的 Skill digest。
-- [ ] C8 Main Agent「只提案」工具 `oep_skill_propose`／`oep_skill_proposal_status`，核准僅限擁有者 UI。
+- [ ] C7 Skill 回復上一版與新 Skill 草稿表（migration `028_skill_drafts.sql`），記錄使用的 Skill digest。（只提案部分由 B0 建造工具取代，見「內建智能體自建能力」）
+- [x] C8 Main Agent「只提案」工具：由 B0 `oep_build_*` 與共用提案層取代，核准僅限擁有者 UI。
 
 Wave B：依擁有者決定（共識文件第 3 節 D1–D5）
 
@@ -630,7 +634,8 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
   - [ ] 技術負責人：審查後跑 `test:e2e:desktop`（需發行建置，本分支未跑）與 install／upgrade／backup 關卡，再合併。
 - [x] 新增專案未選資料夾時建立 `<根目錄>\<專案名稱>`，Git 儲存庫複製到 `<根目錄>\<儲存庫名稱>`（擁有者 2026-11-29）。
 - [x] 「附加」選單支援「Git 儲存庫」唯讀引用，「專案與資料夾」可管理已引用項目（擁有者 2026-11-29）。
-- [ ] 自訂 MCP：執行環境重啟後第一個對話回合 1.1 秒失敗（無模型呼叫），需查原因；表單「工作資料夾」預設為執行檔所在資料夾（2026-11-29 MXO MCP 實測發現）。
+- [x] 自訂 MCP：針對首回合首次連線在送出 HTTP 前的 peer ownership 逾時，重新建立並核驗連線。合成回歸檢查模型只收到一次請求。表單「工作資料夾」預設為執行檔所在資料夾。
+- [ ] 由擁有者以原 MXO MCP 驗收 1.0.18 重啟後的首回合。1.0.16 現場紀錄只有耗時及模型呼叫數，Doctor 現可提供該次階段與原因。
 - [ ] 讓技術負責人能把自己的測試瀏覽器安全地配對到已安裝的 OEP（目前配對連結只送到預設瀏覽器），以便自行在 GUI 上驗收。
 
 ## 1.0.15 外掛收件規則
@@ -677,10 +682,31 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [x] 外部幫手改用各家官方標誌（OpenAI、Claude、Cursor，另備 Gemini），NOTICE 加入商標聲明。
 - [x] 重建 `OEP-1.0.17-windows-x64-desktop-setup.exe`（未簽署，見 HANDOFF 2026-11-29）。
 
-## 內建智能體自建能力（提議中）
+## 內建智能體自建能力（B0 已實作，已合併到 `t3/integ-1018-b0`）
 
-- [x] 設計與差距分析：[OEP_AGENT_CAPABILITY_BUILDER](design/OEP_AGENT_CAPABILITY_BUILDER.md)（DECISIONS 2026-11-29，狀態 proposed）。
-- [ ] 擁有者決定設計第 7 節 D1–D12，之後再拆 B0–B3 的實作任務。
+- [x] 設計與差距分析：[OEP_AGENT_CAPABILITY_BUILDER](design/OEP_AGENT_CAPABILITY_BUILDER.md)（DECISIONS 2026-11-29）。
+- [x] 擁有者決定設計第 7 節 D1–D12（全部照建議，DECISIONS 2026-11-29）。
+- [x] B0 共用提案層（對話提案 → 待確認卡片 → 既有表單）。整合時改用 Doctor 的 `ChatProposals` 為唯一一層，B0 的 `Proposals` 與 `/api/proposals` 已移除；介面見 [OEP_PROPOSAL_LAYER](design/OEP_PROPOSAL_LAYER.md)（DECISIONS 2026-11-29「One chat proposal layer」）。
+- [x] 整合：建造送審綁定草稿雜湊、送出訊息的已配對畫面、15 分鐘到期、重新啟動或取消配對即失效；Telegram 回合不再提供建造工具（無配對可綁定），仍可用沙箱 Python。建造卡片也進入新訊息徽章。
+- [ ] 整合驗證（2026-11-29，`t3/integ-1018-b0`）：lint、typecheck、scan、test:desktop（32/32）、test:release:determinism（1/1）、test:compliance（3/3）一次通過；`npm test` 359/359、test:e2e:builder 6/6、test:e2e:capabilities 12/12 在單獨重跑時通過（第一輪與其他測試同時跑時失敗）。test:e2e:browser 整組兩輪都沒過（第一輪 Git 路徑過長，第二輪新專案對話框逾時），五個檔案逐一單獨跑都通過；需在較空閒的機器上整組重跑一次。
+- [x] B0 智能體建造工具：目錄、格式、草稿寫入、靜態檢查、試跑、送審（附證明包）、狀態；Workflow、Skill（新增與修訂）、外掛。沒有任何核准、安裝或授權工具。取代 C7／C8 的「只提案」需求（Skill 修訂沿用既有 `skill_revisions`，不另建 migration）。
+- [x] B0 專案隔離 Python：每個專案一個環境、AppContainer 無網路、單一程序、記憶體／CPU 時間／CPU 比率／時間／輸出上限；擁有者匯入 wheel（雜湊、授權、結構檢查、鎖定檔）；內部鏡像設定先留空殼。
+- [x] B0 內附資料分析套件組（numpy、pandas、python-dateutil、tzdata，加上既有 openpyxl）：bundled 與 desktop 發行，授權與雜湊寫入 THIRD_PARTY_LICENSES、SBOM 與發行清單。解壓後 57.8 MiB。
+- [x] B0 `oep_logkit` 與 Skill `oep-log-analyzer`、`oep-workflow-builder`（整合時改為預設 Skill 第 4 組，第 3 組是 21 個公開 Skill）；`oep-skill-creator` 改用建造工具，既有安裝只在仍是 1.0.17 原版時更新（記號 `oep-skill-creator-builder-v1`）。
+- [x] B0 測試：`tests/contract/{builder,python-env,logkit}.test.ts`、`npm run test:e2e:builder`（AppContainer 沙盒、50 MB log、從對話建 Workflow 與 Skill，由測試在 Chromium 扮演擁有者核准）。
+- [ ] 技術負責人：跑 install、upgrade、backup、windows、excel、`test:release:bundled` 關卡，並實測 bundled／desktop 安裝包大小（估計 bundled ZIP 增加約 58 MiB，desktop setup.exe 約 11 MiB）。
+- [ ] 技術負責人／法務：確認 numpy Windows wheel 內含的 GCC runtime（GPL-3.0-or-later WITH GCC-exception-3.1）與 msvcp140 可內附發行（已寫入 license-allowlist 理由）。
+- [ ] 擁有者實機：在已安裝的 OEP 用一份真實格式（去識別）的測試 log 走一次 `oep-log-analyzer` 與從對話建 Workflow → 卡片 → 預覽 → 核准。
+- [ ] B0 未完成：對話中超過 75 秒的沙盒分析改為非同步工作（目前每次呼叫 75 秒上限，因 broker 工具逾時）；Workflow 能力 `coding/run-python@1.1.0`（Workflow 內使用資料分析套件與 logkit）；沙盒輸出改專案檔時走專案變更提案。（新訊息徽章與預設 Skill 更新已在整合時完成。）
+- [ ] B1–B3 依設計第 6 節。
+
+## OEP 1.0.18 自助服務與 Doctor
+
+- [x] 隨發行包建置版本化文件索引，主要助理使用 `oep_docs_search`，設定可開啟本機文件引用。
+- [x] 以 `ChatProposals` 準備專案及五種安裝要求，透過擁有者的待確認卡片帶入原有操作。
+- [x] 顯示 11 類去識別化診斷、設定定位、外部幫手設定命令，以及問題回報包預覽與下載。
+- [x] 與 B0 合併聊天提案介面（`t3/integ-1018-b0`，DECISIONS 2026-11-29「One chat proposal layer」）。
+- [ ] 驗收正式市集與四種 CLI 的安裝來源。第三方 Skills 發行是另一工作項目。
 
 ## 1.0.18 專案工作區終端機（已排入）
 
@@ -689,3 +715,22 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [ ] 智能體不可讀寫終端機；主人可選取內容「傳送到對話」
 - [ ] 只在本機、配對後可用；桌面版與瀏覽器版皆可
 - [ ] 等 1.0.17 介面修正批次合併後再派工（避免輸入區衝突）
+
+## 1.0.18 預設 Skills（設計第 4 節，分支 `t3/bundle-default-skills`）
+
+- [x] 從五個公開 repo 的固定 commit 取件，21 個 Skill 收進 `apps/adapter/default-skills/`，各附 `LICENSE` 與 `ATTRIBUTION.md`；`third-party-skills.json` 記錄來源、雜湊、本地改動與未收檔案。重建方式：`scripts/skills/vendor-default-skills.mjs`（只讀已下載的封存檔，不連網）。 [決策](DECISIONS.md#2026-11-29-default-skills-for-1018-implemented)
+- [x] 逐 Skill 安全審查：未見提示注入、外洩、關閉安全或下載執行遠端程式的內容。planning-with-files 移除 frontmatter 的 hook 指令並不收 `scripts/`、`evals/`；codemap 不收單元測試；可執行腳本一律改為 `.txt` 唯讀原始碼。
+- [x] 需要終端機的 Skill 頂端加 OEP 說明（改用專案檔案工具、沙箱 Python、外部幫手，或只適用外部幫手），上游原文不改。
+- [x] `defaults.json` 第 3 組（`since: 3`）：程式開發與規劃類 14 項預設啟用，其餘 7 項安裝但不啟用；每項加 `category`，能力頁依類別分組顯示。
+- [x] Hermes 系統化除錯補 superpowers 四項附件；升級時只更新仍等同 1.0.17 原廠內容、未修訂、未分享的副本（一次性記號 `hermes-systematic-debugging-references-v1`）。
+- [x] 發行包 `THIRD_PARTY_LICENSES.md`、`NOTICE`、SBOM 依清單加入五個上游專案；determinism 測試逐檔核對雜湊。
+- [ ] 技術負責人跑 install、backup、Windows、Excel、release:bundled 關卡，並在安裝版確認能力頁分組、超過 20 項提示與模型探索成本（設計第 4 節）。
+- [ ] 擁有者確認預設啟用範圍：目前 verification-planning、ai-estimates、slim-simplify、step-back、deanchor、reflect、frontend-design 為「安裝但不啟用」。
+- [x] 採用選項 B，每回合批次檢查 Skill。主智能體啟用 26 項時，7 次實測的中位數從 4,797 ms 降至 136 ms，Windows 檢查程序從 53 次降為 2 次（含共用資料夾檢查）。 [決策](DECISIONS.md#2026-11-29-batch-skill-checks-on-each-turn-option-b)
+- [x] 預設安裝保留同名 Skill 時，在能力頁以繁中及英文顯示提示。
+- [ ] 已修訂的 Hermes 副本由擁有者從能力頁匯入新版（設計第 4 節，尚未實作）。
+
+## 1.0.18 integration follow-ups
+
+- [ ] Intermittent first-turn `turn-reconciling` (indeterminate after the prompt was sent) seen once in a full `test:e2e:capabilities` run on 2026-11-29 (Workflow approval test, first turn of a fresh runtime). Three later full runs with turn diagnostics passed 12/12 and did not reproduce it. Capture the reason with OEP Doctor's startup phase record if it recurs in the installed app.
+- [ ] Async sandbox Python jobs (calls from chat stop at 75 s for now).

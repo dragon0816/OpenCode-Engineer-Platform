@@ -1,4 +1,5 @@
-import { errorText, request } from './api.js';
+import { errorText, rememberWorkbenchPreference, request, workbenchPreference } from './api.js';
+import { htmlFile, renderHTML } from './document-preview.js';
 import { message, setAttribute, setText } from './i18n.js';
 import { appendMarkdown } from './markdown.js';
 
@@ -40,7 +41,84 @@ function icon({ kind, name }) {
   return svg;
 }
 
-function fileContents(body, result, file) {
+const fileLanguages = new Map(Object.entries({
+  py: 'python', js: 'javascript', mjs: 'javascript', jsx: 'javascript',
+  ts: 'typescript', tsx: 'typescript', sh: 'bash', ps1: 'powershell', bat: 'dos',
+  json: 'json', yaml: 'yaml', yml: 'yaml', xml: 'xml', html: 'xml', htm: 'xml',
+  css: 'css', md: 'markdown', markdown: 'markdown', toml: 'ini', ini: 'ini',
+  sql: 'sql', c: 'c', cpp: 'cpp', h: 'c', cs: 'csharp', java: 'java', go: 'go', rs: 'rust',
+}));
+const highlightLimit = 64 * 1024;
+
+function relativeImagePath(file, src) {
+  if (!src || src.startsWith('/') || src.includes('\\') || /^[a-z][a-z\d+.-]*:/i.test(src)) return;
+  const parts = file.split('/').slice(0, -1);
+  for (const segment of src.split(/[?#]/, 1)[0].split('/')) {
+    let name;
+    try { name = decodeURIComponent(segment); } catch { return; }
+    if (!name || name === '.') continue;
+    if (name === '..') {
+      if (!parts.length) return;
+      parts.pop();
+    } else {
+      if (/[\/:\\]/.test(name)) return;
+      parts.push(name);
+    }
+  }
+  return parts.join('/');
+}
+
+function previewControls(body, code, text, file, type, read, signal) {
+  const preview = element('div', null, type === 'markdown' ? 'project-markdown' : 'project-html');
+  const controls = element('div', null, 'project-preview-controls');
+  controls.setAttribute('role', 'group');
+  setAttribute(controls, 'aria-label', message('project.view-mode'));
+  const sourceButton = button(message('project.source'), () => show(false));
+  const previewButton = button(message('project.preview'), () => show(true));
+  controls.append(sourceButton, previewButton);
+  body.append(controls, preview);
+  const key = type === 'markdown' ? 'markdownPreview' : 'htmlPreview';
+  let rendered = false;
+
+  async function render() {
+    if (type === 'markdown') {
+      appendMarkdown(preview, text);
+      return;
+    }
+    setText(preview, message('ui.loading'));
+    const images = new Map();
+    await renderHTML(preview, new Response(text), file.name, signal, {
+      showLinks: false,
+      allowInlineImages: false,
+      imageSource: node => relativeImagePath(file.path, node.getAttribute('src')?.trim()),
+      loadImage: path => {
+        if (!images.has(path) && images.size < 16) {
+          images.set(path, read(path).then(result =>
+            result.kind === 'image' ? 'data:' + result.mime + ';base64,' + result.base64 : undefined,
+          () => undefined));
+        }
+        return images.get(path);
+      },
+    });
+  }
+
+  function show(visible, save = true) {
+    if (save) rememberWorkbenchPreference(key, visible);
+    code.hidden = visible;
+    preview.hidden = !visible;
+    sourceButton.setAttribute('aria-pressed', String(!visible));
+    previewButton.setAttribute('aria-pressed', String(visible));
+    if (visible && !rendered) {
+      rendered = true;
+      void render().catch(() => {
+        if (!signal.aborted) setText(preview, message('chat.could-not-load-the-preview'));
+      });
+    }
+  }
+  show(workbenchPreference(key, type === 'markdown'), false);
+}
+
+function fileContents(body, result, file, read, signal) {
   body.replaceChildren();
   if (result.kind === 'image') {
     const image = element('img', null, 'project-preview-image');
@@ -56,19 +134,16 @@ function fileContents(body, result, file) {
     setAttribute(code, 'aria-label', message('project.file-source'));
     const numbers = element('pre', Array.from({ length: count }, (_, index) => index + 1).join('\n'), 'project-line-numbers');
     numbers.setAttribute('aria-hidden', 'true');
-    code.append(numbers, element('pre', text));
-    if (/\.(?:md|markdown)$/i.test(file.name)) {
-      const markdown = element('div', null, 'project-markdown');
-      markdown.hidden = true;
-      const toggle = button(message('project.markdown-preview'), () => {
-        if (markdown.hidden && !markdown.hasChildNodes()) appendMarkdown(markdown, text);
-        markdown.hidden = !markdown.hidden;
-        code.hidden = !markdown.hidden;
-        toggle.setAttribute('aria-pressed', String(!markdown.hidden));
-      });
-      toggle.setAttribute('aria-pressed', 'false');
-      body.append(toggle, markdown);
+    const source = element('pre', text, 'project-source');
+    code.append(numbers, source);
+    const language = fileLanguages.get(file.name.split('.').at(-1).toLowerCase());
+    if (language && text.length <= highlightLimit && new TextEncoder().encode(text).length <= highlightLimit) {
+      void import('./project-highlight.js').then(({ default: highlighter }) => {
+        if (!signal.aborted) source.innerHTML = highlighter.highlight(text, { language }).value;
+      }).catch(() => { /* Keep the plain text if highlighting is unavailable. */ });
     }
+    const previewType = language === 'markdown' ? 'markdown' : htmlFile(file.name) ? 'html' : null;
+    if (previewType) previewControls(body, code, text, file, previewType, read, signal);
     body.append(code);
   } else setText(body, result.kind === 'large' ? message('project.file-large') : message('project.file-binary'));
 }
@@ -117,8 +192,9 @@ export function openProjectExplorer(preview, entry, openPreview) {
       const signal = AbortSignal.any([loading.signal, tab.signal]);
       setText(tab.body, message('ui.loading'));
       try {
-        const result = await send({ action: 'read', path: file.path }, signal);
-        if (!signal.aborted) fileContents(tab.body, result, file);
+        const read = path => send({ action: 'read', path }, signal);
+        const result = await read(file.path);
+        if (!signal.aborted) fileContents(tab.body, result, file, read, signal);
       } catch (error) {
         if (!signal.aborted) setText(tab.body, file.pending && error.status === 404 ? message('project.file-pending') : errorText(error));
       }

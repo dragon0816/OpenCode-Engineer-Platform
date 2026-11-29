@@ -1,7 +1,16 @@
 import { errorText, request } from './api.js';
 import { agentName } from './agents.js';
-import { getLocale, message, optionText, setText } from './i18n.js';
+import { getLocale, message, optionText, setText, t } from './i18n.js';
 import { providerLogo } from './provider-logos.js';
+
+const codingHelpers = ['claude_code', 'codex_cli', 'gemini_cli', 'cursor_agent'];
+const codingSkills = new Set([
+  'hermes-test-driven-development', 'hermes-systematic-debugging', 'web-test', 'agent-browser',
+  'oh-my-opencode-slim', 'clonedeps', 'codemap', 'worktrees', 'deepwork', 'reflect', 'verification-planning',
+  'step-back', 'simplify', 'slim-simplify', 'deanchor', 'ai-estimates',
+  'verification-before-completion', 'requesting-code-review', 'receiving-code-review', 'writing-plans', 'executing-plans',
+  'security-and-hardening', 'deprecation-and-migration', 'incremental-implementation',
+]);
 
 export function bindProjectDialog(onSaved) {
   const get = id => document.getElementById('project-' + id);
@@ -11,6 +20,7 @@ export function bindProjectDialog(onSaved) {
   const assistant = get('create-assistant');
   const name = get('create-name');
   const projectName = get('create-project-name');
+  const instructions = get('create-instructions');
   const path = get('create-path');
   const preview = get('create-preview');
   const classification = get('create-classification');
@@ -26,7 +36,7 @@ export function bindProjectDialog(onSaved) {
   const repoUrl = get('create-repo-url');
   const repoUser = get('create-repo-username');
   const repoToken = get('create-repo-token');
-  let snapshot, controller, opener, saving, previewPath, previewRequest, previewTimer;
+  let snapshot, controller, opener, saving, previewPath, previewRequest, previewTimer, preferredHelper, proposed;
   const selected = () => snapshot.agents.find(({ id }) => id === assistant.value);
 
   // Capability groups follow the owner's order: Skills, MCP, knowledge bases and RAG (DECISIONS 2026-11-27 Project dialog cleanup).
@@ -81,9 +91,13 @@ export function bindProjectDialog(onSaved) {
   function useAssistant() {
     const entry = selected();
     get('create-name-label').hidden = name.hidden = name.disabled = Boolean(entry);
-    helperChoices(entry?.modelSource);
+    get('create-instructions-label').hidden = instructions.hidden = instructions.disabled = Boolean(entry);
+    preferredHelper = entry?.modelSource ?? codingHelpers.find(provider =>
+      snapshot.externalModels.some(model => model.provider === provider && model.available)) ?? 'gateway';
+    helperChoices(preferredHelper);
     capabilities.replaceChildren();
-    grantList('skills', message('agents.skills'), snapshot.skills, entry?.skills, true);
+    const skills = entry?.skills ?? snapshot.skills.filter(({ id }) => codingSkills.has(id)).map(({ id }) => id);
+    grantList('skills', message('agents.skills'), snapshot.skills, skills, true);
     grantList('mcpGrants', message('project.mcp'), snapshot.tools.filter(tool =>
       tool.enabled && !tool.paused && tool.projects.includes('default') || entry?.mcpGrants.includes(tool.id)), entry?.mcpGrants, true);
     grantList('knowledgeReads', message('agents.read-vaults'),
@@ -129,7 +143,8 @@ export function bindProjectDialog(onSaved) {
 
   for (const radio of form.elements.repositoryMode) radio.addEventListener('change', () => { showClone(); updatePreview(); });
   assistant.addEventListener('change', () => { useAssistant(); updatePreview(); });
-  classification.addEventListener('change', () => { consent.checked = false; helperChoices(helper.value); });
+  classification.addEventListener('change', () => { consent.checked = false; helperChoices(preferredHelper); });
+  helper.addEventListener('change', () => { preferredHelper = helper.value; });
   for (const input of [path, name, projectName, repoUrl]) input.addEventListener('input', updatePreview);
   picker.addEventListener('click', async () => {
     const { signal } = controller;
@@ -146,12 +161,17 @@ export function bindProjectDialog(onSaved) {
   cancel.addEventListener('click', () => dialog.close());
   dialog.addEventListener('cancel', event => { if (saving) event.preventDefault(); });
   dialog.addEventListener('close', () => {
+    // The close event is queued. A quick reopen may already own the dialog, its request and its proposal.
+    if (dialog.open) return;
     clearTimeout(previewTimer);
     controller.abort();
+    if (proposed) void proposed.decline();
+    proposed = undefined;
     opener?.focus();
   });
   form.addEventListener('submit', async event => {
     event.preventDefault();
+    if (proposed && (!event.isTrusted || !navigator.userActivation.isActive || selected())) return;
     if (saving || picker.disabled || !previewPath) return;
     const entry = selected();
     const values = new FormData(form);
@@ -163,12 +183,13 @@ export function bindProjectDialog(onSaved) {
       projectFolder: { path: path.value.trim(), mode: 'review', classification: classification.value, confirm: consent.checked,
         defaultBranch: get('create-branch').value.trim() || null, hostId: host.value, ...(repository && { repository }) } };
     if (entry) Object.assign(data, { action: 'edit', revision: entry.revision });
-    else Object.assign(data, { name: name.value.trim(), revision: snapshot.revision });
+    else Object.assign(data, { name: name.value.trim(), instructions: instructions.value.trim(), revision: snapshot.revision });
     saving = fields.disabled = submit.disabled = cancel.disabled = true;
     setText(status, repository ? message('project.cloning') : message('project.saving'));
     let result;
     try {
-      result = await request('/api/agents' + (entry ? '/' + entry.id : ''), { data, signal: controller.signal });
+      result = await request('/api/agents' + (entry ? '/' + entry.id : ''), { data, signal: controller.signal,
+        proposal: proposed?.continuation });
     } catch (error) {
       setText(status, errorText(error));
       if (error.detail?.code === 'project-path-changed') updatePreview();
@@ -183,11 +204,17 @@ export function bindProjectDialog(onSaved) {
       onSaved(result.agent.id);
     }
   });
-  return async trigger => {
+  return async (trigger, proposal) => {
+    // Settle the previous opening when its queued close event has not run yet.
+    clearTimeout(previewTimer);
+    controller?.abort();
+    if (proposed && proposed !== proposal) void proposed.decline();
     opener = trigger;
+    proposed = proposal;
     controller = new AbortController();
     const { signal } = controller;
     form.reset();
+    instructions.value = t('project.coding-instructions');
     showClone();
     previewPath = '';
     setText(preview, '');
@@ -205,6 +232,16 @@ export function bindProjectDialog(onSaved) {
         optionText(id === 'local' ? message('project.host-local') : label, id)));
       host.value = 'local';
       useAssistant();
+      if (proposed) {
+        const { prefill } = proposed;
+        projectName.value = prefill.name;
+        path.value = prefill.path ?? '';
+        if (prefill.url) {
+          form.elements.repositoryMode.value = 'clone';
+          repoUrl.value = prefill.url;
+          showClone();
+        }
+      }
       fields.disabled = false;
       updatePreview();
       setText(status, '');

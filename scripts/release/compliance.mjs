@@ -51,7 +51,7 @@ export function openCodeComponent(component, pin) {
 const categories = new Map(Object.entries({
   MIT: 'permissive', ISC: 'permissive', 'Apache-2.0': 'permissive', 'BSD-2-Clause': 'permissive', 'BSD-3-Clause': 'permissive',
   'PSF-2.0': 'permissive', 'Python-2.0.1': 'permissive', '0BSD': 'permissive', 'MIT-0': 'permissive', curl: 'permissive',
-  OpenSSL: 'permissive', Zlib: 'permissive',
+  OpenSSL: 'permissive', Zlib: 'permissive', 'CC0-1.0': 'permissive', 'BSD-3-Clause-Open-MPI': 'permissive', 'BSL-1.0': 'permissive',
   'MPL-2.0': 'weak copyleft', 'LGPL-2.1-only': 'weak copyleft', 'LGPL-2.1-or-later': 'weak copyleft',
   'LGPL-3.0-only': 'weak copyleft', 'CPL-1.0': 'weak copyleft',
 }));
@@ -59,7 +59,7 @@ const categories = new Map(Object.entries({
 export function classify(license) {
   const parts = license.split(/ (?:AND|OR) /);
   const classes = parts.map((id) => categories.get(id) ??
-    (/^(?:A?GPL)-(?:[123]\.0)-(?:only|or-later)$/.test(id) ? 'strong copyleft' :
+    (/^(?:A?GPL)-(?:[123]\.0)-(?:only|or-later)(?: WITH [\w.-]+)?$/.test(id) ? 'strong copyleft' :
       /^LicenseRef-[\w.-]+$/.test(id) ? 'custom' : 'unknown'));
   return ['strong copyleft', 'unknown', 'custom', 'weak copyleft', 'permissive'].find((kind) => classes.includes(kind));
 }

@@ -32,7 +32,8 @@ export function sharePlatformManagement(root: string, store: WebStore, knowledge
       return { ...connection.status(), catalogError: error instanceof HttpError ? error.detail.code : 'share-storage' };
     }
   };
-  const handle = async (action: string, method: string, body: () => Promise<Record<string, unknown>>, owner = '') => {
+  const handle = async (action: string, method: string, body: () => Promise<Record<string, unknown>>, owner = '',
+    holdSelection?: (undo: () => Promise<void>) => void) => {
     if (method === 'GET' && action === '') return connection.status();
     if (method === 'GET' && action === '/catalog') return installations.view();
     if (method === 'GET' && action === '/submissions') return publishing.localState();
@@ -48,7 +49,7 @@ export function sharePlatformManagement(root: string, store: WebStore, knowledge
         case '/retry-enrollment': return enrollAndRefresh();
         case '/catalog': return catalog.refresh().then(() => installations.view(true));
         case '/detail': return catalog.detail(input.asset);
-        case '/install': return installations.install(input.asset, input.sha256, input.confirmed, input.allowModel, owner);
+        case '/install': return installations.install(input.asset, input.sha256, input.confirmed, input.allowModel, owner, holdSelection);
         case '/install-plugin': {
           const installed = items.installPlugin(input.token, input.consent, input.allowIncompatible, owner);
           return { ...installations.view(true), ...installed };
@@ -78,5 +79,7 @@ export function sharePlatformManagement(root: string, store: WebStore, knowledge
     });
   };
   // A packed .oepplugin chosen in the publish form arrives as raw bytes.
-  return Object.assign(handle, { stagePlugin: (bytes: Buffer) => connection.operate(() => publishing.stagePlugin(bytes)) });
+  return Object.assign(handle, { stagePlugin: (bytes: Buffer) => connection.operate(() => publishing.stagePlugin(bytes)),
+    cachedStatus: () => connection.status(), cachedCatalog: () => installations.view(),
+    cachedBinding: () => catalog.binding()?.key });
 }

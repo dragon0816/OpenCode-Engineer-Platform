@@ -281,7 +281,7 @@ export function biInspection(api, signal, target, showCards, editCard, scope, op
           else selectedCards.delete(card.id);
           deleteSelected.disabled = selectedCards.size === 0;
         };
-        item.append(pick);
+        item.append(field(message('ui.select-choice'), pick));
       }
       item.append(show);
       return item;

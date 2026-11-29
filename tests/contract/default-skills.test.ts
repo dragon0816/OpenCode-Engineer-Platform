@@ -60,3 +60,220 @@ test('default Skills install on a new data folder and on upgrade, and owner remo
   again.close();
   assert.equal(skills(path).some(skill => skill.name === 'web-test'), false);
 });
+
+type Entry = { name: string; enabled: boolean; source?: string; since?: number; category?: string };
+const entries = JSON.parse(readFileSync('apps/adapter/default-skills/defaults.json', 'utf8')) as Entry[];
+const setThree = entries.filter(entry => entry.since === 3);
+// Set 4 holds the capability builder Skills (1.0.18 B0); set 3 is the 21 public Skills.
+const setFour = entries.filter(entry => entry.since === 4);
+const hermes = 'hermes-systematic-debugging';
+const hermesMarker = 'hermes-systematic-debugging-references-v1';
+const creator = 'oep-skill-creator';
+const creatorMarker = 'oep-skill-creator-builder-v1';
+const doctor = 'oep-doctor';
+const encoded = (files: [string, Buffer][]) => JSON.stringify(files.map(([path, bytes]) => [path, bytes.toString('base64')]));
+const legacyHermes: [string, Buffer][] = [['LICENSE', readFileSync(`apps/adapter/default-skills/${hermes}/LICENSE`)],
+  ['SKILL.md', readFileSync('tests/fixtures/upgrade/hermes-systematic-debugging-1.0.17.md')]];
+const legacyCreator: [string, Buffer][] = [['LICENSE', readFileSync(`apps/adapter/default-skills/${creator}/LICENSE`)],
+  ['SKILL.md', readFileSync('tests/fixtures/upgrade/oep-skill-creator-1.0.17.md')]];
+
+function withStore<T>(path: string, work: (store: WebStore) => T) {
+  const store = new WebStore(path);
+  try { return work(store); } finally { store.close(); }
+}
+
+function skillSource(path: string, name: string) {
+  return withStore(path, store => store.capabilityLibrary().installedSkillSource(name) ?? '');
+}
+
+function hermesFiles(path: string) {
+  const db = new DatabaseSync(path);
+  try {
+    const row = db.prepare('SELECT files FROM installed_skills WHERE name=?').get(hermes);
+    return (JSON.parse(String(row?.files ?? '[]')) as [string, string][]).map(([name]) => name).sort();
+  } finally { db.close(); }
+}
+
+// Turns a freshly seeded folder into what 1.0.17 left behind: sets 1 and 2 only, no OEP Doctor Skill, the Hermes debugging
+// Skill without references and the Skill creator guide without the builder tools.
+function makeLegacy(path: string) {
+  const db = new DatabaseSync(path);
+  try {
+    db.prepare("DELETE FROM capability_defaults WHERE name IN ('skills-v3', 'skills-v4', 'oep-doctor-v1', ?, ?)").run(hermesMarker, creatorMarker);
+    for (const { name } of [...setThree, ...setFour, { name: doctor }]) {
+      db.prepare("DELETE FROM agent_capabilities WHERE kind='skill' AND capability_id=?").run(name);
+      db.prepare('DELETE FROM installed_skills WHERE name=?').run(name);
+    }
+    for (const [name, files] of [[hermes, legacyHermes], [creator, legacyCreator]] as const) {
+      const legacy = parseSkill(new Map(files));
+      db.prepare('UPDATE installed_skills SET description=?,instructions=?,files=? WHERE name=?')
+        .run(legacy.description, legacy.instructions, encoded(files), name);
+    }
+  } finally { db.close(); }
+}
+
+function approveEdit(store: WebStore, name: string, line: string) {
+  const library = store.capabilityLibrary();
+  const draft = library.reviseSkill(name);
+  const saved = library.editSkillRevision(name, draft.revision, 'save', draft.digest,
+    { description: draft.description, procedure: draft.procedure + line })!;
+  const checked = library.editSkillRevision(name, draft.revision, 'check', saved.digest, undefined)!;
+  library.editSkillRevision(name, draft.revision, 'approve', checked.digest, undefined);
+}
+
+const ownSkill = (name: string, description: string) =>
+  new Map([['SKILL.md', Buffer.from(`---\nname: ${name}\ndescription: ${description}\n---\n\nFollow the owner format.\n`)]]);
+
+test('a new data folder gets every default set, the referenced Hermes Skill and Skills grouped by category', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'oep-default-skills-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const path = join(directory, 'web.sqlite');
+  const fresh = skills(path);
+  for (const entry of entries) {
+    const skill = fresh.find(item => item.name === entry.name);
+    assert.ok(skill, entry.name);
+    assert.equal(skill.bundled, 1, entry.name);
+    assert.equal(skill.keptDefault, false, entry.name);
+    assert.deepEqual(skill.enabledFor, entry.enabled ? ['main'] : [], entry.name);
+    assert.equal(skill.source, entry.source ?? 'AEP · Hermes Skill Pack', entry.name);
+    assert.equal((skill as { category?: string }).category, entry.category, entry.name);
+    assert.equal((skill as { order?: number }).order, entries.indexOf(entry), entry.name + ' keeps its place in the default set');
+  }
+  const names = fresh.map(({ name }) => name);
+  assert.deepEqual(names, [...names].sort(), 'the list itself stays alphabetical for other API consumers');
+  assert.ok(hermesFiles(path).includes('references/root-cause-tracing.md'));
+  assert.ok(hermesFiles(path).includes('references/find-polluter.sh.txt'));
+  withStore(path, store => assert.match(store.capabilityLibrary().skillDetail(hermes).instructions, /references\/defense-in-depth\.md/));
+  // The public set keeps its 14 on / 7 off split; the builder set and OEP Doctor are on for Main.
+  assert.deepEqual([setThree.filter(entry => entry.enabled).length, setThree.filter(entry => !entry.enabled).length], [14, 7]);
+  assert.deepEqual(setFour.map(({ name }) => name).sort(), ['oep-log-analyzer', 'oep-workflow-builder']);
+  const doctorSkill = fresh.find(item => item.name === doctor);
+  assert.equal(doctorSkill?.source, 'OEP · Doctor');
+  assert.equal(doctorSkill?.bundled, 1);
+  assert.deepEqual(doctorSkill?.enabledFor, ['main']);
+  assert.match(skillSource(path, creator), /oep_build_write/, 'a new install gets the builder version of the Skill creator guide');
+});
+
+test('an upgrade from a 1.0.17 folder adds set 3, keeps removals, edits and same-name Skills, and refreshes an unedited Hermes copy', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'oep-default-skills-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const path = join(directory, 'web.sqlite');
+  skills(path);
+  makeLegacy(path);
+  assert.deepEqual(hermesFiles(path), ['LICENSE', 'SKILL.md']);
+  withStore(path, store => {
+    const library = store.capabilityLibrary();
+    library.remove('hermes-docx');
+    approveEdit(store, 'hermes-pdf', '\nOwner rule: keep page numbers.\n');
+    library.install(ownSkill('writing-plans', 'The owner plan format.'), 'Owner upload');
+    library.install(ownSkill('simplify', 'The owner simplify Skill.'), 'Owner upload');
+  });
+  const upgraded = skills(path);
+  for (const entry of setThree.filter(({ name }) => name !== 'writing-plans')) {
+    const skill = upgraded.find(item => item.name === entry.name);
+    assert.ok(skill, entry.name);
+    assert.equal(skill.bundled, 1, entry.name);
+    assert.deepEqual(skill.enabledFor, entry.enabled ? ['main'] : [], entry.name);
+  }
+  const ownPlan = upgraded.find(item => item.name === 'writing-plans')!;
+  assert.equal(ownPlan.source, 'Owner upload');
+  assert.equal(ownPlan.bundled, 0);
+  assert.equal(ownPlan.keptDefault, true);
+  assert.deepEqual(ownPlan.enabledFor, [], 'seeding never enables an owner Skill of the same name');
+  assert.equal(upgraded.find(item => item.name === 'simplify')?.source, 'Owner upload');
+  assert.equal(upgraded.find(item => item.name === 'simplify')?.keptDefault, false);
+  assert.equal(upgraded.find(item => item.name === 'slim-simplify')?.bundled, 1, 'slim-simplify installs next to an owner Skill named simplify');
+  assert.equal(upgraded.some(item => item.name === 'hermes-docx'), false, 'a removed default stays removed');
+  withStore(path, store => assert.match(store.capabilityLibrary().skillDetail('hermes-pdf').instructions, /Owner rule: keep page numbers\./));
+  assert.ok(hermesFiles(path).includes('references/condition-based-waiting.md'), 'the unedited Hermes copy gets its references');
+  assert.deepEqual(upgraded.find(item => item.name === hermes)?.enabledFor, ['main'], 'the refresh keeps the grant');
+  for (const entry of setFour) {
+    const skill = upgraded.find(item => item.name === entry.name);
+    assert.equal(skill?.bundled, 1, entry.name);
+    assert.deepEqual(skill?.enabledFor, ['main'], entry.name);
+  }
+  assert.deepEqual(upgraded.find(item => item.name === doctor)?.enabledFor, ['main'], 'OEP Doctor installs on upgrade');
+  assert.match(skillSource(path, creator), /oep_build_write/, 'the unedited 1.0.17 Skill creator guide is refreshed');
+  assert.deepEqual(upgraded.find(item => item.name === creator)?.enabledFor, ['main'], 'the refresh keeps the grant');
+  // Seeding again changes nothing: a set-3 Skill the owner removes later stays removed.
+  withStore(path, store => store.capabilityLibrary().remove('codemap'));
+  assert.equal(skills(path).some(item => item.name === 'codemap'), false);
+  assert.equal(skills(path).find(item => item.name === 'writing-plans')?.keptDefault, true, 'the notice survives reopening the store');
+  withStore(path, store => {
+    const library = store.capabilityLibrary();
+    library.remove('writing-plans');
+    library.install(ownSkill('writing-plans', 'A later owner upload.'), 'Owner upload');
+  });
+  assert.equal(skills(path).find(item => item.name === 'writing-plans')?.keptDefault, false, 'a later upload gets no collision notice');
+});
+
+test('the Hermes refresh leaves edited, removed, replaced or drafted copies alone and keeps a disabled copy disabled', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'oep-default-skills-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const legacyFolder = (name: string) => {
+    const path = join(directory, name + '.sqlite');
+    skills(path);
+    makeLegacy(path);
+    return path;
+  };
+  const edited = legacyFolder('edited');
+  withStore(edited, store => approveEdit(store, hermes, '\nOwner rule: log every hypothesis.\n'));
+  skills(edited);
+  assert.deepEqual(hermesFiles(edited), ['LICENSE', 'SKILL.md']);
+  withStore(edited, store => assert.match(store.capabilityLibrary().skillDetail(hermes).instructions, /Owner rule: log every hypothesis\./));
+
+  const removed = legacyFolder('removed');
+  withStore(removed, store => store.capabilityLibrary().remove(hermes));
+  assert.equal(skills(removed).some(item => item.name === hermes), false);
+
+  const replaced = legacyFolder('replaced');
+  withStore(replaced, store => {
+    store.capabilityLibrary().remove(hermes);
+    store.capabilityLibrary().install(new Map(legacyHermes), 'Owner upload');
+  });
+  skills(replaced);
+  assert.deepEqual(hermesFiles(replaced), ['LICENSE', 'SKILL.md'], 'an owner upload with the same bytes is not a built-in copy');
+
+  const drafted = legacyFolder('drafted');
+  withStore(drafted, store => store.capabilityLibrary().reviseSkill(hermes));
+  skills(drafted);
+  assert.deepEqual(hermesFiles(drafted), ['LICENSE', 'SKILL.md'], 'an open revision keeps the copy as it is');
+
+  const disabled = legacyFolder('disabled');
+  withStore(disabled, store => store.capabilityLibrary().enable('main', hermes, false));
+  const refreshed = skills(disabled);
+  assert.ok(hermesFiles(disabled).includes('references/defense-in-depth.md'));
+  assert.deepEqual(refreshed.find(item => item.name === hermes)?.enabledFor, []);
+  // The refresh runs once: a copy that returns to the old bytes later is not refreshed again.
+  const db = new DatabaseSync(disabled);
+  db.prepare('UPDATE installed_skills SET files=? WHERE name=?').run(encoded(legacyHermes), hermes);
+  db.close();
+  skills(disabled);
+  assert.deepEqual(hermesFiles(disabled), ['LICENSE', 'SKILL.md']);
+});
+
+test('an upgrade keeps an owner-edited Skill creator guide and owner Skills that share a 1.0.18 default name', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'oep-default-skills-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const path = join(directory, 'web.sqlite');
+  skills(path);
+  makeLegacy(path);
+  withStore(path, store => {
+    approveEdit(store, creator, '\nOwner rule: name Skills after the team.\n');
+    store.capabilityLibrary().install(ownSkill('oep-log-analyzer', 'The owner log format.'), 'Owner upload');
+    store.capabilityLibrary().install(ownSkill(doctor, 'The owner checklist.'), 'Owner upload');
+  });
+  const upgraded = skills(path);
+  assert.match(skillSource(path, creator), /Owner rule: name Skills after the team\./);
+  assert.doesNotMatch(skillSource(path, creator), /oep_build_write/, 'an edited guide is not replaced');
+  const ownLog = upgraded.find(item => item.name === 'oep-log-analyzer')!;
+  assert.equal(ownLog.source, 'Owner upload');
+  assert.equal(ownLog.keptDefault, true);
+  assert.deepEqual(ownLog.enabledFor, [], 'seeding never enables an owner Skill of the same name');
+  assert.equal(upgraded.find(item => item.name === 'oep-workflow-builder')?.bundled, 1);
+  assert.equal(upgraded.find(item => item.name === doctor)?.source, 'Owner upload');
+  assert.deepEqual(upgraded.find(item => item.name === doctor)?.enabledFor, []);
+  // Removing the builder Skill later keeps it removed: each default set and refresh runs once.
+  withStore(path, store => store.capabilityLibrary().remove('oep-workflow-builder'));
+  assert.equal(skills(path).some(item => item.name === 'oep-workflow-builder'), false);
+});

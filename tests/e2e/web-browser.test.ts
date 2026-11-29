@@ -254,6 +254,7 @@ const runtime = await startRuntime(audit, real ? undefined : {
 const fixtureBrokerReady = (sessionId: string) => waitForFixtureBroker(runtime.client, join(root, 'model-work', sessionId));
 try {
   const stopping = Promise.withResolvers<void>();
+  let stopRequests = 0;
   const syntheticBotToken = '83:' + randomUUID();
   const secondBotToken = '84:' + randomUUID();
   const inbox = new Map<number, Update[]>();
@@ -296,7 +297,10 @@ try {
   let subscriptionLogin = false;
   const subscription = real ? undefined : subscriptionHelper(root, join(dirname(root), 'synthetic-subscription-profile'));
   const helper = real ? undefined : memoryHelper(root, undefined, () => subscriptionLogin ? subscription?.isolation : undefined);
-  const web = await startAdapter(root, runtime, stopping.resolve, !real, undefined, real ? undefined : {
+  const web = await startAdapter(root, runtime, () => {
+    stopRequests++;
+    stopping.resolve();
+  }, !real, undefined, real ? undefined : {
     readCredentials: (names) => Object.fromEntries(names.map((name) => [name, credentials.get(name)])),
     writeCredential(name, value) {
       if (value === null) credentials.delete(name);
@@ -422,6 +426,8 @@ try {
       if (!real) {
         const sections = ['rail-functions', 'rail-sessions', 'rail-assistants'];
         const collapsed = `[${sections.map((id) => JSON.stringify(id)).join(',')}].every(id => !document.getElementById(id).open)`;
+        await tab();
+        await page.ready("document.activeElement.id === 'toggle-sidebar'");
         for (const id of sections) {
           await tab();
           await page.ready(`document.activeElement === document.querySelector('#${id} > summary')`);
@@ -434,6 +440,8 @@ try {
         await page.ready("window.__beforeReload !== true && document.querySelector('#connection').textContent === '已連線'");
         assert.equal(await page.evaluate(collapsed), true);
         assert.equal(await page.evaluate("document.querySelector('#open-capabilities').checkVisibility({ contentVisibilityAuto: true })"), false);
+        await tab();
+        await page.ready("document.activeElement.id === 'toggle-sidebar'");
         await tab();
         await page.ready("document.activeElement === document.querySelector('#rail-functions > summary')");
         await enter();
@@ -549,7 +557,8 @@ try {
           { selector: '#top-menu-trigger', property: 'borderTopColor', against: '.top' },
         ]);
         await audit('#top-menu-trigger', '#top-menu');
-        await assertContrastInThemes(page, [{ selector: '#stop' }, { selector: '#toggle-files' }]);
+        assert.equal(await page.evaluate("document.querySelector('#top-menu #stop') === null"), true);
+        await assertContrastInThemes(page, [{ selector: '#toggle-files' }]);
         await page.evaluate("document.querySelector('#toggle-files').focus()");
         await escape();
         await page.ready("!document.querySelector('#top-menu').open && document.activeElement.id === 'top-menu-trigger'");
@@ -1990,9 +1999,14 @@ try {
           startSubscriptionTests: () => { subscriptionLogin = true; return subscription!; } });
 
       }
-      await page.evaluate("document.querySelector('#top-menu-trigger').click(); document.querySelector('#stop').click()");
+      await page.evaluate("document.querySelector('#open-settings').click(); document.querySelector('[data-section=runtime]').click()");
+      await assertContrastInThemes(page, [{ selector: '#stop' }]);
+      await page.evaluate("document.querySelector('#stop').click(); document.querySelector('#stop-dialog [value=cancel]').click()");
+      await page.ready("!document.querySelector('#stop-dialog').open && !document.querySelector('#stop').disabled");
+      await page.evaluate("document.querySelector('#stop').click(); document.querySelector('#stop-confirm').click()");
       await page.ready("document.querySelector('#connection').textContent === '服務已停止'");
       await stopping.promise;
+      assert.equal(stopRequests, 1);
       assert.equal(passed, cases.length);
     } finally { await page.close(); }
   } finally { await web.close(); }

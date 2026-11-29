@@ -95,7 +95,7 @@ function markQuote(fragment, quote) {
   return highlight();
 }
 
-export async function renderHTML(body, response, title, signal, { quote, locator, imageSource, loadImage, showLinks = true } = {}) {
+export async function renderHTML(body, response, title, signal, { quote, locator, imageSource, loadImage, showLinks = true, allowInlineImages = true } = {}) {
   if (Number(response.headers.get('Content-Length')) > 2 * 1024 * 1024) throw new Error('HTML preview size');
   const source = await response.text();
   signal.throwIfAborted();
@@ -132,7 +132,7 @@ export async function renderHTML(body, response, title, signal, { quote, locator
   if (quote && !(anchor && markQuote(anchor, quote)) && !markQuote(template.content, quote)) return false;
   await Promise.all(images.map(async ({ node, src, asset }) => {
     if (!template.content.contains(node) || node.namespaceURI !== 'http://www.w3.org/1999/xhtml') return;
-    const value = (asset && await loadImage(asset)) || src;
+    const value = (asset && await loadImage(asset)) || (allowInlineImages && src);
     if (value && raster.test(value)) node.setAttribute('src', value);
   }));
   signal.throwIfAborted();
@@ -168,6 +168,7 @@ export async function renderHTML(body, response, title, signal, { quote, locator
 
 export function bindReaderLinks(body, openPanel) {
   for (const link of body.querySelectorAll('a')) {
+    if (link.origin === location.origin && /^#(?:oep-doc=|doctor=)/.test(link.hash)) continue;
     const url = externalURL(link.href);
     if (!url) continue;
     const button = element('button', undefined, 'reader-link');

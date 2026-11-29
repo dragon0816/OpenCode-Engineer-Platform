@@ -9,8 +9,10 @@ import { decodeText, detect } from '../phase0/secret-scan.mjs';
 import { complianceArtifacts, npmComponent, openCodeComponent, productionPackages, pythonComponents } from './compliance.mjs';
 import { collectPDFAssets } from './pdf-assets.mjs';
 import { bundleRuntimes } from './bundled.mjs';
+import { bundlePythonData } from './python-data.mjs';
 import { desktopBuildTools, electronFile, electronRuntime, slimNodeModules } from './desktop.mjs';
 import { biArtifact, packBiPlugin, writeBiPlugin } from '../plugins/bi.mjs';
+import { buildProductDocs, docsIndexPath } from '../../apps/adapter/src/runs/product-docs.ts';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const read = (path) => readFileSync(join(root, path));
@@ -44,6 +46,9 @@ const exact = new Set([
   'tests/fixtures/knowledge/gold.ts', 'tests/fixtures/knowledge/gold.v1.json', 'tests/fixtures/knowledge/gold.v2.json',
   'workers/office/xlsx_to_text.py', 'workers/files/windows_write.py', 'workers/files/windows_probe.py', 'docs/OPERATIONS.md', 'docs/validation/p2-windows-web.md', 'workers/office/reference_extractors.py', 'workers/files/windows_reference.py', 'workers/bi/worker.py',
   'workers/files/windows_project.py', 'scripts/windows/project-folder-acl.ps1',
+  'workers/python/sandbox_runner.py', 'workers/python/oep_logkit/__init__.py', 'workers/python/oep_logkit/text.py',
+  'workers/python/oep_logkit/tables.py', 'workers/python/oep_logkit/outputs.py', 'workers/builder/static_check.py',
+  'scripts/plugins/package.d.mts',
   'workers/searxng/launcher.py', 'workers/searxng/shim/pwd.py', 'workers/searxng/settings.yml',
   'scripts/plugins/bi.mjs', 'scripts/plugins/package.mjs',
   'docs/guides/OEP_同事安裝與使用指南.md', 'docs/guides/OEP_快速開始.md', 'docs/releases/1.0.1-preview.md',
@@ -79,6 +84,21 @@ function collectPackage(files, scratch, path) {
     else if (entry.isFile()) files[name] = readFileSync(join(scratch, name));
     else throw new Error('套件包含不支援的檔案類型。');
   }
+}
+
+// One license component per upstream project of the vendored default Skills, derived from their reviewed manifest.
+function vendoredSkillComponents(files, skillRoot) {
+  const text = (path) => Buffer.from(files[path]).toString('utf8');
+  const vendored = JSON.parse(text(skillRoot + 'third-party-skills.json'));
+  return Object.entries(vendored.sources).map(([key, { repo, commit, license }]) => {
+    const skills = vendored.skills.filter((skill) => skill.source === key);
+    const attachments = vendored.attachments.filter((item) => item.source === key);
+    const plain = skills.find((skill) => skill.license === license);
+    const licensePath = plain ? skillRoot + plain.name + '/LICENSE' : skillRoot + attachments[0].skill + '/references/SUPERPOWERS-LICENSE';
+    const bundled = [...skills.map(({ name }) => name), ...attachments.map(({ skill }) => skill + ' references')];
+    return { name: repo + ' Skills', version: commit, type: 'library', license, purl: 'pkg:github/' + repo + '@' + commit,
+      source: 'https://github.com/' + repo + '/tree/' + commit, text: 'Bundled as OEP default Skills: ' + bundled.join(', ') + '\n\n' + text(licensePath) };
+  });
 }
 
 function scan(files) {
@@ -151,6 +171,12 @@ async function main() {
       components.push(npmComponent(path, entry, files, pin));
     }
     components.push(...collectPDFAssets(files, lock));
+    const highlightPackage = 'node_modules/highlight.js';
+    const highlight = npmComponent(highlightPackage, lock.packages[highlightPackage], {
+      [highlightPackage + '/package.json']: read(highlightPackage + '/package.json'),
+      [highlightPackage + '/LICENSE']: files['apps/web/vendor/highlight.LICENSE'],
+    }, pin);
+    components.push(highlight);
     const [archive, openapi] = await Promise.all([download(asset, pin.windowsX64.sha256), download(spec, pin.openapi.sha256)]);
     files['vendor/opencode/opencode.exe'] = verified(unzipSync(archive, { filter: ({ name }) => name === 'opencode.exe' })['opencode.exe'],
       pin.windowsX64.binarySha256);
@@ -165,10 +191,14 @@ async function main() {
       purl: 'pkg:github/dragon0816/agentic-engineering-platform@' + hermesRevision,
       source: 'https://github.com/dragon0816/agentic-engineering-platform/tree/' + hermesRevision + '/packages/hermes-skill-pack',
       text: [skillRoot + 'NOTICE.md', ...skillLicenses].map((path) => Buffer.from(files[path]).toString('utf8')).join('\n\n') });
+    components.push(...vendoredSkillComponents(files, skillRoot));
     const wheels = pythonComponents(read('tests/oracles/requirements.txt').toString('utf8'));
     components.push(...wheels);
     const runtimePin = JSON.parse(read('config/runtime.pin.json'));
-    if (bundled) components.push(...await bundleRuntimes(files, runtimePin, wheels, download, read, { node: !desktop }));
+    if (bundled) {
+      components.push(...await bundleRuntimes(files, runtimePin, wheels, download, read, { node: !desktop }));
+      components.push(...await bundlePythonData(files, runtimePin.pythonData, wheels, download));
+    }
     if (desktop) {
       components.push(...await electronRuntime(files, runtimePin, download, version));
       // License texts were captured above; the code is replaced by tree-shaken bundles.
@@ -178,8 +208,11 @@ async function main() {
     Object.assign(files, complianceArtifacts(components));
 
     const manifestPath = 'config/release.manifest.json';
+    const corpusCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+    files[docsIndexPath] = json(buildProductDocs(root, version, corpusCommit));
     files[manifestPath] = json({ format: 1, version, platform: 'windows-x64', ...(variant ? { variant } : {}),
       ...(/^1\.0\.\d+$/.test(version) ? { channel: 'colleague-preview' } : {}),
+      documentation: { path: docsIndexPath, sha256: sha256(files[docsIndexPath]), corpusCommit },
       components: components.map(({ text, ...component }) => component),
       files: Object.keys(files).sort().map((path) => ({ path, size: files[path].byteLength, sha256: sha256(files[path]) })) });
     const zip = zipSync(Object.fromEntries(Object.keys(files).sort().map((path) =>

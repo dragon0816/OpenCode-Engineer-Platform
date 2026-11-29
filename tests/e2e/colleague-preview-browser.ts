@@ -188,7 +188,7 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
   } finally {
     if (navigated && !done) {
       // The browser pairing is scoped to the latest OEP origin after a restart.
-      await page.evaluate("document.querySelector('#stop').click()").catch(() => {});
+      await page.evaluate("document.querySelector('#open-settings').click(); document.querySelector('[data-section=runtime]').click(); document.querySelector('#stop').click(); document.querySelector('#stop-confirm').click()").catch(() => {});
     }
     if (!done) {
       const stopped = await Promise.race([opened.then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 3000).unref())]);

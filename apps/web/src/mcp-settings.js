@@ -1,7 +1,7 @@
 import { joinText, message, setAttribute, setText, textNode, t } from './i18n.js';
 import { errorText, projectLabel, request, serverText } from './api.js';
 import { bindCapabilitySearch, capabilityBadge } from './capability-cards.js';
-import { credentialPlaceholder, formatMcpConfig, missingCredential, serverSnippet } from './mcp-config.js';
+import { credentialPlaceholder, executableFolder, formatMcpConfig, missingCredential, serverSnippet } from './mcp-config.js';
 
 const endpoint = '/api/settings/mcp';
 const find = (id) => document.getElementById(id);
@@ -58,6 +58,7 @@ export function bindMcpSettings(projects) {
   let importing = false;
   let syncedJson = '';
   let commandArgs = [];
+  let proposal;
   let jsonValidation;
   let revision = 0;
   let oauthPoll;
@@ -151,12 +152,14 @@ export function bindMcpSettings(projects) {
     field('oauthClientSecret').required = manual && !stored && Boolean(field('oauthClientSecret').placeholder);
     field('url').required = remote;
     field('executable').required = !remote;
-    field('cwd').required = !remote;
+    setAttribute(field('cwd'), 'placeholder', remote ? '' : message('tools.mcp-default-working-folder'));
     setText(find('mcp-credential-title'), remote ? message('tools.service-credential-fields') : message('ui.program-credential-fields'));
   }
 
   function open(server, trigger) {
+    proposal = undefined;
     form.reset();
+    field('enabled').disabled = false;
     advanced.open = false;
     formStatus.textContent = '';
     formDiagnostic.hidden = true;
@@ -248,7 +251,8 @@ export function bindMcpSettings(projects) {
       configured: current?.oauth?.client === 'static',
     } : undefined;
     return {
-      transport: kind, name: field('name').value, url: field('url').value, cwd: field('cwd').value, oauth,
+      transport: kind, name: field('name').value, url: field('url').value,
+      cwd: field('cwd').value || executableFolder(field('executable').value), oauth,
       command: [field('executable').value, ...(args === commandArgs.join('\n').replace(/\r\n?/g, '\n')
         ? commandArgs : args ? args.split('\n') : [])],
       enabled: field('enabled').checked,
@@ -486,7 +490,9 @@ export function bindMcpSettings(projects) {
           const name = workspace.name ?? projectLabel(projects().find(({ id }) => id === project) ?? { id: project });
           const assistant = element('span', workspace.assistantName || message('ui.assistant'));
           if (workspace.assistantName) assistant.dataset.uiContent = '';
-          label.append(grant, ' ', assistant, ' · ', textNode(name));
+          const text = element('span');
+          text.append(assistant, ' · ', textNode(name));
+          label.append(grant, text);
           grants.append(label);
           grant.addEventListener('change', () => {
             grant.checked = !grant.checked;
@@ -615,6 +621,7 @@ export function bindMcpSettings(projects) {
   find('mcp-cancel').addEventListener('click', () => editor.close());
   editor.addEventListener('cancel', (event) => { if (saving) event.preventDefault(); });
   editor.addEventListener('close', () => {
+    if (proposal && !saved) void proposal.decline();
     if (editor.open) return;
     clearTimeout(jsonValidation);
     rows.replaceChildren();
@@ -636,6 +643,7 @@ export function bindMcpSettings(projects) {
   }, true);
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
+    if (proposal && (!event.isTrusted || !navigator.userActivation.isActive)) return;
     if (saving) return;
     const inJson = !jsonPanel.hidden;
     const parsed = inJson ? applyJson() : undefined;
@@ -663,7 +671,7 @@ export function bindMcpSettings(projects) {
         if (plain.has(key)) throw new Error(t('server.mcp-header-invalid'));
         plain.add(key);
       }
-      const snapshot = await request(endpoint + '/custom', { data: {
+      const snapshot = await request(endpoint + '/custom', { proposal: proposal?.continuation, data: {
         action: changed ? 'update' : 'create', id: changed, transport: kind, name, enabled, dataScope, appliesToProjects, timeouts,
         ...(kind === 'stdio' ? { command, cwd, environment: names } : {
           url, localService, headers: names, plainHeaders: Object.fromEntries(plainHeaders.map(({ name, value }) => [name, value])),
@@ -715,9 +723,26 @@ export function bindMcpSettings(projects) {
     } catch (error) { setText(status, errorText(error)); restart.disabled = false; }
   });
 
-  return async () => {
+  const refresh = async () => {
     status.textContent = '';
     try { render(await request(endpoint + '/custom')); }
     catch { setText(status, message('tools.could-not-load-custom-servers-refresh-the')); }
   };
+  refresh.propose = (review, opener) => {
+    open(undefined, opener);
+    proposal = review;
+    if (review.prefill.summary) {
+      importing = true;
+      field('snippet').value = review.prefill.summary;
+      const parsed = applyJson();
+      if (parsed) showImportPreview(parsed);
+    } else {
+      field('transport').value = 'remote';
+      field('url').value = review.prefill.url;
+      transport();
+    }
+    field('enabled').checked = false;
+    field('enabled').disabled = true;
+  };
+  return refresh;
 }

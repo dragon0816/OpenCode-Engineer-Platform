@@ -363,7 +363,7 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
       const text = node('span', name);
       text.setAttribute('data-ui-content', '');
       row.append(input, text);
-      if (note) row.append(node('small', note));
+      if (note) text.append(node('small', note));
       group.append(row);
       if (!disabled) inputs.push(input);
     }

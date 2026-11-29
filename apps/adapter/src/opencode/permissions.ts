@@ -1,3 +1,5 @@
+import { docsTool, ownerProductTools } from './product-tools.ts';
+
 export type SessionOrigin = 'web' | 'channel' | 'delegation' | 'schedule';
 export type Permission = { action: string; resource: string; effect: 'allow' | 'deny' };
 export const brokerMcpName = 'oep';
@@ -15,11 +17,19 @@ export const webSearchTool = 'oep_web_search';
 export const browserTool = 'oep_browser';
 export const webTestTool = 'oep_web_test';
 export const searxngTool = 'oep_searxng_search';
+// Capability builder (proposal-only) and sandbox Python. Never granted to delegated, scheduled or plugin-event turns;
+// builder tools need a paired web turn.
+export const builderToolNames = ['oep_capability_catalog', 'oep_capability_format', 'oep_build_write', 'oep_build_check',
+  'oep_build_trial', 'oep_build_submit', 'oep_build_status'] as const;
+export const pythonTool = 'oep_python';
+export const brokerToolNames: readonly string[] = [statusTool, readFileTool, writeFileTool, writeWorkbookTool, knowledgeTool, biQueryTool,
+  workflowTool, listSpecialistsTool, delegateTool, webReadTool, webSearchTool, browserTool, webTestTool, searxngTool, ...builderToolNames, pythonTool,
+  docsTool, ...ownerProductTools.map(({ name }) => name)];
 
 type PermissionScope = { origin: SessionOrigin; agentID: string; status?: boolean;
   files?: boolean; readOnlyFiles?: boolean; workbook?: boolean; knowledge?: boolean; biQuery?: boolean; workflow?: boolean; delegation?: boolean;
-  webRead?: boolean; webSearch?: boolean; browser?: boolean; webTest?: boolean; searxng?: boolean;
-  custom?: readonly string[]; skills?: readonly string[] };
+  webRead?: boolean; webSearch?: boolean; browser?: boolean; webTest?: boolean; searxng?: boolean; builder?: boolean; python?: boolean;
+  custom?: readonly string[]; skills?: readonly string[]; productDocs?: boolean; ownerProductTools?: boolean };
 
 // The separate Phase 1 acceptance runner still exercises the pinned native Workbook template.
 export function nativeContractPermissions(workbook: boolean): Permission[] {
@@ -48,6 +58,13 @@ export function sessionPermissions(scope?: PermissionScope): Permission[] {
   if (scope.browser) allow(browserTool);
   if (scope.webTest) allow(webTestTool);
   if (scope.searxng) allow(searxngTool);
+  if (scope.productDocs && scope.agentID === 'main' && scope.origin === 'web') allow(docsTool);
+  if (scope.ownerProductTools && scope.agentID === 'main' && scope.origin === 'web') {
+    for (const { name } of ownerProductTools) allow(name);
+  }
+  // Builder submissions are bound to the paired owner browser that sent the turn, so channel turns get sandbox Python only.
+  if (scope.builder && scope.origin === 'web') for (const name of builderToolNames) allow(name);
+  if (scope.python && (scope.origin === 'web' || scope.origin === 'channel')) allow(pythonTool);
   if (scope.delegation && scope.agentID === 'main' && (scope.origin === 'web' || scope.origin === 'channel')) {
     allow(listSpecialistsTool);
     allow(delegateTool);

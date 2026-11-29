@@ -43,7 +43,7 @@ export function automaticProjectPath(dataRoot: string, configuredRoot: string | 
 
 export function defaultProjectAssistant(locale: ProjectLocale, projectName: string, path: string, names: readonly string[], repositoryUrl?: string) {
   const base = limitName(projectName || (repositoryUrl ? projectRepoName(repositoryUrl) : basename(path).replace(/\.git$/i, '')), 60).trim();
-  const name = locale === 'zh-TW' ? (base ? `${base} 智能體` : '專案智能體') : (base ? `${base} Assistant` : 'Project Assistant');
+  const name = locale === 'zh-TW' ? (base ? `${base} Coding 智能體` : '專案 Coding 智能體') : (base ? `${base} Coding Assistant` : 'Project Coding Assistant');
   const taken = new Set(names.map(entry => entry.trim().toLowerCase()));
   let candidate = name;
   for (let index = 2; taken.has(candidate.toLowerCase()); index++) candidate = `${name} ${index}`;

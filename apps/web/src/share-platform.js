@@ -132,11 +132,11 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
     else workspace.removeAttribute('aria-busy');
   }
 
-  async function run(action = '', data, render = connection, onError) {
+  async function run(action = '', data, render = connection, onError, proposal) {
     if (busy) return;
     setBusy(true, action);
     feedback.replaceChildren();
-    try { render(await request(endpoint + action, { data })); }
+    try { render(await request(endpoint + action, { data, proposal })); }
     catch (error) {
       if (onError) {
         onError(error);
@@ -499,16 +499,20 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
   }
 
   // Plugins and MCP descriptors are confirmed in their own local consent dialogs after download.
-  function consentStep(result) {
-    if (result.consent?.kind === 'plugin') reviewPlugin(result.consent, (view) => installed(view, message('share.plugin-installed')));
-    else if (result.consent?.kind === 'mcp') mcpConsent(result.consent);
+  function consentStep(result, proposal, decline) {
+    if (result.consent?.kind === 'plugin') reviewPlugin(result.consent,
+      (view) => installed(view, message('share.plugin-installed')), proposal, decline);
+    else if (result.consent?.kind === 'mcp') mcpConsent(result.consent, proposal, decline);
     else catalog(result);
   }
 
-  function installItem(item, allowModel = false) {
+  function installItem(item, allowModel = false, proposal, decline) {
     if (busy) return;
     if (isItem(item.kind)) {
-      void run('/install', { asset: item.asset, sha256: item.sha256, confirmed: true }, consentStep);
+      if (proposal && !window.confirm(t('chatProposal.marketFetch'))) return;
+      void run('/install', { asset: item.asset, sha256: item.sha256, confirmed: true },
+        result => consentStep(result, result.proposalContinuation ?? proposal, decline),
+        undefined, proposal);
       return;
     }
     const consent = t('share.install-confirm', { asset: exactIdentity(item.asset) });
@@ -517,11 +521,11 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
     const review = [`${t('share.permissions')}: ${permissions}`, `${t('share.dependencies')}: ${dependencies}`];
     if (item.risk) review.push(`${t('share.risk')}: ${item.risk}`);
     if (window.confirm(consent + '\n\n' + review.join('\n'))) {
-      void run('/install', { asset: item.asset, sha256: item.sha256, confirmed: true, allowModel }, catalog);
+      void run('/install', { asset: item.asset, sha256: item.sha256, confirmed: true, allowModel }, catalog, undefined, proposal);
     }
   }
 
-  function assetDetail(panel, item, versions) {
+  function assetDetail(panel, item, versions, proposal, decline) {
     panel.setTitle(displayName(item));
     const description = element('p', item.description);
     const id = element('p', exactIdentity(item.asset));
@@ -571,7 +575,10 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
         label.append(consent, element('span', message('capabilities.knowledge-consent')));
         controls.append(label);
       }
-      const action = button(installLabel(item), () => installItem(item, Boolean(consent?.checked)));
+      const action = button(installLabel(item), (event) => {
+        if (proposal && !event.isTrusted) return;
+        installItem(item, Boolean(consent?.checked), proposal, decline);
+      });
       action.className = 'button-primary';
       controls.append(action);
     } else if (!item.installed && !item.deprecated) {
@@ -605,7 +612,7 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
 
   const mcpDialog = find('mcp-dialog');
 
-  function mcpConsent({ token, descriptor, marketplace }) {
+  function mcpConsent({ token, descriptor, marketplace }, proposal, decline) {
     const opener = document.activeElement;
     const local = descriptor.transport === 'stdio';
     const heading = element('h2', message('share.mcp-dialog-title'));
@@ -668,11 +675,13 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
     alert.className = 'share-error';
     alert.setAttribute('role', 'alert');
     const cancel = button(message('ui.cancel'), () => mcpDialog.close());
-    const confirm = button(message('share.mcp-install'), async () => {
+    let completed = false;
+    const confirm = button(message('share.mcp-install'), async event => {
+      if (proposal && !event.isTrusted) return;
       confirm.disabled = cancel.disabled = true;
       alert.replaceChildren();
       try {
-        const result = await request(endpoint + '/install-mcp', { data: { token, consent: true,
+        const result = await request(endpoint + '/install-mcp', { proposal, data: { token, consent: true,
           ...(local && { executable: stripQuotes(program.value), cwd: stripQuotes(folder.value) }) } });
         // Secrets go straight to the existing MCP credential storage, never through the marketplace.
         let failure;
@@ -683,6 +692,7 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
           try { await request('/api/settings/mcp/custom', { data: { action: 'credential', id: result.server.id, name, value } }); }
           catch (error) { failure = message('share.mcp-secret-failed', { name, error: errorText(error) }); }
         }
+        completed = true;
         mcpDialog.close();
         installed(result, failure ?? message('share.mcp-installed'));
       } catch (error) {
@@ -704,6 +714,7 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
     actions.append(cancel, confirm);
     mcpDialog.replaceChildren(heading, element('p', message('share.mcp-intro')), info, ...fields, consentLabel, alert, actions);
     mcpDialog.addEventListener('close', () => {
+      if (!completed) void decline?.(proposal);
       for (const { control } of secrets) control.value = '';
       if (opener?.isConnected) opener.focus();
     }, { once: true });
@@ -999,5 +1010,11 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
       if (revision === draftRevision) showError('trust', errorText(error));
     });
   });
-  return () => display(pane);
+  const open = () => display(pane);
+  open.propose = (item, continuation, opener, decline) => {
+    const panel = openPanel('marketplace-asset', displayName(item), opener, () => { assetPanel = undefined; });
+    assetPanel = panel;
+    assetDetail(panel, item, [], continuation, decline);
+  };
+  return open;
 }

@@ -5,6 +5,7 @@ import { renderWorkflowFields } from './workflow-form.js';
 import { bindSharePlatform } from './share-platform.js';
 import { bindCapabilitySearch, capabilityAction as action, capabilityBadge, capabilityCard, capabilityGroup, nameFromSlug } from './capability-cards.js';
 import { bindSkillDetails } from './skill-details.js';
+import { proofSection } from './builder-review.js';
 import { bindTabs } from './tabs.js';
 
 const find = (id) => document.getElementById(id);
@@ -45,6 +46,16 @@ const skillNames = new Map([
   ['hermes-xlsx', message('capabilities.skill-title-excel')],
   ['oep-skill-creator', message('capabilities.skill-title-creator')],
   ['business-cards', message('capabilities.skill-title-cards')],
+]);
+const skillCategories = new Map([
+  ['planning', message('capabilities.skill-category-planning')],
+  ['coding', message('capabilities.skill-category-coding')],
+  ['review', message('capabilities.skill-category-review')],
+  ['thinking', message('capabilities.skill-category-thinking')],
+  ['documents', message('capabilities.skill-category-documents')],
+  ['design', message('capabilities.skill-category-design')],
+  ['web', message('capabilities.skill-category-web')],
+  ['oep', message('capabilities.skill-category-oep')],
 ]);
 const workflowStates = {
   installed: [message('capabilities.workflow-state-approved'), 'active', message('capabilities.workflow-run')],
@@ -113,11 +124,13 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
     assistant.value = assistants.some(({ id }) => id === current) ? current : 'main';
     const enabled = skills.filter(({ enabledFor }) => enabledFor.includes(assistant.value));
     find('skills-warning').hidden = enabled.length <= warningLimit;
-    const skillGroups = [true, false].flatMap(builtIn => {
-      const group = skills.filter(skill => Boolean(skill.bundled) === builtIn);
-      return group.length ? [capabilityGroup(builtIn ? message('capabilities.group-bundled') : groups.get('custom'),
-        group.map(skillCard))] : [];
-    });
+    // Built-in Skills follow their place in the default set, one group per category; then the owner's own Skills.
+    const categoryOf = skill => skill.bundled ? (skillCategories.has(skill.category) ? skill.category : 'bundled') : 'custom';
+    const placed = skills.map((skill, index) => ({ skill, index, order: skill.bundled ? skill.order ?? Infinity : Infinity }))
+      .sort((a, b) => a.order - b.order || a.index - b.index).map(({ skill }) => skill);
+    const skillGroups = [...new Set(placed.map(categoryOf))].sort((a, b) => Number(a === 'custom') - Number(b === 'custom'))
+      .map(category => capabilityGroup(category === 'custom' ? groups.get('custom') : skillCategories.get(category) ?? message('capabilities.group-bundled'),
+        placed.filter(skill => categoryOf(skill) === category).map(skillCard)));
     if (drafts.length) {
       skillGroups.unshift(capabilityGroup(message('capabilities.skill-drafts'), drafts.map(({ name, revision, state, description }) => {
         const title = skillNames.get(name) ?? nameFromSlug(name);
@@ -142,6 +155,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
       const title = skillNames.get(name) ?? nameFromSlug(name);
       const row = capabilityCard({ title, identity: name + '@' + revision, description, state: checked ? 'enabled' : 'disabled',
         badge: capabilityBadge(message(checked ? 'jobs.enabled' : 'chat.disabled'), checked ? 'active' : 'neutral') });
+      if (skill.keptDefault) row.append(element('p', message('capabilities.skill-kept-default'), 'capability-description'));
       const controls = element('div', undefined, 'plugin-actions');
       const toggle = element('input');
       toggle.type = 'checkbox';
@@ -456,6 +470,8 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
 
     async function refresh() {
       state = await send('inspect');
+      // A draft the built-in agent submitted shows its test evidence (proof bundle) in this review panel.
+      if (state.proof && !body.querySelector('[data-builder-proof]')) summary.after(proofSection(state.proof));
       definition.readOnly = state.approved || state.published || state.builtIn;
       definition.value = JSON.stringify(state.definition, null, 2);
       setText(description, state.definition.description);
@@ -760,6 +776,8 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
   return {
     open: (section = 'plugins') => select(section),
     openWorkflow: manageWorkflow,
+    openMarketProposal: openShare.propose,
+    openSkillRevision: (name, title, revision, opener) => skillDetails.revisionPanel(name, title, revision, opener),
     plugins: () => select('plugins'),
     showPreviews(enabled) {
       find('capability-workflows').hidden = !enabled.includes('workflows');

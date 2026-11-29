@@ -172,6 +172,18 @@ search_files("function_name(", path="src/", file_glob="*.py")
 search_files("variable_name\\s*=", path="src/", file_glob="*.py")
 ```
 
+For the complete backward-tracing technique, read `references/root-cause-tracing.md`.
+
+### 6. Find a Test That Leaves Files Behind
+
+**WHEN a file, folder or other state appears during a test run and you do not know which test creates it:**
+
+1. Make sure the unwanted file or state is absent before you start.
+2. Run the project's existing test command for one test file at a time, in a stable order.
+3. After each run, check whether the file or state appeared. The first test file that creates it is the polluter.
+
+`references/find-polluter.sh.txt` is the upstream Bash script for this search, kept as readable source. OEP does not run it. On Windows, follow the steps above with the project's own test command. If the owner wants to use the original script, the owner reviews it and runs it in a compatible shell, such as Git Bash.
+
 ### Phase 1 Completion Checklist
 
 - [ ] Error messages fully read and understood
@@ -291,6 +303,8 @@ pytest tests/test_module.py::test_regression -v
 # Run full suite — no regressions
 pytest tests/ -q
 ```
+
+Once the fix holds, add validation at each layer the bad value passed through, as described in `references/defense-in-depth.md`. If the failing test was flaky or depended on timing, replace fixed sleeps with condition polling: see `references/condition-based-waiting.md` and the worked example in `references/condition-based-waiting-example.ts.txt`.
 
 ### 4. If Fix Doesn't Work — The Rule of Three
 

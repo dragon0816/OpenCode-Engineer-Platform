@@ -1,5 +1,14 @@
 // Stable workbench message codes and Traditional Chinese text for older clients.
 const messages = {
+  'proposal.request_expired': '這次請求已到期或屬於另一個瀏覽器。',
+  'proposal.consent_required': '請在已配對的 OEP 畫面查看並確認。',
+  'proposal.unsupported_source': '不支援此來源或套件格式。',
+  'proposal.source_gone': '所選來源已變更或無法使用。',
+  'proposal.item_too_large': '套件超出匯入大小上限。',
+  'proposal.target_changed': '來源或目標已變更，請重新準備請求。',
+  'proposal.source_trust_failed': '無法確認此來源的下載目的地安全。',
+  'proposal.source_offline': '無法從此來源取得套件。',
+  'proposal.outcome_unknown': '無法確認操作結果。請檢查市集選取與本機安裝後再試。',
   'scheduled-task-invalid': '請檢查工作、執行時間和日期。若只執行一次，請選擇未來的時間。',
   'scheduled-task-access-changed': '智能體、能力或工作流程已無法使用。請檢查這個排程的設定。',
   'scheduled-task-changed': '排程已變更，或這個核准請求已結束。請重新整理。',
@@ -474,6 +483,23 @@ const messages = {
   'workbook-data-invalid': "模型寫入的工作簿資料無效。請重送要求。",
   'workbook-file-changed': "工作簿已變更或不在原位置。",
   'workbook-not-found': "找不到已驗證的工作簿。",
+  'python-wheel-invalid': "這個 wheel 檔無法安裝（{reason}）。請確認 SHA-256、平台（Windows x64、Python 3.12）、授權與檔案結構。",
+  'python-env-missing': "找不到這個 Python 環境。",
+  'python-env-invalid': "Python 環境的鎖定檔無法讀取。請移除套件後重新匯入。",
+  'python-env-full': "這個 Python 環境的套件數已達上限。",
+  'python-package-missing': "找不到這個套件。",
+  'python-mirror-invalid': "請輸入不含帳密與查詢參數的 https:// 套件鏡像網址。",
+  'python-mirror-unavailable': "內部套件鏡像尚未啟用。請改用匯入 wheel 檔。",
+  'python-limits-invalid': "隔離 Python 的上限超出允許範圍。",
+  'python-code-invalid': "Python 程式為空或超過 256 KiB。",
+  'python-input-invalid': "輸入檔名稱無效，或總大小超過上限。",
+  'python-busy': "隔離 Python 正在執行其他工作。請稍後再試。",
+  'python-timeout': "隔離 Python 超過時間上限，已停止。",
+  'python-isolation-unavailable': "這台電腦目前無法建立隔離環境。",
+  'python-sandbox-stopped': "隔離 Python 因 CPU 或記憶體上限，或程式異常而停止。",
+  'python-output-invalid': "輸出檔的名稱或類型不支援。",
+  'python-output-limit': "輸出檔數量或大小超過上限。",
+  'python-output-missing': "找不到這個輸出檔。",
 };
 
 export type WebMessageCode = keyof typeof messages;

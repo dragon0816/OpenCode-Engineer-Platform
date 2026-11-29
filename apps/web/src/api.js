@@ -1,5 +1,7 @@
 import { getLocale, hasMessage, joinText, LocalizedError, message, resolveText } from './i18n.js';
 let csrf;
+let workbenchSettings;
+let workbenchWrites = Promise.resolve();
 
 export const sampleKnowledgeID = 'oep-synthetic-demo';
 
@@ -28,7 +30,7 @@ export function errorText(error, fallback = message('api.could-not-complete-the-
   return typeof text === 'string' && /\p{Script=Han}/u.test(text) ? () => getLocale() === 'zh-TW' ? text : resolveText(fallback) : fallback;
 }
 
-export async function request(path, { data, file, bytes, sha256, audio, signal, pluginToken, pluginFile, pluginMime, download, raw } = {}) {
+export async function request(path, { data, file, bytes, sha256, audio, signal, pluginToken, pluginFile, pluginMime, download, raw, keepalive, proposal } = {}) {
   const headers = {};
   let body;
   if (data !== undefined) {
@@ -52,13 +54,14 @@ export async function request(path, { data, file, bytes, sha256, audio, signal, 
   if (pluginToken) headers['X-OEP-Plugin'] = pluginToken;
   if (pluginFile) headers['X-OEP-Filename'] = encodeURIComponent(pluginFile);
   if (pluginMime) headers['X-OEP-Source-Mime'] = pluginMime;
+  if (proposal) headers['X-OEP-Chat-Proposal'] = proposal;
   if (csrf && (body !== undefined || /^\/api\/agents(?:\/|$)/.test(path) ||
       ['/api/settings/channels', '/api/settings/delegation-budgets', '/api/settings/model/gateway',
         '/api/settings/model/gateway/search', '/api/settings/model/search', '/api/web/browser-handoff'].includes(path))) headers['X-OEP-CSRF'] = csrf;
   let response;
   let result;
   try {
-    response = await fetch(path, { method: body === undefined ? 'GET' : 'POST', headers, body, signal });
+    response = await fetch(path, { method: body === undefined ? 'GET' : 'POST', headers, body, signal, keepalive });
     if (raw && response.ok) return response;
     if (download && response.ok) {
       const name = /filename\*=UTF-8''(.+)$/.exec(response.headers.get('Content-Disposition') ?? '')?.[1];
@@ -117,8 +120,20 @@ export async function connect() {
   return loadBootstrap();
 }
 
+export function workbenchPreference(name, fallback) {
+  return workbenchSettings?.[name] ?? fallback;
+}
+
+export function rememberWorkbenchPreference(name, value) {
+  if (!workbenchSettings || workbenchSettings[name] === value) return;
+  workbenchSettings[name] = value;
+  workbenchWrites = workbenchWrites.then(() =>
+    request('/api/settings/workbench', { data: { name, value }, keepalive: true })).catch(() => {});
+}
+
 export async function loadBootstrap() {
   const bootstrap = await request('/api/bootstrap');
   csrf = bootstrap.csrf;
+  workbenchSettings ??= bootstrap.workbenchSettings ?? {};
   return bootstrap;
 }

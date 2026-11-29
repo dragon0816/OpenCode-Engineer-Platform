@@ -49,7 +49,12 @@
   </dialog>
   <div class="shell">
     <aside class="sidebar navigation" data-i18n-aria-label="ui.sidebar">
-      <button id="toggle-sidebar" type="button" aria-controls="session-sidebar" aria-expanded="true" data-i18n="ui.navigation"></button>
+      <button id="toggle-sidebar" type="button" aria-controls="session-sidebar" aria-expanded="true" aria-keyshortcuts="Control+B"
+        data-i18n-aria-label="ui.collapse-sidebar" data-i18n-title="ui.collapse-sidebar">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h18v14H3zM9 5v14m7-10-3 3 3 3"/></svg>
+        <span data-i18n="ui.navigation"></span>
+      </button>
+      <div id="sidebar-icons" hidden></div>
       <div id="session-sidebar">
       <div class="sidebar-assistant">
         <span class="assistant-avatar" aria-hidden="true">O</span>
@@ -58,7 +63,7 @@
       <section class="rail-section" id="main-features" aria-labelledby="rail-functions-title">
       <details id="rail-functions" open>
       <summary id="rail-functions-title" data-i18n="ui.main-features"></summary>
-      <nav class="views" data-i18n-aria-label="ui.workbench">
+      <nav id="primary-navigation" class="views" data-i18n-aria-label="ui.workbench">
         <button id="open-chat" type="button" aria-current="page"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h16v12H9l-5 4z"/></svg><span data-i18n="ui.chat"></span></button>
         <button id="open-capabilities" type="button"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5h14v14H5zM9 9h6v6H9z"/></svg><span data-i18n="plugins.capabilities"></span></button>
         <button id="open-jobs" type="button"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h16v14H4zM4 10h16M8 4v4m8-4v4"/></svg><span data-i18n="ui.schedules-jobs"></span></button>
@@ -123,7 +128,6 @@
                 <option value="en" data-i18n="ui.english"></option>
               </select>
             </label>
-            <button id="stop" class="button-danger" type="button" disabled data-i18n="ui.stop-service"></button>
           </div>
         </details>
       </div>
@@ -235,8 +239,11 @@
                         <small id="provider-gateway-status" data-i18n="chat.checking"></small>
                       </span>
                     </button>
-                    <input type="checkbox" role="switch" class="provider-toggle" checked disabled
-                      data-i18n-aria-label="providers.gateway-required" data-i18n-title="providers.gateway-required">
+                    <label>
+                      <input type="checkbox" role="switch" class="provider-toggle" checked disabled
+                        data-i18n-aria-label="providers.gateway-required" data-i18n-title="providers.gateway-required">
+                      <span data-i18n="ui.enable-choice"></span>
+                    </label>
                   </div>
                 </nav>
               </div>
@@ -585,6 +592,14 @@
             <p id="runtime-status" role="status" data-i18n="ui.loading-runtime"></p>
             <dl id="runtime-details"></dl>
             <p id="runtime-agent"></p>
+            <button id="stop" class="button-danger" type="button" disabled data-i18n="ui.stop-service"></button>
+            <dialog id="stop-dialog" class="settings-dialog" aria-labelledby="stop-question">
+              <form method="dialog">
+                <p id="stop-question" data-i18n="ui.stop-service-confirm"></p>
+                <button value="cancel" autofocus data-i18n="ui.cancel"></button>
+                <button id="stop-confirm" value="stop" class="button-danger" data-i18n="ui.stop-service"></button>
+              </form>
+            </dialog>
             <details class="settings-advanced">
               <summary data-i18n="ui.advanced"></summary>
               <dl id="runtime-fingerprints"></dl>
@@ -595,6 +610,43 @@
             <p class="settings-help" data-i18n="ui.view-the-oep-version-data-location-license"></p>
             <dl id="about-details"></dl>
             <p id="about-status" role="status"></p>
+            <button id="open-product-docs" type="button" data-i18n="productDocs.title"></button>
+            <dialog id="product-docs">
+              <form method="dialog"><button data-i18n="doctor.close"></button></form>
+              <h2 data-i18n="productDocs.title"></h2>
+              <p id="product-docs-status" role="status"></p>
+              <label><span data-i18n="productDocs.section"></span> <select id="product-docs-section"></select></label>
+              <article id="product-docs-content"></article>
+            </dialog>
+            <button id="open-doctor" type="button" data-i18n="doctor.title"></button>
+            <dialog id="doctor-panel">
+              <form method="dialog"><button data-i18n="doctor.close"></button></form>
+              <h2 data-i18n="doctor.title"></h2>
+              <p id="doctor-status" role="status"></p>
+              <div id="doctor-areas"></div>
+              <h3 data-i18n="doctor.report"></h3>
+              <div id="doctor-report-areas"></div>
+              <button id="doctor-preview" type="button" data-i18n="doctor.preview"></button>
+              <button id="doctor-download" type="button" data-i18n="doctor.download" disabled></button>
+              <div id="doctor-report-preview"></div>
+            </dialog>
+            <dialog id="doctor-helper-panel">
+              <form method="dialog"><button data-i18n="doctor.close"></button></form>
+              <h2 data-i18n="doctor.helper"></h2>
+              <p data-i18n="doctor.helper-instructions"></p>
+              <form id="doctor-helper-form" class="settings-form">
+                <label><span data-i18n="doctor.provider"></span> <select name="provider">
+                  <option value="codex_cli">Codex CLI</option><option value="claude_code">Claude Code</option>
+                  <option value="cursor_agent">Cursor Agent</option><option value="gemini_cli">Gemini CLI</option>
+                </select></label>
+                <label><span data-i18n="doctor.version"></span> <input name="version" maxlength="80" autocomplete="off"></label>
+                <label><input type="checkbox" name="confirmed" required> <span data-i18n="doctor.verified"></span></label>
+                <button type="submit" data-i18n="doctor.choose"></button>
+              </form>
+              <p id="doctor-helper-status" role="status"></p>
+              <textarea id="doctor-helper-command" rows="8" readonly hidden data-i18n-aria-label="doctor.helper"></textarea>
+              <button id="doctor-helper-copy" type="button" data-i18n="doctor.copy" hidden></button>
+            </dialog>
             <form id="preview-features" class="settings-form">
               <h3 data-i18n="preview.title"></h3>
               <label><input type="checkbox" value="externalAgents"><span data-i18n="preview.externalAgents"></span></label>
@@ -617,6 +669,16 @@
         </button>
       </header>
       <div id="error" role="alert" hidden></div>
+      <dialog id="chat-proposal-review">
+        <h2 id="chat-proposal-title"></h2>
+        <p id="chat-proposal-source"></p>
+        <pre id="chat-proposal-summary" hidden></pre>
+        <p id="chat-proposal-status" role="status"></p>
+        <div class="settings-actions">
+          <button id="chat-proposal-cancel" type="button" data-i18n="ui.cancel"></button>
+          <button id="chat-proposal-confirm" type="button" class="button-primary"></button>
+        </div>
+      </dialog>
       <div class="chat-transcript">
         <div id="transcript-navigation" role="slider" tabindex="0" aria-orientation="vertical"
           data-i18n-aria-label="chat.navigation" data-i18n-aria-description="chat.navigation-keys" hidden></div>
@@ -686,7 +748,7 @@
                   <button id="attach-git" type="button" role="menuitem" tabindex="-1" data-i18n="chat.attach-git"></button>
                 </div>
               </div>
-              <input id="file-input" type="file" accept=".png,.jpg,.jpeg,.gif,.webp,.pdf,.xlsx,.txt,.md,.csv,.htm,.json,.jsonc,.yaml,.yml,.xml,.log,.ini,.cfg,.conf,.toml,.tsv,.py,.js,.mjs,.cjs,.ts,.tsx,.jsx,.c,.h,.cpp,.hpp,.cs,.java,.go,.rs,.ps1,.sh,.bat,.sql,.html,.css,.scpi,.m" multiple hidden>
+              <input id="file-input" type="file" accept=".png,.jpg,.jpeg,.gif,.webp,.pdf,.xlsx,.txt,.md,.csv,.htm,.json,.jsonc,.yaml,.yml,.xml,.log,.ini,.cfg,.conf,.toml,.tsv,.py,.js,.mjs,.cjs,.ts,.tsx,.jsx,.c,.h,.cpp,.hpp,.cs,.java,.go,.rs,.ps1,.sh,.bat,.sql,.html,.css,.scpi,.m,.zip,.oepplugin,.oepkb" multiple hidden>
               <span id="attachment-help" hidden data-i18n="chat.attachment-help"></span>
               <button id="manage-attachments" type="button" aria-controls="chat-files" hidden data-i18n="ui.selected-attachments"></button>
             </div>
@@ -713,7 +775,7 @@
         <div class="composer-footer">
           <small data-i18n="ui.enter-to-send-shift-enter-for-a"></small>
           <details id="shortcuts"><summary data-i18n="ui.keyboard-shortcuts"></summary>
-            <p><span data-i18n="ui.enter-to-send"></span><br><span data-i18n="ui.shift-enter-for-a-new-line"></span><br><span data-i18n="ui.esc-to-return-to-the-message-box"></span><br><span data-i18n="ui.ctrl-shift-s-to-stop-processing"></span></p>
+            <p><span data-i18n="ui.enter-to-send"></span><br><span data-i18n="ui.shift-enter-for-a-new-line"></span><br><span data-i18n="ui.esc-to-return-to-the-message-box"></span><br><span data-i18n="ui.ctrl-shift-s-to-stop-processing"></span><br><span data-i18n="ui.ctrl-b-to-toggle-sidebar"></span></p>
           </details>
         </div>
       </form>
@@ -803,6 +865,7 @@
               <div class="capability-add-options">
                 <button id="install-skill" type="button" data-i18n="capabilities.install-zip"></button>
                 <button id="pick-skill-folder" type="button" data-i18n="capabilities.install-folder"></button>
+                <button id="open-python-envs" type="button" data-i18n="builder.python-open"></button>
                 <form id="skill-folder-form" class="capability-toolbar">
                   <label><span data-i18n="capabilities.folder-path"></span> <input id="skill-folder" maxlength="2048" required></label>
                   <button type="submit" data-i18n="capabilities.import"></button>
@@ -1309,6 +1372,8 @@
           <small id="project-main-note" data-i18n="server.project-main-binding"></small>
           <label id="project-create-name-label" for="project-create-name" data-i18n="project.assistant-name"></label>
           <input id="project-create-name" maxlength="80" autocomplete="off" data-i18n-placeholder="project.assistant-name-optional">
+          <label id="project-create-instructions-label" for="project-create-instructions" data-i18n="ui.assistant-instructions"></label>
+          <textarea id="project-create-instructions" maxlength="4000" rows="4"></textarea>
           <label for="project-create-classification" data-i18n="project.classification"></label>
           <select id="project-create-classification">
             <option value="unclassified" data-i18n="project.unclassified"></option>

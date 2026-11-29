@@ -22,6 +22,7 @@ import { companyWorkflows, previousCompanyDigests } from '../runs/company-workfl
 import { header } from './auth.ts';
 import { HttpError } from './errors.ts';
 import type { WebMessageCode } from './messages.ts';
+import type { ProposalPlan } from '../runs/chat-proposals.ts';
 
 async function upload(request: IncomingMessage, limit: number, code: WebMessageCode) {
   if (header(request, 'content-type') !== 'application/octet-stream' || header(request, 'content-encoding')) throw new HttpError(415, code);
@@ -45,8 +46,10 @@ function sourceName(request: IncomingMessage, code: WebMessageCode) {
   throw new HttpError(400, code);
 }
 
+export type BuilderProofs = { workflow: (id: string) => unknown; skillRevision: (name: string, revision: number) => unknown };
+
 export function capabilityManagement(store: WebStore, knowledge: Runtime['knowledge'], picker: ReferencePicker,
-  workflows: WorkflowService, authoring: WorkflowAuthoring, defaultModel: () => string) {
+  workflows: WorkflowService, authoring: WorkflowAuthoring, defaultModel: () => string, proofs?: BuilderProofs) {
   const library = store.capabilityLibrary();
   const skills = () => library.list(store.agents().filter(({ state }) => state === 'active').map(({ id, name, builtin }) => ({ id, name, builtin })));
   let picking = false;
@@ -64,7 +67,8 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
     return folder;
   }
 
-  return async (path: string, request: IncomingMessage, body: () => Promise<Record<string, unknown>>, signal: AbortSignal) => {
+  return async (path: string, request: IncomingMessage, body: () => Promise<Record<string, unknown>>, signal: AbortSignal,
+    artifact?: ProposalPlan['artifact']) => {
     const [, , , section, action, ...rest] = path.split('/');
     const get = request.method === 'GET';
     const missing = () => new HttpError(404, 'route-not-found');
@@ -72,8 +76,8 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
     if (section === 'skills') {
       if (get) return skills();
       if (action === 'zip') {
-        const filename = sourceName(request, 'skill-package-invalid');
-        const bytes = await upload(request, skillZipLimit, 'skill-package-invalid');
+        const filename = artifact?.name ?? sourceName(request, 'skill-package-invalid');
+        const bytes = artifact?.bytes ?? await upload(request, skillZipLimit, 'skill-package-invalid');
         library.install(readSkillZip(bytes), filename);
       } else if (action === 'folder') {
         const folder = await folderInput(await body(), signal);
@@ -86,7 +90,10 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
         if (action === 'revise') return library.reviseSkill(name);
         if (action === 'revision' || action === 'save' || action === 'check' || action === 'approve' || action === 'discard') {
           if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1) throw new HttpError(400, 'skill-frontmatter-invalid');
-          if (action === 'revision') return library.skillRevision(name, revision);
+          if (action === 'revision') {
+            const proof = proofs?.skillRevision(name, revision);
+            return { ...library.skillRevision(name, revision), ...(proof ? { proof } : {}) };
+          }
           const result = library.editSkillRevision(name, revision, action, digest, source);
           if (action === 'approve') store.capabilitiesChanged();
           return result;
@@ -102,7 +109,7 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
       return skills();
     }
     if (section === 'workflows') {
-      if (action === 'import') library.importWorkflow(await upload(request, 1024 * 1024, 'workflow-package-invalid'));
+      if (action === 'import') library.importWorkflow(artifact?.bytes ?? await upload(request, 1024 * 1024, 'workflow-package-invalid'));
       else if (action === 'upload') {
         const filename = sourceName(request, 'workflow-upload-invalid');
         const bytes = await upload(request, workflowUploadLimit, 'workflow-upload-invalid');
@@ -168,7 +175,11 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
         const grants = store.workflowStore();
         const assistants = store.agents().filter(({ state }) => state === 'active').map(({ id, name, builtin, defaultModel }) =>
           ({ id, name, builtin, defaultModel, enabled: grants.grants(id).includes(workflow.id) }));
-        if (action === 'inspect') return { ...workflows.inspect(id), assistants, catalog: workflowCatalog };
+        if (action === 'inspect') {
+          // A draft submitted by the built-in agent carries its proof bundle (test evidence) for the review panel.
+          const proof = proofs?.workflow(workflow.id);
+          return { ...workflows.inspect(id), assistants, catalog: workflowCatalog, ...(proof ? { proof } : {}) };
+        }
         const agent = assistants.find(agent => agent.id === assistant);
         if (!agent) throw new HttpError(404, 'workflow-unavailable');
         if (action === 'enable' && typeof enabled === 'boolean') {
@@ -198,9 +209,9 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
         !knowledge.reviewStore.removePublishedImport(id, revision)) throw new HttpError(409, 'knowledge-import-changed');
       store.removeKnowledgeRead(id);
     } else if (action === 'portable') {
-      const name = sourceName(request, 'knowledge-package-invalid');
+      const name = artifact?.name ?? sourceName(request, 'knowledge-package-invalid');
       if (!/\.oepkb$/i.test(name)) throw new HttpError(422, 'knowledge-package-invalid');
-      const bytes = await upload(request, portableLimit, 'knowledge-package-invalid');
+      const bytes = artifact?.bytes ?? await upload(request, portableLimit, 'knowledge-package-invalid');
       try {
         const imported = knowledge.reviewStore.importPortable(bytes, name);
         if (imported.changed) store.removeKnowledgeRead(imported.id);

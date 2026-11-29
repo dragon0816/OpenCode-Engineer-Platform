@@ -1,6 +1,6 @@
 ---
 name: oep-skill-creator
-description: Draft and review an Agent Skill for OEP from a description, SOP or example. Use when the owner wants reusable assistant instructions.
+description: Draft, check, test and submit an Agent Skill for OEP from a description, SOP or example. Use when the owner wants reusable assistant instructions or wants to change an installed Skill.
 license: MIT
 ---
 
@@ -8,8 +8,12 @@ license: MIT
 
 Determine the task, the trigger, the inputs and the expected result. Ask about missing details that would change the instructions.
 
-Draft a directory with a `SKILL.md` in UTF-8. Start with YAML frontmatter containing `name` (1–64 lowercase letters, digits or hyphens) and `description` (1–1024 characters). Describe when to use the Skill. Put the steps, checks and examples in the Markdown body. Put optional reference material in neighboring files and refer to it with relative paths.
+Read the format with `oep_capability_format` (`kind: "skill"`) and the installed Skills with `oep_capability_catalog`.
 
-Check that the instructions are coherent, that the examples contain synthetic inputs, and that each requested operation corresponds to an OEP tool the intended assistant can actually use. Identify which checks still require the owner or a controlled executor. Then show the owner the draft and test cases for approval. The owner can install the folder or ZIP in Capabilities and enable it for a selected assistant.
+Start a draft with `oep_build_write`: `kind: "skill"`, a lowercase-kebab-case `name`, `path: "SKILL.md"`. To change an installed Skill, use `kind: "skill"` with `revise` set to its name instead of `name`; only `SKILL.md` changes in a revision. `SKILL.md` is UTF-8 with YAML frontmatter containing `name` (equal to the build name) and `description` (1–1024 characters saying when to use the Skill). Put the steps, checks and an example with synthetic inputs in the Markdown body. Put optional reference material in neighboring files and refer to them with relative paths.
+
+Make sure each operation the Skill asks for corresponds to an OEP tool the intended assistant can actually use. When the Skill needs checkable behavior, add `tests/test_<name>.py` that run in the sandbox.
+
+Run `oep_build_check` and fix every finding. Run `oep_build_trial` (it runs the tests, or confirms the draft when there are none). Then call `oep_build_submit` with a short summary and the cases you did not cover. The owner reviews it on the local OEP screen: a new Skill opens the import review, a revision opens the revision panel. Tell the owner which assistants you suggest enabling it for; the owner decides. You cannot install or approve it, and never claim it is installed until `oep_build_status` shows the review as applied.
 
 This OEP guide follows the authoring and review flow in AEP's `aep-skill-creator`.

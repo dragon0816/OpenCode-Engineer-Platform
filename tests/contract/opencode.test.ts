@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { OpenCodeClient } from '@opencode/client';
 import { brokerMcpName } from '../../apps/adapter/src/opencode/permissions.ts';
-import { awaitBrokerReady, submitOnce } from '../../apps/adapter/src/opencode/sessions.ts';
+import { awaitBrokerReady, submitOnce, withReadyPeer } from '../../apps/adapter/src/opencode/sessions.ts';
 import { waitForOutcome } from '../../apps/adapter/src/opencode/reconcile.ts';
 import { PeerOwnershipTimeout } from '../../scripts/phase0/probe-listeners.ts';
 import { ProbeTransportError } from '../../scripts/phase0/probe-http.ts';
@@ -50,6 +50,35 @@ test('Reconcile a lost admission response without submitting a second time', asy
   client.message.list = async () => ({ data: [], cursor: {} });
   assert.equal(await submitOnce(client, input), 'indeterminate');
   assert.equal(posts, 2);
+});
+
+test('cold MCP startup reconnects a socket that failed verification before sending prompt bytes', async () => {
+  const directory = process.cwd();
+  let listings = 0;
+  let sockets = 0;
+  let submissions = 0;
+  const missedPeer = () => Object.assign(new Error('transport'), {
+    name: 'ClientError', reason: 'Transport', cause: new PeerOwnershipTimeout(),
+  });
+  const client = {
+    mcp: { list: async () => {
+      if (++listings === 1) throw missedPeer();
+      return { location: { directory }, data: [{ name: brokerMcpName, status: { status: 'connected' } }] };
+    } },
+    session: { prompt: async ({ id, sessionID }: { id: string; sessionID: string }) => {
+      if (++sockets === 1) throw missedPeer();
+      submissions++;
+      return { id, sessionID };
+    } },
+  } as unknown as OpenCodeClient;
+  await awaitBrokerReady(client, directory, AbortSignal.timeout(5_000));
+  assert.equal(listings, 2);
+  assert.equal(await submitOnce(client, { id: 'msg_test', sessionID: 'ses_test', text: 'Synthetic' }), 'accepted');
+  assert.equal(sockets, 2);
+  assert.equal(submissions, 1);
+  let permissionUpdates = 0;
+  await withReadyPeer(async () => { permissionUpdates++; }, AbortSignal.timeout(500));
+  assert.equal(permissionUpdates, 1);
 });
 
 test('turn cancellation aborts both in-flight submission checks', async (t) => {

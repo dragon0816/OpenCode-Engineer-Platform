@@ -123,7 +123,7 @@ export async function verifyLocalReferences(page: Page, files: ReferenceFixtures
       "new Uint8Array(20 * 1024 * 1024 + 1)], 'oversized.csv', {type: 'text/csv'})); return !" + prompt +
       ".dispatchEvent(new ClipboardEvent('paste', {bubbles:true, cancelable:true, clipboardData:data}));})()"), true);
     await expectChip('oversized.csv', 'reference', 'Local reference');
-    assert.equal(await page.evaluate("document.querySelector('#error').hidden"), true);
+    assert.equal(await page.evaluate("document.querySelector('#error').hidden ? '' : document.querySelector('#error').textContent"), '');
 
     await registerReferences([files.pasted, files.pdf, files.html], files.pasted);
     for (const [name, check] of [

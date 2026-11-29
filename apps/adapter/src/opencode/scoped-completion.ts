@@ -3,12 +3,20 @@ import type { Permission } from './permissions.ts';
 import { containsTransport, nonceMarker, objectRecord, transportField } from './tool-transport.ts';
 
 export type RelayScope = { nonce: string; model: string; permissions: readonly Permission[]; live: () => boolean;
+  rejectedSkills?: ReadonlySet<string>;
   brokered?: (name: string) => boolean;
   issue?: (tool: string, callID: string, args: unknown) => string };
 
 export function matchesNonce(content: unknown, nonce: string): boolean {
   if (typeof content === 'string') return content.endsWith(nonceMarker(nonce));
   return Array.isArray(content) && content.some((part) => objectRecord(part)?.type === 'text' && matchesNonce(part.text, nonce));
+}
+
+export function hideRejectedSkills(text: string, rejected: ReadonlySet<string>) {
+  // OpenCode can still advertise a cached entry after its directory is removed from discovery.
+  return text.replace(/<available_skills>\r?\n[\s\S]*?\r?\n<\/available_skills>/g, catalog =>
+    catalog.replace(/^  <skill>\r?\n    <id>([a-z0-9-]+)<\/id>[\s\S]*?^  <\/skill>\r?\n/gm,
+      (entry, id: string) => rejected.has(id) ? '' : entry));
 }
 
 export function allowedToolDefinitions(input: unknown, scope: RelayScope) {
@@ -30,6 +38,9 @@ export function allowedToolDefinitions(input: unknown, scope: RelayScope) {
       // The Gateway rejects top-level composition. The broker still enforces both input modes.
       const { oneOf: _oneOf, ...parameters } = schema;
       return [{ ...tool, function: { ...definition, parameters } }];
+    }
+    if (name === 'skill' && scope.rejectedSkills?.size && typeof definition?.description === 'string') {
+      return [{ ...tool, function: { ...definition, description: hideRejectedSkills(definition.description, scope.rejectedSkills) } }];
     }
     return [item];
   });
