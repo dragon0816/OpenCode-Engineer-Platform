@@ -13,6 +13,7 @@ import { delegationTools } from './delegation-tools.ts';
 import { boundedWorkflowValue, workflowId } from '../runs/workflow-definition.ts';
 import { searxngToolDefinition, webTools } from './web-tools.ts';
 import { browserTools } from './browser-tools.ts';
+import { builderTools, pythonToolDefinition } from '../runs/builder/build-tools.ts';
 
 const localName = (name: string) => name.slice(brokerMcpName.length + 1);
 const ticket = { [transportField]: { type: 'string' } };
@@ -32,8 +33,10 @@ export function startBrokerMcp(tickets: ToolTickets, remote: RemoteMcpBroker) {
   for (const { name, validate } of delegationTools) tickets.register(name, validate);
   for (const { name, validate } of [...webTools, searxngToolDefinition]) tickets.register(name, validate);
   for (const { name, validate } of browserTools) tickets.register(name, validate);
+  for (const { name, validate } of [...builderTools, pythonToolDefinition]) tickets.register(name, validate);
   for (const { name, validate } of remote.tools) tickets.register(name, validate);
-  return startLoopbackMcp({ name: brokerMcpName, timeout: remote.timeout, maxInput: 448 * 1024,
+  // Sandbox Python (oep_python) and builder trials may run for up to 10 minutes.
+  return startLoopbackMcp({ name: brokerMcpName, timeout: Math.max(remote.timeout, 620_000), maxInput: 448 * 1024,
     invalidArguments: 'Tool authorization unavailable', failed: 'Tool authorization unavailable',
     tools: [{ name: localName(statusTool), description: 'Return the current agent and workspace display names.',
       inputSchema: schema({}), annotations: readOnly,
@@ -74,6 +77,9 @@ export function startBrokerMcp(tickets: ToolTickets, remote: RemoteMcpBroker) {
       name: localName(name), description, inputSchema: schema(properties, required), annotations: readOnly,
     })), ...browserTools.map(({ name, description, properties, required, readOnly }) => ({
       name: localName(name), description, inputSchema: schema(properties, required), annotations: { readOnlyHint: readOnly, destructiveHint: false },
+    })), ...[...builderTools, pythonToolDefinition].map(({ name, description, properties, required, readOnly }) => ({
+      name: localName(name), description, inputSchema: schema(properties, [...required]),
+      annotations: { readOnlyHint: readOnly, destructiveHint: false },
     })), ...remote.tools.map(({ name, description, inputSchema }) => ({
       name: localName(name), description, inputSchema: withMcpTicket(inputSchema),
     }))],

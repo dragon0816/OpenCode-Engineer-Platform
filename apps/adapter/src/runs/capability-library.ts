@@ -211,6 +211,12 @@ export class CapabilityLibrary {
       revisions: this.db.prepare("SELECT revision,state FROM skill_revisions WHERE name=? AND state<>'discarded' ORDER BY revision DESC").all(name) };
   }
 
+  /** Read-only view of an installed Skill's SKILL.md for the builder. Missing or Share Platform Skills return undefined. */
+  installedSkillSource(name: string) {
+    if (!this.db.prepare('SELECT 1 FROM installed_skills WHERE name=?').get(name) || this.sharedSkill(name)) return;
+    return this.skillPackage(name).source;
+  }
+
   private sharedSkill(name: string) {
     return Boolean(this.db.prepare("SELECT 1 FROM share_installations WHERE kind='skill' AND local_id=? AND active=1").get(name));
   }

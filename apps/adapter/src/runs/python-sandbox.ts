@@ -117,6 +117,29 @@ export class PythonSandbox {
     return readFileSync(file);
   }
 
+  /** Owner download of a run output, addressed by its SHA-256. */
+  outputByDigest(env: string, run: string, sha256: string): { name: string; data: Buffer; sha256: string } {
+    if (!runPattern.test(run) || !/^[a-f\d]{64}$/.test(sha256)) throw new HttpError(404, 'python-output-missing');
+    const directory = join(this.environments.ensureExisting(env).workspace, 'runs', run);
+    if (!existsSync(directory)) throw new HttpError(404, 'python-output-missing');
+    const visit = (prefix: string, depth: number): { name: string; data: Buffer; sha256: string } | undefined => {
+      checkDirectory(join(directory, prefix));
+      for (const entry of readdirSync(join(directory, prefix), { withFileTypes: true })) {
+        const path = prefix ? `${prefix}/${entry.name}` : entry.name;
+        const stat = lstatSync(join(directory, path));
+        if (stat.isSymbolicLink()) continue;
+        if (stat.isDirectory() && depth < 4) { const found = visit(path, depth + 1); if (found) return found; }
+        if (stat.isFile()) {
+          const data = readFileSync(join(directory, path));
+          if (createHash('sha256').update(data).digest('hex') === sha256) return { name: entry.name, data, sha256 };
+        }
+      }
+    };
+    const found = visit('', 0);
+    if (!found) throw new HttpError(404, 'python-output-missing');
+    return found;
+  }
+
   async run(env: string, code: string, inputs: ReadonlyMap<string, Uint8Array>, signal: AbortSignal, current: () => void,
     requestedTimeout?: number) {
     const limits = this.limits();
