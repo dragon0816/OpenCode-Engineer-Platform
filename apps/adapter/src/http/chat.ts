@@ -64,7 +64,7 @@ import type { PythonSandbox } from '../runs/python-sandbox.ts';
 
 // Assistants get the builder tools with one of these Skills, and sandbox Python with the last two.
 const builderSkills = ['oep-workflow-builder', 'oep-skill-creator'];
-export const sandboxTurnSeconds = 600;
+export const sandboxTurnSeconds = 75;
 const pythonSkills = ['oep-log-analyzer', 'oep-workflow-builder'];
 
 export type Turn = { id: string; text: string; attachments: string[]; workbook: boolean; replyTo?: string; externalConfirmation?: string;
@@ -937,7 +937,7 @@ export class ChatService {
         clearTimeout(timeout);
         timeout = setTimeout(expire, Math.max(0, timeoutMs - (Date.now() - startedAt)));
       }
-      // A sandbox run or builder trial may use the sandbox time limit (up to 10 minutes). The turn limit grows by that
+      // A sandbox run or builder trial may use up to 75 s of sandbox time per call. The turn limit grows by that
       // budget once, when the first such call starts, so turns that never use the sandbox keep the owner's limit.
       let sandboxExtended = remoteBudget > 0;
       extendForSandbox = () => {

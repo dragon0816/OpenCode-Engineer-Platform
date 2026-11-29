@@ -35,8 +35,9 @@ export function startBrokerMcp(tickets: ToolTickets, remote: RemoteMcpBroker) {
   for (const { name, validate } of browserTools) tickets.register(name, validate);
   for (const { name, validate } of [...builderTools, pythonToolDefinition]) tickets.register(name, validate);
   for (const { name, validate } of remote.tools) tickets.register(name, validate);
-  // Sandbox Python (oep_python) and builder trials may run for up to 10 minutes.
-  return startLoopbackMcp({ name: brokerMcpName, timeout: Math.max(remote.timeout, 620_000), maxInput: 448 * 1024,
+  // Keep the broker's tool timeout unchanged: raising it to 620 s broke external-helper delegation turns
+  // (web-browser e2e). In-chat sandbox calls are capped below it instead (sandboxChatSeconds).
+  return startLoopbackMcp({ name: brokerMcpName, timeout: remote.timeout, maxInput: 448 * 1024,
     invalidArguments: 'Tool authorization unavailable', failed: 'Tool authorization unavailable',
     tools: [{ name: localName(statusTool), description: 'Return the current agent and workspace display names.',
       inputSchema: schema({}), annotations: readOnly,

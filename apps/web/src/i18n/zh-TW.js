@@ -3161,7 +3161,7 @@ export default {
   'builder.python-open': "Python 環境",
   'builder.python-title': "專案 Python 環境",
   'builder.python-help': "每個專案有自己的隔離 Python 環境（沒有網路）。只能匯入你選的 wheel 檔，並需填入它的雜湊值。",
-  'builder.python-limits': "上限：每次 {minutes} 分鐘、記憶體 {memory} MiB、輸出最多 {files} 個檔或 {output} MiB。",
+  'builder.python-limits': "上限：每次 {minutes} 分鐘（從對話執行時每次 75 秒）、記憶體 {memory} MiB、輸出最多 {files} 個檔或 {output} MiB。",
   'builder.python-mirror': "內部套件鏡像：尚未啟用（只能匯入 wheel 檔）。",
   'builder.data-pack': "內附資料分析套件：{packages}",
   'builder.data-pack-missing': "這個版本沒有內附資料分析套件。",

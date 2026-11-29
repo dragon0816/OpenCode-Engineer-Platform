@@ -2,7 +2,8 @@
 
 `oep_python` runs Python 3.12 in this project's sandbox:
 
-- No network, no child processes, one process, CPU, memory and time limits set by the owner (default 10 minutes, 1 GiB).
+- No network, no child processes, one process, CPU, memory and time limits set by the owner (default 1 GiB memory).
+  One call from chat stops after 75 seconds. Split long work into steps, each writing results you reuse with `ref`.
 - Inputs are copies under `input/`: session attachments (`{"attachment": "<id>", "name": "logs/run.log"}`), earlier results
   (`{"output": "<run>/<path>"}`) or synthetic text (`{"name": "sample.csv", "content": "..."}`).
 - Write results under `output/` (folders allowed, up to 4 levels). They stay in the project workspace; the owner can

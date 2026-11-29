@@ -690,5 +690,5 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [ ] 技術負責人：跑 install、upgrade、backup、windows、excel、`test:release:bundled` 關卡，並實測 bundled／desktop 安裝包大小（估計 bundled ZIP 增加約 58 MiB，desktop setup.exe 約 11 MiB）。
 - [ ] 技術負責人／法務：確認 numpy Windows wheel 內含的 GCC runtime（GPL-3.0-or-later WITH GCC-exception-3.1）與 msvcp140 可內附發行（已寫入 license-allowlist 理由）。
 - [ ] 擁有者實機：在已安裝的 OEP 用一份真實格式（去識別）的測試 log 走一次 `oep-log-analyzer` 與從對話建 Workflow → 卡片 → 預覽 → 核准。
-- [ ] B0 未完成：Workflow 能力 `coding/run-python@1.1.0`（Workflow 內使用資料分析套件與 logkit）；沙盒輸出改專案檔時走專案變更提案；新訊息徽章列出待審建造項目；預設 Skill 更新到既有安裝（等 Skill 包軌道的 compare-and-set 機制）。
+- [ ] B0 未完成：對話中超過 75 秒的沙盒分析改為非同步工作（目前每次呼叫 75 秒上限，因 broker 工具逾時）；Workflow 能力 `coding/run-python@1.1.0`（Workflow 內使用資料分析套件與 logkit）；沙盒輸出改專案檔時走專案變更提案；新訊息徽章列出待審建造項目；預設 Skill 更新到既有安裝（等 Skill 包軌道的 compare-and-set 機制）。
 - [ ] B1–B3 依設計第 6 節。

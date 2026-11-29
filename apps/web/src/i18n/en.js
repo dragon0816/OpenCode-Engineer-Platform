@@ -3161,7 +3161,7 @@ export default {
   'builder.python-open': "Python environments",
   'builder.python-title': "Project Python environments",
   'builder.python-help': "Each project has its own isolated Python environment with no network. Import only wheel files you chose, with their hash.",
-  'builder.python-limits': "Limits: {minutes} minutes per run, {memory} MiB memory, up to {files} output files or {output} MiB.",
+  'builder.python-limits': "Limits: {minutes} minutes per run (75 seconds per call from chat), {memory} MiB memory, up to {files} output files or {output} MiB.",
   'builder.python-mirror': "Internal package mirror: not available yet (wheel import only).",
   'builder.data-pack': "Bundled data pack: {packages}",
   'builder.data-pack-missing': "This release has no bundled data pack.",

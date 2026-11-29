@@ -14,6 +14,8 @@ import { builderToolNames as names, pythonTool } from '../../opencode/permission
 export const [catalogTool, formatTool, buildWriteTool, buildCheckTool, buildTrialTool, buildSubmitTool, buildStatusTool] = names;
 export { pythonTool };
 export const formatKinds = ['workflow', 'skill', 'plugin', 'python'] as const;
+// Wall-clock cap of one sandbox call from chat. It must stay below the broker MCP tool timeout (80 s floor).
+export const sandboxChatSeconds = 75;
 
 type Args = Record<string, unknown>;
 const uuid = /^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/;
@@ -101,7 +103,7 @@ export const pythonToolDefinition = {
   properties: { code: string(contentLimit, 'Python 3.12 code. Read input/<name>, write results under output/. import oep_logkit for logs and tables.'),
     inputs: { type: 'array', maxItems: 50, description: 'Files to stage under input/: {attachment, name?} for a session attachment ID, {output: "<run>/<path>", name?} for an earlier oep_python result, or {name, content} for synthetic text',
       items: { type: 'object' } },
-    timeoutSeconds: { type: 'integer', minimum: 5, maximum: 1800 } },
+    timeoutSeconds: { type: 'integer', minimum: 5, maximum: 1800, description: 'Up to 75 seconds per call from chat' } },
   description: 'Run Python in this project\'s sandbox: no network, project packages plus the bundled data pack (pandas, numpy, openpyxl) when available, CPU, memory and time limits. Use it to analyze large logs, CSV or JSON instead of reading them into the conversation. Output files stay in the project workspace; the owner can download them.',
   validate: (args: Args) => only(args, ['code', 'inputs', 'timeoutSeconds']) && str(args.code, contentLimit) &&
     optional(args.inputs, pythonInputs) && optional(args.timeoutSeconds, value => Number.isSafeInteger(value) && Number(value) >= 5 && Number(value) <= 1800),
@@ -137,9 +139,10 @@ export async function invokeBuilderTool(name: string, args: Args, context: Build
           inputs.set(typeof item.name === 'string' ? item.name : path.join('/'), sandbox.readOutput(environment, run, path.join('/')));
         } else inputs.set(item.name as string, Buffer.from(item.content as string, 'utf8'));
       }
-      // In-chat runs stop at 10 minutes even when the owner allows longer sandbox runs.
+      // One in-chat call must finish within the broker tool timeout, so it stops at 75 s even when the owner
+      // allows longer sandbox runs. Long runs need asynchronous sandbox jobs (follow-up).
       const result = await sandbox.run(environment, args.code as string, inputs, context.signal, context.current,
-        Math.min(Number(args.timeoutSeconds ?? 600), 600));
+        Math.min(Number(args.timeoutSeconds ?? sandboxChatSeconds), sandboxChatSeconds));
       return { ...result, ...(result.status === 'failed' && { isError: true }),
         files: result.files.map(file => ({ ...file, ref: `${result.run}/${file.path}` })) };
     }

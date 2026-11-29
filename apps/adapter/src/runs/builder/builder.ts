@@ -14,6 +14,8 @@ import type { PluginRegistry } from '../../plugins/registry.ts';
 import { parseSkill, readWorkflow, type CapabilityLibrary } from '../capability-library.ts';
 import type { Proposals, ProposalOrigin } from '../proposals.ts';
 import type { PythonSandbox } from '../python-sandbox.ts';
+// Same per-call cap as oep_python from chat (kept here to avoid an import cycle with build-tools.ts).
+const sandboxChatSeconds = 75;
 import { checkWorkflow, targets, workflowDigest } from '../workflow-definition.ts';
 import type { WorkflowService } from '../workflow-service.ts';
 import type { WorkflowStore } from '../workflow-store.ts';
@@ -317,7 +319,7 @@ export class Builder {
       for (const { name, data } of inputs) staged.set(name, data);
       const runner = `import runpy, sys\nsys.path.insert(0, "input/build")\nsys.path.insert(0, "input/build/payload")\n` +
         tests.map(path => `runpy.run_path(${JSON.stringify('input/build/' + path)}, run_name="__main__")`).join('\n') + '\nprint("OEP-TESTS-PASSED")\n';
-      const result = await this.deps.sandbox.run(this.deps.environment(context.owner), runner, staged, context.signal, context.current, 300);
+      const result = await this.deps.sandbox.run(this.deps.environment(context.owner), runner, staged, context.signal, context.current, sandboxChatSeconds);
       const passed = result.status === 'succeeded' && result.output.includes('OEP-TESTS-PASSED') && (!args.expect || result.output.includes(args.expect));
       trial = { case: args.case, digest: record.digest, kind: 'python-test', at: Date.now(), result: passed ? 'pass' : 'fail',
         inputs: [...staged].map(([name, data]) => ({ name, sha256: sha256(data) })), run: result.run, status: result.status,
