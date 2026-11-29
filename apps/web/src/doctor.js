@@ -126,7 +126,7 @@ export function bindDoctor(navigate, openDocs) {
     if (!panel.open) panel.showModal();
     await Promise.all([...rows].map(async ([area, { evidence }]) => {
       try {
-        const result = await request(route + 'status?area=' + area);
+        const result = await request(route + 'status', { data: { area } });
         const main = observation(result);
         evidence.replaceChildren(main);
         const refs = result.itemRefs ?? [];
@@ -137,7 +137,7 @@ export function bindDoctor(navigate, openDocs) {
             if (!list.open || list.dataset.loaded) return;
             list.dataset.loaded = 'true';
             try {
-              const entries = await Promise.all(refs.map(ref => request(route + 'status?area=' + area + '&itemRef=' + ref)));
+              const entries = await Promise.all(refs.map(ref => request(route + 'status', { data: { area, itemRef: ref } })));
               list.append(...entries.map(observation));
             } catch (error) { list.append(make('p', errorText(error))); }
           });

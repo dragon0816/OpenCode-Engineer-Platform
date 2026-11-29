@@ -712,10 +712,12 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       send(response, 200, { release: productDocs.release, sections: productDocs.sections.map(({ terms: _terms, sha256: _hash, ...section }) => section) });
       return;
     }
-    if (path === '/api/doctor/v1/status' && method === 'GET') {
-      const query = new URL(request.url!, auth.workbenchURL()).searchParams;
-      const area = query.get('area');
-      const itemRef = query.get('itemRef') ?? undefined;
+    // Request paths never carry a query (see the path check above), so the area arrives in the body.
+    if (path === '/api/doctor/v1/status' && method === 'POST') {
+      const input = await body(request, 1024);
+      const area = input.area;
+      const itemRef = typeof input.itemRef === 'string' ? input.itemRef : undefined;
+      if (input.itemRef !== undefined && itemRef === undefined) return send(response, 400, { state: 'error', code: 'unknown_area' });
       if (!doctorArea(area)) return send(response, 400, { state: 'error', code: 'unknown_area' });
       const result = doctor.status(area, itemRef, csrf);
       return send(response, 'state' in result ? 404 : 200, result);

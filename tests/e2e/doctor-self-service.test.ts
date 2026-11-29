@@ -121,6 +121,15 @@ test('paired Main chat renders all proposals as owner consent cards and Doctor e
         assert.equal(entries.filter(line => JSON.parse(line).event === 'prepared').length, 6);
         assert.deepEqual(entries.filter(line => JSON.parse(line).event === 'applied').map(line => JSON.parse(line).action), ['project']);
         await until(async () => (await browser.evaluate<boolean>("!!document.querySelector('#open-doctor')")) ? true : undefined, 1000);
+        // Request paths never carry a query, so Doctor status must arrive in the body and render for every area.
+        const versions = await post<{ status: number; data: { status?: unknown } }>('/api/doctor/v1/status', { area: 'versions' });
+        assert.equal(versions.status, 200, JSON.stringify(versions.data));
+        assert.equal(typeof versions.data.status, 'string');
+        assert.equal(await browser.evaluate<number>("fetch('/api/doctor/v1/status?area=versions').then(response => response.status)"), 400);
+        await browser.evaluate("document.querySelector('#open-doctor').click()");
+        await browser.ready("document.querySelector('#doctor-panel').open && document.querySelector('#doctor-status').textContent === '' && " +
+          "document.querySelectorAll('#doctor-areas > details dl').length === 11");
+        assert.equal(await browser.evaluate<boolean>("document.querySelector('#doctor-areas').textContent.includes('要求路徑無效')"), false);
       } finally { await browser.close(); }
     } finally { await adapter.close(); }
   } finally { await runtime.stop(); }
