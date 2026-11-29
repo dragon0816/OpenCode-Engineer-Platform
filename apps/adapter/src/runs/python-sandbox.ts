@@ -1,0 +1,181 @@
+// Tier 1 sandbox Python for the built-in agent (design OEP_AGENT_CAPABILITY_BUILDER 3.3 (1) and A.4).
+// Code runs in the existing plugin AppContainer (no network capability, low-privilege stage) inside a Windows Job with one
+// process, a memory cap, a CPU time cap and a CPU rate cap. Inputs are staged copies. Outputs are collected from the
+// host side after the Job is verified empty, and land in the project's managed workspace.
+import { createHash, randomUUID } from 'node:crypto';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { atRepo } from '../../../launcher/src/paths.ts';
+import { HttpError } from '../http/errors.ts';
+import { objectRecord } from '../opencode/tool-transport.ts';
+import { PluginError } from '../plugins/zip.ts';
+import { runPythonJob } from '../plugins/python.ts';
+import type { PythonEnvironments } from './python-env.ts';
+import { checkDirectory } from './workspace.ts';
+
+export type SandboxLimits = { timeoutSeconds: number; memoryMiB: number; cpuRatePercent: number; outputMiB: number; outputFiles: number };
+export const defaultSandboxLimits: SandboxLimits = { timeoutSeconds: 600, memoryMiB: 1024, cpuRatePercent: 50, outputMiB: 50, outputFiles: 200 };
+export const sandboxInputLimit = 256 * 1024 * 1024;
+const maxInputs = 500;
+const segment = /^[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,119}$/;
+const reserved = /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i;
+const logkitFiles = ['__init__.py', 'text.py', 'tables.py', 'outputs.py'];
+const runPattern = /^[a-f\d]{32}$/;
+const dataPackPattern = /\b(?:pandas|numpy|openpyxl|dateutil|tzdata|et_xmlfile|write_xlsx|to_dataframe)\b/;
+// The runner's temporary folder inside output/; it is removed before collection and never reported.
+const scratchFolder = '.oep-tmp';
+
+export function sandboxPath(value: unknown, depth = 4): value is string {
+  if (typeof value !== 'string' || value.length > 400) return false;
+  const parts = value.split('/');
+  return parts.length <= depth && parts.every(part => segment.test(part) && !reserved.test(part) && !/[. ]$/.test(part));
+}
+
+export function validateLimits(value: unknown): SandboxLimits {
+  const input = objectRecord(value) ?? {};
+  const bounds: Record<keyof SandboxLimits, [number, number]> = {
+    timeoutSeconds: [5, 1800], memoryMiB: [128, 4096], cpuRatePercent: [10, 100], outputMiB: [1, 200], outputFiles: [1, 500] };
+  const limits = { ...defaultSandboxLimits };
+  for (const [key, [min, max]] of Object.entries(bounds) as [keyof SandboxLimits, [number, number]][]) {
+    if (input[key] === undefined) continue;
+    const number = input[key];
+    if (typeof number !== 'number' || !Number.isSafeInteger(number) || number < min || number > max) {
+      throw new HttpError(400, 'python-limits-invalid');
+    }
+    limits[key] = number;
+  }
+  return limits;
+}
+
+export type SandboxFile = { path: string; bytes: number; sha256: string };
+export type SandboxResult = { run: string; status: 'succeeded' | 'failed'; output: string; truncated: boolean; error?: string;
+  files: SandboxFile[]; dataPack: boolean; elapsedMs: number };
+
+function collectOutputs(source: string, target: string, limits: SandboxLimits) {
+  const files: SandboxFile[] = [];
+  let total = 0;
+  const visit = (relativeDirectory: string, depth: number) => {
+    const directory = join(source, relativeDirectory);
+    checkDirectory(directory);
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      if (!relativeDirectory && entry.name === scratchFolder) continue;
+      const path = relativeDirectory ? `${relativeDirectory}/${entry.name}` : entry.name;
+      const stat = lstatSync(join(source, path));
+      if (stat.isSymbolicLink() || !sandboxPath(path) || depth > 3) throw new HttpError(422, 'python-output-invalid');
+      if (stat.isDirectory()) { visit(path, depth + 1); continue; }
+      if (!stat.isFile() || stat.nlink !== 1) throw new HttpError(422, 'python-output-invalid');
+      total += stat.size;
+      if (files.length >= limits.outputFiles || total > limits.outputMiB * 1024 * 1024) throw new HttpError(413, 'python-output-limit');
+      const data = readFileSync(join(source, path));
+      if (data.length !== stat.size) throw new HttpError(422, 'python-output-invalid');
+      const destination = join(target, ...path.split('/'));
+      mkdirSync(join(destination, '..'), { recursive: true });
+      copyFileSync(join(source, path), destination);
+      files.push({ path, bytes: data.length, sha256: createHash('sha256').update(data).digest('hex') });
+    }
+  };
+  visit('', 0);
+  return files;
+}
+
+export class PythonSandbox {
+  private readonly root: string;
+  private readonly environments: PythonEnvironments;
+  private active = 0;
+
+  constructor(root: string, environments: PythonEnvironments) {
+    this.root = root;
+    this.environments = environments;
+  }
+
+  limits() {
+    try {
+      const value = JSON.parse(readFileSync(join(this.root, 'python-envs', 'limits.json'), 'utf8'));
+      return validateLimits(value);
+    } catch { return { ...defaultSandboxLimits }; }
+  }
+
+  saveLimits(value: unknown) {
+    const limits = validateLimits(value);
+    mkdirSync(join(this.root, 'python-envs'), { recursive: true });
+    const file = join(this.root, 'python-envs', 'limits.json');
+    const temporary = file + '.tmp';
+    rmSync(temporary, { force: true });
+    writeFileSync(temporary, JSON.stringify(limits, null, 2) + '\n');
+    renameSync(temporary, file);
+    return limits;
+  }
+
+  /** Reads a file produced by an earlier run in the same environment. */
+  readOutput(env: string, run: string, path: string) {
+    if (!runPattern.test(run) || !sandboxPath(path)) throw new HttpError(404, 'python-output-missing');
+    const directory = join(this.environments.ensureExisting(env).workspace, 'runs', run);
+    const file = join(directory, ...path.split('/'));
+    if (relative(directory, file).startsWith('..') || !existsSync(file) || lstatSync(file).isSymbolicLink() || !lstatSync(file).isFile()) {
+      throw new HttpError(404, 'python-output-missing');
+    }
+    return readFileSync(file);
+  }
+
+  async run(env: string, code: string, inputs: ReadonlyMap<string, Uint8Array>, signal: AbortSignal, current: () => void,
+    requestedTimeout?: number) {
+    const limits = this.limits();
+    if (typeof code !== 'string' || !code.trim() || !code.isWellFormed() || Buffer.byteLength(code) > 256 * 1024) {
+      throw new HttpError(400, 'python-code-invalid');
+    }
+    let total = 0;
+    for (const [name, data] of inputs) {
+      total += data.length;
+      if (!sandboxPath(name) || total > sandboxInputLimit || inputs.size > maxInputs) throw new HttpError(413, 'python-input-invalid');
+    }
+    if (this.active >= 2) throw new HttpError(409, 'python-busy');
+    const timeoutSeconds = Math.min(limits.timeoutSeconds, requestedTimeout ?? limits.timeoutSeconds);
+    const { workspace } = this.environments.ensureExisting(env);
+    const run = randomUUID().replaceAll('-', '');
+    const target = join(workspace, 'runs', run);
+    const staging = join(workspace, 'runs', '.staging-' + run);
+    // Copying the data pack into the stage takes several seconds, so it is staged only when the code uses it.
+    const libraries = this.environments.libraries(env, dataPackPattern.test(code));
+    const payload = new Map<string, Uint8Array>([
+      ['payload/sandbox_runner.py', readFileSync(atRepo('workers/python/sandbox_runner.py'))],
+      ...logkitFiles.map(file => ['payload/oep_logkit/' + file, readFileSync(atRepo('workers/python/oep_logkit/' + file))] as const),
+    ]);
+    const deadline = AbortSignal.timeout(timeoutSeconds * 1000);
+    const active = AbortSignal.any([signal, deadline]);
+    const started = performance.now();
+    let files: SandboxFile[] = [];
+    this.active++;
+    try {
+      mkdirSync(staging, { recursive: true });
+      let result: unknown;
+      try {
+        result = await runPythonJob(this.root, payload,
+          { entry: 'sandbox_runner.py', timeoutMs: timeoutSeconds * 1000, dependencies: [] }, { code }, active, current,
+          async () => { throw new Error('No host calls are available in the sandbox'); },
+          256 * 1024, undefined, inputs, undefined, {
+            libraries,
+            limits: { memoryBytes: limits.memoryMiB * 1024 * 1024, cpuMs: timeoutSeconds * 2000, cpuRate: limits.cpuRatePercent },
+            collect: workspaceRoot => { files = collectOutputs(join(workspaceRoot, 'output'), staging, limits); },
+          });
+      } catch (error) {
+        if (deadline.aborted && !signal.aborted) throw new HttpError(408, 'python-timeout');
+        signal.throwIfAborted();
+        if (error instanceof HttpError) throw error;
+        if (error instanceof PluginError && error.code === 'isolation-unavailable') throw new HttpError(503, 'python-isolation-unavailable');
+        // The Job ended the worker: CPU time, memory exhaustion outside Python, or a crash.
+        throw new HttpError(422, 'python-sandbox-stopped');
+      }
+      current();
+      const receipt = objectRecord(result);
+      if (typeof receipt?.output !== 'string' || typeof receipt.truncated !== 'boolean' ||
+          receipt.error !== null && typeof receipt.error !== 'string') throw new HttpError(422, 'python-sandbox-stopped');
+      renameSync(staging, target);
+      return { run, status: receipt.error ? 'failed' : 'succeeded', output: receipt.output, truncated: receipt.truncated,
+        ...(receipt.error ? { error: receipt.error } : {}), files, dataPack: libraries.some(path => existsSync(join(path, 'oep-data-pack.json'))),
+        elapsedMs: Math.round(performance.now() - started) } satisfies SandboxResult;
+    } finally {
+      this.active--;
+      rmSync(staging, { recursive: true, force: true });
+    }
+  }
+}

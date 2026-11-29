@@ -474,6 +474,23 @@ const messages = {
   'workbook-data-invalid': "模型寫入的工作簿資料無效。請重送要求。",
   'workbook-file-changed': "工作簿已變更或不在原位置。",
   'workbook-not-found': "找不到已驗證的工作簿。",
+  'python-wheel-invalid': "這個 wheel 檔無法安裝（{reason}）。請確認 SHA-256、平台（Windows x64、Python 3.12）、授權與檔案結構。",
+  'python-env-missing': "找不到這個 Python 環境。",
+  'python-env-invalid': "Python 環境的鎖定檔無法讀取。請移除套件後重新匯入。",
+  'python-env-full': "這個 Python 環境的套件數已達上限。",
+  'python-package-missing': "找不到這個套件。",
+  'python-mirror-invalid': "請輸入不含帳密與查詢參數的 https:// 套件鏡像網址。",
+  'python-mirror-unavailable': "內部套件鏡像尚未啟用。請改用匯入 wheel 檔。",
+  'python-limits-invalid': "隔離 Python 的上限超出允許範圍。",
+  'python-code-invalid': "Python 程式為空或超過 256 KiB。",
+  'python-input-invalid': "輸入檔名稱無效，或總大小超過上限。",
+  'python-busy': "隔離 Python 正在執行其他工作。請稍後再試。",
+  'python-timeout': "隔離 Python 超過時間上限，已停止。",
+  'python-isolation-unavailable': "這台電腦目前無法建立隔離環境。",
+  'python-sandbox-stopped': "隔離 Python 因 CPU 或記憶體上限，或程式異常而停止。",
+  'python-output-invalid': "輸出檔的名稱或類型不支援。",
+  'python-output-limit': "輸出檔數量或大小超過上限。",
+  'python-output-missing': "找不到這個輸出檔。",
 };
 
 export type WebMessageCode = keyof typeof messages;
