@@ -17,10 +17,17 @@ export const webSearchTool = 'oep_web_search';
 export const browserTool = 'oep_browser';
 export const webTestTool = 'oep_web_test';
 export const searxngTool = 'oep_searxng_search';
+// Capability builder (proposal-only) and sandbox Python. Never granted to delegated, scheduled or plugin-event turns.
+export const builderToolNames = ['oep_capability_catalog', 'oep_capability_format', 'oep_build_write', 'oep_build_check',
+  'oep_build_trial', 'oep_build_submit', 'oep_build_status'] as const;
+export const pythonTool = 'oep_python';
+export const brokerToolNames: readonly string[] = [statusTool, readFileTool, writeFileTool, writeWorkbookTool, knowledgeTool, biQueryTool,
+  workflowTool, listSpecialistsTool, delegateTool, webReadTool, webSearchTool, browserTool, webTestTool, searxngTool, ...builderToolNames, pythonTool,
+  docsTool, ...ownerProductTools.map(({ name }) => name)];
 
 type PermissionScope = { origin: SessionOrigin; agentID: string; status?: boolean;
   files?: boolean; readOnlyFiles?: boolean; workbook?: boolean; knowledge?: boolean; biQuery?: boolean; workflow?: boolean; delegation?: boolean;
-  webRead?: boolean; webSearch?: boolean; browser?: boolean; webTest?: boolean; searxng?: boolean;
+  webRead?: boolean; webSearch?: boolean; browser?: boolean; webTest?: boolean; searxng?: boolean; builder?: boolean; python?: boolean;
   custom?: readonly string[]; skills?: readonly string[]; productDocs?: boolean; ownerProductTools?: boolean };
 
 // The separate Phase 1 acceptance runner still exercises the pinned native Workbook template.
@@ -53,6 +60,10 @@ export function sessionPermissions(scope?: PermissionScope): Permission[] {
   if (scope.productDocs && scope.agentID === 'main' && scope.origin === 'web') allow(docsTool);
   if (scope.ownerProductTools && scope.agentID === 'main' && scope.origin === 'web') {
     for (const { name } of ownerProductTools) allow(name);
+  }
+  if (scope.origin === 'web' || scope.origin === 'channel') {
+    if (scope.builder) for (const name of builderToolNames) allow(name);
+    if (scope.python) allow(pythonTool);
   }
   if (scope.delegation && scope.agentID === 'main' && (scope.origin === 'web' || scope.origin === 'channel')) {
     allow(listSpecialistsTool);

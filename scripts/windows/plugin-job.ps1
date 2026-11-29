@@ -67,11 +67,21 @@ try {
     }
     $stop = $env:OEP_PLUGIN_STOP
     $timeout = [int]$env:OEP_PLUGIN_TIMEOUT
+    $sandbox = $null
+    if ($env:OEP_PLUGIN_SANDBOX) {
+        # Builder sandbox limits: process memory bytes, CPU milliseconds and CPU rate percent.
+        if ($env:OEP_PLUGIN_SANDBOX -cnotmatch '^(\d{8,11}),(\d{3,7}),(\d{1,3})$') { throw 'Invalid sandbox limits' }
+        $sandboxMemory = [uint64]$Matches[1]
+        $sandboxCpu = [int64]$Matches[2] * 10000
+        $sandboxRate = [uint32]$Matches[3]
+        $sandbox = $true
+    }
     foreach ($variable in @(Get-ChildItem Env:OEP_PLUGIN_*)) {
         [Environment]::SetEnvironmentVariable($variable.Name, $null, 'Process')
     }
     if ($owner.HasExited -or [IO.File]::Exists($stop)) { exit 2 }
     $job = [PhaseZeroJob]::new($true)
+    if ($sandbox) { $job.LimitSandbox($sandboxMemory, $sandboxCpu, $sandboxRate) }
     $null = $job.StartPlugin((Join-Path $stage 'python.exe'), (Join-Path $stage 'bootstrap.py'), $stage, $name)
     $elapsed = [Diagnostics.Stopwatch]::StartNew()
     while (!$job.PluginExited(100)) {

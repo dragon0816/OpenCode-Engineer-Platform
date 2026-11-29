@@ -801,9 +801,14 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
   });
   dialog.addEventListener('cancel', (event) => { if (busy) event.preventDefault(); });
 
-  return { hide, open, openPlugin, showPreviews: tabs.showPreviews, openWorkflow: tabs.openWorkflow,
+  // A plugin the built-in agent submitted opens this same install consent dialog.
+  const reviewPluginPreview = (preview) => {
+    open('plugins');
+    review(preview);
+  };
+  return { hide, open, openPlugin, showPreviews: tabs.showPreviews, openWorkflow: tabs.openWorkflow, openSkillRevision: tabs.openSkillRevision,
     reviewProposal: (preview, continuation, decline) => review(preview, undefined, undefined, continuation, decline),
-    openMarketProposal: tabs.openMarketProposal, connect: () => {
+    openMarketProposal: tabs.openMarketProposal, reviewPluginPreview, connect: () => {
     tabs.connect();
     void refresh().catch((error) => { if (!capabilityView.hidden) setText(status, errorText(error)); });
     clearInterval(mailboxTimer);

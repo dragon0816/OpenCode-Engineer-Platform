@@ -1,6 +1,7 @@
 // Installed Skill details and draft review follow AEP Agent Web's capability browser.
 // Source: dragon0816/agentic-engineering-platform@861d0c0ca0813073f3944d4aff88818980beff2a, src/host_runtime/web_page.py.
 import { errorText, request } from './api.js';
+import { proofSection } from './builder-review.js';
 import { message, setText, t } from './i18n.js';
 import { capabilityAction as action, capabilityBadge, capabilityText as element } from './capability-cards.js';
 
@@ -175,7 +176,10 @@ export function bindSkillDetails(openPanel, openChat, refreshList) {
     body.replaceChildren(badge, identity(name, revision), editor, controls, status, advanced, discard);
     update();
     try {
-      show(await send('revision'));
+      const loaded = await send('revision');
+      show(loaded);
+      // A revision the built-in agent submitted shows its test evidence before approval.
+      if (loaded.proof) body.append(proofSection(loaded.proof));
       update();
     } catch (error) { if (!signal.aborted) setText(status, errorText(error)); }
   }

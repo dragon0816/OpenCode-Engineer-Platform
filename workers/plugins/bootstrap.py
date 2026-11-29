@@ -107,7 +107,10 @@ def main():
     package = runtime / "package"
     entry = package / start["entry"]
     # Use the isolated standard library first. Packages never shadow bootstrap imports.
-    sys.path.extend((str(runtime / "dependencies"), str(package / "vendor"), str(package), str(entry.parent)))
+    # Host-managed libraries (a builder project's environment, then the bundled data pack) come before dependencies.
+    libraries = runtime / "libraries"
+    staged = sorted(str(path) for path in libraries.iterdir() if path.is_dir()) if libraries.is_dir() else []
+    sys.path.extend((*staged, str(runtime / "dependencies"), str(package / "vendor"), str(package), str(entry.parent)))
     api = ModuleType("oep_plugin")
     api.call = call
     api.BrokerError = BrokerError

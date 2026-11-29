@@ -32,5 +32,7 @@
   { "name": "web-test", "enabled": true, "source": "OEP · Web browsing", "since": 2, "category": "web" },
   { "name": "searxng-search", "enabled": true, "source": "OEP · Web browsing", "since": 2, "category": "web" },
   { "name": "hermes-computer-use", "enabled": false, "category": "web" },
-  { "name": "oep-skill-creator", "enabled": true, "source": "OEP · AEP creator guidance", "category": "oep" }
+  { "name": "oep-skill-creator", "enabled": true, "source": "OEP · AEP creator guidance", "category": "oep" },
+  { "name": "oep-workflow-builder", "enabled": true, "source": "OEP · Capability builder", "since": 4, "category": "oep" },
+  { "name": "oep-log-analyzer", "enabled": true, "source": "OEP · Capability builder", "since": 4, "category": "oep" }
 ]

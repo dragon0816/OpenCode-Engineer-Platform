@@ -52,8 +52,8 @@ Wave A：不需擁有者決定（依序；C1、C2 可並行）
 - [ ] C4 首頁 workflow 候選選擇、修正清單截斷、缺輸入不建 Run，以合成 RF log → XLSX 驗收。
 - [ ] C5 聊天卡片接手的 run 標記 `entry='web-chat'` 與來源會話，接手時重新檢查授權。
 - [ ] C6 Telegram `/run` 建 Run 與存 Run ID 之間崩潰的對帳（`request_key`）。
-- [ ] C7 Skill 回復上一版與新 Skill 草稿表（migration `028_skill_drafts.sql`），記錄使用的 Skill digest。
-- [ ] C8 Main Agent「只提案」工具 `oep_skill_propose`／`oep_skill_proposal_status`，核准僅限擁有者 UI。
+- [ ] C7 Skill 回復上一版與新 Skill 草稿表（migration `028_skill_drafts.sql`），記錄使用的 Skill digest。（只提案部分由 B0 建造工具取代，見「內建智能體自建能力」）
+- [x] C8 Main Agent「只提案」工具：由 B0 `oep_build_*` 與共用提案層取代，核准僅限擁有者 UI。
 
 Wave B：依擁有者決定（共識文件第 3 節 D1–D5）
 
@@ -682,9 +682,21 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [x] 外部幫手改用各家官方標誌（OpenAI、Claude、Cursor，另備 Gemini），NOTICE 加入商標聲明。
 - [x] 重建 `OEP-1.0.17-windows-x64-desktop-setup.exe`（未簽署，見 HANDOFF 2026-11-29）。
 
-## 內建智能體自建能力（提議中）
+## 內建智能體自建能力（B0 已實作，分支 `t3/agent-capability-builder`）
 
-- [x] 設計與差距分析：[OEP_AGENT_CAPABILITY_BUILDER](design/OEP_AGENT_CAPABILITY_BUILDER.md)（DECISIONS 2026-11-29，狀態 proposed）。
+- [x] 設計與差距分析：[OEP_AGENT_CAPABILITY_BUILDER](design/OEP_AGENT_CAPABILITY_BUILDER.md)（DECISIONS 2026-11-29）。
+- [x] 擁有者決定設計第 7 節 D1–D12（全部照建議，DECISIONS 2026-11-29）。
+- [x] B0 共用提案層（對話提案 → 待確認卡片 → 既有表單），介面見 [OEP_PROPOSAL_LAYER](design/OEP_PROPOSAL_LAYER.md)，供 OEP Doctor 使用。
+- [x] B0 智能體建造工具：目錄、格式、草稿寫入、靜態檢查、試跑、送審（附證明包）、狀態；Workflow、Skill（新增與修訂）、外掛。沒有任何核准、安裝或授權工具。取代 C7／C8 的「只提案」需求（Skill 修訂沿用既有 `skill_revisions`，不另建 migration）。
+- [x] B0 專案隔離 Python：每個專案一個環境、AppContainer 無網路、單一程序、記憶體／CPU 時間／CPU 比率／時間／輸出上限；擁有者匯入 wheel（雜湊、授權、結構檢查、鎖定檔）；內部鏡像設定先留空殼。
+- [x] B0 內附資料分析套件組（numpy、pandas、python-dateutil、tzdata，加上既有 openpyxl）：bundled 與 desktop 發行，授權與雜湊寫入 THIRD_PARTY_LICENSES、SBOM 與發行清單。解壓後 57.8 MiB。
+- [x] B0 `oep_logkit` 與 Skill `oep-log-analyzer`、`oep-workflow-builder`；`oep-skill-creator` 改用建造工具（預設 Skill 第 3 版）。
+- [x] B0 測試：`tests/contract/{builder,python-env,logkit}.test.ts`、`npm run test:e2e:builder`（AppContainer 沙盒、50 MB log、從對話建 Workflow 與 Skill，由測試在 Chromium 扮演擁有者核准）。
+- [ ] 技術負責人：跑 install、upgrade、backup、windows、excel、`test:release:bundled` 關卡，並實測 bundled／desktop 安裝包大小（估計 bundled ZIP 增加約 58 MiB，desktop setup.exe 約 11 MiB）。
+- [ ] 技術負責人／法務：確認 numpy Windows wheel 內含的 GCC runtime（GPL-3.0-or-later WITH GCC-exception-3.1）與 msvcp140 可內附發行（已寫入 license-allowlist 理由）。
+- [ ] 擁有者實機：在已安裝的 OEP 用一份真實格式（去識別）的測試 log 走一次 `oep-log-analyzer` 與從對話建 Workflow → 卡片 → 預覽 → 核准。
+- [ ] B0 未完成：對話中超過 75 秒的沙盒分析改為非同步工作（目前每次呼叫 75 秒上限，因 broker 工具逾時）；Workflow 能力 `coding/run-python@1.1.0`（Workflow 內使用資料分析套件與 logkit）；沙盒輸出改專案檔時走專案變更提案；新訊息徽章列出待審建造項目；預設 Skill 更新到既有安裝（等 Skill 包軌道的 compare-and-set 機制）。
+- [ ] B1–B3 依設計第 6 節。
 
 ## OEP 1.0.18 自助服務與 Doctor
 
@@ -692,7 +704,6 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [x] 以 `ChatProposals` 準備專案及五種安裝要求，透過擁有者的待確認卡片帶入原有操作。
 - [x] 顯示 11 類去識別化診斷、設定定位、外部幫手設定命令，以及問題回報包預覽與下載。
 - [ ] 與 B0 合併聊天提案介面，再驗收正式市集與四種 CLI 的安裝來源。第三方 Skills 發行是另一工作項目。
-- [ ] 擁有者決定設計第 7 節 D1–D12，之後再拆 B0–B3 的實作任務。
 
 ## 1.0.18 專案工作區終端機（已排入）
 

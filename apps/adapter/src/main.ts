@@ -76,6 +76,12 @@ import { legacyWorkspace, prepareBiWorkspace } from './runs/agent-ledger.ts';
 import { agentManagement, projectGitFolder } from './http/agents.ts';
 import { dpapiStorage } from './opencode/mcp-oauth-storage.ts';
 import { capabilityManagement } from './http/capabilities.ts';
+import { builderRoutes } from './http/builder.ts';
+import { Builder } from './runs/builder/builder.ts';
+import { BuildStore } from './runs/builder/build-store.ts';
+import { Proposals } from './runs/proposals.ts';
+import { PythonEnvironments } from './runs/python-env.ts';
+import { PythonSandbox } from './runs/python-sandbox.ts';
 import { knowledgeExport, type PortableContext } from './http/knowledge-portable.ts';
 import { WorkflowService } from './runs/workflow-service.ts';
 import { WorkflowAuthoring } from './runs/workflow-authoring.ts';
@@ -123,6 +129,7 @@ const assets = new Map([
   ['/plugins.js', ['src/plugins.js', 'text/javascript; charset=utf-8']],
   ['/attention.js', ['src/attention.js', 'text/javascript; charset=utf-8']],
   ['/capabilities.js', ['src/capabilities.js', 'text/javascript; charset=utf-8']],
+  ['/builder-review.js', ['src/builder-review.js', 'text/javascript; charset=utf-8']],
   ['/tabs.js', ['src/tabs.js', 'text/javascript; charset=utf-8']],
   ['/capability-cards.js', ['src/capability-cards.js', 'text/javascript; charset=utf-8']],
   ['/skill-details.js', ['src/skill-details.js', 'text/javascript; charset=utf-8']],
@@ -358,6 +365,18 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   }
   const chat: ChatService = new ChatService(store, runtime, root, join(runtime.root, 'web-turns.jsonl'), (id) => events.notify(id), store, dispatcher,
     delegations, referencePicker, workflows, productDocs, doctor, proposals);
+  // Capability builder (B0): shared proposal layer, per-project sandbox Python and builder tools.
+  const proposalAudit = join(runtime.root, 'proposals.jsonl');
+  const builderProposals = new Proposals(event => appendFileSync(proposalAudit, JSON.stringify(event) + '\n'));
+  builderProposals.onChange(sessionID => events.notify(sessionID));
+  const pythonEnvironments = new PythonEnvironments(pluginRoot);
+  const pythonSandbox = new PythonSandbox(pluginRoot, pythonEnvironments);
+  const builder = new Builder({ store: new BuildStore(pluginRoot), library: () => store.capabilityLibrary(),
+    workflowStore: () => store.workflowStore(), workflows, sandbox: pythonSandbox, proposals: builderProposals, plugins,
+    environment: owner => pythonEnvironments.ensure(owner.agent, owner.project).id,
+    workflowsEnabled: () => enabledPreviews().includes('workflows'), redact: runtime.redact });
+  chat.useBuilder({ builder, sandbox: pythonSandbox, environments: pythonEnvironments, proposals: builderProposals });
+  const builderApi = builderRoutes(builderProposals, pythonEnvironments, pythonSandbox);
   const agentTasks = new AgentTaskRunner(store, runtime, chat, workflows, session => {
     sessions.set(session.id, session);
     upstreamIDs.set(session.upstreamID, session.id);
@@ -412,7 +431,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const management = agentManagement(root, store, runtime, telegram, external, { dataRoot: pluginRoot, git: projectGit, secrets: projectSecrets });
   const gitReferences = new GitReferences(root, pluginOptions?.attachmentGit ?? projectGit);
   const loginExchanges = new Map<string, { owner: string; relay: LoginExchange }>();
-  const capabilities = capabilityManagement(store, runtime.knowledge, referencePicker ?? pickLocalReference, workflows, workflowAuthoring, () => runtime.alias);
+  const capabilities = capabilityManagement(store, runtime.knowledge, referencePicker ?? pickLocalReference, workflows, workflowAuthoring, () => runtime.alias,
+    { workflow: id => builder.proofForWorkflow(id), skillRevision: (name, revision) => builder.proofForSkillRevision(name, revision) });
   const portableContext: PortableContext = { domains: (vault) => extraction?.exportDomains(vault) ?? [],
     benchmarkScore: (vault, revision) => extraction?.publishedBenchmarkScore(vault, revision),
     secret: (value) => runtime.redact(value) !== value };
@@ -828,6 +848,15 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         response.setHeader('Cache-Control', 'no-store');
         sendDownload(response, result.download);
       } else send(response, 200, result.preview);
+      return;
+    }
+    if (path.startsWith('/api/proposals') || path.startsWith('/api/python-envs')) {
+      const limit = /\/wheels$/.test(path) ? undefined : 16 * 1024;
+      const result = await builderApi(path, method, request, () => body(request, limit), csrf);
+      if (result && typeof result === 'object' && 'download' in result) {
+        response.setHeader('Cache-Control', 'no-store');
+        sendDownload(response, (result as { download: Parameters<typeof sendDownload>[1] }).download);
+      } else send(response, 200, result ?? null);
       return;
     }
     if (path.startsWith('/api/capabilities/')) {

@@ -140,7 +140,7 @@ export function readWorkflow(bytes: Uint8Array) {
 
 type DefaultSkill = { name: string; enabled: boolean; source?: string; since?: number; category?: string };
 // Each default-set version is seeded once; see defaults.json "since".
-const defaultSkillSets = [1, 2, 3];
+const defaultSkillSets = [1, 2, 3, 4];
 let defaultSkillList: DefaultSkill[] | undefined;
 const defaultSkills = () => defaultSkillList ??=
   JSON.parse(readFileSync(atRepo('apps/adapter/default-skills/defaults.json'), 'utf8')) as DefaultSkill[];
@@ -164,6 +164,13 @@ const bundledRefreshes: readonly BundledRefresh[] = [{
   original: {
     LICENSE: '821556e6336796450ab852d375117b48a4887e71d255794fd6318d99982a5ab6',
     'SKILL.md': '68515bde3df2f790ae52d98778aa0d4ecbf2754c70160550f558279cdcc06bec',
+  },
+}, {
+  // 1.0.18 points the Skill creator guide at the capability builder tools. Only the untouched 1.0.17 copy is refreshed.
+  marker: 'oep-skill-creator-builder-v1', name: 'oep-skill-creator', source: 'OEP · AEP creator guidance',
+  original: {
+    LICENSE: '01c69e7cadeefaa67db3d964fad9c844996627ad823eff1da1315d525f550075',
+    'SKILL.md': 'f167ebf7540e3ab77b8761ca4c44f7a498d501a7eaa92f44c3c4a4626876a02e',
   },
 }];
 
@@ -275,6 +282,12 @@ export class CapabilityLibrary {
       resources: [...files.keys()].filter(readableResource),
       editable: !this.sharedSkill(name),
       revisions: this.db.prepare("SELECT revision,state FROM skill_revisions WHERE name=? AND state<>'discarded' ORDER BY revision DESC").all(name) };
+  }
+
+  /** Read-only view of an installed Skill's SKILL.md for the builder. Missing or Share Platform Skills return undefined. */
+  installedSkillSource(name: string) {
+    if (!this.db.prepare('SELECT 1 FROM installed_skills WHERE name=?').get(name) || this.sharedSkill(name)) return;
+    return this.skillPackage(name).source;
   }
 
   private sharedSkill(name: string) {

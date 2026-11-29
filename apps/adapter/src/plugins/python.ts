@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, writeFileSync } from 'node:fs';
 import { copyFile, cp, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
@@ -144,12 +144,39 @@ export function runPython(root: string, plugin: VerifiedPlugin, worker: Worker, 
   return runPythonJob(root, payload, worker, input, signal, ready, rpc, resultLimit, ocrFrameLimit);
 }
 
+/**
+ * Extra options for builder sandbox runs. `libraries` are host-managed site-packages folders copied read-only into the
+ * stage (searched in order, before declared dependencies). `limits` tighten the Job. `collect` reads the workspace
+ * folder from the host side after the worker has exited and its Job is verified empty, before the stage is removed.
+ */
+export type PythonJobOptions = {
+  libraries?: readonly string[];
+  limits?: { memoryBytes: number; cpuMs: number; cpuRate: number };
+  collect?: (workspace: string) => Promise<void> | void;
+};
+
+async function stageLibraries(stage: string, libraries: readonly string[], signal: AbortSignal) {
+  for (const [index, from] of libraries.entries()) {
+    checkDirectory(from);
+    await cp(from, join(stage, 'libraries', String(index).padStart(2, '0')), { recursive: true, verbatimSymlinks: true,
+      filter: (path: string) => {
+        signal.throwIfAborted();
+        if (lstatSync(path).isSymbolicLink()) throw new PluginError('python-dependencies');
+        return basename(path).toLowerCase() !== '__pycache__' && !/\.pth$/i.test(path);
+      } });
+  }
+}
+
 // Payloads come from the verified plugin archive or the host's built-in workers.
 export async function runPythonJob(root: string, payload: ReadonlyMap<string, Uint8Array>, worker: Pick<Worker, 'entry' | 'timeoutMs' | 'dependencies'>,
   input: unknown, signal: AbortSignal, ready: () => void, rpc: RPC, resultLimit = frameLimit, ocrFrameLimit = frameLimit,
-  workspace?: ReadonlyMap<string, Uint8Array>, projectProfile?: string) {
+  workspace?: ReadonlyMap<string, Uint8Array>, projectProfile?: string, options: PythonJobOptions = {}) {
   requirePlugin(process.platform === 'win32' && process.env.SystemRoot, 'isolation-unavailable');
   if (projectProfile && !/^[a-f\d]{32}$/.test(projectProfile)) throw new PluginError('isolation-unavailable');
+  const { limits } = options;
+  if (limits && (![limits.memoryBytes, limits.cpuMs, limits.cpuRate].every(Number.isSafeInteger) ||
+      limits.memoryBytes < 64 * 1024 * 1024 || limits.memoryBytes > 8 * 1024 ** 3 || limits.cpuMs < 100 || limits.cpuMs > 3_600_000 ||
+      limits.cpuRate < 1 || limits.cpuRate > 100)) throw new PluginError('isolation-unavailable');
   const parent = join(root, 'plugin-workers');
   mkdirSync(parent, { recursive: true });
   checkDirectory(parent);
@@ -170,6 +197,7 @@ export async function runPythonJob(root: string, payload: ReadonlyMap<string, Ui
     const files = pythonFiles(worker.dependencies);
     await stagePython(stage, files, signal);
     await stagePackage(stage, payload, signal);
+    if (options.libraries?.length) await stageLibraries(stage, options.libraries, signal);
     if (workspace) {
       const inputRoot = join(stage, 'workspace', 'input');
       await mkdir(inputRoot, { recursive: true });
@@ -191,7 +219,8 @@ export async function runPythonJob(root: string, payload: ReadonlyMap<string, Ui
         cwd: scratch, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
         env: { ...jobEnvironment(scratch, instance), OEP_PLUGIN_STAGE: stage, OEP_PLUGIN_STOP: stop, OEP_PLUGIN_CLEAN: clean,
           OEP_PLUGIN_TIMEOUT: String(worker.timeoutMs + 5_000), OEP_PLUGIN_OWNER: String(process.pid),
-          ...(workspace && { OEP_PLUGIN_WORKSPACE: '1' }), ...(projectProfile && { OEP_PLUGIN_PROJECT: projectProfile }) },
+          ...(workspace && { OEP_PLUGIN_WORKSPACE: '1' }), ...(projectProfile && { OEP_PLUGIN_PROJECT: projectProfile }),
+          ...(limits && { OEP_PLUGIN_SANDBOX: `${limits.memoryBytes},${limits.cpuMs},${limits.cpuRate}` }) },
       });
     launched = true;
     const finished = new Promise<number | null>((resolve) => {
@@ -263,6 +292,7 @@ export async function runPythonJob(root: string, payload: ReadonlyMap<string, Ui
       signal.throwIfAborted();
       requirePlugin(started && code !== 2, 'isolation-unavailable');
       requirePlugin(code === 0 && returned && !buffered, 'worker-failed');
+      if (workspace && options.collect) await options.collect(join(stage, 'workspace'));
       return result;
     } finally {
       signal.removeEventListener('abort', end);

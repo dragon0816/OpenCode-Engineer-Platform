@@ -60,6 +60,17 @@ import type { WorkflowService } from '../runs/workflow-service.ts';
 import type { AgentTaskExecution, AgentTaskPolicy } from '../runs/agent-task.ts';
 import { workflowPythonFiles } from '../runs/workflow-python.ts';
 import { parameterMatches, workflowFields, workflowId } from '../runs/workflow-definition.ts';
+import { builderToolNames, pythonTool } from '../opencode/permissions.ts';
+import type { Builder } from '../runs/builder/builder.ts';
+import { invokeBuilderTool } from '../runs/builder/build-tools.ts';
+import type { Proposals } from '../runs/proposals.ts';
+import { PythonEnvironments } from '../runs/python-env.ts';
+import type { PythonSandbox } from '../runs/python-sandbox.ts';
+
+// Assistants get the builder tools with one of these Skills, and sandbox Python with the last two.
+const builderSkills = ['oep-workflow-builder', 'oep-skill-creator'];
+export const sandboxTurnSeconds = 75;
+const pythonSkills = ['oep-log-analyzer', 'oep-workflow-builder'];
 
 export type Turn = { id: string; text: string; attachments: string[]; workbook: boolean; replyTo?: string; externalConfirmation?: string;
   projectFiles?: string[] };
@@ -78,6 +89,8 @@ type ToolCard = SearchReport & {
   id: string; name: string; status: 'running' | 'done' | 'failed' | 'cancelled'; startedAt: number; finishedAt?: number;
   input: string; output: string;
   workflow?: { id: string; assistant: string; prefill: Record<string, unknown>; run?: string };
+  proposal?: { requestId: string; action: string; reviewTarget: string; state: string };
+  python?: { env: string; run: string; files: { path: string; bytes: number; sha256: string }[] };
 };
 
 function workflowOffer(content: string[], input: unknown): ToolCard['workflow'] {
@@ -144,6 +157,16 @@ export class ChatService {
   private readonly pairedTurns = new Map<string, { owner: string; current: () => boolean }>();
   private readonly switching = new Set<string>();
   private readonly executing = new Map<string, { stop: AbortController; done: Promise<void> }>();
+  private building?: { builder: Builder; sandbox: PythonSandbox; environments: PythonEnvironments; proposals: Proposals };
+
+  /** Enables the capability builder and sandbox Python tools (design OEP_AGENT_CAPABILITY_BUILDER, phase B0). */
+  useBuilder(building: NonNullable<ChatService['building']>) {
+    this.building = building;
+  }
+
+  private pythonEnvironment(agentID: string, project: ProjectID) {
+    return this.building?.environments.ensure(agentID, project).id;
+  }
   private readonly modelSeat: ModelSeat;
   private readonly dispatcher: Dispatcher;
   private readonly standalone?: { dispatcher: Dispatcher; users: number };
@@ -235,7 +258,7 @@ export class ChatService {
   private permissions(session: Pick<WebSession, 'project' | 'knowledgeDisabled'>, agentID: string,
     workspaceID: string, origin: SessionOrigin, vaults: readonly string[], delegation: boolean, skills: readonly string[], biQuery: boolean,
     workflow = false, webRead = false, webSearch = false, task?: AgentTaskPolicy,
-    browsing: { browser?: boolean; webTest?: boolean; searxng?: boolean; ownerProductTools?: boolean } = {}) {
+    browsing: { browser?: boolean; webTest?: boolean; searxng?: boolean; ownerProductTools?: boolean; builder?: boolean; python?: boolean } = {}) {
     const custom = this.customMcpTools(agentID, workspaceID, session.project, task?.capabilities.mcp);
     return sessionPermissions({ agentID, origin, custom, delegation, skills, workflow, webRead, webSearch, ...browsing,
       productDocs: Boolean(this.runtime.toolTickets && !task && session.project === 'default'),
@@ -308,7 +331,10 @@ export class ChatService {
       // searxng-search uses the local SearXNG, or OEP's other search when SearXNG is off or missing.
       ownerProductTools: !task && session.project === 'default' && Boolean(turnId && this.pairedTurns.get(turnId)?.current()),
       searxng: !task && !confidential && Boolean(webSettings && webSettings.webSearch) && skillNames.includes('searxng-search') &&
-        (webSearch || this.ledger.searxngFallback() && Boolean(this.runtime.searxng?.available())) };
+        (webSearch || this.ledger.searxngFallback() && Boolean(this.runtime.searxng?.available())),
+      // Builder tools are proposal-only. Sandbox Python has no network, so confidential context may use it.
+      builder: !task && !delegated && Boolean(this.building && this.runtime.toolTickets) && skillNames.some(name => builderSkills.includes(name)),
+      python: !task && !delegated && Boolean(this.building && this.runtime.toolTickets) && skillNames.some(name => pythonSkills.includes(name)) };
     const permissions = this.permissions(session, owner.agentID, owner.workspaceID, origin, vaults,
       Boolean(!task && turnId && this.runtime.toolTickets && this.delegations?.allows(turnId, this.store.runStore)),
       skillNames, bi.length > 0, workflows.length > 0, webRead, webSearch, task, browsing);
@@ -422,6 +448,36 @@ export class ChatService {
     return { data };
   }
 
+  // Consent cards and sandbox output links come from server records, never from model text alone.
+  private toolExtras(session: WebSession, name: string, content: string[]): Pick<ToolCard, 'proposal' | 'python'> {
+    if (!this.building) return {};
+    let result: Record<string, unknown> | undefined;
+    for (const text of content) {
+      try { result = objectRecord(JSON.parse(text)); if (result) break; } catch { /* Plain text output. */ }
+    }
+    if (!result) return {};
+    if (builderToolNames.some(tool => name.endsWith(tool)) && typeof result.requestId === 'string') {
+      const status = this.building.proposals.status(result.requestId, session.id);
+      if ('requestId' in status) {
+        const card = this.building.proposals.cards(session.id).find(item => item.requestId === status.requestId);
+        if (card) return { proposal: { requestId: card.requestId, action: card.action, reviewTarget: card.reviewTarget, state: card.state } };
+      }
+    }
+    if (name.endsWith(pythonTool) && typeof result.run === 'string' && /^[a-f\d]{32}$/.test(result.run) && Array.isArray(result.files)) {
+      const owner = this.store.sessionOwner(session);
+      const env = owner && this.pythonEnvironment(owner.agentID, session.project);
+      if (env) {
+        const files = result.files.flatMap(file => {
+          const item = objectRecord(file);
+          return item && typeof item.path === 'string' && typeof item.bytes === 'number' && typeof item.sha256 === 'string' &&
+            /^[a-f\d]{64}$/.test(item.sha256) ? [{ path: item.path, bytes: item.bytes, sha256: item.sha256 }] : [];
+        }).slice(0, 50);
+        return { python: { env, run: result.run, files } };
+      }
+    }
+    return {};
+  }
+
   async state(session: WebSession, readOnly = false, { fullTranscript = readOnly } = {}) {
     const { client } = this.runtime;
     const { upstreamID: sessionID } = session;
@@ -463,7 +519,8 @@ export class ChatService {
             startedAt: part.time.created, finishedAt: part.time.completed ?? (status === 'cancelled' ? turn?.finishedAt : undefined),
             input: toolText(state.input, this.runtime.redact),
             output: toolText(output, this.runtime.redact), ...searchReport,
-            ...(part.name === workflowTool && status === 'done' && { workflow: workflowOffer(content, state.input) }) }];
+            ...(part.name === workflowTool && status === 'done' && { workflow: workflowOffer(content, state.input) }),
+            ...(status === 'done' && this.toolExtras(session, part.name, content)) }];
         });
         return text.trim() || tools.length ? [{ id: message.id, role: 'assistant', runId: turn?.id,
           text: stripTransportText(this.runtime.redact(text)), createdAt: message.time?.created, tools }] : [];
@@ -865,6 +922,7 @@ export class ChatService {
     const startedAt = Date.now();
     let timeoutMs = limits.timeoutSeconds * 1000;
     let timeout = setTimeout(expire, timeoutMs);
+    let extendForSandbox = () => {};
     const signal = AbortSignal.any([this.stop.signal, cancelled, boundary.signal]);
     let state: 'verified' | 'failed' | 'indeterminate' | 'cancelled' = 'failed';
     let error: string | undefined;
@@ -902,12 +960,26 @@ export class ChatService {
         clearTimeout(timeout);
         timeout = setTimeout(expire, Math.max(0, timeoutMs - (Date.now() - startedAt)));
       }
+      // A sandbox run or builder trial may use up to 75 s of sandbox time per call. The turn limit grows by that
+      // budget once, when the first such call starts, so turns that never use the sandbox keep the owner's limit.
+      let sandboxExtended = remoteBudget > 0;
+      extendForSandbox = () => {
+        if (sandboxExtended || !this.building) return;
+        sandboxExtended = true;
+        timeoutMs += Math.min(this.building.sandbox.limits().timeoutSeconds, sandboxTurnSeconds) * 1000 + 15_000;
+        clearTimeout(timeout);
+        timeout = setTimeout(expire, Math.max(0, timeoutMs - (Date.now() - startedAt)));
+      };
       if (admitted.model !== run.alias || run.workspace !== this.modelWorkspace(session)) throw new Error('Dispatch scope mismatch');
       if (startup) startup.phase('skills');
       const { changed, rejected } = await workspaceTask('projectSkills', [run.workspace, admitted.skills], signal);
       const rejectedNames = new Set(rejected);
       const skillTools = new Map([['agent-browser', browserTool], ['web-test', webTestTool], ['searxng-search', searxngTool]]);
       const rejectedTools = new Set(rejected.map(name => skillTools.get(name)));
+      // Builder and sandbox Python tools come with their Skills; withhold them when every such Skill was rejected.
+      const kept = admitted.skills.map(({ name }) => name).filter(name => !rejectedNames.has(name));
+      if (!kept.some(name => builderSkills.includes(name))) for (const tool of builderToolNames) rejectedTools.add(tool);
+      if (!kept.some(name => pythonSkills.includes(name))) rejectedTools.add(pythonTool);
       const projectedScope = (scope: typeof admitted) => rejected.length ? {
         ...scope,
         skills: scope.skills.filter(({ name }) => !rejectedNames.has(name)),
@@ -1229,6 +1301,19 @@ export class ChatService {
             }
             return { isError: true, error: error instanceof HttpError ? error.detail.code : 'workflow-run-failed' };
           }
+        }
+        if ((builderToolNames as readonly string[]).includes(name) || name === pythonTool) {
+          const building = this.building;
+          if (!building || !liveScope() || !allowedModelTool(scope.permissions, name)) return { isError: true, error: 'builder-unavailable' };
+          if (name === pythonTool || name === 'oep_build_trial') extendForSandbox();
+          const owner = { agent: scope.agentID, project: session.project, session: session.id };
+          return invokeBuilderTool(name, args, { owner, model: scope.model, signal: toolSignal,
+            origin: { sessionID: session.id, agentID: scope.agentID, runID: run.id, origin: scope.origin === 'channel' ? 'channel' : 'web' },
+            current: () => { if (!liveScope()) throw new Error('Tool authorization changed'); toolSignal.throwIfAborted(); },
+            readAttachment: id => {
+              const file = this.attachments.read(session.id, this.workspace(session), id, true);
+              return { name: file.name, data: file.data };
+            } }, building.builder, building.sandbox, this.pythonEnvironment(scope.agentID, session.project));
         }
         if (name === delegateTool) confidential();
         if (name !== readFileTool) return this.delegations?.invoke(name, args, {

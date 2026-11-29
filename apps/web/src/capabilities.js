@@ -5,6 +5,7 @@ import { renderWorkflowFields } from './workflow-form.js';
 import { bindSharePlatform } from './share-platform.js';
 import { bindCapabilitySearch, capabilityAction as action, capabilityBadge, capabilityCard, capabilityGroup, nameFromSlug } from './capability-cards.js';
 import { bindSkillDetails } from './skill-details.js';
+import { proofSection } from './builder-review.js';
 import { bindTabs } from './tabs.js';
 
 const find = (id) => document.getElementById(id);
@@ -469,6 +470,8 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
 
     async function refresh() {
       state = await send('inspect');
+      // A draft the built-in agent submitted shows its test evidence (proof bundle) in this review panel.
+      if (state.proof && !body.querySelector('[data-builder-proof]')) summary.after(proofSection(state.proof));
       definition.readOnly = state.approved || state.published || state.builtIn;
       definition.value = JSON.stringify(state.definition, null, 2);
       setText(description, state.definition.description);
@@ -774,6 +777,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
     open: (section = 'plugins') => select(section),
     openWorkflow: manageWorkflow,
     openMarketProposal: openShare.propose,
+    openSkillRevision: (name, title, revision, opener) => skillDetails.revisionPanel(name, title, revision, opener),
     plugins: () => select('plugins'),
     showPreviews(enabled) {
       find('capability-workflows').hidden = !enabled.includes('workflows');

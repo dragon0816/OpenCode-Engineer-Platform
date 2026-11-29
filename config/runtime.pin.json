@@ -9,6 +9,43 @@
     "archive": "python-3.12.10-embed-amd64.zip",
     "sha256": "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3"
   },
+  "pythonData": {
+    "purpose": "Builder sandbox data-analysis pack (owner decision D9). Binary wheels only; unpacked into vendor/python-data/site-packages without upstream tests.",
+    "fromBase": [
+      "openpyxl",
+      "et-xmlfile"
+    ],
+    "wheels": [
+      {
+        "name": "numpy",
+        "version": "2.5.5",
+        "file": "d1/71/b1ce51834c21020d189332979d38ba7350eb6cd7ca8c8ec424a663b0ca6f/numpy-2.5.5-cp312-cp312-win_amd64.whl",
+        "sha256": "919eb420662b0b4ba34889df503f3d5329775b0c1d5f7e5f5af4fba8315b1e30",
+        "license": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 AND BSD-3-Clause-Open-MPI AND GPL-3.0-or-later WITH GCC-exception-3.1"
+      },
+      {
+        "name": "pandas",
+        "version": "3.1.1",
+        "file": "c8/35/54c22df9e6bdb0fa001da2b8855f997addafd9575f14f25c166a8ef96b6e/pandas-3.1.1-cp312-cp312-win_amd64.whl",
+        "sha256": "eef35cb3f07dbc8e10e298b8a55ee4aa04d6511f27d5277f13c3df45d3bbef5c",
+        "license": "BSD-3-Clause"
+      },
+      {
+        "name": "python-dateutil",
+        "version": "4.0.0",
+        "file": "2f/a9/52b89563d154433d79b51ed1eb4842bf7334cb2696891a7fe135618853d7/python_dateutil-4.0.0-py3-none-any.whl",
+        "sha256": "a5e246f79eb80475e691bf93862cead98decd8a498cf53ba0516fcdc0f50dc1c",
+        "license": "BSD-3-Clause"
+      },
+      {
+        "name": "tzdata",
+        "version": "2026.6",
+        "file": "0a/66/9a06c2227fedfd4919f0eaaa8b94377d9730882a7e4f95823c9a331ab5e1/tzdata-2026.6-py2.py3-none-any.whl",
+        "sha256": "0a10eec6e13ef16b627fabed9a5f2ba61a62b1c67f327305f4e7e412a70b4aec",
+        "license": "Apache-2.0"
+      }
+    ]
+  },
   "searxng": {
     "commit": "b5605b8f2fa2591108ab8e3f4fc16e88f7d66fe4",
     "date": "2026-11-26",
