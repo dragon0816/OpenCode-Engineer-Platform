@@ -41,7 +41,7 @@ function windowsProbe(args: string[], timeout: number, input?: string) {
   });
 }
 
-function windowsAttributes(path: string, mode?: 'expand' | 'plain') {
+function windowsAttributes(path: string, mode?: 'expand' | 'plain' | 'local') {
   if (process.platform !== 'win32') return path;
   // libuv recognises symlinks and junctions. Check the Windows attribute for other reparse tags too.
   const args = mode ? [path, mode] : [path];
@@ -67,9 +67,9 @@ function inspectPath(full: string, directory: boolean, expected = full) {
   return file;
 }
 
-export function checkDirectory(path: string, plain = false) {
+export function checkDirectory(path: string, plain: boolean | 'local' = false) {
   const full = resolve(path);
-  windowsAttributes(full, plain ? 'plain' : undefined);
+  windowsAttributes(full, plain === 'local' ? plain : plain ? 'plain' : undefined);
   return inspectPath(full, true);
 }
 

@@ -26,6 +26,10 @@ function Get-StagedOfficeFile([string]$root, [string]$name) {
     return $entry.FullName
 }
 
+function Assert-OfficeActive([string]$root) {
+    if (Test-Path -LiteralPath (Join-Path $root 'cancelled')) { throw 'Office operation cancelled' }
+}
+
 function Save-OutlookDraft($inputPlan, [string]$root, [scriptblock]$createApplication) {
     Confirm-Fields $inputPlan @('operation','recipients','subject','body','attachments')
     Confirm-Text $inputPlan.subject 200
@@ -48,6 +52,7 @@ function Save-OutlookDraft($inputPlan, [string]$root, [scriptblock]$createApplic
     })
     $app = $mail = $recipients = $attachments = $null
     try {
+        Assert-OfficeActive $root
         $app = & $createApplication 'Outlook.Application'
         $mail = $app.CreateItem(0)
         $recipients = $mail.Recipients
@@ -62,6 +67,7 @@ function Save-OutlookDraft($inputPlan, [string]$root, [scriptblock]$createApplic
             $attachment = $attachments.Add($path)
             Release-OfficeObject $attachment
         }
+        Assert-OfficeActive $root
         $mail.Save()
         return @{ entryId = [string]$mail.EntryID }
     } finally {
@@ -106,6 +112,7 @@ function Invoke-ExcelPlan($inputPlan, [string]$root, [scriptblock]$createApplica
     $path = Get-StagedOfficeFile $root $inputPlan.file
     $app = $books = $book = $sheets = $sheet = $range = $cells = $null
     try {
+        Assert-OfficeActive $root
         $app = & $createApplication 'Excel.Application'
         $app.Visible = $false
         $app.DisplayAlerts = $false
@@ -114,6 +121,7 @@ function Invoke-ExcelPlan($inputPlan, [string]$root, [scriptblock]$createApplica
         $app.AskToUpdateLinks = $false
         $books = $app.Workbooks
         $book = $books.Open($path, 0, !$writing, [Type]::Missing, '', '', $true)
+        Assert-OfficeActive $root
         $sheets = $book.Worksheets
         $sheet = $sheets.Item($inputPlan.sheet)
         $range = $sheet.Range($inputPlan.range)
@@ -132,8 +140,10 @@ function Invoke-ExcelPlan($inputPlan, [string]$root, [scriptblock]$createApplica
                 }
             }
         }
+        Assert-OfficeActive $root
         if ($inputPlan.recalculate) { $app.CalculateFull() }
         if ($writing) {
+            Assert-OfficeActive $root
             $book.Save()
             return @{ written = $true }
         }

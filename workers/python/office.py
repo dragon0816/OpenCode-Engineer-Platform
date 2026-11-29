@@ -14,6 +14,8 @@ def checked_package(path):
         entries = archive.infolist()
         if len(entries) > 4096 or sum(entry.file_size for entry in entries) > 128 * 1024 * 1024:
             raise ValueError("Office package exceeds expansion bounds")
+        if len({entry.filename.casefold() for entry in entries}) != len(entries):
+            raise ValueError("Office package contains duplicate parts")
         if any("vbaproject" in entry.filename.lower() for entry in entries):
             raise ValueError("Macro-enabled packages are unsupported")
 
@@ -59,7 +61,7 @@ def check_excel_recalculation(path):
     with ZipFile(path) as archive:
         for name in archive.namelist():
             lower = name.lower()
-            if lower.startswith(("xl/externallinks/", "xl/macrosheets/", "xl/querytables/", "xl/embeddings/")) or lower == "xl/connections.xml":
+            if lower.startswith(("xl/externallinks/", "xl/macrosheets/", "xl/querytables/", "xl/embeddings/", "xl/activex/")) or lower == "xl/connections.xml":
                 raise ValueError("Workbook contains an external or active feature")
             if lower.endswith(".rels"):
                 if any(node.get("TargetMode", "").lower() == "external" for node in fromstring(archive.read(name))):
@@ -154,6 +156,12 @@ def word(path, output, request):
     used = set()
     for paragraph in paragraphs(document):
         replace_fields(paragraph, fields, used)
+    for section in document.sections:
+        for part in (section.header, section.first_page_header, section.even_page_header,
+                     section.footer, section.first_page_footer, section.even_page_footer):
+            if not part.is_linked_to_previous:
+                for paragraph in paragraphs(part):
+                    replace_fields(paragraph, fields, used)
     if used != fields.keys():
         raise ValueError("Template field is absent")
     document.save(output / "result.docx")

@@ -20,7 +20,7 @@ function contains(parent: string, child: string) {
 }
 
 function fingerprint(path: string) {
-  const info = checkDirectory(path, true);
+  const info = checkDirectory(path, 'local');
   return [info.dev, info.ino, info.birthtimeNs].join(':');
 }
 

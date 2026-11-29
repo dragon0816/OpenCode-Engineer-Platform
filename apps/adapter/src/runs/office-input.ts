@@ -75,7 +75,7 @@ export function officeCall(target: OfficeTarget, args: Record<string, unknown>):
         request.fields !== undefined && (!fields || !Object.keys(fields).length || Object.keys(fields).length > 64 ||
           Object.entries(fields).some(([key, value]) => !/^[a-z][a-z\d_-]{0,63}$/i.test(key) || !text(value, 4096))) ||
         (request.fields === undefined) !== (request.output === undefined) ||
-        request.output !== undefined && (typeof request.output !== 'string' || !/^[a-z\d][a-z\d._-]{0,89}\.docx$/.test(request.output))) return;
+        request.output !== undefined && (!file(request.output) || !/^[a-z\d][a-z\d._-]{0,89}\.docx$/.test(request.output))) return;
     return { target, grant, request: request as WordRequest };
   }
   const range = rectangle(request.range);

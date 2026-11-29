@@ -87,7 +87,13 @@ if __name__ == "__main__":
     if not check_ancestry(path):
         sys.exit(1)
     mode = sys.argv[2] if len(sys.argv) > 2 else None
-    if mode == "plain":
+    if mode == "local":
+        drive_type = ctypes.windll.kernel32.GetDriveTypeW
+        drive_type.argtypes = [ctypes.c_wchar_p]
+        drive_type.restype = ctypes.c_uint32
+        if drive_type(os.path.splitdrive(path)[0] + SLASH) not in (2, 3, 5, 6):
+            sys.exit(1)
+    if mode in ("plain", "local"):
         check_streams(path)
     elif mode == "expand":
         sys.stdout.buffer.write(expand(path).encode("utf-8"))

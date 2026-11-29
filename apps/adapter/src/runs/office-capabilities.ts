@@ -25,13 +25,19 @@ async function officeCom(plan: Result, stage: string, signal: AbortSignal) {
   if (process.platform !== 'win32' || !SystemRoot) throw unavailable();
   const planPath = join(stage, 'plan.json'), resultPath = join(stage, 'receipt.json');
   writeFileSync(planPath, JSON.stringify(plan), { flag: 'wx' });
-  await new Promise<void>((resolve, reject) => {
-    execFile(join(SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'), [
-      '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', atRepo('scripts/windows/office-capabilities.ps1'),
-      '-Plan', planPath, '-Result', resultPath,
-    ], { cwd: stage, windowsHide: true, signal, env: { SystemRoot, USERPROFILE, LOCALAPPDATA, APPDATA,
-      PATH: join(SystemRoot, 'System32'), TEMP: stage, TMP: stage } }, error => error ? reject(unavailable()) : resolve());
-  });
+  signal.throwIfAborted();
+  // Killing the script could bypass Excel's finally block while it owns COM objects.
+  const cancel = () => { try { writeFileSync(join(stage, 'cancelled'), ''); } catch { /* The process may have finished. */ } };
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      execFile(join(SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'), [
+        '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', atRepo('scripts/windows/office-capabilities.ps1'),
+        '-Plan', planPath, '-Result', resultPath,
+      ], { cwd: stage, windowsHide: true, env: { SystemRoot, USERPROFILE, LOCALAPPDATA, APPDATA,
+        PATH: join(SystemRoot, 'System32'), TEMP: stage, TMP: stage } }, error => error ? reject(unavailable()) : resolve());
+    });
+  } finally { signal.removeEventListener('abort', cancel); }
   return JSON.parse(openWorkspaceFile(stage, 'receipt.json', 256 * 1024, undefined, true).data.toString('utf8')) as unknown;
 }
 
