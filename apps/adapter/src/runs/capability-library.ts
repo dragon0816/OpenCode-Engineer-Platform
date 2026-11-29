@@ -164,6 +164,12 @@ export class CapabilityLibrary {
    * adds its Skills on upgrade without touching Skills the owner already has, including removed or edited defaults.
    */
   seed() {
+    this.transaction(() => {
+      const marker = this.db.prepare('INSERT OR IGNORE INTO capability_defaults VALUES (?)').run('oep-doctor-v1');
+      if (!marker.changes) return;
+      const saved = this.saveSkill(readSkillFolder(atRepo('apps/adapter/default-skills/oep-doctor')), 'OEP · Doctor', true);
+      if (saved.inserted) this.enable('main', saved.name, true);
+    });
     const versions = [1, 2];
     const pending = versions.filter(version => !this.db.prepare('SELECT 1 FROM capability_defaults WHERE name=?').get('skills-v' + version));
     if (!pending.length) return;
@@ -186,6 +192,11 @@ export class CapabilityLibrary {
         if (entry.enabled && inserted) this.enable('main', name, true);
       }
     });
+  }
+
+  defaultGeneration() {
+    const entries = this.db.prepare("SELECT name FROM capability_defaults WHERE name GLOB 'skills-v[0-9]*'").all();
+    return Math.max(0, ...entries.map(({ name }) => Number(String(name).slice('skills-v'.length)) || 0));
   }
 
   install(files: Files, source: string) {
