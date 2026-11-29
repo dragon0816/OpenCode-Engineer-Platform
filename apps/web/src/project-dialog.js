@@ -161,9 +161,12 @@ export function bindProjectDialog(onSaved) {
   cancel.addEventListener('click', () => dialog.close());
   dialog.addEventListener('cancel', event => { if (saving) event.preventDefault(); });
   dialog.addEventListener('close', () => {
+    // The close event is queued. A quick reopen may already own the dialog, its request and its proposal.
+    if (dialog.open) return;
     clearTimeout(previewTimer);
     controller.abort();
     if (proposed) void proposed.decline();
+    proposed = undefined;
     opener?.focus();
   });
   form.addEventListener('submit', async event => {
@@ -202,6 +205,10 @@ export function bindProjectDialog(onSaved) {
     }
   });
   return async (trigger, proposal) => {
+    // Settle the previous opening when its queued close event has not run yet.
+    clearTimeout(previewTimer);
+    controller?.abort();
+    if (proposed && proposed !== proposal) void proposed.decline();
     opener = trigger;
     proposed = proposal;
     controller = new AbortController();
