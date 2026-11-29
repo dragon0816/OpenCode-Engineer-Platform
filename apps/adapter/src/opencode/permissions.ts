@@ -77,4 +77,3 @@ export function retainsPermissions(admitted: readonly Permission[], current: rea
     next.action === rule.action && next.resource === rule.resource)) &&
     current.every((rule) => rule.effect === 'allow' || rule.action === '*' || !allowedModelTool(admitted, rule.action));
 }
-
