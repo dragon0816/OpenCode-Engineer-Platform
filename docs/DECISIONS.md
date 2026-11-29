@@ -1642,3 +1642,21 @@ Implements the owner decision above. Gemini CLI (`gemini_cli`, 「Gemini CLI」)
 - Proposed phases: B0 in 1.0.18 (authoring tools, sandbox Python v2, log toolkit, workflow builder and log analyzer Skills), B1 in 1.0.19 (grants v1, Office, OCR/field extraction, intranet browser operation, sandboxed terminal, package installer), B2 in 1.0.20 (devices, simulators, e-stop, `mcp/call`), B3 in 1.0.21 (plugin builder, plugin Skill/Workflow activation, plugin-declared tools).
 - Owner decisions needed before work starts (recommendation first in the design, section 7): D1 execution identity for Python and terminal, D2 pip network source, D3 Outlook draft-only, D4 device write approval, D5 unattended device actions and Telegram, D6 intranet pages in generated Workflows, D7 vendor DLL loading, D8 who approves, D9 bundling the data pack, D10 order of areas, D11 delegating builds to external helpers, D12 Gateway vision for confidential OCR.
 - Rejected: enabling OpenCode `bash`/`edit` (runtime runs as the owner for all agents), a second OpenCode runtime inside an AppContainer, AppContainer network capabilities for generated code (no per-host control without WFP), generated code driving COM directly, virtual COM port drivers for simulation.
+
+## 2026-11-29 Owner accepted all recommendations for 1.0.18 designs
+
+- The owner replied 「全部照建議」. This adopts the recommended option for every decision in `docs/design/OEP_AGENT_CAPABILITY_BUILDER.md` (D1–D12) and `docs/design/OEP_DOCTOR_AND_SELF_SERVICE.md` (6 decisions). The proposed entries for both designs are now accepted.
+  - Python and terminal run sandbox-first. Owner-account execution is limited to OEP's fixed capabilities and reviewed drivers, and 1.0.19 has no free terminal.
+  - pip uses the bundled set plus owner-imported wheels, or an internal mirror if one exists.
+  - Outlook saves drafts only.
+  - Device writes need per-run confirmation. Long-lived write grants apply only to simulators and designated benches.
+  - Schedules may only query devices. Telegram write confirmation is off by default, and `/stop` acts as an emergency stop.
+  - Generated Workflows may operate intranet pages only with a site allowlist, plus a checkpoint before any submit.
+  - Vendor DLLs load only from allowlisted paths with a pinned signer and hash.
+  - Only the owner approves, on the local OEP screen.
+  - The data-analysis package set is bundled.
+  - Order: logs and Workflow builder → Office, OCR and web → devices → plugins.
+  - External helpers may build only for public or unclassified data, not by default.
+  - Confidential OCR follows the BI rules.
+  - Docs come through a dedicated `oep_docs_search` tool. Chat approvals use cards that open the existing forms. Doctor shows the latest results and the owner presses Test to re-test. The helper setup command is generated on the local screen. Report bundles are previewed redacted summaries.
+  - The fixed name `slim-simplify` is used. The missing Hermes attachments are added to unmodified built-ins.
