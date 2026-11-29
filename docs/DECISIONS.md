@@ -1476,3 +1476,18 @@ Implements the owner decision "Standalone desktop application with Electron" (re
   - A Git repository is cloned, or fetched if already cached, into an OEP cache as a read-only reference for the agent. The original repo is never modified.
   - Same safe Git rules as project clone: https or ssh only, no shell, isolated config, credentials only through secret storage.
   - Settings → 專案與資料夾 「唯讀資料夾」 becomes the list of referenced folders and repos, where the owner can manage or remove entries.
+
+## 2026-11-29 Additional Skills requested by the owner; coding Skills default (owner decision)
+
+- The owner requested these Skills:
+  - **Coding:** opencode, opencode-plugin-dev, oh-my-opencode-slim, clonedeps, codemap, worktrees, deepwork.
+  - **UI / creative:** frontend-design, image-gen, gui-automation.
+  - **Product:** prd-generator, collecting-benchmarks.
+  - **Platform / internal:** aicc-platform-manager, aicc-kb-search, aicc-maas-ocr-api, aicc-opencode-version-checker, codingagent-user-faq, maas-user-faq, gpuaas-user-faq, reqm-user-faq, skill-mgr-user-faq.
+  - **System / infra:** portable-nodejs, scheduler-agent, outlook-agent.
+  - **Planning:** planning-with-files, reflect, verification-planning, step-back, simplify, deanchor, ai-estimates.
+- **Coding Skills become default Skills**, because they affect development capability.
+- Rules:
+  - Publicly licensed Skills may ship in the repo's default Skill set after a license check.
+  - Company-internal Skills (the AICC, MaaS, GPUaaS, ReqM and skill-mgr families, and anything that mentions internal services) must NOT enter this public repo. They are installed into the owner's OEP data from their local source, or from the company Share Platform, through OEP's existing Skill import path.
+- The source location is being identified on TP401555, read-only.
