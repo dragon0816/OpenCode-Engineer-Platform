@@ -3,7 +3,7 @@ name: incremental-implementation
 description: Delivers changes incrementally in thin, verifiable slices. Use when implementing any feature or change that touches more than one file, or when picking up the next task from a plan. Use when rolling a change out behind a feature flag, when you're about to write a large amount of code at once, or when a task feels too big to land in one step.
 ---
 
-> **OEP note.** Commands such as `npm test` or `git commit` cannot run in OEP's built-in agent in this version. Use the sandbox Python tool `oep_python` if this OEP version provides it, or an external helper through the "Prepare a code change" Workflow. Plan and record the slices in the project with `oep_file_write`.
+> **OEP note.** Run supported project Python tests and inspect read-only Git history with the isolated terminal `oep_terminal` in paired web chat. Use `oep_python` for data processing, and use the "Prepare a code change" Workflow for builds, commands such as `npm test`, and commits. Plan and record each slice in the project with `oep_file_write`.
 >
 > OEP added this note; the upstream text below is unchanged. Source, license and local changes: `ATTRIBUTION.md` and `LICENSE` in this Skill.
 

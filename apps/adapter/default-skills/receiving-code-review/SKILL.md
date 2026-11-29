@@ -3,7 +3,7 @@ name: receiving-code-review
 description: Use when receiving code review feedback, before implementing suggestions, especially if feedback seems unclear or technically questionable - requires technical rigor and verification, not performative agreement or blind implementation
 ---
 
-> **OEP note.** The `gh api` reply at the end needs a terminal and GitHub access; OEP's built-in agent has no terminal in this version. Draft the reply text for the owner instead.
+> **OEP note.** In paired web chat, use the isolated terminal `oep_terminal` for supported Python tests and read-only Git checks. Draft the GitHub reply for the owner.
 >
 > OEP added this note; the upstream text below is unchanged. Source, license and local changes: `ATTRIBUTION.md` and `LICENSE` in this Skill.
 

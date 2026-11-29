@@ -3,7 +3,7 @@ name: reflect
 description: Review recent work, find repeated workflow patterns, and suggest reusable skills, agents, commands, config changes, or playbooks. Use when the user asks to learn from past sessions, improve recurring workflows, or identify what should be turned into reusable agent instructions.
 ---
 
-> **OEP note.** Do not use Session Mode (`--sessions`) in OEP. It reads OpenCode's session database for every project and writes summaries under the user's home folder; OEP's built-in agent has no terminal in this version and must not read the records of other sessions or assistants. Use the ordinary mode with the current conversation, the project files (`oep_file_read`) and the installed Skills. New or changed Skills, Workflows and settings go to the owner for approval, as OEP requires.
+> **OEP note.** Use ordinary mode with the current conversation, project files from `oep_file_read`, and installed Skills. Session Mode (`--sessions`) reads other conversations and writes to the user profile, which are outside the isolated terminal. Submit changed Skills, Workflows, and settings for owner approval.
 >
 > OEP added this note; the upstream text below is unchanged. Source, license and local changes: `ATTRIBUTION.md` and `LICENSE` in this Skill.
 

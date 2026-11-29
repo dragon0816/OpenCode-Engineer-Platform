@@ -58,8 +58,9 @@
           "path": "SKILL.md",
           "upstream": "src/skills/oh-my-opencode-slim/SKILL.md",
           "upstreamSha256": "cc9586ed77a0065ffe9c08a5fef7a51bad4bc2d3fccf31e7a032511445c1fcc1",
-          "sha256": "ecca4cec1e687a29a077878987aa6bc6d5f004f9695620e5bbd8fe648e6dc238",
-          "change": "OEP note added above the upstream text; frontmatter description: \"Skill/MCP grants\" reworded as \"Skill and tool-server grants\""
+          "sha256": "b793c410615a62c80023f63dc8975a04849a63e034a2258f3aa39d8ce131ebf8",
+          "change": "OEP note added above the upstream text; frontmatter description: \"Skill/MCP grants\" reworded as \"Skill and tool-server grants\"; update the OEP note for paired isolated commands",
+          "preTerminalSha256": "ecca4cec1e687a29a077878987aa6bc6d5f004f9695620e5bbd8fe648e6dc238"
         }
       ],
       "excluded": []
@@ -102,8 +103,9 @@
           "path": "SKILL.md",
           "upstream": "src/skills/clonedeps/SKILL.md",
           "upstreamSha256": "8b958a9766572e238443a8c20f761f5dadeeb3929075e04c41d77ae348c26784",
-          "sha256": "dc2ae5722756ce613d559a60721e35bce7334c128c358af1bb76e691404ae5a4",
-          "change": "OEP note added above the upstream text"
+          "sha256": "5ffe3e38b0f57b1232b203e69e315c16936af886f74a0b0fa494a0bab6fdd05e",
+          "change": "OEP note added above the upstream text; update the OEP note for paired isolated commands",
+          "preTerminalSha256": "dc2ae5722756ce613d559a60721e35bce7334c128c358af1bb76e691404ae5a4"
         }
       ],
       "excluded": []
@@ -153,8 +155,9 @@
           "path": "SKILL.md",
           "upstream": "src/skills/codemap/SKILL.md",
           "upstreamSha256": "d03151f3243902c1624a7353cb47db93f7dc59f21122982d79539483eda5f1ee",
-          "sha256": "024db9cd885aca22ac7f5c0f7408781232cbf1b960d75d11fb722965a7c92079",
-          "change": "OEP note added above the upstream text"
+          "sha256": "bf81ec055709dc4f2a1fbfea933eccf71ccbfc8013b82ce36e252c67eaa0e86b",
+          "change": "OEP note added above the upstream text; update the OEP note for paired isolated commands",
+          "preTerminalSha256": "024db9cd885aca22ac7f5c0f7408781232cbf1b960d75d11fb722965a7c92079"
         }
       ],
       "excluded": [
@@ -189,8 +192,9 @@
           "path": "SKILL.md",
           "upstream": "src/skills/worktrees/SKILL.md",
           "upstreamSha256": "7d1cabe9164a584c99c6aa2de96848360d9c17311bcd57cf125f5a251a53488a",
-          "sha256": "117df4c4b75fad983304458425a55db9e2be8fc3e7aa49684274cda0c2e613dc",
-          "change": "OEP note added above the upstream text"
+          "sha256": "38942af53b672907fbc789b37d6ff230db265121b0b52263f14f39dcd9fce820",
+          "change": "OEP note added above the upstream text; update the OEP note for paired isolated commands",
+          "preTerminalSha256": "117df4c4b75fad983304458425a55db9e2be8fc3e7aa49684274cda0c2e613dc"
         }
       ],
       "excluded": []
@@ -219,8 +223,9 @@
           "path": "SKILL.md",
           "upstream": "src/skills/deepwork/SKILL.md",
           "upstreamSha256": "305aa89f81c60c7868e5e38574fb7aa8403f5a189685dc2126a7819f6480b308",
-          "sha256": "11ab8017ce76270416ee2cfe5c471fa4791c62bc1a18e52116ec9e051f77c4af",
-          "change": "OEP note added above the upstream text"
+          "sha256": "2f0f1b778f700e3a44e6ab392ee0e662b71760550ce03d4070efae97bdf6530b",
+          "change": "OEP note added above the upstream text; update the OEP note for paired isolated commands",
+          "preTerminalSha256": "11ab8017ce76270416ee2cfe5c471fa4791c62bc1a18e52116ec9e051f77c4af"
         }
       ],
       "excluded": []
@@ -249,8 +254,9 @@
           "path": "SKILL.md",
           "upstream": "src/skills/reflect/SKILL.md",
           "upstreamSha256": "cf4730ba9345b508ebac3f8f2422b3a1e08a00845423eb5afe1d352056cbf877",
-          "sha256": "7b763a1bc5a3f3c514798c5f7c60fc0c255ed923e11db167f85a5b568e3bf3dc",
-          "change": "OEP note added above the upstream text"
+          "sha256": "0e56c211dbf653c5b97fbda1f67ed8d98ab56d6eb15cca447054f5c11c069e3a",
+          "change": "OEP note added above the upstream text; update the OEP note for paired isolated commands",
+          "preTerminalSha256": "7b763a1bc5a3f3c514798c5f7c60fc0c255ed923e11db167f85a5b568e3bf3dc"
         }
       ],
       "excluded": []
@@ -502,8 +508,9 @@
           "path": "SKILL.md",
           "upstream": "skills/planning-with-files/SKILL.md",
           "upstreamSha256": "9834c06eb49d02b8d5ab9112ec72799f9f3eefedea012179256fe1bda218583d",
-          "sha256": "ad65c46fd042e766edd26f4eb931661cd4097a370fd7543cd9d93a0eb7f605b7",
-          "change": "OEP note added above the upstream text; frontmatter keys removed: `user-invocable`, `allowed-tools`, `hooks`"
+          "sha256": "9a3b3f342c9eaa72f38d6d45330be611e8ab20cfd4a82134696d24eca0f371c3",
+          "change": "OEP note added above the upstream text; frontmatter keys removed: `user-invocable`, `allowed-tools`, `hooks`; update the OEP note for paired isolated commands",
+          "preTerminalSha256": "ad65c46fd042e766edd26f4eb931661cd4097a370fd7543cd9d93a0eb7f605b7"
         },
         {
           "path": "templates/analytics_findings.md",
@@ -697,8 +704,9 @@
           "path": "SKILL.md",
           "upstream": "skills/verification-before-completion/SKILL.md",
           "upstreamSha256": "2befe7fc55bcadaa3d97dd9e8efeb633d2561c0ebe74c5a8b17c4d9e7e4520b3",
-          "sha256": "f8ddadfc8244b73901cd52b822e64ca7470fd2ec142da5f4e39a407335aa23e2",
-          "change": "OEP note added above the upstream text"
+          "sha256": "4752ed485cbccd58826c269d264bd60387c1006244fc9b2ff6413fd3618eadd8",
+          "change": "OEP note added above the upstream text; update the OEP note for paired isolated commands",
+          "preTerminalSha256": "f8ddadfc8244b73901cd52b822e64ca7470fd2ec142da5f4e39a407335aa23e2"
         }
       ],
       "excluded": []
@@ -734,8 +742,9 @@
           "path": "SKILL.md",
           "upstream": "skills/requesting-code-review/SKILL.md",
           "upstreamSha256": "2180e14a448e9410bec88e6646a2d1f0ce7fdd58de27388c1e052e929679d2bc",
-          "sha256": "b5c254039db85291ad6bf757ee61cf947c2f87df814abb250fcf48de6b2728cb",
-          "change": "OEP note added above the upstream text"
+          "sha256": "8a4d7b6ee07db4705753fc692e0eeee8380f7c9563e2a2c710ac9750c8e6babc",
+          "change": "OEP note added above the upstream text; update the OEP note for paired isolated commands",
+          "preTerminalSha256": "b5c254039db85291ad6bf757ee61cf947c2f87df814abb250fcf48de6b2728cb"
         }
       ],
       "excluded": []
@@ -764,8 +773,9 @@
           "path": "SKILL.md",
           "upstream": "skills/receiving-code-review/SKILL.md",
           "upstreamSha256": "091df1629510af1b92fc4abd6f96732ebedb4cb2c0f3457e8f2740b0504a2438",
-          "sha256": "e233fe400082a83f6d80842f4479efb0a12353bd44ca6c5ce7031faa8dc342f8",
-          "change": "OEP note added above the upstream text"
+          "sha256": "b11bf26e3c8dcdd3d52e1a054cab083cb104a93d2a08e6c1f0a2e25abf3789ef",
+          "change": "OEP note added above the upstream text; update the OEP note for paired isolated commands",
+          "preTerminalSha256": "e233fe400082a83f6d80842f4479efb0a12353bd44ca6c5ce7031faa8dc342f8"
         }
       ],
       "excluded": []
@@ -794,8 +804,9 @@
           "path": "SKILL.md",
           "upstream": "skills/writing-plans/SKILL.md",
           "upstreamSha256": "a6c67c1900064347c2a329990dd3c555657c51c3ec53b259a08aa01a2c26139a",
-          "sha256": "2fba89c94c7e214ecb7a8ab44d76364a144ed59a97c35abbf669088dafb0afe4",
-          "change": "OEP note added above the upstream text"
+          "sha256": "ba4695e87679f4ce3163056809a6f262dc03f67cc226471a49c3f35435191c63",
+          "change": "OEP note added above the upstream text; update the OEP note for paired isolated commands",
+          "preTerminalSha256": "2fba89c94c7e214ecb7a8ab44d76364a144ed59a97c35abbf669088dafb0afe4"
         }
       ],
       "excluded": []
@@ -838,8 +849,9 @@
           "path": "SKILL.md",
           "upstream": "skills/executing-plans/SKILL.md",
           "upstreamSha256": "deaf176fa179827e80f2ea3101db3ea90fdf562ebef340eba761e4687940f5f5",
-          "sha256": "862d3b331b4310a3752064a875a81c6d3d3c984d4f66f43893d4c39871e4bb69",
-          "change": "OEP note added above the upstream text"
+          "sha256": "7def07d3a5d72f2d4f8a241ba434e6ae29703af71edf6d5306a2abd242ba3e7f",
+          "change": "OEP note added above the upstream text; update the OEP note for paired isolated commands",
+          "preTerminalSha256": "862d3b331b4310a3752064a875a81c6d3d3c984d4f66f43893d4c39871e4bb69"
         }
       ],
       "excluded": []
@@ -949,8 +961,9 @@
           "path": "SKILL.md",
           "upstream": "skills/incremental-implementation/SKILL.md",
           "upstreamSha256": "91364c5768309c0787a17f017de877cab40d199f1c2f320b007fc1f05188da72",
-          "sha256": "7ba9aa12dde74ebbc713dad0e797792c7dc170c7997f97581ee556998cca01fe",
-          "change": "OEP note added above the upstream text"
+          "sha256": "3ef44ab274f8cce05b94324c65c11d3a647e5a6b1b1c1546d758ae64479408f6",
+          "change": "OEP note added above the upstream text; update the OEP note for paired isolated commands",
+          "preTerminalSha256": "7ba9aa12dde74ebbc713dad0e797792c7dc170c7997f97581ee556998cca01fe"
         }
       ],
       "excluded": []

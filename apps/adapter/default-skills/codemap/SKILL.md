@@ -3,7 +3,7 @@ name: codemap
 description: Generate comprehensive hierarchical codemaps for UNFAMILIAR repositories. Expensive operation - only use when explicitly asked for codebase documentation or initial repository mapping
 ---
 
-> **OEP note.** `scripts/codemap.mjs` is kept as readable source in `scripts/codemap.mjs.txt`. OEP does not run it, and OEP's built-in agent has no terminal in this version. To build a codemap inside OEP, list and read files with `oep_file_read`, write each `codemap.md` with `oep_file_write`, and skip the hash state in `.slim/codemap.json` or compute it with the sandbox Python tool `oep_python` if this OEP version provides it. For a large repository, hand the mapping to an external helper (Claude Code, Codex or Cursor, through the "Prepare a code change" Workflow). Fixer agents and the orchestrator are roles of the upstream plugin; in OEP, do that work yourself.
+> **OEP note.** `scripts/codemap.mjs.txt` is readable source. In paired web chat, use read-only Git through the isolated terminal `oep_terminal` to inspect a bound checkout. Read project files with `oep_file_read`, write each `codemap.md` with `oep_file_write`, and use `oep_python` to compute the hash state when available. For a large repository, use the "Prepare a code change" Workflow with an external helper.
 >
 > OEP added this note; the upstream text below is unchanged. Source, license and local changes: `ATTRIBUTION.md` and `LICENSE` in this Skill.
 
