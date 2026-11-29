@@ -130,20 +130,20 @@ test('a Workflow build is checked, trialed and submitted as an unapproved draft 
   assert.ok(check('fail').includes('static.secret'));
   builder.write(context, { build, path: workflowFile, content: JSON.stringify(workflowDefinition(id)) });
   check('pass');
-  assert.equal((await invokeBuilderTool('oep_build_submit', { build, summary: 'Records a value.' }, { ...context, readAttachment: () => assert.fail() }, builder))?.error,
-    'build-trial-required');
+  const early = await invokeBuilderTool('oep_build_submit', { build, summary: 'Records a value.' }, { ...context, readAttachment: () => assert.fail() }, builder);
+  assert.equal((early as { error?: string }).error, 'build-trial-required');
   const failing = await builder.trial(context, { build, case: 'missing value', parameters: {} }).catch(error => error);
   assert.ok(failing instanceof HttpError || failing?.result === 'fail');
   const trial = await builder.trial(context, { build, case: 'normal', parameters: { value: 'ALDER-17' }, expect: 'ALDER-17' });
   assert.equal(trial.result, 'pass', JSON.stringify(trial));
-  assert.deepEqual(trial.log?.map(item => item.state), ['running', 'succeeded', 'running', 'planned']);
+  assert.deepEqual((trial as { log?: { state: string }[] }).log?.map(item => item.state), ['running', 'succeeded', 'running', 'planned']);
   const submitted = builder.submit(context, { build, summary: 'Records a synthetic value.', notCovered: ['real lab data'] });
   assert.equal(submitted.state, 'review_required');
   assert.equal(submitted.reviewTarget, 'workflow-review');
   const draft = workflows.get(id);
   assert.equal(store.workflowStore().approved(draft), false);
   assert.equal(workflows.inspect(id).latestPreview, undefined, 'agent trials never count as the owner preview');
-  assert.throws(() => workflows.approve(id, trial.status), HttpError);
+  assert.throws(() => workflows.approve(id, (trial as { status?: string }).status), HttpError);
   assert.equal(builder.proofForWorkflow(id)?.trials.length, 1);
   assert.deepEqual(builder.proofForWorkflow(id)?.notCovered, ['real lab data']);
   // The owner previews and approves in the existing panel; the card then reports applied.
