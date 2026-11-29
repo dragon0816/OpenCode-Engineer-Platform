@@ -408,7 +408,7 @@
 
 ### A.2 Authoring tools (broker MCP, proposal-only)
 
-All tools are added to `apps/adapter/src/opencode/broker-mcp.ts` behind a new scope flag `builder` in `PermissionScope` (owner `web`/`channel` origins only; never `delegation` from `main`, never `schedule`). Each call is bound to session, agent and project. None of them can approve, install or grant.
+All tools are added to `apps/adapter/src/opencode/broker-mcp.ts` behind a new scope flag `builder` in `PermissionScope` (paired owner `web` turns only, because submissions are bound to the pairing that sent the turn; `channel` turns get `oep_python` only; never `delegation` from `main`, never `schedule`). Each call is bound to session, agent and project. None of them can approve, install or grant.
 
 | Tool | Purpose | Notes |
 | --- | --- | --- |
@@ -423,7 +423,7 @@ All tools are added to `apps/adapter/src/opencode/broker-mcp.ts` behind a new sc
 | `oep_terminal` | argv-only command in the sandbox; owner-account mode behind D1 | A.5 |
 | `oep_device` | Device query/write through the broker for installed drivers | Tier 2, grants required |
 
-The tool set intentionally mirrors AEP's MCP (`aep_catalog`, `aep_workflow_format`, `aep_check_workflow`, `aep_submit_workflow`, `aep_run_workflow` with test values, `aep_status`), with install kept in the owner UI as in AEP Agent Web. Coordinate names and the proposal ledger with the OEP Doctor design so there is one proposal layer.
+The tool set intentionally mirrors AEP's MCP (`aep_catalog`, `aep_workflow_format`, `aep_check_workflow`, `aep_submit_workflow`, `aep_run_workflow` with test values, `aep_status`), with install kept in the owner UI as in AEP Agent Web. Coordinate names and the proposal ledger with the OEP Doctor design so there is one proposal layer. Implemented: submissions are `ChatProposals` cards ([OEP_PROPOSAL_LAYER](OEP_PROPOSAL_LAYER.md)).
 
 ### A.3 New Workflow capabilities
 

@@ -1,74 +1,94 @@
-# Shared proposal layer (chat → consent card → existing form)
+# Chat proposal layer (chat → consent card → existing form)
 
-- Status: implemented in 1.0.18 phase B0 of the capability builder. The OEP Doctor prepare tools should use it.
-- Code: [proposals.ts](../../apps/adapter/src/runs/proposals.ts), owner routes in [builder.ts](../../apps/adapter/src/http/builder.ts),
-  owner UI in [builder-review.js](../../apps/web/src/builder-review.js), chat card wiring in `ChatService.toolExtras`
-  ([chat.ts](../../apps/adapter/src/http/chat.ts)).
+- Status: implemented in 1.0.18. One layer, `ChatProposals`, serves the OEP Doctor prepare tools and the capability builder
+  (B0). The B0 `Proposals` class and its `/api/proposals` routes were removed at integration (DECISIONS 2026-11-29
+  "One chat proposal layer for Doctor and the capability builder").
+- Code: [chat-proposals.ts](../../apps/adapter/src/runs/chat-proposals.ts) (the layer),
+  [chat-proposal-plans.ts](../../apps/adapter/src/http/chat-proposal-plans.ts) (Doctor plans),
+  [builder.ts](../../apps/adapter/src/runs/builder/builder.ts) `Builder.submit` (builder staging), owner routes in
+  [main.ts](../../apps/adapter/src/main.ts) (`/api/chat-proposals/<id>/…` and the `X-OEP-Chat-Proposal` claim on existing
+  routes), owner UI in [chat-proposals.js](../../apps/web/src/chat-proposals.js) and
+  [builder-review.js](../../apps/web/src/builder-review.js).
 - Designs: [Capability builder 3.1](OEP_AGENT_CAPABILITY_BUILDER.md#31-製作流程草稿--靜態檢查--隔離試跑--擁有者審核--安裝),
   [OEP Doctor appendix B](OEP_DOCTOR_AND_SELF_SERVICE.md#b-prepare-tool-contracts).
 
 ## 白話說明
 
-智能體在對話中只能「提出」變更。提出後，對話裡出現一張待確認卡片。擁有者按「查看並審核」，OEP 打開原本就有的畫面（Workflow 審核、Skill 版本審核、外掛安裝同意、Skill 匯入）。只有擁有者在這台電腦的 OEP 畫面按下原本的按鈕，變更才會發生。對話文字、模型的工具回覆都不能代替這一下。
+智能體在對話中只能「提出」變更。提出後，對話裡出現一張待確認卡片。卡片只出現在送出這則訊息的那個已配對 OEP 畫面。擁有者按「查看」，OEP 打開原本就有的畫面：建立專案、安裝 Skill、外掛安裝同意、Workflow 審核、Skill 版本審核等。只有擁有者在這個畫面按下原本的按鈕，變更才會發生。對話文字、模型的工具回覆都不能代替這一下。
 
-## Interface
+卡片 15 分鐘內有效。OEP 重新啟動或取消配對時，所有未完成的卡片都會失效。智能體自己建的 Workflow、Skill 或外掛，送審後若再被修改，卡片就失效，需要重新送審。
+
+## Two entry points
 
 ```ts
-const proposals = new Proposals(auditSink, now?);
+const proposals = new ChatProposals(plan, notify, audit, now?);
 
-proposals.register<Staged>({
-  action: 'doctor.skill-install',          // stable action name
-  reviewTarget: 'doctor-skill-import',      // allowlisted UI route key ('workflow-review' | 'skill-revision' |
-                                            // 'skill-install' | 'plugin-install' | `doctor-${string}`)
-  ttlMs: 15 * 60_000,                       // optional; default 15 minutes (Doctor rule)
-  open(staged, owner) { return formData; }, // owner UI only, read-only: what the existing form needs
-  apply(staged, input, owner) { ... },      // optional: run the existing operation, revalidating the staged digest
-  outcome(staged) { return 'pending' | 'applied' | 'declined'; }, // optional: reconcile with product state
-});
+// 1. Doctor prepare tools (oep_prepare_project, oep_prepare_<kind>_install). The model input is parsed by
+//    parseProposal; `plan` resolves it to the existing route and form data.
+await proposals.prepare(action, input, { owner, conversation, current }, signal);
 
-// Model-facing (inside a broker tool):
-proposals.prepare(action, { sessionID, agentID, runID, origin: 'web' | 'channel' },
-  { sourceType: 'builder-skill', digest: sha256Hex, summary: { name: 'x' }, staged });
-// → { kind: 'proposal', state: 'review_required', requestId, action, sourceType, reviewTarget, expiresAt }
-proposals.status(requestId, sessionID); // sanitized state for the same conversation only
+// 2. Capability builder (oep_build_submit). The builder has already checked and trialed the draft; it stages it.
+proposals.stage('builder-workflow' | 'builder-skill' | 'builder-skill-revision' | 'builder-plugin',
+  { owner, conversation, current },
+  { digest,              // the build's draft hash (SHA-256)
+    plan,                // route, label, prefill for the owner UI, optional artifact and check
+    guard,               // () => boolean: the build still holds `digest` and is submitted
+    settled?,            // () => 'applied' | 'owner_cancelled' | undefined: reconcile with the existing screen
+    settle? });          // (applied) => void: record the outcome on the build
 
-// Owner UI (paired browser, owner auth + CSRF, via HTTP):
-GET  /api/proposals                      → pending cards (attention)
-GET  /api/proposals/session/<sessionId>  → cards of one conversation
-POST /api/proposals/<id>/open            → { reviewTarget, form, continuation, applies }
-POST /api/proposals/<id>/apply           { continuation, ...input } → handler.apply result
-POST /api/proposals/<id>/decline         { continuation }
+// Both return a card { requestId, action, sourceType, state: 'review_required', reviewTarget, expiresAt }
+// or { state: 'error', code }. The model never receives the continuation.
+proposals.state(requestId, conversation);        // model-facing, same conversation only
+proposals.cards(owner, conversation);            // owner UI: cards of one conversation for that pairing
+proposals.pending();                             // attention badge
+
+// Owner UI (paired browser, owner auth + CSRF):
+POST /api/chat-proposals/<id>/review   → { ...card, label, prefill, continuation, hasArtifact }  (fresh one-time continuation)
+POST /api/chat-proposals/<id>/fetch    { continuation }  (Doctor downloads only)
+POST /api/chat-proposals/<id>/plugin   { continuation }  → plugin install preview of the staged package
+POST /api/chat-proposals/<id>/decline  { continuation }
+// The existing operation claims the request with header X-OEP-Chat-Proposal: <continuation>, then calls finish().
 ```
+
+`context` is the paired owner browser that sent the turn: `owner` is that pairing's identity and `current()` checks it is
+still paired. `ChatService` records it per web turn (`pairedTurns`).
 
 ## Invariants
 
-1. `prepare` validates and stages only. No product change, download, Git operation or tool test happens there.
-2. The model never receives the continuation token and has no route to `open`, `apply` or `decline`.
-3. `open` issues a fresh one-time continuation bound to the owner identity and request. `apply` claims the request atomically
-   once. A replay, another owner, a stale or missing token fails with `proposal-consent-required`.
-4. Requests expire after `ttlMs`, on `expireAll()` (unpairing) and on restart (the store is in memory). Terminal receipts stay
-   readable for a day.
-5. A repeated `prepare` for the same staged digest in the same conversation reuses the outstanding request.
-6. Where the existing form submits to its own route (Workflow preview and approval, Skill revision approval, plugin install
-   consent), omit `apply` and implement `outcome` so the card shows `applied` after the owner acts there.
-7. Audit events (`prepared`, `review_opened`, `owner_approved`, `owner_declined`, `expired`, `applied`, `failed`,
-   `outcome_unknown`) carry schema version, time, opaque request ID, action, source type, origin class and a code. They never
-   carry paths, URLs, prompt text, contents or tokens. The adapter writes them to `proposals.jsonl` in the runtime folder.
-8. Chat tool cards show a consent card only when the server finds the request for that conversation; model text alone never
-   creates a card.
+1. `prepare` and `stage` validate and stage only. No product change, download, Git operation or tool test happens there.
+2. The model never receives the continuation and has no route to review, claim or decline. Builder and Doctor tool names
+   and schemas contain no approve, consent, continuation or grant field.
+3. Only the pairing that sent the turn sees the card. `review` issues a one-time continuation for that pairing. `claim`
+   takes it atomically once, for the expected route; a replay, another pairing, a wrong route or a missing token fails
+   with `consent_required`.
+4. Requests expire 15 minutes after staging, when the pairing ends (unpairing) and on restart (entries live in memory).
+   Terminal receipts are recovered from the audit for a week so cards and `oep_proposal_status` / `oep_build_status`
+   still show the outcome.
+5. Builder approval is bound to the draft hash. A repeated `stage` of the same hash in the same conversation reuses the
+   outstanding request. `review` and `claim` fail with `target_changed` once `guard()` reports that the build changed.
+6. Where the existing screen submits to its own route without claiming (Workflow preview and approval, Skill revision
+   approval), `settled()` reconciles the card with product state whenever cards or state are read.
+7. Audit rows in `chat-proposals.jsonl` (web data folder) carry schema version, opaque request and conversation IDs,
+   action, source type, origin class, event, state and time. They never carry paths, URLs, prompt text, contents, hashes
+   or tokens.
+8. Chat shows a consent card only when the server lists the request for that conversation and pairing; model text alone
+   never creates a card.
 
-## Builder actions registered in B0
+## Builder actions
 
-| Action | Review target | Existing owner step |
+| Action | Owner screen | How it completes |
 | --- | --- | --- |
-| `builder.workflow` | `workflow-review` | Capabilities → Workflow panel: owner preview, then Approve (binds the definition digest). |
-| `builder.skill-install` | `skill-install` | Review panel with the staged package and proof; Install calls the same `CapabilityLibrary.install` as Skills → Import. |
-| `builder.skill-revision` | `skill-revision` | The existing revision panel, revision already `checked`; owner presses Approve. |
-| `builder.plugin-install` | `plugin-install` | The existing plugin install consent dialog, opened with the packed build (`registry.preview`). |
+| `builder-workflow` | Capabilities → Workflow panel with the proof bundle. | The owner previews (only `origin='owner'` previews count; the agent's trial runs as `chat`) and approves, which binds the definition digest. `settled()` reports `applied` when the approved definition equals the submitted draft. |
+| `builder-skill` | Skill review panel (instructions, files, proof). | Install calls the existing Skills → Import (ZIP) route with the claim; the staged package installs as `OEP builder · <name>.zip` and is granted to no assistant. |
+| `builder-skill-revision` | The existing revision panel, revision already `checked`, with the proof bundle. | Approve or Discard there; `settled()` reports `applied` or `owner_cancelled`. |
+| `builder-plugin` | The existing plugin install consent dialog, opened with the packed build. | The plugin install route claims the request with the preview token. |
 
-## Notes for the Doctor track
+Builder tools are granted only to paired web turns of an assistant with `oep-workflow-builder` or `oep-skill-creator`
+enabled, never to delegated, scheduled, agent-task, plugin-event or channel (Telegram) turns. Channel turns keep sandbox
+Python (`oep_python`) with `oep-log-analyzer` or `oep-workflow-builder`.
 
-- Register one handler per prepare tool (`oep_prepare_project`, `oep_prepare_skill_install`, ...) with a `doctor-*` review target
-  and a matching case in `bindBuilderReview().openProposal` (or a sibling opener) that opens the existing form.
-- Keep downloads and Marketplace selection in the owner's `open`/`apply` path, never in `prepare`.
-- If the Doctor track lands its own layer first, keep this interface and adapt the four builder handlers at integration.
+## Doctor actions
+
+`project`, `skill`, `plugin`, `workflow`, `knowledge` and `mcp`, with the source variants in `proposalVariants`. See
+[OEP Doctor appendix B](OEP_DOCTOR_AND_SELF_SERVICE.md#b-prepare-tool-contracts). Doctor tools are granted only to paired
+web turns of Main in the default project.
