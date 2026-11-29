@@ -14,7 +14,7 @@ import { nccPrepare, nccRender } from './ncc-workflow.ts';
 import { companyTargets, companyWorkflowKind, releaseHasChoices } from './company-workflows.ts';
 import { parseFieldDefinitions, parseThreshold } from './extract-fields.ts';
 import { parseOcrRequest } from './document-recognition.ts';
-import { parseBrowserActions, submitsData } from './browser-operate.ts';
+import { parseBrowserActions, submitsData } from './browser-actions.ts';
 import { originKey, parseWebOrigins } from './workflow-web-origins.ts';
 
 export type Workflow = ReturnType<typeof readWorkflow>;
