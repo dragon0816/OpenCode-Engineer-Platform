@@ -51,6 +51,7 @@ const exact = new Set([
   'workers/office/xlsx_to_text.py', 'workers/files/windows_write.py', 'workers/files/windows_probe.py', 'docs/OPERATIONS.md', 'docs/validation/p2-windows-web.md', 'workers/office/reference_extractors.py', 'workers/files/windows_reference.py', 'workers/bi/worker.py',
   'workers/files/windows_project.py', 'scripts/windows/project-folder-acl.ps1',
   'workers/python/sandbox_runner.py', 'workers/python/oep_logkit/__init__.py', 'workers/python/oep_logkit/text.py',
+  'workers/python/office.py', 'scripts/windows/office-capabilities.ps1',
   'workers/python/oep_logkit/tables.py', 'workers/python/oep_logkit/outputs.py', 'workers/builder/static_check.py',
   'scripts/plugins/package.d.mts',
   'workers/searxng/launcher.py', 'workers/searxng/shim/pwd.py', 'workers/searxng/settings.yml',
@@ -218,7 +219,7 @@ async function main() {
     components.push(...wheels);
     if (bundled) {
       components.push(...await bundleRuntimes(files, runtimePin, wheels, download, read, { node: !desktop }));
-      components.push(...await bundlePythonData(files, runtimePin.pythonData, wheels, download));
+      components.push(...await bundlePythonData(files, runtimePin.pythonData, wheels, download, runtimePin.searxng?.wheels));
     }
     if (desktop) {
       components.push(...await electronRuntime(files, runtimePin, download, version));

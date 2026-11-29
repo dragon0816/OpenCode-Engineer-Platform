@@ -119,9 +119,9 @@ const same = (a: ReturnType<typeof metadata>, b: ReturnType<typeof metadata>) =>
   a.changed === b.changed && a.bytes === b.bytes;
 
 export function openWorkspaceFile(root: string, name: string, maximum: number, expected?: FileIdentity,
-  plain: boolean | 'python-payload' = false): OpenFile {
-  const path = resolve(scopedPath(root, name, plain === 'python-payload' ? plain : undefined));
-  windowsAttributes(path, plain === true ? 'plain' : undefined);
+  plain: boolean | 'python-payload' | 'project-preview' = false): OpenFile {
+  const path = resolve(scopedPath(root, name, typeof plain === 'string' ? plain : undefined));
+  windowsAttributes(path, plain === true || plain === 'project-preview' ? 'plain' : undefined);
   return readWorkspaceFile(path, maximum, expected);
 }
 
