@@ -1727,3 +1727,9 @@ Implements the owner decision above. Gemini CLI (`gemini_cli`, 「Gemini CLI」)
 - **Reasons.** Doctor's layer was already on the integration branch, wired into chat state, the attention badge, restart recovery and the claim header on existing routes. Its pairing binding is stricter than B0's, which bound the continuation only when the card was opened. Builder cards now also appear in the attention badge (a B0 follow-up).
 - **Rejected.** Keeping B0's `Proposals` and adapting Doctor's prepare tools onto it: it would drop the pairing binding and the claim on existing routes, and it would move Doctor's tested flows. Running both layers side by side: two consent paths and two audit logs. Letting a channel-turn submission bind to whichever browser opens it first: it weakens the pairing binding for a flow whose cards Telegram cannot show anyway.
 - **Default Skills.** The B0 Skills `oep-workflow-builder` and `oep-log-analyzer` move to default set 4, because set 3 is the 21 public Skills (14 on, 7 off). The revised `oep-skill-creator` reaches existing installs through the compare-and-set refresh (`oep-skill-creator-builder-v1`), which replaces only the untouched 1.0.17 copy and keeps its grant. `oep-doctor` keeps its own once-only marker.
+
+## 2026-11-29 Ship the Doctor status fix as 1.0.19 (owner decision)
+
+- 1.0.18 was installed on the owner PC, then the live check found every OEP Doctor area failing with `invalid-request-path`: the adapter rejects request paths with a query, and the panel used `status?area=`. Fixed in `6f64330` (status is a POST with a JSON body) with a browser test that opens the panel.
+- The installer refuses a same-version reinstall unless the manifest is identical, so the fix ships as 1.0.19, which is 1.0.18 plus this fix. The owner chose this over waiting for the next feature release.
+- The next capability-builder phase (B1: Office, OCR, web, terminal), planned as 1.0.19, moves to 1.0.20.
