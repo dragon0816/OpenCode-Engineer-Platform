@@ -78,6 +78,7 @@
     "@types/node": "24.12.4",
     "@types/semver": "7.7.0",
     "esbuild": "0.28.2",
+    "highlight.js": "11.11.1",
     "pdfjs-dist": "6.5.438",
     "resedit": "3.1.0",
     "typescript": "6.0.3"

@@ -698,6 +698,18 @@ summary { cursor: pointer; }
 .project-code { display: flex; min-inline-size: 0; max-block-size: 70dvh; overflow: auto; font-size: var(--text-sm); background: var(--code-surface); }
 .preview-body .project-code pre { font: 0.9em/1.5 ui-monospace, Consolas, monospace; tab-size: 4; margin: 0; padding: var(--space-2); white-space: pre; max-height: none; overflow: visible; }
 .project-line-numbers { position: sticky; inset-inline-start: 0; text-align: end; color: var(--muted); background: var(--code-surface); }
+.project-source .hljs-keyword, .project-source .hljs-selector-tag, .project-source .hljs-doctag {
+  color: light-dark(#77228b, #e7afe9);
+}
+.project-source :is(.hljs-string, .hljs-regexp, .hljs-symbol) { color: light-dark(#9b360e, #f0b999); }
+.project-source :is(.hljs-comment, .hljs-quote) { color: light-dark(#476637, #a6c18e); }
+.project-source :is(.hljs-title, .hljs-section, .hljs-function) { color: light-dark(#735000, #f7db9d); }
+.project-source :is(.hljs-number, .hljs-literal) { color: light-dark(#176543, #b6d9a8); }
+.project-source :is(.hljs-type, .hljs-built_in, .hljs-meta, .hljs-attr, .hljs-tag, .hljs-name, .hljs-attribute) {
+  color: light-dark(#005780, #9edbfb);
+}
+.project-source .hljs-emphasis { font-style: italic; }
+.project-source .hljs-strong { font-weight: 700; }
 .project-markdown { overflow: auto; max-block-size: 70dvh; padding: var(--space-2); }
 .project-markdown pre { white-space: pre-wrap; }
 .project-preview-image { display: block; max-inline-size: 100%; max-block-size: 70dvh; object-fit: contain; }

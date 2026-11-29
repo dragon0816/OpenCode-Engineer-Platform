@@ -40,7 +40,16 @@ function icon({ kind, name }) {
   return svg;
 }
 
-function fileContents(body, result, file) {
+const fileLanguages = new Map(Object.entries({
+  py: 'python', js: 'javascript', mjs: 'javascript', jsx: 'javascript',
+  ts: 'typescript', tsx: 'typescript', sh: 'bash', ps1: 'powershell', bat: 'dos',
+  json: 'json', yaml: 'yaml', yml: 'yaml', xml: 'xml', html: 'xml', htm: 'xml',
+  css: 'css', md: 'markdown', markdown: 'markdown', toml: 'ini', ini: 'ini',
+  sql: 'sql', c: 'c', cpp: 'cpp', h: 'c', cs: 'csharp', java: 'java', go: 'go', rs: 'rust',
+}));
+const highlightLimit = 64 * 1024;
+
+function fileContents(body, result, file, signal) {
   body.replaceChildren();
   if (result.kind === 'image') {
     const image = element('img', null, 'project-preview-image');
@@ -56,7 +65,14 @@ function fileContents(body, result, file) {
     setAttribute(code, 'aria-label', message('project.file-source'));
     const numbers = element('pre', Array.from({ length: count }, (_, index) => index + 1).join('\n'), 'project-line-numbers');
     numbers.setAttribute('aria-hidden', 'true');
-    code.append(numbers, element('pre', text));
+    const source = element('pre', text, 'project-source');
+    code.append(numbers, source);
+    const language = fileLanguages.get(file.name.split('.').at(-1).toLowerCase());
+    if (language && text.length <= highlightLimit && new TextEncoder().encode(text).length <= highlightLimit) {
+      void import('./project-highlight.js').then(({ default: highlighter }) => {
+        if (!signal.aborted) source.innerHTML = highlighter.highlight(text, { language }).value;
+      }).catch(() => { /* Keep the plain text if highlighting is unavailable. */ });
+    }
     if (/\.(?:md|markdown)$/i.test(file.name)) {
       const markdown = element('div', null, 'project-markdown');
       markdown.hidden = true;
@@ -118,7 +134,7 @@ export function openProjectExplorer(preview, entry, openPreview) {
       setText(tab.body, message('ui.loading'));
       try {
         const result = await send({ action: 'read', path: file.path }, signal);
-        if (!signal.aborted) fileContents(tab.body, result, file);
+        if (!signal.aborted) fileContents(tab.body, result, file, signal);
       } catch (error) {
         if (!signal.aborted) setText(tab.body, file.pending && error.status === 404 ? message('project.file-pending') : errorText(error));
       }

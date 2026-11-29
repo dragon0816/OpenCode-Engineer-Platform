@@ -151,6 +151,12 @@ async function main() {
       components.push(npmComponent(path, entry, files, pin));
     }
     components.push(...collectPDFAssets(files, lock));
+    const highlightPackage = 'node_modules/highlight.js';
+    const highlight = npmComponent(highlightPackage, lock.packages[highlightPackage], {
+      [highlightPackage + '/package.json']: read(highlightPackage + '/package.json'),
+      [highlightPackage + '/LICENSE']: files['apps/web/vendor/highlight.LICENSE'],
+    }, pin);
+    components.push(highlight);
     const [archive, openapi] = await Promise.all([download(asset, pin.windowsX64.sha256), download(spec, pin.openapi.sha256)]);
     files['vendor/opencode/opencode.exe'] = verified(unzipSync(archive, { filter: ({ name }) => name === 'opencode.exe' })['opencode.exe'],
       pin.windowsX64.binarySha256);
