@@ -263,7 +263,7 @@ export function drawCardReview(workspace, right, comparison, row, state, tab, dr
           else state.selected.delete(item.id);
           drawList();
         });
-        entry.append(checkbox);
+        entry.append(field(message('ui.select-choice'), checkbox));
       }
       entry.append(info);
       return entry;

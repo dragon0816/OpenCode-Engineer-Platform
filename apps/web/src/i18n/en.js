@@ -2884,6 +2884,8 @@ export default {
   'ui.edit-question': "Edit question",
   'ui.enable-dictation-to-enter-messages-with-your': "Enable dictation to enter messages with your microphone.",
   'ui.enable-knowledge-base-queries-in-new-sessions': "Enable Knowledge Base queries in new sessions",
+  'ui.enable-choice': "Enable",
+  'ui.select-choice': "Select",
   'ui.enable-microphone-input': "Enable microphone input",
   'ui.enable-server': "Enable server",
   'ui.english': "English",

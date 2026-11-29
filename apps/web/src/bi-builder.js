@@ -1812,7 +1812,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       };
       const remove = button(message('biBuilder.deleteSource'), undefined, () => deleteWorking('run', [item.id]));
       setAttribute(remove, 'aria-label', message('biBuilder.deleteNamedSource', { name: sourceName(item) }));
-      row.append(choose, pick, remove);
+      row.append(field(message('ui.select-choice'), choose), pick, remove);
       return row;
     }));
     const pages = element('ul');
@@ -1938,7 +1938,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
         else selectedCandidates.delete(item.id);
         candidateSelectionControls();
       });
-      row.append(checkbox, pick);
+      const selection = field(message('ui.select-choice'), checkbox);
+      row.append(selection, pick);
       if (canDeleteCandidate(current, item)) row.append(button(message('biBuilder.deleteCard'), undefined, () =>
         deleteWorking('candidate', [item.id], current.id)));
       row.addEventListener('click', event => {
@@ -1966,7 +1967,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     for (const restore of discardedList.querySelectorAll('li > button:first-of-type')) restore.disabled = busy || !editable;
     const eligible = new Set(items.map(item => item.id));
     for (const checkbox of candidateList.querySelectorAll('input[data-candidate]')) {
-      checkbox.hidden = !eligible.has(checkbox.dataset.candidate);
+      checkbox.parentElement.hidden = !eligible.has(checkbox.dataset.candidate);
       checkbox.disabled = busy || !eligible.has(checkbox.dataset.candidate);
       checkbox.checked = eligible.has(checkbox.dataset.candidate) && selectedCandidates.has(checkbox.dataset.candidate);
     }

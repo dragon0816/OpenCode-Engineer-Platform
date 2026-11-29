@@ -7,10 +7,13 @@ import { basename, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { delegateTool, readFileTool, workflowTool, writeFileTool, writeWorkbookTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { validateCustomRemoteMcp } from '../../apps/adapter/src/runs/custom-mcp.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { ProjectGit } from '../../apps/adapter/src/runs/project-repository.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
+import { samplePlugin } from '../fixtures/plugins/package.ts';
+import { assertChoiceGeometry } from './choice-geometry.ts';
 import { chromium } from './chromium.ts';
 import { projectSessionTransport } from '../fixtures/project-session-runtime.ts';
 import type { WireRequest } from './synthetic-completion.ts';
@@ -145,6 +148,7 @@ try {
   await page.command('Page.navigate', { url: server.pairURL() });
   await wait(assistant('main') + ' .agent-row-settings');
   await verifyDefaultProjects();
+  await verifyChoiceGeometry();
   await click(assistant('main') + ' .agent-row-settings');
   await details();
   await fill('#assistant-name', '\u5408\u6210\u4e3b\u52a9\u7406');
@@ -267,6 +271,101 @@ try {
   await server.close();
   await runtime.stop();
   rmSync(fixture, { recursive: true, force: true, maxRetries: 3 });
+}
+
+async function verifyChoiceGeometry() {
+  const database = new WebStore(join(root, 'web.sqlite'));
+  const mcpId = randomUUID().replaceAll('-', '');
+  database.saveCustomMcp(validateCustomRemoteMcp(mcpId, {
+    name: 'Synthetic layout MCP', transport: 'remote', url: 'https://layout.example.invalid/mcp',
+    localService: false, enabled: true, appliesToProjects: ['default'], headers: [], dataScope: '',
+    timeouts: { startup: 1000, catalog: 1000, execution: 1000 },
+  }, ['default']));
+  try {
+    await click('#new-project');
+    await wait('#project-create-capabilities input[name=skills]');
+    await assertChoiceGeometry(page, '#project-dialog', 8);
+    await click('#project-create-cancel');
+
+    await click(assistant('main') + ' .agent-row-settings');
+    await details();
+    for (const tab of ['trigger', 'ability']) {
+      await click('#agent-tab-' + tab);
+      await assertChoiceGeometry(page, '#agent-panel-' + tab, 2);
+    }
+    await click('#close-agent');
+
+    await click('#open-settings');
+    await click('[data-section="about"]');
+    await assertChoiceGeometry(page, '#preview-features', 3);
+    await click('[data-section="model"]');
+    await assertChoiceGeometry(page, '#provider-list');
+    await click('#close-settings');
+
+    await click('#open-jobs');
+    await wait('#jobs-content > .knowledge-pager > button');
+    await click('#jobs-content > .knowledge-pager > button');
+    await page.ready(`[...document.querySelectorAll('#chat-files form input[type=checkbox]')].filter(input => input.checkVisibility()).length > 2`);
+    await page.evaluate(`(() => {
+      const weekly = document.querySelector('#chat-files form option[value=weekly]').parentElement;
+      weekly.value = 'weekly';
+      weekly.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await assertChoiceGeometry(page, '#chat-files form', 10);
+    await click('#close-files');
+
+    await click('#open-capabilities');
+    await click('#capability-mcp');
+    await wait(`details[data-server="${mcpId}"] summary`);
+    await click(`details[data-server="${mcpId}"] summary`);
+    await assertChoiceGeometry(page, `details[data-server="${mcpId}"]`);
+
+    const file = join(fixture, 'layout.oepplugin');
+    writeFileSync(file, samplePlugin({ range: '^2.0.0' }));
+    const { root: documentRoot } = await page.command<{ root: { nodeId: number } }>('DOM.getDocument');
+    const { nodeId } = await page.command<{ nodeId: number }>('DOM.querySelector', { nodeId: documentRoot.nodeId, selector: '#plugin-file' });
+    await page.command('DOM.setFileInputFiles', { nodeId, files: [file] });
+    await wait('#plugin-dialog[open] input');
+    await assertChoiceGeometry(page, '#plugin-dialog', 2);
+    await click('#plugin-dialog .settings-actions button:first-child');
+
+    await click('#capability-knowledge');
+    await wait('#knowledge-overview .feature-more summary');
+    await click('#knowledge-overview .feature-more summary');
+    await assertChoiceGeometry(page, '#demo-model-label');
+
+    await page.evaluate(`import('/bi-builder.js').then(async ({ openBiBuilder }) => {
+      const area = document.createElement('section');
+      area.id = 'geometry-bi-builder';
+      document.querySelector('#work-area').append(area);
+      await openBiBuilder(area, { call: action => {
+        if (action === 'bi.catalog') return { choices: [], aliases: [], runs: [] };
+        if (action === 'bi.inbox') return {};
+        throw new Error('Unexpected BI call: ' + action);
+      } }, new AbortController().signal, () => {}, {});
+    })`);
+    try { await assertChoiceGeometry(page, '#geometry-bi-builder'); }
+    finally { await page.evaluate("document.querySelector('#geometry-bi-builder').remove()"); }
+    await click('#open-chat');
+    const previousSession = await page.evaluate("document.querySelector('[aria-current=true]')?.dataset.session ?? null");
+    await click('#new-session');
+    await page.ready(`document.querySelector('[aria-current=true]')?.dataset.session &&
+      document.querySelector('[aria-current=true]').dataset.session !== ${JSON.stringify(previousSession)} &&
+      !document.querySelector('#pick').disabled`, 30_000);
+    await page.evaluate(`(() => {
+      const data = new DataTransfer();
+      data.items.add(new File(['Synthetic attachment'], 'layout.txt', { type: 'text/plain' }));
+      document.querySelector('#drop').dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: data }));
+    })()`);
+    await click('#toggle-files');
+    await page.ready("document.querySelector('#attachments').textContent.includes('layout.txt')");
+    await assertChoiceGeometry(page, '#attachments');
+    await click('#close-files');
+    console.log('Choice alignment passed at 390px and 1440px in both locales.');
+  } finally {
+    database.removeCustomMcp(mcpId);
+    database.close();
+  }
 }
 
 async function verifyDefaultProjects() {

@@ -2884,6 +2884,8 @@ export default {
   'ui.edit-question': "編輯題目",
   'ui.enable-dictation-to-enter-messages-with-your': "開啟聽寫後，可用麥克風將語音填入對話輸入框。",
   'ui.enable-knowledge-base-queries-in-new-sessions': "新會話可使用知識庫查詢工具",
+  'ui.enable-choice': "啟用",
+  'ui.select-choice': "選取",
   'ui.enable-microphone-input': "啟用麥克風語音輸入",
   'ui.enable-server': "啟用伺服器",
   'ui.english': "英文",

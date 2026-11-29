@@ -2416,8 +2416,8 @@ function applyModel(value, draft) {
     const row = node('li');
     row.dataset.alias = alias;
     const savedNote = value.modelNotes?.[alias];
-    const label = node('div');
-    label.className = 'model-identity';
+    const label = node('label', undefined, 'model-identity');
+    const identity = node('span');
     const choice = node('input');
     choice.type = 'checkbox';
     choice.value = alias;
@@ -2428,12 +2428,13 @@ function applyModel(value, draft) {
     if (savedNote?.mappedModel && savedNote.mappedModel !== alias) {
       const name = node('strong', savedNote.mappedModel);
       name.dataset.uiContent = '';
-      label.append(name);
+      identity.append(name);
     }
     const id = node('code', alias);
     id.id = 'model-note-alias-' + index;
     id.dataset.uiContent = '';
-    label.append(id);
+    identity.append(id);
+    label.append(choice, identity);
     const note = node('input');
     note.type = 'text';
     note.className = 'model-note';
@@ -2483,7 +2484,7 @@ function applyModel(value, draft) {
     };
     actions.append(favorite,
       action('model-up', '↑', message('providers.move-up', { model: alias }), (event) => move(-1, event)),
-      action('model-down', '↓', message('providers.move-down', { model: alias }), (event) => move(1, event)), choice);
+      action('model-down', '↓', message('providers.move-down', { model: alias }), (event) => move(1, event)));
     choice.addEventListener('change', () => {
       selectedModels = new Set([...modelList.querySelectorAll('input[type="checkbox"]:checked')].map((input) => input.value));
       updateDefaultAliasOptions(defaultAlias.value);
