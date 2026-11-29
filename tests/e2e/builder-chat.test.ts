@@ -123,13 +123,17 @@ test('a Workflow built from chat goes through draft, check, trial and submit, an
         await page.ready("document.querySelector('.workflow-preview [data-builder-proof]') !== null", 30_000);
         assert.match(await page.evaluate<string>("document.querySelector('[data-builder-proof]').innerText"), /normal value[\s\S]*real instrument data/);
         await page.evaluate("document.querySelector('[data-workflow-action=check]').click()");
-        await page.ready("document.querySelector('[data-workflow-field=value]') !== null");
+        // Wait until the checked panel has settled before filling the run form, like the workbench test.
+        await page.ready("document.querySelector('[data-workflow-field=value]') !== null && " +
+          "document.querySelector('[data-workflow-action=preview]').classList.contains('button-primary') && " +
+          "!document.querySelector('[data-workflow-action=preview]').disabled", 30_000);
         await page.evaluate(`{
           const field = document.querySelector('[data-workflow-field=value]');
           field.value = 'OWNER-PREVIEW-9';
           field.dispatchEvent(new Event('input', { bubbles: true }));
-          document.querySelector('[data-workflow-action=preview]').click();
         }`);
+        await page.ready("document.querySelector('[data-workflow-field=value]').value === 'OWNER-PREVIEW-9'");
+        await page.evaluate("document.querySelector('[data-workflow-action=preview]').click()");
         await page.ready("document.querySelector('[data-workflow-result=succeeded]') && !document.querySelector('[data-workflow-action=approve]').disabled", 60_000)
           .catch(async error => {
             const panel = await page.evaluate<string>("document.querySelector('.workflow-preview')?.innerText ?? 'no panel'");
