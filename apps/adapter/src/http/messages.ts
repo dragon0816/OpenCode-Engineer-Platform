@@ -509,6 +509,14 @@ const messages = {
   'python-output-invalid': "輸出檔的名稱或類型不支援。",
   'python-output-limit': "輸出檔數量或大小超過上限。",
   'python-output-missing': "找不到這個輸出檔。",
+  'ocr-input-invalid': "請選擇 PNG、JPEG 或 PDF 檔案。",
+  'ocr-no-text': "這個檔案沒有可辨識的文字。",
+  'extract-fields-invalid': "請檢查欄位定義：名稱、型別與範例。",
+  'extract-fields-too-uncertain': "太多欄位辨識信心不足。請換一張更清楚的圖片。",
+  'extract-fields-review-required': "有欄位需要人工確認。請在能力頁執行這個工作流程。",
+  'workflow-web-unavailable': "目前無法使用 OEP 專用的 Edge。",
+  'workflow-web-blocked': "網站步驟失敗，或連到允許清單以外的網站（{reason}）。",
+  'workflow-web-handoff': "網站要求登入或驗證。OEP 已開啟專用的 Edge 視窗，請在那裡完成後再執行一次。",
 };
 
 export type WebMessageCode = keyof typeof messages;

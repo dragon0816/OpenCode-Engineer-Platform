@@ -5,7 +5,7 @@ import { extname } from 'node:path';
 import { HttpError } from '../http/errors.ts';
 
 export const workflowUploadLimit = 10 * 1024 * 1024;
-export const workflowUploadTypes = ['.png', '.jpg', '.jpeg', '.eml', '.msg'] as const;
+export const workflowUploadTypes = ['.png', '.jpg', '.jpeg', '.pdf', '.eml', '.msg'] as const;
 const invalid = () => new HttpError(422, 'workflow-upload-invalid');
 type Upload = { name: string; bytes: Buffer; channel?: string; expires: number };
 
