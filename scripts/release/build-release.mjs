@@ -50,7 +50,7 @@ const exact = new Set([
   'tests/fixtures/knowledge/gold.ts', 'tests/fixtures/knowledge/gold.v1.json', 'tests/fixtures/knowledge/gold.v2.json',
   'workers/office/xlsx_to_text.py', 'workers/files/windows_write.py', 'workers/files/windows_probe.py', 'docs/OPERATIONS.md', 'docs/validation/p2-windows-web.md', 'workers/office/reference_extractors.py', 'workers/files/windows_reference.py', 'workers/bi/worker.py',
   'workers/files/windows_project.py', 'scripts/windows/project-folder-acl.ps1',
-  'workers/python/sandbox_runner.py', 'workers/python/oep_logkit/__init__.py', 'workers/python/oep_logkit/text.py',
+  'workers/python/sandbox_runner.py', 'workers/python/terminal_runner.py', 'workers/python/oep_logkit/__init__.py', 'workers/python/oep_logkit/text.py',
   'workers/python/oep_logkit/tables.py', 'workers/python/oep_logkit/outputs.py', 'workers/builder/static_check.py',
   'scripts/plugins/package.d.mts',
   'workers/searxng/launcher.py', 'workers/searxng/shim/pwd.py', 'workers/searxng/settings.yml',

@@ -304,6 +304,7 @@ const delegationResults = bindDelegationResults({ node, action, openPreview, ope
 function render(context) {
   const { state, id } = context;
   renderBrowserApproval(state.browserApproval);
+  renderTerminalApproval(state.terminalApproval);
   if (state.browserHandoff && state.browserHandoff !== context.browserHandoff) {
     context.browserHandoff = state.browserHandoff;
     void showBrowserHandoff(find('chat-browser-handoff'), context.abort.signal);
@@ -946,9 +947,17 @@ function renderBrowserApproval(approval) {
   if (notice.textContent !== resolveText(text)) setText(notice, text);
 }
 
+function renderTerminalApproval(approval) {
+  const pending = approval && approval.expires > Date.now();
+  find('chat-terminal-approval').hidden = !pending;
+  setText(find('chat-terminal-approval-instructions'), pending ? message('terminal.approval', approval) : '');
+  setText(find('chat-terminal-approval-command'), pending ? approval.command : '');
+}
+
 function updateProgress() {
   if (!current || stopped) return;
   if (current.state?.browserApproval?.expires <= Date.now()) renderBrowserApproval();
+  if (current.state?.terminalApproval?.expires <= Date.now()) renderTerminalApproval();
   const latest = current.state?.runs.at(-1);
   const startedAt = current.pendingAt ?? (activeStates.has(latest?.state) ? latest.createdAt : undefined);
   const elapsed = startedAt ? Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) : undefined;
@@ -2056,7 +2065,7 @@ function openProjectChanges(agentId, opener) {
     const name = change.state === 'pending' ? 'apply' : ['applied', 'interrupted'].includes(change.state) ? 'revert' : '';
     if (name && !change.writable) content.append(node('p', message('project.write-unavailable')));
     const canRegenerate = change.currentBinding && change.state === 'pending' &&
-      (change.source === 'workflow' || assistantEntries.some(entry => entry.id === agentId &&
+      (change.source === 'workflow' || change.source === 'helper' && assistantEntries.some(entry => entry.id === agentId &&
         entry.modelSource !== 'gateway' && entry.projectFolder?.classification !== 'confidential'));
     if (name && change.writable) {
       const button = action(name === 'apply' ? message('project.apply') : message('project.revert'), async () => {

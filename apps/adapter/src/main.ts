@@ -2432,7 +2432,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       });
       send(response, 200, { ...state, attachments: [...uploads, ...references.list(id).map(referenceView)],
         workspaceClassification: store.external.workspace(workspaceID), activity: events.cards(id), delegations,
-        proposals: execution ? proposals.cards(csrf, id) : [] });
+        proposals: execution ? proposals.cards(csrf, id) : [], terminalApproval: execution ? chat.terminalApproval(id, csrf) : undefined });
     }
     else if (method === 'GET' && resource === 'events') events.add(response, session.id);
     else if (method === 'POST' && resource === 'delegation-seen') {

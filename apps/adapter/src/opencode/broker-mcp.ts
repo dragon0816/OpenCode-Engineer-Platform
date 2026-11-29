@@ -16,6 +16,7 @@ import { browserTools } from './browser-tools.ts';
 import { productTools } from './product-tools.ts';
 import { builderTools, pythonToolDefinition } from '../runs/builder/build-tools.ts';
 import { secretToolDefinition } from '../runs/secret-entry.ts';
+import { terminalToolDefinition } from './terminal-tools.ts';
 
 const localName = (name: string) => name.slice(brokerMcpName.length + 1);
 const ticket = { [transportField]: { type: 'string' } };
@@ -36,7 +37,7 @@ export function startBrokerMcp(tickets: ToolTickets, remote: RemoteMcpBroker) {
   for (const { name, validate } of [...webTools, searxngToolDefinition]) tickets.register(name, validate);
   for (const { name, validate } of browserTools) tickets.register(name, validate);
   for (const { name, validate } of [...productTools, secretToolDefinition]) tickets.register(name, validate);
-  for (const { name, validate } of [...builderTools, pythonToolDefinition]) tickets.register(name, validate);
+  for (const { name, validate } of [...builderTools, pythonToolDefinition, terminalToolDefinition]) tickets.register(name, validate);
   for (const { name, validate } of remote.tools) tickets.register(name, validate);
   // Keep the broker's tool timeout unchanged: raising it to 620 s broke external-helper delegation turns
   // (web-browser e2e). In-chat sandbox calls are capped below it instead (sandboxChatSeconds).
@@ -87,7 +88,7 @@ export function startBrokerMcp(tickets: ToolTickets, remote: RemoteMcpBroker) {
       name: localName(secretToolDefinition.name), description: secretToolDefinition.description,
       inputSchema: schema(secretToolDefinition.properties, secretToolDefinition.required),
       annotations: { readOnlyHint: false, destructiveHint: false },
-    }, ...[...builderTools, pythonToolDefinition].map(({ name, description, properties, required, readOnly }) => ({
+    }, ...[...builderTools, pythonToolDefinition, terminalToolDefinition].map(({ name, description, properties, required, readOnly }) => ({
       name: localName(name), description, inputSchema: schema(properties, [...required]),
       annotations: { readOnlyHint: readOnly, destructiveHint: false },
     })), ...remote.tools.map(({ name, description, inputSchema }) => ({

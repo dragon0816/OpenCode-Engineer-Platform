@@ -509,6 +509,14 @@ const messages = {
   'python-output-invalid': "輸出檔的名稱或類型不支援。",
   'python-output-limit': "輸出檔數量或大小超過上限。",
   'python-output-missing': "找不到這個輸出檔。",
+  'terminal-command-unavailable': '這個對話目前無法執行專案指令。',
+  'terminal-project-unavailable': '找不到可供這次指令使用的專案檔案。',
+  'terminal-git-unavailable': '這台電腦或此專案目前無法執行 Git 指令。',
+  'terminal-approval-invalid': '確認碼無效，或已過期、使用過，或與這次指令不符。',
+  'terminal-command-refused': '這個指令使用了不允許的操作。',
+  'terminal-change-invalid': '無法提出這些專案變更。請檢查檔名、類型及大小。',
+  'terminal-timeout': '指令超過時間上限，已停止。',
+  'terminal-stopped': '指令已停止，無法取得結果。',
 };
 
 export type WebMessageCode = keyof typeof messages;

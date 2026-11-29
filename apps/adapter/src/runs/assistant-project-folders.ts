@@ -12,6 +12,7 @@ import { checkDirectory, inspectWorkspaceDirectory, openWorkspaceFile, scopedPat
 import { localHostId, projectHost } from './project-host.ts';
 import { isHttpsRepo, projectCredential, projectRepoUrl, type CloneRequest, type ProjectGit, type RepositoryRecord } from './project-repository.ts';
 import { workspaceTask } from './workspace-task.ts';
+import { terminalGitSnapshot } from './terminal-git.ts';
 
 type ProjectMode = 'review' | 'direct';
 type Binding = { path: string; path_key: string; identity: string; mode: ProjectMode; classification: Classification;
@@ -22,9 +23,9 @@ export type ProjectSelection = Pick<Binding, 'path' | 'mode' | 'classification'>
 type Location = { host_id: string; repo_url: string | null; repo_origin: 'clone' | 'existing' | null; credential_ref: string | null };
 type Grant = { profile: string; runtime_sid: string; helper_sid: string | null; helper_access: 'read' | 'deny' | null };
 type State = 'pending' | 'applying' | 'applied' | 'reverting' | 'reverted' | 'interrupted';
-type Source = 'workflow' | 'helper';
+type Source = 'workflow' | 'helper' | 'terminal';
 type Origin = 'local' | 'remote';
-type ChangeFile = { path: string; before: string | null; after: Uint8Array | null };
+export type ChangeFile = { path: string; before: string | null; after: Uint8Array | null };
 type Image = { sha256: string; content: string };
 type ProjectFile = { path: string; before: Image | null; after: Image | null };
 type Regeneration = { workflowId: string; parameters: Record<string, unknown> } |
@@ -211,6 +212,10 @@ export function readProjectInputs(binding: Binding, dataRoot: string, grant: Gra
     projectPath(root, name);
     return [name, openWorkspaceFile(root, name, fileLimit, undefined, true).data] as const;
   });
+}
+
+export function readProjectGit(binding: Binding, dataRoot: string, grant: Grant, workingTree: boolean, check: () => void) {
+  return terminalGitSnapshot(checkedProject(binding, dataRoot, grant, check), workingTree, check);
 }
 
 type ExplorerInput = { action: 'list'; path: string; hideNoise: boolean } | { action: 'read'; path: string };
@@ -576,6 +581,15 @@ export class ProjectFolders {
     return new Map(files.map(([name, data]) => [name, Buffer.from(data)]));
   }
 
+  async terminalGit(agent: string, revision: number, workingTree: boolean, signal: AbortSignal) {
+    const binding = this.get(agent);
+    if (!binding || binding.revision !== revision || binding.classification === 'confidential') throw conflict();
+    const files = await workspaceTask('projectGit', [binding, this.root, this.requireGrant(binding), workingTree], signal);
+    signal.throwIfAborted();
+    this.requireBinding(agent, binding);
+    return new Map(files.map(([name, data]) => [name, Buffer.from(data)]));
+  }
+
   async explore(agent: string, revision: number, input: ExplorerInput, signal: AbortSignal) {
     const binding = this.get(agent);
     if (!binding || binding.revision !== revision) throw conflict();
@@ -651,7 +665,7 @@ export class ProjectFolders {
   async stage(agent: string, id: string, source: Source, origin: Origin, proposed: readonly ChangeFile[], bindingRevision?: number,
     signal = AbortSignal.timeout(30_000), regeneration?: Regeneration) {
     const binding = this.get(agent);
-    if (!binding || bindingRevision !== undefined && binding.revision !== bindingRevision || source === 'helper' && binding.classification === 'confidential') {
+    if (!binding || bindingRevision !== undefined && binding.revision !== bindingRevision || source !== 'workflow' && binding.classification === 'confidential') {
       throw conflict();
     }
     if (!proposed.length || proposed.length > 48) throw invalid();
@@ -679,7 +693,7 @@ export class ProjectFolders {
           row.binding_revision !== binding.revision || row.binding_identity !== binding.identity) throw conflict();
       this.audit('project-change-staged:' + agent + ':' + id);
     });
-    if (binding.access === 'write' && binding.mode === 'direct' && origin === 'local') await this.apply(agent, id, 'apply', signal);
+    if (source !== 'terminal' && binding.access === 'write' && binding.mode === 'direct' && origin === 'local') await this.apply(agent, id, 'apply', signal);
     return this.detail(agent, id);
   }
 
