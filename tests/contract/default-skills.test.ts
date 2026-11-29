@@ -330,6 +330,34 @@ test('set 5 adds the test harness Skill off by default and keeps it out of earli
   assert.match(skillSource(path, harness), /synthetic/i);
 });
 
+test('set 6 adds the Office automation Skill on for Main, and a 1.0.20 folder gains both 1.0.21 Skills', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'oep-default-skills-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const office = 'oep-office-automation';
+  const harness = 'oep-test-harness-builder';
+  assert.deepEqual(entries.filter(entry => entry.since === 6).map(({ name, enabled }) => ({ name, enabled })), [{ name: office, enabled: true }]);
+  assert.equal(new Set(entries.map(entry => entry.name)).size, entries.length, 'each default Skill appears once');
+  const path = join(directory, 'web.sqlite');
+  const fresh = skills(path);
+  const installed = fresh.find(item => item.name === office);
+  assert.deepEqual([installed?.bundled, installed?.enabledFor, installed?.source], [1, ['main'], 'OEP · Office automation']);
+  assert.deepEqual(fresh.find(item => item.name === harness)?.enabledFor, []);
+  // A 1.0.20 folder has sets 1-4 only; the upgrade adds both 1.0.21 Skills with their own defaults.
+  const db = new DatabaseSync(path);
+  try {
+    db.prepare("DELETE FROM capability_defaults WHERE name IN ('skills-v5', 'skills-v6')").run();
+    for (const name of [office, harness]) {
+      db.prepare("DELETE FROM agent_capabilities WHERE kind='skill' AND capability_id=?").run(name);
+      db.prepare('DELETE FROM installed_skills WHERE name=?').run(name);
+    }
+  } finally { db.close(); }
+  const upgraded = skills(path);
+  assert.deepEqual(upgraded.find(item => item.name === office)?.enabledFor, ['main']);
+  assert.deepEqual(upgraded.find(item => item.name === harness)?.enabledFor, []);
+  assert.match(skillSource(path, office), /Host permissions/);
+  assert.equal(withStore(path, store => store.capabilityLibrary().defaultGeneration()), 6);
+});
+
 test('the Workflow builder Skill learns OCR, fields and websites only where it is the untouched 1.0.18 copy', t => {
   const directory = mkdtempSync(join(tmpdir(), 'oep-default-skills-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -355,10 +383,12 @@ test('the Workflow builder Skill learns OCR, fields and websites only where it i
   assert.doesNotMatch(skillSource(untouched, builder), /extract-fields/);
   const upgraded = skills(untouched);
   assert.match(skillSource(untouched, builder), /oep\/browser-operate@1\.1\.0/);
+  assert.match(skillSource(untouched, builder), /office\/excel-write@1[\s\S]*`consent`/, 'the same refresh adds the Office steps');
   assert.deepEqual(upgraded.find(item => item.name === builder)?.enabledFor, ['main'], 'the refresh keeps the grant');
   const edited = folder('edited');
   withStore(edited, store => approveEdit(store, builder, '\nOwner rule: name every Workflow after its team.\n'));
   skills(edited);
   assert.match(skillSource(edited, builder), /Owner rule: name every Workflow after its team\./);
   assert.doesNotMatch(skillSource(edited, builder), /extract-fields/, 'an edited Skill is not replaced');
+  assert.doesNotMatch(skillSource(edited, builder), /office\/excel-write/, 'an edited Skill gets no Office text either');
 });
