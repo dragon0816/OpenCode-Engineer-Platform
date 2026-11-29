@@ -903,6 +903,7 @@ export class ChatService {
     const startedAt = Date.now();
     let timeoutMs = limits.timeoutSeconds * 1000;
     let timeout = setTimeout(expire, timeoutMs);
+    let extendForSandbox = () => {};
     const signal = AbortSignal.any([this.stop.signal, cancelled, boundary.signal]);
     let state: 'verified' | 'failed' | 'indeterminate' | 'cancelled' = 'failed';
     let error: string | undefined;
@@ -931,14 +932,21 @@ export class ChatService {
       if (input.workbook && !canWriteWorkbook) throw new HttpError(403, 'workbook-capability-disabled');
       const remoteBudget = delegation ? 0 : this.runtime.remoteMcp?.longExecutionBudget(
         scope.permissions.filter(({ effect }) => effect === 'allow').map(({ action }) => action)) ?? 0;
-      // A sandbox Python run may use its own time limit (up to 10 minutes) inside the turn.
-      const sandboxBudget = !delegation && this.building && allowedModelTool(scope.permissions, pythonTool)
-        ? Math.min(this.building.sandbox.limits().timeoutSeconds, sandboxTurnSeconds) * 1000 + 15_000 : 0;
-      if (remoteBudget || sandboxBudget) {
-        timeoutMs += Math.max(remoteBudget, sandboxBudget);
+      if (remoteBudget) {
+        timeoutMs += remoteBudget;
         clearTimeout(timeout);
         timeout = setTimeout(expire, Math.max(0, timeoutMs - (Date.now() - startedAt)));
       }
+      // A sandbox run or builder trial may use the sandbox time limit (up to 10 minutes). The turn limit grows by that
+      // budget once, when the first such call starts, so turns that never use the sandbox keep the owner's limit.
+      let sandboxExtended = remoteBudget > 0;
+      extendForSandbox = () => {
+        if (sandboxExtended || !this.building) return;
+        sandboxExtended = true;
+        timeoutMs += Math.min(this.building.sandbox.limits().timeoutSeconds, sandboxTurnSeconds) * 1000 + 15_000;
+        clearTimeout(timeout);
+        timeout = setTimeout(expire, Math.max(0, timeoutMs - (Date.now() - startedAt)));
+      };
       if (scope.model !== run.alias || run.workspace !== this.modelWorkspace(session)) throw new Error('Dispatch scope mismatch');
       if (await workspaceTask('projectSkills', [run.workspace, scope.skills], signal)) {
         await until(async (deadline) => {
@@ -1231,6 +1239,7 @@ export class ChatService {
         if ((builderToolNames as readonly string[]).includes(name) || name === pythonTool) {
           const building = this.building;
           if (!building || !liveScope() || !allowedModelTool(scope.permissions, name)) return { isError: true, error: 'builder-unavailable' };
+          if (name === pythonTool || name === 'oep_build_trial') extendForSandbox();
           const owner = { agent: scope.agentID, project: session.project, session: session.id };
           return invokeBuilderTool(name, args, { owner, model: scope.model, signal: toolSignal,
             origin: { sessionID: session.id, agentID: scope.agentID, runID: run.id, origin: scope.origin === 'channel' ? 'channel' : 'web' },
