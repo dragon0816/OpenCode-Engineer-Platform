@@ -3484,12 +3484,14 @@ document.addEventListener('keydown', (event) => {
     cancelTurn.click();
   }
 });
-stop.addEventListener('click', async () => {
+const stopDialog = find('stop-dialog');
+stop.addEventListener('click', () => stopDialog.showModal());
+stopDialog.addEventListener('submit', async event => {
+  if (event.submitter?.value !== 'stop') return;
+  event.preventDefault();
+  if (stop.disabled) return;
   stop.disabled = true;
-  if (topMenu.open) {
-    topMenu.open = false;
-    menuTrigger.focus();
-  }
+  stopDialog.close();
   try {
     await request('/api/stop', { data: {} });
     stopped = true;

@@ -3012,6 +3012,7 @@ export default {
   'ui.start-dictation': "Start dictation",
   'ui.stop-processing': "Stop processing",
   'ui.stop-service': "Stop service",
+  'ui.stop-service-confirm': "Stop OEP and end any work in progress?",
   'ui.telegram-assistant-bot': "Telegram assistant bot",
   'ui.telegram-knowledge-base-bot': "Telegram Knowledge Base bot",
   'ui.tell-the-assistant-what-to-do': "Tell the assistant what to do",

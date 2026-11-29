@@ -3012,6 +3012,7 @@ export default {
   'ui.start-dictation': "開始聽寫",
   'ui.stop-processing': "停止處理",
   'ui.stop-service': "停止服務",
+  'ui.stop-service-confirm': "要停止 OEP 服務並結束進行中的工作嗎？",
   'ui.telegram-assistant-bot': "Telegram 智能體機器人",
   'ui.telegram-knowledge-base-bot': "Telegram 知識庫機器人",
   'ui.tell-the-assistant-what-to-do': "輸入想讓智能體處理的內容",
