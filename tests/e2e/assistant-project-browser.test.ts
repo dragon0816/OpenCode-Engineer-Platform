@@ -155,6 +155,7 @@ try {
   await verifyDefaultProjects();
   await verifyHelperDefaults();
   await verifyChoiceGeometry();
+  await verifySidebar();
   await click(assistant('main') + ' .agent-row-settings');
   await details();
   await fill('#assistant-name', '\u5408\u6210\u4e3b\u52a9\u7406');
@@ -277,6 +278,74 @@ try {
   await server.close();
   await runtime.stop();
   rmSync(fixture, { recursive: true, force: true, maxRetries: 3 });
+}
+
+async function verifySidebar() {
+  const viewport = (width: number) => page.command('Emulation.setDeviceMetricsOverride', {
+    width, height: 940, deviceScaleFactor: 1, mobile: false,
+  });
+  const locale = (value: string) => page.evaluate(`import('/i18n.js').then(({ setLocale }) => setLocale(${JSON.stringify(value)}))`);
+  const shortcut = () => page.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown',
+    { code: 'KeyB', key: 'b', ctrlKey: true, bubbles: true, cancelable: true }))`);
+  const state = (open: boolean) => page.ready(`document.querySelector('#toggle-sidebar').getAttribute('aria-expanded') === '${open}'
+    && document.querySelector('#session-sidebar').inert === ${!open}`);
+
+  const api = await webAPI(server.pairURL());
+  const persisted = (key: string, expected: boolean) => until(async () => {
+    const { workbenchSettings } = await (await api.get('/api/bootstrap')).json();
+    return workbenchSettings[key] === expected || undefined;
+  }, 12_000);
+
+  for (const { language, collapse, expand, tooltip } of [
+    { language: 'zh-TW', collapse: '收合側邊欄', expand: '展開側邊欄', tooltip: '設定' },
+    { language: 'en', collapse: 'Collapse sidebar', expand: 'Expand sidebar', tooltip: 'Settings' },
+  ]) {
+    await locale(language);
+    await viewport(1440);
+    await state(true);
+    assert.equal(await page.evaluate("document.querySelector('#toggle-sidebar').title"), collapse);
+    assert.match(await page.evaluate<string>("document.querySelector('#shortcuts').textContent"), /Ctrl\+B/);
+    await page.evaluate("document.querySelector('#session-search').focus()");
+    await shortcut();
+    await state(false);
+    await page.ready("document.querySelector('.navigation').getBoundingClientRect().width === 56");
+    assert.equal(await page.evaluate("document.activeElement.id"), 'toggle-sidebar');
+    assert.equal(await page.evaluate("document.querySelector('#sidebar-icons #open-settings').title"), tooltip);
+    assert.equal(await page.evaluate("document.querySelector('#toggle-sidebar').getAttribute('aria-label')"), expand);
+    await persisted('sidebarExpanded', false);
+    await reload();
+    await state(false);
+    await click('#sidebar-icons #open-settings');
+    await wait('#settings-title');
+    await click('#close-settings');
+    await click('#toggle-sidebar');
+    await state(true);
+    await page.ready("document.querySelector('.navigation').getBoundingClientRect().width === 230");
+
+    await viewport(390);
+    await state(false);
+    assert.equal(await page.evaluate("document.querySelector('#sidebar-icons').hidden"), true);
+    await click('#toggle-sidebar');
+    await state(true);
+    assert.equal(await page.evaluate("getComputedStyle(document.querySelector('#session-sidebar')).position"), 'fixed');
+    await persisted('sidebarOverlayOpen', true);
+    await reload();
+    await state(true);
+    await page.evaluate(`document.querySelector('#session-search').focus();
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+    await state(false);
+    assert.equal(await page.evaluate("document.activeElement.id"), 'toggle-sidebar');
+    await shortcut();
+    await state(true);
+    await click('#open-settings');
+    await state(false);
+    await wait('#settings-title');
+    await click('#close-settings');
+  }
+  await viewport(1440);
+  await locale('zh-TW');
+  await state(true);
+  console.log('Sidebar focus, overlay, icon rail, shortcuts and persistence passed at 390px and 1440px in both locales.');
 }
 
 async function verifyChoiceGeometry() {
@@ -598,6 +667,7 @@ async function verifyExplorer(db: WebStore) {
   assert.equal(await page.evaluate('document.activeElement.dataset.projectPath'), 'docs/Read me.md');
   await key(item('docs/Read me.md'), 'Enter');
   await wait('.project-markdown h2');
+  assert.equal(await page.evaluate("document.querySelector('#panel-tabs [aria-selected=true]').textContent"), 'Read me.md');
   assert.equal(await page.evaluate("document.querySelector('.project-markdown h2').textContent"), 'Synthetic Markdown');
   const active = '.feature-preview:not([hidden]) > .preview-body';
   const sourceMode = active + ' .project-preview-controls button:first-child';
@@ -840,6 +910,11 @@ async function verifyDevelopment() {
   await page.evaluate('localStorage.setItem("oep.activeSession", ' + JSON.stringify(mainSession.id) + ')');
   await reload();
   await wait('[data-delegation]');
+  await click('#toggle-sidebar');
+  await until(async () => {
+    const { workbenchSettings } = await json(await api.get('/api/bootstrap'));
+    return !workbenchSettings.sidebarExpanded && workbenchSettings.htmlPreview || undefined;
+  }, 12_000);
 
   await server.close();
   await runtime.stop();
@@ -847,6 +922,10 @@ async function verifyDevelopment() {
   server = await startAdapter(root, runtime, () => {});
   api = await webAPI(server.pairURL());
   await page.command('Page.navigate', { url: server.pairURL() });
+  await wait('#sidebar-icons #open-settings');
+  assert.equal(await page.evaluate("document.querySelector('#toggle-sidebar').getAttribute('aria-expanded')"), 'false');
+  assert.equal((await json(await api.get('/api/bootstrap'))).workbenchSettings.htmlPreview, true);
+  await click('#toggle-sidebar');
   await wait(assistant(specialist) + ' .agent-row-settings');
   await page.evaluate("localStorage.setItem('oep.locale', 'en')");
   await reload();

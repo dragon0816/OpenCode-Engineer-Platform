@@ -426,6 +426,8 @@ try {
       if (!real) {
         const sections = ['rail-functions', 'rail-sessions', 'rail-assistants'];
         const collapsed = `[${sections.map((id) => JSON.stringify(id)).join(',')}].every(id => !document.getElementById(id).open)`;
+        await tab();
+        await page.ready("document.activeElement.id === 'toggle-sidebar'");
         for (const id of sections) {
           await tab();
           await page.ready(`document.activeElement === document.querySelector('#${id} > summary')`);
@@ -438,6 +440,8 @@ try {
         await page.ready("window.__beforeReload !== true && document.querySelector('#connection').textContent === '已連線'");
         assert.equal(await page.evaluate(collapsed), true);
         assert.equal(await page.evaluate("document.querySelector('#open-capabilities').checkVisibility({ contentVisibilityAuto: true })"), false);
+        await tab();
+        await page.ready("document.activeElement.id === 'toggle-sidebar'");
         await tab();
         await page.ready("document.activeElement === document.querySelector('#rail-functions > summary')");
         await enter();

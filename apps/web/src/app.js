@@ -1,6 +1,6 @@
 import { appendMarkdown } from './markdown.js';
 import { formatDate, formatNumber, getLocale, initializeLocale, joinText, LocalizedError, message, optionText, resolveText, setAttribute, setLocale, setText, t, textNode } from './i18n.js';
-import { connect, errorText, projectLabel, request, RequestError, serverText, uploadAttachment } from './api.js';
+import { connect, errorText, rememberWorkbenchPreference, workbenchPreference, projectLabel, request, RequestError, serverText, uploadAttachment } from './api.js';
 import { bindVoice } from './voice.js';
 import { bindNotes, messageActions, saveAnnotation, syncMessageActions } from './message-operations.js';
 import { atTranscriptEnd, bindTranscriptNavigation } from './transcript-navigation.js';
@@ -984,7 +984,7 @@ const panelShell = panelSplitter.parentElement;
 const panelStyles = getComputedStyle(panelShell);
 const minPanelWidth = parseFloat(panelStyles.getPropertyValue('--side-panel-min-width'));
 const defaultPanelWidth = parseFloat(panelStyles.getPropertyValue('--side-panel-width'));
-const reservedPanelWidth = ['--navigation-width', '--work-area-min-width', '--panel-splitter-width']
+const reservedPanelWidth = ['--work-area-min-width', '--panel-splitter-width']
   .reduce((total, name) => total + parseFloat(panelStyles.getPropertyValue(name)), 0);
 const panelWidthKey = 'oep.sidePanelWidth';
 const panelWidthStep = 24;
@@ -1002,7 +1002,8 @@ function clampPanelWidth(width) {
 }
 
 function updatePanelWidth() {
-  maxPanelWidth = Math.max(minPanelWidth, panelShell.clientWidth - reservedPanelWidth);
+  const navigationWidth = parseFloat(panelStyles.getPropertyValue('--navigation-width'));
+  maxPanelWidth = Math.max(minPanelWidth, Math.floor(panelShell.clientWidth - navigationWidth - reservedPanelWidth));
   panelWidth = clampPanelWidth(preferredPanelWidth);
   panelSplitter.setAttribute('aria-valuemax', String(maxPanelWidth));
   panelSplitter.setAttribute('aria-valuenow', String(panelWidth));
@@ -3062,20 +3063,65 @@ document.addEventListener('keydown', (event) => {
   showSettings();
 });
 
-const narrowNavigation = matchMedia('(max-width: 800px)');
+const narrowNavigation = matchMedia('(max-width: 900px)');
 const sidebarToggle = find('toggle-sidebar');
-function setSidebar(open) {
-  find('session-sidebar').hidden = !open;
-  sidebarToggle.setAttribute('aria-expanded', String(open));
+const sidebarContent = find('session-sidebar');
+const sidebarIcons = find('sidebar-icons');
+const primaryNavigation = find('primary-navigation');
+
+for (const button of primaryNavigation.querySelectorAll('button')) {
+  setAttribute(button, 'title', message(button.querySelector('[data-i18n]').dataset.i18n));
 }
-setSidebar(!narrowNavigation.matches);
-narrowNavigation.addEventListener('change', () => setSidebar(!narrowNavigation.matches));
-sidebarToggle.addEventListener('click', () => setSidebar(find('session-sidebar').hidden));
-sidebarToggle.closest('.navigation').addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape' || event.defaultPrevented || !narrowNavigation.matches || find('session-sidebar').hidden) return;
-  event.preventDefault();
-  setSidebar(false);
-  sidebarToggle.focus();
+function setSidebar(open, remember = true) {
+  const iconRail = !open && !narrowNavigation.matches;
+  const container = iconRail ? sidebarIcons : find('rail-functions');
+  const focused = document.activeElement;
+  if (primaryNavigation.parentElement !== container) {
+    container.insertBefore(primaryNavigation, iconRail ? null : find('rail-plugins'));
+  }
+  sidebarIcons.hidden = !iconRail;
+  sidebarContent.inert = sidebarContent.hidden = !open;
+  if (remember) rememberWorkbenchPreference(narrowNavigation.matches ? 'sidebarOverlayOpen' : 'sidebarExpanded', open);
+  sidebarToggle.setAttribute('aria-expanded', String(open));
+  const label = open ? message('ui.collapse-sidebar') : message('ui.expand-sidebar');
+  setAttribute(sidebarToggle, 'aria-label', label);
+  setAttribute(sidebarToggle, 'title', label);
+  if (primaryNavigation.contains(focused) && (open || iconRail) && focused.checkVisibility()) {
+    focused.focus({ preventScroll: true });
+  } else if (!open && sidebarContent.contains(focused)) sidebarToggle.focus({ preventScroll: true });
+  updatePanelWidth();
+}
+function restoreSidebar() {
+  const narrow = narrowNavigation.matches;
+  setSidebar(workbenchPreference(narrow ? 'sidebarOverlayOpen' : 'sidebarExpanded', !narrow), false);
+}
+function toggleSidebar() {
+  setSidebar(sidebarContent.hidden);
+}
+restoreSidebar();
+narrowNavigation.addEventListener('change', restoreSidebar);
+panelShell.addEventListener('transitionend', event => {
+  if (event.propertyName === '--navigation-width') updatePanelWidth();
+});
+sidebarToggle.addEventListener('click', toggleSidebar);
+document.addEventListener('keydown', event => {
+  if (event.defaultPrevented || document.querySelector('dialog[open]')) return;
+  if (event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && event.code === 'KeyB') {
+    event.preventDefault();
+    if (!event.repeat) {
+      toggleSidebar();
+      if (narrowNavigation.matches && !sidebarContent.hidden) sidebarToggle.focus();
+    }
+  } else if (event.key === 'Escape' && narrowNavigation.matches && !sidebarContent.hidden) {
+    event.preventDefault();
+    setSidebar(false);
+    sidebarToggle.focus();
+  }
+});
+document.addEventListener('pointerdown', event => {
+  if (narrowNavigation.matches && !sidebarContent.hidden && !sidebarToggle.closest('.navigation').contains(event.target)) {
+    setSidebar(false);
+  }
 });
 for (const section of document.querySelectorAll('details.rail-section, #rail-functions, #rail-plugins')) {
   const key = `oep.${section.id}.open`;
@@ -3101,7 +3147,7 @@ const plugins = bindPlugins((view, title, entry) => {
   plugins.hide();
   for (const id of ['chat-view', 'jobs-view', 'review-view', 'settings-view']) find(id).hidden = true;
   agentView.hidden = true;
-  for (const button of find('main-features').querySelectorAll('[aria-current]')) button.removeAttribute('aria-current');
+  for (const button of document.querySelectorAll(':is(#primary-navigation, #plugin-navigation) [aria-current]')) button.removeAttribute('aria-current');
   view.hidden = false;
   entry.setAttribute('aria-current', 'page');
   if (narrowNavigation.matches) setSidebar(false);
@@ -3526,6 +3572,7 @@ try {
   const legacyKnowledge = legacyKnowledgeLink(location.hash) ||
     ['oep.activeView', 'oep.view'].some(key => localStorage.getItem(key) === 'knowledge');
   const bootstrap = await connect();
+  restoreSidebar();
   if (!localStorage.getItem('oep.locale') && bootstrap.setupLocale) {
     setLocale(bootstrap.setupLocale);
     find('menu-locale').value = getLocale();
