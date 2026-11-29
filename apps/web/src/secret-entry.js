@@ -71,6 +71,7 @@ export function bindSecretEntry() {
     details.replaceChildren(...rows.flatMap(([label, value]) => {
       const term = document.createElement('dt');
       const description = document.createElement('dd');
+      description.setAttribute('data-ui-content', '');
       setText(term, label);
       setText(description, value);
       return [term, description];

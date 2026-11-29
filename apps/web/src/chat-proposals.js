@@ -146,6 +146,8 @@ export function bindChatProposals(forms) {
         for (const [label, value] of secretRows(offer)) {
           const term = document.createElement('dt');
           const description = document.createElement('dd');
+          // The label, reason and names come from the agent and the owner's data, not from the catalogs.
+          description.setAttribute('data-ui-content', '');
           setText(term, label);
           setText(description, value);
           facts.append(term, description);
