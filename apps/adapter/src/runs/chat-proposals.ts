@@ -15,7 +15,15 @@ export const proposalVariants = {
   knowledge: ['local', 'download', 'git', 'git-folder', 'marketplace'],
   mcp: ['local', 'download', 'remote', 'marketplace'],
 } as const;
-type SourceType = typeof proposalVariants[ProposalAction][number];
+// Server-staged drafts from the capability builder (OEP_AGENT_CAPABILITY_BUILDER 3.1). They have no prepare tool:
+// the builder stages them on `oep_build_submit` after its own checks and trials.
+export const builderActions = ['builder-workflow', 'builder-skill', 'builder-skill-revision', 'builder-plugin'] as const;
+export type BuilderAction = typeof builderActions[number];
+export type AnyProposalAction = ProposalAction | BuilderAction;
+type SourceType = typeof proposalVariants[ProposalAction][number] | 'build';
+const isBuilderAction = (action: unknown): action is BuilderAction => builderActions.includes(action as BuilderAction);
+const knownSource = (action: AnyProposalAction, type: unknown) => isBuilderAction(action) ? type === 'build' :
+  (proposalVariants[action] as readonly unknown[] | undefined)?.includes(type) ?? false;
 export type ProposalSource = { name?: string; type: SourceType; url?: string; folder?: string; file?: string; asset?: Identity };
 export const approvedHttps = (value: unknown) => {
   if (typeof value !== 'string' || value.length > 2048 || /[\\\s\p{Cc}]/u.test(value)) return;
@@ -51,7 +59,8 @@ export function parseProposal(action: ProposalAction, input: unknown): ProposalS
   }
 }
 
-type ProposalContext = { owner: string; conversation: string; current: () => boolean };
+/** The paired browser that sent the turn. Only that pairing can review or claim, and unpairing ends the request. */
+export type ProposalContext = { owner: string; conversation: string; current: () => boolean };
 type ProposalState = 'review_required' | 'review_opened' | 'applying' | 'applied' | 'failed' |
   'owner_cancelled' | 'workflow_imported_pending_approval' | 'mcp_saved_disabled' | 'outcome_unknown';
 export type ProposalPlan = {
@@ -62,18 +71,30 @@ export type ProposalPlan = {
   next?: ProposalPlan;
   cancel?: () => Promise<void>;
 };
-type Entry = { action: ProposalAction; source: ProposalSource; id: string; expires: number; state: ProposalState;
-  context: ProposalContext; plan: ProposalPlan; continuation?: string; fetching?: boolean };
+type Settled = 'applied' | 'owner_cancelled';
+/** Builder staging: the draft hash, a guard that the draft still has it, and reconciliation with the existing owner screen. */
+export type StagedDraft = {
+  digest: string; plan: ProposalPlan; guard: () => boolean; settled?: () => Settled | undefined; settle?: (applied: boolean) => void;
+};
+type Entry = { action: AnyProposalAction; source: ProposalSource; id: string; expires: number; state: ProposalState;
+  context: ProposalContext; plan: ProposalPlan; continuation?: string; fetching?: boolean } & Partial<Omit<StagedDraft, 'plan'>>;
 type Plan = (action: ProposalAction, source: ProposalSource, context: ProposalContext, signal: AbortSignal) => Promise<ProposalPlan>;
-type Receipt = { schemaVersion: 1; requestId: string; conversation: string; action: ProposalAction; sourceType: SourceType;
+type Receipt = { schemaVersion: 1; requestId: string; conversation: string; action: AnyProposalAction; sourceType: SourceType;
   origin: 'owner-chat'; event: string; state: ProposalState; at: number };
 type Audit = (entry: Receipt) => void;
 const terminal = new Set(['applied', 'failed', 'owner_cancelled', 'workflow_imported_pending_approval', 'mcp_saved_disabled', 'outcome_unknown']);
 const idPattern = /^[a-f0-9-]{36}$/;
+const ttl = 15 * 60_000;
+const closed = (): ProposalPlan => ({ route: '', label: '', prefill: {} });
 
 export class ProposalFault extends Error {}
 
-/** A prepare emits a public card. Only the paired UI can review, fetch, or atomically claim the continuation. */
+/**
+ * The one proposal layer for chat: Doctor prepare tools and capability builder submissions. A prepare or stage emits a
+ * public card. Only the paired UI that sent the turn can review, fetch, or atomically claim the continuation, within
+ * 15 minutes; unpairing or a restart ends every outstanding request. Audit rows carry enums and opaque IDs only.
+ * Interface notes: docs/design/OEP_PROPOSAL_LAYER.md.
+ */
 export class ChatProposals {
   private readonly entries = new Map<string, Entry>();
   private readonly receipts = new Map<string, Receipt>();
@@ -108,8 +129,8 @@ export class ChatProposals {
       let row: Receipt;
       try { row = JSON.parse(line); } catch { continue; }
       if (row?.schemaVersion !== 1 || row.origin !== 'owner-chat' || !idPattern.test(row.requestId) ||
-          !idPattern.test(row.conversation) || !proposalActions.includes(row.action) ||
-          !(proposalVariants[row.action] as readonly string[]).includes(row.sourceType) ||
+          !idPattern.test(row.conversation) || !(proposalActions.includes(row.action as ProposalAction) || isBuilderAction(row.action)) ||
+          !knownSource(row.action, row.sourceType) ||
           !Number.isSafeInteger(row.at) || row.at < this.time() - 7 * 24 * 3600_000 || row.at > this.time()) continue;
       latest.set(row.requestId, row);
     }
@@ -121,8 +142,32 @@ export class ChatProposals {
     }
   }
 
+  /** Ends a request with a terminal state and tells the builder, which records it on the draft. */
+  private close(entry: Entry, state: ProposalState, event: string) {
+    this.entries.delete(entry.id);
+    entry.state = state;
+    entry.plan = closed();
+    entry.continuation = undefined;
+    this.event(entry, event);
+    if (state === 'applied' || state === 'owner_cancelled') this.settle(entry, state === 'applied');
+  }
+
+  private settle(entry: Entry, applied: boolean) {
+    try { entry.settle?.(applied); } catch { /* The draft record is informational; the outcome stands. */ }
+  }
+
+  private reconcile(entry: Entry) {
+    if (!entry.settled || entry.state !== 'review_required' && entry.state !== 'review_opened') return false;
+    let settled: Settled | undefined;
+    try { settled = entry.settled(); } catch { return false; }
+    if (settled) this.close(entry, settled, settled === 'applied' ? 'applied' : 'owner_declined');
+    return Boolean(settled);
+  }
+
   private expire() {
     for (const [id, entry] of this.entries) {
+      // The owner may have acted in the existing screen (Workflow approval, Skill revision) since the last look.
+      if (this.reconcile(entry)) continue;
       if (entry.expires > this.time() && entry.context.current()) continue;
       this.entries.delete(id);
       if (entry.state === 'review_required' || entry.state === 'review_opened') {
@@ -149,13 +194,49 @@ export class ChatProposals {
       if (!context.current() || this.entries.size >= 32) return { state: 'error', code: 'owner_ui_required' };
       if (!this.canStage(plan)) return { state: 'error', code: 'item_too_large' };
       const id = randomUUID();
-      const entry: Entry = { action, source, id, context, plan, expires: this.time() + 15 * 60_000, state: 'review_required' };
+      const entry: Entry = { action, source, id, context, plan, expires: this.time() + ttl, state: 'review_required' };
       this.entries.set(id, entry);
       this.event(entry, 'prepared');
       return this.card(entry);
     } catch (error) {
       return { state: 'error', code: error instanceof ProposalFault ? error.message : 'invalid_input' };
     }
+  }
+
+  /**
+   * Builder-facing. Stages a checked and trialed draft for owner review. Never changes product state. The request is bound
+   * to the draft hash: a repeated stage of the same hash in the same conversation reuses the outstanding request, and
+   * review or claim fails once the guard reports that the draft changed.
+   */
+  stage(action: BuilderAction, context: ProposalContext, draft: StagedDraft) {
+    this.expire();
+    if (!context.current()) return { state: 'error' as const, code: 'owner_ui_required' };
+    if (!isBuilderAction(action) || !/^[a-f\d]{64}$/.test(draft.digest)) return { state: 'error' as const, code: 'invalid_input' };
+    for (const entry of this.entries.values()) {
+      if (entry.action === action && entry.digest === draft.digest && entry.context.owner === context.owner &&
+          entry.context.conversation === context.conversation && (entry.state === 'review_required' || entry.state === 'review_opened')) {
+        return this.card(entry);
+      }
+    }
+    if (this.entries.size >= 32) return { state: 'error' as const, code: 'conflict' };
+    if (!this.canStage(draft.plan)) return { state: 'error' as const, code: 'item_too_large' };
+    const { plan, ...binding } = draft;
+    const entry: Entry = { action, source: { type: 'build' }, id: randomUUID(), context, plan, expires: this.time() + ttl,
+      state: 'review_required', ...binding };
+    this.entries.set(entry.id, entry);
+    this.event(entry, 'prepared');
+    return this.card(entry);
+  }
+
+  /** Model-facing sanitized state, only within the conversation that prepared the request. */
+  state(id: unknown, conversation: string) {
+    this.expire();
+    const entry = typeof id === 'string' ? this.entries.get(id) : undefined;
+    if (entry) return entry.context.conversation === conversation ? this.card(entry) : { state: 'request_expired' as const };
+    const receipt = typeof id === 'string' ? this.receipts.get(id) : undefined;
+    if (!receipt || receipt.conversation !== conversation) return { state: 'request_expired' as const };
+    const { requestId, action, state, sourceType, at } = receipt;
+    return { requestId, action, state, sourceType, reviewTarget: action, expiresAt: new Date(at).toISOString() };
   }
 
   cards(owner: string, conversation: string) {
@@ -173,7 +254,7 @@ export class ChatProposals {
   pending() {
     this.expire();
     return [...this.entries.values()].filter(entry => entry.state === 'review_required' || entry.state === 'review_opened')
-      .map(entry => ({ id: entry.id, session: entry.context.conversation, at: entry.expires - 15 * 60_000 }));
+      .map(entry => ({ id: entry.id, session: entry.context.conversation, at: entry.expires - ttl }));
   }
 
   private entry(id: string, owner: string) {
@@ -181,7 +262,15 @@ export class ChatProposals {
     const entry = this.entries.get(id);
     if (!entry || entry.context.owner !== owner ||
       entry.state !== 'review_required' && entry.state !== 'review_opened') throw new ProposalFault('request_expired');
+    if (!this.unchanged(entry)) {
+      this.close(entry, 'failed', 'failed');
+      throw new ProposalFault('target_changed');
+    }
     return entry;
+  }
+
+  private unchanged(entry: Entry) {
+    try { return !entry.guard || entry.guard(); } catch { return false; }
   }
 
   private canStage(plan: ProposalPlan) {
@@ -202,12 +291,12 @@ export class ChatProposals {
 
   async fetch(id: string, owner: string, token: unknown, download: (action: ProposalAction, url: string, plan: ProposalPlan) => Promise<ProposalPlan>) {
     const entry = this.entry(id, owner);
-    if (entry.source.type !== 'download' || !entry.source.url || entry.continuation !== token ||
+    if (isBuilderAction(entry.action) || entry.source.type !== 'download' || !entry.source.url || entry.continuation !== token ||
         !entry.continuation || entry.fetching || entry.plan.artifact) throw new ProposalFault('consent_required');
     entry.fetching = true;
     this.event(entry, 'fetch_authorized');
     try {
-      const plan = await download(entry.action, entry.source.url, entry.plan);
+      const plan = await download(entry.action as ProposalAction, entry.source.url, entry.plan);
       if (this.entry(id, owner) !== entry || entry.continuation !== token) throw new ProposalFault('request_expired');
       if (!this.canStage(plan)) throw new ProposalFault('item_too_large');
       entry.plan = plan;
@@ -238,6 +327,7 @@ export class ChatProposals {
       await cancel?.();
       entry.state = 'owner_cancelled';
       this.event(entry, 'owner_declined');
+      this.settle(entry, false);
     } catch {
       entry.state = 'outcome_unknown';
       this.event(entry, 'outcome_unknown');
@@ -253,6 +343,7 @@ export class ChatProposals {
     entry.state = 'applying';
     try {
       if (entry.plan.check && (!input || !await entry.plan.check(input))) throw new ProposalFault('target_changed');
+      if (!this.unchanged(entry)) throw new ProposalFault('target_changed');
       if (!entry.context.current() || entry.expires <= this.time()) throw new ProposalFault('request_expired');
       this.event(entry, 'owner_approved');
     } catch (error) {
@@ -276,8 +367,9 @@ export class ChatProposals {
           return entry.continuation;
         }
         entry.state = uncertain ? 'outcome_unknown' : applied ? entry.plan.outcome ?? 'applied' : 'failed';
-        entry.plan = { route: '', label: '', prefill: {} };
+        entry.plan = closed();
         this.event(entry, uncertain ? 'outcome_unknown' : applied ? 'applied' : 'failed');
+        if (applied && !uncertain) this.settle(entry, true);
       },
     };
   }
