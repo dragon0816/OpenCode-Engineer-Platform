@@ -1,5 +1,6 @@
-// Owner side of the capability builder: consent cards from chat, the test evidence (proof bundle) in review panels,
-// the Skill import review, and project Python environments. Every change still goes through an existing owner action.
+// Owner side of the capability builder: the review screens behind its chat consent cards (ChatProposals), the test
+// evidence (proof bundle) in review panels, the Skill import review, and project Python environments. Every change still
+// goes through an existing owner action.
 import { errorText, request } from './api.js';
 import { message, setText, t } from './i18n.js';
 import { capabilityAction as action, capabilityBadge } from './capability-cards.js';
@@ -49,12 +50,14 @@ export function proofSection(proof) {
 }
 
 /**
- * Opens the existing owner form for a consent card. The model never reaches these routes; the owner's own click in this
- * paired UI is the approval.
+ * Opens the existing owner screen for a builder consent card (a ChatProposals card in the conversation). The model never
+ * reaches these routes; the owner's own click in this paired UI is the approval.
  */
-export function bindBuilderReview({ openPanel, openWorkflow, openSkillRevision, reviewPlugin, refresh }) {
+export function bindBuilderReview({ openPanel, openWorkflow, openSkillRevision, refresh }) {
+  // A new Skill: the staged package with its instructions and test evidence. Install is the existing Skills → Import
+  // operation, claimed once with this card's continuation.
   async function skillInstall(review, opener) {
-    const { form } = review;
+    const form = review.prefill;
     const { body, signal } = openPanel('builder-skill-' + review.requestId, message('builder.skill-install-title', { name: form.name }), opener);
     if (body.dataset.builderReview) return;
     body.dataset.builderReview = 'skill-install';
@@ -75,7 +78,8 @@ export function bindBuilderReview({ openPanel, openWorkflow, openSkillRevision, 
       if (operation === 'apply' && !window.confirm(t('builder.install-skill-confirm', { name: form.name }))) return;
       install.disabled = decline.disabled = true;
       try {
-        await request(`/api/proposals/${review.requestId}/${operation}`, { data: { continuation: review.continuation }, signal });
+        if (operation === 'apply') await request('/api/capabilities/skills/zip', { data: {}, proposal: review.continuation, signal });
+        else await request(`/api/chat-proposals/${review.requestId}/decline`, { data: { continuation: review.continuation }, signal });
         setText(status, operation === 'apply' ? message('builder.skill-installed') : message('builder.declined'));
         controls.hidden = true;
         refresh?.();
@@ -86,35 +90,12 @@ export function bindBuilderReview({ openPanel, openWorkflow, openSkillRevision, 
     }
   }
 
-  async function openProposal(card, opener) {
-    const review = await request(`/api/proposals/${card.requestId}/open`, { data: {} });
-    const { form } = review;
-    if (review.reviewTarget === 'workflow-review') await openWorkflow(form.workflowId, opener);
-    else if (review.reviewTarget === 'skill-revision') await openSkillRevision(form.name, form.name, form.revision, opener);
-    else if (review.reviewTarget === 'skill-install') await skillInstall(review, opener);
-    else if (review.reviewTarget === 'plugin-install') reviewPlugin(form.preview);
+  async function openProposal(review, opener) {
+    const form = review.prefill;
+    if (review.action === 'builder-workflow') await openWorkflow(form.workflowId, opener);
+    else if (review.action === 'builder-skill-revision') await openSkillRevision(form.name, form.name, form.revision, opener);
+    else if (review.action === 'builder-skill') await skillInstall(review, opener);
     refresh?.();
-  }
-
-  function proposalControls(card) {
-    const box = element('div', undefined, 'builder-card');
-    box.dataset.proposal = card.state;
-    const label = {
-      review_required: message('builder.state-review-required'), review_opened: message('builder.state-review-opened'),
-      applied: message('builder.state-applied'), declined: message('builder.declined'), expired: message('builder.state-expired'),
-      failed: message('builder.failed'), outcome_unknown: message('builder.state-unknown'),
-    }[card.state] ?? message('builder.state-unknown');
-    box.append(capabilityBadge(label, card.state === 'applied' ? 'active' : card.state === 'review_required' ? 'pending' : 'neutral'));
-    if (card.state === 'review_required' || card.state === 'review_opened') {
-      const open = action(message('builder.review'), () => {
-        open.disabled = true;
-        void openProposal(card, open).catch(error => window.alert(errorText(error))).finally(() => { open.disabled = false; });
-      });
-      open.className = 'button-primary';
-      open.dataset.proposalOpen = card.requestId;
-      box.append(open);
-    }
-    return box;
   }
 
   function pythonFiles(python) {
@@ -186,5 +167,5 @@ export function bindBuilderReview({ openPanel, openWorkflow, openSkillRevision, 
     await load().catch(error => setText(status, errorText(error)));
   }
 
-  return { openProposal, proposalControls, pythonFiles, pythonEnvironments };
+  return { openProposal, pythonFiles, pythonEnvironments };
 }

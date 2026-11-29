@@ -3,6 +3,7 @@
 // and the plugin package validator plus the plugin install consent screen. Nothing here approves, installs or grants.
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { zipSync } from 'fflate';
 import { atRepo } from '../../../../launcher/src/paths.ts';
 import { detect } from '../../../../../scripts/phase0/secret-scan.mjs';
 import { packPlugin } from '../../../../../scripts/plugins/package.mjs';
@@ -12,7 +13,7 @@ import { objectRecord } from '../../opencode/tool-transport.ts';
 import { PluginError } from '../../plugins/zip.ts';
 import type { PluginRegistry } from '../../plugins/registry.ts';
 import { parseSkill, readWorkflow, type CapabilityLibrary } from '../capability-library.ts';
-import type { Proposals, ProposalOrigin } from '../proposals.ts';
+import type { ChatProposals, ProposalContext } from '../chat-proposals.ts';
 import type { PythonSandbox } from '../python-sandbox.ts';
 // Same per-call cap as oep_python from chat (kept here to avoid an import cycle with build-tools.ts).
 const sandboxChatSeconds = 75;
@@ -32,67 +33,26 @@ const text = (bytes: Uint8Array | undefined) => {
 const finding = (id: string, message: string, file?: string, line?: number): Finding =>
   ({ id, severity: 'error', message, ...(file && { file }), ...(line && { line }) });
 
-export type BuilderContext = { owner: BuildOwner; origin: ProposalOrigin; model: string; signal: AbortSignal; current: () => void };
+/**
+ * `pairing` is the paired owner browser that sent the turn. Submissions are staged in the shared chat proposal layer
+ * (ChatProposals) for that pairing only; a turn without one can draft, check and trial but not submit.
+ */
+export type BuilderContext = { owner: BuildOwner; pairing?: Omit<ProposalContext, 'conversation'>; model: string; signal: AbortSignal;
+  current: () => void };
 type Dependencies = {
   store: BuildStore; library: () => CapabilityLibrary; workflowStore: () => WorkflowStore; workflows?: WorkflowService;
-  sandbox?: PythonSandbox; environment: (owner: BuildOwner) => string; proposals: Proposals; plugins?: PluginRegistry;
+  sandbox?: PythonSandbox; environment: (owner: BuildOwner) => string; proposals: ChatProposals; plugins?: PluginRegistry;
   workflowsEnabled: () => boolean; redact: (text: string) => string;
 };
-type WorkflowStaged = { build: string; workflowId: string; digest: string };
-type SkillInstallStaged = { build: string; name: string; digest: string };
-type SkillRevisionStaged = { build: string; name: string; revision: number; digest: string };
-type PluginStaged = { build: string; packageDigest: string; digest: string };
+// Where each submission opens for the owner. The names are kept for the model-facing result.
+const reviewTargets = { 'builder-workflow': 'workflow-review', 'builder-skill': 'skill-install',
+  'builder-skill-revision': 'skill-revision', 'builder-plugin': 'plugin-install' } as const;
 
 export class Builder {
   private readonly deps: Dependencies;
 
   constructor(deps: Dependencies) {
     this.deps = deps;
-    const { proposals } = deps;
-    // Workflows: the owner previews and approves in the existing Workflow panel. Approval binds the draft's digest.
-    proposals.register<WorkflowStaged>({ action: 'builder.workflow', reviewTarget: 'workflow-review', ttlMs: 24 * 60 * 60_000,
-      open: staged => ({ workflowId: staged.workflowId, proof: this.proofFor(staged.build) }),
-      outcome: staged => {
-        const workflow = this.deps.library().workflow(staged.workflowId);
-        if (!workflow || workflowDigest(workflow) !== this.submittedWorkflowDigest(staged.build)) return 'pending';
-        if (!this.deps.workflowStore().approved(workflow)) return 'pending';
-        this.settle(staged.build, staged.digest, 'approved');
-        return 'applied';
-      } });
-    // New Skills: the owner reviews the staged package and presses Import, the same operation as Skills → Import.
-    proposals.register<SkillInstallStaged>({ action: 'builder.skill-install', reviewTarget: 'skill-install', ttlMs: 24 * 60 * 60_000,
-      open: staged => this.skillReview(staged),
-      apply: staged => {
-        const record = this.current(staged.build, staged.digest);
-        const files = this.deps.store.files(record.id);
-        if (parseSkill(files).name !== staged.name) throw new HttpError(409, 'proposal-conflict');
-        this.deps.library().install(files, 'OEP builder · ' + staged.name);
-        this.settle(staged.build, staged.digest, 'approved');
-        return { name: staged.name };
-      } });
-    // Skill edits: a checked revision in the existing revision panel, approved there.
-    proposals.register<SkillRevisionStaged>({ action: 'builder.skill-revision', reviewTarget: 'skill-revision', ttlMs: 24 * 60 * 60_000,
-      open: staged => ({ name: staged.name, revision: staged.revision, proof: this.proofFor(staged.build) }),
-      outcome: staged => {
-        const state = this.revisionState(staged.name, staged.revision);
-        if (state === 'installed' || state === 'previous') { this.settle(staged.build, staged.digest, 'approved'); return 'applied'; }
-        if (state === 'discarded' || state === undefined) { this.settle(staged.build, staged.digest, 'declined'); return 'declined'; }
-        return 'pending';
-      } });
-    // Plugins: the existing install consent screen, opened with the packed build.
-    proposals.register<PluginStaged>({ action: 'builder.plugin-install', reviewTarget: 'plugin-install', ttlMs: 24 * 60 * 60_000,
-      open: (staged, owner) => {
-        const record = this.current(staged.build, staged.digest);
-        if (!this.deps.plugins) throw new HttpError(503, 'proposal-missing');
-        const packed = packPlugin(this.deps.store.folder(record.id));
-        if (packed.digest !== staged.packageDigest) throw new HttpError(409, 'proposal-conflict');
-        return { preview: this.deps.plugins.preview(packed.bytes, owner), proof: this.proofFor(staged.build) };
-      },
-      outcome: staged => {
-        const installed = this.deps.plugins?.list().some(plugin => (plugin as { digest?: string }).digest === staged.packageDigest);
-        if (installed) { this.settle(staged.build, staged.digest, 'approved'); return 'applied'; }
-        return 'pending';
-      } });
   }
 
   private revisionState(name: string, revision: number) {
@@ -107,14 +67,12 @@ export class Builder {
     } catch { /* A removed build has nothing to record. */ }
   }
 
-  private current(id: string, digest: string) {
-    let record: BuildRecord;
-    try { record = this.deps.store.get(id); }
-    catch { throw new HttpError(409, 'proposal-conflict'); }
-    if (record.digest !== digest || record.state !== 'submitted' || record.submission?.digest !== digest) {
-      throw new HttpError(409, 'proposal-conflict');
-    }
-    return record;
+  /** The proposal guard: the build still holds the submitted draft hash. Any edit resets the submission. */
+  private unchanged(id: string, digest: string) {
+    try {
+      const record = this.deps.store.get(id);
+      return record.digest === digest && record.state === 'submitted' && record.submission?.digest === digest;
+    } catch { return false; }
   }
 
   private submittedWorkflowDigest(id: string) {
@@ -145,7 +103,8 @@ export class Builder {
   }
 
   status(record: BuildRecord) {
-    const proposal = record.submission ? this.deps.proposals.status(record.submission.requestId, record.owner.session) : undefined;
+    const proposal = record.submission && record.owner.session ?
+      this.deps.proposals.state(record.submission.requestId, record.owner.session) : undefined;
     return { build: record.id, kind: record.kind, name: record.name, state: record.state, digest: record.digest,
       ...(record.workflowId && { workflowId: record.workflowId }), ...(record.base && { revises: record.base }),
       check: record.check?.digest === record.digest ? record.check.result : 'not-run',
@@ -350,9 +309,8 @@ export class Builder {
     try { return this.proof(this.deps.store.get(id)); } catch { return undefined; }
   }
 
-  private skillReview(staged: SkillInstallStaged) {
-    const record = this.current(staged.build, staged.digest);
-    const files = this.deps.store.files(record.id);
+  /** What the owner's Skill review panel shows before Install: the instructions, the files and the test evidence. */
+  private skillReview(record: BuildRecord, files: Map<string, Uint8Array>) {
     const skill = parseSkill(files);
     return { name: skill.name, description: skill.description, instructions: skill.instructions.replace(/^---\n[\s\S]*?\n---\n/, '').trim(),
       files: [...files].map(([path, data]) => ({ path, bytes: data.length, sha256: sha256(data) })), digest: record.digest,
@@ -366,42 +324,71 @@ export class Builder {
     if (this.deps.redact(args.summary) !== args.summary || (args.notCovered ?? []).some(item => this.deps.redact(item) !== item)) {
       throw new BuildError('build-secret');
     }
+    // Only the paired owner browser that sent this turn can review the card (ChatProposals binds the request to it).
+    const pairing = context.pairing;
+    if (!pairing?.current() || !context.owner.session) throw new BuildError('owner_ui_required');
+    const proposal: ProposalContext = { ...pairing, conversation: context.owner.session };
     record = this.deps.store.update(record.id, context.owner, current => ({ ...current, summary: args.summary, notCovered: args.notCovered ?? [] }));
     const proof = this.proof(record);
+    const { id, digest } = record;
+    const guard = () => this.unchanged(id, digest);
+    const settle = (applied: boolean) => this.settle(id, digest, applied ? 'approved' : 'declined');
     let target: Submission['target'];
-    let prepared;
-    const summary = { kind: record.kind, name: record.name, checks: record.check!.result, trials: proof.trials.length };
+    let action: keyof typeof reviewTargets;
+    let prepared: ReturnType<ChatProposals['stage']>;
     if (record.kind === 'workflow') {
+      // The owner previews and approves in the existing Workflow panel. Approval binds the draft's definition digest,
+      // and only the owner's own preview counts; the card reports the outcome of that approval.
       const workflow = this.workflowFor(record);
       const saved = this.deps.library().saveWorkflowDraft(Buffer.from(JSON.stringify(workflow.definition)));
       target = { kind: 'workflow', id: saved.id };
-      prepared = this.deps.proposals.prepare<WorkflowStaged>('builder.workflow', context.origin,
-        { sourceType: 'builder-workflow', digest: record.digest, summary: { ...summary, workflowId: saved.id },
-          staged: { build: record.id, workflowId: saved.id, digest: record.digest } });
+      action = 'builder-workflow';
+      prepared = this.deps.proposals.stage(action, proposal, { digest, guard, settle,
+        plan: { route: '', label: saved.id, prefill: { workflowId: saved.id } },
+        settled: () => {
+          const current = this.deps.library().workflow(saved.id);
+          return current && workflowDigest(current) === this.submittedWorkflowDigest(id) && this.deps.workflowStore().approved(current)
+            ? 'applied' : undefined;
+        } });
     } else if (record.kind === 'skill' && record.base) {
+      // A checked revision in the existing revision panel, approved or discarded there.
       const library = this.deps.library();
       const revision = library.reviseSkill(record.base);
       const source = text(this.deps.store.files(record.id).get('SKILL.md'))!;
       const saved = library.editSkillRevision(record.base, revision.revision, 'save', revision.digest, source)!;
       const checked = library.editSkillRevision(record.base, revision.revision, 'check', saved.digest, undefined)!;
-      target = { kind: 'skill-revision', name: record.base, revision: checked.revision };
-      prepared = this.deps.proposals.prepare<SkillRevisionStaged>('builder.skill-revision', context.origin,
-        { sourceType: 'builder-skill', digest: record.digest, summary: { ...summary, revision: checked.revision },
-          staged: { build: record.id, name: record.base, revision: checked.revision, digest: record.digest } });
+      const name = record.base;
+      target = { kind: 'skill-revision', name, revision: checked.revision };
+      action = 'builder-skill-revision';
+      prepared = this.deps.proposals.stage(action, proposal, { digest, guard, settle,
+        plan: { route: '', label: name, prefill: { name, revision: checked.revision } },
+        settled: () => {
+          const state = this.revisionState(name, checked.revision);
+          return state === 'installed' || state === 'previous' ? 'applied' : state === 'discarded' || state === undefined ? 'owner_cancelled' : undefined;
+        } });
     } else if (record.kind === 'skill') {
+      // The owner reviews the staged package and presses Install, which is the existing Skills → Import (ZIP) operation.
+      const files = this.deps.store.files(record.id);
+      const bytes = Buffer.from(zipSync(Object.fromEntries([...files].map(([path, data]) => [path, data]))));
       target = { kind: 'skill-install', name: record.name };
-      prepared = this.deps.proposals.prepare<SkillInstallStaged>('builder.skill-install', context.origin,
-        { sourceType: 'builder-skill', digest: record.digest, summary, staged: { build: record.id, name: record.name, digest: record.digest } });
+      action = 'builder-skill';
+      prepared = this.deps.proposals.stage(action, proposal, { digest, guard, settle,
+        plan: { route: '/api/capabilities/skills/zip', label: record.name, prefill: this.skillReview(record, files),
+          artifact: { name: `OEP builder · ${record.name}.zip`, bytes, digest: sha256(bytes) }, check: guard } });
     } else {
+      // The existing plugin install consent dialog, opened with the packed build.
       const packed = packPlugin(this.deps.store.folder(record.id));
       target = { kind: 'plugin-install', id: packed.manifest.id, packageDigest: packed.digest };
-      prepared = this.deps.proposals.prepare<PluginStaged>('builder.plugin-install', context.origin,
-        { sourceType: 'builder-plugin', digest: record.digest, summary: { ...summary, plugin: packed.manifest.id },
-          staged: { build: record.id, packageDigest: packed.digest, digest: record.digest } });
+      action = 'builder-plugin';
+      prepared = this.deps.proposals.stage(action, proposal, { digest, guard, settle,
+        plan: { route: '/api/plugins/install', label: packed.manifest.id, prefill: { plugin: packed.manifest.id, proof },
+          artifact: { name: packed.manifest.id + '.oepplugin', bytes: Buffer.from(packed.bytes), digest: packed.digest } } });
     }
+    if (!('requestId' in prepared)) throw new BuildError(prepared.code);
     this.deps.store.update(record.id, context.owner, current => ({ ...current, state: 'submitted',
       submission: { digest: current.digest, proofDigest: proof.proofDigest, requestId: prepared.requestId, at: Date.now(), target } }));
-    return { ...prepared, build: record.id, proofDigest: proof.proofDigest, target,
+    return { kind: 'proposal', state: prepared.state, requestId: prepared.requestId, action, reviewTarget: reviewTargets[action],
+      expiresAt: prepared.expiresAt, build: record.id, proofDigest: proof.proofDigest, target,
       message: 'Submitted for owner review. Only the owner can approve it on the local OEP screen.' };
   }
 

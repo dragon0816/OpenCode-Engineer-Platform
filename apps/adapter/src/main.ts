@@ -76,10 +76,9 @@ import { legacyWorkspace, prepareBiWorkspace } from './runs/agent-ledger.ts';
 import { agentManagement, projectGitFolder } from './http/agents.ts';
 import { dpapiStorage } from './opencode/mcp-oauth-storage.ts';
 import { capabilityManagement } from './http/capabilities.ts';
-import { builderRoutes } from './http/builder.ts';
+import { pythonEnvironmentRoutes } from './http/python-envs.ts';
 import { Builder } from './runs/builder/builder.ts';
 import { BuildStore } from './runs/builder/build-store.ts';
-import { Proposals } from './runs/proposals.ts';
 import { PythonEnvironments } from './runs/python-env.ts';
 import { PythonSandbox } from './runs/python-sandbox.ts';
 import { knowledgeExport, type PortableContext } from './http/knowledge-portable.ts';
@@ -365,18 +364,15 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   }
   const chat: ChatService = new ChatService(store, runtime, root, join(runtime.root, 'web-turns.jsonl'), (id) => events.notify(id), store, dispatcher,
     delegations, referencePicker, workflows, productDocs, doctor, proposals);
-  // Capability builder (B0): shared proposal layer, per-project sandbox Python and builder tools.
-  const proposalAudit = join(runtime.root, 'proposals.jsonl');
-  const builderProposals = new Proposals(event => appendFileSync(proposalAudit, JSON.stringify(event) + '\n'));
-  builderProposals.onChange(sessionID => events.notify(sessionID));
+  // Capability builder (B0): per-project sandbox Python and builder tools. Submissions are ChatProposals cards.
   const pythonEnvironments = new PythonEnvironments(pluginRoot);
   const pythonSandbox = new PythonSandbox(pluginRoot, pythonEnvironments);
   const builder = new Builder({ store: new BuildStore(pluginRoot), library: () => store.capabilityLibrary(),
-    workflowStore: () => store.workflowStore(), workflows, sandbox: pythonSandbox, proposals: builderProposals, plugins,
+    workflowStore: () => store.workflowStore(), workflows, sandbox: pythonSandbox, proposals, plugins,
     environment: owner => pythonEnvironments.ensure(owner.agent, owner.project).id,
     workflowsEnabled: () => enabledPreviews().includes('workflows'), redact: runtime.redact });
-  chat.useBuilder({ builder, sandbox: pythonSandbox, environments: pythonEnvironments, proposals: builderProposals });
-  const builderApi = builderRoutes(builderProposals, pythonEnvironments, pythonSandbox);
+  chat.useBuilder({ builder, sandbox: pythonSandbox, environments: pythonEnvironments });
+  const pythonApi = pythonEnvironmentRoutes(pythonEnvironments, pythonSandbox);
   const agentTasks = new AgentTaskRunner(store, runtime, chat, workflows, session => {
     sessions.set(session.id, session);
     upstreamIDs.set(session.upstreamID, session.id);
@@ -850,9 +846,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       } else send(response, 200, result.preview);
       return;
     }
-    if (path.startsWith('/api/proposals') || path.startsWith('/api/python-envs')) {
+    if (path.startsWith('/api/python-envs')) {
       const limit = /\/wheels$/.test(path) ? undefined : 16 * 1024;
-      const result = await builderApi(path, method, request, () => body(request, limit), csrf);
+      const result = await pythonApi(path, method, request, () => body(request, limit));
       if (result && typeof result === 'object' && 'download' in result) {
         response.setHeader('Cache-Control', 'no-store');
         sendDownload(response, (result as { download: Parameters<typeof sendDownload>[1] }).download);

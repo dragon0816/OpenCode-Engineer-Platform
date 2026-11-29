@@ -63,7 +63,6 @@ import { parameterMatches, workflowFields, workflowId } from '../runs/workflow-d
 import { builderToolNames, pythonTool } from '../opencode/permissions.ts';
 import type { Builder } from '../runs/builder/builder.ts';
 import { invokeBuilderTool } from '../runs/builder/build-tools.ts';
-import type { Proposals } from '../runs/proposals.ts';
 import { PythonEnvironments } from '../runs/python-env.ts';
 import type { PythonSandbox } from '../runs/python-sandbox.ts';
 
@@ -89,7 +88,6 @@ type ToolCard = SearchReport & {
   id: string; name: string; status: 'running' | 'done' | 'failed' | 'cancelled'; startedAt: number; finishedAt?: number;
   input: string; output: string;
   workflow?: { id: string; assistant: string; prefill: Record<string, unknown>; run?: string };
-  proposal?: { requestId: string; action: string; reviewTarget: string; state: string };
   python?: { env: string; run: string; files: { path: string; bytes: number; sha256: string }[] };
 };
 
@@ -154,10 +152,12 @@ export class ChatService {
   private readonly stop = new AbortController();
   private readonly submitApprovals = new SubmitApprovals();
   private readonly recovering = new Set<string>();
-  private readonly pairedTurns = new Map<string, { owner: string; current: () => boolean }>();
+  // The paired owner browser that sent each web turn. `product` marks turns of Main in the default project, which get the
+  // Doctor product tools; every paired web turn can submit capability builder drafts to that pairing.
+  private readonly pairedTurns = new Map<string, { owner: string; current: () => boolean; product: boolean }>();
   private readonly switching = new Set<string>();
   private readonly executing = new Map<string, { stop: AbortController; done: Promise<void> }>();
-  private building?: { builder: Builder; sandbox: PythonSandbox; environments: PythonEnvironments; proposals: Proposals };
+  private building?: { builder: Builder; sandbox: PythonSandbox; environments: PythonEnvironments };
 
   /** Enables the capability builder and sandbox Python tools (design OEP_AGENT_CAPABILITY_BUILDER, phase B0). */
   useBuilder(building: NonNullable<ChatService['building']>) {
@@ -329,11 +329,14 @@ export class ChatService {
     const browsing = { browser: webRead && Boolean(this.runtime.agentBrowser) && skillNames.includes('agent-browser'),
       webTest: webRead && Boolean(this.runtime.agentBrowser) && skillNames.includes('web-test'),
       // searxng-search uses the local SearXNG, or OEP's other search when SearXNG is off or missing.
-      ownerProductTools: !task && session.project === 'default' && Boolean(turnId && this.pairedTurns.get(turnId)?.current()),
+      ownerProductTools: !task && session.project === 'default' && Boolean(turnId && this.pairedTurns.get(turnId)?.product &&
+        this.pairedTurns.get(turnId)?.current()),
       searxng: !task && !confidential && Boolean(webSettings && webSettings.webSearch) && skillNames.includes('searxng-search') &&
         (webSearch || this.ledger.searxngFallback() && Boolean(this.runtime.searxng?.available())),
       // Builder tools are proposal-only. Sandbox Python has no network, so confidential context may use it.
-      builder: !task && !delegated && Boolean(this.building && this.runtime.toolTickets) && skillNames.some(name => builderSkills.includes(name)),
+      // Builder submissions are bound to the paired owner browser that sent the turn, so only paired web turns get them.
+      builder: !task && !delegated && origin === 'web' && Boolean(turnId && this.pairedTurns.get(turnId)?.current()) &&
+        Boolean(this.building && this.runtime.toolTickets) && skillNames.some(name => builderSkills.includes(name)),
       python: !task && !delegated && Boolean(this.building && this.runtime.toolTickets) && skillNames.some(name => pythonSkills.includes(name)) };
     const permissions = this.permissions(session, owner.agentID, owner.workspaceID, origin, vaults,
       Boolean(!task && turnId && this.runtime.toolTickets && this.delegations?.allows(turnId, this.store.runStore)),
@@ -448,21 +451,15 @@ export class ChatService {
     return { data };
   }
 
-  // Consent cards and sandbox output links come from server records, never from model text alone.
-  private toolExtras(session: WebSession, name: string, content: string[]): Pick<ToolCard, 'proposal' | 'python'> {
+  // Sandbox output links come from server records, never from model text alone. Builder consent cards are ChatProposals
+  // cards, listed with the conversation state like the Doctor cards.
+  private toolExtras(session: WebSession, name: string, content: string[]): Pick<ToolCard, 'python'> {
     if (!this.building) return {};
     let result: Record<string, unknown> | undefined;
     for (const text of content) {
       try { result = objectRecord(JSON.parse(text)); if (result) break; } catch { /* Plain text output. */ }
     }
     if (!result) return {};
-    if (builderToolNames.some(tool => name.endsWith(tool)) && typeof result.requestId === 'string') {
-      const status = this.building.proposals.status(result.requestId, session.id);
-      if ('requestId' in status) {
-        const card = this.building.proposals.cards(session.id).find(item => item.requestId === status.requestId);
-        if (card) return { proposal: { requestId: card.requestId, action: card.action, reviewTarget: card.reviewTarget, state: card.state } };
-      }
-    }
     if (name.endsWith(pythonTool) && typeof result.run === 'string' && /^[a-f\d]{32}$/.test(result.run) && Array.isArray(result.files)) {
       const owner = this.store.sessionOwner(session);
       const env = owner && this.pythonEnvironment(owner.agentID, session.project);
@@ -660,7 +657,9 @@ export class ChatService {
     const modelFallback = this.runtime.aliases.includes(session.alias) ? undefined : this.runtime.alias;
     const accept = () => {
       if (this.store.hasTurn(input.id)) throw new HttpError(409, 'message-id-unavailable');
-      if (pair && !channel && !lease && owner.agentID === 'main' && session.project === 'default') this.pairedTurns.set(input.id, pair);
+      if (pair && !channel && !lease) {
+        this.pairedTurns.set(input.id, { ...pair, product: owner.agentID === 'main' && session.project === 'default' });
+      }
       try { return this.acceptTurn(session, input, hash, reply, channel, lease); }
       catch (error) { this.pairedTurns.delete(input.id); throw error; }
     };
@@ -932,7 +931,8 @@ export class ChatService {
     let unsubscribe: (() => void) | undefined;
     let closeTickets: (() => void) | undefined;
     let workbookWritten = false;
-    const paired = this.pairedTurns.get(run.id);
+    const pairing = this.pairedTurns.get(run.id);
+    const paired = pairing?.product ? pairing : undefined;
     const startup = paired?.current() && this.runtime.startupReadiness?.begin();
     let gatewayAttempted = false;
     let startupFailure: 'peer-ownership-timeout' | 'deadline' | 'broker-unavailable' | 'invalid-profile' | 'other' | undefined;
@@ -1308,7 +1308,7 @@ export class ChatService {
           if (name === pythonTool || name === 'oep_build_trial') extendForSandbox();
           const owner = { agent: scope.agentID, project: session.project, session: session.id };
           return invokeBuilderTool(name, args, { owner, model: scope.model, signal: toolSignal,
-            origin: { sessionID: session.id, agentID: scope.agentID, runID: run.id, origin: scope.origin === 'channel' ? 'channel' : 'web' },
+            pairing: pairing && { owner: pairing.owner, current: pairing.current },
             current: () => { if (!liveScope()) throw new Error('Tool authorization changed'); toolSignal.throwIfAborted(); },
             readAttachment: id => {
               const file = this.attachments.read(session.id, this.workspace(session), id, true);

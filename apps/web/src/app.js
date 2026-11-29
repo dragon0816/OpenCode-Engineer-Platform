@@ -260,11 +260,6 @@ function toolCard(tool, previous) {
     fields.append(open);
     card.open = true;
   }
-  // Consent card: the owner opens the existing review form; the model's text never approves anything.
-  if (tool.proposal) {
-    fields.append(builderReview.proposalControls(tool.proposal));
-    card.open = true;
-  }
   if (tool.python?.files.length) fields.append(builderReview.pythonFiles(tool.python));
   for (const [label, value] of [[message('ui.input'), tool.input], [message('chat.output'), tool.output]]) {
     fields.append(node('strong', label));
@@ -3180,7 +3175,7 @@ const plugins = bindPlugins((view, title, entry) => {
 find('settings-open-mcp').addEventListener('click', () => plugins.open('mcp'));
 const builderReview = bindBuilderReview({ openPanel: openFeaturePreview, openWorkflow: (id, opener) => plugins.openWorkflow(id, opener),
   openSkillRevision: (name, title, revision, opener) => plugins.openSkillRevision(name, title, revision, opener),
-  reviewPlugin: preview => plugins.reviewPluginPreview(preview), refresh: () => { if (current) refresh(current); } });
+  refresh: () => { if (current) refresh(current); } });
 find('open-python-envs').addEventListener('click', () => void builderReview.pythonEnvironments(find('open-python-envs')));
 for (const id of ['open-chat', 'open-jobs']) {
   find(id).addEventListener('click', () => { find('review-view').hidden = true; });
@@ -3586,6 +3581,7 @@ const renderChatProposals = bindChatProposals({
   },
   git: offer => knowledge.proposeSubscription(offer),
   open: section => plugins.open(section),
+  builder: (offer, opener) => builderReview.openProposal(offer, opener),
 });
 const showDoctorTarget = bindDoctor(area => {
   if (area === 'mcp' || area === 'plugins' || area === 'marketplace') {

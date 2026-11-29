@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { builderToolNames } from '../../apps/adapter/src/opencode/permissions.ts';
+import { proposalTools } from '../../apps/adapter/src/opencode/product-tools.ts';
 import { targets } from '../../apps/adapter/src/runs/workflow-definition.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { sse, until } from '../../scripts/phase0/probe-http.ts';
@@ -22,6 +23,7 @@ const json = async (response: Response, status = 200) => {
   return body;
 };
 const fixed = (value: unknown) => ({ source: 'fixed', value });
+const prepareOnly = new Set(proposalTools.map(({ name }) => name).filter(name => /^oep_prepare_[a-z]+(?:_install)?$/.test(name)));
 
 test('a Workflow built from chat goes through draft, check, trial and submit, and only the owner approves it in the UI', { timeout: 300_000 }, async () => {
   const root = mkdtempSync(join(dataDirectory(), 'builder-chat-'));
@@ -35,7 +37,9 @@ test('a Workflow built from chat goes through draft, check, trial and submit, an
     const { model, messages, tools } = JSON.parse(body) as WireRequest & { stream: boolean };
     const names = (tools ?? []).map(({ function: fn }) => fn?.name ?? '');
     for (const name of builderToolNames) assert.ok(names.includes(name), name);
-    assert.deepEqual(names.filter(name => name.startsWith('oep_') && /approve|install|enable|grant/.test(name)), []);
+    // No model tool approves, installs, enables or grants. The only names with such a word are the Doctor prepare tools,
+    // which stage a card like the builder does (tests/contract/chat-proposals.test.ts: they cannot self-approve).
+    assert.deepEqual(names.filter(name => name.startsWith('oep_') && /approve|install|enable|grant/.test(name) && !prepareOnly.has(name)), []);
     const lastUser = messages.findLastIndex(message => message.role === 'user');
     const results = messages.slice(lastUser + 1).filter(message => message.role === 'tool');
     const skillTurn = JSON.stringify(messages[lastUser]?.content).includes('reusable Skill');
@@ -75,11 +79,32 @@ test('a Workflow built from chat goes through draft, check, trial and submit, an
     const app = await startAdapter(root, runtime, () => {});
     try {
       const api = await webAPI(app.pairURL());
+      // Consent cards belong to the paired browser that sent the turn, so the owner's Chromium page joins this pairing.
+      const ownerPage = async (profile: string) => {
+        const page = await chromium(join(root, profile));
+        const [name, ...value] = api.cookie.split('=');
+        await page.command('Network.setCookie', { name, value: value.join('='), url: api.origin + '/', httpOnly: true });
+        await page.command('Page.navigate', { url: api.origin + '/' });
+        return page;
+      };
+      // Card buttons accept only trusted clicks, so press them with real mouse events.
+      const press = async (page: Awaited<ReturnType<typeof chromium>>, selector: string) => {
+        const point = await page.evaluate<{ x: number; y: number }>(`(() => {
+          const target = document.querySelector(${JSON.stringify(selector)});
+          target.scrollIntoView({ block: 'center' });
+          const { left, top, width, height } = target.getBoundingClientRect();
+          return { x: left + width / 2, y: top + height / 2 };
+        })()`);
+        for (const type of ['mousePressed', 'mouseReleased']) {
+          await page.command('Input.dispatchMouseEvent', { ...point, type, button: 'left', clickCount: 1 });
+        }
+      };
       const { id: session } = await json(await api.post('/api/sessions', { agent: 'inspector' }), 201);
       await waitForFixtureBroker(runtime.client, join(runtime.root, 'model-work', session));
       const route = '/api/sessions/' + session;
       const events = new AbortController();
-      let state: { runs: { id: string; state: string }[]; messages: { tools?: { name: string; output: string; proposal?: { requestId: string; state: string } }[] }[] };
+      type Card = { requestId: string; action: string; state: string };
+      let state: { runs: { id: string; state: string }[]; messages: { tools?: { name: string; output: string }[] }[]; proposals: Card[] };
       try {
         const stream = await api.get(route + '/events', events.signal);
         const turn = randomUUID();
@@ -97,7 +122,10 @@ test('a Workflow built from chat goes through draft, check, trial and submit, an
       const tools = state!.messages.flatMap(message => message.tools ?? []);
       assert.match(tools.find(tool => tool.name.endsWith('build_check'))!.output, /pass/);
       assert.match(tools.find(tool => tool.name.endsWith('build_trial'))!.output, /pass/);
-      const card = tools.find(tool => tool.name.endsWith('build_submit'))?.proposal;
+      // The submission is a ChatProposals card of this conversation, found by the server, not by model text.
+      const requestOf = (output: string) => /"requestId":"([\da-f-]{36})"/.exec(output)?.[1];
+      const card = state!.proposals.find(item => item.requestId === requestOf(tools.find(tool => tool.name.endsWith('build_submit'))!.output));
+      assert.equal(card?.action, 'builder-workflow');
       assert.equal(card?.state, 'review_required');
 
       // The agent's submission is an unapproved draft. Its own trial is not an owner preview.
@@ -109,17 +137,17 @@ test('a Workflow built from chat goes through draft, check, trial and submit, an
       assert.equal(inspected.latestPreview, undefined);
       assert.equal(inspected.proof.trials[0].result, 'pass');
       assert.deepEqual(inspected.proof.notCovered, ['real instrument data']);
-      // A consent card cannot be applied without the owner UI's continuation.
-      assert.equal((await json(await api.post(`/api/proposals/${card!.requestId}/apply`, {}), 409)).errorDetail.code, 'proposal-consent-required');
+      // A consent card cannot be settled without the continuation that only the owner UI's review issues.
+      assert.equal((await json(await api.post(`/api/chat-proposals/${card!.requestId}/decline`, {}), 409)).errorDetail.code,
+        'proposal.consent_required');
 
-      const page = await chromium(join(root, 'chromium'));
+      const page = await ownerPage('chromium');
       try {
-        await page.command('Page.navigate', { url: app.pairURL() });
         await page.ready("location.hash === '' && !document.querySelector('#new-session')?.disabled");
         await page.ready(`document.querySelector('[data-session="${session}"]') !== null`);
         await page.evaluate(`document.querySelector('[data-session="${session}"]').click()`);
         await page.ready(`document.querySelector('[data-proposal-open="${card!.requestId}"]') !== null`, 30_000);
-        await page.evaluate(`document.querySelector('[data-proposal-open="${card!.requestId}"]').click()`);
+        await press(page, `[data-proposal-open="${card!.requestId}"]`);
         await page.ready("document.querySelector('.workflow-preview [data-builder-proof]') !== null", 30_000);
         assert.match(await page.evaluate<string>("document.querySelector('[data-builder-proof]').innerText"), /normal value[\s\S]*real instrument data/);
         await page.evaluate("document.querySelector('[data-workflow-action=check]').click()");
@@ -146,8 +174,8 @@ test('a Workflow built from chat goes through draft, check, trial and submit, an
       const approved = await json(await api.post('/api/capabilities/workflows/inspect', { id: draft.id }));
       assert.equal(approved.approved, true);
       const cards = await until(async () => {
-        const list = await json(await api.get('/api/proposals/session/' + session));
-        return list.find((item: { requestId: string; state: string }) => item.requestId === card!.requestId && item.state === 'applied');
+        const list = (await json(await api.get(route + '/state'))).proposals as Card[];
+        return list.find(item => item.requestId === card!.requestId && item.state === 'applied');
       }, 20_000);
       assert.equal(cards.state, 'applied');
 
@@ -167,17 +195,18 @@ test('a Workflow built from chat goes through draft, check, trial and submit, an
         }
       } finally { skillEvents.abort(); }
       assert.equal(skillState!.runs.at(-1)?.state, 'verified');
-      const skillCard = skillState!.messages.flatMap(message => message.tools ?? []).filter(tool => tool.name.endsWith('build_submit')).at(-1)?.proposal;
+      const skillSubmit = skillState!.messages.flatMap(message => message.tools ?? []).filter(tool => tool.name.endsWith('build_submit')).at(-1);
+      const skillCard = skillState!.proposals.find(item => item.requestId === requestOf(skillSubmit!.output));
+      assert.equal(skillCard?.action, 'builder-skill');
       assert.equal(skillCard?.state, 'review_required');
       const installedBefore = await json(await api.get('/api/capabilities/skills'));
       assert.equal(installedBefore.skills.some((item: { name: string }) => item.name === 'chat-notes'), false);
-      const skillPage = await chromium(join(root, 'chromium-skill'));
+      const skillPage = await ownerPage('chromium-skill');
       try {
-        await skillPage.command('Page.navigate', { url: app.pairURL() });
         await skillPage.ready(`document.querySelector('[data-session="${session}"]') !== null`);
         await skillPage.evaluate(`document.querySelector('[data-session="${session}"]').click()`);
         await skillPage.ready(`document.querySelector('[data-proposal-open="${skillCard!.requestId}"]') !== null`, 30_000);
-        await skillPage.evaluate(`document.querySelector('[data-proposal-open="${skillCard!.requestId}"]').click()`);
+        await press(skillPage, `[data-proposal-open="${skillCard!.requestId}"]`);
         await skillPage.ready("document.querySelector('[data-builder-review=skill-install] [data-builder-action=apply]') !== null", 30_000);
         assert.match(await skillPage.evaluate<string>("document.querySelector('[data-builder-review=skill-install]').innerText"), /chat-notes[\s\S]*oep_logkit/);
         await skillPage.evaluate("window.confirm = () => true; document.querySelector('[data-builder-action=apply]').click()");
@@ -186,6 +215,8 @@ test('a Workflow built from chat goes through draft, check, trial and submit, an
       const installed = await json(await api.get('/api/capabilities/skills'));
       const added = installed.skills.find((item: { name: string; enabledFor: string[] }) => item.name === 'chat-notes');
       assert.deepEqual(added?.enabledFor, [], 'installing grants the Skill to no assistant');
+      const settled = (await json(await api.get(route + '/state'))).proposals as Card[];
+      assert.equal(settled.find(item => item.requestId === skillCard!.requestId)?.state, 'applied');
     } finally { await app.close(); }
   } finally { await runtime.stop(); }
 });

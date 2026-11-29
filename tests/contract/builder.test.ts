@@ -3,17 +3,18 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { HttpError } from '../../apps/adapter/src/http/errors.ts';
+import { readSkillZip } from '../../apps/adapter/src/runs/capability-library.ts';
 import { builderToolNames, pythonTool, sessionPermissions } from '../../apps/adapter/src/opencode/permissions.ts';
 import { Builder, staticPython, workflowFile } from '../../apps/adapter/src/runs/builder/builder.ts';
 import { builderTools, invokeBuilderTool, pythonToolDefinition } from '../../apps/adapter/src/runs/builder/build-tools.ts';
 import { BuildStore } from '../../apps/adapter/src/runs/builder/build-store.ts';
-import { Proposals, type ProposalAuditEvent } from '../../apps/adapter/src/runs/proposals.ts';
+import { ChatProposals, type StagedDraft } from '../../apps/adapter/src/runs/chat-proposals.ts';
 import { targets } from '../../apps/adapter/src/runs/workflow-definition.ts';
 import { WorkflowService } from '../../apps/adapter/src/runs/workflow-service.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 
-const origin = { sessionID: 'session-a', agentID: 'main', runID: 'run-1', origin: 'web' as const };
 const owner = { agent: 'main', project: 'default', session: 'session-a' };
+const noPrepare = async (): Promise<never> => assert.fail('builder drafts are staged, never prepared by a tool');
 const fixed = (value: unknown) => ({ source: 'fixed', value });
 
 function fixture(t: TestContext) {
@@ -21,9 +22,9 @@ function fixture(t: TestContext) {
   const store = new WebStore(join(root, 'web.sqlite'));
   store.capabilityLibrary().seed();
   const workflows = new WorkflowService(store, root, root, { redact: text => text, knowledge: undefined });
-  const audit: ProposalAuditEvent[] = [];
+  const audit: object[] = [];
   let now = 1_000_000;
-  const proposals = new Proposals(event => audit.push(event), () => now);
+  const proposals = new ChatProposals(noPrepare, () => {}, row => audit.push(row), () => now);
   const builds = new BuildStore(root);
   const builder = new Builder({ store: builds, library: () => store.capabilityLibrary(), workflowStore: () => store.workflowStore(),
     workflows, proposals, environment: () => 'unused', workflowsEnabled: () => true, redact: text => text.replaceAll('SECRET-VALUE', '[x]') });
@@ -32,7 +33,9 @@ function fixture(t: TestContext) {
     store.close();
     rmSync(root, { recursive: true, force: true });
   });
-  const context = { owner, origin, model: 'synthetic', signal: AbortSignal.timeout(60_000), current: () => {} };
+  // The paired owner browser that sent the turn; submissions are reviewable only there.
+  const context = { owner, pairing: { owner: 'owner', current: () => true }, model: 'synthetic', signal: AbortSignal.timeout(60_000),
+    current: () => {} };
   return { root, store, workflows, proposals, builds, builder, audit, context, advance: (ms: number) => { now += ms; } };
 }
 
@@ -58,6 +61,9 @@ test('builder tools are proposal-only and never granted to delegated or schedule
     .filter(rule => rule.effect === 'allow').map(rule => rule.action);
   assert.ok(allowed({ origin: 'web', agentID: 'main', builder: true, python: true }).includes('oep_build_submit'));
   assert.ok(allowed({ origin: 'channel', agentID: 'main', builder: true, python: true }).includes(pythonTool));
+  // Channel turns have no paired owner browser to bind a submission to, so they get sandbox Python but no builder tools.
+  assert.deepEqual(allowed({ origin: 'channel', agentID: 'main', builder: true, python: true })
+    .filter(name => (builderToolNames as readonly string[]).includes(name)), []);
   assert.deepEqual(allowed({ origin: 'web', agentID: 'main' }).filter(name => names.includes(name)), []);
   for (const scope of [{ origin: 'delegation' as const, agentID: 'lab' }, { origin: 'schedule' as const, agentID: 'main' },
     { origin: 'delegation' as const, agentID: 'main' }]) {
@@ -65,42 +71,80 @@ test('builder tools are proposal-only and never granted to delegated or schedule
   }
 });
 
-test('consent cards open only for the owner, apply once with a fresh continuation and expire', async () => {
-  const audit: ProposalAuditEvent[] = [];
+test('builder consent cards are bound to the draft hash and the pairing, claim once with a fresh continuation and expire', async () => {
+  const audit: object[] = [];
   let now = 0;
-  let applied = 0;
-  const proposals = new Proposals(event => audit.push(event), () => now);
-  proposals.register<{ value: string }>({ action: 'test.apply', reviewTarget: 'skill-install', open: staged => ({ value: staged.value }),
-    apply: () => ++applied });
-  const digest = 'a'.repeat(64);
-  const card = proposals.prepare('test.apply', origin, { sourceType: 'builder-skill', digest, summary: { name: 'x' }, staged: { value: 'C:\\private\\path' } });
+  let paired = true;
+  let draftHash = 'a'.repeat(64);
+  const settled: boolean[] = [];
+  const proposals = new ChatProposals(noPrepare, () => {}, row => audit.push(row), () => now);
+  const conversation = '0a0a0a0a-0000-4000-8000-00000000000a';
+  const pairing = { owner: 'owner', conversation, current: () => paired };
+  const route = '/api/capabilities/skills/zip';
+  const draft = (digest: string): StagedDraft => ({ digest, guard: () => draftHash === digest, settle: applied => settled.push(applied),
+    plan: { route, label: 'synthetic-reader', prefill: { folder: 'C:\\private\\path' } } });
+  const stage = (digest: string) => {
+    draftHash = digest;
+    const card = proposals.stage('builder-skill', pairing, draft(digest));
+    assert.ok('requestId' in card, JSON.stringify(card));
+    return card;
+  };
+  const stateOf = (id: string, session = conversation) => proposals.state(id, session).state;
+
+  const card = stage('a'.repeat(64));
   assert.equal(card.state, 'review_required');
-  assert.deepEqual(proposals.prepare('test.apply', origin, { sourceType: 'builder-skill', digest, summary: {}, staged: { value: 'again' } }).requestId,
-    card.requestId, 'the same staged digest reuses the request');
-  assert.deepEqual(proposals.status(card.requestId, 'other-session'), { state: 'request_expired' });
-  assert.equal((proposals.status(card.requestId, origin.sessionID) as { state: string }).state, 'review_required');
-  await assert.rejects(proposals.apply(card.requestId, 'owner', undefined), (error: HttpError) => error.detail.code === 'proposal-consent-required');
-  const opened = await proposals.open(card.requestId, 'owner');
-  assert.equal(opened.reviewTarget, 'skill-install');
-  await assert.rejects(proposals.apply(card.requestId, 'another-owner', opened.continuation), HttpError);
-  assert.equal(await proposals.apply(card.requestId, 'owner', opened.continuation), 1);
-  await assert.rejects(proposals.apply(card.requestId, 'owner', opened.continuation), HttpError);
-  assert.equal(applied, 1);
-  assert.equal((proposals.status(card.requestId, origin.sessionID) as { state: string }).state, 'applied');
-  const late = proposals.prepare('test.apply', origin, { sourceType: 'builder-skill', digest: 'b'.repeat(64), summary: {}, staged: { value: 'late' } });
-  now += 15 * 60_000 + 1;
-  assert.equal((proposals.status(late.requestId, origin.sessionID) as { state: string }).state, 'expired');
-  await assert.rejects(proposals.open(late.requestId, 'owner'), HttpError);
-  const decline = proposals.prepare('test.apply', origin, { sourceType: 'builder-skill', digest: 'c'.repeat(64), summary: {}, staged: { value: 'd' } });
-  const reopened = await proposals.open(decline.requestId, 'owner');
-  proposals.decline(decline.requestId, 'owner', reopened.continuation);
-  assert.equal((proposals.status(decline.requestId, origin.sessionID) as { state: string }).state, 'declined');
-  const pending = proposals.prepare('test.apply', origin, { sourceType: 'builder-skill', digest: 'd'.repeat(64), summary: {}, staged: { value: 'e' } });
-  proposals.expireAll();
-  assert.equal((proposals.status(pending.requestId, origin.sessionID) as { state: string }).state, 'expired');
-  assert.deepEqual([...new Set(audit.map(event => event.event))].sort(),
-    ['applied', 'expired', 'owner_approved', 'owner_declined', 'prepared', 'review_opened']);
-  assert.doesNotMatch(JSON.stringify(audit), /private|path|continuation|[a-f\d]{64}/i);
+  assert.ok(!('continuation' in card));
+  assert.equal(stage('a'.repeat(64)).requestId, card.requestId, 'the same staged draft hash reuses the request');
+  assert.equal(stateOf(card.requestId, 'other-session'), 'request_expired');
+  assert.equal(stateOf(card.requestId), 'review_required');
+  assert.deepEqual(proposals.cards('another-owner', conversation), [], 'another paired browser does not see the card');
+  await assert.rejects(proposals.claim('no-continuation', 'owner', route, {}), /consent_required/);
+  assert.throws(() => proposals.review(card.requestId, 'another-owner'), /request_expired/);
+  const review = proposals.review(card.requestId, 'owner');
+  assert.equal(review.reviewTarget, 'builder-skill');
+  await assert.rejects(proposals.claim(review.continuation, 'another-owner', route, {}), /consent_required/);
+  await assert.rejects(proposals.claim(review.continuation, 'owner', '/api/plugins/install', {}), /consent_required/);
+  const approved = await proposals.claim(review.continuation, 'owner', route, {});
+  await assert.rejects(proposals.claim(review.continuation, 'owner', route, {}), /consent_required/, 'a replay fails');
+  approved.finish(true);
+  assert.equal(stateOf(card.requestId), 'applied');
+  assert.deepEqual(settled, [true]);
+
+  // Approval is bound to the draft hash: an edit after submission ends the request at review or at claim.
+  const edited = stage('b'.repeat(64));
+  draftHash = 'c'.repeat(64);
+  assert.throws(() => proposals.review(edited.requestId, 'owner'), /target_changed/);
+  assert.equal(stateOf(edited.requestId), 'failed');
+  const late = stage('d'.repeat(64));
+  const lateReview = proposals.review(late.requestId, 'owner');
+  draftHash = 'e'.repeat(64);
+  await assert.rejects(proposals.claim(lateReview.continuation, 'owner', route, {}), /target_changed/);
+  assert.equal(stateOf(late.requestId), 'failed');
+
+  // 15 minutes, owner decline, unpairing and a turn without a current pairing.
+  const expiring = stage('f'.repeat(64));
+  now += 15 * 60_000;
+  assert.equal(stateOf(expiring.requestId), 'request_expired');
+  assert.throws(() => proposals.review(expiring.requestId, 'owner'), /request_expired/);
+  const declined = stage('1'.repeat(64));
+  await proposals.decline(declined.requestId, 'owner', proposals.review(declined.requestId, 'owner').continuation);
+  assert.equal(stateOf(declined.requestId), 'owner_cancelled');
+  assert.deepEqual(settled, [true, false]);
+  const unpaired = stage('2'.repeat(64));
+  paired = false;
+  assert.equal(stateOf(unpaired.requestId), 'request_expired');
+  assert.deepEqual(proposals.stage('builder-skill', pairing, draft('3'.repeat(64))), { state: 'error', code: 'owner_ui_required' });
+  paired = true;
+
+  // A restart keeps terminal receipts readable and ends every outstanding request.
+  const pending = stage('4'.repeat(64));
+  const restarted = new ChatProposals(noPrepare, () => {}, () => {}, () => now);
+  restarted.recover(audit.map(row => JSON.stringify(row)));
+  assert.equal(restarted.state(card.requestId, conversation).state, 'applied');
+  assert.equal(restarted.state(pending.requestId, conversation).state, 'request_expired');
+  assert.deepEqual([...new Set(audit.map(row => Reflect.get(row, 'event')))].sort(),
+    ['applied', 'expired', 'failed', 'owner_approved', 'owner_declined', 'prepared', 'review_opened']);
+  assert.doesNotMatch(JSON.stringify(audit), /private|path|continuation|[a-f\d]{64}/i, 'the audit keeps no paths, contents, tokens or hashes');
 });
 
 test('a Workflow build is checked, trialed and submitted as an unapproved draft the agent cannot approve', async (t) => {
@@ -150,7 +194,7 @@ test('a Workflow build is checked, trialed and submitted as an unapproved draft 
   const preview = workflows.start(draft, 'preview', { value: 'ALDER-17' }, undefined, { assistant: 'main', model: 'synthetic' }, 'owner');
   assert.equal((await preview.done).status, 'succeeded');
   workflows.approve(id, preview.id);
-  assert.equal((proposals.status(submitted.requestId, owner.session) as { state: string }).state, 'applied');
+  assert.equal(proposals.state(submitted.requestId, owner.session).state, 'applied');
   assert.equal(builds.get(build).state, 'approved');
   // A later edit moves to the next version and needs a new review.
   const next = builder.write(context, { build, path: workflowFile, content: JSON.stringify({ ...workflowDefinition(id), description: 'Changed.' }) });
@@ -160,7 +204,7 @@ test('a Workflow build is checked, trialed and submitted as an unapproved draft 
 });
 
 test('new Skills install only through the owner card; revisions stay checked until the owner approves', async (t) => {
-  const { store, proposals, builder, context } = fixture(t);
+  const { store, proposals, builds, builder, context } = fixture(t);
   const skill = (name: string, body = 'Use synthetic data only.') => `---\nname: ${name}\ndescription: A synthetic test Skill.\n---\n${body}\n`;
   const created = builder.write(context, { kind: 'skill', name: 'synthetic-reader', path: 'SKILL.md', content: skill('synthetic-reader', 'Call oep_magic_tool.') });
   assert.ok(builder.check(context, created.build).findings.some(item => item.id === 'skill.tool'));
@@ -170,9 +214,16 @@ test('new Skills install only through the owner card; revisions stay checked unt
   const card = builder.submit(context, { build: created.build, summary: 'Reads synthetic reports.' });
   assert.equal(card.reviewTarget, 'skill-install');
   assert.equal(store.capabilityLibrary().installedSkillSource('synthetic-reader'), undefined, 'submission installs nothing');
-  const opened = await proposals.open(card.requestId, 'owner');
-  assert.equal((opened.form as { name: string }).name, 'synthetic-reader');
-  await proposals.apply(card.requestId, 'owner', opened.continuation);
+  const opened = proposals.review(card.requestId, 'owner');
+  assert.equal(opened.prefill.name, 'synthetic-reader');
+  assert.match(String(opened.prefill.instructions), /oep_logkit/);
+  assert.equal((opened.prefill.proof as { trials: unknown[] }).trials.length, 1);
+  // Install is the existing Skills → Import (ZIP) route, which claims the card and installs the claimed package.
+  const approved = await proposals.claim(opened.continuation, 'owner', '/api/capabilities/skills/zip', {});
+  store.capabilityLibrary().install(readSkillZip(approved.artifact!.bytes), approved.artifact!.name);
+  approved.finish(true);
+  assert.equal(proposals.state(card.requestId, owner.session).state, 'applied');
+  assert.equal(builds.get(created.build).state, 'approved');
   assert.match(store.capabilityLibrary().installedSkillSource('synthetic-reader') ?? '', /oep_logkit/);
   assert.equal(store.capabilityLibrary().grants('main').some(({ name }) => name === 'synthetic-reader'), false, 'installing grants nothing');
 
@@ -187,6 +238,25 @@ test('new Skills install only through the owner card; revisions stay checked unt
   assert.equal(store.capabilityLibrary().skillRevision(target.name, target.revision).state, 'checked');
   assert.doesNotMatch(store.capabilityLibrary().installedSkillSource('oep-skill-creator') ?? '', /Revised synthetic procedure/);
   assert.ok(builder.proofForSkillRevision(target.name, target.revision));
+  // The owner approves in the existing revision panel; the card then reports applied.
+  const checked = store.capabilityLibrary().skillRevision(target.name, target.revision);
+  store.capabilityLibrary().editSkillRevision(target.name, target.revision, 'approve', checked.digest, undefined);
+  assert.equal(proposals.state(revised.requestId, owner.session).state, 'applied');
+  assert.equal(builds.get(revision.build).state, 'approved');
+});
+
+test('a submission needs the paired owner browser, and an edit after submission ends the review', async (t) => {
+  const { proposals, builder, context } = fixture(t);
+  const created = builder.write(context, { kind: 'skill', name: 'paired-only', path: 'SKILL.md',
+    content: '---\nname: paired-only\ndescription: A synthetic test Skill.\n---\nUse synthetic data only.\n' });
+  assert.equal(builder.check(context, created.build).result, 'pass');
+  await builder.trial(context, { build: created.build, case: 'format' });
+  const unpaired = await invokeBuilderTool('oep_build_submit', { build: created.build, summary: 'x' },
+    { ...context, pairing: undefined, readAttachment: () => assert.fail() }, builder);
+  assert.equal((unpaired as { error?: string }).error, 'owner_ui_required');
+  const card = builder.submit(context, { build: created.build, summary: 'Synthetic.' });
+  builder.write(context, { build: created.build, path: 'notes.md', content: 'changed after submission' });
+  assert.throws(() => proposals.review(card.requestId, 'owner'), /target_changed/);
 });
 
 test('builds are private to their assistant and project, and edits reset checks, trials and submission', (t) => {

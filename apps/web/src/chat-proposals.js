@@ -5,6 +5,8 @@ const pending = new Set(['review_required', 'review_opened']);
 const titles = {
   project: message('chatProposal.project'), skill: message('chatProposal.skill'), plugin: message('chatProposal.plugin'),
   workflow: message('chatProposal.workflow'), knowledge: message('chatProposal.knowledge'), mcp: message('chatProposal.mcp'),
+  'builder-workflow': message('chatProposal.builder-workflow'), 'builder-skill': message('chatProposal.builder-skill'),
+  'builder-skill-revision': message('chatProposal.builder-skill-revision'), 'builder-plugin': message('chatProposal.builder-plugin'),
 };
 const states = {
   review_required: message('chatProposal.review_required'), review_opened: message('chatProposal.review_opened'),
@@ -83,10 +85,13 @@ export function bindChatProposals(forms) {
     }
     if (prefill.market) { forms.market(prefill.market, continuation, trigger, decline); return; }
     if (action === 'project') { await forms.project(trigger, { ...offer, decline }); return; }
-    if (action === 'plugin') {
+    // A plugin the built-in agent built opens the same install consent dialog with its packed build.
+    if (action === 'plugin' || action === 'builder-plugin') {
       forms.plugin(await send(requestId, 'plugin', continuation), continuation, decline);
       return;
     }
+    // Other builder drafts open their existing review screen: Workflow panel, Skill revision panel or Skill review.
+    if (action.startsWith('builder-')) { await forms.builder({ ...offer, decline }, trigger); return; }
     if (action === 'mcp') { forms.mcp({ ...offer, decline }, trigger); return; }
     if (action === 'knowledge' && prefill.url) { await forms.git({ ...offer, decline }); return; }
     const [route, section] = imports[action];
@@ -114,6 +119,7 @@ export function bindChatProposals(forms) {
       if (pending.has(offer.state)) {
         const view = document.createElement('button');
         view.type = 'button';
+        view.dataset.proposalOpen = offer.requestId;
         setText(view, message('chatProposal.review'));
         view.addEventListener('click', async event => {
           if (!event.isTrusted || view.disabled) return;

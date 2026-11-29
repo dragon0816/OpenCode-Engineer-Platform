@@ -1,7 +1,7 @@
-// Owner-only routes for consent cards (shared proposal layer) and sandbox Python environments.
-// The adapter's owner pairing and CSRF checks run before these handlers. The model has no route here.
+// Owner-only routes for sandbox Python environments. Builder consent cards use the chat proposal routes
+// (/api/chat-proposals, ChatProposals). The adapter's owner pairing and CSRF checks run before these handlers.
+// The model has no route here.
 import type { IncomingMessage } from 'node:http';
-import type { Proposals } from '../runs/proposals.ts';
 import { wheelLimit, type PythonEnvironments } from '../runs/python-env.ts';
 import type { PythonSandbox } from '../runs/python-sandbox.ts';
 import { header } from './auth.ts';
@@ -27,21 +27,9 @@ async function wheelUpload(request: IncomingMessage) {
   return { bytes, filename, sha256: header(request, 'x-oep-sha256').toLowerCase() };
 }
 
-export function builderRoutes(proposals: Proposals, environments: PythonEnvironments, sandbox: PythonSandbox) {
-  return async (path: string, method: string, request: IncomingMessage, body: () => Promise<Record<string, unknown>>, owner: string) => {
+export function pythonEnvironmentRoutes(environments: PythonEnvironments, sandbox: PythonSandbox) {
+  return async (path: string, method: string, request: IncomingMessage, body: () => Promise<Record<string, unknown>>) => {
     const get = method === 'GET';
-    if (path === '/api/proposals' && get) return proposals.pending();
-    const session = /^\/api\/proposals\/session\/([\da-f-]{36})$/.exec(path);
-    if (session && get) return proposals.cards(session[1]);
-    const proposal = /^\/api\/proposals\/([\da-f-]{36})\/(open|apply|decline)$/.exec(path);
-    if (proposal && !get) {
-      const input = await body();
-      const [, id, action] = proposal;
-      if (action === 'open') return proposals.open(id, owner);
-      const { continuation, ...rest } = input;
-      if (action === 'decline') return proposals.decline(id, owner, continuation);
-      return { result: await proposals.apply(id, owner, continuation, rest) };
-    }
     if (path === '/api/python-envs' && get) {
       return { environments: environments.list(), limits: sandbox.limits(), mirror: environments.mirror() };
     }
@@ -64,7 +52,7 @@ export function builderRoutes(proposals: Proposals, environments: PythonEnvironm
     // Outputs are addressed by SHA-256 because request paths carry no percent-encoding.
     const output = /^\/api\/python-envs\/([a-f\d]{32})\/outputs\/([a-f\d]{32})\/([a-f\d]{64})$/.exec(path);
     if (output && get) return { download: sandbox.outputByDigest(output[1], output[2], output[3]) };
-    if (path.startsWith('/api/proposals') || path.startsWith('/api/python-envs')) throw missing();
+    if (path.startsWith('/api/python-envs')) throw missing();
     return undefined;
   };
 }
