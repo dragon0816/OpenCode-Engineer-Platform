@@ -3,5 +3,10 @@
     "purl": "pkg:github/searxng/searxng@b5605b8f2fa2591108ab8e3f4fc16e88f7d66fe4",
     "license": "AGPL-3.0-or-later",
     "justification": "Owner decision 2026-11-28: SearXNG runs unmodified as a separate local process bound to 127.0.0.1 for one user, never linked into OEP code. OEP ships the AGPL-3.0 text and the exact corresponding source reference, including its launcher and pwd shim, in vendor/searxng/SOURCE.md. Legal review is required before company-wide distribution."
+  },
+  {
+    "purl": "pkg:pypi/numpy@2.5.5",
+    "license": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 AND BSD-3-Clause-Open-MPI AND GPL-3.0-or-later WITH GCC-exception-3.1",
+    "justification": "Owner decision 2026-11-29 (D9, bundle the data-analysis pack): the official numpy Windows wheel ships OpenBLAS (BSD-3-Clause, LAPACK under BSD-3-Clause-Open-MPI) with the GCC runtime library statically linked under GPL-3.0-or-later WITH GCC-exception-3.1, plus the Microsoft msvcp140 redistributable. The GCC Runtime Library Exception allows distributing the combined work under its own terms. OEP ships the wheel unmodified apart from removing upstream tests, reproduces numpy LICENSE.txt with every bundled notice in THIRD_PARTY_LICENSES.md, and loads it only inside the builder sandbox. Legal review is required before company-wide distribution."
   }
 ]

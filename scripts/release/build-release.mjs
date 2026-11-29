@@ -9,6 +9,7 @@ import { decodeText, detect } from '../phase0/secret-scan.mjs';
 import { complianceArtifacts, npmComponent, openCodeComponent, productionPackages, pythonComponents } from './compliance.mjs';
 import { collectPDFAssets } from './pdf-assets.mjs';
 import { bundleRuntimes } from './bundled.mjs';
+import { bundlePythonData } from './python-data.mjs';
 import { desktopBuildTools, electronFile, electronRuntime, slimNodeModules } from './desktop.mjs';
 import { biArtifact, packBiPlugin, writeBiPlugin } from '../plugins/bi.mjs';
 
@@ -44,6 +45,8 @@ const exact = new Set([
   'tests/fixtures/knowledge/gold.ts', 'tests/fixtures/knowledge/gold.v1.json', 'tests/fixtures/knowledge/gold.v2.json',
   'workers/office/xlsx_to_text.py', 'workers/files/windows_write.py', 'workers/files/windows_probe.py', 'docs/OPERATIONS.md', 'docs/validation/p2-windows-web.md', 'workers/office/reference_extractors.py', 'workers/files/windows_reference.py', 'workers/bi/worker.py',
   'workers/files/windows_project.py', 'scripts/windows/project-folder-acl.ps1',
+  'workers/python/sandbox_runner.py', 'workers/python/oep_logkit/__init__.py', 'workers/python/oep_logkit/text.py',
+  'workers/python/oep_logkit/tables.py', 'workers/python/oep_logkit/outputs.py',
   'workers/searxng/launcher.py', 'workers/searxng/shim/pwd.py', 'workers/searxng/settings.yml',
   'scripts/plugins/bi.mjs', 'scripts/plugins/package.mjs',
   'docs/guides/OEP_同事安裝與使用指南.md', 'docs/guides/OEP_快速開始.md', 'docs/releases/1.0.1-preview.md',
@@ -168,7 +171,10 @@ async function main() {
     const wheels = pythonComponents(read('tests/oracles/requirements.txt').toString('utf8'));
     components.push(...wheels);
     const runtimePin = JSON.parse(read('config/runtime.pin.json'));
-    if (bundled) components.push(...await bundleRuntimes(files, runtimePin, wheels, download, read, { node: !desktop }));
+    if (bundled) {
+      components.push(...await bundleRuntimes(files, runtimePin, wheels, download, read, { node: !desktop }));
+      components.push(...await bundlePythonData(files, runtimePin.pythonData, wheels, download));
+    }
     if (desktop) {
       components.push(...await electronRuntime(files, runtimePin, download, version));
       // License texts were captured above; the code is replaced by tree-shaken bundles.
