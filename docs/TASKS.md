@@ -729,3 +729,8 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [x] 採用選項 B，每回合批次檢查 Skill。主智能體啟用 26 項時，7 次實測的中位數從 4,797 ms 降至 136 ms，Windows 檢查程序從 53 次降為 2 次（含共用資料夾檢查）。 [決策](DECISIONS.md#2026-11-29-batch-skill-checks-on-each-turn-option-b)
 - [x] 預設安裝保留同名 Skill 時，在能力頁以繁中及英文顯示提示。
 - [ ] 已修訂的 Hermes 副本由擁有者從能力頁匯入新版（設計第 4 節，尚未實作）。
+
+## 1.0.18 integration follow-ups
+
+- [ ] Intermittent first-turn `turn-reconciling` (indeterminate after the prompt was sent) seen once in a full `test:e2e:capabilities` run on 2026-11-29 (Workflow approval test, first turn of a fresh runtime). Three later full runs with turn diagnostics passed 12/12 and did not reproduce it. Capture the reason with OEP Doctor's startup phase record if it recurs in the installed app.
+- [ ] Async sandbox Python jobs (calls from chat stop at 75 s for now).
