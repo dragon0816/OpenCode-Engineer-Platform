@@ -127,6 +127,29 @@ export function parseBrowserScript(value: unknown): BrowserScript {
   return { allowedOrigins, identityOrigins, headless: item.headless !== false, actionTimeoutMs: Number(seconds) * 1000, actions };
 }
 
+/** The actions of a generated Workflow's browser step. Its origins come from the Workflow's declared allowlist. */
+export function parseBrowserActions(value: unknown) {
+  if (!Array.isArray(value) || !value.length || value.length > maxActions) throw invalid();
+  const actions = value.map(action);
+  const saved = actions.flatMap(entry => entry.do === 'read_table' ? [entry.save_as] : []);
+  if (actions[0].do !== 'open' || new Set(saved).size !== saved.length) throw invalid();
+  return actions;
+}
+
+const linkTarget = (target: BrowserTarget) => 'label' in target && target.kind === 'link';
+
+/**
+ * True for an action that can send data to a site: typing into a field, or clicking anything other than a labelled link
+ * (a button, a CSS target or an unspecified control may submit a form). Reading, waiting, reloading, following links and
+ * paging through a table do not count.
+ */
+export function submitsData(item: BrowserAction) {
+  if (item.do === 'fill') return true;
+  if (item.do === 'click' || item.do === 'click_wait_network') return !linkTarget(item.target);
+  if (item.do === 'ensure_visible') return !linkTarget(item.trigger);
+  return false;
+}
+
 export type OriginClass = 'allowed' | 'identity' | 'blank' | 'error' | 'denied';
 
 export function classifyUrl(script: Pick<BrowserScript, 'allowedOrigins' | 'identityOrigins'>, value: string): OriginClass {
@@ -314,6 +337,18 @@ export function operateBrowser(options: { binary: string; profile: string; scrip
   return run;
 }
 
+/**
+ * Runs actions in a tab of OEP's dedicated Edge, which the caller already holds and guards. `afterAction` runs after each
+ * action, for example to hand a sign-in page to the owner.
+ */
+export async function operateInTab(options: { browser: Connection; tab: { targetId: string; sessionId: string }; script: BrowserScript;
+  values: Record<string, string>; signal: AbortSignal; afterAction?: (index: number, action: BrowserAction) => Promise<void> }) {
+  const fault = new AbortController();
+  const session = new Session(options.browser, options.script, options.values, options.signal, fault, options.tab, options.afterAction);
+  try { return await session.run(); }
+  finally { session.dispose(); }
+}
+
 async function releaseProfile(profile: string, signal: AbortSignal) {
   const lock = join(profile, 'lockfile');
   const free = () => {
@@ -406,13 +441,30 @@ class Session {
   private finalUrl = '';
   private mainFrame = '';
   private loading = false;
+  /** A tab of the dedicated Edge that this session drives, instead of the first page of its own browser. */
+  private readonly attached?: { targetId: string; sessionId: string };
+  private readonly afterAction?: (index: number, action: BrowserAction) => Promise<void>;
+  private readonly disposers: (() => void)[] = [];
 
-  constructor(browser: Connection, script: BrowserScript, values: Record<string, string>, signal: AbortSignal, fault: AbortController) {
+  constructor(browser: Connection, script: BrowserScript, values: Record<string, string>, signal: AbortSignal, fault: AbortController,
+    attached?: { targetId: string; sessionId: string }, afterAction?: (index: number, action: BrowserAction) => Promise<void>) {
     this.browser = browser;
     this.script = script;
     this.values = values;
     this.signal = signal;
     this.fault = fault;
+    this.attached = attached;
+    this.afterAction = afterAction;
+  }
+
+  /** A shared browser outlives this session, so its listeners are removable there. */
+  private subscribe<T>(sessionId: string, method: string, handle: (params: T) => void) {
+    if (this.attached) this.disposers.push(this.browser.listen<T>(sessionId, method, handle));
+    else this.browser.on<T>(sessionId, method, handle);
+  }
+
+  dispose() {
+    for (const dispose of this.disposers.splice(0)) dispose();
   }
 
   private failFast(code: string) {
@@ -427,57 +479,58 @@ class Session {
     const setup = AbortSignal.any([this.signal, this.fault.signal, AbortSignal.timeout(launchMs)]);
     const { targetInfos } = await this.browser.command<{ targetInfos: { type: string; targetId: string }[] }>(
       'Target.getTargets', {}, undefined, setup);
-    const page = targetInfos.find(item => item.type === 'page');
+    const page = this.attached ?? targetInfos.find(item => item.type === 'page');
     if (!page) throw new BrowserOperateError('browser_unavailable');
     this.tab = page.targetId;
     const known = new Set(targetInfos.map(item => item.targetId));
-    this.browser.on<{ targetInfo: { targetId: string; type: string; openerId?: string } }>('', 'Target.targetCreated', ({ targetInfo }) => {
+    this.subscribe<{ targetInfo: { targetId: string; type: string; openerId?: string } }>('', 'Target.targetCreated', ({ targetInfo }) => {
       if (known.has(targetInfo.targetId) || targetInfo.type !== 'page') return;
       this.failFast('browser_popup_opened');
       void this.browser.command('Target.closeTarget', { targetId: targetInfo.targetId }, undefined, AbortSignal.timeout(2_000)).catch(() => {});
     });
-    this.browser.on<{ targetId?: string }>('', 'Target.detachedFromTarget', event => {
+    this.subscribe<{ targetId?: string }>('', 'Target.detachedFromTarget', event => {
       if (!event.targetId || event.targetId === this.tab) this.failFast('browser_page_closed');
     });
-    await this.browser.command('Target.setDiscoverTargets', { discover: true }, undefined, setup);
-    const { sessionId } = await this.browser.command<{ sessionId: string }>('Target.attachToTarget',
+    if (!this.attached) await this.browser.command('Target.setDiscoverTargets', { discover: true }, undefined, setup);
+    const { sessionId } = this.attached ?? await this.browser.command<{ sessionId: string }>('Target.attachToTarget',
       { targetId: this.tab, flatten: true }, undefined, setup);
     this.session = sessionId;
-    this.browser.on(sessionId, 'Page.javascriptDialogOpening', () => {
+    this.subscribe(sessionId, 'Page.javascriptDialogOpening', () => {
       this.failFast('browser_dialog_opened');
       void this.send('Page.handleJavaScriptDialog', { accept: false }, AbortSignal.timeout(2_000)).catch(() => {});
     });
-    this.browser.on(sessionId, 'Page.windowOpen', () => this.failFast('browser_popup_opened'));
+    this.subscribe(sessionId, 'Page.windowOpen', () => this.failFast('browser_popup_opened'));
     // A click can start a navigation that commits later. Settling waits until the main frame stops loading.
-    this.browser.on<{ frameId: string }>(sessionId, 'Page.frameStartedLoading', ({ frameId }) => {
+    this.subscribe<{ frameId: string }>(sessionId, 'Page.frameStartedLoading', ({ frameId }) => {
       if (frameId === this.mainFrame) this.loading = true;
     });
-    this.browser.on<{ frameId: string }>(sessionId, 'Page.frameStoppedLoading', ({ frameId }) => {
+    this.subscribe<{ frameId: string }>(sessionId, 'Page.frameStoppedLoading', ({ frameId }) => {
       if (frameId === this.mainFrame) this.loading = false;
     });
-    this.browser.on(sessionId, 'Inspector.targetCrashed', () => this.failFast('browser_page_closed'));
-    this.browser.on<RequestEvent>(sessionId, 'Network.requestWillBeSent', event => this.requestStarted(event));
-    this.browser.on<{ requestId: string; response: { status: number } }>(sessionId, 'Network.responseReceived', event => {
+    this.subscribe(sessionId, 'Inspector.targetCrashed', () => this.failFast('browser_page_closed'));
+    this.subscribe<RequestEvent>(sessionId, 'Network.requestWillBeSent', event => this.requestStarted(event));
+    this.subscribe<{ requestId: string; response: { status: number } }>(sessionId, 'Network.responseReceived', event => {
       const barrier = this.barrier;
       if (barrier?.requests.has(event.requestId) && (event.response.status < 200 || event.response.status >= 400)) {
         barrier.failed = 'browser_network_request_failed';
       }
     });
-    this.browser.on<{ requestId: string }>(sessionId, 'Network.loadingFinished', ({ requestId }) => {
+    this.subscribe<{ requestId: string }>(sessionId, 'Network.loadingFinished', ({ requestId }) => {
       const request = this.barrier?.requests.get(requestId);
       if (!request || request.done) return;
       request.done = true;
       this.barrier!.finished++;
       this.barrier!.last = performance.now();
     });
-    this.browser.on<{ requestId: string }>(sessionId, 'Network.loadingFailed', ({ requestId }) => {
+    this.subscribe<{ requestId: string }>(sessionId, 'Network.loadingFailed', ({ requestId }) => {
       if (this.barrier?.requests.has(requestId)) this.barrier.failed = 'browser_network_request_failed';
     });
     for (const [method, params] of [['Page.enable', {}], ['Runtime.enable', {}], ['Network.enable', {}], ['Performance.enable', {}],
       ['Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false }]] as const) {
       await this.send(method, params, setup);
     }
-    await this.browser.command('Browser.setDownloadBehavior', { behavior: 'deny' }, undefined, setup);
+    // The dedicated Edge already denies downloads and reports them; changing it here would drop that report.
+    if (!this.attached) await this.browser.command('Browser.setDownloadBehavior', { behavior: 'deny' }, undefined, setup);
     this.mainFrame = (await this.send<{ frameTree: { frame: { id: string } } }>('Page.getFrameTree', {}, setup)).frameTree.frame.id;
   }
 
@@ -508,6 +561,7 @@ class Session {
           tables[item.save_as] = read.rows;
           pages[item.save_as] = read.pages;
         } else await this.perform(item, deadline);
+        await this.afterAction?.(index, item);
       } catch (error) {
         this.signal.throwIfAborted();
         const reason = this.fault.signal.aborted ? this.fault.signal.reason : error;
