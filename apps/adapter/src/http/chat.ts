@@ -55,7 +55,8 @@ import { blockedExternalName, blockedExternalText } from '../runs/external-sourc
 import { docsTool, doctorTool, helperCommandTool, proposalAction, proposalStatusTool } from '../opencode/product-tools.ts';
 import { searchProductDocs, type ProductDocs } from '../runs/product-docs.ts';
 import type { Doctor, DoctorArea } from '../runs/doctor.ts';
-import type { ChatProposals } from '../runs/chat-proposals.ts';
+import type { ChatProposals, SecretRequest, SecretSourceType } from '../runs/chat-proposals.ts';
+import { parseSecretRequest, secretDestinationKey, secretRequestTool, type SecretDestination } from '../runs/secret-entry.ts';
 import type { WorkflowService } from '../runs/workflow-service.ts';
 import type { AgentTaskExecution, AgentTaskPolicy } from '../runs/agent-task.ts';
 import { workflowPythonFiles } from '../runs/workflow-python.ts';
@@ -69,6 +70,18 @@ import type { PythonSandbox } from '../runs/python-sandbox.ts';
 // Assistants get the builder tools with one of these Skills, and sandbox Python with the last two.
 const builderSkills = ['oep-workflow-builder', 'oep-skill-creator'];
 export const sandboxTurnSeconds = 75;
+// One oep_request_secret call waits for the owner at most this long, below the broker's 80 s MCP tool timeout floor.
+export const secretWaitSeconds = 70;
+/**
+ * Secure secret entry follows the builder tools: only a paired web turn may show the masked dialog, because it opens in the
+ * browser that sent the turn. Telegram (channel), delegated, scheduled, agent-task and plugin-event turns never get it.
+ */
+export function grantsSecretEntry(turn: { origin: SessionOrigin; task: boolean; delegated: boolean; paired: boolean; available: boolean }) {
+  return turn.available && turn.origin === 'web' && !turn.task && !turn.delegated && turn.paired;
+}
+/** Resolves a secret destination against current product state, for the card's plain-words description. */
+export type SecretDestinations = (destination: SecretDestination, agentID: string) =>
+  { sourceType: SecretSourceType; destination: SecretRequest['destination'] } | { code: string };
 const pythonSkills = ['oep-log-analyzer', 'oep-workflow-builder'];
 
 export type Turn = { id: string; text: string; attachments: string[]; workbook: boolean; replyTo?: string; externalConfirmation?: string;
@@ -158,6 +171,12 @@ export class ChatService {
   private readonly switching = new Set<string>();
   private readonly executing = new Map<string, { stop: AbortController; done: Promise<void> }>();
   private building?: { builder: Builder; sandbox: PythonSandbox; environments: PythonEnvironments };
+  private secrets?: SecretDestinations;
+
+  /** Enables oep_request_secret for paired web turns (secure secret entry). */
+  useSecrets(secrets: SecretDestinations) {
+    this.secrets = secrets;
+  }
 
   /** Enables the capability builder and sandbox Python tools (design OEP_AGENT_CAPABILITY_BUILDER, phase B0). */
   useBuilder(building: NonNullable<ChatService['building']>) {
@@ -258,7 +277,8 @@ export class ChatService {
   private permissions(session: Pick<WebSession, 'project' | 'knowledgeDisabled'>, agentID: string,
     workspaceID: string, origin: SessionOrigin, vaults: readonly string[], delegation: boolean, skills: readonly string[], biQuery: boolean,
     workflow = false, webRead = false, webSearch = false, task?: AgentTaskPolicy,
-    browsing: { browser?: boolean; webTest?: boolean; searxng?: boolean; ownerProductTools?: boolean; builder?: boolean; python?: boolean } = {}) {
+    browsing: { browser?: boolean; webTest?: boolean; searxng?: boolean; ownerProductTools?: boolean; builder?: boolean; python?: boolean;
+      secretEntry?: boolean } = {}) {
     const custom = this.customMcpTools(agentID, workspaceID, session.project, task?.capabilities.mcp);
     return sessionPermissions({ agentID, origin, custom, delegation, skills, workflow, webRead, webSearch, ...browsing,
       productDocs: Boolean(this.runtime.toolTickets && !task && session.project === 'default'),
@@ -337,7 +357,9 @@ export class ChatService {
       // Builder submissions are bound to the paired owner browser that sent the turn, so only paired web turns get them.
       builder: !task && !delegated && origin === 'web' && Boolean(turnId && this.pairedTurns.get(turnId)?.current()) &&
         Boolean(this.building && this.runtime.toolTickets) && skillNames.some(name => builderSkills.includes(name)),
-      python: !task && !delegated && Boolean(this.building && this.runtime.toolTickets) && skillNames.some(name => pythonSkills.includes(name)) };
+      python: !task && !delegated && Boolean(this.building && this.runtime.toolTickets) && skillNames.some(name => pythonSkills.includes(name)),
+      secretEntry: grantsSecretEntry({ origin, task: Boolean(task), delegated, paired: Boolean(turnId && this.pairedTurns.get(turnId)?.current()),
+        available: Boolean(this.secrets && this.proposals && this.runtime.toolTickets) }) };
     const permissions = this.permissions(session, owner.agentID, owner.workspaceID, origin, vaults,
       Boolean(!task && turnId && this.runtime.toolTickets && this.delegations?.allows(turnId, this.store.runStore)),
       skillNames, bi.length > 0, workflows.length > 0, webRead, webSearch, task, browsing);
@@ -922,6 +944,7 @@ export class ChatService {
     let timeoutMs = limits.timeoutSeconds * 1000;
     let timeout = setTimeout(expire, timeoutMs);
     let extendForSandbox = () => {};
+    let extendForSecret = () => {};
     const signal = AbortSignal.any([this.stop.signal, cancelled, boundary.signal]);
     let state: 'verified' | 'failed' | 'indeterminate' | 'cancelled' = 'failed';
     let error: string | undefined;
@@ -967,6 +990,15 @@ export class ChatService {
         if (sandboxExtended || !this.building) return;
         sandboxExtended = true;
         timeoutMs += Math.min(this.building.sandbox.limits().timeoutSeconds, sandboxTurnSeconds) * 1000 + 15_000;
+        clearTimeout(timeout);
+        timeout = setTimeout(expire, Math.max(0, timeoutMs - (Date.now() - startedAt)));
+      };
+      // Each wait for the owner's secret entry adds its bounded wait to the turn limit, at most four times per turn.
+      let secretWaits = 0;
+      extendForSecret = () => {
+        if (secretWaits >= 4) return;
+        secretWaits++;
+        timeoutMs += secretWaitSeconds * 1000 + 15_000;
         clearTimeout(timeout);
         timeout = setTimeout(expire, Math.max(0, timeoutMs - (Date.now() - startedAt)));
       };
@@ -1056,8 +1088,10 @@ export class ChatService {
         'For OEP product questions, call oep_docs_search and cite the returned title, heading, release and local link. Keep documented behavior separate from local observations.' : '';
       const proposalGuidance = allowedModelTool(scope.permissions, proposalStatusTool) ?
         'Use prepare tools when the owner asks to create an OEP project or install a capability. The owner can review the resulting card. Report only the adapter-confirmed outcome from oep_proposal_status.' : '';
+      const secretGuidance = allowedModelTool(scope.permissions, secretRequestTool) ?
+        'When a token, password or key is needed, call oep_request_secret with a label, a reason and its destination. Never ask the owner to paste a secret into chat, and never repeat one. You only learn saved, cancelled, expired or waiting.' : '';
       const additional = [quote, parts.text, fileReferences, referenceContext, output, assistant, biQuerySkill(scope.bi), resultContext,
-        workflowContext, docsGuidance, proposalGuidance]
+        workflowContext, docsGuidance, proposalGuidance, secretGuidance]
         .filter(Boolean).join('\n\n');
       signal.throwIfAborted();
       const write = (name: string, content: string) => {
@@ -1108,6 +1142,19 @@ export class ChatService {
         if (name === proposalStatusTool && paired?.current()) {
           return this.proposals?.cards(paired.owner, session.id).find(card => card.requestId === args.requestId) ??
             { state: 'error', code: 'request_expired' };
+        }
+        if (name === secretRequestTool) {
+          const request = parseSecretRequest(args);
+          if (!request || !this.secrets || !this.proposals || task || !pairing?.current() || !liveScope() ||
+              !allowedModelTool(scope.permissions, name)) return { state: 'error', code: 'secret_entry_unavailable' };
+          const resolved = this.secrets(request.destination, scope.agentID);
+          if ('code' in resolved) return { state: 'error', code: resolved.code };
+          const card = this.proposals.requestSecret({ owner: pairing.owner, current: pairing.current, conversation: session.id },
+            resolved.sourceType, { key: secretDestinationKey(request.destination), label: this.runtime.redact(request.label),
+              reason: this.runtime.redact(request.reason), destination: resolved.destination, target: request.destination });
+          if (!('requestId' in card)) return card;
+          extendForSecret();
+          return { state: await this.proposals.waitSecret(card.requestId, toolSignal, secretWaitSeconds * 1000) };
         }
         const proposal = proposalAction(name);
         if (proposal && paired?.current()) return this.proposals?.prepare(proposal, args,

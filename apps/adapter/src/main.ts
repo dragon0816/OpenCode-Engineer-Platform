@@ -37,7 +37,7 @@ import { maxSelectedModels } from './opencode/gateway.ts';
 import { parseAvatar } from './http/avatar.ts';
 import { LocalAuth, header } from './http/auth.ts';
 import { ChatService, publicSession } from './http/chat.ts';
-import type { Turn } from './http/chat.ts';
+import type { SecretDestinations, Turn } from './http/chat.ts';
 import { reviewAction, uploadReviewSource } from './http/review.ts';
 import { HttpError, WebMessageError } from './http/errors.ts';
 import { codeForFallback, webMessage } from './http/messages.ts';
@@ -103,7 +103,8 @@ import { Doctor, doctorArea, doctorAreas } from './runs/doctor.ts';
 import { maintenanceReaders, plainPath } from './runs/doctor-maintenance.ts';
 import { helperSetupCommand } from './runs/doctor-helper-command.ts';
 import { webLedgerVersion } from './runs/ledger.ts';
-import { ChatProposals, ProposalFault, type ProposalPlan } from './runs/chat-proposals.ts';
+import { ChatProposals, ProposalFault, SecretRetry, type ProposalPlan } from './runs/chat-proposals.ts';
+import { ProjectSecrets, secretValue, useProjectSecrets, windowsSecretStore, type SecretDestination, type SecretStore } from './runs/secret-entry.ts';
 import { fetchProposalFile, proposalPlan, withProposalArtifact } from './http/chat-proposal-plans.ts';
 import { assetKey } from './share-platform/catalog.ts';
 import { objectRecord } from './opencode/tool-transport.ts';
@@ -118,6 +119,7 @@ const assets = new Map([
   ['/product-docs.js', ['src/product-docs.js', 'text/javascript; charset=utf-8']],
   ['/doctor.js', ['src/doctor.js', 'text/javascript; charset=utf-8']],
   ['/chat-proposals.js', ['src/chat-proposals.js', 'text/javascript; charset=utf-8']],
+  ['/secret-entry.js', ['src/secret-entry.js', 'text/javascript; charset=utf-8']],
   ['/document-preview.html', ['document-preview.html', 'text/html; charset=utf-8']],
   ['/document-preview.js', ['src/document-preview.js', 'text/javascript; charset=utf-8']],
   ['/browser-handoff.js', ['src/browser-handoff.js', 'text/javascript; charset=utf-8']],
@@ -236,7 +238,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   pluginOptions?: { dataRoot?: string; version?: string; fetchBiPage?: ConstructorParameters<typeof DocumentExtraction>[3];
     biScheduleClock?: () => number; agentScheduleClock?: () => number; colleaguePreview?: boolean; gatewayCredentials?: CredentialEnvironment; gatewayCurrent?: { url?: string; key?: string };
     fetchGateway?: typeof fetch; openPreviewBrowser?: typeof openBrowser; companyConnectors?: CompanyConnectors;
-    projectGit?: ProjectGit; attachmentGit?: Pick<ProjectGit, 'output'> }) {
+    projectGit?: ProjectGit; attachmentGit?: Pick<ProjectGit, 'output'>; projectSecretStore?: SecretStore }) {
   const root = canonicalWorkspaceDirectory(dataRoot);
   const pluginRoot = pluginOptions?.dataRoot ? canonicalWorkspaceDirectory(pluginOptions.dataRoot) : root;
   for (const project of projects) {
@@ -372,6 +374,30 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     environment: owner => pythonEnvironments.ensure(owner.agent, owner.project).id,
     workflowsEnabled: () => enabledPreviews().includes('workflows'), redact: runtime.redact });
   chat.useBuilder({ builder, sandbox: pythonSandbox, environments: pythonEnvironments });
+  // Secure secret entry: project secrets live in Windows Credential Manager (tests inject a fake store). Every value that
+  // passes through OEP joins the runtime redaction markers at once.
+  const markSecret = (value: string) => runtime.addRedactionMarker?.(value);
+  const projectEnvSecrets = new ProjectSecrets(pluginOptions?.projectSecretStore ?? windowsSecretStore, markSecret);
+  useProjectSecrets(projectEnvSecrets);
+  const secretProject = (projectId: string) => {
+    const agent = store.agents().find(({ id, state }) => id === projectId && state === 'active');
+    return agent && store.assistantProjects?.get(projectId) ? agent : undefined;
+  };
+  chat.useSecrets((destination, agentID): ReturnType<SecretDestinations> => {
+    if (destination.kind === 'mcp') {
+      const server = store.customMcpServers().find(({ id }) => id === destination.serverId);
+      const field = server?.environment.find(({ name }) => name === destination.field);
+      return server && field ? { sourceType: 'mcp-credential', destination: { kind: 'mcp', server: server.name, field: field.name } }
+        : { code: 'unknown_destination' };
+    }
+    if (destination.kind === 'gateway-key') {
+      return gateway ? { sourceType: 'gateway-key', destination: { kind: 'gateway-key' } } : { code: 'unknown_destination' };
+    }
+    // A project assistant may only ask for its own project's secrets; Main may ask for any project.
+    const project = (agentID === 'main' || agentID === destination.projectId) && secretProject(destination.projectId);
+    return project ? { sourceType: 'project-env', destination: { kind: 'project-env', project: project.name, name: destination.name } }
+      : { code: 'unknown_destination' };
+  });
   const pythonApi = pythonEnvironmentRoutes(pythonEnvironments, pythonSandbox);
   const agentTasks = new AgentTaskRunner(store, runtime, chat, workflows, session => {
     sessions.set(session.id, session);
@@ -621,6 +647,50 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
   }
   const changedCredentials = new Set<string>();
+  /** The one storage path for a custom MCP server credential: Settings → MCP and secure secret entry from chat. */
+  function saveMcpCredential(existing: CustomMcp, name: unknown, value: unknown) {
+    const entry = existing.environment.find((candidate) => candidate.name === name);
+    if (!entry) throw new HttpError(404, 'credential-not-found');
+    if (existing.transport === 'remote') {
+      if (typeof value !== 'string') throw new HttpError(400, 'invalid-header-credential');
+      try { validateHeaderValue(entry.name, value); }
+      catch { throw new HttpError(400, 'invalid-header-credential'); }
+    }
+    try { saveCustomMcpCredential(entry.reference, value, mcpCredentials?.writeCredential); }
+    catch (error) {
+      if (error instanceof WebMessageError) throw new HttpError(400, error.detail.code, error.detail.params);
+      throw new HttpError(400, 'credential-save-failed');
+    }
+    changedCredentials.add(existing.id);
+  }
+  /** Stores a secret the owner entered in the chat dialog at its destination, through that destination's existing path. */
+  async function saveSecret(destination: SecretDestination, value: string, owner: string) {
+    try {
+      if (destination.kind === 'mcp') {
+        const server = store.customMcpServers().find(({ id }) => id === destination.serverId);
+        if (!server) throw new HttpError(404, 'server-not-found');
+        saveMcpCredential(server, destination.field, value);
+        return { restartRequired: true };
+      }
+      if (destination.kind === 'gateway-key') {
+        // The same test and save as Settings → Model → Gateway. The key applies after the usual restart, as there.
+        if (!gateway) throw new HttpError(503, 'credential-access');
+        if (setupSaved) throw new HttpError(409, 'gateway-setup-closed');
+        const { defaultAlias } = modelSelection();
+        const session = 'secret:' + owner;
+        await gateway.testEdit(session, { key: value }, defaultAlias);
+        gateway.saveEdit(session, { key: value }, runtime.builtInAliases, defaultAlias, (save) => save());
+        return { restartRequired: true };
+      }
+      if (!secretProject(destination.projectId)) throw new HttpError(404, 'project-not-found');
+      projectEnvSecrets.save(destination.projectId, destination.name, value);
+      return { restartRequired: false };
+    } catch (error) {
+      // A value the destination refuses keeps the card open so the owner can correct it.
+      if (error instanceof HttpError && error.status === 400) throw new SecretRetry(error);
+      throw error;
+    }
+  }
   const oauthStatus = (server: CustomMcp) => {
     const status = mcpOAuth.status(server);
     if (!status) return;
@@ -683,6 +753,37 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const proposalHeader = header(request, 'x-oep-chat-proposal');
     function claimProposal(input?: Record<string, unknown>) {
       if (proposalHeader) return proposals.claim(proposalHeader, csrf, path, input);
+    }
+    // Secure secret entry. The masked dialog posts the value here with the card's continuation. The route sits behind the
+    // pairing, CSRF, Host and Origin checks above; request paths never carry a query. The value is never logged, audited
+    // or returned, and it joins the redaction markers before it is stored.
+    const secretRoute = /^\/api\/chat-proposals\/([a-f0-9-]{36})\/secret$/.exec(path);
+    if (secretRoute && method === 'POST') {
+      const input = await body(request, 16 * 1024);
+      if (Object.keys(input).some(key => key !== 'continuation' && key !== 'value')) throw new HttpError(400, 'invalid-json');
+      let result: { restartRequired: boolean } | undefined;
+      await proposals.submitSecret(secretRoute[1], csrf, input.continuation, async target => {
+        let value: string;
+        try { value = secretValue(input.value); }
+        catch (error) { throw new SecretRetry(error); }
+        markSecret(value);
+        result = await saveSecret(target as SecretDestination, value, csrf);
+      });
+      return send(response, 200, { state: 'saved', restartRequired: result?.restartRequired ?? false });
+    }
+    // Project secrets in the project's settings: names only. Replacing a value uses the same masked dialog.
+    if (path === '/api/project-secrets' && method === 'POST') {
+      const { project, action, name, value, ...extra } = await body(request, 16 * 1024);
+      if (Object.keys(extra).length || typeof project !== 'string' || !['list', 'remove', 'replace'].includes(action as string)) {
+        throw new HttpError(400, 'invalid-json');
+      }
+      if (!secretProject(project)) throw new HttpError(404, 'project-not-found');
+      if (action !== 'list') {
+        if (typeof name !== 'string' || !projectEnvSecrets.names(project).includes(name)) throw new HttpError(404, 'project-secret-not-found');
+        if (action === 'remove') projectEnvSecrets.remove(project, name);
+        else projectEnvSecrets.save(project, name, value);
+      } else if (name !== undefined || value !== undefined) throw new HttpError(400, 'invalid-json');
+      return send(response, 200, { names: projectEnvSecrets.names(project) });
     }
     const proposalRoute = /^\/api\/chat-proposals\/([a-f0-9-]{36})\/(review|fetch|plugin|decline)$/.exec(path);
     if (proposalRoute && method === 'POST') {
@@ -1560,19 +1661,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
             throw new HttpError(503, 'mcp-oauth-login');
           }
         } else if (input.action === 'credential' && existing) {
-          const entry = existing.environment.find(({ name }) => name === input.name);
-          if (!entry) throw new HttpError(404, 'credential-not-found');
-          if (existing.transport === 'remote') {
-            if (typeof input.value !== 'string') throw new HttpError(400, 'invalid-header-credential');
-            try { validateHeaderValue(entry.name, input.value); }
-            catch { throw new HttpError(400, 'invalid-header-credential'); }
-          }
-          try { saveCustomMcpCredential(entry.reference, input.value, mcpCredentials?.writeCredential); }
-          catch (error) {
-            if (error instanceof WebMessageError) throw new HttpError(400, error.detail.code, error.detail.params);
-            throw new HttpError(400, 'credential-save-failed');
-          }
-          changedCredentials.add(existing.id);
+          saveMcpCredential(existing, input.name, input.value);
           send(response, 200, { configured: true });
           return;
         } else if (input.action === 'trust' && existing) {
@@ -2401,6 +2490,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   return {
     pairURL: () => auth.pairURL(),
     desktopAttention: () => attention.desktop(),
+    /** Name → value of one project's secrets, for that project's owner terminal sessions. Never sent to a browser. */
+    projectSecretEnvironment: (projectId: string) => projectEnvSecrets.environment(projectId),
     async close() {
       clearInterval(trustTimer);
       scheduled.close();
