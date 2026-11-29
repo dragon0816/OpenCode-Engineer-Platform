@@ -1733,3 +1733,23 @@ Implements the owner decision above. Gemini CLI (`gemini_cli`, 「Gemini CLI」)
 - 1.0.18 was installed on the owner PC, then the live check found every OEP Doctor area failing with `invalid-request-path`: the adapter rejects request paths with a query, and the panel used `status?area=`. Fixed in `6f64330` (status is a POST with a JSON body) with a browser test that opens the panel.
 - The installer refuses a same-version reinstall unless the manifest is identical, so the fix ships as 1.0.19, which is 1.0.18 plus this fix. The owner chose this over waiting for the next feature release.
 - The next capability-builder phase (B1: Office, OCR, web, terminal), planned as 1.0.19, moves to 1.0.20.
+
+## 2026-11-29 Runnable command blocks and secure secret entry in chat (owner request)
+
+- The owner is fine with the agent not seeing the terminal.
+- Command blocks:
+  - Shell code blocks (powershell, pwsh, bash, sh, cmd, bat) in assistant replies get three controls: wrap, copy, and 「在終端機執行」.
+  - Run is available only in a project conversation whose project has a local folder. It sends the block to that project's owner terminal, opening one if needed, and switches to the terminal tab.
+  - The owner's click is the consent. Nothing runs on its own, and the agent cannot trigger Run.
+  - The command that runs is byte-for-byte the text shown. Blocks containing invisible or bidirectional control characters, or other characters that render differently from what runs, show Copy only, with a short notice.
+  - Multi-line blocks are pasted as one unit and run once.
+- Secure secret entry:
+  - The agent can call `oep_request_secret` with a label, a reason and a known destination. It cannot name a file.
+  - The destinations are:
+    - a credential field of an existing MCP server;
+    - the Gateway key;
+    - a named secret that OEP passes as an environment variable to that project's owner terminal sessions.
+  - The paired browser shows a masked input dialog. The value goes straight to the adapter and is stored with the existing Windows Credential Manager path.
+  - The model only learns `saved` or `cancelled`. The value is never written to chat, logs, audit files, reports or the agent's context, and it is added to the redaction markers.
+  - The tool is not offered on Telegram, delegated, scheduled or plugin-triggered turns.
+- Order: secret entry starts now. Runnable command blocks start after the owner terminal merges, because Run needs the terminal's session API.
