@@ -140,7 +140,7 @@ export function readWorkflow(bytes: Uint8Array) {
 
 type DefaultSkill = { name: string; enabled: boolean; source?: string; since?: number; category?: string };
 // Each default-set version is seeded once; see defaults.json "since".
-const defaultSkillSets = [1, 2, 3, 4];
+const defaultSkillSets = [1, 2, 3, 4, 5];
 let defaultSkillList: DefaultSkill[] | undefined;
 const defaultSkills = () => defaultSkillList ??=
   JSON.parse(readFileSync(atRepo('apps/adapter/default-skills/defaults.json'), 'utf8')) as DefaultSkill[];
@@ -176,6 +176,13 @@ const bundledRefreshes: readonly BundledRefresh[] = [{
   // Secure secret entry tells the Doctor Skill about oep_request_secret. Only the untouched 1.0.18/1.0.19 copy is refreshed.
   marker: 'oep-doctor-secret-entry-v1', name: 'oep-doctor', source: 'OEP · Doctor',
   original: { 'SKILL.md': 'd7491f24ec6bb0db96ac9619107802cf1fe81829ed6725d5fadb3a73eaca32ca' },
+}, {
+  // 1.0.21 (B1-B) teaches the Workflow builder OCR, field extraction and website steps. Only the untouched 1.0.18 copy is refreshed.
+  marker: 'oep-workflow-builder-ocr-web-v1', name: 'oep-workflow-builder', source: 'OEP · Capability builder',
+  original: {
+    LICENSE: '01c69e7cadeefaa67db3d964fad9c844996627ad823eff1da1315d525f550075',
+    'SKILL.md': '17367d67b2fd08bc6ed252707099e8393c36d0c0dea0b2f3017214d5b857e5d7',
+  },
 }];
 
 const visibleWorkflow = `NOT EXISTS (SELECT 1 FROM share_installations WHERE kind='workflow' AND local_id=w.id

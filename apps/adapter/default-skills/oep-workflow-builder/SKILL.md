@@ -21,7 +21,7 @@ its test evidence. You can never approve, install or enable it.
 | `oep_build_trial` | A preview run with test `parameters`. Writes are only planned. Use `expect` for text the outputs must contain. |
 | `oep_build_submit` | Submit with a `summary` for the owner and `notCovered` cases. It returns a review card. |
 | `oep_build_status` | Whether the owner review is pending, applied or declined. |
-| `oep_python` | Try a processing step on sample data in the sandbox before you put the code into the Workflow. |
+| `oep_python` | Try a processing step on sample data in the sandbox before you put the code into the Workflow. `oep_ocr.recognize(image)` reads text lines with positions there. |
 
 ## Procedure
 
@@ -38,19 +38,59 @@ its test evidence. You can never approve, install or enable it.
 5. **Custom processing.** For parsing or calculation, first try the code with `oep_python` on synthetic sample data. Then put
    the final script in a `coding/run-python@1.0.0` step as a fixed value. Workflow Python has the standard library only and
    writes up to 8 small files under `output/`. Keep heavy analysis (pandas, large logs) in `oep_python` in chat.
-6. **Declare the outputs and checks.** Add `outputs` and `checks` (for example a non-empty `*.md` from the write step).
-7. **Check, trial, fix.** Run `oep_build_check` until it passes. Trial at least the normal case and one edge case (empty
+6. **Scanned documents, forms and websites.** See the three sections below before you use OCR, field extraction or
+   website steps.
+7. **Declare the outputs and checks.** Add `outputs` and `checks` (for example a non-empty `*.md` from the write step).
+8. **Check, trial, fix.** Run `oep_build_check` until it passes. Trial at least the normal case and one edge case (empty
    input, a missing value) with `oep_build_trial`. When a trial fails, read the log, fix the draft and repeat.
-8. **Submit.** Call `oep_build_submit` with a summary of what it does and the cases you did not cover. Tell the owner that a
+9. **Submit.** Call `oep_build_submit` with a summary of what it does and the cases you did not cover. Tell the owner that a
    review card opened in the conversation and that they preview and approve it in Capabilities → Workflows.
-9. **Report honestly.** Say which trials passed. Never claim the Workflow is installed until `oep_build_status` shows the
+10. **Report honestly.** Say which trials passed. Never claim the Workflow is installed until `oep_build_status` shows the
    review as applied.
+
+## OCR: images and PDFs to text
+
+- `oep/ocr@1.0.0` takes `file` (an `upload` parameter with `accept: [".png", ".jpg", ".jpeg", ".pdf"]`), and optional
+  `language` (`auto`, `en-US`, `zh-Hant-TW`) and `engine` (`auto`, `local`, `model`). It returns
+  `{kind, pages: [{page, status, lines: [{text, box}]}], text, engines, warnings}`. `box` is `[x, y, width, height]` in pixels,
+  or `null` for text from a PDF text layer or the Gateway model.
+- Windows OCR runs first. The Gateway image model is used only for an assistant on the company Gateway, after its probe
+  passed. Use `engine: "local"` when the person asks to keep the document on the computer.
+
+## Fields from forms, cards and questionnaires
+
+- `oep/extract-fields@1.0.0` takes `ocr` (the OCR step result), `fields` (fixed), optional `threshold` (0.5–0.99, default 0.8)
+  and `use_model` (default true).
+- Each field is `{name, type, example}` plus optional `label`, `labels` (other words printed on the page), `options` (for
+  `select`) and `required`. Types: text, number, integer, date, email, phone, select. Up to 20 fields.
+- It returns `{fields: [{name, value, confidence, source, page, box}], values, review, csv, json}`. Labels printed on the
+  page count most. A model answer counts only when its value is on the page.
+- Fields below the threshold pause the run at a form so the person confirms them. This works only when the owner runs the
+  Workflow, so put extract-fields before any write, and never use it in a Workflow meant for chat or schedules unless low
+  confidence should stop the run. More than 12 uncertain fields stop the run.
+- Save the result with `oep/file-write@1.0.0` and `content` bound to `["csv"]` or `["json"]` of the extract step.
+
+## Websites, including intranet sites
+
+- Declare every site in `"web": {"origins": ["https://intranet.example:443"]}`: exact scheme, host and port, no path, no
+  wildcard. Include the sign-in site if the site redirects there. OEP blocks every other site, including redirects and page
+  requests, and private or loopback addresses that are not listed. The owner sees the list in the install review.
+- `oep/browser-operate@1.1.0` takes fixed `actions` (`open`, `reload`, `wait_for`, `ensure_visible`, `click`,
+  `click_wait_network`, `fill`, `read_table`), optional `values` for `{name}` placeholders (bind `{"source":"run","path":[]}`),
+  and `consent`. It returns `{tables, pages, finalUrl, blocked}`. Every `open` URL must start with a declared origin.
+- Targets are `{"label": "...", "kind": "field" | "button" | "link" | "any"}` or `{"css": "..."}`.
+- A step that types (`fill`) or clicks anything except a labelled link may send data. It needs `consent` bound to an
+  earlier `oep/request-input@1.0.0` answer, for example `{"source":"step","step_index":1,"path":["approved"]}`. A preview only
+  plans it, and a run skips it unless the person said yes.
+- Keep reading and sending in separate steps. When a site asks for a sign-in, OEP opens its dedicated Edge window for the
+  owner; the run stops with `workflow-web-handoff` and the owner runs it again after signing in.
 
 ## Rules
 
 - Never put passwords, tokens, keys, internal addresses or real confidential data in a draft. Use synthetic test values.
 - Code steps must be fixed values so the owner reads them before approving.
 - A checkpoint form (`oep/request-input@1.0.0`) only works when the owner runs the Workflow, not from chat.
+- Test with synthetic data only. The `oep-test-harness-builder` Skill describes fixtures, expected outputs and the trial.
 - After the owner approves a version, a further edit moves the build to the next version for a new review.
 
 This OEP Skill is adapted from AEP's `aep-workflow-creator` (dragon0816/agentic-engineering-platform, MIT), ported with the

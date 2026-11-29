@@ -311,3 +311,54 @@ test('the Doctor Skill learns about secure secret entry only where it is the unt
   assert.match(skillSource(edited, doctor), /Owner rule: check the Gateway first\./);
   assert.doesNotMatch(skillSource(edited, doctor), /oep_request_secret/, 'an edited Doctor Skill is not replaced');
 });
+
+test('set 5 adds the test harness Skill off by default and keeps it out of earlier sets', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'oep-default-skills-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const harness = 'oep-test-harness-builder';
+  assert.deepEqual(entries.filter(entry => entry.since === 5).map(({ name, enabled }) => ({ name, enabled })), [{ name: harness, enabled: false }]);
+  const path = join(directory, 'web.sqlite');
+  const fresh = skills(path).find(item => item.name === harness);
+  assert.deepEqual([fresh?.bundled, fresh?.enabledFor, fresh?.source], [1, [], 'OEP · Capability builder']);
+  // A 1.0.20 folder has sets 1-4 only; the upgrade adds the new Skill, still off.
+  const db = new DatabaseSync(path);
+  try {
+    db.prepare("DELETE FROM capability_defaults WHERE name='skills-v5'").run();
+    db.prepare('DELETE FROM installed_skills WHERE name=?').run(harness);
+  } finally { db.close(); }
+  assert.equal(skills(path).find(item => item.name === harness)?.enabledFor.length, 0);
+  assert.match(skillSource(path, harness), /synthetic/i);
+});
+
+test('the Workflow builder Skill learns OCR, fields and websites only where it is the untouched 1.0.18 copy', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'oep-default-skills-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const builder = 'oep-workflow-builder';
+  const legacyBuilder: [string, Buffer][] = [['LICENSE', readFileSync(`apps/adapter/default-skills/${builder}/LICENSE`)],
+    ['SKILL.md', readFileSync('tests/fixtures/upgrade/oep-workflow-builder-1.0.18.md')]];
+  const folder = (name: string) => {
+    const path = join(directory, name + '.sqlite');
+    skills(path);
+    const legacy = parseSkill(new Map(legacyBuilder));
+    const db = new DatabaseSync(path);
+    try {
+      db.prepare("DELETE FROM capability_defaults WHERE name='oep-workflow-builder-ocr-web-v1'").run();
+      db.prepare('UPDATE installed_skills SET description=?,instructions=?,files=? WHERE name=?')
+        .run(legacy.description, legacy.instructions, encoded(legacyBuilder), builder);
+    } finally { db.close(); }
+    return path;
+  };
+  const fresh = join(directory, 'new.sqlite');
+  skills(fresh);
+  assert.match(skillSource(fresh, builder), /oep\/extract-fields@1\.0\.0[\s\S]*"web": \{"origins"/);
+  const untouched = folder('untouched');
+  assert.doesNotMatch(skillSource(untouched, builder), /extract-fields/);
+  const upgraded = skills(untouched);
+  assert.match(skillSource(untouched, builder), /oep\/browser-operate@1\.1\.0/);
+  assert.deepEqual(upgraded.find(item => item.name === builder)?.enabledFor, ['main'], 'the refresh keeps the grant');
+  const edited = folder('edited');
+  withStore(edited, store => approveEdit(store, builder, '\nOwner rule: name every Workflow after its team.\n'));
+  skills(edited);
+  assert.match(skillSource(edited, builder), /Owner rule: name every Workflow after its team\./);
+  assert.doesNotMatch(skillSource(edited, builder), /extract-fields/, 'an edited Skill is not replaced');
+});

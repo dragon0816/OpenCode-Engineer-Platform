@@ -29,13 +29,21 @@ Rules:
 
 - Use only capabilities listed by `oep_capability_catalog`. Every input is a binding: `{"source":"fixed","value":...}`,
   `{"source":"run","path":["parameter"]}` or `{"source":"step","step_index":N,"path":["field"]}`. A step may use only earlier steps.
-- Parameter kinds: text, integer, number, boolean, date, select (with `options`), text_list.
+- Parameter kinds: text, integer, number, boolean, date, select (with `options`), text_list, upload (a file chosen at run time, with `accept`).
 - `when` (optional on a step) is a binding that resolves to a boolean.
 - Code in `coding/run-python@1.0.0` must be a fixed value (`request: {"source":"fixed","value":{"workspace":"workflow","script":"..."}}`).
   It runs in the sandbox with the standard library only, prints JSON to stdout for `data`, and writes files under `output/`
   (up to 8 files, 64 KiB). The owner sees the code in the review panel.
 - `oep/request-input@1.0.0` (checkpoint form) works only when the owner runs the Workflow, not from chat.
 - `oep/file-write@1.0.0` takes a lowercase file name and UTF-8 text up to 64 KiB. In a preview, writes are only planned.
+- `oep/ocr@1.0.0`: `file` is an `upload` parameter (accept .png, .jpg, .jpeg, .pdf); optional `language` and `engine`
+  (`auto`, `local`, `model`). Returns pages of `{text, box}` lines. The Gateway image model runs only for Gateway assistants.
+- `oep/extract-fields@1.0.0`: `ocr` from the OCR step, fixed `fields` (`{name, type, example, label?, labels?, options?,
+  required?}`; types text, number, integer, date, email, phone, select), optional `threshold` and `use_model`. Fields below
+  the threshold pause at a confirmation form (owner runs only; put it before any write). Bind `["csv"]` or `["json"]` to a file write.
+- `oep/browser-operate@1.1.0`: needs a top-level `"web": {"origins": ["https://host:port"]}` with every site it may reach
+  (exact scheme, host and port). Fixed `actions`; `open` URLs must start with a declared origin. A step with `fill` or a
+  click on anything but a labelled link needs `consent` bound to an earlier `oep/request-input@1.0.0` answer.
 - No credentials, private paths, internal addresses or real confidential data. Use synthetic test values.
 
 Loop: `oep_build_write` → `oep_build_check` (fix every error) → `oep_build_trial` with test `parameters` (a preview;
