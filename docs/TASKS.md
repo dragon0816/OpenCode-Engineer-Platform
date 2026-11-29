@@ -681,3 +681,11 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 
 - [x] 設計與差距分析：[OEP_AGENT_CAPABILITY_BUILDER](design/OEP_AGENT_CAPABILITY_BUILDER.md)（DECISIONS 2026-11-29，狀態 proposed）。
 - [ ] 擁有者決定設計第 7 節 D1–D12，之後再拆 B0–B3 的實作任務。
+
+## 1.0.18 專案工作區終端機（已排入）
+
+- [ ] 專案對話下方輸入區可切換「AI 對話 / 終端機」（決策見 DECISIONS 2026-11-29）
+- [ ] 主人自己操作的 shell（PowerShell 預設，有 cmd / Git Bash 就列出），起始目錄＝專案資料夾，可開多個分頁，切回對話不中斷
+- [ ] 智能體不可讀寫終端機；主人可選取內容「傳送到對話」
+- [ ] 只在本機、配對後可用；桌面版與瀏覽器版皆可
+- [ ] 等 1.0.17 介面修正批次合併後再派工（避免輸入區衝突）
