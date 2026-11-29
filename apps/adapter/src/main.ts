@@ -92,6 +92,7 @@ import { recoverPythonJobs } from './plugins/python.ts';
 import { Attention, attentionScope } from './runs/attention.ts';
 import { monitorMcpTrust, sameStdioCommand } from './runs/mcp-trust.ts';
 import type { CustomStdioMcp } from './runs/custom-mcp.ts';
+import { loadProductDocs } from './runs/product-docs.ts';
 
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -100,6 +101,7 @@ const assets = new Map([
   ['/message-operations.js', ['src/message-operations.js', 'text/javascript; charset=utf-8']],
   ['/transcript-navigation.js', ['src/transcript-navigation.js', 'text/javascript; charset=utf-8']],
   ['/app.js', ['src/app.js', 'text/javascript; charset=utf-8']],
+  ['/product-docs.js', ['src/product-docs.js', 'text/javascript; charset=utf-8']],
   ['/document-preview.html', ['document-preview.html', 'text/html; charset=utf-8']],
   ['/document-preview.js', ['src/document-preview.js', 'text/javascript; charset=utf-8']],
   ['/browser-handoff.js', ['src/browser-handoff.js', 'text/javascript; charset=utf-8']],
@@ -280,8 +282,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     catch (error) { void events.close(); store.close(); throw error; }
   })();
   const workflowAuthoring = new WorkflowAuthoring(store.capabilityLibrary(), pluginOptions?.dataRoot ?? root, runtime);
+  const productDocs = loadProductDocs(atRepo());
   const chat = new ChatService(store, runtime, root, join(runtime.root, 'web-turns.jsonl'), (id) => events.notify(id), store, dispatcher,
-    delegations, referencePicker, workflows);
+    delegations, referencePicker, workflows, productDocs);
   const agentTasks = new AgentTaskRunner(store, runtime, chat, workflows, session => {
     sessions.set(session.id, session);
     upstreamIDs.set(session.upstreamID, session.id);
@@ -441,6 +444,11 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       path === '/api/settings/model/search' || path === '/api/settings/web-audit' || path === '/api/web/browser-handoff' ||
       path === '/api/settings/channels' || path === '/api/settings/delegation-budgets' ||
       agentControl || Boolean(telegramHistory || projectChanges || projectFiles) || path.endsWith('/voice-policy'));
+    if (path === '/api/product-docs' && method === 'GET') {
+      if (!productDocs) throw new HttpError(404, 'route-not-found');
+      send(response, 200, { release: productDocs.release, sections: productDocs.sections.map(({ terms: _terms, sha256: _hash, ...section }) => section) });
+      return;
+    }
     if (path === '/api/voice/settings') {
       const { model, ...settings } = method === 'POST' ?
         store.saveVoiceSettings(voiceSettingsInput(await body(request, 1024), runtime.redact)) : store.voiceSettings();

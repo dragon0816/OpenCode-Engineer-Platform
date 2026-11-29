@@ -19,7 +19,7 @@ export const searxngTool = 'oep_searxng_search';
 type PermissionScope = { origin: SessionOrigin; agentID: string; status?: boolean;
   files?: boolean; readOnlyFiles?: boolean; workbook?: boolean; knowledge?: boolean; biQuery?: boolean; workflow?: boolean; delegation?: boolean;
   webRead?: boolean; webSearch?: boolean; browser?: boolean; webTest?: boolean; searxng?: boolean;
-  custom?: readonly string[]; skills?: readonly string[] };
+  custom?: readonly string[]; skills?: readonly string[]; productDocs?: boolean };
 
 // The separate Phase 1 acceptance runner still exercises the pinned native Workbook template.
 export function nativeContractPermissions(workbook: boolean): Permission[] {
@@ -48,6 +48,7 @@ export function sessionPermissions(scope?: PermissionScope): Permission[] {
   if (scope.browser) allow(browserTool);
   if (scope.webTest) allow(webTestTool);
   if (scope.searxng) allow(searxngTool);
+  if (scope.productDocs && scope.agentID === 'main' && scope.origin === 'web') allow(docsTool);
   if (scope.delegation && scope.agentID === 'main' && (scope.origin === 'web' || scope.origin === 'channel')) {
     allow(listSpecialistsTool);
     allow(delegateTool);
@@ -71,3 +72,5 @@ export function retainsPermissions(admitted: readonly Permission[], current: rea
     next.action === rule.action && next.resource === rule.resource)) &&
     current.every((rule) => rule.effect === 'allow' || rule.action === '*' || !allowedModelTool(admitted, rule.action));
 }
+import { docsTool } from './product-tools.ts';
+

@@ -1,4 +1,8 @@
 export default {
+  'productDocs.title': "OEP documentation",
+  'productDocs.section': "Section",
+  'productDocs.version': "OEP {version}",
+  'productDocs.older': "Cited OEP {cited}. Showing the available OEP {current} documentation.",
   'providers.title': "LLM Provider",
   'providers.list': "Providers",
   'providers.gateway': "Company Gateway",

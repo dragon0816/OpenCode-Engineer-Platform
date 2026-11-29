@@ -1,4 +1,8 @@
 export default {
+  'productDocs.title': "OEP 說明",
+  'productDocs.section': "段落",
+  'productDocs.version': "OEP {version}",
+  'productDocs.older': "引用 OEP {cited}。目前顯示可用的 OEP {current} 說明。",
   'providers.title': "模型提供者",
   'providers.list': "Providers",
   'providers.gateway': "公司 Gateway",

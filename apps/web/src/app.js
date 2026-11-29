@@ -16,6 +16,7 @@ import { bindChannels, channelName } from './channels.js';
 import { bindDelegationResults } from './delegations.js';
 import { bindPlugins } from './plugins.js';
 import { attentionTarget, bindAttention } from './attention.js';
+import { bindProductDocs } from './product-docs.js';
 import { bindGatewaySetup, bindGatewaySettings, bindGatewaySearch, bindBrowserSearch, bindWebLookupAudit, confirmGatewayApply,
   searchFallbackText, searchIssueText } from './gateway-setup.js';
 import { bindExternalSettings, classificationControl, confirmExternalTurn, externalModelBlock, gatewayModelOption, groupModelOptions, modelChoice,
@@ -3510,7 +3511,9 @@ function legacyKnowledgeLink(hash) {
   return hash === '#knowledge' || new URLSearchParams(hash.slice(1)).get('view') === 'knowledge';
 }
 
+const showProductDocs = bindProductDocs();
 window.addEventListener('hashchange', () => {
+  showProductDocs(location.hash);
   if (!knowledge || !legacyKnowledgeLink(location.hash)) return;
   plugins.open('knowledge');
   history.replaceState(null, '', '/');
@@ -3520,9 +3523,11 @@ try {
   const pairedLaunch = new URLSearchParams(location.hash.slice(1)).has('pair');
   // A desktop notification can reopen the workbench at an item; connect() clears the address.
   const attentionLink = attentionTarget(location.hash);
+  const docsLink = location.hash;
   const legacyKnowledge = legacyKnowledgeLink(location.hash) ||
     ['oep.activeView', 'oep.view'].some(key => localStorage.getItem(key) === 'knowledge');
   const bootstrap = await connect();
+  showProductDocs(docsLink);
   if (!localStorage.getItem('oep.locale') && bootstrap.setupLocale) {
     setLocale(bootstrap.setupLocale);
     find('menu-locale').value = getLocale();

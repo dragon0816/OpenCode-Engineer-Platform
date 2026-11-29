@@ -595,6 +595,14 @@
             <p class="settings-help" data-i18n="ui.view-the-oep-version-data-location-license"></p>
             <dl id="about-details"></dl>
             <p id="about-status" role="status"></p>
+            <button id="open-product-docs" type="button" data-i18n="productDocs.title"></button>
+            <dialog id="product-docs">
+              <form method="dialog"><button data-i18n="ui.close"></button></form>
+              <h2 data-i18n="productDocs.title"></h2>
+              <p id="product-docs-status" role="status"></p>
+              <label><span data-i18n="productDocs.section"></span> <select id="product-docs-section"></select></label>
+              <article id="product-docs-content"></article>
+            </dialog>
             <form id="preview-features" class="settings-form">
               <h3 data-i18n="preview.title"></h3>
               <label><input type="checkbox" value="externalAgents"><span data-i18n="preview.externalAgents"></span></label>

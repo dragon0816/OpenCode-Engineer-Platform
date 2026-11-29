@@ -51,6 +51,8 @@ import { ExternalExecutionUnknown } from '../runs/external-executor.ts';
 import { externalTurnSnapshot } from '../runs/external-turn.ts';
 import { externalError } from './external-helpers.ts';
 import { blockedExternalName, blockedExternalText } from '../runs/external-sources.ts';
+import { docsTool } from '../opencode/product-tools.ts';
+import { searchProductDocs, type ProductDocs } from '../runs/product-docs.ts';
 import type { WorkflowService } from '../runs/workflow-service.ts';
 import type { AgentTaskExecution, AgentTaskPolicy } from '../runs/agent-task.ts';
 import { workflowPythonFiles } from '../runs/workflow-python.ts';
@@ -146,7 +148,8 @@ export class ChatService {
   private readonly workflows?: WorkflowService;
 
   constructor(store: WebStore, runtime: RuntimeConnection, root: string, audit: string, notify: (sessionID: string) => void,
-    ledger = store, dispatcher?: Dispatcher, delegations?: DelegationService, picker?: ReferencePicker, workflows?: WorkflowService) {
+    ledger = store, dispatcher?: Dispatcher, delegations?: DelegationService, picker?: ReferencePicker, workflows?: WorkflowService,
+    private readonly productDocs?: ProductDocs) {
     this.store = store;
     this.ledger = ledger;
     this.runtime = runtime;
@@ -225,6 +228,7 @@ export class ChatService {
     browsing: { browser?: boolean; webTest?: boolean; searxng?: boolean } = {}) {
     const custom = this.customMcpTools(agentID, workspaceID, session.project, task?.capabilities.mcp);
     return sessionPermissions({ agentID, origin, custom, delegation, skills, workflow, webRead, webSearch, ...browsing,
+      productDocs: Boolean(this.runtime.toolTickets && !task && session.project === 'default'),
       status: Boolean(this.runtime.toolTickets), files: Boolean(this.runtime.toolTickets),
       workbook: Boolean(this.runtime.toolTickets && this.ledger.workbookEnabled(agentID)),
       knowledge: Boolean(this.runtime.toolTickets && vaults.length), biQuery: Boolean(this.runtime.toolTickets && biQuery) });
@@ -938,7 +942,9 @@ export class ChatService {
           return { id, description, parameters: parameters.filter(param => (param as { scope?: string }).scope !== 'static')
             .map(param => { const { name, label, kind, required } = param as Record<string, unknown>; return { name, label, kind, required }; }) };
         })).slice(0, 12_000)}` : '';
-      const additional = [quote, parts.text, fileReferences, referenceContext, output, assistant, biQuerySkill(scope.bi), resultContext, workflowContext]
+      const docsGuidance = allowedModelTool(scope.permissions, docsTool) ?
+        'For OEP product questions, call oep_docs_search and cite the returned title, heading, release and local link. Keep documented behavior separate from local observations.' : '';
+      const additional = [quote, parts.text, fileReferences, referenceContext, output, assistant, biQuerySkill(scope.bi), resultContext, workflowContext, docsGuidance]
         .filter(Boolean).join('\n\n');
       signal.throwIfAborted();
       const write = (name: string, content: string) => {
@@ -978,6 +984,8 @@ export class ChatService {
           url: this.runtime.redact(result.url) };
       };
       const invoke: import('../opencode/tool-tickets.ts').RunTools = async (name, args, toolSignal) => {
+        if (name === docsTool) return searchProductDocs(this.productDocs, args.query as string,
+          args.locale as 'en' | 'zh-TW' | undefined, args.limit as number | undefined);
         if (task) {
           const allowed = task.tool(name, args, toolSignal);
           if (task.waiting() && this.store.get(run.id).state === 'running') update('awaiting_permission');
