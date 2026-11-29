@@ -239,6 +239,8 @@ def publish(root, name, content, expected_inode, before_rename=None, maximum=MAX
 if __name__ == "__main__":
     try:
         operation, location, filename, expected, *details = sys.argv[1:]
+        if details and operation != "office-replace":
+            raise ValueError("Unexpected output arguments")
         if operation in ("write", "copy", "external-copy"):
             maximum = MAX_BYTES if operation == "write" else MAX_COPY_BYTES
             result = publish(location, filename, sys.stdin.buffer.read(maximum + 1), int(expected), maximum=maximum,

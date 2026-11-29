@@ -754,7 +754,7 @@ export class WorkflowService {
               const effect = officeNeedsConfirmation(step.target);
               const consent = step.inputs.consent;
               if (effect && mode === 'run') {
-                if (!context.hostOwner || consent?.source !== 'step' || !continuation || consent.step_index + 1 !== continuation.prompt.step) {
+                if (!context.hostOwner || consent?.source !== 'step' || !continuation || consent.step_index >= continuation.prompt.step) {
                   throw new HttpError(403, 'office-confirmation-required');
                 }
                 if (inputs.consent !== true) {

@@ -270,7 +270,10 @@ export function checkWorkflow(workflow: Workflow) {
     }
     const when = step?.when === undefined ? undefined : binding(step.when, index, parameters, at);
     if (when?.source === 'fixed' && typeof when.value !== 'boolean') throw failure(at);
-    return { target, inputs, when, effect: capabilities[target].effect };
+    const request = inputs.request;
+    const wordExtraction = target === officeTargets.word && request?.source === 'fixed' &&
+      objectRecord(request.value)?.fields === undefined;
+    return { target, inputs, when, effect: wordExtraction ? 'read' as const : capabilities[target].effect };
   });
   const firstWrite = plan.findIndex(step => step.effect === 'write');
   if (hostGrants.size && plan.some(step => !isOfficeTarget(step.target) && step.target !== targets.value &&
