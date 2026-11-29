@@ -700,4 +700,5 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [x] 發行包 `THIRD_PARTY_LICENSES.md`、`NOTICE`、SBOM 依清單加入五個上游專案；determinism 測試逐檔核對雜湊。
 - [ ] 技術負責人跑 install、backup、Windows、Excel、release:bundled 關卡，並在安裝版確認能力頁分組、超過 20 項提示與模型探索成本（設計第 4 節）。
 - [ ] 擁有者確認預設啟用範圍：目前 verification-planning、ai-estimates、slim-simplify、step-back、deanchor、reflect、frontend-design 為「安裝但不啟用」。
+- [ ] **待決定（效能）**：每回合 `projectSkills` 對每個啟用 Skill 各啟動兩次 Windows 路徑檢查程序（`windows_probe.py`）。主智能體 26 項啟用時每回合約 3.5–4.7 秒（實測），1.0.17 的 12 項約為一半（推估）。`test:e2e:capabilities` 單獨跑全過，整組連跑時有 2 項對話回合逾時（每次不同），base main 12/12。選項：(A) 只在 Skill 內容或資料夾身分改變時才重做檢查（建議，需審查檔案安全邏輯）；(B) 批次檢查；(C) 減少預設啟用數。
 - [ ] 後續：同名 Skill 被保留時在能力頁提示「已保留您的同名 Skill」；已修訂的 Hermes 副本由擁有者從能力頁匯入新版（設計第 4 節，尚未實作）。
