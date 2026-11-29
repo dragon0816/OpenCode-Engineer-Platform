@@ -6,6 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { atRepo } from '../../../launcher/src/paths.ts';
+import { ocrFrameLimit, ocrMethods, type DocumentOcr } from '../bi/document-ocr.ts';
 import { HttpError } from '../http/errors.ts';
 import { objectRecord } from '../opencode/tool-transport.ts';
 import { PluginError } from '../plugins/zip.ts';
@@ -140,8 +141,12 @@ export class PythonSandbox {
     return found;
   }
 
+  /**
+   * `ocr` enables the `documents.ocr` host call (oep_ocr in Python): Windows OCR on the host, and the Gateway image model only
+   * when the caller built it for a Gateway assistant. Without it the sandbox has no host calls.
+   */
   async run(env: string, code: string, inputs: ReadonlyMap<string, Uint8Array>, signal: AbortSignal, current: () => void,
-    requestedTimeout?: number) {
+    requestedTimeout?: number, ocr?: DocumentOcr) {
     const limits = this.limits();
     if (typeof code !== 'string' || !code.trim() || !code.isWellFormed() || Buffer.byteLength(code) > 256 * 1024) {
       throw new HttpError(400, 'python-code-invalid');
@@ -162,6 +167,7 @@ export class PythonSandbox {
     const payload = new Map<string, Uint8Array>([
       ['payload/sandbox_runner.py', readFileSync(atRepo('workers/python/sandbox_runner.py'))],
       ...logkitFiles.map(file => ['payload/oep_logkit/' + file, readFileSync(atRepo('workers/python/oep_logkit/' + file))] as const),
+      ['payload/oep_ocr/__init__.py', readFileSync(atRepo('workers/python/oep_ocr/__init__.py'))],
     ]);
     const deadline = AbortSignal.timeout(timeoutSeconds * 1000);
     const active = AbortSignal.any([signal, deadline]);
@@ -174,8 +180,11 @@ export class PythonSandbox {
       try {
         result = await runPythonJob(this.root, payload,
           { entry: 'sandbox_runner.py', timeoutMs: timeoutSeconds * 1000, dependencies: [] }, { code }, active, current,
-          async () => { throw new Error('No host calls are available in the sandbox'); },
-          256 * 1024, undefined, inputs, undefined, {
+          async (method, params) => {
+            if (!ocr || !ocrMethods.has(method)) throw new Error('No such host call in the sandbox');
+            return ocr(params, active);
+          },
+          256 * 1024, ocr ? ocrFrameLimit : undefined, inputs, undefined, {
             libraries,
             limits: { memoryBytes: limits.memoryMiB * 1024 * 1024, cpuMs: timeoutSeconds * 2000, cpuRate: limits.cpuRatePercent },
             collect: workspaceRoot => { files = collectOutputs(join(workspaceRoot, 'output'), staging, limits); },

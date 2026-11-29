@@ -142,3 +142,34 @@ print(json.dumps({**totals, "encoding": info["encoding"], "pandas": pd.__version
   assert.equal(sandbox.readOutput(project, result.run, 'report.xlsx').subarray(0, 2).toString(), 'PK');
   assert.throws(() => sandbox.readOutput(project, result.run, '../env.json'), HttpError);
 });
+
+test('sandbox Python reads text lines with positions through the documents.ocr host call', { timeout: 120_000 }, async () => {
+  // A synthetic PNG signature is enough here: the host-side OCR is replaced, and the real engine is covered by test:bi-ocr.
+  const image = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from('synthetic image body')]);
+  const calls: Record<string, unknown>[] = [];
+  const ocr = async (params: Record<string, unknown>) => {
+    calls.push(params);
+    return { status: 'local' as const, text: 'Respondent: Alice Example', lines: [{ text: 'Respondent: Alice Example', box: [12, 40, 220, 18] as [number, number, number, number] }],
+      width: 400, height: 300, ocr: { provenance: 'OCR' as const, engine: 'Windows.Media.Ocr (en-US)' } };
+  };
+  const script = `import json
+from oep_ocr import recognize
+page = recognize(open("input/form.png", "rb").read())
+print(json.dumps({"lines": page["lines"], "engine": page["engine"], "size": [page["width"], page["height"]]}))
+try:
+    recognize(b"not an image")
+except ValueError as error:
+    print("REFUSED", error)`;
+  const result = await sandbox.run(project, script, new Map([['form.png', image]]), AbortSignal.timeout(120_000), () => {}, undefined, ocr);
+  assert.equal(result.status, 'succeeded', result.error);
+  const [first, refused] = result.output.trim().split('\n');
+  assert.deepEqual(JSON.parse(first), { lines: [{ text: 'Respondent: Alice Example', box: [12, 40, 220, 18] }],
+    engine: 'Windows.Media.Ocr (en-US)', size: [400, 300] });
+  assert.match(refused, /^REFUSED oep_ocr reads PNG or JPEG images$/);
+  assert.deepEqual(calls.map(({ page, mime, base64 }) => ({ page, mime, base64 })), [{ page: 1, mime: 'image/png', base64: image.toString('base64') }]);
+  // Without OCR for the turn, the sandbox still has no host calls.
+  const none = await run(String.raw`from oep_ocr import recognize
+recognize(b"\x89PNG\r\n\x1a\nbody")`, new Map());
+  assert.equal(none.status, 'failed');
+  assert.match(none.error ?? '', /BrokerError: operation-failed/);
+});

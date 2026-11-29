@@ -19,7 +19,9 @@ import { connect, connection, edgeExecutable, releaseProfile } from './edge-cdp.
 // - Access is serialized: up to two model reads may share the browser, while owner reads and hand-offs take it alone.
 //   Edge closes with Browser.close so cookies flush, restarts after a crash, stops after an idle period and stops with OEP.
 
-export type NetworkPolicy = 'public' | 'owner';
+// 'allowlist' serves an approved Workflow's website steps: only its declared origins (scheme, host and port) are reachable,
+// private and loopback hosts included when declared, and nothing else (design D6).
+export type NetworkPolicy = 'public' | 'owner' | 'allowlist';
 export type Browser = ReturnType<typeof connection>;
 export type HandoffKind = 'captcha' | 'sign-in';
 export type HandoffMessage = { 'zh-TW': string; en: string };
@@ -90,7 +92,7 @@ export const handoffProbe = String.raw`(() => {
 function policyProxy(lookup: Lookup, dial: Dial, ownerDial: (host: string, port: number) => Socket,
   blocked: (url: string) => void) {
   type Mode = { policy: NetworkPolicy; pinned: Map<string, Promise<string | undefined>>; grants: Set<string>; bytes: number;
-    signal: AbortController };
+    signal: AbortController; origins?: ReadonlySet<string> };
   let mode: Mode | undefined;
   const sockets = new Set<Socket>();
   const closeAll = () => { for (const socket of sockets) socket.destroy(); };
@@ -106,10 +108,15 @@ function policyProxy(lookup: Lookup, dial: Dial, ownerDial: (host: string, port:
     return socket;
   };
   type Target = { address: string; owner: boolean };
-  function target(hostname: string): Promise<Target | undefined> {
+  function target(hostname: string, scheme: 'http' | 'https', port: number): Promise<Target | undefined> {
     const current = mode;
     if (!current || current.bytes > proxyByteLimit) return Promise.resolve(undefined);
     const host = hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
+    // A Workflow's website step reaches exactly its declared origins, resolved by the operating system.
+    if (current.policy === 'allowlist') {
+      const key = `${scheme}://${isIP(host) === 6 ? '[' + host + ']' : host}:${port}`;
+      return Promise.resolve(current.origins?.has(key) ? { address: host, owner: true } : undefined);
+    }
     // An owner-initiated read may reach any host its own tab asked for, resolved by the operating system.
     if (current.policy === 'owner' && current.grants.has(host)) return Promise.resolve({ address: host, owner: true });
     if (isIP(host)) return Promise.resolve(publicAddress(host) ? { address: host, owner: false } : undefined);
@@ -128,7 +135,7 @@ function policyProxy(lookup: Lookup, dial: Dial, ownerDial: (host: string, port:
   server.on('connect', async (request, client: Socket, head: Buffer) => {
     const authority = URL.parse('http://' + request.url);
     const found = authority && !authority.username && !authority.password && authority.pathname === '/' && !authority.search ?
-      await target(authority.hostname) : undefined;
+      await target(authority.hostname, 'https', Number(authority.port || 443)) : undefined;
     if (!found || client.destroyed) {
       blocked(String(request.url).slice(0, 300));
       return client.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
@@ -145,7 +152,7 @@ function policyProxy(lookup: Lookup, dial: Dial, ownerDial: (host: string, port:
   });
   server.on('request', async (request, response) => {
     const url = URL.parse(request.url ?? '');
-    const found = url?.protocol === 'http:' && !url.username && !url.password ? await target(url.hostname) : undefined;
+    const found = url?.protocol === 'http:' && !url.username && !url.password ? await target(url.hostname, 'http', Number(url.port || 80)) : undefined;
     if (!url || !found) {
       blocked(String(request.url).slice(0, 300));
       return response.writeHead(403, { 'content-length': 0, connection: 'close' }).end();
@@ -170,10 +177,11 @@ function policyProxy(lookup: Lookup, dial: Dial, ownerDial: (host: string, port:
     },
     get policy() { return mode?.policy; },
     /** Starts a new policy period. Connections from an earlier period are closed so none can be reused across policies. */
-    begin(policy: NetworkPolicy) {
+    begin(policy: NetworkPolicy, origins?: ReadonlySet<string>) {
       mode?.signal.abort();
       closeAll();
-      mode = { policy, pinned: new Map(), grants: new Set(), bytes: 0, signal: new AbortController() };
+      mode = { policy, pinned: new Map(), grants: new Set(), bytes: 0, signal: new AbortController(),
+        ...(policy === 'allowlist' && { origins: new Set(origins) }) };
     },
     end() {
       mode?.signal.abort();
@@ -207,6 +215,8 @@ export type EdgeTab = {
 
 export type EdgeLease = {
   browser: Browser; policy: NetworkPolicy; signal: AbortSignal;
+  /** The declared origin keys (scheme://host:port) of an allowlist lease. */
+  origins?: ReadonlySet<string>;
   /** Opens a new blank tab. Tabs opened through the lease close when the lease ends unless kept. */
   tab(keep?: boolean): Promise<EdgeTab>;
   /** Lets the proxy reach a host requested by an owner-initiated tab. */
@@ -215,7 +225,7 @@ export type EdgeLease = {
   handOff(kind: HandoffKind, url: string): Handoff;
 };
 
-type Current = Handoff & { target: string; policy: NetworkPolicy; timer: NodeJS.Timeout; watcher?: NodeJS.Timeout;
+type Current = Handoff & { target: string; policy: NetworkPolicy; origins?: ReadonlySet<string>; timer: NodeJS.Timeout; watcher?: NodeJS.Timeout;
   opening: boolean; opened: ReturnType<typeof Promise.withResolvers<void>>; ending?: Promise<void> };
 
 export class WebEdge {
@@ -279,7 +289,8 @@ export class WebEdge {
   }
 
   /** Acquires the browser for one piece of work, launching or relaunching Edge when needed. */
-  async use<T>(policy: NetworkPolicy, signal: AbortSignal, work: (lease: EdgeLease) => Promise<T>): Promise<T> {
+  async use<T>(policy: NetworkPolicy, signal: AbortSignal, work: (lease: EdgeLease) => Promise<T>, origins?: ReadonlySet<string>): Promise<T> {
+    if ((policy === 'allowlist') !== Boolean(origins?.size)) throw new WebEdgeError('web-edge-unavailable');
     if (this.stopped) throw new WebEdgeError('web-edge-stopped');
     const binary = this.options.binary ?? edgeExecutable();
     if (!binary) throw new WebEdgeError('web-edge-unavailable');
@@ -291,9 +302,10 @@ export class WebEdge {
       if (this.current) throw new WebEdgeError('web-edge-handoff-pending');
       const instance = await this.launch(binary, signal);
       // Shared model reads keep one policy period. An owner read always holds the browser alone.
-      if (instance.proxy.policy !== policy) instance.proxy.begin(policy);
+      // Each Workflow website step starts its own period, so its origins never carry over to other work.
+      if (instance.proxy.policy !== policy || policy === 'allowlist') instance.proxy.begin(policy, origins);
       const lease: EdgeLease = {
-        browser: instance.browser, policy, signal,
+        browser: instance.browser, policy, signal, ...(origins && { origins }),
         tab: async keep => {
           const tab = await this.openTab(instance, signal);
           if (keep) this.kept.set(tab.targetId, tab);
@@ -301,7 +313,7 @@ export class WebEdge {
           return tab;
         },
         grant: host => instance.proxy.grant(host),
-        handOff: (kind, url) => this.requestHandoff(kind, url, policy),
+        handOff: (kind, url) => this.requestHandoff(kind, url, policy, origins),
       };
       return await work(lease);
     } finally {
@@ -366,7 +378,8 @@ export class WebEdge {
 
   private take(policy: NetworkPolicy) {
     this.holders++;
-    if (policy === 'owner') this.exclusive = true;
+    // Owner reads and Workflow website steps hold the browser alone.
+    if (policy !== 'public') this.exclusive = true;
   }
 
   /** Admits waiters in order. The holder is counted before the waiter resumes, so the limits always hold. */
@@ -523,11 +536,11 @@ export class WebEdge {
     };
   }
 
-  private requestHandoff(kind: HandoffKind, url: string, policy: NetworkPolicy): Handoff {
+  private requestHandoff(kind: HandoffKind, url: string, policy: NetworkPolicy, origins?: ReadonlySet<string>): Handoff {
     if (this.current) return this.handoff()!;
     const timer = setTimeout(() => void this.endHandoff(), this.options.handoffTimeoutMs ?? defaultHandoffTimeout);
     timer.unref();
-    this.current = { kind, url: safeHandoffUrl(url), since: Date.now(), message: handoffMessages[kind], target: url, policy, timer,
+    this.current = { kind, url: safeHandoffUrl(url), since: Date.now(), message: handoffMessages[kind], target: url, policy, ...(origins && { origins }), timer,
       opening: false, opened: Promise.withResolvers<void>() };
     const handoff = this.handoff()!;
     this.notify(handoff);
@@ -545,10 +558,10 @@ export class WebEdge {
       if (current.ending || this.stopped || !binary) return;
       const instance = await this.launch(binary, AbortSignal.timeout(launchMs), true);
       if (current.ending) return;
-      instance.proxy.begin(current.policy);
+      instance.proxy.begin(current.policy, current.origins);
       const setup = AbortSignal.timeout(5_000);
       const tab = await this.openTab(instance, setup);
-      await this.guardHandoff(instance, tab, current.policy, setup);
+      await this.guardHandoff(instance, tab, current.policy, setup, current.origins);
       await instance.browser.command('Page.navigate', { url: current.target }, tab.sessionId, setup);
       await instance.browser.command('Target.activateTarget', { targetId: tab.targetId }, undefined, AbortSignal.timeout(3_000))
         .catch(() => {});
@@ -560,7 +573,7 @@ export class WebEdge {
   }
 
   /** The owner's tab loads in full, but still only through the policy of the read that found the check. */
-  private async guardHandoff(instance: Instance, tab: EdgeTab, policy: NetworkPolicy, signal: AbortSignal) {
+  private async guardHandoff(instance: Instance, tab: EdgeTab, policy: NetworkPolicy, signal: AbortSignal, origins?: ReadonlySet<string>) {
     tab.listen<{ requestId: string; request: { url: string; headers: Record<string, string> } }>('Fetch.requestPaused', event => {
       const target = URL.parse(event.request.url);
       const host = target?.hostname.replace(/^\[|\]$/g, '') ?? '';
@@ -570,6 +583,7 @@ export class WebEdge {
       };
       if (!target || !['http:', 'https:'].includes(target.protocol) || target.username || target.password) return deny('scheme');
       if (policy === 'owner') instance.proxy.grant(host);
+      else if (policy === 'allowlist') { if (!origins?.has(edgeOriginKey(target))) return deny('address'); }
       else if (!(isIP(host) ? publicAddress(host) : publicHostname(host))) return deny('address');
       if (event.request.headers['Service-Worker'] || event.request.headers['service-worker']) return deny('resource');
       void tab.send('Fetch.continueRequest', { requestId: event.requestId }).catch(() => {});
@@ -667,4 +681,9 @@ async function stopChild(child: ChildProcess) {
 export function safeHandoffUrl(value: string) {
   const url = URL.parse(value);
   return url && /^https?:$/.test(url.protocol) ? url.origin + url.pathname : '';
+}
+
+/** The allowlist key of a URL: `scheme://host:port` with the default port written out. */
+export function edgeOriginKey(url: URL) {
+  return `${url.protocol}//${url.hostname.toLowerCase()}:${url.port || (url.protocol === 'https:' ? 443 : 80)}`;
 }

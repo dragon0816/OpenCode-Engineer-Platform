@@ -64,6 +64,7 @@ import { parameterMatches, workflowFields, workflowId } from '../runs/workflow-d
 import { builderToolNames, pythonTool } from '../opencode/permissions.ts';
 import type { Builder } from '../runs/builder/builder.ts';
 import { invokeBuilderTool } from '../runs/builder/build-tools.ts';
+import { ocrOptions, sandboxOcr } from '../runs/document-recognition.ts';
 import { PythonEnvironments } from '../runs/python-env.ts';
 import type { PythonSandbox } from '../runs/python-sandbox.ts';
 
@@ -1354,7 +1355,10 @@ export class ChatService {
           if (!building || !liveScope() || !allowedModelTool(scope.permissions, name)) return { isError: true, error: 'builder-unavailable' };
           if (name === pythonTool || name === 'oep_build_trial') extendForSandbox();
           const owner = { agent: scope.agentID, project: session.project, session: session.id };
-          return invokeBuilderTool(name, args, { owner, model: scope.model, signal: toolSignal,
+          // D12: sandbox OCR may use the Gateway image model only for an assistant on the company Gateway.
+          const ocr = () => sandboxOcr(ocrOptions('auto', 'auto', this.ledger.agentModelSource(scope.agentID) === 'gateway'),
+            this.runtime.knowledge, scope.model);
+          return invokeBuilderTool(name, args, { owner, model: scope.model, signal: toolSignal, ocr,
             pairing: pairing && { owner: pairing.owner, current: pairing.current },
             current: () => { if (!liveScope()) throw new Error('Tool authorization changed'); toolSignal.throwIfAborted(); },
             readAttachment: id => {

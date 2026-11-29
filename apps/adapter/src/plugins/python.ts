@@ -6,6 +6,7 @@ import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { basename, isAbsolute, join, relative } from 'node:path';
 import { atRepo } from '../../../launcher/src/paths.ts';
+import { ocrMethods } from '../bi/document-ocr.ts';
 import { checkDirectory, openWorkspaceFile, scopedPath } from '../runs/workspace.ts';
 import type { PluginManifest, VerifiedPlugin } from './package.ts';
 import { PluginError, requirePlugin } from './zip.ts';
@@ -270,7 +271,7 @@ export async function runPythonJob(root: string, payload: ReadonlyMap<string, Ui
             returned = true;
             child.stdin.end();
           } else {
-            const limit = frame?.method === 'bi.ocr' ? ocrFrameLimit : frameLimit;
+            const limit = ocrMethods.has(frame?.method) ? ocrFrameLimit : frameLimit;
             requirePlugin(size <= limit && ++sequence <= maxCalls && frame?.jsonrpc === '2.0' && frame.id === sequence &&
               typeof frame.method === 'string' && frame.params && typeof frame.params === 'object' &&
               !Array.isArray(frame.params) && Object.keys(frame).length === 4, 'worker-protocol');

@@ -16,6 +16,7 @@ import { documentFileLimit } from '../bi/document-ocr.ts';
 import { pythonWorkflow } from '../runs/workflow-python.ts';
 import { codingWorkflow } from '../runs/workflow-coding.ts';
 import { cardWorkflows } from '../runs/business-card-workflows.ts';
+import { sampleWorkflows } from '../runs/sample-workflows.ts';
 import { workflowUploadLimit } from '../runs/workflow-uploads.ts';
 import { nccWorkflow } from '../runs/ncc-workflow.ts';
 import { companyWorkflows, previousCompanyDigests } from '../runs/company-workflows.ts';
@@ -123,6 +124,11 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
           if (!(error instanceof HttpError) || error.detail.code !== 'skill-already-installed') throw error;
         }
         store.capabilitiesChanged();
+      }
+      else if (action === 'import-oep-samples') {
+        // OCR and field extraction samples arrive as drafts; the owner previews and approves them as usual.
+        await body();
+        library.importWorkflows(sampleWorkflows);
       }
       else if (action === 'import-aep-engineering') {
         await body();

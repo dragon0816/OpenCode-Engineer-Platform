@@ -3,6 +3,9 @@ import { windowsOcr } from './windows-ocr.ts';
 import type { OcrLanguage } from './windows-ocr.ts';
 import type { OcrLine } from './windows-ocr.ts';
 
+/** OCR host calls from isolated Python: the general `documents.ocr`, and `bi.ocr`, the BI plugin's original name. */
+export const ocrMethods: ReadonlySet<unknown> = new Set(['documents.ocr', 'bi.ocr']);
+
 export type OcrOptions = { language: OcrLanguage; mode: 'auto' | 'local' | 'model' };
 export const defaultOcr: OcrOptions = { language: 'auto', mode: 'auto' };
 export const documentFileLimit = 10 * 1024 * 1024;

@@ -12,6 +12,10 @@ import { cardTargets, cardWrites } from './business-card-workflows.ts';
 import { workflowUploadTypes } from './workflow-uploads.ts';
 import { nccPrepare, nccRender } from './ncc-workflow.ts';
 import { companyTargets, companyWorkflowKind, releaseHasChoices } from './company-workflows.ts';
+import { parseFieldDefinitions, parseThreshold } from './extract-fields.ts';
+import { parseOcrRequest } from './document-recognition.ts';
+import { parseBrowserActions, submitsData } from './browser-actions.ts';
+import { originKey, parseWebOrigins } from './workflow-web-origins.ts';
 
 export type Workflow = ReturnType<typeof readWorkflow>;
 const symbol = /^[a-z][a-z\d_-]{0,63}$/;
@@ -41,6 +45,9 @@ export const targets = {
   python: pythonTarget,
   coding: codingTarget,
   checkpoint: 'oep/request-input@1.0.0',
+  ocr: 'oep/ocr@1.0.0',
+  fields: 'oep/extract-fields@1.0.0',
+  web: 'oep/browser-operate@1.1.0',
 } as const;
 type Target = typeof targets[keyof typeof targets] | typeof cardTargets[keyof typeof cardTargets] | typeof nccPrepare | typeof nccRender |
   typeof companyTargets[keyof typeof companyTargets];
@@ -77,6 +84,18 @@ const capabilities: Record<string, Capability> = {
       }
       catch { return false; }
     } },
+  // Image or PDF to text lines with positions. The file is an upload chosen for this run.
+  [targets.ocr]: { effect: 'read', required: ['file'], optional: ['language', 'engine'],
+    validates: args => typeof args.file === 'string' && uuid.test(args.file) && accepts(() => parseOcrRequest(args.language, args.engine)) },
+  // Field values with positions and confidence. Low-confidence fields pause the run at a generated checkpoint form.
+  [targets.fields]: { effect: 'model', required: ['ocr', 'fields'], optional: ['threshold', 'use_model'],
+    validates: args => !!objectRecord(args.ocr) && Array.isArray(objectRecord(args.ocr)!.pages) &&
+      accepts(() => parseFieldDefinitions(args.fields)) && accepts(() => parseThreshold(args.threshold)) &&
+      (args.use_model === undefined || typeof args.use_model === 'boolean') },
+  // Operates websites on the Workflow's declared origins only, in OEP's dedicated Edge (D6).
+  [targets.web]: { effect: 'external', required: ['actions'], optional: ['values', 'consent'],
+    validates: args => accepts(() => parseBrowserActions(args.actions)) &&
+      (args.values === undefined || webValues(args.values) !== undefined) && (args.consent === undefined || typeof args.consent === 'boolean') },
   [nccPrepare]: { effect: 'read', required: ['request'], optional: [], validates: args => !!objectRecord(args.request) },
   [nccRender]: { effect: 'write', required: ['plan', 'consent'], optional: [],
     validates: args => !!objectRecord(args.plan) && typeof args.consent === 'boolean' },
@@ -92,6 +111,19 @@ const capabilities: Record<string, Capability> = {
   [companyTargets.salesReport]: { effect: 'write', required: ['read'], optional: [], validates: args => !!objectRecord(args.read) },
   ...cardCapabilities,
 } as const;
+
+function accepts(check: () => unknown) {
+  try { check(); return true; } catch { return false; }
+}
+
+/** Values a browser step substitutes into its actions: up to 32 short strings. */
+export function webValues(value: unknown) {
+  const values = objectRecord(value ?? {});
+  if (!values || Object.keys(values).length > 32 || !Object.keys(values).every(key => /^[a-z][a-z\d_]{0,63}$/.test(key)) ||
+      !Object.values(values).every(item => typeof item === 'string' && item.length <= 1024 && item.isWellFormed() ||
+        typeof item === 'number' && Number.isFinite(item))) return undefined;
+  return Object.fromEntries(Object.entries(values).map(([key, item]) => [key, String(item)]));
+}
 
 export const workflowCatalog = Object.entries(capabilities).map(([target, { effect, required, optional }]) =>
   ({ target, effect, required, optional }));
@@ -232,12 +264,24 @@ export function checkWorkflow(workflow: Workflow) {
     }
     const when = step?.when === undefined ? undefined : binding(step.when, index, parameters, at);
     if (when?.source === 'fixed' && typeof when.value !== 'boolean') throw failure(at);
+    if (target === targets.fields && inputs.fields.source !== 'fixed') throw failure(at);
+    if (target === targets.web) {
+      // Browser actions are fixed so the owner reviews them; a step that can send data is a write.
+      if (inputs.actions.source !== 'fixed' || !accepts(() => parseBrowserActions(inputs.actions.source === 'fixed' ? inputs.actions.value : undefined))) {
+        throw failure(at);
+      }
+      const actions = parseBrowserActions((inputs.actions as { value: unknown }).value);
+      const submits = actions.some(submitsData);
+      return { target, inputs, when, effect: submits ? 'write' as const : capabilities[target].effect, actions, submits };
+    }
     return { target, inputs, when, effect: capabilities[target].effect };
   });
+  const web = webDeclaration(definition, plan);
   const firstWrite = plan.findIndex(step => step.effect === 'write');
   if (plan.some(step => Object.values(companyTargets).some(target => target === step.target)) && !companyKind ||
       parameters.some(field => field.choicesSource === 'fn:release-package.versions') && !releaseHasChoices(companyKind)) throw failure('manifest');
-  if (firstWrite >= 0 && plan.some((step, index) => index > firstWrite && step.target === targets.checkpoint)) {
+  // extract-fields can pause at a generated checkpoint form, so it follows the same rule as a checkpoint step.
+  if (firstWrite >= 0 && plan.some((step, index) => index > firstWrite && (step.target === targets.checkpoint || step.target === targets.fields))) {
     throw failure('checkpoint');
   }
   const output = objectRecord(definition.outputs ?? {});
@@ -258,7 +302,36 @@ export function checkWorkflow(workflow: Workflow) {
     return { id: check.check_id, index, kind: check.kind as string, pattern: check.pattern as string | undefined };
   });
   if (new Set(checks.map(check => check.id)).size !== checks.length) throw failure('checks');
-  return { parameters, plan, outputs, checks, companyKind };
+  return { parameters, plan, outputs, checks, companyKind, ...(web && { web }) };
+}
+
+type PlannedStep = { target: string; inputs: Record<string, Binding>; effect: string; actions?: ReturnType<typeof parseBrowserActions>;
+  submits?: boolean };
+
+/**
+ * Checks the website allowlist (D6). Browser steps need a declared allowlist, every fixed `open` address must be on it, and
+ * a step that can send data must take its consent from an earlier checkpoint form, so a person approves each submission.
+ */
+function webDeclaration(definition: Record<string, unknown>, plan: PlannedStep[]) {
+  const steps = plan.map((step, index) => ({ step, index })).filter(({ step }) => step.target === targets.web);
+  if (definition.web === undefined && !steps.length) return;
+  const origins = parseWebOrigins(definition.web);
+  if (!origins || !steps.length) throw failure('web');
+  const keys = new Set(origins.map(origin => origin.key));
+  for (const { step, index } of steps) {
+    const at = String(index + 1);
+    for (const action of step.actions!) {
+      if (action.do !== 'open') continue;
+      const prefix = /^https?:\/\/[^/{}?#\s]+(?=[/?#]|$)/i.exec(action.url)?.[0];
+      const key = prefix && originKey(prefix);
+      if (!key || !keys.has(key)) throw failure(at);
+    }
+    const consent = step.inputs.consent;
+    if (step.submits && (consent?.source !== 'step' || plan[consent.step_index]?.target !== targets.checkpoint)) {
+      throw new HttpError(422, 'workflow-definition-invalid', { at: 'checkpoint' });
+    }
+  }
+  return { origins };
 }
 
 export function workflowFields(workflow: Workflow, companyKind = companyWorkflowKind(workflow.id, workflow.definition)) {

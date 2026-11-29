@@ -751,3 +751,20 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [ ] Rerun `test:e2e:excel` once the company Gateway is reachable (failed on 1.0.20 because of Gateway transport errors).
 - [ ] Give the bundled `oep-doctor` Skill a Skills page category (it shows uncategorized on 1.0.19).
 - [x] 1.0.18 integrated; installed as 1.0.19 on the owner PC on 2026-11-29 with the Doctor status fix (see HANDOFF).
+
+## 1.0.21 B1-B
+
+OCR、欄位擷取與內網網頁（分支 `t3/ocr-fields-intranet-workflows`）。 [決策](DECISIONS.md#2026-11-30-b1-b-ocr-and-field-extraction-oepocr100-oepextract-fields100) · [網頁決策](DECISIONS.md#2026-11-30-b1-b-workflow-website-steps-limited-to-declared-origins-d6)
+
+- [x] `oep/ocr@1.0.0`：圖片或 PDF 轉成文字行與位置。先用 Windows OCR；只有使用公司 Gateway 的智能體、且模型探測通過時才用 Gateway 圖片模型（D12）。工作流程上傳可選 PDF。
+- [x] 隔離 Python 透過 `documents.ocr`（`oep_ocr.recognize(...)`）呼叫 OCR；BI 外掛原本的 `bi.ocr` 照常可用。
+- [x] `oep/extract-fields@1.0.0`：欄位定義（名稱、型別、範例），回傳值、位置與信心；信心不足的欄位自動產生檢查點表單請人確認，確認後才繼續。
+- [x] 範例工作流程「問卷擷取」與「名片匯入」，從「能力 → 工作流程 → 新增 → OCR 範例」匯入為草稿，照一般流程試跑、核准、授權；預設不啟用。
+- [ ] 舊的名片 Workflow（`business-cards/add-card`）仍用原本的讀取方式，未改用欄位擷取（理由見決策）。
+- [x] 產生的工作流程可以操作內網網頁：宣告來源允許清單（協定、主機、連接埠），安裝審核時顯示；清單外的網址、轉址與頁面請求一律擋下；送出資料的步驟需要檢查點同意；在 OEP 專用 Edge 執行，需要登入時交給擁有者。
+- [x] Skill `oep-test-harness-builder`（預設第 5 組，安裝但不啟用）；`oep-workflow-builder` 補上 OCR、欄位與網頁步驟（既有安裝只在仍是 1.0.18 原版時更新，記號 `oep-workflow-builder-ocr-web-v1`）。
+- [x] 測試：合約 `extract-fields.test.ts`、`default-skills.test.ts`；端對端 `document-ocr.test.ts`（`test:bi-ocr`）、`workflow-web.test.ts`（`test:e2e:web-edge`）、`ocr-workflows-browser.test.ts`（`test:e2e:capabilities`，繁中與英文）、`builder-sandbox.test.ts` 新增 OCR 一項。
+- [ ] 整合時確認預設 Skill 組號：B1 其他分支若也用第 5 組，由整合者重新編號。
+- [ ] 擁有者實機：在已安裝的 OEP 用合成問卷與名片圖片走一次範例工作流程；用一個真實內網網站（只讀）走一次網頁步驟與登入交接。
+- [ ] 智能體的建造試跑不能附上傳檔，OCR 工作流程目前只能在 `oep_python` 測處理邏輯，再請擁有者用合成圖片試跑（後續可讓試跑使用沙箱輸出檔）。
+- [ ] 既有步驟的錯誤碼（例如 `business-card-input`）在一般工作流程中仍顯示為通用失敗，只有新步驟的錯誤碼會正確回報（後續）。

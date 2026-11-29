@@ -97,7 +97,8 @@ export class Builder {
   }
 
   private workflowTargets() {
-    const allowed = new Set<string>([targets.value, targets.read, targets.write, targets.skill, targets.model, targets.python, targets.checkpoint]);
+    const allowed = new Set<string>([targets.value, targets.read, targets.write, targets.skill, targets.model, targets.python, targets.checkpoint,
+      targets.ocr, targets.fields, targets.web]);
     return Object.entries(capabilityDescriptions).filter(([target]) => allowed.has(target))
       .map(([target, description]) => ({ target, ...description }));
   }
@@ -429,6 +430,14 @@ const capabilityDescriptions: Record<string, { effect: string; inputs: string; r
   [targets.python]: { effect: 'write (sandbox; outputs planned in preview)', inputs: 'request: {workspace: "workflow", script: fixed Python}, arguments',
     returns: '{exit_code, output, data, files}' },
   [targets.checkpoint]: { effect: 'read', inputs: 'form fields for the owner (owner-run Workflows only)', returns: 'the owner answer' },
+  [targets.ocr]: { effect: 'read', inputs: 'file (upload parameter: png, jpg, jpeg, pdf), language?, engine? (auto | local | model)',
+    returns: '{kind, pages: [{page, status, lines: [{text, box}]}], text, engines, warnings}' },
+  [targets.fields]: { effect: 'model (low-confidence fields pause at a confirmation form; owner runs only)',
+    inputs: 'ocr (OCR step), fields (fixed: [{name, type, example, label?, labels?, options?, required?}]), threshold?, use_model?',
+    returns: '{fields: [{name, value, confidence, source, page, box}], values, review, csv, json}' },
+  [targets.web]: { effect: 'external; write when it fills or clicks (needs consent from an earlier checkpoint)',
+    inputs: 'actions (fixed), values?, consent?; the Workflow declares "web": {"origins": [exact origins]}',
+    returns: '{tables, pages, finalUrl, blocked}' },
 };
 
 export { BuildError, buildName };

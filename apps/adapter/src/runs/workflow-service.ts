@@ -33,13 +33,17 @@ import { companyTargets, companyWorkflowKind, releaseHasChoices } from './compan
 import { CompanyWorkflowService } from './company-workflow-service.ts';
 import { companyProfile } from './company-connectors.ts';
 import type { SalesOrdersService } from './company-sales-orders.ts';
+import { ocrOptions, parseOcrRequest, recognizeDocument, type OcrResult } from './document-recognition.ts';
+import { extractFields, isExtraction, mergeReview, parseFieldDefinitions, parseThreshold, reviewForm } from './extract-fields.ts';
+import { runWebStep } from './workflow-web.ts';
+import { webValues } from './workflow-definition.ts';
 
 type Args = Record<string, unknown>;
 type Context = { assistant: string; model: string; signal?: AbortSignal; current?: () => boolean;
   beforeModel?: () => void; beforeStep?: () => void; read?: (args: Args, signal: AbortSignal) => Promise<unknown> | unknown;
   write?: (name: string, content: string) => ReturnType<ControlledFiles['write']>;
   workspace?: (id: string) => ReadonlyMap<string, Uint8Array>; gateway?: boolean; channel?: string; inTurn?: boolean; pluginEvent?: boolean;
-  sources?: WorkflowSource[]; skills?: readonly string[] };
+  sources?: WorkflowSource[]; skills?: readonly string[]; origin?: WorkflowRun['origin'] };
 const standard = { timeoutMs: 90_000, steps: 32, models: 3, bytes: workflowValueLimit };
 // Reading a paginated CRM table through a company sign-in takes minutes; AEP allows its browser step 600 seconds.
 const salesOrdersStandard = { ...standard, timeoutMs: 600_000 };
@@ -72,7 +76,7 @@ export class WorkflowService {
   private readonly active = new Map<string, { cancel: AbortController; done: Promise<WorkflowRun> }>();
   private readonly root: string;
   private readonly workerRoot: string;
-  private readonly runtime: Pick<Runtime, 'redact' | 'knowledge'>;
+  private readonly runtime: Pick<Runtime, 'redact' | 'knowledge'> & Partial<Pick<Runtime, 'webEdge'>>;
   private readonly references?: LocalReferences;
   private readonly folders = new Map<string, LocalReference>();
   private readonly outputFolders = new Map<string, LocalReference>();
@@ -312,7 +316,14 @@ export class WorkflowService {
     const missingSettings = fields.filter(field => field.scope === 'static' && field.required &&
       field.default == null && !Object.hasOwn(settings, field.name)).map(field => field.name);
     const revision = this.library.workflowRevision(workflow.id);
-    return { definition: workflow.definition, digest: workflowDigest(workflow), latestPreview: this.store.latestSuccessfulPreview(workflow),
+    let web: { origins: string[]; submits: boolean } | undefined;
+    try {
+      const checked = checkWorkflow(workflow);
+      // The install review lists every website the Workflow may reach (D6).
+      if (checked.web) web = { origins: checked.web.origins.map(origin => origin.key),
+        submits: checked.plan.some(step => step.target === targets.web && step.effect === 'write') };
+    } catch { /* An invalid draft has no reviewable allowlist yet. */ }
+    return { definition: workflow.definition, digest: workflowDigest(workflow), ...(web && { web }), latestPreview: this.store.latestSuccessfulPreview(workflow),
       ...(revision && { revisionOf: revision.base, revisionChanged: this.library.workflowRevisionChanged(workflow) }),
       approved: this.store.approved(workflow), published: this.library.shareWorkflowState(workflow.id) === 1,
       builtIn: !!companyWorkflowKind(workflow.id, workflow.definition),
@@ -331,7 +342,8 @@ export class WorkflowService {
 
   check(workflow: Workflow) {
     const checked = checkWorkflow(workflow);
-    return { digest: workflowDigest(workflow), effects: checked.plan.map(({ target, effect }) => ({ target, effect })) };
+    return { digest: workflowDigest(workflow), effects: checked.plan.map(({ target, effect }) => ({ target, effect })),
+      ...(checked.web && { web: { origins: checked.web.origins.map(origin => origin.key) } }) };
   }
 
   validateScheduledInputs(id: string, values: unknown) {
@@ -429,6 +441,7 @@ export class WorkflowService {
     }
     const id = randomUUID();
     context.signal?.throwIfAborted();
+    context = { ...context, origin };
     this.store.start(id, workflow, mode, context.assistant, origin);
     return this.launch(id, checked, bound, mode, limits, context, workflowDigest(workflow));
   }
@@ -445,7 +458,7 @@ export class WorkflowService {
     if (checked.companyKind && !this.company) throw unavailable();
     if (waiting.manifest !== workflowDigest(workflow) || waiting.manifest !== run.digest ||
         checked.companyKind && this.store.settings(workflow.id).profile !== waiting.arguments.profile ||
-        checked.plan[waiting.prompt.step - 1]?.target !== targets.checkpoint ||
+        ![targets.checkpoint, targets.fields].includes(checked.plan[waiting.prompt.step - 1]?.target as typeof targets.checkpoint) ||
         run.mode === 'run' && !this.store.approved(workflow)) throw new HttpError(409, 'workflow-checkpoint-stale');
     const answer = bindWorkflowParameters(waiting.prompt.fields, values, waiting.limits.bytes);
     this.bindUploads(waiting.prompt.fields, answer, channel);
@@ -453,12 +466,19 @@ export class WorkflowService {
         this.cards.proposal(waiting.prompt.proposal).status === 'pending') throw new HttpError(409, 'business-card-review-pending');
     waiting.bytes += Buffer.byteLength(JSON.stringify(answer));
     if (waiting.bytes > waiting.limits.bytes) throw new HttpError(422, 'workflow-budget-exceeded');
-    waiting.results.push([waiting.prompt.step - 1, answer]);
+    const pausedAt = checked.plan[waiting.prompt.step - 1].target;
+    if (pausedAt === targets.fields) {
+      // The person's answers replace the uncertain values; confirmed fields count as fully confident.
+      const position = waiting.results.findIndex(([index]) => index === waiting.prompt.step - 1);
+      const partial = position >= 0 ? waiting.results[position][1] : undefined;
+      if (!isExtraction(partial)) throw new HttpError(409, 'workflow-checkpoint-stale');
+      waiting.results[position] = [waiting.prompt.step - 1, mergeReview(partial, answer)];
+    } else waiting.results.push([waiting.prompt.step - 1, answer]);
     if (!this.store.claim(run.id, waiting.prompt.id)) throw new HttpError(409, 'workflow-checkpoint-stale');
-    this.store.append(run.id, { step: waiting.prompt.step, target: targets.checkpoint, state: 'succeeded' });
+    this.store.append(run.id, { step: waiting.prompt.step, target: pausedAt, state: 'succeeded' });
     return this.launch(run.id, checked, waiting.arguments, run.mode, waiting.limits,
       { assistant: run.assistant, model: waiting.model, gateway: waiting.gateway, channel, signal, sources: waiting.sources,
-        skills: waiting.skills,
+        skills: waiting.skills, origin: run.origin,
         current: () => current(run.assistant, waiting.gateway) },
       waiting.manifest, waiting);
   }
@@ -517,8 +537,9 @@ export class WorkflowService {
       if (!reply || !('content' in reply)) { failure = 'workflow-model-failed'; throw new Error(failure); }
       return reply.content;
     };
+    let stepError: HttpError | undefined;
     try {
-      const dispatchStep = async (method: string, args: Args) => {
+      const runStep = async (method: string, args: Args) => {
           assertCurrent();
           if (method !== 'workflow.step' || Object.keys(args).length !== 1 || args.index !== next || next >= checked.plan.length) {
             throw new Error('Invalid workflow worker request');
@@ -646,6 +667,46 @@ export class WorkflowService {
               running = undefined;
               return 'awaiting-input';
             }
+            case targets.ocr: {
+              const file = this.uploads.get(inputs.file, context.channel);
+              const { language, engine } = parseOcrRequest(inputs.language, inputs.engine);
+              // D12: the Gateway image model is used only for Gateway assistants, after its probe passed.
+              result = await recognizeDocument(file.bytes, ocrOptions(language, engine, context.gateway === true), this.runtime.knowledge,
+                context.model, signal);
+              break;
+            }
+            case targets.fields: {
+              const definitions = parseFieldDefinitions(inputs.fields);
+              const pages = ocrPages(inputs.ocr);
+              const useModel = inputs.use_model !== false && context.gateway !== false;
+              const extracted = await extractFields(definitions, { pages }, parseThreshold(inputs.threshold),
+                useModel ? (prompt, input) => complete(prompt, input) : undefined);
+              result = extracted;
+              if (!extracted.review.length) break;
+              // Low-confidence fields pause the run at a generated checkpoint form (AEP checkpoint design).
+              if (context.origin !== 'owner' || context.pluginEvent) throw new HttpError(422, 'extract-fields-review-required');
+              const form = reviewForm(definitions, extracted);
+              const parsed = checkpointForm({ prompt: form.prompt, fields: form.fields });
+              assertCurrent();
+              bytes += Buffer.byteLength(JSON.stringify(result));
+              if (bytes > limits.bytes) { failure = 'workflow-budget-exceeded'; throw new Error(failure); }
+              results.set(index, result);
+              pending = { id: randomUUID(), step: index + 1, title: form.prompt, fields: parsed.fields,
+                summary: redactJson(form.summary, text => this.runtime.redact(text)) as Args };
+              running = undefined;
+              return 'awaiting-input';
+            }
+            case targets.web: {
+              // Website steps never run from plugin events; unattended web work is limited like the agent's web tools.
+              if (context.pluginEvent || !('actions' in step) || !checked.web) throw unavailable();
+              if (step.submits && inputs.consent !== true) { result = { submitted: false }; state = 'skipped'; break; }
+              if (step.submits && mode === 'preview') { result = { submitted: false }; state = 'planned'; break; }
+              const values = webValues(inputs.values);
+              if (!values) { failure = 'workflow-input-unavailable'; throw new Error(failure); }
+              result = { ...await runWebStep(this.runtime.webEdge, checked.web.origins, step.actions, values, signal),
+                ...(step.submits && { submitted: true }) };
+              break;
+            }
             case companyTargets.prepare:
               result = await this.company!.prepare(checked.companyKind!, inputs.request as Args, mode === 'run', signal);
               break;
@@ -754,6 +815,14 @@ export class WorkflowService {
           running = undefined;
           return null;
       };
+      // The Python runner reports a broker error only as a failed worker, so the OCR, field and website codes are kept here.
+      const dispatchStep = async (method: string, args: Args) => {
+        try { return await runStep(method, args); }
+        catch (error) {
+          if (error instanceof HttpError && stepCodes.has(error.detail.code)) stepError = error;
+          throw error;
+        }
+      };
       // These built-ins use a fixed graph verified by checkWorkflow. Their broker steps
       // have no generated code, model calls or user-selected capability names.
       let proof: unknown;
@@ -801,16 +870,19 @@ export class WorkflowService {
           projectChange.files, projectChange.revision, signal, regeneration);
       }
       this.store.finish(id, 'succeeded', undefined, redactJson(outputs, text => this.runtime.redact(text)));
-    } catch (error) {
-      const sales = error instanceof HttpError && ['sales-orders-browser', 'sales-orders-report', 'sales-orders-reconcile']
-        .includes(error.detail.code) ? error.detail.params : undefined;
+    } catch (thrown) {
+      const error = !(thrown instanceof HttpError) && stepError ? stepError : thrown;
+      const sales = error instanceof HttpError && ['sales-orders-browser', 'sales-orders-report', 'sales-orders-reconcile',
+        'workflow-web-blocked'].includes(error.detail.code) ? error.detail.params : undefined;
       if (running) this.store.append(id, { ...running, state: 'failed', ...(sales && {
         reason: String(sales.reason), ...(typeof sales.action === 'number' && { action: sales.action }) }) });
       if (error instanceof PluginError && error.code === 'isolation-unavailable') failure = 'workflow-isolation-unavailable';
       if (error instanceof HttpError && ['business-card-input', 'business-card-stale', 'workflow-upload-invalid', 'ncc-plan-input',
         'project-folder-invalid', 'project-folder-conflict', 'project-change-invalid', 'project-folder-git-required',
         'project-change-busy', 'project-file-conflict', 'company-workflow-input', 'company-workflow-connector', 'company-workflow-stale', 'workflow-checkpoint-channel',
-        'sales-orders-browser', 'sales-orders-report', 'sales-orders-reconcile'].includes(error.detail.code)) {
+        'sales-orders-browser', 'sales-orders-report', 'sales-orders-reconcile', 'ocr-input-invalid', 'ocr-no-text',
+        'extract-fields-invalid', 'extract-fields-too-uncertain', 'extract-fields-review-required', 'workflow-web-unavailable',
+        'workflow-web-blocked', 'workflow-web-handoff'].includes(error.detail.code)) {
         failure = error.detail.code;
       }
       const status = timeout.aborted ? 'timed-out' : signal.aborted ? 'cancelled' : 'failed';
@@ -830,6 +902,9 @@ export class WorkflowService {
   }
 }
 
+const stepCodes = new Set(['ocr-input-invalid', 'ocr-no-text', 'extract-fields-invalid', 'extract-fields-too-uncertain',
+  'extract-fields-review-required', 'workflow-web-unavailable', 'workflow-web-blocked', 'workflow-web-handoff']);
+
 function originCompletion(knowledge: Runtime['knowledge'], context: Context) {
   return context.inTurn ? knowledge?.workflowInTurn : knowledge?.propose;
 }
@@ -838,4 +913,21 @@ function originWorkspace(context: Context, id: string, owner: (id: string) => Re
   const read = context.inTurn || context.channel ? context.workspace : owner;
   if (!read) throw unavailable();
   return read(id);
+}
+
+/** The pages of an earlier OCR step: page numbers and text lines with optional boxes. */
+function ocrPages(value: unknown): OcrResult['pages'] {
+  const pages = objectRecord(value)?.pages;
+  if (!Array.isArray(pages) || pages.length > 120) throw new HttpError(422, 'extract-fields-invalid');
+  return pages.map(item => {
+    const page = objectRecord(item);
+    if (!page || !Number.isSafeInteger(page.page) || !Array.isArray(page.lines) || page.lines.length > 800) throw new HttpError(422, 'extract-fields-invalid');
+    return { page: Number(page.page), status: 'local' as const, lines: page.lines.map(entry => {
+      const line = objectRecord(entry);
+      const box = line?.box;
+      if (typeof line?.text !== 'string' || line.text.length > 500 || box !== null && !(Array.isArray(box) && box.length === 4 &&
+          box.every(part => typeof part === 'number' && Number.isFinite(part)))) throw new HttpError(422, 'extract-fields-invalid');
+      return { text: line.text, box: box as [number, number, number, number] | null };
+    }) };
+  });
 }
