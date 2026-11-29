@@ -209,13 +209,21 @@ function credentialManager(command: string, input: object) {
   return result.stdout;
 }
 
+// Windows PowerShell prints nothing for ConvertTo-Json of $null, so empty output means "no value".
+const jsonOutput = (output: string) => output.trim() ? JSON.parse(output) as unknown : null;
+
 export const windowsSecretStore: SecretStore = {
-  read: target => JSON.parse(credentialManager('ConvertTo-Json -Compress -InputObject ([OepProjectSecrets]::Read($inputData.target))',
-    { target })) ?? undefined,
+  read: target => {
+    const value = jsonOutput(credentialManager('ConvertTo-Json -Compress -InputObject ([OepProjectSecrets]::Read($inputData.target))', { target }));
+    return typeof value === 'string' ? value : undefined;
+  },
   write: (target, value) => { credentialManager('[OepProjectSecrets]::Write($inputData.target, $inputData.value)', { target, value }); },
   remove: target => { credentialManager('[OepProjectSecrets]::Delete($inputData.target)', { target }); },
-  list: prefix => JSON.parse(credentialManager('ConvertTo-Json -Compress -InputObject @([OepProjectSecrets]::List($inputData.prefix))',
-    { prefix })) ?? [],
+  list: prefix => {
+    const targets = jsonOutput(credentialManager('ConvertTo-Json -Compress -InputObject @([OepProjectSecrets]::List($inputData.prefix))', { prefix }));
+    return (Array.isArray(targets) ? targets : typeof targets === 'string' ? [targets] : []).filter((target): target is string =>
+      typeof target === 'string' && target.startsWith(prefix));
+  },
 };
 
 export const projectSecretTarget = (projectId: string, name: string) => `OEP/PROJECT/${projectId}/${name}`;
