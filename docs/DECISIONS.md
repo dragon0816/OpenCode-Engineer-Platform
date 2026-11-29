@@ -1601,3 +1601,13 @@ Implements the owner decision above. Gemini CLI (`gemini_cli`, 「Gemini CLI」)
 - Rename on any name collision, for example `simplify` → `slim-simplify`.
 - Ship the license and attribution files with each Skill.
 - opencode and opencode-plugin-dev get OEP-authored versions alongside the OEP self-service assistant. image-gen, gui-automation and prd-generator wait for a license review. collecting-benchmarks, portable-nodejs, scheduler-agent and outlook-agent have no public source; OEP's built-in scheduling covers scheduler-agent.
+
+## 2026-11-29 Development-quality Skills for 1.0.18 (owner approved)
+
+- The following are added as **default** built-in Skills, all MIT. Each ships with its license and attribution.
+  - From obra/superpowers: verification-before-completion, requesting-code-review, receiving-code-review, writing-plans, executing-plans.
+  - From addyosmani/agent-skills: security-and-hardening, deprecation-and-migration, incremental-implementation.
+- Not now:
+  - The optional MIT set: api-and-interface-design, performance-optimization, git-workflow-and-versioning, documentation-and-adrs, accessibility-engineering.
+  - The Trail of Bits security Skills (CC-BY-SA-4.0).
+- Check whether hermes-systematic-debugging includes superpowers' root-cause-tracing, defense-in-depth, condition-based-waiting and find-polluter attachments, and add them if missing.
