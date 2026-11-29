@@ -689,3 +689,32 @@ Branch `t3/integrate-electron-desktop` (from local main dfe1d89 plus 043f8a6). D
   - Async sandbox jobs.
   - The owner terminal in project workspaces, queued.
   - B1 is now 1.0.20.
+
+## 2026-11-30: owner PC upgraded to 1.0.20
+
+- Contents:
+  - the owner project terminal (node-pty and xterm.js);
+  - runnable command blocks;
+  - secure secret entry from chat;
+  - project secrets passed to that project's terminals;
+  - the project-secret label fix.
+- Gates on main `2bffcc4`:
+  - My full list passed 22 of 23 on the first run; the knowledge label mapping was fixed and rerun.
+  - browser, install, upgrade, backup, windows, web and release:bundled pass.
+  - Desktop dry run on a copy of real data: migrations 34→34, reconcile OK.
+- `test:e2e:excel` failed twice with Gateway transport errors (3/3 model calls returned 502 transport). The installed 1.0.19 Doctor showed the same Gateway `check-failed`, so the company Gateway was unreachable at the time.
+  - The owner chose to upgrade anyway. **Rerun `test:e2e:excel` when the Gateway is back**: this release touched `gateway.ts` (redaction markers).
+- Setup: SHA-256 cf3ef362…, 228.8 MiB. `已升級至 1.0.20。資料比對通過。`
+- Live check:
+  - `v1.0.20` is shown.
+  - Project chats show the 「終端機」 tab.
+  - PowerShell, cmd and Git Bash are offered.
+  - A PowerShell session opened in the owner's project, was listed as running, then closed (session count went to 0).
+  - The terminal display could not be painted in the hidden preview tab, so the prompt text itself was not read.
+- Open:
+  - the Excel rerun;
+  - deleting a project's secrets when the project is removed;
+  - the `oep-doctor` Skill category;
+  - async sandbox jobs;
+  - the intermittent first-turn reconcile;
+  - B1 (now 1.0.21).
