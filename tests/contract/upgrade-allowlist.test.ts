@@ -59,7 +59,7 @@ test('fresh stores and the 1.0.14 upgrade converge on Web 34 and knowledge 9', (
   new WebStore(web).close();
   new KnowledgeStore(knowledge).close();
   const historical = [
-    { file: web, prior: 26, latest: webLedgerVersion, tables: [27, 28, 29, 30, 31, 33, 34].flatMap(version => allowedEmptyTables(`webV${version}Empty`)) },
+    { file: web, prior: 26, latest: 35, tables: [27, 28, 29, 30, 31, 33, 34].flatMap(version => allowedEmptyTables(`webV${version}Empty`)) },
     { file: knowledge, prior: 6, latest: 9, tables: [7, 8, 9].flatMap(version => allowedEmptyTables(`knowledgeV${version}Empty`)) },
   ];
   for (const { file, prior, latest, tables } of historical) {
