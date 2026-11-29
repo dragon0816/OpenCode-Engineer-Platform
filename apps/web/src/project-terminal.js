@@ -3,7 +3,7 @@ import { message, optionText, setAttribute, setText } from './i18n.js';
 import { bindTabs } from './tabs.js';
 
 const find = id => document.getElementById(id);
-const label = shell => message('terminal.' + shell);
+const shellLabels = { powershell: message('terminal.powershell'), cmd: message('terminal.cmd'), 'git-bash': message('terminal.git-bash') };
 const projectKey = assistant => assistant?.state === 'active' && assistant.role === 'specialist' &&
   assistant.projectFolder?.hostId === 'local' ? assistant.id + ':' + assistant.projectFolder.revision : undefined;
 const route = workspace => '/api/agents/' + workspace.id + '/terminal/';
@@ -93,7 +93,7 @@ export function bindProjectTerminal(prompt, transferSelection) {
           if (event.ended) {
             session.ended = true;
             session.terminal.options.disableStdin = true;
-            session.notice = message(event.failed ? 'terminal.start-failed' : 'server.terminal-ended');
+            session.notice = event.failed ? message('terminal.start-failed') : message('server.terminal-ended');
             if (active === session) showStatus(session.notice);
             return;
           }
@@ -177,7 +177,7 @@ export function bindProjectTerminal(prompt, transferSelection) {
   function render(target, selected, focus = true) {
     if (target !== workspace || pane.hidden) return;
     if (shell.options[0]?.value !== target.shells[0] || shell.options.length !== target.shells.length) {
-      shell.replaceChildren(...target.shells.map(value => optionText(label(value), value)));
+      shell.replaceChildren(...target.shells.map(value => optionText(shellLabels[value], value)));
     }
     const buttons = target.sessions.map(session => {
       const button = document.createElement('button');
@@ -186,7 +186,7 @@ export function bindProjectTerminal(prompt, transferSelection) {
       button.dataset.terminal = session.id;
       button.setAttribute('role', 'tab');
       button.setAttribute('aria-controls', session.display.id);
-      setText(button, message('terminal.session-name', { name: label(session.shell), number: session.number }));
+      setText(button, message('terminal.session-name', { name: shellLabels[session.shell], number: session.number }));
       button.addEventListener('click', () => selectSession(session));
       return button;
     });
