@@ -92,7 +92,11 @@ test('paired Chromium approves folders and checks each required grant before ins
             await click(panel + '[data-workflow-action=check]');
             await page.ready('Boolean(document.querySelector(' + JSON.stringify(panel + '[data-workflow-action=preview].button-primary:not(:disabled)') + '))');
             await click(panel + '[data-workflow-action=preview]');
-            await page.ready('Boolean(document.querySelector(' + JSON.stringify(panel + '[data-workflow-result=succeeded]') + '))');
+            const result = panel + '[data-workflow-result]';
+            // Use the existing Workflow browser gate's preview allowance for AppContainer teardown.
+            await page.ready('["succeeded","failed","cancelled","timed-out","interrupted"].includes(document.querySelector(' +
+              JSON.stringify(result) + ')?.dataset.workflowResult)', 40_000);
+            assert.equal(await page.evaluate('document.querySelector(' + JSON.stringify(result) + ').dataset.workflowResult'), 'succeeded');
             assert.equal(await page.evaluate('document.querySelector(' + JSON.stringify(panel + approve) + ').disabled'), true);
             await click(first);
             assert.equal(await page.evaluate('document.querySelector(' + JSON.stringify(panel + approve) + ').disabled'), true);
