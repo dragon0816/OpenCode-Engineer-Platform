@@ -1620,3 +1620,11 @@ Implements the owner decision above. Gemini CLI (`gemini_cli`, 「Gemini CLI」)
   3. Log and test-result processing (txt, CSV, JSON: analysis, extraction, reformatting).
   4. OEP plugin development.
 - A design and gap analysis is in progress: `docs/design/OEP_AGENT_CAPABILITY_BUILDER.md`. It covers execution tiers (sandbox vs owner-granted host capabilities), device grants, the authoring loop (draft → check → trial → approval → install) and the owner decisions. Implementation follows owner approval.
+
+## 2026-11-29 OEP Doctor and chat self-service for 1.0.18 (proposed)
+
+- Use a versioned offline `oep_docs_search` index for the release's public guides, settings, capabilities, security, maintenance and FAQ. Cite the installed version and source section.
+- Give paired main chat six prepare tools. Send their requests to the existing project, install, import, subscription, consent and approval screens. The owner's click applies the reviewed action. The model receives status and never gets consent authority.
+- Use observed, redacted status for Doctor and an owner-previewed support ZIP. Link to fixes in existing Settings. Generate the pinned helper setup command in an owner-only local view for manual execution. Record first-turn-after-restart evidence separately from MCP test failures.
+- Introduce the 21 upstream default Skills as `skills-v3`, with pinned source, per-Skill license and attribution, and the fixed `slim-simplify` ID. The 1.0.17 Hermes package lacks all four requested attachments. Propose adding them to clean installs and refreshing only copies that still match the unedited built-in package.
+- Owner review covers retrieval, approval handoff, diagnostic testing, helper command display, export scope, and default Skills migration. The proposed implementation takes 9–11 calendar days with parallel AI work. [Design and decision options](design/OEP_DOCTOR_AND_SELF_SERVICE.md)
