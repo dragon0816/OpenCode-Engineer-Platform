@@ -1,6 +1,6 @@
 ---
 name: oep-log-analyzer
-description: Analyze large txt logs and CSV or JSON test results in the OEP sandbox, then report or export the findings. Use when asked to read, filter, count, summarize or convert a log or test-result file, or to turn a log analysis into a reusable Workflow.
+description: Analyze large text logs and CSV or other structured test-result files in the OEP sandbox, then report or export the findings. Use when asked to read, filter, count, summarize or convert a log or test-result file, or to turn a log analysis into a reusable Workflow.
 license: MIT
 ---
 

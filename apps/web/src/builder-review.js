@@ -141,7 +141,7 @@ export function bindBuilderReview({ openPanel, openWorkflow, openSkillRevision, 
     file.accept = '.whl';
     const hash = element('input');
     hash.maxLength = 64;
-    hash.placeholder = 'SHA-256';
+    hash.placeholder = t('builder.hash-placeholder');
     hash.dataset.wheelHash = '';
     const list = element('div');
     async function load() {
