@@ -1,7 +1,7 @@
 import { joinText, message, setAttribute, setText, textNode, t } from './i18n.js';
 import { errorText, projectLabel, request, serverText } from './api.js';
 import { bindCapabilitySearch, capabilityBadge } from './capability-cards.js';
-import { credentialPlaceholder, formatMcpConfig, missingCredential, serverSnippet } from './mcp-config.js';
+import { credentialPlaceholder, executableFolder, formatMcpConfig, missingCredential, serverSnippet } from './mcp-config.js';
 
 const endpoint = '/api/settings/mcp';
 const find = (id) => document.getElementById(id);
@@ -151,7 +151,7 @@ export function bindMcpSettings(projects) {
     field('oauthClientSecret').required = manual && !stored && Boolean(field('oauthClientSecret').placeholder);
     field('url').required = remote;
     field('executable').required = !remote;
-    field('cwd').required = !remote;
+    field('cwd').placeholder = remote ? '' : executableFolder(field('executable').value);
     setText(find('mcp-credential-title'), remote ? message('tools.service-credential-fields') : message('ui.program-credential-fields'));
   }
 
@@ -248,7 +248,8 @@ export function bindMcpSettings(projects) {
       configured: current?.oauth?.client === 'static',
     } : undefined;
     return {
-      transport: kind, name: field('name').value, url: field('url').value, cwd: field('cwd').value, oauth,
+      transport: kind, name: field('name').value, url: field('url').value,
+      cwd: field('cwd').value || executableFolder(field('executable').value), oauth,
       command: [field('executable').value, ...(args === commandArgs.join('\n').replace(/\r\n?/g, '\n')
         ? commandArgs : args ? args.split('\n') : [])],
       enabled: field('enabled').checked,
@@ -625,6 +626,7 @@ export function bindMcpSettings(projects) {
     opener = undefined;
   });
   field('transport').addEventListener('change', transport);
+  field('executable').addEventListener('input', transport);
   field('authentication').addEventListener('change', transport);
   field('oauthClient').addEventListener('change', transport);
   field('oauthClientSecret').addEventListener('input', transport);

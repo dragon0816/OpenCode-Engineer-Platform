@@ -1,5 +1,6 @@
 export const credentialPlaceholder: string;
 export const missingCredential: string;
+export const executableFolder: (path: string) => string;
 
 type Header = { name: string; value: string };
 type Secret = Header & { placeholder?: string; configured?: boolean };

@@ -10,7 +10,7 @@ import { knowledgeMcpName, knowledgeToolName } from '../opencode/knowledge-mcp.t
 import { call } from '../opencode/client.ts';
 import { providerID } from '../opencode/gateway.ts';
 import { submissionCount, waitForOutcome } from '../opencode/reconcile.ts';
-import { awaitBrokerReady, createSession, promptID, submitOnce, validateSessionProfile } from '../opencode/sessions.ts';
+import { awaitBrokerReady, createSession, promptID, submitOnce, validateSessionProfile, withReadyPeer } from '../opencode/sessions.ts';
 import type { Agent } from '../opencode/sessions.ts';
 import { allowedModelTool, biQueryTool, browserTool, delegateTool, knowledgeTool, readFileTool, retainsPermissions, searxngTool, sessionPermissions, webReadTool, webSearchTool, webTestTool, workflowTool, writeFileTool, writeWorkbookTool } from '../opencode/permissions.ts';
 import { approvalMessage, SubmitApprovals } from '../opencode/browser-tools.ts';
@@ -866,7 +866,7 @@ export class ChatService {
       const search = !task && projectRevision === undefined && !initiallyConfidential && webSettings?.webSearch
         ? await activeWebSearch(this.runtime, this.ledger, signal) : undefined;
       const readScope = () => this.executionScope(session, channel, run.id, Boolean(delegation), search, initiallyConfidential, projectRevision, task);
-      const upstream = await client.session.get({ sessionID }, call());
+      const upstream = await withReadyPeer(active => client.session.get({ sessionID }, { signal: active }), signal);
       if (upstream.id !== sessionID) throw new Error('Session ID mismatch');
       validateSessionProfile(upstream, run.workspace, session.agent, session.alias);
       const scope = readScope();
@@ -887,7 +887,7 @@ export class ChatService {
           return scope.skills.every(({ name }) => names.has(name)) ? true : undefined;
         }, 3000);
       }
-      await client.session.update({ sessionID, permissions: scope.permissions }, call());
+      await withReadyPeer(active => client.session.update({ sessionID, permissions: scope.permissions }, { signal: active }), signal);
       const liveScope = () => {
         try { return readScope(); }
         catch { /* Invalid live ownership or configuration revokes this turn. */ }

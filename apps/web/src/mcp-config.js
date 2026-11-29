@@ -2,6 +2,8 @@ import { managedMcpHeader, mcpHeaderName, secretMcpHeader } from '../../../packa
 
 export const credentialPlaceholder = '<Stored in Windows credentials>';
 export const missingCredential = '<Enter credential>';
+export const executableFolder = (path) => /^([a-z]:[\\/](?:.*[\\/])?)[^\\/]+\.exe$/i.exec(path)?.[1]
+  ?.replace(/(?<=.{3})[\\/]$/, '') ?? '';
 const placeholderHint = (value) => [credentialPlaceholder, missingCredential].includes(value) ? value :
   /\$\{(?:env:)?[A-Za-z_][\w]*\}|\{env:[A-Za-z_][\w]*\}/.exec(value)?.[0] ?? '';
 const placeholder = (value) => Boolean(placeholderHint(value));
@@ -147,7 +149,7 @@ export function serverSnippet(text, { secretNames = [], discardSecrets = false, 
         if (typeof value !== 'string') fail([...path, key, name]);
         return credential(name, value);
       });
-      Object.assign(definition, { command, cwd: entry.cwd ?? command[0].replace(/[\\/][^\\/]+$/, ''), credentials });
+      Object.assign(definition, { command, cwd: entry.cwd ?? executableFolder(command[0]), credentials });
     } else {
       const headers = entry.headers ?? {};
       if (!record(headers)) problem('headers', 'headers');
