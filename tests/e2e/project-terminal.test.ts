@@ -70,6 +70,14 @@ test('the paired Chromium project terminal preserves output and copies selection
           await visible('#composer-terminal-tab');
           await browser.ready("document.querySelector('#prompt').disabled === false");
           assert.equal(await browser.evaluate(get('#composer-terminal-tab') + '.textContent'), locale === 'en' ? 'Terminal' : '終端機');
+          await browser.evaluate(`(() => {
+            const fetchOriginal = window.fetch;
+            window.syntheticTurnRequests = 0;
+            window.fetch = (input, ...options) => {
+              if (typeof input === 'string' && input.endsWith('/turns')) window.syntheticTurnRequests++;
+              return fetchOriginal(input, ...options);
+            };
+          })()`);
           const toggle = async () => {
             await browser.command('Input.dispatchKeyEvent', { type: 'keyDown', key: '`', code: 'Backquote', modifiers: 2, windowsVirtualKeyCode: 192 });
             await browser.command('Input.dispatchKeyEvent', { type: 'keyUp', key: '`', code: 'Backquote', modifiers: 2, windowsVirtualKeyCode: 192 });
@@ -121,6 +129,7 @@ test('the paired Chromium project terminal preserves output and copies selection
           await click('#terminal-send-to-chat');
           await visible('#composer');
           assert.equal(await browser.evaluate("document.querySelector('#prompt').value.trim()"), marker);
+          assert.equal(await browser.evaluate('window.syntheticTurnRequests'), 0);
           assert.equal(await browser.evaluate("document.querySelectorAll('#messages [data-id]').length"), 0);
           await click('#composer-terminal-tab');
           await click('#terminal-close');
