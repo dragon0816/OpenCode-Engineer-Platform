@@ -138,6 +138,34 @@ export function readWorkflow(bytes: Uint8Array) {
   } catch { throw new HttpError(400, 'workflow-package-invalid'); }
 }
 
+type DefaultSkill = { name: string; enabled: boolean; source?: string; since?: number; category?: string };
+// Each default-set version is seeded once; see defaults.json "since".
+const defaultSkillSets = [1, 2, 3];
+let defaultSkillList: DefaultSkill[] | undefined;
+const defaultSkills = () => defaultSkillList ??=
+  JSON.parse(readFileSync(atRepo('apps/adapter/default-skills/defaults.json'), 'utf8')) as DefaultSkill[];
+
+function bundledSkillFiles(name: string) {
+  const files: Files = new Map();
+  const rootSkill = atRepo('apps/adapter/default-skills/' + name);
+  for (const file of readdirSync(rootSkill, { recursive: true, withFileTypes: true })) {
+    if (!file.isFile()) continue;
+    const path = join(file.parentPath, file.name);
+    files.set(relative(rootSkill, path).replaceAll('\\', '/'), readFileSync(path));
+  }
+  return files;
+}
+
+type BundledRefresh = { marker: string; name: string; source: string; original: Record<string, string> };
+// 1.0.18 adds the superpowers reference files to the Hermes debugging Skill. Only the untouched 1.0.17 copy is refreshed.
+const bundledRefreshes: readonly BundledRefresh[] = [{
+  marker: 'hermes-systematic-debugging-references-v1', name: 'hermes-systematic-debugging', source: 'AEP · Hermes Skill Pack',
+  original: {
+    LICENSE: '821556e6336796450ab852d375117b48a4887e71d255794fd6318d99982a5ab6',
+    'SKILL.md': '68515bde3df2f790ae52d98778aa0d4ecbf2754c70160550f558279cdcc06bec',
+  },
+}];
+
 const visibleWorkflow = `NOT EXISTS (SELECT 1 FROM share_installations WHERE kind='workflow' AND local_id=w.id
   GROUP BY local_id HAVING MAX(active)=0) AND NOT EXISTS (SELECT 1 FROM workflow_revisions WHERE workflow_id=w.id AND discarded=1)`;
 const digestText = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -164,28 +192,44 @@ export class CapabilityLibrary {
    * adds its Skills on upgrade without touching Skills the owner already has, including removed or edited defaults.
    */
   seed() {
-    const versions = [1, 2];
-    const pending = versions.filter(version => !this.db.prepare('SELECT 1 FROM capability_defaults WHERE name=?').get('skills-v' + version));
-    if (!pending.length) return;
-    const root = atRepo('apps/adapter/default-skills');
-    const entries = JSON.parse(readFileSync(join(root, 'defaults.json'), 'utf8')) as
-      { name: string; enabled: boolean; source?: string; since?: number }[];
+    const done = (marker: string) => Boolean(this.db.prepare('SELECT 1 FROM capability_defaults WHERE name=?').get(marker));
+    const pending = defaultSkillSets.filter(version => !done('skills-v' + version));
     for (const version of pending) this.transaction(() => {
       const marker = this.db.prepare('INSERT OR IGNORE INTO capability_defaults VALUES (?)').run('skills-v' + version);
       if (!marker.changes) return;
-      for (const entry of entries.filter(item => (item.since ?? 1) === version)) {
-        const files: Files = new Map();
-        const rootSkill = join(root, entry.name);
-        for (const file of readdirSync(rootSkill, { recursive: true, withFileTypes: true })) {
-          if (!file.isFile()) continue;
-          const path = join(file.parentPath, file.name);
-          files.set(relative(rootSkill, path).replaceAll('\\', '/'), readFileSync(path));
-        }
-        const { name, inserted } = this.saveSkill(files, entry.source ?? 'AEP · Hermes Skill Pack', true);
+      for (const entry of defaultSkills().filter(item => (item.since ?? 1) === version)) {
+        const { name, inserted } = this.saveSkill(bundledSkillFiles(entry.name), entry.source ?? 'AEP · Hermes Skill Pack', true);
         if (name !== entry.name) throw new Error('Bundled skill name mismatch');
         if (entry.enabled && inserted) this.enable('main', name, true);
       }
     });
+    for (const refresh of bundledRefreshes) {
+      if (!done(refresh.marker)) this.transaction(() => {
+        if (this.db.prepare('INSERT OR IGNORE INTO capability_defaults VALUES (?)').run(refresh.marker).changes) this.refreshBundled(refresh);
+      });
+    }
+  }
+
+  /**
+   * Replaces a bundled Skill with its current package only while the stored copy is still the exact original that an
+   * earlier release installed: bundled, never revised or shared, and every file byte-identical. Grants stay as they are.
+   */
+  private refreshBundled({ name, source, original }: BundledRefresh) {
+    const row = this.db.prepare('SELECT source,bundled,files FROM installed_skills WHERE name=?').get(name) as
+      { source: string; bundled: number; files: string } | undefined;
+    if (!row || row.bundled !== 1 || row.source !== source ||
+      this.db.prepare('SELECT 1 FROM skill_revisions WHERE name=?').get(name) ||
+      this.db.prepare("SELECT 1 FROM share_installations WHERE kind='skill' AND local_id=?").get(name)) return;
+    const stored = JSON.parse(row.files) as [string, string][];
+    const expected = Object.entries(original);
+    if (stored.length !== expected.length || !stored.every(([path, bytes]) =>
+      original[path] === createHash('sha256').update(Buffer.from(bytes, 'base64')).digest('hex'))) return;
+    const files = bundledSkillFiles(name);
+    const skill = parseSkill(files);
+    if (skill.name !== name) throw new Error('Bundled skill name mismatch');
+    const contents = JSON.stringify([...files].map(([path, bytes]) => [path, Buffer.from(bytes).toString('base64')]));
+    this.db.prepare('UPDATE installed_skills SET description=?,instructions=?,files=? WHERE name=? AND files=?')
+      .run(skill.description, skill.instructions, contents, name, row.files);
   }
 
   install(files: Files, source: string) {
@@ -199,8 +243,15 @@ export class CapabilityLibrary {
     const drafts = this.db.prepare("SELECT name,revision,state,description FROM skill_revisions WHERE state IN ('draft','checked') ORDER BY name").all();
     const grants = this.db.prepare("SELECT capability_id AS name,agent_id AS id FROM agent_capabilities WHERE kind='skill' AND enabled=1")
       .all() as { name: string; id: string }[];
-    return { skills: skills.map((skill) => ({ ...skill, enabledFor: grants.filter(({ name }) => name === skill.name).map(({ id }) => id) })),
-      drafts, assistants, warningLimit: warnAbove };
+    // Built-in Skills carry their category and their place in defaults.json, which lists them grouped by category.
+    const defaults = defaultSkills();
+    const placement = (skill: { name: string; bundled: number }) => {
+      const order = skill.bundled ? defaults.findIndex(({ name }) => name === skill.name) : -1;
+      return order < 0 ? {} : { category: defaults[order].category, order };
+    };
+    return { skills: skills.map((skill) => ({ ...skill, ...placement(skill),
+      enabledFor: grants.filter(({ name }) => name === skill.name).map(({ id }) => id) })),
+    drafts, assistants, warningLimit: warnAbove };
   }
 
   skillDetail(name: string) {

@@ -112,8 +112,12 @@ test('Chromium imports the authoring Skill and runs the non-BI Hello plugin', { 
         const skill = '[data-feature-focus="skill-oep-plugin-developer"]';
         await page.ready(`document.querySelector('${skill}')`);
         await click(`#skills-list .capability-card:has(${skill}) details summary`);
+        // Main already has more than 20 default Skills enabled, so enabling one more asks for confirmation first.
+        await page.evaluate("window.syntheticLimitConfirm = window.confirm; window.confirm = text => { window.syntheticLimitPrompt = text; return true; }");
         await click('#skill-enable-oep-plugin-developer');
         await page.ready("document.querySelector('#skill-enable-oep-plugin-developer').checked");
+        assert.equal(typeof await page.evaluate('window.syntheticLimitPrompt'), 'string');
+        await page.evaluate('window.confirm = window.syntheticLimitConfirm; delete window.syntheticLimitConfirm; delete window.syntheticLimitPrompt');
         await click(skill);
         await page.ready(`document.querySelector('.skill-detail .skill-procedure')?.textContent.includes('Develop an OEP plugin') &&
           document.querySelector('.skill-detail .skill-procedure').textContent.includes('Use oep_file_read with skill "oep-plugin-developer"')`);

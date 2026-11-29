@@ -148,8 +148,13 @@ export async function verifyCapabilityWorkbench(page: Awaited<ReturnType<typeof 
   const skillButton = '[data-feature-focus="skill-' + skillName + '"]';
   await page.ready(`document.querySelector(${JSON.stringify(skillButton)})`);
   await click('#skills-list .capability-card:has(' + skillButton + ') details summary');
+  // The 1.0.18 default set enables more than 20 Skills for Main, so the page warns and enabling one more asks first.
+  assert.equal(await page.evaluate("document.querySelector('#skills-warning').hidden"), false);
+  await page.evaluate("window.syntheticLimitConfirm = window.confirm; window.confirm = text => { window.syntheticLimitPrompt = text; return true; }");
   await click('#skill-enable-' + skillName);
   await page.ready(`document.querySelector('#skill-enable-${skillName}').checked`);
+  assert.equal(typeof await page.evaluate('window.syntheticLimitPrompt'), 'string');
+  await page.evaluate('window.confirm = window.syntheticLimitConfirm; delete window.syntheticLimitConfirm; delete window.syntheticLimitPrompt');
   await click(skillButton);
   const activeSkill = '#file-preview .feature-preview:not([hidden]) .skill-detail';
   await page.ready(`document.querySelector('${activeSkill} .skill-procedure')?.textContent.includes('記錄原始結果。')`);

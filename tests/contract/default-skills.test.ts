@@ -60,3 +60,154 @@ test('default Skills install on a new data folder and on upgrade, and owner remo
   again.close();
   assert.equal(skills(path).some(skill => skill.name === 'web-test'), false);
 });
+
+type Entry = { name: string; enabled: boolean; source?: string; since?: number; category?: string };
+const entries = JSON.parse(readFileSync('apps/adapter/default-skills/defaults.json', 'utf8')) as Entry[];
+const setThree = entries.filter(entry => entry.since === 3);
+const hermes = 'hermes-systematic-debugging';
+const hermesMarker = 'hermes-systematic-debugging-references-v1';
+const encoded = (files: [string, Buffer][]) => JSON.stringify(files.map(([path, bytes]) => [path, bytes.toString('base64')]));
+const legacyHermes: [string, Buffer][] = [['LICENSE', readFileSync(`apps/adapter/default-skills/${hermes}/LICENSE`)],
+  ['SKILL.md', readFileSync('tests/fixtures/upgrade/hermes-systematic-debugging-1.0.17.md')]];
+
+function withStore<T>(path: string, work: (store: WebStore) => T) {
+  const store = new WebStore(path);
+  try { return work(store); } finally { store.close(); }
+}
+
+function hermesFiles(path: string) {
+  const db = new DatabaseSync(path);
+  try {
+    const row = db.prepare('SELECT files FROM installed_skills WHERE name=?').get(hermes);
+    return (JSON.parse(String(row?.files ?? '[]')) as [string, string][]).map(([name]) => name).sort();
+  } finally { db.close(); }
+}
+
+// Turns a freshly seeded folder into what 1.0.17 left behind: sets 1 and 2 only, and the Hermes debugging Skill without references.
+function makeLegacy(path: string) {
+  const db = new DatabaseSync(path);
+  try {
+    db.prepare("DELETE FROM capability_defaults WHERE name IN ('skills-v3', ?)").run(hermesMarker);
+    for (const { name } of setThree) {
+      db.prepare("DELETE FROM agent_capabilities WHERE kind='skill' AND capability_id=?").run(name);
+      db.prepare('DELETE FROM installed_skills WHERE name=?').run(name);
+    }
+    const legacy = parseSkill(new Map(legacyHermes));
+    db.prepare('UPDATE installed_skills SET description=?,instructions=?,files=? WHERE name=?')
+      .run(legacy.description, legacy.instructions, encoded(legacyHermes), hermes);
+  } finally { db.close(); }
+}
+
+function approveEdit(store: WebStore, name: string, line: string) {
+  const library = store.capabilityLibrary();
+  const draft = library.reviseSkill(name);
+  const saved = library.editSkillRevision(name, draft.revision, 'save', draft.digest,
+    { description: draft.description, procedure: draft.procedure + line })!;
+  const checked = library.editSkillRevision(name, draft.revision, 'check', saved.digest, undefined)!;
+  library.editSkillRevision(name, draft.revision, 'approve', checked.digest, undefined);
+}
+
+const ownSkill = (name: string, description: string) =>
+  new Map([['SKILL.md', Buffer.from(`---\nname: ${name}\ndescription: ${description}\n---\n\nFollow the owner format.\n`)]]);
+
+test('a new data folder gets every default set, the referenced Hermes Skill and Skills grouped by category', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'oep-default-skills-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const path = join(directory, 'web.sqlite');
+  const fresh = skills(path);
+  for (const entry of entries) {
+    const skill = fresh.find(item => item.name === entry.name);
+    assert.ok(skill, entry.name);
+    assert.equal(skill.bundled, 1, entry.name);
+    assert.deepEqual(skill.enabledFor, entry.enabled ? ['main'] : [], entry.name);
+    assert.equal(skill.source, entry.source ?? 'AEP · Hermes Skill Pack', entry.name);
+    assert.equal((skill as { category?: string }).category, entry.category, entry.name);
+    assert.equal((skill as { order?: number }).order, entries.indexOf(entry), entry.name + ' keeps its place in the default set');
+  }
+  const names = fresh.map(({ name }) => name);
+  assert.deepEqual(names, [...names].sort(), 'the list itself stays alphabetical for other API consumers');
+  assert.ok(hermesFiles(path).includes('references/root-cause-tracing.md'));
+  assert.ok(hermesFiles(path).includes('references/find-polluter.sh.txt'));
+  withStore(path, store => assert.match(store.capabilityLibrary().skillDetail(hermes).instructions, /references\/defense-in-depth\.md/));
+});
+
+test('an upgrade from a 1.0.17 folder adds set 3, keeps removals, edits and same-name Skills, and refreshes an unedited Hermes copy', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'oep-default-skills-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const path = join(directory, 'web.sqlite');
+  skills(path);
+  makeLegacy(path);
+  assert.deepEqual(hermesFiles(path), ['LICENSE', 'SKILL.md']);
+  withStore(path, store => {
+    const library = store.capabilityLibrary();
+    library.remove('hermes-docx');
+    approveEdit(store, 'hermes-pdf', '\nOwner rule: keep page numbers.\n');
+    library.install(ownSkill('writing-plans', 'The owner plan format.'), 'Owner upload');
+    library.install(ownSkill('simplify', 'The owner simplify Skill.'), 'Owner upload');
+  });
+  const upgraded = skills(path);
+  for (const entry of setThree.filter(({ name }) => name !== 'writing-plans')) {
+    const skill = upgraded.find(item => item.name === entry.name);
+    assert.ok(skill, entry.name);
+    assert.equal(skill.bundled, 1, entry.name);
+    assert.deepEqual(skill.enabledFor, entry.enabled ? ['main'] : [], entry.name);
+  }
+  const ownPlan = upgraded.find(item => item.name === 'writing-plans')!;
+  assert.equal(ownPlan.source, 'Owner upload');
+  assert.equal(ownPlan.bundled, 0);
+  assert.deepEqual(ownPlan.enabledFor, [], 'seeding never enables an owner Skill of the same name');
+  assert.equal(upgraded.find(item => item.name === 'simplify')?.source, 'Owner upload');
+  assert.equal(upgraded.find(item => item.name === 'slim-simplify')?.bundled, 1, 'slim-simplify installs next to an owner Skill named simplify');
+  assert.equal(upgraded.some(item => item.name === 'hermes-docx'), false, 'a removed default stays removed');
+  withStore(path, store => assert.match(store.capabilityLibrary().skillDetail('hermes-pdf').instructions, /Owner rule: keep page numbers\./));
+  assert.ok(hermesFiles(path).includes('references/condition-based-waiting.md'), 'the unedited Hermes copy gets its references');
+  assert.deepEqual(upgraded.find(item => item.name === hermes)?.enabledFor, ['main'], 'the refresh keeps the grant');
+  // Seeding again changes nothing: a set-3 Skill the owner removes later stays removed.
+  withStore(path, store => store.capabilityLibrary().remove('codemap'));
+  assert.equal(skills(path).some(item => item.name === 'codemap'), false);
+});
+
+test('the Hermes refresh leaves edited, removed, replaced or drafted copies alone and keeps a disabled copy disabled', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'oep-default-skills-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const legacyFolder = (name: string) => {
+    const path = join(directory, name + '.sqlite');
+    skills(path);
+    makeLegacy(path);
+    return path;
+  };
+  const edited = legacyFolder('edited');
+  withStore(edited, store => approveEdit(store, hermes, '\nOwner rule: log every hypothesis.\n'));
+  skills(edited);
+  assert.deepEqual(hermesFiles(edited), ['LICENSE', 'SKILL.md']);
+  withStore(edited, store => assert.match(store.capabilityLibrary().skillDetail(hermes).instructions, /Owner rule: log every hypothesis\./));
+
+  const removed = legacyFolder('removed');
+  withStore(removed, store => store.capabilityLibrary().remove(hermes));
+  assert.equal(skills(removed).some(item => item.name === hermes), false);
+
+  const replaced = legacyFolder('replaced');
+  withStore(replaced, store => {
+    store.capabilityLibrary().remove(hermes);
+    store.capabilityLibrary().install(new Map(legacyHermes), 'Owner upload');
+  });
+  skills(replaced);
+  assert.deepEqual(hermesFiles(replaced), ['LICENSE', 'SKILL.md'], 'an owner upload with the same bytes is not a built-in copy');
+
+  const drafted = legacyFolder('drafted');
+  withStore(drafted, store => store.capabilityLibrary().reviseSkill(hermes));
+  skills(drafted);
+  assert.deepEqual(hermesFiles(drafted), ['LICENSE', 'SKILL.md'], 'an open revision keeps the copy as it is');
+
+  const disabled = legacyFolder('disabled');
+  withStore(disabled, store => store.capabilityLibrary().enable('main', hermes, false));
+  const refreshed = skills(disabled);
+  assert.ok(hermesFiles(disabled).includes('references/defense-in-depth.md'));
+  assert.deepEqual(refreshed.find(item => item.name === hermes)?.enabledFor, []);
+  // The refresh runs once: a copy that returns to the old bytes later is not refreshed again.
+  const db = new DatabaseSync(disabled);
+  db.prepare('UPDATE installed_skills SET files=? WHERE name=?').run(encoded(legacyHermes), hermes);
+  db.close();
+  skills(disabled);
+  assert.deepEqual(hermesFiles(disabled), ['LICENSE', 'SKILL.md']);
+});
