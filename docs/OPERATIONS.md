@@ -53,7 +53,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
 
 ## 停止與解除安裝
 
-先在 OEP 網頁停止服務。關閉瀏覽器分頁後，服務仍可能執行。若顯示「偵測到正在執行的 OEP 或 OpenCode。請先停止服務。」請到正在執行的 OEP 停止它，再重試。
+瀏覽器版請開啟「設定 → 執行環境」，按「停止服務」並確認。桌面版請在系統匣選「結束 OEP」。關閉瀏覽器分頁後，服務仍可能執行。若顯示「偵測到正在執行的 OEP 或 OpenCode。請先停止服務。」請到正在執行的 OEP 停止它，再重試。
 
 從開始功能表開啟 **Uninstall OEP** 可解除安裝並保留資料。也可從解壓後的發行資料夾執行 Uninstall-OEP.ps1。-Version 移除單一版本，-All 移除全部版本。移除啟用版本時一併移除捷徑和排程。確定永久刪除資料才傳入 -RemoveData -ConfirmRemoveData "DELETE OEP DATA"。
 
@@ -123,6 +123,6 @@ pwsh -NoProfile -File .\scripts\windows\Rollback-OEP.ps1
 - Installed layout: `%LOCALAPPDATA%\Programs\OEP\<version>\OEP.exe` with Electron's runtime files, `resources\app` (the shell), and the usual `apps`, `scripts`, `vendor\opencode`, `vendor\python` and slim `node_modules`. There is no `vendor\node`: `OEP.exe` runs Node scripts with `ELECTRON_RUN_AS_NODE=1`.
 - Data stays in `%LOCALAPPDATA%\OEP`, shared with the browser flavor. Chromium's profile and the service log are in `%LOCALAPPDATA%\OEP.desktop` (`logs\service.log`), outside backups.
 - Start menu, desktop shortcut and logon task open `OEP.exe "--data-root=<data>"`; the logon task adds `--background`. Windows Settings > Apps lists OEP; Uninstall runs `Uninstall-OEP.ps1 -All`, which keeps data and removes `OEP.desktop`.
-- Stop: close the window to keep OEP running; tray 「停止服務並結束」 or ⋯ → 停止服務 stops it. Upgrade and rollback stop a running desktop app themselves and wait for its window to close.
+- Stop: close the window to keep OEP running; choose Quit OEP (「結束 OEP」) from the tray to stop it. Upgrade and rollback stop a running desktop app themselves and wait for its window to close.
 - Tests: `npm run test:desktop` (shell, IPC, packaging units). `OEP_TEST_DESKTOP_RELEASE=<desktop ZIP> npm run test:e2e:desktop` launches the packaged app against isolated data and a synthetic Gateway; with `OEP_TEST_BROWSER_RELEASE=<older bundled ZIP>` it also upgrades an isolated browser-flavor install to the desktop flavor and rolls back. `OEP_TEST_DESKTOP=1 npm run test:release:determinism` builds the desktop ZIP twice.
 - Never start a packaged `OEP.exe` for testing without `--data-root` or `OEP_DATA_DIR` pointing at a temporary folder: by default it uses the real `%LOCALAPPDATA%\OEP`.

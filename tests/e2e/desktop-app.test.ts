@@ -431,7 +431,7 @@ test('the packaged desktop app pairs, chats, guards its window, installs plugins
       assert.equal(stop.status, 0, stop.stderr);
       assert.match(stop.stdout, /stopped/);
     } else {
-      await page.evaluate('document.querySelector("#stop").click(); true');
+      await page.evaluate('document.querySelector("#open-settings").click(); document.querySelector("[data-section=runtime]").click(); document.querySelector("#stop").click(); document.querySelector("#stop-confirm").click(); true');
     }
     assert.equal(await waitForExit(first.exited, 60_000), 0);
   } finally {
@@ -446,7 +446,7 @@ test('the packaged desktop app pairs, chats, guards its window, installs plugins
   // Chromium data stays in the profile beside the data root, never in roaming AppData.
   assert.equal(existsSync(appData), appDataBefore);
 
-  // A logon start waits hidden; a launch shows it; the page's stop button ends everything.
+  // A logon start waits hidden; a launch shows it; the Runtime settings stop action ends everything.
   const background = launch(executable, data, ['--background'], true);
   try {
     page = await attach(background.profile, (url) => /^http:\/\/127\.0\.0\.1:\d+\//.test(url));
@@ -456,7 +456,7 @@ test('the packaged desktop app pairs, chats, guards its window, installs plugins
     const opener = launch(executable, data);
     assert.equal(await waitForExit(opener.exited, 30_000), 0);
     await until(async () => closeWindows(background.child.pid!, false) >= 1 || undefined, 15_000);
-    await page.evaluate('document.querySelector("#stop").click(); true');
+    await page.evaluate('document.querySelector("#open-settings").click(); document.querySelector("[data-section=runtime]").click(); document.querySelector("#stop").click(); document.querySelector("#stop-confirm").click(); true');
     assert.equal(await waitForExit(background.exited, 60_000), 0);
   } finally {
     page?.close();
@@ -467,7 +467,7 @@ test('the packaged desktop app pairs, chats, guards its window, installs plugins
   await until(async () => leftovers(releaseRoot, data).length === 0 || undefined, 20_000)
     .catch(() => assert.deepEqual(leftovers(releaseRoot, data), []));
 
-  // The tray menu's 「停止服務並結束」 stops the service first and then the shell, leaving nothing running.
+  // The tray menu's 「結束 OEP」 stops the service first and then the shell, leaving nothing running.
   const tray = launch(executable, data, [], true);
   try {
     page = await attach(tray.profile, (url) => /^http:\/\/127\.0\.0\.1:\d+\//.test(url));
@@ -801,7 +801,7 @@ test('the packaged desktop app checks external helpers one at a time and saves m
     assert.deepEqual(statuses(await page.api<Helper[]>('/api/settings/external-helpers')),
       [['codex_cli', ready(versions.codex_cli)], ['claude_code', unchecked], ['cursor_agent', unchecked], ['gemini_cli', unchecked]]);
     assert.deepEqual(await page.api('/api/settings/model/gateway/search'), search);
-    await page.evaluate('document.querySelector("#stop").click(); true');
+    await page.evaluate('document.querySelector("#open-settings").click(); document.querySelector("[data-section=runtime]").click(); document.querySelector("#stop").click(); document.querySelector("#stop-confirm").click(); true');
     assert.equal(await waitForExit(app.exited, 60_000), 0);
   } finally {
     page?.close();

@@ -486,7 +486,9 @@ export function bindMcpSettings(projects) {
           const name = workspace.name ?? projectLabel(projects().find(({ id }) => id === project) ?? { id: project });
           const assistant = element('span', workspace.assistantName || message('ui.assistant'));
           if (workspace.assistantName) assistant.dataset.uiContent = '';
-          label.append(grant, ' ', assistant, ' · ', textNode(name));
+          const text = element('span');
+          text.append(assistant, ' · ', textNode(name));
+          label.append(grant, text);
           grants.append(label);
           grant.addEventListener('change', () => {
             grant.checked = !grant.checked;

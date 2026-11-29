@@ -455,7 +455,9 @@ export function bindExternalSettings({ list, root, policyRoot, status, onRender,
     enabled.disabled = !installed && !setting.enabled || provider === 'claude_code' && !setting.termsConfirmed;
     enabled.setAttribute('role', 'switch');
     setAttribute(enabled, 'aria-label', message('providers.enable-provider', { name: setting.name }));
-    row.append(entry, enabled);
+    const enabledLabel = node('label');
+    enabledLabel.append(enabled, node('span', message('ui.enable-choice')));
+    row.append(entry, enabledLabel);
 
     const group = node('fieldset');
     group.id = entry.id + '-detail';

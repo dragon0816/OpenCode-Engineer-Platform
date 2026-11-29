@@ -166,7 +166,7 @@ export async function verifyGatewaySettingsInBrowser(root: string, capture: bool
     assert.equal(await page.evaluate('document.body.innerText.includes(' + JSON.stringify(newKey) + ')'), false);
     console.log('Gateway settings Chromium editing, failures, forced save, restart and model defaults passed in zh-TW and en.');
   } finally {
-    if (!done) await page.evaluate('document.querySelector("#stop")?.click()').catch(() => {});
+    if (!done) await page.evaluate('document.querySelector("#open-settings").click(); document.querySelector("[data-section=runtime]").click(); document.querySelector("#stop").click(); document.querySelector("#stop-confirm").click()').catch(() => {});
     if (!done) {
       const stopped = await Promise.race([opened.then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 3_000).unref())]);
       if (!stopped) process.emit('SIGTERM');

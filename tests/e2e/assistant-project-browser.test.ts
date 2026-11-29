@@ -7,10 +7,13 @@ import { basename, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { delegateTool, readFileTool, workflowTool, writeFileTool, writeWorkbookTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { validateCustomRemoteMcp } from '../../apps/adapter/src/runs/custom-mcp.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { ProjectGit } from '../../apps/adapter/src/runs/project-repository.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
+import { samplePlugin } from '../fixtures/plugins/package.ts';
+import { assertChoiceGeometry } from './choice-geometry.ts';
 import { chromium } from './chromium.ts';
 import { projectSessionTransport } from '../fixtures/project-session-runtime.ts';
 import type { WireRequest } from './synthetic-completion.ts';
@@ -109,7 +112,12 @@ projectGit.run = async (args, credential) => {
   const result = spawnSync('git', [...args.slice(0, -2), bare, folder], { env: gitEnv, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
 };
-let server = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined, async (kind, locale) => {
+const helperOrder = ['claude_code', 'codex_cli', 'gemini_cli', 'cursor_agent'] as const;
+const readyHelpers = new Set<string>();
+let server = await startAdapter(root, runtime, () => {}, false, undefined, undefined, {
+  intakeFixture: provider => ({ installation: 'detected', isolation: 'verified',
+    login: readyHelpers.has(provider) ? 'signedIn' : 'signedOut', version: '1.2.3' }),
+}, undefined, async (kind, locale) => {
   assert.equal(kind, 'folder');
   assert.equal(locale, pickedFolder === projectsRoot ? 'zh-TW' : 'en');
   return [pickedFolder];
@@ -145,6 +153,9 @@ try {
   await page.command('Page.navigate', { url: server.pairURL() });
   await wait(assistant('main') + ' .agent-row-settings');
   await verifyDefaultProjects();
+  await verifyHelperDefaults();
+  await verifyChoiceGeometry();
+  await verifySidebar();
   await click(assistant('main') + ' .agent-row-settings');
   await details();
   await fill('#assistant-name', '\u5408\u6210\u4e3b\u52a9\u7406');
@@ -269,6 +280,169 @@ try {
   rmSync(fixture, { recursive: true, force: true, maxRetries: 3 });
 }
 
+async function verifySidebar() {
+  const viewport = (width: number) => page.command('Emulation.setDeviceMetricsOverride', {
+    width, height: 940, deviceScaleFactor: 1, mobile: false,
+  });
+  const locale = (value: string) => page.evaluate(`import('/i18n.js').then(({ setLocale }) => setLocale(${JSON.stringify(value)}))`);
+  const shortcut = () => page.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown',
+    { code: 'KeyB', key: 'b', ctrlKey: true, bubbles: true, cancelable: true }))`);
+  const state = (open: boolean) => page.ready(`document.querySelector('#toggle-sidebar').getAttribute('aria-expanded') === '${open}'
+    && document.querySelector('#session-sidebar').inert === ${!open}`);
+
+  const api = await webAPI(server.pairURL());
+  const persisted = (key: string, expected: boolean) => until(async () => {
+    const { workbenchSettings } = await (await api.get('/api/bootstrap')).json();
+    return workbenchSettings[key] === expected || undefined;
+  }, 12_000);
+
+  for (const { language, collapse, expand, tooltip } of [
+    { language: 'zh-TW', collapse: '收合側邊欄', expand: '展開側邊欄', tooltip: '設定' },
+    { language: 'en', collapse: 'Collapse sidebar', expand: 'Expand sidebar', tooltip: 'Settings' },
+  ]) {
+    await locale(language);
+    await viewport(1440);
+    await state(true);
+    assert.equal(await page.evaluate("document.querySelector('#toggle-sidebar').title"), collapse);
+    assert.match(await page.evaluate<string>("document.querySelector('#shortcuts').textContent"), /Ctrl\+B/);
+    await page.evaluate("document.querySelector('#session-search').focus()");
+    await shortcut();
+    await state(false);
+    await page.ready("document.querySelector('.navigation').getBoundingClientRect().width === 56");
+    assert.equal(await page.evaluate("document.activeElement.id"), 'toggle-sidebar');
+    assert.equal(await page.evaluate("document.querySelector('#sidebar-icons #open-settings').title"), tooltip);
+    assert.equal(await page.evaluate("document.querySelector('#toggle-sidebar').getAttribute('aria-label')"), expand);
+    await persisted('sidebarExpanded', false);
+    await reload();
+    await state(false);
+    await click('#sidebar-icons #open-settings');
+    await wait('#settings-title');
+    await click('#close-settings');
+    await click('#toggle-sidebar');
+    await state(true);
+    await page.ready("document.querySelector('.navigation').getBoundingClientRect().width === 230");
+
+    await viewport(390);
+    await state(false);
+    assert.equal(await page.evaluate("document.querySelector('#sidebar-icons').hidden"), true);
+    await click('#toggle-sidebar');
+    await state(true);
+    assert.equal(await page.evaluate("getComputedStyle(document.querySelector('#session-sidebar')).position"), 'fixed');
+    await persisted('sidebarOverlayOpen', true);
+    await reload();
+    await state(true);
+    await page.evaluate(`document.querySelector('#session-search').focus();
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+    await state(false);
+    assert.equal(await page.evaluate("document.activeElement.id"), 'toggle-sidebar');
+    await shortcut();
+    await state(true);
+    await click('#open-settings');
+    await state(false);
+    await wait('#settings-title');
+    await click('#close-settings');
+  }
+  await viewport(1440);
+  await locale('zh-TW');
+  await state(true);
+  console.log('Sidebar focus, overlay, icon rail, shortcuts and persistence passed at 390px and 1440px in both locales.');
+}
+
+async function verifyChoiceGeometry() {
+  const database = new WebStore(join(root, 'web.sqlite'));
+  const mcpId = randomUUID().replaceAll('-', '');
+  database.saveCustomMcp(validateCustomRemoteMcp(mcpId, {
+    name: 'Synthetic layout MCP', transport: 'remote', url: 'https://layout.example.invalid/mcp',
+    localService: false, enabled: true, appliesToProjects: ['default'], headers: [], dataScope: '',
+    timeouts: { startup: 1000, catalog: 1000, execution: 1000 },
+  }, ['default']));
+  try {
+    await click('#new-project');
+    await wait('#project-create-capabilities input[name=skills]');
+    await assertChoiceGeometry(page, '#project-dialog', 8);
+    await click('#project-create-cancel');
+
+    await click(assistant('main') + ' .agent-row-settings');
+    await details();
+    for (const tab of ['trigger', 'ability']) {
+      await click('#agent-tab-' + tab);
+      await assertChoiceGeometry(page, '#agent-panel-' + tab, 2);
+    }
+    await click('#close-agent');
+
+    await click('#open-settings');
+    await click('[data-section="about"]');
+    await assertChoiceGeometry(page, '#preview-features', 3);
+    await click('[data-section="model"]');
+    await assertChoiceGeometry(page, '#provider-list');
+    await click('#close-settings');
+
+    await click('#open-jobs');
+    await wait('#jobs-content > .knowledge-pager > button');
+    await click('#jobs-content > .knowledge-pager > button');
+    await page.ready(`[...document.querySelectorAll('#chat-files form input[type=checkbox]')].filter(input => input.checkVisibility()).length > 2`);
+    await page.evaluate(`(() => {
+      const weekly = document.querySelector('#chat-files form option[value=weekly]').parentElement;
+      weekly.value = 'weekly';
+      weekly.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await assertChoiceGeometry(page, '#chat-files form', 10);
+    await click('#close-files');
+
+    await click('#open-capabilities');
+    await click('#capability-mcp');
+    await wait(`details[data-server="${mcpId}"] summary`);
+    await click(`details[data-server="${mcpId}"] summary`);
+    await assertChoiceGeometry(page, `details[data-server="${mcpId}"]`);
+
+    const file = join(fixture, 'layout.oepplugin');
+    writeFileSync(file, samplePlugin({ range: '^2.0.0' }));
+    const { root: documentRoot } = await page.command<{ root: { nodeId: number } }>('DOM.getDocument');
+    const { nodeId } = await page.command<{ nodeId: number }>('DOM.querySelector', { nodeId: documentRoot.nodeId, selector: '#plugin-file' });
+    await page.command('DOM.setFileInputFiles', { nodeId, files: [file] });
+    await wait('#plugin-dialog[open] input');
+    await assertChoiceGeometry(page, '#plugin-dialog', 2);
+    await click('#plugin-dialog .settings-actions button:first-child');
+
+    await click('#capability-knowledge');
+    await wait('#knowledge-overview .feature-more summary');
+    await click('#knowledge-overview .feature-more summary');
+    await assertChoiceGeometry(page, '#demo-model-label');
+
+    await page.evaluate(`import('/bi-builder.js').then(async ({ openBiBuilder }) => {
+      const area = document.createElement('section');
+      area.id = 'geometry-bi-builder';
+      document.querySelector('#work-area').append(area);
+      await openBiBuilder(area, { call: action => {
+        if (action === 'bi.catalog') return { choices: [], aliases: [], runs: [] };
+        if (action === 'bi.inbox') return {};
+        throw new Error('Unexpected BI call: ' + action);
+      } }, new AbortController().signal, () => {}, {});
+    })`);
+    try { await assertChoiceGeometry(page, '#geometry-bi-builder'); }
+    finally { await page.evaluate("document.querySelector('#geometry-bi-builder').remove()"); }
+    await click('#open-chat');
+    const previousSession = await page.evaluate("document.querySelector('[aria-current=true]')?.dataset.session ?? null");
+    await click('#new-session');
+    await page.ready(`document.querySelector('[aria-current=true]')?.dataset.session &&
+      document.querySelector('[aria-current=true]').dataset.session !== ${JSON.stringify(previousSession)} &&
+      !document.querySelector('#pick').disabled`, 30_000);
+    await page.evaluate(`(() => {
+      const data = new DataTransfer();
+      data.items.add(new File(['Synthetic attachment'], 'layout.txt', { type: 'text/plain' }));
+      document.querySelector('#drop').dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: data }));
+    })()`);
+    await click('#toggle-files');
+    await page.ready("document.querySelector('#attachments').textContent.includes('layout.txt')");
+    await assertChoiceGeometry(page, '#attachments');
+    await click('#close-files');
+    console.log('Choice alignment passed at 390px and 1440px in both locales.');
+  } finally {
+    database.removeCustomMcp(mcpId);
+    database.close();
+  }
+}
+
 async function verifyDefaultProjects() {
   const rootRoute = '/api/settings/projects/root';
   const previewRoute = '/api/agents/project-folder-preview';
@@ -305,6 +479,14 @@ async function verifyDefaultProjects() {
   const finalPath = join(projectsRoot, projectName);
   await open();
   assert.equal(await page.evaluate("document.querySelector('#project-create-preview-label').textContent"), '專案資料夾路徑');
+  assert.equal(await selected('#project-create-helper'), 'gateway');
+  const defaultSkills = await page.evaluate<string[]>(`[...document.querySelectorAll('#project-create-capabilities input[name=skills]:checked')]
+    .map(input => input.value).sort()`);
+  for (const id of ['agent-browser', 'hermes-systematic-debugging', 'hermes-test-driven-development', 'web-test']) {
+    assert.ok(defaultSkills.includes(id), id);
+  }
+  assert.ok(!defaultSkills.includes('hermes-docx'));
+  await click('#project-create-capabilities input[value="agent-browser"]');
   await fill('#project-create-project-name', projectName);
   await preview(finalPath);
   assert.equal(await selected('#project-create-path'), '');
@@ -315,9 +497,11 @@ async function verifyDefaultProjects() {
   await click('#project-create-submit');
   await page.ready("!document.querySelector('#project-dialog').open");
   const { agents } = await result(await api.get('/api/agents'));
-  const created = agents.find((entry: { name: string }) => entry.name === `${projectName} 智能體`);
+  const created = agents.find((entry: { name: string }) => entry.name === `${projectName} Coding 智能體`);
   assert.ok(created);
   assert.equal(created.projectFolder.path, finalPath);
+  assert.match(created.instructions, /審查與套用.*核准.*執行相關測試/u);
+  assert.deepEqual([...created.skills].sort(), defaultSkills.filter(id => id !== 'agent-browser'));
   assert.equal(created.projectFolder.access, 'write');
   assert.equal(created.projectFolder.mode, 'review');
   const db = new WebStore(join(root, 'web.sqlite'));
@@ -353,6 +537,8 @@ async function verifyDefaultProjects() {
   assert.equal((await result(await api.post(previewRoute, { repositoryUrl: repoUrl, locale: 'en' }))).path, repoFolder);
   await open();
   await fill('#project-create-project-name', 'Clone specialist');
+  await fill('#project-create-name', 'Picked coding agent');
+  await fill('#project-create-instructions', 'Follow the synthetic repository conventions.');
   await click('#project-create-clone-mode');
   await fill('#project-create-repo-url', repoUrl);
   await preview(repoFolder);
@@ -360,9 +546,10 @@ async function verifyDefaultProjects() {
   await click('#project-create-submit');
   await page.ready("!document.querySelector('#project-dialog').open");
   assert.ok(existsSync(join(repoFolder, '.git', 'config')));
-  const cloned = (await result(await api.get('/api/agents'))).agents.find((entry: { name: string }) => entry.name === 'Clone specialist Assistant');
+  const cloned = (await result(await api.get('/api/agents'))).agents.find((entry: { name: string }) => entry.name === 'Picked coding agent');
   assert.deepEqual(cloned.projectFolder.repository, { url: repoUrl, origin: 'clone' });
   assert.equal(cloned.projectFolder.path, repoFolder);
+  assert.equal(cloned.instructions, 'Follow the synthetic repository conventions.');
 
   pickedFolder = explorerFolder;
   await page.evaluate("localStorage.setItem('oep.locale', 'zh-TW')");
@@ -370,10 +557,51 @@ async function verifyDefaultProjects() {
   console.log('Projects root setting, bilingual previews, collision confirmation, project review and offline Git clone passed in Chromium.');
 }
 
+async function verifyHelperDefaults() {
+  const database = new WebStore(join(root, 'web.sqlite'));
+  try {
+    for (const provider of helperOrder) {
+      database.external.saveSettings({ ...database.external.settings(provider), enabled: true, termsConfirmed: provider === 'claude_code' });
+      readyHelpers.add(provider);
+    }
+    for (const provider of [...helperOrder, 'gateway']) {
+      await click('#new-project');
+      await wait('#project-create-fields:enabled');
+      assert.equal(await selected('#project-create-helper'), provider);
+      if (provider === 'claude_code') {
+        await fill('#project-create-helper', 'cursor_agent');
+        await fill('#project-create-classification', 'confidential');
+        assert.equal(await selected('#project-create-helper'), 'gateway');
+        assert.equal(await page.evaluate("document.querySelector('#project-create-helper').disabled"), true);
+        await fill('#project-create-classification', 'public');
+        assert.equal(await selected('#project-create-helper'), 'cursor_agent');
+      }
+      await click('#project-create-cancel');
+      readyHelpers.delete(provider);
+    }
+  } finally {
+    for (const provider of helperOrder) database.external.saveSettings({ ...database.external.settings(provider), enabled: false });
+    database.close();
+  }
+}
+
 async function verifyExplorer(db: WebStore) {
   for (const directory of ['docs', '.git', '__pycache__', '.pytest_cache', 'node_modules']) mkdirSync(join(explorerFolder, directory));
   writeFileSync(join(explorerFolder, 'docs', 'Read me.md'), '# Synthetic Markdown\n\nRead-only content.\n');
   writeFileSync(join(explorerFolder, 'existing.txt'), 'Synthetic original');
+  writeFileSync(join(explorerFolder, 'schema.py'), '# Synthetic schema\ndef measure():\n    return 42\n');
+  writeFileSync(join(explorerFolder, 'large.py'), 'print("' + 'a'.repeat(70 * 1024) + '")\n');
+  writeFileSync(join(explorerFolder, 'docs', 'View page.html'), `<!doctype html>
+    <h2>Project HTML</h2>
+    <a href="https://example.invalid/page" target="_top">Inactive link</a>
+    <form><input value="Blocked form"></form>
+    <script>parent.postMessage('project-preview-script', '*')</script>
+    <img alt="project image" src="../sample.png">
+    <img alt="outside project" src="../../outside.png">
+    <img alt="remote image" src="https://example.invalid/pixel.png">
+    <img alt="inline image" src="data:image/png;base64,AAAA">
+    <img alt="percent encoded separator" src="..%2Fsample.png">`);
+  writeFileSync(join(explorerFolder, 'other.html'), '<h2>Preferred view</h2>');
   writeFileSync(join(explorerFolder, 'sample.png'), Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=', 'base64'));
   await click('#new-project');
@@ -401,7 +629,7 @@ async function verifyExplorer(db: WebStore) {
   await click('#project-create-submit');
   const toggle = '#toggle-project-files';
   await wait(toggle);
-  const entry = db.agents().find(agent => agent.name === basename(explorerFolder) + ' Assistant')!;
+  const entry = db.agents().find(agent => agent.name === basename(explorerFolder) + ' Coding Assistant')!;
   assert.ok(entry, 'a blank name is derived from the folder name');
   const binding = db.assistantProjects!.view(entry.id)!;
   assert.equal(binding.path.toLowerCase(), explorerFolder.toLowerCase());
@@ -438,12 +666,69 @@ async function verifyExplorer(db: WebStore) {
   await key(item('docs'), 'ArrowRight');
   assert.equal(await page.evaluate('document.activeElement.dataset.projectPath'), 'docs/Read me.md');
   await key(item('docs/Read me.md'), 'Enter');
-  await wait('.project-code');
-  assert.equal(await page.evaluate("document.querySelector('#panel-tabs [aria-selected=true]').textContent"), 'Read me.md');
-  assert.match(await page.evaluate<string>("document.querySelector('.project-code').textContent"), /1\n2\n3/);
-  await click('.preview-body:has(.project-code) > button');
   await wait('.project-markdown h2');
+  assert.equal(await page.evaluate("document.querySelector('#panel-tabs [aria-selected=true]').textContent"), 'Read me.md');
   assert.equal(await page.evaluate("document.querySelector('.project-markdown h2').textContent"), 'Synthetic Markdown');
+  const active = '.feature-preview:not([hidden]) > .preview-body';
+  const sourceMode = active + ' .project-preview-controls button:first-child';
+  const previewMode = active + ' .project-preview-controls button:last-child';
+  await click(sourceMode);
+  await wait(active + ' .project-code');
+  assert.match(await page.evaluate<string>("document.querySelector('.project-code').textContent"), /1\n2\n3/);
+  const openProjectFile = async (path: string) => {
+    await page.evaluate("[...document.querySelectorAll('#panel-tabs [role=tab]')].find(tab => tab.textContent === 'Project files').click()");
+    await wait(item(path));
+    await click(item(path) + ' .project-tree-line');
+  };
+  await openProjectFile('schema.py');
+  await wait(active + ' .project-source .hljs-keyword');
+  const colors = await page.evaluate<string[]>(`(() => {
+    const root = document.documentElement;
+    const current = root.getAttribute('data-theme');
+    const keyword = document.querySelector('${active} .hljs-keyword');
+    const colors = ['light', 'dark'].map(theme => {
+      root.setAttribute('data-theme', theme);
+      return getComputedStyle(keyword).color;
+    });
+    if (current === null) root.removeAttribute('data-theme');
+    else root.setAttribute('data-theme', current);
+    return colors;
+  })()`);
+  assert.notEqual(...colors as [string, string]);
+  assert.equal(await page.evaluate(`document.querySelector('${active} .project-source').textContent`),
+    '# Synthetic schema\ndef measure():\n    return 42\n');
+  assert.equal(await page.evaluate(`document.querySelector('${active} .project-line-numbers').textContent`), '1\n2\n3\n4');
+  await openProjectFile('large.py');
+  await wait(active + ' .project-code');
+  assert.equal(await page.evaluate(`document.querySelector('${active} .project-source').children.length`), 0);
+  assert.equal(await page.evaluate(`document.querySelector('${active} .project-source').textContent.length`), 70 * 1024 + 10);
+
+  await openProjectFile('docs/View page.html');
+  await wait(active + ' .project-code');
+  await wait(active + ' .project-source .hljs-tag');
+  assert.match(await page.evaluate<string>(`document.querySelector('${active} .project-source').textContent`), /<script>/);
+  assert.equal(await page.evaluate(`document.querySelector('${active} .project-source script')`), null);
+  await click(previewMode);
+  await wait(active + ' iframe[data-loaded=true]');
+  const iframe = await page.evaluate<{ sandbox: string; source: string }>(`(() => {
+    const frame = document.querySelector('${active} iframe');
+    return { sandbox: frame.getAttribute('sandbox'), source: frame.srcdoc };
+  })()`);
+  assert.equal(iframe.sandbox, '');
+  assert.match(iframe.source, /default-src 'none'; script-src 'none';.*img-src data:; base-uri 'none'; form-action 'none'/);
+  assert.match(iframe.source, /<h2>Project HTML<\/h2>/);
+  assert.match(iframe.source, /<img alt="project image" src="data:image\/png;base64,/);
+  for (const alt of ['outside project', 'remote image', 'inline image', 'percent encoded separator']) {
+    assert.ok(iframe.source.includes('<img alt="' + alt + '">'), alt);
+  }
+  assert.doesNotMatch(iframe.source, /<script|<form|<input|href=|target=/i);
+  await openProjectFile('other.html');
+  await wait(active + ' iframe[data-loaded=true]');
+  assert.match(await page.evaluate<string>(`document.querySelector('${active} iframe').srcdoc`), /Preferred view/);
+  await openProjectFile('docs/Read me.md');
+  await wait(active + ' .project-code');
+  await click(previewMode);
+  await wait(active + ' .project-markdown h2');
   await click(toggle);
   await wait(toggle + '[aria-pressed=false]');
   assert.equal(await page.evaluate("document.querySelector('#chat-files').hidden"), true);
@@ -625,6 +910,11 @@ async function verifyDevelopment() {
   await page.evaluate('localStorage.setItem("oep.activeSession", ' + JSON.stringify(mainSession.id) + ')');
   await reload();
   await wait('[data-delegation]');
+  await click('#toggle-sidebar');
+  await until(async () => {
+    const { workbenchSettings } = await json(await api.get('/api/bootstrap'));
+    return !workbenchSettings.sidebarExpanded && workbenchSettings.htmlPreview || undefined;
+  }, 12_000);
 
   await server.close();
   await runtime.stop();
@@ -632,6 +922,10 @@ async function verifyDevelopment() {
   server = await startAdapter(root, runtime, () => {});
   api = await webAPI(server.pairURL());
   await page.command('Page.navigate', { url: server.pairURL() });
+  await wait('#sidebar-icons #open-settings');
+  assert.equal(await page.evaluate("document.querySelector('#toggle-sidebar').getAttribute('aria-expanded')"), 'false');
+  assert.equal((await json(await api.get('/api/bootstrap'))).workbenchSettings.htmlPreview, true);
+  await click('#toggle-sidebar');
   await wait(assistant(specialist) + ' .agent-row-settings');
   await page.evaluate("localStorage.setItem('oep.locale', 'en')");
   await reload();

@@ -186,10 +186,10 @@ function shellWith(overrides: Partial<ShellDeps> = {}, service?: { running: bool
 
 test('tray labels use the agreed wording in Traditional Chinese and English', () => {
   assert.equal(desktopText('zh-TW').open, '開啟 OEP');
-  assert.equal(desktopText('zh-TW').stopAndQuit, '停止服務並結束');
-  assert.equal(desktopText('zh-CN').stopAndQuit, '停止服務並結束');
+  assert.equal(desktopText('zh-TW').stopAndQuit, '結束 OEP');
+  assert.equal(desktopText('zh-CN').stopAndQuit, '結束 OEP');
   assert.equal(desktopText('en-US').open, 'Open OEP');
-  assert.equal(desktopText('en-US').stopAndQuit, 'Stop and quit');
+  assert.equal(desktopText('en-US').stopAndQuit, 'Quit OEP');
 });
 
 test('the window shows the paired workbench, and a second launch focuses it', async () => {

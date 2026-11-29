@@ -117,6 +117,7 @@ const assets = new Map([
   ['/share-platform.js', ['src/share-platform.js', 'text/javascript; charset=utf-8']],
   ['/agents.js', ['src/agents.js', 'text/javascript; charset=utf-8']],
   ['/project-explorer.js', ['src/project-explorer.js', 'text/javascript; charset=utf-8']],
+  ['/project-highlight.js', ['vendor/project-highlight.js', 'text/javascript; charset=utf-8']],
   ['/provider-logos.js', ['src/provider-logos.js', 'text/javascript; charset=utf-8']],
   ['/project-dialog.js', ['src/project-dialog.js', 'text/javascript; charset=utf-8']],
   ['/channels.js', ['src/channels.js', 'text/javascript; charset=utf-8']],
@@ -582,7 +583,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       send(response, 200, { csrf, agents, alias: runtime.alias, version: runtime.version,
         attachments: { maxBytes: maxUpload, extensions: uploadExtensions, nativePicker: Boolean(referencePicker) ||
           process.platform === 'win32' && Boolean(process.env.SystemRoot) },
-        previewFeatures: enabledPreviews(), setupLocale: store.gatewaySetupLocale(),
+        previewFeatures: enabledPreviews(), setupLocale: store.gatewaySetupLocale(), workbenchSettings: store.workbenchSettings(),
         gatewaySetup: setup ? setupSaved ? 'saved' : store.gatewaySetupSkipped() ? 'skipped' : 'required' : null,
         knowledge: Boolean(runtime.knowledge),
         projects, sessions: [...sessions.values()].filter((session) => sessionOwner(session, 'main', legacyWorkspace('default')))
@@ -599,6 +600,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       } else if (path === '/api/settings/gateway/skip') store.skipGatewaySetup();
       else throw new HttpError(404, 'route-not-found');
       return send(response, 200, {});
+    }
+    if (path === '/api/settings/workbench' && method === 'POST') {
+      send(response, 200, store.saveWorkbenchSetting(await body(request, 512)));
+      return;
     }
     if (path === '/api/settings/preview') {
       if (method === 'POST') store.savePreviewSettings((await body(request)).enabled);

@@ -49,7 +49,12 @@
   </dialog>
   <div class="shell">
     <aside class="sidebar navigation" data-i18n-aria-label="ui.sidebar">
-      <button id="toggle-sidebar" type="button" aria-controls="session-sidebar" aria-expanded="true" data-i18n="ui.navigation"></button>
+      <button id="toggle-sidebar" type="button" aria-controls="session-sidebar" aria-expanded="true" aria-keyshortcuts="Control+B"
+        data-i18n-aria-label="ui.collapse-sidebar" data-i18n-title="ui.collapse-sidebar">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h18v14H3zM9 5v14m7-10-3 3 3 3"/></svg>
+        <span data-i18n="ui.navigation"></span>
+      </button>
+      <div id="sidebar-icons" hidden></div>
       <div id="session-sidebar">
       <div class="sidebar-assistant">
         <span class="assistant-avatar" aria-hidden="true">O</span>
@@ -58,7 +63,7 @@
       <section class="rail-section" id="main-features" aria-labelledby="rail-functions-title">
       <details id="rail-functions" open>
       <summary id="rail-functions-title" data-i18n="ui.main-features"></summary>
-      <nav class="views" data-i18n-aria-label="ui.workbench">
+      <nav id="primary-navigation" class="views" data-i18n-aria-label="ui.workbench">
         <button id="open-chat" type="button" aria-current="page"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h16v12H9l-5 4z"/></svg><span data-i18n="ui.chat"></span></button>
         <button id="open-capabilities" type="button"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5h14v14H5zM9 9h6v6H9z"/></svg><span data-i18n="plugins.capabilities"></span></button>
         <button id="open-jobs" type="button"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h16v14H4zM4 10h16M8 4v4m8-4v4"/></svg><span data-i18n="ui.schedules-jobs"></span></button>
@@ -123,7 +128,6 @@
                 <option value="en" data-i18n="ui.english"></option>
               </select>
             </label>
-            <button id="stop" class="button-danger" type="button" disabled data-i18n="ui.stop-service"></button>
           </div>
         </details>
       </div>
@@ -235,8 +239,11 @@
                         <small id="provider-gateway-status" data-i18n="chat.checking"></small>
                       </span>
                     </button>
-                    <input type="checkbox" role="switch" class="provider-toggle" checked disabled
-                      data-i18n-aria-label="providers.gateway-required" data-i18n-title="providers.gateway-required">
+                    <label>
+                      <input type="checkbox" role="switch" class="provider-toggle" checked disabled
+                        data-i18n-aria-label="providers.gateway-required" data-i18n-title="providers.gateway-required">
+                      <span data-i18n="ui.enable-choice"></span>
+                    </label>
                   </div>
                 </nav>
               </div>
@@ -585,6 +592,14 @@
             <p id="runtime-status" role="status" data-i18n="ui.loading-runtime"></p>
             <dl id="runtime-details"></dl>
             <p id="runtime-agent"></p>
+            <button id="stop" class="button-danger" type="button" disabled data-i18n="ui.stop-service"></button>
+            <dialog id="stop-dialog" class="settings-dialog" aria-labelledby="stop-question">
+              <form method="dialog">
+                <p id="stop-question" data-i18n="ui.stop-service-confirm"></p>
+                <button value="cancel" autofocus data-i18n="ui.cancel"></button>
+                <button id="stop-confirm" value="stop" class="button-danger" data-i18n="ui.stop-service"></button>
+              </form>
+            </dialog>
             <details class="settings-advanced">
               <summary data-i18n="ui.advanced"></summary>
               <dl id="runtime-fingerprints"></dl>
@@ -713,7 +728,7 @@
         <div class="composer-footer">
           <small data-i18n="ui.enter-to-send-shift-enter-for-a"></small>
           <details id="shortcuts"><summary data-i18n="ui.keyboard-shortcuts"></summary>
-            <p><span data-i18n="ui.enter-to-send"></span><br><span data-i18n="ui.shift-enter-for-a-new-line"></span><br><span data-i18n="ui.esc-to-return-to-the-message-box"></span><br><span data-i18n="ui.ctrl-shift-s-to-stop-processing"></span></p>
+            <p><span data-i18n="ui.enter-to-send"></span><br><span data-i18n="ui.shift-enter-for-a-new-line"></span><br><span data-i18n="ui.esc-to-return-to-the-message-box"></span><br><span data-i18n="ui.ctrl-shift-s-to-stop-processing"></span><br><span data-i18n="ui.ctrl-b-to-toggle-sidebar"></span></p>
           </details>
         </div>
       </form>
@@ -1309,6 +1324,8 @@
           <small id="project-main-note" data-i18n="server.project-main-binding"></small>
           <label id="project-create-name-label" for="project-create-name" data-i18n="project.assistant-name"></label>
           <input id="project-create-name" maxlength="80" autocomplete="off" data-i18n-placeholder="project.assistant-name-optional">
+          <label id="project-create-instructions-label" for="project-create-instructions" data-i18n="ui.assistant-instructions"></label>
+          <textarea id="project-create-instructions" maxlength="4000" rows="4"></textarea>
           <label for="project-create-classification" data-i18n="project.classification"></label>
           <select id="project-create-classification">
             <option value="unclassified" data-i18n="project.unclassified"></option>

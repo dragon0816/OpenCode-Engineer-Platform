@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { assertChoiceGeometry } from './choice-geometry.ts';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -778,6 +779,7 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
       const unselectedStyle = await browser.evaluate(`getComputedStyle(document.querySelector('${trendRow}')).backgroundColor`);
       await click(browser, '#bi-builder-candidate-select-all');
       assert.equal(await browser.evaluate('document.querySelectorAll("#bi-builder-candidate-list input:checked").length'), 3);
+      await assertChoiceGeometry(browser, '#bi-builder-candidate-list', 3);
       assert.notEqual(await browser.evaluate(`getComputedStyle(document.querySelector('${trendRow}')).backgroundColor`), unselectedStyle);
       assert.notEqual(await browser.evaluate(`getComputedStyle(document.querySelector('${trendRow}')).borderTopColor`), 'rgba(0, 0, 0, 0)');
       await capture(locale, 'candidate-selection');
