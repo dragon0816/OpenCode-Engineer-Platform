@@ -652,6 +652,8 @@ async function verifyDevelopment() {
 async function verifyHandover() {
   using db = new DatabaseSync(join(root, 'web.sqlite'));
   // Seed a legacy Main binding while retaining the ACL granted to the synthetic folder.
+  const binding = db.prepare('SELECT identity FROM assistant_project_folders WHERE agent_id=?').get(specialist);
+  assert.ok(binding);
   assert.equal(db.prepare("UPDATE assistant_project_folders SET agent_id='main' WHERE agent_id=?").run(specialist).changes, 1);
   await reload();
   await wait('#open-project-handover');
@@ -660,8 +662,12 @@ async function verifyHandover() {
   assert.equal(await selected('#project-handover-target'), specialist);
   await page.evaluate("window.confirm = () => true; document.getElementById('project-handover-submit').click()");
   await page.ready("!document.querySelector('#project-handover-submit') && document.querySelector('#settings-status').textContent.length > 0");
-  assert.equal(db.prepare("SELECT agent_id FROM assistant_project_folders").get()?.agent_id, specialist);
-  const record = db.prepare('SELECT source_agent_id, target_agent_id FROM assistant_project_handovers').get();
+  const owners = db.prepare("SELECT agent_id FROM assistant_project_folders WHERE identity=? AND access='write'")
+    .all(binding.identity).map(({ agent_id }) => agent_id);
+  assert.deepEqual(owners, [specialist]);
+  assert.equal(db.prepare("SELECT agent_id FROM assistant_project_folders WHERE agent_id='main'").get(), undefined);
+  const record = db.prepare('SELECT source_agent_id, target_agent_id FROM assistant_project_handovers WHERE binding_identity=?')
+    .get(binding.identity);
   assert.equal(record?.source_agent_id, 'main');
   assert.equal(record?.target_agent_id, specialist);
   console.log('Legacy Main binding handed over through the Project entry after restart.');

@@ -31,6 +31,11 @@
 - [ ] 乾淨 Windows 11 實機：原生選檔視窗、實體麥克風收音、系統匣操作、登入自動啟動、1.0.15 瀏覽器版實機升級（見 [發行檢核](RELEASE_CHECKLIST.md)）。
 - [ ] 後續：Windows 通知、自動更新。
 
+### OEP 1.0.17 整合
+
+- [x] 合併外部幫手隔離修正與 Gemini CLI、新訊息、統一附件、專案根目錄與右上角版本。遷移 032–034 使新資料庫及 v31 資料庫到達 Web v34。 [整合交接](HANDOFF.md#2026-11-29-oep-1017-整合)
+- [x] 建置 1.0.17 桌面 setup.exe，以 1.0.15 bundled ZIP 驗證升級、回退、Web v34 與背景程序清理，並確認端對端測試視窗在畫面外。
+
 ### 核心功能計畫（共識）
 
 依據 [審查共識](reviews/CORE_PLAN_CONSENSUS.md)（2026-11-26）。每項的範圍、檔案、遷移編號、測試、驗收與回退以該文件第 2 節為準。整合版已使用 `024` 及 `025`，後續遷移從 `026` 起。
@@ -62,10 +67,11 @@ Wave B：依擁有者決定（共識文件第 3 節 D1–D5）
 
 ### 新訊息提示（2026-11-29，分支 `t3/owner-attention-badges`）
 
-- [x] `GET /api/attention` 統一計算需要擁有者處理的項目：審核頁草稿、名片變更、等待核准的 Workflow 草稿、排程工作核准、Workflow 檢查點、瀏覽器送出確認碼，以及外掛信箱中待處理、重要或失敗的事件。Web 遷移 `033_attention_seen.sql`記錄「已看過」時間，開啟頁面即清除數字。 [決策](DECISIONS.md#2026-11-29-owner-attention-badges-and-notifications)
+- [x] `GET /api/attention` 統一計算需要擁有者處理的項目：審核頁草稿、名片變更、等待核准的 Workflow 草稿、排程工作核准、Workflow 檢查點、瀏覽器送出確認碼，以及外掛信箱中待處理、重要或失敗的事件。Web 遷移 `033_attention_seen.sql` 記錄「已看過」時間，開啟頁面即清除數字。 [決策](DECISIONS.md#2026-11-29-owner-attention-badges-and-notifications)
 - [x] 工作台右上角身分區塊加入「新訊息」按鈕與最新項目清單；左側「審核」「能力」「外掛」與各外掛項目、外掛信箱標題顯示數字，重要項目使用較醒目樣式；每 20 秒更新，以 aria-live 播報。設定 → 外觀 → 通知可關閉數字與桌面通知。
 - [x] 桌面版在工作列圖示與系統匣提示顯示數字，重要外掛事件、失敗與等待核准時跳出只有標題的 Windows 通知，點擊後開啟該項目；鎖定畫面與視窗在前景時不顯示。
-- [ ] 打包後的桌面版實機驗收（`build:desktop` 後跑 `test:e2e:desktop`，並在安裝版 GUI 實際點擊通知）。本分支未建置桌面安裝包。
+- [x] 1.0.17 整合分支通過打包後的桌面端對端情境。 [整合交接](HANDOFF.md#2026-11-29-oep-1017-整合)
+- [ ] 在安裝版 GUI 實際點擊 Windows 通知。
 - [ ] 外掛事件失敗的時間點以 OEP 首次察覺為準（每 20 秒檢查一次）；若日後需要精確失敗時間，再為 `plugin_events` 加欄位。
 
 ### 同事預覽版（P0；不設硬期限，品質優先，見 DECISIONS 2026-11-24）
@@ -622,9 +628,8 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [x] 外部幫手支援 Gemini CLI（與 Claude Code、Codex、Cursor 同一套隔離／登入／限制），桌面版與瀏覽器版都要可用（擁有者 2026-11-29）。分支 `t3/add-gemini-cli-helper`：固定 npm 套件與 node.exe、Google 登入轉送與 API 金鑰、複本執行與時間上限、Web v32、設定與選單，假 CLI 測試通過。見 [決策紀錄](DECISIONS.md#2026-11-29-gemini-cli-runs-from-a-pinned-npm-tarball-on-a-pinned-nodeexe)。
   - [ ] 擁有者／系統管理員：在實機以 `Setup-OEPExternalHelper.ps1 -GeminiPackage … -GeminiNodeExe …` 固定版本，依 [Gemini CLI 驗收步驟](reviews/GEMINI_CLI_HELPER_REPORT.md#owner-verification-on-a-real-pc-open) 驗證 Google 登入、API 金鑰、執行、取消與時間上限。
   - [ ] 技術負責人：審查後跑 `test:e2e:desktop`（需發行建置，本分支未跑）與 install／upgrade／backup 關卡，再合併。
-- [ ] 專案根目錄：新增專案未選資料夾時自動建立「根目錄\專案名稱」，Git 網址則下載到「根目錄
-epo 名稱」（擁有者 2026-11-29）。
-- [ ] 「附加」選單加入「Git 儲存庫」唯讀引用；設定頁唯讀資料夾改為已引用清單（擁有者 2026-11-29）。
+- [x] 新增專案未選資料夾時建立 `<根目錄>\<專案名稱>`，Git 儲存庫複製到 `<根目錄>\<儲存庫名稱>`（擁有者 2026-11-29）。
+- [x] 「附加」選單支援「Git 儲存庫」唯讀引用，「專案與資料夾」可管理已引用項目（擁有者 2026-11-29）。
 - [ ] 自訂 MCP：執行環境重啟後第一個對話回合 1.1 秒失敗（無模型呼叫），需查原因；表單「工作資料夾」預設為執行檔所在資料夾（2026-11-29 MXO MCP 實測發現）。
 - [ ] 讓技術負責人能把自己的測試瀏覽器安全地配對到已安裝的 OEP（目前配對連結只送到預設瀏覽器），以便自行在 GUI 上驗收。
 
