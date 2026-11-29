@@ -7,6 +7,7 @@ import { atRepo } from '../../../launcher/src/paths.ts';
 import { HttpError } from './errors.ts';
 
 const inputLimit = 8192;
+const pasteFlag = 0x8000;
 const scrollbackBytes = 128 * 1024;
 const projectLimit = 4;
 const totalLimit = 8;
@@ -72,6 +73,14 @@ function sendFrame(response: ServerResponse, data: object) {
   response.write('data: ' + JSON.stringify(data) + '\n\n');
 }
 
+function inputFrame(text: string, paste: boolean) {
+  const data = Buffer.from(text);
+  const frame = Buffer.alloc(2 + data.length);
+  frame.writeUInt16LE(data.length | (paste ? pasteFlag : 0));
+  data.copy(frame, 2);
+  return frame;
+}
+
 export class ProjectTerminals {
   private readonly sessions = new Map<string, Terminal>();
   private stopping = false;
@@ -134,16 +143,14 @@ export class ProjectTerminals {
     return session;
   }
 
-  input(project: string, owner: string, id: string, { text }: Record<string, unknown>) {
+  input(project: string, owner: string, id: string, { text, paste }: Record<string, unknown>) {
     const session = this.session(project, owner, id);
     if (typeof text !== 'string' || !text.length || !text.isWellFormed() || Buffer.byteLength(text) > inputLimit) {
       throw new HttpError(400, 'invalid-json');
     }
-    const data = Buffer.from(text);
-    const frame = Buffer.alloc(2 + data.length);
-    frame.writeUInt16LE(data.length);
-    data.copy(frame, 2);
-    this.write(session, frame);
+    if (paste === true && (session.shell === 'cmd' && /[\r\n\t]/.test(text) ||
+        session.shell === 'git-bash' && text.includes('\r'))) throw new HttpError(400, 'invalid-json');
+    this.write(session, inputFrame(text, paste === true));
   }
 
   resize(project: string, owner: string, id: string, dimensions: Record<string, unknown>) {
