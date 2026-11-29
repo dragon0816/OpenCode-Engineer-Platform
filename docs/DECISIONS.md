@@ -1778,3 +1778,19 @@ Implements the owner decision above. Gemini CLI (`gemini_cli`, 「Gemini CLI」)
 - The paired terminal input route receives the displayed command as one UTF-8 input frame. The terminal worker uses PSReadLine’s Shift+Enter and literal character inputs to preserve PowerShell line endings and tabs. It uses bracketed paste for Git Bash. The worker sends one Enter after the paste.
 - Command Prompt submits lines separately and interprets Tab as completion. Git Bash converts carriage returns to line feeds and can accept input before the line editor enables bracketed paste. These blocks offer Copy with a notice when the shell would change them. For runnable Git Bash blocks, OEP waits for bracketed paste to become available before sending any command text.
 - Wrap is saved with the owner’s workbench preferences across restarts.
+
+## 2026-11-30 Start capability builder B1 as 1.0.21 (owner request)
+
+- The owner asked to start the next capability phase now. B1 (Office, OCR, intranet web, terminal, package installer) ships as 1.0.21. B2 (instruments) becomes 1.0.22 and B3 (plugin building) becomes 1.0.23. The accepted design decisions D1–D12 still apply.
+- Three parallel tracks:
+  - **B1-A: host grants and Office.**
+    - Host grant registry v1 (folders, Outlook mode) with its Settings page.
+    - `office/outlook-draft@1` (drafts only, never sent), `office/excel-read@1`, `office/excel-write@1` and `office/word-fill@1`.
+    - The `oep-office-automation` Skill.
+    - The package mirror setting from D2. The mirror address lives in owner settings, never in the repo.
+  - **B1-B: OCR, fields and intranet web.**
+    - `oep/ocr@1` and `oep/extract-fields@1`, with business card and questionnaire sample Workflows.
+    - Workflow web operation limited to declared origins (D6).
+    - The `oep-test-harness-builder` Skill.
+  - **B1-C: agent terminal, isolated mode.** `oep_terminal` runs program-plus-arguments commands in the sandbox with a short program allowlist. There is no shell string, and one-time confirmation codes guard high-risk commands.
+    - Per D1, the agent gets no terminal under the owner account. The owner's own project terminal from 1.0.20 is separate and unchanged.
