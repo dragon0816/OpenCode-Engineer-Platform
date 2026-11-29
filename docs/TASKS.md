@@ -682,20 +682,22 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [x] 外部幫手改用各家官方標誌（OpenAI、Claude、Cursor，另備 Gemini），NOTICE 加入商標聲明。
 - [x] 重建 `OEP-1.0.17-windows-x64-desktop-setup.exe`（未簽署，見 HANDOFF 2026-11-29）。
 
-## 內建智能體自建能力（B0 已實作，分支 `t3/agent-capability-builder`）
+## 內建智能體自建能力（B0 已實作，已合併到 `t3/integ-1018-b0`）
 
 - [x] 設計與差距分析：[OEP_AGENT_CAPABILITY_BUILDER](design/OEP_AGENT_CAPABILITY_BUILDER.md)（DECISIONS 2026-11-29）。
 - [x] 擁有者決定設計第 7 節 D1–D12（全部照建議，DECISIONS 2026-11-29）。
-- [x] B0 共用提案層（對話提案 → 待確認卡片 → 既有表單），介面見 [OEP_PROPOSAL_LAYER](design/OEP_PROPOSAL_LAYER.md)，供 OEP Doctor 使用。
+- [x] B0 共用提案層（對話提案 → 待確認卡片 → 既有表單）。整合時改用 Doctor 的 `ChatProposals` 為唯一一層，B0 的 `Proposals` 與 `/api/proposals` 已移除；介面見 [OEP_PROPOSAL_LAYER](design/OEP_PROPOSAL_LAYER.md)（DECISIONS 2026-11-29「One chat proposal layer」）。
+- [x] 整合：建造送審綁定草稿雜湊、送出訊息的已配對畫面、15 分鐘到期、重新啟動或取消配對即失效；Telegram 回合不再提供建造工具（無配對可綁定），仍可用沙箱 Python。建造卡片也進入新訊息徽章。
+- [ ] 整合驗證（2026-11-29，`t3/integ-1018-b0`）：lint、typecheck、scan、test:desktop（32/32）、test:release:determinism（1/1）、test:compliance（3/3）一次通過；`npm test` 359/359、test:e2e:builder 6/6、test:e2e:capabilities 12/12 在單獨重跑時通過（第一輪與其他測試同時跑時失敗）。test:e2e:browser 整組兩輪都沒過（第一輪 Git 路徑過長，第二輪新專案對話框逾時），五個檔案逐一單獨跑都通過；需在較空閒的機器上整組重跑一次。
 - [x] B0 智能體建造工具：目錄、格式、草稿寫入、靜態檢查、試跑、送審（附證明包）、狀態；Workflow、Skill（新增與修訂）、外掛。沒有任何核准、安裝或授權工具。取代 C7／C8 的「只提案」需求（Skill 修訂沿用既有 `skill_revisions`，不另建 migration）。
 - [x] B0 專案隔離 Python：每個專案一個環境、AppContainer 無網路、單一程序、記憶體／CPU 時間／CPU 比率／時間／輸出上限；擁有者匯入 wheel（雜湊、授權、結構檢查、鎖定檔）；內部鏡像設定先留空殼。
 - [x] B0 內附資料分析套件組（numpy、pandas、python-dateutil、tzdata，加上既有 openpyxl）：bundled 與 desktop 發行，授權與雜湊寫入 THIRD_PARTY_LICENSES、SBOM 與發行清單。解壓後 57.8 MiB。
-- [x] B0 `oep_logkit` 與 Skill `oep-log-analyzer`、`oep-workflow-builder`；`oep-skill-creator` 改用建造工具（預設 Skill 第 3 版）。
+- [x] B0 `oep_logkit` 與 Skill `oep-log-analyzer`、`oep-workflow-builder`（整合時改為預設 Skill 第 4 組，第 3 組是 21 個公開 Skill）；`oep-skill-creator` 改用建造工具，既有安裝只在仍是 1.0.17 原版時更新（記號 `oep-skill-creator-builder-v1`）。
 - [x] B0 測試：`tests/contract/{builder,python-env,logkit}.test.ts`、`npm run test:e2e:builder`（AppContainer 沙盒、50 MB log、從對話建 Workflow 與 Skill，由測試在 Chromium 扮演擁有者核准）。
 - [ ] 技術負責人：跑 install、upgrade、backup、windows、excel、`test:release:bundled` 關卡，並實測 bundled／desktop 安裝包大小（估計 bundled ZIP 增加約 58 MiB，desktop setup.exe 約 11 MiB）。
 - [ ] 技術負責人／法務：確認 numpy Windows wheel 內含的 GCC runtime（GPL-3.0-or-later WITH GCC-exception-3.1）與 msvcp140 可內附發行（已寫入 license-allowlist 理由）。
 - [ ] 擁有者實機：在已安裝的 OEP 用一份真實格式（去識別）的測試 log 走一次 `oep-log-analyzer` 與從對話建 Workflow → 卡片 → 預覽 → 核准。
-- [ ] B0 未完成：對話中超過 75 秒的沙盒分析改為非同步工作（目前每次呼叫 75 秒上限，因 broker 工具逾時）；Workflow 能力 `coding/run-python@1.1.0`（Workflow 內使用資料分析套件與 logkit）；沙盒輸出改專案檔時走專案變更提案；新訊息徽章列出待審建造項目；預設 Skill 更新到既有安裝（等 Skill 包軌道的 compare-and-set 機制）。
+- [ ] B0 未完成：對話中超過 75 秒的沙盒分析改為非同步工作（目前每次呼叫 75 秒上限，因 broker 工具逾時）；Workflow 能力 `coding/run-python@1.1.0`（Workflow 內使用資料分析套件與 logkit）；沙盒輸出改專案檔時走專案變更提案。（新訊息徽章與預設 Skill 更新已在整合時完成。）
 - [ ] B1–B3 依設計第 6 節。
 
 ## OEP 1.0.18 自助服務與 Doctor
@@ -703,7 +705,8 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [x] 隨發行包建置版本化文件索引，主要助理使用 `oep_docs_search`，設定可開啟本機文件引用。
 - [x] 以 `ChatProposals` 準備專案及五種安裝要求，透過擁有者的待確認卡片帶入原有操作。
 - [x] 顯示 11 類去識別化診斷、設定定位、外部幫手設定命令，以及問題回報包預覽與下載。
-- [ ] 與 B0 合併聊天提案介面，再驗收正式市集與四種 CLI 的安裝來源。第三方 Skills 發行是另一工作項目。
+- [x] 與 B0 合併聊天提案介面（`t3/integ-1018-b0`，DECISIONS 2026-11-29「One chat proposal layer」）。
+- [ ] 驗收正式市集與四種 CLI 的安裝來源。第三方 Skills 發行是另一工作項目。
 
 ## 1.0.18 專案工作區終端機（已排入）
 
