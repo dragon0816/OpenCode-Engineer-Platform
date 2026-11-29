@@ -107,9 +107,25 @@ test('兩次建置的 ZIP 完全相同，且清單涵蓋每個發行檔案', () 
     }
     assert.match(Buffer.from(files['THIRD_PARTY_LICENSES.md']).toString('utf8'), /AEP Hermes Skill Pack/);
     const skillRoot = 'apps/adapter/default-skills/';
-    for (const { name } of JSON.parse(Buffer.from(files[skillRoot + 'defaults.json']))) {
+    for (const { name, since } of JSON.parse(Buffer.from(files[skillRoot + 'defaults.json']))) {
       assert.ok(files[skillRoot + name + '/SKILL.md']?.length);
       assert.ok(files[skillRoot + name + '/LICENSE']?.length);
+      if (since === 3) assert.ok(files[skillRoot + name + '/ATTRIBUTION.md']?.length, name);
+    }
+    // The vendored upstream Skills ship exactly their reviewed bytes, and each upstream project is in the license notices.
+    const vendored = JSON.parse(Buffer.from(files[skillRoot + 'third-party-skills.json']));
+    const thirdPartyText = Buffer.from(files['THIRD_PARTY_LICENSES.md']).toString('utf8');
+    const noticeText = Buffer.from(files['NOTICE']).toString('utf8');
+    for (const { repo, commit, license } of Object.values(vendored.sources)) {
+      assert.ok(thirdPartyText.includes('## ' + repo + ' Skills ' + commit + '\n\nLicense: ' + license + ' (permissive)'), repo);
+      assert.ok(noticeText.includes('- ' + repo + ' Skills ' + commit + ' (' + license + ')'), repo);
+    }
+    assert.match(thirdPartyText, /Apache License\s+Version 2\.0, January 2004/);
+    for (const { name, files: list } of vendored.skills) {
+      for (const file of list) assert.equal(sha256(files[skillRoot + name + '/' + file.path]), file.sha256, name + '/' + file.path);
+    }
+    for (const { skill, files: list } of vendored.attachments) {
+      for (const file of list) assert.equal(sha256(files[skillRoot + skill + '/' + file.path]), file.sha256, skill + '/' + file.path);
     }
     const second = unzipSync(archives[1]);
     for (const path of ['sbom.cdx.json', 'THIRD_PARTY_LICENSES.md', 'NOTICE']) {
