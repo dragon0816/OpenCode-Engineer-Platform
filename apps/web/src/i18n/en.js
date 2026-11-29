@@ -1,4 +1,5 @@
 export default {
+  'tools.mcp-default-working-folder': "Defaults to the executable's folder",
   'chatProposal.project': "Create project",
   'chatProposal.skill': "Install Skill",
   'chatProposal.plugin': "Install plugin",

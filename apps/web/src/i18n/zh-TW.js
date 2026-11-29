@@ -1,4 +1,5 @@
 export default {
+  'tools.mcp-default-working-folder': "預設使用執行檔所在資料夾",
   'chatProposal.project': "建立專案",
   'chatProposal.skill': "安裝 Skill",
   'chatProposal.plugin': "安裝外掛",

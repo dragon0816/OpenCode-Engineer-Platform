@@ -152,7 +152,7 @@ export function bindMcpSettings(projects) {
     field('oauthClientSecret').required = manual && !stored && Boolean(field('oauthClientSecret').placeholder);
     field('url').required = remote;
     field('executable').required = !remote;
-    field('cwd').placeholder = remote ? '' : executableFolder(field('executable').value);
+    setAttribute(field('cwd'), 'placeholder', remote ? '' : message('tools.mcp-default-working-folder'));
     setText(find('mcp-credential-title'), remote ? message('tools.service-credential-fields') : message('ui.program-credential-fields'));
   }
 
@@ -630,7 +630,6 @@ export function bindMcpSettings(projects) {
     opener = undefined;
   });
   field('transport').addEventListener('change', transport);
-  field('executable').addEventListener('input', transport);
   field('authentication').addEventListener('change', transport);
   field('oauthClient').addEventListener('change', transport);
   field('oauthClientSecret').addEventListener('input', transport);
