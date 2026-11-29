@@ -734,3 +734,5 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 
 - [ ] Intermittent first-turn `turn-reconciling` (indeterminate after the prompt was sent) seen once in a full `test:e2e:capabilities` run on 2026-11-29 (Workflow approval test, first turn of a fresh runtime). Three later full runs with turn diagnostics passed 12/12 and did not reproduce it. Capture the reason with OEP Doctor's startup phase record if it recurs in the installed app.
 - [ ] Async sandbox Python jobs (calls from chat stop at 75 s for now).
+- [ ] Give the bundled `oep-doctor` Skill a Skills page category (it shows uncategorized on 1.0.19).
+- [x] 1.0.18 integrated; installed as 1.0.19 on the owner PC on 2026-11-29 with the Doctor status fix (see HANDOFF).

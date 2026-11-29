@@ -657,3 +657,35 @@ Branch `t3/integrate-electron-desktop` (from local main dfe1d89 plus 043f8a6). D
 - `setup.exe /S` gave `已升級至 1.0.17。資料比對通過。`, `UPGRADE OK`.
 - Live check: the top bar shows 「v1.0.17」 and 「新訊息 2」, from 2 review items. There is a single 「附加」 button and the old buttons are gone.
 - External helpers report `issue: setup` for Codex and Claude Code. The admin setup must be re-run as administrator with the local pins. Cursor and Gemini are not enabled.
+
+## 2026-11-29: owner PC upgraded to 1.0.19 (1.0.18 content plus the Doctor fix)
+
+- 1.0.18 integrates the 1.0.17 UI fixes, OEP Doctor and chat self-service, 21 bundled public Skills with batched per-turn checks, and the B0 capability builder on Doctor's single `ChatProposals` layer.
+- Integration fixes made by the tech lead:
+  - a project dialog reopen race;
+  - the cold-launch allowance on the batched Skill check;
+  - the release scan policy for `vendor/python-data`;
+  - Doctor status sent as a POST body, because the adapter rejects any request path with a query.
+- Gates on the integrated tree:
+  - First run passed 21 of 23 of my gate list, plus install, upgrade, backup, web, excel and release:bundled.
+  - The capabilities intermittent did not recur in 3 more full runs; it is recorded in TASKS.
+  - The browser gate passed after the dialog fix.
+  - windows passed on the rerun.
+  - Desktop dry run on a copy of real data: migrations 34→34, reconcile OK.
+- 1.0.18 installed with `UPGRADE OK`. The live check found every Doctor area failing, so the fix shipped as 1.0.19 (owner decision; see DECISIONS). The installer refuses same-version reinstalls.
+  - 1.0.19 setup SHA-256 14fa1369…, 228.6 MiB; installed 721.4 MiB.
+  - `已升級至 1.0.19。資料比對通過。`
+- Live check on 1.0.19:
+  - `v1.0.19` is shown.
+  - Doctor renders all 11 areas:
+    - normal: gateway, settings, plugins, MCP, install, versions;
+    - unknown until first observed: search, web reading, marketplace, disks;
+    - external helpers need action, because the admin helper setup has not been run yet.
+  - 38 Skills are installed, 30 of them enabled for Main.
+  - The sidebar toggle, Ctrl+B, the attach menu and the Python environments entry are present.
+- Open:
+  - `oep-doctor` has no Skills page category.
+  - Owner walk-through of the builder with a real-format log.
+  - Async sandbox jobs.
+  - The owner terminal in project workspaces, queued.
+  - B1 is now 1.0.20.
