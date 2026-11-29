@@ -701,3 +701,17 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [ ] 智能體不可讀寫終端機；主人可選取內容「傳送到對話」
 - [ ] 只在本機、配對後可用；桌面版與瀏覽器版皆可
 - [ ] 等 1.0.17 介面修正批次合併後再派工（避免輸入區衝突）
+
+## 1.0.18 預設 Skills（設計第 4 節，分支 `t3/bundle-default-skills`）
+
+- [x] 從五個公開 repo 的固定 commit 取件，21 個 Skill 收進 `apps/adapter/default-skills/`，各附 `LICENSE` 與 `ATTRIBUTION.md`；`third-party-skills.json` 記錄來源、雜湊、本地改動與未收檔案。重建方式：`scripts/skills/vendor-default-skills.mjs`（只讀已下載的封存檔，不連網）。 [決策](DECISIONS.md#2026-11-29-default-skills-for-1018-implemented)
+- [x] 逐 Skill 安全審查：未見提示注入、外洩、關閉安全或下載執行遠端程式的內容。planning-with-files 移除 frontmatter 的 hook 指令並不收 `scripts/`、`evals/`；codemap 不收單元測試；可執行腳本一律改為 `.txt` 唯讀原始碼。
+- [x] 需要終端機的 Skill 頂端加 OEP 說明（改用專案檔案工具、沙箱 Python、外部幫手，或只適用外部幫手），上游原文不改。
+- [x] `defaults.json` 第 3 組（`since: 3`）：程式開發與規劃類 14 項預設啟用，其餘 7 項安裝但不啟用；每項加 `category`，能力頁依類別分組顯示。
+- [x] Hermes 系統化除錯補 superpowers 四項附件；升級時只更新仍等同 1.0.17 原廠內容、未修訂、未分享的副本（一次性記號 `hermes-systematic-debugging-references-v1`）。
+- [x] 發行包 `THIRD_PARTY_LICENSES.md`、`NOTICE`、SBOM 依清單加入五個上游專案；determinism 測試逐檔核對雜湊。
+- [ ] 技術負責人跑 install、backup、Windows、Excel、release:bundled 關卡，並在安裝版確認能力頁分組、超過 20 項提示與模型探索成本（設計第 4 節）。
+- [ ] 擁有者確認預設啟用範圍：目前 verification-planning、ai-estimates、slim-simplify、step-back、deanchor、reflect、frontend-design 為「安裝但不啟用」。
+- [x] 採用選項 B，每回合批次檢查 Skill。主智能體啟用 26 項時，7 次實測的中位數從 4,797 ms 降至 136 ms，Windows 檢查程序從 53 次降為 2 次（含共用資料夾檢查）。 [決策](DECISIONS.md#2026-11-29-batch-skill-checks-on-each-turn-option-b)
+- [x] 預設安裝保留同名 Skill 時，在能力頁以繁中及英文顯示提示。
+- [ ] 已修訂的 Hermes 副本由擁有者從能力頁匯入新版（設計第 4 節，尚未實作）。

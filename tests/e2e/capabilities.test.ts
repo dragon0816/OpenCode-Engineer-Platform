@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { strFromU8, unzipSync, zipSync } from 'fflate';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { biQueryTool, knowledgeTool, readFileTool, statusTool, workflowTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { skillDiscovery } from '../../apps/adapter/src/runs/capability-library.ts';
 import { targets } from '../../apps/adapter/src/runs/workflow-definition.ts';
 import { cardTargets } from '../../apps/adapter/src/runs/business-card-workflows.ts';
 import { nccPlanId, nccPrepare, nccRender } from '../../apps/adapter/src/runs/ncc-workflow.ts';
@@ -60,6 +61,10 @@ test('Chromium reviews capability cards, runs workflows and revises local capabi
   const root = mkdtempSync(join(dataDirectory(), 'capability-workbench-'));
   const profile = join(root, 'profile');
   mkdirSync(profile);
+  const store = new WebStore(join(root, 'web.sqlite'));
+  try {
+    store.capabilityLibrary().install(new Map([['SKILL.md', Buffer.from(sample('step-back'))]]), 'Synthetic owner upload');
+  } finally { store.close(); }
   const runtime = await startRuntime(root, { ...common, key: randomUUID(),
     fetch: checkedGateway(async () => assert.fail('Unexpected model request from the workbench fixtures')) }, profile);
   try {
@@ -83,7 +88,7 @@ test('Chromium reviews capability cards, runs workflows and revises local capabi
         assert.equal(await page.evaluate("document.querySelector('#share-enroll')"), null);
         await page.evaluate("document.querySelector('#share-open-connection').click()");
         await page.ready("document.querySelector('#share-open-connection').matches('[aria-selected=true]') && !document.querySelector('#share-workspace').hasAttribute('aria-busy')");
-        await verifyCapabilityWorkbench(page, root, true);
+        await verifyCapabilityWorkbench(page, root, true, 'step-back');
       } finally { await page.close(); }
     } finally { await app.close(); }
   } finally { await runtime.stop(); }
@@ -112,8 +117,12 @@ test('Chromium imports the authoring Skill and runs the non-BI Hello plugin', { 
         const skill = '[data-feature-focus="skill-oep-plugin-developer"]';
         await page.ready(`document.querySelector('${skill}')`);
         await click(`#skills-list .capability-card:has(${skill}) details summary`);
+        // Main already has more than 20 default Skills enabled, so enabling one more asks for confirmation first.
+        await page.evaluate("window.syntheticLimitConfirm = window.confirm; window.confirm = text => { window.syntheticLimitPrompt = text; return true; }");
         await click('#skill-enable-oep-plugin-developer');
         await page.ready("document.querySelector('#skill-enable-oep-plugin-developer').checked");
+        assert.equal(typeof await page.evaluate('window.syntheticLimitPrompt'), 'string');
+        await page.evaluate('window.confirm = window.syntheticLimitConfirm; delete window.syntheticLimitConfirm; delete window.syntheticLimitPrompt');
         await click(skill);
         await page.ready(`document.querySelector('.skill-detail .skill-procedure')?.textContent.includes('Develop an OEP plugin') &&
           document.querySelector('.skill-detail .skill-procedure').textContent.includes('Use oep_file_read with skill "oep-plugin-developer"')`);
@@ -1006,6 +1015,15 @@ test('imports Skills and AEP Workflows, loads only enabled Skill text, and binds
       seenSkill = true;
       return completion(model, [{ role: 'assistant', content: 'Synthetic Skill verified' }], 'stop');
     }
+    if (user.includes('SYNTHETIC-SKILL-REJECTED')) {
+      assert.ok(skill, 'Other enabled Skills remain available');
+      assert.match(instructions, /hermes-test-driven-development/);
+      assert.doesNotMatch(instructions, new RegExp(skillName));
+      if (latest?.role !== 'tool') return completion(model, toolCall(0, 'call_rejected_skill_resource', readFileTool,
+        { skill: skillName, resource: 'references/procedure.md' }), 'tool_calls');
+      assert.match(JSON.stringify(latest.content), /This Skill resource is unavailable/);
+      return completion(model, [{ role: 'assistant', content: 'Synthetic Skill rejected' }], 'stop');
+    }
     assert.doesNotMatch(instructions, new RegExp(skillName));
     return completion(model, [{ role: 'assistant', content: 'Synthetic Skill unavailable' }], 'stop');
   };
@@ -1037,6 +1055,12 @@ test('imports Skills and AEP Workflows, loads only enabled Skill text, and binds
       await json(await api.post(cap + 'skills/enable', { name: skillName, assistant: 'main', enabled: true }));
       await turn(api, route, 'SYNTHETIC-SKILL-LOAD', 'Synthetic Skill verified');
       assert.equal(seenSkill, true);
+      const projected = join(runtime.root, 'model-work', route.split('/').at(-1)!, skillDiscovery, skillName, 'SKILL.md');
+      const original = join(folder, 'SKILL.md');
+      unlinkSync(projected);
+      linkSync(original, projected);
+      await turn(api, route, 'SYNTHETIC-SKILL-REJECTED', 'Synthetic Skill rejected');
+      assert.equal(readFileSync(original, 'utf8'), sample(skillName));
       await json(await api.post(cap + 'skills/remove', { name: skillName }));
       await turn(api, await session(api, runtime), 'SYNTHETIC-SKILL-REMOVED', 'Synthetic Skill unavailable');
       const workflow = { metadata: { identity: { namespace: 'synthetic', name: 'inventory', version: '1.0.0' } },

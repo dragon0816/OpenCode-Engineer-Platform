@@ -82,6 +82,21 @@ function collectPackage(files, scratch, path) {
   }
 }
 
+// One license component per upstream project of the vendored default Skills, derived from their reviewed manifest.
+function vendoredSkillComponents(files, skillRoot) {
+  const text = (path) => Buffer.from(files[path]).toString('utf8');
+  const vendored = JSON.parse(text(skillRoot + 'third-party-skills.json'));
+  return Object.entries(vendored.sources).map(([key, { repo, commit, license }]) => {
+    const skills = vendored.skills.filter((skill) => skill.source === key);
+    const attachments = vendored.attachments.filter((item) => item.source === key);
+    const plain = skills.find((skill) => skill.license === license);
+    const licensePath = plain ? skillRoot + plain.name + '/LICENSE' : skillRoot + attachments[0].skill + '/references/SUPERPOWERS-LICENSE';
+    const bundled = [...skills.map(({ name }) => name), ...attachments.map(({ skill }) => skill + ' references')];
+    return { name: repo + ' Skills', version: commit, type: 'library', license, purl: 'pkg:github/' + repo + '@' + commit,
+      source: 'https://github.com/' + repo + '/tree/' + commit, text: 'Bundled as OEP default Skills: ' + bundled.join(', ') + '\n\n' + text(licensePath) };
+  });
+}
+
 function scan(files) {
   const names = ['OEP_LITELLM_BASE_URL', 'OEP_LITELLM_API_KEY', 'OEP_LITELLM_TEST_API_KEY',
     'OEP_TELEGRAM_MAIN_BOT_TOKEN', 'OEP_TELEGRAM_BI_BOT_TOKEN', 'OEP_TELEGRAM_ALLOWED_USER_ID'];
@@ -172,6 +187,7 @@ async function main() {
       purl: 'pkg:github/dragon0816/agentic-engineering-platform@' + hermesRevision,
       source: 'https://github.com/dragon0816/agentic-engineering-platform/tree/' + hermesRevision + '/packages/hermes-skill-pack',
       text: [skillRoot + 'NOTICE.md', ...skillLicenses].map((path) => Buffer.from(files[path]).toString('utf8')).join('\n\n') });
+    components.push(...vendoredSkillComponents(files, skillRoot));
     const wheels = pythonComponents(read('tests/oracles/requirements.txt').toString('utf8'));
     components.push(...wheels);
     const runtimePin = JSON.parse(read('config/runtime.pin.json'));

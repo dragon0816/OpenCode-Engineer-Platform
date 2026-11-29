@@ -1,6 +1,6 @@
 import { unzipSync } from 'fflate';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
@@ -9,7 +9,7 @@ import { parseDocument, stringify } from 'yaml';
 import { atRepo } from '../../../launcher/src/paths.ts';
 import { HttpError } from '../http/errors.ts';
 import { payloadPath } from '../plugins/zip.ts';
-import { canonicalWorkspaceDirectory, checkDirectory, openWorkspaceFile } from './workspace.ts';
+import { batchWorkspaceChecks, canonicalWorkspaceDirectory, checkDirectory, openWorkspaceFile } from './workspace.ts';
 
 export const skillZipLimit = 16 * 1024 * 1024;
 const expandedLimit = 32 * 1024 * 1024;
@@ -138,6 +138,35 @@ export function readWorkflow(bytes: Uint8Array) {
   } catch { throw new HttpError(400, 'workflow-package-invalid'); }
 }
 
+type DefaultSkill = { name: string; enabled: boolean; source?: string; since?: number; category?: string };
+// Each default-set version is seeded once; see defaults.json "since".
+const defaultSkillSets = [1, 2, 3];
+let defaultSkillList: DefaultSkill[] | undefined;
+const defaultSkills = () => defaultSkillList ??=
+  JSON.parse(readFileSync(atRepo('apps/adapter/default-skills/defaults.json'), 'utf8')) as DefaultSkill[];
+const keptDefaultPrefix = 'skill-default-kept:';
+
+function bundledSkillFiles(name: string) {
+  const files: Files = new Map();
+  const rootSkill = atRepo('apps/adapter/default-skills/' + name);
+  for (const file of readdirSync(rootSkill, { recursive: true, withFileTypes: true })) {
+    if (!file.isFile()) continue;
+    const path = join(file.parentPath, file.name);
+    files.set(relative(rootSkill, path).replaceAll('\\', '/'), readFileSync(path));
+  }
+  return files;
+}
+
+type BundledRefresh = { marker: string; name: string; source: string; original: Record<string, string> };
+// 1.0.18 adds the superpowers reference files to the Hermes debugging Skill. Only the untouched 1.0.17 copy is refreshed.
+const bundledRefreshes: readonly BundledRefresh[] = [{
+  marker: 'hermes-systematic-debugging-references-v1', name: 'hermes-systematic-debugging', source: 'AEP · Hermes Skill Pack',
+  original: {
+    LICENSE: '821556e6336796450ab852d375117b48a4887e71d255794fd6318d99982a5ab6',
+    'SKILL.md': '68515bde3df2f790ae52d98778aa0d4ecbf2754c70160550f558279cdcc06bec',
+  },
+}];
+
 const visibleWorkflow = `NOT EXISTS (SELECT 1 FROM share_installations WHERE kind='workflow' AND local_id=w.id
   GROUP BY local_id HAVING MAX(active)=0) AND NOT EXISTS (SELECT 1 FROM workflow_revisions WHERE workflow_id=w.id AND discarded=1)`;
 const digestText = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -170,28 +199,46 @@ export class CapabilityLibrary {
       const saved = this.saveSkill(readSkillFolder(atRepo('apps/adapter/default-skills/oep-doctor')), 'OEP · Doctor', true);
       if (saved.inserted) this.enable('main', saved.name, true);
     });
-    const versions = [1, 2];
-    const pending = versions.filter(version => !this.db.prepare('SELECT 1 FROM capability_defaults WHERE name=?').get('skills-v' + version));
-    if (!pending.length) return;
-    const root = atRepo('apps/adapter/default-skills');
-    const entries = JSON.parse(readFileSync(join(root, 'defaults.json'), 'utf8')) as
-      { name: string; enabled: boolean; source?: string; since?: number }[];
+    const done = (marker: string) => Boolean(this.db.prepare('SELECT 1 FROM capability_defaults WHERE name=?').get(marker));
+    const pending = defaultSkillSets.filter(version => !done('skills-v' + version));
     for (const version of pending) this.transaction(() => {
       const marker = this.db.prepare('INSERT OR IGNORE INTO capability_defaults VALUES (?)').run('skills-v' + version);
       if (!marker.changes) return;
-      for (const entry of entries.filter(item => (item.since ?? 1) === version)) {
-        const files: Files = new Map();
-        const rootSkill = join(root, entry.name);
-        for (const file of readdirSync(rootSkill, { recursive: true, withFileTypes: true })) {
-          if (!file.isFile()) continue;
-          const path = join(file.parentPath, file.name);
-          files.set(relative(rootSkill, path).replaceAll('\\', '/'), readFileSync(path));
-        }
-        const { name, inserted } = this.saveSkill(files, entry.source ?? 'AEP · Hermes Skill Pack', true);
+      for (const entry of defaultSkills().filter(item => (item.since ?? 1) === version)) {
+        const { name, inserted } = this.saveSkill(bundledSkillFiles(entry.name), entry.source ?? 'AEP · Hermes Skill Pack', true);
         if (name !== entry.name) throw new Error('Bundled skill name mismatch');
         if (entry.enabled && inserted) this.enable('main', name, true);
+        if (!inserted) this.db.prepare(`INSERT OR IGNORE INTO capability_defaults SELECT ? FROM installed_skills
+          WHERE name=? AND bundled=0`).run(keptDefaultPrefix + name, name);
       }
     });
+    for (const refresh of bundledRefreshes) {
+      if (!done(refresh.marker)) this.transaction(() => {
+        if (this.db.prepare('INSERT OR IGNORE INTO capability_defaults VALUES (?)').run(refresh.marker).changes) this.refreshBundled(refresh);
+      });
+    }
+  }
+
+  /**
+   * Replaces a bundled Skill with its current package only while the stored copy is still the exact original that an
+   * earlier release installed: bundled, never revised or shared, and every file byte-identical. Grants stay as they are.
+   */
+  private refreshBundled({ name, source, original }: BundledRefresh) {
+    const row = this.db.prepare('SELECT source,bundled,files FROM installed_skills WHERE name=?').get(name) as
+      { source: string; bundled: number; files: string } | undefined;
+    if (!row || row.bundled !== 1 || row.source !== source ||
+      this.db.prepare('SELECT 1 FROM skill_revisions WHERE name=?').get(name) ||
+      this.db.prepare("SELECT 1 FROM share_installations WHERE kind='skill' AND local_id=?").get(name)) return;
+    const stored = JSON.parse(row.files) as [string, string][];
+    const expected = Object.entries(original);
+    if (stored.length !== expected.length || !stored.every(([path, bytes]) =>
+      original[path] === createHash('sha256').update(Buffer.from(bytes, 'base64')).digest('hex'))) return;
+    const files = bundledSkillFiles(name);
+    const skill = parseSkill(files);
+    if (skill.name !== name) throw new Error('Bundled skill name mismatch');
+    const contents = JSON.stringify([...files].map(([path, bytes]) => [path, Buffer.from(bytes).toString('base64')]));
+    this.db.prepare('UPDATE installed_skills SET description=?,instructions=?,files=? WHERE name=? AND files=?')
+      .run(skill.description, skill.instructions, contents, name, row.files);
   }
 
   defaultGeneration() {
@@ -204,14 +251,22 @@ export class CapabilityLibrary {
   }
 
   list(assistants: readonly { id: string; name: string; builtin?: 'main' | 'bi' | null }[]) {
-    const skills = this.db.prepare(`SELECT s.name,s.description,s.source,s.bundled,COALESCE(r.revision,1) AS revision
+    const skills = this.db.prepare(`SELECT s.name,s.description,s.source,s.bundled,COALESCE(r.revision,1) AS revision,
+      EXISTS(SELECT 1 FROM capability_defaults d WHERE d.name=? || s.name) AS keptDefault
       FROM installed_skills s LEFT JOIN skill_revisions r ON r.name=s.name AND r.state='installed' ORDER BY s.name`)
-      .all() as (Omit<StoredSkill, 'instructions'> & { revision: number })[];
+      .all(keptDefaultPrefix) as (Omit<StoredSkill, 'instructions'> & { revision: number; keptDefault: number })[];
     const drafts = this.db.prepare("SELECT name,revision,state,description FROM skill_revisions WHERE state IN ('draft','checked') ORDER BY name").all();
     const grants = this.db.prepare("SELECT capability_id AS name,agent_id AS id FROM agent_capabilities WHERE kind='skill' AND enabled=1")
       .all() as { name: string; id: string }[];
-    return { skills: skills.map((skill) => ({ ...skill, enabledFor: grants.filter(({ name }) => name === skill.name).map(({ id }) => id) })),
-      drafts, assistants, warningLimit: warnAbove };
+    // Built-in Skills carry their category and their place in defaults.json, which lists them grouped by category.
+    const defaults = defaultSkills();
+    const placement = (skill: { name: string; bundled: number }) => {
+      const order = skill.bundled ? defaults.findIndex(({ name }) => name === skill.name) : -1;
+      return order < 0 ? {} : { category: defaults[order].category, order };
+    };
+    return { skills: skills.map(({ keptDefault, ...skill }) => ({ ...skill, ...placement(skill), keptDefault: Boolean(keptDefault),
+      enabledFor: grants.filter(({ name }) => name === skill.name).map(({ id }) => id) })),
+    drafts, assistants, warningLimit: warnAbove };
   }
 
   skillDetail(name: string) {
@@ -323,6 +378,7 @@ export class CapabilityLibrary {
   private deleteSkill(name: string) {
     if (!this.db.prepare('DELETE FROM installed_skills WHERE name=?').run(name).changes) throw new HttpError(404, 'skill-or-assistant-missing');
     this.db.prepare("DELETE FROM agent_capabilities WHERE kind='skill' AND capability_id=?").run(name);
+    this.db.prepare('DELETE FROM capability_defaults WHERE name=?').run(keptDefaultPrefix + name);
   }
 
   private localDigest(kind: ShareContent['kind'], id: string) {
@@ -550,29 +606,58 @@ export function projectSkills(workspace: string, skills: readonly Pick<Skill, 'n
   const root = join(workspace, skillDiscovery);
   mkdirSync(root, { recursive: true });
   checkDirectory(root);
-  let changed = false;
-  for (const skill of skills) {
+  const enabled = new Map(skills.map(({ name, instructions }) => [name, instructions]));
+  const entries = new Map<string, { folder: string; target: string }>();
+  for (const name of enabled.keys()) {
     check();
-    const folder = join(root, skill.name);
-    mkdirSync(folder, { recursive: true });
-    checkDirectory(folder);
-    const target = join(folder, 'SKILL.md');
-    if (existsSync(target) && openWorkspaceFile(folder, 'SKILL.md', skillTextLimit + 8192).data.toString('utf8') === skill.instructions) continue;
+    const folder = join(root, name);
+    if (!lstatSync(folder, { throwIfNoEntry: false })) mkdirSync(folder);
+    entries.set(name, { folder, target: join(folder, 'SKILL.md') });
+  }
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    check();
+    if (entry.isDirectory() && skillName.test(entry.name) && !enabled.has(entry.name)) {
+      const folder = join(root, entry.name);
+      entries.set(entry.name, { folder, target: join(folder, 'SKILL.md') });
+    }
+  }
+  const rejected: string[] = [];
+  if (!entries.size) return { changed: false, rejected };
+  const paths = [root];
+  for (const [name, { folder, target }] of entries) {
+    paths.push(folder);
+    if (enabled.has(name)) paths.push(target);
+  }
+  const batch = batchWorkspaceChecks(paths);
+  batch.directory(root);
+  let changed = false;
+  for (const [name, { folder, target }] of entries) {
+    check();
+    const instructions = enabled.get(name);
+    try {
+      batch.directory(folder);
+      if (instructions !== undefined && existsSync(target) &&
+          batch.file(folder, 'SKILL.md', skillTextLimit + 8192).data.toString('utf8') === instructions) continue;
+    } catch {
+      // Move the directory entry itself out of discovery without opening or deleting the rejected content.
+      batch.directory(root);
+      if (lstatSync(folder, { throwIfNoEntry: false })) {
+        renameSync(folder, join(workspace, `.oep-rejected-skill-${randomUUID()}`));
+        changed = true;
+      }
+      if (instructions !== undefined) rejected.push(name);
+      continue;
+    }
+    if (instructions === undefined) {
+      if (existsSync(target)) { rmSync(target); changed = true; }
+      continue;
+    }
     const temporary = target + '.' + randomUUID() + '.new';
     try {
-      writeFileSync(temporary, skill.instructions, { flag: 'wx' });
+      writeFileSync(temporary, instructions, { flag: 'wx' });
       renameSync(temporary, target);
       changed = true;
     } finally { rmSync(temporary, { force: true }); }
   }
-  for (const entry of readdirSync(root, { withFileTypes: true })) {
-    check();
-    if (entry.isDirectory() && skillName.test(entry.name) && !skills.some(({ name }) => name === entry.name)) {
-      const folder = join(root, entry.name);
-      checkDirectory(folder);
-      const target = join(folder, 'SKILL.md');
-      if (existsSync(target)) { rmSync(target); changed = true; }
-    }
-  }
-  return changed;
+  return { changed, rejected };
 }

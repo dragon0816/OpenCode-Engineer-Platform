@@ -390,13 +390,14 @@ export class ChatService {
     const local = { id, project, agent, alias, createdAt, knowledgeDisabled: Number(knowledgeDisabled) };
     const skills = this.ledger.capabilityLibrary().grants(agentID)
       .filter(({ name }) => !task || task.capabilities.skills.includes(name));
-    const modelWorkspace = await workspaceTask('prepareSession', [this.root, profile.directory, id, agentID === 'main', skills], signal);
+    const { modelWorkspace, rejected } = await workspaceTask('prepareSession', [this.root, profile.directory, id, agentID === 'main', skills], signal);
     signal.throwIfAborted();
     if (this.profile(agentID, workspaceID, project).revision !== profile.revision) throw new HttpError(409, 'session-unavailable');
     const vaults = this.knowledgeVaults(agentID, workspaceID, local.knowledgeDisabled)
       .filter(id => !task || task.capabilities.knowledge.includes(id));
     const bi = this.runtime.knowledge?.biBindings(vaults) ?? [];
-    const permissions = this.permissions(local, agentID, workspaceID, origin, vaults, false, skills.map(({ name }) => name), bi.length > 0,
+    const projectedSkills = skills.map(({ name }) => name).filter(name => !rejected.includes(name));
+    const permissions = this.permissions(local, agentID, workspaceID, origin, vaults, false, projectedSkills, bi.length > 0,
       false, false, false, task);
     const upstreamID = await createSession(this.runtime.client, modelWorkspace, agent, alias, permissions, signal);
     const session = { ...local, upstreamID };
@@ -891,19 +892,30 @@ export class ChatService {
       const upstream = await withReadyPeer(active => client.session.get({ sessionID }, { signal: active }), signal);
       if (upstream.id !== sessionID) throw new Error('Session ID mismatch');
       validateSessionProfile(upstream, run.workspace, session.agent, session.alias);
-      const scope = readScope();
-      const canWriteWorkbook = allowedModelTool(scope.permissions, writeWorkbookTool);
+      const admitted = readScope();
+      const canWriteWorkbook = allowedModelTool(admitted.permissions, writeWorkbookTool);
       if (input.workbook && !canWriteWorkbook) throw new HttpError(403, 'workbook-capability-disabled');
       const remoteBudget = delegation ? 0 : this.runtime.remoteMcp?.longExecutionBudget(
-        scope.permissions.filter(({ effect }) => effect === 'allow').map(({ action }) => action)) ?? 0;
+        admitted.permissions.filter(({ effect }) => effect === 'allow').map(({ action }) => action)) ?? 0;
       if (remoteBudget) {
         timeoutMs += remoteBudget;
         clearTimeout(timeout);
         timeout = setTimeout(expire, Math.max(0, timeoutMs - (Date.now() - startedAt)));
       }
-      if (scope.model !== run.alias || run.workspace !== this.modelWorkspace(session)) throw new Error('Dispatch scope mismatch');
+      if (admitted.model !== run.alias || run.workspace !== this.modelWorkspace(session)) throw new Error('Dispatch scope mismatch');
       if (startup) startup.phase('skills');
-      if (await workspaceTask('projectSkills', [run.workspace, scope.skills], signal)) {
+      const { changed, rejected } = await workspaceTask('projectSkills', [run.workspace, admitted.skills], signal);
+      const rejectedNames = new Set(rejected);
+      const skillTools = new Map([['agent-browser', browserTool], ['web-test', webTestTool], ['searxng-search', searxngTool]]);
+      const rejectedTools = new Set(rejected.map(name => skillTools.get(name)));
+      const projectedScope = (scope: typeof admitted) => rejected.length ? {
+        ...scope,
+        skills: scope.skills.filter(({ name }) => !rejectedNames.has(name)),
+        permissions: scope.permissions.filter(({ action, resource }) =>
+          !rejectedTools.has(action) && !(action === 'skill' && rejectedNames.has(resource))),
+      } : scope;
+      const scope = projectedScope(admitted);
+      if (changed) {
         await until(async (deadline) => {
           const { data } = await client.skill.list({ location: { directory: run.workspace } }, { signal: AbortSignal.any([deadline, signal]) });
           const names = new Set(data.map(({ id }) => id));
@@ -913,7 +925,7 @@ export class ChatService {
       if (startup) startup.phase('permissions');
       await withReadyPeer(active => client.session.update({ sessionID, permissions: scope.permissions }, { signal: active }), signal);
       const liveScope = () => {
-        try { return readScope(); }
+        try { return projectedScope(readScope()); }
         catch { /* Invalid live ownership or configuration revokes this turn. */ }
       };
       const checkScope = () => {
@@ -1275,7 +1287,7 @@ export class ChatService {
         webEvidence: evidence.project,
         webGuidance: webSettings && webGuidance(allowedModelTool(scope.permissions, webReadTool),
           allowedModelTool(scope.permissions, webSearchTool), webSettings.webSearch, initiallyConfidential),
-        scope: { nonce, model: scope.model, permissions: scope.permissions, live: checkScope, issue: attempt?.issue,
+        scope: { nonce, model: scope.model, permissions: scope.permissions, live: checkScope, rejectedSkills: rejectedNames, issue: attempt?.issue,
           brokered: this.runtime.toolTickets?.brokered },
         addTools,
       });

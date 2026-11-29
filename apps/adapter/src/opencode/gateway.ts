@@ -7,7 +7,7 @@ import { boundedUpstreamText, bufferedCompletion, redactFields, redactJson, upst
 
 import { countModelTools, limitHistory } from './turn-limits.ts';
 import type { TurnBoundary } from './turn-limits.ts';
-import { allowedToolDefinitions, authorizeToolCalls, matchesNonce } from './scoped-completion.ts';
+import { allowedToolDefinitions, authorizeToolCalls, hideRejectedSkills, matchesNonce } from './scoped-completion.ts';
 import { stripTransport, stripTransportText } from './tool-transport.ts';
 import { readUserCredentials, writeUserCredential } from '../runs/custom-mcp-credentials.ts';
 import type { CredentialEnvironment } from '../runs/custom-mcp-credentials.ts';
@@ -280,6 +280,11 @@ export async function startGateway(options: GatewayConnection & {
               if (system < 0) body.messages.unshift({ role: 'system', content: guidance });
               else body.messages[system] = { ...body.messages[system], content: body.messages[system].content + '\n\n' + guidance };
             }
+          }
+          const rejectedSkills = scope?.rejectedSkills;
+          if (rejectedSkills?.size) {
+            body.messages = body.messages.map(message => message.role === 'system' && typeof message.content === 'string'
+              ? { ...message, content: hideRejectedSkills(message.content, rejectedSkills) } : message);
           }
           const definitions = scope && allowedToolDefinitions(body.tools, scope);
           if (definitions) body.tools = definitions.tools;

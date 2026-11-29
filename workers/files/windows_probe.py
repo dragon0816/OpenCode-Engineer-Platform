@@ -1,6 +1,7 @@
 """Check Windows path components and optionally check for streams or expand DOS short names."""
 
 import ctypes
+import json
 import os
 import sys
 
@@ -11,6 +12,7 @@ UNC_PREFIX = PREFIX + "UNC" + SLASH
 INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF
 FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 ERROR_HANDLE_EOF = 38
+BATCH_INPUT_LIMIT = 1024 * 1024
 
 
 def namespaced(path):
@@ -27,7 +29,8 @@ def check_ancestry(path):
     for parent in reversed(parents):
         result = attributes(namespaced(parent))
         if result == INVALID_FILE_ATTRIBUTES or result & FILE_ATTRIBUTE_REPARSE_POINT:
-            sys.exit(1)
+            return False
+    return True
 
 
 def check_streams(path):
@@ -66,9 +69,23 @@ def expand(path):
     return SLASH * 2 + name[len(UNC_PREFIX):] if name.startswith(UNC_PREFIX) else name.removeprefix(PREFIX)
 
 
+def check_batch():
+    data = sys.stdin.buffer.read(BATCH_INPUT_LIMIT + 1)
+    if len(data) > BATCH_INPUT_LIMIT:
+        sys.exit(1)
+    paths = json.loads(data)
+    if not isinstance(paths, list) or not all(isinstance(path, str) and os.path.isabs(path) for path in paths):
+        sys.exit(1)
+    sys.stdout.write("".join("1" if check_ancestry(path) else "0" for path in paths))
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--batch"]:
+        check_batch()
+        sys.exit(0)
     path = sys.argv[1]
-    check_ancestry(path)
+    if not check_ancestry(path):
+        sys.exit(1)
     mode = sys.argv[2] if len(sys.argv) > 2 else None
     if mode == "plain":
         check_streams(path)
