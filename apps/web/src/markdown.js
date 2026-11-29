@@ -105,25 +105,37 @@ function tableCells(line) {
   return cells.map(value => value.trim());
 }
 
-export function appendMarkdown(target, text, makeButton = button, renderImage) {
-  const lines = text.replaceAll('\r\n', '\n').split('\n');
+export function appendMarkdown(target, text, makeButton = button, renderImage, renderCode) {
+  const lines = text.split(/\r?\n/);
+  const endings = renderCode && text.match(/\r?\n/g);
   const inline = (element, value) => inlineMarkdown(element, value, true, renderImage);
   for (let i = 0; i < lines.length;) {
     const line = lines[i++];
-    if (line.startsWith('```')) {
-      const block = [];
-      while (i < lines.length && !lines[i].startsWith('```')) block.push(lines[i++]);
-      if (i < lines.length) i++;
+    const fence = /^ {0,3}(`{3,}|~{3,})[ \t]*(\S*)/.exec(line);
+    if (fence) {
+      const [, marker, language] = fence;
+      const close = new RegExp(`^ {0,3}${marker[0]}{${marker.length},}[ \\t]*$`);
+      const start = i;
+      while (i < lines.length && !close.test(lines[i])) i++;
+      const block = lines.slice(start, i);
+      const closed = i < lines.length;
       const value = block.join('\n');
       const section = node('div', '', 'code-block');
-      const copy = makeButton(message('chat.copy-code'), async () => {
-        try { await navigator.clipboard.writeText(value); setText(copy, message('chat.copied')); }
-        catch { setText(copy, message('chat.could-not-copy')); }
-      });
       const pre = node('pre');
-      pre.append(node('code', value));
-      section.append(copy, pre);
+      const code = node('code', value);
+      pre.append(code);
+      section.append(pre);
+      const source = renderCode && block.map((line, index) => line + (index < block.length - 1 ? endings[start + index] : '')).join('');
+      if (renderCode?.(section, { language, text: source, closed })) setText(code, source);
+      else {
+        const copy = makeButton(message('chat.copy-code'), async () => {
+          try { await navigator.clipboard.writeText(value); setText(copy, message('chat.copied')); }
+          catch { setText(copy, message('chat.could-not-copy')); }
+        });
+        section.prepend(copy);
+      }
       target.append(section);
+      if (closed) i++;
     } else if (/^#{1,6} /.test(line)) {
       const count = line.indexOf(' ');
       target.append(inline(node(`h${Math.min(count + 1, 6)}`), line.slice(count + 1)));

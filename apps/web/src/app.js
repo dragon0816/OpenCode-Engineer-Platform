@@ -28,6 +28,7 @@ import { bindReaderLinks, htmlFile, renderHTML, standaloneHTML } from './documen
 import { showBrowserHandoff } from './browser-handoff.js';
 import { bindBuilderReview } from './builder-review.js';
 import { bindProjectTerminal } from './project-terminal.js';
+import { bindCommandBlocks } from './command-block.js';
 
 document.getElementById('capability-mcp-panel').append(document.getElementById('capability-mcp-content').content);
 document.getElementById('settings-mcp').append(document.getElementById('mcp-knowledge-group'));
@@ -55,7 +56,7 @@ const attachMenu = find('attach-menu');
 const fileInput = find('file-input');
 const chatView = find('chat-view');
 const prompt = find('prompt');
-const updateProjectTerminal = bindProjectTerminal(prompt, text => {
+const projectTerminal = bindProjectTerminal(prompt, text => {
   if (!current || prompt.disabled) return false;
   const addition = (prompt.value && !prompt.value.endsWith('\n') ? '\n' : '') + text;
   if (prompt.value.length + addition.length > prompt.maxLength) {
@@ -70,6 +71,7 @@ const send = find('send');
 const cancelTurn = find('cancel-turn');
 const stop = find('stop');
 const messages = find('messages');
+const commandBlocks = bindCommandBlocks(messages);
 const progress = find('progress');
 const activityList = find('activity');
 const sessionTitle = find('session-title');
@@ -337,6 +339,7 @@ function render(context) {
     const anchors = new Map();
     const entries = new Map();
     const assistant = sessionAgent(id);
+    const terminal = projectTerminal.commands(assistant, () => current === context && !stopped);
     for (const item of state.messages) {
       appendEvents(item.createdAt ?? 0);
       const entry = node('article', '', `message ${item.role}`);
@@ -351,7 +354,9 @@ function render(context) {
       if (item.reply) entry.append(node('blockquote', item.reply.text, 'message-quote'));
       const content = node('div');
       if (item.role === 'assistant') {
-        appendMarkdown(content, item.text, sessionButton);
+        let blockIndex = 0;
+        appendMarkdown(content, item.text, sessionButton, undefined,
+          (section, fence) => commandBlocks.render(section, fence, terminal, `command-${item.id}-${blockIndex++}`));
         bindReaderLinks(content, openFeaturePreview);
       }
       else content.append(node('p', item.text));
@@ -1277,7 +1282,7 @@ function closeProjectFiles(restoreFocus) {
 
 function syncProjectControls(assistant) {
   const eligible = !stopped && assistant?.state === 'active' && assistant.role === 'specialist' && assistant.projectFolder;
-  updateProjectTerminal(eligible ? assistant : undefined, assistantEntries);
+  projectTerminal.update(eligible ? assistant : undefined, assistantEntries);
   const scope = eligible ? assistant.id + ':' + assistant.projectFolder.revision : undefined;
   if (scope !== explorerScope) closeProjectFiles(false);
   explorerScope = scope;
@@ -3632,6 +3637,7 @@ try {
     ['oep.activeView', 'oep.view'].some(key => localStorage.getItem(key) === 'knowledge');
   const bootstrap = await connect();
   restoreSidebar();
+  commandBlocks.restore();
   if (!localStorage.getItem('oep.locale') && bootstrap.setupLocale) {
     setLocale(bootstrap.setupLocale);
     find('menu-locale').value = getLocale();
