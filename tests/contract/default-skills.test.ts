@@ -277,3 +277,37 @@ test('an upgrade keeps an owner-edited Skill creator guide and owner Skills that
   withStore(path, store => store.capabilityLibrary().remove('oep-workflow-builder'));
   assert.equal(skills(path).some(item => item.name === 'oep-workflow-builder'), false);
 });
+
+test('the Doctor Skill learns about secure secret entry only where it is the untouched 1.0.19 copy', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'oep-default-skills-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const legacyDoctor: [string, Buffer][] = [['SKILL.md', readFileSync('tests/fixtures/upgrade/oep-doctor-1.0.19.md')]];
+  // A 1.0.19 folder: the Doctor Skill as 1.0.18 installed it, before the secret entry refresh ran.
+  const folder = (name: string) => {
+    const path = join(directory, name + '.sqlite');
+    skills(path);
+    const legacy = parseSkill(new Map(legacyDoctor));
+    const db = new DatabaseSync(path);
+    try {
+      db.prepare("DELETE FROM capability_defaults WHERE name='oep-doctor-secret-entry-v1'").run();
+      db.prepare('UPDATE installed_skills SET description=?,instructions=?,files=? WHERE name=?')
+        .run(legacy.description, legacy.instructions, encoded(legacyDoctor), doctor);
+    } finally { db.close(); }
+    return path;
+  };
+  const fresh = join(directory, 'new.sqlite');
+  skills(fresh);
+  assert.match(skillSource(fresh, doctor), /oep_request_secret/, 'a new install gets the secret entry instruction');
+
+  const untouched = folder('untouched');
+  assert.doesNotMatch(skillSource(untouched, doctor), /oep_request_secret/);
+  const upgraded = skills(untouched);
+  assert.match(skillSource(untouched, doctor), /oep_request_secret[\s\S]*Never ask the owner to paste a secret into chat/);
+  assert.deepEqual(upgraded.find(item => item.name === doctor)?.enabledFor, ['main'], 'the refresh keeps the grant');
+
+  const edited = folder('edited');
+  withStore(edited, store => approveEdit(store, doctor, '\nOwner rule: check the Gateway first.\n'));
+  skills(edited);
+  assert.match(skillSource(edited, doctor), /Owner rule: check the Gateway first\./);
+  assert.doesNotMatch(skillSource(edited, doctor), /oep_request_secret/, 'an edited Doctor Skill is not replaced');
+});

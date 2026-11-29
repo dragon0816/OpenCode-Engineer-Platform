@@ -172,6 +172,10 @@ const bundledRefreshes: readonly BundledRefresh[] = [{
     LICENSE: '01c69e7cadeefaa67db3d964fad9c844996627ad823eff1da1315d525f550075',
     'SKILL.md': 'f167ebf7540e3ab77b8761ca4c44f7a498d501a7eaa92f44c3c4a4626876a02e',
   },
+}, {
+  // Secure secret entry tells the Doctor Skill about oep_request_secret. Only the untouched 1.0.18/1.0.19 copy is refreshed.
+  marker: 'oep-doctor-secret-entry-v1', name: 'oep-doctor', source: 'OEP · Doctor',
+  original: { 'SKILL.md': 'd7491f24ec6bb0db96ac9619107802cf1fe81829ed6725d5fadb3a73eaca32ca' },
 }];
 
 const visibleWorkflow = `NOT EXISTS (SELECT 1 FROM share_installations WHERE kind='workflow' AND local_id=w.id
