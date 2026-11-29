@@ -102,7 +102,8 @@ function collectProductionPackage(files, scratch, path) {
     collectPackage(files, scratch, path);
     return;
   }
-  for (const name of ['LICENSE', 'package.json']) files[path + '/' + name] = readFileSync(join(scratch, path, name));
+  const license = path === ptyPackage ? 'LICENSE' : 'LICENSE.md';
+  for (const name of [license, 'package.json']) files[path + '/' + name] = readFileSync(join(scratch, path, name));
 }
 
 // One license component per upstream project of the vendored default Skills, derived from their reviewed manifest.

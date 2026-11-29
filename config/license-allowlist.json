@@ -7,7 +7,7 @@
   {
     "purl": "pkg:npm/node-addon-api@7.1.1",
     "license": "MIT",
-    "justification": "Node-API headers used to build the node-pty binding. Ships the package metadata and license."
+    "justification": "Transitive dependency of the native node-pty package. Ships the package metadata and license."
   },
   {
     "purl": "pkg:npm/%40xterm/xterm@6.0.0",
