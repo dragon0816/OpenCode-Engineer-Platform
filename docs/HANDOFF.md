@@ -649,3 +649,11 @@ Branch `t3/integrate-electron-desktop` (from local main dfe1d89 plus 043f8a6). D
   2. The MCP form requires a working folder (`cwd`) even for a local exe. It should default to the exe's folder.
   3. SCPI instrument tools are not tested; they need a reachable oscilloscope VISA address from the owner. Only query tools should be used unless the owner approves writes.
 - 2026-11-29: the owner approved upgrading their PC to **1.0.17** ("approve update to 1.0.17"). Proceed once the integration finishes, the full gates pass and the data-copy dry run is clean. If any of those fails, stop and report.
+
+## 2026-11-29: owner PC upgraded to 1.0.17 (desktop)
+
+- Main `4686171` and later. Setup SHA-256 6718b3b5…
+- Gates: the integration agent's full set, plus my install, backup, windows, web, excel and release:bundled runs, and upgrade after rebuilding the stale standard 0.0.0 ZIP: all pass. The desktop-runtime dry run on a copy of real data: web 31→34, reconcile OK.
+- `setup.exe /S` gave `已升級至 1.0.17。資料比對通過。`, `UPGRADE OK`.
+- Live check: the top bar shows 「v1.0.17」 and 「新訊息 2」, from 2 review items. There is a single 「附加」 button and the old buttons are gone.
+- External helpers report `issue: setup` for Codex and Claude Code. The admin setup must be re-run as administrator with the local pins. Cursor and Gemini are not enabled.
