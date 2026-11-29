@@ -216,6 +216,30 @@ h2 { font-size: var(--text-base); margin-bottom: var(--space-2); }
 .message.user { background: var(--user); }
 .message p { white-space: pre-wrap; margin-top: var(--space-1); }
 #composer { padding: var(--space-2) var(--space-5) var(--space-3); }
+#composer-tabs {
+  display: flex; gap: var(--space-1); padding-inline: var(--space-5); border-block-end: 1px solid var(--line);
+}
+#composer-tabs button, #terminal-tabs button {
+  background: transparent; color: var(--text); border: 1px solid transparent; border-radius: var(--radius-control) var(--radius-control) 0 0;
+}
+#composer-tabs button[aria-selected="true"], #terminal-tabs button[aria-selected="true"] {
+  background: var(--selected); border-color: var(--line); border-block-end-color: var(--focus);
+}
+#project-terminal { min-width: 0; padding: var(--space-2) var(--space-5) var(--space-3); }
+.terminal-toolbar, .terminal-status { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
+.terminal-toolbar { margin-block-end: var(--space-2); }
+.terminal-toolbar select { width: 100%; }
+#terminal-tabs { display: flex; gap: var(--space-1); overflow-x: auto; padding: var(--space-1); }
+#terminal-tabs button { flex: 0 0 auto; padding: var(--space-1) var(--space-2); font-size: var(--text-sm); }
+.terminal-display {
+  width: 100%; height: clamp(108px, 31dvh, 350px); padding: var(--space-1); overflow: hidden;
+  color: var(--text); background-color: var(--code-surface);
+  border: 1px solid var(--control-border); border-radius: var(--radius-control);
+}
+.terminal-display:focus-within { border-color: var(--focus); }
+.terminal-display > .xterm { height: 100%; }
+.terminal-status { color: var(--muted); font-size: var(--text-sm); }
+.terminal-status:not(:has(#terminal-status:empty)) { margin-block-start: var(--space-1); }
 :is(.browser-handoff, .browser-approval) { margin-block: var(--space-2); padding: var(--space-2); border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }
 .browser-handoff p { margin: 0; }
 .browser-handoff button { margin-block: var(--space-1); }

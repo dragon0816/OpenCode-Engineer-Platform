@@ -27,6 +27,7 @@ import { pastedLocalPaths } from './local-paths.js';
 import { bindReaderLinks, htmlFile, renderHTML, standaloneHTML } from './document-preview.js';
 import { showBrowserHandoff } from './browser-handoff.js';
 import { bindBuilderReview } from './builder-review.js';
+import { bindProjectTerminal } from './project-terminal.js';
 
 document.getElementById('capability-mcp-panel').append(document.getElementById('capability-mcp-content').content);
 document.getElementById('settings-mcp').append(document.getElementById('mcp-knowledge-group'));
@@ -54,6 +55,17 @@ const attachMenu = find('attach-menu');
 const fileInput = find('file-input');
 const chatView = find('chat-view');
 const prompt = find('prompt');
+const updateProjectTerminal = bindProjectTerminal(prompt, text => {
+  if (!current || prompt.disabled) return false;
+  const addition = (prompt.value && !prompt.value.endsWith('\n') ? '\n' : '') + text;
+  if (prompt.value.length + addition.length > prompt.maxLength) {
+    setText(find('terminal-status'), message('terminal.selection-too-long'));
+    return false;
+  }
+  prompt.setRangeText(addition, prompt.value.length, prompt.value.length, 'end');
+  prompt.dispatchEvent(new Event('input', { bubbles: true }));
+  return true;
+});
 const send = find('send');
 const cancelTurn = find('cancel-turn');
 const stop = find('stop');
@@ -1265,6 +1277,7 @@ function closeProjectFiles(restoreFocus) {
 
 function syncProjectControls(assistant) {
   const eligible = !stopped && assistant?.state === 'active' && assistant.role === 'specialist' && assistant.projectFolder;
+  updateProjectTerminal(eligible ? assistant : undefined, assistantEntries);
   const scope = eligible ? assistant.id + ':' + assistant.projectFolder.revision : undefined;
   if (scope !== explorerScope) closeProjectFiles(false);
   explorerScope = scope;
@@ -3307,7 +3320,8 @@ fileInput.addEventListener('change', () => {
   void upload([...fileInput.files]);
   fileInput.value = '';
 });
-const canDrop = (target) => !pick.disabled && !chatView.hidden && chatView.contains(target) && !target.closest?.('dialog');
+const canDrop = (target) => !pick.disabled && !chatView.hidden && !find('composer').hidden &&
+  chatView.contains(target) && !target.closest?.('dialog');
 document.addEventListener('dragover', (event) => {
   if (!event.dataTransfer?.types.includes('Files')) return;
   event.preventDefault();
@@ -3450,7 +3464,7 @@ prompt.addEventListener('keydown', (event) => {
 });
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && !event.defaultPrevented && !event.target.closest?.('dialog[open]') &&
-      !find('chat-view').hidden && !prompt.disabled) {
+      !chatView.hidden && !find('composer').hidden && !prompt.disabled) {
     find('shortcuts').open = false;
     prompt.focus();
   }
