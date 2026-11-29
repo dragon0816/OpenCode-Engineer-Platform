@@ -19,10 +19,16 @@ export const proposalVariants = {
 // the builder stages them on `oep_build_submit` after its own checks and trials.
 export const builderActions = ['builder-workflow', 'builder-skill', 'builder-skill-revision', 'builder-plugin'] as const;
 export type BuilderAction = typeof builderActions[number];
-export type AnyProposalAction = ProposalAction | BuilderAction;
-type SourceType = typeof proposalVariants[ProposalAction][number] | 'build';
+// Secret entry (DECISIONS 2026-11-29): a "request input" card. The owner types the value into a masked dialog that posts
+// it straight to the adapter; the layer never holds the value, and the agent only learns saved, cancelled or expired.
+export const secretAction = 'secret';
+export const secretSourceTypes = ['mcp-credential', 'gateway-key', 'project-env'] as const;
+export type SecretSourceType = typeof secretSourceTypes[number];
+export type AnyProposalAction = ProposalAction | BuilderAction | typeof secretAction;
+type SourceType = typeof proposalVariants[ProposalAction][number] | 'build' | SecretSourceType;
 const isBuilderAction = (action: unknown): action is BuilderAction => builderActions.includes(action as BuilderAction);
 const knownSource = (action: AnyProposalAction, type: unknown) => isBuilderAction(action) ? type === 'build' :
+  action === secretAction ? secretSourceTypes.includes(type as SecretSourceType) :
   (proposalVariants[action] as readonly unknown[] | undefined)?.includes(type) ?? false;
 export type ProposalSource = { name?: string; type: SourceType; url?: string; folder?: string; file?: string; asset?: Identity };
 export const approvedHttps = (value: unknown) => {
@@ -76,8 +82,15 @@ type Settled = 'applied' | 'owner_cancelled';
 export type StagedDraft = {
   digest: string; plan: ProposalPlan; guard: () => boolean; settled?: () => Settled | undefined; settle?: (applied: boolean) => void;
 };
+/**
+ * What the owner sees on a secret card: the agent's label and reason, and the destination in plain words. `target` is the
+ * parsed destination handed back to the save route; it is never shown or audited. The value itself never enters the layer.
+ */
+export type SecretRequest = { key: string; label: string; reason: string; destination: Record<string, string>; target: unknown };
+export type SecretWait = 'saved' | 'cancelled' | 'expired' | 'waiting';
 type Entry = { action: AnyProposalAction; source: ProposalSource; id: string; expires: number; state: ProposalState;
-  context: ProposalContext; plan: ProposalPlan; continuation?: string; fetching?: boolean } & Partial<Omit<StagedDraft, 'plan'>>;
+  context: ProposalContext; plan: ProposalPlan; continuation?: string; fetching?: boolean; secret?: SecretRequest } &
+  Partial<Omit<StagedDraft, 'plan'>>;
 type Plan = (action: ProposalAction, source: ProposalSource, context: ProposalContext, signal: AbortSignal) => Promise<ProposalPlan>;
 type Receipt = { schemaVersion: 1; requestId: string; conversation: string; action: AnyProposalAction; sourceType: SourceType;
   origin: 'owner-chat'; event: string; state: ProposalState; at: number };
@@ -88,6 +101,11 @@ const ttl = 15 * 60_000;
 const closed = (): ProposalPlan => ({ route: '', label: '', prefill: {} });
 
 export class ProposalFault extends Error {}
+/** A secret the destination refused (format, Gateway test). The card stays open so the owner can correct it. */
+export class SecretRetry extends Error {
+  readonly reason: unknown;
+  constructor(reason: unknown) { super('secret_retry'); this.reason = reason; }
+}
 
 /**
  * The one proposal layer for chat: Doctor prepare tools and capability builder submissions. A prepare or stage emits a
@@ -98,6 +116,7 @@ export class ProposalFault extends Error {}
 export class ChatProposals {
   private readonly entries = new Map<string, Entry>();
   private readonly receipts = new Map<string, Receipt>();
+  private readonly secretOutcomes = new Map<string, Exclude<SecretWait, 'waiting'>>();
   private readonly plan: Plan;
   private readonly notify: (conversation: string) => void;
   private readonly audit: Audit;
@@ -115,6 +134,10 @@ export class ChatProposals {
       action: entry.action, sourceType: entry.source.type, origin: 'owner-chat', event, state: entry.state, at: this.time() };
     this.audit(receipt);
     if (terminal.has(receipt.state)) this.rememberReceipt(receipt);
+    if (entry.action === secretAction && (terminal.has(receipt.state) || event === 'expired')) {
+      this.secretOutcomes.set(entry.id, receipt.state === 'applied' ? 'saved' : receipt.state === 'owner_cancelled' ? 'cancelled' : 'expired');
+      if (this.secretOutcomes.size > 200) this.secretOutcomes.delete(this.secretOutcomes.keys().next().value!);
+    }
     this.notify(entry.context.conversation);
   }
 
@@ -129,7 +152,8 @@ export class ChatProposals {
       let row: Receipt;
       try { row = JSON.parse(line); } catch { continue; }
       if (row?.schemaVersion !== 1 || row.origin !== 'owner-chat' || !idPattern.test(row.requestId) ||
-          !idPattern.test(row.conversation) || !(proposalActions.includes(row.action as ProposalAction) || isBuilderAction(row.action)) ||
+          !idPattern.test(row.conversation) || !(proposalActions.includes(row.action as ProposalAction) || isBuilderAction(row.action) ||
+            row.action === secretAction) ||
           !knownSource(row.action, row.sourceType) ||
           !Number.isSafeInteger(row.at) || row.at < this.time() - 7 * 24 * 3600_000 || row.at > this.time()) continue;
       latest.set(row.requestId, row);
@@ -179,7 +203,9 @@ export class ChatProposals {
 
   private card(entry: Entry) {
     const { id: requestId, action, source, expires, state } = entry;
-    return { requestId, action, sourceType: source.type, expiresAt: new Date(expires).toISOString(), state, reviewTarget: action };
+    const secret = entry.secret && { label: entry.secret.label, reason: entry.secret.reason, destination: entry.secret.destination };
+    return { requestId, action, sourceType: source.type, expiresAt: new Date(expires).toISOString(), state, reviewTarget: action,
+      ...(secret && { secret }) };
   }
 
   async prepare(action: ProposalAction, input: unknown, context: ProposalContext, signal: AbortSignal) {
@@ -226,6 +252,68 @@ export class ChatProposals {
     this.entries.set(entry.id, entry);
     this.event(entry, 'prepared');
     return this.card(entry);
+  }
+
+  /**
+   * Model-facing. Shows a "request input" card to the paired browser that sent the turn. A repeated request for the same
+   * destination in the same conversation reuses the outstanding card, so the agent can keep waiting after `waiting`.
+   */
+  requestSecret(context: ProposalContext, sourceType: SecretSourceType, secret: SecretRequest) {
+    this.expire();
+    if (!context.current()) return { state: 'error' as const, code: 'owner_ui_required' };
+    if (!secretSourceTypes.includes(sourceType)) return { state: 'error' as const, code: 'invalid_input' };
+    for (const entry of this.entries.values()) {
+      if (entry.action === secretAction && entry.secret?.key === secret.key && entry.context.owner === context.owner &&
+          entry.context.conversation === context.conversation && (entry.state === 'review_required' || entry.state === 'review_opened')) {
+        return this.card(entry);
+      }
+    }
+    if (this.entries.size >= 32) return { state: 'error' as const, code: 'conflict' };
+    const entry: Entry = { action: secretAction, source: { type: sourceType }, id: randomUUID(), context, plan: closed(),
+      expires: this.time() + ttl, state: 'review_required', secret };
+    this.entries.set(entry.id, entry);
+    this.event(entry, 'prepared');
+    return this.card(entry);
+  }
+
+  /** Waits for the owner, at most `ms`. Returns `waiting` while the card is still open, so the tool call stays bounded. */
+  async waitSecret(id: string, signal: AbortSignal, ms: number, poll = 250): Promise<SecretWait> {
+    const deadline = Date.now() + ms;
+    for (;;) {
+      this.expire();
+      const outcome = this.secretOutcomes.get(id);
+      if (outcome) return outcome;
+      const entry = this.entries.get(id);
+      if (!entry || entry.action !== secretAction) return 'expired';
+      if (Date.now() >= deadline) return 'waiting';
+      signal.throwIfAborted();
+      await new Promise<void>((resolve, reject) => {
+        const stop = () => { clearTimeout(timer); reject(signal.reason); };
+        const timer = setTimeout(() => { signal.removeEventListener('abort', stop); resolve(); }, poll);
+        signal.addEventListener('abort', stop, { once: true });
+      });
+    }
+  }
+
+  /**
+   * Owner-facing. Runs `apply` (the destination's existing storage path) once the review continuation matches. The value
+   * stays in the caller's closure: the layer never stores, audits or returns it. A SecretRetry keeps the card open.
+   */
+  async submitSecret(id: string, owner: string, token: unknown, apply: (target: unknown) => Promise<void> | void) {
+    const entry = this.entry(id, owner);
+    if (entry.action !== secretAction || entry.state !== 'review_opened' || !entry.continuation || entry.continuation !== token ||
+        !entry.context.current() || entry.expires <= this.time()) throw new ProposalFault('consent_required');
+    entry.state = 'applying';
+    try { await apply(entry.secret?.target); }
+    catch (error) {
+      const retry = error instanceof SecretRetry;
+      if (this.entries.get(id) === entry && entry.state === 'applying') {
+        if (retry) entry.state = 'review_opened';
+        else this.close(entry, 'failed', 'failed');
+      }
+      throw retry ? error.reason : error;
+    }
+    if (this.entries.get(id) === entry) this.close(entry, 'applied', 'applied');
   }
 
   /** Model-facing sanitized state, only within the conversation that prepared the request. */
