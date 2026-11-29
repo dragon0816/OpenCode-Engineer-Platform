@@ -1590,3 +1590,14 @@ Implements the owner decision above. Gemini CLI (`gemini_cli`, 「Gemini CLI」)
 
      It proposes fixes. It reads status through redacted APIs only: no keys, no URLs with credentials, no document contents.
 - Scheduled for 1.0.18. Design first, then implementation.
+
+## 2026-11-29 Public Skills for 1.0.18 (owner approved)
+
+- **Add as built-in Skills in 1.0.18, after a license check:**
+  - From `alvinunreal/oh-my-opencode-slim` (MIT): oh-my-opencode-slim, clonedeps, codemap, worktrees, deepwork, reflect, verification-planning, step-back, simplify, deanchor, ai-estimates.
+  - frontend-design, from `anthropics/skills` (Apache-2.0).
+  - planning-with-files, from `OthmanAdi/planning-with-files` (MIT).
+- The coding Skills (clonedeps, codemap, worktrees, deepwork, oh-my-opencode-slim) and the planning Skills are **default**.
+- Rename on any name collision, for example `simplify` → `slim-simplify`.
+- Ship the license and attribution files with each Skill.
+- opencode and opencode-plugin-dev get OEP-authored versions alongside the OEP self-service assistant. image-gen, gui-automation and prd-generator wait for a license review. collecting-benchmarks, portable-nodejs, scheduler-agent and outlook-agent have no public source; OEP's built-in scheduling covers scheduler-agent.
