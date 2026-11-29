@@ -27,6 +27,7 @@ export default {
   'server.proposal.source_trust_failed': "OEP could not verify a safe download destination for this source.",
   'server.proposal.source_offline': "The package could not be retrieved from this source.",
   'server.proposal.outcome_unknown': "The result is uncertain. Review Marketplace selections and local installations before retrying.",
+  'doctor.title': "OEP Doctor",
   'doctor.close': "Close",
   'doctor.report': "Problem report bundle",
   'doctor.preview': "Preview problem report",

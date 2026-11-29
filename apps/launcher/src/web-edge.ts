@@ -229,6 +229,7 @@ export class WebEdge {
   private current?: Current;
   private watchers = new Set<(handoff: Handoff | undefined) => void>();
   private stopped = false;
+  private profileInUse?: boolean;
   private kept = new Map<string, EdgeTab>();
 
   constructor(options: WebEdgeOptions) {
@@ -241,6 +242,7 @@ export class WebEdge {
 
   get running() { return Boolean(this.instance); }
   get controlConnected() { return Boolean(this.live && !this.live.dead); }
+  get profileBusy() { return this.profileInUse; }
 
   /** True while the hand-off window is open for the owner. */
   get visible() { return Boolean(this.live?.visible && !this.live.dead); }
@@ -417,7 +419,8 @@ export class WebEdge {
   private async start(binary: string, signal: AbortSignal, visible: boolean): Promise<Instance> {
     const { profile } = this.options;
     mkdirSync(profile, { recursive: true });
-    if (!await releaseProfile(profile, signal)) throw new WebEdgeError('web-edge-profile-in-use');
+    this.profileInUse = !await releaseProfile(profile, signal);
+    if (this.profileInUse) throw new WebEdgeError('web-edge-profile-in-use');
     const proxy = policyProxy(this.options.lookup ?? resolvePublic,
       this.options.dial ?? ((address, port) => netConnect({ host: address, port })),
       this.options.ownerDial ?? ((host, port) => netConnect({ host, port })),

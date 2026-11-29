@@ -30,7 +30,8 @@ const rules: Record<DoctorArea, Record<string, Rule>> = {
     bridge: ['online', 'offline', 'unchecked', 'trust-required', 'certificate-changed', 'certificate-expired'],
     signedIn: 'bool', enrolled: 'bool', skills: 'bool', plugins: 'bool', workflows: 'bool', knowledge: 'bool', mcp: 'bool' },
   plugins: { total: 'count', enabled: 'count', incompatible: 'count', integrityFailed: 'count',
-    pending: 'count', running: 'count', failed: 'count', skipped: 'count', overCapacity: 'count' },
+    pending: 'count', running: 'count', failed: 'count', skipped: 'count', overCapacity: 'count',
+    active: 'bool', compatible: 'bool', integrity: ['integrity-failed', 'enabled', 'disabled'] },
   mcp: { total: 'count', enabled: 'count', trusted: 'count', granted: 'count', connected: 'count', appliedVersion: 'version',
     runtimeReady: 'bool', brokerListening: 'bool', brokerReady: 'bool', gatewayAttempted: 'bool', recovered: 'bool',
     firstTurnPhase: mcpPhase, firstTurn: ['pending', 'verified', 'failed', 'indeterminate', 'cancelled'], restartRequired: 'bool',
@@ -89,6 +90,7 @@ export class Doctor {
   private readonly readers = new Map<DoctorArea, Reader>();
   private readonly observations = new Map<DoctorArea | string, Raw>();
   private readonly items = new Map<string, { area: DoctorArea; key: string; read: Reader }>();
+  private readonly offeredRefs = new Map<string, Set<string>>();
   private readonly events: { area: DoctorArea; at: number; code: string }[] = [];
   private readMaintenanceEvents?: () => { at: number; code: string }[];
 
@@ -122,10 +124,12 @@ export class Doctor {
     if (this.events.length > 200) this.events.shift();
   }
 
-  status(area: DoctorArea, itemRef?: string) {
+  status(area: DoctorArea, itemRef?: string, viewer?: string) {
     const now = this.time();
     const item = itemRef && this.items.get(itemRef);
-    if (itemRef && (!item || item.area !== area)) return { state: 'error', code: 'unknown_item' } as const;
+    if (itemRef && (!item || item.area !== area || viewer && !this.offeredRefs.get(viewer)?.has(itemRef))) {
+      return { state: 'error', code: 'unknown_item' } as const;
+    }
     let live: Raw | undefined;
     try { live = (item ? item.read : this.readers.get(area))?.(); }
     catch { /* An inaccessible passive source is unknown. */ }
@@ -134,6 +138,12 @@ export class Doctor {
     const at = boundedTime(cached?.at ?? (live?.at === null ? undefined : live?.at ?? (live && Object.keys(values).length ? now : undefined)), now);
     const reasonCodes = [...new Set([safeReason(area, cached?.reason), safeReason(area, live?.reason)].filter(Boolean))] as string[];
     const refs = itemRef ? [] : [...this.items].filter(([, entry]) => entry.area === area).map(([ref]) => ref);
+    if (viewer && refs.length) {
+      if (!this.offeredRefs.has(viewer) && this.offeredRefs.size >= 128) this.offeredRefs.delete(this.offeredRefs.keys().next().value!);
+      const offered = this.offeredRefs.get(viewer) ?? new Set<string>();
+      for (const ref of refs) offered.add(ref);
+      this.offeredRefs.set(viewer, offered);
+    }
     return { schemaVersion: 1 as const, area, status: safeStatus(cached?.status ?? live?.status) ?? 'unknown',
       observedAt: at ? new Date(at).toISOString() : null, freshness: !at ? 'absent' : now - at >= day ? 'stale' : 'current',
       reasonCodes, values, settingsTarget: area, ...(refs.length && { itemRefs: refs }) };
@@ -144,8 +154,14 @@ export class Doctor {
     const diagnostics = [...new Set(areas)].map(area => {
       const status = this.status(area);
       if (!('values' in status)) throw new Error('Unknown Doctor area');
-      const { itemRefs: _refs, observedAt, ...safe } = status;
-      return { ...safe, observedAt: observedAt && observedAt.slice(0, 16) + 'Z' };
+      const { itemRefs, observedAt, ...safe } = status;
+      const items = itemRefs?.slice(0, 25).flatMap((ref, index) => {
+        const observation = this.status(area, ref);
+        if (!('values' in observation)) return [];
+        return [{ item: index + 1, status: observation.status, reasonCodes: observation.reasonCodes, values: observation.values,
+          observedAt: observation.observedAt && observation.observedAt.slice(0, 16) + 'Z', freshness: observation.freshness }];
+      });
+      return { ...safe, observedAt: observedAt && observedAt.slice(0, 16) + 'Z', ...(items?.length && { items }) };
     });
     const maintenance = areas.includes('maintenance') ? (this.readMaintenanceEvents?.() ?? [])
       .filter(event => safeReason('maintenance', event.code)).map(event => ({ ...event, area: 'maintenance' as const })) : [];

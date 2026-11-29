@@ -27,6 +27,7 @@ export default {
   'server.proposal.source_trust_failed': "無法確認此來源的下載目的地安全。",
   'server.proposal.source_offline': "無法從此來源取得套件。",
   'server.proposal.outcome_unknown': "無法確認操作結果。請檢查市集選取與本機安裝後再試。",
+  'doctor.title': "OEP 診斷",
   'doctor.close': "關閉",
   'doctor.report': "問題回報包",
   'doctor.preview': "預覽問題回報包",

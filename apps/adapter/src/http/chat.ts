@@ -1018,7 +1018,8 @@ export class ChatService {
         if (startup) startup.phase('tools');
         if (name === docsTool) return searchProductDocs(this.productDocs, args.query as string,
           args.locale as 'en' | 'zh-TW' | undefined, args.limit as number | undefined);
-        if (name === doctorTool && paired?.current()) return this.doctor?.status(args.area as DoctorArea, args.itemRef as string | undefined);
+        if (name === doctorTool && paired?.current()) return this.doctor?.status(args.area as DoctorArea, args.itemRef as string | undefined,
+          paired.owner + ':' + session.id);
         if (name === helperCommandTool && paired?.current()) return { state: 'choose_source', settingsTarget: 'helpers', href: '/#doctor=helpers' };
         if (name === proposalStatusTool && paired?.current()) {
           return this.proposals?.cards(paired.owner, session.id).find(card => card.requestId === args.requestId) ??

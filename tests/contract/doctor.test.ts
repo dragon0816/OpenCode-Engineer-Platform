@@ -35,6 +35,9 @@ test('Doctor projects all areas to fixed redacted fields and exports the preview
   }
   const ref = doctor.setItem('mcp', 'secret-id', () => ({ values: { transport: 'stdio' } }));
   assert.deepEqual(doctor.status('helpers', ref), { state: 'error', code: 'unknown_item' });
+  assert.deepEqual(doctor.status('mcp', ref, 'unlisted-fixture'), { state: 'error', code: 'unknown_item' });
+  doctor.status('mcp', undefined, 'listed-fixture');
+  assert.ok('values' in doctor.status('mcp', ref, 'listed-fixture'));
   doctor.event('mcp', credentialedURL);
   doctor.event('mcp', 'startup-not-ready');
   const report = doctor.report(doctorAreas);

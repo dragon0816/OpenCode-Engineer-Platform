@@ -32,6 +32,17 @@ const helperStates = {
   ready_in_settings: message('doctor.ready_in_settings'), pin_unavailable: message('doctor.pin_unavailable'),
   missing_source: message('doctor.missing_source'),
 };
+const advice = {
+  setup: ['Verify the original local CLI files, then prepare and run the setup command.', '核對原始 CLI 檔案，再準備並執行安裝命令。'],
+  busy: ['Wait for the current helper operation to finish, then retest the affected row.', '等待幫手目前的工作完成，再重測有問題的一列。'],
+  mismatch: ['Check the data directory and recompute the pins from the correct local files.', '核對資料目錄，再從正確的本機檔案重新計算 pin。'],
+  probe: ['Repair the helper isolation using this release’s setup script, then recheck.', '使用本版設定腳本修復幫手隔離，再重新檢查。'],
+  timeout: ['Wait for active operations to finish and try one manual check.', '等待其他工作完成，再手動檢查一次。'],
+  'rate-limit': ['Wait before retrying or select an existing fallback source in Settings.', '等候後再試，或在設定選擇現有備援來源。'],
+  'profile-busy': ['Close the OEP dedicated Edge window if it is holding the profile.', '如果 OEP 專用 Edge 視窗占用設定檔，請關閉該視窗。'],
+  'startup-not-ready': ['Wait for the runtime and broker to be ready, then retry manually.', '等待執行環境與 broker 就緒後，再手動重試。'],
+  'first-turn-unclassified': ['The first turn ended before a model call. Review the recorded stage and retest manually.', '首回合在呼叫模型前結束。請核對已記錄的階段，再手動重測。'],
+};
 
 export function bindDoctor(navigate, openDocs) {
   const find = id => document.getElementById(id);
@@ -99,7 +110,12 @@ export function bindDoctor(navigate, openDocs) {
     const state = statusText[result.status] ?? statusText.unknown;
     const time = result.observedAt ? new Date(result.observedAt).toLocaleString(getLocale()) : '';
     item.append(make('p', () => [state(), time, result.freshness === 'stale' && message('doctor.stale')()].filter(Boolean).join(' · ')));
-    if (result.reasonCodes?.length) item.append(make('p', result.reasonCodes.join(', ')));
+    if (result.reasonCodes?.length) {
+      item.append(make('p', result.reasonCodes.join(', ')));
+      for (const reason of result.reasonCodes) {
+        if (advice[reason]) item.append(make('p', () => advice[reason][Number(getLocale() === 'zh-TW')]));
+      }
+    }
     const list = make('dl');
     for (const [name, value] of Object.entries(result.values ?? {})) list.append(make('dt', name), make('dd', String(value)));
     item.append(list);

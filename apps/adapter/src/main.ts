@@ -467,9 +467,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const edge = runtime.webEdge;
     const edgeDetected = edge?.available() ?? false;
     const handingOff = Boolean(edge?.handoff());
-    return { status: handingOff ? 'degraded' : edgeDetected ? 'unknown' : 'unavailable',
-      reason: handingOff ? 'handoff' : edgeDetected ? undefined : 'edge-missing',
-      values: { edgeDetected, handingOff, running: edge?.running, controlConnected: edge?.controlConnected } };
+    const profileBusy = edge?.profileBusy;
+    return { status: handingOff || profileBusy ? 'degraded' : edgeDetected ? 'unknown' : 'unavailable',
+      reason: handingOff ? 'handoff' : profileBusy ? 'profile-busy' : edgeDetected ? undefined : 'edge-missing',
+      values: { edgeDetected, handingOff, profileBusy, running: edge?.running, controlConnected: edge?.controlConnected } };
   });
   doctor.readFrom('settings', () => {
     const previews = enabledPreviews();
@@ -512,14 +513,32 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   });
   doctor.readFrom('plugins', () => {
     const list = plugins.list();
-    const boxes = list.map(plugin => mailbox.summary(plugin.id));
+    const eventStore = store.pluginEvents();
+    const entries = list.map(plugin => ({ box: mailbox.summary(plugin.id), ...eventStore.doctorCounts(plugin.id) }));
+    for (const plugin of list) {
+      doctor.setItem('plugins', plugin.id, () => {
+        const current = plugins.list().find(entry => entry.id === plugin.id);
+        if (!current) return;
+        const counts = eventStore.doctorCounts(current.id);
+        const box = mailbox.summary(current.id);
+        const reason = current.status === 'integrity-failed' ? 'integrity' : !current.compatible ? 'compatibility' :
+          box?.overCapacity ? 'mailbox-capacity' : counts.failed ? 'events-failed' : undefined;
+        return { status: reason ? 'degraded' : 'ok', reason,
+          values: { active: current.status === 'enabled', compatible: current.compatible, integrity: current.status,
+            pending: box?.toReview, skipped: box?.skipped, ...counts } };
+      });
+    }
     const incompatible = list.filter(entry => !entry.compatible).length;
-    const overCapacity = boxes.filter(box => box?.overCapacity).length;
-    const reason = incompatible ? 'compatibility' : overCapacity ? 'mailbox-capacity' : undefined;
+    const integrityFailed = list.filter(entry => entry.status === 'integrity-failed').length;
+    const overCapacity = entries.filter(({ box }) => box?.overCapacity).length;
+    const failed = entries.reduce((total, entry) => total + entry.failed, 0);
+    const reason = integrityFailed ? 'integrity' : incompatible ? 'compatibility' : overCapacity ? 'mailbox-capacity' :
+      failed ? 'events-failed' : undefined;
     return { status: reason ? 'degraded' : 'ok', reason, values: { total: list.length,
-      enabled: list.filter(entry => entry.status === 'enabled').length, incompatible, overCapacity,
-      pending: boxes.reduce((total, box) => total + (box?.toReview ?? 0), 0),
-      skipped: boxes.reduce((total, box) => total + (box?.skipped ?? 0), 0) } };
+      enabled: list.filter(entry => entry.status === 'enabled').length, incompatible, integrityFailed, overCapacity, failed,
+      running: entries.reduce((total, entry) => total + entry.running, 0),
+      pending: entries.reduce((total, { box }) => total + (box?.toReview ?? 0), 0),
+      skipped: entries.reduce((total, { box }) => total + (box?.skipped ?? 0), 0) } };
   });
   const mcpGranted = () => new Set(store.customMcpWorkspaceGrants().flatMap(workspace => workspace.servers));
   const mcpItem = (id: string) => doctor.setItem('mcp', id, () => {
@@ -681,7 +700,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const area = query.get('area');
       const itemRef = query.get('itemRef') ?? undefined;
       if (!doctorArea(area)) return send(response, 400, { state: 'error', code: 'unknown_area' });
-      const result = doctor.status(area, itemRef);
+      const result = doctor.status(area, itemRef, csrf);
       return send(response, 'state' in result ? 404 : 200, result);
     }
     if (path === '/api/doctor/v1/report' && method === 'POST') {
