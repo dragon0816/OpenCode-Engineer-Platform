@@ -537,8 +537,9 @@ export class WorkflowService {
       if (!reply || !('content' in reply)) { failure = 'workflow-model-failed'; throw new Error(failure); }
       return reply.content;
     };
+    let stepError: HttpError | undefined;
     try {
-      const dispatchStep = async (method: string, args: Args) => {
+      const runStep = async (method: string, args: Args) => {
           assertCurrent();
           if (method !== 'workflow.step' || Object.keys(args).length !== 1 || args.index !== next || next >= checked.plan.length) {
             throw new Error('Invalid workflow worker request');
@@ -814,6 +815,14 @@ export class WorkflowService {
           running = undefined;
           return null;
       };
+      // The Python runner reports a broker error only as a failed worker, so the OCR, field and website codes are kept here.
+      const dispatchStep = async (method: string, args: Args) => {
+        try { return await runStep(method, args); }
+        catch (error) {
+          if (error instanceof HttpError && stepCodes.has(error.detail.code)) stepError = error;
+          throw error;
+        }
+      };
       // These built-ins use a fixed graph verified by checkWorkflow. Their broker steps
       // have no generated code, model calls or user-selected capability names.
       let proof: unknown;
@@ -861,7 +870,8 @@ export class WorkflowService {
           projectChange.files, projectChange.revision, signal, regeneration);
       }
       this.store.finish(id, 'succeeded', undefined, redactJson(outputs, text => this.runtime.redact(text)));
-    } catch (error) {
+    } catch (thrown) {
+      const error = !(thrown instanceof HttpError) && stepError ? stepError : thrown;
       const sales = error instanceof HttpError && ['sales-orders-browser', 'sales-orders-report', 'sales-orders-reconcile',
         'workflow-web-blocked'].includes(error.detail.code) ? error.detail.params : undefined;
       if (running) this.store.append(id, { ...running, state: 'failed', ...(sales && {
@@ -891,6 +901,9 @@ export class WorkflowService {
     await Promise.allSettled(jobs.map(({ done }) => done));
   }
 }
+
+const stepCodes = new Set(['ocr-input-invalid', 'ocr-no-text', 'extract-fields-invalid', 'extract-fields-too-uncertain',
+  'extract-fields-review-required', 'workflow-web-unavailable', 'workflow-web-blocked', 'workflow-web-handoff']);
 
 function originCompletion(knowledge: Runtime['knowledge'], context: Context) {
   return context.inTurn ? knowledge?.workflowInTurn : knowledge?.propose;

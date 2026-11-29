@@ -261,6 +261,10 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
     revisionOf.dataset.uiContent = '';
     original.hidden = revisionOf.hidden = true;
     summary.append(installed, description, identity, revisionOf, original);
+    // The website allowlist of a Workflow that operates web pages (D6). The owner approves it with the Workflow.
+    const webSection = element('section', undefined, 'workflow-web');
+    webSection.dataset.workflowWeb = '';
+    webSection.hidden = true;
     const advanced = element('details', undefined, 'workflow-advanced');
     const advancedActions = element('div', undefined, 'plugin-actions');
     const revisionHint = element('p', message('capabilities.revision-change-required'), 'muted');
@@ -443,10 +447,28 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
     controls.append(check, dryRun, approve, run, revise);
     advancedActions.append(save, discard);
     advanced.append(element('summary', message('ui.advanced')), definitionLabel, advancedActions, catalog);
-    body.replaceChildren(summary, revisionHint, suggest,
+    body.replaceChildren(summary, webSection, revisionHint, suggest,
       settings, input, labeled(message('capabilities.workflow-assistant'), chooser),
       permission, controls, status, advanced, element('h3', message('capabilities.workflow-history')), history,
       element('h3', message('capabilities.workflow-log')), result, checkpoint, cancel, log, outputDetails, files);
+
+    function renderWebOrigins(section, web) {
+      section.hidden = !web?.origins?.length;
+      if (section.hidden) return section.replaceChildren();
+      const list = element('ul');
+      list.dataset.workflowWebOrigins = '';
+      list.replaceChildren(...web.origins.map(origin => {
+        const item = element('li');
+        const code = element('code', origin);
+        code.dataset.uiContent = '';
+        item.append(code);
+        if (origin.startsWith('http:')) item.append(document.createTextNode(' · '), element('span', message('capabilities.workflow-web-http')));
+        return item;
+      }));
+      section.replaceChildren(element('h3', message('capabilities.workflow-web-title')), list,
+        element('p', message('capabilities.workflow-web-note'), 'muted'),
+        ...(web.submits ? [element('p', message('capabilities.workflow-web-submits'), 'muted')] : []));
+    }
 
     function labeledDefinition() {
       const label = element('label');
@@ -475,6 +497,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
       definition.readOnly = state.approved || state.published || state.builtIn;
       definition.value = JSON.stringify(state.definition, null, 2);
       setText(description, state.definition.description);
+      renderWebOrigins(webSection, state.web);
       original.hidden = revisionOf.hidden = !state.revisionOf;
       if (state.revisionOf) setText(revisionOf, message('capabilities.revision-of', { id: state.revisionOf }));
       if (state.approved && check.parentElement !== advancedActions) {
@@ -751,6 +774,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
   upload('import-workflow', 'workflow-file', (file) => mutate('workflows', 'import', { bytes: file, pluginFile: file.name }));
   find('import-aep-engineering').addEventListener('click', () => void mutate('workflows', 'import-aep-engineering', { data: {} }));
   find('import-aep-cards').addEventListener('click', () => void mutate('workflows', 'import-aep-cards', { data: {} }));
+  find('import-oep-samples').addEventListener('click', () => void mutate('workflows', 'import-oep-samples', { data: {} }));
   find('import-aep-company').addEventListener('click', () => void mutate('workflows', 'import-aep-company', { data: {} }));
   find('create-workflow-sop').addEventListener('click', () => createFromSop(find('workflow-add').firstElementChild));
   upload('import-published-knowledge', 'published-knowledge-file', (file) =>
