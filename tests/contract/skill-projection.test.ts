@@ -77,7 +77,7 @@ test('Windows Skill projection uses one batch process regardless of the number o
   }
 });
 
-test('a crashed, timed-out or malformed Skill batch fails closed without a retry', { skip: process.platform !== 'win32' }, t => {
+test('a crashed, timed-out or malformed Skill batch fails closed, retrying only once after a timeout', { skip: process.platform !== 'win32' }, t => {
   const root = workspace(t);
   projectSkills(root, skills);
   const launch = childProcess.spawnSync;
@@ -92,7 +92,8 @@ test('a crashed, timed-out or malformed Skill batch fails closed without a retry
       }) as typeof launch;
       syncBuiltinESMExports();
       assert.throws(() => projectSkills(root, skills.map(skill => ({ ...skill, instructions: 'Unverified update.' }))), WorkspacePathError);
-      assert.equal(batches, 1);
+      // A cold Python launch may time out, so a timeout gets the same single retry as the single-path check.
+      assert.equal(batches, failure.error ? 2 : 1);
       for (const skill of skills) assert.equal(readFileSync(projectedFile(root, skill.name), 'utf8'), skill.instructions);
     }
   } finally {
