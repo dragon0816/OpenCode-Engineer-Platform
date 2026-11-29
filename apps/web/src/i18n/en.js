@@ -3136,4 +3136,7 @@ export default {
   'server.python-output-invalid': "An output file name or type is not supported.",
   'server.python-output-limit': "The output files exceed the count or size limit.",
   'server.python-output-missing': "This output file was not found.",
+  'server.proposal-missing': "This request expired or was cancelled. Ask again when needed.",
+  'server.proposal-consent-required': "Complete the confirmation on the paired OEP screen.",
+  'server.proposal-conflict': "The target or version changed. Review the latest preview.",
 };

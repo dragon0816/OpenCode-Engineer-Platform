@@ -3136,4 +3136,7 @@ export default {
   'server.python-output-invalid': "輸出檔的名稱或類型不支援。",
   'server.python-output-limit': "輸出檔數量或大小超過上限。",
   'server.python-output-missing': "找不到這個輸出檔。",
+  'server.proposal-missing': "這次請求已到期或取消。需要時可重新提出。",
+  'server.proposal-consent-required': "請在已配對的 OEP 畫面完成確認。",
+  'server.proposal-conflict': "目標或版本已變更，請查看最新預覽。",
 };

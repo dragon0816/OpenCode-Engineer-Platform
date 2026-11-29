@@ -491,6 +491,9 @@ const messages = {
   'python-output-invalid': "輸出檔的名稱或類型不支援。",
   'python-output-limit': "輸出檔數量或大小超過上限。",
   'python-output-missing': "找不到這個輸出檔。",
+  'proposal-missing': "這次請求已到期或取消。需要時可重新提出。",
+  'proposal-consent-required': "請在已配對的 OEP 畫面完成確認。",
+  'proposal-conflict': "目標或版本已變更，請查看最新預覽。",
 };
 
 export type WebMessageCode = keyof typeof messages;
