@@ -1611,3 +1611,11 @@ Implements the owner decision above. Gemini CLI (`gemini_cli`, 「Gemini CLI」)
   - The optional MIT set: api-and-interface-design, performance-optimization, git-workflow-and-versioning, documentation-and-adrs, accessibility-engineering.
   - The Trail of Bits security Skills (CC-BY-SA-4.0).
 - Check whether hermes-systematic-debugging includes superpowers' root-cause-tracing, defense-in-depth, condition-based-waiting and find-polluter attachments, and add them if missing.
+
+## 2026-11-29 OEP Doctor and chat self-service for 1.0.18 (proposed)
+
+- Use a versioned offline `oep_docs_search` index for the release's public guides, settings, capabilities, security, maintenance and FAQ. Cite the installed version and source section.
+- Give paired main chat six prepare tools. Send their requests to the existing project, install, import, subscription, consent and approval screens. The owner's click applies the reviewed action. The model receives status and never gets consent authority.
+- Use observed, redacted status for Doctor and an owner-previewed support ZIP. Link to fixes in existing Settings. Generate the pinned helper setup command in an owner-only local view for manual execution. Record first-turn-after-restart evidence separately from MCP test failures.
+- Introduce the 21 upstream default Skills as `skills-v3`, with pinned source, per-Skill license and attribution, and the fixed `slim-simplify` ID. The 1.0.17 Hermes package lacks all four requested attachments. Propose adding them to clean installs and refreshing only copies that still match the unedited built-in package.
+- Owner review covers retrieval, approval handoff, diagnostic testing, helper command display, export scope, and default Skills migration. The proposed implementation takes 9–11 calendar days with parallel AI work. [Design and decision options](design/OEP_DOCTOR_AND_SELF_SERVICE.md)
