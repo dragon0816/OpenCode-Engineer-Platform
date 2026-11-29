@@ -7,7 +7,24 @@ const titles = {
   workflow: message('chatProposal.workflow'), knowledge: message('chatProposal.knowledge'), mcp: message('chatProposal.mcp'),
   'builder-workflow': message('chatProposal.builder-workflow'), 'builder-skill': message('chatProposal.builder-skill'),
   'builder-skill-revision': message('chatProposal.builder-skill-revision'), 'builder-plugin': message('chatProposal.builder-plugin'),
+  secret: message('secretEntry.card'),
 };
+// A secret card ends as saved, cancelled or ended; the Gateway key and tool server credentials apply after a restart.
+const secretStates = {
+  applied: message('secretEntry.saved'), owner_cancelled: message('secretEntry.cancelled'), failed: message('secretEntry.failed'),
+  outcome_unknown: message('secretEntry.failed'),
+};
+const restartAfterSave = new Set(['gateway-key', 'mcp-credential']);
+/** The destination of a secret card in plain words. */
+export function secretDestination(destination) {
+  if (destination?.kind === 'mcp') return message('secretEntry.destination-mcp', { server: destination.server, field: destination.field });
+  if (destination?.kind === 'project-env') {
+    return message('secretEntry.destination-project', { project: destination.project, name: destination.name });
+  }
+  return message('secretEntry.destination-gateway');
+}
+const secretRows = offer => [[message('secretEntry.label'), offer.secret.label], [message('secretEntry.reason'), offer.secret.reason],
+  [message('secretEntry.destination'), secretDestination(offer.secret.destination)]];
 const states = {
   review_required: message('chatProposal.review_required'), review_opened: message('chatProposal.review_opened'),
   applying: message('chatProposal.applying'), applied: message('chatProposal.applied'),
@@ -92,6 +109,12 @@ export function bindChatProposals(forms) {
     }
     // Other builder drafts open their existing review screen: Workflow panel, Skill revision panel or Skill review.
     if (action.startsWith('builder-')) { await forms.builder({ ...offer, decline }, trigger); return; }
+    // A secret card opens the masked dialog. The value goes straight to the adapter; the card never holds it.
+    if (action === 'secret') {
+      forms.secret({ title: titles.secret, rows: secretRows(offer), opener: trigger, cancel: () => decline(),
+        save: value => request('/api/chat-proposals/' + requestId + '/secret', { data: { continuation, value } }) });
+      return;
+    }
     if (action === 'mcp') { forms.mcp({ ...offer, decline }, trigger); return; }
     if (action === 'knowledge' && prefill.url) { await forms.git({ ...offer, decline }); return; }
     const [route, section] = imports[action];
@@ -114,13 +137,33 @@ export function bindChatProposals(forms) {
       const title = document.createElement('strong');
       const detail = document.createElement('p');
       setText(title, titles[offer.action]);
-      setText(detail, states[offer.state]);
+      const secret = offer.action === 'secret';
+      setText(detail, secret && secretStates[offer.state] ? secretStates[offer.state] : states[offer.state]);
       card.replaceChildren(title, detail);
+      if (secret && offer.secret) {
+        const facts = document.createElement('dl');
+        facts.className = 'secret-card';
+        for (const [label, value] of secretRows(offer)) {
+          const term = document.createElement('dt');
+          const description = document.createElement('dd');
+          // The label, reason and names come from the agent and the owner's data, not from the catalogs.
+          description.setAttribute('data-ui-content', '');
+          setText(term, label);
+          setText(description, value);
+          facts.append(term, description);
+        }
+        card.insertBefore(facts, detail);
+      }
+      if (secret && offer.state === 'applied' && restartAfterSave.has(offer.sourceType)) {
+        const restart = document.createElement('p');
+        setText(restart, message('secretEntry.restart'));
+        card.append(restart);
+      }
       if (pending.has(offer.state)) {
         const view = document.createElement('button');
         view.type = 'button';
         view.dataset.proposalOpen = offer.requestId;
-        setText(view, message('chatProposal.review'));
+        setText(view, secret ? message('secretEntry.enter') : message('chatProposal.review'));
         view.addEventListener('click', async event => {
           if (!event.isTrusted || view.disabled) return;
           view.disabled = true;

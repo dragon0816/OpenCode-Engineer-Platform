@@ -87,6 +87,48 @@ Builder tools are granted only to paired web turns of an assistant with `oep-wor
 enabled, never to delegated, scheduled, agent-task, plugin-event or channel (Telegram) turns. Channel turns keep sandbox
 Python (`oep_python`) with `oep-log-analyzer` or `oep-workflow-builder`.
 
+## Secret entry (request input)
+
+白話：需要權杖、密碼或金鑰時，智能體不再請擁有者把它貼到對話裡，而是呼叫 `oep_request_secret`。對話中出現一張「需要輸入密鑰」卡片，寫明項目、原因和存放位置。擁有者按「輸入」，在遮罩的輸入框輸入或貼上，按「儲存」或「取消」。內容直接送到 OEP 存起來，智能體只知道「已儲存」「已取消」「已過期」。
+
+This is the smallest extension of the layer for a card that collects input instead of opening an existing form
+(DECISIONS 2026-11-29 "Secure secret entry: bounded waits and the request-input card").
+
+```ts
+// Model-facing (chat.ts, only when grantsSecretEntry(): a paired web turn, never Telegram, delegated, scheduled,
+// agent-task or plugin-event turns). The destination is resolved first: unknown server, field or project → error code.
+proposals.requestSecret({ owner, conversation, current }, 'mcp-credential' | 'gateway-key' | 'project-env',
+  { key,            // destination key; a repeated request for the same destination reuses the open card
+    label, reason,  // the agent's text, redacted, shown on the card
+    destination,    // plain-words facts for the card (server and field name, or project and secret name)
+    target });      // the parsed destination, handed back to the save route; never shown or audited
+await proposals.waitSecret(requestId, signal, 70_000);  // 'saved' | 'cancelled' | 'expired' | 'waiting'
+
+// Owner UI: POST /api/chat-proposals/<id>/review (continuation), then the masked dialog posts
+POST /api/chat-proposals/<id>/secret   { continuation, value }   // 16 KiB body bound, no query
+// → proposals.submitSecret(id, owner, continuation, target => saveSecret(target, value))
+POST /api/chat-proposals/<id>/decline  { continuation }          // Cancel
+```
+
+- Destinations are a closed set (`apps/adapter/src/runs/secret-entry.ts`): a credential field of an existing custom MCP
+  server (stored with `saveCustomMcpCredential`, same as Settings → MCP), the company Gateway key (Settings' Gateway test
+  and save, applied after the usual restart), or a named project secret `^[A-Z][A-Z0-9_]{1,63}$` that is not reserved
+  (PATH, SYSTEMROOT, COMSPEC, PSMODULEPATH, OEP_*, proxy variables and other names that change how shells and
+  interpreters behave). Project secrets live in Windows Credential Manager under `OEP/PROJECT/<projectId>/<NAME>`;
+  `projectSecretEnvironment(projectId)` returns the name → value map for that project's owner terminal sessions.
+- The value passes through `submitSecret` only inside the save route's closure. The layer never stores, audits or returns
+  it, and the route adds it to the runtime redaction markers before storing it. Values shorter than 8 characters are not
+  added as markers, because they would mask unrelated text.
+- A value the destination refuses (format, Gateway test) is a `SecretRetry`: the card stays open and the dialog shows the
+  reason. Other failures end the card as `failed`.
+- The tool waits at most 70 s per call, below the broker's 80 s MCP tool timeout, and each wait extends the turn limit
+  (at most four per turn). While the card is still open it returns `waiting`; calling again with the same destination
+  re-attaches to the same card. The card itself still ends after 15 minutes, on unpairing and on restart.
+- Audit rows use action `secret` and source types `mcp-credential`, `gateway-key`, `project-env`. They carry no label,
+  reason, names or value.
+- Project secrets are listed by name in the project's settings (Assistants → the project → 專案資料夾 tab) with 「更換」
+  (the same masked dialog, `POST /api/project-secrets { project, action: 'replace', name, value }`) and 「刪除」.
+
 ## Doctor actions
 
 `project`, `skill`, `plugin`, `workflow`, `knowledge` and `mcp`, with the source variants in `proposalVariants`. See

@@ -60,6 +60,14 @@ function shellEnvironment() {
   return env;
 }
 
+// Project secrets never replace a system variable the shell depends on (Windows names are case-insensitive).
+export function withSecrets(base: NodeJS.ProcessEnv, secrets: Record<string, string>) {
+  const taken = new Set(Object.keys(base).map(name => name.toUpperCase()));
+  const env = { ...base };
+  for (const [name, value] of Object.entries(secrets)) if (!taken.has(name.toUpperCase()) && !/^OEP_/i.test(name)) env[name] = value;
+  return env;
+}
+
 function size(input: Record<string, unknown>): Size {
   const { cols, rows } = input;
   if (typeof cols !== 'number' || !Number.isInteger(cols) || cols < 2 || cols > 400 ||
@@ -87,7 +95,7 @@ export class ProjectTerminals {
       .map(({ id, shell, ended }) => ({ id, shell, ended })) };
   }
 
-  open(project: string, binding: Binding, owner: string, input: Record<string, unknown>) {
+  open(project: string, binding: Binding, owner: string, input: Record<string, unknown>, secrets: Record<string, string> = {}) {
     const { shell, ...dimensions } = input;
     const shells = this.shells();
     const executable = shells.get(shell as Shell);
@@ -98,7 +106,7 @@ export class ProjectTerminals {
     const { cols, rows } = size(dimensions);
     const child = spawn(systemPowerShell(process.env), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
       '-File', atRepo('scripts/windows/project-terminal.ps1'), '-Node', process.execPath, '-OwnerProcess', String(process.pid)],
-    { cwd: binding.path, windowsHide: true, env: { ...shellEnvironment(), OEP_TERMINAL_SHELL: executable,
+    { cwd: binding.path, windowsHide: true, env: { ...withSecrets(shellEnvironment(), secrets), OEP_TERMINAL_SHELL: executable,
       OEP_TERMINAL_COLS: String(cols), OEP_TERMINAL_ROWS: String(rows), ...(process.versions.electron && { ELECTRON_RUN_AS_NODE: '1' }) } });
     const finished = new Promise<void>(resolve => child.once('close', resolve));
     const id = randomUUID();

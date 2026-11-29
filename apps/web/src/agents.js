@@ -70,7 +70,7 @@ async function encodeAvatar(file) {
 }
 
 export function bindAgents({ onChange, close, afterCreate, openProjectChanges, openProjectWorkflow, openChannels, manageChannel,
-  openMcp, openSkills, openDelegationBudgets, deleteAgent, restoreAgent }) {
+  openMcp, openSkills, openDelegationBudgets, deleteAgent, restoreAgent, openSecretEntry }) {
   const view = document.getElementById('agent-view');
   const title = document.getElementById('agent-title');
   const tabs = document.getElementById('agent-tabs');
@@ -158,6 +158,49 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
     parent.append(node('small', message('ui.new-sessions-use-the-latest-instructions-existing')),
       node('h3', message('agents.folders')), managed);
     if (entry.builtin === 'main') parent.append(node('p', message('agents.orchestrator-help')));
+  }
+
+  /** Project secrets: names only, with Remove and Replace. Values are never shown; Replace uses the masked dialog. */
+  function projectSecrets(parent, project) {
+    const section = node('section', undefined, 'project-secrets');
+    section.id = 'project-secrets';
+    const list = node('ul');
+    const empty = node('p', message('projectSecrets.empty'));
+    const note = node('p');
+    note.setAttribute('role', 'status');
+    section.append(node('h3', message('projectSecrets.title')), node('p', message('projectSecrets.help')), list, empty, note);
+    parent.append(section);
+    const save = (data) => request('/api/project-secrets', { data: { project, ...data } });
+    const render = names => {
+      empty.hidden = names.length > 0;
+      list.replaceChildren(...names.map(name => {
+        const item = node('li');
+        item.dataset.projectSecret = name;
+        const label = node('code', name);
+        label.setAttribute('data-ui-content', '');
+        const replace = agentButton(message('projectSecrets.replace'), () => openSecretEntry?.({
+          title: message('projectSecrets.replace-title'), rows: [[message('projectSecrets.name'), name]], opener: replace,
+          save: value => save({ action: 'replace', name, value }),
+          done: result => { render(result.names); setText(note, message('projectSecrets.replaced')); } }));
+        replace.dataset.projectSecretReplace = name;
+        const remove = agentButton(message('projectSecrets.remove'), async () => {
+          if (remove.disabled || !window.confirm(t('projectSecrets.remove-confirm', { name }))) return;
+          remove.disabled = true;
+          try {
+            render((await save({ action: 'remove', name })).names);
+            setText(note, message('projectSecrets.removed'));
+          } catch (error) {
+            remove.disabled = false;
+            setText(note, errorText(error));
+          }
+        });
+        remove.dataset.projectSecretRemove = name;
+        item.append(label, ' ', replace, ' ', remove);
+        return item;
+      }));
+    };
+    empty.hidden = true;
+    save({ action: 'list' }).then(result => render(result.names), error => setText(note, errorText(error)));
   }
 
   function checkbox(parent, key, id, label) {
@@ -327,6 +370,7 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
         const coding = agentButton(message('capabilities.title-coding-change'), () => openProjectWorkflow(entry.id, coding));
         group.append(coding);
       }
+      projectSecrets(parent, entry.id);
     }
     parent.append(group);
   }

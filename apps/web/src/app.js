@@ -19,6 +19,7 @@ import { attentionTarget, bindAttention } from './attention.js';
 import { bindProductDocs } from './product-docs.js';
 import { bindDoctor } from './doctor.js';
 import { bindChatProposals } from './chat-proposals.js';
+import { bindSecretEntry } from './secret-entry.js';
 import { bindGatewaySetup, bindGatewaySettings, bindGatewaySearch, bindBrowserSearch, bindWebLookupAudit, confirmGatewayApply,
   searchFallbackText, searchIssueText } from './gateway-setup.js';
 import { bindExternalSettings, classificationControl, confirmExternalTurn, externalModelBlock, gatewayModelOption, groupModelOptions, modelChoice,
@@ -1905,6 +1906,7 @@ const agentView = find('agent-view');
 const agentHome = agentView.parentNode;
 const agentSettingsTab = 'assistant-settings';
 const agentEditor = bindAgents({ onChange: refreshAgents, openProjectChanges, openProjectWorkflow, close: () => find('close-agent').click(),
+  openSecretEntry: options => openSecretEntry(options),
   afterCreate: () => {
     find('chat-view').hidden = false;
     find('open-chat').setAttribute('aria-current', 'page');
@@ -3585,6 +3587,7 @@ function legacyKnowledgeLink(hash) {
 }
 
 const showProductDocs = bindProductDocs();
+const openSecretEntry = bindSecretEntry();
 const renderChatProposals = bindChatProposals({
   project: openProjectDialog,
   plugin: (preview, continuation, decline) => plugins.reviewProposal(preview, continuation, decline),
@@ -3596,6 +3599,7 @@ const renderChatProposals = bindChatProposals({
   git: offer => knowledge.proposeSubscription(offer),
   open: section => plugins.open(section),
   builder: (offer, opener) => builderReview.openProposal(offer, opener),
+  secret: openSecretEntry,
 });
 const showDoctorTarget = bindDoctor(area => {
   if (area === 'mcp' || area === 'plugins' || area === 'marketplace') {

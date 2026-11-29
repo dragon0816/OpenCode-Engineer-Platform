@@ -222,8 +222,16 @@ export async function startGateway(options: GatewayConnection & {
 }) {
   const { target, markers } = gatewayEndpoint(options, 'chat/completions');
   const key = randomBytes(32).toString('hex');
-  const redactSecrets = redactFields([...markers, key]);
+  // Secrets the owner enters in OEP during this run (secure secret entry) join the fixed markers at once.
+  const added = new Set<string>();
+  let redactSecrets = redactFields([...markers, key]);
   const redact = (value: string) => stripTransportText(redactSecrets(value));
+  const addMarker = (value: string) => {
+    // Very short values would mask unrelated text, so only values of 8 characters or more become markers.
+    if (typeof value !== 'string' || value.length < 8 || added.has(value)) return;
+    added.add(value);
+    redactSecrets = redactFields([...markers, key, ...added]);
+  };
   const credential = Buffer.from(`Bearer ${key}`);
   const allowed = options.aliases ?? [options.alias];
   const testModel = gatewayPing(options);
@@ -350,7 +358,7 @@ export async function startGateway(options: GatewayConnection & {
     server.listen(0, '127.0.0.1', () => { server.removeListener('error', reject); resolve(); });
   });
   return {
-    baseURL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, key, redact, ping,
+    baseURL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, key, redact, addMarker, ping,
     requestCursor: () => requests,
     setTurnBoundary: (value?: TurnBoundary) => { turn = value; },
     close: () => new Promise<void>((resolve, reject) => {

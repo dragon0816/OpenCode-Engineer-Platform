@@ -226,7 +226,7 @@ export async function startRuntime(root: string, synthetic?: SyntheticGateway, p
         if (!aliases.includes(name)) throw new Error('Model alias is not approved');
         alias = name;
       },
-      endpoint: supervisor.endpoint, client, stop, finished: supervisor.finished, redact: relay.redact, knowledge, customMcp, remoteMcp, mcpOAuth, mcpFingerprint,
+      endpoint: supervisor.endpoint, client, stop, finished: supervisor.finished, redact: relay.redact, addRedactionMarker: relay.addMarker, knowledge, customMcp, remoteMcp, mcpOAuth, mcpFingerprint,
       startupReadiness, gatewayObservation: () => ({ at: gatewayCheckedAt, duration: gatewayDuration }),
       gatewayCursor: relay.requestCursor, setTurnBoundary: relay.setTurnBoundary, gatewaySince, modelSeat, toolTickets,
       webSearch: credentialsConfigured ? gatewaySearch(settings) : undefined,

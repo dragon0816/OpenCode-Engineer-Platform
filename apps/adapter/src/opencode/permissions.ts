@@ -1,4 +1,5 @@
 import { docsTool, ownerProductTools } from './product-tools.ts';
+import { secretRequestTool } from '../runs/secret-entry.ts';
 
 export type SessionOrigin = 'web' | 'channel' | 'delegation' | 'schedule';
 export type Permission = { action: string; resource: string; effect: 'allow' | 'deny' };
@@ -24,12 +25,12 @@ export const builderToolNames = ['oep_capability_catalog', 'oep_capability_forma
 export const pythonTool = 'oep_python';
 export const brokerToolNames: readonly string[] = [statusTool, readFileTool, writeFileTool, writeWorkbookTool, knowledgeTool, biQueryTool,
   workflowTool, listSpecialistsTool, delegateTool, webReadTool, webSearchTool, browserTool, webTestTool, searxngTool, ...builderToolNames, pythonTool,
-  docsTool, ...ownerProductTools.map(({ name }) => name)];
+  docsTool, ...ownerProductTools.map(({ name }) => name), secretRequestTool];
 
 type PermissionScope = { origin: SessionOrigin; agentID: string; status?: boolean;
   files?: boolean; readOnlyFiles?: boolean; workbook?: boolean; knowledge?: boolean; biQuery?: boolean; workflow?: boolean; delegation?: boolean;
   webRead?: boolean; webSearch?: boolean; browser?: boolean; webTest?: boolean; searxng?: boolean; builder?: boolean; python?: boolean;
-  custom?: readonly string[]; skills?: readonly string[]; productDocs?: boolean; ownerProductTools?: boolean };
+  custom?: readonly string[]; skills?: readonly string[]; productDocs?: boolean; ownerProductTools?: boolean; secretEntry?: boolean };
 
 // The separate Phase 1 acceptance runner still exercises the pinned native Workbook template.
 export function nativeContractPermissions(workbook: boolean): Permission[] {
@@ -65,6 +66,8 @@ export function sessionPermissions(scope?: PermissionScope): Permission[] {
   // Builder submissions are bound to the paired owner browser that sent the turn, so channel turns get sandbox Python only.
   if (scope.builder && scope.origin === 'web') for (const name of builderToolNames) allow(name);
   if (scope.python && (scope.origin === 'web' || scope.origin === 'channel')) allow(pythonTool);
+  // Secret entry shows a masked dialog in the paired browser that sent the turn, so only paired web turns get it.
+  if (scope.secretEntry && scope.origin === 'web') allow(secretRequestTool);
   if (scope.delegation && scope.agentID === 'main' && (scope.origin === 'web' || scope.origin === 'channel')) {
     allow(listSpecialistsTool);
     allow(delegateTool);
