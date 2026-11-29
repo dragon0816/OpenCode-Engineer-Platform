@@ -10,6 +10,14 @@
 - [ ] 1.0.11 發行前重跑安裝、升級及 bundled 關卡，驗證 1.0.10 Python 快取的清理與回退，以及安裝、啟動、XLSX／PDF 工作程序執行後的發行清單。 [決策紀錄](DECISIONS.md#2026-11-26-bundled-python-安裝完整性)
 - [x] 依擁有者方案 A 改以助理能力控制 Excel 產出，移除對話用途選單，並以 Web migration `025_workbook_capability.sql` 保留舊會話授權。上線前由技術負責人執行 live Excel 關卡。 [決策紀錄](DECISIONS.md#2026-11-26-excel-產出改為助理能力擁有者方案-a)
 
+### 1.0.21 B1-A
+
+- [x] 主機權限登記與本機工作台設定。支援資料夾唯讀、讀寫與 Outlook 草稿權限、到期及撤銷。Workflow 安裝逐項核准。
+- [x] Office Workflow 能力與已配對對話工具。Excel 寫回原檔前備份，Excel 寫入與 Outlook 草稿由擁有者確認。
+- [x] 預設 Skill 第 5 組、Workflow 建造說明與專案 Python 環境內部鏡像。下載的 wheel 與匯入 wheel 使用相同驗證。
+- [x] 合成 Excel、Word、Outlook COM 替身與四種語言和寬度組合的 Chromium 測試。
+- [ ] 發行驗收時以隔離資料與合成檔案確認 Excel COM 在支援的 Office 版本上的行為。
+
 ### 桌面版（Electron，2026-11-28；已整合進 1.0.15 main，分支 `t3/integrate-electron-desktop`，1.0.16）
 
 設計見 [決策紀錄](DECISIONS.md#2026-11-28-desktop-application-design-electron-thin-shell-1016-track)，操作見 [OPERATIONS](OPERATIONS.md#desktop-application-electron)。

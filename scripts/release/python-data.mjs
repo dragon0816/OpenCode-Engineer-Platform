@@ -33,7 +33,8 @@ export function unpackDataPack(pin, wheels, extra = []) {
     const archive = unzipSync(bytes);
     for (const [name, data] of Object.entries(archive)) {
       if (name.endsWith('/') || testFolder.test(name)) continue;
-      if (!/^[\w.+/-]+$/.test(name) || name.split('/').some((part) => !part || part === '.' || part === '..') ||
+      const docxTypes = wheel.name === 'python-docx' && name === 'docx/templates/default-docx-template/[Content_Types].xml';
+      if (!docxTypes && !/^[\w.+/-]+$/.test(name) || name.split('/').some((part) => !part || part === '.' || part === '..') ||
           name.split('/')[0].endsWith('.data') || /\.pth$/i.test(name)) throw new Error('Unsupported wheel layout: ' + wheel.name);
       const path = dataPackPrefix + name;
       if (path in files) throw new Error('Duplicate wheel file: ' + name);
@@ -53,7 +54,7 @@ export function unpackDataPack(pin, wheels, extra = []) {
   return { files, components };
 }
 
-export async function bundlePythonData(files, pin, baseWheels, download) {
+export async function bundlePythonData(files, pin, baseWheels, download, searxngWheels = []) {
   if (!pin?.wheels?.length) return [];
   const bytes = await Promise.all(pin.wheels.map((wheel) => download(pypi + wheel.file, wheel.sha256)));
   const extra = await Promise.all((pin.fromBase ?? []).map(async (name) => {
@@ -62,6 +63,11 @@ export async function bundlePythonData(files, pin, baseWheels, download) {
     return { wheel: { name, version: component.version, sha256: component.sha256, license: component.license },
       bytes: await download(component.source, component.sha256) };
   }));
+  for (const name of pin.fromSearxng ?? []) {
+    const wheel = searxngWheels.find((item) => item.name === name);
+    if (!wheel) throw new Error('Python data pack shared wheel missing: ' + name);
+    extra.push({ wheel, bytes: await download(pypi + wheel.file, wheel.sha256) });
+  }
   const pack = unpackDataPack(pin, bytes, extra);
   for (const path of Object.keys(pack.files)) if (path in files) throw new Error('Duplicate data pack file');
   Object.assign(files, pack.files);
@@ -83,9 +89,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     process.exit(1);
   }
   const { download, pythonBaseWheels } = await import('./python-data-download.mjs');
-  const pin = JSON.parse(readFileSync(join(root, 'config/runtime.pin.json'), 'utf8')).pythonData;
+  const pin = JSON.parse(readFileSync(join(root, 'config/runtime.pin.json'), 'utf8'));
   const files = {};
-  await bundlePythonData(files, pin, pythonBaseWheels(), download);
+  await bundlePythonData(files, pin.pythonData, pythonBaseWheels(), download, pin.searxng.wheels);
   const output = resolve(target);
   const staging = output + '.staging';
   rmSync(staging, { recursive: true, force: true });

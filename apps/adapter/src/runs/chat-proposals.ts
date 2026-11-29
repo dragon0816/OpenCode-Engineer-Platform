@@ -24,10 +24,12 @@ export type BuilderAction = typeof builderActions[number];
 export const secretAction = 'secret';
 export const secretSourceTypes = ['mcp-credential', 'gateway-key', 'project-env'] as const;
 export type SecretSourceType = typeof secretSourceTypes[number];
-export type AnyProposalAction = ProposalAction | BuilderAction | typeof secretAction;
-type SourceType = typeof proposalVariants[ProposalAction][number] | 'build' | SecretSourceType;
+export const officeAction = 'office-operation';
+export type AnyProposalAction = ProposalAction | BuilderAction | typeof secretAction | typeof officeAction;
+type SourceType = typeof proposalVariants[ProposalAction][number] | 'build' | SecretSourceType | 'office';
 const isBuilderAction = (action: unknown): action is BuilderAction => builderActions.includes(action as BuilderAction);
 const knownSource = (action: AnyProposalAction, type: unknown) => isBuilderAction(action) ? type === 'build' :
+  action === officeAction ? type === 'office' :
   action === secretAction ? secretSourceTypes.includes(type as SecretSourceType) :
   (proposalVariants[action] as readonly unknown[] | undefined)?.includes(type) ?? false;
 export type ProposalSource = { name?: string; type: SourceType; url?: string; folder?: string; file?: string; asset?: Identity };
@@ -76,6 +78,7 @@ export type ProposalPlan = {
   outcome?: ProposalState;
   next?: ProposalPlan;
   cancel?: () => Promise<void>;
+  apply?: (signal: AbortSignal) => Promise<unknown>;
 };
 type Settled = 'applied' | 'owner_cancelled';
 /** Builder staging: the draft hash, a guard that the draft still has it, and reconciliation with the existing owner screen. */
@@ -152,7 +155,7 @@ export class ChatProposals {
       let row: Receipt;
       try { row = JSON.parse(line); } catch { continue; }
       if (row?.schemaVersion !== 1 || row.origin !== 'owner-chat' || !idPattern.test(row.requestId) ||
-          !idPattern.test(row.conversation) || !(proposalActions.includes(row.action as ProposalAction) || isBuilderAction(row.action) ||
+          !idPattern.test(row.conversation) || !(proposalActions.includes(row.action as ProposalAction) || isBuilderAction(row.action) || row.action === officeAction ||
             row.action === secretAction) ||
           !knownSource(row.action, row.sourceType) ||
           !Number.isSafeInteger(row.at) || row.at < this.time() - 7 * 24 * 3600_000 || row.at > this.time()) continue;
@@ -234,10 +237,10 @@ export class ChatProposals {
    * to the draft hash: a repeated stage of the same hash in the same conversation reuses the outstanding request, and
    * review or claim fails once the guard reports that the draft changed.
    */
-  stage(action: BuilderAction, context: ProposalContext, draft: StagedDraft) {
+  stage(action: BuilderAction | typeof officeAction, context: ProposalContext, draft: StagedDraft) {
     this.expire();
     if (!context.current()) return { state: 'error' as const, code: 'owner_ui_required' };
-    if (!isBuilderAction(action) || !/^[a-f\d]{64}$/.test(draft.digest)) return { state: 'error' as const, code: 'invalid_input' };
+    if (!isBuilderAction(action) && action !== officeAction || !/^[a-f\d]{64}$/.test(draft.digest)) return { state: 'error' as const, code: 'invalid_input' };
     for (const entry of this.entries.values()) {
       if (entry.action === action && entry.digest === draft.digest && entry.context.owner === context.owner &&
           entry.context.conversation === context.conversation && (entry.state === 'review_required' || entry.state === 'review_opened')) {
@@ -247,7 +250,7 @@ export class ChatProposals {
     if (this.entries.size >= 32) return { state: 'error' as const, code: 'conflict' };
     if (!this.canStage(draft.plan)) return { state: 'error' as const, code: 'item_too_large' };
     const { plan, ...binding } = draft;
-    const entry: Entry = { action, source: { type: 'build' }, id: randomUUID(), context, plan, expires: this.time() + ttl,
+    const entry: Entry = { action, source: { type: action === officeAction ? 'office' : 'build' }, id: randomUUID(), context, plan, expires: this.time() + ttl,
       state: 'review_required', ...binding };
     this.entries.set(entry.id, entry);
     this.event(entry, 'prepared');
@@ -445,6 +448,7 @@ export class ChatProposals {
     return {
       artifact: entry.plan.artifact,
       cancel: entry.plan.cancel,
+      apply: entry.plan.apply,
       finish: (applied: boolean, next = entry.plan.next, uncertain = false) => {
         if (entry.state !== 'applying') return;
         if (applied && next) {

@@ -7,7 +7,7 @@ const titles = {
   workflow: message('chatProposal.workflow'), knowledge: message('chatProposal.knowledge'), mcp: message('chatProposal.mcp'),
   'builder-workflow': message('chatProposal.builder-workflow'), 'builder-skill': message('chatProposal.builder-skill'),
   'builder-skill-revision': message('chatProposal.builder-skill-revision'), 'builder-plugin': message('chatProposal.builder-plugin'),
-  secret: message('secretEntry.card'),
+  secret: message('secretEntry.card'), 'office-operation': message('hostGrants.office-review'),
 };
 // A secret card ends as saved, cancelled or ended; the Gateway key and tool server credentials apply after a restart.
 const secretStates = {
@@ -113,6 +113,17 @@ export function bindChatProposals(forms) {
     if (action === 'secret') {
       forms.secret({ title: titles.secret, rows: secretRows(offer), opener: trigger, cancel: () => decline(),
         save: value => request('/api/chat-proposals/' + requestId + '/secret', { data: { continuation, value } }) });
+      return;
+    }
+    if (action === 'office-operation') {
+      prompt(offer, message('hostGrants.office-confirm'), async () => {
+        const receipt = await request('/api/office/apply', { data: {}, proposal: continuation });
+        handedOff = true;
+        setText(status, message('hostGrants.saved'));
+        summary.textContent = JSON.stringify(receipt, null, 2);
+        advance = () => dialog.close();
+        setText(confirm, message('ui.close-details'));
+      }, trigger);
       return;
     }
     if (action === 'mcp') { forms.mcp({ ...offer, decline }, trigger); return; }

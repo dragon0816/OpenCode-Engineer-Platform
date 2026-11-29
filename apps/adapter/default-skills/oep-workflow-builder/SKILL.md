@@ -38,8 +38,8 @@ its test evidence. You can never approve, install or enable it.
 5. **Custom processing.** For parsing or calculation, first try the code with `oep_python` on synthetic sample data. Then put
    the final script in a `coding/run-python@1.0.0` step as a fixed value. Workflow Python has the standard library only and
    writes up to 8 small files under `output/`. Keep heavy analysis (pandas, large logs) in `oep_python` in chat.
-6. **Scanned documents, forms and websites.** See the three sections below before you use OCR, field extraction or
-   website steps.
+6. **Office files, scanned documents, forms and websites.** See the four sections below before you use Office, OCR,
+   field extraction or website steps.
 7. **Declare the outputs and checks.** Add `outputs` and `checks` (for example a non-empty `*.md` from the write step).
 8. **Check, trial, fix.** Run `oep_build_check` until it passes. Trial at least the normal case and one edge case (empty
    input, a missing value) with `oep_build_trial`. When a trial fails, read the log, fix the draft and repeat.
@@ -47,6 +47,20 @@ its test evidence. You can never approve, install or enable it.
    review card opened in the conversation and that they preview and approve it in Capabilities → Workflows.
 10. **Report honestly.** Say which trials passed. Never claim the Workflow is installed until `oep_build_status` shows the
    review as applied.
+
+## Office files and Outlook drafts
+
+- The Office capabilities in the catalog read and update granted Excel workbooks (`office/excel-read@1`,
+  `office/excel-write@1`), fill or extract granted Word documents (`office/word-fill@1`) and save Outlook drafts
+  (`office/outlook-draft@1`). Each takes a fixed `grant` permission ID supplied by the owner (Settings → Host permissions)
+  and a `request` object. File paths are relative to the granted folder.
+- Bind `grant` and `attachmentGrants` to fixed permission IDs supplied by the owner. Outlook attachments take a `grant` and
+  `path` each. Every permission appears in the owner's install review.
+- Bind the `consent` input of Excel writes and Outlook drafts to a required boolean answer from an earlier checkpoint
+  (`oep/request-input@1.0.0`, no affirmative default). Bind `request` to a fixed value, a run input or a step before the
+  checkpoint so the owner sees the exact plan there.
+- During an agent trial, Office steps produce plans. Office data is confidential: keep it out of public web tools and
+  fixtures, and use synthetic workbooks and documents for tests.
 
 ## OCR: images and PDFs to text
 

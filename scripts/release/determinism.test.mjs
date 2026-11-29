@@ -63,6 +63,8 @@ test('兩次建置的 ZIP 完全相同，且清單涵蓋每個發行檔案', () 
       'apps/adapter/migrations/026_project_settings.sql', 'apps/adapter/migrations/027_plugin_intake.sql',
       'apps/adapter/migrations/028_plugin_events.sql', 'apps/adapter/migrations/029_scheduled_tasks.sql',
       'apps/adapter/migrations/030_kb_git.sql', 'apps/adapter/migrations/031_project_repo_host.sql',
+      'apps/adapter/migrations/035_host_grants.sql', 'apps/web/src/host-grants.js',
+      'workers/python/office.py', 'scripts/windows/office-capabilities.ps1',
       'workers/workflows/card_signatures.py', 'scripts/windows/business-card-chart.ps1',
       'workers/workflows/ncc_plan.py', 'workers/workflows/ncc_document.py', 'workers/workflows/ncc_rules.py',
       'apps/web/src/capabilities.js', 'apps/web/src/capability-cards.js',
@@ -98,6 +100,9 @@ test('兩次建置的 ZIP 完全相同，且清單涵蓋每個發行檔案', () 
       assert.ok(Object.keys(files).some((path) => /^vendor\/searxng\/site-packages\/curl_cffi\.libs\/libcurl-impersonate-[^/]+\.dll$/.test(path)));
       assert.ok(!Object.keys(files).some((path) => path.startsWith('vendor/python/Lib/site-packages/flask/')));
       const thirdParty = Buffer.from(files['THIRD_PARTY_LICENSES.md']).toString('utf8');
+      assert.match(thirdParty, /python-docx 1\.2\.0/);
+      assert.ok(terminalComponents.some(({ purl }) => purl === 'pkg:pypi/python-docx@1.2.0'));
+      assert.ok(files['vendor/python-data/site-packages/docx/__init__.py']?.length);
       for (const text of ['## SearXNG', 'GNU AFFERO GENERAL PUBLIC LICENSE', '## certifi', 'MPL-2.0', 'libcurl-impersonate bundled in curl_cffi',
         'BoringSSL', 'nghttp2']) assert.ok(thirdParty.includes(text), text);
       assert.match(Buffer.from(files['NOTICE']).toString('utf8'), /SearXNG \S+ \(AGPL-3\.0-or-later\)/);

@@ -152,16 +152,19 @@ export function runPython(root: string, plugin: VerifiedPlugin, worker: Worker, 
  */
 export type PythonJobOptions = {
   libraries?: readonly string[];
+  libraryEntries?: readonly string[];
   limits?: { memoryBytes: number; cpuMs: number; cpuRate: number };
   collect?: (workspace: string) => Promise<void> | void;
 };
 
-async function stageLibraries(stage: string, libraries: readonly string[], signal: AbortSignal) {
+async function stageLibraries(stage: string, libraries: readonly string[], signal: AbortSignal, entries?: readonly string[]) {
   for (const [index, from] of libraries.entries()) {
     checkDirectory(from);
     await cp(from, join(stage, 'libraries', String(index).padStart(2, '0')), { recursive: true, verbatimSymlinks: true,
       filter: (path: string) => {
         signal.throwIfAborted();
+        const top = relative(from, path).split(/[\\/]/)[0];
+        if (entries && top && !entries.includes(top)) return false;
         if (lstatSync(path).isSymbolicLink()) throw new PluginError('python-dependencies');
         return basename(path).toLowerCase() !== '__pycache__' && !/\.pth$/i.test(path);
       } });
@@ -198,7 +201,7 @@ export async function runPythonJob(root: string, payload: ReadonlyMap<string, Ui
     const files = pythonFiles(worker.dependencies);
     await stagePython(stage, files, signal);
     await stagePackage(stage, payload, signal);
-    if (options.libraries?.length) await stageLibraries(stage, options.libraries, signal);
+    if (options.libraries?.length) await stageLibraries(stage, options.libraries, signal, options.libraryEntries);
     if (workspace) {
       const inputRoot = join(stage, 'workspace', 'input');
       await mkdir(inputRoot, { recursive: true });

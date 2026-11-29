@@ -1,4 +1,8 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { officeCall, officeNeedsConfirmation, officeSkill } from '../runs/office-input.ts';
+import { officeToolNames, officeToolTarget } from '../opencode/office-tools.ts';
+import { officeAction } from '../runs/chat-proposals.ts';
+import type { OfficeCapabilities } from '../runs/office-capabilities.ts';
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { RunRecord, RunState } from '../../../../packages/contracts/src/run.ts';
@@ -25,7 +29,7 @@ import { skillResourceArgs } from '../runs/capability-library.ts';
 import { legacyWorkspace } from '../runs/agent-ledger.ts';
 import { ModelSeat } from '../opencode/model-seat.ts';
 import { nonceMarker, objectRecord, stripTransportText, transportField } from '../opencode/tool-transport.ts';
-import { AttachmentService, proposalPackageType, publicAttachment } from '../runs/attachments.ts';
+import { AttachmentService, proposalPackageType, publicAttachment, uuid } from '../runs/attachments.ts';
 import { LocalReferences, referenceReadArgs } from '../runs/local-references.ts';
 import type { LocalReference } from '../runs/reference-ledger.ts';
 import type { ReferencePicker } from '../runs/reference-picker.ts';
@@ -103,6 +107,7 @@ type ToolCard = SearchReport & {
   input: string; output: string;
   workflow?: { id: string; assistant: string; prefill: Record<string, unknown>; run?: string };
   python?: { env: string; run: string; files: { path: string; bytes: number; sha256: string }[] };
+  officeFile?: { id: string; name: string; sha256: string };
 };
 
 function workflowOffer(content: string[], input: unknown): ToolCard['workflow'] {
@@ -169,6 +174,9 @@ export class ChatService {
   // The paired owner browser that sent each web turn. `product` marks turns of Main in the default project, which get the
   // Doctor product tools; every paired web turn can submit capability builder drafts to that pairing.
   private readonly pairedTurns = new Map<string, { owner: string; current: () => boolean; product: boolean }>();
+  private office?: OfficeCapabilities;
+
+  useOffice(office: OfficeCapabilities) { this.office = office; }
   private readonly switching = new Set<string>();
   private readonly executing = new Map<string, { stop: AbortController; done: Promise<void> }>();
   private building?: { builder: Builder; sandbox: PythonSandbox; environments: PythonEnvironments };
@@ -279,7 +287,7 @@ export class ChatService {
     workspaceID: string, origin: SessionOrigin, vaults: readonly string[], delegation: boolean, skills: readonly string[], biQuery: boolean,
     workflow = false, webRead = false, webSearch = false, task?: AgentTaskPolicy,
     browsing: { browser?: boolean; webTest?: boolean; searxng?: boolean; ownerProductTools?: boolean; builder?: boolean; python?: boolean;
-      secretEntry?: boolean } = {}) {
+      secretEntry?: boolean; office?: boolean } = {}) {
     const custom = this.customMcpTools(agentID, workspaceID, session.project, task?.capabilities.mcp);
     return sessionPermissions({ agentID, origin, custom, delegation, skills, workflow, webRead, webSearch, ...browsing,
       productDocs: Boolean(this.runtime.toolTickets && !task && session.project === 'default'),
@@ -358,6 +366,8 @@ export class ChatService {
       // Builder submissions are bound to the paired owner browser that sent the turn, so only paired web turns get them.
       builder: !task && !delegated && origin === 'web' && Boolean(turnId && this.pairedTurns.get(turnId)?.current()) &&
         Boolean(this.building && this.runtime.toolTickets) && skillNames.some(name => builderSkills.includes(name)),
+      office: !task && !delegated && origin === 'web' && Boolean(turnId && this.pairedTurns.get(turnId)?.current()) &&
+        Boolean(this.office && this.runtime.toolTickets) && skillNames.includes(officeSkill) && this.ledger.agentModelSource(owner.agentID) === 'gateway',
       python: !task && !delegated && Boolean(this.building && this.runtime.toolTickets) && skillNames.some(name => pythonSkills.includes(name)),
       secretEntry: grantsSecretEntry({ origin, task: Boolean(task), delegated, paired: Boolean(turnId && this.pairedTurns.get(turnId)?.current()),
         available: Boolean(this.secrets && this.proposals && this.runtime.toolTickets) }) };
@@ -476,13 +486,20 @@ export class ChatService {
 
   // Sandbox output links come from server records, never from model text alone. Builder consent cards are ChatProposals
   // cards, listed with the conversation state like the Doctor cards.
-  private toolExtras(session: WebSession, name: string, content: string[]): Pick<ToolCard, 'python'> {
+  private toolExtras(session: WebSession, name: string, content: string[]): Pick<ToolCard, 'python' | 'officeFile'> {
     if (!this.building) return {};
     let result: Record<string, unknown> | undefined;
     for (const text of content) {
       try { result = objectRecord(JSON.parse(text)); if (result) break; } catch { /* Plain text output. */ }
     }
     if (!result) return {};
+    if (officeToolTarget(name)) {
+      const file = objectRecord(result.file);
+      if (typeof file?.id === 'string' && uuid.test(file.id) && typeof file.name === 'string' &&
+          /^[a-z\d][a-z\d._-]{0,89}\.docx$/.test(file.name) && typeof file.sha256 === 'string' && /^[a-f\d]{64}$/.test(file.sha256)) {
+        return { officeFile: { id: file.id, name: file.name, sha256: file.sha256 } };
+      }
+    }
     if (name.endsWith(pythonTool) && typeof result.run === 'string' && /^[a-f\d]{32}$/.test(result.run) && Array.isArray(result.files)) {
       const owner = this.store.sessionOwner(session);
       const env = owner && this.pythonEnvironment(owner.agentID, session.project);
@@ -1013,6 +1030,7 @@ export class ChatService {
       const kept = admitted.skills.map(({ name }) => name).filter(name => !rejectedNames.has(name));
       if (!kept.some(name => builderSkills.includes(name))) for (const tool of builderToolNames) rejectedTools.add(tool);
       if (!kept.some(name => pythonSkills.includes(name))) rejectedTools.add(pythonTool);
+      if (!kept.includes(officeSkill)) for (const tool of officeToolNames) rejectedTools.add(tool);
       const projectedScope = (scope: typeof admitted) => rejected.length ? {
         ...scope,
         skills: scope.skills.filter(({ name }) => !rejectedNames.has(name)),
@@ -1135,6 +1153,46 @@ export class ChatService {
       };
       const invoke: import('../opencode/tool-tickets.ts').RunTools = async (name, args, toolSignal) => {
         if (startup) startup.phase('tools');
+        if (name.startsWith('oep_custom_') && this.ledger.webSessionConfidential(session.id)) {
+          return { isError: true, error: 'web-confidential' };
+        }
+        const officeTarget = officeToolTarget(name);
+        if (officeTarget) {
+          const office = this.office;
+          const current = () => {
+            toolSignal.throwIfAborted();
+            const live = liveScope();
+            if (!pairing?.current() || !live || !allowedModelTool(live.permissions, name)) throw new HttpError(403, 'host-grant-required');
+          };
+          try {
+            if (!office || !pairing || !this.proposals || !allowedModelTool(scope.permissions, name)) {
+              throw new HttpError(403, 'host-grant-required');
+            }
+            current();
+            const call = officeCall(officeTarget, args);
+            if (!call) throw new HttpError(422, 'office-input-invalid');
+            if (officeNeedsConfirmation(officeTarget)) {
+              const summary = office.review(call);
+              const guard = () => pairing.current() && this.ledger.agents().some(agent => agent.id === scope.agentID && agent.state === 'active') &&
+                this.ledger.agentModelSource(scope.agentID) === 'gateway' &&
+                this.ledger.capabilityLibrary().grants(scope.agentID).some(({ name }) => name === officeSkill);
+              return this.proposals.stage(officeAction, { ...pairing, conversation: session.id }, {
+                digest: createHash('sha256').update(JSON.stringify(call)).digest('hex'), guard,
+                plan: { route: '/api/office/apply', label: officeTarget,
+                  prefill: { summary: JSON.parse(this.runtime.redact(JSON.stringify(summary))) },
+                  apply: async signal => (await office.run(call, { confirmed: true, run: run.id, signal,
+                    current: () => { if (!guard()) throw new HttpError(403, 'host-grant-required'); } })).result },
+              });
+            }
+            this.ledger.markWebSessionConfidential(session.id);
+            extendForSandbox();
+            const receipt = await office.run(call, { run: run.id, signal: toolSignal, current });
+            const file = receipt.file && office.publish(receipt.file);
+            return JSON.parse(this.runtime.redact(JSON.stringify({ ...receipt.result, ...(file && { file }) })));
+          } catch (error) {
+            return { isError: true, error: error instanceof HttpError ? error.detail.code : 'office-operation-failed' };
+          }
+        }
         if (name === docsTool) return searchProductDocs(this.productDocs, args.query as string,
           args.locale as 'en' | 'zh-TW' | undefined, args.limit as number | undefined);
         if (name === doctorTool && paired?.current()) return this.doctor?.status(args.area as DoctorArea, args.itemRef as string | undefined,
@@ -1337,7 +1395,7 @@ export class ChatService {
             const { status, outputs, error } = await job.done;
             return { run: job.id, status, outputs, error, ...(status !== 'succeeded' && { isError: true }) };
           } catch (error) {
-            if (error instanceof HttpError && ['workflow-checkpoint-channel', 'workflow-parameters-invalid'].includes(error.detail.code)) {
+            if (error instanceof HttpError && ['workflow-checkpoint-channel', 'workflow-parameters-invalid', 'office-confirmation-required'].includes(error.detail.code)) {
               const draft = this.workflows.get(id);
               const parameters = objectRecord(args.parameters) ?? {};
               const prefill = Object.fromEntries(workflowFields(draft).filter(field =>

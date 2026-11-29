@@ -95,7 +95,7 @@ test('each project gets its own environment; owner imports are locked and visibl
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('the data pack is used only with its manifest, and the mirror setting is a stub', () => {
+test('the data pack requires a manifest and the internal mirror installs only approved pinned wheels', async () => {
   const root = scratch();
   try {
     const pack = join(root, 'pack');
@@ -108,12 +108,36 @@ test('the data pack is used only with its manifest, and the mirror setting is a 
     assert.deepEqual(environments.libraries(id), [pack]);
     assert.deepEqual(environments.libraries(id, false), []);
     assert.deepEqual(environments.mirror(), { url: null, available: false });
+    const filename = 'synthetic_pkg-1.2.0-py3-none-any.whl';
+    const bytes = wheel();
+    const signal = new AbortController().signal;
+    const absent = async () => assert.fail('A rejected request must not reach the mirror');
+    await assert.rejects(environments.installFromMirror(id, filename, sha(bytes), signal, absent),
+      (error: HttpError) => error.detail.code === 'python-mirror-unavailable');
     assert.throws(() => environments.saveMirror('http://mirror.example.invalid/simple'), HttpError);
     const withLogin = new URL('https://mirror.example.invalid/simple');
     withLogin.username = 'synthetic-user';
     assert.throws(() => environments.saveMirror(withLogin.href), HttpError);
-    assert.deepEqual(environments.saveMirror('https://mirror.example.invalid/simple'), { url: 'https://mirror.example.invalid/simple', available: false });
-    assert.throws(() => environments.installFromMirror(), (error: HttpError) => error.detail.code === 'python-mirror-unavailable');
+    for (const forbidden of ['https://pypi.org/simple', 'https://files.pythonhosted.org/packages', 'https://mirror.example.invalid/#local']) {
+      assert.throws(() => environments.saveMirror(forbidden), HttpError);
+    }
+    assert.deepEqual(environments.saveMirror('https://mirror.example.invalid/simple'), { url: 'https://mirror.example.invalid/simple', available: true });
+    await assert.rejects(environments.installFromMirror(id, '../' + filename, sha(bytes), signal, absent), HttpError);
+    await assert.rejects(environments.installFromMirror(id, 'archive.tar.gz', sha(bytes), signal, absent), HttpError);
+    const download: typeof fetch = async (url, options) => {
+      assert.equal(String(url), 'https://mirror.example.invalid/simple/synthetic/' + filename);
+      assert.equal(options?.redirect, 'error');
+      return new Response(new Uint8Array(bytes));
+    };
+    const relative = 'synthetic/' + filename;
+    await assert.rejects(environments.installFromMirror(id, relative, 'b'.repeat(64), signal, download), HttpError);
+    const unsafe = wheel({ extra: { 'blocked.pth': 'import os' } });
+    await assert.rejects(environments.installFromMirror(id, relative, sha(unsafe), signal, async () => new Response(new Uint8Array(unsafe))), HttpError);
+    const installed = await environments.installFromMirror(id, relative, sha(bytes).toUpperCase(), signal, download);
+    assert.equal(installed.source, 'mirror');
+    assert.equal(installed.sha256, sha(bytes));
+    assert.deepEqual(environments.lock(id).packages, [installed]);
+    assert.ok(!JSON.stringify(environments.lock(id)).includes('mirror.example.invalid'));
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

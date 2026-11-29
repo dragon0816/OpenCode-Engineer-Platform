@@ -55,6 +55,7 @@ final_name = api(win, "GetFinalPathNameByHandleW", w.DWORD, w.HANDLE, w.LPWSTR, 
 file_info = api(win, "GetFileInformationByHandle", w.BOOL, w.HANDLE, c.POINTER(FileInfo))
 set_info = api(win, "SetFileInformationByHandle", w.BOOL, w.HANDLE, c.c_int, c.c_void_p, w.DWORD)
 write_file = api(win, "WriteFile", w.BOOL, w.HANDLE, c.c_void_p, w.DWORD, c.POINTER(w.DWORD), c.c_void_p)
+read_file = api(win, "ReadFile", w.BOOL, w.HANDLE, c.c_void_p, w.DWORD, c.POINTER(w.DWORD), c.c_void_p)
 flush = api(win, "FlushFileBuffers", w.BOOL, w.HANDLE)
 open_child = api(nt, "NtCreateFile", w.LONG, c.POINTER(w.HANDLE), w.ULONG, c.POINTER(ObjectAttributes),
                  c.POINTER(IoStatus), c.c_void_p, w.ULONG, w.ULONG, w.ULONG, w.ULONG, c.c_void_p, w.ULONG)
@@ -77,7 +78,7 @@ def check(ok):
 
 
 @contextmanager
-def child(parent, name, directory, create=False, read=False, modify=False):
+def child(parent, name, directory, create=False, read=False, modify=False, replace=False):
     buffer = c.create_unicode_buffer(name)
     length = len(name.encode("utf-16-le"))
     text = UnicodeString(length, length + 2, c.cast(buffer, w.LPWSTR))
@@ -91,7 +92,7 @@ def child(parent, name, directory, create=False, read=False, modify=False):
     options = 0x200020 | (1 if directory else 0x40)
     # Deny delete sharing on ancestors. Exclusive sharing on the staging file.
     status = open_child(c.byref(handle), access, c.byref(attributes), c.byref(IoStatus()), None,
-                        0, 3 if directory else 1 if read else 0, 2 if create else 1, options, None, 0)
+                        0, 3 if directory else 5 if replace else 1 if read else 0, 2 if create else 1, options, None, 0)
     if status < 0:
         raise c.WinError(status_error(status))
     try:
@@ -115,16 +116,17 @@ def verify(handle, path, directory, exact=False):
     return info
 
 
-def rename(handle, parent, name):
+def rename(handle, parent, name, replace=False):
     encoded = name.encode("utf-16-le")
     size = RenameInfo.name.offset + len(encoded) + 2
     buffer = c.create_string_buffer(max(c.sizeof(RenameInfo), size))
     info = RenameInfo.from_buffer(buffer)
     info.parent = parent
     info.length = len(encoded)
-    # ReplaceIfExists is false. The destination is resolved relative to the pinned directory.
+    # The destination is resolved relative to the pinned directory. POSIX semantics keep the original handle open.
+    info.flags = 3 if replace else 0
     c.memmove(c.addressof(buffer) + RenameInfo.name.offset, encoded, len(encoded))
-    status = set_native_info(handle, c.byref(IoStatus()), buffer, len(buffer), 10)  # FileRenameInformation
+    status = set_native_info(handle, c.byref(IoStatus()), buffer, len(buffer), 65 if replace else 10)
     if status < 0:
         raise c.WinError(status_error(status))
 
@@ -137,6 +139,42 @@ def valid_name(name):
 
 def inode(info):
     return info.index_hi << 32 | info.index_lo
+
+
+def replace_office(root, name, content, expected_inode, expected_file, expected_hash):
+    if len(content) > MAX_COPY_BYTES or not re.fullmatch(r"[^/\\:<>|?*\x00-\x1f]{1,255}", name) or \
+            name.endswith((".", " ")) or ntpath.splitext(name)[1].lower() not in (".xls", ".xlsx"):
+        raise ValueError("Invalid workbook")
+    with pinned(root, expected_inode) as handle, child(handle, name, False, read=True, replace=True) as original:
+        info = verify(original, ntpath.join(root, name), False, exact=True)
+        size = info.size_hi << 32 | info.size_lo
+        if inode(info) != expected_file or size > MAX_COPY_BYTES:
+            raise ValueError("Workbook changed")
+        before = c.create_string_buffer(size)
+        count = w.DWORD()
+        check(read_file(original, before, size, c.byref(count), None))
+        if count.value != size or hashlib.sha256(before.raw).hexdigest() != expected_hash:
+            raise ValueError("Workbook changed")
+        backup = "oep-backup-" + uuid.uuid4().hex + ntpath.splitext(name)[1].lower()
+        publish(root, backup, before.raw, expected_inode, maximum=MAX_COPY_BYTES)
+        temporary = "staging-" + uuid.uuid4().hex + ".tmp"
+        with child(handle, temporary, False, create=True) as file:
+            committed = False
+            try:
+                check(write_file(file, content, len(content), c.byref(count), None))
+                if count.value != len(content):
+                    raise ValueError("Incomplete write")
+                check(flush(file))
+                # Check the name still identifies the held original immediately before the atomic rename.
+                with child(handle, name, False, read=True, replace=True) as current:
+                    if inode(verify(current, ntpath.join(root, name), False, exact=True)) != expected_file:
+                        raise ValueError("Workbook changed")
+                    rename(file, handle, name, replace=True)
+                committed = True
+                return {"backup": backup, "sha256": hashlib.sha256(content).hexdigest()}
+            finally:
+                if not committed:
+                    set_info(file, 4, c.byref(w.BOOL(True)), c.sizeof(w.BOOL))
 
 
 @contextmanager
@@ -200,13 +238,19 @@ def publish(root, name, content, expected_inode, before_rename=None, maximum=MAX
 
 if __name__ == "__main__":
     try:
-        operation, location, filename, expected = sys.argv[1:]
+        operation, location, filename, expected, *details = sys.argv[1:]
+        if details and operation != "office-replace":
+            raise ValueError("Unexpected output arguments")
         if operation in ("write", "copy", "external-copy"):
             maximum = MAX_BYTES if operation == "write" else MAX_COPY_BYTES
             result = publish(location, filename, sys.stdin.buffer.read(maximum + 1), int(expected), maximum=maximum,
                              external=operation == "external-copy")
         elif operation in ("mkdir", "external-mkdir"):
             result = prepare(location, filename, int(expected), external=operation == "external-mkdir")
+        elif operation == "office-replace":
+            expected_file, expected_hash = details
+            result = replace_office(location, filename, sys.stdin.buffer.read(MAX_COPY_BYTES + 1), int(expected),
+                                    int(expected_file), expected_hash)
         else:
             raise ValueError("Unsupported operation")
         print(json.dumps(result))
