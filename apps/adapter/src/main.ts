@@ -116,6 +116,7 @@ const assets = new Map([
   ['/plugins.js', ['src/plugins.js', 'text/javascript; charset=utf-8']],
   ['/attention.js', ['src/attention.js', 'text/javascript; charset=utf-8']],
   ['/capabilities.js', ['src/capabilities.js', 'text/javascript; charset=utf-8']],
+  ['/builder-review.js', ['src/builder-review.js', 'text/javascript; charset=utf-8']],
   ['/tabs.js', ['src/tabs.js', 'text/javascript; charset=utf-8']],
   ['/capability-cards.js', ['src/capability-cards.js', 'text/javascript; charset=utf-8']],
   ['/skill-details.js', ['src/skill-details.js', 'text/javascript; charset=utf-8']],

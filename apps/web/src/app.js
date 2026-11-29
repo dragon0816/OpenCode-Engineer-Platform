@@ -23,6 +23,7 @@ import { bindExternalSettings, classificationControl, confirmExternalTurn, exter
 import { pastedLocalPaths } from './local-paths.js';
 import { bindReaderLinks, htmlFile, renderHTML, standaloneHTML } from './document-preview.js';
 import { showBrowserHandoff } from './browser-handoff.js';
+import { bindBuilderReview } from './builder-review.js';
 
 document.getElementById('capability-mcp-panel').append(document.getElementById('capability-mcp-content').content);
 document.getElementById('settings-mcp').append(document.getElementById('mcp-knowledge-group'));
@@ -256,6 +257,12 @@ function toolCard(tool, previous) {
     fields.append(open);
     card.open = true;
   }
+  // Consent card: the owner opens the existing review form; the model's text never approves anything.
+  if (tool.proposal) {
+    fields.append(builderReview.proposalControls(tool.proposal));
+    card.open = true;
+  }
+  if (tool.python?.files.length) fields.append(builderReview.pythonFiles(tool.python));
   for (const [label, value] of [[message('ui.input'), tool.input], [message('chat.output'), tool.output]]) {
     fields.append(node('strong', label));
     const excerpt = node('pre', value ? value.slice(0, 800) : '—');
@@ -3119,6 +3126,10 @@ const plugins = bindPlugins((view, title, entry) => {
   prompt.setSelectionRange(prompt.value.length, prompt.value.length);
 }, () => knowledge?.open());
 find('settings-open-mcp').addEventListener('click', () => plugins.open('mcp'));
+const builderReview = bindBuilderReview({ openPanel: openFeaturePreview, openWorkflow: (id, opener) => plugins.openWorkflow(id, opener),
+  openSkillRevision: (name, title, revision, opener) => plugins.openSkillRevision(name, title, revision, opener),
+  reviewPlugin: preview => plugins.reviewPluginPreview(preview), refresh: () => { if (current) refresh(current); } });
+find('open-python-envs').addEventListener('click', () => void builderReview.pythonEnvironments(find('open-python-envs')));
 for (const id of ['open-chat', 'open-jobs']) {
   find(id).addEventListener('click', () => { find('review-view').hidden = true; });
 }
