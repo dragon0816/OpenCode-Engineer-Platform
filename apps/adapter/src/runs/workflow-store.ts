@@ -5,7 +5,7 @@ import { workflowDigest, type Workflow } from './workflow-definition.ts';
 import { checkpointHash, type WorkflowContinuation, type WorkflowPrompt } from './workflow-checkpoint.ts';
 
 export type WorkflowStatus = 'running' | 'awaiting-input' | 'succeeded' | 'failed' | 'cancelled' | 'timed-out' | 'interrupted';
-export type WorkflowFile = { name: string; bytes: number; sha256: string };
+export type WorkflowFile = { name: string; bytes: number; sha256: string; classification?: 'confidential' };
 export type WorkflowLog = { step: number; target: string; state: 'running' | 'succeeded' | 'planned' | 'skipped' | 'failed';
   files?: WorkflowFile[]; reason?: string; action?: number };
 export type WorkflowRun = { id: string; workflow_id: string; digest: string; status: WorkflowStatus; mode: 'preview' | 'run';

@@ -34,5 +34,6 @@
   { "name": "hermes-computer-use", "enabled": false, "category": "web" },
   { "name": "oep-skill-creator", "enabled": true, "source": "OEP · AEP creator guidance", "category": "oep" },
   { "name": "oep-workflow-builder", "enabled": true, "source": "OEP · Capability builder", "since": 4, "category": "oep" },
-  { "name": "oep-log-analyzer", "enabled": true, "source": "OEP · Capability builder", "since": 4, "category": "oep" }
+  { "name": "oep-log-analyzer", "enabled": true, "source": "OEP · Capability builder", "since": 4, "category": "oep" },
+  { "name": "oep-office-automation", "enabled": true, "source": "OEP · Office automation", "since": 5, "category": "oep" }
 ]

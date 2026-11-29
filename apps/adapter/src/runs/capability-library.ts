@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { inc, rsort, valid } from 'semver';
 import { parseDocument, stringify } from 'yaml';
 import { atRepo } from '../../../launcher/src/paths.ts';
+import { isOfficeTarget } from './office-input.ts';
 import { HttpError } from '../http/errors.ts';
 import { payloadPath } from '../plugins/zip.ts';
 import { batchWorkspaceChecks, canonicalWorkspaceDirectory, checkDirectory, openWorkspaceFile } from './workspace.ts';
@@ -126,13 +127,20 @@ export function workflowRef(value: unknown): string | undefined {
   return undefined;
 }
 
+export function workflowCapabilityRef(value: unknown) {
+  if (typeof value === 'string' && isOfficeTarget(value)) return value;
+  const ref = workflowRef(value);
+  const major = ref?.replace(/@1\.0\.0$/, '@1');
+  return major && isOfficeTarget(major) ? major : ref;
+}
+
 export function readWorkflow(bytes: Uint8Array) {
   try {
     const definition = record(JSON.parse(decoder.decode(bytes)));
     const id = workflowRef(record(definition?.metadata)?.identity);
     const { description, steps, parameters = [], kind = 'workflow' } = definition ?? {};
     if (!definition || !id || kind !== 'workflow' || typeof description !== 'string' || !description.trim() || !Array.isArray(steps) ||
-      !steps.length || !steps.every((step) => workflowRef(record(step)?.capability ?? step)) || !Array.isArray(parameters) ||
+      !steps.length || !steps.every((step) => workflowCapabilityRef(record(step)?.capability ?? step)) || !Array.isArray(parameters) ||
       !parameters.every((param) => typeof record(param)?.name === 'string')) throw new Error('Invalid workflow');
     return { id, description, steps, parameters, definition };
   } catch { throw new HttpError(400, 'workflow-package-invalid'); }
@@ -140,7 +148,7 @@ export function readWorkflow(bytes: Uint8Array) {
 
 type DefaultSkill = { name: string; enabled: boolean; source?: string; since?: number; category?: string };
 // Each default-set version is seeded once; see defaults.json "since".
-const defaultSkillSets = [1, 2, 3, 4];
+const defaultSkillSets = [1, 2, 3, 4, 5];
 let defaultSkillList: DefaultSkill[] | undefined;
 const defaultSkills = () => defaultSkillList ??=
   JSON.parse(readFileSync(atRepo('apps/adapter/default-skills/defaults.json'), 'utf8')) as DefaultSkill[];
@@ -176,6 +184,12 @@ const bundledRefreshes: readonly BundledRefresh[] = [{
   // Secure secret entry tells the Doctor Skill about oep_request_secret. Only the untouched 1.0.18/1.0.19 copy is refreshed.
   marker: 'oep-doctor-secret-entry-v1', name: 'oep-doctor', source: 'OEP · Doctor',
   original: { 'SKILL.md': 'd7491f24ec6bb0db96ac9619107802cf1fe81829ed6725d5fadb3a73eaca32ca' },
+}, {
+  marker: 'oep-workflow-builder-office-v1', name: 'oep-workflow-builder', source: 'OEP · Capability builder',
+  original: {
+    LICENSE: '01c69e7cadeefaa67db3d964fad9c844996627ad823eff1da1315d525f550075',
+    'SKILL.md': '17367d67b2fd08bc6ed252707099e8393c36d0c0dea0b2f3017214d5b857e5d7',
+  },
 }];
 
 const visibleWorkflow = `NOT EXISTS (SELECT 1 FROM share_installations WHERE kind='workflow' AND local_id=w.id

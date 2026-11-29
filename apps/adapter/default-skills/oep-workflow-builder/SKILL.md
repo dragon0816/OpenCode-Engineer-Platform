@@ -51,6 +51,9 @@ its test evidence. You can never approve, install or enable it.
 - Never put passwords, tokens, keys, internal addresses or real confidential data in a draft. Use synthetic test values.
 - Code steps must be fixed values so the owner reads them before approving.
 - A checkpoint form (`oep/request-input@1.0.0`) only works when the owner runs the Workflow, not from chat.
+- Use the Office capabilities in the catalog for granted files and Outlook drafts. Bind `grant` and
+  `attachmentGrants` to fixed permission IDs supplied by the owner. Bind the `consent` input of Excel writes and Outlook
+  drafts to a required boolean answer from an earlier checkpoint. During an agent trial, Office steps produce plans.
 - After the owner approves a version, a further edit moves the build to the next version for a new review.
 
 This OEP Skill is adapted from AEP's `aep-workflow-creator` (dragon0816/agentic-engineering-platform, MIT), ported with the

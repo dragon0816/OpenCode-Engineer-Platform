@@ -33,13 +33,15 @@ import { companyTargets, companyWorkflowKind, releaseHasChoices } from './compan
 import { CompanyWorkflowService } from './company-workflow-service.ts';
 import { companyProfile } from './company-connectors.ts';
 import type { SalesOrdersService } from './company-sales-orders.ts';
+import type { OfficeCapabilities } from './office-capabilities.ts';
+import { isOfficeTarget, officeCall, officeFileLimit, officeNeedsConfirmation, officeTargets } from './office-input.ts';
 
 type Args = Record<string, unknown>;
 type Context = { assistant: string; model: string; signal?: AbortSignal; current?: () => boolean;
   beforeModel?: () => void; beforeStep?: () => void; read?: (args: Args, signal: AbortSignal) => Promise<unknown> | unknown;
   write?: (name: string, content: string) => ReturnType<ControlledFiles['write']>;
   workspace?: (id: string) => ReadonlyMap<string, Uint8Array>; gateway?: boolean; channel?: string; inTurn?: boolean; pluginEvent?: boolean;
-  sources?: WorkflowSource[]; skills?: readonly string[] };
+  sources?: WorkflowSource[]; skills?: readonly string[]; hostOwner?: boolean };
 const standard = { timeoutMs: 90_000, steps: 32, models: 3, bytes: workflowValueLimit };
 // Reading a paginated CRM table through a company sign-in takes minutes; AEP allows its browser step 600 seconds.
 const salesOrdersStandard = { ...standard, timeoutMs: 600_000 };
@@ -80,11 +82,12 @@ export class WorkflowService {
   private readonly assistantProjects;
   private readonly company?: CompanyWorkflowService;
   private readonly salesOrders?: SalesOrdersService;
+  private readonly office?: OfficeCapabilities;
   readonly uploads = new WorkflowUploads();
   private closed = false;
 
   constructor(store: WebStore, root: string, workerRoot: string, runtime: WorkflowService['runtime'], picker?: ReferencePicker,
-    company?: CompanyWorkflowService, salesOrders?: SalesOrdersService) {
+    company?: CompanyWorkflowService, salesOrders?: SalesOrdersService, office?: OfficeCapabilities) {
     this.library = store.capabilityLibrary();
     this.store = store.workflowStore();
     this.cards = store.businessCards();
@@ -92,6 +95,7 @@ export class WorkflowService {
     this.runtime = runtime;
     this.company = company;
     this.salesOrders = salesOrders;
+    this.office = office;
     this.root = join(root, 'workflow-output');
     this.workerRoot = workerRoot;
     if (store.references) this.references = new LocalReferences(store.references, root, picker);
@@ -312,11 +316,13 @@ export class WorkflowService {
     const missingSettings = fields.filter(field => field.scope === 'static' && field.required &&
       field.default == null && !Object.hasOwn(settings, field.name)).map(field => field.name);
     const revision = this.library.workflowRevision(workflow.id);
+    let hostGrants: ReturnType<WorkflowService['grantReview']> = [];
+    try { hostGrants = this.grantReview(checkWorkflow(workflow).hostGrants); } catch { /* Keep incompatible imports editable. */ }
     return { definition: workflow.definition, digest: workflowDigest(workflow), latestPreview: this.store.latestSuccessfulPreview(workflow),
       ...(revision && { revisionOf: revision.base, revisionChanged: this.library.workflowRevisionChanged(workflow) }),
       approved: this.store.approved(workflow), published: this.library.shareWorkflowState(workflow.id) === 1,
       builtIn: !!companyWorkflowKind(workflow.id, workflow.definition),
-      history: this.store.history(workflow.id), fields, settings, missingSettings };
+      history: this.store.history(workflow.id), fields, settings, missingSettings, ...(hostGrants.length && { hostGrants }) };
   }
 
   saveSettings(id: unknown, values: unknown) {
@@ -331,11 +337,25 @@ export class WorkflowService {
 
   check(workflow: Workflow) {
     const checked = checkWorkflow(workflow);
-    return { digest: workflowDigest(workflow), effects: checked.plan.map(({ target, effect }) => ({ target, effect })) };
+    return { digest: workflowDigest(workflow), effects: checked.plan.map(({ target, effect }) => ({ target, effect })),
+      ...(checked.hostGrants.length && { hostGrants: checked.hostGrants }) };
+  }
+
+  private grantReview(needs: ReturnType<typeof checkWorkflow>['hostGrants']) {
+    return needs.map(need => {
+      try {
+        const grant = this.office?.grants.require(need);
+        if (grant) return { ...need, resource: grant.resource, expiresAt: grant.expiresAt, available: true };
+      } catch { /* Show the missing, replaced, expired or revoked permission. */ }
+      return { ...need, available: false };
+    });
   }
 
   validateScheduledInputs(id: string, values: unknown) {
     const workflow = this.get(id);
+    if (checkWorkflow(workflow).plan.some(step => officeNeedsConfirmation(step.target))) {
+      throw new HttpError(403, 'office-confirmation-required');
+    }
     const settings = this.store.settings(id);
     const fields = this.resolvedFields(workflowFields(workflow), { ...settings, ...objectRecord(values) });
     const bound = bindWorkflowParameters(fields, values, standard.bytes, settings);
@@ -344,11 +364,18 @@ export class WorkflowService {
     }
   }
 
-  approve(id: unknown, preview: unknown) {
+  approve(id: unknown, preview: unknown, consent?: unknown) {
     if (typeof preview !== 'string') throw unavailable();
     const workflow = this.get(id);
     if (!this.library.workflowRevisionChanged(workflow)) throw new HttpError(409, 'revision-unchanged');
-    this.check(workflow);
+    const { hostGrants } = checkWorkflow(workflow);
+    if (hostGrants.length) {
+      if (!Array.isArray(consent) || consent.length !== hostGrants.length || !hostGrants.every(need => consent.includes(need.id))) {
+        throw new HttpError(403, 'host-grant-required');
+      }
+      if (!this.office) throw unavailable();
+      for (const need of hostGrants) this.office.grants.require(need);
+    }
     this.store.approve(workflow, preview);
     return this.inspect(id);
   }
@@ -393,7 +420,8 @@ export class WorkflowService {
       run.log.flatMap(item => item.files ?? []).find(file => file.name === name);
     if (!receipt) throw unavailable();
     try {
-      const { data, identity } = openWorkspaceFile(scopedPath(this.root, id), name, workflowFileLimit, undefined, true);
+      const { data, identity } = openWorkspaceFile(scopedPath(this.root, id), name,
+        receipt.classification === 'confidential' ? officeFileLimit : workflowFileLimit, undefined, true);
       if (identity.sha256 === receipt.sha256 && data.length === receipt.bytes) return data;
     } catch { /* Report a fixed error without the local path. */ }
     throw unavailable();
@@ -404,6 +432,9 @@ export class WorkflowService {
     if (mode === 'run' && !this.store.approved(workflow)) throw new HttpError(409, 'workflow-not-approved');
     if (context.current?.() === false) throw unavailable();
     const { parameters, ...checked } = checkWorkflow(workflow);
+    if (checked.hostGrants.length && !this.office) throw unavailable();
+    if (mode === 'run' && (context.channel || context.inTurn || context.pluginEvent || !context.hostOwner) &&
+        checked.plan.some(step => officeNeedsConfirmation(step.target))) throw new HttpError(403, 'office-confirmation-required');
     if (context.pluginEvent && checked.plan.some(({ target, inputs }) =>
       (target === targets.model && inputs.prompt.source !== 'fixed') ||
       ((target === targets.python || target === targets.coding) && inputs.request.source !== 'fixed'))) throw unavailable();
@@ -415,7 +446,10 @@ export class WorkflowService {
     if (checked.plan.length > limits.steps) throw new HttpError(422, 'workflow-budget-exceeded');
     if (checked.companyKind && (!this.company || origin !== 'owner')) throw unavailable();
     if (checked.companyKind === 'salesOrders' && (!this.salesOrders || context.channel)) throw unavailable();
-    if (origin !== 'owner' && checked.plan.some(step => step.target === targets.checkpoint)) throw new HttpError(422, 'workflow-checkpoint-channel');
+    const officeTrial = mode === 'preview' && checked.hostGrants.length > 0 && origin === 'chat';
+    if (!officeTrial && origin !== 'owner' && checked.plan.some(step => step.target === targets.checkpoint)) {
+      throw new HttpError(422, 'workflow-checkpoint-channel');
+    }
     if (checked.plan.some(step => step.target === nccPrepare || step.target === nccRender)) {
       if (origin !== 'owner' || context.channel) throw nccInput();
       const sources = fields.flatMap(field => {
@@ -430,7 +464,7 @@ export class WorkflowService {
     const id = randomUUID();
     context.signal?.throwIfAborted();
     this.store.start(id, workflow, mode, context.assistant, origin);
-    return this.launch(id, checked, bound, mode, limits, context, workflowDigest(workflow));
+    return this.launch(id, checked, bound, mode, limits, context, workflowDigest(workflow), undefined, officeTrial);
   }
 
   resume(id: unknown, prompt: unknown, values: unknown, current: (assistant: string, gateway?: boolean) => boolean,
@@ -442,6 +476,7 @@ export class WorkflowService {
         !current(run.assistant, waiting.gateway)) throw new HttpError(409, 'workflow-checkpoint-stale');
     const workflow = this.get(run.workflow_id);
     const { parameters: _parameters, ...checked } = checkWorkflow(workflow);
+    if (channel && checked.plan.some(step => officeNeedsConfirmation(step.target))) throw new HttpError(403, 'office-confirmation-required');
     if (checked.companyKind && !this.company) throw unavailable();
     if (waiting.manifest !== workflowDigest(workflow) || waiting.manifest !== run.digest ||
         checked.companyKind && this.store.settings(workflow.id).profile !== waiting.arguments.profile ||
@@ -458,18 +493,20 @@ export class WorkflowService {
     this.store.append(run.id, { step: waiting.prompt.step, target: targets.checkpoint, state: 'succeeded' });
     return this.launch(run.id, checked, waiting.arguments, run.mode, waiting.limits,
       { assistant: run.assistant, model: waiting.model, gateway: waiting.gateway, channel, signal, sources: waiting.sources,
-        skills: waiting.skills,
+        skills: waiting.skills, hostOwner: !channel,
         current: () => current(run.assistant, waiting.gateway) },
       waiting.manifest, waiting);
   }
 
   private launch(id: string, checked: Omit<ReturnType<typeof checkWorkflow>, 'parameters'>, bound: Args, mode: WorkflowRun['mode'],
-    limits: typeof standard, context: Context, manifest: string, continuation?: WorkflowContinuation) {
+    limits: typeof standard, context: Context, manifest: string, continuation?: WorkflowContinuation, officeTrial = false) {
     const cancel = new AbortController();
     const timeout = AbortSignal.timeout(limits.timeoutMs);
     const signal = AbortSignal.any([cancel.signal, timeout, ...(context.signal ? [context.signal] : [])]);
     signal.throwIfAborted();
-    const done = this.execute(id, checked, bound, mode, limits, context, signal, timeout, manifest, continuation)
+    const done = this.execute(id, checked, bound, mode, limits, context, signal, timeout, manifest, continuation, officeTrial)
+      .then(result => checked.hostGrants.length && !context.hostOwner && !officeTrial
+        ? { ...result, outputs: result.outputs === undefined ? undefined : { classification: 'confidential' } } : result)
       .finally(() => this.active.delete(id));
     this.active.set(id, { cancel, done });
     // Owner requests get a durable run ID immediately and poll the log.
@@ -479,7 +516,7 @@ export class WorkflowService {
 
   private async execute(id: string, checked: Omit<ReturnType<typeof checkWorkflow>, 'parameters'>, values: Args,
     mode: WorkflowRun['mode'], limits: typeof standard, context: Context, signal: AbortSignal, timeout: AbortSignal,
-    manifest: string, continuation?: WorkflowContinuation) {
+    manifest: string, continuation?: WorkflowContinuation, officeTrial = false) {
     const started = performance.now();
     const results = new Map(continuation?.results);
     const written = new Map<number, { name: string; bytes: number }>();
@@ -496,7 +533,7 @@ export class WorkflowService {
       if (!files) {
         mkdirSync(this.root, { recursive: true });
         checkDirectory(this.root);
-        files = new ControlledFiles(this.root, id, workflowFileLimit);
+        files = new ControlledFiles(this.root, id, checked.hostGrants.length ? officeFileLimit : workflowFileLimit);
       }
       return files;
     };
@@ -505,6 +542,7 @@ export class WorkflowService {
       if (context.current?.() === false) throw unavailable();
     }
     const complete = async (prompt: string, input: unknown) => {
+      if (checked.hostGrants.length && context.gateway !== true) throw new HttpError(403, 'workflow-gateway-required');
       if (++models > limits.models || !boundedWorkflowValue(input, limits.bytes)) {
         failure = 'workflow-budget-exceeded';
         throw new Error(failure);
@@ -634,7 +672,24 @@ export class WorkflowService {
             }
             case targets.checkpoint: {
               const form = checkpointForm(inputs);
-              const summary = objectRecord(inputs.summary);
+              if (officeTrial) {
+                result = Object.fromEntries(form.fields.filter(field => field.kind === 'boolean' || field.default !== undefined)
+                  .map(field => [field.name, field.kind === 'boolean' ? true : field.default]));
+                state = 'planned';
+                break;
+              }
+              let summary = objectRecord(inputs.summary);
+              const changes = checked.plan.flatMap(candidate => {
+                const consent = candidate.inputs.consent;
+                if (!isOfficeTarget(candidate.target) || !officeNeedsConfirmation(candidate.target) ||
+                    consent?.source !== 'step' || consent.step_index !== index) return [];
+                const bound = Object.fromEntries(Object.entries(candidate.inputs).filter(([name]) => name !== 'consent')
+                  .map(([name, ref]) => [name, selectWorkflowValue(ref, values, results)]));
+                const call = officeCall(candidate.target, bound);
+                if (!call) throw new HttpError(422, 'office-input-invalid');
+                return [this.office!.review(call)];
+              });
+              if (changes.length) summary = { ...summary, office: changes };
               if (checked.companyKind && context.channel && summary && Buffer.byteLength(JSON.stringify(summary)) > 2500) {
                 throw new HttpError(422, 'workflow-checkpoint-channel');
               }
@@ -688,6 +743,40 @@ export class WorkflowService {
               else for (const [name, data] of program.files) {
                 assertCurrent();
                 exported.push(ownFiles().writeBytes(name, data));
+              }
+              break;
+            }
+            case officeTargets.excelRead:
+            case officeTargets.excelWrite:
+            case officeTargets.word:
+            case officeTargets.outlook: {
+              const call = officeCall(step.target, inputs)!;
+              const effect = officeNeedsConfirmation(step.target);
+              const consent = step.inputs.consent;
+              if (effect && mode === 'run') {
+                if (!context.hostOwner || consent?.source !== 'step' || !continuation || consent.step_index + 1 !== continuation.prompt.step) {
+                  throw new HttpError(403, 'office-confirmation-required');
+                }
+                if (inputs.consent !== true) {
+                  state = 'skipped';
+                  result = { applied: false };
+                  break;
+                }
+              }
+              if (mode === 'preview') state = 'planned';
+              if (officeTrial) {
+                result = { planned: true, classification: 'confidential', operation: call.target };
+                break;
+              }
+              const receipt = await this.office!.run(call, { preview: mode === 'preview', confirmed: effect && inputs.consent === true,
+                run: id, signal, current: assertCurrent });
+              result = receipt.result;
+              if (receipt.file) {
+                const file = ownFiles().writeBytes(receipt.file.name, receipt.file.data);
+                exported.push(file);
+                written.set(index, file);
+              } else if (mode === 'preview' && call.target === officeTargets.word && call.request.output) {
+                written.set(index, { name: call.request.output, bytes: Number(receipt.result.bytes) });
               }
               break;
             }
@@ -750,7 +839,8 @@ export class WorkflowService {
           bytes += Buffer.byteLength(JSON.stringify(result));
           if (bytes > limits.bytes) { failure = 'workflow-budget-exceeded'; throw new Error(failure); }
           results.set(index, result);
-          this.store.append(id, { ...entry, state, ...(exported.length && { files: exported }) });
+          this.store.append(id, { ...entry, state, ...(exported.length && { files: checked.hostGrants.length
+            ? exported.map(file => ({ ...file, classification: 'confidential' as const })) : exported }) });
           running = undefined;
           return null;
       };
@@ -800,7 +890,8 @@ export class WorkflowService {
         await this.assistantProjects!.stage(context.assistant, id, 'workflow', context.channel ? 'remote' : 'local',
           projectChange.files, projectChange.revision, signal, regeneration);
       }
-      this.store.finish(id, 'succeeded', undefined, redactJson(outputs, text => this.runtime.redact(text)));
+      this.store.finish(id, 'succeeded', undefined, redactJson(checked.hostGrants.length ? { classification: 'confidential', data: outputs } :
+        outputs, text => this.runtime.redact(text)));
     } catch (error) {
       const sales = error instanceof HttpError && ['sales-orders-browser', 'sales-orders-report', 'sales-orders-reconcile']
         .includes(error.detail.code) ? error.detail.params : undefined;
@@ -810,7 +901,8 @@ export class WorkflowService {
       if (error instanceof HttpError && ['business-card-input', 'business-card-stale', 'workflow-upload-invalid', 'ncc-plan-input',
         'project-folder-invalid', 'project-folder-conflict', 'project-change-invalid', 'project-folder-git-required',
         'project-change-busy', 'project-file-conflict', 'company-workflow-input', 'company-workflow-connector', 'company-workflow-stale', 'workflow-checkpoint-channel',
-        'sales-orders-browser', 'sales-orders-report', 'sales-orders-reconcile'].includes(error.detail.code)) {
+        'sales-orders-browser', 'sales-orders-report', 'sales-orders-reconcile', 'host-grant-required', 'office-confirmation-required',
+        'office-operation-failed', 'office-input-invalid', 'workflow-gateway-required'].includes(error.detail.code)) {
         failure = error.detail.code;
       }
       const status = timeout.aborted ? 'timed-out' : signal.aborted ? 'cancelled' : 'failed';

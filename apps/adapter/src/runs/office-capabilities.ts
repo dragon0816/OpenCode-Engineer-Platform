@@ -106,10 +106,10 @@ export class OfficeCapabilities {
   }
 
   private async sandbox(call: OfficeCall, original: Buffer, context: OfficeContext, operation: string) {
-    const pack = dataPackInfo(this.options.dataPack);
-    if (!pack.available) throw unavailable();
-    const word = call.target === officeTargets.word;
     const legacy = operation === 'excel-check-legacy';
+    const pack = dataPackInfo(this.options.dataPack);
+    if (!pack.available && !legacy) throw unavailable();
+    const word = call.target === officeTargets.word;
     const payload = new Map([['payload/office.py', readFileSync(atRepo('workers/python/office.py'))]]);
     if (legacy) payload.set('payload/card_signatures.py', readFileSync(atRepo('workers/workflows/card_signatures.py')));
     const libraries = word ? ['docx', 'lxml', 'lxml.libs', 'typing_extensions.py'] : ['openpyxl', 'et_xmlfile', 'defusedxml'];
@@ -119,7 +119,7 @@ export class OfficeCapabilities {
       entry: 'office.py', dependencies: [], timeoutMs: 60_000,
     }, { operation, request: call.request }, context.signal, context.current, noHostCalls, 96 * 1024, undefined,
     new Map([[word ? 'input.docx' : legacy ? 'input.xls' : 'input.xlsx', original]]), undefined, {
-      libraries: legacy ? [] : [pack.folder], libraryEntries: libraries,
+      libraries: !legacy && pack.available ? [pack.folder] : [], libraryEntries: libraries,
       limits: { memoryBytes: 512 * 1024 * 1024, cpuMs: 60_000, cpuRate: 50 },
       collect: workspace => {
         if (operation === 'excel-write' || call.target === officeTargets.word && call.request.output) {
@@ -137,6 +137,8 @@ export class OfficeCapabilities {
     const needs = officeNeeds(call);
     if (context.preview && (call.target === officeTargets.outlook || call.target === officeTargets.excelWrite ||
         call.target === officeTargets.excelRead && (call.request.recalculate || extname(call.request.path).toLowerCase() === '.xls'))) {
+      context.current();
+      for (const need of needs) this.grants.require(need);
       return { result: { planned: true, classification, operation,
         ...(call.target === officeTargets.outlook ? { recipients: call.request.recipients.length, attachments: call.request.attachments?.length ?? 0 }
           : { sheet: call.request.sheet, range: call.request.range }) } };

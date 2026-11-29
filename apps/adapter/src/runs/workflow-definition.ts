@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import { HttpError } from '../http/errors.ts';
 import { objectRecord } from '../opencode/tool-transport.ts';
-import { workflowRef, type readWorkflow } from './capability-library.ts';
+import { workflowCapabilityRef, workflowRef, type readWorkflow } from './capability-library.ts';
 import { fileReadArgs, fileWriteArgs, validOutputName } from './controlled-files.ts';
 import { uuid } from './attachments.ts';
 import { codingArgs, codingTarget } from './workflow-coding.ts';
@@ -12,6 +12,8 @@ import { cardTargets, cardWrites } from './business-card-workflows.ts';
 import { workflowUploadTypes } from './workflow-uploads.ts';
 import { nccPrepare, nccRender } from './ncc-workflow.ts';
 import { companyTargets, companyWorkflowKind, releaseHasChoices } from './company-workflows.ts';
+import { isOfficeTarget, officeCall, officeGrantNeeds, officeNeedsConfirmation, officeTargets, type OfficeTarget } from './office-input.ts';
+import type { HostGrantNeed } from './host-grants.ts';
 
 export type Workflow = ReturnType<typeof readWorkflow>;
 const symbol = /^[a-z][a-z\d_-]{0,63}$/;
@@ -43,9 +45,20 @@ export const targets = {
   checkpoint: 'oep/request-input@1.0.0',
 } as const;
 type Target = typeof targets[keyof typeof targets] | typeof cardTargets[keyof typeof cardTargets] | typeof nccPrepare | typeof nccRender |
-  typeof companyTargets[keyof typeof companyTargets];
+  typeof companyTargets[keyof typeof companyTargets] | OfficeTarget;
 type Capability = { effect: 'read' | 'external' | 'write' | 'model' | 'stage'; required: string[]; optional: string[];
-  validates: (args: Record<string, unknown>) => boolean };
+  validates: (args: Record<string, unknown>) => boolean; grant?: string };
+const officeCapabilities = Object.fromEntries(Object.values(officeTargets).map(target => {
+  const consent = officeNeedsConfirmation(target);
+  return [target, {
+    effect: consent || target === officeTargets.word ? 'write' : 'read',
+    required: ['grant', 'request', ...consent ? ['consent'] : []],
+    optional: target === officeTargets.outlook ? ['attachmentGrants'] : [],
+    grant: target === officeTargets.outlook ? 'outlook:drafts-only, folder:read (attachments)' :
+      target === officeTargets.excelWrite ? 'folder:read-write' : 'folder:read',
+    validates: (args: Record<string, unknown>) => !!officeCall(target, args) && (!consent || typeof args.consent === 'boolean'),
+  } satisfies Capability];
+}));
 const cardCapabilities = Object.fromEntries(Object.values(cardTargets).map(target => [target, {
   effect: cardWrites.has(target) ? 'stage' : target === cardTargets.chart ? 'write' : 'read',
   required: ['request'], optional: [], validates: (args: Record<string, unknown>) => !!objectRecord(args.request),
@@ -91,10 +104,11 @@ const capabilities: Record<string, Capability> = {
   [companyTargets.browse]: { effect: 'external', required: ['request'], optional: [], validates: args => !!objectRecord(args.request) },
   [companyTargets.salesReport]: { effect: 'write', required: ['read'], optional: [], validates: args => !!objectRecord(args.read) },
   ...cardCapabilities,
+  ...officeCapabilities,
 } as const;
 
-export const workflowCatalog = Object.entries(capabilities).map(([target, { effect, required, optional }]) =>
-  ({ target, effect, required, optional }));
+export const workflowCatalog = Object.entries(capabilities).map(([target, { effect, required, optional, grant }]) =>
+  ({ target, effect, required, optional, ...(grant && { grant }) }));
 
 export function validateWorkflowCall(target: Target, args: Record<string, unknown>) {
   const { required, optional, validates } = capabilities[target];
@@ -210,10 +224,11 @@ export function checkWorkflow(workflow: Workflow) {
       (definition.memory_spaces as unknown[] | undefined)?.length) throw failure('manifest');
   const companyKind = companyWorkflowKind(workflow.id, definition);
   const parameters = workflowFields(workflow, companyKind);
+  const hostGrants = new Map<string, HostGrantNeed>();
   const plan = steps.map((value, index) => {
     const at = String(index + 1);
     const step = objectRecord(value);
-    const target = workflowRef(step?.capability ?? value) as Target;
+    const target = workflowCapabilityRef(step?.capability ?? value) as Target;
     if (!Object.hasOwn(capabilities, target)) throw new HttpError(422, 'workflow-capability-unavailable', { at });
     if (step?.capability !== undefined && !only(step, ['capability', 'inputs', 'when', 'retry'])) throw failure(at);
     const retry = objectRecord(step?.retry);
@@ -226,6 +241,29 @@ export function checkWorkflow(workflow: Workflow) {
     if (target === targets.checkpoint && (inputs.prompt.source !== 'fixed' || inputs.fields.source !== 'fixed' ||
         inputs.proposal && (inputs.proposal.source !== 'step' || !cardWrites.has(String(workflowRef(objectRecord(
           steps[inputs.proposal.step_index])?.capability))) || JSON.stringify(inputs.proposal.path) !== '["id"]'))) throw failure(at);
+    if (isOfficeTarget(target)) {
+      const attachments = inputs.attachmentGrants;
+      const needs = inputs.grant.source === 'fixed' && (!attachments || attachments.source === 'fixed') &&
+        officeGrantNeeds(target, inputs.grant.value, attachments?.value);
+      if (!needs) throw failure(at);
+      for (const need of needs) {
+        const prior = hostGrants.get(need.id);
+        if (prior && prior.kind !== need.kind) throw failure(at);
+        if (!prior || need.mode === 'read-write') hostGrants.set(need.id, need);
+      }
+      if (officeNeedsConfirmation(target)) {
+        const consent = inputs.consent;
+        if (consent.source !== 'step' || consent.path.length !== 1 ||
+            workflowRef(objectRecord(steps[consent.step_index])?.capability) !== targets.checkpoint ||
+            inputs.request.source === 'step' && inputs.request.step_index >= consent.step_index) throw failure(at);
+        const checkpoint = objectRecord(objectRecord(steps[consent.step_index])?.inputs);
+        const fields = objectRecord(checkpoint?.fields)?.value;
+        if (!Array.isArray(fields) || !fields.some(value => {
+          const field = objectRecord(value);
+          return field?.name === consent.path[0] && (field.kind ?? field.type) === 'boolean' && field.required === true && field.default !== true;
+        })) throw failure(at);
+      }
+    }
     if (Object.values(inputs).every(ref => ref.source === 'fixed') &&
         !validateWorkflowCall(target, Object.fromEntries(Object.entries(inputs).map(([key, ref]) => [key, 'value' in ref ? ref.value : undefined])))) {
       throw failure(at);
@@ -235,6 +273,9 @@ export function checkWorkflow(workflow: Workflow) {
     return { target, inputs, when, effect: capabilities[target].effect };
   });
   const firstWrite = plan.findIndex(step => step.effect === 'write');
+  if (hostGrants.size && plan.some(step => !isOfficeTarget(step.target) && step.target !== targets.value &&
+      step.target !== targets.read && step.target !== targets.write && step.target !== targets.checkpoint &&
+      step.target !== targets.python && step.target !== targets.skill && step.target !== targets.model)) throw failure('host-grants');
   if (plan.some(step => Object.values(companyTargets).some(target => target === step.target)) && !companyKind ||
       parameters.some(field => field.choicesSource === 'fn:release-package.versions') && !releaseHasChoices(companyKind)) throw failure('manifest');
   if (firstWrite >= 0 && plan.some((step, index) => index > firstWrite && step.target === targets.checkpoint)) {
@@ -251,14 +292,14 @@ export function checkWorkflow(workflow: Workflow) {
     if (!check || !only(check, ['check_id', 'step_index', 'kind', 'pattern']) || typeof check.check_id !== 'string' ||
         !symbol.test(check.check_id) || !Number.isSafeInteger(check.step_index) || index < 0 || index >= plan.length ||
         !['data_nonempty', 'files_nonempty', 'file_exists'].includes(String(check.kind))) throw failure('checks');
-    if (check.kind !== 'data_nonempty' && (plan[index].target !== targets.write ||
+    if (check.kind !== 'data_nonempty' && (plan[index].target !== targets.write && plan[index].target !== officeTargets.word ||
         check.pattern != null && (typeof check.pattern !== 'string' || !/^(?:\*|[a-z\d][a-z\d._-]{0,95}|\*\.[a-z\d]{1,16})$/.test(check.pattern)))) {
       throw failure(check.check_id);
     }
     return { id: check.check_id, index, kind: check.kind as string, pattern: check.pattern as string | undefined };
   });
   if (new Set(checks.map(check => check.id)).size !== checks.length) throw failure('checks');
-  return { parameters, plan, outputs, checks, companyKind };
+  return { parameters, plan, outputs, checks, companyKind, hostGrants: [...hostGrants.values()] };
 }
 
 export function workflowFields(workflow: Workflow, companyKind = companyWorkflowKind(workflow.id, workflow.definition)) {

@@ -64,7 +64,8 @@ export class HostGrants {
     const { kind, mode, expiresAt = null } = input;
     const now = this.now();
     if (Object.keys(input).some(key => !['kind', 'mode', 'resource', 'expiresAt'].includes(key)) ||
-        expiresAt !== null && (typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt) || expiresAt <= now)) throw invalid();
+        expiresAt !== null && (typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt) || expiresAt <= now ||
+          !Number.isFinite(new Date(expiresAt).getTime()))) throw invalid();
     let resource: string;
     let identity: string | null = null;
     if (kind === 'folder' && (mode === 'read' || mode === 'read-write')) {
