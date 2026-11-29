@@ -214,6 +214,10 @@ export class PythonEnvironments {
 
   /** Owner-only: install a wheel the owner selected on the local screen, pinned by the SHA-256 the owner entered. */
   importWheel(id: string, filename: string, bytes: Uint8Array, expectedSha256: string, now = Date.now()) {
+    return this.installWheel(id, filename, bytes, expectedSha256, 'owner-import', now);
+  }
+
+  private installWheel(id: string, filename: string, bytes: Uint8Array, expectedSha256: string, source: LockEntry['source'], now = Date.now()) {
     const lock = this.lock(id);
     const wheel = inspectWheel(filename, bytes, expectedSha256);
     const others = lock.packages.filter(entry => entry.name !== wheel.name);
@@ -232,7 +236,7 @@ export class PythonEnvironments {
       renameSync(staging, target);
     } finally { rmSync(staging, { recursive: true, force: true }); }
     const entry: LockEntry = { name: wheel.name, version: wheel.version, sha256: wheel.sha256, license: wheel.license,
-      source: 'owner-import', file: filename, approvedAt: now };
+      source, file: filename, approvedAt: now };
     this.writeJson(join(directory, 'oep-env.lock.json'), { ...lock, packages: [...others, entry].sort((a, b) => a.name.localeCompare(b.name)) });
     return entry;
   }
@@ -253,26 +257,75 @@ export class PythonEnvironments {
     return [...packages, ...pack.available && withDataPack ? [pack.folder] : []];
   }
 
-  /**
-   * Internal package mirror (owner decision D2). Not implemented in B0: the setting is stored for the owner's IT mirror,
-   * and installs from it are refused until the mirror client lands. There is no public PyPI access.
-   */
+  /** Internal package mirror set by the owner for main-process wheel downloads. */
   mirror() {
     try {
       const value = JSON.parse(readFileSync(this.settingsFile, 'utf8')) as { mirror?: unknown };
-      return { url: typeof value.mirror === 'string' ? value.mirror : null, available: false };
+      const url = mirrorUrl(value.mirror);
+      return { url: url ? String(value.mirror) : null, available: Boolean(url) };
     } catch { return { url: null, available: false }; }
   }
 
   saveMirror(url: unknown) {
-    if (url !== null && (typeof url !== 'string' || url.length > 2048 || !URL.canParse(url) || new URL(url).protocol !== 'https:' ||
-        new URL(url).username || new URL(url).password || new URL(url).search)) throw new HttpError(400, 'python-mirror-invalid');
+    if (url !== null && !mirrorUrl(url)) throw new HttpError(400, 'python-mirror-invalid');
     mkdirSync(this.root, { recursive: true });
     this.writeJson(this.settingsFile, { mirror: url });
     return this.mirror();
   }
 
-  installFromMirror() {
-    throw new HttpError(409, 'python-mirror-unavailable');
+  async installFromMirror(id: string, path: unknown, expectedSha256: unknown, signal: AbortSignal, download = fetch) {
+    const unavailable = () => new HttpError(409, 'python-mirror-unavailable');
+    const mirror = this.mirror().url;
+    const base = mirrorUrl(mirror);
+    if (!base) throw unavailable();
+    this.meta(id);
+    if (typeof path !== 'string' || path.length > 1024 || !path.split('/').every(segment => /^[\w+-][\w.+!-]*$/.test(segment)) ||
+        typeof expectedSha256 !== 'string' || !sha256Pattern.test(expectedSha256)) {
+      throw new HttpError(422, 'python-wheel-invalid', { reason: 'pin' });
+    }
+    const filename = path.split('/').at(-1)!;
+    if (!wheelName.test(filename)) throw new HttpError(422, 'python-wheel-invalid', { reason: 'filename' });
+    base.pathname = base.pathname.replace(/\/?$/, '/');
+    const url = new URL(path, base);
+    if (url.origin !== base.origin || !url.pathname.startsWith(base.pathname)) throw unavailable();
+    let bytes: Buffer;
+    try {
+      const response = await download(url, { signal, redirect: 'error', credentials: 'omit' });
+      const length = Number(response.headers.get('content-length'));
+      if (!response.ok || !response.body || length > wheelLimit) {
+        await response.body?.cancel();
+        throw unavailable();
+      }
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          size += value.length;
+          if (size > wheelLimit) {
+            await reader.cancel();
+            throw unavailable();
+          }
+          chunks.push(value);
+        }
+      } finally { reader.releaseLock(); }
+      bytes = Buffer.concat(chunks, size);
+    } catch {
+      signal.throwIfAborted();
+      throw unavailable();
+    }
+    signal.throwIfAborted();
+    if (this.mirror().url !== mirror) throw unavailable();
+    return this.installWheel(id, filename, bytes, expectedSha256, 'mirror');
   }
+}
+
+function mirrorUrl(value: unknown) {
+  if (typeof value !== 'string' || value.length > 2048 || /[\\\s?#]/.test(value)) return;
+  const url = URL.parse(value);
+  if (url?.protocol !== 'https:' || url.username || url.password ||
+      /(?:^|\.)(?:pypi\.org|pypi\.python\.org|pythonhosted\.org)\.?$/i.test(url.hostname)) return;
+  return url;
 }

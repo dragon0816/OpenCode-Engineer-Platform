@@ -28,7 +28,7 @@ async function wheelUpload(request: IncomingMessage) {
 }
 
 export function pythonEnvironmentRoutes(environments: PythonEnvironments, sandbox: PythonSandbox) {
-  return async (path: string, method: string, request: IncomingMessage, body: () => Promise<Record<string, unknown>>) => {
+  return async (path: string, method: string, request: IncomingMessage, body: () => Promise<Record<string, unknown>>, signal: AbortSignal) => {
     const get = method === 'GET';
     if (path === '/api/python-envs' && get) {
       return { environments: environments.list(), limits: sandbox.limits(), mirror: environments.mirror() };
@@ -38,11 +38,16 @@ export function pythonEnvironmentRoutes(environments: PythonEnvironments, sandbo
       const { url } = await body();
       return environments.saveMirror(url ?? null);
     }
-    const env = /^\/api\/python-envs\/([a-f\d]{32})\/(wheels|remove-package)$/.exec(path);
+    const env = /^\/api\/python-envs\/([a-f\d]{32})\/(wheels|mirror-wheel|remove-package)$/.exec(path);
     if (env && !get) {
       if (env[2] === 'wheels') {
         const upload = await wheelUpload(request);
         return environments.importWheel(env[1], upload.filename, upload.bytes, upload.sha256);
+      }
+      if (env[2] === 'mirror-wheel') {
+        const { path: wheel, sha256, approved, ...extra } = await body();
+        if (approved !== true || Object.keys(extra).length) throw new HttpError(403, 'python-mirror-approval-required');
+        return environments.installFromMirror(env[1], wheel, sha256, signal);
       }
       const { name } = await body();
       if (typeof name !== 'string' || name.length > 100) throw new HttpError(400, 'python-package-missing');

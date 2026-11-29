@@ -124,6 +124,25 @@ export function bindBuilderReview({ openPanel, openWorkflow, openSkillRevision, 
     hash.maxLength = 64;
     hash.placeholder = t('builder.hash-placeholder');
     hash.dataset.wheelHash = '';
+    const mirror = element('input');
+    mirror.type = 'url';
+    mirror.maxLength = 2048;
+    const mirrorForm = element('form', undefined, 'settings-group');
+    const mirrorLabel = element('label', message('builder.python-mirror'));
+    const mirrorSave = element('button', message('builder.mirror-save'));
+    mirrorLabel.append(mirror);
+    mirrorForm.append(mirrorLabel, mirrorSave);
+    mirrorForm.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (!event.isTrusted || mirrorSave.disabled) return;
+      mirrorSave.disabled = true;
+      try {
+        await request('/api/python-envs/mirror', { data: { url: mirror.value.trim() || null }, signal });
+        await load();
+        setText(status, message('hostGrants.saved'));
+      } catch (error) { if (!signal.aborted) setText(status, errorText(error)); }
+      finally { mirrorSave.disabled = false; }
+    });
     const list = element('div');
     async function load() {
       const state = await request('/api/python-envs', { signal });
@@ -131,7 +150,7 @@ export function bindBuilderReview({ openPanel, openWorkflow, openSkillRevision, 
       const limits = state.limits;
       list.append(data('p', message('builder.python-limits', { minutes: Math.round(limits.timeoutSeconds / 60), memory: limits.memoryMiB,
         files: limits.outputFiles, output: limits.outputMiB }), 'muted'));
-      list.append(data('p', message('builder.python-mirror'), 'muted'));
+      mirror.value = state.mirror.url ?? '';
       for (const env of state.environments) {
         const section = element('section', undefined, 'builder-env');
         section.append(data('h4', `${env.agent} · ${env.project}`));
@@ -157,13 +176,31 @@ export function bindBuilderReview({ openPanel, openWorkflow, openSkillRevision, 
         });
         upload.dataset.wheelImport = env.id;
         section.append(packages, upload);
+        if (state.mirror.available) {
+          const wheel = element('input');
+          wheel.maxLength = 1024;
+          const label = element('label', message('builder.mirror-relative-wheel'));
+          label.append(wheel);
+          const download = action(message('builder.mirror-approve-install'), async () => {
+            if (!window.confirm(t('builder.mirror-confirm'))) return;
+            download.disabled = true;
+            try {
+              await request('/api/python-envs/' + env.id + '/mirror-wheel',
+                { data: { path: wheel.value.trim(), sha256: hash.value.trim(), approved: true }, signal });
+              await load();
+              setText(status, message('builder.wheel-imported'));
+            } catch (error) { if (!signal.aborted) setText(status, errorText(error)); }
+            finally { download.disabled = false; }
+          });
+          section.append(label, download);
+        }
         list.append(section);
       }
       if (!state.environments.length) list.append(element('p', message('builder.python-empty')));
     }
     const picker = element('div', undefined, 'capability-toolbar');
     picker.append(file, hash);
-    body.replaceChildren(element('p', message('builder.python-help')), picker, status, list);
+    body.replaceChildren(element('p', message('builder.python-help')), mirrorForm, picker, status, list);
     await load().catch(error => setText(status, errorText(error)));
   }
 
