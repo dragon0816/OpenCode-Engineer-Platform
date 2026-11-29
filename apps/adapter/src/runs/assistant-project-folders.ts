@@ -349,6 +349,12 @@ export class ProjectFolders {
     return this.db.prepare('SELECT * FROM assistant_project_folders WHERE agent_id=?').get(agent) as Binding | undefined;
   }
 
+  terminalDirectory(agent: string, revision: number) {
+    const binding = this.get(agent);
+    if (!binding || binding.revision !== revision) throw conflict();
+    return this.checked(binding);
+  }
+
   view(agent: string) {
     const binding = this.get(agent);
     if (!binding) return null;

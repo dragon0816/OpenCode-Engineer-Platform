@@ -8,6 +8,8 @@ import { homedir } from 'node:os';
 import { jsonInput, send } from '../../../scripts/phase0/probe-http.ts';
 import { testCustomMcp } from '../../launcher/src/custom-mcp-probe.ts';
 import { atRepo } from '../../launcher/src/paths.ts';
+import { ProjectTerminals } from './http/project-terminal.ts';
+import { localHostId } from './runs/project-host.ts';
 import { openBrowser } from '../../launcher/src/browser.ts';
 import type { Runtime } from '../../launcher/src/runtime.ts';
 import { goldFixture } from '../../../tests/fixtures/knowledge/gold.ts';
@@ -137,6 +139,9 @@ const assets = new Map([
   ['/agents.js', ['src/agents.js', 'text/javascript; charset=utf-8']],
   ['/project-explorer.js', ['src/project-explorer.js', 'text/javascript; charset=utf-8']],
   ['/project-highlight.js', ['vendor/project-highlight.js', 'text/javascript; charset=utf-8']],
+  ['/project-terminal.js', ['src/project-terminal.js', 'text/javascript; charset=utf-8']],
+  ['/terminal-emulator.js', ['vendor/terminal-emulator.js', 'text/javascript; charset=utf-8']],
+  ['/terminal-emulator.css', ['vendor/terminal-emulator.css', 'text/css; charset=utf-8']],
   ['/provider-logos.js', ['src/provider-logos.js', 'text/javascript; charset=utf-8']],
   ['/project-dialog.js', ['src/project-dialog.js', 'text/javascript; charset=utf-8']],
   ['/channels.js', ['src/channels.js', 'text/javascript; charset=utf-8']],
@@ -425,6 +430,13 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const projectGit = pluginOptions?.projectGit ?? new ProjectGit(projectGitState);
   const projectSecrets = dpapiStorage(projectGitState, 'credentials');
   const management = agentManagement(root, store, runtime, telegram, external, { dataRoot: pluginRoot, git: projectGit, secrets: projectSecrets });
+  const terminals = new ProjectTerminals();
+  const terminalBinding = (id: string) => {
+    if (!store.agents().some(agent => agent.id === id && agent.role === 'specialist' && agent.state === 'active')) return;
+    const binding = store.assistantProjects?.view(id);
+    if (binding?.hostId === localHostId) return binding;
+  };
+  const reconcileTerminals = () => terminals.reconcile(terminalBinding, owner => auth.stillPaired(owner));
   const gitReferences = new GitReferences(root, pluginOptions?.attachmentGit ?? projectGit);
   const loginExchanges = new Map<string, { owner: string; relay: LoginExchange }>();
   const capabilities = capabilityManagement(store, runtime.knowledge, referencePicker ?? pickLocalReference, workflows, workflowAuthoring, () => runtime.alias,
@@ -666,7 +678,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
     if (path === '/api/pair' && method === 'POST') {
       const { ticket } = await body(request);
-      send(response, 200, auth.pair(request, response, ticket));
+      const pairing = auth.pair(request, response, ticket);
+      await reconcileTerminals();
+      send(response, 200, pairing);
       return;
     }
     const agentPath = /^\/api\/agents(?:\/|$)/.test(path);
@@ -674,12 +688,31 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const agentControl = /^\/api\/agents(?:\/[a-z\d_-]{1,80}(?:\/workspaces\/[a-z\d_-]{1,80}\/sessions)?)?$/.test(path);
     const projectChanges = /^\/api\/agents\/([a-z\d_-]{1,80})\/project-changes(?:\/([a-f\d-]+))?$/.exec(path);
     const projectFiles = /^\/api\/agents\/([a-z\d_-]{1,80})\/project-files$/.exec(path);
+    const terminal = /^\/api\/agents\/([a-z\d_-]{1,80})\/terminal\/(list|open|([a-f\d-]{36})\/(stream|input|resize|close))$/.exec(path);
     const telegramHistory = /^\/api\/agents\/([a-z\d_-]{1,80})\/telegram-history(?:\/([\da-f-]+))?$/.exec(path);
     const { csrf } = auth.authorize(request,
       path === '/api/settings/model/gateway' || path === '/api/settings/model/gateway/search' ||
       path === '/api/settings/model/search' || path === '/api/settings/web-audit' || path === '/api/web/browser-handoff' ||
       path === '/api/settings/channels' || path === '/api/settings/delegation-budgets' ||
-      agentControl || Boolean(telegramHistory || projectChanges || projectFiles) || path.endsWith('/voice-policy'));
+      agentControl || Boolean(telegramHistory || projectChanges || projectFiles || terminal) || path.endsWith('/voice-policy'));
+    if (terminal) {
+      if (method !== 'POST') throw new HttpError(405, 'method-not-allowed');
+      const [, project, action, id, operation] = terminal;
+      const input = await body(request, operation === 'input' ? 50 * 1024 : 1024);
+      if (!auth.stillPaired(csrf)) throw new HttpError(403, 'pairing-expired');
+      const binding = terminalBinding(project);
+      if (!binding) throw new HttpError(404, 'terminal-unbound');
+      if (action === 'list') return send(response, 200, terminals.list(project, csrf));
+      if (action === 'open') {
+        const path = store.assistantProjects!.terminalDirectory(project, binding.revision);
+        return send(response, 201, terminals.open(project, { path, revision: binding.revision }, csrf, input));
+      }
+      if (operation === 'stream') return terminals.stream(project, csrf, id, input, response);
+      if (operation === 'input') terminals.input(project, csrf, id, input);
+      if (operation === 'resize') terminals.resize(project, csrf, id, input);
+      if (operation === 'close') await terminals.closeSession(project, csrf, id);
+      return send(response, 200, {});
+    }
     const proposalHeader = header(request, 'x-oep-chat-proposal');
     function claimProposal(input?: Record<string, unknown>) {
       if (proposalHeader) return proposals.claim(proposalHeader, csrf, path, input);
@@ -986,7 +1019,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const detailRoute = /^\/api\/agents\/([a-z\d_-]{1,80})$/.exec(path);
     if (detailRoute) {
       const id = detailRoute[1];
-      send(response, 200, agentModels(method === 'GET' ? management.detail(id) : await management.update(id, await body(request, 160 * 1024))));
+      const result = method === 'GET' ? management.detail(id) : await management.update(id, await body(request, 160 * 1024));
+      if (method === 'POST') await reconcileTerminals();
+      send(response, 200, agentModels(result));
       return;
     }
     if (avatarRoute && method === 'GET') {
@@ -2406,6 +2441,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       scheduled.close();
       mcpOAuth.close();
       const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+      const terminalsStopped = terminals.close();
       const stopped = chat.close();
       const pluginStopped = pluginRuntime.close();
       const mailboxStopped = mailbox.close();
@@ -2417,7 +2453,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       await dispatcher.close();
       await intakeStopped;
       await Promise.all([stopped, pluginStopped, mailboxStopped, workflowStopped, telegram.close(), extraction?.close(), knowledgeGit?.stop(),
-        external.close(), ...active]);
+        external.close(), terminalsStopped, ...active]);
       store.close();
     },
   };
