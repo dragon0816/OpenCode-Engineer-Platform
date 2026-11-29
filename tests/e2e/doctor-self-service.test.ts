@@ -38,7 +38,7 @@ test('paired Main chat renders all proposals as owner consent cards and Doctor e
       toolCall(index, 'call_synthetic_' + index, name, inputs[index])), 'tool_calls');
   };
   const runtime = await startRuntime(audit, { alias: 'synthetic', key: randomUUID(),
-    url: 'http://example.invalid/v1', fetch: upstream, isolatedJob: true }, join(root, 'profile'));
+    url: 'http://gateway.example.invalid/v1', fetch: upstream, isolatedJob: true }, join(root, 'profile'));
   try {
     const adapter = await startAdapter(root, runtime, () => {});
     try {
@@ -73,6 +73,11 @@ test('paired Main chat renders all proposals as owner consent cards and Doctor e
         assert.equal(run.status, 202);
         const proposalLog = join(root, 'chat-proposals.jsonl');
         await until(async () => {
+          const turnLog = join(audit, 'web-turns.jsonl');
+          if (existsSync(turnLog)) {
+            const turn = readFileSync(turnLog, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)).at(-1);
+            assert.ok(!turn || turn.state === 'verified', 'The synthetic turn must complete successfully');
+          }
           if (!existsSync(proposalLog)) return;
           return readFileSync(proposalLog, 'utf8').split('\n')
             .filter(line => line && JSON.parse(line).event === 'prepared').length === 6 ? true : undefined;
