@@ -28,6 +28,7 @@ test('the paired Chromium project terminal preserves output and copies selection
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
   const workspace = join(fixture, 'project');
   mkdirSync(workspace);
+  let reply = '';
   const runtime = {
     root, version: '2.3.2', alias: 'synthetic-terminal', gatewayCursor: () => 0, gatewaySince: () => [],
     aliases: ['synthetic-terminal'], builtInAliases: ['synthetic-terminal'], credentialsConfigured: true,
@@ -36,7 +37,8 @@ test('the paired Chromium project terminal preserves output and copies selection
     endpoint: { request: async () => new Response(null, { status: 503 }) },
     client: {
       session: { create: async (profile: object) => ({ ...profile, id: randomUUID() }) },
-      message: { list: async () => ({ data: [] }) },
+      message: { list: async () => ({ data: reply ? [{ id: 'synthetic-command-reply', type: 'assistant',
+        time: { created: 1000 }, content: [{ type: 'text', text: reply }] }] : [] }) },
     },
   } as unknown as Runtime;
   const adapter = await startAdapter(root, runtime, () => {});
@@ -61,23 +63,43 @@ test('the paired Chromium project terminal preserves output and copies selection
         projectFolder: { path: workspace, classification: 'unclassified', confirm: true } });
       assert.equal(project.status, 201);
       const projectSelector = '[data-project-agent="' + project.result.agent.id + '"] .project-rail-open';
+      const main = await post<{ id: string }>('/api/projects/default/sessions', { agent: 'inspector' });
+      assert.equal(main.status, 201);
+      const mainSession = `[data-session="${main.result.id}"]`;
+      await browser.command('Browser.grantPermissions', { origin: new URL(adapter.pairURL()).origin,
+        permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
+      await browser.command('Emulation.setFocusEmulationEnabled', { enabled: true });
+      const reload = async (locale: string) => {
+        await browser.evaluate(`localStorage.setItem('oep.locale', ${JSON.stringify(locale)}); location.reload()`);
+        await browser.ready(`document.documentElement.lang === ${JSON.stringify(locale)} && ${get(projectSelector)}`);
+      };
+      const trackTurns = () => browser.evaluate(`(() => {
+        const fetchOriginal = window.fetch;
+        window.syntheticTurnRequests = 0;
+        window.syntheticPastes = [];
+        window.fetch = (input, ...options) => {
+          if (typeof input === 'string' && input.endsWith('/turns')) window.syntheticTurnRequests++;
+          if (typeof input === 'string' && input.endsWith('/input')) {
+            const { text, paste } = JSON.parse(options[0].body);
+            if (paste) window.syntheticPastes.push(text);
+          }
+          return fetchOriginal(input, ...options);
+        };
+      })()`);
+      const enter = async (activateButton = false) => {
+        await browser.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13,
+          ...(activateButton && { text: '\r' }) });
+        await browser.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+      };
       for (const locale of ['zh-TW', 'en']) for (const width of [390, 1440]) {
         await t.test(locale + ' at ' + width + ' px', async () => {
           await browser.command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
-          await browser.evaluate(`localStorage.setItem('oep.locale', ${JSON.stringify(locale)}); location.reload()`);
-          await browser.ready(`document.documentElement.lang === ${JSON.stringify(locale)} && ${get(projectSelector)}`);
+          await reload(locale);
           await click(projectSelector);
           await visible('#composer-terminal-tab');
           await browser.ready("document.querySelector('#prompt').disabled === false");
           assert.equal(await browser.evaluate(get('#composer-terminal-tab') + '.textContent'), locale === 'en' ? 'Terminal' : '終端機');
-          await browser.evaluate(`(() => {
-            const fetchOriginal = window.fetch;
-            window.syntheticTurnRequests = 0;
-            window.fetch = (input, ...options) => {
-              if (typeof input === 'string' && input.endsWith('/turns')) window.syntheticTurnRequests++;
-              return fetchOriginal(input, ...options);
-            };
-          })()`);
+          await trackTurns();
           const toggle = async () => {
             await browser.command('Input.dispatchKeyEvent', { type: 'keyDown', key: '`', code: 'Backquote', modifiers: 2, windowsVirtualKeyCode: 192 });
             await browser.command('Input.dispatchKeyEvent', { type: 'keyUp', key: '`', code: 'Backquote', modifiers: 2, windowsVirtualKeyCode: 192 });
@@ -99,8 +121,7 @@ test('the paired Chromium project terminal preserves output and copies selection
             clipboardData.setData('text/plain', ${JSON.stringify(command)});
             document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
           })()`);
-          await browser.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
-          await browser.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+          await enter();
           await browser.ready(`${screen}.includes(${JSON.stringify(marker)})`);
           const lines = await browser.evaluate<string[]>(screen);
           assert.ok(lines.join('').includes('PWD=' + workspace), JSON.stringify(lines));
@@ -135,6 +156,96 @@ test('the paired Chromium project terminal preserves output and copies selection
           await click('#terminal-close');
           await browser.ready("document.querySelectorAll('#terminal-tabs > button').length === 0");
           await until(async () => !alive(pid) || undefined);
+
+          const blockMarker = 'RUN-' + randomUUID().slice(0, 8);
+          // Windows clipboard text uses CRLF. The string literal also checks the shell received the literal CRLF and tab.
+          const block = "$probe = 'a\t\r\nb'  \r\n$mark = 'RUN-' + '" + blockMarker.slice(4) + "'\r\n" +
+            "if ($probe -ceq ('a'+[char]9+[char]13+[char]10+'b')) { [Console]::WriteLine($mark); " +
+            "[Console]::WriteLine(('PI'+'D=') + $PID) }";
+          const hiddenBlock = "Write-Output 'before\u202eafter'";
+          const bashMarker = 'BASH-' + randomUUID().slice(0, 8);
+          const bashBlock = "probe='a\t\nb'\n" +
+            "if [ \"$probe\" = $'a\\t\\nb' ]; then printf '%s\\n' '" + bashMarker + "'; fi";
+          const blocks = '#messages .shell-command';
+          const run = `${blocks}:first-child .shell-command-run`;
+          const copy = `${blocks}:first-child .shell-command-copy`;
+          const wrap = `${blocks}:first-child .shell-command-wrap`;
+          const hidden = `${blocks}:nth-child(2)`;
+          reply = '```pwsh\n' + block + '\n```\n```powershell\n' + hiddenBlock + '\n```\n```bash\n' + bashBlock + '\n```';
+          try {
+            await reload(locale);
+            await click(mainSession);
+            await visible(copy);
+            assert.equal(await browser.evaluate(get(run) + '?.checkVisibility() ?? false'), false);
+            assert.equal(await browser.evaluate(get('#composer-tabs') + '.hidden'), true);
+
+            await click(projectSelector);
+            await visible(run);
+            await trackTurns();
+            assert.equal(await browser.evaluate(get(run) + '.textContent'), locale === 'en' ? 'Run in terminal' : '在終端機執行');
+            assert.equal(await browser.evaluate(get(`${hidden} .shell-command-run`) + '?.checkVisibility() ?? false'), false);
+            assert.equal(await browser.evaluate(get(`${hidden} .shell-command-status`) + '.textContent'), locale === 'en'
+              ? 'This command contains invisible characters. Copy it to review.' : '此指令含有不可見字元，請複製後檢查');
+            assert.equal(await browser.evaluate(get(`${hidden} code`) + '.textContent'), hiddenBlock);
+            assert.equal(await browser.evaluate(get(`${blocks}:first-child code`) + '.textContent'), block);
+            await browser.evaluate(get(copy) + '.focus()');
+            await enter(true);
+            await browser.ready(`${get(copy)}.textContent === ${JSON.stringify(locale === 'en' ? 'Copied' : '已複製')}`);
+            assert.equal(await browser.evaluate('navigator.clipboard.readText()'), block);
+            const geometry = await browser.evaluate<{ right: number; viewport: number }>(`({
+              right: ${get(run)}.getBoundingClientRect().right, viewport: window.innerWidth })`);
+            assert.ok(geometry.right > 0 && geometry.right <= geometry.viewport, JSON.stringify(geometry));
+
+            await click(wrap);
+            assert.equal(await browser.evaluate(get(wrap) + '.getAttribute("aria-pressed")'), 'true');
+            await browser.ready("fetch('/api/bootstrap').then(r => r.json()).then(data => data.workbenchSettings.wrapCommands)");
+            await reload(locale);
+            await visible(run);
+            assert.equal(await browser.evaluate(get(wrap) + '.getAttribute("aria-pressed")'), 'true');
+            await click(wrap);
+            await trackTurns();
+            await click(run);
+            assert.equal(await browser.evaluate(get('#project-terminal') + '.hidden'), true);
+            await browser.evaluate(get(run) + '.focus()');
+            await enter(true);
+            await visible('.terminal-display .xterm');
+            await browser.ready(`${screen}.includes(${JSON.stringify(blockMarker)}) && /PID=\\d+/.test(${screen}.join(''))`);
+            const runLines = await browser.evaluate<string[]>(screen);
+            const runPid = Number(runLines.join('').match(/PID=(\d+)/)?.[1]);
+            assert.ok(Number.isSafeInteger(runPid) && runPid > 0 && alive(runPid), JSON.stringify(runLines));
+            pids.add(runPid);
+            assert.equal(runLines.filter(line => line === blockMarker).length, 1);
+            assert.deepEqual(await browser.evaluate('window.syntheticPastes'), [block]);
+            const terminalId = await browser.evaluate(get('#terminal-tabs [aria-selected=true]') + '.dataset.terminal');
+            await toggle();
+            await visible(run);
+            await browser.evaluate(get(run) + '.focus()');
+            await enter(true);
+            await browser.ready(`${screen}.filter(line => line === ${JSON.stringify(blockMarker)}).length === 2`);
+            assert.equal(await browser.evaluate(get('#terminal-tabs [aria-selected=true]') + '.dataset.terminal'), terminalId);
+            assert.equal(await browser.evaluate('window.syntheticTurnRequests'), 0);
+            assert.deepEqual(await browser.evaluate('window.syntheticPastes'), [block, block]);
+            if (locale === 'en' && width === 1440) {
+              const listed = await post<{ shells: string[] }>(`/api/agents/${project.result.agent.id}/terminal/list`, {});
+              assert.equal(listed.status, 200);
+              if (listed.result.shells.includes('git-bash')) {
+                const runBash = `${blocks}:nth-child(3) .shell-command-run`;
+                await toggle();
+                await visible(runBash);
+                await browser.evaluate(get(runBash) + '.focus()');
+                await enter(true);
+                await browser.ready(`${screen}.includes(${JSON.stringify(bashMarker)})`);
+                assert.notEqual(await browser.evaluate(get('#terminal-tabs [aria-selected=true]') + '.dataset.terminal'), terminalId);
+                assert.deepEqual(await browser.evaluate('window.syntheticPastes'), [block, block, bashBlock]);
+                assert.equal(await browser.evaluate('window.syntheticTurnRequests'), 0);
+                await click('#terminal-close');
+                await browser.ready(`${get('#terminal-tabs [aria-selected=true]')}?.dataset.terminal === ${JSON.stringify(terminalId)}`);
+              }
+            }
+            await click('#terminal-close');
+            await browser.ready("document.querySelectorAll('#terminal-tabs > button').length === 0");
+            await until(async () => !alive(runPid) || undefined);
+          } finally { reply = ''; }
         });
       }
     } finally { await browser.close(); }
