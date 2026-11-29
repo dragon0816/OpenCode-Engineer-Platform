@@ -11,6 +11,7 @@ import { collectPDFAssets } from './pdf-assets.mjs';
 import { bundleRuntimes } from './bundled.mjs';
 import { bundlePythonData } from './python-data.mjs';
 import { desktopBuildTools, electronFile, electronRuntime, slimNodeModules } from './desktop.mjs';
+import { upstreamBlockingHits, upstreamReleaseText } from './release-scan.mjs';
 import { biArtifact, packBiPlugin, writeBiPlugin } from '../plugins/bi.mjs';
 import { buildProductDocs, docsIndexPath } from '../../apps/adapter/src/runs/product-docs.ts';
 
@@ -125,11 +126,7 @@ function scan(files) {
       throw new Error('發行路徑未通過敏感資料掃描。');
     } else {
       const hits = detect(decodeText(bytes), secrets);
-      const upstream = path.startsWith('node_modules/') || /\bvendor\/(?:node|python|searxng)\//.test(path) ||
-        path === 'vendor/opencode/openapi.json' || electronFile(path);
-      // Locked upstream distributions include documentation examples and network test values.
-      const blocked = upstream ? hits.filter((hit) =>
-        ['runtime gateway value', 'credential token', 'private key'].includes(hit)) : hits;
+      const blocked = upstreamReleaseText(path) ? hits.filter((hit) => upstreamBlockingHits.includes(hit)) : hits;
       if (blocked.length) throw new Error('發行內容未通過敏感資料掃描：' + path + ' (' + blocked.join(', ') + ')');
     }
   }
