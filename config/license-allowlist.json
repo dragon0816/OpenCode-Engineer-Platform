@@ -1,5 +1,25 @@
 [
   {
+    "purl": "pkg:npm/node-pty@1.1.0",
+    "license": "MIT",
+    "justification": "Ships the pinned Windows x64 binding for the Windows system ConPTY with its JavaScript loader and license."
+  },
+  {
+    "purl": "pkg:npm/node-addon-api@7.1.1",
+    "license": "MIT",
+    "justification": "Transitive dependency of the native node-pty package. Ships the package metadata and license."
+  },
+  {
+    "purl": "pkg:npm/%40xterm/xterm@6.0.0",
+    "license": "MIT",
+    "justification": "Terminal display for the paired local workbench. The license ships with the generated browser bundle."
+  },
+  {
+    "purl": "pkg:npm/%40xterm/addon-fit@0.11.0",
+    "license": "MIT",
+    "justification": "Fits the local terminal display to the workbench pane. The license ships with the generated browser bundle."
+  },
+  {
     "purl": "pkg:github/searxng/searxng@b5605b8f2fa2591108ab8e3f4fc16e88f7d66fe4",
     "license": "AGPL-3.0-or-later",
     "justification": "Owner decision 2026-11-28: SearXNG runs unmodified as a separate local process bound to 127.0.0.1 for one user, never linked into OEP code. OEP ships the AGPL-3.0 text and the exact corresponding source reference, including its launcher and pwd shim, in vendor/searxng/SOURCE.md. Legal review is required before company-wide distribution."

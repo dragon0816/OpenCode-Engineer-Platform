@@ -30,6 +30,14 @@ test('兩次建置的 ZIP 完全相同，且清單涵蓋每個發行檔案', () 
     });
     assert.equal(sha256(archives[0]), sha256(archives[1]));
     const files = unzipSync(archives[0]);
+    const { nodePty } = JSON.parse(readFileSync('config/runtime.pin.json', 'utf8'));
+    assert.equal(sha256(files[nodePty.windowsX64.path]), nodePty.windowsX64.sha256);
+    assert.ok(!Object.keys(files).some(path => path.startsWith('node_modules/node-pty/prebuilds/') && path !== nodePty.windowsX64.path));
+    const terminalComponents = JSON.parse(Buffer.from(files['sbom.cdx.json']).toString('utf8')).components;
+    for (const purl of ['pkg:npm/node-pty@1.1.0', 'pkg:npm/%40xterm/xterm@6.0.0', 'pkg:npm/%40xterm/addon-fit@0.11.0']) {
+      assert.ok(terminalComponents.some(item => item.purl === purl), purl);
+    }
+    assert.deepEqual(Buffer.from(files['apps/web/vendor/terminal-emulator.js']), readFileSync('apps/web/vendor/terminal-emulator.js'));
     assert.ok(files['workers/bi/worker.py']?.length);
     const plugin = verifyPackage(Buffer.from(files[biArtifact]));
     assert.equal(plugin.manifest.id, 'oep.bi-knowledge');

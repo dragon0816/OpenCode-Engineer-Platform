@@ -20,6 +20,9 @@ const read = (path) => readFileSync(join(root, path));
 const json = (value) => Buffer.from(JSON.stringify(value, null, 2) + '\n');
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const pin = JSON.parse(read('config/opencode.pin.json'));
+const runtimePin = JSON.parse(read('config/runtime.pin.json'));
+const ptyPackage = 'node_modules/node-pty';
+const ptyBinary = runtimePin.nodePty.windowsX64.path;
 const lock = JSON.parse(read('package-lock.json'));
 const upstream = 'https://github.com/anomalyco/opencode';
 const asset = upstream + '/releases/download/' + pin.tag + '/' + pin.windowsX64.asset;
@@ -87,6 +90,22 @@ function collectPackage(files, scratch, path) {
   }
 }
 
+function collectProductionPackage(files, scratch, path) {
+  if (path === ptyPackage) {
+    // Keep the system ConPTY binding and its JavaScript loader, without WinPTY, debug symbols or other platforms.
+    const runtime = {};
+    collectPackage(runtime, scratch, path + '/lib');
+    Object.assign(files, Object.fromEntries(Object.entries(runtime).filter(([name]) =>
+      name.endsWith('.js') && !name.endsWith('.test.js'))));
+    files[ptyBinary] = verified(readFileSync(join(scratch, ptyBinary)), runtimePin.nodePty.windowsX64.sha256);
+  } else if (path !== 'node_modules/node-addon-api') {
+    collectPackage(files, scratch, path);
+    return;
+  }
+  const license = path === ptyPackage ? 'LICENSE' : 'LICENSE.md';
+  for (const name of [license, 'package.json']) files[path + '/' + name] = readFileSync(join(scratch, path, name));
+}
+
 // One license component per upstream project of the vendored default Skills, derived from their reviewed manifest.
 function vendoredSkillComponents(files, skillRoot) {
   const text = (path) => Buffer.from(files[path]).toString('utf8');
@@ -116,7 +135,7 @@ function scan(files) {
   }
   const secrets = [...known];
   for (const [path, bytes] of Object.entries(files)) {
-    if (/\.(exe|dll|pyd|cat|zip|pak|bin|dat)$/i.test(path) && (path.startsWith('vendor/') || electronFile(path))) {
+    if (path === ptyBinary || /\.(exe|dll|pyd|cat|zip|pak|bin|dat)$/i.test(path) && (path.startsWith('vendor/') || electronFile(path))) {
       // Pinned binary payloads are checked for exact local secret bytes.
       if (secrets.some((secret) => ['utf8', 'utf16le'].some((encoding) =>
         Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).includes(Buffer.from(secret, encoding))))) {
@@ -164,16 +183,22 @@ async function main() {
 
     const components = [];
     for (const [path, entry] of productionPackages(lock)) {
-      collectPackage(files, scratch, path);
-      components.push(npmComponent(path, entry, files, pin));
+      collectProductionPackage(files, scratch, path);
+      const component = npmComponent(path, entry, files, pin);
+      if (path === ptyPackage) {
+        if (component.version !== runtimePin.nodePty.version) throw new Error('Review the pinned node-pty binding.');
+        component.binarySha256 = runtimePin.nodePty.windowsX64.sha256;
+      }
+      components.push(component);
     }
     components.push(...collectPDFAssets(files, lock));
-    const highlightPackage = 'node_modules/highlight.js';
-    const highlight = npmComponent(highlightPackage, lock.packages[highlightPackage], {
-      [highlightPackage + '/package.json']: read(highlightPackage + '/package.json'),
-      [highlightPackage + '/LICENSE']: files['apps/web/vendor/highlight.LICENSE'],
-    }, pin);
-    components.push(highlight);
+    for (const [name, license] of [['highlight.js', 'highlight'], ['@xterm/xterm', 'xterm'], ['@xterm/addon-fit', 'xterm-fit']]) {
+      const path = 'node_modules/' + name;
+      components.push(npmComponent(path, lock.packages[path], {
+        [path + '/package.json']: read(path + '/package.json'),
+        [path + '/LICENSE']: files['apps/web/vendor/' + license + '.LICENSE'],
+      }, pin));
+    }
     const [archive, openapi] = await Promise.all([download(asset, pin.windowsX64.sha256), download(spec, pin.openapi.sha256)]);
     files['vendor/opencode/opencode.exe'] = verified(unzipSync(archive, { filter: ({ name }) => name === 'opencode.exe' })['opencode.exe'],
       pin.windowsX64.binarySha256);
@@ -191,7 +216,6 @@ async function main() {
     components.push(...vendoredSkillComponents(files, skillRoot));
     const wheels = pythonComponents(read('tests/oracles/requirements.txt').toString('utf8'));
     components.push(...wheels);
-    const runtimePin = JSON.parse(read('config/runtime.pin.json'));
     if (bundled) {
       components.push(...await bundleRuntimes(files, runtimePin, wheels, download, read, { node: !desktop }));
       components.push(...await bundlePythonData(files, runtimePin.pythonData, wheels, download));
@@ -199,7 +223,7 @@ async function main() {
     if (desktop) {
       components.push(...await electronRuntime(files, runtimePin, download, version));
       // License texts were captured above; the code is replaced by tree-shaken bundles.
-      await slimNodeModules(files, productionPackages(lock).map(([path]) => path));
+      await slimNodeModules(files, productionPackages(lock).map(([path]) => path).filter(path => path !== ptyPackage));
       components.push(...desktopBuildTools(lock, runtimePin));
     }
     Object.assign(files, complianceArtifacts(components));

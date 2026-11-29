@@ -310,6 +310,44 @@ test('the packaged desktop app pairs, chats, guards its window, installs plugins
     await page.ready(`document.querySelector('#messages').textContent.includes(${JSON.stringify(reply)})`, 120_000);
     assert.ok(gateway.chats.some((body) => body.includes('Synthetic desktop question')));
 
+    await t.test('the packaged Electron service runs the project terminal and reaps its shell', async () => {
+      const folder = join(root, 'synthetic-terminal-project');
+      mkdirSync(folder);
+      const { revision } = await page!.api<{ revision: number }>('/api/agents');
+      const { agent } = await page!.api<{ agent: { id: string; revision: number } }>('/api/agents', {
+        revision, name: 'Synthetic desktop terminal', projectFolder: { path: folder, classification: 'unclassified', confirm: true },
+      });
+      const route = '/api/agents/' + agent.id + '/terminal/';
+      const { id } = await page!.api<{ id: string }>(route + 'open', { shell: 'powershell', cols: 240, rows: 24 });
+      const session = route + id;
+      let pid: number | undefined;
+      try {
+        await page!.evaluate(`(() => {
+          window.syntheticTerminal = '';
+          void fetch('/api/bootstrap').then(r => r.json()).then(async ({ csrf }) => {
+            const response = await fetch(${JSON.stringify(session + '/stream')}, { method: 'POST',
+              headers: { 'content-type': 'application/json', 'x-oep-csrf': csrf }, body: '{"after":0}' });
+            for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) window.syntheticTerminal += chunk;
+          });
+        })()`);
+        await page!.ready("window.syntheticTerminal?.includes('PS ')");
+        await page!.api(session + '/input', { text: "[Console]::WriteLine(('BOUND'+'=') + (Get-Location).Path); [Console]::WriteLine(('PID'+'=') + $PID)\r" });
+        await page!.ready(`/PID=\\d+/.test(window.syntheticTerminal) && window.syntheticTerminal.includes(${JSON.stringify(JSON.stringify('BOUND=' + folder).slice(1, -1))})`);
+        pid = await page!.evaluate<number>('Number(window.syntheticTerminal.match(/PID=(\\d+)/)[1])');
+        assert.ok(pid > 0);
+        assert.doesNotThrow(() => process.kill(pid!, 0));
+      } finally {
+        await page!.api(session + '/close', {});
+      }
+      await until(async () => {
+        try { process.kill(pid!, 0); }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true;
+          throw error;
+        }
+      });
+    });
+
     // The 1.0.15 additions start from the packaged files: the default browsing Skills, the bundled SearXNG
     // (vendor/python and vendor/searxng) and the dedicated Edge profile under the data root.
     const skills = await page.api<{ skills: { name: string }[] }>('/api/capabilities/skills');

@@ -6,7 +6,7 @@ using System.Security.Principal;
 using System.Text;
 using System.Threading;
 
-public sealed class PhaseZeroJob : IDisposable
+public sealed partial class PhaseZeroJob : IDisposable
 {
     [StructLayout(LayoutKind.Sequential)]
     private struct BasicLimits

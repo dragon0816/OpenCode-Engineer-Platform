@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
   <title data-i18n="ui.oep-workbench"></title>
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/terminal-emulator.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -713,6 +714,11 @@
           </div>
         </form>
       </dialog>
+      <div id="composer-tabs" role="tablist" data-i18n-aria-label="terminal.composer-tabs" hidden>
+        <button id="composer-chat-tab" role="tab" type="button" aria-controls="composer" aria-selected="true" data-i18n="terminal.chat"></button>
+        <button id="composer-terminal-tab" role="tab" type="button" aria-controls="project-terminal" aria-selected="false"
+          aria-keyshortcuts="Control+`" tabindex="-1" data-i18n="terminal.title"></button>
+      </div>
       <form id="composer">
         <div id="chat-browser-handoff"></div>
         <p id="chat-browser-approval" class="browser-approval" role="status" hidden></p>
@@ -775,10 +781,24 @@
         <div class="composer-footer">
           <small data-i18n="ui.enter-to-send-shift-enter-for-a"></small>
           <details id="shortcuts"><summary data-i18n="ui.keyboard-shortcuts"></summary>
-            <p><span data-i18n="ui.enter-to-send"></span><br><span data-i18n="ui.shift-enter-for-a-new-line"></span><br><span data-i18n="ui.esc-to-return-to-the-message-box"></span><br><span data-i18n="ui.ctrl-shift-s-to-stop-processing"></span><br><span data-i18n="ui.ctrl-b-to-toggle-sidebar"></span></p>
+            <p><span data-i18n="ui.enter-to-send"></span><br><span data-i18n="ui.shift-enter-for-a-new-line"></span><br><span data-i18n="ui.esc-to-return-to-the-message-box"></span><br><span data-i18n="ui.ctrl-shift-s-to-stop-processing"></span><br><span data-i18n="ui.ctrl-b-to-toggle-sidebar"></span><span id="terminal-shortcut" hidden><br><span data-i18n="terminal.shortcut"></span></span></p>
           </details>
         </div>
       </form>
+      <div id="project-terminal" role="tabpanel" aria-labelledby="composer-terminal-tab" hidden>
+        <div class="terminal-toolbar">
+          <label><span data-i18n="terminal.shell-choice"></span><select id="terminal-shell"></select></label>
+          <button id="terminal-new" type="button" data-i18n="terminal.new" disabled></button>
+          <button id="terminal-close" type="button" data-i18n="terminal.close" disabled></button>
+          <button id="terminal-send-to-chat" type="button" data-i18n="terminal.send-to-chat" disabled></button>
+        </div>
+        <div id="terminal-tabs" role="tablist" data-i18n-aria-label="terminal.title" hidden></div>
+        <div id="terminal-displays"></div>
+        <div class="terminal-status">
+          <span id="terminal-status" role="status"></span>
+          <button id="terminal-reconnect" type="button" data-i18n="terminal.reconnect" hidden></button>
+        </div>
+      </div>
     </section>
     <section class="conversation knowledge" id="jobs-view" aria-labelledby="jobs-title" hidden>
       <header class="page-header"><h1 id="jobs-title" tabindex="-1" data-i18n="ui.schedules-jobs"></h1></header>

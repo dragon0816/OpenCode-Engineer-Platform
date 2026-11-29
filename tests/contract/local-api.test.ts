@@ -10,6 +10,7 @@ import { execFileSync } from 'node:child_process';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { requestedReopen } from '../../apps/launcher/src/browser.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
+import { until } from '../../scripts/phase0/probe-http.ts';
 import { benchmarkJson, benchmarkNames } from '../fixtures/benchmark-upload.ts';
 import { guardedFixtureDirectory } from '../project-test-directory.ts';
 
@@ -198,6 +199,86 @@ test('local API restricts routing, pairing, mutations, file intake and session o
       const removed = await post(route, { action: 'edit', revision: agent.revision, projectFolder: null });
       assert.equal(removed.status, 200);
       assert.equal((await post(endpoint, list)).status, 409);
+    });
+    await t.test('owner terminal routes enforce pairing, binding, frame bounds and tab limits', { skip: process.platform !== 'win32' }, async t => {
+      const fixtures = guardedFixtureDirectory('oep-terminal-contract-');
+      const projects: { id: string; revision: number }[] = [];
+      const sessions: { path: string; id: string }[] = [];
+      const route = (id: string) => '/api/agents/' + id + '/terminal/';
+      const open = { shell: 'powershell', cols: 240, rows: 24 };
+      try {
+        for (let index = 0; index < 3; index++) {
+          const folder = join(fixtures, 'project-' + index);
+          mkdirSync(folder);
+          const current = await (await fetch(origin + '/api/agents', { headers })).json();
+          const response = await post('/api/agents', { revision: current.revision, name: 'Synthetic terminal ' + index,
+            projectFolder: { path: folder, classification: 'unclassified', confirm: true } });
+          assert.equal(response.status, 201);
+          projects.push((await response.json()).agent);
+        }
+        const [first, second, third] = projects.map(project => route(project.id));
+        const unknown = randomUUID();
+        for (const action of ['list', 'open', ...['stream', 'input', 'resize', 'close'].map(action => unknown + '/' + action)]) {
+          const path = first + action;
+          assert.equal((await post(path, {}, { cookie: '' })).status, 401, action);
+          assert.equal((await post(path, {}, { 'x-oep-csrf': 'bad' })).status, 403, action);
+          assert.equal((await post(path, {}, { origin: 'https://example.invalid' })).status, 403, action);
+          assert.equal((await post(route('main') + action, {})).status, 404, action);
+        }
+        const badShell = await post(first + 'open', { ...open, shell: 'C:\\unreviewed\\example.exe' });
+        assert.equal(badShell.status, 409);
+        assert.equal((await post(first + 'list?query=1', {})).status, 400);
+        for (const path of [first, second]) {
+          for (let index = 0; index < 4; index++) {
+            const response = await post(path + 'open', open);
+            assert.equal(response.status, 201, await response.clone().text());
+            sessions.push({ path, id: (await response.json()).id });
+          }
+          assert.equal((await post(path + 'open', open)).status, 409);
+        }
+        assert.equal((await post(third + 'open', open)).status, 409);
+        const { id, path } = sessions[0];
+        assert.equal((await post(path + id + '/input', { text: 'a'.repeat(8193) })).status, 400);
+        assert.equal((await post(path + id + '/resize', { cols: 401, rows: 24 })).status, 400);
+        assert.equal((await post(second + id + '/close', {})).status, 404);
+        const output = await post(path + id + '/stream', { after: 0 });
+        assert.equal(output.status, 200);
+        assert.match(output.headers.get('content-type')!, /^text\/event-stream/);
+        assert.equal(output.headers.get('cache-control'), 'no-store');
+        const reader = output.body!.pipeThrough(new TextDecoderStream()).getReader();
+        let text = '';
+        const read = (async () => {
+          for (;;) {
+            const chunk = await reader.read();
+            if (chunk.done) return;
+            text += chunk.value;
+          }
+        })();
+        try {
+          await until(async () => text.includes('PS ') || undefined);
+          assert.equal((await post(path + id + '/input', { text: "[Console]::WriteLine(('BOUND'+'=') + (Get-Location).Path)\r" })).status, 200);
+          const cwd = 'BOUND=' + join(fixtures, 'project-0');
+          await until(async () => text.includes(JSON.stringify(cwd).slice(1, -1)) || undefined);
+        } finally {
+          await reader.cancel();
+          await read;
+        }
+        const fresh = new URL(server.pairURL());
+        const other = await post('/api/pair', { ticket: fresh.hash.slice(6) }, { cookie: '' });
+        assert.equal(other.status, 200);
+        const otherHeaders = { cookie: other.headers.get('set-cookie')!.split(';')[0], 'x-oep-csrf': (await other.json()).csrf };
+        assert.deepEqual((await (await post(path + 'list', {}, otherHeaders)).json()).sessions, []);
+        assert.equal((await post(path + id + '/stream', { after: 0 }, otherHeaders)).status, 404);
+        const detached = await post('/api/agents/' + projects[0].id, { action: 'edit', revision: projects[0].revision, projectFolder: null });
+        assert.equal(detached.status, 200);
+        assert.equal((await post(first + 'list', {})).status, 404);
+        const replacement = await post(third + 'open', open);
+        assert.equal(replacement.status, 201);
+        sessions.push({ path: third, id: (await replacement.json()).id });
+      } finally {
+        for (const { path, id } of sessions) await post(path + id + '/close', {});
+        t.after(() => rmSync(fixtures, { recursive: true, force: true }));
+      }
     });
     const bootstrap = await (await fetch(`${origin}/api/bootstrap`, { headers: { cookie } })).json();
     assert.equal(bootstrap.csrf, csrf);
