@@ -716,6 +716,17 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [ ] 只在本機、配對後可用；桌面版與瀏覽器版皆可
 - [ ] 等 1.0.17 介面修正批次合併後再派工（避免輸入區衝突）
 
+## 對話中安全輸入密鑰（分支 `t3/secure-chat-secret-entry`）
+
+- [x] 智能體用 `oep_request_secret` 提出要求，存放位置只限三種：既有工具伺服器的憑證欄位、公司 Gateway 金鑰、專案密鑰（名稱規則與保留名稱見決策）。對話出現「需要輸入密鑰」卡片，擁有者在遮罩輸入框輸入，可顯示／隱藏，按「儲存」或「取消」。 [決策](DECISIONS.md#2026-11-29-secure-secret-entry-bounded-waits-and-the-request-input-card) · [介面](design/OEP_PROPOSAL_LAYER.md#secret-entry-request-input)
+- [x] 內容直接送到 `/api/chat-proposals/<id>/secret`（配對、CSRF、Origin 檢查、16 KiB 上限、不接受查詢字串），立即加入遮蔽清單；不寫入對話、提案稽核、記錄、Doctor 回報或模型請求。智能體只得到 `saved`、`cancelled`、`expired`，卡片仍開著時得到 `waiting`。
+- [x] 專案密鑰存在 Windows 認證管理員 `OEP/PROJECT/<專案>/<名稱>`；`projectSecretEnvironment(projectId)` 供專案終端機使用。專案設定（專案資料夾分頁）只列名稱，可「更換」「刪除」。
+- [x] Telegram、委派、排程、智能體任務與外掛事件回合不提供此工具；`oep-doctor` Skill 與回合提示都說明「不要請擁有者把密鑰貼到對話」。
+- [x] 合約測試（`tests/contract/secret-entry.test.ts`）與 Chromium 端對端測試（`tests/e2e/secret-entry.test.ts`，繁中與英文，含取消），已加入 `test:e2e:browser`。
+- [ ] 專案終端機開啟時呼叫 `projectSecretEnvironment` 設定這些變數（專案終端機工作項目）。
+- [ ] 刪除專案時一併刪除它的專案密鑰（後續）。
+- [ ] 在安裝版實際走一次：工具伺服器憑證與 Gateway 金鑰儲存後，從「設定」重新啟動並確認生效。
+
 ## 1.0.18 預設 Skills（設計第 4 節，分支 `t3/bundle-default-skills`）
 
 - [x] 從五個公開 repo 的固定 commit 取件，21 個 Skill 收進 `apps/adapter/default-skills/`，各附 `LICENSE` 與 `ATTRIBUTION.md`；`third-party-skills.json` 記錄來源、雜湊、本地改動與未收檔案。重建方式：`scripts/skills/vendor-default-skills.mjs`（只讀已下載的封存檔，不連網）。 [決策](DECISIONS.md#2026-11-29-default-skills-for-1018-implemented)
