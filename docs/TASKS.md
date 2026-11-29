@@ -676,3 +676,8 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [x] 桌面版 e2e 測試視窗開在畫面外，不搶焦點。
 - [x] 外部幫手改用各家官方標誌（OpenAI、Claude、Cursor，另備 Gemini），NOTICE 加入商標聲明。
 - [x] 重建 `OEP-1.0.17-windows-x64-desktop-setup.exe`（未簽署，見 HANDOFF 2026-11-29）。
+
+## 內建智能體自建能力（提議中）
+
+- [x] 設計與差距分析：[OEP_AGENT_CAPABILITY_BUILDER](design/OEP_AGENT_CAPABILITY_BUILDER.md)（DECISIONS 2026-11-29，狀態 proposed）。
+- [ ] 擁有者決定設計第 7 節 D1–D12，之後再拆 B0–B3 的實作任務。
