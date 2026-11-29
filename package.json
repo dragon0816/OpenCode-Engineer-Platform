@@ -41,7 +41,7 @@
     "test:e2e:searxng": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test --test-concurrency=1 tests/e2e/searxng.test.ts",
     "test:e2e:web-edge": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test --test-concurrency=1 tests/e2e/web-edge.test.ts tests/e2e/agent-browser.test.ts",
     "test:e2e:builder": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test --test-concurrency=1 tests/e2e/builder-sandbox.test.ts tests/e2e/builder-chat.test.ts",
-    "test:e2e:capabilities": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/capabilities.test.ts",
+    "test:e2e:capabilities": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/capabilities.test.ts && node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/office-capabilities.test.ts tests/e2e/host-grants-browser.test.ts",
     "test:e2e:company-workflows": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/company-workflows.test.ts",
     "test:share-platform": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/share-platform.test.ts tests/e2e/share-platform-items.test.ts",
     "test:e2e:sales-orders": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test --test-concurrency=1 tests/e2e/browser-operate.test.ts tests/e2e/sales-orders-report.test.ts",
