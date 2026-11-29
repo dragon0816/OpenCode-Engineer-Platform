@@ -669,7 +669,7 @@ summary { cursor: pointer; }
 #project-dialog { inline-size: min(36rem, calc(100% - 2rem)); max-block-size: calc(100dvh - 2rem); overflow: auto; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: var(--space-4); }
 #project-dialog::backdrop { background: var(--backdrop); }
 #project-create-fields { display: grid; gap: var(--space-2); padding: 0; border: 0; margin: 0; min-inline-size: 0; }
-#project-dialog :is(input:not([type="checkbox"], [type="radio"]), select) { inline-size: 100%; min-inline-size: 0; }
+#project-dialog :is(input:not([type="checkbox"], [type="radio"]), select, textarea) { inline-size: 100%; min-inline-size: 0; }
 #project-main-note { color: var(--muted); }
 .project-folder-choice { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2); }
 #project-create-capabilities { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: var(--space-2); }

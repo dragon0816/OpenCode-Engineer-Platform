@@ -112,7 +112,12 @@ projectGit.run = async (args, credential) => {
   const result = spawnSync('git', [...args.slice(0, -2), bare, folder], { env: gitEnv, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
 };
-let server = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined, async (kind, locale) => {
+const helperOrder = ['claude_code', 'codex_cli', 'gemini_cli', 'cursor_agent'] as const;
+const readyHelpers = new Set<string>();
+let server = await startAdapter(root, runtime, () => {}, false, undefined, undefined, {
+  intakeFixture: provider => ({ installation: 'detected', isolation: 'verified',
+    login: readyHelpers.has(provider) ? 'signedIn' : 'signedOut', version: '1.2.3' }),
+}, undefined, async (kind, locale) => {
   assert.equal(kind, 'folder');
   assert.equal(locale, pickedFolder === projectsRoot ? 'zh-TW' : 'en');
   return [pickedFolder];
@@ -148,6 +153,7 @@ try {
   await page.command('Page.navigate', { url: server.pairURL() });
   await wait(assistant('main') + ' .agent-row-settings');
   await verifyDefaultProjects();
+  await verifyHelperDefaults();
   await verifyChoiceGeometry();
   await click(assistant('main') + ' .agent-row-settings');
   await details();
@@ -404,6 +410,14 @@ async function verifyDefaultProjects() {
   const finalPath = join(projectsRoot, projectName);
   await open();
   assert.equal(await page.evaluate("document.querySelector('#project-create-preview-label').textContent"), '專案資料夾路徑');
+  assert.equal(await selected('#project-create-helper'), 'gateway');
+  const defaultSkills = await page.evaluate<string[]>(`[...document.querySelectorAll('#project-create-capabilities input[name=skills]:checked')]
+    .map(input => input.value).sort()`);
+  for (const id of ['agent-browser', 'hermes-systematic-debugging', 'hermes-test-driven-development', 'web-test']) {
+    assert.ok(defaultSkills.includes(id), id);
+  }
+  assert.ok(!defaultSkills.includes('hermes-docx'));
+  await click('#project-create-capabilities input[value="agent-browser"]');
   await fill('#project-create-project-name', projectName);
   await preview(finalPath);
   assert.equal(await selected('#project-create-path'), '');
@@ -414,9 +428,11 @@ async function verifyDefaultProjects() {
   await click('#project-create-submit');
   await page.ready("!document.querySelector('#project-dialog').open");
   const { agents } = await result(await api.get('/api/agents'));
-  const created = agents.find((entry: { name: string }) => entry.name === `${projectName} 智能體`);
+  const created = agents.find((entry: { name: string }) => entry.name === `${projectName} Coding 智能體`);
   assert.ok(created);
   assert.equal(created.projectFolder.path, finalPath);
+  assert.match(created.instructions, /審查與套用.*核准.*執行相關測試/u);
+  assert.deepEqual([...created.skills].sort(), defaultSkills.filter(id => id !== 'agent-browser'));
   assert.equal(created.projectFolder.access, 'write');
   assert.equal(created.projectFolder.mode, 'review');
   const db = new WebStore(join(root, 'web.sqlite'));
@@ -452,6 +468,8 @@ async function verifyDefaultProjects() {
   assert.equal((await result(await api.post(previewRoute, { repositoryUrl: repoUrl, locale: 'en' }))).path, repoFolder);
   await open();
   await fill('#project-create-project-name', 'Clone specialist');
+  await fill('#project-create-name', 'Picked coding agent');
+  await fill('#project-create-instructions', 'Follow the synthetic repository conventions.');
   await click('#project-create-clone-mode');
   await fill('#project-create-repo-url', repoUrl);
   await preview(repoFolder);
@@ -459,14 +477,43 @@ async function verifyDefaultProjects() {
   await click('#project-create-submit');
   await page.ready("!document.querySelector('#project-dialog').open");
   assert.ok(existsSync(join(repoFolder, '.git', 'config')));
-  const cloned = (await result(await api.get('/api/agents'))).agents.find((entry: { name: string }) => entry.name === 'Clone specialist Assistant');
+  const cloned = (await result(await api.get('/api/agents'))).agents.find((entry: { name: string }) => entry.name === 'Picked coding agent');
   assert.deepEqual(cloned.projectFolder.repository, { url: repoUrl, origin: 'clone' });
   assert.equal(cloned.projectFolder.path, repoFolder);
+  assert.equal(cloned.instructions, 'Follow the synthetic repository conventions.');
 
   pickedFolder = explorerFolder;
   await page.evaluate("localStorage.setItem('oep.locale', 'zh-TW')");
   await reload();
   console.log('Projects root setting, bilingual previews, collision confirmation, project review and offline Git clone passed in Chromium.');
+}
+
+async function verifyHelperDefaults() {
+  const database = new WebStore(join(root, 'web.sqlite'));
+  try {
+    for (const provider of helperOrder) {
+      database.external.saveSettings({ ...database.external.settings(provider), enabled: true, termsConfirmed: provider === 'claude_code' });
+      readyHelpers.add(provider);
+    }
+    for (const provider of [...helperOrder, 'gateway']) {
+      await click('#new-project');
+      await wait('#project-create-fields:enabled');
+      assert.equal(await selected('#project-create-helper'), provider);
+      if (provider === 'claude_code') {
+        await fill('#project-create-helper', 'cursor_agent');
+        await fill('#project-create-classification', 'confidential');
+        assert.equal(await selected('#project-create-helper'), 'gateway');
+        assert.equal(await page.evaluate("document.querySelector('#project-create-helper').disabled"), true);
+        await fill('#project-create-classification', 'public');
+        assert.equal(await selected('#project-create-helper'), 'cursor_agent');
+      }
+      await click('#project-create-cancel');
+      readyHelpers.delete(provider);
+    }
+  } finally {
+    for (const provider of helperOrder) database.external.saveSettings({ ...database.external.settings(provider), enabled: false });
+    database.close();
+  }
 }
 
 async function verifyExplorer(db: WebStore) {
@@ -500,7 +547,7 @@ async function verifyExplorer(db: WebStore) {
   await click('#project-create-submit');
   const toggle = '#toggle-project-files';
   await wait(toggle);
-  const entry = db.agents().find(agent => agent.name === basename(explorerFolder) + ' Assistant')!;
+  const entry = db.agents().find(agent => agent.name === basename(explorerFolder) + ' Coding Assistant')!;
   assert.ok(entry, 'a blank name is derived from the folder name');
   const binding = db.assistantProjects!.view(entry.id)!;
   assert.equal(binding.path.toLowerCase(), explorerFolder.toLowerCase());
