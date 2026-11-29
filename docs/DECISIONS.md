@@ -1660,3 +1660,15 @@ Implements the owner decision above. Gemini CLI (`gemini_cli`, 「Gemini CLI」)
   - Confidential OCR follows the BI rules.
   - Docs come through a dedicated `oep_docs_search` tool. Chat approvals use cards that open the existing forms. Doctor shows the latest results and the owner presses Test to re-test. The helper setup command is generated on the local screen. Report bundles are previewed redacted summaries.
   - The fixed name `slim-simplify` is used. The missing Hermes attachments are added to unmodified built-ins.
+
+## 2026-11-29 Owner terminal in the project workspace (owner request, 1.0.18)
+
+- In a project conversation, the composer area at the bottom can switch between 「AI 對話」 and 「終端機」.
+- The terminal is the OWNER's own interactive shell: PowerShell by default, with cmd and Git Bash if present. It starts in the project folder and runs as the owner's Windows account, like the integrated terminal in VS Code. There can be multiple tabs, and its contents survive switching back to chat.
+- It is not an agent tool. The built-in agent gets no terminal before 1.0.19, per the capability-builder decisions, and cannot read terminal output. The owner can explicitly 「傳送到對話」 a selection.
+- Security:
+  - Local only, behind the existing pairing, CSRF and Host/Origin checks.
+  - Shown only for projects bound to a local folder.
+  - Never exposed to other machines, plugins or external helpers.
+- Implementation candidates: xterm.js (MIT) and a ConPTY backend (node-pty, MIT, with prebuilt binaries matching Electron and Node). Work in the desktop flavor, and in the browser flavor through the local adapter.
+- Scheduled after the current UI fix batch, to avoid conflicts in the composer area.
