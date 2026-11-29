@@ -611,3 +611,4 @@ Branch `t3/integrate-electron-desktop` (from local main dfe1d89 plus 043f8a6). D
   1. The first chat turn right after the runtime restart failed in 1.1 s with no model calls (「這次處理未完成」). Later turns worked. Investigate.
   2. The MCP form requires a working folder (`cwd`) even for a local exe. It should default to the exe's folder.
   3. SCPI instrument tools are not tested; they need a reachable oscilloscope VISA address from the owner. Only query tools should be used unless the owner approves writes.
+- 2026-11-29: the owner approved upgrading their PC to **1.0.17** ("approve update to 1.0.17"). Proceed once the integration finishes, the full gates pass and the data-copy dry run is clean. If any of those fails, stop and report.
