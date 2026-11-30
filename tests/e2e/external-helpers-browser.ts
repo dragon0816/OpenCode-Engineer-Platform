@@ -60,15 +60,14 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
   await page.ready('!!document.querySelector("#project-classification [data-classification=public]")');
   // Strict mode is gone (DECISIONS 2026-11-30).
   assert.equal((await api.get('/api/settings/external-helpers/policy')).status, 404);
-  assert.equal((await json(await api.get('/api/settings/external-helpers')))[0].confirmEachRun, false);
+  // The per-run confirmation is gone (DECISIONS 2026-11-30, 1.0.23 gates).
+  assert.equal('confirmEachRun' in (await json(await api.get('/api/settings/external-helpers')))[0], false);
 
   for (const locale of ['zh-TW', 'en'] as const) {
     for (const width of [1440, 390]) {
       await page.command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
       await selectLocale(page, locale);
-      const labels = locale === 'zh-TW'
-        ? { enable: '確認啟用', mark: '標為公開', confirm: '確認交辦', warning: '傳送至 Codex' }
-        : { enable: 'Confirm enable', mark: 'Mark public', confirm: 'Confirm delegation', warning: 'sent to Codex' };
+      const labels = locale === 'zh-TW' ? { mark: '標為公開' } : { mark: 'Mark public' };
       await page.evaluate('document.querySelector("#open-settings").click()');
       await selectSetting('model');
       await chooseProvider('codex_cli');
@@ -118,32 +117,22 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
       await assertWorkbenchFits(page, 'provider settings ' + locale + ' ' + width);
       const enabled = (await json(await api.get('/api/settings/external-helpers')))[0];
       if (enabled.enabled) {
-        const { provider, confirmEachRun, termsConfirmed, revision } = enabled;
-        await json(await api.post('/api/settings/external-helpers', { provider, enabled: false, confirmEachRun, termsConfirmed, revision }));
+        const { provider, revision } = enabled;
+        await json(await api.post('/api/settings/external-helpers', { provider, enabled: false, revision }));
         await selectSetting('projects');
         await selectSetting('model');
         await page.ready('document.querySelector(' + JSON.stringify(toggle) + ')?.checked === false');
       }
+      // One press of the switch enables the helper: no warning dialog to accept.
       await focus(toggle);
       await key(' ', 'Space', 32);
-      await page.ready('!!document.querySelector(' + JSON.stringify(dialog) + ')');
-      const warning = await page.evaluate<string>('document.querySelector(' + JSON.stringify(dialog) + ').textContent');
-      assert.ok(warning.includes(labels.warning) && warning.includes(labels.enable));
-      await escape();
-      await page.ready('!document.querySelector("dialog.external-dialog")');
-      await page.ready('document.activeElement === document.querySelector(' + JSON.stringify(toggle) + ')');
-      assert.equal(await page.evaluate('document.activeElement.checked'), false);
-      assert.equal((await json(await api.get('/api/settings/external-helpers')))[0].enabled, false);
-      await key(' ', 'Space', 32);
-      await activate(accept);
+      const saved = async () => (await json(await api.get('/api/settings/external-helpers')))[0].enabled === true;
+      for (let tries = 0; tries < 100 && !await saved(); tries++) await new Promise(resolve => setTimeout(resolve, 100));
+      assert.equal(await saved(), true);
       await page.ready('document.querySelector(' + JSON.stringify(toggle) + ')?.checked === true');
+      assert.equal(await page.evaluate('!!document.querySelector("dialog.external-dialog")'), false);
       // The helper workspace has no classification control any more.
       assert.equal(await page.evaluate('!!document.querySelector(' + JSON.stringify(settings + ' .external-classification') + ')'), false);
-      const target = (await json(await api.get('/api/settings/external-helpers')))[0];
-      if (!target.confirmEachRun) {
-        const { provider, enabled, termsConfirmed, revision } = target;
-        await json(await api.post('/api/settings/external-helpers', { provider, enabled, termsConfirmed, revision, confirmEachRun: true }));
-      }
       const name = 'public-' + locale + '-' + width + '.txt';
       await json(await api.upload(path + '/attachments', name, 'Synthetic selected public text'), 201);
       await page.evaluate('document.querySelector("#close-settings").click()');
@@ -167,19 +156,16 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
       if (includeReference) await selectReference();
       assert.equal(await page.evaluate('!!document.querySelector("#prepare-external-helper")'), false);
       const task = 'Synthetic public coding task ' + locale + ' ' + width;
+      const earlier = (await json(await api.get(path + '/state'))).delegations.length;
       await page.evaluate('document.querySelector("#prompt").value = ' + JSON.stringify(task));
       await activate('#send');
-      const card = '.delegation-card[data-status=awaiting_confirmation]';
-      await page.ready('!!document.querySelector(' + JSON.stringify(card) + ')', 25_000);
-      await activate(card + ' [data-feature-focus$="-confirm"]');
-      await page.ready('!!document.querySelector(' + JSON.stringify(dialog + ' pre') + ')');
-      const approval = await page.evaluate<string>('document.querySelector(' + JSON.stringify(dialog) + ').textContent');
-      assert.ok(approval.includes(task) && approval.includes(labels.confirm) && approval.includes(name));
-      await assertWorkbenchFits(page, 'external confirmation ' + locale + ' ' + width);
-      await activate(accept);
-      await page.ready('!document.querySelector(' + JSON.stringify(card) + ') && ' +
-        'Array.from(document.querySelectorAll(".delegation-card")).at(-1)?.dataset.status === "succeeded"');
+      // The owner's message starts the delegation; no card waits for a confirmation (DECISIONS 2026-11-30, 1.0.23 gates).
+      await page.ready('document.querySelectorAll(".delegation-card").length > ' + earlier + ' && ' +
+        'Array.from(document.querySelectorAll(".delegation-card")).at(-1)?.dataset.status === "succeeded"', 25_000);
+      assert.equal(await page.evaluate('!!document.querySelector(".delegation-card[data-status=awaiting_confirmation]")'), false);
+      await assertWorkbenchFits(page, 'external delegation ' + locale + ' ' + width);
       const state = await json(await api.get(path + '/state'));
+      assert.equal(state.delegations.length, earlier + 1);
       const latest = state.delegations.at(-1);
       assert.equal(latest.status, 'succeeded');
       assert.equal(latest.summary, 'Synthetic external reply');
@@ -188,7 +174,7 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
       assert.equal(delegatedOutput.status, 200);
       assert.equal(await delegatedOutput.text(), 'Synthetic verified output\n');
       const receipt = await json(await api.get('/api/delegations/' + latest.delegationId));
-      assert.equal(receipt.externalApproval.decision, 'confirmed');
+      assert.equal(receipt.externalApproval.decision, 'owner_selection');
       assert.equal(receipt.externalApproval.task, task);
       assert.deepEqual(receipt.externalApproval.inputs.map(({ name }: { name: string }) => name),
         includeReference ? [name, 'picker-reference.csv'] : [name]);
@@ -198,8 +184,6 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
     const { agent } = await json(await api.get('/api/agents/main'));
     await json(await api.post('/api/agents/main', { revision: agent.revision, action: 'edit', modelSource }));
   };
-  const { provider, enabled, termsConfirmed, revision } = (await json(await api.get('/api/settings/external-helpers')))[0];
-  await json(await api.post('/api/settings/external-helpers', { provider, enabled, termsConfirmed, revision, confirmEachRun: false }));
   await setSource('codex_cli');
   await reload('Connected');
   await page.ready("document.querySelector('#session-alias').value === 'external:codex_cli'");
@@ -373,7 +357,8 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
   assert.deepEqual(await readLimits(), initialLimits.map((value) => value + 1));
   await activate(manage('claude_code'));
   await page.ready(contains('Sign in with a Claude subscription'));
-  assert.equal((await json(await api.get(helpers)))[1].termsConfirmed, false);
+  // Claude has no terms checkbox any more (DECISIONS 2026-11-30, 1.0.23 gates).
+  assert.equal('termsConfirmed' in (await json(await api.get(helpers)))[1], false);
   assert.equal(await page.evaluate(`document.querySelector('${accept}').disabled`), false);
   await activate(accept);
   await page.ready(`document.querySelector('${prompt} input').checkVisibility()`);

@@ -3279,8 +3279,7 @@ test('authors BI Skill, benchmark and Dashboard proposals with review, revisions
 
     const provider = 'codex_cli';
     assert.equal((await api.post('/api/settings/external-helpers/recheck', { provider })).status, 200);
-    assert.equal((await api.post('/api/settings/external-helpers', { provider, enabled: true, confirmEachRun: true,
-      termsConfirmed: false, revision: 1, warningAccepted: true })).status, 200);
+    assert.equal((await api.post('/api/settings/external-helpers', { provider, enabled: true, revision: 1 })).status, 200);
 
     const scope = { schema, domain: 'aerospace' };
     const issueStatus = {

@@ -188,16 +188,15 @@ try {
   await fill('#assistant-name', '\u5408\u6210\u5c08\u6848\u52a9\u7406');
   await fill('#agent-project-path', project);
   await fill('#agent-project-default-branch', branch);
-  await click('#agent-next');
-  await page.ready("document.querySelector('#settings-status').textContent.length > 0");
-  await wait('#agent-project-confirm');
+  // The folder needs no permission checkboxes (DECISIONS 2026-11-30, 1.0.23 gates): the list only explains how OEP uses
+  // it, and 「下一步」 moves on at once.
+  assert.equal(await page.evaluate("!!document.querySelector('#agent-project-confirm, #agent-project-direct-confirm')"), false);
   if (capture) {
     const selector = "document.querySelector('#agent-project-path')";
     await page.evaluate(selector + '.value = ' + JSON.stringify('C:\\Synthetic\\Sample Project'));
     await screenshot('zh-TW-project-permissions');
     await page.evaluate(selector + '.value = ' + JSON.stringify(project));
   }
-  await click('#agent-project-confirm');
   for (let index = 2; index <= 7; index++) {
     await click('#agent-next');
     await page.ready(`document.querySelector('.agent-steps li:nth-child(${index})').getAttribute('aria-current') === 'step'`);
@@ -555,7 +554,7 @@ async function verifyHelperDefaults() {
   const database = new WebStore(join(root, 'web.sqlite'));
   try {
     for (const provider of helperOrder) {
-      database.external.saveSettings({ ...database.external.settings(provider), enabled: true, termsConfirmed: provider === 'claude_code' });
+      database.external.saveSettings({ ...database.external.settings(provider), enabled: true });
       readyHelpers.add(provider);
     }
     for (const provider of [...helperOrder, 'gateway']) {

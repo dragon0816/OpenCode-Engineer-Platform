@@ -292,14 +292,15 @@ test('local API restricts routing, pairing, mutations, file intake and session o
     assert.equal((await post(helpersPath + '/recheck', { provider: 'codex_cli' }, { 'x-oep-csrf': 'bad' })).status, 403);
     const helpers = await (await fetch(origin + helpersPath, { headers: { cookie } })).json();
     assert.deepEqual(helpers.map(({ provider }: { provider: string }) => provider), ['codex_cli', 'claude_code', 'cursor_agent', 'gemini_cli']);
-    for (const { provider, enabled, confirmEachRun, termsConfirmed, revision, status } of helpers) {
+    for (const { provider, enabled, revision, status, ...rest } of helpers) {
       assert.equal(enabled, false);
-      assert.equal(confirmEachRun, false);
+      // The per-run confirmation and the Claude terms checkbox are gone (DECISIONS 2026-11-30, 1.0.23 gates).
+      assert.equal('confirmEachRun' in rest || 'termsConfirmed' in rest, false);
       assert.deepEqual(status, { installation: 'unknown', login: 'unknown' });
       const probe = await post(helpersPath + '/recheck', { provider });
       assert.equal(probe.status, 200);
       assert.deepEqual(await probe.json(), status);
-      const blocked = await post(helpersPath, { provider, enabled: true, confirmEachRun, termsConfirmed, revision, warningAccepted: true });
+      const blocked = await post(helpersPath, { provider, enabled: true, revision });
       assert.equal(blocked.status, 409);
       assert.equal((await blocked.json()).errorDetail.code, 'external-helper-unavailable');
     }

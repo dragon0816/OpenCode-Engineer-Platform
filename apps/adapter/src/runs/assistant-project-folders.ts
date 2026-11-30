@@ -366,8 +366,7 @@ export class ProjectFolders {
     const { path, classification, mode, access, revision, default_branch: defaultBranch } = binding;
     const location = this.location(agent);
     return { path, classification, mode, access, revision, defaultBranch, hostId: location?.host_id ?? localHostId,
-      repository: location?.repo_origin ? { url: location.repo_url, origin: location.repo_origin } : null,
-      ...(this.grant(binding.path_key)?.helper_access === 'read' && { helperAccessReview: true }) };
+      repository: location?.repo_origin ? { url: location.repo_url, origin: location.repo_origin } : null };
   }
 
   hasLegacyHelperReads() {

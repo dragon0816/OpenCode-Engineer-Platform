@@ -25,7 +25,7 @@ const code = (name: string) => ({ code: 'external-' + name });
 const provider = 'codex_cli';
 const specialistId = helpers[provider].id;
 
-test('external helpers default off and Claude requires persisted owner terms confirmation', () => {
+test('external helpers default off and enable in one step without a terms confirmation', () => {
   const folder = mkdtempSync(join(tmpdir(), 'oep-helper-settings-'));
   const path = join(folder, 'web.sqlite');
   let store = new WebStore(path);
@@ -34,22 +34,21 @@ test('external helpers default off and Claude requires persisted owner terms con
     const claude = store.external.settings('claude_code');
     assert.equal(codex.enabled, false);
     assert.equal(claude.enabled, false);
-    assert.equal(codex.confirmEachRun, false);
-    assert.equal(claude.confirmEachRun, false);
+    // The per-run confirmation and the Claude terms checkbox are gone (DECISIONS 2026-11-30, 1.0.23 gates).
+    assert.equal('confirmEachRun' in codex, false);
+    assert.equal('termsConfirmed' in claude, false);
     assert.equal(codex.timeoutSeconds, 900);
     assert.equal(claude.timeoutSeconds, 900);
     assert.equal(claude.maxTurns, 40);
     assert.equal(codex.maxTurns, undefined);
     // Strict mode is gone; only its last revision is kept to identify older snapshots.
     assert.deepEqual(store.external.policy(), { revision: 0 });
-    assert.throws(() => store.external.saveSettings({ ...claude, enabled: true }), code('terms-required'));
-    const saved = store.external.saveSettings({ ...codex, enabled: true, confirmEachRun: true, timeoutSeconds: 1800 });
-    store.external.saveSettings({ ...claude, enabled: true, termsConfirmed: true, timeoutSeconds: 15, maxTurns: 100 });
+    const saved = store.external.saveSettings({ ...codex, enabled: true, timeoutSeconds: 1800 });
+    store.external.saveSettings({ ...claude, enabled: true, timeoutSeconds: 15, maxTurns: 100 });
     assert.throws(() => store.external.saveSettings({ ...codex, enabled: false }), code('settings-changed'));
     store.close();
     store = new WebStore(path);
     assert.deepEqual(store.external.settings(provider), saved);
-    assert.equal(store.external.settings('claude_code').termsConfirmed, true);
     assert.equal(store.external.settings('claude_code').enabled, true);
     assert.equal(store.external.settings('claude_code').timeoutSeconds, 15);
     assert.equal(store.external.settings('claude_code').maxTurns, 100);
@@ -63,7 +62,10 @@ test('external helpers default off and Claude requires persisted owner terms con
     store = new WebStore(path);
     assert.deepEqual(store.external.settings('gemini_cli'), geminiSaved);
     const { timeoutSeconds, maxTurns, ...legacy } = store.external.settings('claude_code');
-    const updated = store.external.saveSettings(helperSettings({ ...legacy, confirmEachRun: true }).settings);
+    // An older page may still send the removed fields; they are ignored.
+    const updated = store.external.saveSettings(helperSettings({ ...legacy, enabled: false, confirmEachRun: true, termsConfirmed: true,
+      warningAccepted: true }));
+    assert.equal(updated.revision, legacy.revision + 1);
     assert.equal(updated.timeoutSeconds, timeoutSeconds);
     assert.equal(updated.maxTurns, maxTurns);
     assert.throws(() => store.external.saveSettings(legacy), code('settings-changed'));
@@ -74,12 +76,13 @@ test('external helpers default off and Claude requires persisted owner terms con
 });
 
 test('helper settings accept bounded integer limits and reject an unsupported turn limit', () => {
-  const input = { provider: 'claude_code', enabled: false, confirmEachRun: false, termsConfirmed: false, revision: 1 };
-  assert.equal(helperSettings({ ...input, timeoutSeconds: 15, maxTurns: 1 }).settings.maxTurns, 1);
-  assert.equal(helperSettings({ ...input, timeoutSeconds: 1800, maxTurns: 100 }).settings.timeoutSeconds, 1800);
+  const input = { provider: 'claude_code', enabled: false, revision: 1 };
+  assert.equal(helperSettings({ ...input, timeoutSeconds: 15, maxTurns: 1 }).maxTurns, 1);
+  assert.equal(helperSettings({ ...input, timeoutSeconds: 1800, maxTurns: 100 }).timeoutSeconds, 1800);
+  assert.equal(helperSettings({ ...input, provider: 'gemini_cli', termsConfirmed: true }).provider, 'gemini_cli');
   for (const values of [{ timeoutSeconds: 14 }, { timeoutSeconds: 1801 }, { timeoutSeconds: 20.5 },
     { maxTurns: 0 }, { maxTurns: 101 }, { maxTurns: '40' }, { provider: 'codex_cli', maxTurns: 40 },
-    { provider: 'cursor_agent', maxTurns: 40 }, { provider: 'gemini_cli', maxTurns: 40 }, { provider: 'gemini_cli', termsConfirmed: true }]) {
+    { provider: 'cursor_agent', maxTurns: 40 }, { provider: 'gemini_cli', maxTurns: 40 }, { confirmEachRun: 'yes' }, { warningAccepted: 1 }]) {
     assert.throws(() => helperSettings({ ...input, ...values }),
       (error) => error instanceof HttpError && error.status === 400 && error.detail.code === 'external-invalid-input');
   }
@@ -178,7 +181,7 @@ test('snapshots pin selected bytes, inherit provenance, ignore classification an
     const delegations = new ExternalDelegations(store, dispatcher, sources, () => {}, { synthetic: (snapshot) => { sent.push(snapshot); } });
     const ledger = store.external;
     ledger.ensureTarget(provider);
-    ledger.saveSettings({ ...ledger.settings(provider), enabled: true, confirmEachRun: true });
+    ledger.saveSettings({ ...ledger.settings(provider), enabled: true });
     ledger.classifyWorkspace(specialistId, 'public');
     ledger.classifyWorkspace('legacy-default', 'public');
     store.addProjectFolder('default', project);
@@ -240,27 +243,21 @@ test('snapshots pin selected bytes, inherit provenance, ignore classification an
     const admit = (value = snapshot, target: string = specialistId) => delegations.admit(session, value.parentRunId,
       { specialistId: target, publicInputId: value.id, requestKey: randomUUID() });
     assert.throws(() => admit(snapshot, helpers.claude_code.id), code('provenance-missing'));
-    const waiting = admit();
-    assert.equal(waiting.status, 'awaiting_confirmation');
-    const id = waiting.delegationId;
+    // The owner's request starts the delegation: it is queued at once, with no per-run confirmation (DECISIONS 2026-11-30,
+    // 1.0.23 gates). A repeated request returns the same delegation.
+    const queued = admit();
+    assert.equal(queued.status, 'queued');
+    const id = queued.delegationId;
     assert.equal(admit().delegationId, id);
-    const { challenge, digest, settingsRevision, parentRunId } = delegations.ownerDetails(id)!;
-    const confirmation = { provider, challenge, digest, settingsRevision, parentRunId };
-    for (const overrides of [{ provider: 'claude_code' }, { digest: sha256('wrong') }, { settingsRevision: 1 }, { parentRunId: randomUUID() },
-      { challenge: randomUUID() }]) {
-      assert.throws(() => delegations.confirm(id, { ...confirmation, ...overrides }), code('confirmation-invalid'));
-    }
-    const expires = ledger.confirmation(id)!.expiresAt;
-    assert.throws(() => delegations.confirm(id, confirmation, expires), code('confirmation-expired'));
-    assert.equal(store.workItems.claim(() => true), undefined);
-    const beforeChange = prepare([file]);
-    const changeId = admit(beforeChange).delegationId;
-    const changeDetails = delegations.ownerDetails(changeId)!;
-    writeFileSync(path, 'Synthetic changed file');
-    const binding = (value: typeof changeDetails) => ({ provider: value.provider, parentRunId: value.parentRunId,
+    assert.equal(ledger.confirmation(id)?.decision, 'owner_selection');
+    const details = delegations.ownerDetails(id)!;
+    const binding = (value: typeof details) => ({ provider: value.provider, parentRunId: value.parentRunId,
       challenge: value.challenge, digest: value.digest, settingsRevision: value.settingsRevision });
-    assert.throws(() => delegations.confirm(changeId, binding(changeDetails)), code('changed'));
-    assert.throws(() => delegations.confirm(id, confirmation), code('changed'));
+    assert.throws(() => delegations.confirm(id, binding(details)), code('confirmation-replayed'));
+    const beforeChange = prepare([file]);
+    writeFileSync(path, 'Synthetic changed file');
+    // A selected file that changed after it was selected is still refused, at admission and when the helper starts.
+    assert.throws(() => admit(beforeChange), code('changed'));
     assert.throws(() => prepare([derived]), code('changed'));
     const original = await attachmentService.upload(session.id, workspace, 'altered.txt', 'text/plain', bytes.length, async () => bytes);
     const altered = ledger.attachmentSource(session.id, original.id)!;
@@ -272,22 +269,16 @@ test('snapshots pin selected bytes, inherit provenance, ignore classification an
     assert.throws(() => mark(derived), code('changed'));
     const replacement = prepare([file, attachment, citation]);
     const accepted = admit(replacement).delegationId;
-    const approved = binding(delegations.ownerDetails(accepted)!);
     await dispatcher.start();
-    assert.equal(sent.length, 0);
-    assert.deepEqual(delegations.confirm(accepted, approved), { status: 'queued' });
-    assert.throws(() => delegations.confirm(accepted, approved), code('confirmation-replayed'));
+    await dispatcher.wait(store.delegations.get(id)!.workId);
     await dispatcher.wait(store.delegations.get(accepted)!.workId);
-    assert.equal(sent.length, 1);
-    assert.equal(sent[0].digest, replacement.digest);
+    // The first delegation selected the file before it changed, so it never reaches the helper.
+    assert.notEqual(store.delegations.get(id)?.status, 'succeeded');
+    assert.deepEqual(sent.map(({ digest }) => digest), [replacement.digest]);
     assert.equal(store.delegations.get(accepted)?.status, 'succeeded');
-    const revisionChange = admit(prepare()).delegationId;
-    const beforeSettings = binding(delegations.ownerDetails(revisionChange)!);
-    store.external.saveSettings({ ...store.external.settings(provider), confirmEachRun: false });
-    assert.throws(() => delegations.confirm(revisionChange, beforeSettings), code('settings-changed'));
-    const withoutDialog = admit(prepare());
-    assert.equal(withoutDialog.status, 'queued');
-    assert.equal(ledger.confirmation(withoutDialog.delegationId)?.decision, 'owner_selection');
+    const beforeSettings = prepare();
+    store.external.saveSettings({ ...store.external.settings(provider), timeoutSeconds: 60 });
+    assert.throws(() => admit(beforeSettings), code('settings-changed'));
   } finally {
     await dispatcher.close();
     knowledge.close();

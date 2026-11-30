@@ -851,8 +851,7 @@ test('the packaged desktop app checks external helpers one at a time and saves m
 
     // Enable Codex. A restart forgets every check; the service checks enabled helpers again by itself.
     const codex = checked.find(({ provider }) => provider === 'codex_cli')!;
-    await page.api('/api/settings/external-helpers', { provider: 'codex_cli', enabled: true, confirmEachRun: false,
-      termsConfirmed: false, revision: codex.revision, warningAccepted: true });
+    await page.api('/api/settings/external-helpers', { provider: 'codex_cli', enabled: true, revision: codex.revision });
 
     // 「預設搜尋工具 → 儲存」 stores the Gateway search tool.
     await page.ready(`document.querySelectorAll('#gateway-search-default option[value="synthetic-search"]').length === 1`);

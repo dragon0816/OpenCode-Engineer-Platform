@@ -681,9 +681,6 @@ export class ChatService {
         this.executionOwner(session, channel, Boolean(lease?.delegation));
         const latest = this.store.turns(session.id).at(-1);
         if (latest && (active.has(latest.state) || latest.state === 'indeterminate')) throw new HttpError(409, 'turn-pending');
-        if ((this.ledger.external.settings(source).confirmEachRun || input.projectFiles?.length) && input.externalConfirmation !== snapshot.digest) {
-          throw new HttpError(409, 'external-confirm-turn', { digest: snapshot.digest });
-        }
         const run = this.acceptTurn(session, input, hash, reply, channel, lease, { provider: source, digest: snapshot.digest,
           text: input.text, includesSources: Boolean(reply || input.attachments.length || input.projectFiles?.length) });
         if (lease) await this.runTurn(session, run, input, lease.id, lease.start, lease.signal, channel, lease.delegation);

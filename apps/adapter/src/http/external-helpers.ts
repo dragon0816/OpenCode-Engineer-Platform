@@ -22,15 +22,18 @@ const ids = (value: unknown, min: number, max: number): value is string[] => Arr
   value.length >= min && value.length <= max && new Set(value).size === value.length && value.every(id);
 
 export function helperSettings(input: Record<string, unknown>) {
+  // confirmEachRun, termsConfirmed and warningAccepted are accepted from older pages and ignored: enabling a helper is one
+  // click, with no warning, terms checkbox or per-run confirmation (DECISIONS 2026-11-30, 1.0.23 gates).
   const { provider, enabled, confirmEachRun, termsConfirmed, revision, timeoutSeconds, maxTurns, warningAccepted, ...extra } = input;
   const inBounds = (value: unknown, { min, max }: { min: number; max: number }): value is number =>
     typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max;
-  if (Object.keys(extra).length || !isProvider(provider) || typeof enabled !== 'boolean' || typeof confirmEachRun !== 'boolean' ||
-      typeof termsConfirmed !== 'boolean' || provider !== 'claude_code' && termsConfirmed || typeof revision !== 'number' ||
-      !Number.isSafeInteger(revision) || revision < 1 || warningAccepted !== undefined && warningAccepted !== true ||
+  const legacy = (value: unknown) => value === undefined || typeof value === 'boolean';
+  if (Object.keys(extra).length || !isProvider(provider) || typeof enabled !== 'boolean' || !legacy(confirmEachRun) ||
+      !legacy(termsConfirmed) || !legacy(warningAccepted) || typeof revision !== 'number' ||
+      !Number.isSafeInteger(revision) || revision < 1 ||
       timeoutSeconds !== undefined && !inBounds(timeoutSeconds, helperLimitFields.timeoutSeconds) ||
       maxTurns !== undefined && (provider !== 'claude_code' || !inBounds(maxTurns, helperLimitFields.maxTurns))) throw invalidExternal();
-  return { settings: { provider, enabled, confirmEachRun, termsConfirmed, revision, timeoutSeconds, maxTurns }, warningAccepted };
+  return { provider, enabled, revision, timeoutSeconds, maxTurns };
 }
 
 export function helperAuth(input: Record<string, unknown>) {

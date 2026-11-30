@@ -107,14 +107,12 @@ test('project permissions, writer reservation, explicit apply, remote staging an
     });
     assert.equal(fixture.status, 0, fixture.stderr);
     record.prepare("UPDATE assistant_project_grants SET helper_sid=?, helper_access='read'").run(legacy.helper_sid);
-    assert.equal(settings.view(writer)?.helperAccessReview, true);
     assert.equal(settings.hasLegacyHelperReads(), true);
     const beforeReview = dacl();
     configure(writer, consent);
     assert.notEqual(dacl(), beforeReview);
     assert.equal(record.prepare('SELECT helper_access FROM assistant_project_grants').get()?.helper_access, 'deny');
     assert.equal(settings.hasLegacyHelperReads(), false);
-    assert.equal(settings.view(writer)?.helperAccessReview, undefined);
     assert.equal(record.prepare('SELECT test_command FROM assistant_project_folders WHERE agent_id=?').get(writer)?.test_command,
       'python -m unittest discover');
     configure('bi', { ...consent, path: folder.toUpperCase() });

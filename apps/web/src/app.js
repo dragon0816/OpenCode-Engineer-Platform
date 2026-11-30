@@ -24,7 +24,7 @@ import { bindSecretEntry } from './secret-entry.js';
 import { bindLlmGateway } from './llm-gateway.js';
 import { bindGatewayDetect, bindGatewaySetup, bindGatewaySettings, bindGatewaySearch, bindBrowserSearch, bindWebLookupAudit, confirmGatewayApply,
   searchFallbackText, searchIssueText } from './gateway-setup.js';
-import { bindExternalSettings, classificationControl, confirmExternalTurn, externalModelBlock, gatewayModelOption, groupModelOptions, modelChoice,
+import { bindExternalSettings, classificationControl, externalModelBlock, gatewayModelOption, groupModelOptions, modelChoice,
   openExternalLogin } from './external-helpers.js';
 import { pastedLocalPaths } from './local-paths.js';
 import { bindReaderLinks, htmlFile, renderHTML, standaloneHTML } from './document-preview.js';
@@ -3511,14 +3511,7 @@ find('composer').addEventListener('submit', async (event) => {
   setControls();
   try {
     const route = `${context.path}/turns`;
-    let result;
-    try { result = await request(route, { data: { id, ...data } }); }
-    catch (error) {
-      const digest = error instanceof RequestError && error.detail?.code === 'external-confirm-turn' && error.detail.params?.digest;
-      if (!digest) throw error;
-      if (!await confirmExternalTurn(prompt) || current !== context) return;
-      result = await request(route, { data: { id, ...data, externalConfirmation: digest } });
-    }
+    const result = await request(route, { data: { id, ...data } });
     if (result.modelFallback) {
       context.modelFallback = result.modelFallback;
       const session = knownSessions.get(context.id);

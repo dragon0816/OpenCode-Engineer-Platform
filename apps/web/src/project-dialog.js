@@ -72,10 +72,10 @@ export function bindProjectDialog(onSaved) {
     }
   }
 
+  // The classification is informational: a confidential project may use an external helper (DECISIONS 2026-11-30).
   function helperChoices(source) {
-    const confidential = classification.value === 'confidential';
     helper.replaceChildren(optionText(message('project.no-helper'), 'gateway'));
-    if (!confidential) for (const { provider, enabled, name } of snapshot.externalModels) {
+    for (const { provider, enabled, name } of snapshot.externalModels) {
       if (!enabled && provider !== source) continue;
       const option = optionText(name, provider);
       const logo = providerLogo(provider);
@@ -83,8 +83,7 @@ export function bindProjectDialog(onSaved) {
       helper.append(option);
     }
     helper.value = [...helper.options].some(option => option.value === source) ? source : 'gateway';
-    helper.disabled = confidential;
-    setText(get('create-helper-permission'), confidential ? message('project.helper-confidential') : message('project.helper-denied'));
+    setText(get('create-helper-permission'), message('project.helper-denied'));
   }
 
   function useAssistant() {

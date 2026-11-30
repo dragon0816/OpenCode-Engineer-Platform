@@ -141,7 +141,6 @@ export class ExternalDelegations {
   }
 
   status(provider: Provider) {
-    if (this.store.assistantProjects?.hasLegacyHelperReads()) return { ...unavailableHelper, projectAccessReview: true } as const;
     return this.options.intakeFixture?.(provider) ?? this.options.executor?.status(provider) ?? unavailableHelper;
   }
 
@@ -190,13 +189,12 @@ export class ExternalDelegations {
 
   requiresInstalled(provider: Provider) {
     const status = this.status(provider);
-    if (status.projectAccessReview) throw new DelegationError('external-project-access-review');
     if (!this.options.executor && !this.options.intakeFixture) throw new DelegationError('external-helper-unavailable');
     if (status.installation !== 'detected') throw new DelegationError('external-cli-unsupported');
   }
 
   async refresh(provider: Provider) {
-    if (!this.store.assistantProjects?.hasLegacyHelperReads()) await this.check(provider);
+    await this.check(provider);
     return this.status(provider);
   }
 
@@ -211,7 +209,7 @@ export class ExternalDelegations {
 
   // A start or restart forgets every check, so the helpers the owner enabled are checked again in the background.
   checkEnabled() {
-    if (!this.options.checkOnStart || !this.options.executor || this.store.assistantProjects?.hasLegacyHelperReads()) return;
+    if (!this.options.checkOnStart || !this.options.executor) return;
     for (const provider of Object.keys(helpers) as Provider[]) {
       if (this.store.external.settings(provider).enabled) void this.check(provider).catch(() => {});
     }
@@ -223,8 +221,7 @@ export class ExternalDelegations {
   }
 
   async authenticate(provider: Provider, action: HelperAuthAction, signal: AbortSignal, relay?: LoginRelay) {
-    if (this.store.assistantProjects?.hasLegacyHelperReads()) throw new DelegationError('external-project-access-review');
-    // Signing in works as soon as the CLI is found. The Claude terms are confirmed before the helper is enabled.
+    // Signing in works as soon as the CLI is found.
     if (!this.options.executor) throw new DelegationError('external-helper-unavailable');
     return this.options.executor.authenticate(provider, action, signal, relay);
   }
@@ -267,13 +264,15 @@ export class ExternalDelegations {
       this.sources.revalidate(session, snapshot, externalProvider(input.specialistId) ? undefined : input.specialistId);
       const settings = external.settings(provider);
       const id = randomUUID();
+      // The owner's own request starts the delegation; there is no per-run confirmation (DECISIONS 2026-11-30, 1.0.23 gates).
+      // Delegations queued for confirmation by an older version can still be confirmed through confirm().
       const result = ledger.admit(id, randomUUID(), parent, { ...input, task: '' }, requestHash, [], {
-        wait: settings.confirmEachRun, executionMs: settings.timeoutSeconds * 1000,
+        wait: false, executionMs: settings.timeoutSeconds * 1000,
       });
       const work = this.store.workItems.get(ledger.get(id)!.workId)!;
-      external.addConfirmation(id, snapshot.id, work.expiresAt!, settings.confirmEachRun, work.enqueuedAt);
+      external.addConfirmation(id, snapshot.id, work.expiresAt!, false, work.enqueuedAt);
       ledger.event(id, 'queued', 'external-gate-passed');
-      ledger.event(id, 'queued', settings.confirmEachRun ? 'external-confirmation-required' : 'external-owner-selection');
+      ledger.event(id, 'queued', 'external-owner-selection');
       return result;
     });
     this.changed(receipt.delegationId);
@@ -283,7 +282,6 @@ export class ExternalDelegations {
   }
 
   private validate(snapshot: Snapshot, targetAgent: string) {
-    if (this.store.assistantProjects?.hasLegacyHelperReads()) throw new DelegationError('external-project-access-review');
     const [session] = this.store.sessions(false, snapshot.sessionId);
     if (!session || this.store.sessionOwner(session)?.agentID !== 'main') throw new DelegationError('external-provenance-missing');
     this.sources.revalidate(session, snapshot, externalProvider(targetAgent) ? undefined : targetAgent);

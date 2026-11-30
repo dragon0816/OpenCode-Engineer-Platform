@@ -1224,12 +1224,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
     if (path === '/api/settings/external-helpers') {
       if (method === 'POST') {
-        const { settings, warningAccepted } = helperSettings(await body(request));
+        const settings = helperSettings(await body(request));
         store.delegations.atomic(() => {
           if (settings.enabled && !store.external.settings(settings.provider).enabled) external.requiresInstalled(settings.provider);
-          if (settings.enabled && !store.external.settings(settings.provider).enabled && !warningAccepted) {
-            throw new HttpError(400, 'external-warning-required');
-          }
           store.external.saveSettings(settings);
           if (settings.enabled) store.external.ensureTarget(settings.provider);
         });

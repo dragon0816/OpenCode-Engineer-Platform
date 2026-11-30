@@ -224,25 +224,6 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
       parent.append(location);
       const review = agentButton(message('project.changes'), () => openProjectChanges(entry.id, review));
       parent.append(review);
-      if (current.helperAccessReview) {
-        const restrict = agentButton(message('project.restrict-helper'), async () => {
-          if (busy) return;
-          if (dirty()) return setText(status, message('project.handover-save'));
-          if (!window.confirm(t('project.helper-denied'))) return;
-          const version = generation;
-          busy = restrict.disabled = true;
-          try {
-            const { path, mode, classification } = current;
-            const detail = await request('/api/agents/main', { data: { action: 'edit', revision: entry.revision,
-              projectFolder: { path, mode, classification, confirm: true, confirmDirect: mode === 'direct' } } });
-            void onChange().catch(() => {});
-            if (version === generation) applyDetail(detail, detailTabs.indexOf('project'));
-          } catch (error) {
-            if (version === generation) setText(status, errorText(error));
-          } finally { busy = restrict.disabled = false; }
-        });
-        parent.append(node('p', message('server.external-project-access-review')), restrict);
-      }
       const targets = snapshot.projectHandoverTargets;
       if (!targets?.length) {
         parent.append(node('p', message('project.handover-empty')));
@@ -317,47 +298,35 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
       if (repository?.url) remote.setAttribute('data-ui-content', '');
       group.append(remote);
     }
+    // Choosing the folder and saving is the owner's request: there are no permission checkboxes (DECISIONS 2026-11-30, 1.0.23
+    // gates). The list only says how OEP uses the folder.
     const confirmation = node('div');
     const list = node('ul');
     list.append(node('li', message('project.runtime-read')), node('li', message('project.helper-denied')),
       node('li', message('project.owner-write')));
-    function consent(id, label, checked) {
-      const control = node('input');
-      control.type = 'checkbox';
-      control.id = id;
-      control.checked = checked;
-      const line = node('label', undefined, 'agent-checkbox');
-      line.append(control, node('span', label));
-      return { control, line };
-    }
-    const confirmed = consent('agent-project-confirm', message('project.confirm'), draft.projectFolder?.confirm === true);
-    const direct = consent('agent-project-direct-confirm', message('project.confirm-direct'), draft.projectFolder?.confirmDirect === true);
     const removal = node('p', message('project.remove-help'));
     const liveAccess = current?.access;
-    if (current?.helperAccessReview) group.append(node('p', message('server.external-project-access-review')));
     if (liveAccess) group.append(node('p', liveAccess === 'write' ? message('project.access-write') : message('project.access-read')));
-    confirmation.append(list, confirmed.line, direct.line);
+    confirmation.append(list);
     group.append(confirmation, removal);
     const changed = () => !current || path.value.trim() !== current.path || mode.value !== current.mode || classification.value !== current.classification;
-    const show = (reset = false) => {
+    const show = () => {
       const filled = Boolean(path.value.trim());
       mode.disabled = classification.disabled = host.disabled = defaultBranch.disabled = !filled;
-      confirmation.hidden = !filled || !changed() && liveAccess !== 'read' && !current?.helperAccessReview;
+      confirmation.hidden = !filled || !changed() && liveAccess !== 'read';
       removal.hidden = filled || !current;
-      direct.line.hidden = mode.value !== 'direct';
-      if (reset) direct.control.checked = confirmed.control.checked = false;
     };
-    for (const input of [path, mode, classification]) input.addEventListener(input === path ? 'input' : 'change', () => show(true));
+    for (const input of [path, mode, classification]) input.addEventListener(input === path ? 'input' : 'change', () => show());
     show();
     controls.set('projectFolder', { read() {
       if (!path.value.trim()) return null;
       const branch = defaultBranch.value.trim() || null;
-      if (!changed() && !confirmed.control.checked && branch === current.defaultBranch && host.value === (current.hostId ?? 'local')) {
+      // A read-only binding asks for write access again on every save, as ticking the old checkbox did.
+      if (!changed() && liveAccess !== 'read' && branch === current.defaultBranch && host.value === (current.hostId ?? 'local')) {
         return current;
       }
       return { path: path.value.trim(), mode: mode.value, classification: classification.value,
-        defaultBranch: branch, hostId: host.value, confirm: !changed() || confirmed.control.checked,
-        ...(mode.value === 'direct' && { confirmDirect: !changed() || direct.control.checked }) };
+        defaultBranch: branch, hostId: host.value, confirm: true, ...(mode.value === 'direct' && { confirmDirect: true }) };
     } });
     if (current) {
       const help = node('small', message('project.coding-workflow-help', { repository: 'assistant-project' }));
@@ -682,13 +651,6 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
         return;
       }
       await capture();
-      const project = draft.projectFolder;
-      if (project && Object.hasOwn(project, 'confirm') && (!project.confirm || project.mode === 'direct' && !project.confirmDirect)) {
-        if (!wizard) toggleDetail(detailTabs.indexOf('project'), false);
-        setText(status, message('server.project-folder-confirm'));
-        document.getElementById('agent-project-confirm')?.focus();
-        return;
-      }
       if (wizard && step < steps.length - 1) {
         step++;
         render();

@@ -54,7 +54,6 @@ test('paired channel settings verify a third bot, route specialist sessions and 
   const firstPrompt = Promise.withResolvers<void>();
   const releaseStalePoll = Promise.withResolvers<void>();
   let thirdEvent = 1;
-  let thirdText: string | undefined;
   let conflicted = false;
   let holdPoll = false;
   let stalePollPending = false;
@@ -96,7 +95,7 @@ test('paired channel settings verify a third bot, route specialist sessions and 
         update_id = 99;
       }
       reply([{ update_id, message: { chat: { type: 'private', id: 42 }, from: { id: 42 }, message_thread_id: 7,
-        text: id === 72 ? '/status' : id === 73 && thirdText ? thirdText : 'Synthetic input ' + id + ' event ' + update_id } }]);
+        text: id === 72 ? '/status' : 'Synthetic input ' + id + ' event ' + update_id } }]);
     } else if (method === 'sendChatAction') {
       assert.equal(input.action, 'typing');
       reply(true);
@@ -334,13 +333,10 @@ test('paired channel settings verify a third bot, route specialist sessions and 
       await ready('the first external reply to commit', () => sent('update-4', account.accountId) === 1);
       assert.equal(sends.filter(({ bot }) => bot === 73).at(-1)?.text, 'Synthetic external reply');
       assert.deepEqual(helper.launched, ['Synthetic input 73 event 4']);
-      settings.external.saveSettings({ ...settings.external.settings('codex_cli'), confirmEachRun: true });
+      // Each message goes to the helper as written; there is no /confirm step (DECISIONS 2026-11-30, 1.0.23 gates).
       thirdEvent = 5;
-      await ready('the external confirmation prompt', () => sends.some(({ bot, text }) => bot === 73 && text.includes('/confirm')));
-      assert.equal(helper.launched.length, 1);
-      thirdText = '/confirm';
-      thirdEvent = 6;
-      await ready('the confirmed external reply to commit', () => sent('update-6', account.accountId) === 1);
+      await ready('the second external reply to commit', () => sent('update-5', account.accountId) === 1);
+      assert.equal(sends.some(({ bot, text }) => bot === 73 && text.includes('/confirm')), false);
       assert.equal(sends.filter(({ bot, text }) => bot === 73 && text === 'Synthetic external reply').length, 2);
       assert.deepEqual(helper.launched, ['Synthetic input 73 event 4', 'Synthetic input 73 event 5']);
       assert.equal(prompts.length, 3, 'verified external-source Telegram messages must not reach Gateway');

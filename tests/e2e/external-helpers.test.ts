@@ -36,7 +36,7 @@ async function assertDirectPolicy(provider: Provider) {
   const store = new WebStore(join(folder, 'web.sqlite'));
   try {
     store.external.ensureTarget(provider);
-    store.external.saveSettings({ ...store.external.settings(provider), enabled: true, confirmEachRun: true });
+    store.external.saveSettings({ ...store.external.settings(provider), enabled: true });
     store.updateAgent('main', store.agents().find(({ id }) => id === 'main')!.revision, { modelSource: provider }, 'available');
     store.external.classifyWorkspace(helpers[provider].id, 'public');
     store.external.classifyWorkspace('legacy-default', 'public');
@@ -75,7 +75,7 @@ test('Codex direct input ignores classification, names secret attachments and re
 test('Cursor direct input ignores classification, names secret attachments and rejects changes at release', () => assertDirectPolicy('cursor_agent'));
 test('Gemini direct input ignores classification, names secret attachments and rejects changes at release', () => assertDirectPolicy('gemini_cli'));
 
-test('the adapter answers health requests during confirmed external project work', { timeout: 120_000 }, async (t) => {
+test('the adapter answers health requests during external project work', { timeout: 120_000 }, async (t) => {
   const root = dataDirectory();
   const project = canonicalWorkspaceDirectory(guardedFixtureDirectory('oep-responsive-project-'));
   const launch = join(root, 'launch');
@@ -103,7 +103,8 @@ test('the adapter answers health requests during confirmed external project work
     assert.deepEqual(limitFields.timeoutSeconds, { min: 15, max: 1800, initial: 900 });
     assert.deepEqual(settings.find(({ provider }: { provider: string }) => provider === 'claude_code').limitFields.maxTurns,
       { min: 1, max: 100, initial: 40 });
-    const update = { provider, revision, enabled: true, termsConfirmed: false, warningAccepted: true, confirmEachRun: false };
+    // One request enables the helper: no warning acknowledgement or per-run confirmation (DECISIONS 2026-11-30, 1.0.23 gates).
+    const update = { provider, revision, enabled: true };
     await json(await api.post(settingsRoute, { ...update, timeoutSeconds: 1801 }), 400);
     const saved = await json(await api.post(settingsRoute, { ...update, timeoutSeconds: 1200 }));
     assert.equal(saved[0].timeoutSeconds, 1200);
@@ -113,22 +114,20 @@ test('the adapter answers health requests during confirmed external project work
     const { revision: choices } = await json(await api.get('/api/agents'));
     const { agent } = await json(await api.post('/api/agents', { revision: choices, name: 'Synthetic responsive Project',
       modelSource: provider, projectFolder: { path: project, confirm: true } }), 201);
+    // A read grant left by the removed helper account no longer blocks the helper, which runs as the owner.
     using grants = new DatabaseSync(join(root, 'web.sqlite'));
     const grant = grants.prepare('SELECT helper_sid, helper_access FROM assistant_project_grants').get()!;
     grants.prepare("UPDATE assistant_project_grants SET helper_sid='S-1-5-21-1234-5678-9012-3456', helper_access='read'").run();
-    const blocked = await json(await api.post(settingsRoute + '/recheck', { provider }));
-    assert.equal(blocked.installation, 'unknown');
-    assert.equal(blocked.projectAccessReview, true);
-    const refusal = await json(await api.post(settingsRoute + '/auth', { provider, action: 'logout' }), 409);
-    assert.equal(refusal.errorDetail.code, 'external-project-access-review');
+    const legacyRead = await json(await api.post(settingsRoute + '/recheck', { provider }));
+    assert.equal(legacyRead.installation, 'detected');
+    assert.equal('projectAccessReview' in legacyRead, false);
+    // The synthetic row does not match the folder's real access list, so put the recorded grant back.
     grants.prepare('UPDATE assistant_project_grants SET helper_sid=?, helper_access=?').run(grant.helper_sid, grant.helper_access);
     const workspace = agent.workspaces.find(({ isDefault }: { isDefault: boolean }) => isDefault).id;
     const sessions = '/api/agents/' + agent.id + '/workspaces/' + workspace + '/sessions';
     const { id } = await json(await api.post(sessions, {}), 201);
     const route = sessions + '/' + id;
     const input = { id: randomUUID(), text: 'Synthetic project review', attachments: [], workbook: false, projectFiles: ['example.txt'] };
-    const { errorDetail } = await json(await api.post(route + '/turns', input), 409);
-    assert.equal(errorDetail.code, 'external-confirm-turn');
     const probe = () => new Promise<number>((resolve, reject) => {
       get(api.origin, { agent: false, signal: AbortSignal.timeout(15_000) }, response => {
         response.resume();
@@ -143,7 +142,8 @@ test('the adapter answers health requests during confirmed external project work
     let finished = false;
     const started = performance.now();
     const turn = (async () => {
-      await json(await api.post(route + '/turns', { ...input, externalConfirmation: errorDetail.params.digest }), 202);
+      // Project files go to the helper with the owner's message, without a confirmation round trip.
+      await json(await api.post(route + '/turns', input), 202);
       return await until(async () => {
         const record = read.get(input.id)?.record;
         const run = typeof record === 'string' && JSON.parse(record);
@@ -266,11 +266,12 @@ test('external CLIs run directly as the owner in the work folder and settle the 
         specialistId: helpers[provider].id, publicInputId: snapshot.id, requestKey: randomUUID(),
       });
       const id = receipt.delegationId;
-      const { challenge, digest, settingsRevision, parentRunId } = external.ownerDetails(id)!;
+      // The request itself queues the job; there is no per-run confirmation (DECISIONS 2026-11-30, 1.0.23 gates).
+      assert.equal(receipt.status, 'queued');
       const { workId } = store.delegations.get(id)!;
       const { runId } = store.workItems.get(workId)!;
       const copy = join(root, 'agents', helpers[provider].id, 'external', runId!);
-      return { id, workId, copy, confirm: () => external.confirm(id, { provider, challenge, digest, settingsRevision, parentRunId }) };
+      return { id, workId, copy };
     };
     const settle = async ({ id, workId }: ReturnType<typeof intake>) => {
       await dispatcher.wait(workId);
@@ -306,18 +307,15 @@ test('external CLIs run directly as the owner in the work folder and settle the 
         assert.equal((await external.refresh(provider)).login, 'signedIn');
         store.external.ensureTarget(provider);
         store.external.classifyWorkspace(helpers[provider].id, 'public');
-        if (provider === 'claude_code') {
-          assert.throws(() => store.external.saveSettings({ ...store.external.settings(provider), enabled: true }), { code: 'external-terms-required' });
-        }
-        store.external.saveSettings({ ...store.external.settings(provider), enabled: true, confirmEachRun: true,
-          termsConfirmed: provider === 'claude_code', ...(provider === 'claude_code' && { maxTurns: 64 }) });
+        // Claude Code enables without a terms checkbox (DECISIONS 2026-11-30, 1.0.23 gates).
+        store.external.saveSettings({ ...store.external.settings(provider), enabled: true,
+          ...(provider === 'claude_code' && { maxTurns: 64 }) });
       }
     });
 
-    await t.test('hash changed after confirmation is rejected before any CLI job is released', async () => {
+    await t.test('hash changed after the request is rejected before any CLI job is released', async () => {
       const job = intake('codex_cli', 'probe boundaries');
-      job.confirm();
-      writeFileSync(path, 'Synthetic changed after approval');
+      writeFileSync(path, 'Synthetic changed after the request');
       await dispatcher.start();
       const detail = await settle(job);
       assert.equal(detail.receipt.status, 'failed');
@@ -332,7 +330,6 @@ test('external CLIs run directly as the owner in the work folder and settle the 
     await t.test('all CLIs run directly as the owner in the work folder, then record verified changes', async () => {
       for (const provider of ['codex_cli', 'claude_code', 'cursor_agent', 'gemini_cli'] as const) {
         const job = intake(provider, 'probe boundaries grandchildren');
-        job.confirm();
         const info = await settle(job);
         const receipt = fake.receipts.at(-1);
         assert.equal(info.receipt.status, 'succeeded', JSON.stringify({ result: info.result, receipt }));
@@ -369,7 +366,6 @@ test('external CLIs run directly as the owner in the work folder and settle the 
 
     await t.test('a synthetic subagent can edit only the staged copy and its output is verified', async () => {
       const job = intake('claude_code', 'subagent edits');
-      job.confirm();
       const detail = await settle(job);
       assert.equal(detail.receipt.status, 'succeeded');
       const manifestSha256 = detail.result && detail.result.changes?.manifestSha256;
@@ -387,7 +383,6 @@ test('external CLIs run directly as the owner in the work folder and settle the 
       for (const [task, reason] of [['output flood', 'external-cli-output-limit'], ['bad output', 'external-cli-invalid-output'],
         ['nonzero', 'external-cli-failed'], ['alternate stream', 'external-copy-unsafe']]) {
         const job = intake('codex_cli', task);
-        job.confirm();
         const result = (await settle(job)).result;
         assert.equal(result && result.reasonCode, reason);
         assert.equal(existsSync(job.copy), false);
@@ -397,7 +392,6 @@ test('external CLIs run directly as the owner in the work folder and settle the 
 
     await t.test('owner cancel and helper deadline kill live synthetic subagents and grandchildren', async () => {
       const cancelled = intake('claude_code', 'grandchildren hang');
-      cancelled.confirm();
       const descendants = await until(() => readDescendants(cancelled.copy), 20_000);
       assert.equal(descendants.length, 2);
       assert.equal(descendants.some(processGone), false);
@@ -412,7 +406,6 @@ test('external CLIs run directly as the owner in the work folder and settle the 
       const shortened = store.external.saveSettings({ ...settings, timeoutSeconds: 15 });
       const stalled = intake('codex_cli', 'grandchildren hang');
       assert.equal(store.delegations.get(stalled.id)!.reservedMs, 15_000);
-      stalled.confirm();
       const stalledDescendants = await until(() => readDescendants(stalled.copy), 20_000);
       const timeout = (await settle(stalled)).result;
       assert.equal(timeout && timeout.status, 'timed_out');
@@ -427,14 +420,12 @@ test('external CLIs run directly as the owner in the work folder and settle the 
       for (const [task, reason] of [['nonzero', 'external-cli-failed'], ['bad output', 'external-cli-invalid-output'],
         ['output flood', 'external-cli-output-limit']]) {
         const job = intake(helper, task);
-        job.confirm();
         const result = (await settle(job)).result;
         assert.equal(result && result.reasonCode, reason);
         assert.equal(fake.receipts.at(-1)?.orphans, 0);
         assert.equal(existsSync(job.copy), false);
       }
       const cancelled = intake(helper, 'grandchildren hang');
-      cancelled.confirm();
       const descendants = await until(() => readDescendants(cancelled.copy), 20_000);
       await delegations.cancel(cancelled.id);
       const cancelledResult = (await settle(cancelled)).result;
@@ -446,7 +437,6 @@ test('external CLIs run directly as the owner in the work folder and settle the 
       const shortened = store.external.saveSettings({ ...settings, timeoutSeconds: 15 });
       const stalled = intake(helper, 'hang');
       assert.equal(store.delegations.get(stalled.id)!.reservedMs, 15_000);
-      stalled.confirm();
       const stalledResult = (await settle(stalled)).result;
       assert.equal(stalledResult && stalledResult.status, 'timed_out');
       assert.equal(fake.receipts.at(-1)?.exit, null);
@@ -460,7 +450,6 @@ test('external CLIs run directly as the owner in the work folder and settle the 
       const limits = store.turnLimits();
       store.saveTurnLimits({ ...limits, toolCalls: 0 });
       const blocked = intake('codex_cli', 'zero tools');
-      blocked.confirm();
       const result = (await settle(blocked)).result;
       assert.equal(result && result.reasonCode, 'external-budget-unavailable');
       assert.equal(fake.launches(), count);

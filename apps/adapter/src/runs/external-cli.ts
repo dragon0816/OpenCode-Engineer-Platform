@@ -17,7 +17,6 @@ export type HelperStatus = {
   login: LoginState;
   version?: CliVersion;
   account?: string;
-  projectAccessReview?: true;
 };
 
 export const unavailableHelper: HelperStatus = { installation: 'unknown', login: 'unknown' };
