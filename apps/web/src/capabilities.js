@@ -380,7 +380,8 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
     }));
     revise.dataset.workflowAction = 'revise';
     const propose = action(message('capabilities.revision-suggest'), () => void work(async () => {
-      if (!window.confirm(t('capabilities.revision-model-confirm')) || !await putDefinition()) return;
+      // The button is the owner's request to ask the model; no second confirmation (DECISIONS 2026-11-30, 1.0.23 gates).
+      if (!await putDefinition()) return;
       const result = await send('suggest-revision', { change: change.value.trim() });
       definition.value = JSON.stringify(result.definition, null, 2);
       definition.dispatchEvent(new Event('input'));
@@ -662,7 +663,6 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
       const source = file.files[0];
       const pasted = text.value.trim();
       if (Boolean(source) === Boolean(pasted)) { setText(status, message('capabilities.workflow-sop-pick-one')); return; }
-      if (!window.confirm(t('capabilities.workflow-sop-consent'))) return;
       generate.disabled = true;
       setText(status, message('capabilities.working'));
       try {

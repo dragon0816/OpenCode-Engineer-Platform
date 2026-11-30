@@ -469,9 +469,8 @@ export function bindMcpSettings(projects) {
           card.append(fingerprint);
         }
         if (!trust || trust.changed) card.append(control(trust?.changed ? message('capabilities.mcp-retrust') : message('capabilities.mcp-trust'), (event) => {
-          if (trust?.changed || window.confirm(t('capabilities.mcp-trust-confirm'))) {
-            void apply({ action: 'trust', confirmed: true }, event.currentTarget);
-          }
+          // The Trust button is the owner's click; no second confirmation (DECISIONS 2026-11-30, 1.0.23 gates).
+          void apply({ action: 'trust', confirmed: true }, event.currentTarget);
         }));
       } else if (server.status === 'paused') card.append(element('p', message('tools.paused-isolation-explanation')));
       if (server.enabled && server.status !== 'paused' && snapshot.workspaces?.length) {

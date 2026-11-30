@@ -147,7 +147,6 @@ export function bindSkillDetails(openPanel, openChat, refreshList) {
       update();
       status.replaceChildren();
       try {
-        if (operation === 'approve' && !window.confirm(t('capabilities.skill-revision-install-confirm'))) return;
         if (operation === 'discard' && !window.confirm(t('capabilities.revision-discard-confirm'))) return;
         if (operation === 'check' && changed()) {
           show(await send('save', { digest: draft.digest, source: values() }));

@@ -1,4 +1,4 @@
-import { formatDate, joinText, LocalizedError, message, optionText, resolveText, setText } from './i18n.js';
+import { formatDate, joinText, LocalizedError, message, optionText, setText } from './i18n.js';
 import { bindKnowledgeQuality } from './knowledge-quality.js';
 import { openKnowledgeExport } from './knowledge-export.js';
 import { bindKnowledgeGit } from './knowledge-git.js';
@@ -235,7 +235,6 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
       actions.append(label('p', message('knowledge.access-marketplace')));
     }
     consent.addEventListener('click', async () => {
-      if (!selected.modelEnabled && !window.confirm(resolveText(message('capabilities.knowledge-consent')))) return;
       consent.disabled = true;
       try {
         await request('/api/knowledge/model-consent', { data: {

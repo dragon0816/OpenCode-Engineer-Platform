@@ -589,9 +589,7 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
     if (item.kind === 'knowledge' && item.installed) {
       if (item.modelEnabled) controls.append(element('p', message('capabilities.knowledge-bind')));
       else if (!item.localOnly && !item.hashConflict && !item.deprecated) controls.append(button(message('share.allow-model'), () => {
-        if (window.confirm(t('capabilities.knowledge-consent'))) {
-          void run('/install', { asset: item.asset, sha256: item.sha256, confirmed: true, allowModel: true }, catalog);
-        }
+        void run('/install', { asset: item.asset, sha256: item.sha256, confirmed: true, allowModel: true }, catalog);
       }));
     }
     const changelog = element('p', item.changelog || message('share.none'));
