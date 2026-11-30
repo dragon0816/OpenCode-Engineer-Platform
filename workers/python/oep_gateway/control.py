@@ -234,7 +234,7 @@ def bootstrap_of(python: Path) -> Path:
 
 def launch_command(python: Path, paths: GatewayPaths, *, refresh_if_due: bool = False) -> list[str]:
     # Bytecode is cached in the runtime folder (the user's own profile): without it every start recompiles LiteLLM.
-    command = [str(python), "-I", str(bootstrap_of(python)), "launch", "--home", str(paths.home)]
+    command = [str(python), "-I", str(bootstrap_of(python)), "--home", str(paths.home), "launch"]
     if refresh_if_due:
         command.append("--refresh-if-due")
     return command
