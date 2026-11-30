@@ -32,7 +32,7 @@ function checkPort(port: number) {
 export function firewallHelperArguments(action: LanAction, port: number, helper: string) {
   checkPort(port);
   if (/["\u0000-\u001f]/.test(helper)) throw new Error('Helper path is invalid');
-  return [...powerShellSwitches, '-File', '"' + helper + '"', '-Action', action === 'add' ? 'Add' : 'Remove',
+  return ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', '"' + helper + '"', '-Action', action === 'add' ? 'Add' : 'Remove',
     '-Port', String(port)].join(' ');
 }
 
