@@ -1,5 +1,5 @@
 import { errorText, request } from './api.js';
-import { confirmLink, externalURL, openReader } from './document-preview.js';
+import { openBrowserLink, externalURL, openReader } from './document-preview.js';
 import { openKnowledgeExport } from './knowledge-export.js';
 import { biDocumentIssues } from './bi-documents.js';
 import { biAiAssist } from './bi-ai-assist.js';
@@ -1745,7 +1745,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     if (address) {
       const actions = element('div');
       actions.className = 'file-actions';
-      confirmLink(address, message('biSource.original'), actions, panel.signal);
+      openBrowserLink(address, message('biSource.original'), actions, panel.signal);
       body.append(actions);
     }
     const status = element('p', run.scheduled ? message('biSource.originalMissing') : message('biSource.originalReconvert'));

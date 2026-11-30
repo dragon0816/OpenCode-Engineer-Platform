@@ -110,7 +110,6 @@ export default {
   'browser.continue': '繼續',
   'browser.handoffRetry': '無法確認瀏覽器交接狀態，請再按一次「繼續」。',
   'preview.source': '來源：{url}',
-  'preview.confirmExternal': '要在預設瀏覽器開啟此網址嗎？\n{url}',
   'preview.openFailed': '無法開啟預設瀏覽器。',
   'preview.pdfDocument': 'PDF 文件',
   'preview.pdfPrevious': '上一頁',

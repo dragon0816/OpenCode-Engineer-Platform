@@ -110,7 +110,6 @@ export default {
   'browser.continue': 'Continue',
   'browser.handoffRetry': 'Couldn’t check the browser hand-off. Try Continue again.',
   'preview.source': 'Source: {url}',
-  'preview.confirmExternal': 'Open this address in your default browser?\n{url}',
   'preview.openFailed': 'Could not open the default browser.',
   'preview.pdfDocument': 'PDF document',
   'preview.pdfPrevious': 'Previous page',

@@ -132,10 +132,18 @@ export async function verifyDocumentPreviews(page: Page, preview: (name: string)
     window.previewConfirm = [];
     window.beforePreviewConfirm = window.confirm;
     window.confirm = text => { window.previewConfirm.push(text); return false; };
+    const fetchAPI = window.fetch;
+    window.fetch = async (...args) => {
+      const response = await fetchAPI(...args);
+      if (args[0] === '/api/preview/open') window.previewOpened = response.ok;
+      return response;
+    };
+    window.restorePreviewFetch = () => { window.fetch = fetchAPI; };
     document.querySelector('.preview-links button').click();
   })()`);
-  assert.deepEqual(launches, []);
-  assert.match((await page.evaluate<string[]>('window.previewConfirm'))[0], /https:\/\/docs.invalid\/reference/);
+  await page.ready('window.previewOpened === true');
+  assert.deepEqual(launches, [readerFixture]);
+  await page.evaluate('window.previewOpened = false');
   await openReader();
   await page.ready("document.querySelector('#file-preview > div:not([hidden]) .external-reader')?.textContent.includes('Use the reference sample')");
   assert.equal(await page.evaluate("document.querySelector('#file-preview > div:not([hidden]) > h2').textContent"), 'Synthetic measurement procedure');
@@ -148,22 +156,10 @@ export async function verifyDocumentPreviews(page: Page, preview: (name: string)
   await screenshots('reader');
   if (capture) await page.evaluate(`document.querySelector('#panel-splitter').parentElement.style.setProperty('--side-panel-width', ${JSON.stringify(previousWidth)})`);
   await page.evaluate("document.querySelector('#file-preview > div:not([hidden]) .preview-browser').click()");
-  assert.deepEqual(launches, []);
-  await page.evaluate(`(() => {
-    const fetchAPI = window.fetch;
-    window.confirm = () => true;
-    window.fetch = async (...args) => {
-      const response = await fetchAPI(...args);
-      if (args[0] === '/api/preview/open') {
-        window.fetch = fetchAPI;
-        window.previewOpened = response.ok;
-      }
-      return response;
-    };
-    document.querySelector('#file-preview > div:not([hidden]) .preview-browser').click();
-  })()`);
   await page.ready('window.previewOpened === true');
-  assert.deepEqual(launches, [readerFixture]);
+  assert.deepEqual(launches, [readerFixture, readerFixture]);
+  assert.deepEqual(await page.evaluate('window.previewConfirm'), []);
+  await page.evaluate('window.restorePreviewFetch(); delete window.restorePreviewFetch; delete window.previewOpened');
   await page.evaluate("document.querySelector('#panel-tabs [aria-selected=true]').parentElement.querySelector('.close-tab').click()");
   await page.evaluate("window.confirm = window.beforePreviewConfirm; delete window.beforePreviewConfirm; delete window.previewConfirm");
   await inLocales(page, async locale => {

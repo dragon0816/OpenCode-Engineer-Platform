@@ -1,5 +1,5 @@
 import { request } from './api.js';
-import { confirmLink, externalURL, renderHTML } from './document-preview.js';
+import { openBrowserLink, externalURL, renderHTML } from './document-preview.js';
 import { joinText, message, resolveText, setAttribute, setText } from './i18n.js';
 
 function decodeHTML(base64, charset) {
@@ -43,7 +43,7 @@ export function sourceViews(api, { body, signal }, run, title, converted, citati
   controls.className = 'bi-actions bi-source-views';
   controls.setAttribute('role', 'group');
   setAttribute(controls, 'aria-label', message('biSource.view'));
-  if (address) confirmLink(address, message('biSource.original'), controls, signal);
+  if (address) openBrowserLink(address, message('biSource.original'), controls, signal);
   if (address || run.source.originalHTML) body.append(controls);
   if (!run.source.originalHTML) {
     body.append(converted);
