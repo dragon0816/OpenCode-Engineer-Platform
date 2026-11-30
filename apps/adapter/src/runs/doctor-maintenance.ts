@@ -82,8 +82,11 @@ export function maintenanceReaders(doctor: Doctor, dataRoot: string, installRoot
   doctor.readFrom('maintenance', () => {
     const last = events()[0];
     const journal = installRoot ? readKnown(join(installRoot, 'upgrade.journal.json'), 128 * 1024) : undefined;
+    const startup = readKnown(join(dataRoot, 'web', 'startup-failed'), 1024);
     let change;
+    let startupStage: unknown;
     try { if (journal) change = JSON.parse(journal.text); } catch { /* No reliable journal. */ }
+    try { if (startup) startupStage = JSON.parse(startup.text)?.stage; } catch { /* Older or unreadable marker. */ }
     const successful = last?.code.endsWith('-ok');
     const reason = successful ? undefined : last?.code;
     const phase = change?.state ?? change?.phase;
@@ -91,7 +94,7 @@ export function maintenanceReaders(doctor: Doctor, dataRoot: string, installRoot
       successful || phase === 'committed' || phase === 'rolledBack' ? 'ok' : 'unknown', reason,
     at: last?.at ?? journal?.at ?? null,
     values: { phase, rolledBack: phase ? phase === 'rolledBack' : undefined,
-      from: change?.previous?.version, to: change?.next?.version } };
+      from: change?.previous?.version, to: change?.next?.version, startupStage } };
   });
   doctor.readFrom('backups', () => {
     const dataSpace = space(dataRoot);

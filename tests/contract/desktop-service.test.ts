@@ -2,13 +2,15 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { nodeChildEnvironment } from '../../apps/adapter/src/node-child.ts';
 import { desktopChannel, shellMessage, type ServiceMessage } from '../../apps/launcher/src/desktop-channel.ts';
 import { startJob } from '../../apps/launcher/src/job-object.ts';
+import { StartupFailure, writeStartupFailure } from '../../apps/launcher/src/startup-failure.ts';
 import { startupFailure } from '../../apps/launcher/src/web.ts';
+import { redactFields } from '../../scripts/phase0/probe-redaction.ts';
 import { requireTestDataDir } from '../test-data-guard.ts';
 
 test('the Windows Job starts even under an inherited Restricted execution policy', { skip: process.platform !== 'win32' }, async () => {
@@ -44,6 +46,24 @@ test('the Windows Job starts even under an inherited Restricted execution policy
     }
   } finally { rmSync(control, { recursive: true, force: true }); }
 });
+
+test('the startup marker records an early Windows Job exit and redacts its first stderr line',
+  { skip: process.platform !== 'win32' }, async t => {
+    const data = requireTestDataDir();
+    mkdirSync(data, { recursive: true });
+    const control = mkdtempSync(join(data, 'job-'));
+    t.after(() => rmSync(control, { recursive: true, force: true }));
+    const redact = redactFields(['Invalid test job scope', control]);
+    const job = startJob(control, control, { SystemRoot: process.env.SystemRoot, TEMP: control, TMP: control,
+      OEP_JOB_TEST_SCOPE: 'invalid' }, redact);
+    await assert.rejects(job.ready(), error => {
+      assert.ok(error instanceof StartupFailure);
+      assert.deepEqual(error.report, { stage: 'job-exited-before-readiness', exitCode: 1, stderr: '[redacted]' });
+      writeStartupFailure(control, error.report);
+      assert.deepEqual(JSON.parse(readFileSync(join(control, 'startup-failed'), 'utf8')), error.report);
+      return true;
+    });
+  });
 
 class FakePort extends EventEmitter {
   sent: ServiceMessage[] = [];
@@ -86,12 +106,14 @@ test('the desktop channel hands off pairing URLs and stop requests over the priv
   pairURL = undefined;
   port.emit('message', { type: 'pair', id: 4 });
   port.emit('message', { type: 'unknown' });
+  await channel.failed('Known startup failure', { stage: 'job-exited-before-readiness', executionPolicyBlocked: true });
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(port.sent, [
     { type: 'ready', url: 'http://127.0.0.1:1234/#pair=initial' },
     { type: 'reopen' },
     { type: 'pair', id: 3, url: 'http://127.0.0.1:1234/#pair=first' },
     { type: 'pair', id: 4 },
+    { type: 'failed', message: 'Known startup failure', startup: { stage: 'job-exited-before-readiness', executionPolicyBlocked: true } },
   ]);
   assert.equal(stops, 0);
   port.emit('message', { type: 'stop' });

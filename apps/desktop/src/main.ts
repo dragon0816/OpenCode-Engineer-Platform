@@ -243,7 +243,7 @@ function start() {
     ready: (url) => desktop.onReady(url),
     reopen: () => desktop.open(),
     busy: () => desktop.onBusy(),
-    failed: (message) => desktop.onFailed(message),
+    failed: (message, startup) => desktop.onFailed(message, startup),
     attention: (update) => attention.update(update),
     exit: (code, requested) => void desktop.onServiceExit(code, requested),
   });

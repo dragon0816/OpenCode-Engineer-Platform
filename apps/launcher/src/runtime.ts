@@ -1,4 +1,4 @@
-import { appendFileSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { discoverGatewayModels, gatewayAliases, gatewayPing, gatewaySearch, gatewaySettings, startGateway,
@@ -31,6 +31,8 @@ import { AgentBrowser } from './agent-browser.ts';
 import { bundledSearxng, LocalSearxng } from './searxng.ts';
 import { repo } from './paths.ts';
 import { StartupReadiness } from '../../adapter/src/runs/startup-readiness.ts';
+import type { StartupStage } from '../../../packages/contracts/src/startup.ts';
+import { atStartupStage, writeStartupFailure } from './startup-failure.ts';
 
 export type Runtime = Awaited<ReturnType<typeof startRuntime>>;
 
@@ -43,8 +45,21 @@ type SyntheticGateway = Omit<Parameters<typeof startGateway>[0], 'trace' | 'web'
   searxng?: LocalSearxng;
 };
 
+type WebRuntime = { gateway?: GatewayConnection; isolatedJob?: boolean };
+
 export async function startRuntime(root: string, synthetic?: SyntheticGateway, profile?: string, customMcp: readonly CustomMcp[] = [],
-  web?: { gateway?: GatewayConnection; isolatedJob?: boolean }) {
+  web?: WebRuntime) {
+  const startup: { stage: StartupStage } = { stage: profile ? 'profile' : 'other' };
+  try { return await createRuntime(startup, root, synthetic, profile, customMcp, web); }
+  catch (error) {
+    const failure = atStartupStage(error, startup.stage);
+    writeStartupFailure(root, failure.report);
+    throw failure;
+  }
+}
+
+async function createRuntime(startup: { stage: StartupStage }, root: string, synthetic: SyntheticGateway | undefined,
+  profile: string | undefined, customMcp: readonly CustomMcp[], web?: WebRuntime) {
   const settings = synthetic ?? (web ? web.gateway ?? {
     url: 'http://127.0.0.1:1', key: randomBytes(32).toString('hex'),
     fetch: async () => new Response(null, { status: 503 }),
@@ -74,6 +89,7 @@ export async function startRuntime(root: string, synthetic?: SyntheticGateway, p
   }
   if (!aliases.includes(alias)) throw new Error('Model alias is not approved');
   if (!profile) aliases = [alias];
+  startup.stage = 'other';
   const audit = (name: string, record: object) => appendFileSync(join(root, name), `${JSON.stringify(record)}\n`);
   const requests: GatewayTrace[] = [];
   const relay = await startGateway({
@@ -84,8 +100,6 @@ export async function startRuntime(root: string, synthetic?: SyntheticGateway, p
   });
   const gatewaySince = (cursor: number) => requests.filter((request) => request.request > cursor);
   const modelSeat = new ModelSeat();
-  const startupFailed = () => writeFileSync(join(root, 'startup-failed'),
-    'OpenCode startup or model health failed. Inspect status-only audit records.\n');
   let supervisor: Awaited<ReturnType<typeof supervise>>;
   const startupReadiness = new StartupReadiness();
   let knowledge: Awaited<ReturnType<typeof startKnowledgeRuntime>> | undefined;
@@ -110,8 +124,12 @@ export async function startRuntime(root: string, synthetic?: SyntheticGateway, p
     if (results.some((result) => result.status === 'rejected')) throw new Error('Runtime relays could not close');
   }
   try {
-    if (profile) knowledge = await startKnowledgeRuntime(profile, root, { ...settings, alias, aliases }, () => alias, modelSeat);
+    if (profile) {
+      startup.stage = 'knowledge';
+      knowledge = await startKnowledgeRuntime(profile, root, { ...settings, alias, aliases }, () => alias, modelSeat);
+    }
     if (toolTickets) {
+      startup.stage = 'broker';
       remoteMcp = await discoverRemoteMcp(customMcp, relay.redact,
         synthetic?.isolatedJob && synthetic.fetch ? synthetic.remoteMcpTransport : undefined, mcpOAuth,
         { trusted: monitorMcpTrust(mcpFingerprint), open: (definition) => startCustomMcpBridge(definition, synthetic?.mcpCredentials?.readCredentials) },
@@ -119,13 +137,13 @@ export async function startRuntime(root: string, synthetic?: SyntheticGateway, p
       broker = await startBrokerMcp(toolTickets, remoteMcp);
       startupReadiness.broker();
     }
+    startup.stage = 'other';
     supervisor = await supervise(root, relay, aliases, profile, synthetic?.isolatedJob ?? web?.isolatedJob,
       broker && { name: brokerMcpName, config: broker.config });
     startupReadiness.runtime();
   } catch (error) {
     try { await closeRelays(); }
-    catch (cleanup) { throw new AggregateError([error, cleanup], 'Supervisor and relay cleanup failed'); }
-    finally { startupFailed(); }
+    catch (cleanup) { throw new AggregateError([error, cleanup], 'Supervisor and relay cleanup failed', { cause: error }); }
     throw error;
   }
   let stopped: ReturnType<typeof supervisor.stop> | undefined;
@@ -238,8 +256,7 @@ export async function startRuntime(root: string, synthetic?: SyntheticGateway, p
       readPreviewPage: readPage };
   } catch (error) {
     try { await stop(); }
-    catch (cleanup) { throw new AggregateError([error, cleanup], 'Health check and runtime cleanup failed'); }
-    finally { startupFailed(); }
+    catch (cleanup) { throw new AggregateError([error, cleanup], 'Health check and runtime cleanup failed', { cause: error }); }
     throw error;
   }
 }

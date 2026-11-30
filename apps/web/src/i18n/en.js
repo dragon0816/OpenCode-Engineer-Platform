@@ -69,6 +69,7 @@ export default {
   'doctor.test': "Open test settings",
   'doctor.settings': "Open Settings",
   'doctor.details': "Item observations",
+  'doctor.startup-stage': 'Last startup failure stage',
   'doctor.ok': "OK",
   'doctor.degraded': "Needs attention",
   'doctor.unavailable': "Unavailable",

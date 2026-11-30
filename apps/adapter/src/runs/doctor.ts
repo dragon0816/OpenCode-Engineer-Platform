@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { strToU8, zipSync } from 'fflate';
+import { startupStages } from '../../../../packages/contracts/src/startup.ts';
 
 export const doctorAreas = ['gateway', 'search', 'web-reading', 'settings', 'helpers', 'marketplace',
   'plugins', 'mcp', 'maintenance', 'backups', 'versions'] as const;
@@ -39,7 +40,7 @@ const rules: Record<DoctorArea, Record<string, Rule>> = {
     transport: ['stdio', 'remote'], active: 'bool', trustedItem: 'bool', grantedItem: 'bool',
     connectedItem: 'bool', testPassed: 'bool', tools: 'count' },
   maintenance: { from: 'version', to: 'version', phase: ['prepared', 'committed', 'restoring', 'rolledBack'],
-    rolledBack: 'bool', backupFound: 'bool' },
+    rolledBack: 'bool', backupFound: 'bool', startupStage: startupStages },
   backups: { dataSpace: space, installSpace: space, backupSpace: space, manifestFound: 'bool', verified: 'bool', locked: 'bool' },
   versions: { oep: 'version', openCode: 'version', electron: 'version', node: 'version', docs: 'version',
     schema: 'count', skills: 'count', install: ['source', 'standard', 'bundled', 'desktop'], channel: ['colleague-preview', 'stable'] },
