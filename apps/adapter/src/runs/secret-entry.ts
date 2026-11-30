@@ -3,6 +3,9 @@ import { join } from 'node:path';
 import { objectRecord } from '../opencode/tool-transport.ts';
 import { HttpError } from '../http/errors.ts';
 
+// Windows PowerShell 5.1 takes 7-10 s to start on some managed work PCs (measured on a colleague PC), so 5 s failed there.
+const credentialTimeout = 20_000;
+
 /**
  * Secure secret entry from chat (DECISIONS 2026-11-29 "Runnable command blocks and secure secret entry in chat").
  * The agent names a destination from a closed set; it can never name a file, a path or a free variable. The owner types
@@ -203,7 +206,7 @@ function credentialManager(command: string, input: object) {
   if (process.env.NODE_TEST_CONTEXT || process.platform !== 'win32') throw new HttpError(503, 'credential-access');
   const powershell = join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', credentialScript + command], {
-    input: JSON.stringify(input), encoding: 'utf8', windowsHide: true, timeout: 5_000, stdio: ['pipe', 'pipe', 'ignore'],
+    input: JSON.stringify(input), encoding: 'utf8', windowsHide: true, timeout: credentialTimeout, stdio: ['pipe', 'pipe', 'ignore'],
   });
   if (result.status !== 0) throw new HttpError(503, 'credential-access');
   return result.stdout;

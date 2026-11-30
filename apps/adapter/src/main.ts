@@ -784,7 +784,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       if (action === 'open') {
         const path = store.assistantProjects!.terminalDirectory(project, binding.revision);
         // Owner-saved project secrets reach only this project's shells, and are read only after the request passes every check.
-        return send(response, 201, terminals.open(project, { path, revision: binding.revision }, csrf, input, () => projectEnvSecrets.environment(project)));
+        return send(response, 201, terminals.open(project, { path, revision: binding.revision }, csrf, input, () => {
+          // A shell without the saved project secrets is better than no shell when Credential Manager is unavailable.
+          try { return projectEnvSecrets.environment(project); } catch { return {}; }
+        }));
       }
       if (operation === 'stream') return terminals.stream(project, csrf, id, input, response);
       if (operation === 'input') terminals.input(project, csrf, id, input);

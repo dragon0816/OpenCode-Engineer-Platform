@@ -2,6 +2,9 @@ import { WebMessageError } from '../http/errors.ts';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 
+// Windows PowerShell 5.1 takes 7-10 s to start on some managed work PCs (measured on a colleague PC), so 5 s failed there.
+const credentialTimeout = 20_000;
+
 const referenceName = /^OEP_MCP_(?:[A-F0-9]{32}_[A-Z_][A-Z0-9_]{0,63}|OAUTH_[A-F0-9]{32})$/;
 
 export const mcpOAuthCredentialName = (id: string) => `OEP_MCP_OAUTH_${id.toUpperCase()}`;
@@ -14,7 +17,7 @@ export type CredentialEnvironment = {
 function run(script: string, input: object) {
   const powershell = join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], {
-    input: JSON.stringify(input), encoding: 'utf8', windowsHide: true, timeout: 5_000,
+    input: JSON.stringify(input), encoding: 'utf8', windowsHide: true, timeout: credentialTimeout,
     stdio: ['pipe', 'pipe', 'ignore'],
   });
   if (result.status !== 0) throw new WebMessageError('credential-access');
