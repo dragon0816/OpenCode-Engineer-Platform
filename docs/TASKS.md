@@ -803,3 +803,14 @@ B1-A（主機權限與 Office）合併到已含 B1-B 的 main。 [決策](DECISI
 - [x] Web v34 升級至 v36 並保留既有提案。主機權限沿用 035，隔離終端變更提案使用 036。
 - [x] 12 道整合關卡皆通過。Lint 檢查 792 個檔案，型別檢查通過，掃描 1,637 個檔案無命中。測試 391/391、Builder 12/12、Capabilities 22/22、Browser 23/23 加兩支獨立腳本、Web Edge 12/12、BI OCR 6/6、Desktop 32/32、Release determinism 1/1、Compliance 3/3。
 
+
+## 1.0.22 Gateway detection gap found on the colleague PC
+
+- [ ] 1.0.21 setup only configures OEP from a handoff file or a gateway pack. A gateway that was already installed by hand (LiteLLM on 127.0.0.1:4000, no handoff file) is not detected, so OEP shows 「憑證未設定」. This was found on the colleague PC on 2026-11-30.
+- [ ] 1.0.22 must find an existing LiteLLM gateway automatically, using generic signals only:
+  - the process listening on the gateway port that was started with `--config <dir>\litellm-config.yaml`, then `<dir>\.env` for `LITELLM_MASTER_KEY`;
+  - a scheduled task whose action runs a refresh script inside that folder;
+  - AEP's gateway home.
+- [ ] Read only the key line, then store it in Credential Manager.
+- [ ] Re-run detection from Settings with a 「偵測本機 Gateway」 button, not only during setup.
+- [ ] Add a test with a fake process or command line and a temp folder.
