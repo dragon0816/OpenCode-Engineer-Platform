@@ -185,6 +185,11 @@ const bundledRefreshes: readonly BundledRefresh[] = [{
   marker: 'oep-doctor-secret-entry-v1', name: 'oep-doctor', source: 'OEP · Doctor',
   original: { 'SKILL.md': 'd7491f24ec6bb0db96ac9619107802cf1fe81829ed6725d5fadb3a73eaca32ca' },
 }, {
+  // 1.0.23 runs external helpers directly, so the Doctor Skill no longer offers a helper setup command. Only the untouched
+  // 1.0.20-1.0.22 copy is refreshed.
+  marker: 'oep-doctor-direct-helpers-v1', name: 'oep-doctor', source: 'OEP · Doctor',
+  original: { 'SKILL.md': '90285c0c8a8bdfbb598ab26df292cba7e86a0b084d058c2a42252791c4151e1f' },
+}, {
   // 1.0.21 teaches the Workflow builder Office steps (B1-A) and OCR, field extraction and website steps (B1-B).
   // Only the untouched 1.0.18 copy is refreshed.
   marker: 'oep-workflow-builder-ocr-web-v1', name: 'oep-workflow-builder', source: 'OEP · Capability builder',

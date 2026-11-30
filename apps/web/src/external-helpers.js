@@ -7,16 +7,11 @@ const classifications = {
   unclassified: message('externalHelpers.label.unclassified'),
   confidential: message('externalHelpers.label.confidential'),
 };
-// Why the last isolation check failed, as reported by the adapter without paths or output.
-const isolationIssues = {
-  busy: message('externalHelpers.issue.busy'),
-  setup: message('externalHelpers.issue.setup'),
-  mismatch: message('externalHelpers.issue.mismatch'),
-  probe: message('externalHelpers.issue.probe'),
+// Why the last check could not finish, as reported by the adapter without paths or output.
+const checkIssues = {
   timeout: message('externalHelpers.issue.timeout'),
   failed: message('externalHelpers.issue.failed'),
 };
-const issueText = (issue) => isolationIssues[issue] ?? '';
 const node = (tag, text) => {
   const element = document.createElement(tag);
   if (text !== undefined) setText(element, text);
@@ -42,7 +37,6 @@ const checkbox = (text, checked = false) => {
   return { input, label };
 };
 const settingsRoute = '/api/settings/external-helpers';
-const helperSetupScript = 'scripts/windows/Setup-OEPExternalHelper.ps1';
 const loginLabels = {
   signedIn: message('externalHelpers.status.signedIn'), signedOut: message('externalHelpers.status.signedOut'),
   probeFailed: message('externalHelpers.status.probeFailed'), unknown: message('externalHelpers.status.loginUnknown'),
@@ -85,7 +79,6 @@ export function groupModelOptions(select, gatewayOptions, externalModels, select
 
 export function externalModelBlock(setting) {
   if (!setting.enabled) return message('externalHelpers.models.enableHelp');
-  if (setting.status.isolation !== 'verified') return message('externalHelpers.settings.setup');
   if (setting.status.installation !== 'detected') return message('server.external-cli-unsupported');
   if (setting.status.login !== 'signedIn') return message('externalHelpers.models.signInHelp');
   return '';
@@ -142,13 +135,15 @@ function modal(title, opener) {
   } };
 }
 
-// Helpers whose CLI the owner installs from a package rather than a single executable.
+// The providers' own installation guides. OEP finds the installed CLI by itself; there is no setup step.
 const installGuides = {
-  cursor_agent: () => ({ link: message('externalHelpers.settings.cursorInstall'), setup: message('externalHelpers.settings.cursorSetup'),
-    href: 'https://cursor.com/docs/cli/installation' }),
-  gemini_cli: () => ({ link: message('externalHelpers.settings.geminiInstall'), setup: message('externalHelpers.settings.geminiSetup'),
-    href: 'https://github.com/google-gemini/gemini-cli#readme' }),
+  claude_code: () => ({ link: message('externalHelpers.settings.claudeInstall'), href: 'https://docs.anthropic.com/en/docs/claude-code/setup' }),
+  codex_cli: () => ({ link: message('externalHelpers.settings.codexInstall'), href: 'https://github.com/openai/codex#readme' }),
+  cursor_agent: () => ({ link: message('externalHelpers.settings.cursorInstall'), href: 'https://cursor.com/docs/cli/installation' }),
+  gemini_cli: () => ({ link: message('externalHelpers.settings.geminiInstall'), href: 'https://github.com/google-gemini/gemini-cli#readme' }),
 };
+// Only Codex keeps an API key itself. The other CLIs read their key from the owner's environment, as in a terminal.
+const keyVariables = { claude_code: 'ANTHROPIC_API_KEY', cursor_agent: 'CURSOR_API_KEY', gemini_cli: 'GEMINI_API_KEY' };
 
 export function openExternalLogin(setting, opener, onChange) {
   const view = modal(message('externalHelpers.login.title', { provider: setting.name }), opener);
@@ -163,7 +158,6 @@ export function openExternalLogin(setting, opener, onChange) {
   const live = node('p');
   live.setAttribute('role', 'status');
   const setup = node('p');
-  const setupScript = content('code', helperSetupScript);
   const signIn = node('button', account);
   signIn.type = 'submit';
   const device = button(message('externalHelpers.login.device'), () => change({ action: 'device' }));
@@ -186,8 +180,10 @@ export function openExternalLogin(setting, opener, onChange) {
     if (key.value) void change({ action: 'key', key: key.value });
     else key.focus();
   });
-  advanced.append(node('summary', message('externalHelpers.login.advanced')),
-    node('p', message('externalHelpers.login.apiBilling')), field(key, keyChoice), keyButton);
+  advanced.append(node('summary', message('externalHelpers.login.advanced')), node('p', message('externalHelpers.login.apiBilling')));
+  if (Object.hasOwn(keyVariables, setting.provider)) {
+    advanced.append(node('p', message('externalHelpers.login.environmentKey', { key: keyChoice })), content('code', keyVariables[setting.provider]));
+  } else advanced.append(field(key, keyChoice), keyButton);
   const prompt = node('div');
   prompt.className = 'external-login-prompt';
   const link = node('a', message('externalHelpers.login.openPage'));
@@ -232,13 +228,12 @@ export function openExternalLogin(setting, opener, onChange) {
     codeEntry.hidden = !next.pasteCode;
   }
   function render() {
-    const installed = status.isolation === 'verified' && status.installation === 'detected';
-    const terms = !isClaude || setting.termsConfirmed;
+    // Sign-in works as soon as OEP finds the CLI. It uses the CLI's own sign-in, as in a terminal.
+    const installed = status.installation === 'detected';
     setText(live, loginLabel(status));
-    setText(setup, status.isolation !== 'verified' ? message('externalHelpers.settings.setup') :
-      !installed ? message('server.external-cli-unsupported') : !terms ? message('server.external-terms-required') : '');
-    setupScript.hidden = status.isolation === 'verified';
-    signIn.disabled = device.disabled = key.disabled = keyButton.disabled = busy || !installed || !terms;
+    setText(setup, installed ? '' : status.installation === 'unknown' ? message('externalHelpers.login.checkFirst') :
+      message('server.external-cli-unsupported'));
+    signIn.disabled = device.disabled = key.disabled = keyButton.disabled = busy || !installed;
     device.hidden = setting.provider !== 'codex_cli';
     cancel.hidden = !exchange;
     signOut.disabled = busy || !installed || !['signedIn', 'reauthRequired', 'probeFailed'].includes(status.login);
@@ -295,7 +290,6 @@ export function openExternalLogin(setting, opener, onChange) {
     } catch (error) {
       if (view.dialog.open) {
         setText(view.status, errorText(error));
-        if (error.detail?.code === 'external-auth-setup-required') view.status.append(content('code', helperSetupScript));
         try {
           status = await request(settingsRoute + '/recheck', { data: { provider: setting.provider }, signal: stop.signal });
           if (view.dialog.open) onChange?.(status);
@@ -330,7 +324,7 @@ export function openExternalLogin(setting, opener, onChange) {
     event.preventDefault();
     if (!signIn.disabled) void change({ action: 'cli' });
   });
-  view.body.append(node('p', message('externalHelpers.login.publicOnly', { provider: setting.name })), live, setup, setupScript, prompt);
+  view.body.append(node('p', message('externalHelpers.login.sentTo', { provider: setting.name })), live, setup, prompt);
   view.actions.prepend(signIn, device, signOut, cancel);
   view.form.append(advanced);
   showPrompt();
@@ -362,16 +356,16 @@ export function classificationControl(root, label, name, save, onSaved, allowCon
     message('externalHelpers.gate.markConfidential'), message('externalHelpers.confidentialWarning', { name })));
 }
 
-export function bindExternalSettings({ list, root, policyRoot, status, onRender, onChange }) {
+export function bindExternalSettings({ list, root, status, onRender, onChange }) {
   let read = 0;
 
   async function load(focusId) {
     const pending = ++read;
     try {
-      const [settings, policy] = await Promise.all([request(settingsRoute), request(settingsRoute + '/policy')]);
+      const settings = await request(settingsRoute);
       if (pending !== read) return;
       const focused = document.activeElement;
-      const restore = [list, root, policyRoot].some((container) => container.contains(focused)) ? focused.id : '';
+      const restore = [list, root].some((container) => container.contains(focused)) ? focused.id : '';
       const rows = [];
       root.replaceChildren(...settings.map((setting) => {
         const { row, group } = renderHelper(setting);
@@ -380,7 +374,6 @@ export function bindExternalSettings({ list, root, policyRoot, status, onRender,
       }));
       list.querySelectorAll('[data-helper-row]').forEach((row) => row.remove());
       list.append(...rows);
-      policyRoot.replaceChildren(renderPolicy(policy));
       onRender();
       if (!focused.isConnected || focused === document.body) {
         document.getElementById(restore || focusId)?.focus({ preventScroll: true });
@@ -408,8 +401,7 @@ export function bindExternalSettings({ list, root, policyRoot, status, onRender,
       detected: message('externalHelpers.status.detected'), missing: message('externalHelpers.status.missing'),
       unsupported: message('externalHelpers.status.unsupported'), unknown: message('externalHelpers.status.installationUnknown'),
     };
-    const isolated = check.isolation === 'verified';
-    const installed = isolated && check.installation === 'detected';
+    const installed = check.installation === 'detected';
     const row = node('div');
     row.className = 'provider-row';
     row.dataset.helperRow = '';
@@ -427,11 +419,11 @@ export function bindExternalSettings({ list, root, policyRoot, status, onRender,
     copy.className = 'provider-copy';
     const meta = node('small');
     meta.append(node('span', check.installation === 'detected' ? loginLabel(check) : detected[check.installation]));
-    if (!isolated || check.installation === 'unsupported' || check.projectAccessReview) {
+    if (check.issue || check.installation === 'unsupported' || check.projectAccessReview) {
       const warning = node('span', '⚠');
       warning.className = 'provider-warning';
       const warningText = check.projectAccessReview ? message('server.external-project-access-review') :
-        !isolated ? joinText([message('externalHelpers.status.isolationUnavailable'), issueText(check.issue)]) : detected[check.installation];
+        check.issue ? joinText([detected[check.installation], checkIssues[check.issue]]) : detected[check.installation];
       setAttribute(warning, 'title', warningText);
       setAttribute(warning, 'aria-label', warningText);
       warning.setAttribute('role', 'img');
@@ -462,28 +454,23 @@ export function bindExternalSettings({ list, root, policyRoot, status, onRender,
     const group = node('fieldset');
     group.id = entry.id + '-detail';
     group.hidden = true;
-    group.append(content('legend', setting.name), node('p', message('externalHelpers.settings.signInHelp')));
+    group.append(content('legend', setting.name), node('p', message('externalHelpers.settings.signInHelp', { name: setting.name })));
     const installation = check.installation === 'detected' && check.version ?
       message('externalHelpers.status.version', { version: check.version }) : detected[check.installation];
-    group.append(node('p', isolated ? message('externalHelpers.status.isolationVerified') :
-      message('externalHelpers.status.isolationUnavailable')));
-    if (!isolated && isolationIssues[check.issue]) {
-      const issue = node('p', issueText(check.issue));
-      issue.dataset.isolationIssue = check.issue;
+    group.append(node('p', installation), node('p', loginLabel(check)));
+    if (checkIssues[check.issue]) {
+      const issue = node('p', checkIssues[check.issue]);
+      issue.dataset.checkIssue = check.issue;
       group.append(issue);
     }
-    group.append(node('p', installation), node('p', loginLabel(check)));
-    const guide = Object.hasOwn(installGuides, provider) ? installGuides[provider]() : undefined;
-    if (guide) {
-      const install = node('a', guide.link);
-      install.href = guide.href;
-      install.target = '_blank';
-      install.rel = 'noopener noreferrer';
-      group.append(node('p', guide.setup), install);
-    }
+    if (!installed) group.append(node('p', message('externalHelpers.settings.installHelp', { name: setting.name })));
+    const guide = installGuides[provider]();
+    const install = node('a', guide.link);
+    install.href = guide.href;
+    install.target = '_blank';
+    install.rel = 'noopener noreferrer';
+    group.append(install);
     if (check.projectAccessReview) group.append(node('p', message('server.external-project-access-review')));
-    else if (!isolated) group.append(node('p', message('externalHelpers.settings.setup')), content('code', helperSetupScript));
-    if (check.pinnedVersion) group.append(node('p', message('externalHelpers.status.pinnedVersion', { version: check.pinnedVersion })));
     group.append(node('p', message('providers.cli-model', { name: setting.name })));
 
     const confirm = checkbox(message('externalHelpers.settings.confirmEachRun'), setting.confirmEachRun);
@@ -572,34 +559,7 @@ export function bindExternalSettings({ list, root, policyRoot, status, onRender,
     actions.className = 'settings-actions';
     actions.append(save, login, probe);
     group.append(actions);
-    if (setting.enabled) {
-      const classification = node('div');
-      classification.className = 'external-classification';
-      group.append(node('p', message('externalHelpers.settings.targetWorkspace')), classification);
-      classificationControl(classification, setting.classification, setting.name, (classification) =>
-        request('/api/classification/workspace', { data: { workspaceId: setting.targetId, classification } }),
-      () => void load(entry.id), true);
-    }
     return { row, group };
-  }
-
-  function renderPolicy(policy) {
-    const strict = checkbox(message('externalHelpers.settings.strictMode'), policy.strictMode);
-    strict.input.id = 'external-helper-strict';
-    strict.input.addEventListener('change', async () => {
-      strict.input.disabled = true;
-      try {
-        Object.assign(policy, await request(settingsRoute + '/policy', {
-          data: { strictMode: strict.input.checked, revision: policy.revision },
-        }));
-        setText(status, message('externalHelpers.settings.saved'));
-        onChange();
-      } catch (error) {
-        strict.input.checked = policy.strictMode;
-        setText(status, errorText(error));
-      } finally { strict.input.disabled = false; }
-    });
-    return strict.label;
   }
 
   return { load, recheck };

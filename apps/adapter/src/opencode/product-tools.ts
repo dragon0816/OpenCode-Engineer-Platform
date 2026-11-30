@@ -1,6 +1,5 @@
 import { objectRecord } from './tool-transport.ts';
 import { doctorArea, doctorAreas } from '../runs/doctor.ts';
-import { isProvider } from '../runs/external-ledger.ts';
 import { parseProposal, proposalActions, proposalVariants, type ProposalAction } from '../runs/chat-proposals.ts';
 
 export const docsTool = 'oep_docs_search';
@@ -19,7 +18,6 @@ export const docsToolDefinition = {
   },
 };
 export const doctorTool = 'oep_doctor_status';
-export const helperCommandTool = 'oep_doctor_prepare_helper_command';
 export const proposalStatusTool = 'oep_proposal_status';
 const doctorTools = [{
   name: doctorTool, description: 'Read the latest redacted OEP diagnostic observation. Report the time, reason and Settings target.',
@@ -29,13 +27,6 @@ const doctorTools = [{
     const input = objectRecord(args);
     return !!input && Object.keys(input).every(name => name === 'area' || name === 'itemRef') && doctorArea(input.area) &&
       (input.itemRef === undefined || typeof input.itemRef === 'string' && /^[a-f0-9-]{36}$/.test(input.itemRef));
-  },
-}, {
-  name: helperCommandTool, description: 'Return the owner-only External Helpers setup target for a provider. No local pins are returned.',
-  properties: { provider: { enum: ['codex_cli', 'claude_code', 'cursor_agent', 'gemini_cli'] } }, required: ['provider'],
-  validate(args: unknown) {
-    const input = objectRecord(args);
-    return !!input && Object.keys(input).length === 1 && isProvider(input.provider);
   },
 }];
 const toolName = (action: ProposalAction) => 'oep_prepare_' + action + (action === 'project' ? '' : '_install');

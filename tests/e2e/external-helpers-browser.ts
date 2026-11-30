@@ -58,7 +58,8 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
   await page.ready('!!document.querySelector(' + JSON.stringify(dialog) + ')');
   await activate(accept);
   await page.ready('!!document.querySelector("#project-classification [data-classification=public]")');
-  assert.deepEqual(await json(await api.get('/api/settings/external-helpers/policy')), { strictMode: false, revision: 0 });
+  // Strict mode is gone (DECISIONS 2026-11-30).
+  assert.equal((await api.get('/api/settings/external-helpers/policy')).status, 404);
   assert.equal((await json(await api.get('/api/settings/external-helpers')))[0].confirmEachRun, false);
 
   for (const locale of ['zh-TW', 'en'] as const) {
@@ -66,15 +67,13 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
       await page.command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
       await selectLocale(page, locale);
       const labels = locale === 'zh-TW'
-        ? { enable: '確認啟用', mark: '標為公開', confirm: '確認交辦', warning: '傳送至 Codex', strict: '嚴格模式：只允許標為公開的資料' }
-        : { enable: 'Confirm enable', mark: 'Mark public', confirm: 'Confirm delegation', warning: 'sent to Codex',
-          strict: 'Strict mode: allow only data marked public' };
+        ? { enable: '確認啟用', mark: '標為公開', confirm: '確認交辦', warning: '傳送至 Codex' }
+        : { enable: 'Confirm enable', mark: 'Mark public', confirm: 'Confirm delegation', warning: 'sent to Codex' };
       await page.evaluate('document.querySelector("#open-settings").click()');
       await selectSetting('model');
       await chooseProvider('codex_cli');
       await page.ready('document.querySelector(' + JSON.stringify(settings + ' input') + ')?.checkVisibility()');
-      await page.ready('!!document.querySelector("#external-helper-strict")');
-      assert.equal(await page.evaluate('document.querySelector("#external-helper-strict").closest("label").textContent'), labels.strict);
+      assert.equal(await page.evaluate('!!document.querySelector("#external-helper-strict, #external-helper-policy")'), false);
       if (locale === 'zh-TW' && width === 1440) {
         // Each helper shows its provider's logo, inline and in the vendor colours, also in the composer model menu.
         assert.deepEqual(await page.evaluate(`['codex_cli', 'claude_code', 'cursor_agent', 'gemini_cli'].map((provider) => document.querySelector(
@@ -97,19 +96,19 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
         })()`);
         assert.deepEqual(colours, ['rgb(0, 0, 0)', 'rgb(217, 119, 87)', 'rgb(255, 255, 255)', 'rgb(217, 119, 87)']);
       }
-      const verified = locale === 'zh-TW' ? '已驗證 Windows 隔離' : 'Windows isolation verified';
-      const unavailable = locale === 'zh-TW' ? '尚未驗證 Windows 隔離' : 'Windows isolation is unverified';
-      const setupIssue = locale === 'zh-TW' ? '這台電腦找不到一次性的幫手設定，或設定沒有完成。' :
-        'The one-time helper setup was not found on this PC, or it did not finish.';
-      assert.ok(await page.evaluate(`document.querySelector('#provider-codex_cli-detail').innerText.includes(${JSON.stringify(verified)}) &&
+      // Helpers run directly as the owner: no isolation, administrator setup or classification text anywhere in the settings.
+      const installed = locale === 'zh-TW' ? '已安裝版本 1.2.3' : 'Installed version 1.2.3';
+      const direct = locale === 'zh-TW' ? '以你的 Windows 帳號直接執行' : 'runs directly under your Windows account';
+      assert.ok(await page.evaluate(`document.querySelector('#provider-codex_cli-detail').innerText.includes(${JSON.stringify(installed)}) &&
+        document.querySelector('#provider-codex_cli-detail').innerText.includes(${JSON.stringify(direct)}) &&
         document.querySelector('#provider-codex_cli').innerText.includes('1.2.3')`));
       await chooseProvider('claude_code');
-      assert.ok(await page.evaluate(`document.querySelector('#provider-claude_code-detail').innerText.includes(${JSON.stringify(unavailable)}) &&
-        document.querySelector('#provider-claude_code .provider-warning').checkVisibility()`));
-      // The reason of the last failed check is shown in the details and in the warning's label.
-      assert.ok(await page.evaluate(`document.querySelector('#provider-claude_code-detail [data-isolation-issue=setup]').textContent
-        .startsWith(${JSON.stringify(setupIssue)}) &&
-        document.querySelector('#provider-claude_code .provider-warning').getAttribute('aria-label').includes(${JSON.stringify(setupIssue)})`));
+      const notChecked = locale === 'zh-TW' ? '在這台電腦安裝 Claude Code 後按「重新檢查」' : 'Install Claude Code on this computer, then select Check again';
+      assert.ok(await page.evaluate(`document.querySelector('#provider-claude_code-detail').innerText.includes(${JSON.stringify(notChecked)}) &&
+        !document.querySelector('#provider-claude_code .provider-warning')`));
+      const settingsText = await page.evaluate<string>(`document.querySelector('#external-helper-settings').innerText +
+        document.querySelector('#provider-list').innerText`);
+      assert.doesNotMatch(settingsText, /隔離|isolation|Setup-OEPExternalHelper|系統管理員身分|as a Windows administrator|機密資料會被擋下|嚴格模式|Strict mode|Confidential data is blocked/i);
       await chooseProvider('codex_cli');
       assert.equal(await page.evaluate(`(() => {
         const list = document.querySelector('#provider-list').getBoundingClientRect();
@@ -137,16 +136,13 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
       assert.equal((await json(await api.get('/api/settings/external-helpers')))[0].enabled, false);
       await key(' ', 'Space', 32);
       await activate(accept);
-      await page.ready('!!document.querySelector(' + JSON.stringify(settings + ' [data-classification]') + ')');
+      await page.ready('document.querySelector(' + JSON.stringify(toggle) + ')?.checked === true');
+      // The helper workspace has no classification control any more.
+      assert.equal(await page.evaluate('!!document.querySelector(' + JSON.stringify(settings + ' .external-classification') + ')'), false);
       const target = (await json(await api.get('/api/settings/external-helpers')))[0];
       if (!target.confirmEachRun) {
         const { provider, enabled, termsConfirmed, revision } = target;
         await json(await api.post('/api/settings/external-helpers', { provider, enabled, termsConfirmed, revision, confirmEachRun: true }));
-      }
-      if (target.classification !== 'public') {
-        await activate(settings + ' .external-classification button');
-        await activate(accept);
-        await page.ready('!!document.querySelector(' + JSON.stringify(settings + ' [data-classification=public]') + ')');
       }
       const name = 'public-' + locale + '-' + width + '.txt';
       await json(await api.upload(path + '/attachments', name, 'Synthetic selected public text'), 201);
@@ -282,8 +278,9 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
   const loginText = await page.evaluate<string>(`document.querySelector('${dialog}').textContent`);
   assert.match(loginText, /Codex sign-in/);
   assert.match(loginText, /Signed out/);
-  assert.match(loginText, /Confidential data is blocked/);
-  assert.match(loginText, /Strict mode allows only public data/);
+  // One neutral line says where the input goes; there is no classification text.
+  assert.match(loginText, /Inputs to this assistant are sent to Codex\./);
+  assert.doesNotMatch(loginText, /Confidential|Strict mode|public data|administrator|Setup-OEPExternalHelper/);
   assert.equal(await page.evaluate(`document.activeElement === document.querySelector('${accept}')`), true);
   assert.equal(await page.evaluate(`document.querySelector('${accept}').textContent`), 'Sign in with ChatGPT');
   const advanced = dialog + ' details';
@@ -309,15 +306,17 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
   await selectSetting('model');
   await chooseProvider('claude_code');
   await activate(manage('claude_code'));
-  assert.match(await page.evaluate<string>(`document.querySelector('${dialog}').textContent`), /Setup-OEPExternalHelper\.ps1/);
+  // Before the first check OEP has not looked for the CLI yet; it asks for a check, not an administrator setup.
+  const unchecked = await page.evaluate<string>(`document.querySelector('${dialog}').textContent`);
+  assert.match(unchecked, /Select Check again first so OEP can find this CLI\./);
+  assert.doesNotMatch(unchecked, /Setup-OEPExternalHelper|administrator|Confidential|Strict mode/);
   assert.equal(await page.evaluate(`document.querySelector('${accept}').disabled`), true);
   await escape();
   await page.ready(`!document.querySelector('${dialog}')`);
 
+  // Once the CLI is found, every sign-in button works: no administrator setup, and the Claude terms are only needed to
+  // enable the helper.
   const fixture = startSubscriptionTests();
-  const claude = (await json(await api.get(helpers)))[1];
-  await json(await api.post(helpers, { provider: claude.provider, enabled: claude.enabled, confirmEachRun: claude.confirmEachRun,
-    termsConfirmed: true, revision: claude.revision }));
   for (const provider of ['codex_cli', 'claude_code', 'cursor_agent', 'gemini_cli']) await json(await api.post(helpers + '/recheck', { provider }));
   await selectSetting('projects');
   await selectSetting('model');
@@ -374,6 +373,8 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
   assert.deepEqual(await readLimits(), initialLimits.map((value) => value + 1));
   await activate(manage('claude_code'));
   await page.ready(contains('Sign in with a Claude subscription'));
+  assert.equal((await json(await api.get(helpers)))[1].termsConfirmed, false);
+  assert.equal(await page.evaluate(`document.querySelector('${accept}').disabled`), false);
   await activate(accept);
   await page.ready(`document.querySelector('${prompt} input').checkVisibility()`);
   await focus(prompt + ' input');
@@ -392,7 +393,7 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
   await chooseProvider('cursor_agent');
   for (const [locale, install, signIn, matching, keyLabel] of [
     ['en', 'Cursor CLI installation guide', 'Sign in with a Cursor subscription', 'Check that the browser shows this matching code', 'Cursor API key'],
-    ['zh-TW', 'Cursor CLI 安裝指南', '使用 Cursor 訂閱登入', '請確認瀏覽器顯示相同的比對碼', 'Cursor API 金鑰'],
+    ['zh-TW', 'Cursor CLI 安裝說明', '使用 Cursor 訂閱登入', '請確認瀏覽器顯示相同的比對碼', 'Cursor API 金鑰'],
   ] as const) {
     await selectLocale(page, locale);
     await page.ready(`document.querySelector('${cursorGroup} a')?.textContent === ${JSON.stringify(install)}`);
@@ -401,9 +402,12 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
     await activate(manage('cursor_agent'));
     await page.ready(contains(signIn));
     assert.equal(await page.evaluate(`document.querySelector('${advanced}').open`), false);
+    // Cursor reads its API key from the owner's environment, as in a terminal.
     await activate(advanced + ' summary');
-    await page.ready(`document.querySelector('${advanced} input').checkVisibility()`);
-    assert.equal(await page.evaluate(`document.querySelector('${advanced} label').textContent`), keyLabel);
+    await page.ready(`document.querySelector('${advanced} code')?.checkVisibility()`);
+    assert.equal(await page.evaluate(`document.querySelector('${advanced} code').textContent`), 'CURSOR_API_KEY');
+    assert.ok(await page.evaluate(`document.querySelector('${advanced}').textContent.includes(${JSON.stringify(keyLabel)})`));
+    assert.equal(await page.evaluate(`!!document.querySelector('${advanced} input')`), false);
     await activate(advanced + ' summary');
     assert.equal(await page.evaluate(`document.querySelector('${device}').hidden`), true);
     await activate(accept);
@@ -424,21 +428,21 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
   // Gemini CLI signs in with Google through a loopback callback on this computer, or with a Gemini API key.
   const geminiGroup = '#external-helper-settings fieldset:has([data-external-login="gemini_cli"])';
   await chooseProvider('gemini_cli');
-  for (const [locale, install, setup, signIn, keyLabel, signedIn] of [
-    ['en', 'Gemini CLI installation guide', '@google/gemini-cli', 'Sign in with Google', 'Gemini API key', 'Signed in (owner@example.test)'],
-    ['zh-TW', 'Gemini CLI 安裝指南', '@google/gemini-cli', '使用 Google 帳號登入', 'Gemini API 金鑰', '已登入（owner@example.test）'],
+  for (const [locale, install, signIn, keyLabel, signedIn] of [
+    ['en', 'Gemini CLI installation guide', 'Sign in with Google', 'Gemini API key', 'Signed in (owner@example.test)'],
+    ['zh-TW', 'Gemini CLI 安裝說明', '使用 Google 帳號登入', 'Gemini API 金鑰', '已登入（owner@example.test）'],
   ] as const) {
     await selectLocale(page, locale);
     await page.ready(`document.querySelector('${geminiGroup} a')?.textContent === ${JSON.stringify(install)}`);
     assert.equal(await page.evaluate(`document.querySelector('${geminiGroup} a').href`), 'https://github.com/google-gemini/gemini-cli#readme');
-    assert.ok(await page.evaluate(`document.querySelector('${geminiGroup}').textContent.includes(${JSON.stringify(setup)})`));
     assert.equal(await page.evaluate("document.querySelector('#provider-gemini_cli-enabled').checked"), false);
     assert.equal(await page.evaluate("document.querySelectorAll('#provider-gemini_cli-detail input[type=number]').length"), 1);
     await activate(manage('gemini_cli'));
     await page.ready(contains(signIn));
     await activate(advanced + ' summary');
-    await page.ready(`document.querySelector('${advanced} input').checkVisibility()`);
-    assert.equal(await page.evaluate(`document.querySelector('${advanced} label').textContent`), keyLabel);
+    await page.ready(`document.querySelector('${advanced} code')?.checkVisibility()`);
+    assert.equal(await page.evaluate(`document.querySelector('${advanced} code').textContent`), 'GEMINI_API_KEY');
+    assert.ok(await page.evaluate(`document.querySelector('${advanced}').textContent.includes(${JSON.stringify(keyLabel)})`));
     await activate(advanced + ' summary');
     assert.equal(await page.evaluate(`document.querySelector('${device}').hidden`), true);
     await activate(accept);

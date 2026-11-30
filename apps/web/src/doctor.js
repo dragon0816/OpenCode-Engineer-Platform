@@ -10,8 +10,8 @@ const areas = {
     '確認 Edge，完成瀏覽器接手後再重試讀取公開頁面。'],
   settings: ['Settings', '設定', 'Check the settings scope and apply changes in the existing form.',
     '核對設定的適用範圍，並在原表單套用變更。'],
-  helpers: ['External helpers', '外部幫手', 'Verify the local setup, recheck the affected helper, then sign in and enable it.',
-    '核對本機設定，重新檢查該幫手，再登入並啟用。'],
+  helpers: ['External helpers', '外部幫手', 'Install the CLI, recheck the helper in Settings, then sign in and enable it.',
+    '安裝命令列程式，在設定重新檢查該幫手，再登入並啟用。'],
   marketplace: ['Marketplace', '市集', 'Check connectivity and sign-in. Verify certificate changes with the publisher before trusting them.',
     '確認連線及登入，憑證變更時先向發行者核對，再更新信任。'],
   plugins: ['Plugins and mailbox', '外掛與信箱', 'Review compatibility, permissions and pending mailbox events.',
@@ -28,15 +28,10 @@ const areas = {
 const local = (area, offset = 0) => () => areas[area][offset + Number(getLocale() === 'zh-TW')];
 const statusText = { ok: message('doctor.ok'), degraded: message('doctor.degraded'),
   unavailable: message('doctor.unavailable'), unknown: message('doctor.unknown') };
-const helperStates = {
-  ready_in_settings: message('doctor.ready_in_settings'), pin_unavailable: message('doctor.pin_unavailable'),
-  missing_source: message('doctor.missing_source'),
-};
 const advice = {
-  setup: ['Verify the original local CLI files, then prepare and run the setup command.', '核對原始 CLI 檔案，再準備並執行安裝命令。'],
-  busy: ['Wait for the current helper operation to finish, then retest the affected row.', '等待幫手目前的工作完成，再重測有問題的一列。'],
-  mismatch: ['Check the data directory and recompute the pins from the correct local files.', '核對資料目錄，再從正確的本機檔案重新計算 pin。'],
-  probe: ['Repair the helper isolation using this release’s setup script, then recheck.', '使用本版設定腳本修復幫手隔離，再重新檢查。'],
+  'not-found': ['Install the CLI for your Windows account, then recheck the helper in Settings.', '用你的 Windows 帳號安裝命令列程式，再到設定重新檢查該幫手。'],
+  'signed-out': ['Sign in from Settings → Model providers → the helper → Manage sign-in.', '到「設定 → 模型提供者 → 該幫手 → 登入管理」登入。'],
+  failed: ['Make sure the CLI runs in a terminal under your Windows account, then recheck.', '確認命令列程式能以你的 Windows 帳號在終端機執行，再重新檢查。'],
   timeout: ['Wait for active operations to finish and try one manual check.', '等待其他工作完成，再手動檢查一次。'],
   'rate-limit': ['Wait before retrying or select an existing fallback source in Settings.', '等候後再試，或在設定選擇現有備援來源。'],
   'profile-busy': ['Close the OEP dedicated Edge window if it is holding the profile.', '如果 OEP 專用 Edge 視窗占用設定檔，請關閉該視窗。'],
@@ -47,12 +42,7 @@ const advice = {
 export function bindDoctor(navigate, openDocs) {
   const find = id => document.getElementById(id);
   const panel = find('doctor-panel');
-  const helper = find('doctor-helper-panel');
-  document.body.append(panel, helper);
-  const form = find('doctor-helper-form');
-  const command = find('doctor-helper-command');
-  const copy = find('doctor-helper-copy');
-  const helperStatus = find('doctor-helper-status');
+  document.body.append(panel);
   const status = find('doctor-status');
   const previewButton = find('doctor-preview');
   const downloadButton = find('doctor-download');
@@ -91,7 +81,6 @@ export function bindDoctor(navigate, openDocs) {
       navigate(area);
     });
     details.append(summary, make('p', local(area, 2)), evidence, target);
-    if (area === 'helpers') details.append(button(message('doctor.helper'), () => { panel.close(); helper.showModal(); }));
     if (area === 'maintenance' || area === 'backups') {
       details.append(button(message('productDocs.title'), () => { panel.close(); openDocs(); }));
     }
@@ -181,40 +170,9 @@ export function bindDoctor(navigate, openDocs) {
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (error) { setText(status, errorText(error)); }
   });
-  function clearCommand() {
-    command.value = '';
-    command.hidden = copy.hidden = true;
-    setText(helperStatus, '');
-  }
-  form.addEventListener('change', clearCommand);
-  helper.addEventListener('close', clearCommand);
-  form.addEventListener('submit', async event => {
-    event.preventDefault();
-    if (!event.isTrusted) return;
-    clearCommand();
-    const data = new FormData(form);
-    const submit = form.querySelector('button[type=submit]');
-    submit.disabled = true;
-    try {
-      const result = await request(route + 'helper-command', { data: { provider: data.get('provider'),
-        version: data.get('version').trim(), locale: getLocale(), confirmed: data.has('confirmed') } });
-      if (!helper.open) return;
-      setText(helperStatus, helperStates[result.state] ?? helperStates.pin_unavailable);
-      if (result.command) {
-        command.value = result.command;
-        command.hidden = copy.hidden = false;
-      }
-    } catch (error) { setText(helperStatus, errorText(error)); }
-    finally { submit.disabled = false; }
-  });
-  copy.addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(command.value); setText(helperStatus, message('doctor.copied')); }
-    catch { command.select(); }
-  });
   return hash => {
     const match = /^#doctor=([a-z-]+)$/.exec(hash);
     if (!match || !Object.hasOwn(areas, match[1])) return;
-    if (match[1] === 'helpers') { if (!helper.open) helper.showModal(); return; }
     navigate(match[1]);
   };
 }
