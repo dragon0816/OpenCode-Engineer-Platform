@@ -491,8 +491,7 @@ async function verifyDefaultProjects() {
   await preview(finalPath);
   assert.equal(await selected('#project-create-path'), '');
   assert.equal(existsSync(finalPath), false);
-  await click('#project-create-submit');
-  assert.equal(existsSync(finalPath), false);
+  // Creating the project is one click since 2026-11-30: there is no permission checkbox to tick first.
   await click('#project-create-submit');
   await page.ready("!document.querySelector('#project-dialog').open");
   const { agents } = await result(await api.get('/api/agents'));
