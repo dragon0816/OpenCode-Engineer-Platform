@@ -9,10 +9,13 @@ import { atRepo } from '../../../launcher/src/paths.ts';
 import { ocrFrameLimit, ocrMethods, type DocumentOcr } from '../bi/document-ocr.ts';
 import { HttpError } from '../http/errors.ts';
 import { objectRecord } from '../opencode/tool-transport.ts';
+import { terminalMaxFiles, terminalPath, type TerminalCommand } from '../opencode/terminal-tools.ts';
 import { PluginError } from '../plugins/zip.ts';
-import { runPythonJob } from '../plugins/python.ts';
+import { runPythonJob, terminalCaptureLimit } from '../plugins/python.ts';
+import type { ChangeFile } from './assistant-project-folders.ts';
+import { blockedExternalText } from './external-sources.ts';
 import type { PythonEnvironments } from './python-env.ts';
-import { checkDirectory } from './workspace.ts';
+import { batchWorkspaceChecks, checkDirectory } from './workspace.ts';
 
 export type SandboxLimits = { timeoutSeconds: number; memoryMiB: number; cpuRatePercent: number; outputMiB: number; outputFiles: number };
 export const defaultSandboxLimits: SandboxLimits = { timeoutSeconds: 600, memoryMiB: 1024, cpuRatePercent: 50, outputMiB: 50, outputFiles: 200 };
@@ -25,6 +28,8 @@ const runPattern = /^[a-f\d]{32}$/;
 const dataPackPattern = /\b(?:pandas|numpy|openpyxl|dateutil|tzdata|et_xmlfile|write_xlsx|to_dataframe)\b/;
 // The runner's temporary folder inside output/; it is removed before collection and never reported.
 const scratchFolder = '.oep-tmp';
+export const terminalOutputLimit = 8_000;
+const terminalChangeLimit = 512 * 1024;
 
 export function sandboxPath(value: unknown, depth = 4): value is string {
   if (typeof value !== 'string' || value.length > 400) return false;
@@ -77,6 +82,39 @@ function collectOutputs(source: string, target: string, limits: SandboxLimits) {
   };
   visit('', 0);
   return files;
+}
+
+function collectTerminalChanges(project: string, inputs: ReadonlyMap<string, Uint8Array>) {
+  const paths: string[] = [];
+  const visit = (prefix: string, depth: number) => {
+    const directory = join(project, prefix);
+    checkDirectory(directory);
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      if (!prefix && entry.name === 'output') continue;
+      const path = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (!terminalPath(path) || depth >= 16) throw new HttpError(422, 'terminal-change-invalid');
+      if (entry.isDirectory()) visit(path, depth + 1);
+      else {
+        if (!entry.isFile() || paths.length >= terminalMaxFiles * 2) throw new HttpError(422, 'terminal-change-invalid');
+        paths.push(path);
+      }
+    }
+  };
+  visit('', 0);
+  const checked = batchWorkspaceChecks(paths.map(path => join(project, path)));
+  const remaining = new Map(inputs);
+  const changes: ChangeFile[] = [];
+  const hash = (data: Uint8Array) => createHash('sha256').update(data).digest('hex');
+  for (const path of paths.sort()) {
+    const after = checked.file(project, path, terminalChangeLimit).data;
+    const previous = remaining.get(path);
+    remaining.delete(path);
+    if (previous && after.equals(previous)) continue;
+    if (blockedExternalText.test(after.toString('utf8'))) throw new HttpError(422, 'terminal-change-invalid');
+    changes.push({ path, before: previous ? hash(previous) : null, after });
+  }
+  for (const [path, previous] of remaining) changes.push({ path, before: hash(previous), after: null });
+  return changes;
 }
 
 export class PythonSandbox {
@@ -205,6 +243,70 @@ export class PythonSandbox {
       return { run, status: receipt.error ? 'failed' : 'succeeded', output: receipt.output, truncated: receipt.truncated,
         ...(receipt.error ? { error: receipt.error } : {}), files, dataPack: libraries.some(path => existsSync(join(path, 'oep-data-pack.json'))),
         elapsedMs: Math.round(performance.now() - started) } satisfies SandboxResult;
+    } finally {
+      this.active--;
+      rmSync(staging, { recursive: true, force: true });
+    }
+  }
+
+  async runTerminal(env: string, command: TerminalCommand, inputs: ReadonlyMap<string, Uint8Array>, signal: AbortSignal,
+    current: () => void, redact: (text: string) => string, options: { git?: { executable: string; args: readonly string[] };
+      propose?: (id: string, changes: ChangeFile[], active: AbortSignal) => Promise<void> } = {}) {
+    if (this.active >= 2) throw new HttpError(409, 'python-busy');
+    const limits = this.limits();
+    const timeoutSeconds = Math.min(limits.timeoutSeconds, command.timeoutSeconds ?? 75);
+    const { workspace } = this.environments.ensureExisting(env);
+    const id = randomUUID();
+    const run = id.replaceAll('-', '');
+    const staging = join(workspace, 'runs', '.staging-' + run);
+    const target = join(workspace, 'runs', run);
+    const deadline = AbortSignal.timeout(timeoutSeconds * 1000);
+    const active = AbortSignal.any([signal, deadline]);
+    const writable = command.highRisk && Boolean(options.propose);
+    let files: SandboxFile[] = [];
+    let changes: ChangeFile[] = [];
+    this.active++;
+    try {
+      mkdirSync(staging, { recursive: true });
+      const payload = new Map<string, Uint8Array>();
+      if (!options.git) for (const name of ['sandbox_runner.py', 'terminal_runner.py']) {
+        payload.set('payload/' + name, readFileSync(atRepo('workers/python/' + name)));
+      }
+      const receipt = objectRecord(await runPythonJob(this.root, payload,
+        { entry: 'terminal_runner.py', timeoutMs: timeoutSeconds * 1000, dependencies: [] },
+        { args: command.args, captureLimit: terminalCaptureLimit }, active, current,
+        async () => { throw new Error('No host calls are available in the terminal'); }, undefined, undefined, inputs, undefined, {
+          terminal: { writable, git: options.git },
+          limits: { memoryBytes: limits.memoryMiB * 1024 * 1024, cpuMs: timeoutSeconds * 2000, cpuRate: limits.cpuRatePercent },
+          collect: directory => {
+            const project = join(directory, 'project');
+            if (writable) changes = collectTerminalChanges(project, inputs);
+            files = collectOutputs(join(project, 'output'), staging, limits);
+          },
+        }));
+      current();
+      active.throwIfAborted();
+      if (typeof receipt?.stdout !== 'string' || typeof receipt.stderr !== 'string' ||
+          typeof receipt.truncated !== 'boolean' || typeof receipt.exitCode !== 'number') throw new HttpError(422, 'terminal-stopped');
+      // The worker has additional capture space so the host can redact a marker that straddles the display cap.
+      const clean = (value: string) => redact(value.length > terminalCaptureLimit ? value.slice(0, terminalCaptureLimit) : value);
+      const stdout = clean(receipt.stdout);
+      const stderr = clean(receipt.stderr);
+      const proposal = receipt.exitCode === 0 && changes.length ? id : undefined;
+      if (proposal) await options.propose!(proposal, changes, active);
+      renameSync(staging, target);
+      return { run, stdout: stdout.slice(0, terminalOutputLimit).toWellFormed(), stderr: stderr.slice(0, terminalOutputLimit).toWellFormed(),
+        exitCode: receipt.exitCode, truncated: receipt.truncated || Math.max(stdout.length, stderr.length) > terminalOutputLimit,
+        ...(receipt.denied === true && { error: 'terminal-command-refused' }), ...(proposal && { proposal }),
+        files: files.map(file => ({ ...file, ref: `${run}/${file.path}` })), ...(receipt.exitCode !== 0 && { isError: true }) };
+    } catch (error) {
+      if (deadline.aborted && !signal.aborted) throw new HttpError(408, 'terminal-timeout');
+      signal.throwIfAborted();
+      if (error instanceof HttpError) throw error;
+      if (error instanceof PluginError && error.code === 'isolation-unavailable') {
+        throw new HttpError(503, options.git ? 'terminal-git-unavailable' : 'python-isolation-unavailable');
+      }
+      throw new HttpError(422, 'terminal-stopped');
     } finally {
       this.active--;
       rmSync(staging, { recursive: true, force: true });

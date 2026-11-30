@@ -46,6 +46,14 @@ Rules:
   click on anything but a labelled link needs `consent` bound to an earlier `oep/request-input@1.0.0` answer.
 - No credentials, private paths, internal addresses or real confidential data. Use synthetic test values.
 
+Office capabilities take a fixed `grant` permission ID and a `request` object. File paths are relative to their folders.
+Outlook attachments take a `grant` and `path` each. The optional fixed `attachmentGrants` list names the folder permission
+IDs the step may use. Each permission appears in the owner's Workflow install review.
+
+Excel original-file writes and Outlook drafts need a `consent` binding from an earlier `oep/request-input@1.0.0` step.
+Use a required boolean with no affirmative default. Bind `request` to a fixed value, run input, or output from a step
+before the checkpoint so OEP can display the exact plan during the checkpoint.
+
 Loop: `oep_build_write` → `oep_build_check` (fix every error) → `oep_build_trial` with test `parameters` (a preview;
 use `expect` for text that must appear in the outputs) → `oep_build_submit` with a summary and `notCovered`.
 The owner then previews and approves the draft in Capabilities → Workflows. You cannot approve or enable it.

@@ -10,6 +10,14 @@
 - [ ] 1.0.11 發行前重跑安裝、升級及 bundled 關卡，驗證 1.0.10 Python 快取的清理與回退，以及安裝、啟動、XLSX／PDF 工作程序執行後的發行清單。 [決策紀錄](DECISIONS.md#2026-11-26-bundled-python-安裝完整性)
 - [x] 依擁有者方案 A 改以助理能力控制 Excel 產出，移除對話用途選單，並以 Web migration `025_workbook_capability.sql` 保留舊會話授權。上線前由技術負責人執行 live Excel 關卡。 [決策紀錄](DECISIONS.md#2026-11-26-excel-產出改為助理能力擁有者方案-a)
 
+### 1.0.21 B1-A
+
+- [x] 主機權限登記與本機工作台設定。支援資料夾唯讀、讀寫與 Outlook 草稿權限、到期及撤銷。Workflow 安裝逐項核准。
+- [x] Office Workflow 能力與已配對對話工具。Excel 寫回原檔前備份，Excel 寫入與 Outlook 草稿由擁有者確認。
+- [x] 預設 Skill 第 5 組、Workflow 建造說明與專案 Python 環境內部鏡像。下載的 wheel 與匯入 wheel 使用相同驗證。
+- [x] 合成 Excel、Word、Outlook COM 替身與四種語言和寬度組合的 Chromium 測試。
+- [ ] 發行驗收時以隔離資料與合成檔案確認 Excel COM 在支援的 Office 版本上的行為。
+
 ### 桌面版（Electron，2026-11-28；已整合進 1.0.15 main，分支 `t3/integrate-electron-desktop`，1.0.16）
 
 設計見 [決策紀錄](DECISIONS.md#2026-11-28-desktop-application-design-electron-thin-shell-1016-track)，操作見 [OPERATIONS](OPERATIONS.md#desktop-application-electron)。
@@ -38,6 +46,12 @@
 ### 對話中的指令區塊
 
 - [x] 助理回覆的指令區塊提供換行與複製。由擁有者點擊後，符合條件的指令會送到本機專案終端機。含不可見字元、超過 8 KiB 或無法完整貼上的指令可複製後檢查。 [決策紀錄](DECISIONS.md#2026-11-29-paste-runnable-command-blocks-through-the-owner-terminal)
+
+### 1.0.21 B1-C
+
+- [x] 在已配對的主助理與專案助理對話提供隔離指令。支援 Python 與唯讀 Git，保留專案檔案的變更審核及輸出下載。
+- [x] 高風險指令由擁有者在對話輸入一次性確認碼。提供繁體中文與英文提示，並更新內建開發 Skill。
+- [x] 加入指令允許清單、確認碼、隔離資源限制與 Chromium 雙語流程測試。 [決策紀錄](DECISIONS.md#2026-11-30-implement-b1-c-isolated-agent-terminal)
 
 ### OEP 1.0.17 整合
 
@@ -746,7 +760,7 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 
 ## 1.0.18 integration follow-ups
 
-- [ ] Intermittent first-turn `turn-reconciling` (indeterminate after the prompt was sent) seen once in a full `test:e2e:capabilities` run on 2026-11-29 (Workflow approval test, first turn of a fresh runtime). Three later full runs with turn diagnostics passed 12/12 and did not reproduce it. Capture the reason with OEP Doctor's startup phase record if it recurs in the installed app.
+- [x] (Likely cause found in the 1.0.21 integration: a slow netstat peer check on post-outcome reads; fixed. Watch the installed app.) Intermittent first-turn `turn-reconciling` (indeterminate after the prompt was sent) seen once in a full `test:e2e:capabilities` run on 2026-11-29 (Workflow approval test, first turn of a fresh runtime). Three later full runs with turn diagnostics passed 12/12 and did not reproduce it. Capture the reason with OEP Doctor's startup phase record if it recurs in the installed app.
 - [ ] Async sandbox Python jobs (calls from chat stop at 75 s for now).
 - [x] Rerun `test:e2e:excel` once the company Gateway is reachable: passed on 2026-11-30 against main 887b89d (contains all of 1.0.20), 5 of 5 consecutive real-Gateway attempts verified.
 - [ ] Give the bundled `oep-doctor` Skill a Skills page category (it shows uncategorized on 1.0.19).
@@ -764,7 +778,22 @@ OCR、欄位擷取與內網網頁（分支 `t3/ocr-fields-intranet-workflows`）
 - [x] 產生的工作流程可以操作內網網頁：宣告來源允許清單（協定、主機、連接埠），安裝審核時顯示；清單外的網址、轉址與頁面請求一律擋下；送出資料的步驟需要檢查點同意；在 OEP 專用 Edge 執行，需要登入時交給擁有者。
 - [x] Skill `oep-test-harness-builder`（預設第 5 組，安裝但不啟用）；`oep-workflow-builder` 補上 OCR、欄位與網頁步驟（既有安裝只在仍是 1.0.18 原版時更新，記號 `oep-workflow-builder-ocr-web-v1`）。
 - [x] 測試：合約 `extract-fields.test.ts`、`default-skills.test.ts`；端對端 `document-ocr.test.ts`（`test:bi-ocr`）、`workflow-web.test.ts`（`test:e2e:web-edge`）、`ocr-workflows-browser.test.ts`（`test:e2e:capabilities`，繁中與英文）、`builder-sandbox.test.ts` 新增 OCR 一項。
-- [ ] 整合時確認預設 Skill 組號：B1 其他分支若也用第 5 組，由整合者重新編號。
+- [x] 整合時確認預設 Skill 組號：B1-A 的 `oep-office-automation` 改為第 6 組，測試 Skill 留在第 5 組（見 1.0.21 整合）。
 - [ ] 擁有者實機：在已安裝的 OEP 用合成問卷與名片圖片走一次範例工作流程；用一個真實內網網站（只讀）走一次網頁步驟與登入交接。
 - [ ] 智能體的建造試跑不能附上傳檔，OCR 工作流程目前只能在 `oep_python` 測處理邏輯，再請擁有者用合成圖片試跑（後續可讓試跑使用沙箱輸出檔）。
 - [ ] 既有步驟的錯誤碼（例如 `business-card-input`）在一般工作流程中仍顯示為通用失敗，只有新步驟的錯誤碼會正確回報（後續）。
+
+## 1.0.21 整合（分支 `t3/integ-1021`）
+
+B1-A（主機權限與 Office）合併到已含 B1-B 的 main。 [決策](DECISIONS.md#2026-11-30-1021-integration-of-b1-a-and-b1-b)
+
+- [x] 解決 9 個檔案的衝突，兩邊功能都保留；`oep-office-automation` 為預設第 6 組（Main 啟用），`oep-test-harness-builder` 為第 5 組（不啟用）；新安裝與 1.0.20 升級都會補上兩者，合約測試涵蓋。
+- [x] `oep-workflow-builder` 同時說明 Office、OCR、欄位與網頁步驟；只更新仍為 1.0.18 原版的副本。
+- [x] 查出能力頁兩項失敗的原因（忙碌時 netstat 對等檢查超過 750 ms，回合結束後兩個讀取沒有重新驗證），已修正並補合約測試。
+- [x] 查出終端機「複製」檢查逾時的原因（對話重新整理會把「已複製」重設為「複製」；main 也會發生），已修正並補瀏覽器測試；同一測試在重新載入後等待對話清單。
+- [ ] 同一個工作流程不能同時用 Office 與 OCR／欄位／網頁步驟（沿用 B1-A 規則），是否放寬由擁有者決定。
+- [ ] 一般對話的程式碼「複製」按鈕（`markdown.js`）也會在重新整理時失去「已複製」提示，尚未處理。
+- [x] B1-C（智能體隔離終端機）已整合至 `t3/integ-1021-c`。保留 Office、OCR、欄位擷取與網站步驟。 [決策](DECISIONS.md#2026-11-30-integrate-the-b1-c-isolated-agent-terminal)
+- [x] Web v34 升級至 v36 並保留既有提案。主機權限沿用 035，隔離終端變更提案使用 036。
+- [x] 12 道整合關卡皆通過。Lint 檢查 792 個檔案，型別檢查通過，掃描 1,637 個檔案無命中。測試 391/391、Builder 12/12、Capabilities 22/22、Browser 23/23 加兩支獨立腳本、Web Edge 12/12、BI OCR 6/6、Desktop 32/32、Release determinism 1/1、Compliance 3/3。
+

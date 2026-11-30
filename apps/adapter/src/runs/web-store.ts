@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { atRepo } from '../../../launcher/src/paths.ts';
 import { CapabilityLibrary } from './capability-library.ts';
 import { WorkflowStore } from './workflow-store.ts';
+import { HostGrants } from './host-grants.ts';
 import { BusinessCards } from './business-card-store.ts';
 import { ProjectFolders } from './assistant-project-folders.ts';
 import type { FileIdentity, RunRecord } from '../../../../packages/contracts/src/run.ts';
@@ -17,7 +18,8 @@ import { defaultSearchEngine, searchEngine, searchFallbackOrder,
   type SearchEngine, type SearchFallbackOrder } from '../opencode/search-engines.ts';
 import { assistantSettingsVersion, attentionVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, cursorAgentVersion,
   externalHelperLimitsVersion, geminiCliVersion, kbGitVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectsRootVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
-  pluginEventsVersion, pluginIntakeVersion, projectLocationsVersion, scheduledTasksVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
+  hostGrantsVersion, pluginEventsVersion, pluginIntakeVersion, projectLocationsVersion, scheduledTasksVersion,
+  terminalProjectChangesVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
   workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
 import { migrateScheduledTasks, ScheduledTaskStore } from './scheduled-task-store.ts';
 import { migrateWorkItems, verifyWorkItems, WorkItems } from './work-items.ts';
@@ -236,6 +238,8 @@ export class WebStore extends Ledger {
         if (version < geminiCliVersion) migrateGeminiCli(db);
         if (version < attentionVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/033_attention_seen.sql'), 'utf8'));
         if (version < projectsRootVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/034_projects_root.sql'), 'utf8'));
+        if (version < hostGrantsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/035_host_grants.sql'), 'utf8'));
+        if (version < terminalProjectChangesVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/036_terminal_project_changes.sql'), 'utf8'));
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
@@ -268,6 +272,7 @@ export class WebStore extends Ledger {
           ScheduledTaskStore.verify(db);
           verifyKnowledgeGit(db);
           AttentionStore.verify(db);
+          HostGrants.verify(db);
         }
       },
     });
@@ -323,6 +328,10 @@ export class WebStore extends Ledger {
 
   workflowStore() {
     return new WorkflowStore(this.db, (operation) => this.transaction(operation), this.capabilityLibrary());
+  }
+
+  hostGrants(roots: readonly string[]) {
+    return new HostGrants(this.db, roots, work => this.transaction(work));
   }
 
   businessCards() {

@@ -16,7 +16,7 @@ import { legacyChannelRows, legacyTelegramTables, migratedChannelTables, telegra
 import { openBiReviewStore, verifyBiSourceOwners, verifyBiSourceReceipts } from '../../apps/adapter/src/bi/source-ownership.ts';
 import { biOwnershipTables, legacyBiOwnership, openBiChannelStore, verifyBiOwnership } from '../../packages/knowledge/src/bi/ownership.ts';
 import { dataMigrations } from './data-migrations.ts';
-import { assistantSettingsVersion, attentionVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, externalHelperLimitsVersion,
+import { assistantSettingsVersion, attentionVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, externalHelperLimitsVersion, hostGrantsVersion,
   kbGitVersion, modelNotesVersion, pluginEventsVersion, pluginIntakeVersion, projectFoldersVersion, projectLocationsVersion, projectsRootVersion, projectSettingsVersion,
   scheduledTasksVersion,
   shareInstallationsVersion, webToolsVersion, workbookCapabilityVersion,
@@ -24,6 +24,7 @@ import { assistantSettingsVersion, attentionVersion, businessCardsVersion, capab
 import { BusinessCards } from '../../apps/adapter/src/runs/business-card-store.ts';
 import { legacyWorkbookGrants, verifyCapabilities, verifyCapabilityRevisions, verifyModelNotes, verifyShareInstallations } from '../../apps/adapter/src/runs/web-store.ts';
 import { WorkflowStore } from '../../apps/adapter/src/runs/workflow-store.ts';
+import { HostGrants } from '../../apps/adapter/src/runs/host-grants.ts';
 import { legacyScheduledRows, ScheduledTaskStore } from '../../apps/adapter/src/runs/scheduled-task-store.ts';
 import { biWorkingDeletionVersion, cardReviewVersion, conversionReviewVersion, gitEditionsVersion, importedKnowledgeVersion,
   knowledgeIntroductionVersion, verifyCardDecisions, verifyConversionReviews, verifyGitEditions, verifyPublishedImports } from '../../packages/knowledge/src/store.ts';
@@ -259,6 +260,7 @@ const webV30Empty = new Set(['kb_git_signer', 'kb_git_publishers', 'kb_git_editi
 const webV31Empty = new Set(['assistant_project_locations']);
 const webV33Empty = new Set(['attention_seen', 'attention_observed', 'attention_preferences']);
 const webV34Empty = new Set(['web_project_settings']);
+const webV35Empty = new Set(['host_grants', 'host_grant_uses']);
 const knowledgeV2Empty = new Set(['vault_classifications']);
 const knowledgeV4Empty = new Set(['published_imports']);
 const knowledgeV5Empty = new Set(['review_card_decisions']);
@@ -345,7 +347,7 @@ async function verifyNewCentralStore(name, next, before) {
     const empty = new Set(['runs', 'run_events', ...webAdditions, ...webV3Empty, ...webV5Empty, ...webV6Empty,
       ...webV7Empty, ...webV8Empty, ...webV9Empty, ...webV10Empty, ...webV12Empty, ...webV13Empty, ...webV14Empty, ...webV15Empty,
       ...webV16Empty, ...webV17Empty, ...webV18Empty, ...webV19Empty, ...webV21Empty, ...webV22Empty, ...webV23Empty, ...webV24Empty,
-      ...webV26Empty, ...webV27Empty, ...webV28Empty, ...webV29Empty, ...webV30Empty, ...webV31Empty, ...webV33Empty, ...webV34Empty]);
+      ...webV26Empty, ...webV27Empty, ...webV28Empty, ...webV29Empty, ...webV30Empty, ...webV31Empty, ...webV33Empty, ...webV34Empty, ...webV35Empty]);
     verifyEmptyAdditions(name, next.counts, empty);
     if (Object.keys(next.counts).some((table) => table !== 'channel_accounts' && table !== 'agent_workbook_settings' &&
         !empty.has(table) && !Object.hasOwn(seeds, table) && !Object.hasOwn(schedules, table))) {
@@ -368,6 +370,7 @@ async function verifyNewCentralStore(name, next, before) {
     BusinessCards.verify(db);
     verifyCapabilityRevisions(db);
     verifyKnowledgeGit(db);
+    HostGrants.verify(db);
   }));
 }
 
@@ -439,6 +442,7 @@ async function reconcileUpgrade() {
     const addProjectLocations = file === 'web.sqlite' && prior.userVersion < projectLocationsVersion && next.userVersion >= projectLocationsVersion;
     const addAttention = file === 'web.sqlite' && prior.userVersion < attentionVersion && next.userVersion >= attentionVersion;
     const addProjectsRoot = file === 'web.sqlite' && prior.userVersion < projectsRootVersion && next.userVersion >= projectsRootVersion;
+    const addHostGrants = file === 'web.sqlite' && prior.userVersion < hostGrantsVersion && next.userVersion >= hostGrantsVersion;
     const seedKnowledge = knowledge && [0, 1].includes(prior.userVersion) && next.userVersion >= 2;
     const seedBi = knowledge && [0, 1, 2].includes(prior.userVersion) && next.userVersion >= 3;
     const addPublishedImports = knowledge && prior.userVersion < importedKnowledgeVersion && next.userVersion >= importedKnowledgeVersion;
@@ -498,6 +502,7 @@ async function reconcileUpgrade() {
         if (addProjectLocations) verifyEmptyAdditions(name, next.counts, webV31Empty);
         if (addAttention) verifyEmptyAdditions(name, next.counts, webV33Empty);
         if (addProjectsRoot) verifyEmptyAdditions(name, next.counts, webV34Empty);
+        if (addHostGrants) verifyEmptyAdditions(name, next.counts, webV35Empty);
         if (addGitEditions) verifyEmptyAdditions(name, next.counts, knowledgeV9Empty);
         if (addIntroductions) verifyEmptyAdditions(name, next.counts, knowledgeV7Empty);
         if (addWorkingDeletions) verifyEmptyAdditions(name, next.counts, knowledgeV8Empty);
@@ -523,7 +528,7 @@ async function reconcileUpgrade() {
               !(addPluginEvents && webV28Empty.has(table)) &&
               !(addScheduledTasks && webV29Empty.has(table)) && !(addKbGit && webV30Empty.has(table)) &&
               !(addProjectLocations && webV31Empty.has(table)) && !(addAttention && webV33Empty.has(table)) &&
-              !(addProjectsRoot && webV34Empty.has(table)) &&
+              !(addProjectsRoot && webV34Empty.has(table)) && !(addHostGrants && webV35Empty.has(table)) &&
               !(addPublishedImports && knowledgeV4Empty.has(table)) && !(addCardDecisions && knowledgeV5Empty.has(table)) &&
               !(addConversionReviews && knowledgeV6Empty.has(table)) && !(addIntroductions && knowledgeV7Empty.has(table)) &&
               !(addWorkingDeletions && knowledgeV8Empty.has(table)) && !(addGitEditions && knowledgeV9Empty.has(table)) && !(addTelegramProgress && table === 'telegram_progress')) {
@@ -561,6 +566,7 @@ async function reconcileUpgrade() {
           BusinessCards.verify(newDb);
           verifyCapabilityRevisions(newDb);
           if (next.userVersion >= kbGitVersion) verifyKnowledgeGit(newDb);
+          if (next.userVersion >= hostGrantsVersion) HostGrants.verify(newDb);
         }
         if (knowledge && next.userVersion >= 3) verifyBiOwnership(newDb);
         if (knowledge && next.userVersion >= importedKnowledgeVersion) verifyPublishedImports(newDb);

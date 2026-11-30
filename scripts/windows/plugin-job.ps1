@@ -48,6 +48,8 @@ try {
     & (Join-Path $env:SystemRoot 'System32/icacls.exe') $profileDirectory.FullName /setintegritylevel '(OI)(CI)M' /T | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not raise plugin profile integrity level' }
     $stage = $env:OEP_PLUGIN_STAGE
+    $terminal = $env:OEP_PLUGIN_TERMINAL
+    $git = $env:OEP_PLUGIN_GIT
     $directory = [IO.DirectoryInfo]::new($stage)
     $acl = $directory.GetAccessControl()
     $rule = [Security.AccessControl.FileSystemAccessRule]::new(
@@ -55,7 +57,8 @@ try {
     $acl.AddAccessRule($rule)
     $directory.SetAccessControl($acl)
     if ($env:OEP_PLUGIN_WORKSPACE -eq '1') {
-        $output = [IO.DirectoryInfo]::new((Join-Path $stage 'workspace/output'))
+        $outputPath = if ($terminal -eq 'write') { 'workspace/project' } elseif ($terminal) { 'workspace/project/output' } else { 'workspace/output' }
+        $output = [IO.DirectoryInfo]::new((Join-Path $stage $outputPath))
         if (!$output.Exists -or $output.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unsafe worker output path' }
         $outputAcl = $output.GetAccessControl()
         $writeRule = [Security.AccessControl.FileSystemAccessRule]::new(
@@ -82,7 +85,22 @@ try {
     if ($owner.HasExited -or [IO.File]::Exists($stop)) { exit 2 }
     $job = [PhaseZeroJob]::new($true)
     if ($sandbox) { $job.LimitSandbox($sandboxMemory, $sandboxCpu, $sandboxRate) }
-    $null = $job.StartPlugin((Join-Path $stage 'python.exe'), (Join-Path $stage 'bootstrap.py'), $stage, $name)
+    if ($git) {
+        $gitArgs = [string[]]([IO.File]::ReadAllText((Join-Path $stage 'git-args.json')) | ConvertFrom-Json)
+        $env:GIT_CONFIG_NOSYSTEM = '1'
+        $env:GIT_CONFIG_GLOBAL = 'NUL'
+        $env:GIT_OPTIONAL_LOCKS = '0'
+        $env:GIT_TERMINAL_PROMPT = '0'
+        $env:GIT_ALLOW_PROTOCOL = ''
+        $env:GIT_NO_REPLACE_OBJECTS = '1'
+        $env:GIT_NO_LAZY_FETCH = '1'
+        $env:GIT_ATTR_NOSYSTEM = '1'
+        $env:GIT_CEILING_DIRECTORIES = Join-Path $stage 'workspace'
+        $env:LC_ALL = 'C'
+        $null = $job.StartPluginCommand($git, $gitArgs, (Join-Path $stage 'workspace/project'), $name)
+    } else {
+        $null = $job.StartPlugin((Join-Path $stage 'python.exe'), (Join-Path $stage 'bootstrap.py'), $stage, $name)
+    }
     $elapsed = [Diagnostics.Stopwatch]::StartNew()
     while (!$job.PluginExited(100)) {
         if ($owner.HasExited -or [IO.File]::Exists($stop) -or $elapsed.ElapsedMilliseconds -ge $timeout) { exit 2 }
@@ -91,7 +109,8 @@ try {
     $receipt = $job.TerminateAndWait(3000)
     if ($receipt.Item1 -ne 1 -or $receipt.Item2 -ne 0) { exit 2 }
     $verifiedStop = $true
-    if ($code -ne 0) { exit 3 }
+    if ($git) { [IO.File]::WriteAllText((Join-Path (Split-Path $stage) 'exit-code'), [string]$code) }
+    elseif ($code -ne 0) { exit 3 }
 } catch {
     [Console]::Error.WriteLine('Plugin worker isolation failed')
     exit 2

@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { inc, rsort, valid } from 'semver';
 import { parseDocument, stringify } from 'yaml';
 import { atRepo } from '../../../launcher/src/paths.ts';
+import { isOfficeTarget } from './office-input.ts';
 import { HttpError } from '../http/errors.ts';
 import { payloadPath } from '../plugins/zip.ts';
 import { batchWorkspaceChecks, canonicalWorkspaceDirectory, checkDirectory, openWorkspaceFile } from './workspace.ts';
@@ -126,13 +127,20 @@ export function workflowRef(value: unknown): string | undefined {
   return undefined;
 }
 
+export function workflowCapabilityRef(value: unknown) {
+  if (typeof value === 'string' && isOfficeTarget(value)) return value;
+  const ref = workflowRef(value);
+  const major = ref?.replace(/@1\.0\.0$/, '@1');
+  return major && isOfficeTarget(major) ? major : ref;
+}
+
 export function readWorkflow(bytes: Uint8Array) {
   try {
     const definition = record(JSON.parse(decoder.decode(bytes)));
     const id = workflowRef(record(definition?.metadata)?.identity);
     const { description, steps, parameters = [], kind = 'workflow' } = definition ?? {};
     if (!definition || !id || kind !== 'workflow' || typeof description !== 'string' || !description.trim() || !Array.isArray(steps) ||
-      !steps.length || !steps.every((step) => workflowRef(record(step)?.capability ?? step)) || !Array.isArray(parameters) ||
+      !steps.length || !steps.every((step) => workflowCapabilityRef(record(step)?.capability ?? step)) || !Array.isArray(parameters) ||
       !parameters.every((param) => typeof record(param)?.name === 'string')) throw new Error('Invalid workflow');
     return { id, description, steps, parameters, definition };
   } catch { throw new HttpError(400, 'workflow-package-invalid'); }
@@ -140,7 +148,7 @@ export function readWorkflow(bytes: Uint8Array) {
 
 type DefaultSkill = { name: string; enabled: boolean; source?: string; since?: number; category?: string };
 // Each default-set version is seeded once; see defaults.json "since".
-const defaultSkillSets = [1, 2, 3, 4, 5];
+const defaultSkillSets = [1, 2, 3, 4, 5, 6];
 let defaultSkillList: DefaultSkill[] | undefined;
 const defaultSkills = () => defaultSkillList ??=
   JSON.parse(readFileSync(atRepo('apps/adapter/default-skills/defaults.json'), 'utf8')) as DefaultSkill[];
@@ -177,13 +185,27 @@ const bundledRefreshes: readonly BundledRefresh[] = [{
   marker: 'oep-doctor-secret-entry-v1', name: 'oep-doctor', source: 'OEP · Doctor',
   original: { 'SKILL.md': 'd7491f24ec6bb0db96ac9619107802cf1fe81829ed6725d5fadb3a73eaca32ca' },
 }, {
-  // 1.0.21 (B1-B) teaches the Workflow builder OCR, field extraction and website steps. Only the untouched 1.0.18 copy is refreshed.
+  // 1.0.21 teaches the Workflow builder Office steps (B1-A) and OCR, field extraction and website steps (B1-B).
+  // Only the untouched 1.0.18 copy is refreshed.
   marker: 'oep-workflow-builder-ocr-web-v1', name: 'oep-workflow-builder', source: 'OEP · Capability builder',
   original: {
     LICENSE: '01c69e7cadeefaa67db3d964fad9c844996627ad823eff1da1315d525f550075',
     'SKILL.md': '17367d67b2fd08bc6ed252707099e8393c36d0c0dea0b2f3017214d5b857e5d7',
   },
 }];
+
+function terminalSkillRefreshes(): BundledRefresh[] {
+  const { skills } = JSON.parse(readFileSync(atRepo('apps/adapter/default-skills/third-party-skills.json'), 'utf8')) as {
+    skills: { name: string; files: { path: string; sha256: string; preTerminalSha256?: string }[] }[];
+  };
+  return skills.flatMap(({ name, files }) => {
+    if (!files.some(file => file.preTerminalSha256)) return [];
+    const source = defaultSkills().find(skill => skill.name === name)?.source;
+    if (!source) throw new Error('Bundled terminal Skill is missing its source');
+    const original = Object.fromEntries(files.map(({ path, sha256, preTerminalSha256 }) => [path, preTerminalSha256 ?? sha256]));
+    return [{ marker: 'isolated-terminal-skill-v1:' + name, name, source, original }];
+  });
+}
 
 const visibleWorkflow = `NOT EXISTS (SELECT 1 FROM share_installations WHERE kind='workflow' AND local_id=w.id
   GROUP BY local_id HAVING MAX(active)=0) AND NOT EXISTS (SELECT 1 FROM workflow_revisions WHERE workflow_id=w.id AND discarded=1)`;
@@ -230,7 +252,7 @@ export class CapabilityLibrary {
           WHERE name=? AND bundled=0`).run(keptDefaultPrefix + name, name);
       }
     });
-    for (const refresh of bundledRefreshes) {
+    for (const refresh of [...bundledRefreshes, ...terminalSkillRefreshes()]) {
       if (!done(refresh.marker)) this.transaction(() => {
         if (this.db.prepare('INSERT OR IGNORE INTO capability_defaults VALUES (?)').run(refresh.marker).changes) this.refreshBundled(refresh);
       });

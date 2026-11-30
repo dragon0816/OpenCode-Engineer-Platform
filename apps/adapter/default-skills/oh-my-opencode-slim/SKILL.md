@@ -3,7 +3,7 @@ name: oh-my-opencode-slim
 description: Configure oh-my-opencode-slim agents, models, prompts, presets, Skill and tool-server grants and optional features. Also use for recurring workflow friction that calls for a small configuration change.
 ---
 
-> **OEP note.** This Skill configures the oh-my-opencode-slim plugin of a stand-alone OpenCode installation. OEP's built-in agent does not use that plugin, so the Skill applies only when the owner asks about the OpenCode setup of an external helper. OEP's built-in agent has no terminal in this version: do not try to run `doctor` or to edit configuration outside the project. Show the proposed change to the owner, or write it into the project with `oep_file_write` when the owner asked for that file.
+> **OEP note.** This Skill applies when the owner asks about a stand-alone OpenCode installation used by an external helper. The isolated terminal `oep_terminal` is limited to supported project commands. Show the owner any proposed change to the external helper configuration, or use `oep_file_write` when they ask for a file in the project.
 >
 > OEP added this note; the upstream text below is unchanged. Source, license and local changes: `ATTRIBUTION.md` and `LICENSE` in this Skill.
 

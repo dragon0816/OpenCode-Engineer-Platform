@@ -19,10 +19,19 @@
   "pythonData": {
     "purpose": "Builder sandbox data-analysis pack (owner decision D9). Binary wheels only; unpacked into vendor/python-data/site-packages without upstream tests.",
     "fromBase": [
+      "defusedxml",
       "openpyxl",
       "et-xmlfile"
     ],
+    "fromSearxng": ["lxml", "typing-extensions"],
     "wheels": [
+      {
+        "name": "python-docx",
+        "version": "1.2.0",
+        "file": "d0/00/1e03a4989fa5795da308cd774f05b704ace555a70f9bf9d3be057b680bcf/python_docx-1.2.0-py3-none-any.whl",
+        "sha256": "3fd478f3250fbbbfd3b94fe1e985955737c145627498896a8a6bf81f4baf66c7",
+        "license": "MIT"
+      },
       {
         "name": "numpy",
         "version": "2.5.5",

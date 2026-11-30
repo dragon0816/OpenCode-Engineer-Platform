@@ -85,11 +85,12 @@ export function assertLanguage(text: string, locale: Locale, scope: string) {
   const mcp = /^#(?:settings-mcp|mcp-editor|capability-mcp-panel)(?:\s|$)/.test(scope)
     ? localized.replace(/\b(?:OAuth|Token|API key|ID|Use-Case-Name|Streamable HTTP)\b/g, '') : localized;
   const capability = /(?:#capability-(?:skills|workflows)|#share-kind)$/.test(scope) ? mcp.replace(/\b(?:Skill|Workflow)\b/g, '') : mcp;
+  const settings = /^#settings-host-grants(?:\s|$)/.test(scope) ? capability.replace(/\bOutlook\b/g, '') : capability;
   // These provider section names use the owner's requested spelling.
   const provider = / h2#settings-model-title$| p#model-minimum$| h4#model-gateway-title$| h3#provider-gateway-title$/.test(scope)
-    ? capability.replace(/\bGateway\b/g, '') :
-    /^(?:Providers|公司 Gateway(?: 為必要連線)?)$/.test(capability.trim()) ? '' :
-    scope === '#settings-input option' && capability === 'Gateway 語音模型' ? '語音模型' : capability;
+    ? settings.replace(/\bGateway\b/g, '') :
+    /^(?:Providers|公司 Gateway(?: 為必要連線)?)$/.test(settings.trim()) ? '' :
+    scope === '#settings-input option' && settings === 'Gateway 語音模型' ? '語音模型' : settings;
   const model =
     / p#gateway-search-status$/.test(scope) ? provider.replace(/\b(?:Gateway|LiteLLM|search tool)\b/g, '') :
     /#settings-model\s+(?:p#browser-search-(?:status|privacy)|select#browser-search-engine|option)$/.test(scope) ?

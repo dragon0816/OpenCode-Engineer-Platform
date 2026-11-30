@@ -7,6 +7,7 @@ import { bindCapabilitySearch, capabilityAction as action, capabilityBadge, capa
 import { bindSkillDetails } from './skill-details.js';
 import { proofSection } from './builder-review.js';
 import { bindTabs } from './tabs.js';
+import { hostGrantMode } from './host-grants.js';
 
 const find = (id) => document.getElementById(id);
 const endpoint = '/api/capabilities/';
@@ -232,6 +233,10 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
     const settings = element('fieldset', undefined, 'workflow-fields');
     const checkpoint = element('fieldset', undefined, 'workflow-fields');
     checkpoint.hidden = true;
+    const hostGrants = element('fieldset', undefined, 'workflow-fields');
+    hostGrants.hidden = true;
+    const selectedGrants = () => [...hostGrants.querySelectorAll('input:checked')].map(input => input.value);
+    hostGrants.addEventListener('change', () => hideWhen());
     let readParameters = () => offer?.prefill ?? {};
     let readSettings = () => ({});
     const chooser = element('select');
@@ -318,7 +323,8 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
       propose.disabled = taskBusy || Boolean(watcher) || !change.value.trim();
       permission.hidden = state?.approved !== true;
       cancel.hidden = !activeRun || !['running', 'awaiting-input'].includes(activeRun.status);
-      approve.disabled = !preview || state?.revisionChanged === false || taskBusy || Boolean(watcher);
+      approve.disabled = !preview || state?.revisionChanged === false || taskBusy || Boolean(watcher) ||
+        selectedGrants().length !== (state?.hostGrants?.length ?? 0);
       for (const control of [save, check, dryRun, run, enabled, saveSettings]) control.disabled = !state || taskBusy || Boolean(watcher);
       if (state?.missingSettings?.length) dryRun.disabled = run.disabled = true;
       const primary = state?.approved ? run : preview && state?.revisionChanged !== false ? approve : checked ? dryRun : check;
@@ -427,7 +433,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
       if (!preview || !window.confirm(t('capabilities.workflow-approve-confirm', { id }))) return;
       const previewID = preview;
       if (!await putDefinition()) return;
-      await send('approve', { preview: previewID });
+      await send('approve', { preview: previewID, hostGrants: selectedGrants() });
       await refresh();
       void refreshSection('workflows');
     }));
@@ -449,7 +455,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
     advanced.append(element('summary', message('ui.advanced')), definitionLabel, advancedActions, catalog);
     body.replaceChildren(summary, webSection, revisionHint, suggest,
       settings, input, labeled(message('capabilities.workflow-assistant'), chooser),
-      permission, controls, status, advanced, element('h3', message('capabilities.workflow-history')), history,
+      permission, hostGrants, controls, status, advanced, element('h3', message('capabilities.workflow-history')), history,
       element('h3', message('capabilities.workflow-log')), result, checkpoint, cancel, log, outputDetails, files);
 
     function renderWebOrigins(section, web) {
@@ -492,6 +498,20 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
 
     async function refresh() {
       state = await send('inspect');
+      hostGrants.replaceChildren(element('legend', message('hostGrants.workflow')));
+      hostGrants.hidden = !state.hostGrants?.length || state.approved;
+      for (const grant of state.hostGrants ?? []) {
+        const label = element('label');
+        const checkbox = element('input');
+        checkbox.type = 'checkbox';
+        checkbox.value = grant.id;
+        checkbox.disabled = !grant.available;
+        checkbox.dataset.workflowHostGrant = grant.id;
+        const resource = element('span', grant.resource ?? grant.id);
+        resource.dataset.uiContent = '';
+        label.append(checkbox, resource, element('span', grant.available ? hostGrantMode(grant.mode) : message('hostGrants.missing')));
+        hostGrants.append(label);
+      }
       // A draft the built-in agent submitted shows its test evidence (proof bundle) in this review panel.
       if (state.proof && !body.querySelector('[data-builder-proof]')) summary.after(proofSection(state.proof));
       definition.readOnly = state.approved || state.published || state.builtIn;

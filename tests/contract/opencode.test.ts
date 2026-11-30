@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { OpenCodeClient } from '@opencode/client';
 import { brokerMcpName } from '../../apps/adapter/src/opencode/permissions.ts';
-import { awaitBrokerReady, submitOnce, withReadyPeer } from '../../apps/adapter/src/opencode/sessions.ts';
+import { awaitBrokerReady, latestMessages, settledSubmissionCount, submitOnce, withReadyPeer } from '../../apps/adapter/src/opencode/sessions.ts';
 import { waitForOutcome } from '../../apps/adapter/src/opencode/reconcile.ts';
 import { PeerOwnershipTimeout } from '../../scripts/phase0/probe-listeners.ts';
 import { ProbeTransportError } from '../../scripts/phase0/probe-http.ts';
@@ -126,4 +126,33 @@ test('a missed peer ownership observation leaves the admitted turn running', asy
   const unrelated = new ProbeTransportError('OpenCode listener ownership not verified');
   client.permission.list = async () => { throw unrelated; };
   await assert.rejects(waitForOutcome(client, 'ses_test'), error => error === unrelated);
+});
+
+test('a slow peer check after the outcome re-verifies the submission and reply reads instead of ending the turn', async () => {
+  // A busy computer can make the netstat peer check miss its 750 ms budget. The guard fails before sending any bytes.
+  const missedPeer = () => Object.assign(new Error('Transport', { cause: new PeerOwnershipTimeout() }), {
+    name: 'ClientError', reason: 'Transport',
+  });
+  let inboxReads = 0;
+  let messageReads = 0;
+  const client = {
+    session: { inbox: { list: async () => {
+      if (++inboxReads === 1) throw missedPeer();
+      return [];
+    } } },
+    message: { list: async ({ type }: { type?: string }) => {
+      if (++messageReads === 1) throw missedPeer();
+      return type === 'user' ? { data: [{ id: 'msg_test', type: 'user' }] } :
+        { data: [{ id: 'msg_reply', type: 'assistant' }, { id: 'msg_test', type: 'user' }] };
+    } },
+  } as unknown as OpenCodeClient;
+  assert.deepEqual(await settledSubmissionCount(client, 'ses_test', 'msg_test', AbortSignal.timeout(5_000)), { inbox: 0, messages: 1 });
+  assert.equal(inboxReads, 2);
+  messageReads = 0;
+  assert.deepEqual((await latestMessages(client, 'ses_test')).map(({ id }) => id), ['msg_reply', 'msg_test']);
+  assert.equal(messageReads, 2);
+  const unrelated = new ProbeTransportError('OpenCode listener ownership not verified');
+  client.message.list = async () => { throw unrelated; };
+  await assert.rejects(settledSubmissionCount(client, 'ses_test', 'msg_test', AbortSignal.timeout(5_000)), error => error === unrelated);
+  await assert.rejects(latestMessages(client, 'ses_test'), error => error === unrelated);
 });

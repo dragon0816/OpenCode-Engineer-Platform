@@ -3,7 +3,7 @@ name: writing-plans
 description: Use when you have a spec or requirements for a multi-step task, before touching code
 ---
 
-> **OEP note.** Save plans in the project with `oep_file_write`. Steps that run tests or commit apply to whoever executes the plan; in OEP that is an external helper or the owner, because OEP's built-in agent has no terminal in this version. The `superpowers:` Skills named below (`using-git-worktrees`, `subagent-driven-development`) are not bundled; the bundled `executing-plans` and `worktrees` Skills cover the closest steps.
+> **OEP note.** Save plans in the project with `oep_file_write`. In paired web chat, run supported Python tests and read-only Git with the isolated terminal `oep_terminal`. Assign other build and commit steps to an external helper through the "Prepare a code change" Workflow or to the owner. The bundled `executing-plans` and `worktrees` Skills cover the closest equivalents to the `superpowers:` Skills named below.
 >
 > OEP added this note; the upstream text below is unchanged. Source, license and local changes: `ATTRIBUTION.md` and `LICENSE` in this Skill.
 

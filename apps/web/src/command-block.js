@@ -28,6 +28,22 @@ function shellIcon() {
   return svg;
 }
 
+// Chat refreshes rebuild the message list, so the copy result lives here, keyed by block, until its 1.5 s display ends.
+const copyResults = new Map();
+const copyDisplayMs = 1500;
+
+function showCopyResult(button, key) {
+  const result = copyResults.get(key);
+  const remaining = result ? result.until - Date.now() : 0;
+  if (remaining <= 0) {
+    copyResults.delete(key);
+    setText(button, message('chat.command-copy'));
+    return;
+  }
+  setText(button, result.label);
+  setTimeout(() => { if (button.isConnected) showCopyResult(button, key); }, remaining);
+}
+
 export function bindCommandBlocks(messages) {
   function setWrapped(wrapped) {
     messages.classList.toggle('wrap-commands', wrapped);
@@ -52,17 +68,21 @@ export function bindCommandBlocks(messages) {
       rememberWorkbenchPreference('wrapCommands', wrapped);
     }, 'wrap', focusKey);
     wrap.setAttribute('aria-pressed', String(messages.classList.contains('wrap-commands')));
-    let resetCopy;
     const copy = commandButton(message('chat.command-copy'), async () => {
-      clearTimeout(resetCopy);
+      let label;
       try {
         await navigator.clipboard.writeText(text);
-        setText(copy, message('chat.copied'));
+        label = message('chat.copied');
       } catch {
-        setText(copy, message('chat.could-not-copy'));
+        label = message('chat.could-not-copy');
       }
-      resetCopy = setTimeout(() => setText(copy, message('chat.command-copy')), 1500);
+      copyResults.set(focusKey, { label, until: Date.now() + copyDisplayMs });
+      // A refresh may already have replaced this block; show the result on whichever button is current.
+      const current = copy.isConnected ? copy :
+        messages.querySelector(`[data-feature-focus="${CSS.escape(focusKey + '-copy')}"]`);
+      if (current) showCopyResult(current, focusKey);
     }, 'copy', focusKey);
+    if (copyResults.has(focusKey)) showCopyResult(copy, focusKey);
     toolbar.append(shellIcon(), wrap, copy);
     section.prepend(toolbar, status);
 

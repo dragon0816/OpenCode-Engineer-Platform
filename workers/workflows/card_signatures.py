@@ -69,7 +69,7 @@ def signature_block(body):
 
 
 class CompoundFile:
-    """Read the root streams of an Outlook MSG compound file."""
+    """Read root streams from a bounded OLE compound file."""
 
     FREE = 0xFFFFFFFF
     END = 0xFFFFFFFE
@@ -106,6 +106,7 @@ class CompoundFile:
         self.mini_fat = self.words(self.chain(mini_start, self.fat, self.sector, mini_count * self.size))
         stack, seen = [root[4]], set()
         self.streams = {}
+        self.storages = set()
         while stack:
             index = stack.pop()
             if index == self.FREE:
@@ -117,6 +118,8 @@ class CompoundFile:
             stack.extend((left, right))
             if kind == 2:
                 self.streams[name.casefold()] = (start, size)
+            elif kind == 1:
+                self.storages.add(name.casefold())
 
     @staticmethod
     def words(data):
@@ -159,7 +162,10 @@ class CompoundFile:
         return name, kind, *links, sector, size
 
     def stream(self, code):
-        stream = self.streams.get(("__substg1.0_" + code).casefold())
+        return self.named_stream("__substg1.0_" + code)
+
+    def named_stream(self, name):
+        stream = self.streams.get(name.casefold())
         if stream is None:
             return b""
         start, size = stream

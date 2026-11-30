@@ -83,6 +83,7 @@ import { Builder } from './runs/builder/builder.ts';
 import { BuildStore } from './runs/builder/build-store.ts';
 import { PythonEnvironments } from './runs/python-env.ts';
 import { PythonSandbox } from './runs/python-sandbox.ts';
+import { OfficeCapabilities } from './runs/office-capabilities.ts';
 import { knowledgeExport, type PortableContext } from './http/knowledge-portable.ts';
 import { WorkflowService } from './runs/workflow-service.ts';
 import { WorkflowAuthoring } from './runs/workflow-authoring.ts';
@@ -132,6 +133,7 @@ const assets = new Map([
   ['/plugins.js', ['src/plugins.js', 'text/javascript; charset=utf-8']],
   ['/attention.js', ['src/attention.js', 'text/javascript; charset=utf-8']],
   ['/capabilities.js', ['src/capabilities.js', 'text/javascript; charset=utf-8']],
+  ['/host-grants.js', ['src/host-grants.js', 'text/javascript; charset=utf-8']],
   ['/builder-review.js', ['src/builder-review.js', 'text/javascript; charset=utf-8']],
   ['/tabs.js', ['src/tabs.js', 'text/javascript; charset=utf-8']],
   ['/capability-cards.js', ['src/capability-cards.js', 'text/javascript; charset=utf-8']],
@@ -306,8 +308,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const companyConnectors = pluginOptions?.companyConnectors ?? new CompanyReleaseFiles(pluginRoot,
     new CompanyOffice(pluginRoot, new LiveCompanyConnectors(pluginRoot, (pluginOptions?.gatewayCredentials ?? mcpCredentials)?.readCredentials)));
   const companyWorkflows = new CompanyWorkflowService(companyConnectors, profile => loadChipsetMap(pluginRoot, profile));
+  const hostGrants = store.hostGrants([root, pluginRoot]);
+  const office = new OfficeCapabilities(hostGrants, pluginRoot);
   const workflows = new WorkflowService(store, root, pluginRoot, runtime, referencePicker, companyWorkflows,
-    new SalesOrdersService(pluginRoot));
+    new SalesOrdersService(pluginRoot), office);
   telegram = (() => {
     try { return startTelegram(root, runtime, telegramEnabled, store, dispatcher, channelEnvironment, delegations, {
       status: () => {
@@ -381,6 +385,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     environment: owner => pythonEnvironments.ensure(owner.agent, owner.project).id,
     workflowsEnabled: () => enabledPreviews().includes('workflows'), redact: runtime.redact });
   chat.useBuilder({ builder, sandbox: pythonSandbox, environments: pythonEnvironments });
+  chat.useOffice(office);
   // Secure secret entry: project secrets live in Windows Credential Manager (tests inject a fake store). Every value that
   // passes through OEP joins the runtime redaction markers at once.
   const markSecret = (value: string) => runtime.addRedactionMarker?.(value);
@@ -766,7 +771,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       path === '/api/settings/model/gateway' || path === '/api/settings/model/gateway/search' ||
       path === '/api/settings/model/search' || path === '/api/settings/web-audit' || path === '/api/web/browser-handoff' ||
       path === '/api/settings/channels' || path === '/api/settings/delegation-budgets' ||
-      agentControl || Boolean(telegramHistory || projectChanges || projectFiles || terminal) || path.endsWith('/voice-policy'));
+      agentControl || Boolean(telegramHistory || projectChanges || projectFiles || terminal) || path.endsWith('/voice-policy') ||
+      path === '/api/settings/host-grants' || path === '/api/python-envs');
     if (terminal) {
       if (method !== 'POST') throw new HttpError(405, 'method-not-allowed');
       const [, project, action, id, operation] = terminal;
@@ -789,6 +795,38 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const proposalHeader = header(request, 'x-oep-chat-proposal');
     function claimProposal(input?: Record<string, unknown>) {
       if (proposalHeader) return proposals.claim(proposalHeader, csrf, path, input);
+    }
+    if (path === '/api/settings/host-grants') {
+      if (method === 'GET') return send(response, 200, { grants: hostGrants.list() });
+      if (method !== 'POST') throw new HttpError(405, 'method-not-allowed');
+      const { action, ...input } = await body(request, 8192);
+      if (!auth.stillPaired(csrf)) throw new HttpError(403, 'pairing-expired');
+      if (action === 'approve') return send(response, 201, hostGrants.approve(input));
+      if (action === 'revoke' && Object.keys(input).length === 1) {
+        hostGrants.revoke(input.id);
+        return send(response, 200, { grants: hostGrants.list() });
+      }
+      throw new HttpError(422, 'host-grant-invalid');
+    }
+    if (path === '/api/office/apply' && method === 'POST') {
+      const input = await body(request, 1024);
+      if (Object.keys(input).length) throw new HttpError(422, 'office-input-invalid');
+      const claimed = await claimProposal(input);
+      if (!claimed?.apply) throw new HttpError(403, 'office-confirmation-required');
+      const caller = new AbortController();
+      response.once('close', () => caller.abort());
+      try {
+        const result = await claimed.apply(caller.signal);
+        claimed.finish(true);
+        return send(response, 200, result);
+      } finally { claimed.finish(false); }
+    }
+    const officeFile = /^\/api\/office\/files\/([a-f\d-]{36})\/([a-f\d]{64})\/([a-z\d._-]+)$/.exec(path);
+    if (officeFile && method === 'GET') {
+      response.setHeader('Cache-Control', 'no-store');
+      sendDownload(response, office.download(officeFile[1], officeFile[3], officeFile[2]),
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+      return;
     }
     // Secure secret entry. The masked dialog posts the value here with the card's continuation. The route sits behind the
     // pairing, CSRF, Host and Origin checks above; request paths never carry a query. The value is never logged, audited
@@ -987,7 +1025,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
     if (path.startsWith('/api/python-envs')) {
       const limit = /\/wheels$/.test(path) ? undefined : 16 * 1024;
-      const result = await pythonApi(path, method, request, () => body(request, limit));
+      const caller = new AbortController();
+      response.once('close', () => caller.abort());
+      const result = await pythonApi(path, method, request, () => body(request, limit), caller.signal);
       if (result && typeof result === 'object' && 'download' in result) {
         response.setHeader('Cache-Control', 'no-store');
         sendDownload(response, (result as { download: Parameters<typeof sendDownload>[1] }).download);
@@ -2432,7 +2472,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       });
       send(response, 200, { ...state, attachments: [...uploads, ...references.list(id).map(referenceView)],
         workspaceClassification: store.external.workspace(workspaceID), activity: events.cards(id), delegations,
-        proposals: execution ? proposals.cards(csrf, id) : [] });
+        proposals: execution ? proposals.cards(csrf, id) : [], terminalApproval: execution ? chat.terminalApproval(id, csrf) : undefined });
     }
     else if (method === 'GET' && resource === 'events') events.add(response, session.id);
     else if (method === 'POST' && resource === 'delegation-seen') {

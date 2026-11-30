@@ -168,7 +168,7 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
             (!source || store.workflowStore().grants(assistant).includes(source)));
           return { id: job.id };
         }
-        if (action === 'approve') return workflows.approve(id, preview);
+        if (action === 'approve') return workflows.approve(id, preview, input.hostGrants);
         if (action === 'revise') return workflows.revise(id);
         if (action === 'discard-revision') return workflows.discardRevision(id);
         if (action === 'suggest-revision') {
@@ -196,7 +196,7 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
           if (input.fromChat === true && (!agent.enabled || action !== 'run')) throw new HttpError(404, 'workflow-unavailable');
           const source = store.agentModelSource(agent.id);
           const job = workflows.start(workflow, action, parameters, budget, { assistant: agent.id, model: agent.defaultModel ?? defaultModel(),
-            gateway: source === 'gateway',
+            gateway: source === 'gateway', hostOwner: true,
             current: () => store.agents().some(({ id, state }) => id === agent.id && state === 'active') &&
               store.agentModelSource(agent.id) === source &&
               (input.fromChat !== true || store.workflowStore().grants(agent.id).includes(workflow.id)) }, 'owner');

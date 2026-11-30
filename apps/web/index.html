@@ -165,12 +165,41 @@
           <button type="button" data-section="limits" aria-controls="settings-limits" data-i18n="ui.turn-limits"></button>
           <button type="button" data-section="projects" aria-controls="settings-projects" data-i18n="ui.projects-folders"></button>
           <button type="button" data-section="integrations" aria-controls="settings-integrations" data-i18n="ui.integrations"></button>
+          <button type="button" data-section="host-grants" aria-controls="settings-host-grants" data-i18n="hostGrants.title"></button>
           <button type="button" data-section="input" aria-controls="settings-input" data-i18n="ui.input"></button>
           <button type="button" data-section="mcp" aria-controls="settings-mcp" data-i18n="ui.external-tools"></button>
           <button type="button" data-section="runtime" aria-controls="settings-runtime" data-i18n="ui.runtime"></button>
           <button type="button" data-section="about" aria-controls="settings-about" data-i18n="ui.about"></button>
         </nav>
         <div class="settings-content">
+          <section id="settings-host-grants" aria-labelledby="settings-host-grants-title" hidden>
+            <h2 id="settings-host-grants-title" data-i18n="hostGrants.title"></h2>
+            <p class="settings-help" data-i18n="hostGrants.help"></p>
+            <form id="host-folder-form" class="settings-group">
+              <label><span data-i18n="hostGrants.path"></span> <input id="host-folder-path" maxlength="2048" required></label>
+              <label><span data-i18n="hostGrants.access"></span>
+                <select id="host-folder-mode">
+                  <option value="read" data-i18n="hostGrants.read"></option>
+                  <option value="read-write" data-i18n="hostGrants.read-write"></option>
+                </select>
+              </label>
+              <label><span data-i18n="hostGrants.expiry"></span> <input id="host-folder-expiry" type="datetime-local"></label>
+              <button type="submit" data-i18n="hostGrants.approve-folder"></button>
+            </form>
+            <form id="host-outlook-form" class="settings-group">
+              <label><span data-i18n="hostGrants.outlook"></span>
+                <select id="host-outlook-mode">
+                  <option value="off" data-i18n="hostGrants.off"></option>
+                  <option value="drafts-only" data-i18n="hostGrants.drafts-only"></option>
+                </select>
+              </label>
+              <label><span data-i18n="hostGrants.expiry"></span> <input id="host-outlook-expiry" type="datetime-local"></label>
+              <button type="submit" data-i18n="hostGrants.save-outlook"></button>
+            </form>
+            <p id="host-grant-status" role="status"></p>
+            <ul id="host-grant-list" class="channel-list"></ul>
+            <button id="settings-python-envs" type="button" data-i18n="builder.python-open"></button>
+          </section>
           <section id="settings-assistant" aria-labelledby="settings-assistant-title">
             <h2 id="settings-assistant-title" data-i18n="ui.assistant"></h2>
             <p class="settings-help" data-i18n="agents.settings-link-help"></p>
@@ -722,6 +751,10 @@
       <form id="composer">
         <div id="chat-browser-handoff"></div>
         <p id="chat-browser-approval" class="browser-approval" role="status" hidden></p>
+        <div id="chat-terminal-approval" class="browser-approval" role="status" hidden>
+          <p id="chat-terminal-approval-instructions"></p>
+          <pre id="chat-terminal-approval-command" data-ui-content></pre>
+        </div>
         <label id="composer-project-input" hidden>
           <span data-i18n="project.helper-files"></span>
           <textarea id="composer-project-files" rows="2" maxlength="3600"></textarea>

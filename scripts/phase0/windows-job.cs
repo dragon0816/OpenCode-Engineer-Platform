@@ -373,6 +373,11 @@ public sealed partial class PhaseZeroJob : IDisposable
 
     public uint StartPlugin(string executable, string bootstrap, string directory, string name)
     {
+        return StartPluginCommand(executable, new[] { "-I", "-S", "-B", "-u", bootstrap }, directory, name);
+    }
+
+    public uint StartPluginCommand(string executable, string[] args, string directory, string name)
+    {
         IntPtr size = IntPtr.Zero;
         InitializeProcThreadAttributeList(IntPtr.Zero, 4, 0, ref size);
         if (size == IntPtr.Zero) throw new Win32Exception();
@@ -415,7 +420,8 @@ public sealed partial class PhaseZeroJob : IDisposable
                 Size = (uint)Marshal.SizeOf(typeof(StartupInfoEx)), Flags = 0x100,
                 Input = handles[0], Output = handles[1], Error = handles[2] }, Attributes = list };
             ProcessInfo process;
-            var command = new StringBuilder("\"" + executable + "\" -I -S -B -u \"" + bootstrap + "\"");
+            var command = new StringBuilder(Quote(executable));
+            foreach (var arg in args) command.Append(' ').Append(Quote(arg));
             // DETACHED_PROCESS avoids creating a console host in the worker's restricted Job.
             if (!CreateProcess(executable, command, IntPtr.Zero, IntPtr.Zero, true, 0x0008000C,
                 IntPtr.Zero, directory, ref startup, out process)) throw new Win32Exception(Marshal.GetLastWin32Error(), "Create plugin process");

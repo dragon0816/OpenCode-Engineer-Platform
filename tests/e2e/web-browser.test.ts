@@ -93,6 +93,8 @@ const settingsPages = [
   ['limits', '回合限制', ['#limit-recentMessages', '#limit-historyBytes', '#limit-toolCalls', '#limit-timeoutSeconds', '#limit-fields small', '#save-limits', '#limits-status']],
   ['projects', '專案與資料夾', ['#folder-project option', '#project-working-root', '#project-folder-list', '#project-folder', '#project-folder-form button[type=submit]', '#project-folder-status']],
   ['integrations', '整合', ['#knowledge-toolbox', '#atlas-url', '#knowledge-settings button[type=submit]', '#open-atlas', '#knowledge-settings-status', '#knowledge-configured', '#telegram-main-status', '#telegram-bi-status', '#telegram-configured', '.settings-advanced li']],
+  ['host-grants', '主機權限', ['#host-folder-path', '#host-folder-mode', '#host-folder-expiry', '#host-folder-form button',
+    '#host-outlook-mode', '#host-outlook-expiry', '#host-outlook-form button', '#host-grant-list', '#settings-python-envs']],
   ['input', '輸入', ['#enable-microphone', '#microphone-settings-status']],
   ['mcp', '外部工具', ['#mcp-knowledge-status', '#mcp-knowledge-tools', '#mcp-open-knowledge-settings', '#settings-open-mcp']],
   ['runtime', '執行環境', ['#runtime-status', '#runtime-details dd:nth-of-type(2)', '#runtime-agent', '#runtime-fingerprints dd:nth-of-type(4)']],
@@ -125,6 +127,7 @@ const settingsRows: Record<string, Record<string, string[]>> = {
     'integration-advanced': ['details summary', 'details li:nth-of-type(4)'],
     'integration-status': ['#knowledge-configured', '#telegram-main-status', '#telegram-bi-status', 'details #telegram-configured'],
   },
+  'host-grants': {},
   input: { input: ['#enable-microphone', '#microphone-settings-status'] },
   mcp: { 'mcp-knowledge': ['#mcp-knowledge-status', '#mcp-knowledge-tools', '#mcp-open-knowledge-settings'], 'mcp-link': ['#settings-open-mcp'] },
   runtime: {

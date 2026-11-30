@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, writeFileSync } from 'node:fs';
-import { copyFile, cp, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { basename, isAbsolute, join, relative } from 'node:path';
@@ -152,16 +152,32 @@ export function runPython(root: string, plugin: VerifiedPlugin, worker: Worker, 
  */
 export type PythonJobOptions = {
   libraries?: readonly string[];
+  libraryEntries?: readonly string[];
   limits?: { memoryBytes: number; cpuMs: number; cpuRate: number };
   collect?: (workspace: string) => Promise<void> | void;
+  terminal?: { writable: boolean; git?: { executable: string; args: readonly string[] } };
 };
 
-async function stageLibraries(stage: string, libraries: readonly string[], signal: AbortSignal) {
+export const terminalCaptureLimit = 10_000;
+
+async function captureTerminal(stream: AsyncIterable<Buffer>) {
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  for await (const chunk of stream) {
+    if (bytes < terminalCaptureLimit) chunks.push(chunk.subarray(0, terminalCaptureLimit - bytes));
+    bytes += chunk.length;
+  }
+  return { text: Buffer.concat(chunks).toString('utf8'), truncated: bytes > terminalCaptureLimit };
+}
+
+async function stageLibraries(stage: string, libraries: readonly string[], signal: AbortSignal, entries?: readonly string[]) {
   for (const [index, from] of libraries.entries()) {
     checkDirectory(from);
     await cp(from, join(stage, 'libraries', String(index).padStart(2, '0')), { recursive: true, verbatimSymlinks: true,
       filter: (path: string) => {
         signal.throwIfAborted();
+        const top = relative(from, path).split(/[\\/]/)[0];
+        if (entries && top && !entries.includes(top)) return false;
         if (lstatSync(path).isSymbolicLink()) throw new PluginError('python-dependencies');
         return basename(path).toLowerCase() !== '__pycache__' && !/\.pth$/i.test(path);
       } });
@@ -174,7 +190,8 @@ export async function runPythonJob(root: string, payload: ReadonlyMap<string, Ui
   workspace?: ReadonlyMap<string, Uint8Array>, projectProfile?: string, options: PythonJobOptions = {}) {
   requirePlugin(process.platform === 'win32' && process.env.SystemRoot, 'isolation-unavailable');
   if (projectProfile && !/^[a-f\d]{32}$/.test(projectProfile)) throw new PluginError('isolation-unavailable');
-  const { limits } = options;
+  const { limits, terminal } = options;
+  const git = terminal?.git;
   if (limits && (![limits.memoryBytes, limits.cpuMs, limits.cpuRate].every(Number.isSafeInteger) ||
       limits.memoryBytes < 64 * 1024 * 1024 || limits.memoryBytes > 8 * 1024 ** 3 || limits.cpuMs < 100 || limits.cpuMs > 3_600_000 ||
       limits.cpuRate < 1 || limits.cpuRate > 100)) throw new PluginError('isolation-unavailable');
@@ -195,32 +212,39 @@ export async function runPythonJob(root: string, payload: ReadonlyMap<string, Ui
     if (projectProfile) await writeFile(join(scratch, 'project-profile'), projectProfile, { flag: 'wx' });
     await mkdir(stage);
     await writeFile(sentinel, 'private', { flag: 'wx' });
-    const files = pythonFiles(worker.dependencies);
-    await stagePython(stage, files, signal);
-    await stagePackage(stage, payload, signal);
-    if (options.libraries?.length) await stageLibraries(stage, options.libraries, signal);
+    if (git) await writeFile(join(stage, 'git-args.json'), JSON.stringify(git.args), { flag: 'wx' });
+    else {
+      const files = pythonFiles(worker.dependencies);
+      await stagePython(stage, files, signal);
+      await stagePackage(stage, payload, signal);
+        if (options.libraries?.length) await stageLibraries(stage, options.libraries, signal, options.libraryEntries);
+    }
     if (workspace) {
-      const inputRoot = join(stage, 'workspace', 'input');
+      const inputRoot = join(stage, 'workspace', terminal ? 'project' : 'input');
       await mkdir(inputRoot, { recursive: true });
-      await mkdir(join(stage, 'workspace', 'output'));
+      await mkdir(terminal ? join(inputRoot, 'output') : join(stage, 'workspace', 'output'));
+      if (git) for (const directory of ['objects', 'refs']) await mkdir(join(inputRoot, '.git', directory), { recursive: true });
       for (const [name, data] of workspace) {
         signal.throwIfAborted();
-        const dest = scopedPath(inputRoot, name, 'python-payload');
+        const dest = scopedPath(inputRoot, name, terminal ? 'project-preview' : 'python-payload');
         await mkdir(join(dest, '..'), { recursive: true });
         await writeFile(dest, data, { flag: 'wx' });
       }
     }
     signal.throwIfAborted();
-    await new Promise<void>((resolve, reject) => {
+    if (!git) await new Promise<void>((resolve, reject) => {
       probe.once('error', reject);
       probe.listen(0, '127.0.0.1', () => { probe.off('error', reject); resolve(); });
     });
     signal.throwIfAborted();
+    if (git) ready();
     const child = spawn(powershell(), argumentsToJob(), {
-        cwd: scratch, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
+        cwd: scratch, windowsHide: true, stdio: ['pipe', 'pipe', git ? 'pipe' : 'ignore'],
         env: { ...jobEnvironment(scratch, instance), OEP_PLUGIN_STAGE: stage, OEP_PLUGIN_STOP: stop, OEP_PLUGIN_CLEAN: clean,
           OEP_PLUGIN_TIMEOUT: String(worker.timeoutMs + 5_000), OEP_PLUGIN_OWNER: String(process.pid),
           ...(workspace && { OEP_PLUGIN_WORKSPACE: '1' }), ...(projectProfile && { OEP_PLUGIN_PROJECT: projectProfile }),
+          ...(terminal && { OEP_PLUGIN_TERMINAL: terminal.writable ? 'write' : 'read' }),
+          ...(git && { OEP_PLUGIN_GIT: git.executable }),
           ...(limits && { OEP_PLUGIN_SANDBOX: `${limits.memoryBytes},${limits.cpuMs},${limits.cpuRate}` }) },
       });
     launched = true;
@@ -228,16 +252,18 @@ export async function runPythonJob(root: string, payload: ReadonlyMap<string, Ui
       child.on('error', () => {});
       child.once('close', resolve);
     });
-    child.stdin.on('error', () => {});
+    const stdin = child.stdin!;
+    const stdoutPipe = child.stdout!;
+    stdin.on('error', () => {});
     let killTimer: NodeJS.Timeout | undefined;
     const end = () => {
       try { writeFileSync(stop, '', { flag: 'wx' }); } catch { /* Stop requests are idempotent. */ }
-      child.stdin.end();
+      stdin.end();
       killTimer ??= setTimeout(() => child.kill(), 5_000).unref();
     };
     signal.addEventListener('abort', end, { once: true });
     if (signal.aborted) end();
-    const send = (value: unknown) => child.stdin.write(JSON.stringify(value) + '\n');
+    const send = (value: unknown) => stdin.write(JSON.stringify(value) + '\n');
     const chunks: Buffer[] = [];
     let buffered = 0;
     let started = false;
@@ -246,8 +272,17 @@ export async function runPythonJob(root: string, payload: ReadonlyMap<string, Ui
     let returned = false;
     const bufferLimit = Math.max(resultLimit, ocrFrameLimit);
     try {
+      if (git) {
+        stdin.end();
+        const [stdout, stderr, code] = await Promise.all([captureTerminal(stdoutPipe), captureTerminal(child.stderr!), finished]);
+        signal.throwIfAborted();
+        requirePlugin(code === 0, 'isolation-unavailable');
+        const exitCode = Number(await readFile(join(scratch, 'exit-code'), 'utf8'));
+        requirePlugin(Number.isSafeInteger(exitCode) && exitCode >= 0, 'worker-failed');
+        return { stdout: stdout.text, stderr: stderr.text, truncated: stdout.truncated || stderr.truncated, exitCode };
+      }
       send({ port: (probe.address() as AddressInfo).port, sentinel });
-      for await (const piece of child.stdout as AsyncIterable<Buffer>) {
+      for await (const piece of stdoutPipe as AsyncIterable<Buffer>) {
         signal.throwIfAborted();
         let offset = 0;
         let newline: number;
@@ -269,7 +304,7 @@ export async function runPythonJob(root: string, payload: ReadonlyMap<string, Ui
             requirePlugin(size <= resultLimit, 'worker-protocol');
             result = frame.result;
             returned = true;
-            child.stdin.end();
+            stdin.end();
           } else {
             const limit = ocrMethods.has(frame?.method) ? ocrFrameLimit : frameLimit;
             requirePlugin(size <= limit && ++sequence <= maxCalls && frame?.jsonrpc === '2.0' && frame.id === sequence &&

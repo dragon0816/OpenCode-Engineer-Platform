@@ -184,6 +184,8 @@ test('the paired Chromium project terminal preserves output and copies selection
           reply = '```pwsh\n' + block + '\n```\n```powershell\n' + hiddenBlock + '\n```\n```bash\n' + bashBlock + '\n```';
           try {
             await reload(locale);
+            // The page draws the project rail before it has loaded each assistant's sessions.
+            await browser.ready('!!' + get(mainSession));
             await click(mainSession);
             await visible(copy);
             assert.equal(await browser.evaluate(get(run) + '?.checkVisibility() ?? false'), false);
@@ -202,6 +204,28 @@ test('the paired Chromium project terminal preserves output and copies selection
             await enter(true);
             await browser.ready(`${get(copy)}.textContent === ${JSON.stringify(locale === 'en' ? 'Copied' : '已複製')}`);
             assert.equal(await browser.evaluate('navigator.clipboard.readText()'), block);
+            // A chat refresh rebuilds the message list; the copy result must survive on the rebuilt button.
+            await browser.evaluate(`import('/command-block.js').then(({ bindCommandBlocks }) => {
+              const host = document.createElement('div');
+              host.id = 'synthetic-command-host';
+              document.body.append(host);
+              const blocks = bindCommandBlocks(host);
+              window.syntheticCommandBlock = () => {
+                const section = document.createElement('section');
+                blocks.render(section, { language: 'pwsh', text: 'Write-Output synthetic', closed: false }, {}, 'synthetic-refresh');
+                host.replaceChildren(section);
+              };
+              window.syntheticCommandBlock();
+            })`);
+            await browser.evaluate(get('#synthetic-command-host .shell-command-copy') + '.focus()');
+            await enter(true);
+            const copied = JSON.stringify(locale === 'en' ? 'Copied' : '已複製');
+            await browser.ready(`${get('#synthetic-command-host .shell-command-copy')}.textContent === ${copied}`);
+            await browser.evaluate('window.syntheticCommandBlock()');
+            assert.equal(await browser.evaluate(get('#synthetic-command-host .shell-command-copy') + '.textContent'),
+              locale === 'en' ? 'Copied' : '已複製');
+            await browser.ready(`${get('#synthetic-command-host .shell-command-copy')}.textContent !== ${copied}`);
+            await browser.evaluate(get('#synthetic-command-host') + '.remove()');
             const geometry = await browser.evaluate<{ right: number; viewport: number }>(`({
               right: ${get(run)}.getBoundingClientRect().right, viewport: window.innerWidth })`);
             assert.ok(geometry.right > 0 && geometry.right <= geometry.viewport, JSON.stringify(geometry));

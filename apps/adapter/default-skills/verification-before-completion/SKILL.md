@@ -3,7 +3,7 @@ name: verification-before-completion
 description: Use when about to claim work is complete, fixed, or passing, before committing or creating PRs - requires running verification commands and confirming output before making any success claims; evidence before assertions always
 ---
 
-> **OEP note.** OEP's built-in agent has no terminal in this version. Run verification where it can actually run: the sandbox Python tool `oep_python` if this OEP version provides it, an installed Workflow, or an external helper (Claude Code, Codex or Cursor, through the "Prepare a code change" Workflow). If no verification could run, say so plainly instead of claiming success.
+> **OEP note.** Run supported Python tests and read-only Git checks with the isolated terminal `oep_terminal` in paired web chat. Use `oep_python` for data processing, an installed Workflow, or the "Prepare a code change" Workflow for verification that needs an external helper. If no verification ran, report that clearly.
 >
 > OEP added this note; the upstream text below is unchanged. Source, license and local changes: `ATTRIBUTION.md` and `LICENSE` in this Skill.
 

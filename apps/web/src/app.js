@@ -7,6 +7,7 @@ import { atTranscriptEnd, bindTranscriptNavigation } from './transcript-navigati
 import { bindCommands } from './commands.js';
 import { bindKnowledge } from './knowledge.js';
 import { bindMcpSettings } from './mcp-settings.js';
+import { bindHostGrants } from './host-grants.js';
 import { bindJobs, loadJobSummary } from './jobs.js';
 import { scheduleHistory } from './scheduled-tasks.js';
 import { agentAvatar, agentIntroduction, agentName, bindAgents, codingChangeWorkflow } from './agents.js';
@@ -266,7 +267,7 @@ function toolCard(tool, previous) {
   card.dataset.status = tool.status;
   setText(card.firstElementChild, message('chat.advanced-tool-status-status-seconds-s', { status, seconds: (duration / 1000).toFixed(1) }));
   const fields = card.lastElementChild;
-  const signature = JSON.stringify([tool.name, tool.input, tool.output, tool.workflow]);
+  const signature = JSON.stringify([tool.name, tool.input, tool.output, tool.workflow, tool.officeFile]);
   if (fields.dataset.signature === signature) return card;
   fields.dataset.signature = signature;
   fields.replaceChildren(node('p', message('chat.tool-name-name', { name: tool.name })));
@@ -276,6 +277,13 @@ function toolCard(tool, previous) {
     card.open = true;
   }
   if (tool.python?.files.length) fields.append(builderReview.pythonFiles(tool.python));
+  if (tool.officeFile) {
+    const { id, name, sha256 } = tool.officeFile;
+    const link = node('a', name);
+    link.href = '/api/office/files/' + id + '/' + sha256 + '/' + name;
+    link.download = name;
+    fields.append(link);
+  }
   for (const [label, value] of [[message('ui.input'), tool.input], [message('chat.output'), tool.output]]) {
     fields.append(node('strong', label));
     const excerpt = node('pre', value ? value.slice(0, 800) : '—');
@@ -304,6 +312,7 @@ const delegationResults = bindDelegationResults({ node, action, openPreview, ope
 function render(context) {
   const { state, id } = context;
   renderBrowserApproval(state.browserApproval);
+  renderTerminalApproval(state.terminalApproval);
   if (state.browserHandoff && state.browserHandoff !== context.browserHandoff) {
     context.browserHandoff = state.browserHandoff;
     void showBrowserHandoff(find('chat-browser-handoff'), context.abort.signal);
@@ -946,9 +955,17 @@ function renderBrowserApproval(approval) {
   if (notice.textContent !== resolveText(text)) setText(notice, text);
 }
 
+function renderTerminalApproval(approval) {
+  const pending = approval && approval.expires > Date.now();
+  find('chat-terminal-approval').hidden = !pending;
+  setText(find('chat-terminal-approval-instructions'), pending ? message('terminal.approval', approval) : '');
+  setText(find('chat-terminal-approval-command'), pending ? approval.command : '');
+}
+
 function updateProgress() {
   if (!current || stopped) return;
   if (current.state?.browserApproval?.expires <= Date.now()) renderBrowserApproval();
+  if (current.state?.terminalApproval?.expires <= Date.now()) renderTerminalApproval();
   const latest = current.state?.runs.at(-1);
   const startedAt = current.pendingAt ?? (activeStates.has(latest?.state) ? latest.createdAt : undefined);
   const elapsed = startedAt ? Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) : undefined;
@@ -2056,7 +2073,7 @@ function openProjectChanges(agentId, opener) {
     const name = change.state === 'pending' ? 'apply' : ['applied', 'interrupted'].includes(change.state) ? 'revert' : '';
     if (name && !change.writable) content.append(node('p', message('project.write-unavailable')));
     const canRegenerate = change.currentBinding && change.state === 'pending' &&
-      (change.source === 'workflow' || assistantEntries.some(entry => entry.id === agentId &&
+      (change.source === 'workflow' || change.source === 'helper' && assistantEntries.some(entry => entry.id === agentId &&
         entry.modelSource !== 'gateway' && entry.projectFolder?.classification !== 'confidential'));
     if (name && change.writable) {
       const button = action(name === 'apply' ? message('project.apply') : message('project.revert'), async () => {
@@ -2892,6 +2909,7 @@ function renderSettingsSection() {
 renderSettingsSection();
 
 const loadCustomMcp = bindMcpSettings(() => projects);
+const loadHostGrants = bindHostGrants();
 
 async function loadMcpSettings() {
   const status = find('mcp-knowledge-status');
@@ -2983,6 +3001,7 @@ function loadActiveSettingsSection() {
   }
   if (activeSettingsSection === 'channels') void channelSettings.load();
   if (activeSettingsSection === 'mcp') void loadMcpSettings();
+  if (activeSettingsSection === 'host-grants') void loadHostGrants();
   if (activeSettingsSection === 'integrations') void loadTelegramStatus();
 }
 
@@ -3197,6 +3216,7 @@ const builderReview = bindBuilderReview({ openPanel: openFeaturePreview, openWor
   openSkillRevision: (name, title, revision, opener) => plugins.openSkillRevision(name, title, revision, opener),
   refresh: () => { if (current) refresh(current); } });
 find('open-python-envs').addEventListener('click', () => void builderReview.pythonEnvironments(find('open-python-envs')));
+find('settings-python-envs').addEventListener('click', () => void builderReview.pythonEnvironments(find('settings-python-envs')));
 for (const id of ['open-chat', 'open-jobs']) {
   find(id).addEventListener('click', () => { find('review-view').hidden = true; });
 }

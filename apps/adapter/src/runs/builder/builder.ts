@@ -18,6 +18,7 @@ import type { PythonSandbox } from '../python-sandbox.ts';
 // Same per-call cap as oep_python from chat (kept here to avoid an import cycle with build-tools.ts).
 const sandboxChatSeconds = 75;
 import { checkWorkflow, targets, workflowDigest } from '../workflow-definition.ts';
+import { officeTargets } from '../office-input.ts';
 import type { WorkflowService } from '../workflow-service.ts';
 import type { WorkflowStore } from '../workflow-store.ts';
 import { BuildError, buildName, BuildStore, type BuildKind, type BuildOwner, type BuildRecord, type Finding,
@@ -98,7 +99,7 @@ export class Builder {
 
   private workflowTargets() {
     const allowed = new Set<string>([targets.value, targets.read, targets.write, targets.skill, targets.model, targets.python, targets.checkpoint,
-      targets.ocr, targets.fields, targets.web]);
+      targets.ocr, targets.fields, targets.web, ...Object.values(officeTargets)]);
     return Object.entries(capabilityDescriptions).filter(([target]) => allowed.has(target))
       .map(([target, description]) => ({ target, ...description }));
   }
@@ -438,6 +439,14 @@ const capabilityDescriptions: Record<string, { effect: string; inputs: string; r
   [targets.web]: { effect: 'external; write when it fills or clicks (needs consent from an earlier checkpoint)',
     inputs: 'actions (fixed), values?, consent?; the Workflow declares "web": {"origins": [exact origins]}',
     returns: '{tables, pages, finalUrl, blocked}' },
+  [officeTargets.excelRead]: { effect: 'read', inputs: 'fixed read folder grant and request {path, sheet, range, recalculate?}', returns: '{values, classification}' },
+  [officeTargets.excelWrite]: { effect: 'write, checkpoint required',
+    inputs: 'fixed read-write folder grant, consent from checkpoint, request {path, sheet, range, values, recalculate?}', returns: '{backup, sha256, classification}' },
+  [officeTargets.word]: { effect: 'read or create output file',
+    inputs: 'fixed read folder grant and request {path, fields?, output?}', returns: 'text and tables, or output name and hash, with classification' },
+  [officeTargets.outlook]: { effect: 'create draft, checkpoint required',
+    inputs: 'fixed Outlook grant, fixed attachmentGrants if needed, consent from checkpoint, request {recipients, subject, body, attachments?}',
+    returns: '{entryId, classification}' },
 };
 
 export { BuildError, buildName };
