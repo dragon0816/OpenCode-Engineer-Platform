@@ -1886,3 +1886,48 @@ Implements the owner decision above. Gemini CLI (`gemini_cli`, 「Gemini CLI」)
 - On a fresh 1.0.20 desktop installation, Windows PowerShell 5.1 had a Restricted CurrentUser policy and an AllSigned LocalMachine policy, with no Group Policy override. The runtime job script was blocked and PowerShell exited in 0.65 seconds. Give each OEP-owned PowerShell script launch using `-File` an explicit process-scoped Bypass. MachinePolicy and UserPolicy still take precedence.
 - A separate first run of the 260 MB OpenCode executable hit the 5-second `--version` deadline. The next launch passed. The observed timing is consistent with a first antivirus scan. Allow 30 seconds for the version probe and record `opencode-version-timeout` if it expires. The supervisor retains its existing single retry for Job readiness.
 - Record a stage in `startup-failed` and the desktop service log. Early Job exits include the supervisor exit code and the redacted first stderr line, capped at 300 characters. The shell shows the stage code and a localized PowerShell policy hint when applicable. Doctor reads the last recorded stage in Install and upgrade.
+
+## 2026-11-30 Local LLM gateway handoff contract for OEP setup (owner decisions)
+
+- Owner decisions:
+  - The gateway project gets its own one-command silent installer. OEP setup only calls it.
+  - The gateway pack travels next to the OEP setup file. It is never bundled in the public OEP release.
+- Research summary (from the colleague PC):
+  - The gateway is a LiteLLM proxy.
+  - Clients use its master key from the install folder's `.env`.
+  - It listens on `http://127.0.0.1:4000` and has a no-auth health route.
+  - It has no database, so per-app virtual keys are not possible.
+  - The key stays stable across the daily upstream token refresh, and the gateway restarts for up to about a minute on renewal days.
+  - Gateway-specific names stay out of the OEP repo.
+- **Contract** (generic; the OEP repo contains no gateway product names):
+  1. **Pack next to setup.** `oep-gateway-pack.json` sits beside the OEP setup file. Fields:
+     - `formatVersion: 1`
+     - `name`, `version`
+     - `archive` (a zip file name in the same folder)
+     - `sha256` of the zip
+     - `installer` (relative path of a `.ps1` inside the zip)
+     - `installerArgs` (array, no secrets)
+     - `defaultInstallDir`
+     - `healthUrl`
+     OEP setup verifies the zip's SHA-256 against the manifest before extracting. Trust is the same folder trust as the setup file itself.
+  2. **Handoff file written by the gateway installer.** On success it writes `%LOCALAPPDATA%\oep-gateway\handoff.json`:
+     - `formatVersion: 1`
+     - `baseUrl` (for example `http://127.0.0.1:4000`)
+     - `healthUrl`
+     - `keyFile` (absolute path of the env file)
+     - `keyName` (the variable name)
+     - `defaultModel` (optional)
+     - `installDir`
+     - `version`
+     It holds no secret values.
+  3. **OEP setup steps.**
+     - If `healthUrl` answers, or a valid handoff file exists, skip the gateway install.
+     - Otherwise, if a pack is present, run its installer with `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File`, check the exit code, and expect the handoff file.
+     - After OEP installs, read only the `keyName` line from `keyFile`. Store the key through OEP's existing Gateway credential path in Windows Credential Manager, set the base URL, test the models endpoint, and pick `defaultModel` if it is listed.
+     - Never log, echo or pass the key on a command line. Never read other variables from the env file.
+     - Then open OEP.
+     - Every step fails soft: OEP still installs, and the Settings page shows what to do.
+  4. **Renewal outages.** During a gateway restart, OEP treats "connection refused" from a local gateway as temporary and reports "the local gateway is restarting" instead of a generic failure.
+- Work split:
+  - Gateway repo, on the colleague PC, in a branch: the installer script, a logon autostart task, the handoff file, and a fix for the pack-mode restart fallback.
+  - OEP: setup orchestration and detection.
