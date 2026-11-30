@@ -520,7 +520,9 @@ test('two fake bots reconcile duplicate updates, process crashes, blocked links,
       const mainRouter = new TelegramRouter(inbox, readRuntime, chat, sessions);
       const question = JSON.stringify({ text: '/ask intake-telegram-2 Synthetic manual supplement' });
       assert.match(await mainRouter.handle({ id: 100, topic: 1, bot: 'main', payload: question }, signal) ?? '', /沒有可核對/);
-      assert.equal(modelCalls, 0);
+      // Indexed knowledge reaches the model without a per-edition consent step since 2026-12-01, so the reader asks the
+      // (failing) model once and still reports that nothing could be verified.
+      assert.equal(modelCalls, 1);
     } finally {
       await chat.close();
       sessions.close();

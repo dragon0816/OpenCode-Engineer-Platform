@@ -687,11 +687,9 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
           return prompt;
         } finally { window.confirm = confirm; }
       })()`);
-      const expectedPrompt = (zh ? '要在預設瀏覽器開啟此網址嗎？' : 'Open this address in your default browser?') + '\n' + url;
+      // Links open directly in the default browser with no prompt (owner, 2026-12-01: remove the link confirmation).
       const launchCount = browserLaunches.length;
-      assert.equal(await openOriginal(false), expectedPrompt);
-      assert.equal(browserLaunches.length, launchCount);
-      assert.equal(await openOriginal(true), expectedPrompt);
+      assert.equal(await openOriginal(false), undefined);
       await until(async () => browserLaunches.length > launchCount || undefined);
       assert.deepEqual(browserLaunches.slice(launchCount), [url]);
       assert.equal(await browser.evaluate(`document.querySelector(${JSON.stringify(frame)}) === null`), true);
