@@ -63,8 +63,10 @@ test('runs a scheduled assistant in a linked conversation and gates an unapprove
       const plan = await json(await post('preview', task));
       assert.equal(plan.required, true);
       assert.ok(plan.effects.some(({ id }: { id: string }) => id === 'files'));
-      assert.equal((await json(await post('save', task), 409)).errorDetail.code, 'scheduled-approval-required');
-      const { id } = await json(await post('save', { ...task, token: plan.token, approvedEffects: [] }));
+      // Saving approves every listed action (DECISIONS 2026-11-30, 1.0.23 gates); an explicit empty list still asks the
+      // owner during the run, which the next steps use.
+      assert.equal((await json(await post('save', { ...task, approvedEffects: ['unknown-effect'] }), 422)).errorDetail.code, 'scheduled-task-invalid');
+      const { id } = await json(await post('save', { ...task, approvedEffects: [] }));
       const { agentTasks: [row] } = await json(await api.get('/api/jobs'));
       assert.equal(row.id, id);
       assert.equal(row.next, anchor + hour);

@@ -12,7 +12,6 @@ const messages = {
   'scheduled-task-invalid': '請檢查工作、執行時間和日期。若只執行一次，請選擇未來的時間。',
   'scheduled-task-access-changed': '智能體、能力或工作流程已無法使用。請檢查這個排程的設定。',
   'scheduled-task-changed': '排程已變更，或這個核准請求已結束。請重新整理。',
-  'scheduled-approval-required': '請先查看並核准這個工作的操作。',
   'scheduled-effect-not-approved': '這次執行所需要的操作未獲核准。',
   'scheduled-missed-window': '超過補跑期限。這次工作已略過。',
   'scheduled-run-occupied': '同一排程的前一次工作仍未結束。',
