@@ -75,6 +75,7 @@ test('generic agent on PATH must report a Cursor version or be in a Cursor folde
   const underCursor = syntheticCli(join(root, 'Cursor', 'bin'), 'agent', 'throw Error()');
   const owner = { USERPROFILE: root, PATH: join(root, 'other') };
   assert.equal(await findHelperCli('cursor_agent', owner), undefined);
+  assert.equal(await findHelperCli('cursor_agent', { ...owner, PATH: join(root, 'Cursor') + '\\..\\other' }), undefined);
   assert.equal(await findHelperCli('cursor_agent', { ...owner, PATH: owner.PATH + ';' + join(root, 'bin') }), onPath);
   assert.equal(await findHelperCli('cursor_agent', { ...owner, PATH: join(root, 'Cursor', 'bin') }), underCursor);
 });

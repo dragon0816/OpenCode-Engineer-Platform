@@ -109,7 +109,7 @@ export async function findHelperCli(provider: Provider, environment: NodeJS.Proc
       for (const extension of suffixes) {
         const path = win32.join(directory, name + extension);
         if (!isFile(path)) continue;
-        if (name !== 'agent' || directory.split(/[\\/]/).some((part) => /^(?:\.?cursor|cursor-agent)$/i.test(part))) return path;
+        if (name !== 'agent' || win32.dirname(path).split(/[\\/]/).some((part) => /^(?:\.?cursor|cursor-agent)$/i.test(part))) return path;
         const receipt = await runHelperProcess({ file: path, args: ['--version'], cwd: ownerHome(environment),
           environment: helperEnvironment(provider, environment, 'probe'), signal, timeoutMs: 5_000 });
         signal.throwIfAborted();

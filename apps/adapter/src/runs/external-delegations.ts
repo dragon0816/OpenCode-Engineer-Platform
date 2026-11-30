@@ -214,12 +214,12 @@ export class ExternalDelegations {
       if (initial.installation === 'detected') return { status: initial };
       if (initial.installation !== 'missing') return { issue: 'not-found' };
       progress('installing');
-      const failure = await this.options.installHelper(provider, signal, redact, () => progress('working'));
+      const result = await this.options.installHelper(provider, signal, redact, () => progress('working'));
       signal.throwIfAborted();
-      if (failure) return failure;
+      if ('issue' in result) return result;
       progress('checking');
       const status = await this.refresh(provider, signal);
-      return status.installation === 'detected' ? { status } : { issue: 'not-found' };
+      return status.installation === 'detected' ? { status } : { issue: 'not-found', ...(result.output && { output: result.output }) };
     } finally { this.installing = false; }
   }
 

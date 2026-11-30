@@ -14,9 +14,9 @@ export const canInstallHelper = (provider: unknown): provider is 'cursor_agent' 
 export type InstallableHelper = Extract<Provider, 'cursor_agent' | 'gemini_cli'>;
 export type InstallStage = 'checking' | 'installing' | 'working';
 type InstallFailure = { issue: 'node-missing' | 'npm-missing' | 'timeout' | 'failed'; output?: string };
-export type HelperInstallResult = { status: HelperStatus } | InstallFailure | { issue: 'not-found' | 'busy' | 'unavailable' };
+export type HelperInstallResult = { status: HelperStatus } | InstallFailure | { issue: 'not-found' | 'busy' | 'unavailable'; output?: string };
 export type HelperInstaller = (provider: InstallableHelper, signal: AbortSignal, redact: (text: string) => string,
-  working: () => void) => Promise<InstallFailure | undefined>;
+  working: () => void) => Promise<InstallFailure | { output?: string }>;
 
 function findUserNpm(owner: NodeJS.ProcessEnv) {
   const folders = userNodeFolders(owner);
@@ -65,8 +65,8 @@ export function externalHelperInstaller(owner: NodeJS.ProcessEnv = process.env, 
         reported = true;
         working();
       } });
-      if (receipt.exit === 0 && !receipt.reason && !receipt.orphans) return;
       const output = failureTail(receipt.stdout, receipt.stderr, environment, redact);
+      if (receipt.exit === 0 && !receipt.reason && !receipt.orphans) return { output };
       const issue = receipt.exit === null && !receipt.reason && !receipt.orphans ? 'timeout' : 'failed';
       return { issue, ...(output && { output }) };
     } catch { return { issue: 'failed' }; }

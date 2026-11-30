@@ -105,7 +105,7 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
         const desktopTest = process.env.OEP_DESKTOP_E2E === '1';
         const synthetic = Boolean(process.env.NODE_TEST_CONTEXT);
         const external = test || synthetic && !desktopTest ? undefined : {
-          executor: new ExternalExecutor(root, directExternalHelpers({ search: !synthetic })), checkOnStart: true,
+          executor: new ExternalExecutor(root, directExternalHelpers({ search: !synthetic && !desktopTest })), checkOnStart: true,
           ...(!synthetic && !desktopTest && process.platform === 'win32' && { installHelper: externalHelperInstaller() }),
         };
         const service = adapter = await startAdapter(root, runtime, requestStop, !test && !process.env.NODE_TEST_CONTEXT, restart.resolve,

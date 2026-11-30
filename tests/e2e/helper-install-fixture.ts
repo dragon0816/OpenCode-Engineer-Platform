@@ -16,7 +16,7 @@ export const success = { exit: 0, stdout: 'Synthetic installer completed', membe
 
 type Runner = typeof runHelperProcess;
 
-export async function withHelperInstaller(options: { node?: boolean; run?: Runner }, use: (fixture: {
+export async function withHelperInstaller(options: { node?: boolean; appears?: boolean; run?: Runner }, use: (fixture: {
   root: string; pairURL: () => string; calls: Parameters<Runner>[0][]; checks: Provider[];
 }) => Promise<void>) {
   const root = dataDirectory();
@@ -48,7 +48,7 @@ export async function withHelperInstaller(options: { node?: boolean; run?: Runne
     calls.push(launch);
     launch.onOutput?.();
     const result = await options.run?.(launch) ?? success;
-    if (result.exit === 0) installed.add(launch.args[0] === 'install' ? 'gemini_cli' : 'cursor_agent');
+    if (result.exit === 0 && options.appears !== false) installed.add(launch.args[0] === 'install' ? 'gemini_cli' : 'cursor_agent');
     return result;
   });
   mkdirSync(join(root, 'run'));

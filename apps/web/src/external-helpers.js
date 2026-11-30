@@ -167,6 +167,7 @@ function openExternalInstall(setting, opener, onInstalled, onAuthChange) {
   nodeDownload.target = '_blank';
   nodeDownload.rel = 'noopener noreferrer';
   const version = node('p');
+  version.setAttribute('aria-live', 'polite');
   const stop = new AbortController();
   let installed;
   let busy = false;
@@ -488,7 +489,10 @@ export function bindExternalSettings({ list, root, status, onRender, onChange })
         if (enable) await request(settingsRoute, { data: { provider, enabled: true, revision: setting.revision } });
       } finally { await changed(); }
     }, () => void changed());
-    dialog.addEventListener('close', () => void load(opener.id), { once: true });
+    dialog.addEventListener('close', () => {
+      const focus = document.getElementById(opener.id) ?? document.getElementById('provider-' + provider);
+      void load(focus?.id);
+    }, { once: true });
   }
 
   function renderHelper(setting) {

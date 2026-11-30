@@ -68,3 +68,13 @@ test('Gemini installation stops before running a process when Node is missing', 
     assert.deepEqual(checks, ['gemini_cli']);
   });
 });
+
+test('a zero exit code still reports failure when the recheck cannot find the helper', { timeout: 75_000 }, async () => {
+  await withHelperInstaller({ appears: false, run: async () => ({ ...success, stdout: `Synthetic installer output\n${installerSecret}` }) },
+    async ({ pairURL, checks }) => {
+      const api = await webAPI(pairURL());
+      const output = await updates(await api.post(install, { provider: 'cursor_agent' }));
+      assert.deepEqual(output.at(-1), { issue: 'not-found', output: 'Synthetic installer output\n[redacted]' });
+      assert.deepEqual(checks, ['cursor_agent', 'cursor_agent']);
+    });
+});
