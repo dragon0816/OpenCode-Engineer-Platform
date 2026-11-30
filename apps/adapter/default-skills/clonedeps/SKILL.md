@@ -3,7 +3,7 @@ name: clonedeps
 description: Clone important project dependency source code into an ignored local workspace so OpenCode can inspect library internals. Use when the user asks to clone dependencies, inspect dependency/source internals, understand SDK/framework behavior from source, debug library implementation details, or make core dependency repos locally readable. Do not use for ordinary API/docs questions where @explorer is enough.
 ---
 
-> **OEP note.** Use this Skill to decide which dependency sources are worth reading and show that plan to the owner. The owner or an external helper in the "Prepare a code change" Workflow can clone them. For a bound repository, use the isolated terminal `oep_terminal` in paired web chat to inspect read-only Git history. Read selected sources with `oep_file_read`. Write `.slim/clonedeps.json` and the `AGENTS.md` section with `oep_file_write` only when the owner asks. Do the analysis yourself in OEP.
+> **OEP note.** Use this Skill to decide which dependency sources are worth reading. In paired web chat, `oep_terminal` with `cwd: "folder"` can run `git clone` and other Git commands in the bound project folder; an external helper in the "Prepare a code change" Workflow can clone them too. Read selected sources with `oep_file_read`. Write `.slim/clonedeps.json` and the `AGENTS.md` section with `oep_file_write` only when the owner asks. Do the analysis yourself in OEP.
 >
 > OEP added this note; the upstream text below is unchanged. Source, license and local changes: `ATTRIBUTION.md` and `LICENSE` in this Skill.
 

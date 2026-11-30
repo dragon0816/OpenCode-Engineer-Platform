@@ -3,7 +3,7 @@ name: worktrees
 description: Manage Git worktrees as OMO safe isolated coding lanes for complex, risky, or parallel work.
 ---
 
-> **OEP note.** Creating or removing a Git worktree requires the owner or an external helper. Inspect a bound project with read-only Git in the isolated terminal `oep_terminal` during paired web chat. To propose changes with an external helper, use the "Prepare a code change" Workflow, which gives it a copy of the files.
+> **OEP note.** In paired web chat, `oep_terminal` with `cwd: "folder"` runs Git in the bound project folder, so it can create, list and remove worktrees there when the owner asks. To propose changes with an external helper, use the "Prepare a code change" Workflow, which gives it a copy of the files.
 >
 > OEP added this note; the upstream text below is unchanged. Source, license and local changes: `ATTRIBUTION.md` and `LICENSE` in this Skill.
 

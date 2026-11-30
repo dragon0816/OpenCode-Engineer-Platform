@@ -3,7 +3,7 @@ name: deepwork
 description: High-cost orchestrator workflow for large, high-risk, multi-phase coding efforts with meaningful dependencies and review gates. Do not activate for routine multi-file changes.
 ---
 
-> **OEP note.** Use the passes and state rules below to plan large work. Delegate only to specialists listed by `oep_list_specialists` and keep the `.slim/deepwork/` files in the project with `oep_file_write`. Use the isolated terminal `oep_terminal` for supported Python tests and read-only Git in paired web chat. The owner or an external helper through the "Prepare a code change" Workflow runs other builds and tests. OEP approvals apply throughout.
+> **OEP note.** Use the passes and state rules below to plan large work. Delegate only to specialists listed by `oep_list_specialists` and keep the `.slim/deepwork/` files in the project with `oep_file_write`. In paired web chat, run builds, tests and Git with `oep_terminal`; `cwd: "folder"` runs them in the bound project folder. An external helper through the "Prepare a code change" Workflow can take larger changes.
 >
 > OEP added this note; the upstream text below is unchanged. Source, license and local changes: `ATTRIBUTION.md` and `LICENSE` in this Skill.
 

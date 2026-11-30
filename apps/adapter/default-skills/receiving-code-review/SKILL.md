@@ -3,7 +3,7 @@ name: receiving-code-review
 description: Use when receiving code review feedback, before implementing suggestions, especially if feedback seems unclear or technically questionable - requires technical rigor and verification, not performative agreement or blind implementation
 ---
 
-> **OEP note.** In paired web chat, use the isolated terminal `oep_terminal` for supported Python tests and read-only Git checks. Draft the GitHub reply for the owner.
+> **OEP note.** In paired web chat, run tests and Git checks with `oep_terminal`; `cwd: "folder"` runs them in the bound project folder. Draft the GitHub reply for the owner.
 >
 > OEP added this note; the upstream text below is unchanged. Source, license and local changes: `ATTRIBUTION.md` and `LICENSE` in this Skill.
 

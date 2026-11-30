@@ -3,7 +3,7 @@ name: executing-plans
 description: Use when executing an implementation plan in the current session as the implementer yourself — your human partner chose inline execution, or no subagent tool is available
 ---
 
-> **OEP note.** In paired web chat, use the isolated terminal `oep_terminal` for supported Python tests and read-only Git. The helper scripts `scripts/task-start` and `scripts/task-done` are readable sources with a `.txt` suffix. Keep the ledger as Markdown with `oep_file_write`. Use an external helper through the "Prepare a code change" Workflow or ask the owner for other builds and commits. OEP approvals apply during each step.
+> **OEP note.** In paired web chat, run tests, builds and Git with `oep_terminal`; `cwd: "folder"` runs normal programs such as npm, py, pytest or git in the bound project folder. The helper scripts `scripts/task-start` and `scripts/task-done` are readable sources with a `.txt` suffix. Keep the ledger as Markdown with `oep_file_write`. Use an external helper through the "Prepare a code change" Workflow when it should make a larger change.
 >
 > OEP added this note; the upstream text below is unchanged. Source, license and local changes: `ATTRIBUTION.md` and `LICENSE` in this Skill.
 
