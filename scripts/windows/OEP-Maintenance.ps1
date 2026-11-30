@@ -312,7 +312,7 @@ function Publish-OEPShortcuts($Target, $DataRoot) {
     $links = @(Links-OEP)
     if (!$links.Count) { return }
     $start = Join-Path $Target 'scripts/windows/Start-OEP.ps1'
-    $arguments = "-NoProfile -ExecutionPolicy RemoteSigned -WindowStyle Hidden -File ""$start"" -DataRoot ""$DataRoot"""
+    $arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File ""$start"" -DataRoot ""$DataRoot"""
     $launcher = WindowsPowerShell-OEP
     $taskArguments = $null
     $desktop = Join-Path $Target 'OEP.exe'

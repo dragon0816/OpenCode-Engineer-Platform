@@ -9,7 +9,7 @@ export type JobStop = { supervisorExit: number | null; childExit: number | null;
 
 export function startJob(control: string, workspace: string, env: NodeJS.ProcessEnv) {
   const powershell = process.env.OEP_PWSH || join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const processHandle = spawn(powershell, ['-NoProfile', '-NonInteractive', '-File', atRepo('scripts/windows/runtime-job.ps1')], {
+  const processHandle = spawn(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', atRepo('scripts/windows/runtime-job.ps1')], {
     cwd: workspace, windowsHide: true, stdio: 'ignore',
     env: { ...env, ...nodeChildEnvironment(), OEP_JOB_NODE: process.execPath, OEP_JOB_CONTROL: control, OEP_JOB_OWNER: String(process.pid) },
   });

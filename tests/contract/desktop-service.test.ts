@@ -1,9 +1,49 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { nodeChildEnvironment } from '../../apps/adapter/src/node-child.ts';
 import { desktopChannel, shellMessage, type ServiceMessage } from '../../apps/launcher/src/desktop-channel.ts';
+import { startJob } from '../../apps/launcher/src/job-object.ts';
 import { startupFailure } from '../../apps/launcher/src/web.ts';
+import { requireTestDataDir } from '../test-data-guard.ts';
+
+test('the Windows Job starts even under an inherited Restricted execution policy', { skip: process.platform !== 'win32' }, async () => {
+  const data = requireTestDataDir();
+  mkdirSync(data, { recursive: true });
+  const control = mkdtempSync(join(data, 'job-'));
+  const powershell = process.env.OEP_PWSH || join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const env = { SystemRoot: process.env.SystemRoot, WINDIR: process.env.SystemRoot,
+    SystemDrive: process.env.SystemDrive, PSExecutionPolicyPreference: 'Restricted', TEMP: control, TMP: control };
+  const flags = ['-NoProfile', '-NonInteractive'];
+  const options = { env, encoding: 'utf8' as const, windowsHide: true, timeout: 15_000 };
+  try {
+    const probe = join(control, 'probe.ps1');
+    writeFileSync(probe, 'exit 0');
+    const denied = spawnSync(powershell, [...flags, '-File', probe], options);
+    assert.ifError(denied.error);
+    assert.equal(denied.status, 1);
+    assert.match(denied.stderr, /about_Execution\s*_Policies/i);
+    // The real job starts its usual Node worker, with a stand-in that closes on stdin EOF.
+    writeFileSync(join(control, 'serve'), 'process.stdin.resume();');
+    const job = startJob(control, control, { ...env, OEP_JOB_EXE: process.execPath,
+      OEP_JOB_PORT: '1', OEP_JOB_TEST_SCOPE: randomBytes(16).toString('hex') });
+    try {
+      const ready = await job.ready();
+      assert.ok(ready.members >= 2);
+      assert.ok(job.alive());
+    } finally {
+      const stopped = await job.stop();
+      assert.equal(stopped.supervisorExit, 0);
+      assert.equal(stopped.childExit, 0);
+      assert.ok(stopped.members >= 2);
+      assert.equal(stopped.orphans, 0);
+    }
+  } finally { rmSync(control, { recursive: true, force: true }); }
+});
 
 class FakePort extends EventEmitter {
   sent: ServiceMessage[] = [];

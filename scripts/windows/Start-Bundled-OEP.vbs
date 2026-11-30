@@ -5,7 +5,7 @@ Set fso = CreateObject("Scripting.FileSystemObject")
 folder = fso.GetParentFolderName(WScript.ScriptFullName)
 script = fso.BuildPath(folder, "Start-OEP.ps1")
 powerShell = shell.ExpandEnvironmentStrings("%SystemRoot%") & "\System32\WindowsPowerShell\v1.0\powershell.exe"
-arguments = """" & powerShell & """ -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File """ & script & """"
+arguments = """" & powerShell & """ -NoProfile -NonInteractive -ExecutionPolicy Bypass -File """ & script & """"
 If WScript.Arguments.Count > 0 Then arguments = arguments & " -DataRoot """ & WScript.Arguments(0) & """"
 result = shell.Run(arguments, 0, True)
 If result <> 0 Then

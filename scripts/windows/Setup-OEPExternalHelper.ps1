@@ -116,7 +116,7 @@ try {
                 # Use a fresh compilation process because the maintenance session already loaded the same types.
                 $compiler = Join-Path $PSScriptRoot 'external-helper-compile.ps1'
                 & (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -NoProfile -NonInteractive `
-                    -File $compiler -Target $temporary
+                    -ExecutionPolicy Bypass -File $compiler -Target $temporary
                 if ($LASTEXITCODE -ne 0) { throw 'Could not compile the helper launcher.' }
                 Move-Item -LiteralPath $temporary -Destination (Join-Path $runtime 'helper.exe') -Force
             } finally { [IO.File]::Delete($temporary) }

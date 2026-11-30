@@ -44,7 +44,7 @@ function png(rows: Row[], signal: AbortSignal) {
   const windows = process.env.SystemRoot;
   const command = join(windows, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   return new Promise<Buffer>((resolve, reject) => {
-    const child = execFile(command, ['-NoProfile', '-NonInteractive', '-File', atRepo('scripts/windows/business-card-chart.ps1')],
+    const child = execFile(command, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', atRepo('scripts/windows/business-card-chart.ps1')],
       { signal, timeout: 12_000, maxBuffer: 3 * 1024 * 1024, windowsHide: true, env: { SystemRoot: windows, WINDIR: windows } },
       (error, data) => {
         if (error) reject(cardInputError());

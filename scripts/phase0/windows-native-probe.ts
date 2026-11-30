@@ -57,7 +57,7 @@ async function main() {
     } },
   };
   const temp = folder('temp');
-  const supervisor = spawn(powershell, ['-NoProfile', '-File', resolve('scripts/phase0/windows-opencode-job.ps1')], {
+  const supervisor = spawn(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', resolve('scripts/phase0/windows-opencode-job.ps1')], {
     cwd: workspace, windowsHide: true, stdio: 'ignore', env: {
       SystemRoot: system, WINDIR: system, SystemDrive: process.env.SystemDrive, COMSPEC: join(system, 'System32', 'cmd.exe'),
       PATH: [dirname(process.execPath), join(system, 'System32'), system].join(delimiter),

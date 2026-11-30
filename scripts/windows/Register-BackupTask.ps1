@@ -17,7 +17,7 @@ try {
     Check-OEP '登記每日備份排程失敗。' 'scripts/windows/Backup-OEP.ps1'
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $scriptPath = Join-Path $PSScriptRoot 'Backup-OEP.ps1'
-    $args = "-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -WindowStyle Hidden -File ""$scriptPath"" -DataRoot ""$DataRoot"" -Destination ""$Destination"" -KeepLast $KeepLast"
+    $args = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File ""$scriptPath"" -DataRoot ""$DataRoot"" -Destination ""$Destination"" -KeepLast $KeepLast"
     $action = New-ScheduledTaskAction -Execute (Join-Path $PSHOME 'pwsh.exe') -Argument $args
     $trigger = New-ScheduledTaskTrigger -Daily -At ([DateTime]::ParseExact($At, 'HH:mm', [Globalization.CultureInfo]::InvariantCulture))
     $principal = New-ScheduledTaskPrincipal -UserId $sid -LogonType Interactive -RunLevel Limited
