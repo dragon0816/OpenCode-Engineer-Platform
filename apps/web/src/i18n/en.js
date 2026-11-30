@@ -2871,6 +2871,8 @@ export default {
   'review.card-counts': "Showing {shown} of {total} · Accepted {accepted} · Excluded {rejected} · Undecided {pending} · Selected {selected}",
   'review.card-page': "Cards {from}–{to} of {total}",
   'review.card-no-matches': "No matching cards.",
+  'review.card-waiting': "Waiting for the previous change to this review to finish…",
+  'review.card-reloaded': "This review changed and was reloaded. Your selection is kept; choose the action again.",
   'review.card-choose': "Choose a card to read its fields and evidence.",
   'review.card-before': "Before",
   'review.card-after': "After",

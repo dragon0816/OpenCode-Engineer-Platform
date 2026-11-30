@@ -2871,6 +2871,8 @@ export default {
   'review.card-counts': "顯示 {shown}／{total} · 已採用 {accepted} · 已排除 {rejected} · 未決定 {pending} · 已選取 {selected}",
   'review.card-page': "第 {from}–{to} 張，共 {total} 張",
   'review.card-no-matches': "沒有符合條件的卡片。",
+  'review.card-waiting': "等待這份審核的上一個變更完成…",
+  'review.card-reloaded': "這份審核已有變更，已重新載入。已保留你的選取，請再按一次動作。",
   'review.card-choose': "選取卡片即可查看欄位與證據。",
   'review.card-before': "原值",
   'review.card-after': "新值",
