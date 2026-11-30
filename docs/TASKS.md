@@ -924,3 +924,5 @@ Branch `t3/integ-1023`. [Decision](DECISIONS.md#2026-11-30-remove-the-remaining-
   - It asks the assistant in chat to solve each exercise, then runs the acceptance tests.
   - Record pass or fail, turns, time, the helper or model used, and any OEP friction.
 - [ ] Morning report in HANDOFF: results with evidence (structural only), failures with root cause and fix status.
+- [ ] Helper install on enable: when the owner turns on Cursor Agent or Gemini CLI and the CLI is missing, show a dialog that installs it on the owner's click. Cursor uses its official Windows installer; Gemini uses `npm install -g @google/gemini-cli` when Node is present. Then re-check.
+- [ ] Evaluate using Cursor's SDK (`@cursor/sdk`, which T3 Code bundles in-process) instead of the cursor-agent CLI: license, redistribution terms, and how sign-in works. If allowed, Cursor works without any CLI install.
