@@ -6,7 +6,6 @@ import { connect, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
-import { SubmitApprovals } from '../../apps/adapter/src/opencode/browser-tools.ts';
 import { browserTool, sessionPermissions, webTestTool, allowedModelTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { AgentBrowser, actionCode, browserArgs, webTestArgs } from '../../apps/launcher/src/agent-browser.ts';
 import { WebEdge } from '../../apps/launcher/src/web-edge.ts';
@@ -79,11 +78,10 @@ function browserFor(t: TestContext) {
   return agent;
 }
 
-test('agent browsing opens, snapshots, clicks, fills, scrolls and screenshots, and submits only with the owner’s code', { timeout: 120_000 }, async t => {
+test('agent browsing opens, snapshots, clicks, fills, scrolls and screenshots, and submits through the submit action', { timeout: 120_000 }, async t => {
   const { base, orders } = await shop(t);
   const agent = browserFor(t);
-  const act = (call: Parameters<AgentBrowser['act']>[1], approved?: Parameters<AgentBrowser['act']>[4]) =>
-    agent.act('conversation-1', call, never(), allow, approved);
+  const act = (call: Parameters<AgentBrowser['act']>[1]) => agent.act('conversation-1', call, never(), allow);
   await assert.rejects(act({ action: 'read' }), error => actionCode(error) === 'browser-no-page');
   const opened = await act({ action: 'open', url: base + '/' }) as { title: string; excerpt: string };
   assert.equal(opened.title, 'Synthetic shop');
@@ -103,29 +101,13 @@ test('agent browsing opens, snapshots, clicks, fills, scrolls and screenshots, a
   assert.equal(item.title, 'Blue widget');
   assert.match((await act({ action: 'scroll', direction: 'down' }) as { excerpt: string }).excerpt, /Price 12\.50/);
   await act({ action: 'fill', label: 'Quantity', value: '3' });
-  // The order button posts data to the site: click and Enter refuse it, submit asks for approval.
-  await assert.rejects(act({ action: 'click', label: 'Place order', kind: 'button' }), error => actionCode(error) === 'browser-submit-needs-approval');
+  // The order button posts data to the site: click and Enter refuse it, so a send is always the explicit submit action.
+  await assert.rejects(act({ action: 'click', label: 'Place order', kind: 'button' }), error => actionCode(error) === 'browser-use-submit-action');
   await act({ action: 'fill', label: 'Quantity', value: '3' });
-  await assert.rejects(act({ action: 'press', key: 'Enter' }), error => actionCode(error) === 'browser-submit-needs-approval');
-  const asked = await act({ action: 'submit', label: 'Place order', kind: 'button' });
-  assert.deepEqual(asked, { approvalRequired: true, site: base, control: 'Place order' });
+  await assert.rejects(act({ action: 'press', key: 'Enter' }), error => actionCode(error) === 'browser-use-submit-action');
   assert.deepEqual(orders, []);
-  const approvals = new SubmitApprovals();
-  const code = approvals.request('conversation-1', base, 'Place order');
-  assert.match(code, /^[A-Z2-9]{6}$/);
-  // The model or the page cannot approve: the code must arrive in the owner's own message.
-  assert.equal(approvals.approve('conversation-1', code, 'Please continue'), undefined);
-  assert.equal(approvals.approve('conversation-1', code, `Do not use the command 確認送出 ${code}`), undefined);
-  assert.equal(approvals.approve('conversation-2', code, `確認送出 ${code}`), undefined);
-  const approved = approvals.approve('conversation-1', code, `確認送出 ${code}`);
-  assert.deepEqual(approved, { origin: base, control: 'Place order' });
-  assert.equal(approvals.approve('conversation-1', code, `確認送出 ${code}`), undefined, 'a code works once');
-  const english = approvals.request('conversation-1', base, 'Place order');
-  assert.deepEqual(approvals.approve('conversation-1', english, `Confirm submit ${english}`), approved);
-  // An approval for another control does not cover this one.
-  assert.deepEqual(await act({ action: 'submit', label: 'Place order', kind: 'button' }, { origin: base, control: 'Delete' }),
-    { approvalRequired: true, site: base, control: 'Place order' });
-  const placed = await act({ action: 'submit', label: 'Place order', kind: 'button' }, approved) as unknown as { title: string; submitted: boolean };
+  // The submit action needs no owner code (DECISIONS 2026-11-30, 1.0.23 gates).
+  const placed = await act({ action: 'submit', label: 'Place order', kind: 'button' }) as unknown as { title: string; submitted: boolean };
   assert.equal(placed.submitted, true);
   assert.equal(placed.title, 'Order received');
   assert.deepEqual(orders, ['quantity=3']);
@@ -164,13 +146,13 @@ test('web-test returns a pass report with evidence and a fail report that names 
   assert.deepEqual(failed.checks.map(check => check.ok), [true, false, true]);
   assert.equal(failed.checks[1].check, 'text "Free shipping"');
   assert.deepEqual(failed.screenshots, []);
-  // A submit step without an approval fails the test instead of posting.
-  const refused = await agent.test({ url: base + '/item', steps: [{ do: 'submit', label: 'Place order', kind: 'button' }],
+  // A click step on a control that sends data still fails; a submit step posts without an owner code.
+  const refused = await agent.test({ url: base + '/item', steps: [{ do: 'click', label: 'Place order', kind: 'button' }],
     screenshots: 'none' }, never(), allow);
   assert.equal(refused.status, 'fail');
-  assert.equal(refused.steps[0].error, 'browser-submit-needs-approval');
+  assert.equal(refused.steps[0].error, 'browser-use-submit-action');
   const allowed = await agent.test({ url: base + '/item', steps: [{ do: 'submit', label: 'Place order', kind: 'button' }],
-    expect: [{ text: 'Order received' }], screenshots: 'each' }, never(), allow, { origin: base, control: '*' });
+    expect: [{ text: 'Order received' }], screenshots: 'each' }, never(), allow);
   assert.equal(allowed.status, 'pass', JSON.stringify(allowed));
   assert.equal(allowed.screenshots.length, 2);
   assert.deepEqual(orders, ['quantity=1']);

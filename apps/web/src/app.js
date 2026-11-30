@@ -312,7 +312,6 @@ const delegationResults = bindDelegationResults({ node, action, openPreview, ope
 
 function render(context) {
   const { state, id } = context;
-  renderBrowserApproval(state.browserApproval);
   if (state.browserHandoff && state.browserHandoff !== context.browserHandoff) {
     context.browserHandoff = state.browserHandoff;
     void showBrowserHandoff(find('chat-browser-handoff'), context.abort.signal);
@@ -947,18 +946,8 @@ function renderDiffChoices(context) {
   target.append(choice, action(message('chat.compare-versions'), () => void compare()), body);
 }
 
-function renderBrowserApproval(approval) {
-  const notice = find('chat-browser-approval');
-  const pending = approval && approval.expires > Date.now();
-  notice.hidden = !pending;
-  const text = !pending ? '' : approval.control === '*'
-    ? message('browser.approvalTest', approval) : message('browser.approval', approval);
-  if (notice.textContent !== resolveText(text)) setText(notice, text);
-}
-
 function updateProgress() {
   if (!current || stopped) return;
-  if (current.state?.browserApproval?.expires <= Date.now()) renderBrowserApproval();
   const latest = current.state?.runs.at(-1);
   const startedAt = current.pendingAt ?? (activeStates.has(latest?.state) ? latest.createdAt : undefined);
   const elapsed = startedAt ? Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) : undefined;
@@ -1364,7 +1353,6 @@ function select(id) {
   current?.events.close();
   current?.abort.abort();
   find('chat-browser-handoff').replaceChildren();
-  renderBrowserApproval();
   void attention?.visit('session:' + id);
   const session = knownSessions.get(id);
   const scope = sessionScopes.get(id);

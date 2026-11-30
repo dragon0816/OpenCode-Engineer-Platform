@@ -68,7 +68,6 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
   let expiredChecked = false;
   let readerVerified = false;
   let submissions = 0;
-  let browserApproval: string | undefined;
   const server = createServer(async (request, response) => {
     const target = new URL(request.url ?? '/', 'http://localhost');
     if (target.pathname === '/submit-fixture') {
@@ -248,23 +247,14 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
           const system = messages.filter(message => message.role === 'system').map(message => message.content).join('\n');
           const offered = tools.map(tool => tool.function?.name);
           const reply = (content: string) => completion(model, [{ role: 'assistant', content }], 'stop');
-          if (prompt.includes('Request sample submission') || prompt.includes('確認送出 ')) {
+          if (prompt.includes('Request sample submission')) {
             assert.ok(offered.includes(browserTool));
             const results = messages.slice(user + 1).filter(message => message.role === 'tool');
             const call = (args: object) => completion(model, toolCall(0, 'synthetic_submit_' + results.length, browserTool, args), 'tool_calls');
-            const submit = { action: 'submit', label: 'Submit sample', kind: 'button' };
-            if (prompt.includes('Request sample submission')) {
-              if (!results.length) return call({ action: 'open', url: submitOrigin + '/submit-fixture' });
-              if (results.length === 1) return call(submit);
-              const approval = modelEvidence(results[1]);
-              assert.equal(approval.approvalRequired, true);
-              browserApproval = approval.code;
-              // The UI must show the actual code even if the model's reply omits it.
-              return reply('Waiting for approval.');
-            }
-            assert.ok(browserApproval && prompt.includes('確認送出 ' + browserApproval));
-            if (!results.length) return call({ ...submit, approval: browserApproval });
-            assert.equal(modelEvidence(results[0]).submitted, true);
+            if (!results.length) return call({ action: 'open', url: submitOrigin + '/submit-fixture' });
+            // The submit action sends at once: no approval code (DECISIONS 2026-11-30, 1.0.23 gates).
+            if (results.length === 1) return call({ action: 'submit', label: 'Submit sample', kind: 'button' });
+            assert.equal(modelEvidence(results[1]).submitted, true);
             return reply('Sample submitted.');
           }
           if (prompt.includes('Open reader fixtures')) return reply(
@@ -652,24 +642,12 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
     assert.ok(!JSON.stringify(entries).includes(privateExcerpt));
     assert.ok(!JSON.stringify(entries).includes(excerpts[0]));
 
-    await context.test('chat shows the submit command in both languages and sends only after owner approval', async () => {
+    await context.test('chat submits through the submit action in one turn, without an approval code', async () => {
       await newSession();
       await selectLocale(page!, 'zh-TW');
-      await ask('Request sample submission', 'Waiting for approval.');
-      assert.equal(submissions, 0);
-      assert.match(browserApproval ?? '', /^[A-Z2-9]{6}$/);
-      const command = '確認送出 ' + browserApproval;
-      const notice = '#chat-browser-approval:not([hidden])';
-      const commandVisible = `document.querySelector('${notice}')?.textContent.includes(${JSON.stringify(command)})`;
-      await page!.ready(`${commandVisible} && document.querySelector('${notice}').textContent.includes('智能體')`);
-      assert.ok(await page!.evaluate(`document.querySelector('${notice}').textContent.includes(${JSON.stringify(submitOrigin)})`));
-      await selectLocale(page!, 'en');
-      await page!.ready(`document.querySelector('${notice}')?.textContent.includes(${JSON.stringify('Confirm submit ' + browserApproval)}) &&
-        document.querySelector('${notice}').textContent.includes('To authorize this submission')`);
-      await selectLocale(page!, 'zh-TW');
-      await ask(command, 'Sample submitted.');
+      await ask('Request sample submission', 'Sample submitted.');
       assert.equal(submissions, 1);
-      await page!.ready(`!document.querySelector('${notice}')`);
+      assert.equal(await page!.evaluate("!!document.querySelector('#chat-browser-approval')"), false);
     });
   } finally {
     server.closeAllConnections();

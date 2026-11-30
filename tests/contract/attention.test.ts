@@ -21,7 +21,6 @@ function fixture(t: TestContext) {
     scheduled: [{ id: 's1', name: 'Synthetic weekly', state: 'awaiting_approval', at: 500, workflowRunId: null as string | null }],
     checkpoints: [{ id: 'run-1', workflowId: 'synthetic/flow@1.0.0', title: 'Synthetic flow', startedAt: 600 }],
     drafts: [{ id: 'synthetic/draft@1.0.0', title: 'Synthetic draft' }],
-    submits: [{ session, assistant: 'main', workspace: 'default', at: 700 }],
     events: [
       { id: 'e1', plugin: sampleID, importance: 'important' as const, state: 'pending', createdAt: 800,
         description: { en: 'Failure', 'zh-TW': '失敗' } },
@@ -34,7 +33,6 @@ function fixture(t: TestContext) {
     businessCards: () => state.cards,
     scheduled: () => state.scheduled,
     workflows: () => ({ checkpoints: state.checkpoints, drafts: state.drafts }),
-    submitApprovals: () => state.submits,
     pluginEvents: () => state.events,
     plugins: () => [{ id: sampleID, name: { en: 'Synthetic plugin', 'zh-TW': '合成外掛' } }],
   };
@@ -46,21 +44,21 @@ test('one summary counts reviews, approvals and plugin mailbox events by group, 
   const { attention } = fixture(t);
   const summary = attention.summary();
   assert.deepEqual(summary.settings, { badges: true, desktop: true });
-  assert.equal(summary.count, 7);
-  assert.equal(summary.total, 7);
-  assert.equal(summary.important, 4);
+  // Browser submit codes are gone (DECISIONS 2026-11-30, 1.0.23 gates), so no conversation waits for the owner here.
+  assert.equal(summary.count, 6);
+  assert.equal(summary.total, 6);
+  assert.equal(summary.important, 3);
   assert.deepEqual(summary.groups.review, { count: 2, unseen: 2, important: 0, latestAt: 1_000 });
-  assert.deepEqual(summary.groups.approvals, { count: 3, unseen: 3, important: 3, latestAt: 700 });
+  assert.deepEqual(summary.groups.approvals, { count: 2, unseen: 2, important: 2, latestAt: 600 });
   assert.deepEqual(summary.groups.plugins, { count: 2, unseen: 2, important: 1, latestAt: 900 });
-  assert.deepEqual(Object.keys(summary.scopes).sort(), ['capabilities', 'plugin:' + sampleID, 'review', 'session:' + session]);
+  assert.deepEqual(Object.keys(summary.scopes).sort(), ['capabilities', 'plugin:' + sampleID, 'review']);
   assert.deepEqual(summary.scopes.review, { count: 2, unseen: 2, important: 1, latestAt: 1_000 });
   assert.deepEqual(summary.plugins[sampleID], { count: 2, unseen: 2, important: 1, latestAt: 900, failed: 0,
     name: { en: 'Synthetic plugin', 'zh-TW': '合成外掛' } });
-  assert.equal(summary.items.length, 7);
+  assert.equal(summary.items.length, 6);
   // Items carry names and targets only, never codes, payloads or document text.
   assert.ok(!JSON.stringify(summary).includes('payload'));
-  assert.deepEqual(summary.items.find(item => item.kind === 'browser-submit')?.target,
-    { view: 'session', session, assistant: 'main', workspace: 'default' });
+  assert.equal(summary.items.some(item => String(item.kind) === 'browser-submit'), false);
 });
 
 test('opening a page clears its badge while the items remain until they are resolved', (t) => {
@@ -70,7 +68,7 @@ test('opening a page clears its badge while the items remain until they are reso
   let summary = attention.markSeen('plugin:' + sampleID);
   assert.equal(summary.plugins[sampleID].unseen, 0);
   assert.equal(summary.plugins[sampleID].count, 2);
-  assert.equal(summary.total, 5);
+  assert.equal(summary.total, 4);
   // A new event after the owner looked is new again; so is an old event that fails later.
   tick();
   state.events.push({ id: 'e3', plugin: sampleID, importance: 'normal', state: 'pending', createdAt: 1_002,
@@ -83,7 +81,7 @@ test('opening a page clears its badge while the items remain until they are reso
   tick();
   summary = attention.markSeen('review');
   assert.equal(summary.scopes.review.unseen, 0);
-  assert.equal(summary.groups.approvals.unseen, 2);
+  assert.equal(summary.groups.approvals.unseen, 1);
   // Resolving an item removes it, and its first-noticed time is forgotten.
   state.reviews = [];
   summary = attention.summary();
@@ -100,8 +98,8 @@ test('the list puts unseen items first and is limited to the latest twenty', (t)
   tick();
   const summary = attention.summary();
   assert.equal(summary.items.length, 20);
-  // Drafts, a checkpoint, a submit code and two plugin events stay new; the 審核 page was opened.
-  assert.deepEqual(summary.items.map(item => item.unseen).slice(0, 6), [true, true, true, true, true, false]);
+  // Drafts, a checkpoint and two plugin events stay new; the 審核 page was opened.
+  assert.deepEqual(summary.items.map(item => item.unseen).slice(0, 5), [true, true, true, true, false]);
   assert.equal(summary.scopes.review.count, 31);
 });
 
@@ -111,7 +109,6 @@ test('one failing source does not hide the others', (t) => {
     knowledgeReviews: () => { throw new Error('knowledge unavailable'); },
     scheduled: () => state.scheduled,
     workflows: () => { throw new Error('workflow store unavailable'); },
-    submitApprovals: () => [],
     pluginEvents: () => state.events,
     plugins: () => [],
   });
@@ -122,23 +119,23 @@ test('a scheduled Workflow checkpoint is listed once, under its scheduled task',
   const { state } = fixture(t);
   state.scheduled[0] = { ...state.scheduled[0], state: 'awaiting_input', workflowRunId: 'run-1' };
   const items = attentionItems({ scheduled: () => state.scheduled, workflows: () => ({ checkpoints: state.checkpoints, drafts: [] }),
-    submitApprovals: () => [], pluginEvents: () => [], plugins: () => [] });
+    pluginEvents: () => [], plugins: () => [] });
   assert.deepEqual(items.map(item => item.kind), ['scheduled-approval']);
 });
 
 test('desktop updates start quietly, then alert once per new important item, grouped by plugin', (t) => {
   const { attention, state, tick, store } = fixture(t);
-  assert.deepEqual(attention.desktop(), { badges: true, total: 7, important: 4, alerts: [] });
+  assert.deepEqual(attention.desktop(), { badges: true, total: 6, important: 3, alerts: [] });
   tick();
   state.events.push({ id: 'e4', plugin: sampleID, importance: 'important', state: 'pending', createdAt: 1_001,
     description: { en: 'Failure', 'zh-TW': '失敗' } });
-  state.submits.push({ session, assistant: 'main', workspace: 'default', at: 1_001 });
+  state.checkpoints.push({ id: 'run-2', workflowId: 'synthetic/second@1.0.0', title: 'Synthetic second flow', startedAt: 1_001 });
   const update = attention.desktop();
-  assert.equal(update.total, 9);
+  assert.equal(update.total, 8);
   assert.deepEqual(update.alerts, [
     { kind: 'plugin', plugin: sampleID, name: { en: 'Synthetic plugin', 'zh-TW': '合成外掛' }, important: 1, failed: 0,
       target: { view: 'plugin', plugin: sampleID } },
-    { kind: 'approval', count: 1, target: { view: 'session', session, assistant: 'main', workspace: 'default' } },
+    { kind: 'approval', count: 1, target: { view: 'capabilities', tab: 'workflows', workflow: 'synthetic/second@1.0.0' } },
   ]);
   tick();
   assert.deepEqual(attention.desktop().alerts, []);

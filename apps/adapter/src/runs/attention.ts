@@ -7,7 +7,7 @@ import { pluginID } from '../plugins/package.ts';
 export type LocalizedText = string | Readonly<Record<string, string>>;
 export type AttentionGroup = 'review' | 'approvals' | 'plugins';
 export type AttentionKind = 'knowledge-review' | 'business-card' | 'capability-draft' | 'scheduled-approval' |
-  'workflow-checkpoint' | 'browser-submit' | 'chat-proposal' | 'plugin-event' | 'plugin-important' | 'plugin-failed';
+  'workflow-checkpoint' | 'chat-proposal' | 'plugin-event' | 'plugin-important' | 'plugin-failed';
 export type AttentionTarget =
   | { view: 'review' }
   | { view: 'capabilities'; tab: 'workflows'; workflow?: string }
@@ -27,7 +27,6 @@ export type AttentionSources = {
   scheduled: () => { id: string; name?: string; state: string; at: number; workflowRunId: string | null }[];
   workflows: () => { checkpoints: { id: string; workflowId: string; title?: string; startedAt: number }[];
     drafts: { id: string; title?: string }[] };
-  submitApprovals: () => { session: string; assistant: string; workspace: string; at: number }[];
   chatProposals?: () => { id: string; session: string; assistant: string; workspace: string; at: number }[];
   pluginEvents: () => { id: string; plugin: string; importance: 'normal' | 'important'; state: string; createdAt: number;
     description: LocalizedText }[];
@@ -76,9 +75,6 @@ export function attentionItems(sources: AttentionSources): AttentionItem[] {
   }
   for (const draft of workflows.drafts) items.push({ id: 'draft:' + draft.id, kind: 'capability-draft', group: 'review',
     scope: 'capabilities', important: false, subject: draft.title ?? draft.id, target: { view: 'capabilities', tab: 'workflows', workflow: draft.id } });
-  for (const approval of read(sources.submitApprovals)) items.push({ id: 'submit:' + approval.session + ':' + approval.at,
-    kind: 'browser-submit', group: 'approvals', scope: 'session:' + approval.session, important: true, at: approval.at,
-    target: { view: 'session', session: approval.session, assistant: approval.assistant, workspace: approval.workspace } });
   for (const proposal of read(sources.chatProposals)) items.push({ id: 'proposal:' + proposal.id, kind: 'chat-proposal',
     group: 'approvals', scope: 'session:' + proposal.session, important: true, at: proposal.at,
     target: { view: 'session', session: proposal.session, assistant: proposal.assistant, workspace: proposal.workspace } });

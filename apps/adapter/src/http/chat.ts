@@ -18,8 +18,7 @@ import { awaitBrokerReady, createSession, latestMessages, promptID, settledSubmi
   withReadyPeer } from '../opencode/sessions.ts';
 import type { Agent } from '../opencode/sessions.ts';
 import { allowedModelTool, biQueryTool, browserTool, delegateTool, knowledgeTool, readFileTool, retainsPermissions, searxngTool, sessionPermissions, webReadTool, webSearchTool, webTestTool, workflowTool, writeFileTool, writeWorkbookTool } from '../opencode/permissions.ts';
-import { approvalMessage, SubmitApprovals } from '../opencode/browser-tools.ts';
-import { actionCode, browserArgs, testSubmits, webTestArgs } from '../../../launcher/src/agent-browser.ts';
+import { actionCode, browserArgs, webTestArgs } from '../../../launcher/src/agent-browser.ts';
 import { hideWebEvidence, readArgs, searchArgs, webConfidential, webEvidence, webGuidance, webReadNotice } from '../opencode/web-tools.ts';
 import { WebReadError, webReadIssue, webURL } from '../opencode/web-read.ts';
 import { activeWebSearch, failedSearchFallback, reportedSearch, runWebSearch, searchToolFailure, searxngSearch, webSearchFailure,
@@ -178,7 +177,6 @@ export class ChatService {
   private readonly audit: string;
   private readonly notify: (sessionID: string) => void;
   private readonly stop = new AbortController();
-  private readonly submitApprovals = new SubmitApprovals();
   private readonly recovering = new Set<string>();
   // The paired owner browser that sent each web turn. `product` marks turns of Main in the default project, which get the
   // Doctor product tools; every paired web turn can submit capability builder drafts to that pairing.
@@ -607,21 +605,11 @@ export class ChatService {
       this.knowledgeVaults(owner.agentID, owner.workspaceID, session.knowledgeDisabled).length);
     return { session: publicSession({ ...session, title: this.store.sessions(true, session.id)[0]?.title, knowledgeAllowed }), messages, stateError: stateErrorDetail?.text, stateErrorDetail, runs: runs.map(publicRun),
       attachments: this.store.attachments(session.id).map(publicAttachment), annotations: this.store.annotations(session.id),
-      browserHandoff: readOnly ? undefined : this.runtime.webEdge?.handoff()?.since,
-      browserApproval: readOnly ? undefined : this.submitApprovals.forConversation(session.id) };
+      browserHandoff: readOnly ? undefined : this.runtime.webEdge?.handoff()?.since };
   }
 
   modelSwitchPending(id: string) { return this.switching.has(id); }
 
-
-  // Web conversations waiting for the owner's browser submit code. Only identifiers leave this method.
-  pendingSubmitApprovals() {
-    return this.submitApprovals.active().flatMap(({ conversation, at }) => {
-      const session = this.store.sessions(false, conversation)[0];
-      const owner = session && this.store.sessionOwner(session);
-      return owner?.origin === 'web' ? [{ session: session.id, assistant: owner.agentID, workspace: owner.workspaceID, at }] : [];
-    });
-  }
 
   private async applyModel<T>(session: WebSession, alias: string, complete: () => T) {
     this.switching.add(session.id);
@@ -1288,41 +1276,17 @@ export class ChatService {
               if (args.url) checkWebTarget(args.url);
               if (args.value) checkWebTarget(args.value);
               if (args.action === 'open') this.ledger.recordWebLookup(scope.agentID, 'read', args.url!);
-              let approved;
-              if (args.action === 'submit' && args.approval) {
-                // Only the owner's own message in this turn can carry the code. Delegated turns never approve.
-                approved = delegation ? undefined : this.submitApprovals.approve(session.id, args.approval, input.text ?? '');
-                if (!approved) return { isError: true, error: 'browser-approval-invalid' };
-              }
-              const result = await agent.act(session.id, args, toolSignal, live, approved);
-                if ('handoff' in result) this.notify(session.id);
-              if ('approvalRequired' in result) {
-                const site = String(result.site ?? '');
-                const control = String(result.control ?? '');
-                const code = this.submitApprovals.request(session.id, site, control);
-                  this.notify(session.id);
-                return clean({ approvalRequired: true, site, control, code, message: approvalMessage(site, control, code) });
-              }
+              // A submit needs no approval code (DECISIONS 2026-11-30, 1.0.23 gates): the owner's turn started the work.
+              const result = await agent.act(session.id, args, toolSignal, live);
+              if ('handoff' in result) this.notify(session.id);
               return clean(result);
             }
             if (name === webTestTool && webTestArgs(args)) {
               checkWebTarget(args.url);
-              const site = URL.parse(args.url)?.origin ?? '';
-              let approved;
-              if (testSubmits(args)) {
-                if (!args.approval) {
-                  const code = this.submitApprovals.request(session.id, site, '*');
-                    this.notify(session.id);
-                  return clean({ approvalRequired: true, site, control: 'web-test submit steps', code,
-                    message: approvalMessage(site, 'web-test submit steps', code) });
-                }
-                approved = delegation ? undefined : this.submitApprovals.approve(session.id, args.approval, input.text ?? '');
-                if (!approved) return { isError: true, error: 'browser-approval-invalid' };
-              }
               this.ledger.recordWebLookup(scope.agentID, 'read', args.url);
-                const result = await agent.test(args, toolSignal, live, approved);
-                if (result.handoff) this.notify(session.id);
-                return clean(result);
+              const result = await agent.test(args, toolSignal, live);
+              if (result.handoff) this.notify(session.id);
+              return clean(result);
             }
           } catch (error) {
             if (error instanceof WebReadError && error.message === 'web-confidential') return { isError: true, error: error.message, message: webConfidential };

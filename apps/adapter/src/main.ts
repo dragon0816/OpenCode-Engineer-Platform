@@ -447,7 +447,6 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         at: run.startedAt ?? run.dueAt, workflowRunId: run.workflowRunId }));
     },
     workflows: () => workflows.attention(),
-    submitApprovals: () => chat.pendingSubmitApprovals(),
     chatProposals: () => proposals.pending().flatMap(proposal => {
       const session = sessions.get(proposal.session);
       const owner = session && store.sessionOwner(session);
