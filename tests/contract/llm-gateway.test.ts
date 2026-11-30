@@ -19,7 +19,7 @@ import { classify, complianceArtifacts } from '../../scripts/release/compliance.
 import { gatewayWheelFiles, pypiName } from '../../scripts/release/llm-gateway.mjs';
 import { gatewaySettingsJson, parseGatewaySetupConfig } from '../../apps/adapter/src/llm-gateway/setup-config.ts';
 import { gatewayCredentialNames } from '../../apps/adapter/src/opencode/gateway.ts';
-import { applyGatewayHandoff, findGateway, installBuiltinGateway } from '../../scripts/windows/gateway-handoff.ts';
+import { applyGatewayHandoff, findGateway, installBuiltinGateway, refreshBuiltinGateway } from '../../scripts/windows/gateway-handoff.ts';
 
 const scratch = () => {
   mkdirSync(resolve('.phase0/tmp'), { recursive: true });
@@ -516,4 +516,33 @@ test('release packaging ships the gateway wheels unmodified with a verified list
   assert.match(components[1].text, /Apache License/);
   assert.ok(complianceArtifacts(components)['THIRD_PARTY_LICENSES.md'].toString().includes('## tokenizers 0.23.1'));
   assert.throws(() => gatewayWheelFiles(pin, bytes.slice(1)), /pin mismatch/);
+});
+
+test('an OEP upgrade refreshes only its own gateway runtime and restarts it when the wheels changed', async () => {
+  const root = scratch();
+  try {
+    const source = fakeRelease(root, { 'alpha-1.0-py3-none-any.whl': { 'alpha/__init__.py': 'A = 1\n' } });
+    const home = join(root, 'home');
+    const calls: string[][] = [];
+    const cli: GatewayCli = async (args) => {
+      calls.push(args);
+      return { code: 0, json: { ok: true, state: 'serving', ours: true } };
+    };
+    assert.equal(await refreshBuiltinGateway({ source, home, cli }), 'builtin-not-ours');
+    await installGatewayRuntime(source, home);
+    writeFileSync(join(home, 'runtime', 'oep_gateway', 'cli.py'), 'stale');
+    assert.equal(await refreshBuiltinGateway({ source, home, cli }), 'builtin-current');
+    assert.deepEqual(calls, [], 'an unchanged wheel list refreshes package files without a restart');
+    assert.notEqual(readFileSync(join(home, 'runtime', 'oep_gateway', 'cli.py'), 'utf8'), 'stale');
+    const updated = fakeRelease(join(root, 'next'), { 'alpha-1.0-py3-none-any.whl': { 'alpha/__init__.py': 'A = 2\n' } });
+    assert.equal(await refreshBuiltinGateway({ source: updated, home, cli }), 'builtin-refreshed');
+    assert.deepEqual(calls.map(args => args[0]), ['status', 'stop', 'start']);
+    assert.equal(readFileSync(join(home, 'runtime', 'Lib', 'site-packages', 'alpha', '__init__.py'), 'utf8'), 'A = 2\n');
+    calls.length = 0;
+    const broken = fakeRelease(join(root, 'broken'), { 'alpha-1.0-py3-none-any.whl': { 'alpha/__init__.py': 'A = 3\n' } });
+    writeFileSync(join(broken, 'vendor', 'llm-gateway', 'wheels', 'alpha-1.0-py3-none-any.whl'), 'tampered');
+    assert.equal(await refreshBuiltinGateway({ source: broken, home, cli }), 'builtin-refresh-failed');
+    assert.deepEqual(calls.map(args => args[0]), ['status', 'stop', 'start'], 'a failed rebuild restarts the working gateway');
+    assert.equal(readFileSync(join(home, 'runtime', 'Lib', 'site-packages', 'alpha', '__init__.py'), 'utf8'), 'A = 2\n');
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

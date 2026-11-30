@@ -83,6 +83,13 @@ export function runtimeAvailable(source: string) {
 
 export type RuntimeResult = 'installed' | 'current';
 
+/** Whether `<home>/runtime` was built from a different wheel list than the release at `source` carries. */
+export async function runtimeChanged(source: string, home: string) {
+  const fingerprint = sha256(await readFile(join(source, gatewayVendor, gatewayWheelList)));
+  try { return (JSON.parse(await readFile(join(home, 'runtime', 'runtime.json'), 'utf8')) as { wheels?: unknown }).wheels !== fingerprint; }
+  catch { return true; }
+}
+
 /**
  * Builds `<home>/runtime` from the release at `source`. An unchanged wheel list only refreshes the package files.
  * A changed one is built beside the old runtime and swapped in; the caller stops a running gateway first.

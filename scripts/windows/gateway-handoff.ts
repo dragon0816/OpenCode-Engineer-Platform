@@ -10,7 +10,7 @@ import { builtinGatewayHome, pythonGatewayCli } from '../../apps/adapter/src/llm
 import type { GatewayCli } from '../../apps/adapter/src/llm-gateway/control.ts';
 import { changeFirewallRule, firewallHelperScript } from '../../apps/adapter/src/llm-gateway/lan.ts';
 import type { CommandRunner } from '../../apps/adapter/src/llm-gateway/lan.ts';
-import { installGatewayRuntime, runtimeAvailable } from '../../apps/adapter/src/llm-gateway/runtime.ts';
+import { installGatewayRuntime, runtimeAvailable, runtimeChanged } from '../../apps/adapter/src/llm-gateway/runtime.ts';
 import { gatewaySettingsJson, gatewaySetupConfigFile, parseGatewaySetupConfig } from '../../apps/adapter/src/llm-gateway/setup-config.ts';
 import type { GatewaySetupConfig } from '../../apps/adapter/src/llm-gateway/setup-config.ts';
 import { gatewayCredentialEnvironment } from '../../apps/adapter/src/opencode/gateway.ts';
@@ -259,6 +259,32 @@ export async function installBuiltinGateway(options: BuiltinInstallOptions): Pro
   return signedIn ? 'builtin-installed' : 'builtin-sign-in-pending';
 }
 
+/**
+ * On an OEP upgrade with OEP's own gateway already installed: refresh the gateway package in its runtime, and when
+ * the pinned wheels changed, stop the gateway OEP started, rebuild the runtime and start it again. The key, settings
+ * and logon task are kept. A gateway without an OEP runtime (another product's, or a handoff) is left alone.
+ */
+export async function refreshBuiltinGateway(options: { source: string; home: string; cli?: GatewayCli;
+  installRuntime?: typeof installGatewayRuntime }): Promise<GatewayBuiltinStage> {
+  const { source, home } = options;
+  const runtime = join(home, 'runtime');
+  if (!runtimeAvailable(source) || !(await stat(join(runtime, 'runtime.json')).catch(() => undefined))?.isFile()) return 'builtin-not-ours';
+  const cli = options.cli ?? pythonGatewayCli(join(runtime, 'python.exe'), join(runtime, 'oep_gateway_run.py'), home);
+  const install = options.installRuntime ?? installGatewayRuntime;
+  try {
+    if (!await runtimeChanged(source, home)) {
+      await install(source, home);
+      return 'builtin-current';
+    }
+    const status = await cli(['status']).catch(() => undefined);
+    const running = status?.json?.ours === true && status.json.state !== 'stopped';
+    if (running) await cli(['stop']);
+    try { await install(source, home); }
+    finally { if (running) await cli(['start']).catch(() => undefined); }
+    return 'builtin-refreshed';
+  } catch { return 'builtin-refresh-failed'; }
+}
+
 export async function applyGatewayHandoff(dataRoot: string, path: string, prepared: GatewayHandoffStage,
   credentials = gatewayCredentialEnvironment, fetchGateway = fetch, homes: GatewayHomes = gatewayHomes()): Promise<GatewayHandoffStage> {
   if (prepared === 'sign-in-pending') return prepared;
@@ -287,7 +313,11 @@ if (import.meta.main) {
   const [action, location, prior, ...rest] = process.argv.slice(2);
   try {
     const path = join(process.env.LOCALAPPDATA!, 'oep-gateway', 'handoff.json');
-    if (action === 'install-builtin') {
+    if (action === 'refresh-builtin') {
+      // refresh-builtin <release folder>
+      const home = builtinGatewayHome();
+      console.log(home ? await refreshBuiltinGateway({ source: location, home }) : 'builtin-not-ours');
+    } else if (action === 'install-builtin') {
       // install-builtin <release folder> <setup folder> <yes|no for LAN access> <OEP version>
       const home = builtinGatewayHome();
       console.log(home ? await installBuiltinGateway({ source: location, setupDir: prior, home, allowLan: rest[0] === 'yes',
@@ -298,5 +328,8 @@ if (import.meta.main) {
         : action === 'apply' && prepared ? await applyGatewayHandoff(location, path, prepared) : 'settings-failed';
       console.log(result);
     }
-  } catch { console.log(action === 'prepare' ? 'installer-other' : action === 'install-builtin' ? 'builtin-failed' : 'settings-failed'); }
+  } catch {
+    console.log(action === 'prepare' ? 'installer-other' : action === 'install-builtin' ? 'builtin-failed'
+      : action === 'refresh-builtin' ? 'builtin-refresh-failed' : 'settings-failed');
+  }
 }

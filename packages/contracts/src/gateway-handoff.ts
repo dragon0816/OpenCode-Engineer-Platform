@@ -12,6 +12,7 @@ export const gatewayHandoffStages = [
 export const gatewayBuiltinStages = [
   'builtin-installed', 'builtin-needs-upstream', 'builtin-sign-in-pending', 'builtin-lan-declined', 'builtin-lan-failed',
   'builtin-config-invalid', 'builtin-unavailable', 'builtin-failed',
+  'builtin-current', 'builtin-refreshed', 'builtin-refresh-failed', 'builtin-not-ours',
 ] as const;
 
 export type GatewayHandoffStage = typeof gatewayHandoffStages[number];

@@ -48,7 +48,8 @@ function Invoke-GatewaySetup([string]$Root, [string]$Stage, [string[]]$Arguments
         'installer-other', 'installer-timeout', 'handoff-missing', 'handoff-invalid', 'key-unavailable',
         'settings-failed', 'configured', 'select-model', 'models-failed', 'local-gateway-restarting',
         'builtin-installed', 'builtin-needs-upstream', 'builtin-sign-in-pending', 'builtin-lan-declined', 'builtin-lan-failed',
-        'builtin-config-invalid', 'builtin-unavailable', 'builtin-failed')
+        'builtin-config-invalid', 'builtin-unavailable', 'builtin-failed',
+        'builtin-current', 'builtin-refreshed', 'builtin-refresh-failed', 'builtin-not-ours')
     $result = $Fallback
     try {
         . "$PSScriptRoot/OEP-Maintenance.ps1"
@@ -140,6 +141,10 @@ try {
         $lan = if (Get-GatewayLanChoice $SetupDirectory) { 'yes' } else { 'no' }
         $builtin = Invoke-GatewaySetup $Source 'install-builtin' @($Source, $SetupDirectory, $lan, [string]$manifest.version) 'builtin-failed'
         if ($builtin -cne 'builtin-unavailable' -and $builtin -cne 'builtin-failed') { $prepared = 'installer-ok' }
+    } elseif ($SetupDirectory -and $prepared -ceq 'detected' -and
+        [IO.File]::Exists((Join-Path $Source 'vendor\llm-gateway\wheels.json'))) {
+        # An upgrade keeps OEP's own gateway current; other gateways are left alone. Logged only.
+        [void](Invoke-GatewaySetup $Source 'refresh-builtin' @($Source) 'builtin-refresh-failed')
     }
     $code = Invoke-SetupScript $shell $script $arguments
     if ($code -eq 0 -and $SetupDirectory) {
