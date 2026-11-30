@@ -161,6 +161,7 @@ const assets = new Map([
   ['/packages/mcp/header-policy.js', ['../../packages/mcp/header-policy.js', 'text/javascript; charset=utf-8']],
   ['/api.js', ['src/api.js', 'text/javascript; charset=utf-8']],
   ['/gateway-setup.js', ['src/gateway-setup.js', 'text/javascript; charset=utf-8']],
+  ['/llm-gateway.js', ['src/llm-gateway.js', 'text/javascript; charset=utf-8']],
   ['/review.js', ['src/review.js', 'text/javascript; charset=utf-8']],
   ['/card-review.js', ['src/card-review.js', 'text/javascript; charset=utf-8']],
   ['/bi-review-markdown.js', ['src/bi-review-markdown.js', 'text/javascript; charset=utf-8']],
