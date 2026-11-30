@@ -745,3 +745,26 @@ Branch `t3/integrate-electron-desktop` (from local main dfe1d89 plus 043f8a6). D
   - the marketplace Skill test waits for owner approval in the Review queue;
   - the marketplace security items in `OEP-ops\marketplace-tunnel.md` §6;
   - whether to mix Office and OCR steps in one Workflow (owner's call).
+
+## 2026-12-01 night: 1.0.24 build and live acceptance (in progress)
+
+- Owner approvals for tonight, on the colleague PC only:
+  1. Import the AEP company Workflows into OEP.
+  2. Create OEP's company-workflows profile from the AEP settings, referencing AEP's existing Credential Manager entries by name (no copying or printing of secrets).
+  3. Use a local bare Git repo as the BI Knowledge push target, and install the knowledge from it.
+  4. Complete the CRM first sign-in by opening Edge with SSO.
+- Preflight (structural):
+  - BI seminar folder: 4 pptx.
+  - Business cards: 7 jpg in `OEP-test\message-card-test`.
+  - SOP files: `OEP-test\Sales-OI-Dev`.
+  - MXO MCP: `OEP-test\MCP-Test`.
+  - The PC never sleeps.
+  - Claude Code and Codex are signed in. Cursor and Gemini were not installed at preflight time.
+- Steps:
+  1. Wait for the BI fix branch.
+  2. Run part 1 and part 2 gates.
+  3. Build 1.0.24 and serve it to the colleague PC.
+  4. Upgrade the colleague PC.
+  5. Run live acceptance A1–A7 (`docs/validation/live-acceptance.md`).
+  6. Fix and rebuild where needed.
+  7. Write the morning report here.
