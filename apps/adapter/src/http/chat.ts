@@ -353,7 +353,8 @@ export class ChatService {
     const workflows = this.workflows && this.runtime.toolTickets ? this.ledger.workflowStore().grants(owner.agentID) : [];
     const bi = this.runtime.knowledge?.biBindings(vaults) ?? [];
     const webSettings = this.runtime.toolTickets && this.ledger.agentWebSettings(owner.agentID);
-    const webRead = !task && !confidential && Boolean(webSettings && webSettings.webRead && this.runtime.readWebPage);
+    const canReadWeb = !confidential && Boolean(webSettings && webSettings.webRead && this.runtime.readWebPage);
+    const webRead = !task && canReadWeb;
     const webSearch = !task && !confidential && Boolean(webSettings && webSettings.webSearch &&
       search && this.ledger.gatewaySearchDefault() === search.selected &&
       (search.searxng ?? false) === (this.ledger.searxngFallback() && Boolean(this.runtime.searxng?.available())) &&
@@ -362,8 +363,9 @@ export class ChatService {
         this.ledger.browserSearchFallbackOrder() === search.fallbackOrder));
     // The agent-browser and web-test tools come with their enabled Skills and the assistant's web reading setting.
     const skillNames = skills.map(({ name }) => name);
-    const browsing = { browser: webRead && Boolean(this.runtime.agentBrowser) && skillNames.includes('agent-browser'),
-      webTest: webRead && Boolean(this.runtime.agentBrowser) && skillNames.includes('web-test'),
+    const canBrowse = canReadWeb && (!task || task.browser) && Boolean(this.runtime.agentBrowser);
+    const browsing = { browser: canBrowse && skillNames.includes('agent-browser'),
+      webTest: canBrowse && skillNames.includes('web-test'),
       // searxng-search uses the local SearXNG, or OEP's other search when SearXNG is off or missing.
       ownerProductTools: !task && session.project === 'default' && Boolean(turnId && this.pairedTurns.get(turnId)?.product &&
         this.pairedTurns.get(turnId)?.current()),
