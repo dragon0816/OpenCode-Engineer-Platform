@@ -78,7 +78,7 @@ function start() {
   const webPreferences = {
     partition: 'oep', sandbox: true, contextIsolation: true, nodeIntegration: false, nodeIntegrationInSubFrames: false,
     nodeIntegrationInWorker: false, webviewTag: false, webSecurity: true, allowRunningInsecureContent: false,
-    navigateOnDragDrop: false, spellcheck: false, safeDialogs: true, devTools: e2e,
+    navigateOnDragDrop: false, spellcheck: false, devTools: e2e,
   };
   // Test windows open far off-screen, outside the taskbar and unable to take focus, so a test run never covers or
   // interrupts the person's desktop. Windows still reports them as shown, which the test checks.
