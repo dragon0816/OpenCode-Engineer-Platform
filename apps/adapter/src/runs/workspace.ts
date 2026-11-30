@@ -118,16 +118,18 @@ const same = (a: ReturnType<typeof metadata>, b: ReturnType<typeof metadata>) =>
   a.device === b.device && a.inode === b.inode && a.created === b.created && a.modified === b.modified &&
   a.changed === b.changed && a.bytes === b.bytes;
 
-export function openWorkspaceFile(root: string, name: string, maximum: number, expected?: FileIdentity,
+type ExpectedIdentity = Omit<FileIdentity, 'changed'> & { changed?: string };
+
+export function openWorkspaceFile(root: string, name: string, maximum: number, expected?: ExpectedIdentity,
   plain: boolean | 'python-payload' | 'project-preview' = false): OpenFile {
   const path = resolve(scopedPath(root, name, typeof plain === 'string' ? plain : undefined));
   windowsAttributes(path, plain === true || plain === 'project-preview' ? 'plain' : undefined);
   return readWorkspaceFile(path, maximum, expected);
 }
 
-function readWorkspaceFile(path: string, maximum: number, expected?: FileIdentity): OpenFile {
+function readWorkspaceFile(path: string, maximum: number, expected?: ExpectedIdentity): OpenFile {
   const before = metadata(inspectPath(path, false));
-  if (before.bytes > maximum || expected && !same(before, expected)) throw unsafe();
+  if (before.bytes > maximum || expected && !same(before, { ...expected, changed: expected.changed ?? before.changed })) throw unsafe();
   const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     const verify = () => {

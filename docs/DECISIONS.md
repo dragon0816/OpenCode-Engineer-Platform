@@ -7,6 +7,16 @@
 - Maintenance reuses validated paths during hashing and avoids PowerShell provider and pipeline work for each file. Source and staged files still pass inventory, size and SHA-256 checks before a version is published.
 - With the same extracted 1.0.22 release and isolated roots, the instrumented Windows PowerShell install went from 86.4 s to 70.4 s. Source verification went from 19.0 s to 12.6 s, copying from 10.7 s to 8.8 s, and staged verification from 54.8 s to 47.3 s. The built-in gateway setup took 10.2 s with real offline wheels and a simulated logon task. A same-version repair on an empty data root spent 1.1 s on backup and 0.9 s on migration and reconciliation.
 
+## 2026-11-30 Enable external helpers by default
+
+- External helpers and Workflows are enabled on all installations without a saved preview setting. An existing database with no `preview-features:` audit row uses the same defaults. A saved row is the complete selection, including an empty selection, so an owner's existing opt-out survives an upgrade.
+- Keep the external helpers checkbox in Settings → About so owners can view or reverse a saved choice. Remove the launcher channel override. Helper setup and checks continue through Model Providers.
+
+## 2026-11-30 Keep pasted images available in chat
+
+- In Chromium on Windows, changing only an uploaded PNG's last-access time advanced its NTFS change time. The stored change-time comparison rejected both preview and submission. Stored uploads on Windows still verify device, inode, creation and modification times, size, and SHA-256. Metadata checks within each read and the checks on local references retain their existing behavior.
+- The composer uses the attachment records returned by upload and selection to render thumbnails and the count immediately. The same selection supplies the turn's attachment IDs. The × button removes an item from the draft and moves keyboard focus to another attachment or the message field. Uploaded PNG, JPEG, GIF, and WebP use the verified file-preview route.
+
 ## 2026-11-30 Require the packaged desktop release gate
 
 - The packaged desktop test inherits `NODE_TEST_CONTEXT`. Windows Credential Manager rejects that context with `credential-access`, so the terminal open request failed before starting the helper. The desktop test injects a process-local project secret store through the adapter's existing option. The test reports open errors and the terminal helper's exit code, and launches the desktop window even if the caller inherits `ELECTRON_RUN_AS_NODE`.

@@ -29,15 +29,12 @@ function checkMaintenance(install: string) {
 }
 
 export async function launch(test?: { dataRoot: string; credentials: CredentialEnvironment; handoff: (url: string) => Promise<void>;
-  fetchGateway?: typeof fetch; colleaguePreview?: boolean }, desktop?: DesktopChannel) {
+  fetchGateway?: typeof fetch }, desktop?: DesktopChannel) {
   if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('Windows x64 is required');
   const data = test?.dataRoot ?? (process.env.OEP_DATA_DIR || join(process.env.LOCALAPPDATA!, 'OEP'));
   if (!isAbsolute(data)) throw new Error('The data directory must be absolute');
   const install = installedRoot();
   if (install) checkMaintenance(install);
-  const manifest = join(repo, 'config/release.manifest.json');
-  const colleaguePreview = test?.colleaguePreview ?? (existsSync(manifest) &&
-    JSON.parse(readFileSync(manifest, 'utf8')).channel === 'colleague-preview');
   const bundledPython = join(repo, 'vendor/python/python.exe');
   if (existsSync(bundledPython)) {
     process.env.OEP_PYTHON = bundledPython;
@@ -108,7 +105,7 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
         const external = test || process.env.NODE_TEST_CONTEXT && !desktopTest ? undefined :
           { executor: new ExternalExecutor(root, directExternalHelpers({ search: !process.env.NODE_TEST_CONTEXT })), checkOnStart: true };
         const service = adapter = await startAdapter(root, runtime, requestStop, !test && !process.env.NODE_TEST_CONTEXT, restart.resolve,
-          undefined, external, undefined, undefined, { dataRoot: dirname(root), colleaguePreview, gatewayCredentials: credentials,
+          undefined, external, undefined, undefined, { dataRoot: dirname(root), gatewayCredentials: credentials,
             gatewayCurrent: gateway, fetchGateway: test?.fetchGateway, projectSecretStore });
         stage = 'other';
         requestedReopen(root, service.pairURL);

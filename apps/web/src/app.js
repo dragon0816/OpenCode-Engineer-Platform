@@ -440,7 +440,7 @@ function renderPanel(context) {
   const { state, selected, path } = context;
   find('panel-tools').hidden = !state.session.tools?.includes('oep_knowledge_ask');
   updateAttachmentCount();
-  const fileKey = JSON.stringify([state.attachments, state.runs, state.workspaceClassification, [...selected]]);
+  const fileKey = JSON.stringify([state.attachments, state.runs, state.workspaceClassification, [...selected.keys()]]);
   if (context.fileKey === fileKey) return;
   context.fileKey = fileKey;
   const resources = find('chat-resources');
@@ -465,7 +465,7 @@ function renderPanel(context) {
     checkbox.type = 'checkbox';
     checkbox.checked = selected.has(attachment.id);
     checkbox.addEventListener('change', () => {
-      if (checkbox.checked) selected.add(attachment.id);
+      if (checkbox.checked) selected.set(attachment.id, attachment);
       else selected.delete(attachment.id);
       updateAttachmentCount();
     });
@@ -540,21 +540,30 @@ function renderPanel(context) {
 
 function updateAttachmentCount() {
   const context = current;
+  const selected = [...(context?.selected.values() ?? [])];
   const button = find('manage-attachments');
-  button.hidden = !context?.state?.attachments.length;
-  setText(button, message('chat.selected-attachments-count', { count: context?.selected.size ?? 0 }));
-  const files = new Map(context?.state?.attachments.map((file) => [file.id, file]));
-  const selected = [...(context?.selected ?? [])].map((id) => files.get(id)).filter(Boolean);
+  button.hidden = !selected.length && !context?.state?.attachments.length;
+  setText(button, message('chat.selected-attachments-count', { count: selected.length }));
   const key = JSON.stringify([context?.id, selected.map(({ id, revision }) => [id, revision])]);
   if (key === attachmentChipKey) return;
   attachmentChipKey = key;
   const chips = selected.map((file) => {
     const local = file.kind === 'reference';
     const url = `${context.path}/${local ? 'references' : 'attachments'}/${file.id}`;
-    const preview = action(file.name, () => void openPreview(file, url, context, preview));
+    const preview = action('', () => void openPreview(file, url, context, preview));
+    preview.className = 'composer-attachment-preview';
     setAttribute(preview, 'aria-label', message('chat.preview-name', { name: file.name }));
     preview.title = file.location ?? file.name;
-    const remove = action('✕', () => {
+    if (!local && imageExtensions.has(file.mime)) {
+      const thumbnail = node('img');
+      thumbnail.alt = '';
+      thumbnail.loading = 'lazy';
+      thumbnail.decoding = 'async';
+      thumbnail.src = `${url}/preview`;
+      preview.append(thumbnail);
+    }
+    preview.append(node('span', file.name));
+    const remove = action('×', () => {
       const next = chip.nextElementSibling ?? chip.previousElementSibling;
       const nextId = next?.dataset.attachment;
       context.selected.delete(file.id);
@@ -596,7 +605,10 @@ async function changeReference(url, file, context, command) {
   try {
     await request(url, { data: { revision: file.revision, ...command }, signal: context.abort.signal });
     if (current !== context) return;
-    if (command.action === 'remove') context.selected.delete(file.id);
+    if (command.action === 'remove') {
+      context.selected.delete(file.id);
+      updateAttachmentCount();
+    }
     if (command.action !== 'open' && panelTabs.has(url)) closeTab(url);
     if (command.action !== 'open') refresh(context);
     showError();
@@ -655,6 +667,7 @@ function addFileDetails(entry, file, url, context, attachment = false) {
       await request(url, { data: {}, signal: context.abort.signal });
       if (current !== context) return;
       context.selected.delete(file.id);
+      updateAttachmentCount();
       if (panelTabs.has(url)) closeTab(url);
       refresh(context);
     } catch (error) {
@@ -986,9 +999,16 @@ function refresh(context) {
     context.refreshing = true;
     try {
       const annotationVersion = context.annotationVersion;
+      const selected = new Map(context.selected);
       const state = await request(`${context.path}/state`, { signal: context.abort.signal });
       if (current !== context || stopped) return;
       if (context.annotationVersion !== annotationVersion) state.annotations = context.state.annotations;
+      const files = new Map(state.attachments.map((file) => [file.id, file]));
+      for (const [id, file] of context.selected) {
+        if (files.has(id)) context.selected.set(id, files.get(id));
+        // Keep selections made while this request was in flight.
+        else if (selected.get(id) === file) context.selected.delete(id);
+      }
       context.state = state;
       render(context);
     } catch (error) {
@@ -1421,11 +1441,12 @@ function select(id) {
   emptyList(activityList, message('chat.no-jobs-in-progress'));
   uploadStatus.textContent = '';
   showError();
-  if (!selections.has(id)) selections.set(id, new Set());
+  if (!selections.has(id)) selections.set(id, new Map());
   const path = sessionPath(id);
   const events = new EventSource(`${path}/events`);
   const context = { id, path, abort: new AbortController(), events, selected: selections.get(id) };
   current = context;
+  updateAttachmentCount();
   updateProjectRead();
   renderReply();
   find('session-model-status').textContent = '';
@@ -1652,6 +1673,7 @@ async function attachItems(add, onAttach, reportError) {
         }
       }
       if (counts.uploads || counts.references) {
+        updateAttachmentCount();
         if (!counts.failures.length) onAttach?.();
         refresh(context);
       }
@@ -1664,7 +1686,7 @@ async function attachItems(add, onAttach, reportError) {
 async function selectLocalItems(context, counts, data, { statusText, route = '/attach-local', signal = context.abort.signal } = {}) {
   setText(uploadStatus, statusText ?? '');
   const { uploads = [], references, failures = [] } = await request(context.path + route, { data, signal });
-  for (const file of [...uploads, ...references]) context.selected.add(file.id);
+  for (const file of [...uploads, ...references]) context.selected.set(file.id, file);
   counts.uploads += uploads.length;
   counts.references += references.length;
   counts.failures.push(...failures.map(({ name, detail }) => joinText([name, serverText(detail)])));
@@ -1693,7 +1715,7 @@ function upload(files, folders = []) {
       setText(uploadStatus, message('chat.uploading-name', { name: file.name }));
       try {
         const result = await uploadAttachment(context.path, file);
-        context.selected.add(result.id);
+        context.selected.set(result.id, result);
         counts.uploads++;
       } catch (error) {
         const failures = error instanceof RequestError && error.detail?.code === 'attachment-type' ? localFiles : counts.failures;
@@ -1831,7 +1853,10 @@ function displayProjectFolders() {
         const result = await request('/api/settings/attachment-references', { data: { id: file.id } });
         attachedFolders = result.references;
         for (const selected of selections.values()) for (const id of result.removed) selected.delete(id);
-        if (current) refresh(current);
+        if (current) {
+          updateAttachmentCount();
+          refresh(current);
+        }
         displayProjectFolders();
         setText(folderStatus, message('chat.read-only-folder-removed'));
       } catch (error) { setText(folderStatus, errorText(error)); remove.disabled = false; }
@@ -1872,8 +1897,9 @@ find('project-read-button').addEventListener('click', async () => {
     const attachment = await request(context.path + '/read-project-file', { data: {
       folder: find('project-read-folder').value, file: field.value.trim(),
     } });
-    context.selected.add(attachment.id);
+    context.selected.set(attachment.id, attachment);
     if (current === context) {
+      updateAttachmentCount();
       field.value = '';
       find('project-read').open = false;
       setText(uploadStatus, message('chat.attached-a-file-copy'));
@@ -3508,7 +3534,7 @@ find('composer').addEventListener('submit', async (event) => {
   const reference = replies.get(context.id);
   const projectInput = find('composer-project-files');
   const projectFiles = !projectInput.closest('[hidden]') ? projectInput.value.split(/\r?\n/).map((path) => path.trim()).filter(Boolean) : [];
-  const data = { text: prompt.value, attachments: [...context.selected], replyTo: reference?.id,
+  const data = { text: prompt.value, attachments: [...context.selected.keys()], replyTo: reference?.id,
     ...(projectFiles.length && { projectFiles }) };
   const previous = submitted.get(context.id);
   const signature = JSON.stringify(data);
@@ -3545,6 +3571,7 @@ find('composer').addEventListener('submit', async (event) => {
     context.selected.clear();
     context.fileKey = undefined;
     if (current === context) {
+      updateAttachmentCount();
       prompt.value = '';
       projectInput.value = '';
       updateProgress();

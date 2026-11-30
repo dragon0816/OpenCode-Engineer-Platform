@@ -2952,7 +2952,7 @@ test('reviews 1,100 cards in both locales, keeps decisions on reload and publish
     alias: 'synthetic-card-review', fetch: syntheticGateway, isolatedJob: true }, profile);
   context.after(() => runtime.stop());
   const app = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined, undefined,
-    { colleaguePreview: true, gatewayCurrent: gateway, gatewayCredentials: {
+    { gatewayCurrent: gateway, gatewayCredentials: {
       readCredentials: (names) => Object.fromEntries(names.map((name) => [name, credentials.get(name)])),
       writeCredential: () => { throw new Error('Opening and cancelling Gateway settings must not write credentials'); },
     } });

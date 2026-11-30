@@ -247,7 +247,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   requestRestart?: () => void, channelEnvironment?: TelegramEnvironment, externalOptions?: ExternalWorkerOptions,
   mcpCredentials?: CredentialEnvironment, referencePicker?: ReferencePicker,
   pluginOptions?: { dataRoot?: string; version?: string; fetchBiPage?: ConstructorParameters<typeof DocumentExtraction>[3];
-    biScheduleClock?: () => number; agentScheduleClock?: () => number; colleaguePreview?: boolean; gatewayCredentials?: CredentialEnvironment; gatewayCurrent?: { url?: string; key?: string };
+    biScheduleClock?: () => number; agentScheduleClock?: () => number; gatewayCredentials?: CredentialEnvironment; gatewayCurrent?: { url?: string; key?: string };
     fetchGateway?: typeof fetch; openPreviewBrowser?: typeof openBrowser; companyConnectors?: CompanyConnectors;
     projectGit?: ProjectGit; attachmentGit?: Pick<ProjectGit, 'output'>; projectSecretStore?: SecretStore;
     builtinGateway?: BuiltinGateway | null }) {
@@ -281,7 +281,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   })();
   const setup = !runtime.credentialsConfigured || handoffNeedsModel ? gateway : undefined;
   let setupSaved = false;
-  const enabledPreviews = () => store.previewSettings(pluginOptions?.colleaguePreview ? ['workflows'] : ['externalAgents', 'workflows']);
+  const enabledPreviews = () => store.previewSettings();
   const agentModels = <T extends { externalModels: unknown[] }>(detail: T) =>
     enabledPreviews().includes('externalAgents') ? detail : { ...detail, externalModels: [] };
   const mcpOAuth = runtime.mcpOAuth ?? new McpOAuth(root, openBrowser, mcpCredentials);

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join } from 'node:path';
 import type { SessionPromptInput } from '@opencode/client';
+import type { FileIdentity } from '../../../../packages/contracts/src/run.ts';
 import { atRepo } from '../../../launcher/src/paths.ts';
 import { HttpError } from '../http/errors.ts';
 import type { Attachment, WebStore } from './web-store.ts';
@@ -43,6 +44,13 @@ export const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/;
 const sourceName = (id: string) => `attachments/${id}.source`;
 const projectionName = (id: string) => `attachments/${id}.csv`;
 const textDecoder = new TextDecoder('utf-8', { fatal: true });
+
+function openStoredAttachment(workspace: string, name: string, maximum: number, identity: FileIdentity) {
+  // On Windows, updating the last-access time can also advance the change time.
+  // Still pin the file and its contents, and check for metadata changes during the read.
+  const expected = process.platform === 'win32' ? { ...identity, changed: undefined } : identity;
+  return openWorkspaceFile(workspace, name, maximum, expected);
+}
 
 export function uploadName(encoded: string) {
   let name: string;
@@ -211,7 +219,7 @@ export class AttachmentService {
     const projection = preview && record.projection;
     const identity = projection || record.original;
     try {
-      const { data } = openWorkspaceFile(workspace, projection ? projectionName(id) : sourceName(id),
+      const { data } = openStoredAttachment(workspace, projection ? projectionName(id) : sourceName(id),
         preview && !media(record.mime) && !/\.html?$/i.test(record.name) ? maxProjection : maxUpload, identity);
       return { data, name: record.name, sha256: identity.sha256, mime: projection ? 'text/plain' : record.mime };
     } catch { throw new HttpError(409, 'attachment-preview-unavailable'); }
@@ -257,14 +265,14 @@ export class AttachmentService {
       if (!record) throw new HttpError(404, 'session-attachment-not-found');
       if (record.mime === proposalPackageType && !allowPackages) throw new HttpError(415, 'attachment-type');
       try {
-        const { data } = openWorkspaceFile(workspace, sourceName(id), maxUpload, record.original);
+        const { data } = openStoredAttachment(workspace, sourceName(id), maxUpload, record.original);
         let projection: Buffer | undefined;
         let decoded: string | undefined;
         if (media(record.mime)) {
           mediaBytes += data.length;
           if (mediaBytes > 40 * MiB) throw new HttpError(413, 'message-media-limit');
         } else if (record.mime !== proposalPackageType) {
-          projection = record.projection && openWorkspaceFile(workspace, projectionName(id), maxProjection, record.projection).data;
+          projection = record.projection && openStoredAttachment(workspace, projectionName(id), maxProjection, record.projection).data;
           const bytes = projection ?? data;
           textBytes += bytes.length;
           if (textBytes > maxProjection) throw new HttpError(413, 'message-text-limit');

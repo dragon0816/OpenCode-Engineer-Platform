@@ -2553,7 +2553,7 @@ export default {
   'chat.attachment-help': "選取或拖放檔案與資料夾。OEP 會上傳不超過 20 MiB 的支援檔案，其餘檔案與資料夾則引用本機。",
   'chat.attachment-uploaded': "已上傳",
   'chat.attachment-local': "引用本機",
-  'chat.remove-selected-attachment': "從這則訊息移除 {name}",
+  'chat.remove-selected-attachment': "移除附件：{name}",
   'chat.confirm-attachment-file': "請在 Windows 選擇視窗中重新選取檔案，讓 OEP 引用本機檔案。",
   'chat.confirm-attachment-folder': "請在 Windows 選擇視窗中選取「{name}」，讓 OEP 引用本機資料夾。",
   'chat.uploading-name': "上傳中 · {name}",

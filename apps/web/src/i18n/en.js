@@ -2553,7 +2553,7 @@ export default {
   'chat.attachment-help': "Choose or drop files and folders. OEP uploads supported files up to 20 MiB and references other files and folders.",
   'chat.attachment-uploaded': "Uploaded",
   'chat.attachment-local': "Local reference",
-  'chat.remove-selected-attachment': "Remove {name} from this message",
+  'chat.remove-selected-attachment': "Remove attachment: {name}",
   'chat.confirm-attachment-file': "Choose the file again in the Windows dialog so OEP can reference it.",
   'chat.confirm-attachment-folder': "Choose {name} in the Windows dialog so OEP can reference it.",
   'chat.uploading-name': "Uploading · {name}",

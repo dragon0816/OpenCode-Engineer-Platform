@@ -24,13 +24,13 @@ const code = (expected: string) => (issue: unknown) => issue instanceof HttpErro
 const token = 'synthetic-token-7f3a9c';
 
 test('read-only Git attachment keeps each fetched revision and removes only the managed cache', { skip: !findGit() }, async (t) => {
-  const scratch = resolve('.phase0/tmp');
+  const scratch = tmpdir();
   mkdirSync(scratch, { recursive: true });
-  const root = mkdtempSync(join(scratch, 'attachment-git-'));
+  const root = mkdtempSync(join(scratch, 'git-'));
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
   const fixture = attachmentGitFixture(join(root, 'fixture'));
   const source = parseGitReference({ url: fixture.url });
-  const data = join(root, 'nested data path', 'synthetic workbench');
+  const data = join(root, 'test data', 'web');
   mkdirSync(data, { recursive: true });
   const cache = new GitReferences(data, fixture.git);
   const signal = AbortSignal.timeout(30_000);
