@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { nodeChildEnvironment } from '../../apps/adapter/src/node-child.ts';
 import { desktopChannel, shellMessage, type ServiceMessage } from '../../apps/launcher/src/desktop-channel.ts';
-import { startJob } from '../../apps/launcher/src/job-object.ts';
+import { isPowerShellPolicyFailure, startJob } from '../../apps/launcher/src/job-object.ts';
 import { StartupFailure, writeStartupFailure } from '../../apps/launcher/src/startup-failure.ts';
 import { startupFailure } from '../../apps/launcher/src/web.ts';
 import { redactFields } from '../../scripts/phase0/probe-redaction.ts';
@@ -28,7 +28,7 @@ test('the Windows Job starts even under an inherited Restricted execution policy
     const denied = spawnSync(powershell, [...flags, '-File', probe], options);
     assert.ifError(denied.error);
     assert.equal(denied.status, 1);
-    assert.match(denied.stderr, /about_Execution\s*_Policies/i);
+    assert.ok(isPowerShellPolicyFailure(denied.stderr));
     // The real job starts its usual Node worker, with a stand-in that closes on stdin EOF.
     writeFileSync(join(control, 'serve'), 'process.stdin.resume();');
     const job = startJob(control, control, { ...env, OEP_JOB_EXE: process.execPath,

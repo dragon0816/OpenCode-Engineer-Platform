@@ -8,6 +8,11 @@ import { StartupFailure, atStartupStage } from './startup-failure.ts';
 
 export type JobStop = { supervisorExit: number | null; childExit: number | null; members: number; orphans: number | null };
 
+export function isPowerShellPolicyFailure(stderr: string) {
+  // Windows PowerShell hard-wraps redirected errors, sometimes in the middle of a word.
+  return /runningscriptsisdisabled|PSSecurityException|about_Execution_Policies/i.test(stderr.replace(/\s/g, ''));
+}
+
 export function startJob(control: string, workspace: string, env: NodeJS.ProcessEnv, redactStderr?: (text: string) => string) {
   const powershell = process.env.OEP_PWSH || join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const processHandle = spawn(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', atRepo('scripts/windows/runtime-job.ps1')], {
@@ -32,7 +37,7 @@ export function startJob(control: string, workspace: string, env: NodeJS.Process
     if (exitCode === 23) return new Error('Existing OEP launcher');
     await closed;
     const output = startupStderr?.replaceAll('\0', '') ?? '';
-    const executionPolicyBlocked = /running\s+scripts\s+is\s+disabled|PSSecurityException|about_Execution\s*_Policies/i.test(output);
+    const executionPolicyBlocked = isPowerShellPolicyFailure(output);
     const firstLine = output.split(/\r?\n/, 1)[0].trim();
     const stderr = firstLine && redactStderr && (firstLine.length >= stderrLimit ? '[redacted]' :
       redactStderr(firstLine).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').slice(0, 300));
