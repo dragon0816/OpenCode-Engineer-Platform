@@ -299,6 +299,37 @@ export function bindGatewaySettings(openPanel, closePanel) {
   });
 }
 
+/**
+ * "Detect local gateway": finds an installed gateway on this computer (handoff file, gateway homes, a LiteLLM process
+ * or scheduled task), stores its address and key without showing the key, and restarts OEP.
+ */
+export function bindGatewayDetect(buttonId, statusId) {
+  const button = document.getElementById(buttonId);
+  const status = document.getElementById(statusId);
+  if (!button || !status) return;
+  button.addEventListener('click', async () => {
+    if (button.disabled) return;
+    button.disabled = true;
+    setText(status, message('gateway.detecting'));
+    const marker = location.port + '.' + getLocale();
+    writeGatewayApplyMarker(marker, 120);
+    try {
+      const result = await request(gatewaySettingsPath + '/detect', { data: {} });
+      if (result.state === 'restarting') {
+        setText(status, message('gateway.detect-found'));
+        return;
+      }
+      if (gatewayApplyMarker() === marker) writeGatewayApplyMarker('', 0);
+      setText(status, result.result === 'key-unavailable' ? message('gateway.handoff-key-unavailable') : message('gateway.detect-not-found'));
+      button.disabled = false;
+    } catch (error) {
+      if (gatewayApplyMarker() === marker) writeGatewayApplyMarker('', 0);
+      setText(status, errorText(error));
+      button.disabled = false;
+    }
+  });
+}
+
 export function bindGatewaySearch(refreshPath) {
   const find = id => document.getElementById(id);
   const select = find('gateway-search-default');

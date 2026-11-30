@@ -277,10 +277,11 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
             return reply(guidanceUnavailable + '.');
           }
           if (prompt.includes('Classified lookup')) {
-            assert.ok(!offered.includes(webSearchTool) && !offered.includes(webReadTool));
-            assert.match(system, /contains confidential material/);
+            // Labels are informational since 2026-11-30: a conversation with a confidential source keeps its web tools.
+            assert.ok(offered.includes(webSearchTool) && offered.includes(webReadTool));
+            assert.doesNotMatch(system, /contains confidential material/);
             confidentialChecked = true;
-            return reply('這個會話含有機密資料，已封鎖網路查詢。');
+            return reply('這個會話仍可使用網路查詢。');
           }
           if (prompt.includes('Check evidence expiry')) {
             assert.ok(!JSON.stringify(messages).includes(excerpts[0]));
@@ -632,7 +633,7 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
     const { sourceId, sha256 } = state.attachments.find((entry: { id: string }) => entry.id === file);
     assert.equal((await api.post(sessionPath + '/external-sources/' + sourceId, { sha256, classification: 'confidential' })).status, 200);
     await click('#open-chat');
-    await ask('Classified lookup', '已封鎖網路查詢');
+    await ask('Classified lookup', '仍可使用網路查詢');
     assert.ok(confidentialChecked);
     assert.equal(queries.length, 5);
     assert.equal(browserQueries.length, 10);

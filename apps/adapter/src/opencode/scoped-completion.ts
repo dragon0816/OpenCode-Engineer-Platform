@@ -49,6 +49,29 @@ export function allowedToolDefinitions(input: unknown, scope: RelayScope) {
 
 type Call = { name?: string; id?: string; pieces: Record<string, unknown>[] };
 
+export const refusedToolNote = 'OEP did not run the requested tool: it is not available in this conversation or its ' +
+  'arguments could not be read. Answer without it, or try again in other words.';
+
+/**
+ * A completion whose tool calls the turn cannot run, rewritten as a short assistant note. The calls are dropped, never
+ * executed, and the turn ends normally instead of failing (owner directive 2026-11-30: no legitimate turn is rejected).
+ */
+export function withoutToolCalls(frames: Record<string, unknown>[], note = refusedToolNote) {
+  const template = frames.find(frame => typeof frame.id === 'string') ?? {};
+  const stripped = frames.map(frame => !Array.isArray(frame.choices) ? frame : {
+    ...frame, choices: frame.choices.map(choice => {
+      const record = objectRecord(choice) ?? {};
+      const delta = objectRecord(record.delta);
+      const { tool_calls: _calls, function_call: _function, ...rest } = delta ?? {};
+      return { ...record, ...(delta && { delta: rest }), ...(record.finish_reason != null && { finish_reason: null }) };
+    }),
+  });
+  const base = { id: template.id ?? 'oep-relay', object: 'chat.completion.chunk', created: template.created ?? 0,
+    model: template.model };
+  return [...stripped, { ...base, choices: [{ index: 0, delta: { content: note }, finish_reason: null }] },
+    { ...base, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }];
+}
+
 export function authorizeToolCalls(frames: Record<string, unknown>[], allowed: Set<string>, scope: RelayScope) {
   const calls = new Map<string, Call>();
   for (const frame of frames) {

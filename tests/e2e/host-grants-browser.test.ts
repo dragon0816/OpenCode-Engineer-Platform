@@ -12,7 +12,8 @@ import { chromium } from './chromium.ts';
 import { selectLocale } from './gui-locales.ts';
 import { dataDirectory } from './test-data.ts';
 
-test('paired Chromium approves folders and checks each required grant before installing a Workflow', async t => {
+// Since the owner directive of 2026-11-30 Office steps take any local path: no folder permission, checkbox or second dialog.
+test('paired Chromium installs an Office Workflow with local paths without permissions, checkboxes or a second dialog', async t => {
   const root = mkdtempSync(join(dataDirectory(), 'host-grants-browser-'));
   const synthetic = guardedFixtureDirectory('oep-hg-');
   t.after(() => rmSync(synthetic, { force: true, recursive: true }));
@@ -35,12 +36,6 @@ test('paired Chromium approves folders and checks each required grant before ins
     try {
       const page = await chromium(join(root, 'chromium'));
       const click = (selector: string) => page.evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
-      const realClick = async (selector: string) => {
-        const point = await page.evaluate<{ x: number; y: number }>('(() => {const e=document.querySelector(' + JSON.stringify(selector) +
-          '); e.scrollIntoView({block:"center"}); const r=e.getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2};})()');
-        await page.command('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...point });
-        await page.command('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...point });
-      };
       const ready = () => page.ready("location.hash === '' && !document.querySelector('#open-capabilities').disabled");
       const fits = () => page.evaluate<boolean>('document.documentElement.scrollWidth <= document.documentElement.clientWidth');
       try {
@@ -57,17 +52,12 @@ test('paired Chromium approves folders and checks each required grant before ins
             } else await click('[data-section=host-grants]');
             await page.ready("document.querySelector('#settings-host-grants').checkVisibility()");
             assert.equal(await page.evaluate("document.querySelector('#settings-host-grants-title').textContent"),
-              locale === 'en' ? 'Host permissions' : '主機權限');
-            const grantIds: string[] = [];
-            for (const part of ['workbooks', 'archives']) {
-              const folder = join(synthetic, suffix + '-' + part);
-              mkdirSync(folder);
-              await page.evaluate('document.querySelector("#host-folder-path").value=' + JSON.stringify(folder));
-              await realClick('#host-folder-form button');
-              await page.ready('Array.from(document.querySelectorAll("[data-host-grant]")).some(e => e.textContent.includes(' + JSON.stringify(folder) + '))');
-              grantIds.push(await page.evaluate<string>('Array.from(document.querySelectorAll("[data-host-grant]")).find(e => e.textContent.includes(' +
-                JSON.stringify(folder) + ')).dataset.hostGrant'));
-            }
+              locale === 'en' ? 'Local workbench' : '本機工作台');
+            assert.match(await page.evaluate<string>("document.querySelector('#settings-host-grants .settings-help').textContent"),
+              locale === 'en' ? /need no permission/ : /不需要另外授權/);
+            assert.equal(await page.evaluate("document.querySelector('#host-folder-form, #host-outlook-form') === null"), true);
+            const folders = ['workbooks', 'archives'].map(part => join(synthetic, suffix + '-' + part));
+            for (const folder of folders) mkdirSync(folder);
             assert.equal(await fits(), true);
             await click('#close-settings');
             await click('#open-capabilities');
@@ -77,18 +67,22 @@ test('paired Chromium approves folders and checks each required grant before ins
             const fixed = (value: unknown) => ({ source: 'fixed', value });
             writeFileSync(fixture, JSON.stringify({
               metadata: { identity: id }, description: 'Preview access to synthetic legacy workbooks.',
-              steps: grantIds.map(grant => ({ capability: officeTargets.excelRead,
-                inputs: { grant: fixed(grant), request: fixed({ path: 'sample.xls', sheet: 'Input', range: 'A1' }) } })),
+              steps: folders.map(folder => ({ capability: officeTargets.excelRead,
+                inputs: { request: fixed({ path: join(folder, 'sample.xls'), sheet: 'Input', range: 'A1' }) } })),
             }));
             await putBrowserFile(page, '#workflow-file', fixture);
             const selector = '[data-feature-focus="workflow-' + id + '"]';
             await page.ready('Boolean(document.querySelector(' + JSON.stringify(selector) + '))');
             await click(selector);
             const approve = '[data-workflow-action=approve]:not([hidden])';
-            await page.ready('document.querySelectorAll("[data-workflow-host-grant]").length >= 2');
-            const panel = '.workflow-preview:has([data-workflow-host-grant="' + grantIds[0] + '"]) ';
-            const first = '[data-workflow-host-grant="' + grantIds[0] + '"]';
-            const second = '[data-workflow-host-grant="' + grantIds[1] + '"]';
+            // Mark this Workflow's panel: earlier runs of the loop may have left other panels in the page.
+            const visible = 'Array.from(document.querySelectorAll(".workflow-preview")).find(body => !body.dataset.testPanel && ' +
+              'body.querySelector("[data-workflow-action=check]")?.checkVisibility())';
+            await page.ready('Boolean(' + visible + ')');
+            await page.evaluate(visible + '.dataset.testPanel = ' + JSON.stringify(suffix));
+            const panel = '.workflow-preview[data-test-panel="' + suffix + '"] ';
+            await page.ready('Boolean(document.querySelector(' + JSON.stringify(panel + '[data-workflow-action=check]') + '))');
+            assert.equal(await page.evaluate('document.querySelectorAll("[data-workflow-host-grant]").length'), 0);
             await click(panel + '[data-workflow-action=check]');
             await page.ready('Boolean(document.querySelector(' + JSON.stringify(panel + '[data-workflow-action=preview].button-primary:not(:disabled)') + '))');
             await click(panel + '[data-workflow-action=preview]');
@@ -97,13 +91,10 @@ test('paired Chromium approves folders and checks each required grant before ins
             await page.ready('["succeeded","failed","cancelled","timed-out","interrupted"].includes(document.querySelector(' +
               JSON.stringify(result) + ')?.dataset.workflowResult)', 40_000);
             assert.equal(await page.evaluate('document.querySelector(' + JSON.stringify(result) + ').dataset.workflowResult'), 'succeeded');
-            assert.equal(await page.evaluate('document.querySelector(' + JSON.stringify(panel + approve) + ').disabled'), true);
-            await click(first);
-            assert.equal(await page.evaluate('document.querySelector(' + JSON.stringify(panel + approve) + ').disabled'), true);
-            await click(second);
             assert.equal(await page.evaluate('document.querySelector(' + JSON.stringify(panel + approve) + ').disabled'), false);
             assert.equal(await fits(), true);
-            await page.evaluate('window.confirm = () => true');
+            // Approving is one click: a confirm dialog would fail this test.
+            await page.evaluate('window.confirm = () => { throw new Error("Unexpected confirmation dialog"); }');
             await click(panel + approve);
             await page.ready('document.querySelector(' + JSON.stringify(panel + '[data-workflow-action=run]') + ')?.checkVisibility()');
           });

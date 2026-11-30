@@ -22,7 +22,7 @@ import { bindDoctor } from './doctor.js';
 import { bindChatProposals } from './chat-proposals.js';
 import { bindSecretEntry } from './secret-entry.js';
 import { bindLlmGateway } from './llm-gateway.js';
-import { bindGatewaySetup, bindGatewaySettings, bindGatewaySearch, bindBrowserSearch, bindWebLookupAudit, confirmGatewayApply,
+import { bindGatewayDetect, bindGatewaySetup, bindGatewaySettings, bindGatewaySearch, bindBrowserSearch, bindWebLookupAudit, confirmGatewayApply,
   searchFallbackText, searchIssueText } from './gateway-setup.js';
 import { bindExternalSettings, classificationControl, confirmExternalTurn, externalModelBlock, gatewayModelOption, groupModelOptions, modelChoice,
   openExternalLogin } from './external-helpers.js';
@@ -179,7 +179,7 @@ function setControls() {
   const previous = projectInputs.dataset.session;
   if (previous !== (current?.id ?? '')) find('composer-project-files').value = '';
   projectInputs.dataset.session = current?.id ?? '';
-  projectInputs.hidden = !current || !assistant?.projectFolder || assistant.projectFolder.classification === 'confidential' ||
+  projectInputs.hidden = !current || !assistant?.projectFolder ||
     assistant.modelSource === 'gateway' || stopped || inactive;
   find('project-read').hidden = !current || !find('project-read-folder').options.length || stopped || inactive;
   find('project-read-button').disabled = uploadBusy;
@@ -313,7 +313,6 @@ const delegationResults = bindDelegationResults({ node, action, openPreview, ope
 function render(context) {
   const { state, id } = context;
   renderBrowserApproval(state.browserApproval);
-  renderTerminalApproval(state.terminalApproval);
   if (state.browserHandoff && state.browserHandoff !== context.browserHandoff) {
     context.browserHandoff = state.browserHandoff;
     void showBrowserHandoff(find('chat-browser-handoff'), context.abort.signal);
@@ -957,17 +956,9 @@ function renderBrowserApproval(approval) {
   if (notice.textContent !== resolveText(text)) setText(notice, text);
 }
 
-function renderTerminalApproval(approval) {
-  const pending = approval && approval.expires > Date.now();
-  find('chat-terminal-approval').hidden = !pending;
-  setText(find('chat-terminal-approval-instructions'), pending ? message('terminal.approval', approval) : '');
-  setText(find('chat-terminal-approval-command'), pending ? approval.command : '');
-}
-
 function updateProgress() {
   if (!current || stopped) return;
   if (current.state?.browserApproval?.expires <= Date.now()) renderBrowserApproval();
-  if (current.state?.terminalApproval?.expires <= Date.now()) renderTerminalApproval();
   const latest = current.state?.runs.at(-1);
   const startedAt = current.pendingAt ?? (activeStates.has(latest?.state) ? latest.createdAt : undefined);
   const elapsed = startedAt ? Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) : undefined;
@@ -3678,6 +3669,8 @@ try {
   void voice.refresh(true);
   bindGatewaySetup(bootstrap.gatewaySetup, bootstrap.gatewayHandoffStage, bootstrap.gatewaySetupAddress);
   bindGatewaySettings(openFeaturePreview, closeTab);
+  bindGatewayDetect('detect-gateway', 'detect-gateway-status');
+  bindGatewayDetect('gateway-detect', 'gateway-status');
   plugins.connect();
   setText(connection, message('chat.connected'));
   setText(model, bootstrap.alias);

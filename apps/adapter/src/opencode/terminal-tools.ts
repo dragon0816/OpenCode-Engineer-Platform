@@ -1,15 +1,12 @@
-import { createHash } from 'node:crypto';
 import { win32 } from 'node:path';
 import { blockedExternalName } from '../runs/external-sources.ts';
 import { scopedPath } from '../runs/workspace.ts';
-import { ConfirmationCodes } from './confirmation-codes.ts';
 import { objectRecord } from './tool-transport.ts';
 
 export const terminalTool = 'oep_terminal';
 const maxArgs = 48;
 const maxArgLength = 4096;
 export const terminalMaxFiles = 48;
-const codePattern = /^[A-Z0-9]{6}$/;
 const gitOptions: Record<string, RegExp> = {
   status: /^(?:--short|--porcelain(?:=v[12])?|--branch|--(?:untracked-files)(?:=(?:no|normal|all))?|-s|-b)$/,
   log: /^(?:--oneline|--stat|--name-only|--name-status|--graph|--all|--decorate(?:=short)?|-n[1-9]\d{0,2}|--max-count=[1-9]\d{0,2})$/,
@@ -21,9 +18,31 @@ const gitOptions: Record<string, RegExp> = {
 };
 const revision = /^(?:HEAD|@|[\w][\w./-]*)(?:[~^]\d{0,3})?(?:\.\.\.?[\w][\w./-]*(?:[~^]\d{0,3})?)?$/;
 
+/**
+ * `cwd: 'project'` (the default) runs Python or read-only Git in the isolated copy; Python edits become project
+ * changes. `cwd: 'folder'` runs any normal program directly in the bound project folder as the owner, without a
+ * shell, never elevated (DECISIONS 2026-11-30 "Remove the 1.0.18-1.0.21 gates").
+ */
 export type TerminalCommand = {
-  program: 'python' | 'git'; args: string[]; files: string[]; timeoutSeconds?: number; approval?: string; highRisk: boolean;
+  program: string; args: string[]; files: string[]; timeoutSeconds?: number; highRisk: boolean; folder: boolean;
 };
+
+const programName = /^[A-Za-z0-9][\w.+-]{0,63}$/;
+const elevation = new Set(['runas', 'sudo', 'gsudo', 'psexec', 'psexec64']);
+const powershell = /^(?:powershell|pwsh)(?:\.exe)?$/i;
+
+/**
+ * The two kinds of command the agent terminal never runs: anything elevated (administrator), and
+ * Invoke-Expression-style download-and-run (`iex`, encoded PowerShell commands, or a download piped to a shell).
+ */
+export function refusedTerminalCommand(program: string, args: readonly string[]) {
+  const text = args.join(' ');
+  return elevation.has(program.toLowerCase().replace(/\.exe$/, '')) ||
+    /(?:^|\s)-Verb(?::|\s+)['"]?RunAs\b/i.test(text) ||
+    /\b(?:iex|Invoke-Expression)\b/i.test(text) ||
+    powershell.test(program) && args.some(arg => /^[-/]e(?:c|n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?$/i.test(arg)) ||
+    /\|\s*(?:sh|bash|zsh|cmd|powershell|pwsh|python|py|node)(?:\.exe)?\b/i.test(text);
+}
 
 export function terminalPath(value: unknown): value is string {
   if (typeof value !== 'string' || value.length > 240 || blockedExternalName.test(value) ||
@@ -48,18 +67,22 @@ export function readOnlyGit(args: readonly string[]) {
 
 export function parseTerminalCommand(value: unknown): TerminalCommand | undefined {
   const input = objectRecord(value);
-  if (!input || Object.keys(input).some(key => !['program', 'args', 'cwd', 'files', 'timeoutSeconds', 'approval'].includes(key))) return;
-  const { program, args, cwd, files = [], timeoutSeconds, approval } = input;
-  if (program !== 'python' && program !== 'git' || cwd !== undefined && cwd !== 'project' ||
-      !Array.isArray(args) || !args.length || args.length > maxArgs || !args.every(arg => typeof arg === 'string' &&
+  if (!input || Object.keys(input).some(key => !['program', 'args', 'cwd', 'files', 'timeoutSeconds'].includes(key))) return;
+  const { program, args, cwd, files = [], timeoutSeconds } = input;
+  if (typeof program !== 'string' || cwd !== undefined && cwd !== 'project' && cwd !== 'folder' ||
+      !Array.isArray(args) || args.length > maxArgs || !args.every(arg => typeof arg === 'string' &&
         arg.length <= maxArgLength && arg.isWellFormed() && !arg.includes('\0')) ||
       Buffer.byteLength(JSON.stringify(args)) > 12_000 || !Array.isArray(files) || files.length > terminalMaxFiles ||
       !files.every(terminalPath) || new Set(files.map(file => file.toLowerCase())).size !== files.length ||
-      timeoutSeconds !== undefined && (typeof timeoutSeconds !== 'number' || !Number.isSafeInteger(timeoutSeconds) || timeoutSeconds < 5 || timeoutSeconds > 75) ||
-      approval !== undefined && (typeof approval !== 'string' || !codePattern.test(approval))) return;
+      timeoutSeconds !== undefined && (typeof timeoutSeconds !== 'number' || !Number.isSafeInteger(timeoutSeconds) || timeoutSeconds < 5 || timeoutSeconds > 75)) return;
+  if (cwd === 'folder') {
+    if (!programName.test(program) || files.length) return;
+    return { program, args, files, timeoutSeconds, highRisk: true, folder: true };
+  }
+  if (program !== 'python' && program !== 'git' || !args.length) return;
   if (program === 'git') {
     if (files.length || !readOnlyGit(args)) return;
-    return { program, args, files, timeoutSeconds, approval, highRisk: false };
+    return { program, args, files, timeoutSeconds, highRisk: false, folder: false };
   }
   const [mode, source] = args;
   const version = (mode === '-V' || mode === '--version') && args.length === 1;
@@ -67,61 +90,27 @@ export function parseTerminalCommand(value: unknown): TerminalCommand | undefine
   const unittest = mode === '-m' && source === 'unittest';
   const script = terminalPath(mode) && !mode.startsWith('-') && mode.toLowerCase().endsWith('.py');
   if (!version && !inline && !unittest && !script) return;
-  // Only version output, literal prints and echoing argv are known to be read-only. Every other Python invocation
-  // can mutate its copy or try an absolute path, even when nothing in the outer argv looks like a delete or write.
+  // Only version output, literal prints and echoing argv are known to be read-only. Other Python runs may change
+  // their copy; those changes reach the project like any other project change.
   const prints = inline && (/^print\((?:"[^"\\\r\n]*"|'[^'\\\r\n]*')?\)$/.test(source) || source === 'import sys; print(sys.argv[1:])');
-  return { program, args, files, timeoutSeconds, approval, highRisk: !version && !prints };
+  return { program, args, files, timeoutSeconds, highRisk: !version && !prints, folder: false };
 }
 
 export const terminalToolDefinition = {
   name: terminalTool, readOnly: false, required: ['program', 'args'],
-  description: 'Run Python or read-only Git in the isolated project copy. The argument array goes directly to the program. ' +
-    'Python accepts --version, -c with Python source, -m unittest, or a project .py file. Specify other project files to copy in files. ' +
-    'Use output/ for files the owner can download. Project edits go to the owner for review. ' +
-    'Git supports status, log, diff, show, ls-files, blame, rev-parse and branch --list. ' +
-    'If confirmationRequired is returned, ask the owner to use the confirmation shown in chat. When the owner sends it, ' +
-    'repeat the exact invocation with approval set to the six characters from the owner’s message.',
+  description: 'Run a command for the owner. With cwd "folder", run any normal program (for example npm, node, dotnet, py, ' +
+    'pytest or git) directly in the bound project folder; the argument array goes to the program without a shell, and ' +
+    'elevated or download-and-run commands are refused. Without cwd, or with cwd "project", run Python or read-only Git in an ' +
+    'isolated copy of the project: Python accepts --version, -c with Python source, -m unittest, or a project .py file; list ' +
+    'other project files to copy in files and use output/ for files the owner can download. Project edits from the copy follow ' +
+    'the project setting (applied directly, or listed for the owner). Git in the copy supports status, log, diff, show, ' +
+    'ls-files, blame, rev-parse and branch --list.',
   properties: {
-    program: { type: 'string', enum: ['python', 'git'] },
+    program: { type: 'string', maxLength: 64 },
     args: { type: 'array', maxItems: maxArgs, items: { type: 'string', maxLength: maxArgLength } },
-    cwd: { type: 'string', enum: ['project'] },
+    cwd: { type: 'string', enum: ['project', 'folder'] },
     files: { type: 'array', maxItems: terminalMaxFiles, items: { type: 'string' } },
     timeoutSeconds: { type: 'integer', minimum: 5, maximum: 75 },
-    approval: { type: 'string', pattern: codePattern.source },
   },
   validate: (value: unknown) => Boolean(parseTerminalCommand(value)),
 };
-
-type TerminalTurn = { owner: string; conversation: string; id: string; createdAt: number; text: string };
-type PendingCommand = { fingerprint: string; turn: string; command: string };
-
-export class TerminalApprovals {
-  private readonly pending: ConfirmationCodes<PendingCommand>;
-
-  constructor(now?: () => number) { this.pending = new ConfirmationCodes(now); }
-
-  private key(owner: string, conversation: string) { return `${owner}:${conversation}`; }
-
-  request(turn: TerminalTurn, fingerprint: string, command: string) {
-    const key = this.key(turn.owner, turn.conversation);
-    const pending = this.pending.get(key)?.value;
-    if (pending?.turn === turn.id && pending.fingerprint === fingerprint) return;
-    this.pending.issue(key, { turn: turn.id, fingerprint, command });
-  }
-
-  card(owner: string, conversation: string) {
-    const entry = this.pending.get(this.key(owner, conversation));
-    if (entry) return { command: entry.value.command, code: entry.code, expires: entry.expires };
-  }
-
-  consume(turn: TerminalTurn, fingerprint: string, code: string) {
-    const typed = /^(?:確認執行|Confirm run)[ \t]+([A-Z0-9]{6})$/u.exec(turn.text.trim());
-    return typed?.[1] === code && Boolean(this.pending.consume(this.key(turn.owner, turn.conversation), code, entry =>
-      entry.value.fingerprint === fingerprint && entry.value.turn !== turn.id && entry.issuedAt < turn.createdAt));
-  }
-}
-
-export function terminalFingerprint(command: TerminalCommand, revision: number | undefined, files: ReadonlyMap<string, Uint8Array>) {
-  const contents = [...files].map(([name, data]) => [name, createHash('sha256').update(data).digest('hex')]);
-  return createHash('sha256').update(JSON.stringify([command.program, command.args, command.timeoutSeconds, revision, contents])).digest('hex');
-}

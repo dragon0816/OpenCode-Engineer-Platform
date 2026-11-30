@@ -57,12 +57,16 @@ export function decodeText(input) {
   catch { return new TextDecoder('windows-1252').decode(bytes); }
 }
 
-export function detect(text, known = []) {
+// `network: false` skips the private address and internal hostname rules. The public-repo scan keeps them; the owner's
+// own Workflows, Skills and SOPs on this computer may name intranet hosts (owner directive 2026-11-30).
+const networkRules = new Set(['internal hostname']);
+
+export function detect(text, known = [], { network = true } = {}) {
   const hits = new Set();
   const scan = (value) => {
-    for (const [name, rule] of rules) if (rule.test(value)) hits.add(name);
-    if (hasPrivateIPv4(value)) hits.add('private IPv4');
-    for (const [address] of value.matchAll(/(?<![\w:])(?:[a-f\d]{0,4}:){1,7}[a-f\d]{0,4}(?![\w:])/gi)) {
+    for (const [name, rule] of rules) if ((network || !networkRules.has(name)) && rule.test(value)) hits.add(name);
+    if (network && hasPrivateIPv4(value)) hits.add('private IPv4');
+    if (network) for (const [address] of value.matchAll(/(?<![\w:])(?:[a-f\d]{0,4}:){1,7}[a-f\d]{0,4}(?![\w:])/gi)) {
       if (/^f[cd][a-f\d]{2}:/i.test(address) && isIPv6(address)) hits.add('IPv6 unique local address');
     }
     if (known.some((secret) => secret && value.includes(secret))) hits.add('runtime gateway value');

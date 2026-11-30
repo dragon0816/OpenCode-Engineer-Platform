@@ -1,13 +1,13 @@
 import { execFile, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join } from 'node:path';
 import { atRepo } from '../../../launcher/src/paths.ts';
 import { HttpError } from '../http/errors.ts';
 import { objectRecord } from '../opencode/tool-transport.ts';
 import { runPythonJob } from '../plugins/python.ts';
 import type { HostGrantNeed, HostGrants } from './host-grants.ts';
-import { officeFileLimit, officeGrantNeeds, officeNeedsConfirmation, officeTargets, type OfficeCall } from './office-input.ts';
+import { officeFileLimit, officeGrantNeeds, officeTargets, type OfficeCall } from './office-input.ts';
 import { dataPackInfo } from './python-env.ts';
 import { checkDirectory, openWorkspaceFile } from './workspace.ts';
 import { ControlledFiles } from './controlled-files.ts';
@@ -15,7 +15,7 @@ import { uuid } from './attachments.ts';
 
 type Result = Record<string, unknown>;
 type Com = (plan: Result, stage: string, signal: AbortSignal) => Promise<unknown>;
-type OfficeContext = { preview?: boolean; confirmed?: boolean; run?: string; signal: AbortSignal; current: () => void };
+type OfficeContext = { preview?: boolean; run?: string; signal: AbortSignal; current: () => void };
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const unavailable = () => new HttpError(422, 'office-operation-failed');
 const noHostCalls = async () => { throw unavailable(); };
@@ -45,6 +45,20 @@ export function officeNeeds(call: OfficeCall) {
   return officeGrantNeeds(call.target, call.grant, 'attachmentGrants' in call ? call.attachmentGrants : undefined)!;
 }
 
+type Source = { file: string; data: Buffer; identity: { inode: string; sha256: string } };
+
+/** Reads a local file the owner or agent named by its absolute path (no folder permission since 2026-11-30). */
+function readLocal(path: string): Source {
+  try {
+    const file = realpathSync.native(path);
+    const info = statSync(file, { bigint: true });
+    if (!info.isFile() || info.size > BigInt(officeFileLimit)) throw unavailable();
+    const data = readFileSync(file);
+    if (data.length > officeFileLimit) throw unavailable();
+    return { file, data, identity: { inode: String(info.ino), sha256: digest(data) } };
+  } catch { throw unavailable(); }
+}
+
 export class OfficeCapabilities {
   readonly grants: HostGrants;
   private readonly root: string;
@@ -57,7 +71,8 @@ export class OfficeCapabilities {
 
   review(call: OfficeCall) {
     const grants = officeNeeds(call).map(need => this.grants.require(need));
-    return { operation: call.target, resources: grants.map(({ id, resource }) => ({ id, resource })), ...call.request };
+    return { operation: call.target, ...(grants.length && { resources: grants.map(({ id, resource }) => ({ id, resource })) }),
+      ...call.request };
   }
 
   publish(file: { name: string; data: Buffer }) {
@@ -77,10 +92,15 @@ export class OfficeCapabilities {
     throw unavailable();
   }
 
-  private open(need: HostGrantNeed, name: string) {
+  private open(need: HostGrantNeed, name: string): Source {
     if (need.kind !== 'folder') throw unavailable();
     const { resource, file } = this.grants.folderPath(need, name);
     return { file, ...openWorkspaceFile(resource, name, officeFileLimit, undefined, 'project-preview') };
+  }
+
+  /** The file of a call: through a legacy permission when it names one, otherwise the absolute path itself. */
+  private source(grant: string | undefined, path: string, mode: 'read' | 'read-write') {
+    return grant === undefined ? readLocal(path) : this.open({ id: grant, kind: 'folder', mode }, path);
   }
 
   private async stage<T>(work: (stage: string) => Promise<T>) {
@@ -92,12 +112,12 @@ export class OfficeCapabilities {
     finally { rmSync(stage, { force: true, recursive: true }); }
   }
 
-  private commit(need: HostGrantNeed, name: string, original: ReturnType<OfficeCapabilities['open']>, data: Buffer) {
+  private commit(reopen: () => Source, original: Source, data: Buffer) {
     if (process.platform !== 'win32' || data.length > officeFileLimit) throw unavailable();
-    const fresh = this.open(need, name);
+    const fresh = reopen();
     if (fresh.identity.inode !== original.identity.inode || fresh.identity.sha256 !== original.identity.sha256) throw unavailable();
     const folder = dirname(fresh.file);
-    const inode = checkDirectory(folder, true).ino;
+    const inode = statSync(folder, { bigint: true }).ino;
     const file = basename(realpathSync.native(fresh.file));
     const result = spawnSync(process.env.OEP_PYTHON || 'python.exe', [
       '-I', '-B', atRepo('workers/files/windows_write.py'), 'office-replace', folder, file,
@@ -149,7 +169,6 @@ export class OfficeCapabilities {
         ...(call.target === officeTargets.outlook ? { recipients: call.request.recipients.length, attachments: call.request.attachments?.length ?? 0 }
           : { sheet: call.request.sheet, range: call.request.range }) } };
     }
-    if (officeNeedsConfirmation(target) && !context.confirmed) throw new HttpError(403, 'office-confirmation-required');
     context.current();
     const at = Date.now();
     let status = 'failed';
@@ -160,7 +179,7 @@ export class OfficeCapabilities {
         const receipt = await this.stage(async stage => {
           let bytes = 0;
           const attachments = (call.request.attachments ?? []).map(({ grant, path }, index) => {
-            const file = this.open(needs.find(need => need.id === grant)!, path);
+            const file = this.source(grant, path, 'read');
             bytes += file.data.length;
             if (bytes > officeFileLimit) throw unavailable();
             const folder = 'attachment-' + index;
@@ -179,7 +198,8 @@ export class OfficeCapabilities {
         status = 'succeeded';
         return { result: { entryId, classification } };
       }
-      const source = this.open(needs[0], call.request.path);
+      const mode = target === officeTargets.excelWrite ? 'read-write' : 'read';
+      const source = this.source(call.grant, call.request.path, mode);
       const extension = extname(source.file).toLowerCase();
       const writing = target === officeTargets.excelWrite;
       const useCom = call.target !== officeTargets.word && (extension === '.xls' || call.request.recalculate === true);
@@ -190,18 +210,18 @@ export class OfficeCapabilities {
           extension === '.xls' ? 'excel-check-legacy' : 'excel-check-recalculation');
         if (objectRecord(check.result)?.checked !== true) throw unavailable();
         current();
-        this.grants.require(needs[0]);
+        for (const need of needs) this.grants.require(need);
         const { sheet, range, values, recalculate = false } = call.request;
         const result = await (this.options.com ?? officeCom)({ operation, file: name, sheet, range, values, recalculate }, stage, context.signal);
         return { result, data: writing ? openWorkspaceFile(stage, name, officeFileLimit, undefined, true).data : undefined };
       }) : await this.sandbox(call, source.data, context, operation);
       current();
-      this.grants.require(needs[0]);
+      for (const need of needs) this.grants.require(need);
       const result = objectRecord(outcome.result);
       if (!result) throw unavailable();
       if (writing) {
         if (result.written !== true || !outcome.data) throw unavailable();
-        const receipt = this.commit(needs[0], call.request.path, source, outcome.data);
+        const receipt = this.commit(() => this.source(call.grant, call.request.path, mode), source, outcome.data);
         status = 'succeeded';
         return { result: { ...receipt, classification } };
       }

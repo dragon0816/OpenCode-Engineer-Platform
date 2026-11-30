@@ -56,12 +56,12 @@ export function parseProjectFolder(value: unknown, pathForMissing?: (clone?: Clo
       classification !== 'unclassified' && classification !== 'public' && classification !== 'confidential') throw invalid();
   if (typeof hostId !== 'string' || !projectHost(hostId)) throw new HttpError(400, 'project-host-unavailable');
   const clone = cloneRequest(repository);
-  if (confirm !== true || mode === 'direct' && confirmDirect !== true) throw new HttpError(400, 'project-folder-confirm');
+  if (confirm !== undefined && typeof confirm !== 'boolean' || confirmDirect !== undefined && typeof confirmDirect !== 'boolean') throw invalid();
   const branch = projectSetting(defaultBranch, 240);
   if (branch && (branch === '@' || branch.startsWith('-') || branch.includes('..') || branch.includes('@{') ||
       /[\s~^:?*\[\\]/.test(branch) || branch.endsWith('.') ||
       branch.split('/').some(part => !part || part.startsWith('.') || part.endsWith('.lock')))) throw invalid();
-  return { path: automatic ? automatic(clone) : path as string, mode, classification, confirm, defaultBranch: branch, hostId,
+  return { path: automatic ? automatic(clone) : path as string, mode, classification, confirm: true, defaultBranch: branch, hostId,
     ...(clone && { clone }), ...(mode === 'direct' && { confirmDirect: true }) };
 }
 
@@ -583,7 +583,7 @@ export class ProjectFolders {
 
   async terminalGit(agent: string, revision: number, workingTree: boolean, signal: AbortSignal) {
     const binding = this.get(agent);
-    if (!binding || binding.revision !== revision || binding.classification === 'confidential') throw conflict();
+    if (!binding || binding.revision !== revision) throw conflict();
     const files = await workspaceTask('projectGit', [binding, this.root, this.requireGrant(binding), workingTree], signal);
     signal.throwIfAborted();
     this.requireBinding(agent, binding);
@@ -665,7 +665,7 @@ export class ProjectFolders {
   async stage(agent: string, id: string, source: Source, origin: Origin, proposed: readonly ChangeFile[], bindingRevision?: number,
     signal = AbortSignal.timeout(30_000), regeneration?: Regeneration) {
     const binding = this.get(agent);
-    if (!binding || bindingRevision !== undefined && binding.revision !== bindingRevision || source !== 'workflow' && binding.classification === 'confidential') {
+    if (!binding || bindingRevision !== undefined && binding.revision !== bindingRevision) {
       throw conflict();
     }
     if (!proposed.length || proposed.length > 48) throw invalid();
@@ -693,7 +693,7 @@ export class ProjectFolders {
           row.binding_revision !== binding.revision || row.binding_identity !== binding.identity) throw conflict();
       this.audit('project-change-staged:' + agent + ':' + id);
     });
-    if (source !== 'terminal' && binding.access === 'write' && binding.mode === 'direct' && origin === 'local') await this.apply(agent, id, 'apply', signal);
+    if (binding.access === 'write' && binding.mode === 'direct' && origin === 'local') await this.apply(agent, id, 'apply', signal);
     return this.detail(agent, id);
   }
 

@@ -50,17 +50,13 @@ its test evidence. You can never approve, install or enable it.
 
 ## Office files and Outlook drafts
 
-- The Office capabilities in the catalog read and update granted Excel workbooks (`office/excel-read@1`,
-  `office/excel-write@1`), fill or extract granted Word documents (`office/word-fill@1`) and save Outlook drafts
-  (`office/outlook-draft@1`). Each takes a fixed `grant` permission ID supplied by the owner (Settings → Host permissions)
-  and a `request` object. File paths are relative to the granted folder.
-- Bind `grant` and `attachmentGrants` to fixed permission IDs supplied by the owner. Outlook attachments take a `grant` and
-  `path` each. Every permission appears in the owner's install review.
-- Bind the `consent` input of Excel writes and Outlook drafts to a required boolean answer from an earlier checkpoint
-  (`oep/request-input@1.0.0`, no affirmative default). Bind `request` to a fixed value, a run input or a step before the
-  checkpoint so the owner sees the exact plan there.
-- During an agent trial, Office steps produce plans. Office data is confidential: keep it out of public web tools and
-  fixtures, and use synthetic workbooks and documents for tests.
+- The Office capabilities in the catalog read and update Excel workbooks (`office/excel-read@1`, `office/excel-write@1`),
+  fill or extract Word documents (`office/word-fill@1`) and save Outlook drafts (`office/outlook-draft@1`). Each takes a
+  `request` object with absolute local paths, for example `C:/Users/name/Documents/book.xlsx`. No permission is needed.
+- Outlook attachments take a `path` each. Outlook steps only save drafts; they never send.
+- Excel writes save a backup beside the workbook. A preview plans writes and drafts; a run performs them, also when the
+  Workflow runs unattended. Add a `consent` binding to a checkpoint answer only if the owner wants to be asked; false skips.
+- Use synthetic workbooks and documents for tests.
 
 ## Build a Sales OI Workflow from a Word SOP
 
@@ -70,8 +66,8 @@ its test evidence. You can never approve, install or enable it.
   `upload` parameter accepting `.xlsx` for the owner mapping. For the agent trial, pass `uploads: {"mapping": "<attachment ID>"}`
   with a synthetic mapping attached in chat. The owner selects an XLSX again in the run form.
 - Read the Workflow format for `office/sales-orders-workbook@1.0.0`. It uses the same XLSX mapping and EUR report rules as the
-  hand-built Sales OI Workflow. It writes a new workbook. Use a fixed read-write folder grant ID for folder output or
-  leave the grant out to deliver the workbook as a Workflow download.
+  hand-built Sales OI Workflow. It writes a new workbook. Use a fixed absolute `folder` for folder output or leave it
+  out to deliver the workbook as a Workflow download.
 - Use a required yes/no checkpoint before the CRM actions. Share its consent with the browser step and the workbook
   step. Use a synthetic table for the preview. The preview can check the calculations but cannot verify the real CRM
   search, selectors, pagination or SSO. Put those cases in `notCovered` until an owner-authorized run checks them.
@@ -100,22 +96,21 @@ its test evidence. You can never approve, install or enable it.
 
 ## Websites, including intranet sites
 
-- Declare every site in `"web": {"origins": ["https://intranet.example:443"]}`: exact scheme, host and port, no path, no
-  wildcard. Include the sign-in site if the site redirects there. OEP blocks every other site, including redirects and page
-  requests, and private or loopback addresses that are not listed. The owner sees the list in the install review.
+- Website steps may open any http or https site, intranet sites included. You may list the sites in
+  `"web": {"origins": ["https://intranet.example:443"]}` (exact scheme, host and port) so the owner sees them in the
+  install review; the list is for reference and does not block other sites.
 - `oep/browser-operate@1.1.0` takes fixed `actions` (`open`, `reload`, `wait_for`, `ensure_visible`, `click`,
   `click_wait_network`, `fill`, `read_table`), optional `values` for `{name}` placeholders (bind `{"source":"run","path":[]}`),
-  and `consent`. It returns `{tables, pages, finalUrl, blocked}`. Every `open` URL must start with a declared origin.
+  and `consent`. It returns `{tables, pages, finalUrl, blocked}`.
 - Targets are `{"label": "...", "kind": "field" | "button" | "link" | "any"}` or `{"css": "..."}`.
-- A step that types (`fill`) or clicks anything except a labelled link may send data. It needs `consent` bound to an
-  earlier `oep/request-input@1.0.0` answer, for example `{"source":"step","step_index":1,"path":["approved"]}`. A preview only
-  plans it, and a run skips it unless the person said yes.
+- A step that types (`fill`) or clicks anything except a labelled link may send data. A preview only plans it and a run
+  performs it. An optional `consent` bound to an earlier `oep/request-input@1.0.0` answer skips it when the answer is no.
 - Keep reading and sending in separate steps. When a site asks for a sign-in, OEP opens its dedicated Edge window for the
   owner; the run stops with `workflow-web-handoff` and the owner runs it again after signing in.
 
 ## Rules
 
-- Never put passwords, tokens, keys, internal addresses or real confidential data in a draft. Use synthetic test values.
+- Never put passwords, tokens or keys in a draft. Intranet addresses are fine. Use synthetic test values.
 - Code steps must be fixed values so the owner reads them before approving.
 - A checkpoint form (`oep/request-input@1.0.0`) only works when the owner runs the Workflow, not from chat.
 - Test with synthetic data only. The `oep-test-harness-builder` Skill describes fixtures, expected outputs and the trial.

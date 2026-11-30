@@ -80,7 +80,8 @@ test('voice routes authorize requests and forward bounded audio with metadata-on
   assert.deepEqual(await policy(), { browserSpeech: true });
   const store = new WebStore(join(root, 'web.sqlite'));
   try { store.markWebSessionConfidential(session.id); } finally { store.close(); }
-  assert.deepEqual(await policy(), { browserSpeech: false });
+  // A confidential mark from an earlier release no longer turns browser speech off (labels are informational).
+  assert.deepEqual(await policy(), { browserSpeech: true });
   assert.deepEqual(await (await transcribe()).json(), { text: voiceText.zh });
   assert.deepEqual(await (await transcribe({ 'x-oep-voice-language': 'en' })).json(), { text: voiceText.en });
   assert.deepEqual(await (await transcribe({ 'x-oep-voice-language': 'auto' })).json(), { text: voiceText.auto });

@@ -93,8 +93,7 @@ const settingsPages = [
   ['limits', '回合限制', ['#limit-recentMessages', '#limit-historyBytes', '#limit-toolCalls', '#limit-timeoutSeconds', '#limit-fields small', '#save-limits', '#limits-status']],
   ['projects', '專案與資料夾', ['#folder-project option', '#project-working-root', '#project-folder-list', '#project-folder', '#project-folder-form button[type=submit]', '#project-folder-status']],
   ['integrations', '整合', ['#knowledge-toolbox', '#atlas-url', '#knowledge-settings button[type=submit]', '#open-atlas', '#knowledge-settings-status', '#knowledge-configured', '#telegram-main-status', '#telegram-bi-status', '#telegram-configured', '.settings-advanced li']],
-  ['host-grants', '主機權限', ['#host-folder-path', '#host-folder-mode', '#host-folder-expiry', '#host-folder-form button',
-    '#host-outlook-mode', '#host-outlook-expiry', '#host-outlook-form button', '#host-grant-list', '#settings-python-envs']],
+  ['host-grants', '本機工作台', ['#host-grant-list', '#settings-python-envs']],
   ['input', '輸入', ['#enable-microphone', '#microphone-settings-status']],
   ['mcp', '外部工具', ['#mcp-knowledge-status', '#mcp-knowledge-tools', '#mcp-open-knowledge-settings', '#settings-open-mcp']],
   ['runtime', '執行環境', ['#runtime-status', '#runtime-details dd:nth-of-type(2)', '#runtime-agent', '#runtime-fingerprints dd:nth-of-type(4)']],
@@ -1793,9 +1792,34 @@ try {
             const note = await page.evaluate<string>("document.querySelector('.message.user > div > p').textContent.trim().slice(0, 120)");
             assert.ok(note && note !== '合成筆記');
             const useNote = async () => {
-              await page.evaluate(`document.querySelector(${JSON.stringify(userNote)}).scrollIntoView({ block: 'center', behavior: 'instant' })`);
+              // At 390 px the transcript can be under 70 px tall while a panel is open, and the floating "jump to latest"
+              // button covers its lower half. Put the note button at the top and tap only a point that reaches it.
+              await page.evaluate(`document.querySelector(${JSON.stringify(userNote)}).scrollIntoView({ block: 'start', behavior: 'instant' })`);
               if (layout === 'wide') return click(userNote);
-              const point = await mousePoint(userNote);
+              // After a locale change the transcript re-renders and may jump to the end; tap only once the button, its
+              // position and the transcript size have stayed the same for 300 ms.
+              await page.ready(`(() => {
+                const element = document.querySelector(${JSON.stringify(userNote)});
+                const scroller = document.querySelector('#messages');
+                const { top, left } = element.getBoundingClientRect();
+                const key = [top, left, scroller.scrollTop, scroller.clientHeight].join(':');
+                const last = window.syntheticNoteLayout;
+                if (last?.element !== element || last.key !== key) {
+                  window.syntheticNoteLayout = { element, key, since: performance.now() };
+                  return false;
+                }
+                return performance.now() - last.since >= 300;
+              })()`);
+              // Touch adjustment snaps a tap to the nearest clickable target, and the floating button sits just below the note
+              // button in a short transcript, so tap the upper part of the button with a 1 px contact area.
+              const center = await mousePoint(userNote);
+              const point = { ...await page.evaluate<{ x: number; y: number }>(`(() => {
+                const { left, top, width, height } = document.querySelector(${JSON.stringify(userNote)}).getBoundingClientRect();
+                return { x: left + width / 2, y: top + Math.min(8, height / 4) };
+              })()`), radiusX: 1, radiusY: 1 };
+              assert.ok(point.y < center.y);
+              await page.ready(`document.elementFromPoint(${point.x}, ${point.y})?.closest('[data-message-action]') === ` +
+                `document.querySelector(${JSON.stringify(userNote)})`);
               await page.command('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
               await page.command('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
             };

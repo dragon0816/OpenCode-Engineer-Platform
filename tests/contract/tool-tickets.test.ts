@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { delegationTools } from '../../apps/adapter/src/opencode/delegation-tools.ts';
 import { delegateTool, sessionPermissions, statusTool } from '../../apps/adapter/src/opencode/permissions.ts';
-import { allowedToolDefinitions } from '../../apps/adapter/src/opencode/scoped-completion.ts';
+import { allowedToolDefinitions, refusedToolNote, withoutToolCalls } from '../../apps/adapter/src/opencode/scoped-completion.ts';
 import { ToolTickets } from '../../apps/adapter/src/opencode/tool-tickets.ts';
 import { nonceMarker, stripTransport, transportField } from '../../apps/adapter/src/opencode/tool-transport.ts';
 
@@ -102,4 +102,19 @@ test('Advertise a Gateway-compatible delegation schema and enforce both input mo
     assert.ok(attempt.issue(delegateTool, 'external-call', external));
     assert.throws(() => attempt.issue(delegateTool, 'mixed-call', { ...external, task: native.task }));
   } finally { tickets.close(); }
+});
+
+test('a tool call the turn cannot run is dropped and the turn ends with a note instead of failing', () => {
+  const frames = [
+    { id: 'chunk', object: 'chat.completion.chunk', created: 1, model: 'synthetic', choices: [{ index: 0,
+      delta: { role: 'assistant', content: 'Working on it.', tool_calls: [{ index: 0, id: 'call-1', type: 'function',
+        function: { name: 'bash', arguments: '{"command":"whoami"}' } }] }, finish_reason: null }] },
+    { id: 'chunk', object: 'chat.completion.chunk', created: 1, model: 'synthetic', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+  ];
+  const rewritten = withoutToolCalls(frames);
+  assert.doesNotMatch(JSON.stringify(rewritten), /tool_calls|whoami/);
+  assert.equal(rewritten.flatMap(frame => (frame.choices as { delta?: { content?: string } }[]).map(choice => choice.delta?.content ?? ''))
+    .join(''), 'Working on it.' + refusedToolNote);
+  assert.deepEqual(rewritten.at(-1)?.choices, [{ index: 0, delta: {}, finish_reason: 'stop' }]);
+  assert.equal(rewritten.filter(frame => (frame.choices as { finish_reason?: string }[]).some(choice => choice.finish_reason)).length, 1);
 });

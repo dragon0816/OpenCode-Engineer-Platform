@@ -21,7 +21,9 @@ import { connect, connection, edgeExecutable, releaseProfile } from './edge-cdp.
 
 // 'allowlist' serves an approved Workflow's website steps: only its declared origins (scheme, host and port) are reachable,
 // private and loopback hosts included when declared, and nothing else (design D6).
-export type NetworkPolicy = 'public' | 'owner' | 'allowlist';
+// 'open' serves Workflow website steps since the owner directive of 2026-11-30: any http or https host the steps open,
+// intranet and private hosts included, resolved by the operating system. The browser holds it alone.
+export type NetworkPolicy = 'public' | 'owner' | 'allowlist' | 'open';
 export type Browser = ReturnType<typeof connection>;
 export type HandoffKind = 'captcha' | 'sign-in';
 export type HandoffMessage = { 'zh-TW': string; en: string };
@@ -119,6 +121,7 @@ function policyProxy(lookup: Lookup, dial: Dial, ownerDial: (host: string, port:
     }
     // An owner-initiated read may reach any host its own tab asked for, resolved by the operating system.
     if (current.policy === 'owner' && current.grants.has(host)) return Promise.resolve({ address: host, owner: true });
+    if (current.policy === 'open') return Promise.resolve({ address: host, owner: true });
     if (isIP(host)) return Promise.resolve(publicAddress(host) ? { address: host, owner: false } : undefined);
     if (!publicHostname(host)) return Promise.resolve(undefined);
     let answer = current.pinned.get(host);
@@ -303,7 +306,7 @@ export class WebEdge {
       const instance = await this.launch(binary, signal);
       // Shared model reads keep one policy period. An owner read always holds the browser alone.
       // Each Workflow website step starts its own period, so its origins never carry over to other work.
-      if (instance.proxy.policy !== policy || policy === 'allowlist') instance.proxy.begin(policy, origins);
+      if (instance.proxy.policy !== policy || policy === 'allowlist' || policy === 'open') instance.proxy.begin(policy, origins);
       const lease: EdgeLease = {
         browser: instance.browser, policy, signal, ...(origins && { origins }),
         tab: async keep => {
@@ -584,6 +587,7 @@ export class WebEdge {
       if (!target || !['http:', 'https:'].includes(target.protocol) || target.username || target.password) return deny('scheme');
       if (policy === 'owner') instance.proxy.grant(host);
       else if (policy === 'allowlist') { if (!origins?.has(edgeOriginKey(target))) return deny('address'); }
+      else if (policy === 'open') { /* Workflow website steps may reach any http or https host. */ }
       else if (!(isIP(host) ? publicAddress(host) : publicHostname(host))) return deny('address');
       if (event.request.headers['Service-Worker'] || event.request.headers['service-worker']) return deny('resource');
       void tab.send('Fetch.continueRequest', { requestId: event.requestId }).catch(() => {});

@@ -9,12 +9,16 @@ import type { WorkflowUploads } from './workflow-uploads.ts';
 export const salesWorkbookTarget = 'office/sales-orders-workbook@1.0.0';
 export const salesWorkbookGrant = (value: unknown) => typeof value === 'string' && uuid.test(value)
   ? { id: value, kind: 'folder' as const, mode: 'read-write' as const } : undefined;
+/** An absolute local output folder for the report (no folder permission since 2026-11-30). */
+export const salesWorkbookFolder = (value: unknown) => typeof value === 'string' && value.length <= 2048 &&
+  /^[a-z]:[\\/]/i.test(value) && !/[\x00-\x1f<>:"|?*]/.test(value.slice(2)) ? value : undefined;
 
 export function salesWorkbookInputs(inputs: Record<string, unknown>) {
   return typeof inputs.mapping === 'string' && uuid.test(inputs.mapping) &&
     typeof inputs.approved === 'boolean' && typeof inputs.table === 'string' && /^[a-z][a-z\d_]{0,63}$/.test(inputs.table) &&
     !!objectRecord(inputs.browser) && !!objectRecord(inputs.settings) && Array.isArray(inputs.sample) &&
-    (inputs.grant === undefined || !!salesWorkbookGrant(inputs.grant));
+    (inputs.grant === undefined || !!salesWorkbookGrant(inputs.grant)) &&
+    (inputs.folder === undefined || !!salesWorkbookFolder(inputs.folder)) && (inputs.grant === undefined || inputs.folder === undefined);
 }
 
 export async function workflowSalesWorkbook(inputs: Record<string, unknown>, uploads: WorkflowUploads, preview: boolean) {

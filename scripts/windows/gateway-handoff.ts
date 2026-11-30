@@ -1,12 +1,12 @@
 import { spawn } from 'node:child_process';
-import { createReadStream } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
-import { createInterface } from 'node:readline';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gatewaySetup } from '../../apps/adapter/src/http/gateway-setup.ts';
 import { builtinGatewayHome, pythonGatewayCli } from '../../apps/adapter/src/llm-gateway/control.ts';
+import { findGateway, gatewayHomes, healthy, readGatewayKey, readHandoff, writeDetectedHandoff } from '../../apps/adapter/src/llm-gateway/detect.ts';
+import type { GatewayHomes } from '../../apps/adapter/src/llm-gateway/detect.ts';
 import type { GatewayCli } from '../../apps/adapter/src/llm-gateway/control.ts';
 import { changeFirewallRule, firewallHelperScript } from '../../apps/adapter/src/llm-gateway/lan.ts';
 import type { CommandRunner } from '../../apps/adapter/src/llm-gateway/lan.ts';
@@ -19,6 +19,8 @@ import type { GatewayBuiltinStage, GatewayHandoffStage } from '../../packages/co
 import { gatewayHandoffStage } from '../../packages/contracts/src/gateway-handoff.ts';
 
 const defaultHealth = 'http://127.0.0.1:4000/health/liveliness';
+export { findGateway, gatewayHomes, parseGatewayHandoff, readGatewayKey } from '../../apps/adapter/src/llm-gateway/detect.ts';
+export type { FoundGateway, GatewayHomes } from '../../apps/adapter/src/llm-gateway/detect.ts';
 const installerTimeout = 600_000;
 
 const nonempty = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
@@ -45,54 +47,8 @@ export function parseGatewayManifest(value: unknown) {
   return { archive, sha256, installer, installerArgs: installerArgs as string[] };
 }
 
-export function parseGatewayHandoff(value: unknown) {
-  const handoff = fields(value);
-  if (!handoff || handoff.formatVersion !== 1) return;
-  const { baseUrl, healthUrl, keyFile, keyName, defaultModel, installDir, version } = handoff;
-  if (!nonempty(baseUrl) || !httpUrl(baseUrl) || !nonempty(healthUrl) || !httpUrl(healthUrl) ||
-    !nonempty(keyFile) || !/^(?:[a-z]:[\\/]|[\\/]{2}[^\\/?.][^\\/]*[\\/][^\\/]+[\\/])/i.test(keyFile) ||
-    /[\u0000-\u001f]/.test(keyFile) || !nonempty(keyName) || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(keyName) ||
-    (defaultModel !== undefined && !nonempty(defaultModel)) || !nonempty(installDir) || !nonempty(version)) return;
-  return { baseUrl, healthUrl, keyFile, keyName, defaultModel };
-}
-
 async function readJson(path: string) {
   return JSON.parse((await readFile(path, 'utf8')).replace(/^\uFEFF/, '')) as unknown;
-}
-
-export async function readGatewayKey(path: string, name: string) {
-  if (!(await stat(path)).isFile()) return;
-  const input = createReadStream(path, { encoding: 'utf8' });
-  const lines = createInterface({ input, crlfDelay: Infinity });
-  const prefix = name + '=';
-  try {
-    for await (const line of lines) {
-      const text = line.replace(/^\uFEFF/, '');
-      if (!text.startsWith(prefix)) continue;
-      const value = text.slice(prefix.length).trim();
-      return /^(['"]).*\1$/.test(value) ? value.slice(1, -1) : value;
-    }
-  } finally {
-    lines.close();
-    input.destroy();
-  }
-}
-
-async function readHandoff(path: string) {
-  try {
-    const handoff = parseGatewayHandoff(await readJson(path));
-    return handoff ? { handoff } : { stage: 'handoff-invalid' } as const;
-  } catch (error) {
-    return { stage: (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'handoff-missing' : 'handoff-invalid' } as const;
-  }
-}
-
-async function healthy(url: string, fetchGateway: typeof fetch) {
-  try {
-    const response = await fetchGateway(url, { redirect: 'manual', signal: AbortSignal.timeout(3_000) });
-    await response.body?.cancel().catch(() => {});
-    return response.status === 200;
-  } catch { return false; }
 }
 
 export function gatewayInstallerExit(code: number | null): GatewayHandoffStage {
@@ -125,53 +81,6 @@ function runPowerShell(script: string, args: string[], cwd: string) {
       resolve(timedOut ? 'timeout' : null);
     });
   });
-}
-
-/** Gateway homes checked after the handoff file: AEP's built-in gateway, then OEP's own. */
-export type GatewayHomes = { aep?: string; oep?: string };
-
-export function gatewayHomes(env: NodeJS.ProcessEnv = process.env): GatewayHomes {
-  return { aep: env.LOCALAPPDATA ? join(env.LOCALAPPDATA, 'AgenticEngineeringPlatform', 'gateway') : undefined,
-    oep: builtinGatewayHome(env) };
-}
-
-export type FoundGateway = {
-  source: 'handoff' | 'aep' | 'oep' | 'health'; baseUrl: string; healthUrl: string; keyFile?: string; keyName: string;
-  defaultModel?: string;
-};
-
-/** A gateway home with a token file: its gateway.json port (default 4000) and key file (gateway.env or secrets_file). */
-async function homeGateway(home: string, source: 'aep' | 'oep'): Promise<FoundGateway | undefined> {
-  let settings: Record<string, unknown> = {};
-  try { settings = fields(await readJson(join(home, 'gateway.json'))) ?? {}; }
-  catch { /* No settings file: the defaults apply. */ }
-  const custom = settings.secrets_file;
-  const keyFile = nonempty(custom) && isAbsolute(custom) && !/[\u0000-\u001f]/.test(custom) ? custom : join(home, 'gateway.env');
-  if (!(await stat(keyFile).catch(() => undefined))?.isFile()) return;
-  const port = typeof settings.port === 'number' && Number.isInteger(settings.port) && settings.port >= 1024 && settings.port <= 65535
-    ? settings.port : 4000;
-  const baseUrl = 'http://127.0.0.1:' + port;
-  return { source, baseUrl, healthUrl: baseUrl + '/health/liveliness', keyFile, keyName: 'LITELLM_MASTER_KEY',
-    ...(nonempty(settings.default_model) && { defaultModel: settings.default_model }) };
-}
-
-/**
- * The detection order of DECISIONS 2026-11-30 "Port AEP's built-in LLM gateway into OEP": the handoff file, AEP's
- * gateway home, OEP's gateway home, then the health route on port 4000 (which finds a gateway without its key).
- */
-export async function findGateway(handoffPath: string, homes: GatewayHomes, fetchGateway: typeof fetch = fetch, probe = true):
-  Promise<{ found?: FoundGateway; handoffStage?: 'handoff-missing' | 'handoff-invalid' }> {
-  const { handoff, stage } = await readHandoff(handoffPath);
-  if (handoff) return { found: { source: 'handoff', ...handoff } };
-  for (const [source, home] of [['aep', homes.aep], ['oep', homes.oep]] as const) {
-    const found = home ? await homeGateway(home, source) : undefined;
-    if (found) return { found, handoffStage: stage };
-  }
-  if (probe && await healthy(defaultHealth, fetchGateway)) {
-    return { found: { source: 'health', baseUrl: defaultHealth.replace('/health/liveliness', ''), healthUrl: defaultHealth,
-      keyName: 'LITELLM_MASTER_KEY' }, handoffStage: stage };
-  }
-  return { handoffStage: stage };
 }
 
 export async function prepareGateway(setupDir: string, handoffPath: string, fetchGateway = fetch,
@@ -297,6 +206,8 @@ export async function applyGatewayHandoff(dataRoot: string, path: string, prepar
   try { key = await readGatewayKey(found.keyFile, found.keyName); }
   catch { return 'key-unavailable'; }
   if (!key) return 'key-unavailable';
+  // A gateway found by its process or scheduled task gets a handoff file, so later upgrades find it directly.
+  await writeDetectedHandoff(path, found);
   try {
     const web = join(dataRoot, 'web');
     await mkdir(web, { recursive: true });
