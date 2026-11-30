@@ -63,6 +63,17 @@ export function nodeManagerFolders(environment: NodeJS.ProcessEnv) {
     ...windowsDirectory(environmentValue(environment, 'VOLTA_HOME'), 'bin'), ...windowsDirectory(local, 'Volta', 'bin')];
 }
 
+export function userNodeFolders(environment: NodeJS.ProcessEnv) {
+  const programs = ['ProgramFiles', 'ProgramFiles(x86)'].flatMap((name) => windowsDirectory(environmentValue(environment, name), 'nodejs'));
+  return [...new Set([...pathFolders(environment), ...programs, ...nodeManagerFolders(environment)])]
+    .filter((folder) => isFile(win32.join(folder, 'node.exe')));
+}
+
+export function prependPath(environment: Record<string, string>, folder: string) {
+  const path = Object.keys(environment).find((key) => key.toUpperCase() === 'PATH') ?? 'PATH';
+  environment[path] = [folder, environment[path]].filter(Boolean).join(';');
+}
+
 // Where the providers' own Windows installers put the CLI.
 function knownLocations(provider: Provider, environment: NodeJS.ProcessEnv) {
   const home = environmentValue(environment, 'USERPROFILE');
@@ -153,6 +164,7 @@ export function helperCommand(file: string, args: string[], environment: NodeJS.
 type Launch = {
   file: string; args: string[]; cwd: string; environment: Record<string, string>; signal: AbortSignal; timeoutMs: number;
   input?: string; job?: boolean; relay?: { provider: Provider; relay?: LoginRelay; answer?: string };
+  onOutput?: () => void;
 };
 
 // The Job wrapper exits 250 when processes the CLI started could not be ended, and 251 when it could not start the CLI.
@@ -181,7 +193,7 @@ function endTree(child: ChildProcessWithoutNullStreams, job: boolean) {
 }
 
 export function runHelperProcess(launch: Launch): Promise<CliReceipt> {
-  const { signal, timeoutMs, input, relay } = launch;
+  const { signal, timeoutMs, input, relay, onOutput } = launch;
   signal.throwIfAborted();
   const job = Boolean(launch.job && process.platform === 'win32');
   const child = startProcess(launch);
@@ -213,6 +225,7 @@ export function runHelperProcess(launch: Launch): Promise<CliReceipt> {
         return;
       }
       streams[stream].push(chunk);
+      onOutput?.();
     };
     child.stdout.on('data', collect(0));
     child.stderr.on('data', collect(1));
@@ -296,8 +309,15 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
       signal.throwIfAborted();
       const file = await findHelperCli(provider, owner, search, signal);
       if (!file) return { installation: 'missing' };
+      // OEP may still have an old PATH when the owner installs Node while the workbench is open.
+      const node = search && provider === 'gemini_cli' && userNodeFolders(owner)[0];
+      const environment = (operation: 'probe' | 'login' | 'run') => {
+        const env = helperEnvironment(provider, owner, operation);
+        if (node) prependPath(env, node);
+        return env;
+      };
       const launch = (args: string[], stop: AbortSignal, operation: 'probe' | 'login', extra: Partial<Launch> = {}) =>
-        runHelperProcess({ file, args, cwd: ownerHome(owner), environment: helperEnvironment(provider, owner, operation), signal: stop,
+        runHelperProcess({ file, args, cwd: ownerHome(owner), environment: environment(operation), signal: stop,
           timeoutMs: operation === 'login' ? loginTimeoutMs : probeDeadline, ...extra });
       const cli: HelperCli = {
         probe: async (args, stop) => {
@@ -333,7 +353,7 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
           stop.throwIfAborted();
           await release();
           stop.throwIfAborted();
-          return runHelperProcess({ file, args, cwd: copy.work.root, environment: helperEnvironment(provider, owner, 'run'), signal: stop,
+          return runHelperProcess({ file, args, cwd: copy.work.root, environment: environment('run'), signal: stop,
             timeoutMs, input: copy.prompt, job });
         },
       };
