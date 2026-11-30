@@ -69,10 +69,11 @@ test('the Gateway image model reads the image only for a Gateway assistant, afte
     } });
   try {
     const knowledge = { ocrVision: ocrVision(relay, new ModelSeat(), [textAlias, alias], () => textAlias) } as Runtime['knowledge'];
-    const local = await recognizeDocument(image, ocrOptions('en-US', 'model', false), knowledge, textAlias, signal()).catch(error => error);
-    assert.deepEqual(counts, { probes: 0, uploads: 0 }, 'A non-Gateway assistant never sends the image');
+    // `engine: "local"` keeps the image on the computer; the model engine applies to every assistant since 2026-11-30.
+    const local = await recognizeDocument(image, ocrOptions('en-US', 'local'), knowledge, textAlias, signal()).catch(error => error);
+    assert.deepEqual(counts, { probes: 0, uploads: 0 }, 'Local OCR never sends the image');
     if (local instanceof Error) assert.equal((local as { detail?: { code: string } }).detail?.code, 'ocr-no-text');
-    const result = await recognizeDocument(image, ocrOptions('en-US', 'model', true), knowledge, textAlias, signal());
+    const result = await recognizeDocument(image, ocrOptions('en-US', 'model', false), knowledge, textAlias, signal());
     assert.deepEqual(counts, { probes: 1, uploads: 1 });
     assert.deepEqual(result.pages.map(({ status, engine }) => ({ status, engine })), [{ status: 'model', engine: alias }]);
     // The model returns text without positions.

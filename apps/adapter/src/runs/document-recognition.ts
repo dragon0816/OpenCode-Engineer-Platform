@@ -40,11 +40,11 @@ export function parseOcrRequest(language: unknown, engine: unknown) {
 }
 
 /**
- * The OCR options for a caller. `gateway` is true only when the work runs for an assistant on the company Gateway, which
- * is the classification rule for sending an image to the Gateway image model. Otherwise OCR stays local.
+ * The OCR options for a caller. Since the owner directive of 2026-11-30 the chosen engine applies to every assistant:
+ * the Gateway image model is no longer limited to assistants on the Gateway. `engine: "local"` still keeps OCR local.
  */
-export function ocrOptions(language: OcrLanguage, engine: OcrEngine, gateway: boolean): OcrOptions {
-  return { language, mode: gateway ? engine : 'local' };
+export function ocrOptions(language: OcrLanguage, engine: OcrEngine, _gateway?: boolean): OcrOptions {
+  return { language, mode: engine };
 }
 
 function clip(lines: OcrTextLine[]) {

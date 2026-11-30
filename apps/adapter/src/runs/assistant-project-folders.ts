@@ -583,7 +583,7 @@ export class ProjectFolders {
 
   async terminalGit(agent: string, revision: number, workingTree: boolean, signal: AbortSignal) {
     const binding = this.get(agent);
-    if (!binding || binding.revision !== revision || binding.classification === 'confidential') throw conflict();
+    if (!binding || binding.revision !== revision) throw conflict();
     const files = await workspaceTask('projectGit', [binding, this.root, this.requireGrant(binding), workingTree], signal);
     signal.throwIfAborted();
     this.requireBinding(agent, binding);
@@ -665,7 +665,7 @@ export class ProjectFolders {
   async stage(agent: string, id: string, source: Source, origin: Origin, proposed: readonly ChangeFile[], bindingRevision?: number,
     signal = AbortSignal.timeout(30_000), regeneration?: Regeneration) {
     const binding = this.get(agent);
-    if (!binding || bindingRevision !== undefined && binding.revision !== bindingRevision || source !== 'workflow' && binding.classification === 'confidential') {
+    if (!binding || bindingRevision !== undefined && binding.revision !== bindingRevision) {
       throw conflict();
     }
     if (!proposed.length || proposed.length > 48) throw invalid();

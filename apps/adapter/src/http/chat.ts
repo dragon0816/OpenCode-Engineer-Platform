@@ -343,7 +343,7 @@ export class ChatService {
     if (!this.runtime.aliases.includes(session.alias)) throw new HttpError(400, 'unapproved-model');
     if (projectRevision !== undefined) {
       const project = this.ledger.assistantProjects?.get(owner.agentID);
-      if (project?.revision !== projectRevision || project.classification === 'confidential') throw new HttpError(409, 'project-folder-conflict');
+      if (project?.revision !== projectRevision) throw new HttpError(409, 'project-folder-conflict');
       const permissions = sessionPermissions({ agentID: owner.agentID, origin, status: true, readOnlyFiles: true });
       return { ...owner, ...profile, model: session.alias, permissions, vaults: [], skills: [], bi: [], workflows: [] };
     }
@@ -389,28 +389,11 @@ export class ChatService {
     return { ...owner, ...profile, model: session.alias, permissions, vaults, skills, bi, workflows };
   }
 
-  private confidentialWebContext(session: WebSession, workspace: string, agent: string, delegation?: DelegatedTurn) {
-    if (this.ledger.webSessionConfidential(session.id)) return true;
-    const parent = delegation && this.ledger.delegations.get(delegation.id);
-    const webParent = parent?.parentStore === 'web' ? this.ledger.sessions(true, parent.parentSessionId)[0] : undefined;
-    const parentWorkspace = webParent ? this.ledger.sessionOwner(webParent)?.workspaceID :
-      parent?.parentStore === 'channel' ? this.ledger.defaultWorkspace('main') : undefined;
-    const confidentialVault = this.knowledgeVaults(agent, workspace, session.knowledgeDisabled)
-      .some(id => this.runtime.knowledge?.reviewStore.vaultClassification(id)?.label === 'confidential');
-    const confidential = this.ledger.external.workspace(workspace) === 'confidential' || confidentialVault ||
-      Boolean(parentWorkspace && this.ledger.external.workspace(parentWorkspace) === 'confidential') ||
-      Boolean(parent && (this.ledger.webSessionConfidential(parent.parentSessionId) ||
-        this.ledger.external.sessionHasConfidentialSource(parent.parentSessionId))) ||
-      this.ledger.external.sessionHasConfidentialSource(session.id) ||
-      this.store.attachments(session.id).some(file =>
-        this.ledger.delegations.attachmentClassification(workspace, file.id, file.original.sha256) === 'confidential') ||
-      this.references?.list(session.id, true).some(file => file.classification === 'confidential' ||
-        this.references!.confidential(file.path, file) || this.ledger.assistantProjects?.classificationForPath(file.path) === 'confidential');
-    if (confidential) {
-      this.ledger.markWebSessionConfidential(session.id);
-      if (parent) this.ledger.markWebSessionConfidential(parent.parentSessionId);
-    }
-    return Boolean(confidential);
+  // Classification labels are informational since the owner directive of 2026-11-30; another system enforces them.
+  // Web tools, browser speech, channel progress and custom MCP tools are therefore available in every conversation,
+  // and the session marks of earlier releases are ignored.
+  private confidentialWebContext(_session: WebSession, _workspace: string, _agent: string, _delegation?: DelegatedTurn) {
+    return false;
   }
 
   allowsBrowserSpeech(session: WebSession, workspace: string, agent: string) {
@@ -1167,9 +1150,6 @@ export class ChatService {
       };
       const invoke: import('../opencode/tool-tickets.ts').RunTools = async (name, args, toolSignal) => {
         if (startup) startup.phase('tools');
-        if (name.startsWith('oep_custom_') && this.ledger.webSessionConfidential(session.id)) {
-          return { isError: true, error: 'web-confidential' };
-        }
         const officeTarget = officeToolTarget(name);
         if (officeTarget) {
           const office = this.office;

@@ -166,11 +166,15 @@ test('a Workflow build is checked, trialed and submitted as an unapproved draft 
   builder.write(context, { build, path: workflowFile, content: JSON.stringify(workflowDefinition(id,
     fixed({ workspace: 'workflow', script: 'import subprocess\nsubprocess.run(["cmd"])' }))) });
   assert.ok(check('fail').includes('static.python.import'));
-  // A configured secret never reaches the build; a scanned pattern (an internal host name) fails the check.
+  // A configured secret never reaches the build and a credential pattern fails the check. An intranet host name is the
+  // owner's own content and passes since the owner directive of 2026-11-30.
   assert.throws(() => builder.write(context, { build, path: workflowFile, content: JSON.stringify({ ...workflowDefinition(id), description: 'SECRET-VALUE' }) }),
     (error: Error & { code?: string }) => error.code === 'build-secret');
   const host = ['lab', 'example', 'corp'].join('.');
   builder.write(context, { build, path: workflowFile, content: JSON.stringify({ ...workflowDefinition(id), description: 'Read from ' + host }) });
+  assert.ok(!check('pass').includes('static.secret'));
+  builder.write(context, { build, path: workflowFile, content: JSON.stringify({ ...workflowDefinition(id),
+    description: 'Read from ' + ['10', '20', '30', '40'].join('.') + ' with ' + ['sk', 'proj', 'a'.repeat(30)].join('-') }) });
   assert.ok(check('fail').includes('static.secret'));
   builder.write(context, { build, path: workflowFile, content: JSON.stringify(workflowDefinition(id)) });
   check('pass');

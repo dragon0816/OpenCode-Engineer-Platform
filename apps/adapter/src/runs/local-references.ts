@@ -211,6 +211,7 @@ export class LocalReferences {
 
   list(session: string, includeRevoked = false) { return this.ledger.list(session, includeRevoked); }
 
+  /** Whether a path lies in or contains a location labelled confidential. The label is shown, never enforced. */
   confidential(path: string, selection?: LocalReference) {
     return this.ledger.protectedLocations().some((file) => covers(file, path) ||
       selection && (covers(selection, file.path) || Boolean(selection.git && file.git?.url === selection.git.url)));

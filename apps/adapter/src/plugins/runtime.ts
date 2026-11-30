@@ -444,7 +444,8 @@ export class PluginRuntime {
           return extraction.start({ url }, params.schema, params.allowModel, options);
         }
         const source = grant.sources.get(id(params.source));
-        requirePlugin(source && !source.confidential, 'runtime-forbidden');
+        // A confidential label is informational since 2026-11-30; it no longer stops a plugin from using its source.
+        requirePlugin(source, 'runtime-forbidden');
         requirePlugin(!this.intake || this.intake.bi({ type: 'web', plugin: grant.id, page: grant.page },
           { file: { name: source.name, size: source.bytes.length, read: async () => source.bytes } }), 'runtime-forbidden');
         const status = extraction.start({ ref: source.name, bytes: source.bytes }, params.schema, params.allowModel, options);
@@ -498,7 +499,7 @@ export class PluginRuntime {
         if (method === 'bi.ratebenchmark') return extraction.rateBenchmark(key, params.evaluation, params.choices);
         if (method === 'bi.reconvert') {
           const source = params.source === undefined ? undefined : grant.sources.get(id(params.source));
-          requirePlugin(params.source === undefined || source && !source.confidential, 'runtime-forbidden');
+          requirePlugin(params.source === undefined || source, 'runtime-forbidden');
           const result = extraction.reconvert(key, source && { ref: source.name, bytes: source.bytes }, { worker: run, signal });
           if (source) grant.sources.delete(source.id);
           return result;
@@ -625,7 +626,7 @@ export class PluginRuntime {
     if (job) {
       switch (method) {
         case 'event.post':
-          requirePlugin(this.mailbox && !job.dashboardRead && ![...sources.values()].some(source => source.confidential), 'runtime-forbidden');
+          requirePlugin(this.mailbox && !job.dashboardRead, 'runtime-forbidden');
           return this.mailbox.post(grant.plugin.manifest, params);
         case 'progress.emit':
           allow('progress.emit');
@@ -634,8 +635,7 @@ export class PluginRuntime {
           this.emit(job, { percent: params.percent });
           return null;
         case 'models.complete': {
-          requirePlugin(permissions.modelBroker === 'approved-gateway' && this.knowledge &&
-            ![...sources.values()].some((source) => source.confidential) && ++job.models <= 8, 'runtime-forbidden');
+          requirePlugin(permissions.modelBroker === 'approved-gateway' && this.knowledge && ++job.models <= 8, 'runtime-forbidden');
           const prompt = text(params.prompt, 4_000);
           const input = params.input ?? null;
           requirePlugin(Buffer.byteLength(JSON.stringify(input)) <= 24_000, 'runtime-input');

@@ -2302,8 +2302,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       response.once('close', () => client.abort());
       const access = {
         signal: client.signal, live: () => sessions.has(id) && Boolean(store.executionProfile(agentID, workspaceID)),
-        confidential: (file: ReturnType<typeof references.list>[number]) => store.external.workspace(workspaceID) === 'confidential' ||
-          references.confidential(file.path, file) || store.assistantProjects?.classificationForPath(file.path) === 'confidential',
+        // Labels no longer keep a file from becoming an attachment (owner directive 2026-11-30).
+        confidential: (_file: ReturnType<typeof references.list>[number]) => false,
         audit: uploadAudit,
       };
       const selected = fields === 2 && (picker === 'file' || picker === 'folder') && (locale === 'en' || locale === 'zh-TW')
@@ -2350,9 +2350,6 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
           references.remove(id, file);
           send(response, 200, {});
         } else if (action === 'classify' && labelInput(classification)) {
-          if (classification !== 'confidential' && references.confidential(file.path, file.git ? file : undefined)) {
-            throw new HttpError(409, 'external-confidential');
-          }
           send(response, 200, referenceView(references.classify(id, file, classification)));
         } else if (action === 'reconfirm') {
           send(response, 200, referenceView(await references.reconfirm(id, file, () => sessions.has(id))));

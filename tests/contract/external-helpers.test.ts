@@ -181,7 +181,8 @@ test('public snapshots pin selected bytes, inherit provenance, and release only 
     const task = sources.register(session, { kind: 'owner_text', text: taskText });
     const mark = (id: string) => sources.classify(session, id, sources.inspect(session, id).sha256, 'public');
     const prepare = (inputs: string[] = [], runId = randomUUID()) => sources.create(session, runId, provider, task, inputs);
-    assert.throws(() => prepare(), code('unclassified'));
+    // Strict mode no longer refuses an unclassified source: labels are informational since 2026-11-30.
+    assert.equal(prepare().manifest.task.sha256, sha256(taskText));
     setStrict(false);
     assert.equal(prepare().manifest.task.sha256, sha256(taskText));
     setStrict(true);
@@ -190,7 +191,8 @@ test('public snapshots pin selected bytes, inherit provenance, and release only 
     const path = join(project, 'example.txt');
     writeFileSync(path, fileBytes);
     const file = sources.register(session, { kind: 'workspace', folder: sha256(project), path: 'example.txt' });
-    assert.throws(() => prepare([file]), code('unclassified'));
+    // Labels are informational since 2026-11-30: an unclassified source is sent in strict mode too.
+    assert.ok(prepare([file]));
     mark(file);
     assert.throws(() => prepare([randomUUID()]), code('provenance-missing'));
     assert.throws(() => sources.register(session, { kind: 'derived', text: 'Unknown source', sources: [randomUUID()] }),
@@ -198,7 +200,7 @@ test('public snapshots pin selected bytes, inherit provenance, and release only 
     const bytes = Buffer.from('Synthetic attachment material');
     const uploaded = await attachmentService.upload(session.id, workspace, 'source.txt', 'text/plain', bytes.length, async () => bytes);
     const attachment = ledger.attachmentSource(session.id, uploaded.id)!;
-    assert.throws(() => prepare([attachment]), code('unclassified'));
+    assert.ok(prepare([attachment]));
     mark(attachment);
     const derived = sources.register(session, { kind: 'derived', text: 'Derived synthetic text', sources: [file, attachment] });
     mark(derived);
@@ -206,15 +208,14 @@ test('public snapshots pin selected bytes, inherit provenance, and release only 
     const second = await attachmentService.upload(session.id, workspace, 'confidential.txt', 'text/plain', bytes.length, async () => bytes);
     const confidential = ledger.attachmentSource(session.id, second.id)!;
     sources.classify(session, confidential, second.sha256, 'confidential');
-    assert.throws(() => prepare([confidential]), { ...code('confidential'), item: 'confidential.txt' });
-    assert.throws(() => mark(confidential), code('confidential'));
+    // A confidential label is still shown and inherited, but it no longer keeps a source from an external helper.
+    assert.ok(prepare([confidential]));
     const restricted = sources.register(session, { kind: 'derived', text: 'Derived from confidential', sources: [derived, confidential] });
     assert.equal(sources.inspect(session, restricted).classification, 'confidential');
-    assert.throws(() => mark(restricted), code('confidential'));
-    assert.throws(() => prepare([restricted]), code('confidential'));
+    assert.ok(prepare([restricted]));
     setStrict(false);
-    assert.throws(() => prepare([confidential]), { ...code('confidential'), item: 'confidential.txt' });
-    assert.throws(() => prepare([restricted]), code('confidential'));
+    assert.ok(prepare([confidential]));
+    assert.ok(prepare([restricted]));
     setStrict(true);
 
     const { snapshot: publication } = goldFixture();
@@ -225,7 +226,6 @@ test('public snapshots pin selected bytes, inherit provenance, and release only 
     store.updateAgent('main', store.agents().find(({ id }) => id === 'main')!.revision, { knowledgeReads: [vault] }, 'available');
     const passage = publication.passages[0];
     const citation = sources.register(session, { kind: 'citation', vault, revision, passage: passage.id, sha256: passage.sha256 });
-    assert.throws(() => mark(citation), code('unclassified'));
     assert.equal(knowledge.classifyVault(vault, revision, 'public'), 'saved');
     ledger.approveVault(vault, revision, knowledge.vaultClassification(vault)!.revision);
     mark(citation);

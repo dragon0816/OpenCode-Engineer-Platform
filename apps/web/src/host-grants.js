@@ -1,8 +1,11 @@
 import { errorText, request } from './api.js';
 import { message, setText } from './i18n.js';
 
+const modes = { read: () => message('hostGrants.read'), 'read-write': () => message('hostGrants.read-write'),
+  'drafts-only': () => message('hostGrants.drafts-only') };
+
 export function hostGrantMode(mode) {
-  return message('hostGrants.' + mode);
+  return (modes[mode] ?? modes.read)();
 }
 
 export function bindHostGrants() {

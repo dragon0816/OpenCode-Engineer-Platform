@@ -179,7 +179,7 @@ function setControls() {
   const previous = projectInputs.dataset.session;
   if (previous !== (current?.id ?? '')) find('composer-project-files').value = '';
   projectInputs.dataset.session = current?.id ?? '';
-  projectInputs.hidden = !current || !assistant?.projectFolder || assistant.projectFolder.classification === 'confidential' ||
+  projectInputs.hidden = !current || !assistant?.projectFolder ||
     assistant.modelSource === 'gateway' || stopped || inactive;
   find('project-read').hidden = !current || !find('project-read-folder').options.length || stopped || inactive;
   find('project-read-button').disabled = uploadBusy;

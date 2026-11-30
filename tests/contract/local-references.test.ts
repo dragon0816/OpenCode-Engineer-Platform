@@ -143,11 +143,12 @@ test('reference grants pin large files and folder members, verify identity and a
   store.addProjectFolder('default', folder);
   const external = new ExternalSources(store, { attachments: new AttachmentService(store), references, workspace: () => data }, data);
   const exportMember = () => external.register(session, { kind: 'workspace', folder: sha256(folder), path: 'big.csv' });
-  assert.throws(exportMember, /external-confidential/);
+  // The confidential label no longer blocks an external helper (2026-11-30); big.csv is refused only for its size.
+  assert.throws(exportMember, /external-changed/);
   references.remove(session.id, classified);
   assert.equal(references.get(session.id, directory.id), undefined);
   assert.equal(references.confidential(notes), true);
-  assert.throws(exportMember, /external-confidential/);
+  assert.throws(exportMember, /external-changed/);
   await assert.rejects(() => references.read(session.id, classified, { reference: directory.id, list: true }), rejects('reference-changed'));
   accepted = false;
   assert.deepEqual(await references.pick(session.id, 'file', 'zh-TW', signal, () => true), []);
