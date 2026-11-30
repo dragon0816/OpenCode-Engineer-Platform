@@ -207,9 +207,9 @@ export class PluginRegistry {
     this.acceptCurrent(row, plugin);
   }
 
-  install(token: string, consent: boolean, allowIncompatible: boolean, owner: string) {
+  // The owner's Install click grants what the plugin declares; there is no separate consent (DECISIONS 2026-11-30, 1.0.23 gates).
+  install(token: string, allowIncompatible: boolean, owner: string) {
     const preview = this.previews.get(token);
-    requirePlugin(consent === true, 'consent-required');
     requirePlugin(preview && preview.owner === owner && preview.expires > Date.now(), 'preview-expired');
     const { plugin } = preview;
     this.requireCompatibility(plugin.manifest.oepCompatibility, allowIncompatible);

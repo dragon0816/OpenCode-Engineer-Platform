@@ -508,21 +508,14 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
 
   function installItem(item, allowModel = false, proposal, decline) {
     if (busy) return;
+    // The Install click is the owner's request: no second confirmation (DECISIONS 2026-11-30, 1.0.23 gates).
     if (isItem(item.kind)) {
-      if (proposal && !window.confirm(t('chatProposal.marketFetch'))) return;
       void run('/install', { asset: item.asset, sha256: item.sha256, confirmed: true },
         result => consentStep(result, result.proposalContinuation ?? proposal, decline),
         undefined, proposal);
       return;
     }
-    const consent = t('share.install-confirm', { asset: exactIdentity(item.asset) });
-    const permissions = item.permissions.join(', ') || t('share.none');
-    const dependencies = item.dependencies.map(exactIdentity).join(', ') || t('share.none');
-    const review = [`${t('share.permissions')}: ${permissions}`, `${t('share.dependencies')}: ${dependencies}`];
-    if (item.risk) review.push(`${t('share.risk')}: ${item.risk}`);
-    if (window.confirm(consent + '\n\n' + review.join('\n'))) {
-      void run('/install', { asset: item.asset, sha256: item.sha256, confirmed: true, allowModel }, catalog, undefined, proposal);
-    }
+    void run('/install', { asset: item.asset, sha256: item.sha256, confirmed: true, allowModel }, catalog, undefined, proposal);
   }
 
   function assetDetail(panel, item, versions, proposal, decline) {
@@ -665,12 +658,8 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
       return { name, control, label };
     });
     if (secrets.length) fields.push(element('p', message('share.mcp-secret-help')), ...secrets.map(({ label }) => label));
-    const consent = element('input');
-    consent.type = 'checkbox';
-    consent.id = 'share-mcp-consent';
-    const consentLabel = element('label');
-    consentLabel.className = 'capability-consent';
-    consentLabel.append(consent, element('span', mcpConsentLabels[descriptor.transport]));
+    // The dialog says what the server can do; Install is the owner's click, with no consent checkbox (DECISIONS 2026-11-30).
+    const consentLabel = element('p', mcpConsentLabels[descriptor.transport]);
     const alert = element('p');
     alert.className = 'share-error';
     alert.setAttribute('role', 'alert');
@@ -681,7 +670,7 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
       confirm.disabled = cancel.disabled = true;
       alert.replaceChildren();
       try {
-        const result = await request(endpoint + '/install-mcp', { proposal, data: { token, consent: true,
+        const result = await request(endpoint + '/install-mcp', { proposal, data: { token,
           ...(local && { executable: stripQuotes(program.value), cwd: stripQuotes(folder.value) }) } });
         // Secrets go straight to the existing MCP credential storage, never through the marketplace.
         let failure;
@@ -704,10 +693,9 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
     confirm.className = 'button-primary';
     confirm.id = 'share-mcp-install';
     const update = () => {
-      confirm.disabled = !consent.checked || local && (!program.value.trim() || !folder.value.trim());
+      confirm.disabled = local && (!program.value.trim() || !folder.value.trim());
     };
-    for (const control of [consent, program, folder]) control.addEventListener('input', update);
-    consent.addEventListener('change', update);
+    for (const control of [program, folder]) control.addEventListener('input', update);
     update();
     const actions = element('div');
     actions.className = 'settings-actions';

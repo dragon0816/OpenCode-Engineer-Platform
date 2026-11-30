@@ -30,7 +30,7 @@ test('new items show badges and a top bar list that clear when opened, in zh-TW 
     try {
       const registry = store.pluginRegistry(root, version);
       const preview = registry.preview(samplePlugin({ events: [ownerEvent, importantEvent] }), 'synthetic owner');
-      registry.install(preview.token, true, false, 'synthetic owner');
+      registry.install(preview.token, false, 'synthetic owner');
     } finally { store.close(); }
   }
   postEvent(root, ownerEvent);

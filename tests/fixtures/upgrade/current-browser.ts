@@ -77,7 +77,7 @@ export function seedCurrentBrowserFixture(data: string, projectFolder: string) {
   db.prepare('INSERT INTO web_model_notes VALUES (?,?,?)').run('synthetic-default', null, 'Synthetic note');
 
   const plugins = new PluginRegistry(db, data, '1.0.15');
-  plugins.install(plugins.preview(samplePlugin(), 'synthetic owner').token, true, true, 'synthetic owner');
+  plugins.install(plugins.preview(samplePlugin(), 'synthetic owner').token, true, 'synthetic owner');
 
   const searxng = join(data, 'searxng');
   mkdirSync(join(searxng, 'pycache'), { recursive: true });

@@ -177,7 +177,7 @@ test('the plugin mailbox lists events that wait for the owner', (t) => {
     handler: { kind: 'assistant', assistantId: 'main' } };
   const registry = store.pluginRegistry(root, '0.8.0');
   const preview = registry.preview(samplePlugin({ events: [normal, automatic, important] }), 'owner');
-  registry.install(preview.token, true, false, 'owner');
+  registry.install(preview.token, false, 'owner');
   const mailbox = store.pluginEvents();
   const owner = mailbox.post(sampleID, normal, '{"secret":"document text"}', 100);
   mailbox.post(sampleID, automatic, '{}', 200);

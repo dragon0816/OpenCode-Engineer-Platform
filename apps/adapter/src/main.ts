@@ -915,7 +915,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       if (!/\.oepplugin$/i.test(artifact.name)) throw new ProposalFault('unsupported_source');
       const preview = plugins.preview(artifact.bytes, csrf);
       proposals.bindInstall(id, csrf, input.continuation, { route: '/api/plugins/install', label: artifact.name, prefill: {},
-        check: candidate => candidate.token === preview.token && candidate.consent === true });
+        check: candidate => candidate.token === preview.token });
       return send(response, 200, preview);
     }
     if (path === '/api/product-docs' && method === 'GET') {
@@ -1007,7 +1007,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         const consent = objectRecord(objectRecord(result)?.consent);
         if (consent && (consent.kind === 'plugin' || consent.kind === 'mcp')) {
           next = { route: sharePath + '/install-' + consent.kind, label: '', prefill: {}, cancel,
-            check: candidate => candidate.token === consent.token && candidate.consent === true };
+            check: candidate => candidate.token === consent.token };
         }
         const proposalContinuation = approved?.finish(true, next);
         send(response, 200, proposalContinuation ? { ...objectRecord(result), proposalContinuation } : result);

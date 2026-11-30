@@ -51,7 +51,7 @@ export function sharePlatformManagement(root: string, store: WebStore, knowledge
         case '/detail': return catalog.detail(input.asset);
         case '/install': return installations.install(input.asset, input.sha256, input.confirmed, input.allowModel, owner, holdSelection);
         case '/install-plugin': {
-          const installed = items.installPlugin(input.token, input.consent, input.allowIncompatible, owner);
+          const installed = items.installPlugin(input.token, input.allowIncompatible, owner);
           return { ...installations.view(true), ...installed };
         }
         case '/install-mcp': {

@@ -705,8 +705,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
       }
       sections.push(element('h3', message('plugins.events-declared')), events);
     }
-    const consent = checkbox(message('plugins.consent'));
-    sections.push(consent.label);
+    // Install grants what the plugin declares in one click; there is no consent checkbox (DECISIONS 2026-11-30, 1.0.23 gates).
     const override = checkbox(message('plugins.override'));
     if (!preview.compatible) sections.push(element('p', message('plugins.compatibility', {
       range: preview.oepCompatibility, version: preview.oepVersion,
@@ -714,8 +713,8 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
     const action = preview.trustCurrent ? 'trust-current' : preview.currentVersion === preview.version ? 'reinstall-file' :
       preview.currentVersion ? 'update-file' : 'install';
     openDialog(message('plugins.review-install'), sections, actionLabels[action],
-      preview.compatible ? [consent.box] : [consent.box, override.box], async () => {
-        const data = { token: marketplace?.token ?? preview.token, consent: consent.box.checked, allowIncompatible: override.box.checked };
+      preview.compatible ? [] : [override.box], async () => {
+        const data = { token: marketplace?.token ?? preview.token, allowIncompatible: override.box.checked };
         if (!marketplace) {
           apply(await request('/api/plugins/install', { data, proposal }));
           return;

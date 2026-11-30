@@ -946,10 +946,8 @@ test('uses the synthetic Marketplace for installation, publishing and credential
       await key('ArrowUp', 38);
       await page.ready(`${card('Synthetic Calibration')}?.checkVisibility() && !document.querySelector("#share-workspace").hasAttribute("aria-busy")`);
       await setFilter('search', 'Instructions');
+      // The Install click is the owner's request: no confirmation prompt (DECISIONS 2026-11-30, 1.0.23 gates).
       await page.evaluate('window.confirm = (message) => { window.__installPrompt = message; return false; }');
-      await clickCardAction('Instructions');
-      assert.match(await page.evaluate<string>('window.__installPrompt'), /synthetic\/instructions@1\.10\.0.*Required permissions.*Dependencies/s);
-      assert.equal((await clean(api.get(base + '/catalog'))).installed.length, 0);
 
       assert.equal((await install(agent, 422)).errorDetail.code, 'share-format-unsupported');
       assert.equal(selections.has(agent.identity.name), false);
@@ -964,8 +962,10 @@ test('uses the synthetic Marketplace for installation, publishing and credential
       await page.ready('!document.querySelector("#share-workspace").hasAttribute("aria-busy")');
       await page.evaluate("[...document.querySelectorAll('.share-asset-versions button')].find(node => node.textContent === '1.0.0').click()");
       await page.ready('document.querySelector(".share-asset-versions [aria-pressed=true]").textContent === "1.0.0" && !document.querySelector("#share-workspace").hasAttribute("aria-busy")');
-      await page.evaluate('window.confirm = () => true; document.querySelector("#share-asset-actions .button-primary").click()');
+      await page.evaluate('document.querySelector("#share-asset-actions .button-primary").click()');
       await page.ready(`${card('Instructions')}.querySelector('.share-card-action').textContent === 'Update'`);
+      assert.equal(await page.evaluate('window.__installPrompt'), undefined);
+      await page.evaluate('window.confirm = () => true');
       const installedV1 = await clean(api.get(base + '/catalog'));
       skillId = installedV1.installed[0].localId;
       assert.deepEqual((await findSkill()).enabledFor, []);

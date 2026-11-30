@@ -178,7 +178,6 @@ const messages = {
   'plugin-invalid-package': '外掛套件格式無效或超出大小限制。',
   'plugin-digest-mismatch': '外掛檔案與清單的雜湊不符。',
   'plugin-compatibility-consent': '請先確認要繼續使用相容範圍以外的外掛。',
-  'plugin-consent-required': '請先確認接受外掛所列的權限。',
   'plugin-preview-expired': '外掛預覽已過期或狀態已變更。請重新選檔。',
   'plugin-version-conflict': '請選擇較新的版本。同一版本通常須有相同的套件雜湊。',
   'plugin-migration-unsupported': '此外掛版本需要目前無法執行的資料遷移。',

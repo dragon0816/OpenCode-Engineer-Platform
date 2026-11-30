@@ -98,7 +98,8 @@ test('paired page routes scope worker jobs, sources, and owner publication to th
     const archive = samplePlugin({ runtime: true, timeoutMs: 5_000, dependency: 'openpyxl', events: [event] });
     const preview = await json(await request('/api/plugins/preview', { bytes: archive }));
     assert.deepEqual(preview.events, [event]);
-    await json(await request('/api/plugins/install', { data: { token: preview.token, consent: false } }), 400);
+    // The consent flag is no longer required; a malformed request is still refused.
+    await json(await request('/api/plugins/install', { data: { token: preview.token, allowIncompatible: 'yes' } }), 400);
     await install(archive);
     const otherId = 'oep.synthetic-other';
     const other = samplePlugin({ runtime: true, namespace: otherId });

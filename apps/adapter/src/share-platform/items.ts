@@ -136,13 +136,12 @@ export class ShareItems {
     this.save({ receipts });
   }
 
-  installPlugin(token: unknown, consent: unknown, allowIncompatible: unknown, owner: string) {
-    if (typeof consent !== 'boolean' || allowIncompatible !== undefined && typeof allowIncompatible !== 'boolean') {
-      throw new HttpError(400, 'plugin-consent-required');
-    }
+  // The Install click is the owner's request; plugin and MCP installs need no consent checkbox (DECISIONS 2026-11-30).
+  installPlugin(token: unknown, allowIncompatible: unknown, owner: string) {
+    if (allowIncompatible !== undefined && typeof allowIncompatible !== 'boolean') throw new HttpError(400, 'share-invalid-input');
     const entry = this.take(token, owner, 'plugin');
     if (entry.kind !== 'plugin' || !this.registry) throw unsupported();
-    try { this.registry.install(entry.registryToken, consent, allowIncompatible === true, owner); }
+    try { this.registry.install(entry.registryToken, allowIncompatible === true, owner); }
     catch (error) {
       if (error instanceof PluginError && error.code === 'preview-expired') this.pending.delete(token as string);
       pluginFailure(error);
@@ -157,7 +156,6 @@ export class ShareItems {
   }
 
   installMcp(token: unknown, input: Record<string, unknown>, owner: string) {
-    if (input.consent !== true) throw new HttpError(400, 'share-invalid-input');
     const entry = this.take(token, owner, 'mcp');
     if (entry.kind !== 'mcp') throw unsupported();
     const { descriptor } = entry;

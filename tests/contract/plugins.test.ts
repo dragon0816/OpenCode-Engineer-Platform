@@ -20,7 +20,7 @@ function fixture() {
   const store = new WebStore(web);
   const registry = store.pluginRegistry(root, '0.8.0');
   const install = (bytes = samplePlugin(), allowIncompatible = false) => {
-    registry.install(registry.preview(bytes, owner).token, true, allowIncompatible, owner);
+    registry.install(registry.preview(bytes, owner).token, allowIncompatible, owner);
   };
   const artifact = (pluginVersion = '1.0.0') => {
     using db = new DatabaseSync(web, { readOnly: true });
@@ -130,24 +130,24 @@ test('registry requires package-specific consent, warns on compatibility, and ma
     const preview = registry.preview(bytes, owner);
     assert.equal(preview.compatible, false);
     assert.deepEqual(preview.permissions.operations, ['worker.run']);
-    assert.throws(() => registry.install(preview.token, false, true, owner), /consent-required/);
-    assert.throws(() => registry.install(preview.token, true, true, 'a different browser'), /preview-expired/);
-    assert.throws(() => registry.install(preview.token, true, false, owner), /compatibility-consent/);
+    // The Install click grants what the plugin declares; there is no consent flag to refuse (DECISIONS 2026-11-30).
+    assert.throws(() => registry.install(preview.token, true, 'a different browser'), /preview-expired/);
+    assert.throws(() => registry.install(preview.token, false, owner), /compatibility-consent/);
     assert.deepEqual(registry.list(), []);
-    registry.install(preview.token, true, true, owner);
+    registry.install(preview.token, true, owner);
     assert.equal(registry.list()[0].compatible, false);
     assert.equal(registry.page(sampleID, samplePage, preview.digest).title.en, 'Synthetic builder');
     assert.throws(() => install(samplePlugin({ range: '^2.0.0', body: 'different' }), true), /version-conflict/);
     install(bytes, true);
     const stale = registry.preview(samplePlugin({ version: '1.1.0' }), owner);
     registry.disable(sampleID);
-    assert.throws(() => registry.install(stale.token, true, false, owner), /preview-expired/);
+    assert.throws(() => registry.install(stale.token, false, owner), /preview-expired/);
     assert.throws(() => registry.page(sampleID, samplePage, preview.digest), /disabled/);
     assert.throws(() => registry.enable(sampleID, false), /compatibility-consent/);
     registry.enable(sampleID, true);
     const update = registry.preview(samplePlugin({ version: '1.1.0', dataRead: true }), owner);
     assert.deepEqual(update.previousPermissions?.operations, ['worker.run']);
-    registry.install(update.token, true, false, owner);
+    registry.install(update.token, false, owner);
     assert.deepEqual(registry.list().map(({ version, previousVersion }) => [version, previousVersion]), [['1.1.0', '1.0.0']]);
     assert.throws(() => registry.rollback(sampleID, false), /compatibility-consent/);
     registry.rollback(sampleID, true);
@@ -188,12 +188,12 @@ test('startup disables a changed archive and lets the owner trust or reinstall t
     const preview = registry.trustCurrent(sampleID, owner);
     assert.ok(preview?.trustCurrent);
     assert.equal(registry.list()[0].status, 'integrity-failed');
-    registry.install(preview.token, true, false, owner);
+    registry.install(preview.token, false, owner);
     assert.deepEqual(registry.list()[0].permissions.operations, ['worker.run', 'data.read']);
     writeFileSync(path, 'unreadable archive');
     assert.throws(() => registry.page(sampleID, samplePage, registry.list()[0].digest), /integrity-failed/);
     assert.throws(() => registry.trustCurrent(sampleID, owner), /reinstall-required/);
-    registry.install(registry.preview(samplePlugin(), owner).token, true, false, owner);
+    registry.install(registry.preview(samplePlugin(), owner).token, false, owner);
     assert.equal(registry.list()[0].status, 'enabled');
     assert.equal(existsSync(path), false);
   } finally { reopened.close(); }

@@ -293,7 +293,7 @@ test('installs and publishes plugins and MCP servers only when the marketplace a
     assert.deepEqual(downloads, ['oep-synthetic@1.2.0', 'oep-synthetic@1.2.0']);
     assert.deepEqual(await clean(api.get('/api/plugins')), [], 'Marketplace approval alone installs nothing');
 
-    assert.equal((await post('install-plugin', { token: consent.token, consent: false }, 400)).errorDetail.code, 'plugin-consent-required');
+    assert.equal((await post('install-plugin', { token: consent.token, allowIncompatible: 'yes' }, 400)).errorDetail.code, 'share-invalid-input');
     assert.equal((await post('install-plugin', { token: randomUUID(), consent: true }, 409)).errorDetail.code, 'share-consent-expired');
     assert.deepEqual(await clean(api.get('/api/plugins')), []);
     const installed = await post('install-plugin', { token: consent.token, consent: true });
@@ -433,12 +433,14 @@ test('installs and publishes plugins and MCP servers only when the marketplace a
       const consentText = await page.evaluate<string>(`${dialog}.innerText`);
       assert.match(consentText, /合成外掛[\s\S]*Synthetic OEP fixture[\s\S]*市集發布者：synthetic-team[\s\S]*市集審核：已核准[\s\S]*申請權限/);
       assert.ok(consentText.includes(plugin.sha256));
-      assert.equal(await page.evaluate(`${dialog}.querySelector('.settings-actions button:last-child').disabled`), true);
+      // Install is enabled at once: no consent checkbox (DECISIONS 2026-11-30, 1.0.23 gates).
+      assert.equal(await page.evaluate(`${dialog}.querySelector('.settings-actions button:last-child').disabled`), false);
+      assert.equal(await page.evaluate(`${dialog}.querySelectorAll('input[type=checkbox]').length`), 0);
       await page.evaluate(`${dialog}.querySelector('.settings-actions button').click()`);
       await page.ready(`!${dialog}.open`);
       assert.deepEqual(await clean(api.get('/api/plugins')), [], 'Cancelling the local consent installs nothing');
       await openPluginConsent();
-      await page.evaluate(`${dialog}.querySelector('input[type=checkbox]').click(); ${dialog}.querySelector('.settings-actions button:last-child').click()`);
+      await page.evaluate(`${dialog}.querySelector('.settings-actions button:last-child').click()`);
       await page.ready(`!${dialog}.open && ${action('Oep Synthetic')}.textContent === '已安裝 ✓'`);
       assert.equal(await page.evaluate('document.querySelector("#share-feedback").textContent'), '外掛已安裝。可在「能力 → 外掛」管理。');
       assert.equal((await clean(api.get('/api/plugins')))[0].digest, plugin.sha256);
@@ -466,7 +468,6 @@ test('installs and publishes plugins and MCP servers only when the marketplace a
           set('share-mcp-program', ${JSON.stringify('"' + join(folder, 'synthetic-mcp.exe') + '"')});
           set('share-mcp-cwd', ${JSON.stringify(folder)});
           set('share-mcp-secret-0', ${JSON.stringify(mcpSecret)});
-          document.getElementById('share-mcp-consent').click();
         })()`);
         assert.equal(await page.evaluate('document.querySelector("#share-mcp-install").disabled'), false);
         await page.evaluate('document.querySelector("#share-mcp-install").click()');
