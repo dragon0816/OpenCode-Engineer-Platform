@@ -28,5 +28,25 @@
     "purl": "pkg:pypi/numpy@2.5.5",
     "license": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 AND BSD-3-Clause-Open-MPI AND GPL-3.0-or-later WITH GCC-exception-3.1",
     "justification": "Owner decision 2026-11-29 (D9, bundle the data-analysis pack): the official numpy Windows wheel ships OpenBLAS (BSD-3-Clause, LAPACK under BSD-3-Clause-Open-MPI) with the GCC runtime library statically linked under GPL-3.0-or-later WITH GCC-exception-3.1, plus the Microsoft msvcp140 redistributable. The GCC Runtime Library Exception allows distributing the combined work under its own terms. OEP ships the wheel unmodified apart from removing upstream tests, reproduces numpy LICENSE.txt with every bundled notice in THIRD_PARTY_LICENSES.md, and loads it only inside the builder sandbox. Legal review is required before company-wide distribution."
+  },
+  {
+    "purl": "pkg:pypi/numpy@2.5.1",
+    "license": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 AND BSD-3-Clause-Open-MPI AND GPL-3.0-or-later WITH GCC-exception-3.1",
+    "justification": "Built-in LLM gateway (DECISIONS 2026-11-30, owner review requested): the same official numpy Windows wheel composition as the approved numpy 2.5.5 entry (OpenBLAS under BSD-3-Clause and BSD-3-Clause-Open-MPI, the GCC runtime library under GPL-3.0-or-later WITH GCC-exception-3.1, which allows distributing the combined work). Pinned to the version AEP's gateway was verified with, shipped unmodified in vendor/llm-gateway/wheels and loaded only by the separate gateway process."
+  },
+  {
+    "purl": "pkg:pypi/regex@2026.7.19",
+    "license": "Apache-2.0 AND CNRI-Python",
+    "justification": "Built-in LLM gateway (DECISIONS 2026-11-30, owner review requested): CNRI-Python is the OSI-approved permissive license of code the regex module inherits from CPython's sre engine; Apache-2.0 covers the rest. Shipped unmodified with its license text."
+  },
+  {
+    "purl": "pkg:pypi/restrictedpython@8.4",
+    "license": "ZPL-2.1",
+    "justification": "Built-in LLM gateway (DECISIONS 2026-11-30, owner review requested): the Zope Public License 2.1 is an OSI-approved permissive license without copyleft terms. A LiteLLM proxy requirement, shipped unmodified with its license text."
+  },
+  {
+    "purl": "pkg:pypi/email-validator@2.3.0",
+    "license": "Unlicense",
+    "justification": "Built-in LLM gateway (DECISIONS 2026-11-30, owner review requested): the Unlicense dedicates the code to the public domain with a permissive fallback license. A LiteLLM proxy requirement, shipped unmodified."
   }
 ]

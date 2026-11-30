@@ -13,7 +13,7 @@ const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 // Upstream test suites are not needed at run time. Dropping them saves about 22 MB unpacked.
 const testFolder = /^(?:numpy|pandas)\/(?:.+\/)?tests\//;
 
-function noticeText(name, archive) {
+export function noticeText(name, archive) {
   const texts = Object.keys(archive).filter((path) => /\.dist-info\/(?:licen[cs]es\/.+|(?:licen[cs]e|copying|notice|authors)[^/]*)$/i.test(path) &&
     !path.endsWith('/')).sort();
   if (!texts.length) throw new Error('Missing license text in wheel ' + name);

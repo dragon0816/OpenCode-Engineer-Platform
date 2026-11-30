@@ -14,7 +14,9 @@ import { Doctor } from '../../apps/adapter/src/runs/doctor.ts';
 import type { GatewayCli } from '../../apps/adapter/src/llm-gateway/control.ts';
 import { firewallElevationCommand, firewallHelperArguments, firewallQueryCommand, lanOutcome } from '../../apps/adapter/src/llm-gateway/lan.ts';
 import type { CommandRunner } from '../../apps/adapter/src/llm-gateway/lan.ts';
-import { installGatewayRuntime, wheelMemberPath } from '../../apps/adapter/src/llm-gateway/runtime.ts';
+import { installGatewayRuntime, parseWheelList, wheelMemberPath } from '../../apps/adapter/src/llm-gateway/runtime.ts';
+import { classify, complianceArtifacts } from '../../scripts/release/compliance.mjs';
+import { gatewayWheelFiles, pypiName } from '../../scripts/release/llm-gateway.mjs';
 import { gatewaySettingsJson, parseGatewaySetupConfig } from '../../apps/adapter/src/llm-gateway/setup-config.ts';
 import { gatewayCredentialNames } from '../../apps/adapter/src/opencode/gateway.ts';
 import { applyGatewayHandoff, findGateway, installBuiltinGateway } from '../../scripts/windows/gateway-handoff.ts';
@@ -467,4 +469,51 @@ test('Doctor shows the built-in gateway area from bounded observations only', ()
   const rejected = doctor.status('gateway');
   assert.ok('values' in rejected);
   assert.deepEqual(rejected.values, {});
+});
+
+test('the gateway wheel pin is exact, excludes litellm-enterprise and passes the license policy', () => {
+  const pin = JSON.parse(readFileSync('config/runtime.pin.json', 'utf8')).llmGateway;
+  const policy = JSON.parse(readFileSync('config/license-allowlist.json', 'utf8')) as { purl: string; license: string }[];
+  assert.equal(pin.litellm, '1.94.1');
+  assert.equal(pin.wheels.length, 106);
+  const names = pin.wheels.map((wheel: { name: string }) => pypiName(wheel.name));
+  assert.equal(new Set(names).size, names.length);
+  assert.ok(names.includes('litellm') && names.includes('litellm-proxy-extras'));
+  assert.ok(!names.includes('litellm-enterprise'), 'the proprietary enterprise package is never bundled');
+  for (const wheel of pin.wheels as { name: string; version: string; file: string; sha256: string; license: string }[]) {
+    const filename = wheel.file.split('/').pop()!;
+    assert.match(filename, /-(?:cp312-cp312-win_amd64|cp3\d+-abi3-win_amd64|py3-none-win_amd64|py2\.py3-none-win_amd64|py3-none-any|py2\.py3-none-any)\.whl$/, filename);
+    assert.match(wheel.sha256, /^[a-f0-9]{64}$/);
+    assert.match(wheel.file, /^[a-f0-9]{2}\/[a-f0-9]{2}\/[a-f0-9]{60}\//);
+    const kind = classify(wheel.license);
+    const purl = 'pkg:pypi/' + pypiName(wheel.name) + '@' + wheel.version;
+    assert.ok(kind === 'permissive' || kind === 'weak copyleft' || policy.some(item => item.purl === purl && item.license === wheel.license),
+      purl + ' ' + wheel.license);
+  }
+  const total = pin.wheels.reduce((sum: number, wheel: { size: number }) => sum + wheel.size, 0);
+  assert.ok(total > 130e6 && total < 150e6, 'documented size ' + total);
+});
+
+test('release packaging ships the gateway wheels unmodified with a verified list and one license entry each', () => {
+  const wheel = (name: string, files: Record<string, string>) => zipSync(Object.fromEntries(Object.entries(files).map(([path, text]) => [path, Buffer.from(text)])));
+  const bytes = [
+    wheel('alpha', { 'alpha/__init__.py': '', 'alpha-1.0.dist-info/licenses/LICENSE': 'MIT text' }),
+    wheel('tokenizers', { 'tokenizers/__init__.py': '', 'tokenizers-0.23.1.dist-info/METADATA': '' }),
+    wheel('six', { 'six.py': '', 'six-1.17.0.dist-info/LICENSE': 'MIT text' }),
+  ];
+  const pin = { litellm: '1.94.1', wheels: [
+    { name: 'alpha', version: '1.0', file: 'aa/bb/' + 'c'.repeat(60) + '/alpha-1.0-py3-none-any.whl', sha256: sha256(bytes[0]), license: 'MIT' },
+    { name: 'tokenizers', version: '0.23.1', file: 'aa/bb/' + 'd'.repeat(60) + '/tokenizers-0.23.1-cp310-abi3-win_amd64.whl', sha256: sha256(bytes[1]), license: 'Apache-2.0' },
+    { name: 'six', version: '1.17.0', file: 'aa/bb/' + 'e'.repeat(60) + '/six-1.17.0-py2.py3-none-any.whl', sha256: sha256(bytes[2]), license: 'MIT' },
+  ] };
+  const { files, components } = gatewayWheelFiles(pin, bytes, [{ purl: 'pkg:pypi/six@1.17.0' }]);
+  assert.deepEqual(Object.keys(files).sort(), ['vendor/llm-gateway/wheels.json', 'vendor/llm-gateway/wheels/alpha-1.0-py3-none-any.whl',
+    'vendor/llm-gateway/wheels/six-1.17.0-py2.py3-none-any.whl', 'vendor/llm-gateway/wheels/tokenizers-0.23.1-cp310-abi3-win_amd64.whl']);
+  assert.equal(files['vendor/llm-gateway/wheels/alpha-1.0-py3-none-any.whl'], bytes[0]);
+  const list = parseWheelList(JSON.parse(Buffer.from(files['vendor/llm-gateway/wheels.json']).toString('utf8')));
+  assert.deepEqual(list?.wheels.map(item => [item.filename, item.sha256]), pin.wheels.map(item => [item.file.split('/').pop(), item.sha256]));
+  assert.deepEqual(components.map(item => item.purl), ['pkg:pypi/alpha@1.0', 'pkg:pypi/tokenizers@0.23.1'], 'a component listed for another set appears once');
+  assert.match(components[1].text, /Apache License/);
+  assert.ok(complianceArtifacts(components)['THIRD_PARTY_LICENSES.md'].toString().includes('## tokenizers 0.23.1'));
+  assert.throws(() => gatewayWheelFiles(pin, bytes.slice(1)), /pin mismatch/);
 });

@@ -57,7 +57,7 @@ const categories = new Map(Object.entries({
 }));
 
 export function classify(license) {
-  const parts = license.split(/ (?:AND|OR) /);
+  const parts = license.replace(/[()]/g, '').split(/ (?:AND|OR) /);
   const classes = parts.map((id) => categories.get(id) ??
     (/^(?:A?GPL)-(?:[123]\.0)-(?:only|or-later)(?: WITH [\w.-]+)?$/.test(id) ? 'strong copyleft' :
       /^LicenseRef-[\w.-]+$/.test(id) ? 'custom' : 'unknown'));
