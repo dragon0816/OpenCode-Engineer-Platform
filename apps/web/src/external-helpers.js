@@ -29,6 +29,7 @@ const field = (input, text) => {
   return label;
 };
 const settingsRoute = '/api/settings/external-helpers';
+export const canInstallExternalHelper = (provider) => provider === 'cursor_agent' || provider === 'gemini_cli';
 const loginLabels = {
   signedIn: message('externalHelpers.status.signedIn'), signedOut: message('externalHelpers.status.signedOut'),
   probeFailed: message('externalHelpers.status.probeFailed'), unknown: message('externalHelpers.status.loginUnknown'),
@@ -136,6 +137,85 @@ const installGuides = {
 };
 // Only Codex keeps an API key itself. The other CLIs read their key from the owner's environment, as in a terminal.
 const keyVariables = { claude_code: 'ANTHROPIC_API_KEY', cursor_agent: 'CURSOR_API_KEY', gemini_cli: 'GEMINI_API_KEY' };
+
+async function installUpdates(provider, signal, showStage) {
+  const response = await request(settingsRoute + '/install', { data: { provider }, signal, raw: true });
+  let pending = '';
+  let result;
+  for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+    const lines = (pending + chunk).split('\n');
+    pending = lines.pop();
+    for (const line of lines) {
+      const update = JSON.parse(line);
+      if (update.stage) showStage(update.stage);
+      else result = update;
+    }
+  }
+  if (!result) throw new Error('Incomplete helper installation response');
+  return result;
+}
+
+function openExternalInstall(setting, opener, onInstalled, onAuthChange) {
+  const { name, provider } = setting;
+  const view = modal(message('externalHelpers.install.prompt', { name }), opener);
+  view.dialog.dataset.externalInstaller = provider;
+  const close = view.actions.querySelector('button');
+  const details = content('pre', '');
+  details.className = 'external-install-output';
+  const nodeDownload = node('a', message('externalHelpers.install.node-download'));
+  nodeDownload.href = 'https://nodejs.org/en/download';
+  nodeDownload.target = '_blank';
+  nodeDownload.rel = 'noopener noreferrer';
+  const version = node('p');
+  const stop = new AbortController();
+  let installed;
+  let busy = false;
+  const signIn = button(message('externalHelpers.login.manage'), () => {
+    view.dialog.close();
+    const returnTo = opener.isConnected ? opener : document.getElementById('provider-' + provider + '-login');
+    openExternalLogin({ ...setting, status: installed }, returnTo, onAuthChange);
+  });
+  const install = button(message('externalHelpers.install.action'), () => void start());
+  const showStage = (stage) => setText(view.status, message('externalHelpers.install.' + stage, { name }));
+  async function start() {
+    if (busy || installed) return;
+    busy = install.disabled = true;
+    details.hidden = nodeDownload.hidden = true;
+    details.textContent = '';
+    showStage('checking');
+    try {
+      const result = await installUpdates(provider, stop.signal, showStage);
+      if (result.issue) {
+        showStage(result.issue);
+        nodeDownload.hidden = !['node-missing', 'npm-missing'].includes(result.issue);
+        details.hidden = !result.output;
+        details.textContent = result.output ?? '';
+        return;
+      }
+      installed = result.status;
+      setText(version, message('externalHelpers.status.version', { version: installed.version }));
+      setText(view.status, '');
+      install.hidden = true;
+      signIn.hidden = false;
+      signIn.disabled = true;
+      await onInstalled();
+    } catch (error) {
+      if (!stop.signal.aborted) setText(view.status, errorText(error));
+    } finally {
+      busy = install.disabled = signIn.disabled = false;
+      if (view.dialog.open) {
+        setText(close, message('externalHelpers.login.close'));
+        (installed ? signIn : close).focus();
+      }
+    }
+  }
+  details.hidden = nodeDownload.hidden = signIn.hidden = true;
+  view.body.append(version, nodeDownload, details);
+  view.actions.prepend(install, signIn);
+  view.dialog.addEventListener('close', () => stop.abort(), { once: true });
+  view.open();
+  return view.dialog;
+}
 
 export function openExternalLogin(setting, opener, onChange) {
   const view = modal(message('externalHelpers.login.title', { provider: setting.name }), opener);
@@ -355,12 +435,14 @@ export function classificationControl(root, label, save, onSaved, ownLabel = lab
 
 export function bindExternalSettings({ list, root, status, onRender, onChange }) {
   let read = 0;
+  let current = new Map();
 
   async function load(focusId) {
     const pending = ++read;
     try {
       const settings = await request(settingsRoute);
       if (pending !== read) return;
+      current = new Map(settings.map((setting) => [setting.provider, setting]));
       const focused = document.activeElement;
       const restore = [list, root].some((container) => container.contains(focused)) ? focused.id : '';
       const rows = [];
@@ -392,6 +474,23 @@ export function bindExternalSettings({ list, root, status, onRender, onChange })
     return loaded && !failure;
   }
 
+  async function installHelper(provider, opener, enable = false) {
+    if (!canInstallExternalHelper(provider)) return;
+    if (!current.has(provider)) await load();
+    const setting = current.get(provider);
+    if (!setting) return;
+    const changed = async () => {
+      await load('provider-' + provider);
+      onChange();
+    };
+    const dialog = openExternalInstall(setting, opener, async () => {
+      try {
+        if (enable) await request(settingsRoute, { data: { provider, enabled: true, revision: setting.revision } });
+      } finally { await changed(); }
+    }, () => void changed());
+    dialog.addEventListener('close', () => void load(opener.id), { once: true });
+  }
+
   function renderHelper(setting) {
     const { provider, status: check } = setting;
     const detected = {
@@ -399,6 +498,7 @@ export function bindExternalSettings({ list, root, status, onRender, onChange })
       unsupported: message('externalHelpers.status.unsupported'), unknown: message('externalHelpers.status.installationUnknown'),
     };
     const installed = check.installation === 'detected';
+    const canInstall = canInstallExternalHelper(provider);
     const row = node('div');
     row.className = 'provider-row';
     row.dataset.helperRow = '';
@@ -440,12 +540,21 @@ export function bindExternalSettings({ list, root, status, onRender, onChange })
     enabled.id = entry.id + '-enabled';
     enabled.className = 'provider-toggle';
     enabled.checked = setting.enabled;
-    enabled.disabled = !installed && !setting.enabled;
+    enabled.disabled = !installed && !setting.enabled && (!canInstall || check.installation === 'unsupported');
     enabled.setAttribute('role', 'switch');
     setAttribute(enabled, 'aria-label', message('providers.enable-provider', { name: setting.name }));
     const enabledLabel = node('label');
     enabledLabel.append(enabled, node('span', message('ui.enable-choice')));
-    row.append(entry, enabledLabel);
+    const rowActions = node('div');
+    rowActions.className = 'provider-row-actions';
+    rowActions.append(enabledLabel);
+    if (canInstall && check.installation === 'missing') {
+      const action = button(message('externalHelpers.install.action'), () => void installHelper(provider, action));
+      action.id = entry.id + '-install';
+      setAttribute(action, 'aria-label', message('externalHelpers.install.named-action', { name: setting.name }));
+      rowActions.append(action);
+    }
+    row.append(entry, rowActions);
 
     const group = node('fieldset');
     group.id = entry.id + '-detail';
@@ -487,7 +596,30 @@ export function bindExternalSettings({ list, root, status, onRender, onChange })
       catch (error) { setText(status, errorText(error)); await load(control.id); }
       if (document.activeElement === document.body) document.getElementById(control.id)?.focus({ preventScroll: true });
     };
-    enabled.addEventListener('change', () => void apply(undefined, enabled));
+    enabled.addEventListener('change', async () => {
+      if (!canInstall || !enabled.checked || installed) {
+        void apply(undefined, enabled);
+        return;
+      }
+      enabled.checked = setting.enabled;
+      if (check.installation === 'missing') {
+        void installHelper(provider, enabled, true);
+        return;
+      }
+      enabled.disabled = true;
+      try {
+        const next = await request(settingsRoute + '/recheck', { data: { provider } });
+        enabled.disabled = false;
+        if (next.installation === 'missing') void installHelper(provider, enabled, true);
+        else if (next.installation === 'detected') {
+          enabled.checked = true;
+          void apply(undefined, enabled);
+        } else await load(enabled.id);
+      } catch (error) {
+        setText(status, errorText(error));
+        enabled.disabled = false;
+      }
+    });
     const limits = Object.entries(setting.limitFields).map(([key, { min, max, initial }]) => {
       const input = node('input');
       input.type = 'number';
@@ -533,7 +665,7 @@ export function bindExternalSettings({ list, root, status, onRender, onChange })
     return { row, group };
   }
 
-  return { load, recheck };
+  return { load, recheck, install: installHelper };
 }
 
 export async function confirmExternal(id, name, opener, signal, onConfirmed) {

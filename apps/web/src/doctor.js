@@ -1,4 +1,5 @@
 import { errorText, request } from './api.js';
+import { canInstallExternalHelper } from './external-helpers.js';
 import { getLocale, message, setText } from './i18n.js';
 
 const areas = {
@@ -10,8 +11,8 @@ const areas = {
     '確認 Edge，完成瀏覽器接手後再重試讀取公開頁面。'],
   settings: ['Settings', '設定', 'Check the settings scope and apply changes in the existing form.',
     '核對設定的適用範圍，並在原表單套用變更。'],
-  helpers: ['External helpers', '外部幫手', 'Install the CLI, recheck the helper in Settings, then sign in and enable it.',
-    '安裝命令列程式，在設定重新檢查該幫手，再登入並啟用。'],
+  helpers: ['External helpers', '外部幫手', 'Check which helpers are installed and signed in. You can install Cursor Agent and Gemini CLI from their details.',
+    '查看幫手是否已安裝及登入。可從詳細資料安裝 Cursor Agent 和 Gemini CLI。'],
   marketplace: ['Marketplace', '市集', 'Check connectivity and sign-in. Verify certificate changes with the publisher before trusting them.',
     '確認連線及登入，憑證變更時先向發行者核對，再更新信任。'],
   plugins: ['Plugins and mailbox', '外掛與信箱', 'Review compatibility, permissions and pending mailbox events.',
@@ -39,7 +40,7 @@ const advice = {
   'first-turn-unclassified': ['The first turn ended before a model call. Review the recorded stage and retest manually.', '首回合在呼叫模型前結束。請核對已記錄的階段，再手動重測。'],
 };
 
-export function bindDoctor(navigate, openDocs) {
+export function bindDoctor(navigate, openDocs, installHelper) {
   const find = id => document.getElementById(id);
   const panel = find('doctor-panel');
   document.body.append(panel);
@@ -94,7 +95,7 @@ export function bindDoctor(navigate, openDocs) {
     find('doctor-report-areas').append(label, ' ');
     selected.set(area, check);
   }
-  function observation(result) {
+  function observation(result, area) {
     const item = make('div');
     const state = statusText[result.status] ?? statusText.unknown;
     const time = result.observedAt ? new Date(result.observedAt).toLocaleString(getLocale()) : '';
@@ -110,6 +111,13 @@ export function bindDoctor(navigate, openDocs) {
       list.append(make('dt', name === 'startupStage' ? message('doctor.startup-stage') : name), make('dd', String(value)));
     }
     item.append(list);
+    const provider = result.values?.provider;
+    if (area === 'helpers' && result.reasonCodes?.includes('not-found') && canInstallExternalHelper(provider)) {
+      const name = provider === 'cursor_agent' ? 'Cursor Agent' : 'Gemini CLI';
+      const install = button(message('externalHelpers.install.named-action', { name }), () => void installHelper(provider, install));
+      install.dataset.doctorInstall = provider;
+      item.append(install);
+    }
     return item;
   }
   async function open() {
@@ -129,7 +137,7 @@ export function bindDoctor(navigate, openDocs) {
             list.dataset.loaded = 'true';
             try {
               const entries = await Promise.all(refs.map(ref => request(route + 'status', { data: { area, itemRef: ref } })));
-              list.append(...entries.map(observation));
+          list.append(...entries.map(entry => observation(entry, area)));
             } catch (error) { list.append(make('p', errorText(error))); }
           });
           evidence.append(list);
