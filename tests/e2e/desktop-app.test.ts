@@ -103,10 +103,12 @@ const jsonLines = (path: string) => existsSync(path) ?
 function launch(executable: string, data: string, args: string[] = [], primary = false, extra: Record<string, string> = {}) {
   // A port file left by the previous run of the same profile must not be mistaken for this one.
   if (primary) rmSync(join(data + '.desktop', 'DevToolsActivePort'), { force: true });
+  const env: NodeJS.ProcessEnv = { ...process.env, OEP_DESKTOP_E2E: '1', OEP_DATA_DIR: data, OEP_LITELLM_BASE_URL: gatewayURL,
+    OEP_LITELLM_API_KEY: randomUUID(), OEP_MODEL_ALIAS: alias, ...extra };
+  // The test opens the GUI even when the caller was started in Electron's Node mode.
+  delete env.ELECTRON_RUN_AS_NODE;
   const child = spawn(executable, [`--data-root=${data}`, '--remote-debugging-port=0', '--use-fake-device-for-media-stream', ...args], {
-    cwd: dirname(executable), stdio: 'ignore', windowsHide: true,
-    env: { ...process.env, OEP_DESKTOP_E2E: '1', OEP_DATA_DIR: data, OEP_LITELLM_BASE_URL: gatewayURL,
-      OEP_LITELLM_API_KEY: randomUUID(), OEP_MODEL_ALIAS: alias, ...extra },
+    cwd: dirname(executable), stdio: 'ignore', windowsHide: true, env,
   });
   const exited = new Promise<number | null>((done, fail) => { child.once('error', fail); child.once('exit', done); });
   return { child, exited, profile: data + '.desktop' };
@@ -318,19 +320,28 @@ test('the packaged desktop app pairs, chats, guards its window, installs plugins
         revision, name: 'Synthetic desktop terminal', projectFolder: { path: folder, classification: 'unclassified', confirm: true },
       });
       const route = '/api/agents/' + agent.id + '/terminal/';
-      const { id } = await page!.api<{ id: string }>(route + 'open', { shell: 'powershell', cols: 240, rows: 24 });
-      const session = route + id;
+      const opened = await page!.api<{ id?: string }>(route + 'open', { shell: 'powershell', cols: 240, rows: 24 });
+      assert.ok(opened.id, 'Packaged terminal open failed. ' + JSON.stringify(opened));
+      const session = route + opened.id;
       let pid: number | undefined;
       try {
         await page!.evaluate(`(() => {
           window.syntheticTerminal = '';
+          window.syntheticTerminalStatus = 'connecting';
           void fetch('/api/bootstrap').then(r => r.json()).then(async ({ csrf }) => {
             const response = await fetch(${JSON.stringify(session + '/stream')}, { method: 'POST',
               headers: { 'content-type': 'application/json', 'x-oep-csrf': csrf }, body: '{"after":0}' });
+            window.syntheticTerminalStatus = 'HTTP ' + response.status;
             for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) window.syntheticTerminal += chunk;
-          });
+            window.syntheticTerminalStatus += ' (stream ended)';
+          }).catch(error => { window.syntheticTerminalStatus = String(error); });
         })()`);
-        await page!.ready("window.syntheticTerminal?.includes('PS ')");
+        await page!.ready("window.syntheticTerminal?.includes('PS ')").catch(async (cause) => {
+          const diagnostic = await page!.evaluate<string>(`JSON.stringify({ status: window.syntheticTerminalStatus,
+            exit: window.syntheticTerminal.split('\\n').find(line => line.startsWith('data: {"ended":true,')) })`)
+            .catch(() => 'page unavailable');
+          throw new Error('Packaged terminal did not show a PowerShell prompt. ' + diagnostic, { cause });
+        });
         await page!.api(session + '/input', { text: "[Console]::WriteLine(('BOUND'+'=') + (Get-Location).Path); [Console]::WriteLine(('PID'+'=') + $PID)\r" });
         await page!.ready(`/PID=\\d+/.test(window.syntheticTerminal) && window.syntheticTerminal.includes(${JSON.stringify(JSON.stringify('BOUND=' + folder).slice(1, -1))})`);
         pid = await page!.evaluate<number>('Number(window.syntheticTerminal.match(/PID=(\\d+)/)[1])');
