@@ -111,7 +111,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
   let selected = 'plugins';
   let connected = false;
 
-  function renderSkills({ skills, drafts, assistants, warningLimit }) {
+  function renderSkills({ skills, drafts, assistants }) {
     const current = assistant.value || 'main';
     const expanded = new Set([...skillList.querySelectorAll('details[data-skill][open]')].map(item => item.dataset.skill));
     assistant.replaceChildren(...assistants.map(item => {
@@ -122,8 +122,6 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
       return option;
     }));
     assistant.value = assistants.some(({ id }) => id === current) ? current : 'main';
-    const enabled = skills.filter(({ enabledFor }) => enabledFor.includes(assistant.value));
-    find('skills-warning').hidden = enabled.length <= warningLimit;
     // Built-in Skills follow their place in the default set, one group per category; then the owner's own Skills.
     const categoryOf = skill => skill.bundled ? (skillCategories.has(skill.category) ? skill.category : 'bundled') : 'custom';
     const placed = skills.map((skill, index) => ({ skill, index, order: skill.bundled ? skill.order ?? Infinity : Infinity }))
@@ -166,7 +164,6 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
       label.append(toggle, labelText);
       toggle.addEventListener('change', () => {
         toggle.checked = checked;
-        if (!checked && enabled.length >= warningLimit && !window.confirm(t('capabilities.skill-limit'))) return;
         void mutate('skills', 'enable', { data: { name, assistant: id, enabled: !checked } }, `skill-enable-${name}`);
       });
       toggle.id = `skill-enable-${name}`;

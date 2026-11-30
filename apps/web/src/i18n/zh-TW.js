@@ -682,8 +682,6 @@ export default {
   'capabilities.skill-kept-default': "已保留您的技能，並略過同名的新內建技能。",
   'capabilities.skill-enable': "啟用 {name}",
   'capabilities.skill-empty': "尚未安裝 Skill。",
-  'capabilities.skill-limit': "此智能體將啟用超過 20 個 Skill。建議只啟用所需的 Skill。要繼續嗎？",
-  'capabilities.skill-limit-status': "此智能體已啟用超過 20 個 Skill。",
   'capabilities.skill-remove-confirm': "要解除安裝 {name} 並移除智能體授權嗎？",
   'capabilities.uninstall': "解除安裝",
   'capabilities.remove': "移除",

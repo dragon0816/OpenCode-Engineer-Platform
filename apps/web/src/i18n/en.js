@@ -682,8 +682,6 @@ export default {
   'capabilities.skill-kept-default': "Your Skill was kept. The new built-in Skill with the same name was skipped.",
   'capabilities.skill-enable': "Enable {name}",
   'capabilities.skill-empty': "No Skills installed.",
-  'capabilities.skill-limit': "More than 20 Skills are enabled for this assistant. Enable only the Skills this assistant needs. Continue?",
-  'capabilities.skill-limit-status': "More than 20 Skills are enabled for this assistant.",
   'capabilities.skill-remove-confirm': "Uninstall {name} and remove its assistant grants?",
   'capabilities.uninstall': "Uninstall",
   'capabilities.remove': "Remove",

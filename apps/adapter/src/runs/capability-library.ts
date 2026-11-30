@@ -20,7 +20,6 @@ const maxFiles = 300;
 const skillResourceLimit = 64 * 1024;
 const skillName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const skillHeader = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
-const warnAbove = 20;
 export const skillDiscovery = 'oep-skill-library';
 const decoder = new TextDecoder('utf-8', { fatal: true });
 type Files = Map<string, Uint8Array>;
@@ -325,7 +324,7 @@ export class CapabilityLibrary {
     };
     return { skills: skills.map(({ keptDefault, ...skill }) => ({ ...skill, ...placement(skill), keptDefault: Boolean(keptDefault),
       enabledFor: grants.filter(({ name }) => name === skill.name).map(({ id }) => id) })),
-    drafts, assistants, warningLimit: warnAbove };
+    drafts, assistants };
   }
 
   skillDetail(name: string) {
