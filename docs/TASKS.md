@@ -813,6 +813,9 @@ B1-A（主機權限與 Office）合併到已含 B1-B 的 main。 [決策](DECISI
 - [x] 套件出貨：106 個固定雜湊的 wheel 隨桌面版發行（141.2 MB，解開 435.3 MB），授權逐一檢查，4 項加入允許清單待擁有者確認。
 - [x] 合約測試 `tests/contract/llm-gateway.test.ts`；瀏覽器測試 `tests/e2e/llm-gateway-browser.test.ts`（繁中與英文，加入 `test:e2e:browser`；另有 `test:e2e:llm-gateway`、`test:llm-gateway`）。
 - [ ] 擁有者確認允許清單的 4 項授權（email-validator、regex、RestrictedPython、numpy 2.5.1）。
-- [ ] 發行建置（`build:desktop`）實際打包 wheel 並量測安裝程式大小；在乾淨的公司電腦用真的 `oep-gateway.json` 走一次安裝、登入憑證更新、對話與 LAN 開關。
+- [x] 發行建置 `build:desktop`（0.0.0 測試版）打包成功：安裝程式 360.2 MiB（先前約 229 MiB），安裝後 868.3 MiB，內容與發行清單一致。
+- [x] 實機煙霧測試（假上游、連接埠 4317）：用真的 106 個 wheel 與內建 Python 建立環境 18 秒，Gateway 60 秒內開始服務；模型清單、對話、Anthropic 格式串流（含空 choices 區塊）、錯誤金鑰被拒、測試與停止都正常；紀錄不含金鑰、憑證，也沒有連到 raw.githubusercontent.com。此測試找到並修正了啟動指令參數順序的錯誤。
+- [ ] 在乾淨的公司電腦用真的 `oep-gateway.json` 走一次安裝、登入憑證更新、對話與 LAN 開關。
+- [ ] `test:install` 在本機被已安裝並執行中的 OEP 擋下（「偵測到正在執行的 OEP 或 OpenCode」），未依規定停止它；需在 OEP 停止時重跑。
 - [x] OEP 升級時更新自己的 Gateway 環境：套件檔一律更新；`wheels.json` 改變時先停止 OEP 啟動的 Gateway、重建環境再啟動（金鑰、設定與自動啟動保留；其他產品的 Gateway 不動）。
 - [ ] 解除安裝 OEP 時是否一併關閉 Gateway 的自動啟動，待擁有者決定（目前保留，因為其他電腦可能在使用）。
