@@ -793,5 +793,7 @@ B1-A（主機權限與 Office）合併到已含 B1-B 的 main。 [決策](DECISI
 - [x] 查出終端機「複製」檢查逾時的原因（對話重新整理會把「已複製」重設為「複製」；main 也會發生），已修正並補瀏覽器測試；同一測試在重新載入後等待對話清單。
 - [ ] 同一個工作流程不能同時用 Office 與 OCR／欄位／網頁步驟（沿用 B1-A 規則），是否放寬由擁有者決定。
 - [ ] 一般對話的程式碼「複製」按鈕（`markdown.js`）也會在重新整理時失去「已複製」提示，尚未處理。
-- [ ] B1-C（智能體隔離終端機）尚未整合。
+- [x] B1-C（智能體隔離終端機）已整合至 `t3/integ-1021-c`。保留 Office、OCR、欄位擷取與網站步驟。 [決策](DECISIONS.md#2026-11-30-integrate-the-b1-c-isolated-agent-terminal)
+- [x] Web v34 升級至 v36 並保留既有提案。主機權限沿用 035，隔離終端變更提案使用 036。
+- [x] 12 道整合關卡皆通過。Lint 檢查 792 個檔案，型別檢查通過，掃描 1,637 個檔案無命中。測試 391/391、Builder 12/12、Capabilities 22/22、Browser 23/23 加兩支獨立腳本、Web Edge 12/12、BI OCR 6/6、Desktop 32/32、Release determinism 1/1、Compliance 3/3。
 
