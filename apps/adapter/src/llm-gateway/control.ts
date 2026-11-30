@@ -94,17 +94,9 @@ export type ClipboardWriter = (value: string) => Promise<boolean>;
 export const writeClipboard: ClipboardWriter = async (value) => (await runCommand(clipboardCommand(), 30_000, value + '\n')).code === 0;
 
 export type BuiltinGatewayOptions = {
-  home?: string; cli?: GatewayCli; firewall?: CommandRunner; clipboard?: ClipboardWriter;
-  probe?: (port: number) => Promise<boolean>; helper?: string; platform?: NodeJS.Platform;
+  home?: string; cli?: GatewayCli; firewall?: CommandRunner; clipboard?: ClipboardWriter; helper?: string;
+  platform?: NodeJS.Platform;
 };
-
-export async function healthProbe(port: number) {
-  try {
-    const response = await fetch(`http://127.0.0.1:${port}/health/liveliness`, { redirect: 'manual', signal: AbortSignal.timeout(2_000) });
-    await response.body?.cancel().catch(() => {});
-    return response.status === 200;
-  } catch { return false; }
-}
 
 export class BuiltinGateway {
   readonly home?: string;
@@ -136,7 +128,8 @@ export class BuiltinGateway {
   async status(): Promise<BuiltinGatewayView> {
     const installed = this.installed();
     if (!installed || !this.cli) {
-      this.last = gatewayView(undefined, 'unknown', false, await (this.options.probe ?? healthProbe)(4000));
+      // Without OEP's gateway home there is nothing of OEP's to show; another product's gateway is not probed.
+      this.last = gatewayView(undefined, 'unknown', false);
       return this.last;
     }
     const [result, rule] = await Promise.all([this.cli(['status']), this.firewall()]);
