@@ -19,6 +19,12 @@ XPStyle on
 !include MUI2.nsh
 !include FileFunc.nsh
 !include LogicLib.nsh
+!include WinMessages.nsh
+
+; NSIS 3.11's InstFiles progress control uses positions 0 through 30000.
+!define InstallProgressControl 1004
+!define NsisProgressMaximum 30000
+!define SetupProgressMaximum 120000
 
 Name "OEP ${VERSION}"
 OutFile "${OUTFILE}"
@@ -67,6 +73,7 @@ LangString FailedShort ${LANG_ENGLISH} "Setup did not complete."
 
 Var LogPath
 Var ExtractTo
+Var ProgressWindow
 
 Function .onInit
   ${GetParameters} $R0
@@ -92,9 +99,16 @@ Section "-Install"
   ${If} $ExtractTo != ""
     SetOutPath "$ExtractTo"
   ${Else}
+    StrCpy $ProgressWindow 0
+    ${IfNot} ${Silent}
+      FindWindow $2 "#32770" "" $HWNDPARENT
+      GetDlgItem $ProgressWindow $2 ${InstallProgressControl}
+      ; Allocate the first quarter of the bar to NSIS extraction.
+      SendMessage $ProgressWindow ${PBM_SETRANGE32} 0 ${SetupProgressMaximum}
+    ${EndIf}
     Delete "$LogPath"
     DetailPrint "$(Extracting)"
-    SetDetailsPrint listonly
+    SetDetailsPrint none
     SetOutPath "$PLUGINSDIR\release"
   ${EndIf}
   ; The only copy of the release tree in this installer.
@@ -115,8 +129,12 @@ Section "-Install"
   ${EndIf}
   DetailPrint "$(Installing)"
   ; The installer is a 32-bit program. Sysnative starts the 64-bit Windows PowerShell.
-  nsExec::Exec '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\release\scripts\windows\Install-OEPDesktop.ps1" -Source "$PLUGINSDIR\release" -Log "$LogPath" -SetupDirectory "$EXEDIR\." $1'
+  nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\release\scripts\windows\Install-OEPDesktop.ps1" -Source "$PLUGINSDIR\release" -Log "$LogPath" -SetupDirectory "$EXEDIR\." -InstallerLanguage $LANGUAGE -ProgressWindow $ProgressWindow $1'
   Pop $0
+  ${If} $0 == 0
+  ${AndIf} $ProgressWindow != 0
+    SendMessage $ProgressWindow ${PBM_SETRANGE32} 0 ${NsisProgressMaximum}
+  ${EndIf}
   RMDir /r "$PLUGINSDIR\release"
   ${If} $0 != 0
     MessageBox MB_YESNO|MB_ICONSTOP "$(Failed)" /SD IDNO IDNO skip

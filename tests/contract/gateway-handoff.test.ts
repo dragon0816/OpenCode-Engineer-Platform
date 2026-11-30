@@ -142,8 +142,9 @@ test('desktop setup installs OEP after each synthetic gateway pack outcome', { s
   copyFileSync(process.execPath, join(source, 'OEP.exe'));
   writeFileSync(join(source, 'package.json'), '{"type":"module"}');
   writeFileSync(join(windows, 'Install-OEP.ps1'), String.raw`
-param($Source, $InstallRoot, $DataRoot)
+param($Source, $InstallRoot, $DataRoot, [switch]$SetupProgress)
 $ErrorActionPreference = 'Stop'
+if (!$SetupProgress) { exit 78 }
 $target = Join-Path $InstallRoot '1.0.0'
 [void][IO.Directory]::CreateDirectory("$target\scripts\windows")
 [void][IO.Directory]::CreateDirectory($DataRoot)
@@ -151,6 +152,8 @@ New-Item -ItemType HardLink -Path "$target\OEP.exe" -Target "$Source\OEP.exe" | 
 Copy-Item -LiteralPath "$Source\package.json" -Destination $target
 Copy-Item -LiteralPath "$Source\scripts\windows\gateway-handoff.ts" -Destination "$target\scripts\windows"
 [IO.File]::WriteAllText("$InstallRoot\current.json", '{"version":"1.0.0"}')
+[Console]::WriteLine('OEP-PROGRESS verify 4200 13600')
+[Console]::WriteLine('OEP-PROGRESS ' + $env:FIXTURE_SECRET + ' 1 2')
 Write-Output 'OEP fixture installed'
 `);
   writeFileSync(join(windows, 'gateway-handoff.ts'), `
@@ -240,18 +243,31 @@ exit ${scenario === 'sign-in' ? 10 : 0}
           installerArgs: ['-Description', 'fixture argument with spaces'],
           sha256: scenario === 'hash' ? manifest.sha256 : createHash('sha256').update(archive).digest('hex') }));
       }
+      const zh = scenario === 'existing' || scenario === 'absent';
       const { stdout, stderr } = await exec(powerShell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-        '-File', setup, '-Source', source, '-SetupDirectory', folder, '-Log', log, '-InstallRoot', install, '-DataRoot', data], {
+        '-File', setup, '-Source', source, '-SetupDirectory', folder, '-Log', log, '-InstallRoot', install, '-DataRoot', data,
+        '-InstallerLanguage', zh ? '1028' : '1033', '-Silent'], {
         env: { ...process.env, TEMP: root, TMP: root, LOCALAPPDATA: local, OEP_DATA_DIR: data, OEP_REPO_ROOT: resolve('.'),
-          FIXTURE_GATEWAY: origin },
+          FIXTURE_GATEWAY: origin, FIXTURE_SECRET: marker },
+        encoding: 'utf16le',
         windowsHide: true,
       });
       const setupLog = readFileSync(log, 'utf8');
       assert.ok(![setupLog, stdout, stderr].some(output => output.includes(marker)), 'Gateway key escaped setup');
       assert.ok(existsSync(join(install, 'current.json')));
       const expected = scenario === 'ok' || scenario === 'existing' ? 'configured' : scenario === 'missing-default' ? 'select-model' : prepared;
-      assert.match(setupLog, new RegExp('gateway prepare ' + prepared + '\\r?\\n> Install-OEP.ps1\\r?\\n' +
-        'OEP fixture installed\\r?\\ngateway apply ' + expected));
+      const lines = zh
+        ? ['步驟 1/6：檢查是否已有 Gateway', '步驟 3/6：核對安裝檔案 4,200 / 13,600（31%）', '步驟 6/6：設定 Gateway 連線']
+        : ['Step 1/6: Check for an existing gateway', 'Step 3/6: Verify installation files 4,200 / 13,600 (31%)',
+          'Step 6/6: Configure the gateway connection'];
+      for (const line of lines) {
+        assert.ok(stdout.includes(line), line);
+        assert.ok(setupLog.includes(line), line);
+      }
+      assert.ok(!stdout.includes('OEP fixture installed'));
+      assert.ok(!stdout.includes('OEP-PROGRESS'));
+      assert.match(setupLog, new RegExp('gateway prepare ' + prepared + '[\\s\\S]+> Install-OEP\\.ps1[\\s\\S]+' +
+        'OEP fixture installed[\\s\\S]+gateway apply ' + expected));
       assert.equal(readFileSync(join(data, gatewayHandoffStatusFile), 'utf8'), expected);
       if (expected !== 'configured' && expected !== 'select-model') {
         assert.ok(!existsSync(join(data, 'credentials.json')));

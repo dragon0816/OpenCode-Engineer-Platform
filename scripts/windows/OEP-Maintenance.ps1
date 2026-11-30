@@ -6,9 +6,13 @@ function FullPath-OEP([string]$Path) {
 function Relative-OEP([string]$Path, [string]$Base) {
     if (!$Path) { return '.' }
     if (FullPath-OEP $Path) {
-        $scope = @($InstallRoot, $DataRoot, $Base) | Where-Object {
-            $_ -and (FullPath-OEP $_) -and (Within-OEP $Path $_)
-        } | Select-Object -First 1
+        $scope = $null
+        foreach ($root in @($InstallRoot, $DataRoot, $Base)) {
+            if ($root -and (FullPath-OEP $root) -and (Within-OEP $Path $root)) {
+                $scope = $root
+                break
+            }
+        }
         $Path = if ($scope -eq $Path) { '.' } elseif ($scope) { $Path.Substring($scope.Length + 1) }
             else { [IO.Path]::GetFileName($Path) }
     }
@@ -89,7 +93,8 @@ function Assert-EntryOEP($Root, [string]$Relative) {
 }
 function Entry-OEP($Root, [string]$Relative) {
     Assert-EntryOEP $Root $Relative
-    Join-Path $Root $Relative
+    # Manifest paths are validated above and all callers supply filesystem roots.
+    [IO.Path]::Combine($Root, $Relative.Replace('/', '\'))
 }
 function Hash-OEP($Path, $Base) {
     Check-OEP '讀取檔案以計算 SHA-256 失敗。' $Path $Base
@@ -211,26 +216,55 @@ function Test-PythonCacheFileOEP($Root, $File) {
     $File.Extension -eq '.pyc' -and $File.Directory.Name -eq '__pycache__' -and
         (Within-OEP $File.FullName (Join-Path $Root 'vendor\python'))
 }
-function Verify-OEP($Root, $Files, $Manifest, [switch]$PreviewPythonCache) {
+function Write-MaintenanceProgress($Phase, [int]$Done = 0, [int]$Total = 0) {
+    if ($SetupProgress) { [Console]::WriteLine("OEP-PROGRESS $Phase $Done $Total") }
+}
+function Start-MaintenanceProgress($Phase, [int]$Total) {
+    if (!$SetupProgress -or !$Phase) { return }
+    Write-MaintenanceProgress $Phase 0 $Total
+    @{
+        next = [Math]::Ceiling($Total / 25.0)
+        interval = [Math]::Ceiling($Total / 25.0)
+        clock = [Diagnostics.Stopwatch]::StartNew()
+    }
+}
+function Update-MaintenanceProgress($State, $Phase, [int]$Done, [int]$Total) {
+    if ($Done -eq $Total -or $Done -ge $State.next -or $State.clock.ElapsedMilliseconds -ge 2000) {
+        Write-MaintenanceProgress $Phase $Done $Total
+        $State.next = $Done + $State.interval
+        $State.clock.Restart()
+    }
+}
+function Verify-OEP($Root, $Files, $Manifest, [switch]$PreviewPythonCache, [string]$SetupPhase) {
+    $total = $Files.Count
+    $done = 0
+    $progress = Start-MaintenanceProgress $SetupPhase $total
     $expected = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $paths = [Collections.Generic.List[string]]::new($total)
+    $manifestPath = Join-Path $Root $Manifest
     foreach ($entry in $Files) {
         $path = Entry-OEP $Root $entry.path
-        if ($path -eq (Join-Path $Root $Manifest) -or !$expected.Add($path) -or $entry.sha256 -cnotmatch '^[a-f0-9]{64}$') {
+        if ($path -eq $manifestPath -or !$expected.Add($path) -or $entry.sha256 -cnotmatch '^[a-f0-9]{64}$') {
             Fail-OEP '檔案清單格式錯誤或含有重複項目。' $path $Root
         }
+        $paths.Add($path)
     }
     foreach ($file in Tree-OEP $Root) {
-        if ($file.FullName -eq (Join-Path $Root $Manifest)) { continue }
+        if ($file.FullName -eq $manifestPath) { continue }
         if ($expected.Remove($file.FullName)) { continue }
         if ($PreviewPythonCache -and (Test-PythonCacheFileOEP $Root $file)) { continue }
         Fail-OEP '發現清單以外的檔案。' $file.FullName $Root
     }
     if ($expected.Count) { Fail-OEP '缺少清單列出的檔案。' ($expected | Sort-Object | Select-Object -First 1) $Root }
-    foreach ($entry in $Files) {
-        $path = Entry-OEP $Root $entry.path
+    for ($index = 0; $index -lt $total; $index++) {
+        $entry = $Files[$index]
+        $path = $paths[$index]
         Check-OEP '讀取檔案大小失敗。' $path $Root
         if ([IO.FileInfo]::new($path).Length -ne $entry.size -or (Hash-OEP $path $Root) -cne $entry.sha256) {
             Fail-OEP '檔案大小或 SHA-256 不符。' $path $Root
+        }
+        if ($progress -and (((++$done) -band 15) -eq 0 -or $done -eq $total)) {
+            Update-MaintenanceProgress $progress $SetupPhase $done $total
         }
     }
 }
@@ -474,13 +508,13 @@ function Expand-Release($Archive, $Destination) {
         }
     } finally { $zip.Dispose() }
 }
-function Read-ReleaseOEP($sourcePath, $scratch) {
+function Read-ReleaseOEP($sourcePath, $scratch, [string]$SetupPhase) {
     if ([IO.File]::Exists($sourcePath)) {
         Expand-Release $sourcePath $scratch
         $sourcePath = $scratch
     }
     $release = Read-ReleaseManifestOEP $sourcePath
-    Verify-OEP $sourcePath $release.manifest.files 'config/release.manifest.json'
+    Verify-OEP $sourcePath $release.manifest.files 'config/release.manifest.json' -SetupPhase $SetupPhase
     $release
 }
 function Read-ReleaseManifestOEP($sourcePath) {
@@ -495,17 +529,23 @@ function Read-ReleaseManifestOEP($sourcePath) {
     $manifestHash = Hash-OEP $manifestPath $sourcePath
     @{ root = $sourcePath; manifest = $manifest; version = $version; hash = $manifestHash }
 }
-function Stage-ReleaseOEP($Release, $target, $stage) {
+function Stage-ReleaseOEP($Release, $target, $stage, [switch]$RepairProgress) {
     $manifestName = 'config/release.manifest.json'
     $manifest = $Release.manifest
     $manifestHash = $Release.hash
     $sourcePath = $Release.root
+    $copyPhase = if ($RepairProgress) { 'repair-copy' } else { 'copy' }
+    $verifyPhase = if ($RepairProgress) { 'repair-verify' } else { 'staged' }
     if (Test-Path -LiteralPath $target) {
-        Verify-StagedRelease $Release $target
+        Verify-StagedRelease $Release $target -SetupPhase $verifyPhase
     } else {
         Check-OEP '建立發行版本的安裝目錄失敗。' $target
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
-        foreach ($relative in @($manifest.files.path) + $manifestName) {
+        $paths = @($manifest.files.path) + $manifestName
+        $total = $paths.Count
+        $done = 0
+        $progress = Start-MaintenanceProgress $copyPhase $total
+        foreach ($relative in $paths) {
             $destination = Entry-OEP $stage $relative
             Check-OEP '複製或解除封鎖發行檔案失敗。' (Join-Path $target $relative)
             [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
@@ -513,15 +553,18 @@ function Stage-ReleaseOEP($Release, $target, $stage) {
             # Files are verified against the release manifest; drop the download mark so the
             # desktop executable starts from its shortcut without a security prompt.
             if ($relative -match '\.(?:ps1|vbs|exe|dll)$') { Unblock-File -LiteralPath $destination }
+            if ($progress -and (((++$done) -band 15) -eq 0 -or $done -eq $total)) {
+                Update-MaintenanceProgress $progress $copyPhase $done $total
+            }
         }
-        Verify-StagedRelease $Release $stage
+        Verify-StagedRelease $Release $stage -SetupPhase $verifyPhase
         Check-OEP '將暫存目錄移入發行版本目錄失敗。' $target
         [IO.Directory]::Move($stage, $target)
     }
 }
-function Verify-StagedRelease($Release, $Target) {
+function Verify-StagedRelease($Release, $Target, [string]$SetupPhase) {
     $manifestName = 'config/release.manifest.json'
-    Verify-OEP $Target $Release.manifest.files $manifestName
+    Verify-OEP $Target $Release.manifest.files $manifestName -SetupPhase $SetupPhase
     $path = Join-Path $Target $manifestName
     if ((Hash-OEP $path $Target) -cne $Release.hash) { Fail-OEP '相同版本的發行清單不同。' $path $Target }
 }

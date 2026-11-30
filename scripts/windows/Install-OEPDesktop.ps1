@@ -5,6 +5,8 @@ param(
     [string]$SetupDirectory,
     [switch]$DesktopShortcut,
     [switch]$Silent,
+    [int]$InstallerLanguage,
+    [long]$ProgressWindow,
     [string]$InstallRoot = "$env:LOCALAPPDATA\Programs\OEP",
     [string]$DataRoot = $(if ($env:OEP_DATA_DIR) { $env:OEP_DATA_DIR } else { "$env:LOCALAPPDATA\OEP" })
 )
@@ -14,7 +16,61 @@ param(
 # their own verification, backup, migration and rollback. Output goes to a UTF-8 log.
 $ErrorActionPreference = 'Stop'
 $utf8 = [Text.UTF8Encoding]::new($true)
+$zh = if ($InstallerLanguage) { $InstallerLanguage -eq 1028 }
+      else { [Globalization.CultureInfo]::CurrentUICulture.Name -like 'zh*' }
+$progressCulture = [Globalization.CultureInfo]::GetCultureInfo($(if ($zh) { 'zh-TW' } else { 'en-US' }))
+# The pinned Unicode nsExec detects UTF-16LE on its pipe. Other callers receive UTF-8.
+[Console]::OutputEncoding = if ($InstallerLanguage) { [Text.Encoding]::Unicode } else { $utf8 }
+if ($ProgressWindow) {
+    try {
+        Add-Type -Namespace OEP -Name SetupProgress -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern bool PostMessage(IntPtr window, uint message, UIntPtr position, IntPtr unused);
+'@
+    } catch { $ProgressWindow = 0 } # The details list still works if native progress is unavailable.
+}
+
+# Fixed messages and integer counts are the only maintenance output shown in NSIS.
+# Positions reserve the first 25% for extraction. Optional steps can be skipped.
+$progressPhases = @{
+    'prepare'       = @(1, 25, 25, 'Check for an existing gateway', '檢查是否已有 Gateway')
+    'gateway'       = @(2, 30, 30, 'Install or update the built-in LLM gateway', '安裝或更新內建 LLM Gateway')
+    'verify'        = @(3, 50, 63, 'Verify installation files', '核對安裝檔案')
+    'prepare-copy'  = @(4, 63, 63, 'Prepare the installation', '準備安裝')
+    'installed'     = @(4, 63, 66, 'Verify the installed version', '核對已安裝版本')
+    'repair-copy'   = @(4, 63, 66, 'Copy repair files', '複製修復檔案')
+    'repair-verify' = @(4, 66, 69, 'Verify repair files', '核對修復檔案')
+    'backup'        = @(4, 69, 69, 'Back up data', '備份資料')
+    'copy'          = @(5, 74, 84, 'Copy installation files', '複製安裝檔案')
+    'staged'        = @(5, 84, 92, 'Verify copied files', '核對已複製檔案')
+    'repair-ready'  = @(5, 74, 92, 'Recheck the repair files', '再次核對修復檔案')
+    'migrate'       = @(5, 92, 92, 'Migrate and reconcile data', '遷移並比對資料')
+    'recover'       = @(5, 92, 92, 'Recover the previous version', '回復先前版本')
+    'apply'         = @(6, 96, 96, 'Configure the gateway connection', '設定 Gateway 連線')
+    'complete'      = @(6, 99, 99, 'Installation complete', '安裝完成')
+}
+$script:setupPosition = 0
 function Write-SetupLog([string]$Text) { [IO.File]::AppendAllText($Log, $Text + [Environment]::NewLine, $utf8) }
+function Write-SetupProgress([string]$Phase, [int]$Done = 0, [int]$Total = 0) {
+    $step = $progressPhases[$Phase]
+    if (!$step -or $Done -gt $Total) { return }
+    $line = if ($zh) { "步驟 $($step[0])/6：$($step[4])" } else { "Step $($step[0])/6: $($step[3])" }
+    $percent = 0
+    if ($Total -gt 0) {
+        $percent = if ($Done -eq $Total) { 100 } else { [Math]::Min(99, [Math]::Round(100.0 * $Done / $Total)) }
+        $format = if ($zh) { ' {0:N0} / {1:N0}（{2}%）' } else { ' {0:N0} / {1:N0} ({2}%)' }
+        $line += [string]::Format($progressCulture, $format, $Done, $Total, $percent)
+    }
+    Write-SetupLog $line
+    [Console]::WriteLine($line)
+    # PBM_SETPOS. NSIS owns the 0–120000 range for the duration of setup.
+    $position = [uint32]($step[1] * 1200 + ($step[2] - $step[1]) * 12 * $percent)
+    if ($ProgressWindow -and $position -gt $script:setupPosition) {
+        $script:setupPosition = $position
+        try { [void][OEP.SetupProgress]::PostMessage([IntPtr]$ProgressWindow, 0x402, [UIntPtr]::new($position), [IntPtr]::Zero) }
+        catch { $script:ProgressWindow = 0 }
+    }
+}
 function Quote-SetupOEP([string]$Value) { "'" + $Value.Replace("'", "''") + "'" }
 function Invoke-SetupScript($Shell, $Script, [string[]]$Arguments) {
     $path = Join-Path $Source "scripts\windows\$Script"
@@ -32,9 +88,14 @@ function Invoke-SetupScript($Shell, $Script, [string[]]$Arguments) {
     $process = [Diagnostics.Process]::Start($info)
     try {
         $errors = $process.StandardError.ReadToEndAsync()
-        $output = $process.StandardOutput.ReadToEnd()
+        while ($null -ne ($line = $process.StandardOutput.ReadLine())) {
+            if ($line -cmatch '^OEP-PROGRESS ([a-z-]+) ([0-9]{1,9}) ([0-9]{1,9})$') {
+                Write-SetupProgress $Matches[1] $Matches[2] $Matches[3]
+            } elseif ($line -cnotlike 'OEP-PROGRESS *') {
+                Write-SetupLog $line
+            }
+        }
         $process.WaitForExit()
-        if ($output) { Write-SetupLog $output.TrimEnd() }
         $errorText = $errors.GetAwaiter().GetResult()
         if ($errorText) { Write-SetupLog $errorText.TrimEnd() }
         $process.ExitCode
@@ -106,7 +167,7 @@ try {
         Write-SetupLog '這不是 OEP 桌面版發行套件。'
         exit 2
     }
-    $common = @('-Source', $Source, '-InstallRoot', $InstallRoot, '-DataRoot', $DataRoot)
+    $common = @('-Source', $Source, '-InstallRoot', $InstallRoot, '-DataRoot', $DataRoot, '-SetupProgress')
     $pointer = Join-Path $InstallRoot 'current.json'
     if ([IO.File]::Exists($pointer)) {
         $current = Read-SetupJson $pointer
@@ -133,21 +194,28 @@ try {
         $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
         $script = 'Install-OEP.ps1'
     }
-    if ($SetupDirectory) { $prepared = Invoke-GatewaySetup $Source 'prepare' @($SetupDirectory) 'installer-other' }
+    if ($SetupDirectory) {
+        Write-SetupProgress 'prepare'
+        $prepared = Invoke-GatewaySetup $Source 'prepare' @($SetupDirectory) 'installer-other'
+    }
     # No gateway and no gateway pack: install OEP's built-in gateway when this release carries it.
     $builtin = $null
     if ($SetupDirectory -and $prepared -ceq 'pack-absent' -and
         [IO.File]::Exists((Join-Path $Source 'vendor\llm-gateway\wheels.json'))) {
+        Write-SetupProgress 'gateway'
         $lan = if (Get-GatewayLanChoice $SetupDirectory) { 'yes' } else { 'no' }
         $builtin = Invoke-GatewaySetup $Source 'install-builtin' @($Source, $SetupDirectory, $lan, [string]$manifest.version) 'builtin-failed'
         if ($builtin -cne 'builtin-unavailable' -and $builtin -cne 'builtin-failed') { $prepared = 'installer-ok' }
     } elseif ($SetupDirectory -and $prepared -ceq 'detected' -and
         [IO.File]::Exists((Join-Path $Source 'vendor\llm-gateway\wheels.json'))) {
         # An upgrade keeps OEP's own gateway current; other gateways are left alone. Logged only.
+        Write-SetupProgress 'gateway'
         [void](Invoke-GatewaySetup $Source 'refresh-builtin' @($Source) 'builtin-refresh-failed')
     }
+    Write-SetupProgress 'verify'
     $code = Invoke-SetupScript $shell $script $arguments
     if ($code -eq 0 -and $SetupDirectory) {
+        Write-SetupProgress 'apply'
         try {
             $current = Read-SetupJson $pointer
             if ($current.version -ceq $manifest.version) {
@@ -158,9 +226,10 @@ try {
             }
         } catch { Write-SetupLog 'gateway apply settings-failed' }
     }
+    if ($code -eq 0) { Write-SetupProgress 'complete' }
     Write-SetupLog "exit $code"
     exit $code
 } catch {
-    Write-SetupLog "安裝程式無法完成：$($_.Exception.Message)"
+    Write-SetupLog "安裝程式無法完成：$($_.Exception.GetType().Name)"
     exit 1
 }

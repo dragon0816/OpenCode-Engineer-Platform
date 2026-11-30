@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory)][string]$Source,
     [string]$InstallRoot = "$env:LOCALAPPDATA\Programs\OEP",
     [string]$DataRoot = $(if ($env:OEP_DATA_DIR) { $env:OEP_DATA_DIR } else { "$env:LOCALAPPDATA\OEP" }),
-    [switch]$AllowSameVersion
+    [switch]$AllowSameVersion,
+    [switch]$SetupProgress
 )
 . "$PSScriptRoot/OEP-Maintenance.ps1"
 . "$PSScriptRoot/OEP-Snapshot.ps1"
@@ -32,6 +33,7 @@ try {
             Check-OEP '寫入升級執行標記失敗。' $marker
             [IO.File]::WriteAllText($marker, '')
             Stopped-OEP $InstallRoot
+            Write-MaintenanceProgress 'recover'
             Restore-Upgrade $InstallRoot $DataRoot $journalPath $journal
         }
         return
@@ -44,7 +46,7 @@ try {
         Fail-OEP '升級 ZIP 旁缺少 SHA256SUMS。' 'SHA256SUMS'
     }
     $scratch = Join-Path ([IO.Path]::GetTempPath()) ('OEP-release-' + [guid]::NewGuid())
-    $release = Read-ReleaseOEP $sourcePath $scratch
+    $release = Read-ReleaseOEP $sourcePath $scratch -SetupPhase 'verify'
     Check-Prerequisites $release
     $currentPath = Root-OEP (Join-Path $InstallRoot 'current.json')
     if (![IO.File]::Exists($currentPath)) { Fail-OEP '找不到已安裝的 OEP 版本。' $currentPath }
@@ -68,14 +70,18 @@ try {
     Check-OEP '寫入升級執行標記失敗。' $marker
     [IO.File]::WriteAllText($marker, '')
     Stop-UpgradeLauncher $InstallRoot $current
-    if (!$repair) { [void](Read-InstalledRelease $InstallRoot $current -CleanPythonCache) }
+    if (!$repair) {
+        Write-MaintenanceProgress 'installed'
+        [void](Read-InstalledRelease $InstallRoot $current -CleanPythonCache -SetupPhase 'installed')
+    }
     $backupRoot = Root-OEP (Join-Path $InstallRoot 'upgrade-backups')
     $id = [guid]::NewGuid().ToString('N')
     $stage = Root-OEP (Join-Path $InstallRoot ".install-$id")
     if ($repair) {
         $repairReady = Root-OEP (Join-Path $InstallRoot ".repair-ready-$id")
-        Stage-ReleaseOEP $release $repairReady $stage
+        Stage-ReleaseOEP $release $repairReady $stage -RepairProgress
     }
+    Write-MaintenanceProgress 'backup'
     $backup = New-Backup $DataRoot $backupRoot $current.version
     $journal = @{
         format = 1; id = $id; state = 'prepared'; repair = $repair; createdVersion = !$targetExists
@@ -86,8 +92,12 @@ try {
     Write-OEP $journalPath $journal
     $recover = $true
     Interrupt-Upgrade 'backup'
-    if ($repair) { Complete-Repair $InstallRoot $journal }
+    if ($repair) {
+        Write-MaintenanceProgress 'repair-ready'
+        Complete-Repair $InstallRoot $journal -SetupPhase 'repair-ready'
+    }
     else { Stage-ReleaseOEP $release $target $stage }
+    Write-MaintenanceProgress 'migrate'
     $result = Invoke-OEPDataTool (Node-OEP $target) (Entry-OEP $target $migration) @($DataRoot) '新版資料庫遷移失敗。' $migration
     Check-OEP '解析遷移結果 JSON 失敗。' $migration
     $journal.migration = $result | ConvertFrom-Json -AsHashtable
@@ -107,6 +117,7 @@ try {
     Report-OEPFailure '升級失敗'
     if ($journal) { Record-UpgradeFailure $journalPath $DataRoot '升級失敗' }
     if ($recover) {
+        Write-MaintenanceProgress 'recover'
         [Console]::Error.WriteLine('【upgrade.journal.json】升級未完成，開始自動回退。')
         try {
             $journal = Read-UpgradeJournal $journalPath $DataRoot
