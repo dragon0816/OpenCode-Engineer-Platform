@@ -1796,7 +1796,28 @@ try {
               // button covers its lower half. Put the note button at the top and tap only a point that reaches it.
               await page.evaluate(`document.querySelector(${JSON.stringify(userNote)}).scrollIntoView({ block: 'start', behavior: 'instant' })`);
               if (layout === 'wide') return click(userNote);
-              const point = await mousePoint(userNote);
+              // After a locale change the transcript re-renders and may jump to the end; tap only once the button, its
+              // position and the transcript size have stayed the same for 300 ms.
+              await page.ready(`(() => {
+                const element = document.querySelector(${JSON.stringify(userNote)});
+                const scroller = document.querySelector('#messages');
+                const { top, left } = element.getBoundingClientRect();
+                const key = [top, left, scroller.scrollTop, scroller.clientHeight].join(':');
+                const last = window.syntheticNoteLayout;
+                if (last?.element !== element || last.key !== key) {
+                  window.syntheticNoteLayout = { element, key, since: performance.now() };
+                  return false;
+                }
+                return performance.now() - last.since >= 300;
+              })()`);
+              // Touch adjustment snaps a tap to the nearest clickable target, and the floating button sits just below the note
+              // button in a short transcript, so tap the upper part of the button with a 1 px contact area.
+              const center = await mousePoint(userNote);
+              const point = { ...await page.evaluate<{ x: number; y: number }>(`(() => {
+                const { left, top, width, height } = document.querySelector(${JSON.stringify(userNote)}).getBoundingClientRect();
+                return { x: left + width / 2, y: top + Math.min(8, height / 4) };
+              })()`), radiusX: 1, radiusY: 1 };
+              assert.ok(point.y < center.y);
               await page.ready(`document.elementFromPoint(${point.x}, ${point.y})?.closest('[data-message-action]') === ` +
                 `document.querySelector(${JSON.stringify(userNote)})`);
               await page.command('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
