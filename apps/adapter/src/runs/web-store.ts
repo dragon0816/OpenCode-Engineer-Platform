@@ -982,8 +982,10 @@ export class WebStore extends Ledger {
 
   previewSettings(): readonly string[] {
     const row = this.db.prepare("SELECT section FROM web_settings_audit WHERE section LIKE 'preview-features:%' ORDER BY id DESC LIMIT 1").get();
-    return row ? String(row.section).slice('preview-features:'.length).split(',').filter(name => previewFeatures.some(feature => name === feature))
+    const saved = row ? String(row.section).slice('preview-features:'.length).split(',').filter(name => previewFeatures.some(feature => name === feature))
       : defaultPreviewFeatures;
+    // External helpers are a normal feature, not a preview: always on, whatever an older build saved (owner, 2026-11-30).
+    return ['externalAgents', ...saved.filter(name => name !== 'externalAgents')];
   }
 
   savePreviewSettings(input: unknown) {

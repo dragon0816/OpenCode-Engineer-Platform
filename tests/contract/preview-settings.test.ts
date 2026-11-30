@@ -30,14 +30,15 @@ test('an existing install with no saved preview choice picks up the new defaults
   } finally { upgraded.close(); }
 });
 
-test('an upgrade keeps a saved choice with helpers off, including an empty selection', (t) => {
+test('an upgrade keeps the other saved previews and always turns external helpers on', (t) => {
   const file = database(t);
   for (const saved of [['workflows'], []]) {
     const old = new WebStore(file);
     try { old.savePreviewSettings(saved); }
     finally { old.close(); }
     const upgraded = new WebStore(file);
-    try { assert.deepEqual(upgraded.previewSettings(), saved); }
+    // External helpers are no longer a preview toggle, so an older saved opt-out does not hide them.
+    try { assert.deepEqual(upgraded.previewSettings(), ['externalAgents', ...saved]); }
     finally { upgraded.close(); }
   }
 });

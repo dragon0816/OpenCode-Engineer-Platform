@@ -113,7 +113,8 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     assert.equal(await page.evaluate("document.querySelector('#preview-features input[value=sharePlatform]') === null"), true);
     assert.equal(await page.evaluate(shown('#preview-self-growth')), false);
     const checkedFeatures = () => page.evaluate("[...document.querySelectorAll('#preview-features input:checked')].map(input => input.value)");
-    assert.deepEqual(await checkedFeatures(), ['externalAgents', 'workflows']);
+    assert.deepEqual(await checkedFeatures(), ['workflows']);
+    assert.equal(await page.evaluate("document.querySelector('#preview-features input[value=externalAgents]') === null"), true);
     await click('#preview-features input[value=selfGrowth]');
     await click('#preview-features button');
     await page.ready("document.querySelector('#preview-status').textContent === 'Saved'");
@@ -154,8 +155,8 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     assert.equal(await page.evaluate(shown('#gateway-setup[open]')), false);
     await click('#open-settings');
     await click('[data-section=about]');
-    assert.deepEqual(await checkedFeatures(), ['externalAgents', 'workflows', 'selfGrowth']);
-    for (const name of ['externalAgents', 'workflows']) await click(`#preview-features input[value=${name}]`);
+    assert.deepEqual(await checkedFeatures(), ['workflows', 'selfGrowth']);
+    await click('#preview-features input[value=workflows]');
     await click('#preview-features button');
     await page.ready("document.querySelector('#preview-status').textContent === 'Saved'");
     assert.equal(await page.evaluate('document.documentElement.lang'), 'en');
@@ -166,7 +167,8 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     assert.equal(await hiddenCardReviews(), 2);
     await click('#open-settings');
     await click('[data-section=model]');
-    assert.equal(await page.evaluate(`document.querySelector(${JSON.stringify(helperProviders)}) === null`), true);
+    // External helpers stay listed: they are no longer a preview the owner can switch off.
+    await page.ready(shown(helperProviders));
     await page.ready(`document.querySelector('#default-alias').value === ${JSON.stringify(aliases[1])}`);
     assert.equal(await page.evaluate(shown('#open-gateway-setup')), false);
     await click('#open-gateway-settings');

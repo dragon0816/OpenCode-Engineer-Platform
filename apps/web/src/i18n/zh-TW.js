@@ -282,7 +282,6 @@ export default {
   'gateway.saved': "設定已儲存。請重新啟動 OEP。",
   'gateway.restarting': "設定完成。OEP 將在新的瀏覽器分頁開啟。",
   'preview.title': "預覽功能",
-  'preview.externalAgents': "外部程式智能體（Codex、Claude Code、Cursor Agent、Gemini CLI）",
   'preview.workflows': "工作流",
   'preview.selfGrowth': "自我成長",
   'preview.save': "儲存預覽功能",

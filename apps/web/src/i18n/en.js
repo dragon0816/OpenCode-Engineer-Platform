@@ -282,7 +282,6 @@ export default {
   'gateway.saved': "Settings saved. Restart OEP to apply them.",
   'gateway.restarting': "Setup complete. OEP will open in a new browser tab.",
   'preview.title': "Preview features",
-  'preview.externalAgents': "External coding agents (Codex, Claude Code, Cursor Agent, Gemini CLI)",
   'preview.workflows': "Workflows",
   'preview.selfGrowth': "Self-growth",
   'preview.save': "Save preview features",
