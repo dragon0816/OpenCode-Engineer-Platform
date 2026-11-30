@@ -39,6 +39,7 @@ import { runWebStep } from './workflow-web.ts';
 import { webValues } from './workflow-definition.ts';
 import type { OfficeCapabilities } from './office-capabilities.ts';
 import { isOfficeTarget, officeCall, officeFileLimit, officeNeedsConfirmation, officeTargets } from './office-input.ts';
+import { salesWorkbookGrant, salesWorkbookTarget, workflowSalesWorkbook } from './workflow-sales-workbook.ts';
 
 type Args = Record<string, unknown>;
 type Context = { assistant: string; model: string; signal?: AbortSignal; current?: () => boolean;
@@ -365,7 +366,7 @@ export class WorkflowService {
 
   validateScheduledInputs(id: string, values: unknown) {
     const workflow = this.get(id);
-    if (checkWorkflow(workflow).plan.some(step => officeNeedsConfirmation(step.target))) {
+    if (checkWorkflow(workflow).plan.some(step => officeNeedsConfirmation(step.target) || step.target === salesWorkbookTarget)) {
       throw new HttpError(403, 'office-confirmation-required');
     }
     const settings = this.store.settings(id);
@@ -445,6 +446,8 @@ export class WorkflowService {
     if (context.current?.() === false) throw unavailable();
     const { parameters, ...checked } = checkWorkflow(workflow);
     if (checked.hostGrants.length && !this.office) throw unavailable();
+    if (checked.salesWorkbook && (context.channel || origin !== 'owner' && (mode !== 'preview' || origin !== 'chat') ||
+        origin === 'owner' && !context.hostOwner)) throw new HttpError(403, 'office-confirmation-required');
     if (mode === 'run' && (context.channel || context.inTurn || context.pluginEvent || !context.hostOwner) &&
         checked.plan.some(step => officeNeedsConfirmation(step.target))) throw new HttpError(403, 'office-confirmation-required');
     if (context.pluginEvent && checked.plan.some(({ target, inputs }) =>
@@ -458,7 +461,7 @@ export class WorkflowService {
     if (checked.plan.length > limits.steps) throw new HttpError(422, 'workflow-budget-exceeded');
     if (checked.companyKind && (!this.company || origin !== 'owner')) throw unavailable();
     if (checked.companyKind === 'salesOrders' && (!this.salesOrders || context.channel)) throw unavailable();
-    const officeTrial = mode === 'preview' && checked.hostGrants.length > 0 && origin === 'chat';
+    const officeTrial = mode === 'preview' && (checked.hostGrants.length > 0 || checked.salesWorkbook) && origin === 'chat';
     if (!officeTrial && origin !== 'owner' && checked.plan.some(step => step.target === targets.checkpoint)) {
       throw new HttpError(422, 'workflow-checkpoint-channel');
     }
@@ -577,6 +580,9 @@ export class WorkflowService {
     };
     let stepError: HttpError | undefined;
     try {
+      if (checked.salesWorkbook && !officeTrial) {
+        for (const grant of checked.hostGrants) this.office!.grants.require(grant);
+      }
       const runStep = async (method: string, args: Args) => {
           assertCurrent();
           if (method !== 'workflow.step' || Object.keys(args).length !== 1 || args.index !== next || next >= checked.plan.length) {
@@ -585,6 +591,10 @@ export class WorkflowService {
           const index = next++;
           const step = checked.plan[index];
           const entry = { step: index + 1, target: step.target };
+          if (checked.salesWorkbook && checked.plan.length === 4 && index === 1 && mode === 'run') {
+            this.store.append(id, { ...entry, state: 'skipped' });
+            return null;
+          }
           if (step.when) {
             const accepted = selectWorkflowValue(step.when, values, results);
             if (accepted === false) {
@@ -596,7 +606,8 @@ export class WorkflowService {
           running = { ...entry, state: 'running' };
           this.store.append(id, running);
           context.beforeStep?.();
-          const inputs = Object.fromEntries(Object.entries(step.inputs).map(([key, ref]) => [key, selectWorkflowValue(ref, values, results)]));
+          const inputs = Object.fromEntries(Object.entries(step.inputs).map(([key, ref]) => [key,
+            step.target === salesWorkbookTarget && key === 'sample' && mode === 'run' ? [] : selectWorkflowValue(ref, values, results)]));
           if (Object.values(inputs).includes(undefined) || !validateWorkflowCall(step.target, inputs)) {
             failure = 'workflow-input-unavailable';
             throw new Error(failure);
@@ -762,6 +773,40 @@ export class WorkflowService {
                 ...(step.submits && { submitted: true }) };
               break;
             }
+            case salesWorkbookTarget: {
+              if (inputs.approved !== true) {
+                if (mode === 'preview') throw new HttpError(422, 'sales-orders-report', { reason: 'sales-preview-declined' });
+                result = { written: false };
+                state = 'skipped';
+                break;
+              }
+              const grant = salesWorkbookGrant(inputs.grant);
+              const report = await workflowSalesWorkbook(inputs, this.uploads, mode === 'preview');
+              const name = 'sales-orders-' + id + '.xlsx';
+              result = report.receipt;
+              if (mode === 'preview') { state = 'planned'; break; }
+              assertCurrent();
+              if (grant) {
+                const at = Date.now();
+                let status = 'failed';
+                try {
+                  const identity = writeWorkspaceFile(this.office!.grants.outputFolder(grant),
+                    name, report.bytes, officeFileLimit, 'external-copy');
+                  result = { ...report.receipt, written: true, name, sha256: identity.sha256 };
+                  status = 'succeeded';
+                } catch (error) {
+                  if (error instanceof HttpError) throw error;
+                  throw new HttpError(422, 'sales-orders-report', { reason: 'sales-output-unavailable' });
+                } finally {
+                  this.office!.grants.record([grant], at, id, 'excel-create-sales-report', status);
+                }
+              } else {
+                const artifact = ownFiles().writeBytes(name, report.bytes);
+                result = { ...report.receipt, written: true, name, sha256: artifact.sha256 };
+                exported.push(artifact);
+              }
+              break;
+            }
             case companyTargets.prepare:
               result = await this.company!.prepare(checked.companyKind!, inputs.request as Args, mode === 'run', signal);
               break;
@@ -900,7 +945,7 @@ export class WorkflowService {
           bytes += Buffer.byteLength(JSON.stringify(result));
           if (bytes > limits.bytes) { failure = 'workflow-budget-exceeded'; throw new Error(failure); }
           results.set(index, result);
-          this.store.append(id, { ...entry, state, ...(exported.length && { files: checked.hostGrants.length
+          this.store.append(id, { ...entry, state, ...(exported.length && { files: checked.hostGrants.length || checked.salesWorkbook
             ? exported.map(file => ({ ...file, classification: 'confidential' as const })) : exported }) });
           running = undefined;
           return null;
@@ -995,7 +1040,8 @@ export class WorkflowService {
 }
 
 const stepCodes = new Set(['ocr-input-invalid', 'ocr-no-text', 'extract-fields-invalid', 'extract-fields-too-uncertain',
-  'extract-fields-review-required', 'workflow-web-unavailable', 'workflow-web-blocked', 'workflow-web-handoff']);
+  'extract-fields-review-required', 'workflow-web-unavailable', 'workflow-web-blocked', 'workflow-web-handoff',
+  'sales-orders-report', 'sales-orders-reconcile', 'workflow-upload-invalid', 'host-grant-required']);
 
 function originCompletion(knowledge: Runtime['knowledge'], context: Context) {
   return context.inTurn ? knowledge?.workflowInTurn : knowledge?.propose;

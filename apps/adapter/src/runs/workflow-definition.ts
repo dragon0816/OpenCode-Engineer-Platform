@@ -18,6 +18,7 @@ import { parseBrowserActions, submitsData } from './browser-actions.ts';
 import { originKey, parseWebOrigins } from './workflow-web-origins.ts';
 import { isOfficeTarget, officeCall, officeGrantNeeds, officeNeedsConfirmation, officeTargets, type OfficeTarget } from './office-input.ts';
 import type { HostGrantNeed } from './host-grants.ts';
+import { salesWorkbookGrant, salesWorkbookInputs, salesWorkbookTarget } from './workflow-sales-workbook.ts';
 
 export type Workflow = ReturnType<typeof readWorkflow>;
 const symbol = /^[a-z][a-z\d_-]{0,63}$/;
@@ -52,6 +53,7 @@ export const targets = {
   web: 'oep/browser-operate@1.1.0',
 } as const;
 type Target = typeof targets[keyof typeof targets] | typeof cardTargets[keyof typeof cardTargets] | typeof nccPrepare | typeof nccRender |
+  typeof salesWorkbookTarget |
   typeof companyTargets[keyof typeof companyTargets] | OfficeTarget;
 type Capability = { effect: 'read' | 'external' | 'write' | 'model' | 'stage'; required: string[]; optional: string[];
   validates: (args: Record<string, unknown>) => boolean; grant?: string };
@@ -109,6 +111,8 @@ const capabilities: Record<string, Capability> = {
   [targets.web]: { effect: 'external', required: ['actions'], optional: ['values', 'consent'],
     validates: args => accepts(() => parseBrowserActions(args.actions)) &&
       (args.values === undefined || webValues(args.values) !== undefined) && (args.consent === undefined || typeof args.consent === 'boolean') },
+  [salesWorkbookTarget]: { effect: 'write', required: ['mapping', 'settings', 'browser', 'table', 'sample', 'approved'],
+    optional: ['grant'], grant: 'optional folder:read-write', validates: salesWorkbookInputs },
   [nccPrepare]: { effect: 'read', required: ['request'], optional: [], validates: args => !!objectRecord(args.request) },
   [nccRender]: { effect: 'write', required: ['plan', 'consent'], optional: [],
     validates: args => !!objectRecord(args.plan) && typeof args.consent === 'boolean' },
@@ -318,8 +322,9 @@ export function checkWorkflow(workflow: Workflow) {
     return { target, inputs, when, effect: wordExtraction ? 'read' as const : capabilities[target].effect };
   });
   const web = webDeclaration(definition, plan);
+  const salesWorkbook = checkSalesWorkbook(plan, parameters, hostGrants);
   const firstWrite = plan.findIndex(step => step.effect === 'write');
-  if (hostGrants.size && plan.some(step => !isOfficeTarget(step.target) && step.target !== targets.value &&
+  if (!salesWorkbook && hostGrants.size && plan.some(step => !isOfficeTarget(step.target) && step.target !== targets.value &&
       step.target !== targets.read && step.target !== targets.write && step.target !== targets.checkpoint &&
       step.target !== targets.python && step.target !== targets.skill && step.target !== targets.model)) throw failure('host-grants');
   if (plan.some(step => Object.values(companyTargets).some(target => target === step.target)) && !companyKind ||
@@ -331,6 +336,7 @@ export function checkWorkflow(workflow: Workflow) {
   const output = objectRecord(definition.outputs ?? {});
   if (!output || Object.keys(output).length > 16 || !Object.keys(output).every(key => symbol.test(key))) throw failure('outputs');
   const outputs = Object.fromEntries(Object.entries(output).map(([name, ref]) => [name, binding(ref, plan.length, parameters, name)]));
+  if (salesWorkbook && Object.values(outputs).some(ref => ref.source !== 'step' || ref.step_index !== plan.length - 1)) throw failure('outputs');
   const rawChecks = definition.checks ?? [];
   if (!Array.isArray(rawChecks) || rawChecks.length > 20) throw failure('checks');
   const checks = rawChecks.map(value => {
@@ -346,11 +352,50 @@ export function checkWorkflow(workflow: Workflow) {
     return { id: check.check_id, index, kind: check.kind as string, pattern: check.pattern as string | undefined };
   });
   if (new Set(checks.map(check => check.id)).size !== checks.length) throw failure('checks');
-  return { parameters, plan, outputs, checks, companyKind, hostGrants: [...hostGrants.values()], ...(web && { web }) };
+  return { parameters, plan, outputs, checks, companyKind, salesWorkbook, hostGrants: [...hostGrants.values()], ...(web && { web }) };
 }
 
 type PlannedStep = { target: string; inputs: Record<string, Binding>; effect: string; actions?: ReturnType<typeof parseBrowserActions>;
-  submits?: boolean };
+  submits?: boolean; when?: Binding };
+
+// Keep CRM and mapping data after the sole checkpoint and inside the report path.
+function checkSalesWorkbook(plan: PlannedStep[], parameters: Parameter[], hostGrants: Map<string, HostGrantNeed>) {
+  if (!plan.some(step => step.target === salesWorkbookTarget)) return false;
+  const [checkpoint, ...rest] = plan;
+  const report = rest.at(-1);
+  const browse = rest.at(-2);
+  const sampleStep = rest.length === 3 ? rest[0] : undefined;
+  const inputs = report?.inputs;
+  const consent = inputs?.approved;
+  const mapping = inputs?.mapping;
+  const sample = inputs?.sample;
+  const browser = inputs?.browser;
+  const table = inputs?.table;
+  const fields = checkpoint.inputs.fields?.source === 'fixed' ? checkpoint.inputs.fields.value : null;
+  if (checkpoint.target !== targets.checkpoint || rest.length < 2 || rest.length > 3 || plan.some(step => step.when) ||
+      report?.target !== salesWorkbookTarget || browse?.target !== targets.web || !browse.submits ||
+      consent?.source !== 'step' || consent.step_index !== 0 || consent.path.length !== 1 ||
+      JSON.stringify(browse.inputs.consent) !== JSON.stringify(consent) || !Array.isArray(fields) ||
+      !fields.some(raw => {
+        const field = objectRecord(raw);
+        return field?.name === consent.path[0] && (field.kind ?? field.type) === 'boolean' && field.required === true && field.default !== true;
+      }) ||
+      browser?.source !== 'step' || browser.step_index !== plan.length - 2 || browser.path.length !== 0 ||
+      table?.source !== 'fixed' || !browse.actions?.some(action => action.do === 'read_table' && action.save_as === table.value) ||
+      mapping?.source !== 'run' || mapping.path.length !== 1 ||
+      !parameters.some(field => field.name === mapping.path[0] && field.kind === 'upload' && field.required &&
+        !field.multiple && field.accept.length === 1 && field.accept[0] === '.xlsx') ||
+      (sampleStep ? sample?.source !== 'step' || sample.step_index !== 1 || sample.path.length !== 2 || sample.path[0] !== 'tables' ||
+        sampleStep.target !== targets.web || sampleStep.submits ||
+        !sampleStep.actions?.some(action => action.do === 'read_table' && action.save_as === sample.path[1]) :
+        sample?.source !== 'fixed' || !Array.isArray(sample.value))) throw failure('sales-workbook');
+  if (inputs!.grant) {
+    const grant = inputs!.grant.source === 'fixed' && salesWorkbookGrant(inputs!.grant.value);
+    if (!grant) throw failure('host-grants');
+    hostGrants.set(grant.id, grant);
+  }
+  return true;
+}
 
 /**
  * Checks the website allowlist (D6). Browser steps need a declared allowlist, every fixed `open` address must be on it, and

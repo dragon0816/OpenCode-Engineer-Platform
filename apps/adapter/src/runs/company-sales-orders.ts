@@ -7,9 +7,8 @@ import { HttpError } from '../http/errors.ts';
 import { convertWorkbook } from './attachments.ts';
 import { BrowserOperateError, operateBrowser, parseBrowserScript, type TableRow } from './browser-operate.ts';
 import { companyProfile, readCompanyProfile, record } from './company-connectors.ts';
-import { buildSalesReport, filterDates, readMapping, salesColumns, salesSettings, SalesReportError, summaryTable,
+import { buildSalesReport, filterDates, readMapping, renderSalesWorkbook, salesColumns, salesSettings, SalesReportError, summaryTable,
   type SalesRow } from './sales-orders-report.ts';
-import { inspectStyledWorkbook, styledWorkbook } from './workbook.ts';
 import { canonicalWorkspaceDirectory, checkDirectory, openWorkspaceFile } from './workspace.ts';
 import { writeWorkspaceFile } from './workspace-write.ts';
 
@@ -106,22 +105,16 @@ export class SalesOrdersService {
       projection = (await (this.options.convert ?? convertWorkbook)(data)).toString('utf8');
     } catch { throw reportFailure('sales-mapping-unavailable'); }
     signal.throwIfAborted();
-    let built;
-    try { built = buildSalesReport(held.rows, readMapping(projection), settings); }
+    let built, workbook;
+    try {
+      built = buildSalesReport(held.rows, readMapping(projection), settings);
+      workbook = renderSalesWorkbook(built);
+    }
     catch (error) {
       if (error instanceof SalesReportError) throw reportFailure(error.code, error.detail);
       throw error;
     }
-    const verified = { id: 'workbook_verified', passed: true, detail: '8 sheets with the expected names and header rows', critical: true };
-    const sheets = built.sheets(verified);
-    const bytes = Buffer.from(styledWorkbook(sheets));
-    const reopened = inspectStyledWorkbook(bytes);
-    if (reopened.length !== sheets.length || reopened.some((sheet, index) => sheet.name !== sheets[index].name ||
-        sheet.rows !== sheets[index].rows.length ||
-        JSON.stringify(sheet.header) !== JSON.stringify(sheets[index].rows[0].filter(cell => typeof cell === 'string')))) {
-      throw reportFailure('sales-report-check-failed', 'workbook_verified');
-    }
-    const checks = Object.fromEntries([...built.checks, verified].map(check => [check.id, check.passed]));
+    const { bytes, checks } = workbook;
     const result = { rows: built.counts.rows, counts: built.counts, grandTotal: built.grandTotal, currency: 'EUR',
       dateFrom: settings.from, dateTo: settings.to, checks };
     if (preview) {

@@ -192,6 +192,12 @@ const bundledRefreshes: readonly BundledRefresh[] = [{
     LICENSE: '01c69e7cadeefaa67db3d964fad9c844996627ad823eff1da1315d525f550075',
     'SKILL.md': '17367d67b2fd08bc6ed252707099e8393c36d0c0dea0b2f3017214d5b857e5d7',
   },
+}, {
+  marker: 'oep-workflow-builder-sales-sop-v1', name: 'oep-workflow-builder', source: 'OEP · Capability builder',
+  original: {
+    LICENSE: '01c69e7cadeefaa67db3d964fad9c844996627ad823eff1da1315d525f550075',
+    'SKILL.md': '209dab08138423063df8f0c1fda77ae1a8fc95d6879eeb2a38cf9b3922249de8',
+  },
 }];
 
 function terminalSkillRefreshes(): BundledRefresh[] {

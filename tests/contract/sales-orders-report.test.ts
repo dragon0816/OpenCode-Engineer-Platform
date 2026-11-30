@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { HttpError } from '../../apps/adapter/src/http/errors.ts';
 import { parseBrowserScript } from '../../apps/adapter/src/runs/browser-operate.ts';
+import { readWorkflow } from '../../apps/adapter/src/runs/capability-library.ts';
 import { blankOwnerKey, buildSalesReport, eurCents, enrich, filterDates, flags, formatCents, mapOwner, parseDecimal, parseDocumentDate,
   parseNetValue, readMapping, reconcile, salesColumns, salesSettings, salesSheets, summarize, SalesReportError, widths,
   type SalesRow } from '../../apps/adapter/src/runs/sales-orders-report.ts';
+import { checkWorkflow, targets } from '../../apps/adapter/src/runs/workflow-definition.ts';
+import { salesWorkbookTarget } from '../../apps/adapter/src/runs/workflow-sales-workbook.ts';
 
 // Everything here is synthetic.
 const projection = [
@@ -19,6 +24,39 @@ const row = (values: Partial<SalesRow>): SalesRow => ({ ...Object.fromEntries(sa
   ID: '1', 'Document Date': '01.07.2026', 'Net Value': '100.00 EUR', Owner: 'Avery Stone', ...values } as SalesRow);
 const code = (expected: string, detail?: string) => (error: unknown) =>
   error instanceof SalesReportError && error.code === expected && (detail === undefined || error.detail === detail);
+
+test('a generated Sales OI report confines rows to the approved browser and workbook steps', () => {
+  const origin = 'https://crm.example.test';
+  const grant = randomUUID();
+  const fixed = (value: unknown) => ({ source: 'fixed', value });
+  const step = (step_index: number, ...path: string[]) => ({ source: 'step', step_index, path });
+  const approved = step(0, 'approved');
+  const definition = {
+    metadata: { identity: 'synthetic/sop-sales@1.0.0' }, description: 'Generate a synthetic report.',
+    parameters: [{ name: 'mapping', kind: 'upload', required: true, accept: ['.xlsx'] }],
+    web: { origins: [origin] },
+    steps: [
+      { capability: targets.checkpoint, inputs: { prompt: fixed('Continue?'),
+        fields: fixed([{ name: 'approved', kind: 'boolean', required: true }]) } },
+      { capability: targets.web, inputs: { consent: approved, actions: fixed([{ do: 'open', url: origin },
+        { do: 'click', target: { label: 'Go', kind: 'button' } },
+        { do: 'read_table', table: 'table', key_column: 'ID', save_as: 'orders' }]) } },
+      { capability: salesWorkbookTarget, inputs: { approved, browser: step(1), table: fixed('orders'), sample: fixed([row({})]),
+        mapping: { source: 'run', path: ['mapping'] }, settings: fixed({}), grant: fixed(grant) } },
+    ],
+  };
+  const check = (value: object) => checkWorkflow(readWorkflow(Buffer.from(JSON.stringify(value))));
+  assert.deepEqual(check(definition).hostGrants, [{ id: grant, kind: 'folder', mode: 'read-write' }]);
+  const rejected = (value: object, at: string) => assert.throws(() => check(value), (error: unknown) =>
+    error instanceof HttpError && error.detail.code === 'workflow-definition-invalid' && error.detail.params?.at === at);
+  rejected({ ...definition, outputs: { raw: step(1) } }, 'outputs');
+  rejected({ ...definition, web: { origins: ['https://other.example.test'] } }, '2');
+  const [checkpoint, browser, report] = definition.steps;
+  rejected({ ...definition, steps: [{ ...checkpoint, inputs: { ...checkpoint.inputs,
+    fields: fixed([{ name: 'approved', kind: 'boolean', required: true, default: true }]) } }, browser, report] }, 'sales-workbook');
+  rejected({ ...definition, steps: [checkpoint, browser,
+    { capability: targets.model, inputs: { prompt: fixed('Summarize the rows'), input: step(1) } }, report] }, 'sales-workbook');
+});
 
 test('owner mapping normalizes case and spaces, accepts reversed two-word names, and keeps the first entry', () => {
   assert.deepEqual(mapOwner(' AVERY   stone ', mapping), { subDept: 'North', method: 'exact' });

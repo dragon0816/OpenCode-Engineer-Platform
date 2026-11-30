@@ -94,7 +94,7 @@ export class HostGrants {
     if (this.protectedRoots.some(root => contains(root, path) || contains(path, root))) throw invalid();
   }
 
-  require(need: HostGrantNeed) {
+  private resolveGrant(need: HostGrantNeed) {
     const grant = this.db.prepare(select + ' WHERE id=?').get(need.id) as StoredGrant | undefined;
     if (!grant || grant.kind !== need.kind || grant.revokedAt !== null ||
         grant.expiresAt !== null && grant.expiresAt <= this.now() ||
@@ -105,8 +105,19 @@ export class HostGrants {
         if (fingerprint(grant.resource) !== grant.fingerprint) throw denied();
       } catch { throw denied(); }
     }
-    const { fingerprint: _fingerprint, ...record } = grant;
+    return grant;
+  }
+
+  require(need: HostGrantNeed) {
+    const { fingerprint: _fingerprint, ...record } = this.resolveGrant(need);
     return record;
+  }
+
+  outputFolder(need: HostGrantNeed & { kind: 'folder'; mode: 'read-write' }) {
+    const grant = this.resolveGrant(need);
+    const inode = grant.fingerprint?.split(':')[1];
+    if (!inode) throw denied();
+    return { root: grant.resource, inode };
   }
 
   folderPath(need: HostGrantNeed & { kind: 'folder' }, name: string) {

@@ -54,6 +54,23 @@ Excel original-file writes and Outlook drafts need a `consent` binding from an e
 Use a required boolean with no affirmative default. Bind `request` to a fixed value, run input, or output from a step
 before the checkpoint so OEP can display the exact plan during the checkpoint.
 
+For a Sales OI SOP, `office/sales-orders-workbook@1.0.0` uses the built-in Sales Orders XLSX reader, EUR conversion and
+eight-sheet writer. The graph is one checkpoint, an optional preview-only read-only browser step for a synthetic table,
+the submitting `oep/browser-operate@1.1.0` CRM step, and the workbook step. Use these bindings on the workbook step:
+
+- `approved` is the same required checkpoint boolean used for the browser step's `consent`, with no affirmative default.
+- `browser` is the entire submitting step result. `table` is the fixed `save_as` key. Read these columns per row:
+  ID, ERP Order ID, Description, Account, Primary Contact, Document Date, Document Type, Discount (%), Net Value,
+  Owner, Sales Office. Read later pages and confirm the actual browser selectors and CRM/SSO origins before live use.
+- `sample` is a fixed array of synthetic rows with the same columns, or the `tables.<save_as>` field of the optional
+  preview-only browser step. Preview calculates using the sample and mapping, with zero CRM form submissions or writes.
+- `mapping` binds a required single `upload` parameter with `accept: [".xlsx"]`. Select the XLSX at preview/run time.
+  For `oep_build_trial`, bind it using `uploads: {"mapping": "<session attachment ID>"}` with a synthetic XLSX.
+- `settings` supplies `date_from`, `date_to` (ISO dates), `usd` and `twd` (positive rates to EUR). EUR uses 1. Format
+  the browser filter values for the CRM locale. The report verifies that dated results lie in the selected period.
+- `grant`, if supplied, is a fixed read-write host folder grant ID. The owner reviews it at installation. With no
+  grant, the successful run produces a Workflow download. Use only the workbook step's receipt as the output.
+
 Loop: `oep_build_write` → `oep_build_check` (fix every error) → `oep_build_trial` with test `parameters` (a preview;
 use `expect` for text that must appear in the outputs) → `oep_build_submit` with a summary and `notCovered`.
 The owner then previews and approves the draft in Capabilities → Workflows. You cannot approve or enable it.
