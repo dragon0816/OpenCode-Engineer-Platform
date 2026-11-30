@@ -18,7 +18,8 @@ import { defaultSearchEngine, searchEngine, searchFallbackOrder,
   type SearchEngine, type SearchFallbackOrder } from '../opencode/search-engines.ts';
 import { assistantSettingsVersion, attentionVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, cursorAgentVersion,
   externalHelperLimitsVersion, geminiCliVersion, kbGitVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectsRootVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
-  hostGrantsVersion, pluginEventsVersion, pluginIntakeVersion, projectLocationsVersion, scheduledTasksVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
+  hostGrantsVersion, pluginEventsVersion, pluginIntakeVersion, projectLocationsVersion, scheduledTasksVersion,
+  terminalProjectChangesVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
   workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
 import { migrateScheduledTasks, ScheduledTaskStore } from './scheduled-task-store.ts';
 import { migrateWorkItems, verifyWorkItems, WorkItems } from './work-items.ts';
@@ -238,6 +239,7 @@ export class WebStore extends Ledger {
         if (version < attentionVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/033_attention_seen.sql'), 'utf8'));
         if (version < projectsRootVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/034_projects_root.sql'), 'utf8'));
         if (version < hostGrantsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/035_host_grants.sql'), 'utf8'));
+        if (version < terminalProjectChangesVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/036_terminal_project_changes.sql'), 'utf8'));
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);

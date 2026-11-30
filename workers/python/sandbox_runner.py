@@ -20,8 +20,12 @@ PRINT_LIMIT = 64_000
 class BoundedText(io.StringIO):
     truncated = False
 
+    def __init__(self, limit=PRINT_LIMIT):
+        super().__init__()
+        self.limit = limit
+
     def write(self, text):
-        remaining = PRINT_LIMIT - self.tell()
+        remaining = self.limit - self.tell()
         if remaining > 0:
             super().write(text[:remaining])
         if len(text) > max(remaining, 0):

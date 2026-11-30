@@ -1,4 +1,4 @@
-import { randomInt } from 'node:crypto';
+import { ConfirmationCodes, confirmationLifetime } from './confirmation-codes.ts';
 import { browserArgs, webTestArgs, type ApprovedSubmit } from '../../../launcher/src/agent-browser.ts';
 import { browserTool, webTestTool } from './permissions.ts';
 
@@ -35,42 +35,33 @@ export const browserTools = [{
   required: ['url'],
 }];
 
-const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const lifetime = 10 * 60_000;
-
 /**
  * Owner approval for a browser action that sends data to a site. OEP issues a one-time code bound to the conversation,
  * the site and the control. Only the owner's own next message can carry it back: page text and the model cannot write
  * owner messages, and the message that started the current turn was written before the code existed.
  */
 export class SubmitApprovals {
-  private readonly pending = new Map<string, ApprovedSubmit & { code: string; expires: number }>();
+  private readonly pending = new ConfirmationCodes<ApprovedSubmit>();
 
   request(conversation: string, origin: string, control: string) {
-    const code = Array.from({ length: 6 }, () => alphabet[randomInt(alphabet.length)]).join('');
-    this.pending.set(conversation, { origin, control, code, expires: Date.now() + lifetime });
-    return code;
+    return this.pending.issue(conversation, { origin, control }).code;
   }
 
   forConversation(conversation: string) {
     const entry = this.pending.get(conversation);
-    if (entry && entry.expires > Date.now()) return entry;
-    this.pending.delete(conversation);
+    if (entry) return { ...entry.value, code: entry.code, expires: entry.expires };
   }
 
   /** Conversations with an unexpired code, and when each code was issued, for the owner's attention list. */
   active(now = Date.now()) {
-    return [...this.pending].filter(([, entry]) => entry.expires > now)
-      .map(([conversation, entry]) => ({ conversation, at: entry.expires - lifetime }));
+    return this.pending.active(now).map(([conversation, entry]) => ({ conversation, at: entry.expires - confirmationLifetime }));
   }
 
   /** Consumes the code when the owner sends the confirmation command in this turn. */
   approve(conversation: string, code: string, ownerText: string): ApprovedSubmit | undefined {
-    const entry = this.forConversation(conversation);
     const confirmation = /^(?:確認送出|Confirm submit)[ \t]+([A-Z0-9]{6})$/u.exec(ownerText.trim());
-    if (!entry || entry.code !== code || confirmation?.[1] !== code) return;
-    this.pending.delete(conversation);
-    return { origin: entry.origin, control: entry.control };
+    if (confirmation?.[1] !== code) return;
+    return this.pending.consume(conversation, code, () => true);
   }
 }
 

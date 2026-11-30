@@ -3,7 +3,7 @@ name: requesting-code-review
 description: Use when completing tasks, implementing major features, or before merging to verify work meets requirements
 ---
 
-> **OEP note.** OEP's built-in agent has no terminal in this version, so it cannot run `git` or dispatch a general-purpose subagent. Ask for the review through an external helper (Claude Code, Codex or Cursor, through the "Prepare a code change" Workflow) or a specialist listed by `oep_list_specialists`, and describe the change from the project files instead of git commit hashes. `code-reviewer.md` is the template to fill in.
+> **OEP note.** Use the isolated terminal `oep_terminal` for read-only Git checks on a bound project in paired web chat. Request review through a specialist listed by `oep_list_specialists` or through an external helper in the "Prepare a code change" Workflow. Use `code-reviewer.md` as the template.
 >
 > OEP added this note; the upstream text below is unchanged. Source, license and local changes: `ATTRIBUTION.md` and `LICENSE` in this Skill.
 

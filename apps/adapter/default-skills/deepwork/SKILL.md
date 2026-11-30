@@ -3,7 +3,7 @@ name: deepwork
 description: High-cost orchestrator workflow for large, high-risk, multi-phase coding efforts with meaningful dependencies and review gates. Do not activate for routine multi-file changes.
 ---
 
-> **OEP note.** Deepwork assumes an orchestrator that dispatches the upstream plugin's specialists (`@oracle`, `@designer`, `@fixer`) and runs commands. OEP's built-in agent has no terminal in this version, and it delegates only to the specialists listed by `oep_list_specialists`. Use the passes and the state rules below to plan large work, keep the `.slim/deepwork/` files in the project with `oep_file_write`, and run builds and tests through an external helper (Claude Code, Codex or Cursor, through the "Prepare a code change" Workflow) or the owner. The autonomy rules below do not override OEP approvals: an action that needs the owner's approval still waits for it.
+> **OEP note.** Use the passes and state rules below to plan large work. Delegate only to specialists listed by `oep_list_specialists` and keep the `.slim/deepwork/` files in the project with `oep_file_write`. Use the isolated terminal `oep_terminal` for supported Python tests and read-only Git in paired web chat. The owner or an external helper through the "Prepare a code change" Workflow runs other builds and tests. OEP approvals apply throughout.
 >
 > OEP added this note; the upstream text below is unchanged. Source, license and local changes: `ATTRIBUTION.md` and `LICENSE` in this Skill.
 

@@ -93,8 +93,8 @@ export function batchWorkspaceChecks(paths: readonly string[]) {
       verify(full);
       return inspectPath(full, true);
     },
-    file(root: string, name: string, maximum: number) {
-      const path = resolve(scopedPath(root, name));
+    file(root: string, name: string, maximum: number, kind?: Parameters<typeof scopedPath>[2]) {
+      const path = resolve(scopedPath(root, name, kind));
       verify(path);
       return readWorkspaceFile(path, maximum);
     },

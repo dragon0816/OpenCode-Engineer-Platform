@@ -17,6 +17,7 @@ import { productTools } from './product-tools.ts';
 import { builderTools, pythonToolDefinition } from '../runs/builder/build-tools.ts';
 import { secretToolDefinition } from '../runs/secret-entry.ts';
 import { officeTools } from './office-tools.ts';
+import { terminalToolDefinition } from './terminal-tools.ts';
 
 const localName = (name: string) => name.slice(brokerMcpName.length + 1);
 const ticket = { [transportField]: { type: 'string' } };
@@ -26,6 +27,7 @@ const schema = (properties: Record<string, unknown>, required: string[] = []) =>
 const readOnly = { readOnlyHint: true, destructiveHint: false };
 
 export function startBrokerMcp(tickets: ToolTickets, remote: RemoteMcpBroker) {
+  const capabilityTools = [...builderTools, pythonToolDefinition, ...officeTools, terminalToolDefinition];
   tickets.register(readFileTool, fileReadArgs);
   tickets.register(writeFileTool, fileWriteArgs);
   tickets.register(writeWorkbookTool, args => Object.keys(args).length === 1 && fileWriteArgs({ name: workbookInput, content: args.content }));
@@ -37,7 +39,7 @@ export function startBrokerMcp(tickets: ToolTickets, remote: RemoteMcpBroker) {
   for (const { name, validate } of [...webTools, searxngToolDefinition]) tickets.register(name, validate);
   for (const { name, validate } of browserTools) tickets.register(name, validate);
   for (const { name, validate } of [...productTools, secretToolDefinition]) tickets.register(name, validate);
-  for (const { name, validate } of [...builderTools, pythonToolDefinition, ...officeTools]) tickets.register(name, validate);
+  for (const { name, validate } of capabilityTools) tickets.register(name, validate);
   for (const { name, validate } of remote.tools) tickets.register(name, validate);
   // Keep the broker's tool timeout unchanged: raising it to 620 s broke external-helper delegation turns
   // (web-browser e2e). In-chat sandbox calls are capped below it instead (sandboxChatSeconds).
@@ -88,7 +90,7 @@ export function startBrokerMcp(tickets: ToolTickets, remote: RemoteMcpBroker) {
       name: localName(secretToolDefinition.name), description: secretToolDefinition.description,
       inputSchema: schema(secretToolDefinition.properties, secretToolDefinition.required),
       annotations: { readOnlyHint: false, destructiveHint: false },
-    }, ...[...builderTools, pythonToolDefinition, ...officeTools].map(({ name, description, properties, required, readOnly }) => ({
+    }, ...capabilityTools.map(({ name, description, properties, required, readOnly }) => ({
       name: localName(name), description, inputSchema: schema(properties, [...required]),
       annotations: { readOnlyHint: readOnly, destructiveHint: false },
     })), ...remote.tools.map(({ name, description, inputSchema }) => ({
