@@ -170,8 +170,9 @@ test('the paired Chromium project terminal preserves output and copies selection
           const blockMarker = 'RUN-' + randomUUID().slice(0, 8);
           // Windows clipboard text uses CRLF. The string literal also checks the shell received the literal CRLF and tab.
           const block = "$probe = 'a\t\r\nb'  \r\n$mark = 'RUN-' + '" + blockMarker.slice(4) + "'\r\n" +
-            "if ($probe -ceq ('a'+[char]9+[char]13+[char]10+'b')) { [Console]::WriteLine($mark); " +
-            "[Console]::WriteLine(('PI'+'D=') + $PID) }";
+            "if ($probe -ceq ('a'+[char]9+[char]13+[char]10+'b')) { " +
+            "$global:OepSyntheticRunCount = 1 + [int]$global:OepSyntheticRunCount; " +
+            "[Console]::WriteLine($mark + '-' + $global:OepSyntheticRunCount); [Console]::WriteLine(('PI'+'D=') + $PID) }";
           const hiddenBlock = "Write-Output 'before\u202eafter'";
           const bashMarker = 'BASH-' + randomUUID().slice(0, 8);
           const bashBlock = "probe='a\t\nb'\n" +
@@ -243,19 +244,20 @@ test('the paired Chromium project terminal preserves output and copies selection
             await browser.evaluate(get(run) + '.focus()');
             await enter(true);
             await visible('.terminal-display .xterm');
-            await browser.ready(`${screen}.includes(${JSON.stringify(blockMarker)}) && /PID=\\d+/.test(${screen}.join(''))`);
+            await browser.ready(`${screen}.includes(${JSON.stringify(blockMarker + '-1')}) && /PID=\\d+/.test(${screen}.join(''))`);
             const runLines = await browser.evaluate<string[]>(screen);
             const runPid = Number(runLines.join('').match(/PID=(\d+)/)?.[1]);
             assert.ok(Number.isSafeInteger(runPid) && runPid > 0 && alive(runPid), JSON.stringify(runLines));
             pids.add(runPid);
-            assert.equal(runLines.filter(line => line === blockMarker).length, 1);
+            assert.equal(runLines.filter(line => line === blockMarker + '-1').length, 1);
             assert.deepEqual(await browser.evaluate('window.syntheticPastes'), [block]);
             const terminalId = await browser.evaluate(get('#terminal-tabs [aria-selected=true]') + '.dataset.terminal');
             await toggle();
             await visible(run);
             await browser.evaluate(get(run) + '.focus()');
             await enter(true);
-            await browser.ready(`${screen}.filter(line => line === ${JSON.stringify(blockMarker)}).length === 2`);
+            // A narrow terminal can scroll the first result out of view when the second command runs.
+            await browser.ready(`${screen}.includes(${JSON.stringify(blockMarker + '-2')})`);
             assert.equal(await browser.evaluate(get('#terminal-tabs [aria-selected=true]') + '.dataset.terminal'), terminalId);
             assert.equal(await browser.evaluate('window.syntheticTurnRequests'), 0);
             assert.deepEqual(await browser.evaluate('window.syntheticPastes'), [block, block]);
