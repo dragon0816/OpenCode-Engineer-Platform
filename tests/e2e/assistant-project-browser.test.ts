@@ -400,7 +400,8 @@ async function verifyChoiceGeometry() {
     const { nodeId } = await page.command<{ nodeId: number }>('DOM.querySelector', { nodeId: documentRoot.nodeId, selector: '#plugin-file' });
     await page.command('DOM.setFileInputFiles', { nodeId, files: [file] });
     await wait('#plugin-dialog[open] input');
-    await assertChoiceGeometry(page, '#plugin-dialog', 2);
+    // Only the compatibility override remains; the consent checkbox is gone (DECISIONS 2026-11-30, 1.0.23 gates).
+    await assertChoiceGeometry(page, '#plugin-dialog', 1);
     await click('#plugin-dialog .settings-actions button:first-child');
 
     await click('#capability-knowledge');

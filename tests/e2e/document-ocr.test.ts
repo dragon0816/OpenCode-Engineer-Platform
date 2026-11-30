@@ -28,8 +28,8 @@ test('Windows OCR reads a synthetic questionnaire image and scanned PDF into lin
     recognize: async () => assert.fail('no image upload') } as unknown as NonNullable<Runtime['knowledge']>['ocrVision'];
   const knowledge = { ocrVision: noVision } as Runtime['knowledge'];
   for (const [name, file, kind] of [['PNG', files.png, 'image'], ['scanned PDF', files.scanned, 'pdf']] as const) {
-    // A non-Gateway assistant keeps OCR local even when "auto" is requested (D12).
-    const result = await recognizeDocument(readFileSync(file), ocrOptions('en-US', 'auto', false), knowledge, alias, signal());
+    // `engine: "local"` keeps OCR on the computer; since 2026-11-30 "auto" may use the image model for any assistant.
+    const result = await recognizeDocument(readFileSync(file), ocrOptions('en-US', 'local'), knowledge, alias, signal());
     assert.equal(result.kind, kind, name);
     assert.equal(result.pages.length, 1);
     const [page] = result.pages;
@@ -47,7 +47,7 @@ test('Windows OCR reads a synthetic questionnaire image and scanned PDF into lin
     assert.ok(extracted.review.includes('email'), name);
   }
   // A PDF with a text layer keeps its text without OCR.
-  const layered = await recognizeDocument(readFileSync(files.text), ocrOptions('en-US', 'auto', false), knowledge, alias, signal());
+  const layered = await recognizeDocument(readFileSync(files.text), ocrOptions('en-US', 'local'), knowledge, alias, signal());
   assert.equal(layered.pages[0].status, 'text-layer');
   assert.match(layered.text, /Respondent: Alice Example/);
 });

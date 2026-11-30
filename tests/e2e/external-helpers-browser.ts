@@ -215,8 +215,13 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
     await page.evaluate(`document.querySelector('#composer-project-files').value = 'sample.txt';
       document.querySelector('#prompt').value = 'Synthetic project change';`);
     await activate('#send');
-    await page.ready(`document.querySelector('${accept}')?.checkVisibility()`);
-    await activate(accept);
+    // Project files go to the helper with the message: no confirmation dialog (DECISIONS 2026-11-30, 1.0.23 gates).
+    const settled = async () => {
+      const run = (await json(await api.get(sessions + '/' + projectSession.id + '/state'))).runs.at(-1);
+      return run && ['verified', 'failed', 'cancelled', 'indeterminate'].includes(run.state) ? run : undefined;
+    };
+    for (let tries = 0; tries < 300 && !await settled(); tries++) await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(await page.evaluate('!!document.querySelector("dialog.external-dialog[open]")'), false);
     await page.ready("!document.querySelector('#send').disabled");
     const last = (await json(await api.get(sessions + '/' + projectSession.id + '/state'))).runs.at(-1);
     assert.notEqual(last.id, direct.id);

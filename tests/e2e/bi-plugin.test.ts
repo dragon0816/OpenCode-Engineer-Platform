@@ -261,8 +261,8 @@ async function install(browser: Browser, pair: string, path = archive) {
 async function consentPlugin(browser: Browser, path: string) {
   await selectFile(browser, '#plugin-file', path);
   await browser.ready('document.querySelector("#plugin-dialog").open');
-  assert.equal(await browser.evaluate('document.querySelector("#plugin-dialog button:last-child").disabled'), true);
-  await click(browser, '#plugin-dialog input');
+  // Install is enabled at once: no consent checkbox (DECISIONS 2026-11-30, 1.0.23 gates).
+  assert.equal(await browser.evaluate('document.querySelector("#plugin-dialog button:last-child").disabled'), false);
   await click(browser, '#plugin-dialog button:last-child');
   await browser.ready('!document.querySelector("#plugin-dialog").open && Boolean(document.querySelector(' + JSON.stringify(entry) + '))', 25_000);
 }

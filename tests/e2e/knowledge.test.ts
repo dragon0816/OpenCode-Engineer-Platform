@@ -763,7 +763,8 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
         await clickLabel('#jobs-content', '新增排程');
         await ready(`document.querySelector('${previewBody} input[type=checkbox]:disabled')`);
         await selectors(preview, ['input[type=time]', 'textarea', 'select', 'fieldset legend', 'input[type=checkbox]:disabled']);
-        await labels(preview, ['檢查操作並儲存']);
+        // One Save approves the schedule's actions (DECISIONS 2026-11-30, 1.0.23 gates).
+        await labels(preview, ['儲存']);
         await inLocales(browser, async locale => {
           const summary = await browser.evaluate<string>(`document.querySelector('${previewBody}').textContent`);
           assert.ok(summary.includes(locale === 'en' ? 'Capabilities this run may use' : '這次工作可使用的能力'));
