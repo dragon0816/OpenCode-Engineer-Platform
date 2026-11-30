@@ -46,6 +46,12 @@ function submission(value: unknown, actor: string): Submission {
   return { id, kind: kind as Kind, status, asset: identity(reply.identity), submittedAt: new Date(submittedAt).toISOString() };
 }
 
+// The Skill manifest OEP submits; installing it back into OEP is covered by tests/contract/share-skill-roundtrip.test.ts.
+export function skillSubmissionManifest(source: { name: string; description: string; instructions: string }): Record<string, unknown> {
+  return { alias: source.name.replaceAll('-', '_').replace(/^([0-9])/, '_$1'), instructions: source.instructions,
+    selector_hint: source.description, metadata: {} };
+}
+
 // Optional plugin and MCP sources. Their publishing depends on the marketplace advertising support.
 export type ItemSources = { registry?: PluginRegistry; mcpServers: () => CustomMcp[]; features: ShareFeatures };
 type StagedPackage = { plugin: VerifiedPlugin; expires: number };
@@ -161,8 +167,7 @@ export class SharePublishing {
       if (typeof namespace !== 'string' || namespace.length > 128 || !slug.test(namespace) || !slug.test(source.name)) throw invalid();
       if (!source.instructions || [...source.description].length > 240) throw unsupported();
       asset = { namespace, name: source.name, version: '1.0.0' };
-      manifest = { alias: source.name.replaceAll('-', '_').replace(/^([0-9])/, '_$1'), instructions: source.instructions,
-        selector_hint: source.description, metadata: {} };
+      manifest = skillSubmissionManifest(source);
     } else {
       try {
         manifest = record(source.manifest);

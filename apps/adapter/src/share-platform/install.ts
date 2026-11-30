@@ -101,8 +101,12 @@ function artifactManifest(bytes: Uint8Array) {
 const passiveSkill = (item: CatalogItem) => item.kind === 'skill' && !item.permissions.length && !item.dependencies.length &&
   item.risk !== 'high' && item.risk !== 'critical';
 type Installed = { asset: Identity; kind: string; localId: string; sha256: string; modelEnabled?: boolean };
+// A selector hint is a one-line description for the marketplace's Skill selector (1-240 characters there).
+// OEP publishes one with every Skill and ignores it on install; it carries no command or executable content.
+const descriptiveHint = (value: unknown) => value == null ||
+  typeof value === 'string' && value.trim() !== '' && [...value].length <= 240;
 
-function libraryContent(item: CatalogItem, bytes: Buffer, binding: string): ShareContent {
+export function libraryContent(item: CatalogItem, bytes: Buffer, binding: string): ShareContent {
   const manifest = artifactManifest(bytes);
   const metadata = record(manifest.metadata);
   if (assetKey(identity(metadata.identity)) !== assetKey(item.asset) || metadata.lifecycle !== 'published') throw unsupported();
@@ -120,7 +124,7 @@ function libraryContent(item: CatalogItem, bytes: Buffer, binding: string): Shar
       hasEntries(metadata.dependencies) || hasEntries(technical.required_permissions) ||
       technical.risk === 'high' || technical.risk === 'critical' || manifest.default_command != null ||
       manifest.harness_guidance != null || manifest.procedure != null && Object.keys(record(manifest.procedure)).length ||
-      manifest.selector_hint != null) throw unsupported();
+      !descriptiveHint(manifest.selector_hint)) throw unsupported();
   const instructions = manifest.instructions;
   if (typeof instructions !== 'string' || !instructions.trim() || instructions.length > 240 * 1024) throw unsupported();
   const name = 'share-' + item.asset.name.slice(0, 38).replace(/-$/, '') + '-' + digest(binding + familyKey(item)).slice(0, 16);

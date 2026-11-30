@@ -174,6 +174,9 @@ Wave B：依擁有者決定（共識文件第 3 節 D1–D5）
 - [x] 市集連線設定支援單一主機、各端點網址覆寫、欄位錯誤保留輸入、連線結果與共用憑證一次核對。使用本機合成 HTTPS 驗證。 [繁中畫面](validation/share-connection/connection-zh-TW.png) · [英文畫面](validation/share-connection/connection-en.png)
 - [x] 市集憑證改由確認對話框釘選，登入後自動連結本機與重新整理目錄。目錄使用可鍵盤操作的卡片及右側詳情分頁，保留篩選和安裝確認。 [擁有者決議](DECISIONS.md#2026-11-26-擁有者決議登入市集即連結本機)
 - [ ] 分享平台分頁：用 oep-test 實測連線與安裝 Skill／Workflow／知識庫。外掛與 MCP 的用戶端已完成（見下方 1.0.14 市集外掛與 MCP），仍需市集端依合約新增路由。
+- [x] 2026-11-30 經 Cloudflare 臨時公開通道（Portal 與 Bridge 各一條）以隔離的 OEP 1.0.20 和 `oep-test` 實測：連線檢查、登入、本機連結、目錄皆成功；Workflow `company-agent/sync-test@1.0.0` 安裝成功（進入草稿，因依賴 AEP 專屬能力無法在 OEP 核准）。OEP 不需改程式即可用公開網址（不要釘選公開憑證）。市集既有 Skill 皆為含 commands 的指令型，OEP 不支援；市集版本無外掛路由。操作手冊在擁有者電腦（repo 外）。
+- [x] 修正「OEP 送審的 Skill 裝不回 OEP」（`selector_hint`），分支 `t3/marketplace-skill-roundtrip`，契約測試 `share-skill-roundtrip.test.ts`。 [決策](DECISIONS.md#2026-11-30-marketplace-skill-round-trip-accept-the-selector-hint)
+- [ ] 擁有者核准測試 Skill `oep-test/oep-tunnel-test@1.0.0`（已送審、待審）後：先用 1.0.20 安裝確認失敗，再用此分支版本經公開通道安裝確認成功，並記錄結果。
 - [x] 1.0.14 市集外掛與 MCP（track 2，分支 `t3/marketplace-plugin-mcp`）：OEP 可送審與安裝 `.oepplugin` 及 MCP 描述檔；外掛安裝沿用本機同意流程（雜湊綁定、權限、收件與事件宣告），MCP 安裝為關閉且未信任狀態、密鑰存 Windows 認證管理員；市集未宣告支援時隱藏並以白話說明。以合成 HTTPS 市集驗證（`tests/e2e/share-platform-items.test.ts`）。無 Web 遷移。 [合約](design/MARKETPLACE_PLUGIN_MCP_CONTRACT.md) · [決策](DECISIONS.md#2026-11-27-marketplace-plugins-and-mcp-servers-1014-track-2)
 - [ ] AEP 市集端依[合約](design/MARKETPLACE_PLUGIN_MCP_CONTRACT.md)第 3 節新增：功能宣告、外掛／MCP 目錄項目、`assets/download`、`assets/submit` 接受 `mcp`、`assets/submit-package`（平台擁有者）。
 - [ ] 技術負責人整合後以測試帳號依合約第 6 節清單實機測試外掛與 MCP 的送審與安裝。

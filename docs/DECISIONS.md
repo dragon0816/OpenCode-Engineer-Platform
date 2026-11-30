@@ -1974,3 +1974,12 @@ Implements the owner decision above. Gemini CLI (`gemini_cli`, 「Gemini CLI」)
 - The choice can be changed later in Settings. Turning it off removes the rule, which needs one more UAC prompt.
 - Other computers still need the gateway key on every request, because the health route is the only open one. Settings shows how to give another computer the key: masked, with a one-click copy.
 - Doctor shows the current exposure and whether the firewall rule exists.
+
+## 2026-11-30 Marketplace Skill round trip: accept the selector hint
+
+- **Problem.** OEP submits every Skill with `selector_hint` set to the Skill's one-line description (`skillSubmissionManifest` in `share-platform/publish.ts`). The AEP Shared Platform keeps that field on approval, but the installer refused any Skill with a `selector_hint`. A Skill submitted from OEP could therefore never be installed back into OEP (`share-format-unsupported`). Found while verifying the marketplace over a public Cloudflare tunnel with the `oep-test` account; the tunnel was not involved.
+- **Decision.** The installer accepts `selector_hint` when it is null or a non-blank string of at most 240 characters (the marketplace's own limit), and ignores it. The installed `SKILL.md` description still comes from the catalog entry.
+- **Unchanged.** Command and executable content stays refused: `commands`, `rules`, `default_command`, `script_tools`, `harness_guidance`, a non-empty `procedure`, `asset_bindings`, `memory_spaces`, unknown fields, declared permissions or dependencies, and high or critical risk. AEP Skills that bind commands still cannot be installed into OEP.
+- **Test.** `tests/contract/share-skill-roundtrip.test.ts` feeds the real publisher output, wrapped the way the marketplace publishes it, through the installer, and keeps the refusals above. Without the fix the round-trip cases fail.
+- **Rejected.** Dropping `selector_hint` from submissions: AEP's Skill selector uses it, and Skills already submitted would stay uninstallable. Accepting `harness_guidance` or `procedure` as "descriptive": both steer AEP's harness and are out of scope.
+- **Note.** A local Skill with a blank description would still be submitted with an empty `selector_hint`, which AEP refuses at submission (minimum one character). That is a visible refusal, not a silent failure, and is left for later.
