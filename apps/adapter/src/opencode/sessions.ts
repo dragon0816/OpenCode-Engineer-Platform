@@ -44,6 +44,21 @@ export function withReadyPeer<T>(operation: (signal: AbortSignal) => Promise<T>,
   }, 8_000).then(({ result }) => result);
 }
 
+/**
+ * Counts the durable submission once the turn has an outcome. Netstat-based peer checks can exceed their budget when the
+ * computer is busy; that failure happens before any request bytes are sent, so the read is re-verified on a new socket
+ * instead of turning a finished turn into an indeterminate one.
+ */
+export function settledSubmissionCount(client: OpenCodeClient, sessionID: string, id: string, signal: AbortSignal) {
+  return withReadyPeer(active => submissionCount(client, sessionID, id, active), signal);
+}
+
+/** The newest assistant messages after a turn, read with the same peer re-verification as {@link settledSubmissionCount}. */
+export async function latestMessages(client: OpenCodeClient, sessionID: string) {
+  const { signal } = call();
+  return (await withReadyPeer(active => client.message.list({ sessionID, order: 'desc', limit: 40 }, { signal: active }), signal)).data;
+}
+
 export async function awaitBrokerReady(client: Pick<OpenCodeClient, 'mcp'>, directory: string, signal: AbortSignal) {
   // OpenCode registers and connects MCP servers asynchronously for each location.
   await until(async (deadline) => {

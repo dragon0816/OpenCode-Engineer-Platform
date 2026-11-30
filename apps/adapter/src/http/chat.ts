@@ -13,8 +13,9 @@ import type { Runtime } from '../../../launcher/src/runtime.ts';
 import { knowledgeMcpName, knowledgeToolName } from '../opencode/knowledge-mcp.ts';
 import { call } from '../opencode/client.ts';
 import { providerID } from '../opencode/gateway.ts';
-import { submissionCount, waitForOutcome } from '../opencode/reconcile.ts';
-import { awaitBrokerReady, createSession, promptID, submitOnce, validateSessionProfile, withReadyPeer } from '../opencode/sessions.ts';
+import { waitForOutcome } from '../opencode/reconcile.ts';
+import { awaitBrokerReady, createSession, latestMessages, promptID, settledSubmissionCount, submitOnce, validateSessionProfile,
+  withReadyPeer } from '../opencode/sessions.ts';
 import type { Agent } from '../opencode/sessions.ts';
 import { allowedModelTool, biQueryTool, browserTool, delegateTool, knowledgeTool, readFileTool, retainsPermissions, searxngTool, sessionPermissions, webReadTool, webSearchTool, webTestTool, workflowTool, writeFileTool, writeWorkbookTool } from '../opencode/permissions.ts';
 import { approvalMessage, SubmitApprovals } from '../opencode/browser-tools.ts';
@@ -1496,13 +1497,13 @@ export class ChatService {
       if (admission === 'indeterminate') throw new Error('Uncertain admission');
       const outcome = await waitForOutcome(client, sessionID, update, timeoutMs + 1000, signal, run.submissionID);
       closeTickets?.();
-      const count = await submissionCount(client, sessionID, run.submissionID!, signal);
+      const count = await settledSubmissionCount(client, sessionID, run.submissionID!, signal);
       if (count.inbox !== 0 || count.messages !== 1) throw new Error('Unexpected durable submission count');
       signal.throwIfAborted();
       sent = false;
       const calls = this.runtime.gatewaySince(cursor);
       const replied = async () => {
-        const { data } = await client.message.list({ sessionID, order: 'desc', limit: 40 }, call());
+        const data = await latestMessages(client, sessionID);
         const index = data.findIndex((message) => message.id === run.submissionID);
         if (index < 0) return;
         return data.slice(0, index).filter((message) => message.type === 'assistant')
