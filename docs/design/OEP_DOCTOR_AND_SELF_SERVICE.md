@@ -59,18 +59,16 @@ MCP 首回合失敗已有 1.0.16 的現場紀錄，該次無模型呼叫，後�
 
 維護檢查讀取受控位置與固定事件。1.0.17 舊版紀錄用固定字樣比對，歸類為服務／鎖、發行驗證、路徑或權限、磁碟、備份、遷移、資料比對、啟用版本、回退或 `unknown`。新版維護程式另記原因碼，對照 journal 的 `prepared`、`committed`、`restoring`、`rolledBack` 及是否尚在執行；早於 journal 建立的問題仍可由日誌分類。若資料不存在或矛盾，顯示未知並保留已知的最近狀態。 [維護原因來源](../../scripts/windows/OEP-Maintenance.ps1) · [升級流程](../../scripts/windows/Upgrade-OEP.ps1) · [回退流程](../../scripts/windows/OEP-Upgrade.ps1)
 
-### 外部幫手原因與安裝命令
+### 外部幫手原因
 
-| 現有 `issue` | 操作順序 |
+外部幫手以擁有者的 Windows 帳號直接執行，不需要系統管理員安裝命令（DECISIONS 2026-11-30）。Doctor 只回報是否找到 CLI、是否已登入，以及版本。
+
+| `reason` | 操作順序 |
 | --- | --- |
-| `setup` | ① 開啟外部幫手狀態。② 準備該幫手的官方本機檔案並核對來源。③ 要求 OEP 準備命令，複製後在 Windows 系統管理員視窗執行。④ 回設定重新檢查。 |
-| `busy` | ① 等正在進行的幫手工作完成。② 只重測有問題的一列；批次重查由 UI 逐一送出。 |
-| `mismatch` | ① 核對 OEP 的資料目錄和幫手安裝資料。② 由擁有者選檔重新計算版本與 SHA-256。③ 同一帳號及資料目錄用新版腳本重新設定；若目錄或帳號更換，按原維護文件先移除舊隔離再重建。④ 重新檢查。 |
-| `probe` | ① 確認隔離存取檢查失敗。② 走本版管理員安裝流程修復。③ 再檢查；若仍失敗，匯出診斷給支援。 |
+| `not-found` | ① 用擁有者的 Windows 帳號安裝 CLI。② 回「設定 → 模型提供者」重新檢查。 |
+| `signed-out` | ① 開啟該幫手的「登入管理」。② 用 CLI 自己的登入流程登入。 |
 | `timeout` | ① 等待其他工作結束。② 手動重查一次。③ 若持續逾時，匯出問題回報包。 |
-| `failed` 或未知 | ① 對照 OEP 與幫手版本。② 在設定重新檢查。③ 匯出問題回報包。 |
-
-當您要求「幫我產生 Codex／Claude Code／Cursor／Gemini 的系統管理員命令」，聊天會開啟擁有者專用的「準備安裝命令」畫面。可信任的 UI 使用其讀取的真實安裝根與資料根，讓您選擇來源檔。它從已核驗來源的本機 CLI 版本資料與實際位元組計算 pin，並顯示包含完整實際路徑、版本及雜湊的命令供複製。讓 OEP 使用哪個 CLI 檔由您選定；如果只有 shim、版本無法核對，或缺少 Cursor ZIP、Gemini tarball／Node，畫面會指出所缺的檔案。SHA-256 用來鎖定已核對的來源。請在 64 位元 Windows PowerShell，以執行 OEP 的同一 Windows 帳號提升權限後執行。 [Codex／Claude 安裝](../reviews/PHASE3I_MODEL_SOURCES_REPORT.md#owner-setup-and-removal) · [Cursor 安裝](../reviews/PHASE3I_CURSOR_AGENT_REPORT.md#owner-verification-on-a-disposable-windows-host) · [Gemini 安裝](../reviews/GEMINI_CLI_HELPER_REPORT.md) · [實際腳本參數](../../scripts/windows/Setup-OEPExternalHelper.ps1)
+| `failed` | ① 確認 CLI 能在終端機執行。② 在設定重新檢查。③ 匯出問題回報包。 |
 
 ### 問題回報包
 
@@ -210,18 +208,7 @@ Use one projection per area for both the owner Settings panel and the self-servi
 
 Use observers from the existing Gateway/status and search test paths, dedicated Edge launcher, WebStore settings, Windows helper adapter, share connection/certificate handler, plugin registry and mailbox, MCP configuration and test path, release metadata, and maintenance readers. Store only the redacted result and timestamp when an existing operation completes. A status read uses cached observations or bounded passive metadata checks. It cannot run Gateway inference, search the web, start Edge or SearXNG, run vendor CLIs, probe MCP, enroll certificates, dispatch mailbox events, test or restore backups, or write settings. Read known installation roots and file basenames only, with no reparse traversal and size/deadline caps. Bucket space, preserve `unknown` for inaccessible/custom backup destinations and distinguish “manifest found” from “verified by maintenance”. Run event collection records state transitions only. The first-turn correlation uses adapter generation and the first legitimate owner main-chat turn, including broker readiness, OpenCode readiness, Gateway attempted flag, MCP phase and classified failure. It never uses an MCP tool call as a synthetic first turn. `#doctor=<target>` takes only enumerated destinations and focuses the matching element through the same UI navigation pattern as existing attention links. [Attention links](../../apps/web/src/attention.js) · [Dedicated Edge](../../apps/launcher/src/web-edge.ts) · [Marketplace trust status](../../apps/adapter/src/share-platform/connection.ts)
 
-`oep_doctor_prepare_helper_command({ provider })` accepts `codex_cli | claude_code | cursor_agent | gemini_cli` and returns a Settings target plus a redacted state (`choose_source`, `ready_in_settings`, `missing_source`, `pin_unavailable`). It prepares a local view only. If the owner requests concrete pins, the local owner view reads the exact files chosen in the picker. Bind metadata and SHA-256 to the same verified file handle; refuse moved/changed files, unknown versions or source types, reparse paths and shims. Obtain Codex/Claude release versions from validated PE product metadata or a verified matching distribution record. If unavailable, instruct the owner to obtain `--version` from their verified local CLI and explicitly confirm the exact version in the form before pairing it with the computed hash. The read-only path does not execute the CLI or a shell. Read the Cursor build from the original local release ZIP and verified release metadata, with a checked version of the installed CLI as corroboration when available. A shim or unpacked folder cannot supply the ZIP hash. For Gemini parse the original npm tarball's bounded `package/package.json`, require `@google/gemini-cli`, hash the tarball and check the chosen x64 `node.exe` version resource and hash. If metadata is ambiguous, request the original official package. Hashes establish byte identity after provenance checks. The setup script verifies the pins again when the owner runs it.
-
-Render these exact argument sets in the owner-only view, one PowerShell command per chosen provider. The generated preamble assigns fully resolved, single-quoted PowerShell literals to the variables below (doubling embedded single quotes). Validate absolute paths and reject control characters. `$oepSetupScript` comes from the current verified release, and `$oepDataRoot` from the live owner instance. The variables below are schematic and the generated command is copyable as-is. No admin execution, download or pin substitution is initiated from the chat.
-
-```powershell
-& $oepSetupScript -DataRoot $oepDataRoot -CodexExe $codexExe -CodexVersion $codexVersion -CodexSha256 $codexSha256
-& $oepSetupScript -DataRoot $oepDataRoot -ClaudeExe $claudeExe -ClaudeVersion $claudeVersion -ClaudeSha256 $claudeSha256
-& $oepSetupScript -DataRoot $oepDataRoot -CursorPackage $cursorZip -CursorVersion $cursorVersion -CursorSha256 $cursorSha256
-& $oepSetupScript -DataRoot $oepDataRoot -GeminiPackage $geminiTgz -GeminiVersion $geminiVersion -GeminiSha256 $geminiSha256 -GeminiNodeExe $geminiNode -GeminiNodeSha256 $geminiNodeSha256
-```
-
-`$oepSetupScript` resolves to the installed `scripts/windows/Setup-OEPExternalHelper.ps1`. Each digest is lowercase hex, sourced from `Get-FileHash -Algorithm SHA256 -LiteralPath` or a same-handle equivalent. The privileged repair step is the owner's copy-and-run operation in 64-bit Windows PowerShell. The concrete path, command and digest are excluded from tool results, replies, audit and support exports. [Setup script](../../scripts/windows/Setup-OEPExternalHelper.ps1)
+External helpers have no setup command: they run directly as the owner (DECISIONS 2026-11-30), so the former `oep_doctor_prepare_helper_command` tool and its owner-only command view were removed. The helpers area reports only whether each CLI was found, whether it is signed in, and its version (`not-found`, `signed-out`, `timeout`, `failed`).
 
 The owner UI produces the problem report bundle from the same projection in one snapshot. Preview and downloaded contents must match. Limit to 200 events and 1 MiB uncompressed, close the schema and run a final sensitive data guard before download; on failure cancel the export with a reason code. Replace any permitted per-item aliases with bundle-local aliases. The offline maintenance entry point uses the same schema and parser for its smaller set of available observations. Keep archive names fixed and log only selected sections and export outcome. No API uploads the archive.
 

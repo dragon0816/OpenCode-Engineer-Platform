@@ -16,7 +16,6 @@ import type { WebSession, WebStore } from './web-store.ts';
 import type { ExternalDelegations } from './external-delegations.ts';
 import { externalProvider, type Provider } from './external-ledger.ts';
 import { helperReady } from './external-cli.ts';
-import { checkExternalLabel } from './external-sources.ts';
 import { verifiedExternalChanges, verifiedExternalOutput } from './external-copy.ts';
 import { validOutputName } from './controlled-files.ts';
 
@@ -322,8 +321,6 @@ export class DelegationService {
           if (provider === 'gateway') return [item];
           const target = this.central.defaultWorkspace(String(item.id));
           if (!target || !external) return [];
-          try { checkExternalLabel(this.central.external.workspace(target) ?? 'unclassified', this.central.external.policy().strictMode); }
-          catch { return []; }
           return helperReady(external.status(provider)) && this.central.external.settings(provider).enabled
             ? [{ ...item, external: true, provider }] : [];
         });

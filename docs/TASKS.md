@@ -660,7 +660,7 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 - [ ] 桌面程式（Electron 薄外殼）：今天交代事項完成後開始；先合併封裝評估報告（4199919），再做原型（評估 3–5 人日）並在乾淨 Windows 11 驗證（DECISIONS 2026-11-28）。
 - [ ] 放寬中文畫面語言檢查：只抓整句未翻譯英文，不抓個別英文詞（擁有者 2026-11-28：中英混用沒關係）。
 - [x] 外部幫手支援 Gemini CLI（與 Claude Code、Codex、Cursor 同一套隔離／登入／限制），桌面版與瀏覽器版都要可用（擁有者 2026-11-29）。分支 `t3/add-gemini-cli-helper`：固定 npm 套件與 node.exe、Google 登入轉送與 API 金鑰、複本執行與時間上限、Web v32、設定與選單，假 CLI 測試通過。見 [決策紀錄](DECISIONS.md#2026-11-29-gemini-cli-runs-from-a-pinned-npm-tarball-on-a-pinned-nodeexe)。
-  - [ ] 擁有者／系統管理員：在實機以 `Setup-OEPExternalHelper.ps1 -GeminiPackage … -GeminiNodeExe …` 固定版本，依 [Gemini CLI 驗收步驟](reviews/GEMINI_CLI_HELPER_REPORT.md#owner-verification-on-a-real-pc-open) 驗證 Google 登入、API 金鑰、執行、取消與時間上限。
+  - [x] ~~擁有者／系統管理員：以 `Setup-OEPExternalHelper.ps1` 固定 Gemini 版本~~ 不再需要：1.0.23 起幫手直接執行，見下方「1.0.23 外部幫手直接執行」。
   - [ ] 技術負責人：審查後跑 `test:e2e:desktop`（需發行建置，本分支未跑）與 install／upgrade／backup 關卡，再合併。
 - [x] 新增專案未選資料夾時建立 `<根目錄>\<專案名稱>`，Git 儲存庫複製到 `<根目錄>\<儲存庫名稱>`（擁有者 2026-11-29）。
 - [x] 「附加」選單支援「Git 儲存庫」唯讀引用，「專案與資料夾」可管理已引用項目（擁有者 2026-11-29）。
@@ -854,3 +854,15 @@ B1-A（主機權限與 Office）合併到已含 B1-B 的 main。 [決策](DECISI
 - [ ] Gateway LAN choice when a gateway already exists. 1.0.22 asks only when it installs OEP's own gateway, so a PC with an existing gateway (the colleague PC) never sees the question.
   - 1.0.23: when setup or Settings detects an OEP or AEP gateway, show the LAN choice and apply it.
   - When it detects a hand-installed gateway, show its current exposure (loopback or all addresses) and the firewall rule state in Settings, and let the owner add or remove the rule.
+
+## 1.0.23 外部幫手直接執行（分支 `t3/run-helpers-without-isolation`）
+
+擁有者決議外部幫手以擁有者的 Windows 帳號直接執行，不需系統管理員設定。 [擁有者決議](DECISIONS.md#2026-11-30-external-helpers-run-directly-as-the-owner-without-appcontainer-isolation-owner-decision) · [實作決策](DECISIONS.md#2026-11-30-how-external-helpers-run-directly-implementation-of-the-owner-decision-above) · [使用指南](guides/OEP_設定與能力.md#外部幫手claude-codecodexcursorgemini)
+
+- [x] `external-direct.ts`：依設定路徑 → 常見安裝位置 → PATH 找 CLI，以一般子程序在本次工作資料夾執行；保留一次一項檢查、時限、輸出上限、清理用 Job（`helper-process-job.ps1`）。
+- [x] 登入：找到 CLI 即可登入（Claude 訂閱、Codex、Cursor、Gemini），使用 CLI 自己的登入流程；保留登出與狀態檢查。Codex API 金鑰由 CLI 保存，其他三者讀使用者環境變數。
+- [x] 移除 AppContainer 隔離、管理員設定腳本、Doctor 的「準備安裝命令」畫面與聊天工具、嚴格模式與幫手分級阻擋；含密鑰的內容仍不送出（`external-secret`）。
+- [x] 設定與登入對話框只留一行中性說明；Doctor 回報找到與否、登入與否及版本。
+- [x] 測試：PATH 上的假 CLI 在工作資料夾直接執行、未設定即可登入、對話框無分級文字、狀態不含隔離、取消時結束整個程序樹。
+- [ ] 技術負責人：`test:e2e:desktop` 需發行建置，本分支未跑（測試已改為以設定路徑的假 CLI 驗證）。
+- [ ] 在同事電腦（1.0.22 → 1.0.23）安裝真的 Claude Code，從 OEP 登入並跑一次交辦，確認無需系統管理員步驟。

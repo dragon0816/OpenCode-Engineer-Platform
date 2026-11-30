@@ -116,7 +116,7 @@ const settingsRows: Record<string, Record<string, string[]>> = {
     'model-status': ['#model-credentials', '#model-health li'],
     'model-gateway': ['#model-gateway-title', '#open-gateway-settings'],
     'model-providers': ['#provider-gateway', '#provider-codex_cli', '#provider-claude_code', '#provider-cursor_agent', '#provider-gemini_cli',
-      '#recheck-providers', '#providers-checked', '#external-helper-strict', '#provider-codex_cli-recheck', '#provider-claude_code-limits',
+      '#recheck-providers', '#providers-checked', '#provider-codex_cli-recheck', '#provider-claude_code-limits',
       '#provider-cursor_agent-login', '#provider-gemini_cli-login'],
     'model-search': ['#gateway-search-default', '#browser-search-engine', '#test-search', '#web-lookup-audit'],
   },
@@ -299,7 +299,7 @@ try {
   };
   let subscriptionLogin = false;
   const subscription = real ? undefined : subscriptionHelper(root, join(dirname(root), 'synthetic-subscription-profile'));
-  const helper = real ? undefined : memoryHelper(root, undefined, () => subscriptionLogin ? subscription?.isolation : undefined);
+  const helper = real ? undefined : memoryHelper(root, undefined, () => subscriptionLogin ? subscription?.launcher : undefined);
   const web = await startAdapter(root, runtime, () => {
     stopRequests++;
     stopping.resolve();
@@ -311,8 +311,8 @@ try {
     },
     createApi: (value) => new SyntheticTelegram(value, Number(value.split(':', 1)[0])),
   }, real ? undefined : { executor: helper!.executor, intakeFixture: (provider) => subscriptionLogin ? undefined : provider === 'codex_cli'
-    ? { installation: 'detected', isolation: 'verified', login: helperSignedIn ? 'signedIn' : 'signedOut', version: '1.2.3', pinnedVersion: '1.2.3' }
-    : { installation: 'unknown', isolation: 'unavailable', login: 'unknown', issue: 'setup' } }, undefined,
+    ? { installation: 'detected', login: helperSignedIn ? 'signedIn' : 'signedOut', version: '1.2.3' }
+    : { installation: 'unknown', login: 'unknown' } }, undefined,
   referenceFixtures ? async () => nativeSelection : undefined,
   real ? undefined : {
     openPreviewBrowser: async (url) => { previewLaunches.push(url); },

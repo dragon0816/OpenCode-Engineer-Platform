@@ -1,24 +1,22 @@
 import assert from 'node:assert/strict';
-import type { CliReceipt, ExternalIsolation } from '../../../apps/adapter/src/runs/external-executor.ts';
+import type { CliReceipt, ExternalLauncher } from '../../../apps/adapter/src/runs/external-executor.ts';
 import type { Provider } from '../../../apps/adapter/src/runs/external-ledger.ts';
 
-const sha256 = '2'.repeat(64);
 const receipt = (stdout: string, exit = 0): CliReceipt => ({ stdout, exit, members: 1, orphans: 0 });
 
 export function fakeHelperAuth() {
   const sessions = new Map<Provider, 'cli' | 'key'>();
-  const isolation: ExternalIsolation = {
+  const launcher: ExternalLauncher = {
     async connect(provider) {
       const codex = provider === 'codex_cli';
       const cursor = provider === 'cursor_agent';
       const gemini = provider === 'gemini_cli';
       return {
-        pin: { version: cursor ? '2026.11.22-e9042b2' : '1.2.3', sha256 }, sha256,
         async probe(args) {
           const session = sessions.get(provider);
           if (gemini) {
             if (args[0] === '--version') return receipt('1.2.3');
-            // The helper launcher answers Gemini sign-in status itself; it takes no arguments.
+            // OEP answers Gemini sign-in status itself from Gemini's files; it takes no arguments.
             assert.deepEqual(args, []);
             return receipt(JSON.stringify({ authType: session === 'cli' ? 'oauth-personal' : session === 'key' ? 'gemini-api-key' : 'none' }),
               session ? 0 : 1);
@@ -56,5 +54,5 @@ export function fakeHelperAuth() {
       };
     },
   };
-  return { isolation, sessions };
+  return { launcher, sessions };
 }

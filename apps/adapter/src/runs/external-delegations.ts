@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { canonical, sha256 } from '../../../../packages/knowledge/src/snapshot.ts';
-import { DelegationError, type DelegationFile, type DelegationParent, type DelegationResult, type Classification } from './delegation-ledger.ts';
+import { DelegationError, type DelegationFile, type DelegationParent, type DelegationResult } from './delegation-ledger.ts';
 import type { Dispatcher } from './dispatcher.ts';
 import { helperReady, unavailableHelper, type HelperAuthAction, type HelperStatus } from './external-cli.ts';
 import { ExternalExecutionUnknown, type ExternalExecutor } from './external-executor.ts';
 import type { LoginRelay } from './external-login.ts';
 import { externalProvider, helpers, type Provider, type Snapshot } from './external-ledger.ts';
-import { blockedExternalText, checkExternalLabel, maxExternalInput, type ExternalSources } from './external-sources.ts';
+import { blockedExternalText, maxExternalInput, type ExternalSources } from './external-sources.ts';
 import type { AssistModel } from '../bi/assist.ts';
 import type { ExternalDelegationInput } from '../opencode/delegation-tools.ts';
 import type { DelegationInput } from '../opencode/delegation-tools.ts';
@@ -161,22 +161,18 @@ export class ExternalDelegations {
   biModel(redact: (text: string) => string): AssistModel {
     const available = () => (Object.keys(helpers) as Provider[]).filter(provider =>
       Boolean(this.options.executor && this.store.external.settings(provider).enabled && helperReady(this.status(provider))));
-    return { available, external: async (provider, classification, text, parent, check) => {
+    return { available, external: async (provider, _classification, text, parent, check) => {
       const state = () => {
         check();
         const settings = this.store.external.settings(provider);
-        const policy = this.store.external.policy();
-        const label: Classification = this.store.external.workspace(helpers[provider].id) ?? 'unclassified';
-        checkExternalLabel(classification, policy.strictMode);
-        checkExternalLabel(label, policy.strictMode, helpers[provider].name);
         if (!settings.enabled || !available().includes(provider)) throw new DelegationError('external-disabled');
-        return { settings, policy, label };
+        return { settings };
       };
       const initial = state();
       const validate = () => {
         if (canonical(initial) !== canonical(state())) throw new DelegationError('external-settings-changed');
       };
-      if (blockedExternalText.test(text)) throw new DelegationError('external-confidential');
+      if (blockedExternalText.test(text)) throw new DelegationError('external-secret');
       const id = randomUUID();
       const content = Buffer.from(text);
       if (content.length > maxExternalInput) throw new DelegationError('external-input-limit');
@@ -195,7 +191,7 @@ export class ExternalDelegations {
   requiresInstalled(provider: Provider) {
     const status = this.status(provider);
     if (status.projectAccessReview) throw new DelegationError('external-project-access-review');
-    if (status.isolation !== 'verified') throw new DelegationError('external-isolation-unavailable');
+    if (!this.options.executor && !this.options.intakeFixture) throw new DelegationError('external-helper-unavailable');
     if (status.installation !== 'detected') throw new DelegationError('external-cli-unsupported');
   }
 
@@ -204,8 +200,7 @@ export class ExternalDelegations {
     return this.status(provider);
   }
 
-  // Checks run one at a time. The Windows helper boundary admits a single operation and turns a concurrent one
-  // away, so parallel checks of several helpers (「全部重新檢查」) would leave all but one unavailable. Each check
+  // Checks run one at a time, so 「全部重新檢查」 does not start every helper CLI at once on a slow computer. Each check
   // gets its own deadline when its turn comes.
   private check(provider: Provider) {
     const turn = this.checks.then(() => this.closing.signal.aborted ? undefined :
@@ -229,10 +224,8 @@ export class ExternalDelegations {
 
   async authenticate(provider: Provider, action: HelperAuthAction, signal: AbortSignal, relay?: LoginRelay) {
     if (this.store.assistantProjects?.hasLegacyHelperReads()) throw new DelegationError('external-project-access-review');
-    if (provider === 'claude_code' && action.action !== 'logout' && !this.store.external.settings(provider).termsConfirmed) {
-      throw new DelegationError('external-terms-required');
-    }
-    if (!this.options.executor) throw new DelegationError('external-isolation-unavailable');
+    // Signing in works as soon as the CLI is found. The Claude terms are confirmed before the helper is enabled.
+    if (!this.options.executor) throw new DelegationError('external-helper-unavailable');
     return this.options.executor.authenticate(provider, action, signal, relay);
   }
 

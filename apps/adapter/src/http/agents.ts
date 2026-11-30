@@ -6,6 +6,7 @@ import { canonical, sha256 } from '../../../../packages/knowledge/src/snapshot.t
 import { telegramCredentialRef } from '../channels/accounts.ts';
 import { assistantMcpPaused } from '../runs/custom-mcp.ts';
 import { helpers, isProvider, type Provider } from '../runs/external-ledger.ts';
+import { helperReady } from '../runs/external-cli.ts';
 import type { ExternalDelegations } from '../runs/external-delegations.ts';
 import type { AgentSettings, WebStore } from '../runs/web-store.ts';
 import { checkDirectory } from '../runs/workspace.ts';
@@ -202,7 +203,7 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
       const { enabled, revision, termsConfirmed } = store.external.settings(provider);
       const status = external.status(provider);
       return { provider, name: helpers[provider].name, enabled, revision, termsConfirmed, status,
-        available: enabled && status.isolation === 'verified' && status.installation === 'detected' && status.login === 'signedIn' };
+        available: enabled && helperReady(status) };
     });
     const library = store.capabilityLibrary();
     const workflowStore = store.workflowStore();

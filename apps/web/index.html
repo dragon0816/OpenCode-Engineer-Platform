@@ -416,7 +416,6 @@
                 </section>
                 <div id="external-helper-pane" hidden>
                   <div id="external-helper-settings"></div>
-                  <div id="external-helper-policy" class="settings-group"></div>
                 </div>
                 <p id="external-helper-settings-status" role="status"></p>
               </div>
@@ -687,23 +686,6 @@
               <button id="doctor-preview" type="button" data-i18n="doctor.preview"></button>
               <button id="doctor-download" type="button" data-i18n="doctor.download" disabled></button>
               <div id="doctor-report-preview"></div>
-            </dialog>
-            <dialog id="doctor-helper-panel">
-              <form method="dialog"><button data-i18n="doctor.close"></button></form>
-              <h2 data-i18n="doctor.helper"></h2>
-              <p data-i18n="doctor.helper-instructions"></p>
-              <form id="doctor-helper-form" class="settings-form">
-                <label><span data-i18n="doctor.provider"></span> <select name="provider">
-                  <option value="codex_cli">Codex CLI</option><option value="claude_code">Claude Code</option>
-                  <option value="cursor_agent">Cursor Agent</option><option value="gemini_cli">Gemini CLI</option>
-                </select></label>
-                <label><span data-i18n="doctor.version"></span> <input name="version" maxlength="80" autocomplete="off"></label>
-                <label><input type="checkbox" name="confirmed" required> <span data-i18n="doctor.verified"></span></label>
-                <button type="submit" data-i18n="doctor.choose"></button>
-              </form>
-              <p id="doctor-helper-status" role="status"></p>
-              <textarea id="doctor-helper-command" rows="8" readonly hidden data-i18n-aria-label="doctor.helper"></textarea>
-              <button id="doctor-helper-copy" type="button" data-i18n="doctor.copy" hidden></button>
             </dialog>
             <form id="preview-features" class="settings-form">
               <h3 data-i18n="preview.title"></h3>

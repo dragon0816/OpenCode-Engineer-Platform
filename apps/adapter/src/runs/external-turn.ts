@@ -3,8 +3,7 @@ import type { Turn } from '../http/chat.ts';
 import type { AttachmentService } from './attachments.ts';
 import { DelegationError } from './delegation-ledger.ts';
 import { helpers, type Provider, type Snapshot, type SnapshotFile } from './external-ledger.ts';
-import { blockedExternalName, blockedExternalText, checkExternalLabel, collectExternalReferences, externalExtension,
-  maxExternalInput } from './external-sources.ts';
+import { blockedExternalName, blockedExternalText, collectExternalReferences, externalExtension, maxExternalInput } from './external-sources.ts';
 import type { LocalReferences } from './local-references.ts';
 import type { WebSession, WebStore } from './web-store.ts';
 
@@ -18,11 +17,9 @@ export async function externalTurnSnapshot(ledger: WebStore, store: WebStore, se
   const binding = input.projectFiles?.length ? ledger.assistantProjects?.get(original.agentID) : undefined;
   let content: Map<string, Buffer> | undefined;
   if (input.projectFiles?.length) {
-    if (!binding || binding.classification === 'confidential' || original.origin !== 'web') {
-      throw new DelegationError('external-confidential', 'project folder');
-    }
+    if (!binding || original.origin !== 'web') throw new DelegationError('external-provenance-missing');
     if (input.projectFiles.some((path) => path.split('/').some((part) => blockedExternalName.test(part)))) {
-      throw new DelegationError('external-confidential', 'project file');
+      throw new DelegationError('external-secret', 'project file');
     }
     content = await ledger.assistantProjects!.input(original.agentID, input.projectFiles, signal);
   }
@@ -35,19 +32,18 @@ export async function externalTurnSnapshot(ledger: WebStore, store: WebStore, se
   if (!settings.enabled) throw new DelegationError('external-disabled');
   const target = helpers[provider].id;
   const workspaceLabel = ledger.external.workspace(owner.workspaceID) ?? 'unclassified';
-  const qualify = (label: typeof workspaceLabel, name: string, ...buffers: Buffer[]) => {
-    if (buffers.some((data) => blockedExternalText.test(data.toString('utf8')))) throw new DelegationError('external-confidential', name);
-    checkExternalLabel(label, policy.strictMode, name);
+  // Classification labels no longer stop work from reaching a helper (DECISIONS 2026-11-30); only secrets are held back.
+  const qualify = (name: string, ...buffers: Buffer[]) => {
+    if (buffers.some((data) => blockedExternalText.test(data.toString('utf8')))) throw new DelegationError('external-secret', name);
   };
-  qualify(ledger.external.workspace(target) ?? 'unclassified', helpers[provider].name);
   const text = Buffer.from(input.text);
-  qualify(workspaceLabel, 'message', text);
+  qualify('message', text);
   const quote = reply ? Buffer.from(reply.text) : undefined;
   // A prior answer may incorporate knowledge or file reads that are outside this turn's evidence.
   if (quote) {
     const prior = store.turns(session.id).find((run) => run.submissionID === reply!.id || run.id + '-external-reply' === reply!.id);
     if (prior?.external?.includesSources !== false) throw new DelegationError('external-reference-unverified');
-    qualify(workspaceLabel, 'quoted message', quote);
+    qualify('quoted message', quote);
   }
   const prompt = quote ? Buffer.concat([text, Buffer.from('\n\nQuoted message:\n'), quote]) : text;
   if (prompt.byteLength > maxExternalInput) throw new DelegationError('external-input-limit');
@@ -62,14 +58,14 @@ export async function externalTurnSnapshot(ledger: WebStore, store: WebStore, se
       referenceIds.push(id);
       continue;
     }
-    if (blockedExternalName.test(attachment.name)) throw new DelegationError('external-confidential', attachment.name);
+    if (blockedExternalName.test(attachment.name)) throw new DelegationError('external-secret', attachment.name);
     const label = ledger.delegations.attachmentClassification(owner.workspaceID, id, attachment.original.sha256);
     let selected: ReturnType<ReturnType<AttachmentService['verifiedSelection']>['next']>['value'];
     try { selected = attachments.verifiedSelection(session.id, directory, [id]).next().value; }
     catch { throw new DelegationError('external-changed', attachment.name); }
     if (!selected) throw new DelegationError('external-changed', attachment.name);
     const { data, projection } = selected;
-    qualify(label, attachment.name, ...[data, projection].filter((item): item is Buffer => Boolean(item)));
+    qualify(attachment.name, ...[data, projection].filter((item): item is Buffer => Boolean(item)));
     total += data.length + (projection?.length ?? 0);
     if (total > maxExternalInput) throw new DelegationError('external-input-limit');
     files.push({ sourceId: id, name: id + externalExtension(attachment.name), kind: 'attachment', sha256: sha256(data), bytes: data.length,
@@ -78,7 +74,7 @@ export async function externalTurnSnapshot(ledger: WebStore, store: WebStore, se
     buffers.push(data);
     if (projection) buffers.push(projection);
   }
-  const selected = collectExternalReferences(references, session.id, referenceIds, workspaceLabel, policy.strictMode, maxExternalInput - total,
+  const selected = collectExternalReferences(references, session.id, referenceIds, workspaceLabel, maxExternalInput - total,
     (path) => ledger.assistantProjects?.classificationForPath(path));
   for (const { file, data } of selected.entries) { files.push(file); buffers.push(data); }
   labels.push(...selected.revisions);
@@ -87,7 +83,7 @@ export async function externalTurnSnapshot(ledger: WebStore, store: WebStore, se
     const current = ledger.assistantProjects?.get(owner.agentID);
     if (current?.revision !== binding.revision || current.identity !== binding.identity) throw new DelegationError('external-changed');
     for (const [name, data] of content) {
-      qualify(binding.classification, name, data);
+      qualify(name, data);
       total += data.length;
       if (total > maxExternalInput) throw new DelegationError('external-input-limit');
       files.push({ sourceId: name, name, kind: 'workspace', sha256: sha256(data), bytes: data.length, provenance: {}, parents: [] });

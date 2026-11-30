@@ -143,11 +143,14 @@ test('reference grants pin large files and folder members, verify identity and a
   store.addProjectFolder('default', folder);
   const external = new ExternalSources(store, { attachments: new AttachmentService(store), references, workspace: () => data }, data);
   const exportMember = () => external.register(session, { kind: 'workspace', folder: sha256(folder), path: 'big.csv' });
-  assert.throws(exportMember, /external-confidential/);
+  // A confidential label no longer stops a helper (DECISIONS 2026-11-30). This member is still refused, but only because it
+  // exceeds the helper input size.
+  const notByLabel = (error: unknown) => (error as { code?: string }).code === 'external-changed';
+  assert.throws(exportMember, notByLabel);
   references.remove(session.id, classified);
   assert.equal(references.get(session.id, directory.id), undefined);
   assert.equal(references.confidential(notes), true);
-  assert.throws(exportMember, /external-confidential/);
+  assert.throws(exportMember, notByLabel);
   await assert.rejects(() => references.read(session.id, classified, { reference: directory.id, list: true }), rejects('reference-changed'));
   accepted = false;
   assert.deepEqual(await references.pick(session.id, 'file', 'zh-TW', signal, () => true), []);

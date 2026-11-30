@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { startAdapter } from '../../adapter/src/main.ts';
 import { ExternalExecutor } from '../../adapter/src/runs/external-executor.ts';
-import { syntheticSupervisor, windowsExternalIsolation } from '../../adapter/src/runs/external-windows.ts';
+import { directExternalHelpers } from '../../adapter/src/runs/external-direct.ts';
 import { WebStore } from '../../adapter/src/runs/web-store.ts';
 import { canonicalWorkspaceDirectory, checkDirectory } from '../../adapter/src/runs/workspace.ts';
 import { acquireBrowserLauncher, openBrowser, requestedReopen } from './browser.ts';
@@ -102,9 +102,11 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
       let attention: NodeJS.Timeout | undefined;
       try {
         if (stopping) break;
-        // Tests leave the real helper boundary alone; the packaged desktop test may name a synthetic supervisor.
-        const external = test || process.env.NODE_TEST_CONTEXT && !syntheticSupervisor() ? undefined :
-          { executor: new ExternalExecutor(root, windowsExternalIsolation(dirname(root))), checkOnStart: true };
+        // Helpers run directly as the owner. Tests never look for CLIs installed on the test computer: only the
+        // packaged desktop test runs helpers, and only the fake CLIs it names by their configured paths.
+        const desktopTest = process.env.OEP_DESKTOP_E2E === '1';
+        const external = test || process.env.NODE_TEST_CONTEXT && !desktopTest ? undefined :
+          { executor: new ExternalExecutor(root, directExternalHelpers({ search: !process.env.NODE_TEST_CONTEXT })), checkOnStart: true };
         const service = adapter = await startAdapter(root, runtime, requestStop, !test && !process.env.NODE_TEST_CONTEXT, restart.resolve,
           undefined, external, undefined, undefined, { dataRoot: dirname(root), colleaguePreview, gatewayCredentials: credentials,
             gatewayCurrent: gateway, fetchGateway: test?.fetchGateway, projectSecretStore });

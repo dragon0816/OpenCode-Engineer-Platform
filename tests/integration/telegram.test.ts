@@ -166,7 +166,7 @@ test('paired channel settings verify a third bot, route specialist sessions and 
   const start = () => startAdapter(root, runtime, () => {}, true, undefined, {
     readCredentials: (names) => Object.fromEntries(names.map((name) => [name, credentials[name]])),
     createApi: (value) => new TelegramApi(value, 'http://127.0.0.1:' + address.port),
-  }, { executor: helper.executor, intakeFixture: () => ({ installation: 'detected', isolation: 'verified', login: 'signedIn' }) });
+  }, { executor: helper.executor, intakeFixture: () => ({ installation: 'detected', login: 'signedIn' }) });
   let adapter: Awaited<ReturnType<typeof start>> | undefined;
   const ready = async (stage: string, check: (signal: AbortSignal) => unknown, timeout = 16_000) => {
     const started = performance.now();

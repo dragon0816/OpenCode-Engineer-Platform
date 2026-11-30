@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -7,7 +6,6 @@ import { strFromU8, unzipSync } from 'fflate';
 import { Doctor, doctorAreas } from '../../apps/adapter/src/runs/doctor.ts';
 import { maintenanceReaders } from '../../apps/adapter/src/runs/doctor-maintenance.ts';
 import { StartupReadiness } from '../../apps/adapter/src/runs/startup-readiness.ts';
-import { helperSetupCommand } from '../../apps/adapter/src/runs/doctor-helper-command.ts';
 
 test('Doctor projects all areas to fixed redacted fields and exports the preview exactly', () => {
   const fixtures = {
@@ -69,33 +67,6 @@ test('Doctor reads the last startup failure stage without exposing marker diagno
   assert.ok('values' in invalid);
   assert.deepEqual(invalid.values, {});
 });
-
-test('helper setup computes a pin from selected x64 bytes and checks the current setup script',
-  { skip: process.platform !== 'win32' }, t => {
-    const root = resolve(process.env.OEP_DATA_DIR ?? '.phase0/tmp');
-    mkdirSync(root, { recursive: true });
-    const dir = mkdtempSync(join(root, 'doctor-pin-'));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
-    const script = join(dir, 'setup.ps1');
-    const cli = join(dir, "synthetic owner's cli.exe");
-    const scriptBytes = Buffer.from('# Synthetic setup fixture');
-    const pin = createHash('sha256').update(scriptBytes).digest('hex');
-    const exe = Buffer.alloc(192);
-    exe.write('MZ', 0);
-    exe.writeUInt32LE(64, 60);
-    exe.writeUInt32LE(0x4550, 64);
-    exe.writeUInt16LE(0x8664, 68);
-    exe.writeUInt16LE(0x20b, 88);
-    writeFileSync(script, scriptBytes);
-    writeFileSync(cli, exe);
-    const generated = helperSetupCommand('codex_cli', script, dir, cli, '1.2.3', undefined, pin);
-    assert.ok(generated.includes("synthetic owner''s cli.exe'"));
-    assert.ok(generated.includes("$codexVersion = '1.2.3'"));
-    assert.ok(generated.includes(createHash('sha256').update(exe).digest('hex')));
-    assert.ok(generated.endsWith('-CodexExe $codexExe -CodexVersion $codexVersion -CodexSha256 $codexSha256'));
-    assert.throws(() => helperSetupCommand('codex_cli', script, dir, cli, '1.2.3', undefined, '0'.repeat(64)), /pin_unavailable/);
-    assert.throws(() => helperSetupCommand('codex_cli', script, dir, cli, undefined, undefined, pin), /pin_unavailable/);
-  });
 
 test('startup evidence distinguishes a missing broker, unclassified first turn and recovery', () => {
   const startup = new StartupReadiness();

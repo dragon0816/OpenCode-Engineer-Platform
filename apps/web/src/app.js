@@ -2941,7 +2941,7 @@ let showExternalProviders = false;
 let selectedProvider = 'gateway';
 let checkingProviders = false;
 const externalSettings = bindExternalSettings({
-  list: providerList, root: find('external-helper-settings'), policyRoot: find('external-helper-policy'),
+  list: providerList, root: find('external-helper-settings'),
   status: helperStatus, onRender: renderProviders, onChange: () => void refreshAgents().catch(() => {}),
 });
 

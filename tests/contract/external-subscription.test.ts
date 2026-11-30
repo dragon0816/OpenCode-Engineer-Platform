@@ -25,7 +25,7 @@ async function subscriptionFixture(t: TestContext) {
     endpoint: { request: async () => new Response(null, { status: 503 }) },
     redact: (value: string) => { logs.push(value); return value; },
   } as unknown as Runtime;
-  const executor = new ExternalExecutor(root, fixture.isolation);
+  const executor = new ExternalExecutor(root, fixture.launcher);
   const server = await startAdapter(root, runtime, () => {}, false, undefined, undefined, { executor });
   t.after(async () => {
     try { await server.close(); }
@@ -70,8 +70,10 @@ async function subscriptionFixture(t: TestContext) {
   return { fixture, otherBrowser, settings, auth, control, json, post, recheck, logout, start, assertPrivate };
 }
 
-test('subscription login uses the CLI callback, device code and private stdin without exposing credentials', { timeout: 35_000 }, async (t) => {
-  const { fixture, otherBrowser, settings, auth, control, json, post, recheck, logout, start, assertPrivate } = await subscriptionFixture(t);
+// The sign-in tests run the real direct launcher against synthetic CLIs on their configured paths. Each sign-in runs in
+// the cleanup Job, whose PowerShell wrapper takes a few seconds to start on a busy test computer.
+test('subscription login uses the CLI callback, device code and private stdin without exposing credentials', { timeout: 180_000 }, async (t) => {
+  const { fixture, otherBrowser, auth, control, json, post, recheck, logout, start, assertPrivate } = await subscriptionFixture(t);
   const codex = 'codex_cli';
   const claude = 'claude_code';
   const callback = (prompt: LoginPrompt) => {
@@ -81,8 +83,8 @@ test('subscription login uses the CLI callback, device code and private stdin wi
   };
 
   assert.equal((await recheck(codex)).login, 'signedOut');
-  assert.equal((await post(auth, { provider: claude, action: 'cli', exchange: randomUUID() }, 409)).errorDetail.code, 'external-terms-required');
-  await post(settings, { provider: claude, revision: 1, enabled: false, confirmEachRun: false, termsConfirmed: true });
+  // Sign-in works as soon as the CLI is found: no administrator setup, and the Claude terms are only needed to enable it.
+  assert.equal((await recheck(claude)).login, 'signedOut');
 
   const local = start(codex);
   const browserUrl = callback(await local.poll());
@@ -122,9 +124,14 @@ test('subscription login uses the CLI callback, device code and private stdin wi
   assert.equal((await json(await start(codex).result, 409)).errorDetail.code, 'external-auth-failed');
   fixture.mode(codex, 'timeout');
   assert.equal((await json(await start(codex).result, 409)).errorDetail.code, 'external-auth-timeout');
-  fixture.mode(codex, 'old');
-  assert.equal((await json(await start(codex).result, 409)).errorDetail.code, 'external-auth-setup-required');
   fixture.mode(codex, '');
+
+  // Codex keeps an API key itself; OEP passes it on stdin and never stores it.
+  const codexKey = 'synthetic-' + randomUUID();
+  const keyed = await post(auth, { provider: codex, action: 'key', key: codexKey });
+  assert.equal(keyed.login, 'signedIn');
+  assert.equal(JSON.stringify(keyed).includes(codexKey), false);
+  await logout(codex);
 
   const cancelled = start(codex);
   const cancelledUrl = callback(await cancelled.poll());
@@ -143,12 +150,10 @@ test('subscription login uses the CLI callback, device code and private stdin wi
   assertPrivate();
 });
 
-test('Cursor subscription relays the owner-only browser challenge and reports structured status', { timeout: 30_000 }, async (t) => {
+test('Cursor subscription relays the owner-only browser challenge and reports structured status', { timeout: 120_000 }, async (t) => {
   const { fixture, otherBrowser, auth, control, json, post, recheck, logout, start, assertPrivate } = await subscriptionFixture(t);
   const cursor = 'cursor_agent';
-  assert.deepEqual(await recheck(cursor), {
-    installation: 'detected', isolation: 'verified', version: '2026.11.22-e9042b2', pinnedVersion: '2026.11.22-e9042b2', login: 'signedOut',
-  });
+  assert.deepEqual(await recheck(cursor), { installation: 'detected', version: '2026.11.22-e9042b2', login: 'signedOut' });
   assert.equal((await post(auth, { provider: cursor, action: 'cli' }, 400)).errorDetail.code, 'external-invalid-input');
   const cursorLogin = start(cursor);
   const cursorPrompt = await cursorLogin.poll(({ matchingCode }) => matchingCode);
@@ -176,12 +181,10 @@ test('Cursor subscription relays the owner-only browser challenge and reports st
   assertPrivate();
 });
 
-test('Gemini CLI signs in with Google through the loopback relay or with an API key and reports the launcher status', { timeout: 30_000 }, async (t) => {
+test('Gemini CLI signs in with Google through the loopback relay or with an API key and reports its own status', { timeout: 180_000 }, async (t) => {
   const { fixture, otherBrowser, auth, control, json, post, recheck, logout, start, assertPrivate } = await subscriptionFixture(t);
   const gemini = 'gemini_cli';
-  assert.deepEqual(await recheck(gemini), {
-    installation: 'detected', isolation: 'verified', version: '1.2.3', pinnedVersion: '1.2.3', login: 'signedOut',
-  });
+  assert.deepEqual(await recheck(gemini), { installation: 'detected', version: '1.2.3', login: 'signedOut' });
   // Google sign-in needs the browser relay; Gemini has no device code.
   assert.equal((await post(auth, { provider: gemini, action: 'cli' }, 400)).errorDetail.code, 'external-invalid-input');
   assert.equal((await post(auth, { provider: gemini, action: 'device', exchange: randomUUID() }, 400)).errorDetail.code,
@@ -217,11 +220,14 @@ test('Gemini CLI signs in with Google through the loopback relay or with an API 
   fixture.mode(gemini, '');
   await logout(gemini);
 
+  // Gemini reads an API key from the owner's environment, as in a terminal. OEP does not take or store it.
   const key = 'synthetic-' + randomUUID();
-  const keyed = await post(auth, { provider: gemini, action: 'key', key });
+  assert.equal((await post(auth, { provider: gemini, action: 'key', key }, 409)).errorDetail.code, 'external-auth-unavailable');
+  fixture.environment.GEMINI_API_KEY = key;
+  const keyed = await recheck(gemini);
   assert.deepEqual([keyed.login, keyed.account], ['signedIn', undefined]);
   assert.equal(JSON.stringify(keyed).includes(key), false);
-  await logout(gemini);
+  delete fixture.environment.GEMINI_API_KEY;
   assert.equal((await recheck(gemini)).login, 'signedOut');
 
   // Gemini also ends successfully when the browser sign-in did not finish; OEP checks the status afterwards.

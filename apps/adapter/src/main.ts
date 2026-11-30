@@ -29,7 +29,7 @@ import { parseTurnLimits, turnLimitFields } from './opencode/turn-limits.ts';
 import { budgetFields, DelegationError, delegationPresets, isDelegationPreset, parseDelegationBudgets } from './runs/delegation-ledger.ts';
 import { DelegationService } from './runs/delegation.ts';
 import { ExternalDelegations, type ExternalWorkerOptions } from './runs/external-delegations.ts';
-import { helperReady } from './runs/external-cli.ts';
+import { helperDoctorReason, helperDoctorState, helperReady } from './runs/external-cli.ts';
 import { LoginExchange } from './runs/external-login.ts';
 import { ExternalSources } from './runs/external-sources.ts';
 import { externalProvider, helperLimitFields, helpers, isProvider, type Provider } from './runs/external-ledger.ts';
@@ -106,7 +106,6 @@ import type { CustomStdioMcp } from './runs/custom-mcp.ts';
 import { loadProductDocs } from './runs/product-docs.ts';
 import { Doctor, doctorArea, doctorAreas } from './runs/doctor.ts';
 import { maintenanceReaders, plainPath } from './runs/doctor-maintenance.ts';
-import { helperSetupCommand } from './runs/doctor-helper-command.ts';
 import { webLedgerVersion } from './runs/ledger.ts';
 import { ChatProposals, ProposalFault, SecretRetry, type ProposalPlan } from './runs/chat-proposals.ts';
 import { ProjectSecrets, secretValue, useProjectSecrets, windowsSecretStore, type SecretDestination, type SecretStore } from './runs/secret-entry.ts';
@@ -578,7 +577,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const helperRefs = new Map(helperProviders.map(provider => [provider, doctor.setItem('helpers', provider, () => {
     const status = external.status(provider);
     const active = store.external.settings(provider).enabled;
-    return { reason: status.issue, status: helperReady(status) ? 'ok' : status.issue ? 'degraded' : 'unknown',
+    return { reason: helperDoctorReason(status), status: helperDoctorState(status),
       values: { provider, preview: enabledPreviews().includes('externalAgents'), active, ...status } };
   })]));
   doctor.readFrom('helpers', () => {
@@ -665,7 +664,6 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         channel: releaseManifest?.channel, install: releaseManifest?.variant ?? (releaseManifest ? 'standard' : 'source') } };
   });
   const doctorReports = new Map<string, { owner: string; expires: number; report: ReturnType<Doctor['report']> }>();
-  let pickingHelperSource = false;
 
   let restarting = false;
   function restartRuntime(response: ServerResponse, save?: () => void) {
@@ -948,26 +946,6 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const id = randomUUID();
       doctorReports.set(id, { owner: csrf, expires: now + 5 * 60_000, report });
       return send(response, 200, { reportId: id, files: report.files });
-    }
-    if (path === '/api/doctor/v1/helper-command' && method === 'POST') {
-      const { provider, locale, version, confirmed, ...extra } = await body(request, 4096);
-      if (!isProvider(provider) || locale !== 'en' && locale !== 'zh-TW' || confirmed !== true ||
-          version !== undefined && typeof version !== 'string' || Object.keys(extra).length) throw new HttpError(400, 'invalid-json');
-      if (pickingHelperSource) throw new HttpError(409, 'reference-picker-busy');
-      const pin = releaseManifest?.files?.find((file: { path: string }) => file.path === 'scripts/windows/Setup-OEPExternalHelper.ps1');
-      if (!pin?.sha256) return send(response, 200, { state: 'pin_unavailable' });
-      const caller = new AbortController();
-      response.once('close', () => caller.abort());
-      pickingHelperSource = true;
-      try {
-        const pick = referencePicker ?? pickLocalReference;
-        const [source] = await pick('file', locale, caller.signal);
-        const [node] = provider === 'gemini_cli' && source ? await pick('file', locale, caller.signal) : [];
-        if (!source || provider === 'gemini_cli' && !node) return send(response, 200, { state: 'missing_source' });
-        const command = helperSetupCommand(provider, atRepo(pin.path), pluginRoot, source, version, node, pin.sha256);
-        return send(response, 200, { state: 'ready_in_settings', command });
-      } catch { return send(response, 200, { state: 'pin_unavailable' }); }
-      finally { pickingHelperSource = false; }
     }
     if (path === '/api/voice/settings') {
       const { model, ...settings } = method === 'POST' ?
@@ -1260,26 +1238,15 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         return { ...settings, available: settings.enabled && helperReady(status), status,
           limitFields: { timeoutSeconds: helperLimitFields.timeoutSeconds,
             ...(provider === 'claude_code' && { maxTurns: helperLimitFields.maxTurns }) },
-          name: helpers[provider].name, targetId: helpers[provider].id,
-          classification: store.external.workspace(helpers[provider].id) ?? 'unclassified' };
+          name: helpers[provider].name, targetId: helpers[provider].id };
       }));
-      return;
-    }
-    if (path === '/api/settings/external-helpers/policy') {
-      if (method === 'POST') {
-        const { strictMode, revision, ...extra } = await body(request);
-        if (typeof strictMode !== 'boolean' || typeof revision !== 'number' || !Number.isSafeInteger(revision) ||
-            revision < 0 || Object.keys(extra).length) throw invalidExternal();
-        store.delegations.atomic(() => store.external.savePolicy(strictMode, revision));
-      }
-      send(response, 200, store.external.policy());
       return;
     }
     if (path === '/api/settings/external-helpers/recheck' && method === 'POST') {
       const { provider, ...extra } = await body(request);
       if (!isProvider(provider) || Object.keys(extra).length) throw invalidExternal();
       const result = await external.refresh(provider);
-      doctor.observe('helpers', { status: helperReady(result) ? 'ok' : 'degraded', reason: result.issue }, helperRefs.get(provider));
+      doctor.observe('helpers', { status: helperReady(result) ? 'ok' : 'degraded', reason: helperDoctorReason(result) }, helperRefs.get(provider));
       send(response, 200, result);
       return;
     }

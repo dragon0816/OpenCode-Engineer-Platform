@@ -782,9 +782,9 @@ test('setup upgrades a current browser-flavor installation from its temporary fo
 });
 
 
-// The desktop service checks external helpers through a synthetic supervisor (tests/fixtures/external-helpers/
-// fake-supervisor.ps1). Like the real one it admits one operation at a time and turns a concurrent one away, and its
-// probes run the fake helper CLI on OEP.exe. The test also saves the Gateway search tool and applies a model change.
+// The desktop service runs external helpers directly as the owner. In the test each helper is a .cmd launcher on its
+// configured path that runs the fake helper CLI on OEP.exe; the service never searches the test computer for real CLIs.
+// Checks run one at a time. The test also saves the Gateway search tool and applies a model change.
 test('the packaged desktop app checks external helpers one at a time and saves model settings', { skip, timeout: 600_000 }, async (t) => {
   const root = dataDirectory();
   const gateway = await syntheticGateway('SYNTHETIC-SETTINGS-REPLY', 'SYNTHETIC-SETTINGS-PAGE', [alias, 'gpt-5.5']);
@@ -797,15 +797,26 @@ test('the packaged desktop app checks external helpers one at a time and saves m
   const executable = join(releaseRoot, 'OEP.exe');
   const data = join(root, 'data');
   mkdirSync(data);
-  const supervisor = resolve('tests/fixtures/external-helpers/fake-supervisor.ps1');
-  const app = launch(executable, data, [], true, { OEP_TEST_HELPER_SUPERVISOR: supervisor });
+  const helperBin = join(root, 'helper-bin');
+  const geminiHome = join(root, 'gemini-home');
+  mkdirSync(join(geminiHome, '.gemini'), { recursive: true });
+  writeFileSync(join(geminiHome, '.gemini', 'oauth_creds.json'), '{"access_token":"synthetic"}');
+  mkdirSync(helperBin);
+  const helperPaths: Record<string, string> = {};
+  for (const [provider, variable] of [['codex_cli', 'OEP_CODEX_CLI_PATH'], ['claude_code', 'OEP_CLAUDE_CODE_PATH'],
+    ['cursor_agent', 'OEP_CURSOR_AGENT_PATH'], ['gemini_cli', 'OEP_GEMINI_CLI_PATH']]) {
+    const launcher = join(helperBin, provider + '.cmd');
+    writeFileSync(launcher, `@set ELECTRON_RUN_AS_NODE=1\r\n@"${executable}" "${resolve('tests/fixtures/external-helpers/fake-cli.mjs')}" ${provider} normal %*\r\n`);
+    helperPaths[variable] = launcher;
+  }
+  const app = launch(executable, data, [], true, { ...helperPaths, GEMINI_CLI_HOME: geminiHome });
   type Helper = { provider: string; enabled: boolean; revision: number; available: boolean;
-    status: { isolation: string; installation: string; login: string; version?: string; issue?: string } };
-  const ready = (found: string) => ({ installation: 'detected', isolation: 'verified', login: 'signedIn', version: found });
-  const unchecked = { installation: 'unknown', isolation: 'unavailable', login: 'unknown', version: undefined };
+    status: { installation: string; login: string; version?: string; issue?: string } };
+  const ready = (found: string) => ({ installation: 'detected', login: 'signedIn', version: found });
+  const unchecked = { installation: 'unknown', login: 'unknown', version: undefined };
   const versions: Record<string, string> = { codex_cli: '1.2.3', claude_code: '1.2.3', cursor_agent: '2026.11.22-e9042b2', gemini_cli: '1.2.3' };
-  const statuses = (helpers: Helper[]) => helpers.map(({ provider, status: { installation, isolation, login, version: found } }) =>
-    [provider, { installation, isolation, login, version: found }]);
+  const statuses = (helpers: Helper[]) => helpers.map(({ provider, status: { installation, login, version: found } }) =>
+    [provider, { installation, login, version: found }]);
   let page: Page | undefined;
   try {
     page = await attach(app.profile, (url) => /^http:\/\/127\.0\.0\.1:\d+\//.test(url));
@@ -825,8 +836,8 @@ test('the packaged desktop app checks external helpers one at a time and saves m
     await page.ready(`[...document.querySelectorAll('#provider-list [data-provider]')].map((entry) => entry.dataset.provider).join() ===
       'gateway,codex_cli,claude_code,cursor_agent,gemini_cli'`);
 
-    // 「全部重新檢查」 asks for all four helpers at once. The service runs the checks one after another, so the
-    // supervisor turns none away and every helper is verified, installed and signed in.
+    // 「全部重新檢查」 asks for all four helpers at once. The service runs the checks one after another, and every helper
+    // is found, installed and signed in, with no administrator setup.
     // Element actions, not pointer coordinates: the settings layout moves while helper rows render.
     await page.evaluate(`document.querySelector('#recheck-providers').click(); true`);
     await page.ready(`document.querySelector('#providers-checked').textContent === '剛剛檢查'`, 120_000);

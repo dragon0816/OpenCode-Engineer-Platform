@@ -76,7 +76,7 @@ test('兩次建置的 ZIP 完全相同，且清單涵蓋每個發行檔案', () 
       'scripts/windows/company-workflows-office.ps1', 'config/company-workflows.synthetic-chipset-map.json',
       'config/company-workflows.synthetic-sales-orders.json',
       'docs/design/COMPANY_WORKFLOWS_LIVE_TEST.md',
-      'scripts/windows/external-helper-job.ps1', 'scripts/windows/external-helper-native.cs',
+      'scripts/windows/helper-process-job.ps1', 'scripts/windows/helper-process-job.cs',
       'workers/bi/worker.py', 'tests/oracles/requirements.txt', ...releaseDocs,
       'workers/searxng/launcher.py', 'workers/searxng/shim/pwd.py', 'workers/searxng/settings.yml',
       'apps/launcher/src/web-edge.ts', 'apps/launcher/src/agent-browser.ts', 'apps/launcher/src/searxng.ts',
