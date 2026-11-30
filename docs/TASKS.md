@@ -35,6 +35,7 @@
 - [x] 統一對話輸入區的檔案與資料夾選取，依格式、大小與保密規則上傳或引用本機。在輸入框上方顯示可預覽與移除的附件。 [決策紀錄](DECISIONS.md#2026-11-29對話輸入區統一附件操作)
 - [x] 在「附加」提供唯讀 Git 儲存庫參照，並可從「專案與資料夾」移除資料夾參照或刪除 Git 快取。 [決策紀錄](DECISIONS.md#2026-11-29-project-root-folder-and-git-references-through-attach)
 - [x] 1.0.22 回報：所有安裝預設顯示外部幫手，升級保留已儲存的關閉選項。 [決策紀錄](DECISIONS.md#2026-11-30-enable-external-helpers-by-default)
+- [x] Windows 外部幫手支援 PowerShell 啟動器、Cursor 的 `agent` 命令及 Gemini 的 nvm、Volta、pnpm 安裝位置。Cursor Agent 和 Gemini CLI 可從設定及 Doctor 安裝。安裝完成會重新檢查版本並提供登入，含繁中及英文 Chromium 測試。 [決策紀錄](DECISIONS.md#2026-12-01-install-missing-external-helpers-from-settings-and-doctor)
 - [x] 1.0.22 回報：修復 Windows 貼圖預覽與送出，顯示圖片縮圖，並同步附件移除、計數與送出內容。Chromium 驗證繁中、英文、390 px 與 1440 px。 [決策紀錄](DECISIONS.md#2026-11-30-keep-pasted-images-available-in-chat)
 - [x] 移除 `dxcompiler.dll`（只有 WebGPU 用，OEP 未使用；量測與 e2e 通過）。
 - [x] `npm run build:desktop -- 1.0.16`（未簽署）。
