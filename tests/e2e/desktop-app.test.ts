@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { unzipSync } from 'fflate';
 import { verifyPackage } from '../../apps/adapter/src/plugins/package.ts';
-import { webLedgerVersion } from '../../apps/adapter/src/runs/ledger.ts';
+import { attentionVersion, hostGrantsVersion, projectsRootVersion, webLedgerVersion } from '../../apps/adapter/src/runs/ledger.ts';
 import { until, waitForExit } from '../../scripts/phase0/probe-http.ts';
 import { samplePlugin } from '../fixtures/plugins/package.ts';
 import { currentVault, seedCurrentBrowserFixture } from '../fixtures/upgrade/current-browser.ts';
@@ -24,10 +24,19 @@ import { dataDirectory } from './test-data.ts';
 // synthetic Gateway. OEP_TEST_DESKTOP_RELEASE names the desktop ZIP from npm run build:desktop.
 const release = resolve(process.env.OEP_TEST_DESKTOP_RELEASE ?? 'dist/OEP-0.0.0-windows-x64-desktop.zip');
 const skip = process.platform !== 'win32' || !existsSync(release);
+// An older browser-flavor ZIP may use either system Node or its bundled runtime.
+const browserRelease = process.env.OEP_TEST_BROWSER_RELEASE && resolve(process.env.OEP_TEST_BROWSER_RELEASE);
+const powershell7 = join(process.env.ProgramFiles ?? 'C:\\Program Files', 'PowerShell', '7', 'pwsh.exe');
+const skipUpgrade = skip || !browserRelease || !existsSync(powershell7);
+if (process.env.OEP_REQUIRE_DESKTOP_E2E === '1') {
+  assert.equal(process.platform, 'win32', 'The required desktop e2e runs on Windows.');
+  assert.ok(existsSync(release), 'Build the desktop ZIP or set OEP_TEST_DESKTOP_RELEASE to an existing ZIP.');
+  assert.ok(browserRelease && existsSync(browserRelease), 'Set OEP_TEST_BROWSER_RELEASE to an existing older browser ZIP.');
+  assert.ok(existsSync(powershell7), 'Install PowerShell 7 to run the desktop upgrade tests.');
+}
 // Unless a test starts the loopback Gateway below, the Gateway address never resolves, so no model request leaves the machine.
 let gatewayURL = 'http://example.invalid/v1';
 const alias = 'gpt-5.4-mini';
-const powershell7 = join(process.env.ProgramFiles!, 'PowerShell', '7', 'pwsh.exe');
 
 function extract(zip: string, destination: string) {
   for (const [name, bytes] of Object.entries(unzipSync(readFileSync(zip)))) {
@@ -534,10 +543,8 @@ test('the packaged desktop app pairs, chats, guards its window, installs plugins
     .catch(() => assert.deepEqual(leftovers(releaseRoot, data), []));
 });
 
-// OEP_TEST_BROWSER_RELEASE names a bundled (browser flavor) ZIP of an older version.
-const browserRelease = process.env.OEP_TEST_BROWSER_RELEASE && resolve(process.env.OEP_TEST_BROWSER_RELEASE);
 test('the desktop installer upgrades a browser-flavor installation, keeps its data and rolls back', {
-  skip: skip || !browserRelease || !existsSync(powershell7), timeout: 900_000,
+  skip: skipUpgrade, timeout: 900_000,
 }, async () => {
   const fixture = maintenanceFixture();
   try {
@@ -553,6 +560,12 @@ test('the desktop installer upgrades a browser-flavor installation, keeps its da
     run(powershell7, ['-File', 'scripts/windows/Install-OEP.ps1', '-Source', browserRelease!, '-InstallRoot', fixture.install,
       '-DataRoot', fixture.data, '-DesktopShortcut']);
     const previous = JSON.parse(readFileSync(join(fixture.install, 'current.json'), 'utf8')).version as string;
+    const shortcut = (name: string) => execFileSync(join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
+      ['-NoProfile', '-Command', `$s = (New-Object -ComObject WScript.Shell).CreateShortcut('${join(shortcuts, name)}'); $s.TargetPath + '|' + $s.Arguments`],
+      { encoding: 'utf8', windowsHide: true }).trim();
+    const browserShortcut = shortcut('start/OEP.lnk');
+    const bundled = existsSync(join(fixture.install, previous, 'vendor/node/node.exe'));
+    assert.match(browserShortcut, bundled ? /wscript\.exe\|.*Start-Bundled-OEP\.vbs/i : /powershell\.exe\|.*Start-OEP\.ps1/i);
     seedPhase3bFixture(fixture.data);
     const profileFile = join(fixture.data, 'web', 'profile', 'synthetic.txt');
     const sessions = () => {
@@ -577,9 +590,6 @@ test('the desktop installer upgrades a browser-flavor installation, keeps its da
     assert.equal(JSON.parse(readFileSync(join(fixture.install, 'upgrade.journal.json'), 'utf8')).state, 'committed');
     assert.deepEqual(sessions(), ['hidden', 'visible']);
     assert.equal(readFileSync(profileFile, 'utf8'), 'original profile');
-    const shortcut = (name: string) => execFileSync(join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
-      ['-NoProfile', '-Command', `$s = (New-Object -ComObject WScript.Shell).CreateShortcut('${join(shortcuts, name)}'); $s.TargetPath + '|' + $s.Arguments`],
-      { encoding: 'utf8', windowsHide: true }).trim();
     const executable = join(fixture.install, desktopVersion, 'OEP.exe');
     // In maintenance test mode an upgrade does not carry the desktop shortcut over; real installs keep its state.
     assert.equal(shortcut('start/OEP.lnk'), executable + '|"--data-root=' + fixture.data + '"');
@@ -621,7 +631,7 @@ test('the desktop installer upgrades a browser-flavor installation, keeps its da
     run(powershell7, ['-File', join(fixture.install, desktopVersion, 'scripts/windows/Rollback-OEP.ps1'),
       '-InstallRoot', fixture.install, '-DataRoot', fixture.data]);
     assert.equal(JSON.parse(readFileSync(join(fixture.install, 'current.json'), 'utf8')).version, previous);
-    assert.match(shortcut('start/OEP.lnk'), /wscript\.exe\|.*Start-Bundled-OEP\.vbs/i);
+    assert.equal(shortcut('start/OEP.lnk'), browserShortcut);
     assert.deepEqual(sessions(), ['hidden', 'visible']);
     assert.equal(readFileSync(profileFile, 'utf8'), 'original profile');
     await until(async () => leftovers(fixture.install, fixture.data).length === 0 || undefined, 20_000)
@@ -638,7 +648,7 @@ test('the desktop installer upgrades a browser-flavor installation, keeps its da
 // kinds of saved state), upgraded by setup.exe from its temporary folder while the browser flavor's starters and its
 // dedicated Edge are still running. Before the fix the reconcile step could not find its SQL definitions and rolled back.
 test('setup upgrades a current browser-flavor installation from its temporary folder and ends leftovers', {
-  skip: skip || !browserRelease || !existsSync(powershell7), timeout: 900_000,
+  skip: skipUpgrade, timeout: 900_000,
 }, async () => {
   const fixture = maintenanceFixture();
   const edge = join(process.env['ProgramFiles(x86)']!, 'Microsoft', 'Edge', 'Application', 'msedge.exe');
@@ -651,7 +661,7 @@ test('setup upgrades a current browser-flavor installation from its temporary fo
     const shortcuts = join(fixture.root, 'shortcuts');
     for (const folder of ['start', 'desktop']) mkdirSync(join(shortcuts, folder), { recursive: true });
     Object.assign(fixture.env, { OEP_TEST_SHORTCUTS: shortcuts, OEP_DATA_DIR: fixture.root, OEP_TEST_ISOLATED_INSTALL: '1' });
-    const install = spawnSync(powershell7, ['-NoProfile', '-NonInteractive', '-File', 'scripts/windows/Install-OEP.ps1',
+    const install = spawnSync(powershell7, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', 'scripts/windows/Install-OEP.ps1',
       '-Source', browserRelease!, '-InstallRoot', fixture.install, '-DataRoot', fixture.data],
     { encoding: 'utf8', timeout: 600_000, windowsHide: true, env: fixture.env });
     assert.equal(install.status, 0, install.stdout + install.stderr);
@@ -659,7 +669,8 @@ test('setup upgrades a current browser-flavor installation from its temporary fo
     const old = join(fixture.install, previous);
     // The previous version's own migration brings the seeded stores to its schema, as daily use would have.
     seedPhase3bFixture(fixture.data);
-    const migrated = spawnSync(join(old, 'vendor/node/node.exe'), ['--disable-warning=ExperimentalWarning',
+    const bundledNode = join(old, 'vendor/node/node.exe');
+    const migrated = spawnSync(existsSync(bundledNode) ? bundledNode : process.execPath, ['--disable-warning=ExperimentalWarning',
       join(old, 'scripts/windows/migrate-data.ts'), fixture.data],
     { encoding: 'utf8', timeout: 120_000, windowsHide: true, env: { ...fixture.env, OEP_REPO_ROOT: old } });
     assert.equal(migrated.status, 0, migrated.stderr);
@@ -683,6 +694,10 @@ test('setup upgrades a current browser-flavor installation from its temporary fo
         .map(({ name: table }) => [table, db.prepare(`SELECT count(*) AS total FROM "${String(table)}"`).get()?.total]))];
     }));
     const before = counts();
+    const beforeWebVersion = (() => {
+      using db = new DatabaseSync(join(fixture.data, 'web', 'web.sqlite'), { readOnly: true });
+      return Number(db.prepare('PRAGMA user_version').get()?.user_version);
+    })();
     assert.ok(Number(before['web.sqlite'].installed_skills) >= 14);
     assert.equal(before['web.sqlite'].scheduled_agent_tasks, 1);
     const skills = () => {
@@ -717,13 +732,18 @@ test('setup upgrades a current browser-flavor installation from its temporary fo
     const journal = JSON.parse(readFileSync(join(fixture.install, 'upgrade.journal.json'), 'utf8'));
     assert.equal(journal.state, 'committed');
     const webMigration = journal.migration['web/web.sqlite'];
-    assert.deepEqual([webMigration.before.userVersion, webMigration.after.userVersion], [31, webLedgerVersion]);
+    assert.deepEqual([webMigration.before.userVersion, webMigration.after.userVersion], [beforeWebVersion, webLedgerVersion]);
     assert.deepEqual(leftovers(...leftoverRoots), []);
     assert.match(readFileSync(join(fixture.install, 'maintenance.log'), 'utf8'), /STOPPED LEFTOVER PROCESSES .*powershell\.exe=2/);
     // Existing tables keep their rows, and only the explicitly migrated Web tables are added.
     assert.deepEqual(counts(), {
       ...before,
-      'web.sqlite': { ...before['web.sqlite'], attention_seen: 0, attention_observed: 0, attention_preferences: 0, web_project_settings: 0 },
+      'web.sqlite': {
+        ...(beforeWebVersion < attentionVersion && { attention_seen: 0, attention_observed: 0, attention_preferences: 0 }),
+        ...(beforeWebVersion < projectsRootVersion && { web_project_settings: 0 }),
+        ...(beforeWebVersion < hostGrantsVersion && { host_grants: 0, host_grant_uses: 0 }),
+        ...before['web.sqlite'],
+      },
     });
     assert.deepEqual(skills(), skillsBefore);
     if (hasEdge) assert.ok(existsSync(join(profile, 'Local State')));

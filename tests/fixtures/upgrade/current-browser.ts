@@ -10,8 +10,8 @@ import { samplePlugin } from '../plugins/package.ts';
 
 export const currentVault = 'synthetic-current';
 
-// Adds the state of a browser-flavor installation that ran 1.0.15 (Web 31, knowledge 9) for a while to a data
-// root whose stores are already at that schema: default Skills including the three web Skills and one of the
+// Adds state from a browser-flavor installation in regular use to a data root migrated by browser version 1.0.15
+// (Web 31, knowledge 9) or newer: default Skills including the three web Skills and one of the
 // owner's own, a scheduled task with history, an assistant project folder with a repository location, web tool
 // audit rows, finished work items, a second published vault with many passages that an assistant reads, an
 // installed plugin, SearXNG files and settings audit rows. All values are synthetic.
