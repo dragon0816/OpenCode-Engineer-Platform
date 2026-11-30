@@ -472,8 +472,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
         return item;
       }));
       section.replaceChildren(element('h3', message('capabilities.workflow-web-title')), list,
-        element('p', message('capabilities.workflow-web-note'), 'muted'),
-        ...(web.submits ? [element('p', message('capabilities.workflow-web-submits'), 'muted')] : []));
+        element('p', message('capabilities.workflow-web-note'), 'muted'));
     }
 
     function labeledDefinition() {

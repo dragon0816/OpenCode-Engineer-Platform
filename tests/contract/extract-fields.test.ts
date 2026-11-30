@@ -165,32 +165,34 @@ const submit = [{ do: 'open', url: site + '/form' }, { do: 'fill', target: { lab
 const approval = { capability: targets.checkpoint, inputs: { prompt: fixed('Send this item?'),
   fields: fixed([{ name: 'approved', label: 'Send', kind: 'boolean', required: true }]) } };
 
-test('website steps need a declared allowlist of exact origins and stay on it', () => {
+test('website steps may open any http site; the web list is optional and only informs the review', () => {
   const checked = checkWorkflow(workflow(webWorkflow(read)));
   assert.deepEqual(checked.web?.origins.map(origin => origin.key), ['http://127.0.0.1:43123']);
   assert.deepEqual(checked.plan.map(({ effect }) => effect), ['external']);
-  assert.equal(failureAt({ ...webWorkflow(read), web: undefined }), 'web');
+  // Without a list, the review shows the sites of fixed addresses.
+  assert.deepEqual(checkWorkflow(workflow({ ...webWorkflow(read), web: undefined })).web?.origins.map(origin => origin.key),
+    ['http://127.0.0.1:43123']);
+  // A list that is present must still be well formed.
   for (const origins of [['*'], ['https://*.example.test'], ['file:///C:/'], ['https://intranet.example/path'], ['ftp://intranet.example'],
     ['https://user@intranet.example'], [site, site + '/'], [], Array.from({ length: 17 }, (_, index) => `https://h${index}.example`)]) {
     assert.equal(failureAt({ ...webWorkflow(read), web: { origins } }), 'web', JSON.stringify(origins));
   }
-  // Same host, another port or scheme, is another origin.
-  assert.equal(failureAt(webWorkflow([{ do: 'open', url: 'http://127.0.0.1:43124/orders' }])), '1');
-  assert.equal(failureAt(webWorkflow([{ do: 'open', url: 'https://127.0.0.1:43123/orders' }])), '1');
-  assert.equal(failureAt(webWorkflow([{ do: 'open', url: 'file:///C:/Windows/win.ini' }])), '1');
-  assert.equal(failureAt(webWorkflow([{ do: 'open', url: '{target}/orders' }])), '1');
-  // A declaration without website steps is refused, so the review never shows an unused list.
-  assert.equal(failureAt({ ...extractionWorkflow, web: { origins: [site] } }), 'web');
+  // Other ports, schemes and dynamic addresses are accepted; a site outside the list is added to the review.
+  assert.deepEqual(checkWorkflow(workflow(webWorkflow([{ do: 'open', url: 'http://127.0.0.1:43124/orders' }]))).web?.origins
+    .map(origin => origin.key), ['http://127.0.0.1:43123', 'http://127.0.0.1:43124']);
+  assert.equal(failureAt(webWorkflow([{ do: 'open', url: 'https://127.0.0.1:43123/orders' }])), 'accepted');
+  assert.equal(failureAt(webWorkflow([{ do: 'open', url: '{target}/orders' }])), 'accepted');
+  assert.equal(failureAt({ ...extractionWorkflow, web: { origins: [site] } }), 'accepted');
 });
 
-test('a website step that submits data needs a consent from an earlier checkpoint', () => {
-  assert.equal(failureAt(webWorkflow(submit)), 'checkpoint');
-  assert.equal(failureAt(webWorkflow(submit, { consent: fixed(true) })), 'checkpoint');
-  assert.equal(failureAt(webWorkflow(submit, { consent: step(0, 'approved') }, [{ capability: targets.value, inputs: { value: fixed(true) } }])),
-    'checkpoint');
+test('a website step that submits data needs no checkpoint; an optional consent can still come from one', () => {
+  assert.equal(failureAt(webWorkflow(submit)), 'accepted');
+  assert.equal(failureAt(webWorkflow(submit, { consent: fixed(true) })), 'accepted');
   const checked = checkWorkflow(workflow(webWorkflow(submit, { consent: step(0, 'approved') }, [approval])));
   assert.deepEqual(checked.plan.map(({ effect }) => effect), ['read', 'write']);
-  // Clicking a labelled link only navigates; clicking a button or a CSS target may submit a form.
-  assert.equal(failureAt(webWorkflow([...read, { do: 'click', target: { label: 'Next page', kind: 'link' } }])), 'accepted');
-  assert.equal(failureAt(webWorkflow([...read, { do: 'click', target: { css: '#go' } }])), 'checkpoint');
+  // Clicking a labelled link only navigates; clicking a button or a CSS target may submit a form and counts as a write.
+  assert.deepEqual(checkWorkflow(workflow(webWorkflow([...read, { do: 'click', target: { label: 'Next page', kind: 'link' } }])))
+    .plan.map(({ effect }) => effect), ['external']);
+  assert.deepEqual(checkWorkflow(workflow(webWorkflow([...read, { do: 'click', target: { css: '#go' } }]))).plan.map(({ effect }) => effect),
+    ['write']);
 });

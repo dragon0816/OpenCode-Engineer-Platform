@@ -764,12 +764,13 @@ export class WorkflowService {
             }
             case targets.web: {
               // Website steps never run from plugin events; unattended web work is limited like the agent's web tools.
-              if (context.pluginEvent || !('actions' in step) || !checked.web) throw unavailable();
-              if (step.submits && inputs.consent !== true) { result = { submitted: false }; state = 'skipped'; break; }
+              if (context.pluginEvent || !('actions' in step)) throw unavailable();
+              // An optional consent answer of false skips a step that sends data; a preview only plans it.
+              if (step.submits && inputs.consent === false) { result = { submitted: false }; state = 'skipped'; break; }
               if (step.submits && mode === 'preview') { result = { submitted: false }; state = 'planned'; break; }
               const values = webValues(inputs.values);
               if (!values) { failure = 'workflow-input-unavailable'; throw new Error(failure); }
-              result = { ...await runWebStep(this.runtime.webEdge, checked.web.origins, step.actions, values, signal),
+              result = { ...await runWebStep(this.runtime.webEdge, step.actions, values, signal),
                 ...(step.submits && { submitted: true }) };
               break;
             }

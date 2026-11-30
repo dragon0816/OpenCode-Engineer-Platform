@@ -1,5 +1,6 @@
-// Website steps of generated Workflows (D6) against two local fixture sites on different loopback ports.
-// Site A is declared and site B is not, so B must never receive a request: not by navigation, redirect or subresource.
+// Website steps of generated Workflows against two local fixture sites on different loopback ports.
+// Since the owner directive of 2026-11-30 a step may reach any http or https site: site A is listed in the Workflow and
+// site B is not, and both are reachable by navigation, redirect and subresource. file:// stays out of reach.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -90,38 +91,34 @@ test('declared origins are exact; file:// and wildcards are refused', () => {
   assert.equal(parseWebOrigins({ origins: ['https://a.example', 'https://a.example:443'] }), undefined);
 });
 
-test('a website step reaches only its declared origin: other ports, redirects and subresources are blocked', { timeout: 240_000 }, async t => {
+test('a website step reaches any http site: other ports, redirects and subresources load; file:// does not', { timeout: 240_000 }, async t => {
   const { allowed, blocked } = await sites(t);
   const { edge, reports } = edgeFor(t);
-  const origins = [parseWebOrigin(allowed.origin)!];
-  const run = (actions: unknown[]) => runWebStep(edge, origins, parseBrowserActions(actions), {}, signal());
+  const run = (actions: unknown[]) => runWebStep(edge, parseBrowserActions(actions), {}, signal());
 
   const read = await run([{ do: 'open', url: allowed.origin + '/orders' },
     { do: 'read_table', table: '#orders', key_column: 'ID', save_as: 'orders' }]);
   assert.deepEqual(read.tables.orders, [{ ID: 'A-1', Item: 'Probe' }, { ID: 'A-2', Item: 'Cable' }]);
   assert.equal(read.finalUrl, allowed.origin + '/orders');
 
-  // The same loopback host on another port is another origin.
-  assert.deepEqual(await reason(run([{ do: 'open', url: blocked.origin + '/secret' }])), ['workflow-web-blocked', 'browser_origin_not_allowed']);
+  // The same loopback host on another port is another site, and it is reachable.
+  assert.equal((await run([{ do: 'open', url: blocked.origin + '/secret' }])).finalUrl, blocked.origin + '/secret');
   assert.deepEqual(await reason(run([{ do: 'open', url: 'file:///C:/Windows/win.ini' }])), ['workflow-web-blocked', 'browser_origin_not_allowed']);
-  const redirect = await reason(run([{ do: 'open', url: allowed.origin + '/redirect' }]));
-  assert.equal(redirect[0], 'workflow-web-blocked');
-  // A link to the other site leads nowhere either.
-  const link = await reason(run([{ do: 'open', url: allowed.origin + '/link' }, { do: 'click', target: { label: 'Leave', kind: 'link' } }]));
-  assert.equal(link[0], 'workflow-web-blocked');
+  assert.equal((await run([{ do: 'open', url: allowed.origin + '/redirect' }])).finalUrl, blocked.origin + '/secret');
   const embed = await run([{ do: 'open', url: allowed.origin + '/embed' }, { do: 'wait_for', target: { css: '#ready' } }]);
-  assert.ok(embed.blocked >= 1, 'The page requests to the undeclared site are refused');
+  assert.equal(embed.blocked, 0, 'Page requests to the other site are not refused');
 
-  assert.deepEqual(blocked.hits, [], 'The undeclared site never received a request');
-  assert.ok(reports.some(entry => entry.startsWith('address ' + blocked.origin)), reports.join('\n'));
+  assert.ok(blocked.hits.includes('GET /secret'), blocked.hits.join('\n'));
+  // Edge's own background requests may still be refused between steps; the two test sites never are.
+  const sitesHosts = [allowed.origin, blocked.origin].map(origin => new URL(origin).host);
+  assert.ok(!reports.some(entry => sitesHosts.some(host => entry.includes(host))), reports.join('\n'));
   assert.ok(allowed.hits.includes('GET /redirect') && allowed.hits.includes('GET /embed'));
 });
 
 test('a sign-in page on a declared site is handed to the owner', { timeout: 120_000 }, async t => {
   const { allowed } = await sites(t);
   const { edge } = edgeFor(t);
-  const origins = [parseWebOrigin(allowed.origin)!];
-  const failure = await reason(runWebStep(edge, origins, parseBrowserActions([{ do: 'open', url: allowed.origin + '/signin' },
+  const failure = await reason(runWebStep(edge, parseBrowserActions([{ do: 'open', url: allowed.origin + '/signin' },
     { do: 'fill', target: { label: 'Item', kind: 'field' }, value: 'x' }]), {}, signal()));
   assert.deepEqual(failure, ['workflow-web-handoff', undefined]);
   assert.equal(edge.handoff()?.kind, 'sign-in');
@@ -131,50 +128,62 @@ test('a sign-in page on a declared site is handed to the owner', { timeout: 120_
   assert.equal(edge.handoff(), undefined);
 });
 
-test('a Workflow submit step waits for checkpoint consent, is only planned in a preview and posts after approval', { timeout: 240_000 }, async t => {
+test('a Workflow submit step needs no checkpoint, is only planned in a preview and posts in a run', { timeout: 240_000 }, async t => {
   const { allowed, blocked, submitted } = await sites(t);
   const { edge, root } = edgeFor(t);
   const store = new WebStore(join(root, 'web.sqlite'));
   const workflows = new WorkflowService(store, root, root, { redact: text => text, knowledge: undefined, webEdge: edge });
   t.after(async () => { await workflows.close(); store.close(); rmSync(join(root, 'workflow-output'), { recursive: true, force: true }); });
   const fixed = (value: unknown) => ({ source: 'fixed', value });
+  // No `web` list: the review lists the sites of the fixed addresses instead.
   const definition = {
     kind: 'workflow', metadata: { identity: 'oep/synthetic-intranet@1.0.0', title: 'Synthetic intranet order' },
-    description: 'Read synthetic orders and send one item after confirmation.', web: { origins: [allowed.origin] },
+    description: 'Read synthetic orders and send one item.',
     parameters: [{ name: 'item', label: 'Item', kind: 'text', required: true }],
     steps: [
       { capability: targets.web, inputs: { actions: fixed([{ do: 'open', url: allowed.origin + '/orders' },
         { do: 'read_table', table: '#orders', key_column: 'ID', save_as: 'orders' }]) } },
-      { capability: targets.checkpoint, inputs: { prompt: fixed('Send this item?'),
-        fields: fixed([{ name: 'approved', label: 'Send', kind: 'boolean', required: true }]) } },
       { capability: targets.web, inputs: { actions: fixed([{ do: 'open', url: allowed.origin + '/form' },
         { do: 'fill', target: { label: 'Item', kind: 'field' }, value: '{item}' },
         { do: 'click', target: { label: 'Send', kind: 'button' } }, { do: 'wait_for', target: { css: '#sent' } }]),
-        values: { source: 'run', path: [] }, consent: { source: 'step', step_index: 1, path: ['approved'] } } },
+        values: { source: 'run', path: [] } } as Record<string, unknown> },
     ],
-    outputs: { orders: { source: 'step', step_index: 0, path: ['tables', 'orders'] }, sent: { source: 'step', step_index: 2 } },
+    outputs: { orders: { source: 'step', step_index: 0, path: ['tables', 'orders'] }, sent: { source: 'step', step_index: 1 } },
   };
   store.capabilityLibrary().importWorkflow(Buffer.from(JSON.stringify(definition)));
   const workflow = workflows.get('oep/synthetic-intranet@1.0.0');
   assert.deepEqual(workflows.inspect(workflow.id).web, { origins: [allowed.origin], submits: true });
   const context = { assistant: 'main', model: 'synthetic' };
-  const runThrough = async (mode: 'preview' | 'run', approved: boolean) => {
-    const paused = await workflows.start(workflow, mode, { item: 'Probe-7' }, undefined, context, 'owner').done;
-    assert.equal(paused.status, 'awaiting-input', paused.error ?? '');
-    return workflows.resume(paused.id, paused.checkpoint!.id, { approved }, () => true).done;
-  };
-  const preview = await runThrough('preview', true);
+  const preview = await workflows.start(workflow, 'preview', { item: 'Probe-7' }, undefined, context, 'owner').done;
   assert.equal(preview.status, 'succeeded', preview.error ?? '');
   assert.deepEqual(preview.outputs, { orders: [{ ID: 'A-1', Item: 'Probe' }, { ID: 'A-2', Item: 'Cable' }], sent: { submitted: false } });
   assert.equal(preview.log.at(-1)?.state, 'planned');
   assert.deepEqual(submitted, [], 'A preview never submits');
   workflows.approve(workflow.id, preview.id);
-  const declined = await runThrough('run', false);
-  assert.deepEqual([declined.status, declined.log.at(-1)?.state], ['succeeded', 'skipped']);
-  assert.deepEqual(submitted, []);
-  const sent = await runThrough('run', true);
+  const sent = await workflows.start(workflow, 'run', { item: 'Probe-7' }, undefined, context, 'owner').done;
   assert.equal(sent.status, 'succeeded', sent.error ?? '');
   assert.equal((sent.outputs as { sent: { submitted: boolean } }).sent.submitted, true);
   assert.deepEqual(submitted, ['Probe-7']);
   assert.deepEqual(blocked.hits, []);
+
+  // A Workflow may still ask in a checkpoint first; a "no" answer skips the submission.
+  const submit = definition.steps[1] as { capability: string; inputs: Record<string, unknown> };
+  const asking = { ...definition, metadata: { identity: 'oep/synthetic-intranet-ask@1.0.0', title: 'Synthetic intranet order with a question' },
+    web: { origins: [allowed.origin, blocked.origin] },
+    steps: [definition.steps[0],
+      { capability: targets.checkpoint, inputs: { prompt: fixed('Send this item?'),
+        fields: fixed([{ name: 'approved', label: 'Send', kind: 'boolean', required: true }]) } },
+      { ...submit, inputs: { ...submit.inputs, consent: { source: 'step', step_index: 1, path: ['approved'] } } }],
+    outputs: { ...definition.outputs, sent: { source: 'step', step_index: 2 } } };
+  store.capabilityLibrary().importWorkflow(Buffer.from(JSON.stringify(asking)));
+  const asked = workflows.get('oep/synthetic-intranet-ask@1.0.0');
+  assert.deepEqual(workflows.inspect(asked.id).web, { origins: [allowed.origin, blocked.origin], submits: true });
+  const paused = await workflows.start(asked, 'preview', { item: 'Probe-8' }, undefined, context, 'owner').done;
+  assert.equal(paused.status, 'awaiting-input', paused.error ?? '');
+  const planned = await workflows.resume(paused.id, paused.checkpoint!.id, { approved: true }, () => true).done;
+  workflows.approve(asked.id, planned.id);
+  const waiting = await workflows.start(asked, 'run', { item: 'Probe-8' }, undefined, context, 'owner').done;
+  const declined = await workflows.resume(waiting.id, waiting.checkpoint!.id, { approved: false }, () => true).done;
+  assert.deepEqual([declined.status, declined.log.at(-1)?.state], ['succeeded', 'skipped']);
+  assert.deepEqual(submitted, ['Probe-7']);
 });

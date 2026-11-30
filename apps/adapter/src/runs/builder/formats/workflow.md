@@ -41,9 +41,10 @@ Rules:
 - `oep/extract-fields@1.0.0`: `ocr` from the OCR step, fixed `fields` (`{name, type, example, label?, labels?, options?,
   required?}`; types text, number, integer, date, email, phone, select), optional `threshold` and `use_model`. Fields below
   the threshold pause at a confirmation form (owner runs only; put it before any write). Bind `["csv"]` or `["json"]` to a file write.
-- `oep/browser-operate@1.1.0`: needs a top-level `"web": {"origins": ["https://host:port"]}` with every site it may reach
-  (exact scheme, host and port). Fixed `actions`; `open` URLs must start with a declared origin. A step with `fill` or a
-  click on anything but a labelled link needs `consent` bound to an earlier `oep/request-input@1.0.0` answer.
+- `oep/browser-operate@1.1.0`: fixed `actions` that may open any http or https site, intranet sites included. An optional
+  top-level `"web": {"origins": ["https://host:port"]}` lists the sites for the owner's review. A step with `fill` or a click on
+  anything but a labelled link sends data: a preview only plans it, a run performs it. An optional `consent` binding skips it
+  when the answer is false.
 - No credentials, private paths, internal addresses or real confidential data. Use synthetic test values.
 
 Office capabilities take a fixed `grant` permission ID and a `request` object. File paths are relative to their folders.

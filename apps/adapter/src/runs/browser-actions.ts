@@ -12,6 +12,8 @@ export type BrowserAction =
   | { do: 'read_table'; table: string; header_table?: string; key_column: string; max_pages: number; max_rows: number;
     pagination?: { current: BrowserTarget; total: BrowserTarget; next: BrowserTarget }; save_as: string };
 export type BrowserScript = { allowedOrigins: Set<string>; identityOrigins: Set<string>; headless: boolean; actionTimeoutMs: number;
+  /** Any http or https origin counts as allowed (Workflow website steps, owner directive 2026-11-30). */
+  anyOrigin?: boolean;
   actions: BrowserAction[] };
 export type TableRow = Record<string, string>;
 
@@ -143,12 +145,13 @@ export function submitsData(item: BrowserAction) {
 
 export type OriginClass = 'allowed' | 'identity' | 'blank' | 'error' | 'denied';
 
-export function classifyUrl(script: Pick<BrowserScript, 'allowedOrigins' | 'identityOrigins'>, value: string): OriginClass {
+export function classifyUrl(script: Pick<BrowserScript, 'allowedOrigins' | 'identityOrigins' | 'anyOrigin'>, value: string): OriginClass {
   if (value === 'about:blank') return 'blank';
   const url = URL.parse(value);
   if (!url) return 'denied';
   if (url.protocol === 'chrome-error:') return 'error';
   if ((url.protocol !== 'https:' && url.protocol !== 'http:') || !url.hostname) return 'denied';
+  if (script.anyOrigin) return 'allowed';
   return script.allowedOrigins.has(url.origin) ? 'allowed' : script.identityOrigins.has(url.origin) ? 'identity' : 'denied';
 }
 

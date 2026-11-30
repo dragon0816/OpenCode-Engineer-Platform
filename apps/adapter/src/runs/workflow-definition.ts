@@ -15,7 +15,7 @@ import { companyTargets, companyWorkflowKind, releaseHasChoices } from './compan
 import { parseFieldDefinitions, parseThreshold } from './extract-fields.ts';
 import { parseOcrRequest } from './document-recognition.ts';
 import { parseBrowserActions, submitsData } from './browser-actions.ts';
-import { originKey, parseWebOrigins } from './workflow-web-origins.ts';
+import { parseWebOrigin, parseWebOrigins } from './workflow-web-origins.ts';
 import { isOfficeTarget, officeCall, officeGrantNeeds, officeNeedsConfirmation, officeTargets, type OfficeTarget } from './office-input.ts';
 import type { HostGrantNeed } from './host-grants.ts';
 import { salesWorkbookGrant, salesWorkbookInputs, salesWorkbookTarget } from './workflow-sales-workbook.ts';
@@ -398,29 +398,23 @@ function checkSalesWorkbook(plan: PlannedStep[], parameters: Parameter[], hostGr
 }
 
 /**
- * Checks the website allowlist (D6). Browser steps need a declared allowlist, every fixed `open` address must be on it, and
- * a step that can send data must take its consent from an earlier checkpoint form, so a person approves each submission.
+ * The sites a Workflow uses, for the install review. Since the owner directive of 2026-11-30 the optional `web.origins`
+ * list is informational: website steps may open any site, and steps that send data need no earlier checkpoint. The
+ * review lists the declared sites plus the sites of fixed `open` addresses.
  */
 function webDeclaration(definition: Record<string, unknown>, plan: PlannedStep[]) {
-  const steps = plan.map((step, index) => ({ step, index })).filter(({ step }) => step.target === targets.web);
+  const steps = plan.filter(step => step.target === targets.web);
   if (definition.web === undefined && !steps.length) return;
-  const origins = parseWebOrigins(definition.web);
-  if (!origins || !steps.length) throw failure('web');
-  const keys = new Set(origins.map(origin => origin.key));
-  for (const { step, index } of steps) {
-    const at = String(index + 1);
-    for (const action of step.actions!) {
-      if (action.do !== 'open') continue;
-      const prefix = /^https?:\/\/[^/{}?#\s]+(?=[/?#]|$)/i.exec(action.url)?.[0];
-      const key = prefix && originKey(prefix);
-      if (!key || !keys.has(key)) throw failure(at);
-    }
-    const consent = step.inputs.consent;
-    if (step.submits && (consent?.source !== 'step' || plan[consent.step_index]?.target !== targets.checkpoint)) {
-      throw new HttpError(422, 'workflow-definition-invalid', { at: 'checkpoint' });
-    }
+  const declared = definition.web === undefined ? [] : parseWebOrigins(definition.web);
+  if (!declared) throw failure('web');
+  const origins = new Map(declared.map(origin => [origin.key, origin]));
+  for (const action of steps.flatMap(step => step.actions!)) {
+    if (action.do !== 'open') continue;
+    const prefix = /^https?:\/\/[^/{}?#\s]+(?=[/?#]|$)/i.exec(action.url)?.[0];
+    const origin = prefix ? parseWebOrigin(prefix) : undefined;
+    if (origin && !origins.has(origin.key)) origins.set(origin.key, origin);
   }
-  return { origins };
+  return { origins: [...origins.values()] };
 }
 
 export function workflowFields(workflow: Workflow, companyKind = companyWorkflowKind(workflow.id, workflow.definition)) {
