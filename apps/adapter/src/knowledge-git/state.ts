@@ -8,7 +8,7 @@ export type EditionRow = { vault: string; revision: string; commit: string; pare
   publishedAt: string | null; error: string | null; updatedAt: number };
 export type SubscriptionState = 'pending' | 'current' | 'offline' | 'blocked' | 'expired';
 export type SubscriptionRow = { id: string; url: string; signerKey: string; credentialRef: string | null; repositoryId: string | null;
-  epoch: number | null; vault: string | null; title: string | null; autoFollow: string[]; createdAt: number; checkedAt: number | null;
+  epoch: number | null; vault: string | null; title: string | null; createdAt: number; checkedAt: number | null;
   verifiedAt: number | null; publishedAt: string | null; sequence: number | null; head: string | null; state: SubscriptionState;
   error: string | null };
 
@@ -37,7 +37,7 @@ const nullable = (value: SQLInputValue) => value === null ? null : String(value)
 const subscription = (row: Record<string, SQLInputValue>): SubscriptionRow => ({ id: String(row.id), url: String(row.url),
   signerKey: String(row.signer_key), credentialRef: nullable(row.credential_ref), repositoryId: nullable(row.repository_id),
   epoch: row.epoch === null ? null : Number(row.epoch), vault: nullable(row.vault), title: nullable(row.title),
-  autoFollow: JSON.parse(String(row.auto_follow)) as string[], createdAt: Number(row.created_at),
+  createdAt: Number(row.created_at),
   checkedAt: row.checked_at === null ? null : Number(row.checked_at), verifiedAt: row.verified_at === null ? null : Number(row.verified_at),
   publishedAt: nullable(row.published_at), sequence: row.sequence === null ? null : Number(row.sequence), head: nullable(row.head_oid),
   state: String(row.state) as SubscriptionState, error: nullable(row.error) });
@@ -136,21 +136,11 @@ export class KnowledgeGitState {
       .run(row.id, row.url, row.signerKey, row.credentialRef, Date.now());
   }
 
-  updateSubscription(id: string, patch: Partial<Omit<SubscriptionRow, 'id' | 'url' | 'signerKey' | 'autoFollow' | 'createdAt'>>) {
+  updateSubscription(id: string, patch: Partial<Omit<SubscriptionRow, 'id' | 'url' | 'signerKey' | 'createdAt'>>) {
     const keys = Object.keys(patch).filter(key => Object.hasOwn(subscriptionColumns, key));
     if (!keys.length) return;
     this.db.prepare(`UPDATE kb_git_subscriptions SET ${keys.map(key => subscriptionColumns[key] + '=?').join(',')} WHERE id=?`)
       .run(...keys.map(key => (patch as Record<string, SQLInputValue>)[key] ?? null), id);
-  }
-
-  setAutoFollow(id: string, agents: readonly string[]) {
-    this.db.prepare('UPDATE kb_git_subscriptions SET auto_follow=? WHERE id=?').run(JSON.stringify([...new Set(agents)].sort()), id);
-  }
-
-  /** Active assistants that may read a vault; auto-follow must cover all of them. */
-  readers(vault: string) {
-    return this.db.prepare(`SELECT r.agent_id AS id FROM agent_knowledge_reads r JOIN agents a ON a.id=r.agent_id
-      WHERE r.vault_id=? AND a.state='active' ORDER BY r.agent_id`).all(vault).map(({ id }) => String(id));
   }
 
   removeSubscription(id: string) {

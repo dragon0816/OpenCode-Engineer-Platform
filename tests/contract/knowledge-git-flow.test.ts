@@ -48,9 +48,7 @@ async function setup() {
   const readerSecrets = memorySecrets();
   const publisher = new KnowledgePublisher(git, join(base, 'publisher'), publisherWeb.knowledgeGit(), publisherKnowledge, publisherSecrets,
     portable, () => new Date(clock()));
-  let readers: string[] = [];
-  const subscriber = new KnowledgeSubscriber(git, join(base, 'reader'), readerWeb.knowledgeGit(), readerKnowledge, readerSecrets,
-    () => readers, clock);
+  const subscriber = new KnowledgeSubscriber(git, join(base, 'reader'), readerWeb.knowledgeGit(), readerKnowledge, readerSecrets, clock);
   const release = async (revision: string, extra = '') => {
     publisherKnowledge.import(gitSnapshot(revision, new Date(now).toISOString(), extra), Buffer.from(revision + extra));
     const edition = await publisher.prepare(vault);
@@ -73,7 +71,7 @@ async function setup() {
     rmSync(base, { recursive: true, force: true });
   };
   return { base, git, remote, publisher, subscriber, publisherKnowledge, readerKnowledge, publisherWeb, readerWeb, publisherSecrets,
-    release, privateKey, remoteRef, close, advance: (ms: number) => { now += ms; }, setReaders: (value: string[]) => { readers = value; } };
+    release, privateKey, remoteRef, close, advance: (ms: number) => { now += ms; } };
 }
 
 type Context = Awaited<ReturnType<typeof setup>>;
@@ -157,7 +155,7 @@ test('an owner can regenerate a restored publishing key and subscribers must ver
   } finally { context.close(); }
 });
 
-test('publishes signed editions to a bare repository and subscribers verify, activate and re-ask for consent', async () => {
+test('publishes signed editions to a bare repository and subscribers verify and activate each edition for the model', async () => {
   const context = await setup();
   try {
     const { publisher, subscriber, readerKnowledge, git, remote } = context;
@@ -192,7 +190,7 @@ test('publishes signed editions to a bare repository and subscribers verify, act
     assert.equal(subscribed.sequence, 1);
     assert.equal(subscribed.revision, 'git-1');
     assert.equal(subscribed.publishedAt, '2026-11-21T10:00:00.000Z', 'the signed publish time is shown');
-    assert.equal(subscribed.modelEnabled, false, 'a new subscription needs model consent');
+    assert.equal(subscribed.modelEnabled, true, 'the first verified edition is ready for the model');
     assert.equal(subscribed.windowDays, 90);
     const local = subscribed.vault!;
     assert.match(local, /^oepkb\//);
@@ -200,31 +198,26 @@ test('publishes signed editions to a bare repository and subscribers verify, act
     assert.equal(readerKnowledge.snapshot(local)?.cards.length, 5, 'browsing keeps undated and older cards');
     assert.equal(readPortable(readerKnowledge.exportPortable(local, 'git-1', {})).snapshot.cards.length, 5, 'offline export still works');
 
-    assert.equal(readerKnowledge.setModelConsent(local, 'git-1', true), true);
     context.advance(60_000);
     assert.deepEqual(await context.release('git-2', ' Second edition.'), { outcome: 'published', sequence: 2 });
     const second = await subscriber.check(subscribed.id) as typeof subscribed;
     assert.equal(second.sequence, 2);
     assert.equal(second.revision, 'git-2');
-    assert.equal(second.modelEnabled, false, 'model consent is asked again for each new edition');
+    assert.equal(second.modelEnabled, true, 'the new verified edition is ready for the model');
     assert.equal((await subscriber.check(subscribed.id) as typeof subscribed).sequence, 2, 'an unchanged head is idempotent');
 
-    // Auto-follow covers only the assistants the owner selected; any other reader keeps the re-prompt.
-    context.setReaders(['main', 'helper']);
-    subscriber.setAutoFollow(subscribed.id, ['main']);
     assert.deepEqual(await context.release('git-3', ' Third edition.'), { outcome: 'published', sequence: 3 });
-    assert.equal((await subscriber.check(subscribed.id) as typeof subscribed).modelEnabled, false);
-    subscriber.setAutoFollow(subscribed.id, ['main', 'helper']);
+    assert.equal((await subscriber.check(subscribed.id) as typeof subscribed).modelEnabled, true);
     assert.deepEqual(await context.release('git-4', ' Fourth edition.'), { outcome: 'published', sequence: 4 });
     const followed = await subscriber.check(subscribed.id) as typeof subscribed;
     assert.equal(followed.sequence, 4);
-    assert.equal(followed.modelEnabled, true, 'owner-enabled auto-follow grants consent for the new edition');
+    assert.equal(followed.modelEnabled, true);
 
     // A subscriber that skipped releases verifies the whole chain.
     const late = new KnowledgeStore(join(context.base, 'late-knowledge.sqlite'));
     const lateWeb = new WebStore(join(context.base, 'late-web.sqlite'));
     try {
-      const lateReader = new KnowledgeSubscriber(git, join(context.base, 'late'), lateWeb.knowledgeGit(), late, memorySecrets(), () => []);
+      const lateReader = new KnowledgeSubscriber(git, join(context.base, 'late'), lateWeb.knowledgeGit(), late, memorySecrets());
       assert.equal((await lateReader.subscribe({ url: remote, publicKey: configured.signer!.publicKey })).sequence, 4);
     } finally { late.close(); lateWeb.close(); }
 

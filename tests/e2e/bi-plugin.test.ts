@@ -2465,7 +2465,6 @@ test('runs BI stage checkpoints and benchmark thresholds, edits a working export
         await browser.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 850, deviceScaleFactor: 1, mobile: false });
         assert.equal(await browser.evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
         await fill(browser, '#bi-builder-title', 'Synthetic empty workspace');
-        await click(browser, '#bi-builder-consent');
         await click(browser, '#bi-builder-create-workspace');
         await sourceFeedback(browser, '已建立「Synthetic empty workspace」');
         assert.equal(await browser.evaluate('document.querySelector("#bi-builder-workspace-cards")'), null);
@@ -3036,9 +3035,7 @@ test('reviews 1,100 cards in both locales, keeps decisions on reload and publish
   await browser.ready('document.querySelector("#capability-knowledge").getAttribute("aria-selected") === "true" && document.querySelector("#vault").value === "review-fixture"');
   await click(browser, '#knowledge-access button');
   await browser.ready('document.querySelector("#chat-files .feature-preview input[type=checkbox]")?.checkVisibility()');
-  await browser.evaluate("window.confirm = () => true");
-  await reviewAction(browser, '同意模型使用');
-  await browser.ready('document.querySelector("#chat-files .feature-preview button")?.textContent === "撤回模型同意"');
+  assert.equal(await browser.evaluate('!!document.querySelector("#chat-files .feature-preview button")'), false);
   assert.equal(store.overview().find(item => item.id === vault.id)?.modelEnabled, true);
   await browser.ready('document.querySelector("#chat-files .feature-preview input[type=checkbox]")?.checkVisibility()');
   await click(browser, '#chat-files .feature-preview input[type=checkbox]');

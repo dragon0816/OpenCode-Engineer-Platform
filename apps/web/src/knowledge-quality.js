@@ -51,7 +51,7 @@ export function bindKnowledgeQuality(openPassage, messages) {
     find('quality-import').disabled = !editable;
     find('quality-new-question').disabled = !editable;
     find('quality-builtin-note').hidden = !set?.builtIn || selected?.id === sampleKnowledgeID;
-    run.disabled = !set?.questions.length || !selected?.modelEnabled || (set.builtIn && selected.id !== sampleKnowledgeID);
+    run.disabled = !set?.questions.length || !selected?.ready || (set.builtIn && selected.id !== sampleKnowledgeID);
     rows.replaceChildren();
     if (!set) return;
     for (const question of set.questions) {
@@ -102,7 +102,7 @@ export function bindKnowledgeQuality(openPassage, messages) {
       sets.replaceChildren(...catalog.map(({ name, builtIn }) => optionText(builtIn ? message('quality.standard-question-set') : name, name)));
       if (catalog.some(({ name }) => name === preferred)) sets.value = preferred;
       aliases.replaceChildren(...data.aliases.map((alias) => optionText(alias, alias)));
-      setText(status, selected.modelEnabled ? '' : message('quality.model-access-is-disabled-for-this-release'));
+      setText(status, selected.ready ? '' : message('knowledge.search-is-unavailable-rebuild-the-search-index'));
       render();
     } catch {
       if (!active.signal.aborted) setText(status, message('quality.could-not-load-question-sets-select-the'));

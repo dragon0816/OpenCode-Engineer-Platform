@@ -40,8 +40,8 @@ test('imports and restores content-addressed published snapshots, preserving rev
     assert.throws(() => validateSnapshot({ ...snapshot, passages: [{ ...snapshot.passages[0], text: 'Changed' }] }), /sha256/);
     const imported = store.import(snapshot, data(snapshot));
     assert.equal(imported.state, 'imported');
-    assert.equal(store.retrieve(vault, 'SYN-48B')?.allowModel, false);
-    assert.equal(store.import(snapshot, data(snapshot), true).state, 'existing');
+    assert.equal(store.overview()[0].modelEnabled, true);
+    assert.equal(store.import(snapshot, data(snapshot)).state, 'existing');
     assert.equal(store.retrieve(vault, 'ＳＹＮ－４８Ｂ')?.passages[0].id, 'calibration');
     assert.equal(store.retrieve(vault, '接地電阻')?.passages[0].id, 'ground');
     assert.equal(store.retrieve(vault, 'PX-7210')?.passages[0].id, 'sampling-neighbor');
@@ -64,7 +64,7 @@ test('imports and restores content-addressed published snapshots, preserving rev
   } finally { restored.close(); }
 });
 
-test('scoped knowledge discards an answer when the binding or model consent changes during inference', async () => {
+test('scoped knowledge checks live bindings and ignores legacy edition consent during inference', async () => {
   const { snapshot } = goldFixture();
   const path = join(root(), 'knowledge.sqlite');
   const store = new KnowledgeStore(path);
@@ -72,19 +72,15 @@ test('scoped knowledge discards an answer when the binding or model consent chan
   const input = { vault: snapshot.vault.id, question: 'SYN-48B 的零點容差？' };
   try {
     store.import(snapshot, data(snapshot), true);
-    for (const revoke of ['binding', 'consent']) {
-      const authorized = { allowed: true };
-      const update = writer.prepare('UPDATE publications SET allow_model = ? WHERE vault = ?');
-      update.run(1, input.vault);
-      const ask = new KnowledgeAsk(store, async () => {
-        if (revoke === 'binding') authorized.allowed = false;
-        else update.run(0, input.vault);
-        return guess('calibration', '±0.8 dB');
-      });
-      const result = await ask.ask(input, active(), undefined, () => authorized.allowed);
-      assert.equal(result.state, 'error');
-      assert.ok('reason' in result && result.reason === 'evidence-changed-or-cancelled');
-    }
+    let authorized = true;
+    const ask = new KnowledgeAsk(store, async () => {
+      writer.prepare('UPDATE publications SET allow_model = 0 WHERE vault = ?').run(input.vault);
+      return guess('calibration', '±0.8 dB');
+    });
+    assert.equal((await ask.ask(input, active(), undefined, () => authorized)).state, 'verified');
+    const unbound = await ask.ask(input, active(), () => { authorized = false; }, () => authorized);
+    assert.equal(unbound.state, 'error');
+    assert.ok('reason' in unbound && unbound.reason === 'evidence-changed-or-cancelled');
   } finally { store.close(); }
 });
 
@@ -104,9 +100,6 @@ test('performs retrieval before inference and fails closed on wrong, stale, or u
   try {
     assert.equal(parseAsk({ ...input, revision: 'gold.v1' }), undefined);
     store.import(snapshot, data(snapshot));
-    assert.equal((await ask.ask(input, active())).state, 'abstain');
-    assert.equal(calls, 0);
-    store.import(snapshot, data(snapshot), true);
     assert.equal((await ask.ask({ ...input, vault: 'unknown' }, active())).state, 'abstain');
     assert.equal((await ask.ask({ ...input, question: 'ABS-900' }, active())).state, 'abstain');
     writer.exec('UPDATE publications SET index_hash=NULL');

@@ -1,7 +1,6 @@
 // Capabilities → Knowledge → 「發布方式」: offline package and Git publishing (LAN pilot), plus Git subscriptions.
 import { errorText, request, sampleKnowledgeID, serverText } from './api.js';
 import { formatDate, message, optionText, resolveText, setText } from './i18n.js';
-import { agentName } from './agents.js';
 
 const endpoint = '/api/capabilities/knowledge/git';
 const imported = (id) => /^(?:oepkb|share)\//.test(id);
@@ -257,41 +256,7 @@ export function bindKnowledgeGit(container, refreshVaults) {
     });
     const actions = element('div', undefined, 'knowledge-pager');
     actions.append(check, remove);
-    body.append(actions, element('p', message('knowledge.git-consent-help'), 'page-help'));
-    void renderAutoFollow(body, subscription, status, live);
-  }
-
-  async function renderAutoFollow(body, subscription, status, live) {
-    const group = element('fieldset', undefined, 'knowledge-git-follow');
-    group.append(element('legend', message('knowledge.git-auto-follow')), element('p', message('knowledge.git-auto-follow-help'), 'page-help'));
-    body.append(group);
-    try {
-      const { agents } = await request('/api/agents');
-      if (!live()) return;
-      const chosen = new Set(subscription.autoFollow);
-      for (const agent of agents.filter(item => item.state === 'active')) {
-        const control = input('checkbox');
-        control.checked = chosen.has(agent.id);
-        const label = agentName(agent);
-        const name = element('span', label);
-        if (typeof label === 'string') name.dataset.uiContent = '';
-        const option = element('label');
-        option.append(control, name);
-        group.append(option);
-        control.addEventListener('change', async () => {
-          if (control.checked) chosen.add(agent.id);
-          else chosen.delete(agent.id);
-          control.disabled = true;
-          try {
-            await request(endpoint + '/auto-follow', { data: { id: subscription.id, agents: [...chosen] } });
-            if (live()) setText(status, message('knowledge.git-saved'));
-          } catch (error) {
-            control.checked = !control.checked;
-            if (live()) setText(status, errorText(error));
-          } finally { control.disabled = false; }
-        });
-      }
-    } catch (error) { if (live()) setText(status, errorText(error)); }
+    body.append(actions);
   }
 
   function renderSubscribe(body, overview, status, live) {

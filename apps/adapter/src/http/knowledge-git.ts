@@ -45,8 +45,7 @@ export function knowledgeGitManagement(root: string, store: WebStore, knowledge:
   const state = store.knowledgeGit();
   const publisher = new KnowledgePublisher(git, folder, state, knowledge, secrets, portable,
     options.clock ? () => new Date(options.clock!()) : undefined);
-  const readers = (vault: string) => state.readers(vault);
-  const subscriber = new KnowledgeSubscriber(git, folder, state, knowledge, secrets, readers, options.clock);
+  const subscriber = new KnowledgeSubscriber(git, folder, state, knowledge, secrets, options.clock);
   let timer: NodeJS.Timeout | undefined;
   let stopped = false;
   let cycle: Promise<void> | undefined;
@@ -121,7 +120,6 @@ export function knowledgeGitManagement(root: string, store: WebStore, knowledge:
             return subscriber.view(id);
           }
           case '/unsubscribe': return await subscriber.unsubscribe(idOf(input));
-          case '/auto-follow': return subscriber.setAutoFollow(idOf(input), input.agents);
           default: throw new HttpError(404, 'route-not-found');
         }
       } catch (error) { failure(error); }

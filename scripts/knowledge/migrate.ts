@@ -20,9 +20,9 @@ function run() {
   const [action, input, ...flags] = process.argv.slice(2);
   if (action === '--import-repo') {
     if (!input || input.startsWith('--') || flags.length > 1 || flags.some((flag) => flag !== '--allow-model')) {
-      throw new Error('Use --import-repo FOLDER [--allow-model]');
+      throw new Error('Use --import-repo FOLDER');
     }
-    console.log(JSON.stringify(importKnowledgeRepository(dataPath(false), input, flags.length === 1)));
+    console.log(JSON.stringify(importKnowledgeRepository(dataPath(false), input)));
     return;
   }
   if (action === '--restore-repo') {
@@ -38,11 +38,11 @@ function run() {
   }
   if (action === '--dry-run' || action === '--import') {
     if (!input || input.startsWith('--')) throw new Error('Provide a local published snapshot file');
-    let allowModel = false;
+    let legacyFlag = false;
     let wikiRoot: string | undefined;
     for (let index = 0; index < flags.length; index++) {
       const flag = flags[index];
-      if (flag === '--allow-model' && !allowModel) allowModel = true;
+      if (flag === '--allow-model' && !legacyFlag) legacyFlag = true;
       else if (flag === '--wiki-root' && !wikiRoot && flags[index + 1] && !flags[index + 1].startsWith('--')) wikiRoot = flags[++index];
       else throw new Error('Invalid migration options');
     }
@@ -50,7 +50,7 @@ function run() {
     const shadow = new KnowledgeStore(':memory:');
     let report;
     try {
-      report = shadow.import(snapshot, original, allowModel);
+      report = shadow.import(snapshot, original);
       shadow.rebuild();
       if (canonical(shadow.snapshot(snapshot.vault.id, snapshot.publication.revision)) !== canonical(snapshot)) {
         throw new Error('Shadow import does not match the snapshot');
@@ -65,7 +65,7 @@ function run() {
     verifyKnowledgePath(path);
     const store = new KnowledgeStore(path);
     try {
-      console.log(JSON.stringify({ ...store.import(snapshot, original, allowModel), sourceUnchanged: true, shadowVerified: true }));
+      console.log(JSON.stringify({ ...store.import(snapshot, original), sourceUnchanged: true, shadowVerified: true }));
     } finally { store.close(); }
     return;
   }

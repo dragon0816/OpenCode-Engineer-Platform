@@ -40,18 +40,16 @@ export class KnowledgeSubscriber {
   private readonly state: KnowledgeGitState;
   private readonly knowledge: KnowledgeStore;
   private readonly secrets: Secrets;
-  private readonly readers: (vault: string) => string[];
   private readonly clock: () => number;
   readonly catalog: KnowledgeCatalogBinding;
 
   constructor(git: GitRunner, root: string, state: KnowledgeGitState, knowledge: KnowledgeStore, secrets: Secrets,
-    readers: (vault: string) => string[], clock: () => number = Date.now, catalog: KnowledgeCatalogBinding = noCatalogBinding) {
+    clock: () => number = Date.now, catalog: KnowledgeCatalogBinding = noCatalogBinding) {
     this.git = git;
     this.root = root;
     this.state = state;
     this.knowledge = knowledge;
     this.secrets = secrets;
-    this.readers = readers;
     this.clock = clock;
     this.catalog = catalog;
   }
@@ -93,15 +91,6 @@ export class KnowledgeSubscriber {
     return { removed: true };
   }
 
-  setAutoFollow(id: string, agents: unknown) {
-    if (!this.state.subscription(id)) throw new KnowledgeGitError('knowledge-git-not-found');
-    if (!Array.isArray(agents) || agents.length > 100 || agents.some(agent => typeof agent !== 'string' || !/^[\w.-]{1,128}$/.test(agent))) {
-      throw new KnowledgeGitError('knowledge-git-invalid-input');
-    }
-    this.state.setAutoFollow(id, agents as string[]);
-    return this.view(id);
-  }
-
   view(id: string) {
     const row = this.state.subscription(id);
     if (!row) throw new KnowledgeGitError('knowledge-git-not-found');
@@ -110,7 +99,7 @@ export class KnowledgeSubscriber {
     return { id: row.id, url: row.url, fingerprint: fingerprint(row.signerKey), title: row.title, vault: row.vault,
       state: row.state, error: row.error, checkedAt: row.checkedAt, verifiedAt: row.verifiedAt, publishedAt: row.publishedAt,
       sequence: row.sequence, offline: row.state === 'offline' || row.state === 'expired', leaseExpiresAt,
-      autoFollow: row.autoFollow, revision: current?.revision ?? null, modelEnabled: current?.modelEnabled ?? false,
+      revision: current?.revision ?? null, modelEnabled: Boolean(current?.active && current.modelEnabled),
       active: current?.active ?? false, windowDays: current?.policy.windowDays ?? null, hasCredential: Boolean(row.credentialRef) };
   }
 
@@ -223,12 +212,9 @@ export class KnowledgeSubscriber {
         manifest.revision !== annotation.revision || manifest.payloadSha256 !== annotation.payloadSha256) {
       throw new GitEditionError('knowledge-git-invalid', 'manifest binding');
     }
-    const readers = row.vault ? this.readers(row.vault) : [];
-    // D7: every new edition needs model consent again unless the owner enabled auto-follow for every assistant that reads it.
-    const modelConsent = row.autoFollow.length > 0 && readers.length > 0 && readers.every(agent => row.autoFollow.includes(agent));
     const result = this.knowledge.importGitEdition(portable, `${annotation.repositoryId}#${annotation.sequence}`, {
       subscription: row.id, sequence: annotation.sequence, commit: head, tag: latest.tag, manifestSha256: annotation.manifestSha256,
-      publishedAt: annotation.signedAt, policy: manifest.policy, modelConsent });
+      publishedAt: annotation.signedAt, policy: manifest.policy });
     this.state.updateSubscription(row.id, { repositoryId: annotation.repositoryId, epoch: annotation.epoch, vault: result.id,
       title: snapshot.vault.title, sequence: annotation.sequence, head, publishedAt: annotation.signedAt, verifiedAt: now,
       checkedAt: now, state: 'current', error: null });

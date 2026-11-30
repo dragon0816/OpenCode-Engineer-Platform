@@ -39,7 +39,7 @@ test('portable knowledge retains checked evidence and optional originals and kee
     assert.equal(archive.editionHash, slim.editionHash);
     const { id } = receiver.importPortable(download, 'edition.oepkb');
     assert.notEqual(id, vault);
-    assert.equal(receiver.overview()[0].modelEnabled, false);
+    assert.equal(receiver.overview()[0].modelEnabled, true);
     assert.throws(() => receiver.installReviewSchema(id, 'sample', '1', ['value']), /read-only/);
     assert.throws(() => receiver.saveBenchmark(id, 'Synthetic calibration', null), /read-only/);
     assert.equal(receiver.benchmarkSets(id)?.[0].questions[0].id, 'calibration');
@@ -50,11 +50,9 @@ test('portable knowledge retains checked evidence and optional originals and kee
       assert.ok(passages.some(({ id }) => id === evidence.id));
       return { content: JSON.stringify({ state: 'answer', citations: [{ passageID: evidence.id, quote: '±0.8 dB' }] }) };
     });
-    assert.equal((await ask.ask({ vault: id, question }, new AbortController().signal)).state, 'abstain');
-    assert.equal(calls, 0);
-    assert.equal(receiver.setModelConsent(id, 'portable-1', true), true);
     const answer = await ask.ask({ vault: id, question }, new AbortController().signal);
     assert.equal(answer.state, 'verified');
+    assert.equal(calls, 1);
     if (answer.state !== 'verified') assert.fail('Expected verified citation');
     assert.equal(answer.citations[0].quote, '±0.8 dB');
     assert.equal(answer.citations[0].sha256, evidence.sha256);
@@ -64,7 +62,7 @@ test('portable knowledge retains checked evidence and optional originals and kee
     const newer = portableFixture('portable-2', '2026-11-21T12:00:00Z').snapshot;
     const next = writePortable(newer, options);
     assert.deepEqual(receiver.importPortable(next, 'new.oepkb'), { id, revision: 'portable-2', changed: true });
-    assert.equal(receiver.overview()[0].modelEnabled, false);
+    assert.equal(receiver.overview()[0].modelEnabled, true);
     assert.ok(receiver.snapshot(id, 'portable-1'));
     assert.equal(receiver.importPortable(first, 'old.oepkb').changed, false);
     assert.throws(() => receiver.importPortable(writePortable({ ...newer, cards: newer.cards.map((card, index) =>

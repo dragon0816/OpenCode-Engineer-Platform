@@ -50,7 +50,7 @@ export function verifyGitEditions(db: DatabaseSync) {
 }
 
 export type GitReceipt = { subscription: string; sequence: number; commit: string; tag: string; manifestSha256: string;
-  publishedAt: string; policy: WindowPolicy; modelConsent: boolean };
+  publishedAt: string; policy: WindowPolicy };
 
 export function verifyConversionReviews(db: DatabaseSync) {
   db.prepare('SELECT source,revision,markdown,actor,at FROM bi_conversion_revisions LIMIT 0');
@@ -389,14 +389,14 @@ export class KnowledgeStore {
     return this.db.prepare(`SELECT v.id, p.title, p.revision,
       CASE WHEN substr(i.source,1,12)='marketplace:' THEN 'Share Platform · ' || substr(i.source,78)
            WHEN substr(i.source,1,6)='oepkb:' THEN substr(i.source,7) ELSE i.source END AS source,
-      p.allow_model AS modelEnabled
+      p.index_hash IS p.manifest_hash AS modelEnabled
       FROM vaults v JOIN publications p ON p.id=v.publication JOIN published_imports i ON i.publication=p.id
       WHERE ${this.activeFilter} AND NOT EXISTS (SELECT 1 FROM review_schema_heads WHERE vault=v.id)
       ORDER BY p.title,v.id`).all();
   }
 
   shareImports(prefix: string) {
-    return this.db.prepare(`SELECT v.id, p.revision, p.input_hash AS sha256, i.source, p.allow_model AS modelEnabled
+    return this.db.prepare(`SELECT v.id, p.revision, p.input_hash AS sha256, i.source, p.index_hash IS p.manifest_hash AS modelEnabled
       FROM vaults v JOIN publications p ON p.id=v.publication JOIN published_imports i ON i.publication=p.id
       WHERE ${this.activeFilter} AND substr(i.source,1,length(?))=? ORDER BY v.id`).all(prefix, prefix) as
       { id: string; revision: string; sha256: string; source: string; modelEnabled: number }[];
@@ -444,7 +444,7 @@ export class KnowledgeStore {
   }
 
   /**
-   * Imports a verified Git edition, records its receipt and model consent, and activates it in one transaction.
+   * Imports a verified Git edition, records its receipt, and activates it in one transaction.
    * The live sequence orders activation; an older or replayed sequence is rejected.
    */
   importGitEdition(bytes: Buffer, name: string, receipt: GitReceipt) {
@@ -464,8 +464,6 @@ export class KnowledgeStore {
       if (!publication || publication.index_hash !== publication.manifest_hash) throw new Error('Publication index is unavailable');
       this.db.prepare('INSERT INTO git_editions VALUES (?,?,?,?,?,?,?,?)').run(publication.id, receipt.subscription, receipt.sequence,
         receipt.commit, receipt.tag, receipt.manifestSha256, receipt.publishedAt, canonical(policy));
-      this.db.prepare('UPDATE publications SET allow_model=0 WHERE vault=?').run(result.id);
-      if (receipt.modelConsent) this.db.prepare('UPDATE publications SET allow_model=1 WHERE id=?').run(publication.id);
       return { ...result, changed: true, sequence: receipt.sequence };
     });
   }
@@ -474,7 +472,7 @@ export class KnowledgeStore {
   gitEditions(subscription: string) {
     if (!this.hasGitEditions) return [];
     return this.db.prepare(`SELECT p.vault, p.revision, g.sequence, g.commit_oid AS commitOid, g.published_at AS publishedAt,
-      g.policy, p.allow_model AS modelEnabled,
+      g.policy, p.index_hash IS p.manifest_hash AS modelEnabled,
       v.publication IS NOT NULL AND NOT EXISTS (SELECT 1 FROM inactive_vaults i WHERE i.vault=p.vault) AS active
       FROM git_editions g JOIN publications p ON p.id=g.publication LEFT JOIN vaults v ON v.id=p.vault AND v.publication=p.id
       WHERE g.subscription=? ORDER BY g.sequence DESC`).all(subscription).map(row => ({
@@ -543,7 +541,6 @@ export class KnowledgeStore {
         const newer = !gitSubscription && (!last || stored.published_at > last.published_at ||
           stored.published_at === last.published_at && compareRevision(revision, last.revision) > 0);
         if (newer) {
-          this.db.prepare('UPDATE publications SET allow_model=0 WHERE vault=?').run(id);
           this.activate(id, stored.id);
         }
       }
@@ -574,31 +571,14 @@ export class KnowledgeStore {
       const imported = this.publication(vault.id, publication.revision);
       if (!imported || imported.index_hash !== imported.manifest_hash) throw new Error('Publication index is unavailable');
       this.db.prepare('INSERT OR IGNORE INTO published_imports VALUES (?,?)').run(imported.id, source);
-      this.db.prepare('UPDATE publications SET allow_model=0 WHERE vault=?').run(vault.id);
       this.markConfidential(vault.id);
       this.activate(vault.id, imported.id);
       return result;
     });
   }
 
-  setModelConsent(vault: string, revision: string, enabled: boolean) {
-    return this.transaction(() => {
-      const publication = this.publication(key(vault));
-      if (!publication || publication.revision !== revision || publication.index_hash !== publication.manifest_hash ||
-          enabled && this.marketplacePublication(publication.id) && !this.readSnapshot(publication).portableImport) return false;
-      this.db.prepare('UPDATE publications SET allow_model=? WHERE id=?').run(Number(enabled), publication.id);
-      return true;
-    });
-  }
-
   private marketplacePublication(id: number) {
     return Boolean(this.db.prepare("SELECT 1 FROM published_imports WHERE publication=? AND substr(source,1,12)='marketplace:'").get(id));
-  }
-
-  allowShareModel(vault: string, revision: string, source: string) {
-    return Boolean(this.db.prepare(`UPDATE publications SET allow_model=1 WHERE vault=? AND revision=? AND id IN (
-      SELECT i.publication FROM published_imports i JOIN vaults v ON v.publication=i.publication WHERE i.source=?)
-      AND NOT EXISTS (SELECT 1 FROM inactive_vaults WHERE vault=?)`).run(vault, revision, source, vault).changes);
   }
 
   removePublishedImport(vault: string, revision: string) {
@@ -607,7 +587,6 @@ export class KnowledgeStore {
       if (!publication || publication.revision !== revision || this.managedVault(vault) ||
           !this.db.prepare('SELECT 1 FROM published_imports WHERE publication=?').get(publication.id)) return false;
       this.db.prepare('INSERT INTO inactive_vaults VALUES (?)').run(vault);
-      this.db.prepare('UPDATE publications SET allow_model=0 WHERE vault=?').run(vault);
       return true;
     });
   }
@@ -1317,7 +1296,7 @@ const schema = this.reviewSchema(vault, base);
         introduction: this.introduction(publication.vault), benchmarkScore: snapshot.biEdition?.benchmarkScore,
         schema: publication.schema_id, schemaVersion: publication.schema_version, publishedAt: snapshot.publication.publishedAt,
         cards: snapshot.cards.length, sources: snapshot.sources.length, passages: snapshot.passages.length,
-        relationships: snapshot.relationships.length, modelEnabled: Boolean(publication.allow_model),
+        relationships: snapshot.relationships.length, modelEnabled: publication.index_hash === publication.manifest_hash,
         ...(imported && this.marketplacePublication(publication.id) && { marketplace: true }),
         ...(snapshot.portableImport && { portable: true }),
         ...(packageClassification(this.vaultClassification(publication.vault)?.label ?? 'unclassified', editionDomains(snapshot)) === 'confidential' &&
@@ -1329,7 +1308,7 @@ const schema = this.reviewSchema(vault, base);
 
   biModelPublication(vault: string) {
     const current = this.publication(vault);
-    if (current?.kind === 'bi' && current.allow_model && current.index_hash === current.manifest_hash) {
+    if (current?.kind === 'bi' && current.index_hash === current.manifest_hash) {
       return { id: vault, title: current.title, revision: current.revision, hash: current.manifest_hash };
     }
   }
@@ -1352,7 +1331,7 @@ const schema = this.reviewSchema(vault, base);
 
   externalCitation(vault: string, revision: string, passageId: string) {
     const publication = this.publication(vault);
-    if (!publication || !this.isCurrent(vault, revision, publication.manifest_hash, true)) return;
+    if (!publication || !this.isCurrent(vault, revision, publication.manifest_hash)) return;
     const snapshot = this.readSnapshot(publication);
     const passage = snapshot.passages.find(({ id }) => id === passageId);
     const source = passage && snapshot.sources.find(({ id }) => id === passage.sourceId);
@@ -1381,7 +1360,7 @@ const schema = this.reviewSchema(vault, base);
     });
   }
 
-  setDemo(snapshot: Snapshot, load: boolean, allowModel = false) {
+  setDemo(snapshot: Snapshot, load: boolean) {
     return this.transaction(() => {
       const vault = snapshot.vault.id;
       const bytes = Buffer.from(canonical(snapshot));
@@ -1389,9 +1368,8 @@ const schema = this.reviewSchema(vault, base);
         .get(vault) as Publication | undefined;
       if (registered && registered.manifest_hash !== sha256(bytes)) throw new Error('Demo vault collision');
       if (load && registered) {
-        this.db.prepare('UPDATE publications SET allow_model=? WHERE id=?').run(Number(allowModel), registered.id);
         this.activate(vault, registered.id);
-      } else if (load) this.writeSnapshot(snapshot, bytes, allowModel);
+      } else if (load) this.writeSnapshot(snapshot, bytes, false);
       else if (registered) this.db.prepare('INSERT OR IGNORE INTO inactive_vaults VALUES (?)').run(vault);
     });
   }
@@ -1509,13 +1487,12 @@ const schema = this.reviewSchema(vault, base);
         if (passages.length === evidenceCountLimit) break;
       }
     }
-    return { revision, hash: publication.manifest_hash, allowModel: Boolean(publication.allow_model), passages };
+    return { revision, hash: publication.manifest_hash, passages };
   }
 
-  isCurrent(vault: string, revision: string, hash: string, requireModel = false) {
+  isCurrent(vault: string, revision: string, hash: string) {
     const publication = this.publication(vault);
-    return publication?.revision === revision && publication.manifest_hash === hash && publication.index_hash === hash &&
-      (!requireModel || publication.allow_model === 1);
+    return publication?.revision === revision && publication.manifest_hash === hash && publication.index_hash === hash;
   }
 
   rebuild() {

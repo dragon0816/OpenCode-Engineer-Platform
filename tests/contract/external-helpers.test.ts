@@ -229,7 +229,6 @@ test('snapshots pin selected bytes, inherit provenance, ignore classification an
     const passage = publication.passages[0];
     const citation = sources.register(session, { kind: 'citation', vault, revision, passage: passage.id, sha256: passage.sha256 });
     assert.equal(knowledge.classifyVault(vault, revision, 'public'), 'saved');
-    ledger.approveVault(vault, revision, knowledge.vaultClassification(vault)!.revision);
     mark(citation);
     store.saveKnowledgeSettings('', false);
     assert.throws(() => prepare([citation]), code('provenance-missing'));

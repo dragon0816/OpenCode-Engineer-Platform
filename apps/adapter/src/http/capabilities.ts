@@ -220,7 +220,6 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
       const bytes = artifact?.bytes ?? await upload(request, portableLimit, 'knowledge-package-invalid');
       try {
         const imported = knowledge.reviewStore.importPortable(bytes, name);
-        if (imported.changed) store.removeKnowledgeRead(imported.id);
       } catch (error) { portableFailure(error); }
     } else throw missing();
     return knowledge.reviewStore.publishedImports();

@@ -73,10 +73,9 @@ export class KnowledgeAsk {
     const { revision, hash, passages } = found;
     const scope = { vault, revision, snapshotHash: hash };
     if (!passages.length) return { state: 'abstain', reason: 'no-evidence', ...scope } as const;
-    if (!found.allowModel) return { state: 'abstain', reason: 'model-disabled', ...scope } as const;
     if (this.inFlight >= 2) return { state: 'error', reason: 'busy', ...scope } as const;
     const current = () => !signal.aborted && (!authorized || authorized()) &&
-      this.store.isCurrent(vault, revision, hash, Boolean(authorized));
+      this.store.isCurrent(vault, revision, hash);
     this.inFlight++;
     try {
       let repair: 'invalid-citation' | undefined;

@@ -681,8 +681,8 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
 
   function renderKnowledge(vaults) {
     replaceList(knowledgeList, vaults.map(({ id, title, revision, source, modelEnabled }) => {
-      const row = capabilityCard({ title, identity: id, state: modelEnabled ? 'model' : 'local',
-        badge: capabilityBadge(modelEnabled ? message('capabilities.knowledge-model-access') : message('capabilities.knowledge-local-access'),
+      const row = capabilityCard({ title, identity: id, state: modelEnabled ? 'model' : 'unavailable',
+        badge: capabilityBadge(modelEnabled ? message('capabilities.knowledge-model-access') : message('knowledge.needs-attention'),
           modelEnabled ? 'active' : 'neutral') });
       const metadata = element('p', message('capabilities.knowledge-version', { revision }), 'capability-description');
       metadata.dataset.uiContent = '';
@@ -692,7 +692,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
       advanced.append(element('summary', message('ui.advanced')), origin);
       const details = element('details', undefined, 'capability-item-details');
       details.append(element('summary', message('capabilities.knowledge-details')),
-        element('p', modelEnabled ? message('capabilities.knowledge-bind') : message('capabilities.knowledge-local')),
+        element('p', modelEnabled ? message('capabilities.knowledge-bind') : message('knowledge.search-is-unavailable-rebuild-the-search-index')),
         advanced,
         action(message('capabilities.remove'), () => {
           if (window.confirm(t('capabilities.knowledge-remove-confirm', { name: title }))) {

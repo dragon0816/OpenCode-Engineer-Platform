@@ -407,7 +407,7 @@ async function verifyChoiceGeometry() {
     await click('#capability-knowledge');
     await wait('#knowledge-overview .feature-more summary');
     await click('#knowledge-overview .feature-more summary');
-    await assertChoiceGeometry(page, '#demo-model-label');
+    assert.equal(await page.evaluate("!!document.querySelector('#demo-model-consent')"), false);
 
     await page.evaluate(`import('/bi-builder.js').then(async ({ openBiBuilder }) => {
       const area = document.createElement('section');

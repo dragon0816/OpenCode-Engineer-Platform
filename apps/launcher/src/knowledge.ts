@@ -42,13 +42,13 @@ function prepareKnowledgeDirectory(path: string) {
   checkDirectory(path);
 }
 
-export function importKnowledgeRepository(path: string, folder: string, allowModel = false, source?: string) {
+export function importKnowledgeRepository(path: string, folder: string, source?: string) {
   const { snapshot, original, digestVerified, sizeVerified } = readRepository(folder, path);
   prepareKnowledgeDirectory(dirname(path));
   verifyKnowledgePath(path);
   const store = new KnowledgeStore(path);
   try {
-    const report = store.import(snapshot, original, allowModel, source);
+    const report = store.import(snapshot, original, false, source);
     const active = store.isCurrent(report.vault, report.revision, report.snapshot);
     return { state: report.state, vault: report.vault, tag: snapshot.repository!.tag, revision: report.revision,
       schemaVersion: snapshot.schema.version, active, digestVerified, sizeVerified, cards: report.cards.length,
@@ -104,7 +104,7 @@ export async function startKnowledgeRuntime(profile: string, audit: string,
       const current = resolve();
       const publication = current?.vaults.includes(input.vault) && queryStore.biModelPublication(input.vault);
       const snapshot = publication && queryStore.assistantSnapshot(input.vault, publication.revision);
-      if (!snapshot || !publication || !queryStore.isCurrent(input.vault, publication.revision, publication.hash, true)) {
+      if (!snapshot || !publication || !queryStore.isCurrent(input.vault, publication.revision, publication.hash)) {
         return { state: 'abstain', reason: 'vault-unavailable' };
       }
       return { vault: input.vault, revision: publication.revision, snapshotHash: publication.hash, ...queryBi(snapshot, input) };
