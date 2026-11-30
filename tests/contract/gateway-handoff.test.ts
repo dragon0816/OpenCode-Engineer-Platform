@@ -16,7 +16,9 @@ import { gatewayAliases, gatewayCredentialNames, localGatewayRestartMessage, sta
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { gatewayHandoffStatusFile } from '../../packages/contracts/src/gateway-handoff.ts';
-import { gatewayInstallerExit, parseGatewayHandoff, parseGatewayManifest, prepareGateway, readGatewayKey } from '../../scripts/windows/gateway-handoff.ts';
+import { applyGatewayHandoff, findGateway, gatewayInstallerExit, parseGatewayHandoff, parseGatewayManifest, prepareGateway, readGatewayKey } from '../../scripts/windows/gateway-handoff.ts';
+import { litellmConfigPath, litellmPort, taskScriptFolders, writeDetectedHandoff } from '../../apps/adapter/src/llm-gateway/detect.ts';
+import type { LocalGatewaySignals } from '../../apps/adapter/src/llm-gateway/detect.ts';
 import { webAPI } from '../e2e/web-api.ts';
 
 const exec = promisify(execFile);
@@ -156,18 +158,20 @@ Write-Output 'OEP fixture installed'
   writeFileSync(join(windows, 'gateway-handoff.ts'), `
 import { join } from 'node:path';
 import { readFile, writeFile } from 'node:fs/promises';
-import { applyGatewayHandoff, prepareGateway } from ${JSON.stringify(handoffTool)};
+import { applyGatewayHandoff, gatewayHomes, prepareGateway } from ${JSON.stringify(handoffTool)};
 import { gatewayCredentialNames } from ${JSON.stringify(gatewayTool)};
 const [action, location, prior] = process.argv.slice(2);
 const path = join(process.env.LOCALAPPDATA, 'oep-gateway', 'handoff.json');
+// The fixture's homes live under the temporary LOCALAPPDATA; this computer's own processes and tasks stay out.
+const homes = { ...gatewayHomes(), signals: undefined };
 if (action === 'prepare') console.log(await prepareGateway(location, path, (target, init) =>
-  fetch(target === ${JSON.stringify(handoff.healthUrl)} ? process.env.FIXTURE_GATEWAY + '/not-ready' : target, init)));
+  fetch(target === ${JSON.stringify(handoff.healthUrl)} ? process.env.FIXTURE_GATEWAY + '/not-ready' : target, init), homes));
 else {
   const values = {};
   const stage = await applyGatewayHandoff(location, path, prior, {
     readCredentials: () => ({ ...values }),
     writeCredential: (name, value) => { values[name] = value; },
-  });
+  }, fetch, homes);
   if (Object.keys(values).length) {
     const [address, key] = gatewayCredentialNames;
     const expected = await readFile(join(process.env.LOCALAPPDATA, 'test-key'), 'utf8');
@@ -328,4 +332,147 @@ test('first-run model selection can reuse the stored handoff key for the saved a
   setup.save('fixture', { ...connection, selected: models, alias: models[1], locale: 'zh-TW' });
   assert.equal(store.gatewayHandoffNeedsModel(), false);
   assert.equal(store.defaultAlias(), models[1]);
+});
+
+// A hand-installed LiteLLM gateway (no handoff file): found from its process or scheduled task, with temp folders.
+const fakeSignals = (signals: Partial<LocalGatewaySignals>): LocalGatewaySignals => ({
+  processes: async () => [], listeners: async () => [], tasks: async () => [], ...signals,
+});
+const handInstalled = (root: string, key: string) => {
+  const folder = join(root, 'Hand Gateway');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, 'litellm-config.yaml'), 'model_list: []\n');
+  writeFileSync(join(folder, '.env'), ['OTHER_SETTING=keep-out', 'LITELLM_MASTER_KEY=' + key, ''].join('\r\n'));
+  return folder;
+};
+
+test('LiteLLM command lines yield only an absolute litellm-config.yaml and an optional port', () => {
+  assert.equal(litellmConfigPath('python.exe -m litellm --config "C:\\Gate Way\\litellm-config.yaml" --port 4100'),
+    'C:\\Gate Way\\litellm-config.yaml');
+  assert.equal(litellmConfigPath('litellm.exe --config=C:\\gw\\litellm-config.yaml'), 'C:\\gw\\litellm-config.yaml');
+  for (const line of ['litellm --config litellm-config.yaml', 'litellm --config C:\\gw\\other.yaml',
+    'litellm --configure C:\\gw\\litellm-config.yaml', 'litellm --config \\\\server\\share\\litellm-config.yaml']) {
+    assert.equal(litellmConfigPath(line), undefined, line);
+  }
+  assert.equal(litellmPort('litellm --config C:\\gw\\litellm-config.yaml --port 4100'), 4100);
+  assert.equal(litellmPort('litellm --port 80'), undefined);
+  assert.deepEqual(taskScriptFolders({ execute: 'powershell.exe', arguments: '-File "C:\\Hand Gateway\\refresh.ps1" -Quiet' }),
+    ['C:\\Hand Gateway']);
+  assert.deepEqual(taskScriptFolders({ execute: 'C:\\gw\\start.cmd', workingDirectory: '"D:\\other\\"' }), ['C:\\gw', 'D:\\other']);
+});
+
+test('detection finds a hand-installed gateway from its listening process, then from a scheduled task', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'gw-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const folder = handInstalled(root, randomUUID());
+  const handoffPath = join(root, 'handoff', 'handoff.json');
+  const command = 'python.exe -m litellm --config "' + join(folder, 'litellm-config.yaml') + '" --port 4100';
+  const down: typeof fetch = async () => { throw new Error('No health probe is expected'); };
+  const expected = { baseUrl: 'http://127.0.0.1:4100', healthUrl: 'http://127.0.0.1:4100/health/liveliness',
+    keyFile: join(folder, '.env'), keyName: 'LITELLM_MASTER_KEY', installDir: folder };
+
+  // The listener is a worker the LiteLLM process started.
+  let found = await findGateway(handoffPath, { signals: fakeSignals({
+    processes: async () => [{ pid: 10, parentPid: 1, commandLine: command }, { pid: 11, parentPid: 10, commandLine: 'worker' }],
+    listeners: async () => [{ port: 4100, pid: 11 }],
+  }) }, down, false);
+  assert.deepEqual(found.found, { source: 'process', ...expected });
+  // A process with the config but nothing listening on its port is not enough.
+  found = await findGateway(handoffPath, { signals: fakeSignals({
+    processes: async () => [{ pid: 10, commandLine: command }], listeners: async () => [{ port: 4000, pid: 10 }],
+  }) }, down, false);
+  assert.equal(found.found, undefined);
+  // The scheduled task that runs a script in the gateway folder.
+  found = await findGateway(handoffPath, { signals: fakeSignals({
+    tasks: async () => [{ execute: 'notepad.exe' }, { execute: 'powershell.exe', arguments: '-File "' + join(folder, 'refresh.ps1') + '"' }],
+  }) }, down, false);
+  assert.deepEqual(found.found, { source: 'task', ...expected, baseUrl: 'http://127.0.0.1:4000',
+    healthUrl: 'http://127.0.0.1:4000/health/liveliness' });
+  // A folder without its env file, or an operating system query that fails, finds nothing.
+  rmSync(join(folder, '.env'));
+  found = await findGateway(handoffPath, { signals: fakeSignals({
+    tasks: async () => [{ execute: join(folder, 'start.cmd') }], processes: async () => { throw new Error('denied'); },
+  }) }, down, false);
+  assert.deepEqual(found, { handoffStage: 'handoff-missing' });
+  // Gateway homes still come first.
+  const oep = join(root, 'oep');
+  mkdirSync(oep);
+  writeFileSync(join(oep, 'gateway.env'), '');
+  assert.equal((await findGateway(handoffPath, { oep, signals: fakeSignals({ processes: async () => assert.fail('Homes first') }) },
+    down, false)).found?.source, 'oep');
+});
+
+test('a detected gateway is stored in Credential Manager and recorded as a handoff file without its key', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'gw-'));
+  const key = randomUUID();
+  const folder = handInstalled(root, key);
+  const server = createServer((req, res) => {
+    if (req.url === '/v1/models' && req.headers.authorization === 'Bearer ' + key) {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ object: 'list', data: [{ id: 'synthetic-other' }] }));
+    } else { res.statusCode = 401; res.end(); }
+  });
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  const { port } = server.address() as AddressInfo;
+  t.after(() => { server.close(); rmSync(root, { recursive: true, force: true }); });
+  const signals = fakeSignals({
+    tasks: async () => [{ execute: 'powershell.exe', arguments: '-File "' + join(folder, 'refresh.ps1') + '" --port ' + port }],
+  });
+  const handoffPath = join(root, 'handoff', 'handoff.json');
+  const values: Record<string, string | null> = {};
+  const credentials = { readCredentials: () => ({ ...values }), writeCredential: (name: string, value: string | null) => { values[name] = value; } };
+  const data = join(root, 'data');
+  assert.equal(await applyGatewayHandoff(data, handoffPath, 'detected', credentials as never, fetch, { signals }), 'select-model');
+  assert.equal(values[gatewayCredentialNames[0]], 'http://127.0.0.1:' + port + '/');
+  assert.equal(values[gatewayCredentialNames[1]], key);
+  const written = readFileSync(handoffPath, 'utf8');
+  assert.doesNotMatch(written, new RegExp(key));
+  assert.doesNotMatch(written, /keep-out/);
+  assert.deepEqual(parseGatewayHandoff(JSON.parse(written)), { baseUrl: 'http://127.0.0.1:' + port,
+    healthUrl: 'http://127.0.0.1:' + port + '/health/liveliness', keyFile: join(folder, '.env'), keyName: 'LITELLM_MASTER_KEY',
+    defaultModel: undefined });
+  // A valid handoff file is kept as it is.
+  assert.equal(await writeDetectedHandoff(handoffPath, { source: 'task', baseUrl: 'http://127.0.0.1:4000',
+    healthUrl: 'http://127.0.0.1:4000/health/liveliness', keyFile: join(root, 'x.env'), keyName: 'K', installDir: root }), false);
+  assert.equal(readFileSync(handoffPath, 'utf8'), written);
+});
+
+test('Settings "Detect local gateway" stores the found gateway and restarts, or reports none', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'gw-'));
+  const key = randomUUID();
+  const folder = handInstalled(root, key);
+  const web = join(root, 'web');
+  mkdirSync(web);
+  const values: Record<string, string | undefined> = {};
+  let restarts = 0;
+  let tasks: { execute: string; arguments?: string }[] = [];
+  const runtime = {
+    root: web, version: '2.3.2', alias: gatewayAliases[0], aliases: gatewayAliases, builtInAliases: gatewayAliases,
+    credentialsConfigured: false, aliasHealth: () => [], gatewayObservation: () => ({}),
+    redact: (value: string) => value, endpoint: { request: async () => new Response(null, { status: 503 }) },
+  } as unknown as Runtime;
+  const service = await startAdapter(web, runtime, () => {}, false, () => { restarts++; }, undefined, undefined, undefined, undefined, {
+    dataRoot: root,
+    gatewayCredentials: { readCredentials: () => ({ ...values }), writeCredential: (name, value) => { values[name] = value ?? undefined; } },
+    fetchGateway: async (target, options) => new URL(String(target)).pathname === '/v1/models' &&
+      new Headers(options?.headers).get('authorization') === 'Bearer ' + key
+      ? Response.json({ object: 'list', data: [{ id: 'synthetic-other' }] }) : new Response(null, { status: 401 }),
+    gatewayDetect: { handoffPath: join(root, 'handoff.json'), homes: { signals: fakeSignals({ tasks: async () => tasks }) } },
+  });
+  t.after(async () => { await service.close(); rmSync(root, { recursive: true, force: true }); });
+  const api = await webAPI(service.pairURL());
+  let response = await api.post('/api/settings/model/gateway/detect', {});
+  assert.deepEqual([response.status, await response.json()], [200, { result: 'not-found' }]);
+  assert.deepEqual(values, {});
+  tasks = [{ execute: 'powershell.exe', arguments: '-File "' + join(folder, 'refresh.ps1') + '"' }];
+  response = await api.post('/api/settings/model/gateway/detect', {});
+  const result = await response.json();
+  assert.equal(response.status, 202);
+  assert.deepEqual(result, { result: 'select-model', source: 'task', state: 'restarting' });
+  assert.doesNotMatch(JSON.stringify(result), new RegExp(key));
+  assert.equal(values[gatewayCredentialNames[1]], key);
+  assert.equal(values[gatewayCredentialNames[0]], 'http://127.0.0.1:4000/');
+  await new Promise(done => setTimeout(done, 50));
+  assert.equal(restarts, 1);
+  assert.ok(existsSync(join(root, 'handoff.json')));
 });

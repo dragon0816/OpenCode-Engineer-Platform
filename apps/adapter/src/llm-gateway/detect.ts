@@ -1,0 +1,248 @@
+// Finds a local LiteLLM gateway that OEP did not install, for desktop setup and the Settings button
+// "Detect local gateway" (DECISIONS 2026-11-30 "Detect a hand-installed LiteLLM gateway").
+// Order: the handoff file, AEP's gateway home, OEP's gateway home, a process listening on the gateway port that was
+// started with `--config <dir>\litellm-config.yaml`, a scheduled task whose action runs a script in such a folder,
+// then the health route alone (found without a key). Only generic signals are used; no product names.
+// The key is read later from one line of the env file; nothing here reads or returns a secret value.
+import { createReadStream } from 'node:fs';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, join, win32 } from 'node:path';
+import { createInterface } from 'node:readline';
+import { builtinGatewayHome, masterKeyName } from './control.ts';
+import type { CommandRunner } from './lan.ts';
+import { powerShellPath, powerShellSwitches, runCommand } from './lan.ts';
+
+export const defaultGatewayPort = 4000;
+const loopback = (port: number) => 'http://127.0.0.1:' + port;
+const healthPath = '/health/liveliness';
+const defaultHealth = loopback(defaultGatewayPort) + healthPath;
+
+const nonempty = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
+const fields = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value)
+  ? value as Record<string, unknown> : undefined;
+const httpUrl = (value: unknown) => {
+  if (!nonempty(value) || !/^https?:\/\//i.test(value) || /[\s\\?#\u0000-\u001f\u007f]/.test(value)) return false;
+  const url = URL.parse(value);
+  return Boolean(url && !url.username && !url.password);
+};
+const port = (value: unknown) => typeof value === 'number' && Number.isInteger(value) && value >= 1024 && value <= 65535
+  ? value : undefined;
+
+export function parseGatewayHandoff(value: unknown) {
+  const handoff = fields(value);
+  if (!handoff || handoff.formatVersion !== 1) return;
+  const { baseUrl, healthUrl, keyFile, keyName, defaultModel, installDir, version } = handoff;
+  if (!nonempty(baseUrl) || !httpUrl(baseUrl) || !nonempty(healthUrl) || !httpUrl(healthUrl) ||
+    !nonempty(keyFile) || !/^(?:[a-z]:[\\/]|[\\/]{2}[^\\/?.][^\\/]*[\\/][^\\/]+[\\/])/i.test(keyFile) ||
+    /[\u0000-\u001f]/.test(keyFile) || !nonempty(keyName) || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(keyName) ||
+    (defaultModel !== undefined && !nonempty(defaultModel)) || !nonempty(installDir) || !nonempty(version)) return;
+  return { baseUrl, healthUrl, keyFile, keyName, defaultModel };
+}
+
+async function readJson(path: string) {
+  return JSON.parse((await readFile(path, 'utf8')).replace(/^﻿/, '')) as unknown;
+}
+
+/** Reads only the `name=` line of an env file. Other lines are never returned. */
+export async function readGatewayKey(path: string, name: string) {
+  if (!(await stat(path)).isFile()) return;
+  const input = createReadStream(path, { encoding: 'utf8' });
+  const lines = createInterface({ input, crlfDelay: Infinity });
+  const prefix = name + '=';
+  try {
+    for await (const line of lines) {
+      const text = line.replace(/^﻿/, '');
+      if (!text.startsWith(prefix)) continue;
+      const value = text.slice(prefix.length).trim();
+      return /^(['"]).*\1$/.test(value) ? value.slice(1, -1) : value;
+    }
+  } finally {
+    lines.close();
+    input.destroy();
+  }
+}
+
+export async function readHandoff(path: string) {
+  try {
+    const handoff = parseGatewayHandoff(await readJson(path));
+    return handoff ? { handoff } : { stage: 'handoff-invalid' } as const;
+  } catch (error) {
+    return { stage: (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'handoff-missing' : 'handoff-invalid' } as const;
+  }
+}
+
+export async function healthy(url: string, fetchGateway: typeof fetch) {
+  try {
+    const response = await fetchGateway(url, { redirect: 'manual', signal: AbortSignal.timeout(3_000) });
+    await response.body?.cancel().catch(() => {});
+    return response.status === 200;
+  } catch { return false; }
+}
+
+/** What the operating system reports about local processes, listeners and scheduled tasks. Tests pass a fake. */
+export type LocalGatewaySignals = {
+  processes(): Promise<{ pid: number; parentPid?: number; commandLine: string }[]>;
+  listeners(): Promise<{ port: number; pid: number }[]>;
+  tasks(): Promise<{ execute: string; arguments?: string; workingDirectory?: string }[]>;
+};
+
+/** Gateway homes checked after the handoff file: AEP's built-in gateway, then OEP's own, then local signals. */
+export type GatewayHomes = { aep?: string; oep?: string; signals?: LocalGatewaySignals };
+
+export function gatewayHomes(env: NodeJS.ProcessEnv = process.env): GatewayHomes {
+  return { aep: env.LOCALAPPDATA ? join(env.LOCALAPPDATA, 'AgenticEngineeringPlatform', 'gateway') : undefined,
+    oep: builtinGatewayHome(env), ...(process.platform === 'win32' && { signals: windowsGatewaySignals() }) };
+}
+
+export type FoundGateway = {
+  source: 'handoff' | 'aep' | 'oep' | 'process' | 'task' | 'health'; baseUrl: string; healthUrl: string; keyFile?: string;
+  keyName: string; defaultModel?: string; installDir?: string;
+};
+
+const isFile = async (path: string) => Boolean((await stat(path).catch(() => undefined))?.isFile());
+
+/** A gateway home with a token file: its gateway.json port (default 4000) and key file (gateway.env or secrets_file). */
+async function homeGateway(home: string, source: 'aep' | 'oep'): Promise<FoundGateway | undefined> {
+  let settings: Record<string, unknown> = {};
+  try { settings = fields(await readJson(join(home, 'gateway.json'))) ?? {}; }
+  catch { /* No settings file: the defaults apply. */ }
+  const custom = settings.secrets_file;
+  const keyFile = nonempty(custom) && isAbsolute(custom) && !/[\u0000-\u001f]/.test(custom) ? custom : join(home, 'gateway.env');
+  if (!await isFile(keyFile)) return;
+  const baseUrl = loopback(port(settings.port) ?? defaultGatewayPort);
+  return { source, baseUrl, healthUrl: baseUrl + healthPath, keyFile, keyName: masterKeyName,
+    ...(nonempty(settings.default_model) && { defaultModel: settings.default_model }) };
+}
+
+const absoluteWindows = (value: string) => /^[a-z]:[\\/]/i.test(value) && !/[\u0000-\u001f"*?<>|]/.test(value.slice(2));
+
+/** The `--config` value of a command line when it names `litellm-config.yaml` by absolute path. */
+export function litellmConfigPath(commandLine: string) {
+  const match = /(?:^|\s)--config(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))/i.exec(commandLine);
+  const value = match?.[1] ?? match?.[2] ?? match?.[3];
+  return value && absoluteWindows(value) && /[\\/]litellm-config\.yaml$/i.test(value) ? value : undefined;
+}
+
+export function litellmPort(commandLine: string) {
+  const match = /(?:^|\s)--port(?:\s+|=)["']?(\d{2,5})["']?(?:\s|$)/i.exec(commandLine);
+  return match ? port(Number(match[1])) : undefined;
+}
+
+/** A folder with both `litellm-config.yaml` and `.env`: a hand-installed LiteLLM gateway. */
+async function gatewayFolder(folder: string) {
+  return await isFile(join(folder, 'litellm-config.yaml')) && await isFile(join(folder, '.env'));
+}
+
+function folderGateway(source: 'process' | 'task', folder: string, listenPort: number): FoundGateway {
+  const baseUrl = loopback(listenPort);
+  return { source, baseUrl, healthUrl: baseUrl + healthPath, keyFile: join(folder, '.env'), keyName: masterKeyName, installDir: folder };
+}
+
+async function processGateway(signals: LocalGatewaySignals): Promise<FoundGateway | undefined> {
+  const [processes, listeners] = await Promise.all([signals.processes(), signals.listeners()]);
+  const byPid = new Map(processes.map(item => [item.pid, item]));
+  for (const item of processes) {
+    const config = litellmConfigPath(item.commandLine);
+    if (!config) continue;
+    const wanted = litellmPort(item.commandLine) ?? defaultGatewayPort;
+    // The listener is the process itself, a worker it started, or the launcher that started it.
+    const listening = listeners.some(({ port: listenPort, pid }) => listenPort === wanted &&
+      (pid === item.pid || byPid.get(pid)?.parentPid === item.pid || item.parentPid === pid));
+    const folder = win32.dirname(config);
+    if (listening && await gatewayFolder(folder)) return folderGateway('process', folder, wanted);
+  }
+}
+
+/** Absolute script paths named by a scheduled task action. */
+export function taskScriptFolders(action: { execute: string; arguments?: string; workingDirectory?: string }) {
+  const text = [action.execute, action.arguments ?? ''].join(' ');
+  const folders = new Set<string>();
+  for (const match of text.matchAll(/"([a-z]:[\\/][^"]+?\.(?:ps1|py|pyw|cmd|bat|vbs))"|([a-z]:[\\/]\S+?\.(?:ps1|py|pyw|cmd|bat|vbs))(?=\s|$)/gi)) {
+    const path = match[1] ?? match[2];
+    if (absoluteWindows(path)) folders.add(win32.dirname(path));
+  }
+  if (action.workingDirectory && absoluteWindows(action.workingDirectory.replace(/^"|"$/g, ''))) {
+    folders.add(action.workingDirectory.replace(/^"|"$/g, '').replace(/[\\/]$/, ''));
+  }
+  return [...folders];
+}
+
+async function taskGateway(signals: LocalGatewaySignals): Promise<FoundGateway | undefined> {
+  for (const action of await signals.tasks()) {
+    for (const folder of taskScriptFolders(action)) {
+      if (await gatewayFolder(folder)) {
+        return folderGateway('task', folder, litellmPort(action.arguments ?? '') ?? defaultGatewayPort);
+      }
+    }
+  }
+}
+
+/**
+ * The detection order of DECISIONS 2026-11-30: the handoff file, AEP's gateway home, OEP's gateway home, a local
+ * LiteLLM process or scheduled task, then the health route on port 4000 (which finds a gateway without its key).
+ */
+export async function findGateway(handoffPath: string, homes: GatewayHomes, fetchGateway: typeof fetch = fetch, probe = true):
+  Promise<{ found?: FoundGateway; handoffStage?: 'handoff-missing' | 'handoff-invalid' }> {
+  const { handoff, stage } = await readHandoff(handoffPath);
+  if (handoff) return { found: { source: 'handoff', ...handoff } };
+  for (const [source, home] of [['aep', homes.aep], ['oep', homes.oep]] as const) {
+    const found = home ? await homeGateway(home, source) : undefined;
+    if (found) return { found, handoffStage: stage };
+  }
+  if (homes.signals) {
+    // Operating system queries fail soft: a missing cmdlet or a timeout means "not found here".
+    const found = await processGateway(homes.signals).catch(() => undefined) ?? await taskGateway(homes.signals).catch(() => undefined);
+    if (found) return { found, handoffStage: stage };
+  }
+  if (probe && await healthy(defaultHealth, fetchGateway)) {
+    return { found: { source: 'health', baseUrl: loopback(defaultGatewayPort), healthUrl: defaultHealth,
+      keyName: masterKeyName }, handoffStage: stage };
+  }
+  return { handoffStage: stage };
+}
+
+/**
+ * Records a gateway found by its process or scheduled task as a handoff file, so later upgrades find it directly.
+ * The file holds no secret. An existing valid handoff file is kept.
+ */
+export async function writeDetectedHandoff(path: string, found: FoundGateway) {
+  if (found.source !== 'process' && found.source !== 'task' || !found.keyFile || !found.installDir) return false;
+  if ((await readHandoff(path)).handoff) return false;
+  try {
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, JSON.stringify({ formatVersion: 1, baseUrl: found.baseUrl, healthUrl: found.healthUrl,
+      keyFile: found.keyFile, keyName: found.keyName, installDir: found.installDir, version: 'detected' }, null, 2) + '\n');
+    return true;
+  } catch { return false; }
+}
+
+const signalScript = [
+  "$ErrorActionPreference = 'SilentlyContinue'",
+  "$processes = @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'litellm-config\\.yaml' } |",
+  '  ForEach-Object { @{ pid = [int]$_.ProcessId; parentPid = [int]$_.ParentProcessId; commandLine = [string]$_.CommandLine } })',
+  '$listeners = @(Get-NetTCPConnection -State Listen | Where-Object { $_.LocalAddress -in @(\'127.0.0.1\', \'0.0.0.0\', \'::\', \'::1\') } |',
+  '  ForEach-Object { @{ port = [int]$_.LocalPort; pid = [int]$_.OwningProcess } })',
+  '$tasks = @(Get-ScheduledTask | ForEach-Object { $_.Actions } | Where-Object { $_.Execute } |',
+  '  ForEach-Object { @{ execute = [string]$_.Execute; arguments = [string]$_.Arguments; workingDirectory = [string]$_.WorkingDirectory } })',
+  '@{ processes = $processes; listeners = $listeners; tasks = $tasks } | ConvertTo-Json -Depth 4 -Compress',
+].join('\n');
+
+/** One read-only PowerShell query for the three signals, run once per detection and only when first needed. */
+export function windowsGatewaySignals(run: CommandRunner = argv => runCommand(argv, 30_000)): LocalGatewaySignals {
+  let pending: Promise<{ processes: unknown[]; listeners: unknown[]; tasks: unknown[] }> | undefined;
+  const list = (value: unknown) => Array.isArray(value) ? value : value ? [value] : [];
+  const read = () => pending ??= run([powerShellPath(), ...powerShellSwitches, '-Command', signalScript]).then(({ stdout }) => {
+    const parsed = fields(JSON.parse(stdout.trim() || '{}')) ?? {};
+    return { processes: list(parsed.processes), listeners: list(parsed.listeners), tasks: list(parsed.tasks) };
+  });
+  const text = (value: unknown) => typeof value === 'string' ? value : '';
+  const number = (value: unknown) => typeof value === 'number' && Number.isInteger(value) ? value : -1;
+  return {
+    processes: async () => (await read()).processes.map(fields).filter(Boolean)
+      .map(item => ({ pid: number(item!.pid), parentPid: number(item!.parentPid), commandLine: text(item!.commandLine) })),
+    listeners: async () => (await read()).listeners.map(fields).filter(Boolean)
+      .map(item => ({ port: number(item!.port), pid: number(item!.pid) })),
+    tasks: async () => (await read()).tasks.map(fields).filter(Boolean)
+      .map(item => ({ execute: text(item!.execute), arguments: text(item!.arguments), workingDirectory: text(item!.workingDirectory) })),
+  };
+}

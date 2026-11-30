@@ -55,6 +55,8 @@ import { ScheduledTasks } from './runs/scheduled-tasks.ts';
 import { gatewaySetup } from './http/gateway-setup.ts';
 import { gatewayBuiltinStage, gatewayBuiltinStatusFile, gatewayHandoffStage, gatewayHandoffStatusFile } from '../../../packages/contracts/src/gateway-handoff.ts';
 import { BuiltinGateway, useBuiltinGateway } from './llm-gateway/control.ts';
+import { findGateway, gatewayHomes, readGatewayKey, writeDetectedHandoff } from './llm-gateway/detect.ts';
+import type { GatewayHomes } from './llm-gateway/detect.ts';
 import { transcribeVoice, voiceSettingsInput, voiceStatus } from './http/voice.ts';
 import { assistantMcpPaused, customMcpTool, oauthMcpTool, oauthSettings, pinCustomRemoteMcp, validateCustomRemoteMcp, validateCustomStdioMcp } from './runs/custom-mcp.ts';
 import type { CustomMcp } from './runs/custom-mcp.ts';
@@ -249,7 +251,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   mcpCredentials?: CredentialEnvironment, referencePicker?: ReferencePicker,
   pluginOptions?: { dataRoot?: string; version?: string; fetchBiPage?: ConstructorParameters<typeof DocumentExtraction>[3];
     biScheduleClock?: () => number; agentScheduleClock?: () => number; colleaguePreview?: boolean; gatewayCredentials?: CredentialEnvironment; gatewayCurrent?: { url?: string; key?: string };
-    fetchGateway?: typeof fetch; openPreviewBrowser?: typeof openBrowser; companyConnectors?: CompanyConnectors;
+    fetchGateway?: typeof fetch; gatewayDetect?: { handoffPath: string; homes: GatewayHomes }; openPreviewBrowser?: typeof openBrowser; companyConnectors?: CompanyConnectors;
     projectGit?: ProjectGit; attachmentGit?: Pick<ProjectGit, 'output'>; projectSecretStore?: SecretStore;
     builtinGateway?: BuiltinGateway | null }) {
   const root = canonicalWorkspaceDirectory(dataRoot);
@@ -668,7 +670,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   let pickingHelperSource = false;
 
   let restarting = false;
-  function restartRuntime(response: ServerResponse, save?: () => void) {
+  function restartRuntime(response: ServerResponse, save?: () => void, result: Record<string, unknown> = {}) {
     if (!requestRestart) throw new HttpError(503, 'restart-unavailable');
     if (restarting || active.size > 1 || chat.busy() || dispatcher.busy() || extraction?.busy() || !telegram.pauseForRestart()) {
       throw new HttpError(409, 'restart-busy');
@@ -683,7 +685,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     };
     response.once('finish', restart);
     response.once('close', restart);
-    send(response, 202, { state: 'restarting' });
+    send(response, 202, { ...result, state: 'restarting' });
   }
   let testingMcp = false;
   let refreshingModels = false;
@@ -1562,6 +1564,22 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const entries = store.webLookupAudit(before).map(({ target, name, ...row }) =>
         ({ ...row, target: runtime.redact(String(target)), name: name && runtime.redact(String(name)) }));
       return send(response, 200, { entries, next: entries.length === 50 ? entries.at(-1)?.id : null });
+    }
+    if (path === '/api/settings/model/gateway/detect' && method === 'POST') {
+      if (!gateway) throw new HttpError(503, 'credential-access');
+      if (setupSaved) throw new HttpError(409, 'gateway-setup-closed');
+      if (Object.keys(await body(request, 1024)).length) throw new HttpError(400, 'invalid-json');
+      // Generic local signals only; the key is read from its one env line and goes straight to Credential Manager.
+      const handoffPath = pluginOptions?.gatewayDetect?.handoffPath ??
+        (process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'oep-gateway', 'handoff.json') : '');
+      const { found } = handoffPath ? await findGateway(handoffPath, pluginOptions?.gatewayDetect?.homes ?? gatewayHomes(),
+        pluginOptions?.fetchGateway ?? fetch, false) : {};
+      if (!found?.keyFile) return send(response, 200, { result: 'not-found' });
+      const key = await readGatewayKey(found.keyFile, found.keyName).catch(() => undefined);
+      if (!key) return send(response, 200, { result: 'key-unavailable', source: found.source });
+      const { stage, save } = await gateway.prepareHandoff({ url: found.baseUrl, key, defaultModel: found.defaultModel });
+      await writeDetectedHandoff(handoffPath, found);
+      return restartRuntime(response, save, { result: stage, source: found.source });
     }
     if (['/api/settings/model/gateway/test', '/api/settings/model/gateway/save'].includes(path) && method === 'POST') {
       if (!gateway) throw new HttpError(503, 'credential-access');

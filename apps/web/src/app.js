@@ -22,7 +22,7 @@ import { bindDoctor } from './doctor.js';
 import { bindChatProposals } from './chat-proposals.js';
 import { bindSecretEntry } from './secret-entry.js';
 import { bindLlmGateway } from './llm-gateway.js';
-import { bindGatewaySetup, bindGatewaySettings, bindGatewaySearch, bindBrowserSearch, bindWebLookupAudit, confirmGatewayApply,
+import { bindGatewayDetect, bindGatewaySetup, bindGatewaySettings, bindGatewaySearch, bindBrowserSearch, bindWebLookupAudit, confirmGatewayApply,
   searchFallbackText, searchIssueText } from './gateway-setup.js';
 import { bindExternalSettings, classificationControl, confirmExternalTurn, externalModelBlock, gatewayModelOption, groupModelOptions, modelChoice,
   openExternalLogin } from './external-helpers.js';
@@ -3678,6 +3678,8 @@ try {
   void voice.refresh(true);
   bindGatewaySetup(bootstrap.gatewaySetup, bootstrap.gatewayHandoffStage, bootstrap.gatewaySetupAddress);
   bindGatewaySettings(openFeaturePreview, closeTab);
+  bindGatewayDetect('detect-gateway', 'detect-gateway-status');
+  bindGatewayDetect('gateway-detect', 'gateway-status');
   plugins.connect();
   setText(connection, message('chat.connected'));
   setText(model, bootstrap.alias);

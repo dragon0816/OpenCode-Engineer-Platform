@@ -30,6 +30,7 @@
           <input id="gateway-key" type="password" maxlength="4096" autocomplete="off" spellcheck="false">
         </label>
         <button id="gateway-test" type="submit" data-i18n="gateway.test"></button>
+        <button id="gateway-detect" type="button" data-i18n="gateway.detect"></button>
       </div>
       <fieldset id="gateway-models" hidden>
         <legend data-i18n="gateway.models"></legend>
@@ -285,8 +286,10 @@
                     <p id="model-credentials"></p>
                     <div class="settings-actions">
                       <button id="open-gateway-settings" type="button" data-i18n="gateway.edit-connection"></button>
+                      <button id="detect-gateway" type="button" data-i18n="gateway.detect"></button>
                       <button id="open-gateway-setup" type="button" data-i18n="gateway.title" hidden></button>
                     </div>
+                    <p id="detect-gateway-status" role="status"></p>
                     <form id="gateway-search-settings">
                       <label for="gateway-search-default" data-i18n="web.search-default"></label>
                       <div class="settings-actions">
