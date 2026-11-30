@@ -62,8 +62,8 @@ class Status(HomeCase):
 
         result = control.start(self.paths, {}, probe=lambda _p: False, alive=lambda pid: pid == 99, spawner=spawner)
         self.assertEqual(result.state, "starting")
-        self.assertEqual(spawned[0][1:4], ["-I", "-B", str(python.parent / "oep_gateway_run.py")])
-        self.assertEqual(spawned[0][4:7], ["launch", "--home", str(self.home)])
+        self.assertEqual(spawned[0][1:3], ["-I", str(python.parent / "oep_gateway_run.py")])
+        self.assertEqual(spawned[0][3:6], ["launch", "--home", str(self.home)])
 
     def test_start_refuses_unconfigured_or_unmanaged(self) -> None:
         save_settings(self.paths, GatewaySettings())
