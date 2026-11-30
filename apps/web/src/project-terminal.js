@@ -17,7 +17,12 @@ function theme(display) {
     selectionBackground: dark ? '#45778e' : '#b4d8e8',
     black: dark ? '#7e929e' : '#263943', red: dark ? '#ff9a96' : '#a62b2b', green: dark ? '#87dcb1' : '#207447',
     yellow: dark ? '#f0d297' : '#795708', blue: dark ? '#9aceff' : '#225b9b', magenta: dark ? '#e3b9ff' : '#7e3c92',
-    cyan: dark ? '#8adfe6' : '#086c74', white: dark ? '#dcebf0' : '#4e606a' };
+    cyan: dark ? '#8adfe6' : '#086c74', white: dark ? '#dcebf0' : '#4e606a',
+    // PowerShell colors commands bright yellow and table headers bright green; xterm's default bright colors were
+    // unreadable on the light background, so the bright set gets the same contrast treatment.
+    brightBlack: dark ? '#9fb2bd' : '#4e606a', brightRed: dark ? '#ffb4b0' : '#8f1f1f', brightGreen: dark ? '#a6efc8' : '#17613a',
+    brightYellow: dark ? '#ffe2a8' : '#6b4a00', brightBlue: dark ? '#b6dcff' : '#1b4c85', brightMagenta: dark ? '#efcfff' : '#6a2f7d',
+    brightCyan: dark ? '#a9eef3' : '#065a61', brightWhite: dark ? '#f4fbfd' : '#1d2b33' };
 }
 
 export function bindProjectTerminal(prompt, transferSelection) {
