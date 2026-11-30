@@ -866,3 +866,10 @@ B1-A（主機權限與 Office）合併到已含 B1-B 的 main。 [決策](DECISI
 - [x] 測試：PATH 上的假 CLI 在工作資料夾直接執行、未設定即可登入、對話框無分級文字、狀態不含隔離、取消時結束整個程序樹。
 - [ ] 技術負責人：`test:e2e:desktop` 需發行建置，本分支未跑（測試已改為以設定路徑的假 CLI 驗證）。
 - [ ] 在同事電腦（1.0.22 → 1.0.23）安裝真的 Claude Code，從 OEP 登入並跑一次交辦，確認無需系統管理員步驟。
+
+## 1.0.23 gate audit (tech lead, before handing the build to the owner)
+
+- [ ] Claude Code helper: drop the 「已確認條款」 (termsConfirmed) requirement before enabling.
+- [ ] External helpers: `confirmEachRun` must default to off, with no extra prompt.
+- [ ] Search the code for approve/confirm/permission/classification/allowlist/preview/admin-setup gates, and remove every one that stands between the owner and the work. List them in DECISIONS.
+- [ ] Walk through a fresh-data install in the GUI: Gateway, chat, helper sign-in and use, image paste, project terminal, Workflow, marketplace install. Anything that blocks or needs an extra setting is a bug.
