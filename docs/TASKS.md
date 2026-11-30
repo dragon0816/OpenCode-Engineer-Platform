@@ -926,3 +926,18 @@ Branch `t3/integ-1023`. [Decision](DECISIONS.md#2026-11-30-remove-the-remaining-
 - [ ] Morning report in HANDOFF: results with evidence (structural only), failures with root cause and fix status.
 - [ ] Helper install on enable: when the owner turns on Cursor Agent or Gemini CLI and the CLI is missing, show a dialog that installs it on the owner's click. Cursor uses its official Windows installer; Gemini uses `npm install -g @google/gemini-cli` when Node is present. Then re-check.
 - [ ] (Owner prefers this, 2026-12-01) Evaluate using Cursor's SDK (`@cursor/sdk`, which T3 Code bundles in-process) instead of the cursor-agent CLI: license, redistribution terms, and how sign-in works. If allowed, Cursor works without any CLI install.
+
+## 1.0.24 BI review, publishing and folder conversion (branch `t3/fix-bi-review-publishing-convert`)
+
+Owner reports on 1.0.23 (desktop, colleague PC). [Review and publishing](DECISIONS.md#2026-11-30-bi-card-review-bulk-buttons-and-publishing-on-1023-owner-report-not-reproduced) · [Convert files and folders](DECISIONS.md#2026-11-30-convert-files-and-whole-folders-on-the-bi-page)
+
+- [x] Card review bulk buttons: replayed with real pointer presses in Chromium and Electron 45.5.0 (desktop window settings), Knowledge list and BI page, 600–1480 px; not reproduced, no breaking commit in review or publish code since 1.0.20.
+- [x] Hardening: apply/exclude wait for a running domain or Markdown save instead of being dropped; a save refused because the review changed reloads it and keeps the selection.
+- [x] Publishing: approve and 發布 work in both paths; stays one click plus the existing confirmation.
+- [ ] Owner: send the text shown after the failed click and after 發布, and whether Electron's "Prevent this app from creating additional dialogs" was ticked.
+- [ ] Tech lead decision: drop `safeDialogs: true` in the desktop shell (a ticked box makes every later confirmation, including 發布, return false silently), or move the BI publish confirmation into the page.
+- [x] Convert: native 「選擇檔案…」 and 「選擇資料夾…」; DOCX, PPTX, XLSX projected on the host; PDF, PNG/JPEG (OCR), HTML, text as before; legacy .doc/.ppt reported per file.
+- [x] Recursive folder conversion: hidden/system/dot/lock files skipped, links and junctions never followed, one file at a time with progress, stop, per-file results and summary; 2,000-entry limit.
+- [x] Tests: contract `bi-source-batch` (projection, walker with junction and hidden/system files, batch results and cancel); e2e `bi-plugin` (12-card bulk buttons and publish with pointer clicks; folder and picked-file conversion); Skill assistant helper count fixed (three turns since 583909d).
+- [x] Gates (each with a fresh OEP_DATA_DIR, run serially): lint 828 files; typecheck passed; test 444/444; scan 1,676 files, 0 hits; e2e bi-plugin 14/14; bi-extraction 7/7; bi-ocr 6/6; bi-parity 2/2; plugins 21/21; e2e knowledge 3/3; e2e browser 10 test files 26/26 plus two standalone scripts (first run stopped on a stale preview-choice count from a828e88, fixed and rerun); desktop 36/36.
+- [ ] Walk through on the installed desktop build: pick a real-looking synthetic folder with .pptx/.docx, convert, ingest, review with the bulk buttons, publish.

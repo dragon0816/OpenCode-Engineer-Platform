@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { assertChoiceGeometry } from './choice-geometry.ts';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer as createHTTPServer } from 'node:http';
 import { createServer, request } from 'node:https';
 import type { AddressInfo } from 'node:net';
@@ -26,6 +26,7 @@ import type { Candidate, ChangeSet } from '../../packages/knowledge/src/ingest.t
 import { assertNoForbiddenShellText } from './forbidden-shell-text.ts';
 import { memoryHelper } from '../fixtures/external-helpers/memory-cli.ts';
 import { pdf, stream } from '../fixtures/knowledge/pdf.ts';
+import { syntheticDocx, syntheticPptx } from '../fixtures/knowledge/office.ts';
 import { discardedQuote, flightQuote, flightSummary, packSource, promoQuote, stageQuote, syntheticDomainPacks } from '../fixtures/knowledge/domain-packs.ts';
 import { chartQuote, ownerTrendExport, trendDateQuote, trendQuote } from '../fixtures/knowledge/owner-trend.ts';
 import { biPluginRepository, biPluginRepositoryQuote } from '../fixtures/knowledge/repository.ts';
@@ -61,6 +62,30 @@ const sourceFacts = [pdfFact, webFact, secondWebFact, biPluginRepositoryQuote,
 type Browser = Awaited<ReturnType<typeof chromium>>;
 type API = Awaited<ReturnType<typeof webAPI>>;
 const click = (browser: Browser, selector: string) => browser.evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
+
+// A real pointer press and release at the control's center, so an overlay, a disabled control or a redraw between press
+// and release fails the test the way it fails the owner (element.click() would bypass all three).
+async function pointer(browser: Browser, selector: string) {
+  // Wait until the control is enabled and on top at its center, then press there.
+  await browser.ready(`(() => {
+    const target = document.querySelector(${JSON.stringify(selector)});
+    if (!target?.checkVisibility() || target.disabled) return false;
+    target.scrollIntoView({ block: 'center' });
+    const { left, top, width, height } = target.getBoundingClientRect();
+    return target.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+  })()`).catch(() => undefined);
+  const point = await browser.evaluate<{ x: number; y: number; hit: boolean; disabled: boolean }>(`(() => {
+    const target = document.querySelector(${JSON.stringify(selector)});
+    target.scrollIntoView({ block: 'center' });
+    const { left, top, width, height } = target.getBoundingClientRect();
+    const x = left + width / 2, y = top + height / 2;
+    return { x, y, hit: target.contains(document.elementFromPoint(x, y)), disabled: Boolean(target.disabled) };
+  })()`);
+  assert.ok(point.hit && !point.disabled, selector + ' must take the pointer');
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await browser.command('Input.dispatchMouseEvent', { x: point.x, y: point.y, type, button: 'left', clickCount: 1 });
+  }
+}
 const activePreview = '#chat-files .feature-preview:not([hidden])';
 const savedCopyView = activePreview + ' [data-bi-source-view=saved]';
 const originalPage = activePreview + ' .bi-source-views .preview-browser';
@@ -383,8 +408,8 @@ async function finish(browser: Browser, api: API, locale: Locale, review: { id: 
   await browser.ready('document.querySelector("#review-cards-select-all")?.checkVisibility()');
   assert.equal(await browser.evaluate('document.querySelector("#review-card-workspace").dataset.reviewId'), review.id);
   if (domain) {
-    await click(browser, '#review-cards-select-all');
-    await click(browser, '#review-cards-apply-selected');
+    await pointer(browser, '#review-cards-select-all');
+    await pointer(browser, '#review-cards-apply-selected');
     await browser.ready("document.querySelector('.review-actions button[data-review-approve]')?.disabled === false");
     await chooseOption(browser, '#bi-review-domain', domain);
     assert.equal(await browser.evaluate(`(() => {
@@ -400,8 +425,8 @@ async function finish(browser: Browser, api: API, locale: Locale, review: { id: 
   }
   await captureReview?.();
   if (!domain) {
-    await click(browser, '#review-cards-select-all');
-    await click(browser, '#review-cards-apply-selected');
+    await pointer(browser, '#review-cards-select-all');
+    await pointer(browser, '#review-cards-apply-selected');
   }
   if (publishFromBuilder) {
     await browser.ready(`document.querySelector('${reason}')?.textContent.includes(${JSON.stringify(zh ? '核准審核項目' : 'Approve the review')})`);
@@ -431,7 +456,7 @@ async function finish(browser: Browser, api: API, locale: Locale, review: { id: 
   try {
     await race?.progressReady();
     await browser.evaluate('window.confirm = () => true');
-    await click(browser, trigger);
+    await pointer(browser, trigger);
     await browser.evaluate('window.confirm = window.publishConfirm');
     if (!publishFromBuilder) {
       await browser.ready(`document.querySelector('#review-card-workspace .bi-publication')?.innerText.includes(${JSON.stringify(zh ? '已發布 v' : 'Published v')})`);
@@ -3502,11 +3527,243 @@ test('authors BI Skill, benchmark and Dashboard proposals with review, revisions
       assert.ok(history.audit.some(({ action }: { action: string }) => action === 'rejected'));
       await closePreview(browser);
     }
-    assert.equal(helper.launched.length, 1);
+    // Three helper turns: before the confidential label, after it (labels no longer block, 583909d) and for robotics.
+    assert.equal(helper.launched.length, 3);
+    assert.match(helper.launched[2], /gripper controller/);
     assert.equal(completions, 32);
   } finally {
     await browser.close();
     await adapter.close();
     await runtime.stop();
   }
+});
+
+test('changes 12 card decisions with pointer clicks on the bulk buttons and publishes the accepted cards', { timeout: 150_000 }, async (context) => {
+  const root = mkdtempSync(join(dataDirectory(), 'bk-'));
+  const profile = join(root, 'profile');
+  mkdirSync(profile);
+  const audit = join(root, 'runtime');
+  mkdirSync(audit);
+  const runtime = await startRuntime(audit, { url: 'http://example.invalid/v1', key: randomUUID(),
+    alias: 'synthetic-card-review', fetch: syntheticGateway, isolatedJob: true }, profile);
+  context.after(() => runtime.stop());
+  const app = await startAdapter(root, runtime, () => {}, false);
+  context.after(() => app.close());
+  const browser = await chromium(join(root, 'chromium'));
+  context.after(() => browser.close());
+  const api = await webAPI(app.pairURL());
+  const store = runtime.knowledge!.reviewStore;
+  const vault = { id: 'scop-fixture', kind: 'bi' as const, title: 'SCOP' };
+  const schema = store.installReviewSchema(vault.id, 'scop-fixture', '1', ['content'], ['AIDC', 'SCOP']).sha256;
+  const quote = 'Synthetic scope note with a verified measurement.';
+  const hash = sha256(quote);
+  store.uploadReviewSource(hash, Buffer.from(quote));
+  const cards = Array.from({ length: 12 }, (_, index) => ({ id: 'scop-' + index, type: 'record', title: 'Synthetic scope ' + index,
+    key: 'scop-' + index, version: '1', fields: { content: quote },
+    domainAssignment: { id: 'aidc', label: 'AIDC', basis: 'owner' as const } }));
+  const id = 'review-scop';
+  const proposal: ChangeSet = { vault, parent: null, schema, addCards: cards, updateCards: [], removeCards: [],
+    sources: [{ id: 'draft-source', ref: 'Synthetic-scope.md', sha256: hash, locator: 'page:1' }],
+    evidence: cards.map(card => ({ cardId: card.id, field: 'content', sourceId: 'draft-source', start: 0, end: quote.length })),
+    relationships: [] };
+  store.stage(id, proposal);
+  const counts = (text: string) => browser.ready(`document.querySelector('#review-cards-status')?.textContent.includes(${JSON.stringify(text)})`);
+  const decisions = async (): Promise<Record<string, string>> =>
+    (await (await api.post(endpoint, { action: 'compare', id, domains: true })).json()).cardDecisions;
+
+  // The owner's window: about 1333 x 795 CSS pixels.
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: 1333, height: 795, deviceScaleFactor: 1, mobile: false });
+  await install(browser, app.pairURL());
+  if (await browser.evaluate('document.querySelector("#session-sidebar").hidden')) await click(browser, '#toggle-sidebar');
+  await click(browser, '#open-review');
+  await browser.ready(`document.querySelector('#review-bi-pending [data-feature-focus="review-${id}"]')?.checkVisibility()`);
+  await click(browser, `#review-bi-pending [data-feature-focus="review-${id}"]`);
+  await browser.ready('document.querySelector("#review-cards-list [data-review-card]")?.checkVisibility()');
+  await counts('顯示 12／12 · 已採用 0 · 已排除 0 · 未決定 12 · 已選取 0');
+
+  // The owner's report: every card excluded, all selected again, then the other bulk buttons.
+  await pointer(browser, '#review-cards-select-all');
+  await counts('已選取 12');
+  await pointer(browser, '#review-cards-delete-selected');
+  await counts('已排除 12 · 未決定 0 · 已選取 0');
+  assert.ok(Object.values(await decisions()).every(value => value === 'rejected'));
+  await pointer(browser, '#review-cards-select-all');
+  await counts('已排除 12 · 未決定 0 · 已選取 12');
+  await pointer(browser, '#review-cards-clear-selection');
+  await counts('已選取 0');
+  assert.equal(await browser.evaluate('document.querySelectorAll("#review-cards-list input[type=checkbox]:checked").length'), 0);
+  await fill(browser, '#review-cards-search', 'scope 1');
+  await counts('顯示 3／12');
+  await pointer(browser, '#review-cards-select-filtered');
+  await counts('已選取 3');
+  await pointer(browser, '#review-cards-apply-selected');
+  await counts('已採用 3 · 已排除 9 · 未決定 0 · 已選取 0');
+  assert.deepEqual(Object.entries(await decisions()).filter(([, value]) => value === 'accepted').map(([card]) => card).sort(),
+    ['scop-1', 'scop-10', 'scop-11']);
+  await fill(browser, '#review-cards-search', '');
+  await counts('顯示 12／12');
+  await pointer(browser, '#review-cards-select-all');
+  await pointer(browser, '#review-cards-apply-selected');
+  await counts('已採用 12 · 已排除 0 · 未決定 0 · 已選取 0');
+  await fill(browser, '#review-cards-search', 'scope 2');
+  await counts('顯示 1／12');
+  await pointer(browser, '#review-cards-select-filtered');
+  await pointer(browser, '#review-cards-delete-selected');
+  await counts('已採用 11 · 已排除 1 · 未決定 0 · 已選取 0');
+
+  // A change made elsewhere (here: the decisions API) leaves this page one version behind. The refused save reloads
+  // the review, keeps the selection and says so; the next click applies it.
+  const { edit } = (await (await api.get(endpoint)).json()).reviews.find((row: { id: string }) => row.id === id);
+  assert.equal((await api.post(endpoint + '/card-decisions', { id, edit, cards: ['scop-2'], decision: 'pending' })).status, 200);
+  await fill(browser, '#review-cards-search', 'scope 2');
+  await counts('顯示 1／12');
+  await pointer(browser, '#review-cards-select-filtered');
+  await pointer(browser, '#review-cards-delete-selected');
+  await browser.ready(`document.querySelector('.review-cards-toolbar + p[role=status]')?.textContent.includes('已重新載入')`);
+  await counts('已採用 11 · 已排除 0 · 未決定 1 · 已選取 1');
+  await pointer(browser, '#review-cards-delete-selected');
+  await counts('已採用 11 · 已排除 1 · 未決定 0 · 已選取 0');
+
+  // A domain save locks the toolbar while it runs, then the card keeps the owner's domain.
+  await click(browser, '[data-review-card=scop-2] button');
+  await chooseOption(browser, '#bi-review-domain', 'scop');
+  await click(browser, '#bi-review-domain-save');
+  await browser.ready(`document.querySelector('.review-domains')?.innerText.includes('由擁有者指派')`);
+  // Apply clicked while a Markdown save of the same review is still running (that save does not lock the toolbar):
+  // the click waits for it instead of being dropped, then applies.
+  await counts('顯示 1／12');
+  await pointer(browser, '#review-cards-select-filtered');
+  await counts('已選取 1');
+  const markdown = '#chat-files [data-bi-markdown=card]';
+  await browser.ready(`document.querySelector('${markdown}')?.value.includes('Synthetic scope 2')`);
+  const waiting = await browser.evaluate<string>(`(() => {
+    document.querySelector('#chat-files [data-bi-markdown=save-card]').click();
+    document.querySelector('#review-cards-apply-selected').click();
+    return document.querySelector('.review-cards-toolbar + p[role=status]').textContent;
+  })()`);
+  assert.equal(waiting, '等待這份審核的上一個變更完成…');
+  await counts('已採用 12 · 已排除 0 · 未決定 0 · 已選取 0');
+  assert.equal((await decisions())['scop-2'], 'accepted');
+  await fill(browser, '#review-cards-search', '');
+  await counts('顯示 12／12');
+
+  // Approve, then publish from the card workspace; the publication holds the accepted cards.
+  await reviewAction(browser, '核准');
+  const publish = '#review-card-workspace [data-bi-review-publish].bi-primary';
+  await browser.ready(`document.querySelector('${publish}')?.checkVisibility()`);
+  await browser.evaluate('window.confirm = () => true');
+  await pointer(browser, publish);
+  await browser.ready(`document.querySelector('#review-card-workspace .bi-publication')?.innerText.includes('已發布 v')`);
+  const published = store.snapshot(vault.id)!;
+  assert.deepEqual(published.cards.map(card => card.id).sort(), cards.map(card => card.id).sort());
+  assert.equal(published.cards.find(card => card.id === 'scop-2')?.domainAssignment?.id, 'scop');
+  assert.equal((await (await api.get(endpoint)).json()).reviews.find((row: { id: string }) => row.id === id).publication,
+    published.publication.revision);
+});
+
+test('converts picked files and a folder tree with nested Office, PDF, image and web pages from the BI page', { timeout: 300_000 }, async (context) => {
+  const root = mkdtempSync(join(dataDirectory(), 'fc-'));
+  const profile = join(root, 'profile');
+  mkdirSync(profile);
+  const audit = join(root, 'runtime');
+  mkdirSync(audit);
+  // Synthetic tree: nested PowerPoint, Word, PDF, PNG (with text for local OCR) and HTML, plus files a folder skips.
+  const tree = join(root, 'tree');
+  const outside = join(root, 'outside');
+  for (const folder of ['decks/q3', 'notes', 'scans']) mkdirSync(join(tree, folder), { recursive: true });
+  mkdirSync(outside);
+  writeFileSync(join(tree, 'decks', 'roadmap.pptx'), syntheticPptx([
+    { lines: ['Synthetic roadmap', 'SYN-DECK launch is in May.'], notes: ['Synthetic speaker note.'] }, { lines: ['Synthetic risks'] }]));
+  writeFileSync(join(tree, 'decks', 'q3', 'plan.docx'), syntheticDocx(['Synthetic plan.', 'SYN-WORD budget is 40 units.']));
+  writeFileSync(join(tree, 'decks', 'q3', 'archive.doc'), 'synthetic legacy Word bytes');
+  writeFileSync(join(tree, 'notes', 'brief.pdf'), pdf([stream('SYN-PDF calibration limit is 13 mm.')]));
+  writeFileSync(join(tree, 'notes', 'page.html'), '<!doctype html><html><head><title>Synthetic page</title></head><body><article>' +
+    '<h1>Synthetic page</h1><p>SYN-HTML coverage is 9 sites.</p></article></body></html>');
+  writeFileSync(join(tree, 'notes', 'tool.exe'), 'synthetic unsupported bytes');
+  writeFileSync(join(tree, 'hidden.md'), 'SYN-HIDDEN must not be converted.');
+  execFileSync('attrib', ['+h', join(tree, 'hidden.md')]);
+  writeFileSync(join(outside, 'escape.md'), 'SYN-OUTSIDE must not be converted.');
+  symlinkSync(outside, join(tree, 'notes', 'link'), 'junction');
+  const scans = join(root, 'scans');
+  mkdirSync(scans);
+  // Page 2 is rendered to the PNG that local OCR reads.
+  writeFileSync(join(scans, 'original.pdf'), pdf([stream('Synthetic cover.'), stream('SCAN setting is 21 mm.'), stream('A7')]));
+  execFileSync(process.env.OEP_PYTHON || 'python', ['-I', '-B', 'tests/fixtures/knowledge/ocr.py', scans], { windowsHide: true });
+  cpSync(join(scans, 'scan.png'), join(tree, 'scans', 'scan.png'));
+  writeFileSync(join(root, 'single.pptx'), syntheticPptx([{ lines: ['SYN-SINGLE picked file.'] }]));
+  writeFileSync(join(root, 'single.ppt'), 'synthetic legacy PowerPoint bytes');
+
+  const picks: string[] = [];
+  const runtime = await startRuntime(audit, { url: 'http://example.invalid/v1', key: randomUUID(),
+    alias: 'synthetic-bi-plugin', fetch: syntheticGateway, isolatedJob: true }, profile);
+  context.after(() => runtime.stop());
+  const app = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined,
+    async (kind, _locale, _signal, purpose) => {
+      assert.equal(purpose, 'bi-sources');
+      picks.push(kind);
+      return kind === 'folder' ? [tree] : [join(root, 'single.pptx'), join(root, 'single.ppt')];
+    });
+  context.after(() => app.close());
+  const browser = await chromium(join(root, 'chromium'));
+  context.after(() => browser.close());
+  await install(browser, app.pairURL());
+  await openBuilder(browser);
+  await fill(browser, '#bi-builder-title', 'Synthetic folder conversion');
+  await showStage(browser, 'convert');
+  const rows = () => browser.evaluate<Record<string, string>>(`Object.fromEntries([...document.querySelectorAll('#bi-builder-batch-results li')]
+    .map(row => [row.firstElementChild.textContent, row.dataset.batchState + (row.dataset.batchReason ? ':' + row.dataset.batchReason : '')]))`);
+
+  await pointer(browser, '#bi-builder-pick-folder');
+  await browser.ready('document.querySelector("#bi-builder-picked-sources")?.textContent.includes("已選擇資料夾（含子資料夾）")');
+  await pointer(browser, '#bi-builder-run');
+  await browser.ready('document.querySelector("#bi-builder-batch-progress")?.checkVisibility()');
+  await browser.ready('document.querySelector("#bi-builder-batch-status")?.textContent.startsWith("已轉檔")', 240_000);
+  assert.deepEqual(await rows(), {
+    'decks/q3/archive.doc': 'skipped:legacy-format',
+    'decks/q3/plan.docx': 'converted',
+    'decks/roadmap.pptx': 'converted',
+    'hidden.md': 'skipped:hidden',
+    'notes/brief.pdf': 'converted',
+    'notes/link/': 'skipped:link',
+    'notes/page.html': 'converted',
+    'notes/tool.exe': 'skipped:unsupported',
+    'scans/scan.png': 'converted',
+  });
+  assert.equal(await builderText(browser, 'batch-status'), '已轉檔 5 · 略過 4 · 失敗 0');
+  assert.equal(await browser.evaluate('document.querySelector("#bi-builder-batch-progress").value'), 9);
+  assert.equal(await browser.evaluate('document.querySelector("#bi-builder-cancel-batch").hidden'), true);
+  await assertNoForbiddenShellText(browser, '#bi-builder-batch', 'zh-TW');
+  // Each converted file is its own source with its text.
+  await browser.ready('document.querySelectorAll("#bi-builder-converted-sources > li").length === 5');
+  const sources = await builderText(browser, 'converted-sources');
+  // A web page is listed by its title; the other files by their path in the folder.
+  for (const name of ['decks/roadmap.pptx', 'decks/q3/plan.docx', 'notes/brief.pdf', 'Synthetic page', 'scans/scan.png']) {
+    assert.ok(sources.includes(name), name + ' in ' + sources);
+  }
+  assert.doesNotMatch(sources, /hidden|escape|tool\.exe|archive\.doc/);
+  // The converted text of each file, as the Convert step's editor reads it.
+  const converted = (name: string) => browser.evaluate<string>(`(async () => {
+    const run = [...document.querySelectorAll('#bi-builder-batch-results li')]
+      .find(row => row.firstElementChild.textContent === ${JSON.stringify(name)}).dataset.batchRun;
+    const { request } = await import('/api.js');
+    const [plugin] = await request('/api/plugins');
+    const path = '/api/plugins/' + plugin.id;
+    const { token } = await request(path + '/pages/oep.bi-knowledge.build/' + plugin.digest);
+    return (await request(path + '/runtime', { data: { method: 'bi.conversionmarkdown', params: { id: run } }, pluginToken: token })).markdown;
+  })()`);
+  assert.match(await converted('decks/roadmap.pptx'),
+    /Slide 1[\s\S]*SYN-DECK launch is in May\.[\s\S]*Notes: Synthetic speaker note\.[\s\S]*Slide 2[\s\S]*Synthetic risks/);
+  assert.match(await converted('decks/q3/plan.docx'), /SYN-WORD budget is 40 units\./);
+  assert.match(await converted('notes/brief.pdf'), /SYN-PDF calibration limit is 13 mm\./);
+  assert.match(await converted('notes/page.html'), /SYN-HTML coverage is 9 sites\./);
+  assert.match(await converted('scans/scan.png'), /SCAN setting is 21 mm/);
+
+  // Picked files convert the same way; a legacy PowerPoint file is reported, not converted.
+  await pointer(browser, '#bi-builder-pick-files');
+  await browser.ready('document.querySelector("#bi-builder-picked-sources")?.textContent.includes("已選擇 2 個檔案")');
+  await pointer(browser, '#bi-builder-run');
+  await browser.ready('document.querySelector("#bi-builder-batch-status")?.textContent === "已轉檔 1 · 略過 1 · 失敗 0"', 120_000);
+  assert.deepEqual(await rows(), { 'single.pptx': 'converted', 'single.ppt': 'skipped:legacy-format' });
+  assert.match(await builderText(browser, 'batch-results'), /不支援的舊版格式/);
+  assert.deepEqual(picks, ['folder', 'file']);
 });

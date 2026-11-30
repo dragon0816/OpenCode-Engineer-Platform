@@ -216,9 +216,17 @@ export function bindReview(anchor, onPublish, openPreview, openKnowledge) {
 
       const mutationButtons = [];
       let mutating = false;
+      // Resolves when the running review action finishes; card decisions wait on it instead of being dropped.
+      let settled = Promise.resolve();
+      const track = () => {
+        mutating = true;
+        const { promise, resolve } = Promise.withResolvers();
+        settled = promise;
+        return () => { mutating = false; resolve(); };
+      };
       async function mutate(name, extra) {
         if (mutating) return;
-        mutating = true;
+        const release = track();
         const enabled = mutationButtons.filter(control => !control.disabled);
         const detailActions = [...comparison.querySelectorAll('button')].filter(control => !control.disabled);
         const mainActions = kind === 'bi' ? [...workspace.querySelectorAll('button, input, select')].filter(control => !control.disabled) : [];
@@ -232,7 +240,7 @@ export function bindReview(anchor, onPublish, openPreview, openKnowledge) {
             body.querySelector('[tabindex="-1"]')?.focus({ preventScroll: true });
           }
         } finally {
-          mutating = false;
+          release();
           for (const item of locked) item.disabled = false;
         }
       }
@@ -244,15 +252,18 @@ export function bindReview(anchor, onPublish, openPreview, openKnowledge) {
       const cardControls = {
         buttons: mutationButtons,
         busy: () => mutating,
+        idle: async () => { while (mutating) await settled; },
+        refresh: () => refresh().catch(() => {}),
+        currentEdit: () => reviewRows.get(id)?.edit,
         cardMarkdown: (card, edit) => request(endpoint + '/card-markdown', { data: { action: 'card-markdown', id, edit, card }, signal }),
         saveMarkdown: async (card, edit, markdown) => {
           if (mutating) return;
-          mutating = true;
+          const release = track();
           try {
             const result = await request(endpoint + '/card-markdown', { data: { action: 'card-markdown-save', id, edit, card, markdown }, signal });
             if (!result.errors && !result.benchmarkFailed) await refresh();
             return result;
-          } finally { mutating = false; }
+          } finally { release(); }
         },
         saveDomain: async (card, domain) => {
           feedback.replaceChildren();

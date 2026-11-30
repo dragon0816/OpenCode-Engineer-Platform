@@ -159,14 +159,31 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   title.addEventListener('input', () => { draft.title = title.value; controls(); });
   const file = element('input', undefined, 'file');
   file.type = 'file';
-  file.accept = '.pdf,.png,.jpg,.jpeg,.txt,.md,.markdown,.csv,.html,.htm';
+  file.accept = '.pdf,.png,.jpg,.jpeg,.txt,.md,.markdown,.csv,.html,.htm,.docx,.pptx,.xlsx,.doc,.ppt';
   const url = element('input', undefined, 'url');
   url.type = 'url';
   url.maxLength = 2048;
   url.value = draft.url ?? '';
+  // Files and folders chosen in the Windows picker: the server keeps the paths, the page keeps a handle and the names.
+  let picked;
+  const pickedStatus = element('p', undefined, 'picked-sources');
+  pickedStatus.setAttribute('role', 'status');
+  pickedStatus.hidden = true;
+  const clearPicked = () => {
+    picked = undefined;
+    pickedStatus.hidden = true;
+    pickedStatus.replaceChildren();
+  };
+  const pickFiles = button(message('biBuilder.pickFiles'), 'pick-files', () => pickSources('file'));
+  const pickFolder = button(message('biBuilder.pickFolder'), 'pick-folder', () => pickSources('folder'));
   url.addEventListener('input', () => { draft.url = url.value; });
-  file.addEventListener('change', () => { if (file.files.length) url.value = draft.url = ''; });
+  file.addEventListener('change', () => {
+    if (!file.files.length) return;
+    url.value = draft.url = '';
+    clearPicked();
+  });
   url.addEventListener('input', () => {
+    if (url.value) clearPicked();
     if (!url.value || !file.files.length) return;
     file.value = '';
     file.dispatchEvent(new Event('change'));
@@ -354,6 +371,24 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     drawSources();
   }));
   const sourcePages = new Map();
+  // Folder and multi-file conversion progress and per-file results.
+  let activeBatch;
+  const batchSection = element('section', undefined, 'batch');
+  batchSection.hidden = true;
+  const batchStatus = element('p', undefined, 'batch-status');
+  batchStatus.setAttribute('role', 'status');
+  const batchCurrent = element('small', undefined, 'batch-current');
+  batchCurrent.dataset.uiContent = '';
+  const batchProgress = element('progress', undefined, 'batch-progress');
+  batchProgress.setAttribute('aria-labelledby', batchStatus.id);
+  const cancelBatch = button(message('biBuilder.cancelBatch'), 'cancel-batch', () => {
+    if (activeBatch) void api.call('bi.cancelbatch', { id: activeBatch }).catch(() => {});
+  });
+  cancelBatch.hidden = true;
+  const batchResults = element('ol', undefined, 'batch-results');
+  batchResults.setAttribute('aria-label', resolveText(message('biBuilder.batchResults')));
+  const batchMore = element('p', undefined, 'batch-more');
+  batchSection.append(batchStatus, batchCurrent, batchProgress, cancelBatch, batchResults, batchMore);
   const candidateList = element('ul', undefined, 'candidate-list');
   candidateList.setAttribute('aria-label', resolveText(message('biBuilder.candidates')));
   const discardedGroup = element('details', undefined, 'discarded-candidates');
@@ -715,8 +750,11 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     section.append(heading);
   }
   stageHeading(areas[0], steps[1], convertSettings);
-  areas[0].append(element('p', message('biBuilder.convertHint')), field(message('biDocument.file'), file),
-    field(message('biDocument.url'), url), convertActions, deleteSources, sourceSplit, moreSources);
+  const pickActions = element('div', undefined, 'pick-actions');
+  pickActions.className = 'bi-actions';
+  pickActions.append(pickFiles, pickFolder);
+  areas[0].append(element('p', message('biBuilder.convertHint')), field(message('biDocument.file'), file), pickActions, pickedStatus,
+    field(message('biDocument.url'), url), convertActions, batchSection, deleteSources, sourceSplit, moreSources);
   bindFilePicker(file);
   const pickerButton = file.nextElementSibling.querySelector('button');
   const ingestSettings = stageSettings('ingest', message('biBuilder.ingestSettings'), [
@@ -1515,7 +1553,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       for (const input of group.querySelectorAll('input, select, textarea')) input.disabled = busy;
     }
     for (const action of [pickerButton, importSchemas, ingestRun, testingRun]) action.disabled = busy;
-    for (const save of [saveConvert, saveIngest, saveTesting, saveDashboard, run, auto]) save.disabled = busy || !schema.value || !settings;
+    for (const save of [saveConvert, saveIngest, saveTesting, saveDashboard, run, auto, pickFiles, pickFolder]) {
+      save.disabled = busy || !schema.value || !settings;
+    }
     for (const action of [createWorkspace, importWorkspace, prepareWorkspace]) action.disabled = busy || !schema.value || !settings;
     createWorkspace.disabled ||= !title.value.trim();
     saveDomain.disabled = busy || domainManager.hidden;
@@ -1712,7 +1752,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
 
   async function reconvertSource(run) {
     const local = run.source.url ? undefined : file.files[0];
-    if (!run.source.url && local?.name !== run.source.ref) {
+    // Files converted from a folder keep their path inside it as the source name.
+    if (!run.source.url && local?.name !== run.source.ref.split('/').pop()) {
       setText(feedback, message('biBuilder.reselectSource', { name: run.source.ref }));
       pickerButton.focus();
       pickerButton.click();
@@ -2292,10 +2333,124 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     } finally { clearInterval(progressTimer); }
   }
 
+  function pickSources(kind) {
+    return perform(async () => {
+      const result = await api.call('bi.picksources', { locale: getLocale(), kind });
+      if (result.cancelled) {
+        setText(feedback, kind === 'file' ? message('biBuilder.filePickerCancelled') : message('biBuilder.pickerCancelled'));
+        return;
+      }
+      if (file.files.length) {
+        file.value = '';
+        file.dispatchEvent(new Event('change'));
+      }
+      url.value = draft.url = '';
+      picked = result;
+      const names = element('small');
+      names.dataset.uiContent = '';
+      names.textContent = result.names.join(', ') + (result.count > result.names.length ? ', …' : '');
+      setText(pickedStatus, kind === 'file' ? message('biBuilder.pickedFiles', { count: result.count }) : message('biBuilder.pickedFolder'));
+      pickedStatus.append(' ', names);
+      pickedStatus.hidden = false;
+      setText(feedback, '');
+    }, { pending: kind === 'file' ? message('biBuilder.openingFilePicker') : message('biBuilder.openingPicker') });
+  }
+
+  const skipReasons = {
+    hidden: message('biBuilder.skip.hidden'), system: message('biBuilder.skip.system'), link: message('biBuilder.skip.link'),
+    unreadable: message('biBuilder.skip.unreadable'), depth: message('biBuilder.skip.depth'),
+    unsupported: message('biBuilder.skip.unsupported'), 'legacy-format': message('biBuilder.skip.legacy-format'),
+    empty: message('biBuilder.skip.empty'), 'too-large': message('biBuilder.skip.too-large'), limit: message('biBuilder.skip.limit'),
+  };
+  const batchListLimit = 200;
+
+  function batchItemText(item) {
+    if (item.state === 'converted') return message('biBuilder.batchConverted');
+    if (item.state === 'skipped') return message('biBuilder.batchSkipped', { reason: skipReasons[item.reason] ?? skipReasons.unsupported });
+    if (item.state === 'failed') return message('biBuilder.batchFailed', { reason: biDocumentIssues[item.reason] ?? biDocumentIssues.invalid });
+    return item.state === 'converting' ? message('biBuilder.batchConverting') : message('biBuilder.batchWaiting');
+  }
+
+  function drawBatch(status) {
+    batchSection.hidden = false;
+    const counts = { converted: status.converted, skipped: status.skipped, failed: status.failed };
+    const running = status.state === 'listing' || status.state === 'running';
+    setText(batchStatus, status.state === 'listing' ? message('biBuilder.batchListing') :
+      status.state === 'running' ? message('biBuilder.batchProgress', { done: Math.min(status.total, status.done + 1), total: status.total }) :
+        status.state === 'cancelled' ? message('biBuilder.batchCancelled', counts) :
+          status.state === 'failed' ? message('biBuilder.batchFailedAll') : message('biBuilder.batchSummary', counts));
+    batchCurrent.textContent = running ? status.current ?? '' : '';
+    batchProgress.max = Math.max(1, status.total);
+    if (status.state === 'listing') batchProgress.removeAttribute('value');
+    else batchProgress.value = status.done;
+    cancelBatch.hidden = !running;
+    // Rows update in place; long folders list the first rows and a count of the rest.
+    const shown = status.items.slice(0, batchListLimit);
+    while (batchResults.childElementCount > shown.length) batchResults.lastElementChild.remove();
+    shown.forEach((item, index) => {
+      let row = batchResults.children[index];
+      if (!row) {
+        row = element('li');
+        const name = element('span');
+        name.dataset.uiContent = '';
+        row.append(name, ' ', element('span'));
+        batchResults.append(row);
+      }
+      const key = JSON.stringify([item.name, item.state, item.reason]);
+      if (row.dataset.batchKey === key) return;
+      row.dataset.batchKey = key;
+      row.dataset.batchState = item.state;
+      row.dataset.batchReason = item.reason ?? '';
+      row.dataset.batchRun = item.run ?? '';
+      row.firstElementChild.textContent = item.name;
+      setText(row.lastElementChild, batchItemText(item));
+    });
+    const rest = status.items.length - shown.length;
+    batchMore.hidden = rest <= 0;
+    if (rest > 0) setText(batchMore, message('biBuilder.batchMore', { count: rest }));
+  }
+
+  async function startBatch() {
+    const selection = picked;
+    clearPicked();
+    selectStep(1);
+    const domain = packDomain || undefined;
+    let status = await api.call('bi.startbatch', { selection: selection.id, schema: schema.value, allowModel: consent.checked,
+      domain, packDomain: domain, title: selectedWorkspace() ? undefined : title.value.trim() || undefined });
+    activeBatch = status.id;
+    try {
+      drawBatch(status);
+      while (status.state === 'listing' || status.state === 'running') {
+        await new Promise(resolve => setTimeout(resolve, 600));
+        signal.throwIfAborted();
+        status = await api.call('bi.batch', { id: status.id });
+        drawBatch(status);
+      }
+    } finally {
+      activeBatch = undefined;
+      cancelBatch.hidden = true;
+    }
+    const { runs } = await api.call('bi.catalog');
+    for (const item of [...runs].reverse()) ledger.set(item.id, item);
+    sourceRenderKey = undefined;
+    const last = status.items.findLast(item => item.state === 'converted' && item.run);
+    if (last) draw(await api.call('bi.status', { id: last.run }));
+    else drawSources();
+    const counts = { converted: status.converted, skipped: status.skipped, failed: status.failed };
+    setText(feedback, status.state === 'cancelled' ? message('biBuilder.batchCancelled', counts) :
+      status.state === 'failed' ? message('biBuilder.batchFailedAll') : message('biBuilder.batchSummary', counts));
+  }
+
   async function start(mode) {
+    if (picked) return startBatch();
     const selected = file.files[0];
     const link = url.value.trim();
     const domain = packDomain || undefined;
+    if (selected && /\.(?:doc|ppt)$/i.test(selected.name)) {
+      selectStep(1, true);
+      setText(feedback, message('biBuilder.batchSkipped', { reason: skipReasons['legacy-format'] }));
+      return;
+    }
     if (Boolean(selected) === Boolean(link)) {
       selectStep(1, true);
       setText(feedback, message('biDocument.chooseOne'));

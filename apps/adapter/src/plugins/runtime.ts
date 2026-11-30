@@ -7,11 +7,12 @@ import { readApprovedLink } from '../../../../packages/knowledge/src/bi/link-int
 import { sourceUploadLimit } from '../../../../packages/knowledge/src/ingest.ts';
 import type { Runtime } from '../../../launcher/src/runtime.ts';
 import type { AssistModel } from '../bi/assist.ts';
-import type { DocumentExtraction, DocumentInput } from '../bi/document-extraction.ts';
-import { ocrFrameLimit, ocrMethods, parseOcr } from '../bi/document-ocr.ts';
+import { biDocumentFile, type DocumentExtraction, type DocumentInput } from '../bi/document-extraction.ts';
+import { documentFileLimit, ocrFrameLimit, ocrMethods, parseOcr } from '../bi/document-ocr.ts';
 import type { DocumentOcr } from '../bi/document-ocr.ts';
 import type { BiProvenance } from '../../../../packages/knowledge/src/bi/ownership.ts';
 import { documentResult } from '../bi/document-worker.ts';
+import { SourceBatch, type PickedRoot } from '../bi/source-batch.ts';
 import { workingRepositoryLimit } from '../bi/working-repository.ts';
 import { HttpError } from '../http/errors.ts';
 import { proposeReview } from '../http/review.ts';
@@ -27,7 +28,7 @@ import type { PluginRegistry } from './registry.ts';
 import { PluginError, requirePlugin } from './zip.ts';
 
 type Grant = { id: string; page: string; owner: string; generation: string; plugin: VerifiedPlugin; expires: number;
-  sources: Map<string, Source>; stop: AbortController };
+  sources: Map<string, Source>; stop: AbortController; picks?: Map<string, PickedRoot[]> };
 type BiBuilder = { extraction: DocumentExtraction; picker: ReferencePicker; modelNotes: WebStore['modelNotes']; assistModel: AssistModel;
   inbox?: { status(): unknown; save(vault: string, zone: string, time: string): unknown;
     state(value: unknown): unknown; resume(vault: string): unknown } };
@@ -87,6 +88,9 @@ export class PluginRuntime {
   private readonly grants = new Map<string, Grant>();
   private readonly jobs = new Map<string, Job>();
   private schemaProjection?: { grant: Grant; inputHash: string; result: unknown };
+  // Folder and multi-file conversions: one runs at a time, the latest few stay readable for their result lists.
+  private readonly batches = new Map<string, { batch: SourceBatch; owner: string; rebind(next: Grant): void }>();
+  private readonly batchStop = new AbortController();
   private closed = false;
   private readonly registry: PluginRegistry;
   private readonly root: string;
@@ -122,6 +126,7 @@ export class PluginRuntime {
 
   async close() {
     this.closed = true;
+    this.batchStop.abort();
     for (const token of this.grants.keys()) this.retire(token);
     for (const job of this.jobs.values()) {
       job.controller.abort('cancelled');
@@ -382,6 +387,56 @@ export class PluginRuntime {
         requirePlugin(purpose === 'bi-export' || purpose === 'bi-schema', 'runtime-input');
         return { folder: (await picker('folder', params.locale, signal, purpose))[0] };
       }
+      case 'bi.picksources': {
+        // The owner's native file or folder choice; the page only ever gets a handle and the names, never reads a path back.
+        requirePlugin(params.locale === 'en' || params.locale === 'zh-TW', 'runtime-input');
+        requirePlugin(params.kind === 'file' || params.kind === 'folder', 'runtime-input');
+        const kind = params.kind;
+        const paths = await picker(kind, params.locale, signal, 'bi-sources');
+        if (!paths.length) return { cancelled: true };
+        const pick = randomUUID();
+        grant.picks ??= new Map();
+        if (grant.picks.size >= 8) grant.picks.delete(grant.picks.keys().next().value!);
+        grant.picks.set(pick, paths.map(path => ({ path, kind })));
+        return { id: pick, kind, count: paths.length, names: paths.slice(0, 20).map(path => path.split(/[\\/]/).filter(Boolean).pop() ?? path) };
+      }
+      case 'bi.startbatch': {
+        const roots = grant.picks?.get(id(params.selection));
+        requirePlugin(roots, 'runtime-forbidden');
+        requirePlugin(!extraction.busy() && ![...this.batches.values()].some(({ batch }) => batch.active()), 'runtime-busy');
+        requirePlugin(typeof params.allowModel === 'boolean', 'runtime-input');
+        const title = params.title === undefined ? undefined : text(params.title, 100);
+        const schema = params.schema;
+        const allowModel = params.allowModel;
+        const { domain, packDomain } = params;
+        let current = grant;
+        const converter = {
+          supported: (name: string) => Boolean(biDocumentFile(name)),
+          busy: () => extraction.busy(),
+          status: (key: string) => extraction.status(key),
+          start: ({ ref, bytes }: { ref: string; bytes: Buffer }) => {
+            requirePlugin(!this.intake || this.intake.bi({ type: 'web', plugin: current.id, page: current.page },
+              { file: { name: ref, size: bytes.length, read: async () => bytes } }), 'runtime-forbidden');
+            const access = this.biAccess(current);
+            return extraction.start({ ref, bytes }, schema, allowModel,
+              { worker: access.run, signal: current.stop.signal, title, mode: 'step', domain, packDomain });
+          },
+        };
+        const batch = new SourceBatch(roots, converter, documentFileLimit, this.batchStop.signal);
+        grant.picks!.delete(String(params.selection));
+        for (const [key, { batch: earlier }] of this.batches) if (!earlier.active() && this.batches.size >= 4) this.batches.delete(key);
+        // Each progress request rebinds the batch to the newest page token, so a long batch outlives a renewed token.
+        this.batches.set(batch.id, { batch, owner: grant.owner, rebind: next => { current = next; } });
+        return batch.view();
+      }
+      case 'bi.batch':
+      case 'bi.cancelbatch': {
+        const entry = this.batches.get(id(params.id));
+        requirePlugin(entry && entry.owner === grant.owner, 'runtime-forbidden');
+        entry.rebind(grant);
+        if (method === 'bi.cancelbatch') entry.batch.cancel();
+        return entry.batch.view();
+      }
       case 'bi.schemas': {
         try { return await extraction.importSchemas(params.folder, signal, run); }
         catch {
@@ -500,7 +555,9 @@ export class PluginRuntime {
         if (method === 'bi.reconvert') {
           const source = params.source === undefined ? undefined : grant.sources.get(id(params.source));
           requirePlugin(params.source === undefined || source, 'runtime-forbidden');
-          const result = extraction.reconvert(key, source && { ref: source.name, bytes: source.bytes }, { worker: run, signal });
+          // A file converted from a folder is named by its path inside the folder; the owner re-chooses the file itself.
+          const ref = source && status.source.ref.split('/').pop() === source.name ? status.source.ref : source?.name;
+          const result = extraction.reconvert(key, source && { ref: ref!, bytes: source.bytes }, { worker: run, signal });
           if (source) grant.sources.delete(source.id);
           return result;
         }

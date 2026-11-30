@@ -1,4 +1,4 @@
-import { errorText, request } from './api.js';
+import { errorText, request, RequestError } from './api.js';
 import { assignmentReason, domainName, domainOptions } from './bi-inspection.js';
 import { formatDate, joinText, message, optionText, setText } from './i18n.js';
 import { reviewMarkdownEditor } from './bi-review-markdown.js';
@@ -185,6 +185,8 @@ export function drawCardReview(workspace, right, comparison, row, state, tab, dr
   pageStatus.setAttribute('role', 'status');
   pager.append(previousPage, next, pageStatus);
   body.append(changes, status, filters, toolbar, feedback, list, pager);
+  if (state.notice?.until > Date.now()) setText(feedback, state.notice.text);
+  delete state.notice;
   if (publication) body.prepend(publication);
   workspace.replaceChildren(header, body);
   workspace.hidden = false;
@@ -280,10 +282,21 @@ export function drawCardReview(workspace, right, comparison, row, state, tab, dr
   }
 
   async function save(cards, decision) {
-    if (!pending || busy || controls.busy() || !cards.length) return;
+    if (!pending || busy || !cards.length) return;
     busy = true;
     feedback.replaceChildren();
     drawList();
+    // A domain or Markdown save on this review may still be running. Wait for it instead of dropping the click.
+    if (controls.busy()) {
+      setText(feedback, message('review.card-waiting'));
+      state.pendingDecision = { cards, decision };
+      await controls.idle();
+      if (tab.signal.aborted) return;
+      // That save produced a newer review version, so the workspace is redrawn and applies the decision itself.
+      if (controls.currentEdit() !== row.edit) return;
+      delete state.pendingDecision;
+      feedback.replaceChildren();
+    }
     const enabled = controls.buttons.filter(control => !control.disabled);
     for (const control of enabled) control.disabled = true;
     for (const control of right.querySelectorAll('button, select')) control.disabled = true;
@@ -298,8 +311,17 @@ export function drawCardReview(workspace, right, comparison, row, state, tab, dr
         state.selected.delete(id);
       }
       cardDecisionHistory.unshift({ edit: result.edit, at: Date.now(), decision, count: cards.length });
+      // A redraw that started before this save shows the earlier decisions; load the current ones.
+      if (!toolbar.isConnected) void controls.refresh();
     } catch (error) {
-      if (!tab.signal.aborted) setText(feedback, errorText(error));
+      if (tab.signal.aborted) return;
+      setText(feedback, errorText(error));
+      // The review changed elsewhere (a newer version, or its source or published base changed). Reload it so the
+      // workspace shows the current state and the kept selection applies on the next click.
+      if (error instanceof RequestError && error.status === 422) {
+        state.notice = { text: message('review.card-reloaded'), until: Date.now() + 10_000 };
+        void controls.refresh();
+      }
     } finally {
       if (!tab.signal.aborted) {
         for (const control of enabled) control.disabled = false;
@@ -433,4 +455,8 @@ export function drawCardReview(workspace, right, comparison, row, state, tab, dr
   if (!itemById.has(state.active)) state.active = items[0]?.id;
   drawList();
   drawDetail();
+  // A decision clicked while the previous version was being saved.
+  const handover = state.pendingDecision;
+  delete state.pendingDecision;
+  if (handover && pending) void save(handover.cards.filter(id => itemById.has(id)), handover.decision);
 }
