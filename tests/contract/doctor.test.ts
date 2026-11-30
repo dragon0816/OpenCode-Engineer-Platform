@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { strFromU8, unzipSync } from 'fflate';
 import { Doctor, doctorAreas } from '../../apps/adapter/src/runs/doctor.ts';
+import { maintenanceReaders } from '../../apps/adapter/src/runs/doctor-maintenance.ts';
 import { StartupReadiness } from '../../apps/adapter/src/runs/startup-readiness.ts';
 import { helperSetupCommand } from '../../apps/adapter/src/runs/doctor-helper-command.ts';
 
@@ -48,6 +49,25 @@ test('Doctor projects all areas to fixed redacted fields and exports the preview
   for (const forbidden of [privateContents, credentialedURL, 'synthetic-key', 'secret-id', ref]) {
     assert.ok(!Object.values(files).join('').includes(forbidden));
   }
+});
+
+test('Doctor reads the last startup failure stage without exposing marker diagnostics', t => {
+  const root = resolve(process.env.OEP_DATA_DIR ?? '.phase0/tmp');
+  mkdirSync(root, { recursive: true });
+  const data = mkdtempSync(join(root, 'doctor-start-'));
+  t.after(() => rmSync(data, { recursive: true, force: true }));
+  mkdirSync(join(data, 'web'));
+  const marker = join(data, 'web', 'startup-failed');
+  const doctor = new Doctor();
+  maintenanceReaders(doctor, data);
+  writeFileSync(marker, JSON.stringify({ stage: 'opencode-version-timeout', stderr: 'synthetic private diagnostics' }));
+  const result = doctor.status('maintenance');
+  assert.ok('values' in result);
+  assert.deepEqual(result.values, { startupStage: 'opencode-version-timeout' });
+  writeFileSync(marker, JSON.stringify({ stage: 'synthetic private diagnostics' }));
+  const invalid = doctor.status('maintenance');
+  assert.ok('values' in invalid);
+  assert.deepEqual(invalid.values, {});
 });
 
 test('helper setup computes a pin from selected x64 bytes and checks the current setup script',

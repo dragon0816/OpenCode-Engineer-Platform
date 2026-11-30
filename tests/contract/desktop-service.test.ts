@@ -1,9 +1,69 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { nodeChildEnvironment } from '../../apps/adapter/src/node-child.ts';
 import { desktopChannel, shellMessage, type ServiceMessage } from '../../apps/launcher/src/desktop-channel.ts';
+import { isPowerShellPolicyFailure, startJob } from '../../apps/launcher/src/job-object.ts';
+import { StartupFailure, writeStartupFailure } from '../../apps/launcher/src/startup-failure.ts';
 import { startupFailure } from '../../apps/launcher/src/web.ts';
+import { redactFields } from '../../scripts/phase0/probe-redaction.ts';
+import { requireTestDataDir } from '../test-data-guard.ts';
+
+test('the Windows Job starts even under an inherited Restricted execution policy', { skip: process.platform !== 'win32' }, async () => {
+  const data = requireTestDataDir();
+  mkdirSync(data, { recursive: true });
+  const control = mkdtempSync(join(data, 'job-'));
+  const powershell = process.env.OEP_PWSH || join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const env = { SystemRoot: process.env.SystemRoot, WINDIR: process.env.SystemRoot,
+    SystemDrive: process.env.SystemDrive, PSExecutionPolicyPreference: 'Restricted', TEMP: control, TMP: control };
+  const flags = ['-NoProfile', '-NonInteractive'];
+  const options = { env, encoding: 'utf8' as const, windowsHide: true, timeout: 15_000 };
+  try {
+    const probe = join(control, 'probe.ps1');
+    writeFileSync(probe, 'exit 0');
+    const denied = spawnSync(powershell, [...flags, '-File', probe], options);
+    assert.ifError(denied.error);
+    assert.equal(denied.status, 1);
+    assert.ok(isPowerShellPolicyFailure(denied.stderr));
+    // The real job starts its usual Node worker, with a stand-in that closes on stdin EOF.
+    writeFileSync(join(control, 'serve'), 'process.stdin.resume();');
+    const job = startJob(control, control, { ...env, OEP_JOB_EXE: process.execPath,
+      OEP_JOB_PORT: '1', OEP_JOB_TEST_SCOPE: randomBytes(16).toString('hex') });
+    try {
+      const ready = await job.ready();
+      assert.ok(ready.members >= 2);
+      assert.ok(job.alive());
+    } finally {
+      const stopped = await job.stop();
+      assert.equal(stopped.supervisorExit, 0);
+      assert.equal(stopped.childExit, 0);
+      assert.ok(stopped.members >= 2);
+      assert.equal(stopped.orphans, 0);
+    }
+  } finally { rmSync(control, { recursive: true, force: true }); }
+});
+
+test('the startup marker records an early Windows Job exit and redacts its first stderr line',
+  { skip: process.platform !== 'win32' }, async t => {
+    const data = requireTestDataDir();
+    mkdirSync(data, { recursive: true });
+    const control = mkdtempSync(join(data, 'job-'));
+    t.after(() => rmSync(control, { recursive: true, force: true }));
+    const redact = redactFields(['Invalid test job scope', control]);
+    const job = startJob(control, control, { SystemRoot: process.env.SystemRoot, TEMP: control, TMP: control,
+      OEP_JOB_TEST_SCOPE: 'invalid' }, redact);
+    await assert.rejects(job.ready(), error => {
+      assert.ok(error instanceof StartupFailure);
+      assert.deepEqual(error.report, { stage: 'job-exited-before-readiness', exitCode: 1, stderr: '[redacted]' });
+      writeStartupFailure(control, error.report);
+      assert.deepEqual(JSON.parse(readFileSync(join(control, 'startup-failed'), 'utf8')), error.report);
+      return true;
+    });
+  });
 
 class FakePort extends EventEmitter {
   sent: ServiceMessage[] = [];
@@ -46,12 +106,14 @@ test('the desktop channel hands off pairing URLs and stop requests over the priv
   pairURL = undefined;
   port.emit('message', { type: 'pair', id: 4 });
   port.emit('message', { type: 'unknown' });
+  await channel.failed('Known startup failure', { stage: 'job-exited-before-readiness', executionPolicyBlocked: true });
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(port.sent, [
     { type: 'ready', url: 'http://127.0.0.1:1234/#pair=initial' },
     { type: 'reopen' },
     { type: 'pair', id: 3, url: 'http://127.0.0.1:1234/#pair=first' },
     { type: 'pair', id: 4 },
+    { type: 'failed', message: 'Known startup failure', startup: { stage: 'job-exited-before-readiness', executionPolicyBlocked: true } },
   ]);
   assert.equal(stops, 0);
   port.emit('message', { type: 'stop' });

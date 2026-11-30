@@ -117,7 +117,9 @@ export function bindDoctor(navigate, openDocs) {
       }
     }
     const list = make('dl');
-    for (const [name, value] of Object.entries(result.values ?? {})) list.append(make('dt', name), make('dd', String(value)));
+    for (const [name, value] of Object.entries(result.values ?? {})) {
+      list.append(make('dt', name === 'startupStage' ? message('doctor.startup-stage') : name), make('dd', String(value)));
+    }
     item.append(list);
     return item;
   }

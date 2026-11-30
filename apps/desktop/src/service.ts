@@ -1,5 +1,7 @@
 // Supervises the OEP Node service that the desktop shell starts on Electron's own Node.
 
+import { isStartupStage, type StartupStatus } from '../../../packages/contracts/src/startup.ts';
+
 export type ChildLike = {
   readonly pid?: number;
   readonly connected: boolean;
@@ -15,7 +17,7 @@ export type ServiceEvents = {
   ready(url: string): void;
   reopen(): void;
   busy(): void;
-  failed(message: string): void;
+  failed(message: string, startup?: StartupStatus): void;
   attention(update: unknown): void;
   exit(code: number | null, requested: boolean): void;
 };
@@ -61,7 +63,12 @@ export class ServiceProcess {
       }
       case 'reopen': this.#events.reopen(); break;
       case 'busy': this.#events.busy(); break;
-      case 'failed': this.#events.failed(text('message') ?? ''); break;
+      case 'failed': {
+        const startup = message.startup as Partial<StartupStatus> | undefined;
+        this.#events.failed(text('message') ?? '', isStartupStage(startup?.stage) ?
+          { stage: startup.stage, ...(startup.executionPolicyBlocked === true && { executionPolicyBlocked: true }) } : undefined);
+        break;
+      }
       case 'attention': this.#events.attention(message.update); break;
     }
   }

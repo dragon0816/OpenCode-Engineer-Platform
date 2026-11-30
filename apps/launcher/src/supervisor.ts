@@ -8,9 +8,11 @@ import type { startLoopbackMcp } from '../../adapter/src/opencode/loopback-mcp.t
 import { delimiter, dirname, join } from 'node:path';
 import { openCodeEndpoint } from '../../adapter/src/opencode/client.ts';
 import { providerID } from '../../adapter/src/opencode/gateway.ts';
-import { atRepo, sha256 } from './paths.ts';
+import { atRepo, repo, sha256 } from './paths.ts';
 import { startJob } from './job-object.ts';
 import { pause, retryReadiness, until } from '../../../scripts/phase0/probe-http.ts';
+import { redactFields } from '../../../scripts/phase0/probe-redaction.ts';
+import { StartupFailure, atStartupStage } from './startup-failure.ts';
 
 
 const pin = () => JSON.parse(readFileSync(atRepo('config/opencode.pin.json'), 'utf8'));
@@ -44,28 +46,37 @@ function config(relay: { baseURL: string; key: string }, aliases: readonly strin
   return JSON.stringify(template);
 }
 
-export async function supervise(root: string, relay: { baseURL: string; key: string }, aliases: readonly string[], profile?: string,
+export async function supervise(root: string, relay: { baseURL: string; key: string; redact?(text: string): string }, aliases: readonly string[], profile?: string,
   isolatedJob = false, mcp?: McpRegistration) {
   if (process.platform !== 'win32' || process.arch !== 'x64' || process.versions.node.split('.')[0] !== '24') {
     throw new Error('OEP runtime requires Windows x64 and Node.js 24');
   }
-  const expected = pin();
   const release = existsSync(atRepo('config/release.manifest.json'));
   const exe = atRepo(release ? 'vendor/opencode/opencode.exe' : '.phase0/assets/unpacked/opencode.exe');
   const openapi = atRepo(release ? 'vendor/opencode/openapi.json' : '.phase0/source/openapi.json');
-  const installed = JSON.parse(readFileSync(atRepo('node_modules/@opencode/client/package.json'), 'utf8'));
-  const locked = JSON.parse(readFileSync(atRepo('package-lock.json'), 'utf8')).packages['node_modules/@opencode/client'];
-  if (await sha256(exe) !== expected.windowsX64.binarySha256 ||
-      await sha256(openapi) !== expected.openapi.sha256 ||
-      installed.version !== expected.client.version || locked.integrity !== expected.client.integrity ||
-      locked.version !== expected.client.version) throw new Error('OpenCode pin verification failed');
+  let expected: ReturnType<typeof pin>;
+  try {
+    expected = pin();
+    const installed = JSON.parse(readFileSync(atRepo('node_modules/@opencode/client/package.json'), 'utf8'));
+    const locked = JSON.parse(readFileSync(atRepo('package-lock.json'), 'utf8')).packages['node_modules/@opencode/client'];
+    if (await sha256(exe) !== expected.windowsX64.binarySha256 ||
+        await sha256(openapi) !== expected.openapi.sha256 ||
+        installed.version !== expected.client.version || locked.integrity !== expected.client.integrity ||
+        locked.version !== expected.client.version) throw new Error('OpenCode pin verification failed');
+  } catch (error) { throw atStartupStage(error, 'pin-verify'); }
   const system = process.env.SystemRoot!;
   const baseEnv = { SystemRoot: system, WINDIR: system, SystemDrive: process.env.SystemDrive,
     COMSPEC: join(system, 'System32', 'cmd.exe'), PATH: [dirname(process.execPath), join(system, 'System32'), system].join(delimiter) };
-  const version = execFileSync(exe, ['--version'], {
-    encoding: 'utf8', env: baseEnv, windowsHide: true, timeout: 5_000, stdio: ['ignore', 'pipe', 'ignore'],
-  }).trim().replace(/^opencode v?/, '');
-  if (`v${version}` !== expected.tag) throw new Error('OpenCode executable version mismatch');
+  let version: string;
+  try {
+    version = execFileSync(exe, ['--version'], {
+      encoding: 'utf8', env: baseEnv, windowsHide: true, timeout: 30_000, stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim().replace(/^opencode v?/, '');
+  } catch (error) {
+    throw atStartupStage(error, (error as NodeJS.ErrnoException).code === 'ETIMEDOUT' ?
+      'opencode-version-timeout' : 'opencode-version-failed');
+  }
+  if (`v${version}` !== expected.tag) throw new StartupFailure({ stage: 'opencode-version-failed' });
 
   const testScope = isolatedJob ? randomBytes(16).toString('hex') : undefined;
   async function launch() {
@@ -81,6 +92,11 @@ export async function supervise(root: string, relay: { baseURL: string; key: str
     const workspace = folder('workspace');
     const password = randomBytes(32).toString('hex');
     const port = await freePort();
+    const redactLocal = redactFields([repo, root, profile ?? '', password, relay.key]);
+    const redact = (text: string) => {
+      const local = redactLocal(text);
+      return relay.redact?.(local) ?? local;
+    };
     const job = startJob(control, workspace, {
       ...baseEnv, HOME: profile ?? control, USERPROFILE: profile ?? control, APPDATA: persistent('roaming'), LOCALAPPDATA: persistent('local'), TEMP: temp, TMP: temp,
       XDG_CONFIG_HOME: persistent('config'), XDG_DATA_HOME: persistent('data'), XDG_CACHE_HOME: persistent('cache'), XDG_STATE_HOME: persistent('state'),
@@ -89,12 +105,12 @@ export async function supervise(root: string, relay: { baseURL: string; key: str
       OPENCODE_DISABLE_MODELS_FETCH: '1', OPENCODE_CONFIG_PROJECT_DISABLE: '1',
       OPENCODE_DISABLE_CLAUDE_CODE: '1', OPENCODE_FLAGS: '-automations',
       OEP_JOB_EXE: exe, OEP_JOB_PORT: String(port), ...(testScope && { OEP_JOB_TEST_SCOPE: testScope }),
-    });
+    }, redact);
     try {
       const { pid, members } = await job.ready();
       const endpoint = openCodeEndpoint(port, pid, password, job.alive);
       const info = await until(async (signal) => {
-        if (!job.alive()) throw new Error('Job exited during readiness');
+        if (!job.alive()) throw await job.startupError();
         try {
           const result = await endpoint.client.server.info({ signal });
           await endpoint.client.session.active({ signal });
@@ -104,11 +120,16 @@ export async function supervise(root: string, relay: { baseURL: string; key: str
       const unauthorized = await endpoint.request('/api/info', AbortSignal.timeout(5_000), false);
       await unauthorized.body?.cancel();
       if (info.version !== version || unauthorized.status !== 401) throw new Error('Authenticated readiness mismatch');
+      if (!job.alive()) throw await job.startupError();
+      job.finishStartup();
       return { endpoint, control, version, pid, members, unauthorized: unauthorized.status, stop: job.stop, finished: job.finished };
     } catch (error) {
-      const stopped = await job.stop();
+      const failure = error instanceof StartupFailure ? error : await job.startupError(error);
+      const stopped = await job.stop().catch(cleanup => {
+        throw new AggregateError([failure, cleanup], 'Job startup and cleanup failed', { cause: failure });
+      });
       if (stopped.supervisorExit === 23) throw new Error('Existing OEP launcher');
-      throw error;
+      throw failure;
     }
   }
 

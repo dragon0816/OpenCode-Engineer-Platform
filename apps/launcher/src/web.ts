@@ -11,6 +11,8 @@ import { repo } from './paths.ts';
 import { startRuntime } from './runtime.ts';
 import { gatewayCredentialValues, gatewayCredentialEnvironment } from '../../adapter/src/opencode/gateway.ts';
 import type { CredentialEnvironment } from '../../adapter/src/runs/custom-mcp-credentials.ts';
+import type { StartupStage } from '../../../packages/contracts/src/startup.ts';
+import { StartupFailure, atStartupStage, logStartupFailure, writeStartupFailure } from './startup-failure.ts';
 
 function installedRoot() {
   if (!/^\d+\.\d+\.\d+$/.test(basename(repo)) || !existsSync(join(repo, 'config/release.manifest.json'))) return;
@@ -59,12 +61,14 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
   process.once('SIGTERM', requestStop);
   let current: { pairURL(): string } | undefined;
   desktop?.attach(requestStop, () => current?.pairURL());
+  let stage: StartupStage | undefined = 'profile';
   try {
     const profile = join(root, 'profile');
     mkdirSync(profile, { recursive: true });
     checkDirectory(profile);
     let preferUserCredentials = Boolean(test);
     while (!stopping) {
+      stage = 'profile';
       const restart = Promise.withResolvers<void>();
       const store = new WebStore(join(root, 'web.sqlite'));
       const customMcp = (() => {
@@ -89,9 +93,11 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
           { executor: new ExternalExecutor(root, windowsExternalIsolation(dirname(root))), checkOnStart: true };
         const service = adapter = await startAdapter(root, runtime, requestStop, !test && !process.env.NODE_TEST_CONTEXT, restart.resolve,
           undefined, external, undefined, undefined, { dataRoot: dirname(root), colleaguePreview, gatewayCredentials: credentials, gatewayCurrent: gateway, fetchGateway: test?.fetchGateway });
+        stage = 'other';
         requestedReopen(root, service.pairURL);
         current = service;
         await handoff(service.pairURL());
+        stage = undefined;
         if (desktop) {
           // The desktop shell shows the count on the taskbar and tray even while its window is hidden.
           const post = () => {
@@ -125,6 +131,11 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
         }
       }
     }
+  } catch (error) {
+    if (!stage) throw error;
+    const failure = atStartupStage(error, stage);
+    writeStartupFailure(root, { stage: failure.report.stage, executionPolicyBlocked: failure.report.executionPolicyBlocked });
+    throw failure;
   } finally {
     process.removeListener('SIGINT', requestStop);
     process.removeListener('SIGTERM', requestStop);
@@ -133,6 +144,7 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
 }
 
 export function startupFailure(error: unknown) {
+  if (error instanceof StartupFailure) error = error.cause;
   if (error instanceof Error && /^(?:執行紀錄|知識|Telegram)資料庫版本比程式新。$/.test(error.message.split('請')[0])) {
     return '資料庫版本比程式新。請使用新版程式或先回退資料。';
   }
@@ -145,9 +157,12 @@ if (import.meta.main) {
   const desktop = process.argv.includes('--desktop') ? desktopChannel() : undefined;
   try { await launch(undefined, desktop); }
   catch (error) {
-    const message = startupFailure(error);
+    const failure = atStartupStage(error, 'other');
+    const message = startupFailure(failure);
+    logStartupFailure(failure);
     console.error(message);
-    await desktop?.failed(message);
+    const { stage, executionPolicyBlocked } = failure.report;
+    await desktop?.failed(message, { stage, executionPolicyBlocked });
     process.exitCode = 1;
   } finally { desktop?.close(); }
 }

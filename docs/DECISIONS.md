@@ -1880,3 +1880,9 @@ Implements the owner decision above. Gemini CLI (`gemini_cli`, 「Gemini CLI」)
   - The OEP repo stays free of company names and internal URLs. Gateway specifics are discovered at install time from the gateway's own install location.
   - The gateway installer is pinned and verified before it runs.
 - First step: read-only research of the gateway repo on the colleague PC (install method, detection marker, token location, refresh). Implementation follows from that report.
+
+## 2026-11-30 Fix Windows PowerShell desktop startup
+
+- On a fresh 1.0.20 desktop installation, Windows PowerShell 5.1 had a Restricted CurrentUser policy and an AllSigned LocalMachine policy, with no Group Policy override. The runtime job script was blocked and PowerShell exited in 0.65 seconds. Give each OEP-owned PowerShell script launch using `-File` an explicit process-scoped Bypass. MachinePolicy and UserPolicy still take precedence.
+- A separate first run of the 260 MB OpenCode executable hit the 5-second `--version` deadline. The next launch passed. The observed timing is consistent with a first antivirus scan. Allow 30 seconds for the version probe and record `opencode-version-timeout` if it expires. The supervisor retains its existing single retry for Job readiness.
+- Record a stage in `startup-failed` and the desktop service log. Early Job exits include the supervisor exit code and the redacted first stderr line, capped at 300 characters. The shell shows the stage code and a localized PowerShell policy hint when applicable. Doctor reads the last recorded stage in Install and upgrade.

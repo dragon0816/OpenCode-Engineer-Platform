@@ -293,6 +293,18 @@ test('a stop from the web page closes the shell, while a crash reports the failu
   assert.doesNotMatch(detail, /private/);
 });
 
+test('desktop startup dialogs show a stage and the execution policy hint in both languages', async () => {
+  for (const locale of ['en', 'zh-TW']) {
+    const text = desktopText(locale);
+    let detail = '';
+    const { shell } = shellWith({ text, notify: async (_title, message) => { detail = message; } });
+    shell.onFailed('OEP startup failed', { stage: 'job-exited-before-readiness', executionPolicyBlocked: true });
+    await shell.onServiceExit(1, false);
+    assert.ok(detail.includes(text.failedStage.replace('{stage}', 'job-exited-before-readiness')));
+    assert.ok(detail.includes(text.failedExecutionPolicy));
+  }
+});
+
 test('a running browser flavor is reported, and a crashed page pairs again', async () => {
   const busy = shellWith();
   busy.shell.onBusy();

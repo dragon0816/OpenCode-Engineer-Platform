@@ -69,6 +69,7 @@ export default {
   'doctor.test': "開啟測試設定",
   'doctor.settings': "開啟設定",
   'doctor.details': "項目觀察結果",
+  'doctor.startup-stage': '上次啟動失敗的階段',
   'doctor.ok': "正常",
   'doctor.degraded': "需要處理",
   'doctor.unavailable': "無法使用",

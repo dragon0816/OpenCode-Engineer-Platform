@@ -1,6 +1,7 @@
 // Window, tray and service lifecycle of the OEP desktop shell, without Electron imports.
 import { serviceOrigin } from './policy.ts';
 import type { Text } from './text.ts';
+import type { StartupStatus } from '../../../packages/contracts/src/startup.ts';
 
 export type WindowLike = {
   isDestroyed(): boolean;
@@ -37,7 +38,7 @@ export class DesktopShell {
   #deps: ShellDeps;
   #quitting = false;
   #wanted: boolean;
-  #failure: string | undefined;
+  #failure: { message: string; startup?: StartupStatus } | undefined;
   #notices: Promise<void>[] = [];
   #origin: string | undefined;
   #paired = new WeakSet<WindowLike>();
@@ -119,8 +120,8 @@ export class DesktopShell {
     void this.#notify(this.#deps.text.busyTitle, this.#deps.text.busy);
   }
 
-  onFailed(message: string) {
-    this.#failure = message;
+  onFailed(message: string, startup?: StartupStatus) {
+    this.#failure = { message, startup };
   }
 
   async stopAndQuit() {
@@ -146,9 +147,11 @@ export class DesktopShell {
     this.#deps.setOrigin(undefined);
     this.#window()?.hide();
     if (this.#failure !== undefined) {
-      // The service reports known causes in Traditional Chinese; anything else stays generic.
-      const detail = /\p{Script=Han}/u.test(this.#failure) ? '\n\n' + this.#failure : '';
-      await this.#notify(this.#deps.text.failedTitle, this.#deps.text.failed + detail);
+      const { message, startup } = this.#failure;
+      const text = this.#deps.text;
+      const stage = text.failedStage.replace('{stage}', startup?.stage ?? 'other');
+      const detail = startup?.executionPolicyBlocked ? text.failedExecutionPolicy : /\p{Script=Han}/u.test(message) ? message : '';
+      await this.#notify(text.failedTitle, [text.failed, stage, detail].filter(Boolean).join('\n\n'));
     } else if (!expected && code !== 0) {
       await this.#notify(this.#deps.text.exitedTitle, this.#deps.text.exited);
     }

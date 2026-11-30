@@ -33,7 +33,7 @@ Write-Output "WebView2 Runtime：$(if ($webView) { $available } else { $missing 
 
 $powershell = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
 try {
-    $languageInfo = & $powershell -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'bi-ocr.ps1') -Language probe |
+    $languageInfo = & $powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'bi-ocr.ps1') -Language probe |
         ConvertFrom-Json
     $languages = if ($languageInfo.languages) { $languageInfo.languages -join ', ' } else { '未找到' }
 } catch { $languages = '無法查詢' }
