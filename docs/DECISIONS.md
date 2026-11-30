@@ -2256,3 +2256,16 @@ Branch `t3/integ-1023` (main 1.0.22 + external helpers without isolation + Sales
 - **Document previews.** Clicking an external HTTP or HTTPS link opens the default browser directly through the existing preview route.
 - **Scheduled runs.** Instructions can use the agent browser and web-test tools when the corresponding Skills are selected and web reading is enabled for the assistant. The run uses the same browser target checks as interactive chat.
 - The Telegram sender allowlist controls bot access. The relay binds requests to an owner turn. Model web tools block loopback, and secret protections apply. Outlook saves drafts. The owner starts installs and runs and confirms deletion, discard, uninstall and external publish.
+
+## 2026-12-01 Live acceptance suite becomes a regular release test (owner request)
+
+- Every release runs the live acceptance suite (`docs/validation/live-acceptance.md`, runs A1–A7) on the company test PC through the installed GUI, after the automated gates and before the owner gets the build. The runs:
+  - BI Knowledge end to end;
+  - SDE weekly report;
+  - business cards and organization chart;
+  - Sales OI from SOP;
+  - Sales OI pivot;
+  - MXO MCP;
+  - coding capability.
+- Real inputs stay on the test PC, named in a local `%USERPROFILE%\OEP-acceptance.json` that is never committed. Reports are structural only.
+- Any extra click, prompt or setting that blocks a run counts as a defect, per the no-gates directive.

@@ -24,6 +24,7 @@
 - [ ] Verify the GitHub Windows CI run and the uploaded ZIP, SBOM and SHA256SUMS. Check both variants against their recorded hashes and confirm a zero-hit release scan.
 - [ ] Run the synthetic web, Chromium, SOP-to-Excel and knowledge flows. Confirm baseline Recall@5 of 24/24.
 - [ ] Confirm the owner has signed off on remaining gates and merge through `npm run merge-check`.
+- [ ] Run the [live acceptance suite](validation/live-acceptance.md) (A1–A7) on the company test PC with the release setup file before handing the build to the owner, and record the results in HANDOFF.
 
 ## Owner
 
