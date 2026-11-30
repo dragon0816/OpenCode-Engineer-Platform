@@ -493,7 +493,6 @@ async function verifyDefaultProjects() {
   assert.equal(existsSync(finalPath), false);
   await click('#project-create-submit');
   assert.equal(existsSync(finalPath), false);
-  await click('#project-create-confirm');
   await click('#project-create-submit');
   await page.ready("!document.querySelector('#project-dialog').open");
   const { agents } = await result(await api.get('/api/agents'));
@@ -522,11 +521,8 @@ async function verifyDefaultProjects() {
   const second = finalPath + ' 2';
   await preview(second);
   mkdirSync(second);
-  await click('#project-create-confirm');
   await click('#project-create-submit');
   await preview(finalPath + ' 3');
-  assert.equal(await page.evaluate("document.querySelector('#project-create-confirm').checked"), false);
-  await click('#project-create-confirm');
   await click('#project-create-submit');
   await page.ready("!document.querySelector('#project-dialog').open");
   assert.ok(existsSync(finalPath + ' 3'));
@@ -542,7 +538,6 @@ async function verifyDefaultProjects() {
   await click('#project-create-clone-mode');
   await fill('#project-create-repo-url', repoUrl);
   await preview(repoFolder);
-  await click('#project-create-confirm');
   await click('#project-create-submit');
   await page.ready("!document.querySelector('#project-dialog').open");
   assert.ok(existsSync(join(repoFolder, '.git', 'config')));
@@ -625,7 +620,6 @@ async function verifyExplorer(db: WebStore) {
   assert.equal(await page.evaluate("!document.querySelector('#project-create-clone').hidden && document.querySelector('#project-create-repo-url').required"), true);
   await page.evaluate("document.querySelector('input[name=repositoryMode][value=existing]').click()");
   assert.equal(await page.evaluate("document.querySelector('#project-create-clone').hidden"), true);
-  await click('#project-create-confirm');
   await click('#project-create-submit');
   const toggle = '#toggle-project-files';
   await wait(toggle);

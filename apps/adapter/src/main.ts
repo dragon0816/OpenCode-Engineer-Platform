@@ -832,12 +832,12 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     function claimProposal(input?: Record<string, unknown>) {
       if (proposalHeader) return proposals.claim(proposalHeader, csrf, path, input);
     }
+    // Office and folder access needs no permission since 2026-11-30; 1.0.21 permissions can only be listed and removed.
     if (path === '/api/settings/host-grants') {
       if (method === 'GET') return send(response, 200, { grants: hostGrants.list() });
       if (method !== 'POST') throw new HttpError(405, 'method-not-allowed');
       const { action, ...input } = await body(request, 8192);
       if (!auth.stillPaired(csrf)) throw new HttpError(403, 'pairing-expired');
-      if (action === 'approve') return send(response, 201, hostGrants.approve(input));
       if (action === 'revoke' && Object.keys(input).length === 1) {
         hostGrants.revoke(input.id);
         return send(response, 200, { grants: hostGrants.list() });

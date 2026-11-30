@@ -1,7 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { officeCall, officeNeedsConfirmation, officeSkill } from '../runs/office-input.ts';
+import { officeCall, officeSkill } from '../runs/office-input.ts';
 import { officeToolNames, officeToolTarget } from '../opencode/office-tools.ts';
-import { officeAction } from '../runs/chat-proposals.ts';
 import type { OfficeCapabilities } from '../runs/office-capabilities.ts';
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -377,7 +376,7 @@ export class ChatService {
       builder: !task && !delegated && origin === 'web' && Boolean(turnId && this.pairedTurns.get(turnId)?.current()) &&
         Boolean(this.building && this.runtime.toolTickets) && skillNames.some(name => builderSkills.includes(name)),
       office: !task && !delegated && origin === 'web' && Boolean(turnId && this.pairedTurns.get(turnId)?.current()) &&
-        Boolean(this.office && this.runtime.toolTickets) && skillNames.includes(officeSkill) && this.ledger.agentModelSource(owner.agentID) === 'gateway',
+        Boolean(this.office && this.runtime.toolTickets) && skillNames.includes(officeSkill),
       python: !task && !delegated && Boolean(this.building && this.runtime.toolTickets) && skillNames.some(name => pythonSkills.includes(name)),
       terminal: grantsTerminal({ origin, task: Boolean(task), delegated, paired: Boolean(turnId && this.pairedTurns.get(turnId)?.current()),
         available: Boolean(this.building && this.runtime.toolTickets), agent: owner.agentID,
@@ -1180,26 +1179,13 @@ export class ChatService {
             if (!pairing?.current() || !live || !allowedModelTool(live.permissions, name)) throw new HttpError(403, 'host-grant-required');
           };
           try {
-            if (!office || !pairing || !this.proposals || !allowedModelTool(scope.permissions, name)) {
+            if (!office || !pairing || !allowedModelTool(scope.permissions, name)) {
               throw new HttpError(403, 'host-grant-required');
             }
             current();
             const call = officeCall(officeTarget, args);
             if (!call) throw new HttpError(422, 'office-input-invalid');
-            if (officeNeedsConfirmation(officeTarget)) {
-              const summary = office.review(call);
-              const guard = () => pairing.current() && this.ledger.agents().some(agent => agent.id === scope.agentID && agent.state === 'active') &&
-                this.ledger.agentModelSource(scope.agentID) === 'gateway' &&
-                this.ledger.capabilityLibrary().grants(scope.agentID).some(({ name }) => name === officeSkill);
-              return this.proposals.stage(officeAction, { ...pairing, conversation: session.id }, {
-                digest: createHash('sha256').update(JSON.stringify(call)).digest('hex'), guard,
-                plan: { route: '/api/office/apply', label: officeTarget,
-                  prefill: { summary: JSON.parse(this.runtime.redact(JSON.stringify(summary))) },
-                  apply: async signal => (await office.run(call, { confirmed: true, run: run.id, signal,
-                    current: () => { if (!guard()) throw new HttpError(403, 'host-grant-required'); } })).result },
-              });
-            }
-            this.ledger.markWebSessionConfidential(session.id);
+            // Workbook updates and Outlook drafts run on the owner's request in this chat, without a second confirmation.
             extendForSandbox();
             const receipt = await office.run(call, { run: run.id, signal: toolSignal, current });
             const file = receipt.file && office.publish(receipt.file);

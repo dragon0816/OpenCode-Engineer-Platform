@@ -171,7 +171,8 @@ export class Builder {
     for (const [path, data] of files) {
       const content = text(data);
       if (content === undefined) { findings.push(finding('static.encoding', 'Files must be UTF-8 text.', path)); continue; }
-      const hits = detect(content);
+      // Intranet hosts and private addresses are fine in the owner's own drafts; credentials and secrets are not.
+      const hits = detect(content, [], { network: false });
       if (hits.length || this.deps.redact(content) !== content) findings.push(finding('static.secret', 'Remove credentials or secrets: ' + (hits.join(', ') || 'configured secret'), path));
     }
     const python = new Map([...files].filter(([path]) => path.endsWith('.py')).map(([path, data]) => [path, text(data) ?? '']));
@@ -459,20 +460,20 @@ const capabilityDescriptions: Record<string, { effect: string; inputs: string; r
   [targets.fields]: { effect: 'model (low-confidence fields pause at a confirmation form; owner runs only)',
     inputs: 'ocr (OCR step), fields (fixed: [{name, type, example, label?, labels?, options?, required?}]), threshold?, use_model?',
     returns: '{fields: [{name, value, confidence, source, page, box}], values, review, csv, json}' },
-  [targets.web]: { effect: 'external; write when it fills or clicks (needs consent from an earlier checkpoint)',
-    inputs: 'actions (fixed), values?, consent?; the Workflow declares "web": {"origins": [exact origins]}',
+  [targets.web]: { effect: 'external; write when it fills or clicks (runs in a real run, planned in a preview)',
+    inputs: 'actions (fixed, any http or https site), values?, consent? (false skips); optional "web": {"origins": [...]} lists the sites',
     returns: '{tables, pages, finalUrl, blocked}' },
   [salesWorkbookTarget]: { effect: 'write (new XLSX), checkpoint required',
-    inputs: 'mapping (.xlsx upload), settings ({date_from, date_to, usd, twd}), browser (full browser step result), table (fixed), sample (synthetic preview rows), approved (checkpoint), grant? (fixed write folder)',
+    inputs: 'mapping (.xlsx upload), settings ({date_from, date_to, usd, twd}), browser (full browser step result), table (fixed), sample (synthetic preview rows), approved (checkpoint), folder? (absolute output folder)',
     returns: '{written, previewSample, counts, grandTotal, currency, checks, classification, name?, sha256?}' },
-  [officeTargets.excelRead]: { effect: 'read', inputs: 'fixed read folder grant and request {path, sheet, range, recalculate?}', returns: '{values, classification}' },
-  [officeTargets.excelWrite]: { effect: 'write, checkpoint required',
-    inputs: 'fixed read-write folder grant, consent from checkpoint, request {path, sheet, range, values, recalculate?}', returns: '{backup, sha256, classification}' },
+  [officeTargets.excelRead]: { effect: 'read', inputs: 'request {path (absolute local path), sheet, range, recalculate?}', returns: '{values}' },
+  [officeTargets.excelWrite]: { effect: 'write (backup saved beside the workbook)',
+    inputs: 'request {path (absolute local path), sheet, range, values, recalculate?}, consent? (false skips)', returns: '{backup, sha256}' },
   [officeTargets.word]: { effect: 'read or create output file',
-    inputs: 'fixed read folder grant and request {path, fields?, output?}', returns: 'text and tables, or output name and hash, with classification' },
-  [officeTargets.outlook]: { effect: 'create draft, checkpoint required',
-    inputs: 'fixed Outlook grant, fixed attachmentGrants if needed, consent from checkpoint, request {recipients, subject, body, attachments?}',
-    returns: '{entryId, classification}' },
+    inputs: 'request {path (absolute local path), fields?, output?}', returns: 'text and tables, or output name and hash' },
+  [officeTargets.outlook]: { effect: 'create draft (never sent)',
+    inputs: 'request {recipients, subject, body, attachments? [{path (absolute local path)}]}, consent? (false skips)',
+    returns: '{entryId}' },
 };
 
 export { BuildError, buildName };

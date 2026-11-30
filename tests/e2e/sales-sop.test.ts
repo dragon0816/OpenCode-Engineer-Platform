@@ -67,8 +67,8 @@ test('Chromium drafts a Sales OI Workflow from a Word SOP and mapping, then prev
         const rates = /USD → EUR: ([\d.]+)\. TWD → EUR: ([\d.]+)\./.exec(prompt);
         assert.ok(rates);
         const supplements = /Fiscal year ([\d-]+) through ([\d-]+)/.exec(prompt)!;
-        const grant = /Output folder grant: ([\da-f-]{36})/.exec(prompt)?.[1];
-        assert.ok(grant);
+        const folder = /Output folder: (.+?)\. End of folder\./.exec(prompt)?.[1];
+        assert.equal(folder, output);
         const settings = { date_from: supplements[1], date_to: supplements[2], usd: rates[1], twd: rates[2] };
         const resultText = results.join('\n');
         if (next >= 1) assert.ok(resultText.includes(salesWorkbookTarget), 'The catalog offers the report capability');
@@ -95,7 +95,7 @@ test('Chromium drafts a Sales OI Workflow from a Word SOP and mapping, then prev
               { do: 'read_table', table: '#sample', key_column: 'ID', save_as: 'sample' }]) } },
             { capability: targets.web, inputs: { actions: fixed(actions), values: run(), consent } },
             { capability: salesWorkbookTarget, inputs: { browser: step(2), table: fixed(table), sample: step(1, 'tables', 'sample'),
-              mapping: run('mapping'), settings: run(), approved: consent, grant: fixed(grant) } },
+              mapping: run('mapping'), settings: run(), approved: consent, folder: fixed(folder) } },
           ],
         };
         const args = [
@@ -134,8 +134,6 @@ test('Chromium drafts a Sales OI Workflow from a Word SOP and mapping, then prev
             assert.equal(response.status, status, JSON.stringify(value));
             return value;
           };
-          const grant = await json(await api.post('/api/settings/host-grants',
-            { action: 'approve', kind: 'folder', mode: 'read-write', resource: output }), 201);
           const { id: session } = await json(await api.post('/api/sessions', { agent: 'inspector' }), 201);
           await waitForFixtureBroker(runtime.client, join(runtime.root, 'model-work', session));
           const page = await chromium(join(root, 'chromium'));
@@ -157,7 +155,7 @@ test('Chromium drafts a Sales OI Workflow from a Word SOP and mapping, then prev
             }
             await page.evaluate(`document.querySelector('#prompt').value = ${JSON.stringify(
               'Build a reusable Sales OI Workflow from both attachments. ' + period + '. Use the rates in the SOP. ' +
-              'For this synthetic trial use ' + site.crm + ' and its sign-in ' + site.sso + '. Output folder grant: ' + grant.id)};
+              'For this synthetic trial use ' + site.crm + ' and its sign-in ' + site.sso + '. Output folder: ' + output + '. End of folder.')};
               document.querySelector('#send').click()`);
             const proposal = '[data-proposal-open]';
             await page.ready('document.querySelector("[data-proposal-open]") || document.querySelector("#progress").textContent === "這次處理未完成"', 130_000);
@@ -213,7 +211,6 @@ test('Chromium drafts a Sales OI Workflow from a Word SOP and mapping, then prev
             assert.equal(site.counts.api, 0, 'Owner preview cannot submit the CRM search');
             assert.deepEqual(readdirSync(output), [], 'Owner preview cannot create a workbook');
             await page.evaluate("window.confirm = () => true");
-            await click('[data-workflow-host-grant="' + grant.id + '"]');
             await ready(action('approve') + ':not(:disabled)');
             await click(action('approve'));
             await ready(action('run') + ':not([hidden])');

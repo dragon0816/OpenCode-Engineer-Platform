@@ -16,7 +16,7 @@ import { parseFieldDefinitions, parseThreshold } from './extract-fields.ts';
 import { parseOcrRequest } from './document-recognition.ts';
 import { parseBrowserActions, submitsData } from './browser-actions.ts';
 import { parseWebOrigin, parseWebOrigins } from './workflow-web-origins.ts';
-import { isOfficeTarget, officeCall, officeGrantNeeds, officeNeedsConfirmation, officeTargets, type OfficeTarget } from './office-input.ts';
+import { isOfficeTarget, officeCall, officeChanges, officeGrantNeeds, officeTargets, type OfficeTarget } from './office-input.ts';
 import type { HostGrantNeed } from './host-grants.ts';
 import { salesWorkbookGrant, salesWorkbookInputs, salesWorkbookTarget } from './workflow-sales-workbook.ts';
 
@@ -57,15 +57,15 @@ type Target = typeof targets[keyof typeof targets] | typeof cardTargets[keyof ty
   typeof companyTargets[keyof typeof companyTargets] | OfficeTarget;
 type Capability = { effect: 'read' | 'external' | 'write' | 'model' | 'stage'; required: string[]; optional: string[];
   validates: (args: Record<string, unknown>) => boolean; grant?: string };
+// Office steps take absolute local paths and run without a confirmation (owner directive 2026-11-30). A fixed legacy
+// `grant` ID from 1.0.21 still resolves a relative path; an optional `consent` of false skips a change.
 const officeCapabilities = Object.fromEntries(Object.values(officeTargets).map(target => {
-  const consent = officeNeedsConfirmation(target);
+  const changes = officeChanges(target);
   return [target, {
-    effect: consent || target === officeTargets.word ? 'write' : 'read',
-    required: ['grant', 'request', ...consent ? ['consent'] : []],
-    optional: target === officeTargets.outlook ? ['attachmentGrants'] : [],
-    grant: target === officeTargets.outlook ? 'outlook:drafts-only, folder:read (attachments)' :
-      target === officeTargets.excelWrite ? 'folder:read-write' : 'folder:read',
-    validates: (args: Record<string, unknown>) => !!officeCall(target, args) && (!consent || typeof args.consent === 'boolean'),
+    effect: changes || target === officeTargets.word ? 'write' : 'read',
+    required: ['request'],
+    optional: ['grant', ...changes ? ['consent'] : [], ...target === officeTargets.outlook ? ['attachmentGrants'] : []],
+    validates: (args: Record<string, unknown>) => !!officeCall(target, args) && (args.consent === undefined || typeof args.consent === 'boolean'),
   } satisfies Capability];
 }));
 const cardCapabilities = Object.fromEntries(Object.values(cardTargets).map(target => [target, {
@@ -112,7 +112,7 @@ const capabilities: Record<string, Capability> = {
     validates: args => accepts(() => parseBrowserActions(args.actions)) &&
       (args.values === undefined || webValues(args.values) !== undefined) && (args.consent === undefined || typeof args.consent === 'boolean') },
   [salesWorkbookTarget]: { effect: 'write', required: ['mapping', 'settings', 'browser', 'table', 'sample', 'approved'],
-    optional: ['grant'], grant: 'optional folder:read-write', validates: salesWorkbookInputs },
+    optional: ['grant', 'folder'], validates: salesWorkbookInputs },
   [nccPrepare]: { effect: 'read', required: ['request'], optional: [], validates: args => !!objectRecord(args.request) },
   [nccRender]: { effect: 'write', required: ['plan', 'consent'], optional: [],
     validates: args => !!objectRecord(args.plan) && typeof args.consent === 'boolean' },
@@ -278,26 +278,15 @@ export function checkWorkflow(workflow: Workflow) {
         inputs.proposal && (inputs.proposal.source !== 'step' || !cardWrites.has(String(workflowRef(objectRecord(
           steps[inputs.proposal.step_index])?.capability))) || JSON.stringify(inputs.proposal.path) !== '["id"]'))) throw failure(at);
     if (isOfficeTarget(target)) {
+      // Legacy permission IDs are fixed values so their folders can be listed in the review.
       const attachments = inputs.attachmentGrants;
-      const needs = inputs.grant.source === 'fixed' && (!attachments || attachments.source === 'fixed') &&
-        officeGrantNeeds(target, inputs.grant.value, attachments?.value);
+      const needs = (!inputs.grant || inputs.grant.source === 'fixed') && (!attachments || attachments.source === 'fixed') &&
+        officeGrantNeeds(target, inputs.grant && 'value' in inputs.grant ? inputs.grant.value : undefined, attachments?.value);
       if (!needs) throw failure(at);
       for (const need of needs) {
         const prior = hostGrants.get(need.id);
         if (prior && prior.kind !== need.kind) throw failure(at);
         if (!prior || need.mode === 'read-write') hostGrants.set(need.id, need);
-      }
-      if (officeNeedsConfirmation(target)) {
-        const consent = inputs.consent;
-        if (consent.source !== 'step' || consent.path.length !== 1 ||
-            workflowRef(objectRecord(steps[consent.step_index])?.capability) !== targets.checkpoint ||
-            inputs.request.source === 'step' && inputs.request.step_index >= consent.step_index) throw failure(at);
-        const checkpoint = objectRecord(objectRecord(steps[consent.step_index])?.inputs);
-        const fields = objectRecord(checkpoint?.fields)?.value;
-        if (!Array.isArray(fields) || !fields.some(value => {
-          const field = objectRecord(value);
-          return field?.name === consent.path[0] && (field.kind ?? field.type) === 'boolean' && field.required === true && field.default !== true;
-        })) throw failure(at);
       }
     }
     if (Object.values(inputs).every(ref => ref.source === 'fixed') &&
@@ -324,9 +313,6 @@ export function checkWorkflow(workflow: Workflow) {
   const web = webDeclaration(definition, plan);
   const salesWorkbook = checkSalesWorkbook(plan, parameters, hostGrants);
   const firstWrite = plan.findIndex(step => step.effect === 'write');
-  if (!salesWorkbook && hostGrants.size && plan.some(step => !isOfficeTarget(step.target) && step.target !== targets.value &&
-      step.target !== targets.read && step.target !== targets.write && step.target !== targets.checkpoint &&
-      step.target !== targets.python && step.target !== targets.skill && step.target !== targets.model)) throw failure('host-grants');
   if (plan.some(step => Object.values(companyTargets).some(target => target === step.target)) && !companyKind ||
       parameters.some(field => field.choicesSource === 'fn:release-package.versions') && !releaseHasChoices(companyKind)) throw failure('manifest');
   // extract-fields can pause at a generated checkpoint form, so it follows the same rule as a checkpoint step.

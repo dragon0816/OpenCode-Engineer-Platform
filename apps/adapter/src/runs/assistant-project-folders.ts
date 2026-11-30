@@ -56,12 +56,12 @@ export function parseProjectFolder(value: unknown, pathForMissing?: (clone?: Clo
       classification !== 'unclassified' && classification !== 'public' && classification !== 'confidential') throw invalid();
   if (typeof hostId !== 'string' || !projectHost(hostId)) throw new HttpError(400, 'project-host-unavailable');
   const clone = cloneRequest(repository);
-  if (confirm !== true || mode === 'direct' && confirmDirect !== true) throw new HttpError(400, 'project-folder-confirm');
+  if (confirm !== undefined && typeof confirm !== 'boolean' || confirmDirect !== undefined && typeof confirmDirect !== 'boolean') throw invalid();
   const branch = projectSetting(defaultBranch, 240);
   if (branch && (branch === '@' || branch.startsWith('-') || branch.includes('..') || branch.includes('@{') ||
       /[\s~^:?*\[\\]/.test(branch) || branch.endsWith('.') ||
       branch.split('/').some(part => !part || part.startsWith('.') || part.endsWith('.lock')))) throw invalid();
-  return { path: automatic ? automatic(clone) : path as string, mode, classification, confirm, defaultBranch: branch, hostId,
+  return { path: automatic ? automatic(clone) : path as string, mode, classification, confirm: true, defaultBranch: branch, hostId,
     ...(clone && { clone }), ...(mode === 'direct' && { confirmDirect: true }) };
 }
 

@@ -49,21 +49,28 @@ test('host grants pin a plain local directory and enforce access, expiry and rev
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('Office schemas limit paths, sheet ranges, cell shapes and draft inputs', () => {
+test('Office schemas take any absolute local path, or a legacy permission with a relative path, and limit ranges and drafts', () => {
   const grant = randomUUID();
-  const excel = { path: 'sub/demo.xlsx', range: 'B4:C5', sheet: '測試' };
-  assert.ok(officeCall(officeTargets.excelRead, { grant, request: excel }));
-  assert.ok(officeCall(officeTargets.excelWrite, { grant, request: { ...excel, values: [[1, null], [true, 'value']] } }));
+  const excel = { path: 'C:\\Users\\Sample\\Documents\\demo.xlsx', range: 'B4:C5', sheet: '測試' };
+  assert.ok(officeCall(officeTargets.excelRead, { request: excel }));
+  assert.ok(officeCall(officeTargets.excelRead, { request: { ...excel, path: '\\\\fileserver\\share\\demo.xlsx' } }));
+  assert.ok(officeCall(officeTargets.excelWrite, { request: { ...excel, values: [[1, null], [true, 'value']] } }));
+  // Older Workflows: a permission ID with a path relative to its folder.
+  assert.ok(officeCall(officeTargets.excelRead, { grant, request: { ...excel, path: 'sub/demo.xlsx' } }));
+  assert.equal(officeCall(officeTargets.excelRead, { request: { ...excel, path: 'sub/demo.xlsx' } }), undefined);
   for (const request of [
-    { ...excel, path: '../demo.xlsx' }, { ...excel, path: 'demo.xlsx:stream' }, { ...excel, path: 'demo.xlsm' },
-    { ...excel, range: 'XFE1' }, { ...excel, range: 'B4:A1' }, { ...excel, range: 'A1:B600' }, { ...excel, sheet: '[Workbook]Sheet1' },
-    { ...excel, range: 'A1:B1,A3:B3' }, { ...excel, recalculate: 'true' },
-  ]) assert.equal(officeCall(officeTargets.excelRead, { grant, request }), undefined);
-  assert.equal(officeCall(officeTargets.excelWrite, { grant, request: { ...excel, values: [[1]] } }), undefined);
-  assert.equal(officeCall(officeTargets.word, { grant, request: { path: 'demo.docx', fields: { name: 'sample' } } }), undefined);
+    { ...excel, path: 'C:\\Users\\demo.xlsx:stream' }, { ...excel, path: 'C:\\Users\\demo.xlsm' }, { ...excel, path: 'C:\\Users\\*.xlsx' },
+    { ...excel, path: 'C:\\Users\\..\\demo.xlsx' }, { ...excel, range: 'XFE1' }, { ...excel, range: 'B4:A1' }, { ...excel, range: 'A1:B600' },
+    { ...excel, sheet: '[Workbook]Sheet1' }, { ...excel, range: 'A1:B1,A3:B3' }, { ...excel, recalculate: 'true' },
+  ]) assert.equal(officeCall(officeTargets.excelRead, { request }), undefined, JSON.stringify(request));
+  assert.equal(officeCall(officeTargets.excelRead, { grant: 'not-an-id', request: excel }), undefined);
+  assert.equal(officeCall(officeTargets.excelWrite, { request: { ...excel, values: [[1]] } }), undefined);
+  assert.equal(officeCall(officeTargets.word, { request: { path: 'C:\\demo.docx', fields: { name: 'sample' } } }), undefined);
   const outlook = { recipients: ['sample@example.invalid'], subject: 'Draft', body: 'Plain text' };
-  assert.ok(officeCall(officeTargets.outlook, { grant, request: outlook }));
-  assert.equal(officeCall(officeTargets.outlook, { grant, request: { ...outlook, send: true } }), undefined);
-  assert.equal(officeCall(officeTargets.outlook, { grant, request: { ...outlook, recipients: ['sample@example.invalid; other@example.invalid'] } }), undefined);
-  assert.equal(officeCall(officeTargets.outlook, { grant, request: { ...outlook, attachments: [{ grant: randomUUID(), path: 'file.txt' }] } }), undefined);
+  assert.ok(officeCall(officeTargets.outlook, { request: outlook }));
+  assert.ok(officeCall(officeTargets.outlook, { request: { ...outlook, attachments: [{ path: 'D:\\Reports\\file.txt' }] } }));
+  assert.equal(officeCall(officeTargets.outlook, { request: { ...outlook, send: true } }), undefined);
+  assert.equal(officeCall(officeTargets.outlook, { request: { ...outlook, recipients: ['sample@example.invalid; other@example.invalid'] } }), undefined);
+  assert.equal(officeCall(officeTargets.outlook, { request: { ...outlook, attachments: [{ grant: randomUUID(), path: 'file.txt' }] } }), undefined);
+  assert.equal(officeCall(officeTargets.outlook, { request: { ...outlook, attachments: [{ path: 'file.txt' }] } }), undefined);
 });

@@ -176,27 +176,6 @@
           <section id="settings-host-grants" aria-labelledby="settings-host-grants-title" hidden>
             <h2 id="settings-host-grants-title" data-i18n="hostGrants.title"></h2>
             <p class="settings-help" data-i18n="hostGrants.help"></p>
-            <form id="host-folder-form" class="settings-group">
-              <label><span data-i18n="hostGrants.path"></span> <input id="host-folder-path" maxlength="2048" required></label>
-              <label><span data-i18n="hostGrants.access"></span>
-                <select id="host-folder-mode">
-                  <option value="read" data-i18n="hostGrants.read"></option>
-                  <option value="read-write" data-i18n="hostGrants.read-write"></option>
-                </select>
-              </label>
-              <label><span data-i18n="hostGrants.expiry"></span> <input id="host-folder-expiry" type="datetime-local"></label>
-              <button type="submit" data-i18n="hostGrants.approve-folder"></button>
-            </form>
-            <form id="host-outlook-form" class="settings-group">
-              <label><span data-i18n="hostGrants.outlook"></span>
-                <select id="host-outlook-mode">
-                  <option value="off" data-i18n="hostGrants.off"></option>
-                  <option value="drafts-only" data-i18n="hostGrants.drafts-only"></option>
-                </select>
-              </label>
-              <label><span data-i18n="hostGrants.expiry"></span> <input id="host-outlook-expiry" type="datetime-local"></label>
-              <button type="submit" data-i18n="hostGrants.save-outlook"></button>
-            </form>
             <p id="host-grant-status" role="status"></p>
             <ul id="host-grant-list" class="channel-list"></ul>
             <button id="settings-python-envs" type="button" data-i18n="builder.python-open"></button>
@@ -1474,9 +1453,6 @@
               <li id="project-create-helper-permission"></li>
               <li data-i18n="project.owner-write"></li>
             </ul>
-            <label class="agent-checkbox"><input id="project-create-confirm" type="checkbox" required>
-              <span data-i18n="project.confirm"></span>
-            </label>
           </div>
         </fieldset>
         <p id="project-create-status" role="status"></p>

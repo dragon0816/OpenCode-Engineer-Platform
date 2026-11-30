@@ -50,7 +50,12 @@ test('a generated Sales OI report confines rows to the approved browser and work
   const rejected = (value: object, at: string) => assert.throws(() => check(value), (error: unknown) =>
     error instanceof HttpError && error.detail.code === 'workflow-definition-invalid' && error.detail.params?.at === at);
   rejected({ ...definition, outputs: { raw: step(1) } }, 'outputs');
-  rejected({ ...definition, web: { origins: ['https://other.example.test'] } }, '2');
+  // The web list only informs the review since 2026-11-30: a site outside it is accepted and added to the review.
+  assert.equal(check({ ...definition, web: { origins: ['https://other.example.test'] } }).web?.origins.length, 2);
+  // An absolute output folder replaces the 1.0.21 folder permission.
+  const folder = { ...definition, steps: [definition.steps[0], definition.steps[1],
+    { ...definition.steps[2], inputs: { ...definition.steps[2].inputs, grant: undefined, folder: fixed('D:/Reports/Sales') } }] };
+  assert.deepEqual(check(folder).hostGrants, []);
   const [checkpoint, browser, report] = definition.steps;
   rejected({ ...definition, steps: [{ ...checkpoint, inputs: { ...checkpoint.inputs,
     fields: fixed([{ name: 'approved', kind: 'boolean', required: true, default: true }]) } }, browser, report] }, 'sales-workbook');

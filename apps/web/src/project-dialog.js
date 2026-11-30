@@ -25,7 +25,6 @@ export function bindProjectDialog(onSaved) {
   const preview = get('create-preview');
   const classification = get('create-classification');
   const helper = get('create-helper');
-  const consent = get('create-confirm');
   const capabilities = get('create-capabilities');
   const status = get('create-status');
   const submit = get('create-submit');
@@ -118,9 +117,7 @@ export function bindProjectDialog(onSaved) {
   function updatePreview() {
     clearTimeout(previewTimer);
     previewRequest?.abort();
-    consent.checked = false;
     previewPath = path.value.trim();
-    consent.disabled = !previewPath;
     submit.disabled = !previewPath || saving;
     setText(preview, previewPath);
     if (previewPath || cloning() && !repoUrl.value.trim()) return;
@@ -135,7 +132,6 @@ export function bindProjectDialog(onSaved) {
         if (signal.aborted) return;
         previewPath = result.path;
         setText(preview, previewPath);
-        consent.disabled = false;
         submit.disabled = saving;
       } catch (error) { if (!signal.aborted) setText(preview, errorText(error)); }
     }, 150);
@@ -143,7 +139,7 @@ export function bindProjectDialog(onSaved) {
 
   for (const radio of form.elements.repositoryMode) radio.addEventListener('change', () => { showClone(); updatePreview(); });
   assistant.addEventListener('change', () => { useAssistant(); updatePreview(); });
-  classification.addEventListener('change', () => { consent.checked = false; helperChoices(preferredHelper); });
+  classification.addEventListener('change', () => { helperChoices(preferredHelper); });
   helper.addEventListener('change', () => { preferredHelper = helper.value; });
   for (const input of [path, name, projectName, repoUrl]) input.addEventListener('input', updatePreview);
   picker.addEventListener('click', async () => {
@@ -180,7 +176,7 @@ export function bindProjectDialog(onSaved) {
     const data = { modelSource: helper.value, skills: values.getAll('skills'), knowledgeReads: values.getAll('knowledgeReads'),
       mcpGrants: values.getAll('mcpGrants'), workflows: values.getAll('workflows'),
       projectCreation: { name: projectName.value.trim(), locale: getLocale(), ...(!path.value.trim() && { expectedPath: previewPath }) },
-      projectFolder: { path: path.value.trim(), mode: 'review', classification: classification.value, confirm: consent.checked,
+      projectFolder: { path: path.value.trim(), mode: 'review', classification: classification.value, confirm: true,
         defaultBranch: get('create-branch').value.trim() || null, hostId: host.value, ...(repository && { repository }) } };
     if (entry) Object.assign(data, { action: 'edit', revision: entry.revision });
     else Object.assign(data, { name: name.value.trim(), instructions: instructions.value.trim(), revision: snapshot.revision });

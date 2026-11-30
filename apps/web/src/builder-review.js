@@ -75,7 +75,6 @@ export function bindBuilderReview({ openPanel, openWorkflow, openSkillRevision, 
       element('h4', message('capabilities.skill-procedure')), procedure);
     if (form.proof) body.append(proofSection(form.proof));
     async function decide(operation) {
-      if (operation === 'apply' && !window.confirm(t('builder.install-skill-confirm', { name: form.name }))) return;
       install.disabled = decline.disabled = true;
       try {
         if (operation === 'apply') await request('/api/capabilities/skills/zip', { data: {}, proposal: review.continuation, signal });
@@ -182,7 +181,6 @@ export function bindBuilderReview({ openPanel, openWorkflow, openSkillRevision, 
           const label = element('label', message('builder.mirror-relative-wheel'));
           label.append(wheel);
           const download = action(message('builder.mirror-approve-install'), async () => {
-            if (!window.confirm(t('builder.mirror-confirm'))) return;
             download.disabled = true;
             try {
               await request('/api/python-envs/' + env.id + '/mirror-wheel',

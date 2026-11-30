@@ -47,13 +47,11 @@ Rules:
   when the answer is false.
 - No credentials, private paths, internal addresses or real confidential data. Use synthetic test values.
 
-Office capabilities take a fixed `grant` permission ID and a `request` object. File paths are relative to their folders.
-Outlook attachments take a `grant` and `path` each. The optional fixed `attachmentGrants` list names the folder permission
-IDs the step may use. Each permission appears in the owner's Workflow install review.
-
-Excel original-file writes and Outlook drafts need a `consent` binding from an earlier `oep/request-input@1.0.0` step.
-Use a required boolean with no affirmative default. Bind `request` to a fixed value, run input, or output from a step
-before the checkpoint so OEP can display the exact plan during the checkpoint.
+Office capabilities take a `request` object with absolute local paths (for example `C:/Users/name/Documents/book.xlsx`);
+Outlook attachments take a `path` each. No permission is needed. Excel original-file writes save a backup beside the
+workbook; Outlook steps only save drafts. A preview plans writes and drafts; a run performs them, also unattended.
+An optional `consent` binding (for example from an `oep/request-input@1.0.0` answer) skips the change when false.
+Older Workflows may still name a fixed `grant` permission ID with a path relative to its folder.
 
 For a Sales OI SOP, `office/sales-orders-workbook@1.0.0` uses the built-in Sales Orders XLSX reader, EUR conversion and
 eight-sheet writer. The graph is one checkpoint, an optional preview-only read-only browser step for a synthetic table,
