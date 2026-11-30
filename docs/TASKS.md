@@ -880,15 +880,20 @@ B1-A（主機權限與 Office）合併到已含 B1-B 的 main。 [決策](DECISI
 - [x] 草稿檢查：不再擋私有 IP 與內部主機名稱；密鑰規則與 `npm run scan` 不變。
 - [x] 對話提案卡：一次點擊即可取得並匯入；Skill 安裝、wheel 安裝與建立專案不再有第二次確認；安裝來源可用內網主機。工作流程「核准」「執行」不再跳出確認視窗。
 - [x] Relay：模型呼叫未提供的工具時，丟棄該呼叫並以一句說明結束回合，不再讓整個回合失敗。
-- [ ] 留給擁有者決定（同類但未改）：外掛安裝的權限勾選、智能體編輯頁的專案資料夾勾選、BI 助理換供應者的確認、外部助手每次委派的確認、智能體瀏覽器送出確認碼、知識庫 Git 發布與匯出擋機密、市集發布擋私有位址、模型網頁讀取只限公開位址。
-- [ ] 內建 Skill 說明（vendored Skills）仍描述舊的終端機範圍，待更新。
+- [x] 留給擁有者決定的同類關卡已在 1.0.23 移除（見下方「1.0.23 gate audit」與[決策](DECISIONS.md#2026-11-30-remove-the-remaining-gates-for-1023-implements-the-owner-directive-above)）。
+- [x] 內建 Skill 說明（vendored Skills）已改為描述專案資料夾終端機（1.0.23）。
 - [ ] 在已安裝的 OEP 走一次：用絕對路徑讀寫合成 Excel、存 Outlook 草稿、在專案資料夾執行 `node --version`、內網網站步驟。
 - [x] 關卡（每項各用新的 OEP_DATA_DIR，依序執行）：Lint 檢查 832 個檔案；型別檢查通過；測試 438/438；掃描 1,680 個檔案無命中；Builder 12/12；Capabilities 13/13 與 9/9；Browser 9 個測試檔 25/25 加兩支獨立腳本；Sales orders 18/18；LLM Gateway 36/36；LLM Gateway 瀏覽器 1/1；Desktop 35/35。
 - [x] Browser 關卡的 390 px 筆記按鈕失敗已查出根因：relay 改為丟棄未提供的工具呼叫後，資料夾寫入回合多一則說明訊息，改變對話高度，使「跳到最新」浮動按鈕緊貼筆記按鈕；Chromium 的觸控校正把點擊吸到該按鈕。測試改為等版面穩定、點按鈕上半部（1 px 觸控範圍），斷言不變。
 
 ## 1.0.23 gate audit (tech lead, before handing the build to the owner)
 
-- [ ] Claude Code helper: drop the 「已確認條款」 (termsConfirmed) requirement before enabling.
-- [ ] External helpers: `confirmEachRun` must default to off, with no extra prompt.
-- [ ] Search the code for approve/confirm/permission/classification/allowlist/preview/admin-setup gates, and remove every one that stands between the owner and the work. List them in DECISIONS.
+Branch `t3/integ-1023`. [Decision](DECISIONS.md#2026-11-30-remove-the-remaining-gates-for-1023-implements-the-owner-directive-above)
+
+- [x] Merge `t3/remove-gates-detect-gateway` into 1.0.23 (union of both gate removals; the helper isolation path stays removed).
+- [x] Claude Code helper: drop the 「已確認條款」 (termsConfirmed) requirement before enabling.
+- [x] External helpers: `confirmEachRun` removed, with no extra prompt; no enable warning, no project-file turn confirmation, no Telegram `/confirm`.
+- [x] Search the code for approve/confirm/permission/classification/allowlist/preview/admin-setup gates, and remove every one that stands between the owner and the work; listed in DECISIONS. Removed: plugin consent checkbox, Marketplace install confirms and MCP consent, project-folder checkboxes, BI assist confirmation, agent-browser submit codes, public-only model web reads, confidential refusals in Knowledge Git, `.oepkb` and Marketplace, the Marketplace private address and path refusal, five second confirmations and the scheduled-task action approval step; the `externalAgents` preview defaults on.
+- [x] Vendored Skill notes updated for the folder terminal, intranet browsing and Office without permission IDs.
+- [ ] Owner decision: knowledge model consent per edition (D7), confidential label ratchets, the 20-Skill warning and the document-preview link prompt (DECISIONS lists them as found and left).
 - [ ] Walk through a fresh-data install in the GUI: Gateway, chat, helper sign-in and use, image paste, project terminal, Workflow, marketplace install. Anything that blocks or needs an extra setting is a bug.
