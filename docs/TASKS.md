@@ -120,6 +120,12 @@ Wave B：依擁有者決定（共識文件第 3 節 D1–D5）
 
 - [ ] 公司 Workflow：SDE 週報（原版讀 GitHub Projects、v2 讀 Issues）、release-package（五個獨立階段）、sales-to-chipset（依擁有者的活頁簿與規則彙整晶片組需求）。已移植至以 1.0.11 為基礎的分支，沿用 Web schema 23。待技術負責人在指定測試電腦依 [實機驗收步驟](design/COMPANY_WORKFLOWS_LIVE_TEST.md) 先預覽、再核准，確認 Sales OI 預期的輸出後合併。
 - [ ] Sales OI 樞紐分析（AEP `sap-sales-orders-report@1.0.9`）：OEP 版 `engineering/sap-sales-orders-report@1.0.0` 與瀏覽器操作能力 `oep/browser-operate@1.0.0` 已在分支 `t3/sales-oi-browser-workflow` 完成，合成測試通過，未新增 Web 遷移。待技術負責人在指定測試電腦依 [銷售訂單報表步驟](design/COMPANY_WORKFLOWS_LIVE_TEST.md#sales-orders-report) 填寫本機設定、先試跑、再與 AEP 最後一次通過的結果逐格比對。 [決策](DECISIONS.md#2026-11-27-browser-operation-and-the-sales-orders-report-port-1015-track-6)
+
+### 1.0.22 SOP 產生 Sales OI
+
+- [x] 新增 Word SOP 文字與圖片替代文字擷取。建構試跑可綁定同一對話的合成 XLSX。
+- [x] 建構草稿沿用受審核的 CRM 瀏覽器操作和既有 Sales OI 報表產生器。預覽以合成列試算，實際查詢和輸出受擁有者確認關卡管制。
+- [ ] 在公司測試電腦以真實的 SOP、對照檔、CRM SSO 和輸出資料夾授權完成實機驗收，與手寫工作流程逐格比較。 [實機驗收](design/COMPANY_WORKFLOWS_LIVE_TEST.md#1022-由-sop-產生-sales-oi-工作流程的實機驗收)
 - [ ] 公司 MXO AI MCP 與真實儀器驗收（L396）。
 - [ ] Share Platform 實機安裝與送審（需測試帳號）。
 
