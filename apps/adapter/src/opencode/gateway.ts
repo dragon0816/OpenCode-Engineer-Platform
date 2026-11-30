@@ -93,6 +93,18 @@ export function gatewayEndpoint(options: GatewayConnection, endpoint: string, ve
   return { target, markers: [options.key, options.url, configured.origin, configured.host, configured.hostname] };
 }
 
+export function localGatewayRestarting(url: string, error: unknown) {
+  const host = URL.parse(url)?.hostname;
+  if (!host || !(host === 'localhost' || host === 'localhost.' || host === '[::1]' || host.startsWith('127.') &&
+      /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host))) return false;
+  const failure = error as { code?: unknown; cause?: { code?: unknown; errors?: { code?: unknown }[] } } | null;
+  return failure?.code === 'ECONNREFUSED' || failure?.cause?.code === 'ECONNREFUSED' ||
+    (Array.isArray(failure?.cause?.errors) && failure.cause.errors.length > 0 &&
+      failure.cause.errors.every(issue => issue?.code === 'ECONNREFUSED'));
+}
+
+export const localGatewayRestartMessage = 'The local gateway is restarting. Try again in a minute.';
+
 export async function gatewayDiscoveryJson(target: URL, options: GatewayConnection, signal: AbortSignal) {
   signal.throwIfAborted();
   const response = await (options.fetch ?? fetch)(target, {
@@ -347,12 +359,15 @@ export async function startGateway(options: GatewayConnection & {
       status = abort.signal.aborted ? 499 : 502;
       error = abort.signal.aborted ? 'cancelled' :
         reason instanceof DOMException && reason.name === 'TimeoutError' ? 'timeout' :
+        upstreamStatus === null && localGatewayRestarting(options.url, reason) ? 'local-gateway-restarting' :
         upstreamStatus === null ? 'transport' : 'invalid-completion';
     } finally {
       outages.delete(abort);
       options.trace({ request: id, status, upstreamStatus, elapsedMs: Date.now() - started, error, ...completion });
     }
-    if (!response.destroyed && !response.headersSent) send(response, status, { error: { message: `OEP relay status ${status}` } });
+    if (!response.destroyed && !response.headersSent) send(response, status, {
+      error: { message: error === 'local-gateway-restarting' ? localGatewayRestartMessage : `OEP relay status ${status}` },
+    });
   });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);

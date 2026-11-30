@@ -286,6 +286,7 @@ export default {
   'server.gateway-setup-key': "Enter a valid gateway key.",
   'server.gateway-setup-denied': "The gateway rejected the connection. Check your key and model access.",
   'server.gateway-setup-unreachable': "Could not reach the gateway. Check the address and your company network or VPN, then try again.",
+  'server.local-gateway-restarting': "The local gateway is restarting. Try again in a minute.",
   'server.gateway-setup-tls': "Could not establish a secure connection. Check the HTTPS port and ask IT to verify the certificate.",
   'server.gateway-setup-redirect': "The gateway redirected the request. Ask your company for the direct HTTPS address.",
   'server.gateway-setup-models': "The server responded, but OEP could not read a model list. Check the gateway address and your access.",

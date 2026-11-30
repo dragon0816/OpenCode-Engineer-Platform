@@ -286,6 +286,7 @@ export default {
   'server.gateway-setup-key': "請輸入有效的 Gateway 金鑰。",
   'server.gateway-setup-denied': "Gateway 拒絕連線。請確認金鑰正確且有模型使用權限。",
   'server.gateway-setup-unreachable': "目前連不到 Gateway。請確認網址、公司網路或 VPN，再試一次。",
+  'server.local-gateway-restarting': "本機 Gateway 正在重新啟動，請稍候一分鐘再試。",
   'server.gateway-setup-tls': "無法建立安全連線。請核對網址是否使用正確的 HTTPS 連接埠，並向 IT 確認憑證。",
   'server.gateway-setup-redirect': "Gateway 回傳轉址。請向公司索取可直接連線的 HTTPS 網址。",
   'server.gateway-setup-models': "已連到伺服器，但讀不到模型清單。請確認使用的是 Gateway 網址且帳號有權限。",

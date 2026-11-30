@@ -8,7 +8,7 @@ export type ModelCall = {
   status: number;
   upstreamStatus: number | null;
   elapsedMs: number;
-  error?: 'cancelled' | 'timeout' | 'transport' | 'invalid-completion';
+  error?: 'cancelled' | 'timeout' | 'transport' | 'local-gateway-restarting' | 'invalid-completion';
   output?: 'text' | 'tool' | 'empty';
   finishReason?: string;
   tokens?: { prompt: number; completion: number; total: number };

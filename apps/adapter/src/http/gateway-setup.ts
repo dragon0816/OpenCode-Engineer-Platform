@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { validateHeaderValue } from 'node:http';
-import { discoverGatewayModels, gatewayAliases, gatewayCredentialNames, gatewayPing, maxSelectedModels } from '../opencode/gateway.ts';
+import { discoverGatewayModels, gatewayAliases, gatewayCredentialNames, gatewayPing, localGatewayRestarting, maxSelectedModels } from '../opencode/gateway.ts';
 import type { GatewayConnection, GatewayModelCatalog } from '../opencode/gateway.ts';
 import type { CredentialEnvironment } from '../runs/custom-mcp-credentials.ts';
 import type { WebStore } from '../runs/web-store.ts';
@@ -42,7 +42,8 @@ async function checkConnection(connection: GatewayConnection, fetchGateway: type
     } catch (error) {
       if (required) {
         const code = (error as { cause?: { code?: string } } | null)?.cause?.code ?? '';
-        issue = new HttpError(400, /CERT|TLS|SSL/.test(code) ? 'gateway-setup-tls' : 'gateway-setup-unreachable');
+        issue = new HttpError(400, localGatewayRestarting(connection.url, error) ? 'local-gateway-restarting' :
+          /CERT|TLS|SSL/.test(code) ? 'gateway-setup-tls' : 'gateway-setup-unreachable');
       }
       throw error;
     }
