@@ -177,7 +177,19 @@ function openExternalInstall(setting, opener, onInstalled, onAuthChange) {
     openExternalLogin({ ...setting, status: installed }, returnTo, onAuthChange);
   });
   const install = button(message('externalHelpers.install.action'), () => void start());
-  const showStage = (stage) => setText(view.status, message('externalHelpers.install.' + stage, { name }));
+  const updates = {
+    checking: message('externalHelpers.install.checking', { name }),
+    installing: message('externalHelpers.install.installing', { name }),
+    working: message('externalHelpers.install.working', { name }),
+    'node-missing': message('externalHelpers.install.node-missing'),
+    'npm-missing': message('externalHelpers.install.npm-missing'),
+    failed: message('externalHelpers.install.failed', { name }),
+    timeout: message('externalHelpers.install.timeout', { name }),
+    'not-found': message('externalHelpers.install.not-found', { name }),
+    busy: message('externalHelpers.install.busy'),
+    unavailable: message('externalHelpers.install.unavailable'),
+  };
+  const showStage = (stage) => setText(view.status, updates[stage] ?? updates.failed);
   async function start() {
     if (busy || installed) return;
     busy = install.disabled = true;

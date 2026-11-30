@@ -74,6 +74,17 @@ export function prependPath(environment: Record<string, string>, folder: string)
   environment[path] = [folder, environment[path]].filter(Boolean).join(';');
 }
 
+function cursorVersionEnvironment(owner: NodeJS.ProcessEnv) {
+  // A generic agent on PATH has not been identified yet, so only give it the environment needed for a version check.
+  const environment: Record<string, string> = { NO_OPEN_BROWSER: '1' };
+  for (const name of ['SystemRoot', 'WINDIR', 'ComSpec', 'PATH', 'PATHEXT', 'USERPROFILE', 'HOME', 'APPDATA', 'LOCALAPPDATA',
+    'ProgramFiles', 'TEMP', 'TMP']) {
+    const value = environmentValue(owner, name);
+    if (value !== undefined) environment[name] = value;
+  }
+  return environment;
+}
+
 // Where the providers' own Windows installers put the CLI.
 function knownLocations(provider: Provider, environment: NodeJS.ProcessEnv) {
   const home = environmentValue(environment, 'USERPROFILE');
@@ -111,7 +122,7 @@ export async function findHelperCli(provider: Provider, environment: NodeJS.Proc
         if (!isFile(path)) continue;
         if (name !== 'agent' || win32.dirname(path).split(/[\\/]/).some((part) => /^(?:\.?cursor|cursor-agent)$/i.test(part))) return path;
         const receipt = await runHelperProcess({ file: path, args: ['--version'], cwd: ownerHome(environment),
-          environment: helperEnvironment(provider, environment, 'probe'), signal, timeoutMs: 5_000 });
+          environment: cursorVersionEnvironment(environment), signal, timeoutMs: 5_000 });
         signal.throwIfAborted();
         if (receipt.exit === 0 && !receipt.reason && cliVersion(provider, receipt.stdout)) return path;
       }

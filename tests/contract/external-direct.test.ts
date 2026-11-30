@@ -71,9 +71,9 @@ test('a PowerShell CLI on PATH runs with the helper arguments even when PATHEXT 
 test('generic agent on PATH must report a Cursor version or be in a Cursor folder', { skip: !windows }, async (t) => {
   const root = folder(t);
   syntheticCli(join(root, 'other'), 'agent', "console.log('agent 1.2.3');");
-  const onPath = syntheticCli(join(root, 'bin'), 'agent', "console.log('2026.11.22-e9042b2');");
+  const onPath = syntheticCli(join(root, 'bin'), 'agent', "if (!process.env.CURSOR_API_KEY) console.log('2026.11.22-e9042b2');");
   const underCursor = syntheticCli(join(root, 'Cursor', 'bin'), 'agent', 'throw Error()');
-  const owner = { USERPROFILE: root, PATH: join(root, 'other') };
+  const owner = { USERPROFILE: root, PATH: join(root, 'other'), CURSOR_API_KEY: 'synthetic-cursor-credential' };
   assert.equal(await findHelperCli('cursor_agent', owner), undefined);
   assert.equal(await findHelperCli('cursor_agent', { ...owner, PATH: join(root, 'Cursor') + '\\..\\other' }), undefined);
   assert.equal(await findHelperCli('cursor_agent', { ...owner, PATH: owner.PATH + ';' + join(root, 'bin') }), onPath);
