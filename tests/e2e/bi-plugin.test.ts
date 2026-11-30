@@ -66,6 +66,14 @@ const click = (browser: Browser, selector: string) => browser.evaluate('document
 // A real pointer press and release at the control's center, so an overlay, a disabled control or a redraw between press
 // and release fails the test the way it fails the owner (element.click() would bypass all three).
 async function pointer(browser: Browser, selector: string) {
+  // Wait until the control is enabled and on top at its center, then press there.
+  await browser.ready(`(() => {
+    const target = document.querySelector(${JSON.stringify(selector)});
+    if (!target?.checkVisibility() || target.disabled) return false;
+    target.scrollIntoView({ block: 'center' });
+    const { left, top, width, height } = target.getBoundingClientRect();
+    return target.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+  })()`).catch(() => undefined);
   const point = await browser.evaluate<{ x: number; y: number; hit: boolean; disabled: boolean }>(`(() => {
     const target = document.querySelector(${JSON.stringify(selector)});
     target.scrollIntoView({ block: 'center' });
@@ -3547,7 +3555,7 @@ test('changes 12 card decisions with pointer clicks on the bulk buttons and publ
   const api = await webAPI(app.pairURL());
   const store = runtime.knowledge!.reviewStore;
   const vault = { id: 'scop-fixture', kind: 'bi' as const, title: 'SCOP' };
-  const schema = store.installReviewSchema(vault.id, 'scop-fixture', '1', ['content']).sha256;
+  const schema = store.installReviewSchema(vault.id, 'scop-fixture', '1', ['content'], ['AIDC', 'SCOP']).sha256;
   const quote = 'Synthetic scope note with a verified measurement.';
   const hash = sha256(quote);
   store.uploadReviewSource(hash, Buffer.from(quote));
@@ -3617,7 +3625,30 @@ test('changes 12 card decisions with pointer clicks on the bulk buttons and publ
   await pointer(browser, '#review-cards-delete-selected');
   await counts('已採用 11 · 已排除 1 · 未決定 0 · 已選取 0');
 
-  // Approve, then publish from the card workspace; the publication holds the 11 accepted cards.
+  // A domain save locks the toolbar while it runs, then the card keeps the owner's domain.
+  await click(browser, '[data-review-card=scop-2] button');
+  await chooseOption(browser, '#bi-review-domain', 'scop');
+  await click(browser, '#bi-review-domain-save');
+  await browser.ready(`document.querySelector('.review-domains')?.innerText.includes('由擁有者指派')`);
+  // Apply clicked while a Markdown save of the same review is still running (that save does not lock the toolbar):
+  // the click waits for it instead of being dropped, then applies.
+  await counts('顯示 1／12');
+  await pointer(browser, '#review-cards-select-filtered');
+  await counts('已選取 1');
+  const markdown = '#chat-files [data-bi-markdown=card]';
+  await browser.ready(`document.querySelector('${markdown}')?.value.includes('Synthetic scope 2')`);
+  const waiting = await browser.evaluate<string>(`(() => {
+    document.querySelector('#chat-files [data-bi-markdown=save-card]').click();
+    document.querySelector('#review-cards-apply-selected').click();
+    return document.querySelector('.review-cards-toolbar + p[role=status]').textContent;
+  })()`);
+  assert.equal(waiting, '等待這份審核的上一個變更完成…');
+  await counts('已採用 12 · 已排除 0 · 未決定 0 · 已選取 0');
+  assert.equal((await decisions())['scop-2'], 'accepted');
+  await fill(browser, '#review-cards-search', '');
+  await counts('顯示 12／12');
+
+  // Approve, then publish from the card workspace; the publication holds the accepted cards.
   await reviewAction(browser, '核准');
   const publish = '#review-card-workspace [data-bi-review-publish].bi-primary';
   await browser.ready(`document.querySelector('${publish}')?.checkVisibility()`);
@@ -3625,7 +3656,8 @@ test('changes 12 card decisions with pointer clicks on the bulk buttons and publ
   await pointer(browser, publish);
   await browser.ready(`document.querySelector('#review-card-workspace .bi-publication')?.innerText.includes('已發布 v')`);
   const published = store.snapshot(vault.id)!;
-  assert.deepEqual(published.cards.map(card => card.id).sort(), cards.map(card => card.id).filter(card => card !== 'scop-2').sort());
+  assert.deepEqual(published.cards.map(card => card.id).sort(), cards.map(card => card.id).sort());
+  assert.equal(published.cards.find(card => card.id === 'scop-2')?.domainAssignment?.id, 'scop');
   assert.equal((await (await api.get(endpoint)).json()).reviews.find((row: { id: string }) => row.id === id).publication,
     published.publication.revision);
 });
