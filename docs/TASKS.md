@@ -917,5 +917,5 @@ Branch `t3/integ-1023`. [Decision](DECISIONS.md#2026-11-30-remove-the-remaining-
   - [ ] Business-card analysis and organization chart run.
   - [ ] SOP plus small supplements produce the Sales OI workbook. The owner copies the SOP and mapping files to `C:\Users\Chi_L\Downloads\OEP-test\`.
   - [ ] Sales OI pivot Workflow runs.
-- [ ] MXO AI MCP: add `C:SERSCHI_LDOWNLOADSOEP-TESTMXO_AI_MCP.EXE` AS A CUSTOM MCP IN 1.0.24 ON THE COLLEAGUE PC, LIST ITS TOOLS, GRANT IT TO AN ASSISTANT, AND RUN HELP-DOCUMENTATION QUERIES IN CHAT (NO INSTRUMENT WRITES).
+- [ ] MXO AI MCP: add the owner's MXO MCP executable (in the OEP-test folder on the colleague PC) as a custom MCP in 1.0.24, list its tools, grant it to an assistant, and run help-documentation queries in chat (no instrument writes).
 - [ ] MORNING REPORT IN HANDOFF: results with evidence (structural only), failures with root cause and fix status.
