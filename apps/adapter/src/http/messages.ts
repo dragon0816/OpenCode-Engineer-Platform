@@ -433,6 +433,7 @@ const messages = {
   'business-card-stale': '名片提案狀態已變更，或與其他異動衝突。請重新整理。',
   'business-card-review-pending': '請先在審核頁處理這筆名片提案。',
   'workflow-upload-invalid': '工作流程附件類型不符、超過大小上限或已過期。請重新選擇。',
+  'word-conversion-unavailable': '無法讀取 Word 檔案，或檔案超出擷取上限。',
   'ncc-plan-input': '請檢查改善站目錄、Word 範本、照片與輸出資料夾，並確認改善項目。',
   'review-source-checksum': "來源內容或 SHA-256 校驗不符。",
   'review-source-incomplete': "來源上傳未完成。",

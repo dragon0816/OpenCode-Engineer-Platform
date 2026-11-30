@@ -473,7 +473,8 @@ function renderPanel(context) {
     const entry = node('li');
     entry.dataset.attachment = attachment.id;
     entry.append(label);
-    if (attachment.converted) entry.append(node('small', message('chat.converted-to-csv-with-worksheet-names-and')));
+    if (attachment.converted) entry.append(node('small', message(/\.docx$/i.test(attachment.name)
+      ? 'chat.converted-to-word-text' : 'chat.converted-to-csv-with-worksheet-names-and')));
     const url = `${path}/${attachment.kind === 'reference' ? 'references' : 'attachments'}/${attachment.id}`;
     if (attachment.kind === 'reference') {
       label.title = attachment.location;

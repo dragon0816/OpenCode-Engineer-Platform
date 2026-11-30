@@ -14,6 +14,7 @@ export const maxUpload = 20 * MiB;
 const quota = 200 * MiB;
 export const maxProjection = MiB;
 const workbookType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+export const wordType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 export const proposalPackageType = 'application/x-oep-install-package';
 const proposalExtensions = new Set(['.zip', '.oepplugin', '.oepkb']);
 const png = Buffer.from('89504e470d0a1a0a', 'hex');
@@ -24,7 +25,7 @@ const media = (mime: string) => isAttachmentImage(mime) || mime === 'application
 const files = new Map([
   ['.png', 'image/png'], ['.jpg', 'image/jpeg'], ['.jpeg', 'image/jpeg'],
   ['.gif', 'image/gif'], ['.webp', 'image/webp'], ['.pdf', 'application/pdf'],
-  ['.xlsx', workbookType],
+  ['.xlsx', workbookType], ['.docx', wordType],
 ]);
 const textExtensions = new Set([
   '.txt', '.md', '.csv', '.htm', '.json', '.jsonc', '.yaml', '.yml', '.xml', '.log', '.ini', '.cfg', '.conf', '.toml', '.tsv',
@@ -81,12 +82,17 @@ function startsWith(data: Buffer, signature: Buffer | string) {
 }
 
 export function convertWorkbook(data: Buffer): Promise<Buffer> {
+  return convertOfficeAttachment(data, false);
+}
+
+function convertOfficeAttachment(data: Buffer, word: boolean): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    const worker = execFile(process.env.OEP_PYTHON || 'python', ['-I', '-B', atRepo('workers/office/xlsx_to_text.py')], {
+    const worker = execFile(process.env.OEP_PYTHON || 'python',
+      ['-I', '-B', atRepo('workers/office/xlsx_to_text.py'), ...word ? ['--word'] : []], {
       windowsHide: true, timeout: 10_000, maxBuffer: maxProjection + 4096, encoding: 'buffer',
       env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, PATH: process.env.PATH },
     }, (error, output) => {
-      if (error) reject(new HttpError(422, error.killed ? 'excel-conversion-limit' :
+      if (error) reject(new HttpError(422, word ? 'word-conversion-unavailable' : error.killed ? 'excel-conversion-limit' :
         'excel-conversion-unavailable'));
       else resolve(output);
     });
@@ -103,7 +109,7 @@ export function validateAttachment(data: Buffer, mime: string) {
     mime === 'image/webp' && !(startsWith(data, 'RIFF') && data.subarray(8, 12).toString() === 'WEBP' &&
       ['VP8 ', 'VP8L', 'VP8X'].includes(data.subarray(12, 16).toString())) ||
     mime === 'application/pdf' && !startsWith(data, '%PDF-') ||
-    mime === workbookType && !startsWith(data, Buffer.from('504b0304', 'hex')) ||
+    (mime === workbookType || mime === wordType) && !startsWith(data, Buffer.from('504b0304', 'hex')) ||
     mime === proposalPackageType && !startsWith(data, Buffer.from('504b0304', 'hex')) && !startsWith(data, 'OEPKB/1\n')) {
     throw new HttpError(415, 'attachment-type-mismatch');
   }
@@ -164,7 +170,7 @@ export class AttachmentService {
     try {
       const data = await body();
       validateAttachment(data, mime);
-      const projection = mime === workbookType ? await convertWorkbook(data) : undefined;
+      const projection = mime === workbookType || mime === wordType ? await convertOfficeAttachment(data, mime === wordType) : undefined;
       authorize?.();
       if (this.store.attachmentBytes(sessionID) + data.length + (projection?.length ?? 0) > quota) {
         throw new HttpError(413, 'session-storage-full');
@@ -237,7 +243,8 @@ export class AttachmentService {
         continue;
       }
       if (decoded === undefined) parts.push({ uri: `data:${record.mime};base64,${data.toString('base64')}`, name: record.name });
-      else text.push(`Attachment ${JSON.stringify(record.name)} (${projection ? 'sheet/row CSV' : 'UTF-8 text'}):\n${decoded}`);
+      else text.push(`Attachment ${JSON.stringify(record.name)} (${record.mime === wordType ? 'Word text and image descriptions' :
+        projection ? 'sheet/row CSV' : 'UTF-8 text'}):\n${decoded}`);
     }
     return { files: parts, text: text.join('\n\n') };
   }

@@ -1,4 +1,4 @@
-"""Project an ordinary XLSX workbook to bounded, sheet-labelled CSV."""
+"""Project Office attachments to bounded text without opening Office."""
 
 import csv
 import io
@@ -29,7 +29,7 @@ def read_xml(archive, name):
     return ET.fromstring(data, parser=ET.XMLParser(target=NoDtd()))
 
 
-def validate_archive(archive):
+def validate_archive(archive, word=False):
     entries = archive.infolist()
     if len(entries) > 512 or sum(entry.file_size for entry in entries) > 100 * MIB:
         raise ValueError("archive expansion limit")
@@ -44,13 +44,45 @@ def validate_archive(archive):
             raise ValueError("unsupported ZIP entry")
         if name.endswith(".rels"):
             for link in read_xml(archive, name):
-                if link.get("TargetMode", "Internal") != "Internal":
+                if (link.get("TargetMode", "Internal") != "Internal" and
+                        not (word and link.get("Type") == DOC + "/hyperlink")):
                     raise ValueError("external relationships are unsupported")
     manifest = read_xml(archive, "[Content_Types].xml")
-    if not any(item.get("PartName") == "/xl/workbook.xml" and item.get("ContentType") ==
-               "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml" for item in manifest):
-        raise ValueError("unsupported workbook type")
+    main = "/word/document.xml" if word else "/xl/workbook.xml"
+    kind = "wordprocessingml.document" if word else "spreadsheetml.sheet"
+    if not any(item.get("PartName") == main and item.get("ContentType") ==
+               f"application/vnd.openxmlformats-officedocument.{kind}.main+xml" for item in manifest):
+        raise ValueError("unsupported Office package type")
     return names
+
+
+def project_word(source):
+    word = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    drawing = "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}"
+    with ZipFile(io.BytesIO(source)) as archive:
+        validate_archive(archive, word=True)
+        document = read_xml(archive, "word/document.xml")
+        body = document.find(word + "body")
+        if document.tag != word + "document" or body is None:
+            raise ValueError("invalid Word document")
+        lines = []
+        for paragraph in body.iter(word + "p"):
+            parts = []
+            for node in paragraph.iter():
+                if node.tag == word + "t":
+                    parts.append(node.text or "")
+                elif node.tag == word + "tab":
+                    parts.append("\t")
+                elif node.tag in {word + "br", word + "cr"}:
+                    parts.append("\n")
+                elif node.tag == drawing + "docPr":
+                    label = node.get("descr") or node.get("title")
+                    parts.append(f" [Image: {label}]" if label else " [Image: no alternative text]")
+            lines.append("".join(parts).strip())
+        data = "\n".join(lines).strip().encode("utf-8")
+        if not data or len(data) > MIB:
+            raise ValueError("Word text projection limit")
+        return data
 
 
 def cell_value(cell, shared):
@@ -149,7 +181,7 @@ if __name__ == "__main__":
         source = sys.stdin.buffer.read(20 * MIB + 1)
         if len(source) > 20 * MIB:
             raise ValueError("upload limit")
-        sys.stdout.buffer.write(project(source))
+        sys.stdout.buffer.write(project_word(source) if sys.argv[1:] == ["--word"] else project(source))
     except Exception:
-        sys.stderr.write("Unsupported XLSX or workbook conversion limit exceeded.\n")
+        sys.stderr.write("Unsupported Office file or conversion limit exceeded.\n")
         sys.exit(1)
