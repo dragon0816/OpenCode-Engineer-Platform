@@ -51,18 +51,11 @@ export class ExternalLedger {
       ...(provider === 'claude_code' && { maxTurns: Number(row?.max_turns ?? helperLimitFields.maxTurns.initial) }) };
   }
 
+  // The strict mode setting was removed (DECISIONS 2026-11-30). Its last revision still identifies older snapshots.
   policy() {
-    const row = this.db.prepare(`SELECT id,section FROM web_settings_audit
+    const row = this.db.prepare(`SELECT id FROM web_settings_audit
       WHERE section IN ('external-strict:on','external-strict:off') ORDER BY id DESC LIMIT 1`).get();
-    return { strictMode: row?.section === 'external-strict:on', revision: Number(row?.id ?? 0) };
-  }
-
-  savePolicy(strictMode: boolean, revision: number) {
-    const current = this.policy();
-    if (current.revision !== revision) throw new DelegationError('external-settings-changed');
-    if (current.strictMode !== strictMode) this.db.prepare('INSERT INTO web_settings_audit(section,changed_at) VALUES (?,?)')
-      .run(strictMode ? 'external-strict:on' : 'external-strict:off', Date.now());
-    return this.policy();
+    return { revision: Number(row?.id ?? 0) };
   }
 
   saveSettings(input: Omit<HelperSettings, 'timeoutSeconds'> & { timeoutSeconds?: number }) {

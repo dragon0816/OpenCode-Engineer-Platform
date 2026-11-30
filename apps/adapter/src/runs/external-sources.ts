@@ -20,10 +20,6 @@ const isInside = (root: string, path: string) => {
 };
 export const blockedExternalName = /(?:^|\/)(?:\.(?:git|env|ssh|claude|codex)(?:[./]|$)|(?:AGENTS|CLAUDE)\.md(?:\/|$)|\.mcp\.json$|(?:credentials|secrets)(?:[./]|$))|\.(?:pem|pfx|key)$/i;
 export const blockedExternalText = /-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:^|[\s"'=])(?:sk-(?:proj-|ant-)?[a-z\d_-]{24,}|gh[pousr]_[a-z\d]{30,})\b/i;
-export const checkExternalLabel = (label: Classification, strictMode: boolean, name?: string) => {
-  if (label === 'confidential') throw new DelegationError('external-confidential', name);
-  if (strictMode && label === 'unclassified') throw new DelegationError('external-unclassified', name);
-};
 const sourceVersion = (file: SnapshotFile): string =>
   sha256(canonical([file.sourceId, file.sha256, file.projection?.sha256 ?? null, file.parents.map(sourceVersion)]));
 
@@ -31,26 +27,24 @@ export const maxExternalInput = 40 * MiB;
 const maxReferences = 64;
 export const externalExtension = (name: string) => /\.[a-z0-9]{1,8}$/i.exec(name)?.[0] ?? '.txt';
 
+// Classification labels no longer stop work from reaching a helper (DECISIONS 2026-11-30); only secrets are held back.
 export function collectExternalReferences(references: LocalReferences | undefined, session: string, ids: string[],
-  workspaceLabel: Classification, strictMode: boolean, room: number, projectLabel?: (path: string) => Classification | undefined) {
+  workspaceLabel: Classification, room: number, projectLabel?: (path: string) => Classification | undefined) {
   const entries: Resolved[] = [];
   const revisions: string[] = [];
   for (const id of ids) {
     const reference = references?.get(session, id);
     if (!reference || !references) throw new DelegationError('external-changed', id);
-    if (blockedExternalName.test(reference.name) || references.confidential(reference.path, reference)) {
-      throw new DelegationError('external-confidential', reference.name);
-    }
+    if (blockedExternalName.test(reference.name)) throw new DelegationError('external-secret', reference.name);
     const classification = projectLabel?.(reference.path);
     const label = strictest([workspaceLabel, reference.classification, ...(classification ? [classification] : [])]);
-    checkExternalLabel(label, strictMode, reference.name);
     const selection = references.externalSelection(reference, room, maxUpload, maxReferences - entries.length);
     if ('error' in selection) throw new DelegationError(selection.error === 'external-input-limit' ? selection.error : 'external-changed', reference.name);
     for (const { path, identity, data: encoded } of selection.files) {
       const displayName = path ? `${reference.name}/${path}` : reference.name;
       const data = Buffer.from(encoded, 'base64');
       if (blockedExternalName.test(displayName) || blockedExternalText.test(data.toString('utf8'))) {
-        throw new DelegationError('external-confidential', displayName);
+        throw new DelegationError('external-secret', displayName);
       }
       room -= data.length;
       entries.push({ file: { sourceId: id, name: `${id}-${entries.length + 1}${externalExtension(displayName)}`, displayName,
@@ -98,7 +92,7 @@ export class ExternalSources {
   classify(session: WebSession, id: string, expectedHash: string, label: Classification) {
     const source = this.store.external.source(session.id, id);
     if (!source) throw new DelegationError('external-provenance-missing');
-    const { file } = this.read(session, source, new Map(), new Set(), label === 'public');
+    const { file } = this.read(session, source, new Map(), new Set());
     if (expectedHash !== file.sha256) throw new DelegationError('external-changed');
     this.store.external.classify(source, expectedHash, label);
     return this.inspect(session, id);
@@ -187,12 +181,10 @@ export class ExternalSources {
     previous?: Snapshot['manifest'], targetAgent?: string, referenceIds: string[] = []): Snapshot {
     const target = helpers[provider].id;
     const policy = this.store.external.policy();
-    checkExternalLabel(this.store.external.workspace(target) ?? 'unclassified', policy.strictMode, helpers[provider].name);
     const workspace = targetAgent && this.store.defaultWorkspace(targetAgent);
     if (targetAgent && (!workspace || this.store.agentModelSource(targetAgent) !== provider)) {
       throw new DelegationError('external-settings-changed');
     }
-    if (workspace) checkExternalLabel(this.store.external.workspace(workspace) ?? 'unclassified', policy.strictMode, 'specialist workspace');
     const resolved = new Map<string, Resolved>();
     const entries = [task, ...inputs].map((id) => {
       const source = this.store.external.source(session.id, id);
@@ -205,13 +197,12 @@ export class ExternalSources {
       const changed = [taskFile, ...files].find((file, index) => sourceVersion(file) !== sourceVersion(before[index]));
       if (changed) throw new DelegationError('external-changed', changed.kind === 'owner_text' ? undefined : changed.name);
     }
-    for (const { label, file } of entries) checkExternalLabel(label, policy.strictMode, file.kind === 'owner_text' ? undefined : file.name);
     if (taskFile.kind !== 'owner_text' && taskFile.kind !== 'derived') throw new DelegationError('external-invalid-input');
     const buffers = entries.flatMap(({ data, projection }) => projection ? [data, projection] : [data]);
     const remaining = maxExternalInput - buffers.reduce((size, data) => size + data.length, 0);
     if (remaining < 0) throw new DelegationError('external-input-limit');
     const originLabel = this.store.external.workspace(this.workspace(session)) ?? 'unclassified';
-    const references = collectExternalReferences(this.chat.references, session.id, referenceIds, originLabel, policy.strictMode, remaining,
+    const references = collectExternalReferences(this.chat.references, session.id, referenceIds, originLabel, remaining,
       (path) => this.store.assistantProjects?.classificationForPath(path));
     for (const { file, data } of references.entries) { files.push(file); buffers.push(data); }
     if (taskFile.bytes > 16_000 || new Set(files.map(({ name }) => name.toLowerCase())).size !== files.length) {
@@ -225,7 +216,7 @@ export class ExternalSources {
     return { id: randomUUID(), sessionId: session.id, parentRunId, provider, settingsRevision, digest, manifest, content: Buffer.concat(buffers) };
   }
 
-  private read(session: WebSession, source: ExternalSource, cache: Map<string, Resolved>, chain: Set<string>, marking = false): Resolved {
+  private read(session: WebSession, source: ExternalSource, cache: Map<string, Resolved>, chain: Set<string>): Resolved {
     const prior = cache.get(source.id);
     if (prior) return prior;
     if (source.workspaceId !== this.workspace(session) || chain.has(source.id) || chain.size >= 5 || cache.size >= 24) {
@@ -258,7 +249,6 @@ export class ExternalSources {
       try { path = scopedPath(folder, descriptor.path); }
       catch { throw new DelegationError('external-changed'); }
       rootLabel = this.store.assistantProjects?.classificationForPath(path) ?? 'public';
-      if (this.chat.references?.confidential(path) || rootLabel === 'confidential') throw new DelegationError('external-confidential');
       try {
         checkDirectory(folder);
         if (isInside(this.root, path)) throw new Error('Private path');
@@ -300,12 +290,11 @@ export class ExternalSources {
       provenance = { origin: descriptor.kind };
     }
     if (blockedExternalName.test(name) || blockedExternalText.test(data.toString('utf8')) || projection && blockedExternalText.test(projection.toString('utf8'))) {
-      throw new DelegationError('external-confidential', descriptor.kind === 'owner_text' ? undefined : name);
+      throw new DelegationError('external-secret', descriptor.kind === 'owner_text' ? undefined : name);
     }
     const hash = sha256(data);
     const ledger = this.store.external;
     const inherited = strictest([ledger.workspace(workspaceId) ?? 'unclassified', rootLabel, ...parents.map(({ label }) => label)]);
-    if (marking) checkExternalLabel(inherited, true, descriptor.kind === 'owner_text' ? undefined : name);
     const label = strictest([inherited, ledger.label(source, hash) ?? 'unclassified']);
     const cacheBytes = [...cache.values()].reduce((size, value) => size + value.data.length + (value.projection?.length ?? 0), 0);
     if (cacheBytes + data.length + (projection?.length ?? 0) > 80 * MiB) throw new DelegationError('external-input-limit');

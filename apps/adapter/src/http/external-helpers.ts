@@ -7,7 +7,7 @@ import type { WebMessageCode } from './messages.ts';
 import type { HelperAuthAction } from '../runs/external-cli.ts';
 import { isBrowserCode } from '../runs/external-login.ts';
 
-const namedGate = new Set(['external-confidential', 'external-unclassified', 'external-changed']);
+const namedGate = new Set(['external-confidential', 'external-secret', 'external-changed']);
 export const externalError = (error: DelegationError) => {
   const named = error.item && namedGate.has(error.code);
   return new HttpError(error.code === 'external-invalid-input' ? 400 : 409,
