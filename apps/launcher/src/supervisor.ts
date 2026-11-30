@@ -36,6 +36,10 @@ function config(relay: { baseURL: string; key: string }, aliases: readonly strin
     modelID: alias, capabilities: { tools: true, input: ['text', 'image', 'pdf'], output: ['text'] },
     limit: { context: 32_000, output: 2048 },
   }]));
+  // OEP bounds the history of every model request in its relay (turn limits). OpenCode's own automatic compaction
+  // sends a summary request that carries no OEP turn nonce, so the scoped relay refuses it (409) and the whole turn
+  // fails, again on every retry. Long conversations therefore rely on the relay's history limit only.
+  template.compaction = { auto: false };
   if (web) {
     template.skills = ['./' + skillDiscovery];
     const system = 'Answer the user using the supplied content. Explain when a document cannot be read. Use the authorized OEP tools for the task.';

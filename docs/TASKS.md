@@ -816,3 +816,13 @@ B1-A（主機權限與 Office）合併到已含 B1-B 的 main。 [決策](DECISI
 - [ ] Add a test with a fake process or command line and a temp folder.
 - [x] Gateway health ping: max_tokens 16 → 512, because reasoning models returned empty text and showed as unhealthy (colleague PC: gpt-5.5, gpt-5-mini).
 - [ ] Detect a hand-installed LiteLLM gateway from the process on 127.0.0.1:<port> (`--config <dir>\litellm-config.yaml`, key in `<dir>\.env`), or from scheduled tasks that run scripts in that folder. Accept only the loopback health URL.
+
+
+## 1.0.21 chat turn 409 regression (branch `t3/fix-chat-turn-409-regression`)
+
+- [x] Reproduce on a copy of the owner's 1.0.21 data with a fake gateway: long existing conversations failed with relay 409 because OpenCode's auto compaction sent a nonce-less summary request. [Decision](DECISIONS.md#2026-11-30-turn-off-opencode-auto-compaction-1021-chat-turns-failed-with-relay-409)
+- [x] Turn off OpenCode auto compaction in the generated config; the relay's turn limits bound history.
+- [x] Regression test `tests/e2e/long-conversation.test.ts` (in `test:e2e:browser`): fails without the fix, passes with it.
+- [x] Check other assistants (project assistants, BI) and the instrument MCP path through a fake on the copy.
+- [x] External helpers: same `issue: setup` as 1.0.20, no regression; the owner still needs the admin setup.
+- [ ] Release 1.0.22 (or 1.0.21.x) with the fix, then re-upgrade the owner's PC and run one turn in an old long conversation.

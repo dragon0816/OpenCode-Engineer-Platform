@@ -1997,3 +1997,36 @@ Implements the owner decision above. Gemini CLI (`gemini_cli`, 「Gemini CLI」)
     - the LAN question becoming an ordinary setting.
 - Kept: secrets are never printed, logged or committed, and nothing runs on the owner's machine without the owner's own click or request.
 - The 1.0.21 regression, where every chat turn was rejected by a relay scope check on real data, is fixed so turns are never blocked by such checks.
+
+## 2026-11-30 Turn off OpenCode auto compaction: 1.0.21 chat turns failed with relay 409
+
+- **Symptom.** After the owner's PC was upgraded to 1.0.21, chat turns failed with "The model request failed". Every relay request returned 409 within 1–2 ms with `upstreamStatus: null`. The startup record showed `firstTurn` failed at phase `prompt` with `gatewayAttempted: true`. The owner was rolled back to 1.0.20.
+- **Reproduction.** The 1.0.21 runtime ran against a further copy of the owner's data, with a local fake gateway and Telegram off. Folder paths inside the copied OpenCode database were remapped to the copy.
+  - A new conversation verified.
+  - Turns in existing long conversations failed with the same 409 pattern.
+  - The owner's failing Main conversation failed the same way.
+- **Which check failed.** Temporary local instrumentation of the scoped relay condition (not committed) showed:
+  - turn boundary found, scope present, `stream: true`;
+  - model matched (`gpt-5.4-mini` on both sides);
+  - `live()` returned true;
+  - the nonce check was false: the last user message carried no OEP nonce.
+- **Root cause.** OpenCode stored a `compaction` record with `reason: auto` and `status: failed`, error `OEP relay status 409`, right after the new user message.
+  - OpenCode's automatic compaction sends its own summary request. That request ends with OpenCode's summary prompt, not the OEP turn text, so it has no OEP nonce.
+  - The scoped relay therefore refuses it by design. The compaction fails, the turn fails, and the next turn in that conversation tries to compact again.
+  - In the copy, that conversation had no compaction record before the first 1.0.21 turn. The 1.0.21 turn also added an OpenCode "instructions updated" notice for skill guidance, date and environment.
+  - Why the threshold was first crossed in 1.0.21 is inferred, not measured: the stored context use was about 15k of the declared 32k, and 1.0.21 adds to every request (new skill guidance, more tools).
+- **Impact on the copy.** Without the fix, 7 of the 11 active existing conversations failed, with 33 relay 409s. After the repeated compaction failures, OpenCode itself exited with code 3, so later turns failed at once and a new conversation returned 503. With the fix:
+  - all 10 active existing conversations verified, Main and project assistants, in both workspaces (two more were deleted by the owner and return 404);
+  - new conversations for Main, two project assistants and BI verified;
+  - the instrument MCP server, swapped for a local fake with the same id and grants, was offered, called and answered in a new conversation and in the formerly failing one.
+- **Decision.** The generated OpenCode config sets `compaction: { auto: false }` (`apps/launcher/src/supervisor.ts`). The relay already bounds every request's history (turn limits: recent messages and history bytes), so OpenCode's compaction was redundant. It also could never succeed behind the scoped relay.
+- **Rejected.**
+  - Letting nonce-less summary requests through the relay: it would reopen the path the nonce guard closes (model calls not tied to an admitted OEP turn).
+  - Carrying the nonce into OpenCode's summary prompt: OEP does not control that prompt.
+  - Raising the declared context limit: it only moves the threshold, and long conversations would still fail later.
+- **Why the gates missed it.** Every e2e test starts fresh conversations with short histories. Synthetic models report no usage, so OpenCode never neared its compaction threshold, and no test asserted the absence of refused relay requests on a later turn.
+- **Test.** `tests/e2e/long-conversation.test.ts`, added to `test:e2e:browser` and runnable alone as `test:e2e:long-conversation`.
+  - The synthetic model reports near-limit usage on the first turn.
+  - The second turn must verify, with no refused relay request, and the model must see only the two OEP turns.
+  - Without the fix the second turn produced 15 relay 409s and the test failed.
+- **External helpers (separate report).** 1.0.21 reports the same `issue: setup` as 1.0.20. On the copy, with a stand-in supervisor exiting the way it does before the admin setup (exit 11), Codex and Claude Code (enabled) showed `isolation: unavailable`, `issue: setup`, without a crash. Cursor and Gemini are disabled in the owner's settings and are not checked. No helper code changed between 1.0.20 and 1.0.21. "All helpers unusable" is consistent with every chat turn failing at the relay (inferred), plus the pending admin setup.
