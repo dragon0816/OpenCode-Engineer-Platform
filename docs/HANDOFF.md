@@ -718,3 +718,30 @@ Branch `t3/integrate-electron-desktop` (from local main dfe1d89 plus 043f8a6). D
   - async sandbox jobs;
   - the intermittent first-turn reconcile;
   - B1 (now 1.0.21).
+
+## 2026-11-30: owner PC upgraded to 1.0.21
+
+- **Contents:**
+  - B1: host grants and Office, OCR, fields and intranet web, and the agent `oep_terminal`;
+  - the PowerShell `-ExecutionPolicy Bypass` startup fix for the colleague PC;
+  - stage codes for startup failures;
+  - a 20 s Credential Manager timeout;
+  - the packaged desktop e2e fixes (no more silent skips);
+  - the OEP side of the local gateway handoff.
+- **Gates on main:**
+  - All 22 gates in part 1 passed, then the builds.
+  - Desktop dry run on a copy of real data: web migrations 34→36, reconcile OK.
+  - Passed: browser, install, upgrade, backup, windows, web, release:bundled, and excel against the real Gateway.
+  - `test:e2e:desktop` passed 5/5 with 0 skipped. Use `OEP_TEST_DESKTOP_RELEASE` = the release desktop ZIP and `OEP_TEST_BROWSER_RELEASE` = the standard 0.0.0 ZIP, per RELEASE_CHECKLIST. The same-version 0.0.0/0.0.0 pair fails by design.
+- **Setup:** SHA-256 33de547d…, 228.8 MiB. Result: `已升級至 1.0.21。資料比對通過。`, `gateway apply pack-absent`.
+- **Live check:**
+  - `v1.0.21` is shown.
+  - Doctor reports gateway ok and versions ok.
+  - 40 Skills are installed: Office automation is on for Main, the test-harness builder is off.
+  - The host permissions entry is present.
+- **Open, for 1.0.22:**
+  - the built-in gateway port (in progress, `1.0.22 built-in LLM gateway`) with the LAN option;
+  - merge `t3/marketplace-skill-roundtrip` (8bc5d05, c1c34fe);
+  - the marketplace Skill test waits for owner approval in the Review queue;
+  - the marketplace security items in `OEP-ops\marketplace-tunnel.md` §6;
+  - whether to mix Office and OCR steps in one Workflow (owner's call).
