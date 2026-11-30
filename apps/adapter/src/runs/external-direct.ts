@@ -1,10 +1,10 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { readFileSync, rmSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DelegationError } from './delegation-ledger.ts';
-import { helperEnvironment, type HelperAuthAction } from './external-cli.ts';
+import { cliVersion, helperEnvironment, type HelperAuthAction } from './external-cli.ts';
 import type { CliReceipt, ExternalLauncher, HelperCli } from './external-executor.ts';
 import { helperLimitFields, type Provider } from './external-ledger.ts';
 import { loginOutput, type LoginRelay } from './external-login.ts';
@@ -18,9 +18,10 @@ export const configuredPathVariable: Record<Provider, string> = {
   claude_code: 'OEP_CLAUDE_CODE_PATH', codex_cli: 'OEP_CODEX_CLI_PATH', cursor_agent: 'OEP_CURSOR_AGENT_PATH', gemini_cli: 'OEP_GEMINI_CLI_PATH',
 };
 const commandNames: Record<Provider, string[]> = {
-  claude_code: ['claude'], codex_cli: ['codex'], cursor_agent: ['cursor-agent'], gemini_cli: ['gemini'],
+  claude_code: ['claude'], codex_cli: ['codex'], cursor_agent: ['cursor-agent', 'agent'], gemini_cli: ['gemini'],
 };
-const runnable = /\.(?:exe|cmd|bat|com)$/i;
+const runnable = /\.(?:exe|cmd|bat|com|ps1)$/i;
+const extensions = ['.com', '.exe', '.bat', '.cmd', '.ps1'];
 const maximumOutput = 200_000;
 const probeDeadline = 20_000;
 const loginDeadline = 170_000;
@@ -30,48 +31,113 @@ const jobScript = fileURLToPath(new URL('../../../../scripts/windows/helper-proc
 export function environmentValue(environment: NodeJS.ProcessEnv, name: string) {
   if (environment[name] !== undefined) return environment[name];
   const upper = name.toUpperCase();
-  return Object.entries(environment).find(([key]) => key.toUpperCase() === upper)?.[1];
+  const key = Object.keys(environment).find((key) => key.toUpperCase() === upper);
+  return key === undefined ? undefined : environment[key];
 }
 
-const isFile = (path: string) => {
+export const isFile = (path: string) => {
   try { return statSync(path).isFile(); }
   catch { return false; }
 };
 
+function windowsDirectory(root: string | undefined, ...parts: string[]) {
+  return root && win32.isAbsolute(root) ? [win32.join(root, ...parts)] : [];
+}
+
+export function pathFolders(environment: NodeJS.ProcessEnv) {
+  return (environmentValue(environment, 'PATH') ?? '').split(';')
+    .map((folder) => folder.trim().replace(/^"(.*)"$/, '$1')).filter(win32.isAbsolute);
+}
+
+export function nodeManagerFolders(environment: NodeJS.ProcessEnv) {
+  const local = environmentValue(environment, 'LOCALAPPDATA');
+  const roots = new Set([...windowsDirectory(environmentValue(environment, 'NVM_HOME')),
+    ...windowsDirectory(environmentValue(environment, 'APPDATA'), 'nvm')]);
+  const versions = (root: string) => {
+    try {
+      return readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory() && /^v\d+\.\d+\.\d+$/i.test(entry.name))
+        .map(({ name }) => name).sort((a, b) => b.localeCompare(a, 'en', { numeric: true })).map((name) => win32.join(root, name));
+    } catch { return []; }
+  };
+  return [...windowsDirectory(environmentValue(environment, 'NVM_SYMLINK')), ...[...roots].flatMap((root) => [root, ...versions(root)]),
+    ...windowsDirectory(environmentValue(environment, 'VOLTA_HOME'), 'bin'), ...windowsDirectory(local, 'Volta', 'bin')];
+}
+
+export function userNodeFolders(environment: NodeJS.ProcessEnv) {
+  const programs = ['ProgramFiles', 'ProgramFiles(x86)'].flatMap((name) => windowsDirectory(environmentValue(environment, name), 'nodejs'));
+  return [...new Set([...pathFolders(environment), ...programs, ...nodeManagerFolders(environment)])]
+    .filter((folder) => isFile(win32.join(folder, 'node.exe')));
+}
+
+export function prependPath(environment: Record<string, string>, folder: string) {
+  const path = Object.keys(environment).find((key) => key.toUpperCase() === 'PATH') ?? 'PATH';
+  environment[path] = [folder, environment[path]].filter(Boolean).join(';');
+}
+
+function cursorVersionEnvironment(owner: NodeJS.ProcessEnv) {
+  // A generic agent on PATH has not been identified yet, so only give it the environment needed for a version check.
+  const environment: Record<string, string> = { NO_OPEN_BROWSER: '1' };
+  for (const name of ['SystemRoot', 'WINDIR', 'ComSpec', 'PATH', 'PATHEXT', 'USERPROFILE', 'HOME', 'APPDATA', 'LOCALAPPDATA',
+    'ProgramFiles', 'TEMP', 'TMP']) {
+    const value = environmentValue(owner, name);
+    if (value !== undefined) environment[name] = value;
+  }
+  return environment;
+}
+
 // Where the providers' own Windows installers put the CLI.
 function knownLocations(provider: Provider, environment: NodeJS.ProcessEnv) {
-  const at = (root: string | undefined, ...parts: string[]) => root && win32.isAbsolute(root) ? [win32.join(root, ...parts)] : [];
   const home = environmentValue(environment, 'USERPROFILE');
   const roaming = environmentValue(environment, 'APPDATA');
   const local = environmentValue(environment, 'LOCALAPPDATA');
-  if (provider === 'claude_code') return [...at(home, '.local', 'bin', 'claude.exe'), ...at(roaming, 'npm', 'claude.cmd')];
-  if (provider === 'codex_cli') return [...at(roaming, 'npm', 'codex.cmd'), ...at(home, '.local', 'bin', 'codex.exe')];
+  const at = windowsDirectory;
+  const launchers = (folders: string[], names: string[]) => folders.flatMap((folder) =>
+    names.flatMap((name) => ['.cmd', '.ps1', '.exe'].map((extension) => win32.join(folder, name + extension))));
+  const npm = at(roaming, 'npm');
+  if (provider === 'claude_code') return [...at(home, '.local', 'bin', 'claude.exe'), ...launchers(npm, ['claude'])];
+  if (provider === 'codex_cli') return [...launchers(npm, ['codex']), ...at(home, '.local', 'bin', 'codex.exe')];
   if (provider === 'cursor_agent') {
-    return [...at(local, 'cursor-agent', 'cursor-agent.cmd'), ...at(local, 'cursor-agent', 'agent.cmd'),
+    return [...launchers(at(local, 'cursor-agent'), commandNames.cursor_agent),
       ...at(home, '.local', 'bin', 'cursor-agent.exe')];
   }
-  return at(roaming, 'npm', 'gemini.cmd');
+  return launchers([...npm, ...nodeManagerFolders(environment), ...at(local, 'pnpm')], ['gemini']);
 }
 
 // Finds the CLI the way the owner's terminal would: the configured path, then the known install locations, then PATH.
 // With search off only the configured path counts, so tests never pick up a CLI installed on the test computer.
-export function findHelperCli(provider: Provider, environment: NodeJS.ProcessEnv, search = true) {
+export async function findHelperCli(provider: Provider, environment: NodeJS.ProcessEnv, search = true,
+  signal = AbortSignal.timeout(probeDeadline)) {
+  signal.throwIfAborted();
   const configured = environmentValue(environment, configuredPathVariable[provider])?.trim().replace(/^"(.*)"$/, '$1');
   if (configured && isAbsolute(configured) && runnable.test(configured) && isFile(configured)) return configured;
   if (!search) return;
   for (const path of knownLocations(provider, environment)) if (isFile(path)) return path;
-  const extensions = (environmentValue(environment, 'PATHEXT') ?? '.COM;.EXE;.BAT;.CMD').split(';')
-    .map((value) => value.trim().toLowerCase()).filter((value) => runnable.test(value));
-  for (const folder of (environmentValue(environment, 'PATH') ?? '').split(';')) {
-    const directory = folder.trim().replace(/^"(.*)"$/, '$1');
-    if (!directory || !win32.isAbsolute(directory)) continue;
+  const pathExtensions = environmentValue(environment, 'PATHEXT')?.split(';')
+    .map((value) => value.trim().toLowerCase()).filter((value) => extensions.includes(value));
+  const suffixes = new Set([...(pathExtensions ?? extensions), '.ps1']);
+  for (const directory of pathFolders(environment)) {
     for (const name of commandNames[provider]) {
-      for (const extension of extensions) {
+      for (const extension of suffixes) {
         const path = win32.join(directory, name + extension);
-        if (isFile(path)) return path;
+        if (!isFile(path)) continue;
+        if (name !== 'agent' || win32.dirname(path).split(/[\\/]/).some((part) => /^(?:\.?cursor|cursor-agent)$/i.test(part))) return path;
+        const receipt = await runHelperProcess({ file: path, args: ['--version'], cwd: ownerHome(environment),
+          environment: cursorVersionEnvironment(environment), signal, timeoutMs: 5_000 });
+        signal.throwIfAborted();
+        if (receipt.exit === 0 && !receipt.reason && cliVersion(provider, receipt.stdout)) return path;
       }
     }
   }
+}
+
+export function ownerHome(environment: NodeJS.ProcessEnv) {
+  const profile = environmentValue(environment, 'USERPROFILE');
+  return profile && isAbsolute(profile) && statSync(profile, { throwIfNoEntry: false })?.isDirectory() ? profile : homedir();
+}
+
+export function windowsPowerShell(environment: NodeJS.ProcessEnv) {
+  const windows = environmentValue(environment, 'SystemRoot') ?? process.env.SystemRoot ?? 'C:\\Windows';
+  return win32.join(windows, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 }
 
 // Quotes one argument for the Microsoft C runtime command-line parser.
@@ -92,6 +158,10 @@ const shellEscape = (value: string) => value.replace(shellMeta, '^$1');
 // npm and the Cursor installer install .cmd launchers, which only cmd.exe can start. cmd.exe reads the line once and the
 // launcher passes %* on, where it is read again, so each argument is quoted and its special characters escaped twice.
 export function helperCommand(file: string, args: string[], environment: NodeJS.ProcessEnv) {
+  if (/\.ps1$/i.test(file)) {
+    args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file, ...args];
+    file = windowsPowerShell(environment);
+  }
   if (/\.(?:cmd|bat)$/i.test(file)) {
     const windows = environmentValue(environment, 'SystemRoot') ?? process.env.SystemRoot ?? 'C:\\Windows';
     const shell = win32.join(windows, 'System32', 'cmd.exe');
@@ -105,6 +175,7 @@ export function helperCommand(file: string, args: string[], environment: NodeJS.
 type Launch = {
   file: string; args: string[]; cwd: string; environment: Record<string, string>; signal: AbortSignal; timeoutMs: number;
   input?: string; job?: boolean; relay?: { provider: Provider; relay?: LoginRelay; answer?: string };
+  onOutput?: () => void;
 };
 
 // The Job wrapper exits 250 when processes the CLI started could not be ended, and 251 when it could not start the CLI.
@@ -114,9 +185,7 @@ const jobFailure = 251;
 function startProcess({ file, args, cwd, environment, job }: Launch): ChildProcessWithoutNullStreams {
   const command = helperCommand(file, args, environment);
   if (job && process.platform === 'win32') {
-    const windows = environmentValue(environment, 'SystemRoot') ?? process.env.SystemRoot!;
-    const powershell = join(windows, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-    return spawn(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', jobScript,
+    return spawn(windowsPowerShell(environment), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', jobScript,
       '-Executable', command.file, '-CommandLine', Buffer.from(command.line, 'utf8').toString('base64'), '-Directory', cwd],
     { cwd, env: environment, stdio: 'pipe', windowsHide: true });
   }
@@ -135,7 +204,7 @@ function endTree(child: ChildProcessWithoutNullStreams, job: boolean) {
 }
 
 export function runHelperProcess(launch: Launch): Promise<CliReceipt> {
-  const { signal, timeoutMs, input, relay } = launch;
+  const { signal, timeoutMs, input, relay, onOutput } = launch;
   signal.throwIfAborted();
   const job = Boolean(launch.job && process.platform === 'win32');
   const child = startProcess(launch);
@@ -167,6 +236,7 @@ export function runHelperProcess(launch: Launch): Promise<CliReceipt> {
         return;
       }
       streams[stream].push(chunk);
+      onOutput?.();
     };
     child.stdout.on('data', collect(0));
     child.stderr.on('data', collect(1));
@@ -245,17 +315,20 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
   const search = options.search ?? true;
   const job = options.job ?? true;
   const loginTimeoutMs = options.loginTimeoutMs ?? loginDeadline;
-  const home = () => {
-    const profile = environmentValue(owner, 'USERPROFILE');
-    return profile && isAbsolute(profile) && statSync(profile, { throwIfNoEntry: false })?.isDirectory() ? profile : homedir();
-  };
   return {
     async connect(provider, signal) {
       signal.throwIfAborted();
-      const file = findHelperCli(provider, owner, search);
+      const file = await findHelperCli(provider, owner, search, signal);
       if (!file) return { installation: 'missing' };
+      // OEP may still have an old PATH when the owner installs Node while the workbench is open.
+      const node = search && provider === 'gemini_cli' && userNodeFolders(owner)[0];
+      const environment = (operation: 'probe' | 'login' | 'run') => {
+        const env = helperEnvironment(provider, owner, operation);
+        if (node) prependPath(env, node);
+        return env;
+      };
       const launch = (args: string[], stop: AbortSignal, operation: 'probe' | 'login', extra: Partial<Launch> = {}) =>
-        runHelperProcess({ file, args, cwd: home(), environment: helperEnvironment(provider, owner, operation), signal: stop,
+        runHelperProcess({ file, args, cwd: ownerHome(owner), environment: environment(operation), signal: stop,
           timeoutMs: operation === 'login' ? loginTimeoutMs : probeDeadline, ...extra });
       const cli: HelperCli = {
         probe: async (args, stop) => {
@@ -291,7 +364,7 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
           stop.throwIfAborted();
           await release();
           stop.throwIfAborted();
-          return runHelperProcess({ file, args, cwd: copy.work.root, environment: helperEnvironment(provider, owner, 'run'), signal: stop,
+          return runHelperProcess({ file, args, cwd: copy.work.root, environment: environment('run'), signal: stop,
             timeoutMs, input: copy.prompt, job });
         },
       };

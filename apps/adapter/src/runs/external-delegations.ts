@@ -4,6 +4,7 @@ import { DelegationError, type DelegationFile, type DelegationParent, type Deleg
 import type { Dispatcher } from './dispatcher.ts';
 import { helperReady, unavailableHelper, type HelperAuthAction, type HelperStatus } from './external-cli.ts';
 import { ExternalExecutionUnknown, type ExternalExecutor } from './external-executor.ts';
+import type { HelperInstaller, HelperInstallResult, InstallableHelper, InstallStage } from './external-install.ts';
 import type { LoginRelay } from './external-login.ts';
 import { externalProvider, helpers, type Provider, type Snapshot } from './external-ledger.ts';
 import { blockedExternalText, maxExternalInput, type ExternalSources } from './external-sources.ts';
@@ -17,6 +18,7 @@ export type ExternalWorkerOptions = {
   executor?: ExternalExecutor;
   synthetic?: (snapshot: Snapshot) => void;
   intakeFixture?: (provider: Provider) => HelperStatus | undefined;
+  installHelper?: HelperInstaller;
   // Check the enabled helpers in the background when the adapter starts, as after an upgrade or a settings restart.
   checkOnStart?: boolean;
 };
@@ -29,6 +31,7 @@ export class ExternalDelegations {
   private readonly options: ExternalWorkerOptions;
   private readonly active = new Map<string, { stop: AbortController; checkPolicy: () => void }>();
   private checks: Promise<unknown> = Promise.resolve();
+  private installing = false;
   private readonly closing = new AbortController();
 
   constructor(store: WebStore, dispatcher: Dispatcher, sources: ExternalSources,
@@ -193,16 +196,38 @@ export class ExternalDelegations {
     if (status.installation !== 'detected') throw new DelegationError('external-cli-unsupported');
   }
 
-  async refresh(provider: Provider) {
-    await this.check(provider);
+  async refresh(provider: Provider, signal = this.closing.signal) {
+    await this.check(provider, signal);
     return this.status(provider);
+  }
+
+  async install(provider: InstallableHelper, client: AbortSignal, redact: (text: string) => string,
+    progress: (stage: InstallStage) => void): Promise<HelperInstallResult> {
+    if (!this.options.installHelper) return { issue: 'unavailable' };
+    if (this.installing) return { issue: 'busy' };
+    this.installing = true;
+    const signal = AbortSignal.any([client, this.closing.signal]);
+    try {
+      progress('checking');
+      const initial = await this.refresh(provider, signal);
+      signal.throwIfAborted();
+      if (initial.installation === 'detected') return { status: initial };
+      if (initial.installation !== 'missing') return { issue: 'not-found' };
+      progress('installing');
+      const result = await this.options.installHelper(provider, signal, redact, () => progress('working'));
+      signal.throwIfAborted();
+      if ('issue' in result) return result;
+      progress('checking');
+      const status = await this.refresh(provider, signal);
+      return status.installation === 'detected' ? { status } : { issue: 'not-found', ...(result.output && { output: result.output }) };
+    } finally { this.installing = false; }
   }
 
   // Checks run one at a time, so 「全部重新檢查」 does not start every helper CLI at once on a slow computer. Each check
   // gets its own deadline when its turn comes.
-  private check(provider: Provider) {
-    const turn = this.checks.then(() => this.closing.signal.aborted ? undefined :
-      this.options.executor?.refresh(provider, AbortSignal.any([AbortSignal.timeout(30_000), this.closing.signal])));
+  private check(provider: Provider, signal = this.closing.signal) {
+    const turn = this.checks.then(() => signal.aborted ? undefined :
+      this.options.executor?.refresh(provider, AbortSignal.any([AbortSignal.timeout(30_000), signal])));
     this.checks = turn.catch(() => {});
     return turn;
   }

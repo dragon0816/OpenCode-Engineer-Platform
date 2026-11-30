@@ -52,8 +52,10 @@ const serviceVariable = /^(?:OEP_|OPENCODE_|LITELLM_|NODE_OPTIONS$|NODE_TEST_CON
 
 export function helperEnvironment(provider: Provider, owner: NodeJS.ProcessEnv, operation: 'probe' | 'login' | 'run') {
   const environment: Record<string, string> = {};
-  for (const [name, value] of Object.entries(owner)) {
-    if (value !== undefined && !serviceVariable.test(name)) environment[name] = value;
+  for (const name of Object.keys(owner)) {
+    if (serviceVariable.test(name)) continue;
+    const value = owner[name];
+    if (value !== undefined) environment[name] = value;
   }
   // Sign-in opens the browser as the CLI does. Checks and headless work never open one.
   if (operation !== 'login') {

@@ -29,6 +29,7 @@ import { parseTurnLimits, turnLimitFields } from './opencode/turn-limits.ts';
 import { budgetFields, DelegationError, delegationPresets, isDelegationPreset, parseDelegationBudgets } from './runs/delegation-ledger.ts';
 import { DelegationService } from './runs/delegation.ts';
 import { ExternalDelegations, type ExternalWorkerOptions } from './runs/external-delegations.ts';
+import { canInstallHelper } from './runs/external-install.ts';
 import { helperDoctorReason, helperDoctorState, helperReady } from './runs/external-cli.ts';
 import { LoginExchange } from './runs/external-login.ts';
 import { ExternalSources } from './runs/external-sources.ts';
@@ -1246,6 +1247,24 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const result = await external.refresh(provider);
       doctor.observe('helpers', { status: helperReady(result) ? 'ok' : 'degraded', reason: helperDoctorReason(result) }, helperRefs.get(provider));
       send(response, 200, result);
+      return;
+    }
+    if (path === '/api/settings/external-helpers/install' && method === 'POST') {
+      const { provider, ...extra } = await body(request, 1024);
+      if (!canInstallHelper(provider) || Object.keys(extra).length) throw invalidExternal();
+      const client = new AbortController();
+      response.once('close', () => client.abort());
+      if (response.destroyed) return;
+      response.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8' });
+      response.flushHeaders();
+      const result = await external.install(provider, client.signal, runtime.redact, (stage) => {
+        if (!response.destroyed) response.write(JSON.stringify({ stage }) + '\n');
+      });
+      if (response.destroyed) return;
+      if ('status' in result) {
+        doctor.observe('helpers', { status: helperDoctorState(result.status), reason: helperDoctorReason(result.status) }, helperRefs.get(provider));
+      }
+      response.end(JSON.stringify(result) + '\n');
       return;
     }
     if (path === '/api/settings/external-helpers/auth' && method === 'POST') {

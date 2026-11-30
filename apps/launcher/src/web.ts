@@ -3,6 +3,7 @@ import { basename, dirname, isAbsolute, join } from 'node:path';
 import { startAdapter } from '../../adapter/src/main.ts';
 import { ExternalExecutor } from '../../adapter/src/runs/external-executor.ts';
 import { directExternalHelpers } from '../../adapter/src/runs/external-direct.ts';
+import { externalHelperInstaller } from '../../adapter/src/runs/external-install.ts';
 import { WebStore } from '../../adapter/src/runs/web-store.ts';
 import { canonicalWorkspaceDirectory, checkDirectory } from '../../adapter/src/runs/workspace.ts';
 import { acquireBrowserLauncher, openBrowser, requestedReopen } from './browser.ts';
@@ -102,8 +103,11 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
         // Helpers run directly as the owner. Tests never look for CLIs installed on the test computer: only the
         // packaged desktop test runs helpers, and only the fake CLIs it names by their configured paths.
         const desktopTest = process.env.OEP_DESKTOP_E2E === '1';
-        const external = test || process.env.NODE_TEST_CONTEXT && !desktopTest ? undefined :
-          { executor: new ExternalExecutor(root, directExternalHelpers({ search: !process.env.NODE_TEST_CONTEXT })), checkOnStart: true };
+        const synthetic = Boolean(process.env.NODE_TEST_CONTEXT);
+        const external = test || synthetic && !desktopTest ? undefined : {
+          executor: new ExternalExecutor(root, directExternalHelpers({ search: !synthetic && !desktopTest })), checkOnStart: true,
+          ...(!synthetic && !desktopTest && process.platform === 'win32' && { installHelper: externalHelperInstaller() }),
+        };
         const service = adapter = await startAdapter(root, runtime, requestStop, !test && !process.env.NODE_TEST_CONTEXT, restart.resolve,
           undefined, external, undefined, undefined, { dataRoot: dirname(root), gatewayCredentials: credentials,
             gatewayCurrent: gateway, fetchGateway: test?.fetchGateway, projectSecretStore });

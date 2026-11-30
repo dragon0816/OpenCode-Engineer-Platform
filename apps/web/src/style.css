@@ -1105,10 +1105,11 @@ summary { cursor: pointer; }
   border: 1px solid var(--line); border-radius: var(--radius-control);
 }
 .provider-row:has([aria-current="page"]) { border-color: var(--focus); background: var(--selected); }
-#settings-view .provider-row button {
+#settings-view .provider-row > button {
   display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; text-align: start;
   gap: var(--space-2); min-inline-size: 0; border-color: transparent; color: var(--text); background: transparent;
 }
+.provider-row-actions { display: grid; justify-items: end; gap: var(--space-1); }
 .provider-icon {
   display: grid; place-items: center; min-inline-size: 1.7rem; min-block-size: 1.7rem;
   border-radius: var(--radius-control); background: var(--code-surface); color: var(--link);
@@ -1582,6 +1583,7 @@ option .provider-logo { margin-inline-end: var(--space-1); }
 }
 .external-dialog textarea { inline-size: 100%; min-block-size: 6rem; }
 .external-dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.external-dialog .external-install-output { max-block-size: 10rem; overflow: auto; }
 .external-dialog details label,
 .external-login-prompt label { display: block; margin-block: .6rem; }
 .external-login-link { color: var(--link); }

@@ -38,22 +38,63 @@ else console.log(JSON.stringify({ args, cwd: process.cwd(), user: userInfo().use
   service: Object.keys(process.env).filter((key) => key.toUpperCase().startsWith('OEP_')) }));
 `;
 
-test('helper CLIs are found on the configured path, then the known install locations, then PATH', { skip: !windows }, (t) => {
+test('helper CLIs are found on the configured path, then the known install locations, then PATH', { skip: !windows }, async (t) => {
   const root = folder(t);
   const onPath = syntheticCli(join(root, 'path bin'), 'codex', echoCli);
   const known = syntheticCli(join(root, 'roaming', 'npm'), 'codex', echoCli);
   const configured = syntheticCli(join(root, 'configured'), 'my-codex', echoCli);
   const base = { PATH: [join(root, 'missing'), join(root, 'path bin')].join(';'), PATHEXT: '.COM;.EXE;.BAT;.CMD', USERPROFILE: root };
-  assert.equal(findHelperCli('codex_cli', base), onPath);
-  assert.equal(findHelperCli('codex_cli', { ...base, APPDATA: join(root, 'roaming') }), known);
-  assert.equal(findHelperCli('codex_cli', { ...base, APPDATA: join(root, 'roaming'), OEP_CODEX_CLI_PATH: configured }), configured);
+  assert.equal(await findHelperCli('codex_cli', base), onPath);
+  assert.equal(await findHelperCli('codex_cli', { ...base, APPDATA: join(root, 'roaming') }), known);
+  assert.equal(await findHelperCli('codex_cli', { ...base, APPDATA: join(root, 'roaming'), OEP_CODEX_CLI_PATH: configured }), configured);
   // A configured path that is not there falls back to the usual places; without search only the configured path counts.
-  assert.equal(findHelperCli('codex_cli', { ...base, OEP_CODEX_CLI_PATH: join(root, 'gone.cmd') }), onPath);
-  assert.equal(findHelperCli('codex_cli', base, false), undefined);
-  assert.equal(findHelperCli('codex_cli', { ...base, [configuredPathVariable.codex_cli]: configured }, false), configured);
-  assert.equal(findHelperCli('claude_code', base), undefined);
+  assert.equal(await findHelperCli('codex_cli', { ...base, OEP_CODEX_CLI_PATH: join(root, 'gone.cmd') }), onPath);
+  assert.equal(await findHelperCli('codex_cli', base, false), undefined);
+  assert.equal(await findHelperCli('codex_cli', { ...base, [configuredPathVariable.codex_cli]: configured }, false), configured);
+  assert.equal(await findHelperCli('claude_code', base), undefined);
   // Windows environment names are case-insensitive.
-  assert.equal(findHelperCli('codex_cli', { Path: join(root, 'path bin'), UserProfile: root }), onPath);
+  assert.equal(await findHelperCli('codex_cli', { Path: join(root, 'path bin'), UserProfile: root }), onPath);
+});
+
+test('a PowerShell CLI on PATH runs with the helper arguments even when PATHEXT omits .ps1', { skip: !windows }, async (t) => {
+  const root = folder(t);
+  const file = join(root, 'gemini.ps1');
+  writeFileSync(file, "if ($args[0] -eq '--version') { '1.2.3' } else { exit 1 }\r\n");
+  const owner = { USERPROFILE: root, GEMINI_CLI_HOME: root, PATH: root, PATHEXT: '.EXE;.CMD' };
+  assert.equal(await findHelperCli('gemini_cli', owner), file);
+  assert.equal(await findHelperCli('gemini_cli', { OEP_GEMINI_CLI_PATH: file }, false), file);
+  const executor = new ExternalExecutor(root, directExternalHelpers({ environment: owner }));
+  assert.deepEqual(await executor.refresh('gemini_cli', AbortSignal.timeout(20_000)),
+    { installation: 'detected', version: '1.2.3', login: 'signedOut' });
+});
+
+test('generic agent on PATH must report a Cursor version or be in a Cursor folder', { skip: !windows }, async (t) => {
+  const root = folder(t);
+  syntheticCli(join(root, 'other'), 'agent', "console.log('agent 1.2.3');");
+  const onPath = syntheticCli(join(root, 'bin'), 'agent', "if (!process.env.CURSOR_API_KEY) console.log('2026.11.22-e9042b2');");
+  const underCursor = syntheticCli(join(root, 'Cursor', 'bin'), 'agent', 'throw Error()');
+  const owner = { USERPROFILE: root, PATH: join(root, 'other'), CURSOR_API_KEY: 'synthetic-cursor-credential' };
+  assert.equal(await findHelperCli('cursor_agent', owner), undefined);
+  assert.equal(await findHelperCli('cursor_agent', { ...owner, PATH: join(root, 'Cursor') + '\\..\\other' }), undefined);
+  assert.equal(await findHelperCli('cursor_agent', { ...owner, PATH: owner.PATH + ';' + join(root, 'bin') }), onPath);
+  assert.equal(await findHelperCli('cursor_agent', { ...owner, PATH: join(root, 'Cursor', 'bin') }), underCursor);
+});
+
+test('Gemini is found in nvm, Volta and pnpm locations before PATH', { skip: !windows }, async (t) => {
+  const root = folder(t);
+  const onPath = syntheticCli(join(root, 'bin'), 'gemini', '');
+  const owner = { PATH: join(root, 'bin') };
+  const locations = [
+    [{ NVM_HOME: join(root, 'nvm-a') }, join(root, 'nvm-a', 'v24.10.0')],
+    [{ APPDATA: join(root, 'roaming') }, join(root, 'roaming', 'nvm', 'v22.3.0')],
+    [{ LOCALAPPDATA: join(root, 'volta') }, join(root, 'volta', 'Volta', 'bin')],
+    [{ LOCALAPPDATA: join(root, 'pnpm') }, join(root, 'pnpm', 'pnpm')],
+  ] as const;
+  assert.equal(await findHelperCli('gemini_cli', owner), onPath);
+  for (const [environment, location] of locations) {
+    const file = syntheticCli(location, 'gemini', '');
+    assert.equal(await findHelperCli('gemini_cli', { ...owner, ...environment }), file);
+  }
 });
 
 test('command lines keep every argument intact through .cmd launchers', () => {
@@ -67,6 +108,9 @@ test('command lines keep every argument intact through .cmd launchers', () => {
   assert.deepEqual(shim.args.slice(0, 3), ['/d', '/s', '/c']);
   assert.equal(shim.verbatim, true);
   assert.equal(shim.args[3], '"C:\\Users\\A^ B\\npm\\codex.cmd ^^^"a^^^&b^^^""');
+  const script = helperCommand('C:\\Tools A\\gemini.ps1', ['--version'], { SystemRoot: 'C:\\Windows' });
+  assert.equal(script.file, 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
+  assert.deepEqual(script.args, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', 'C:\\Tools A\\gemini.ps1', '--version']);
 });
 
 test('a fake CLI found on PATH runs directly as the owner in the work folder, with no isolation in its status',

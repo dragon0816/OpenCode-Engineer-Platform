@@ -2279,6 +2279,13 @@ Branch `t3/integ-1023` (main 1.0.22 + external helpers without isolation + Sales
   - Gemini: `npm install -g @google/gemini-cli`.
   - The SDK route stays possible later as a per-user download with an API key entered through secure secret entry, if the owner prefers API keys.
 
+## 2026-12-01 Install missing external helpers from Settings and Doctor
+
+- Windows discovery checks the configured path first, then known locations, then PATH. It accepts PowerShell launchers and verifies generic `agent` PATH entries by a Cursor version or installation folder. Gemini discovery includes nvm, Volta and pnpm.
+- A missing Cursor Agent or Gemini CLI opens a Traditional Chinese or English install dialog when the owner turns on the helper. Settings rows and the helper's Doctor details open the same dialog. Clicking Install starts the official Cursor Windows command or runs Gemini's npm install with the npm next to the user's Node.js. If Node.js is missing, the dialog links to the official download.
+- The installer runs as the owner and has a three-minute deadline. The dialog reports progress and shows a short redacted output tail on failure. On success OEP rechecks the CLI, shows its version and offers sign-in. If the owner opened the dialog by turning on the helper, OEP also saves that choice after a successful recheck.
+- Tests use fake installers and CLIs. API coverage checks progress, rediscovery, failure redaction and the Node.js prerequisite. Chromium covers both locales and the shared Settings and Doctor action.
+
 ## 2026-11-30 BI card review bulk buttons and publishing on 1.0.23 (owner report, not reproduced)
 
 Branch `t3/fix-bi-review-publishing-convert`.

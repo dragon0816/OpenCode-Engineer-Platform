@@ -3643,7 +3643,7 @@ const showDoctorTarget = bindDoctor(area => {
   const target = find({ search: 'browser-search-engine', helpers: 'external-helper-settings',
     maintenance: 'open-doctor', backups: 'open-doctor', versions: 'about-details' }[area] ?? 'settings-' + section + '-title');
   if (target) { target.tabIndex = -1; target.focus(); }
-}, () => showProductDocs('#oep-doc=1.0.18/operations/upgrade'));
+}, () => showProductDocs('#oep-doc=1.0.18/operations/upgrade'), externalSettings.install);
 window.addEventListener('hashchange', () => {
   const hash = location.hash;
   showProductDocs(hash);
