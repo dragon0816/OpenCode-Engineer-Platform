@@ -326,9 +326,8 @@ test('installs and publishes plugins and MCP servers only when the marketplace a
     const executable = join(folder, 'synthetic-mcp.exe');
     assert.equal((await post('install-mcp', { token: consent.token, consent: true, executable: join(folder, 'other.exe'), cwd: folder }, 400))
       .errorDetail.code, 'share-mcp-program');
-    assert.equal((await post('install-mcp', { token: consent.token, consent: false, executable, cwd: folder }, 400)).errorDetail.code,
-      'share-invalid-input');
-    const installed = await post('install-mcp', { token: consent.token, consent: true, executable, cwd: folder });
+    // A legacy consent field is ignored. The Install request grants the descriptor as of 1.0.23.
+    const installed = await post('install-mcp', { token: consent.token, consent: false, executable, cwd: folder });
     assert.deepEqual(installed.server.environment, ['SYNTHETIC_API_KEY']);
     serverID = installed.server.id;
     assert.equal(item(installed, 'synthetic-search').installed, true);
