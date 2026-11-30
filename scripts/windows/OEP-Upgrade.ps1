@@ -22,7 +22,8 @@ function Clear-InstalledPythonCache($InstallRoot, $Target, $Files) {
     if ($removed) { Log-OEP $InstallRoot "PYTHON CACHE CLEANUP $(Relative-OEP $Target $InstallRoot) ($removed entries)" }
 }
 
-function Read-InstalledRelease($InstallRoot, $Pointer, [switch]$CleanPythonCache, [switch]$PreviewPythonCache) {
+function Read-InstalledRelease($InstallRoot, $Pointer, [switch]$CleanPythonCache, [switch]$PreviewPythonCache,
+    [string]$SetupPhase) {
     [void](Version-OEP $Pointer.version)
     $target = Root-OEP (Join-Path $InstallRoot $Pointer.version)
     $release = Read-ReleaseManifestOEP $target
@@ -31,7 +32,7 @@ function Read-InstalledRelease($InstallRoot, $Pointer, [switch]$CleanPythonCache
         Fail-OEP '已安裝版本與發行清單不符。' (Join-Path $target 'config/release.manifest.json')
     }
     if ($CleanPythonCache) { Clear-InstalledPythonCache $InstallRoot $target $release.manifest.files }
-    Verify-OEP $target $release.manifest.files 'config/release.manifest.json' -PreviewPythonCache:$PreviewPythonCache
+    Verify-OEP $target $release.manifest.files 'config/release.manifest.json' -PreviewPythonCache:$PreviewPythonCache -SetupPhase $SetupPhase
     $release
 }
 
@@ -133,14 +134,14 @@ function Read-RollbackBackup($Journal) {
     $manifest
 }
 
-function Complete-Repair($InstallRoot, $Journal) {
+function Complete-Repair($InstallRoot, $Journal, [string]$SetupPhase) {
     if (!$Journal.repair) { return }
     [void](Version-OEP $Journal.previous.version)
     $target = Root-OEP (Join-Path $InstallRoot $Journal.previous.version)
     $ready = Root-OEP (Join-Path $InstallRoot ".repair-ready-$($Journal.id)")
     $original = Root-OEP (Join-Path $InstallRoot ".repair-original-$($Journal.id)")
     if ([IO.Directory]::Exists($ready)) {
-        $replacement = Read-ReleaseOEP $ready $null
+        $replacement = Read-ReleaseOEP $ready $null -SetupPhase $SetupPhase
         if ($replacement.hash -cne $Journal.previous.manifestSha256) {
             Fail-OEP '同版本修復的發行清單不符。' (Join-Path $ready 'config/release.manifest.json')
         }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -123,6 +123,13 @@ test('the installer payload check rejects missing, extra and changed files', () 
     write('a.txt', 'alphA');
     assert.throws(() => verifyInstallerPayload(scratch), /differs: a\.txt/);
   } finally { rmSync(scratch, { recursive: true, force: true }); }
+});
+
+test('NSIS streams setup progress to the installer details and passes the selected language', () => {
+  const installer = readFileSync(new URL('./desktop-installer.nsi', import.meta.url), 'utf8');
+  assert.match(installer, /nsExec::ExecToLog[^\r\n]+Install-OEPDesktop\.ps1[^\r\n]+-InstallerLanguage \$LANGUAGE/);
+  assert.match(installer, /GetDlgItem \$ProgressWindow[^\r\n]+InstallProgressControl/);
+  assert.match(installer, /SetDetailsPrint both[\s\S]+nsExec::ExecToLog/);
 });
 
 test('desktop licenses classify, and build tools stay out of the SBOM', () => {

@@ -24,6 +24,7 @@
 
 - [x] Electron 薄外殼：服務以 `OEP.exe` 的內建 Node 另開程序執行，私有 IPC 交付配對網址；單一實例、系統匣「開啟 OEP／停止服務並結束」、關窗提醒、導覽與外連限制、權限只給 OEP 的麥克風。
 - [x] 發行：`npm run build:desktop` 產出 setup.exe（NSIS LZMA）與 ZIP，不帶 `vendor/node`，`node_modules` 改為 tree-shaken bundle，安裝程式內容逐檔比對發行清單。
+- [x] 桌面版安裝程式即時顯示繁中或英文步驟，驗證及複製時顯示檔案數和百分比。靜默安裝將進度寫入既有紀錄檔。[決策紀錄](DECISIONS.md#2026-11-30-stream-desktop-installer-progress)
 - [x] 維護腳本認得 `OEP.exe`：安裝、升級（含瀏覽器版 → 桌面版）、回退、解除安裝、捷徑、登入排程、Windows「應用程式」項目。
 - [x] 自動測試：`npm run test:desktop`、`npm run test:e2e:desktop`（打包後的 App、合成 Gateway、外掛安裝、維護停止、無遺留程序）。
 - [x] 打包版測試使用記憶體內的專案憑證，驗證 PowerShell 提示字元、專案路徑及終止程序。發行關卡在缺少 ZIP 或 PowerShell 7 時直接失敗，升級測試支援 standard 與 bundled 瀏覽器 ZIP。 [決策紀錄](DECISIONS.md#2026-11-30-require-the-packaged-desktop-release-gate)

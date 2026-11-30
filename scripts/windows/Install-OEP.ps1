@@ -5,7 +5,8 @@ param(
     [string]$DataRoot = $(if ($env:OEP_DATA_DIR) { $env:OEP_DATA_DIR } else { "$env:LOCALAPPDATA\OEP" }),
     [switch]$DesktopShortcut,
     [switch]$AutoStart,
-    [switch]$AllowDowngrade
+    [switch]$AllowDowngrade,
+    [switch]$SetupProgress
 )
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 . "$PSScriptRoot/OEP-Maintenance.ps1"
@@ -25,7 +26,7 @@ try {
     Separate-OEP $sourcePath $DataRoot
     Stopped-OEP $InstallRoot
     $scratch = Join-Path ([IO.Path]::GetTempPath()) ("OEP-release-" + [guid]::NewGuid())
-    $release = Read-ReleaseOEP $sourcePath $scratch
+    $release = Read-ReleaseOEP $sourcePath $scratch -SetupPhase 'verify'
     Check-Prerequisites $release
     $manifest = $release.manifest
     $manifestHash = $release.hash
@@ -38,6 +39,7 @@ try {
     $target = Root-OEP (Join-Path $InstallRoot $manifest.version)
     if (!$PSCmdlet.ShouldProcess($target, '安裝 OEP')) { return }
 
+    Write-MaintenanceProgress 'prepare-copy'
     # Windows PowerShell 5.1 includes the staging name in its file path limit.
     $candidate = Root-OEP (Join-Path $InstallRoot ('.i-' + [IO.Path]::GetRandomFileName()))
     if (Test-Path -LiteralPath $candidate) { Fail-OEP '暫存安裝目錄已存在。請重新執行。' $candidate }

@@ -381,7 +381,7 @@ test('desktop setup installs the built-in gateway when none is found and records
     writeFileSync(join(source, 'package.json'), '{"type":"module"}');
     copyFileSync(process.execPath, join(source, 'OEP.exe'));
     writeFileSync(join(windows, 'Install-OEP.ps1'), String.raw`
-param($Source, $InstallRoot, $DataRoot)
+param($Source, $InstallRoot, $DataRoot, [switch]$SetupProgress)
 $target = Join-Path $InstallRoot '1.0.22'
 [void][IO.Directory]::CreateDirectory("$target\scripts\windows")
 [void][IO.Directory]::CreateDirectory($DataRoot)
@@ -414,11 +414,12 @@ else if (action === 'install-builtin') {
     const powerShell = join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
     await new Promise<void>((done, fail) => execFile(powerShell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
       '-File', resolve('scripts/windows/Install-OEPDesktop.ps1'), '-Source', source, '-SetupDirectory', setupDir, '-Log', log,
-      '-InstallRoot', join(root, 'app'), '-DataRoot', data, '-Silent'],
+      '-InstallRoot', join(root, 'app'), '-DataRoot', data, '-InstallerLanguage', '1033', '-Silent'],
     { env: { ...process.env, TEMP: root, TMP: root, LOCALAPPDATA: local, OEP_DATA_DIR: data }, windowsHide: true, timeout: 120_000 },
     error => error ? fail(error) : done()));
     const setupLog = readFileSync(log, 'utf8');
-    assert.match(setupLog, /gateway prepare pack-absent\r?\ngateway install-builtin builtin-lan-declined\r?\n> Install-OEP\.ps1/);
+    assert.match(setupLog, /gateway prepare pack-absent\r?\nStep 2\/6: Install or update the built-in LLM gateway\r?\n/);
+    assert.match(setupLog, /gateway install-builtin builtin-lan-declined[\s\S]+> Install-OEP\.ps1/);
     assert.match(setupLog, /gateway apply configured/);
     const calls = readFileSync(join(local, 'calls.txt'), 'utf8').trim().split(/\r?\n/);
     // The fake apply step answers 'configured' only when setup passed 'installer-ok' after the built-in install.
