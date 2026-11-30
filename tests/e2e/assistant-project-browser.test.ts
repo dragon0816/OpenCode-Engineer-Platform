@@ -564,9 +564,10 @@ async function verifyHelperDefaults() {
       assert.equal(await selected('#project-create-helper'), provider);
       if (provider === 'claude_code') {
         await fill('#project-create-helper', 'cursor_agent');
+        // A confidential project keeps its chosen helper (DECISIONS 2026-11-30, 1.0.23 gates).
         await fill('#project-create-classification', 'confidential');
-        assert.equal(await selected('#project-create-helper'), 'gateway');
-        assert.equal(await page.evaluate("document.querySelector('#project-create-helper').disabled"), true);
+        assert.equal(await selected('#project-create-helper'), 'cursor_agent');
+        assert.equal(await page.evaluate("document.querySelector('#project-create-helper').disabled"), false);
         await fill('#project-create-classification', 'public');
         assert.equal(await selected('#project-create-helper'), 'cursor_agent');
       }
