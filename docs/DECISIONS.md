@@ -2030,3 +2030,80 @@ Implements the owner decision above. Gemini CLI (`gemini_cli`, 「Gemini CLI」)
   - The second turn must verify, with no refused relay request, and the model must see only the two OEP turns.
   - Without the fix the second turn produced 15 relay 409s and the test failed.
 - **External helpers (separate report).** 1.0.21 reports the same `issue: setup` as 1.0.20. On the copy, with a stand-in supervisor exiting the way it does before the admin setup (exit 11), Codex and Claude Code (enabled) showed `isolation: unavailable`, `issue: setup`, without a crash. Cursor and Gemini are disabled in the owner's settings and are not checked. No helper code changed between 1.0.20 and 1.0.21. "All helpers unusable" is consistent with every chat turn failing at the relay (inferred), plus the pending admin setup.
+
+## 2026-11-30 Built-in LLM gateway package and runtime (1.0.22, implemented)
+
+- **Package.** `workers/python/oep_gateway` with the bootstrap `workers/python/oep_gateway_run.py`, ported from AEP `src/llm_gateway` at `861d0c0ca0813073f3944d4aff88818980beff2a` (config, secrets_file, patch, launcher, control, token_refresh, state, cli). Kept from AEP:
+  - the fixed home, now `%LOCALAPPDATA%\oep-gateway` (override `OEP_GATEWAY_HOME`), with `gateway.json`, the rendered `litellm-config.yaml`, `gateway.env`, `state.json` and `logs\gateway.log`;
+  - the offline LiteLLM variables set before import, the streaming patch with the 1.94.1 pin, `hosted_vllm/` routing, `use_chat_completions_url_for_anthropic_messages: true` and `drop_params: true`;
+  - the Kerberos/SPNEGO refresh with `UseDefaultCredentials`, redirects one hop at a time;
+  - the statuses serving, starting and stopped plus `ours`, and start, stop, test, refresh and the per-user logon task (Run key fallback).
+- **Changed from AEP, and why:**
+  - No default upstream address or model list. They come only from `oep-gateway.json` next to the setup file or from Settings. An unconfigured gateway refuses to render or start and reports `no_upstream`. A contract test fails if any `https://` default appears in the package or setup code.
+  - The local key (`sk-oep-` + 32 hex) lives only in `gateway.env`, is generated once and is never replaced. AEP let a `LITELLM_MASTER_KEY` user variable win; OEP stores its copy in Credential Manager, so an unrelated variable must not change the key.
+  - The upstream token variable has a generic name (`OEP_GATEWAY_UPSTREAM_TOKEN`), the task is named `OEP LLM Gateway`, and the Open WebUI sign-in path is a setting (default `/oauth/oidc/login`).
+  - `allow_lan` selects the listen address (127.0.0.1 or 0.0.0.0). Status probes always use 127.0.0.1.
+  - Every PowerShell start uses `-NoProfile -NonInteractive -ExecutionPolicy Bypass`.
+  - `init` also writes `handoff.json`, so OEP setup reads the built-in gateway through the existing handoff path.
+- **Python environment.** OEP bundles the embeddable CPython 3.12.10, which has no `venv` or `ensurepip`, so a real venv is not feasible. Setup builds a private runtime in `<home>\runtime` instead: python.exe and the standard library copied from `vendor\python` (without OEP's own site-packages), the verified wheels unpacked into `Lib\site-packages`, the package and its bootstrap. `site.addsitedir` processes `.pth` files (pywin32 needs one). The runtime lives in the gateway home, so the gateway keeps running across OEP upgrades and old release folders are never locked. Rejected: running from the release folder (locked files block upgrades; the logon task path would change every version).
+- **Control from OEP.** The status, start, stop, test, refresh, set and autostart commands are standard library only and run in OEP's bundled Python. Only the gateway itself runs in the runtime.
+
+## 2026-11-30 Ship the built-in gateway's wheels inside the desktop release (recommended and implemented)
+
+- The pinned set is AEP's verified lock: 106 wheels for CPython 3.12 win_amd64, LiteLLM 1.94.1 without the `proxy` extra plus that extra's other requirements, without `litellm-enterprise`. Pins with SHA-256, PyPI path, size and SPDX license are in `config/runtime.pin.json` `llmGateway`, following the existing SearXNG and data-pack convention.
+- **Sizes (measured from the pinned wheels):**
+  - Wheels: 141.2 MB compressed. Unpacked: 435.3 MB in 13,019 files. Deepest file is 128 characters below site-packages.
+  - Option A, bundled offline in the desktop release: the setup file grows by about 141 MB, because wheels are already compressed and LZMA gains almost nothing (the latest local desktop setup build is 240 MB, so about 381 MB). The installed release folder grows by 141 MB. The gateway runtime adds about 450 MB in the gateway home on PCs that install it.
+  - Option B, download from PyPI at install time with hash pinning: the setup file is unchanged and each installing PC downloads 141 MB. The embeddable Python has no pip, so setup would need its own downloader. Behind the owner's TLS-intercepting proxy the download fails unless the company CA is configured for Node or Python. The same runtime size applies.
+- **Decision: option A.** Reasons: it works offline and behind the proxy, it matches AEP and the B0 data pack, and the wheels are verified twice (release manifest, then `wheels.json` before unpacking). The setup file growth is the accepted cost.
+- Rejected: option B, because of the proxy, and a separate gateway pack zip next to setup. The side pack would keep the main setup small for PCs that already have a gateway, but it adds a second artifact to distribute. It can be revisited if setup size becomes a problem.
+- Implementation:
+  - `scripts/release/llm-gateway.mjs` copies the wheels unmodified to `vendor/llm-gateway/wheels/` and writes `vendor/llm-gateway/wheels.json`, for the desktop flavor only.
+  - The release scan treats `.whl` under `vendor/` as binary.
+  - `apps/adapter/src/llm-gateway/runtime.ts` checks each SHA-256, maps `.data/purelib|platlib`, skips `.data/scripts`, refuses unsafe names and paths over 259 characters, builds beside the old runtime and swaps it in.
+
+## 2026-11-30 Built-in gateway license check
+
+- Checked all 106 pinned wheels with `classify` from `scripts/release/compliance.mjs`: 98 permissive, 4 weak copyleft (certifi MPL-2.0, orjson MPL-2.0 AND (Apache-2.0 OR MIT), soundfile BSD-3-Clause AND LGPL-2.1-or-later for its bundled libsndfile, tqdm MPL-2.0 AND MIT), 3 unknown to the category table, and 1 strong-copyleft term.
+- Added to `config/license-allowlist.json` for owner review:
+  - email-validator 2.3.0 (Unlicense), regex 2026.7.19 (Apache-2.0 AND CNRI-Python) and RestrictedPython 8.4 (ZPL-2.1). All three are OSI-approved permissive licenses.
+  - numpy 2.5.1: the same official wheel composition as the approved numpy 2.5.5, with the GCC runtime under GPL-3.0-or-later WITH GCC-exception-3.1.
+- `classify` now ignores parentheses, so `MPL-2.0 AND (Apache-2.0 OR MIT)` is classified instead of reported as unknown.
+- The tokenizers wheel ships no license file. `scripts/release/licenses/tokenizers.license` carries the Apache-2.0 text with a header naming the upstream.
+- litellm-enterprise (LicenseRef-Proprietary) stays excluded; a contract test fails if it appears in the pin.
+- Components already listed for SearXNG or the data pack with the same name and version are listed once in THIRD_PARTY_LICENSES.md and the SBOM.
+
+## 2026-11-30 Setup integration of the built-in gateway
+
+- Detection order (`findGateway` in `scripts/windows/gateway-handoff.ts`):
+  1. the handoff file;
+  2. AEP's home (`gateway.env`, or an absolute `secrets_file` in its `gateway.json`, plus the port);
+  3. OEP's home;
+  4. `http://127.0.0.1:4000/health/liveliness`.
+  `prepare` still probes the health route first as before; any hit means `detected`. `apply` reads only the `LITELLM_MASTER_KEY` line from the found key file and stores it in Credential Manager through the existing handoff code.
+- **`oep-gateway.json`** (strict; unknown fields are rejected):
+  - `formatVersion: 1`;
+  - `upstreamUrl`: https, with no user name, query or fragment;
+  - `models[]`: names, or `{name, upstream}`;
+  - `defaultModel`, `authentication: "windows-integrated"`, `port` (default 4000) and `allowLan`.
+  Missing file: the gateway is installed without an upstream, and Settings asks once. Invalid file: the gateway is installed the same way and the result is `builtin-config-invalid`.
+- When `prepare` returns `pack-absent` and the release carries `vendor\llm-gateway\wheels.json`, `Install-OEPDesktop.ps1`:
+  1. asks the LAN question. Interactive installs show a Yes/No message box in zh-TW or en, defaulting to No unless `allowLan` presets Yes. NSIS passes the new `-Silent`, and silent installs take `allowLan` only.
+  2. runs `install-builtin`: runtime, `init`, LAN, logon task, first token refresh, then start.
+  3. hands `installer-ok` to the unchanged apply step. The install result goes to `gateway-builtin.status` for Doctor.
+- Every step fails soft. OEP always installs, and the most important open item is reported in this order: invalid config, LAN declined or failed, upstream needed, sign-in pending, installed.
+- On an upgrade where a gateway is detected and OEP's own runtime exists, setup runs `refresh-builtin`: it always refreshes the package files; when `wheels.json` changed it stops the gateway OEP started, rebuilds the runtime and starts it again, even when the rebuild fails. The key, settings and logon task are kept, and a gateway without an OEP runtime is left alone. The result is logged only.
+
+## 2026-11-30 LAN option and Settings card implementation
+
+- **LAN rule:**
+  - One rule named `OEP-LLM-Gateway-LAN`: inbound TCP on the gateway port, `-Profile Domain, Private`, `-RemoteAddress LocalSubnet`, added by `scripts/windows/Set-OEPGatewayFirewall.ps1`.
+  - A non-elevated PowerShell starts that helper with `Start-Process -Verb RunAs -Wait`. A declined UAC prompt (ERROR_CANCELLED, 1223) keeps loopback and is reported. Turning the option off switches the listen address back to loopback even when removing the rule fails.
+  - Tests use fake runners only; nothing in the code calls netsh.
+- **Settings card** (Settings > LLM Provider > Built-in LLM gateway):
+  - It shows serving, starting, stopped, not ours or absent, the sign-in expiry in whole days, LAN exposure and the firewall rule state.
+  - Buttons: Start, Stop (only ours), Test, Renew sign-in, the LAN switch, and the upstream form when no upstream is configured.
+  - Routes: `GET /api/settings/llm-gateway` and `POST /api/settings/llm-gateway/{start,stop,test,refresh,lan,upstream,copy-key}`. The service is created only in an installed Windows release, or when a test injects one, so tests never touch a real gateway home.
+- **"Copy key for another computer"** puts the key on this computer's clipboard through PowerShell's standard input (`Set-Clipboard`). The key never reaches the page, a response, a log or a command line. Rejected: returning the key for `navigator.clipboard`, because OEP never sends stored keys to the page.
+- **Doctor** gateway area adds `builtinSetup`, `builtinState`, `builtinOurs`, `builtinTokenDays`, `lanExposed`, `firewallRule` and `builtinRefresh`, all from fixed value lists.
+- **Chat:** a refused loopback connection asks the built-in gateway whether it is stopped or still starting, and the turn says "The local gateway is not running / still starting" with a pointer to the Settings card. Otherwise the existing "restarting" text stays.

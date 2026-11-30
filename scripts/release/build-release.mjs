@@ -10,6 +10,7 @@ import { complianceArtifacts, npmComponent, openCodeComponent, productionPackage
 import { collectPDFAssets } from './pdf-assets.mjs';
 import { bundleRuntimes } from './bundled.mjs';
 import { bundlePythonData } from './python-data.mjs';
+import { bundleLlmGateway } from './llm-gateway.mjs';
 import { desktopBuildTools, electronFile, electronRuntime, slimNodeModules } from './desktop.mjs';
 import { upstreamBlockingHits, upstreamReleaseText } from './release-scan.mjs';
 import { biArtifact, packBiPlugin, writeBiPlugin } from '../plugins/bi.mjs';
@@ -55,6 +56,10 @@ const exact = new Set([
   'workers/python/oep_logkit/tables.py', 'workers/python/oep_logkit/outputs.py', 'workers/python/oep_ocr/__init__.py', 'workers/builder/static_check.py',
   'scripts/plugins/package.d.mts',
   'workers/searxng/launcher.py', 'workers/searxng/shim/pwd.py', 'workers/searxng/settings.yml',
+  'workers/python/oep_gateway_run.py', 'workers/python/oep_gateway/__init__.py', 'workers/python/oep_gateway/cli.py',
+  'workers/python/oep_gateway/config.py', 'workers/python/oep_gateway/control.py', 'workers/python/oep_gateway/launcher.py',
+  'workers/python/oep_gateway/patch.py', 'workers/python/oep_gateway/secrets_file.py', 'workers/python/oep_gateway/state.py',
+  'workers/python/oep_gateway/token_refresh.py',
   'scripts/plugins/bi.mjs', 'scripts/plugins/package.mjs',
   'docs/guides/OEP_同事安裝與使用指南.md', 'docs/guides/OEP_快速開始.md', 'docs/releases/1.0.1-preview.md',
 ]);
@@ -136,7 +141,7 @@ function scan(files) {
   }
   const secrets = [...known];
   for (const [path, bytes] of Object.entries(files)) {
-    if (path === ptyBinary || /\.(exe|dll|pyd|cat|zip|pak|bin|dat)$/i.test(path) && (path.startsWith('vendor/') || electronFile(path))) {
+    if (path === ptyBinary || /\.(exe|dll|pyd|cat|zip|pak|bin|dat|whl)$/i.test(path) && (path.startsWith('vendor/') || electronFile(path))) {
       // Pinned binary payloads are checked for exact local secret bytes.
       if (secrets.some((secret) => ['utf8', 'utf16le'].some((encoding) =>
         Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).includes(Buffer.from(secret, encoding))))) {
@@ -221,6 +226,8 @@ async function main() {
       components.push(...await bundleRuntimes(files, runtimePin, wheels, download, read, { node: !desktop }));
       components.push(...await bundlePythonData(files, runtimePin.pythonData, wheels, download, runtimePin.searxng?.wheels));
     }
+    // The desktop setup installs the built-in LLM gateway offline from these wheels when no gateway is found.
+    if (desktop) components.push(...await bundleLlmGateway(files, runtimePin.llmGateway, download, components));
     if (desktop) {
       components.push(...await electronRuntime(files, runtimePin, download, version));
       // License texts were captured above; the code is replaced by tree-shaken bundles.

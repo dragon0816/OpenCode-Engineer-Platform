@@ -826,3 +826,19 @@ B1-A（主機權限與 Office）合併到已含 B1-B 的 main。 [決策](DECISI
 - [x] Check other assistants (project assistants, BI) and the instrument MCP path through a fake on the copy.
 - [x] External helpers: same `issue: setup` as 1.0.20, no regression; the owner still needs the admin setup.
 - [ ] Release 1.0.22 (or 1.0.21.x) with the fix, then re-upgrade the owner's PC and run one turn in an old long conversation.
+
+## 1.0.22 內建 LLM Gateway
+
+在 OEP 安裝程式中內建 AEP 的 LLM Gateway（分支 `t3/add-built-in-llm-gateway`）。 [套件決策](DECISIONS.md#2026-11-30-built-in-llm-gateway-package-and-runtime-1022-implemented) · [套件出貨決策](DECISIONS.md#2026-11-30-ship-the-built-in-gateways-wheels-inside-the-desktop-release-recommended-and-implemented) · [授權](DECISIONS.md#2026-11-30-built-in-gateway-license-check) · [安裝整合](DECISIONS.md#2026-11-30-setup-integration-of-the-built-in-gateway) · [區域網路與設定卡片](DECISIONS.md#2026-11-30-lan-option-and-settings-card-implementation) · [使用指南](guides/OEP_內建LLM_Gateway指南.md)
+
+- [x] 移植 AEP `src/llm_gateway`（861d0c0）為 `workers/python/oep_gateway`：不含公司網址預設值；金鑰 `sk-oep-` 只產生一次；離線環境、串流修補、`hosted_vllm/`、Kerberos 登入憑證更新、狀態與啟動／停止／測試／更新。Python 單元測試 32 項（`tests/python/gateway`，由 `tests/contract/llm-gateway-python.test.ts` 執行）。
+- [x] 安裝程式偵測順序：交接檔 → AEP Gateway → OEP Gateway → 4000 健康檢查；都沒有時安裝內建 Gateway（建立 Python 環境、產生金鑰、登入時自動啟動、第一次取得登入憑證），再沿用既有流程填入 OEP 設定。
+- [x] `oep-gateway.json`（放在安裝程式旁、不含密碼）嚴格驗證；沒有時設定頁請使用者輸入一次上游網址。
+- [x] 區域網路選項：互動安裝跳出繁中／英文是否視窗，靜默安裝讀 `allowLan`；防火牆規則只限網域與私人網路、同一子網路，以提升權限的輔助腳本加入；拒絕時維持只供本機。
+- [x] 設定卡片（設定 → 模型提供者 → 內建 LLM Gateway）、Doctor 欄位、對話失敗訊息（未執行／啟動中）。
+- [x] 套件出貨：106 個固定雜湊的 wheel 隨桌面版發行（141.2 MB，解開 435.3 MB），授權逐一檢查，4 項加入允許清單待擁有者確認。
+- [x] 合約測試 `tests/contract/llm-gateway.test.ts`；瀏覽器測試 `tests/e2e/llm-gateway-browser.test.ts`（繁中與英文，加入 `test:e2e:browser`；另有 `test:e2e:llm-gateway`、`test:llm-gateway`）。
+- [ ] 擁有者確認允許清單的 4 項授權（email-validator、regex、RestrictedPython、numpy 2.5.1）。
+- [ ] 發行建置（`build:desktop`）實際打包 wheel 並量測安裝程式大小；在乾淨的公司電腦用真的 `oep-gateway.json` 走一次安裝、登入憑證更新、對話與 LAN 開關。
+- [x] OEP 升級時更新自己的 Gateway 環境：套件檔一律更新；`wheels.json` 改變時先停止 OEP 啟動的 Gateway、重建環境再啟動（金鑰、設定與自動啟動保留；其他產品的 Gateway 不動）。
+- [ ] 解除安裝 OEP 時是否一併關閉 Gateway 的自動啟動，待擁有者決定（目前保留，因為其他電腦可能在使用）。

@@ -1,0 +1,235 @@
+from __future__ import annotations
+
+import subprocess
+import types
+import unittest
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from gateway.support import HomeCase, fake_jwt, settings
+from oep_gateway import control, launcher, patch, secrets_file, state, token_refresh
+from oep_gateway.config import TOKEN_VARIABLE, GatewaySettings, init_home, save_settings
+
+SWITCHES = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"]
+
+
+def completed(code: int, stdout: str = "") -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess([], code, stdout, "")
+
+
+class Status(HomeCase):
+    def setUp(self) -> None:
+        super().setUp()
+        init_home(self.paths, settings())
+
+    def test_status_mapping(self) -> None:
+        cases = [
+            # serving, pid recorded, pid alive -> state, ours
+            (True, 42, True, "serving", True),
+            (True, None, False, "serving", False),
+            (True, 42, False, "serving", False),
+            (False, 42, True, "starting", True),
+            (False, 42, False, "stopped", False),
+            (False, None, False, "stopped", False),
+        ]
+        for serving, pid, alive, expected, ours in cases:
+            with self.subTest(serving=serving, pid=pid, alive=alive):
+                state.update(self.paths.state, pid=pid)
+                result = control.status(self.paths, {}, probe=lambda _port, s=serving: s,
+                                        alive=lambda _pid, a=alive: a)
+                self.assertEqual((result.state, result.ours), (expected, ours))
+
+    def test_stop_refuses_a_gateway_it_did_not_start(self) -> None:
+        state.update(self.paths.state, pid=None)
+        with self.assertRaises(control.GatewayControlError) as raised:
+            control.stop(self.paths, probe=lambda _p: True, alive=lambda _p: False)
+        self.assertEqual(raised.exception.code, "not_ours")
+        killed: list[int] = []
+        state.update(self.paths.state, pid=7)
+        control.stop(self.paths, probe=lambda _p: False, alive=lambda pid: pid == 7 and not killed,
+                     killer=killed.append)
+        self.assertEqual(killed, [7])
+
+    def test_start_spawns_the_launcher_through_the_bootstrap(self) -> None:
+        secrets_file.ensure_master_key(self.paths.secrets)
+        python = self.home / "runtime" / "python.exe"
+        save_settings(self.paths, settings(python=str(python)))
+        spawned: list[list[str]] = []
+
+        def spawner(command: object, log: Path, _env: object) -> int:
+            spawned.append(list(command))  # type: ignore[call-overload]
+            return 99
+
+        result = control.start(self.paths, {}, probe=lambda _p: False, alive=lambda pid: pid == 99, spawner=spawner)
+        self.assertEqual(result.state, "starting")
+        self.assertEqual(spawned[0][1:3], ["-I", str(python.parent / "oep_gateway_run.py")])
+        self.assertEqual(spawned[0][3:6], ["launch", "--home", str(self.home)])
+
+    def test_start_refuses_unconfigured_or_unmanaged(self) -> None:
+        save_settings(self.paths, GatewaySettings())
+        with self.assertRaises(control.GatewayControlError):
+            control.start(self.paths, {}, probe=lambda _p: False, alive=lambda _p: False, spawner=lambda *_: 1)
+        save_settings(self.paths, settings(managed=False))
+        with self.assertRaises(control.GatewayControlError) as raised:
+            control.start(self.paths, {}, probe=lambda _p: False, alive=lambda _p: False, spawner=lambda *_: 1)
+        self.assertEqual(raised.exception.code, "not_managed")
+
+
+class Launcher(HomeCase):
+    def setUp(self) -> None:
+        super().setUp()
+        init_home(self.paths, settings())
+        secrets_file.ensure_master_key(self.paths.secrets)
+        self.messages: list[str] = []
+
+    def test_offline_environment_and_loopback(self) -> None:
+        secrets_file.set_value(self.paths.secrets, TOKEN_VARIABLE, fake_jwt(86400))
+        environ: dict[str, str] = {"NO_DOCS": "False"}
+        prepared = launcher.prepare(self.paths, None, environ, self.messages.append, in_use=lambda _p: False)
+        assert not isinstance(prepared, int)
+        port, arguments = prepared
+        self.assertEqual(port, 4000)
+        self.assertEqual(arguments[-2:], ["--host", "127.0.0.1"])
+        self.assertEqual(environ["LITELLM_LOCAL_MODEL_COST_MAP"], "True")
+        self.assertEqual(environ["NO_DOCS"], "False")
+        self.assertTrue(all(name in environ for name in launcher.OFFLINE_ENVIRONMENT))
+
+    def test_lan_binds_all_addresses(self) -> None:
+        init_home(self.paths, settings(allow_lan=True))
+        secrets_file.set_value(self.paths.secrets, TOKEN_VARIABLE, fake_jwt(86400))
+        prepared = launcher.prepare(self.paths, None, {}, self.messages.append, in_use=lambda _p: False)
+        assert not isinstance(prepared, int)
+        self.assertEqual(prepared[1][-2:], ["--host", "0.0.0.0"])
+
+    def test_refuses_missing_or_expired_token_and_served_port(self) -> None:
+        self.assertEqual(launcher.prepare(self.paths, None, {}, self.messages.append), launcher.EXIT_NOT_READY)
+        secrets_file.set_value(self.paths.secrets, TOKEN_VARIABLE, fake_jwt(-60))
+        self.assertEqual(launcher.prepare(self.paths, None, {}, self.messages.append), launcher.EXIT_NOT_READY)
+        secrets_file.set_value(self.paths.secrets, TOKEN_VARIABLE, fake_jwt(86400))
+        self.assertEqual(launcher.prepare(self.paths, None, {}, self.messages.append, in_use=lambda _p: True),
+                         launcher.EXIT_ALREADY_SERVED)
+        key = secrets_file.master_key(self.paths.secrets)
+        self.assertFalse(any(key in message for message in self.messages))
+
+    def test_unconfigured_upstream_does_not_start(self) -> None:
+        save_settings(self.paths, GatewaySettings())
+        self.assertEqual(launcher.prepare(self.paths, None, {}, self.messages.append), launcher.EXIT_NOT_READY)
+
+
+class TokenRefresh(HomeCase):
+    def setUp(self) -> None:
+        super().setUp()
+        init_home(self.paths, settings())
+        self.calls: list[list[str]] = []
+
+    def runner(self, code: int, stdout: str = ""):  # type: ignore[no-untyped-def]
+        def run(arguments: object, _timeout: float) -> subprocess.CompletedProcess[str]:
+            self.calls.append(list(arguments))  # type: ignore[call-overload]
+            return completed(code, stdout)
+
+        return run
+
+    def test_renews_through_powershell_with_required_switches(self) -> None:
+        token = fake_jwt(20 * 86400)
+        result = token_refresh.refresh(self.paths, settings(), runner=self.runner(0, "noise\nOEP-TOKEN:" + token),
+                                       platform="win32")
+        self.assertEqual(result.code, "renewed")
+        self.assertEqual(secrets_file.read(self.paths.secrets)[TOKEN_VARIABLE], token)
+        self.assertEqual(self.calls[0][1:5], SWITCHES)
+        self.assertEqual(self.calls[0][5], "-EncodedCommand")
+        self.assertNotIn(token, str(result.to_json()))
+        self.assertEqual(token_refresh.service_of(settings()), "https://llm.example.com")
+
+    def test_failures_are_named(self) -> None:
+        for code, name in ((10, "no_kerberos_ticket"), (11, "kerberos_rejected"), (12, "no_token_issued"),
+                           (9, "script_failed")):
+            with self.subTest(code=code):
+                result = token_refresh.refresh(self.paths, settings(), runner=self.runner(code), platform="win32")
+                self.assertEqual((result.ok, result.code), (False, name))
+                self.assertEqual(state.read(self.paths.state)["last_refresh_error"], name)
+        expired = token_refresh.refresh(self.paths, settings(), runner=self.runner(0, "OEP-TOKEN:" + fake_jwt(-10)),
+                                        platform="win32")
+        self.assertEqual(expired.code, "expired_token")
+
+    def test_not_due_and_no_upstream(self) -> None:
+        secrets_file.set_value(self.paths.secrets, TOKEN_VARIABLE, fake_jwt(20 * 86400))
+        self.assertEqual(token_refresh.refresh(self.paths, settings(), runner=self.runner(0), platform="win32").code,
+                         "not_due")
+        self.assertEqual(token_refresh.refresh(self.paths, GatewaySettings(), runner=self.runner(0)).code,
+                         "no_upstream")
+        self.assertEqual(self.calls, [])
+
+    def test_script_follows_redirects_one_hop_at_a_time(self) -> None:
+        script = token_refresh.REFRESH_SCRIPT
+        self.assertIn("UseDefaultCredentials = $true", script)
+        self.assertIn("AllowAutoRedirect = $false", script)
+        self.assertIn("for ($hop = 1; $hop -le 10; $hop++)", script)
+
+
+class Autostart(HomeCase):
+    def test_task_registration_is_per_user_without_elevation(self) -> None:
+        init_home(self.paths, settings(python=str(self.home / "runtime" / "python.exe")))
+        calls: list[list[str]] = []
+
+        class Keys(control.RunKey):
+            def __init__(self) -> None:
+                self.value: str | None = None
+
+            def get(self) -> str | None:
+                return self.value
+
+            def set(self, command: str) -> None:
+                self.value = command
+
+            def delete(self) -> None:
+                self.value = None
+
+        keys = Keys()
+        result = control.set_autostart(self.paths, True, {}, runner=lambda a: calls.append(list(a)) or completed(0),
+                                       run_key=keys)
+        self.assertEqual(result["task"], True)
+        self.assertEqual(calls[0][1:5], SWITCHES)
+        script = calls[0][-1]
+        self.assertIn("-RunLevel Limited", script)
+        self.assertIn("-AtLogOn", script)
+        self.assertIn("'OEP LLM Gateway'", script)
+        self.assertIn("--refresh-if-due", script)
+        refused = control.set_autostart(self.paths, True, {}, runner=lambda _a: completed(1), run_key=keys)
+        self.assertTrue(refused["run_key"])
+        self.assertIn("launch", keys.value or "")
+        control.set_autostart(self.paths, False, {}, runner=lambda _a: completed(1), run_key=keys)
+        self.assertIsNone(keys.value)
+
+
+class Patch(unittest.TestCase):
+    def test_drops_chunks_without_choices_and_is_idempotent(self) -> None:
+        class Splitter:
+            def __init__(self, chunks: list[object]) -> None:
+                self.chunks = iter(chunks)
+
+            def __next__(self) -> object:
+                return next(self.chunks)
+
+            async def __anext__(self) -> object:
+                return next(self.chunks)
+
+        module = types.ModuleType("fake")
+        module._CombinedChunkSplitter = Splitter  # type: ignore[attr-defined]
+        patch.apply(module)
+        patch.apply(module)
+        good = types.SimpleNamespace(choices=[1])
+        splitter = Splitter([types.SimpleNamespace(choices=[]), good])
+        self.assertIs(next(splitter), good)
+        with self.assertRaises(patch.GatewayPatchError):
+            patch.apply(types.ModuleType("empty"))
+
+
+class Expiry(unittest.TestCase):
+    def test_days_left_uses_given_time(self) -> None:
+        info = secrets_file.TokenInfo(True, True, datetime(2026, 12, 10, tzinfo=UTC))
+        self.assertAlmostEqual(info.days_left(datetime(2026, 11, 30, tzinfo=UTC)) or 0, 10)
+        self.assertTrue(info.expired(datetime(2026, 12, 10, tzinfo=UTC) + timedelta(seconds=1)))
+
+
+if __name__ == "__main__":
+    unittest.main()

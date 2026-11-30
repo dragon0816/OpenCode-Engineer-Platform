@@ -109,6 +109,10 @@ Section "-Install"
   ${If} ${SectionIsSelected} ${SecDesktop}
     StrCpy $1 "-DesktopShortcut"
   ${EndIf}
+  ; Silent installs take the built-in gateway's LAN choice from oep-gateway.json instead of asking.
+  ${If} ${Silent}
+    StrCpy $1 "$1 -Silent"
+  ${EndIf}
   DetailPrint "$(Installing)"
   ; The installer is a 32-bit program. Sysnative starts the 64-bit Windows PowerShell.
   nsExec::Exec '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\release\scripts\windows\Install-OEPDesktop.ps1" -Source "$PLUGINSDIR\release" -Log "$LogPath" -SetupDirectory "$EXEDIR\." $1'

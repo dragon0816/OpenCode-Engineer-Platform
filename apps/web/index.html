@@ -385,6 +385,34 @@
                       <button id="web-audit-more" type="button" data-i18n="web.more-audit" hidden></button>
                     </details>
                   </section>
+                  <section id="llm-gateway-card" class="model-gateway" aria-labelledby="llm-gateway-title" hidden>
+                    <h4 id="llm-gateway-title" data-i18n="llmGateway.title"></h4>
+                    <p id="llm-gateway-state" role="status"></p>
+                    <p id="llm-gateway-token" hidden></p>
+                    <p id="llm-gateway-lan" hidden></p>
+                    <p id="llm-gateway-firewall" hidden></p>
+                    <form id="llm-gateway-upstream" hidden>
+                      <p class="settings-help" data-i18n="llmGateway.upstream-help"></p>
+                      <label for="llm-gateway-upstream-url" data-i18n="llmGateway.upstream-url"></label>
+                      <input id="llm-gateway-upstream-url" type="url" inputmode="url" maxlength="2048" autocomplete="off" spellcheck="false">
+                      <label for="llm-gateway-upstream-models" data-i18n="llmGateway.upstream-models"></label>
+                      <input id="llm-gateway-upstream-models" type="text" maxlength="4000" autocomplete="off" spellcheck="false">
+                      <button type="submit" data-i18n="ui.save"></button>
+                    </form>
+                    <div class="settings-actions">
+                      <button id="llm-gateway-start" type="button" data-i18n="llmGateway.start" hidden></button>
+                      <button id="llm-gateway-stop" type="button" data-i18n="llmGateway.stop" hidden></button>
+                      <button id="llm-gateway-test" type="button" data-i18n="llmGateway.test" hidden></button>
+                      <button id="llm-gateway-refresh" type="button" data-i18n="llmGateway.refresh" hidden></button>
+                      <button id="llm-gateway-copy-key" type="button" data-i18n="llmGateway.copy-key" hidden></button>
+                    </div>
+                    <label hidden>
+                      <input id="llm-gateway-lan-toggle" type="checkbox" role="switch">
+                      <span data-i18n="llmGateway.lan-toggle"></span>
+                    </label>
+                    <p class="settings-help" data-i18n="llmGateway.lan-help"></p>
+                    <p id="llm-gateway-message" role="status"></p>
+                  </section>
                 </section>
                 <div id="external-helper-pane" hidden>
                   <div id="external-helper-settings"></div>
