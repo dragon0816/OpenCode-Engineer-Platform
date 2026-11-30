@@ -248,8 +248,8 @@ export class BuiltinGateway {
 let active: BuiltinGateway | undefined;
 export function useBuiltinGateway(gateway: BuiltinGateway | undefined) { active = gateway; }
 
-export const localGatewayStoppedMessage = 'The local gateway is not running. Start it in Settings > Models > Built-in LLM gateway.';
-export const localGatewayStartingMessage = 'The local gateway is still starting. Try again in a minute, or check Settings > Models > Built-in LLM gateway.';
+export const localGatewayStoppedMessage = 'The local gateway is not running. Start it in Settings > LLM Provider > Built-in LLM gateway.';
+export const localGatewayStartingMessage = 'The local gateway is still starting. Try again in a minute, or check Settings > LLM Provider > Built-in LLM gateway.';
 
 /** The chat failure text for a refused loopback connection: not running, still starting, or (unknown) restarting. */
 export async function localGatewayFailure(restarting: string) {

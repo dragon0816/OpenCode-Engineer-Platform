@@ -1,4 +1,4 @@
-// Settings > Models > Built-in LLM gateway: status, sign-in expiry, LAN access and the actions the adapter exposes
+// Settings > LLM Provider > Built-in LLM gateway: status, sign-in expiry, LAN access and the actions the adapter exposes
 // at /api/settings/llm-gateway. The key is copied on the server to this computer's clipboard and never reaches the page.
 import { errorText, request } from './api.js';
 import { message, setText } from './i18n.js';

@@ -449,7 +449,7 @@ test('chat failures on a refused loopback gateway say not running or still start
     assert.equal(await localGatewayFailure(restart), restart);
     assert.equal(describeTurnError(localGatewayStoppedMessage).code, 'local-gateway-stopped');
     assert.equal(describeTurnError(localGatewayStartingMessage).code, 'local-gateway-starting');
-    assert.match(describeTurnError(localGatewayStoppedMessage).text, /設定 → 模型 → 內建 LLM Gateway/);
+    assert.match(describeTurnError(localGatewayStoppedMessage).text, /設定 → 模型提供者 → 內建 LLM Gateway/);
   } finally {
     useBuiltinGateway(undefined);
     rmSync(root, { recursive: true, force: true });
