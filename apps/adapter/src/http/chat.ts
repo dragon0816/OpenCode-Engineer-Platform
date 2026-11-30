@@ -58,7 +58,7 @@ import { ExternalExecutionUnknown } from '../runs/external-executor.ts';
 import { externalTurnSnapshot } from '../runs/external-turn.ts';
 import { externalError } from './external-helpers.ts';
 import { blockedExternalName, blockedExternalText } from '../runs/external-sources.ts';
-import { docsTool, doctorTool, helperCommandTool, proposalAction, proposalStatusTool } from '../opencode/product-tools.ts';
+import { docsTool, doctorTool, proposalAction, proposalStatusTool } from '../opencode/product-tools.ts';
 import { searchProductDocs, type ProductDocs } from '../runs/product-docs.ts';
 import type { Doctor, DoctorArea } from '../runs/doctor.ts';
 import type { ChatProposals, SecretRequest, SecretSourceType } from '../runs/chat-proposals.ts';
@@ -442,7 +442,7 @@ export class ChatService {
     if (source === 'gateway') return;
     const status = this.delegations?.externalStatus(source);
     if (!this.ledger.external.settings(source).enabled) throw new HttpError(409, 'external-disabled');
-    if (status?.isolation !== 'verified') throw new HttpError(409, 'external-isolation-unavailable');
+    if (!status) throw new HttpError(409, 'external-helper-unavailable');
     if (status.installation !== 'detected') throw new HttpError(409, 'external-cli-unsupported');
     if (status.login !== 'signedIn') throw new HttpError(409, 'external-cli-login-unavailable');
     throw new HttpError(409, 'external-model-execution-unavailable');
@@ -860,7 +860,7 @@ export class ChatService {
     try {
       const initial = await collect();
       const worker = this.delegations?.externalWorker();
-      if (!worker) throw new DelegationError('external-isolation-unavailable');
+      if (!worker) throw new DelegationError('external-helper-unavailable');
       if (item.provider === 'claude_code' && limits.toolCalls === 0) throw new DelegationError('external-budget-unavailable');
       const result = await worker.executeTurn(initial, run.id, { maxTurns, timeoutMs }, signal, check, async () => {
         await collect();
@@ -1213,7 +1213,6 @@ export class ChatService {
           args.locale as 'en' | 'zh-TW' | undefined, args.limit as number | undefined);
         if (name === doctorTool && paired?.current()) return this.doctor?.status(args.area as DoctorArea, args.itemRef as string | undefined,
           paired.owner + ':' + session.id);
-        if (name === helperCommandTool && paired?.current()) return { state: 'choose_source', settingsTarget: 'helpers', href: '/#doctor=helpers' };
         if (name === proposalStatusTool && paired?.current()) {
           return this.proposals?.cards(paired.owner, session.id).find(card => card.requestId === args.requestId) ??
             { state: 'error', code: 'request_expired' };

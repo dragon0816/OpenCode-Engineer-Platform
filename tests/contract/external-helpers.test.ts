@@ -8,11 +8,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { AttachmentService } from '../../apps/adapter/src/runs/attachments.ts';
 import { HttpError } from '../../apps/adapter/src/http/errors.ts';
 import { helperAuth, helperSettings } from '../../apps/adapter/src/http/external-helpers.ts';
-import { checkCliResult, cliArgs, cliAuthArgs, cliEnvironment, cliLoginDetails, cliVersion } from '../../apps/adapter/src/runs/external-cli.ts';
+import { checkCliResult, cliArgs, cliAuthArgs, cliLoginDetails, cliVersion, helperEnvironment } from '../../apps/adapter/src/runs/external-cli.ts';
 import { loginOutput, type LoginPrompt } from '../../apps/adapter/src/runs/external-login.ts';
 import { Dispatcher } from '../../apps/adapter/src/runs/dispatcher.ts';
 import { ExternalDelegations } from '../../apps/adapter/src/runs/external-delegations.ts';
-import { ExternalExecutor, type ExternalIsolation } from '../../apps/adapter/src/runs/external-executor.ts';
+import { ExternalExecutor, type ExternalLauncher } from '../../apps/adapter/src/runs/external-executor.ts';
 import { helpers, type Snapshot } from '../../apps/adapter/src/runs/external-ledger.ts';
 import { ExternalSources } from '../../apps/adapter/src/runs/external-sources.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
@@ -40,16 +40,15 @@ test('external helpers default off and Claude requires persisted owner terms con
     assert.equal(claude.timeoutSeconds, 900);
     assert.equal(claude.maxTurns, 40);
     assert.equal(codex.maxTurns, undefined);
-    assert.deepEqual(store.external.policy(), { strictMode: false, revision: 0 });
+    // Strict mode is gone; only its last revision is kept to identify older snapshots.
+    assert.deepEqual(store.external.policy(), { revision: 0 });
     assert.throws(() => store.external.saveSettings({ ...claude, enabled: true }), code('terms-required'));
     const saved = store.external.saveSettings({ ...codex, enabled: true, confirmEachRun: true, timeoutSeconds: 1800 });
-    const strict = store.external.savePolicy(true, 0);
     store.external.saveSettings({ ...claude, enabled: true, termsConfirmed: true, timeoutSeconds: 15, maxTurns: 100 });
     assert.throws(() => store.external.saveSettings({ ...codex, enabled: false }), code('settings-changed'));
     store.close();
     store = new WebStore(path);
     assert.deepEqual(store.external.settings(provider), saved);
-    assert.deepEqual(store.external.policy(), strict);
     assert.equal(store.external.settings('claude_code').termsConfirmed, true);
     assert.equal(store.external.settings('claude_code').enabled, true);
     assert.equal(store.external.settings('claude_code').timeoutSeconds, 15);
@@ -93,11 +92,17 @@ test('Gemini CLI runs headless with excluded tools and parses only its own sign-
     '--extensions', 'none', '--exclude-tools', 'run_shell_command,web_fetch,google_web_search,save_memory']);
   assert.deepEqual(cliAuthArgs('gemini_cli', 'cli'), ['--list-models', '--output-format', 'json']);
   for (const action of ['key', 'logout', 'device'] as const) assert.deepEqual(cliAuthArgs('gemini_cli', action), []);
-  const environment: Record<string, string> = cliEnvironment('gemini_cli', { windows: 'C:\\Windows', runtime: 'C:\\Helper\\runtime', profile: 'C:\\Helper\\profile',
-    localAppData: 'C:\\Helper\\profile\\local', roaming: 'C:\\Helper\\profile\\roaming', home: 'C:\\Helper\\profile', scratch: 'C:\\Helper\\scratch' });
-  assert.deepEqual([environment.GEMINI_CLI_HOME, environment.GEMINI_CLI_SYSTEM_SETTINGS_PATH, environment.GEMINI_CLI_NO_RELAUNCH, environment.NO_BROWSER],
-    ['C:\\Helper\\profile', 'C:\\Helper\\runtime\\gemini-package\\oep-settings.json', 'true', 'true']);
-  assert.equal(Object.keys(environment).some((key) => /API_KEY|GOOGLE_|CODEX|CLAUDE|CURSOR/.test(key)), false);
+  // Helpers run with the owner's own environment, as in a terminal, minus OEP's own variables.
+  const owner = { USERPROFILE: 'C:\\Users\\owner', PATH: 'C:\\Windows\\System32', OEP_LITELLM_KEY: 'synthetic-service-key',
+    oep_data_dir: 'C:\\OEP', OPENCODE_CONFIG: 'synthetic', NODE_OPTIONS: '--inspect', ELECTRON_RUN_AS_NODE: '1', NODE_TEST_CONTEXT: 'child-v8' };
+  const run = helperEnvironment('gemini_cli', owner, 'run');
+  assert.deepEqual(run, { USERPROFILE: 'C:\\Users\\owner', PATH: 'C:\\Windows\\System32', NO_BROWSER: 'true', GOOGLE_GENAI_USE_GCA: 'true' });
+  assert.deepEqual(helperEnvironment('gemini_cli', owner, 'login'), { USERPROFILE: 'C:\\Users\\owner', PATH: 'C:\\Windows\\System32',
+    GOOGLE_GENAI_USE_GCA: 'true' });
+  assert.equal(helperEnvironment('gemini_cli', { ...owner, GEMINI_API_KEY: 'synthetic' }, 'run').GOOGLE_GENAI_USE_GCA, undefined);
+  assert.deepEqual(helperEnvironment('claude_code', owner, 'run'), { USERPROFILE: 'C:\\Users\\owner', PATH: 'C:\\Windows\\System32' });
+  assert.equal(helperEnvironment('cursor_agent', owner, 'probe').NO_OPEN_BROWSER, '1');
+  assert.equal(helperEnvironment('cursor_agent', owner, 'login').NO_OPEN_BROWSER, undefined);
 
   assert.equal(cliVersion('gemini_cli', '0.71.1\r\n'), '0.71.1');
   for (const output of ['0.71', 'v0.71.1', '0.71.1-nightly', 'gemini 0.71.1', '1.2.3 (Claude Code)']) {
@@ -151,7 +156,9 @@ test('Gemini CLI runs headless with excluded tools and parses only its own sign-
   assert.deepEqual(helperAuth({ provider: 'gemini_cli', action: 'cli', exchange }), { provider: 'gemini_cli', request: { action: 'cli' }, exchange });
 });
 
-test('public snapshots pin selected bytes, inherit provenance, and release only the confirmed synthetic run', async () => {
+// Classification labels no longer stop work from reaching a helper (DECISIONS 2026-11-30): unclassified and confidential
+// sources are sent like public ones. Secrets are still held back, and changed sources are still refused.
+test('snapshots pin selected bytes, inherit provenance, ignore classification and release only the confirmed synthetic run', async () => {
   const folder = canonicalWorkspaceDirectory(mkdtempSync(join(tmpdir(), 'oep-external-')));
   const root = join(folder, 'web');
   const project = join(folder, 'public-example');
@@ -172,8 +179,6 @@ test('public snapshots pin selected bytes, inherit provenance, and release only 
     const ledger = store.external;
     ledger.ensureTarget(provider);
     ledger.saveSettings({ ...ledger.settings(provider), enabled: true, confirmEachRun: true });
-    const setStrict = (strict: boolean) => ledger.savePolicy(strict, ledger.policy().revision);
-    setStrict(true);
     ledger.classifyWorkspace(specialistId, 'public');
     ledger.classifyWorkspace('legacy-default', 'public');
     store.addProjectFolder('default', project);
@@ -181,16 +186,13 @@ test('public snapshots pin selected bytes, inherit provenance, and release only 
     const task = sources.register(session, { kind: 'owner_text', text: taskText });
     const mark = (id: string) => sources.classify(session, id, sources.inspect(session, id).sha256, 'public');
     const prepare = (inputs: string[] = [], runId = randomUUID()) => sources.create(session, runId, provider, task, inputs);
-    assert.throws(() => prepare(), code('unclassified'));
-    setStrict(false);
     assert.equal(prepare().manifest.task.sha256, sha256(taskText));
-    setStrict(true);
     mark(task);
     const fileBytes = Buffer.from('Synthetic example before editing');
     const path = join(project, 'example.txt');
     writeFileSync(path, fileBytes);
     const file = sources.register(session, { kind: 'workspace', folder: sha256(project), path: 'example.txt' });
-    assert.throws(() => prepare([file]), code('unclassified'));
+    assert.equal(prepare([file]).manifest.inputs[0].sha256, sha256(fileBytes));
     mark(file);
     assert.throws(() => prepare([randomUUID()]), code('provenance-missing'));
     assert.throws(() => sources.register(session, { kind: 'derived', text: 'Unknown source', sources: [randomUUID()] }),
@@ -198,7 +200,7 @@ test('public snapshots pin selected bytes, inherit provenance, and release only 
     const bytes = Buffer.from('Synthetic attachment material');
     const uploaded = await attachmentService.upload(session.id, workspace, 'source.txt', 'text/plain', bytes.length, async () => bytes);
     const attachment = ledger.attachmentSource(session.id, uploaded.id)!;
-    assert.throws(() => prepare([attachment]), code('unclassified'));
+    assert.equal(prepare([attachment]).manifest.inputs.length, 1);
     mark(attachment);
     const derived = sources.register(session, { kind: 'derived', text: 'Derived synthetic text', sources: [file, attachment] });
     mark(derived);
@@ -206,16 +208,14 @@ test('public snapshots pin selected bytes, inherit provenance, and release only 
     const second = await attachmentService.upload(session.id, workspace, 'confidential.txt', 'text/plain', bytes.length, async () => bytes);
     const confidential = ledger.attachmentSource(session.id, second.id)!;
     sources.classify(session, confidential, second.sha256, 'confidential');
-    assert.throws(() => prepare([confidential]), { ...code('confidential'), item: 'confidential.txt' });
+    assert.equal(prepare([confidential]).manifest.inputs[0].sha256, sha256(bytes));
+    // A label itself still cannot be lowered from confidential; it just no longer blocks the helper.
     assert.throws(() => mark(confidential), code('confidential'));
     const restricted = sources.register(session, { kind: 'derived', text: 'Derived from confidential', sources: [derived, confidential] });
     assert.equal(sources.inspect(session, restricted).classification, 'confidential');
-    assert.throws(() => mark(restricted), code('confidential'));
-    assert.throws(() => prepare([restricted]), code('confidential'));
-    setStrict(false);
-    assert.throws(() => prepare([confidential]), { ...code('confidential'), item: 'confidential.txt' });
-    assert.throws(() => prepare([restricted]), code('confidential'));
-    setStrict(true);
+    assert.equal(prepare([restricted]).manifest.inputs.length, 1);
+    // Keys and credentials are never sent.
+    assert.throws(() => sources.register(session, { kind: 'derived', text: 'key sk-ant-' + 'a'.repeat(30), sources: [file] }), code('secret'));
 
     const { snapshot: publication } = goldFixture();
     publication.sources.forEach((source) => { source.sha256 = sha256(source.id); });
@@ -225,7 +225,6 @@ test('public snapshots pin selected bytes, inherit provenance, and release only 
     store.updateAgent('main', store.agents().find(({ id }) => id === 'main')!.revision, { knowledgeReads: [vault] }, 'available');
     const passage = publication.passages[0];
     const citation = sources.register(session, { kind: 'citation', vault, revision, passage: passage.id, sha256: passage.sha256 });
-    assert.throws(() => mark(citation), code('unclassified'));
     assert.equal(knowledge.classifyVault(vault, revision, 'public'), 'saved');
     ledger.approveVault(vault, revision, knowledge.vaultClassification(vault)!.revision);
     mark(citation);
@@ -308,24 +307,24 @@ test('helper checks run one at a time and a start checks only the enabled helper
     let active = 0;
     let most = 0;
     const seen: string[] = [];
-    // Like the Windows supervisor, this boundary works on one request at a time; overlapping requests are counted.
-    const isolation: ExternalIsolation = {
+    // Checks start the helper CLIs one at a time; overlapping requests are counted.
+    const launcher: ExternalLauncher = {
       async connect(name, signal) {
         most = Math.max(most, ++active);
         seen.push(name);
         await delay(30);
         active--;
         signal.throwIfAborted();
-        return { isolation: 'unavailable', installation: 'unknown', issue: 'setup' };
+        return { installation: 'missing' };
       },
     };
-    const executor = new ExternalExecutor(root, isolation);
+    const executor = new ExternalExecutor(root, launcher);
     const providers = ['codex_cli', 'claude_code', 'cursor_agent', 'gemini_cli'] as const;
     const manual = new ExternalDelegations(store, dispatchers[0], sources, () => {}, { executor });
     const statuses = await Promise.all(providers.map((name) => manual.refresh(name)));
     assert.equal(most, 1);
     assert.deepEqual(seen, providers);
-    for (const status of statuses) assert.deepEqual(status, { isolation: 'unavailable', installation: 'unknown', issue: 'setup', login: 'unknown' });
+    for (const status of statuses) assert.deepEqual(status, { installation: 'missing', login: 'unknown' });
     // Without the start option nothing is checked by itself.
     store.external.saveSettings({ ...store.external.settings(provider), enabled: true });
     manual.checkEnabled();

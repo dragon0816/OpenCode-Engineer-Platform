@@ -1,4 +1,3 @@
-import { win32 } from 'node:path';
 import { DelegationError } from './delegation-ledger.ts';
 import type { Provider } from './external-ledger.ts';
 
@@ -9,24 +8,25 @@ export const validCliVersion = (provider: Provider, version: unknown): version i
   typeof version === 'string' && (provider === 'cursor_agent' ? cursorVersion : semver).test(version);
 export type LoginState = 'unknown' | 'signedIn' | 'signedOut' | 'probeFailed' | 'reauthRequired';
 export type HelperAuthAction = { action: 'cli' | 'device' | 'logout' } | { action: 'key'; key: string };
-// Why the last isolation check did not verify the boundary: another helper operation held it, the
-// administrator setup is missing or belongs to another owner or data folder, the access probe failed, or the
-// check timed out. It carries no paths or provider output.
-export type IsolationIssue = 'busy' | 'setup' | 'mismatch' | 'probe' | 'timeout' | 'failed';
+// Why the last check could not finish: it ran out of time, or the CLI could not be started or read. It carries no
+// paths or provider output.
+export type HelperIssue = 'timeout' | 'failed';
 export type HelperStatus = {
   installation: 'unknown' | 'missing' | 'detected' | 'unsupported';
-  isolation: 'unavailable' | 'verified';
-  issue?: IsolationIssue;
+  issue?: HelperIssue;
   login: LoginState;
   version?: CliVersion;
-  pinnedVersion?: CliVersion;
   account?: string;
   projectAccessReview?: true;
 };
 
-export const unavailableHelper: HelperStatus = { installation: 'unknown', isolation: 'unavailable', login: 'unknown' };
-export const helperReady = (status: HelperStatus) =>
-  status.isolation === 'verified' && status.installation === 'detected' && status.login === 'signedIn';
+export const unavailableHelper: HelperStatus = { installation: 'unknown', login: 'unknown' };
+export const helperReady = (status: HelperStatus) => status.installation === 'detected' && status.login === 'signedIn';
+// Doctor reports whether the CLI was found, whether it is signed in, and its version.
+export const helperDoctorReason = (status: HelperStatus) => status.issue ?? (status.installation === 'missing' ? 'not-found' :
+  status.installation === 'unsupported' ? 'failed' : status.installation === 'detected' && status.login !== 'signedIn' ? 'signed-out' : undefined);
+export const helperDoctorState = (status: HelperStatus) => helperReady(status) ? 'ok' :
+  helperDoctorReason(status) ? 'degraded' : 'unknown';
 
 const codexAuth = ['-c', 'cli_auth_credentials_store="keyring"'];
 // Restricted mode requires Claude Code 2.1.248 or later, where the tool is named Agent.
@@ -37,32 +37,34 @@ const codexConfig = [
   'sandbox_workspace_write.network_access=false', 'check_for_update_on_startup=false', 'windows.sandbox="mxc"',
 ];
 // Gemini CLI runs headless from the piped task. Edits are approved automatically; the shell, web and memory tools are
-// excluded here and again by the pinned system settings file that the helper setup installs next to the package.
-// The copy is trusted for the session because Gemini refuses untrusted folders in headless mode; the copy never
-// contains .gemini, GEMINI.md or .env files.
+// excluded. The work folder is trusted for the session because Gemini refuses untrusted folders in headless mode; it
+// never contains .gemini, GEMINI.md or .env files.
 const geminiExcludedTools = 'run_shell_command,web_fetch,google_web_search,save_memory';
 const geminiRun = ['--output-format', 'json', '--approval-mode', 'auto_edit', '--skip-trust', '--extensions', 'none',
   '--exclude-tools', geminiExcludedTools];
 // Gemini CLI has no sign-in command. Signing in with Google runs a model listing, which needs the account, and ends
-// without a model turn. Gemini CLI also has no status or sign-out command: the helper launcher answers both itself from
-// its credential store and the helper profile, so they take no arguments.
+// without a model turn. Gemini CLI also has no status or sign-out command: OEP answers both from the files Gemini keeps
+// in the owner's profile, so they take no arguments.
 const geminiLogin = ['--list-models', '--output-format', 'json'];
 
-export function cliEnvironment(provider: Provider, paths: {
-  windows: string; runtime: string; profile: string; localAppData: string; roaming: string; home: string; scratch: string;
-}) {
-  if (Object.values(paths).some((path) => !/^[a-z]:\\[^\u0000-\u001f;]*$/i.test(path) || win32.normalize(path) !== path)) {
-    throw new DelegationError('external-isolation-unavailable');
+// Variables of the OEP service itself, including its gateway credentials, never reach a helper. Everything else is the
+// owner's own environment, as in the owner's terminal.
+const serviceVariable = /^(?:OEP_|OPENCODE_|LITELLM_|NODE_OPTIONS$|NODE_TEST_CONTEXT$|ELECTRON_RUN_AS_NODE$)/i;
+
+export function helperEnvironment(provider: Provider, owner: NodeJS.ProcessEnv, operation: 'probe' | 'login' | 'run') {
+  const environment: Record<string, string> = {};
+  for (const [name, value] of Object.entries(owner)) {
+    if (value !== undefined && !serviceVariable.test(name)) environment[name] = value;
   }
-  return {
-    SystemRoot: paths.windows, WINDIR: paths.windows, PATH: `${paths.runtime};${win32.join(paths.windows, 'System32')}`,
-    USERPROFILE: paths.profile, APPDATA: paths.roaming, LOCALAPPDATA: paths.localAppData, TMP: paths.scratch, TEMP: paths.scratch,
-    ...(provider === 'codex_cli' ? { CODEX_HOME: paths.home } : provider === 'claude_code' ?
-      { CLAUDE_CONFIG_DIR: paths.home, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' } : provider === 'gemini_cli' ?
-      { GEMINI_CLI_HOME: paths.home, GEMINI_CLI_SYSTEM_SETTINGS_PATH: win32.join(paths.runtime, 'gemini-package', 'oep-settings.json'),
-        GEMINI_CLI_NO_RELAUNCH: 'true', NO_BROWSER: 'true' } :
-      { CURSOR_CONFIG_DIR: paths.home, CURSOR_DATA_DIR: paths.scratch, CURSOR_INVOKED_AS: 'cursor-agent', NO_OPEN_BROWSER: '1' }),
-  };
+  // Sign-in opens the browser as the CLI does. Checks and headless work never open one.
+  if (operation !== 'login') {
+    if (provider === 'gemini_cli') environment.NO_BROWSER = 'true';
+    if (provider === 'cursor_agent') environment.NO_OPEN_BROWSER = '1';
+  }
+  // Without a Gemini API key, Gemini CLI signs in with Google.
+  const key = Object.keys(environment).some((name) => /^(?:GEMINI|GOOGLE)_API_KEY$/i.test(name));
+  if (provider === 'gemini_cli' && operation !== 'probe' && !key) environment.GOOGLE_GENAI_USE_GCA = 'true';
+  return environment;
 }
 
 export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'run', turns = 0) {

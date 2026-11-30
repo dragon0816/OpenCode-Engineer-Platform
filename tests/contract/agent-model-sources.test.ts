@@ -12,7 +12,7 @@ import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { webAPI } from '../e2e/web-api.ts';
 import { fakeHelperAuth } from '../fixtures/external-helpers/auth.ts';
 
-test('assistant source choices persist and signed-out or isolated-off sources cannot fall through to Gateway', async () => {
+test('assistant source choices persist and signed-out or unavailable helper sources cannot fall through to Gateway', async () => {
   const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'agent-model-sources-'));
   const fixture = fakeHelperAuth();
   let gatewayPrompts = 0;
@@ -23,7 +23,7 @@ test('assistant source choices persist and signed-out or isolated-off sources ca
       message: { list: async () => ({ data: [] }) } },
   } as unknown as Runtime;
   let server = await startAdapter(root, runtime, () => {}, false, undefined, undefined,
-    { executor: new ExternalExecutor(root, fixture.isolation) });
+    { executor: new ExternalExecutor(root, fixture.launcher) });
   try {
     const api = await webAPI(server.pairURL());
     const json = async (response: Response, status = 200) => {
@@ -56,7 +56,9 @@ test('assistant source choices persist and signed-out or isolated-off sources ca
     const path = `/api/sessions/${session.id}/turns`;
     assert.equal((await json(await api.post(path, turn), 409)).errorDetail.code, 'external-cli-login-unavailable');
     const auth = helpers + '/auth';
-    assert.equal((await json(await api.post(auth, { provider: 'claude_code', action: 'cli' }), 409)).errorDetail.code, 'external-terms-required');
+    // Sign-in works as soon as the CLI is found; the Claude terms are confirmed only to enable the helper.
+    assert.equal((await json(await api.post(auth, { provider: 'claude_code', action: 'cli' }))).login, 'signedIn');
+    assert.equal((await json(await api.post(auth, { provider: 'claude_code', action: 'logout' }))).login, 'signedOut');
     assert.equal((await json(await api.post(auth, { provider: 'codex_cli', action: 'logout', key: 'synthetic-extra' }), 400)).errorDetail.code,
       'external-invalid-input');
     // Cursor and Gemini sign in only through the browser relay.
@@ -102,7 +104,7 @@ test('assistant source choices persist and signed-out or isolated-off sources ca
     assert.equal((await json(await restarted.get(main))).agent.modelSource, 'codex_cli');
     assert.equal((await json(await restarted.get(agents + '/' + draft.agent.id))).agent.modelSource, 'cursor_agent');
     assert.equal((await json(await restarted.get(agents + '/' + gemini.agent.id))).agent.modelSource, 'gemini_cli');
-    assert.equal((await json(await restarted.post(path, turn), 409)).errorDetail.code, 'external-isolation-unavailable');
+    assert.equal((await json(await restarted.post(path, turn), 409)).errorDetail.code, 'external-helper-unavailable');
     const blocked = await json(await restarted.get(helpers));
     assert.deepEqual([blocked[0].enabled, blocked[0].available], [true, false]);
     assert.equal(gatewayPrompts, 0);

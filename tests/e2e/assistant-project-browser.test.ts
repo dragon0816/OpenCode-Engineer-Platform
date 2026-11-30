@@ -115,7 +115,7 @@ projectGit.run = async (args, credential) => {
 const helperOrder = ['claude_code', 'codex_cli', 'gemini_cli', 'cursor_agent'] as const;
 const readyHelpers = new Set<string>();
 let server = await startAdapter(root, runtime, () => {}, false, undefined, undefined, {
-  intakeFixture: provider => ({ installation: 'detected', isolation: 'verified',
+  intakeFixture: provider => ({ installation: 'detected',
     login: readyHelpers.has(provider) ? 'signedIn' : 'signedOut', version: '1.2.3' }),
 }, undefined, async (kind, locale) => {
   assert.equal(kind, 'folder');

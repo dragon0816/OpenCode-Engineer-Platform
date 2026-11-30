@@ -1,11 +1,10 @@
+// A synthetic helper CLI for the sign-in tests. OEP starts it directly, through a .cmd launcher on the configured path,
+// with the arguments it would pass to the real CLI: node fake-subscription.ts <profile> <provider> <CLI arguments>.
 import assert from 'node:assert/strict';
-import { ChildProcess, spawn, type ChildProcessByStdio } from 'node:child_process';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { PassThrough } from 'node:stream';
-import { fileURLToPath } from 'node:url';
 import type { Provider } from '../../../apps/adapter/src/runs/external-ledger.ts';
 
 const syntheticCredential = 'synthetic-subscription-credential-do-not-relay';
@@ -19,7 +18,7 @@ const providerMode = (profile: string, provider: string) => {
   return existsSync(file) ? readFileSync(file, 'utf8') : '';
 };
 
-type Receipt = (exit: number | null, stdout?: string, stderr?: string, reason?: 'external-auth-setup-required') => void;
+type Receipt = (exit: number, stdout?: string, stderr?: string) => void;
 
 function probe(profile: string, provider: Provider, operation: string, receipt: Receipt) {
   const codex = provider === 'codex_cli';
@@ -27,19 +26,20 @@ function probe(profile: string, provider: Provider, operation: string, receipt: 
   const gemini = provider === 'gemini_cli';
   const credentialFile = join(profile, provider + '.credential');
   const keyFile = join(profile, provider + '.key');
+  if (operation === 'key') {
+    // Codex keeps the API key itself; it reads it from stdin, never from the arguments.
+    assert.equal(provider, 'codex_cli');
+    assert.match(readFileSync(0, 'utf8'), /^synthetic-[a-f\d-]{36}\n$/);
+    writeFileSync(keyFile, '');
+    return receipt(0);
+  }
   if (operation === 'version') {
     return receipt(0, cursor ? cursorVersion + '\n' : codex ? 'codex-cli 1.2.3\n' : gemini ? '1.2.3\n' : '1.2.3 (Claude Code)\n');
-  }
-  if (gemini && operation === 'status') {
-    // The helper launcher's own answer: an API key first, then the Google credentials Gemini keeps in the profile.
-    if (existsSync(keyFile)) return receipt(0, JSON.stringify({ authType: 'gemini-api-key' }) + '\n');
-    if (!existsSync(credentialFile)) return receipt(1, JSON.stringify({ authType: 'none' }) + '\n');
-    return receipt(0, JSON.stringify({ authType: 'oauth-personal',
-      account: providerMode(profile, provider) === 'odd-account' ? 'not an address' : 'owner@example.test' }) + '\n');
   }
   if (operation === 'status') {
     const signedIn = existsSync(credentialFile);
     const exit = signedIn ? 0 : 1;
+    if (codex && existsSync(keyFile)) return receipt(0, '', 'Logged in using an API key\n');
     if (codex) return receipt(exit, '', signedIn ? 'Logged in using ChatGPT\n' : 'Not logged in\n');
     const mode = providerMode(profile, provider);
     if (cursor) return receipt(0, JSON.stringify({
@@ -59,18 +59,31 @@ function probe(profile: string, provider: Provider, operation: string, receipt: 
   receipt(0);
 }
 
+// Gemini CLI keeps its Google sign-in in .gemini under the owner's profile, where OEP reads it.
+export function writeGeminiAccount(profile: string, account: string) {
+  mkdirSync(join(profile, '.gemini'), { recursive: true });
+  writeFileSync(join(profile, '.gemini', 'oauth_creds.json'), JSON.stringify({ access_token: syntheticCredential }));
+  writeFileSync(join(profile, '.gemini', 'google_accounts.json'), JSON.stringify({ active: account, old: [] }));
+}
+
 function cli(profile: string, provider: string, operation: string) {
   const codex = provider === 'codex_cli';
   const cursor = provider === 'cursor_agent';
   const credentialFile = join(profile, provider + '.credential');
-  if (providerMode(profile, provider) === 'failure') {
+  const mode = providerMode(profile, provider);
+  if (mode === 'failure') {
     console.error('Synthetic authentication error ' + syntheticCredential);
     process.exitCode = 1;
     return;
   }
+  // Never finishes, so OEP's sign-in deadline ends it.
+  if (mode === 'timeout') {
+    setInterval(() => {}, 1000);
+    return;
+  }
   const signIn = () => writeFileSync(credentialFile, syntheticCredential);
   if (provider === 'gemini_cli') {
-    geminiSignIn(profile, signIn);
+    geminiSignIn(profile, () => writeGeminiAccount(profile, 'owner@example.test'));
     return;
   }
   const malicious = 'https://auth.openai.com/oauth/authorize?response_type=code&state=state&access_token=' + syntheticCredential;
@@ -159,118 +172,32 @@ function geminiSignIn(profile: string, signIn: () => void) {
   });
 }
 
-type Request = {
-  provider: Provider;
-  operation: 'inspect' | 'version' | 'status' | 'logout' | 'cli' | 'device' | 'key';
-  pin: { version: string; sha256: string };
-  arguments: string[];
-  relay: boolean;
-  input?: string;
-};
+const codexConfig = ['-c', 'cli_auth_credentials_store="keyring"', '-c', 'check_for_update_on_startup=false'];
+const json = (value: unknown) => JSON.stringify(value);
 
-export function subscriptionSupervisor(profile: string) {
-  // Exercise the supervisor wire protocol without starting an OS process for each probe.
-  let cliProcess: ChildProcess | undefined;
-  const input = new PassThrough();
-  const output = new PassThrough();
-  const child = Object.assign(new ChildProcess(), {
-    stdin: input,
-    stdout: output,
-    stderr: null,
-    stdio: [input, output, null, undefined, undefined] satisfies ChildProcessByStdio<PassThrough, PassThrough, null>['stdio'],
-    kill: () => cliProcess?.kill() ?? false,
-  });
-  const stdin = createInterface({ input: child.stdin });
-  const write = (line: string) => child.stdout.write(line + '\n');
-  const receipt: Receipt = (exit, stdout = '', stderr = '', reason) => write(JSON.stringify({
-    exit, stdout: Buffer.from(stdout).toString('base64'), stderr: Buffer.from(stderr).toString('base64'),
-    reason, members: 1, orphans: 0,
-  }));
-  const close = () => {
-    stdin.close();
-    child.stdin.destroy();
-    child.stdout.once('end', () => child.emit('close', 0));
-    child.stdout.end();
-  };
-  stdin.once('line', (line) => {
-    const request = JSON.parse(line) as Request;
-    const { provider, operation, relay, arguments: args } = request;
-    const cursor = provider === 'cursor_agent';
-    const gemini = provider === 'gemini_cli';
-    const pin = { version: cursor ? cursorVersion : '1.2.3', sha256: 'a'.repeat(64) };
-    if (operation === 'inspect') {
-      write(JSON.stringify({ isolation: 'verified', pin, copyRoot: join(profile, 'runs') }));
-      close();
-      return;
-    }
-    assert.deepEqual(request.pin, pin);
-    if (operation === 'key') {
-      // The launcher stores the key in the helper's credential store; it never reaches the CLI arguments.
-      assert.deepEqual(args, []);
-      assert.match(request.input ?? '', /^synthetic-[a-f\d-]{36}\n$/);
-      writeFileSync(join(profile, provider + '.key'), '');
-      receipt(0);
-      close();
-      return;
-    }
-    const codex = provider === 'codex_cli';
-    const codexConfig = ['-c', 'cli_auth_credentials_store="keyring"', '-c', 'check_for_update_on_startup=false'];
-    const exact = {
-      version: ['--version'],
-      status: gemini ? [] : cursor ? ['status', '--format', 'json'] : codex ? [...codexConfig, 'login', 'status'] : ['auth', 'status'],
-      cli: gemini ? ['--list-models', '--output-format', 'json'] : cursor ? ['login'] : codex ? [...codexConfig, 'login'] : ['auth', 'login'],
-      device: [...codexConfig, 'login', '--device-auth'],
-      logout: gemini ? [] : cursor ? ['logout'] : codex ? [...codexConfig, 'logout'] : ['auth', 'logout'],
-    };
-    assert.deepEqual(args, exact[operation]);
-    assert.equal(relay, operation === 'cli' || operation === 'device');
-    assert.equal(request.input, undefined);
-    // Model short commands as receipts. Interactive login still exercises a real child and its pipes.
-    if (!relay) {
-      probe(profile, provider, operation, receipt);
-      close();
-      return;
-    }
-    const setting = providerMode(profile, provider);
-    if (setting === 'old') {
-      receipt(null, '', '', 'external-auth-setup-required');
-      close();
-      return;
-    }
-    if (setting === 'timeout') {
-      // Model the supervisor's deadline receipt as an explicit outcome.
-      receipt(null);
-      close();
-      return;
-    }
-    const proc = spawn(process.execPath, [fileURLToPath(import.meta.url), profile, provider, operation], {
-      stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
-    });
-    cliProcess = proc;
-    // Like the helper launcher, answer Gemini's question before its browser sign-in.
-    if (gemini) proc.stdin.write('Y\n');
-    stdin.on('close', () => { if (proc.exitCode === null) proc.kill(); });
-    stdin.on('line', (command) => {
-      assert.match(command, /^code:/);
-      proc.stdin.write(command.slice(5) + '\n');
-    });
-    proc.stdin.on('error', () => {});
-    for (const [stream, prefix] of [[proc.stdout, 'out:'], [proc.stderr, 'err:']] as const) {
-      stream.on('data', (bytes: Buffer) => {
-        for (let offset = 0; offset < bytes.length; offset += 17) {
-          write(prefix + bytes.subarray(offset, offset + 17).toString('base64'));
-        }
-      });
-    }
-    proc.once('close', (exit) => {
-      receipt(exit);
-      close();
-    });
-  });
-  return child;
+// Names the operation from the exact arguments OEP passes to each provider's CLI.
+function operation(provider: Provider, args: string[]) {
+  const exact: Record<string, string[]> = provider === 'gemini_cli' ? { version: ['--version'], cli: ['--list-models', '--output-format', 'json'] } :
+    provider === 'cursor_agent' ? { version: ['--version'], status: ['status', '--format', 'json'], cli: ['login'], logout: ['logout'] } :
+    provider === 'codex_cli' ? { version: ['--version'], status: [...codexConfig, 'login', 'status'], cli: [...codexConfig, 'login'],
+      device: [...codexConfig, 'login', '--device-auth'], key: [...codexConfig, 'login', '--with-api-key'], logout: [...codexConfig, 'logout'] } :
+    { version: ['--version'], status: ['auth', 'status'], cli: ['auth', 'login'], logout: ['auth', 'logout'] };
+  const found = Object.entries(exact).find(([, value]) => json(value) === json(args));
+  assert.ok(found, 'Unexpected arguments ' + json(args));
+  return found[0];
 }
 
 if (import.meta.main) {
-  const [profile, provider, operation] = process.argv.slice(2);
-  cli(profile, provider, operation);
+  const [profile, provider, ...args] = process.argv.slice(2) as [string, Provider, ...string[]];
+  // OEP's own variables, such as its gateway credentials, never reach a helper.
+  assert.equal(Object.keys(process.env).some((key) => key.toUpperCase().startsWith('OEP_')), false);
+  const name = operation(provider, args);
+  if (name === 'cli' || name === 'device') cli(profile, provider, name);
+  else {
+    probe(profile, provider, name, (exit, stdout = '', stderr = '') => {
+      process.stdout.write(stdout);
+      process.stderr.write(stderr);
+      process.exitCode = exit;
+    });
+  }
 }

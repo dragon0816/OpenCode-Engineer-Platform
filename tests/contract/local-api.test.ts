@@ -295,17 +295,17 @@ test('local API restricts routing, pairing, mutations, file intake and session o
     for (const { provider, enabled, confirmEachRun, termsConfirmed, revision, status } of helpers) {
       assert.equal(enabled, false);
       assert.equal(confirmEachRun, false);
-      assert.deepEqual(status, { isolation: 'unavailable', installation: 'unknown', login: 'unknown' });
+      assert.deepEqual(status, { installation: 'unknown', login: 'unknown' });
       const probe = await post(helpersPath + '/recheck', { provider });
       assert.equal(probe.status, 200);
       assert.deepEqual(await probe.json(), status);
       const blocked = await post(helpersPath, { provider, enabled: true, confirmEachRun, termsConfirmed, revision, warningAccepted: true });
       assert.equal(blocked.status, 409);
-      assert.equal((await blocked.json()).errorDetail.code, 'external-isolation-unavailable');
+      assert.equal((await blocked.json()).errorDetail.code, 'external-helper-unavailable');
     }
     assert.equal((await fetch(origin + helpersPath + '/policy')).status, 401);
-    const policy = await (await fetch(origin + helpersPath + '/policy', { headers: { cookie } })).json();
-    assert.deepEqual(policy, { strictMode: false, revision: 0 });
+    // Strict mode is gone (DECISIONS 2026-11-30).
+    assert.equal((await fetch(origin + helpersPath + '/policy', { headers: { cookie } })).status, 404);
     assert.equal((await fetch(origin + '/api/settings/model')).status, 401);
     assert.equal((await post('/api/settings/model', { alias: 'synthetic-api' }, { 'x-oep-csrf': 'bad' })).status, 403);
     assert.equal((await post('/api/settings/model', { alias: 'unapproved-alias' })).status, 400);

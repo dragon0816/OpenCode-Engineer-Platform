@@ -1,21 +1,19 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ExternalExecutor, type ExternalIsolation } from '../../../apps/adapter/src/runs/external-executor.ts';
+import { ExternalExecutor, type ExternalLauncher } from '../../../apps/adapter/src/runs/external-executor.ts';
 
-export function memoryHelper(root: string, beforeRelease?: () => void, authFixture?: () => ExternalIsolation | undefined) {
+export function memoryHelper(root: string, beforeRelease?: () => void, authFixture?: () => ExternalLauncher | undefined) {
   const launched: string[] = [];
-  const isolation: ExternalIsolation = {
+  const launcher: ExternalLauncher = {
     async connect(provider, signal) {
       const cursor = provider === 'cursor_agent';
-      const pin = { version: cursor ? '2026.11.22-e9042b2' as const : '1.2.3' as const, sha256: 'a'.repeat(64) };
       const auth = await authFixture?.()?.connect(provider, signal);
-      if (auth && !('pin' in auth)) return auth;
+      if (auth && !('probe' in auth)) return auth;
       return {
-        pin, sha256: pin.sha256,
         async probe(args) {
           if (provider === 'gemini_cli') return { exit: 0, members: 1, orphans: 0, stdout: args[0] === '--version' ? '1.2.3' :
             '{"authType":"oauth-personal"}' };
-          if (cursor) return { exit: 0, members: 1, orphans: 0, stdout: args[0] === '--version' ? pin.version :
+          if (cursor) return { exit: 0, members: 1, orphans: 0, stdout: args[0] === '--version' ? '2026.11.22-e9042b2' :
             '{"status":"authenticated","isAuthenticated":true}' };
           const stdout = args[0] === '--version'
             ? provider === 'codex_cli' ? 'codex-cli 1.2.3' : '1.2.3 (Claude Code)'
@@ -40,5 +38,5 @@ export function memoryHelper(root: string, beforeRelease?: () => void, authFixtu
       };
     },
   };
-  return { executor: new ExternalExecutor(root, isolation), launched };
+  return { executor: new ExternalExecutor(root, launcher), launched };
 }

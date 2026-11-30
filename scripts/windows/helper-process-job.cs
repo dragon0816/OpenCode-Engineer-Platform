@@ -1,0 +1,73 @@
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public sealed partial class PhaseZeroJob
+{
+    // Starts an external helper CLI inside this Job with the caller's own token, environment and standard handles, and
+    // waits for it to end. The Job does not restrict the CLI; it only lets the caller end every process the CLI started.
+    public uint RunInherited(string executable, string commandLine, string directory)
+    {
+        const uint SuspendedNoWindowExtended = 0x08080004;
+        const int JobListAttribute = 0x0002000D;
+        const uint UseStandardHandles = 0x100;
+        const uint HandleFlagInherit = 0x1;
+        var handles = new[] { GetStdHandle(-10), GetStdHandle(-11), GetStdHandle(-12) };
+        foreach (IntPtr handle in handles)
+        {
+            if (handle != IntPtr.Zero && handle != new IntPtr(-1)) SetHandleInformation(handle, HandleFlagInherit, HandleFlagInherit);
+        }
+        IntPtr size = IntPtr.Zero;
+        InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size);
+        if (size == IntPtr.Zero) throw new Win32Exception();
+        IntPtr list = Marshal.AllocHGlobal(size);
+        IntPtr jobValue = IntPtr.Zero;
+        bool initialized = false;
+        ProcessInfo process;
+        try
+        {
+            initialized = InitializeProcThreadAttributeList(list, 1, 0, ref size);
+            if (!initialized) throw new Win32Exception();
+            jobValue = Marshal.AllocHGlobal(IntPtr.Size);
+            Marshal.WriteIntPtr(jobValue, job);
+            if (!UpdateProcThreadAttribute(list, 0, new IntPtr(JobListAttribute), jobValue, new IntPtr(IntPtr.Size), IntPtr.Zero, IntPtr.Zero))
+                throw new Win32Exception();
+            var startup = new StartupInfoEx
+            {
+                Startup = new StartupInfo
+                {
+                    Size = (uint)Marshal.SizeOf(typeof(StartupInfoEx)), Flags = UseStandardHandles,
+                    Input = handles[0], Output = handles[1], Error = handles[2],
+                },
+                Attributes = list,
+            };
+            if (!CreateProcess(executable, new StringBuilder(commandLine), IntPtr.Zero, IntPtr.Zero, true, SuspendedNoWindowExtended,
+                IntPtr.Zero, directory, ref startup, out process)) throw new Win32Exception();
+        }
+        finally
+        {
+            if (initialized) DeleteProcThreadAttributeList(list);
+            Marshal.FreeHGlobal(jobValue);
+            Marshal.FreeHGlobal(list);
+        }
+        try
+        {
+            if (ResumeThread(process.Thread) == uint.MaxValue)
+            {
+                int error = Marshal.GetLastWin32Error();
+                TerminateProcess(process.Process, 1);
+                throw new Win32Exception(error);
+            }
+            WaitForSingleObject(process.Process, 0xFFFFFFFF);
+            uint code;
+            if (!GetExitCodeProcess(process.Process, out code)) throw new Win32Exception();
+            return code;
+        }
+        finally
+        {
+            CloseHandle(process.Thread);
+            CloseHandle(process.Process);
+        }
+    }
+}

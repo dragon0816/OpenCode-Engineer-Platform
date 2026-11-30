@@ -1,0 +1,301 @@
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { readFileSync, rmSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { isAbsolute, join, win32 } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { DelegationError } from './delegation-ledger.ts';
+import { helperEnvironment, type HelperAuthAction } from './external-cli.ts';
+import type { CliReceipt, ExternalLauncher, HelperCli } from './external-executor.ts';
+import { helperLimitFields, type Provider } from './external-ledger.ts';
+import { loginOutput, type LoginRelay } from './external-login.ts';
+
+// External helpers run directly under the owner's Windows account, like the owner running the CLI in a terminal
+// (DECISIONS 2026-11-30). OEP finds the CLI, starts it as a normal child process and supervises it: one operation at a
+// time per helper check, deadlines, an output limit, and a Windows Job that only ends every process the CLI started.
+
+// The owner can name the executable when it is not in a usual place.
+export const configuredPathVariable: Record<Provider, string> = {
+  claude_code: 'OEP_CLAUDE_CODE_PATH', codex_cli: 'OEP_CODEX_CLI_PATH', cursor_agent: 'OEP_CURSOR_AGENT_PATH', gemini_cli: 'OEP_GEMINI_CLI_PATH',
+};
+const commandNames: Record<Provider, string[]> = {
+  claude_code: ['claude'], codex_cli: ['codex'], cursor_agent: ['cursor-agent'], gemini_cli: ['gemini'],
+};
+const runnable = /\.(?:exe|cmd|bat|com)$/i;
+const maximumOutput = 200_000;
+const probeDeadline = 20_000;
+const loginDeadline = 170_000;
+const jobScript = fileURLToPath(new URL('../../../../scripts/windows/helper-process-job.ps1', import.meta.url));
+
+// Windows environment names are case-insensitive.
+export function environmentValue(environment: NodeJS.ProcessEnv, name: string) {
+  if (environment[name] !== undefined) return environment[name];
+  const upper = name.toUpperCase();
+  return Object.entries(environment).find(([key]) => key.toUpperCase() === upper)?.[1];
+}
+
+const isFile = (path: string) => {
+  try { return statSync(path).isFile(); }
+  catch { return false; }
+};
+
+// Where the providers' own Windows installers put the CLI.
+function knownLocations(provider: Provider, environment: NodeJS.ProcessEnv) {
+  const at = (root: string | undefined, ...parts: string[]) => root && win32.isAbsolute(root) ? [win32.join(root, ...parts)] : [];
+  const home = environmentValue(environment, 'USERPROFILE');
+  const roaming = environmentValue(environment, 'APPDATA');
+  const local = environmentValue(environment, 'LOCALAPPDATA');
+  if (provider === 'claude_code') return [...at(home, '.local', 'bin', 'claude.exe'), ...at(roaming, 'npm', 'claude.cmd')];
+  if (provider === 'codex_cli') return [...at(roaming, 'npm', 'codex.cmd'), ...at(home, '.local', 'bin', 'codex.exe')];
+  if (provider === 'cursor_agent') {
+    return [...at(local, 'cursor-agent', 'cursor-agent.cmd'), ...at(local, 'cursor-agent', 'agent.cmd'),
+      ...at(home, '.local', 'bin', 'cursor-agent.exe')];
+  }
+  return at(roaming, 'npm', 'gemini.cmd');
+}
+
+// Finds the CLI the way the owner's terminal would: the configured path, then the known install locations, then PATH.
+// With search off only the configured path counts, so tests never pick up a CLI installed on the test computer.
+export function findHelperCli(provider: Provider, environment: NodeJS.ProcessEnv, search = true) {
+  const configured = environmentValue(environment, configuredPathVariable[provider])?.trim().replace(/^"(.*)"$/, '$1');
+  if (configured && isAbsolute(configured) && runnable.test(configured) && isFile(configured)) return configured;
+  if (!search) return;
+  for (const path of knownLocations(provider, environment)) if (isFile(path)) return path;
+  const extensions = (environmentValue(environment, 'PATHEXT') ?? '.COM;.EXE;.BAT;.CMD').split(';')
+    .map((value) => value.trim().toLowerCase()).filter((value) => runnable.test(value));
+  for (const folder of (environmentValue(environment, 'PATH') ?? '').split(';')) {
+    const directory = folder.trim().replace(/^"(.*)"$/, '$1');
+    if (!directory || !win32.isAbsolute(directory)) continue;
+    for (const name of commandNames[provider]) {
+      for (const extension of extensions) {
+        const path = win32.join(directory, name + extension);
+        if (isFile(path)) return path;
+      }
+    }
+  }
+}
+
+// Quotes one argument for the Microsoft C runtime command-line parser.
+export function windowsArgument(value: string) {
+  let result = '"';
+  let slashes = 0;
+  for (const character of value) {
+    if (character === '\\') { slashes++; continue; }
+    result += '\\'.repeat(character === '"' ? slashes * 2 + 1 : slashes) + character;
+    slashes = 0;
+  }
+  return result + '\\'.repeat(slashes * 2) + '"';
+}
+
+const shellMeta = /([()\][%!^"`<>&|;, *?])/g;
+const shellEscape = (value: string) => value.replace(shellMeta, '^$1');
+
+// npm and the Cursor installer install .cmd launchers, which only cmd.exe can start. cmd.exe reads the line once and the
+// launcher passes %* on, where it is read again, so each argument is quoted and its special characters escaped twice.
+export function helperCommand(file: string, args: string[], environment: NodeJS.ProcessEnv) {
+  if (/\.(?:cmd|bat)$/i.test(file)) {
+    const windows = environmentValue(environment, 'SystemRoot') ?? process.env.SystemRoot ?? 'C:\\Windows';
+    const shell = win32.join(windows, 'System32', 'cmd.exe');
+    const inner = [shellEscape(file), ...args.map((arg) => shellEscape(shellEscape(windowsArgument(arg))))].join(' ');
+    const shellArgs = ['/d', '/s', '/c', `"${inner}"`];
+    return { file: shell, args: shellArgs, verbatim: true, line: [windowsArgument(shell), ...shellArgs].join(' ') };
+  }
+  return { file, args, verbatim: false, line: [file, ...args].map(windowsArgument).join(' ') };
+}
+
+type Launch = {
+  file: string; args: string[]; cwd: string; environment: Record<string, string>; signal: AbortSignal; timeoutMs: number;
+  input?: string; job?: boolean; relay?: { provider: Provider; relay?: LoginRelay; answer?: string };
+};
+
+// The Job wrapper exits 250 when processes the CLI started could not be ended, and 251 when it could not start the CLI.
+const jobLeftovers = 250;
+const jobFailure = 251;
+
+function startProcess({ file, args, cwd, environment, job }: Launch): ChildProcessWithoutNullStreams {
+  const command = helperCommand(file, args, environment);
+  if (job && process.platform === 'win32') {
+    const windows = environmentValue(environment, 'SystemRoot') ?? process.env.SystemRoot!;
+    const powershell = join(windows, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    return spawn(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', jobScript,
+      '-Executable', command.file, '-CommandLine', Buffer.from(command.line, 'utf8').toString('base64'), '-Directory', cwd],
+    { cwd, env: environment, stdio: 'pipe', windowsHide: true });
+  }
+  return spawn(command.file, command.args, { cwd, env: environment, stdio: 'pipe', windowsHide: true,
+    windowsVerbatimArguments: command.verbatim });
+}
+
+// Ends the process and everything it started. A Job wrapper takes its Job with it; otherwise the tree is ended by parent.
+function endTree(child: ChildProcessWithoutNullStreams, job: boolean) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  if (process.platform !== 'win32' || !child.pid) { child.kill('SIGKILL'); return; }
+  if (job) { child.kill(); return; }
+  const windows = process.env.SystemRoot ?? 'C:\\Windows';
+  const killer = spawn(join(windows, 'System32', 'taskkill.exe'), ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true });
+  killer.once('error', () => child.kill());
+}
+
+export function runHelperProcess(launch: Launch): Promise<CliReceipt> {
+  const { signal, timeoutMs, input, relay } = launch;
+  signal.throwIfAborted();
+  const job = Boolean(launch.job && process.platform === 'win32');
+  const child = startProcess(launch);
+  const output = relay && loginOutput(relay.provider, (prompt) => relay.relay?.publish(prompt));
+  relay?.relay?.bind((code) => {
+    signal.throwIfAborted();
+    child.stdin.write(code + '\n');
+  });
+  return new Promise((resolve) => {
+    const streams = [[] as Buffer[], [] as Buffer[]];
+    let size = 0;
+    let stopped = false;
+    let startFailed = false;
+    let reason: CliReceipt['reason'];
+    let settle: NodeJS.Timeout | undefined;
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      endTree(child, job);
+    };
+    const deadline = setTimeout(stop, timeoutMs);
+    signal.addEventListener('abort', stop, { once: true });
+    const collect = (stream: 0 | 1) => (chunk: Buffer) => {
+      output?.(stream, chunk);
+      size += chunk.length;
+      if (size > maximumOutput) {
+        reason ??= 'external-cli-output-limit';
+        stop();
+        return;
+      }
+      streams[stream].push(chunk);
+    };
+    child.stdout.on('data', collect(0));
+    child.stderr.on('data', collect(1));
+    child.stdin.on('error', () => {});
+    child.once('error', () => { startFailed = true; });
+    let done = false;
+    const finish = (exit: number | null) => {
+      if (done) return;
+      done = true;
+      clearTimeout(deadline);
+      clearTimeout(settle);
+      signal.removeEventListener('abort', stop);
+      const [stdout, stderr] = streams.map((parts) => Buffer.concat(parts).toString('utf8'));
+      const leftovers = job && exit === jobLeftovers;
+      if (startFailed || job && exit === jobFailure) {
+        resolve({ exit: null, stdout: '', members: 0, orphans: 0, reason: 'external-cli-start-failed' });
+        return;
+      }
+      resolve({ exit: stopped || leftovers ? null : exit, stdout, ...(stderr && { stderr }), members: 1, orphans: leftovers ? 1 : 0,
+        ...(reason && { reason }) });
+    };
+    child.once('close', (exit) => finish(exit));
+    // A process the CLI left behind can hold the output pipes open. Without a Job, end the tree and stop reading.
+    child.once('exit', (exit) => {
+      settle = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finish(exit);
+      }, 3_000);
+    });
+    if (relay?.answer) child.stdin.write(relay.answer);
+    if (input !== undefined) child.stdin.end(input);
+    else if (!relay) child.stdin.end();
+  });
+}
+
+// Gemini CLI keeps its Google sign-in in .gemini under the owner's profile. It has no status or sign-out command, so OEP
+// answers both from these files and never starts the CLI for either.
+function geminiFolder(environment: NodeJS.ProcessEnv) {
+  return join(environmentValue(environment, 'GEMINI_CLI_HOME') || environmentValue(environment, 'USERPROFILE') || homedir(), '.gemini');
+}
+
+function geminiStatus(environment: NodeJS.ProcessEnv): CliReceipt {
+  const receipt = (value: object, exit: number) => ({ exit, stdout: JSON.stringify(value), members: 0, orphans: 0 });
+  if (environmentValue(environment, 'GEMINI_API_KEY') || environmentValue(environment, 'GOOGLE_API_KEY')) {
+    return receipt({ authType: 'gemini-api-key' }, 0);
+  }
+  const folder = geminiFolder(environment);
+  try {
+    if (!statSync(join(folder, 'oauth_creds.json')).size) return receipt({ authType: 'none' }, 1);
+  } catch { return receipt({ authType: 'none' }, 1); }
+  let account: string | undefined;
+  try {
+    const accounts = join(folder, 'google_accounts.json');
+    if (statSync(accounts).size <= 65_536) {
+      const active: unknown = JSON.parse(readFileSync(accounts, 'utf8')).active;
+      if (typeof active === 'string') account = active;
+    }
+  } catch { /* Report the sign-in without an account. */ }
+  return receipt({ authType: 'oauth-personal', ...(account && { account }) }, 0);
+}
+
+export type DirectHelperOptions = {
+  // The owner's environment. The CLI is found in it and runs with it, minus OEP's own variables.
+  environment?: NodeJS.ProcessEnv;
+  // Look in the known install locations and on PATH as well as the configured path.
+  search?: boolean;
+  // End everything a long operation started with a Windows Job.
+  job?: boolean;
+  // How long a sign-in may wait for the owner, in milliseconds.
+  loginTimeoutMs?: number;
+};
+
+export function directExternalHelpers(options: DirectHelperOptions = {}): ExternalLauncher {
+  const owner = options.environment ?? process.env;
+  const search = options.search ?? true;
+  const job = options.job ?? true;
+  const loginTimeoutMs = options.loginTimeoutMs ?? loginDeadline;
+  const home = () => {
+    const profile = environmentValue(owner, 'USERPROFILE');
+    return profile && isAbsolute(profile) && statSync(profile, { throwIfNoEntry: false })?.isDirectory() ? profile : homedir();
+  };
+  return {
+    async connect(provider, signal) {
+      signal.throwIfAborted();
+      const file = findHelperCli(provider, owner, search);
+      if (!file) return { installation: 'missing' };
+      const launch = (args: string[], stop: AbortSignal, operation: 'probe' | 'login', extra: Partial<Launch> = {}) =>
+        runHelperProcess({ file, args, cwd: home(), environment: helperEnvironment(provider, owner, operation), signal: stop,
+          timeoutMs: operation === 'login' ? loginTimeoutMs : probeDeadline, ...extra });
+      const cli: HelperCli = {
+        probe: async (args, stop) => {
+          if (provider === 'gemini_cli' && !args.length) return geminiStatus(owner);
+          return launch(args, stop, 'probe');
+        },
+        authenticate: async (args, action: HelperAuthAction, stop, relay) => {
+          let receipt: CliReceipt;
+          if (action.action === 'key') {
+            // Only Codex keeps an API key itself. The others read theirs from the owner's environment.
+            if (provider !== 'codex_cli') throw new DelegationError('external-auth-unavailable');
+            receipt = await launch(args, stop, 'probe', { input: action.key + '\n' });
+          } else if (action.action === 'logout') {
+            if (provider === 'gemini_cli') {
+              for (const name of ['oauth_creds.json', 'google_accounts.json']) rmSync(join(geminiFolder(owner), name), { force: true });
+              return;
+            }
+            receipt = await launch(args, stop, 'probe');
+          } else {
+            if (action.action === 'device' && provider !== 'codex_cli') throw new DelegationError('external-auth-unavailable');
+            // Gemini asks before its browser sign-in. The owner already chose to sign in.
+            receipt = await launch(args, stop, 'login', { job, relay: { provider, relay, ...(provider === 'gemini_cli' && { answer: 'Y\n' }) } });
+          }
+          stop.throwIfAborted();
+          if (receipt.reason === 'external-cli-start-failed') throw new DelegationError('external-auth-failed');
+          if (receipt.exit === null && !receipt.reason && receipt.orphans === 0) throw new DelegationError('external-auth-timeout');
+          if (receipt.exit !== 0 || receipt.reason || receipt.orphans !== 0) throw new DelegationError('external-auth-failed');
+        },
+        run: async (args, copy, stop, release, timeoutMs) => {
+          if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > helperLimitFields.timeoutSeconds.max * 1000) {
+            throw new DelegationError('external-cli-failed');
+          }
+          stop.throwIfAborted();
+          await release();
+          stop.throwIfAborted();
+          return runHelperProcess({ file, args, cwd: copy.work.root, environment: helperEnvironment(provider, owner, 'run'), signal: stop,
+            timeoutMs, input: copy.prompt, job });
+        },
+      };
+      return cli;
+    },
+  };
+}

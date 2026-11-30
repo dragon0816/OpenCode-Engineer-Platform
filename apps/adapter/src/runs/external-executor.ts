@@ -1,6 +1,6 @@
 import { DelegationError } from './delegation-ledger.ts';
 import { checkCliResult, cliArgs, cliAuthArgs, cliLoginDetails, cliVersion, helperReady, unavailableHelper, type CliVersion, type HelperAuthAction,
-  type HelperStatus, type IsolationIssue } from './external-cli.ts';
+  type HelperIssue, type HelperStatus } from './external-cli.ts';
 import type { Provider, Snapshot } from './external-ledger.ts';
 import type { LoginRelay } from './external-login.ts';
 import { UnverifiedWorkspaceCleanup, workspaceTask } from './workspace-task.ts';
@@ -11,23 +11,18 @@ type Copy = WorkspaceTask['stageCopy']['result']['staged'];
 export type CliReceipt = {
   exit: number | null; stdout: string; members: number; orphans: number;
   stderr?: string;
-  reason?: 'external-cli-output-limit' | 'external-cli-start-failed' | 'external-auth-setup-required';
+  reason?: 'external-cli-output-limit' | 'external-cli-start-failed';
 };
-export type VerifiedCli = {
-  // The boundary must pin the executable object for probes and the job, not only its pathname.
-  pin: { version: CliVersion; sha256: string };
-  sha256: string;
-  copyRoot?: string;
+// A helper CLI found on this computer. It runs directly under the owner's Windows account.
+export type HelperCli = {
   probe(args: string[], signal: AbortSignal): Promise<CliReceipt>;
   authenticate?(args: string[], action: HelperAuthAction, signal: AbortSignal, relay?: LoginRelay): Promise<void>;
   run(args: string[], copy: Pick<Copy, 'work' | 'inputs' | 'scratch' | 'prompt'>, signal: AbortSignal,
     release: () => void | Promise<void>, timeoutMs: number): Promise<CliReceipt>;
 };
-export interface ExternalIsolation {
-  // Connect only after verifying the dedicated OS identity, effective ACLs and binary.
-  // A stopped receipt requires the live Job member count to be checked.
-  connect(provider: Provider, signal: AbortSignal): Promise<
-    { isolation: HelperStatus['isolation']; installation: 'unknown' | 'missing' | 'unsupported'; issue?: IsolationIssue } | VerifiedCli>;
+export interface ExternalLauncher {
+  // Find the provider's CLI. A stopped receipt requires every process the CLI started to have ended.
+  connect(provider: Provider, signal: AbortSignal): Promise<{ installation: 'unknown' | 'missing'; issue?: HelperIssue } | HelperCli>;
 }
 
 export class ExternalExecutionUnknown extends Error {
@@ -40,11 +35,11 @@ function stopped(receipt: CliReceipt) {
 
 export class ExternalExecutor {
   readonly #root: string;
-  readonly #isolation?: ExternalIsolation;
+  readonly #launcher?: ExternalLauncher;
   readonly #status = new Map<Provider, HelperStatus>();
   #authenticating = false;
 
-  constructor(root: string, isolation?: ExternalIsolation) { this.#root = root; this.#isolation = isolation; }
+  constructor(root: string, launcher?: ExternalLauncher) { this.#root = root; this.#launcher = launcher; }
 
   status(provider: Provider) { return this.#status.get(provider) ?? unavailableHelper; }
 
@@ -60,7 +55,7 @@ export class ExternalExecutor {
     this.#authenticating = true;
     try {
       const candidate = await this.#probe(provider, signal, false);
-      if (this.status(provider).isolation !== 'verified') throw new DelegationError('external-isolation-unavailable');
+      if (!this.#launcher) throw new DelegationError('external-helper-unavailable');
       if (this.status(provider).installation !== 'detected') throw new DelegationError('external-cli-unsupported');
       if (!candidate?.authenticate) throw new DelegationError('external-auth-unavailable');
       try {
@@ -82,22 +77,24 @@ export class ExternalExecutor {
   }
 
   async #probe(provider: Provider, signal: AbortSignal, checkLogin = true) {
-    const candidate = await this.#isolation?.connect(provider, signal);
+    const candidate = await this.#launcher?.connect(provider, signal);
     signal.throwIfAborted();
-    if (!candidate || !('pin' in candidate)) {
+    if (!candidate || !('probe' in candidate)) {
       this.#status.set(provider, candidate ? { ...candidate, login: 'unknown' } : unavailableHelper);
       return;
     }
-    const base: HelperStatus = { installation: 'unsupported', isolation: 'verified', login: 'unknown', pinnedVersion: candidate.pin.version };
+    const base: HelperStatus = { installation: 'unsupported', login: 'unknown' };
     this.#status.set(provider, base);
-    if (!/^[a-f\d]{64}$/.test(candidate.pin.sha256) || candidate.sha256 !== candidate.pin.sha256) return;
     const versionReceipt = await candidate.probe(cliArgs(provider, 'version'), signal);
     stopped(versionReceipt);
     signal.throwIfAborted();
+    if (versionReceipt.reason === 'external-cli-start-failed') {
+      this.#status.set(provider, { ...base, issue: 'failed' satisfies HelperIssue });
+      return;
+    }
     if (versionReceipt.reason || versionReceipt.exit !== 0) return;
     const version = cliVersion(provider, versionReceipt.stdout);
-    this.#status.set(provider, { ...base, version });
-    if (version !== candidate.pin.version) return;
+    if (!version) return;
     this.#status.set(provider, { ...base, installation: 'detected', version, login: 'probeFailed' });
     if (!checkLogin) return candidate;
     const auth = await candidate.probe(cliArgs(provider, 'login'), signal);
@@ -119,7 +116,7 @@ export class ExternalExecutor {
     check();
     if (!candidate) {
       const status = this.status(provider);
-      throw new DelegationError(status.isolation !== 'verified' ? 'external-isolation-unavailable' :
+      throw new DelegationError(!this.#launcher ? 'external-helper-unavailable' :
         status.installation !== 'detected' ? 'external-cli-unsupported' : 'external-cli-login-unavailable');
     }
     if (discardResult) await validate();
@@ -128,16 +125,16 @@ export class ExternalExecutor {
     let released = false;
     let zero = false;
     try {
-      const copy = await workspaceTask('stageCopy', [candidate.copyRoot ?? this.#root, runId, snapshot, candidate.copyRoot !== undefined], signal);
+      const copy = await workspaceTask('stageCopy', [this.#root, runId, snapshot, false], signal);
       run = copy.run;
       const { work, inputs, scratch, prompt } = copy.staged;
       check();
       const receipt = await candidate.run(args, { work, inputs, scratch, prompt }, signal, async () => {
         if (released || this.#authenticating || !helperReady(this.status(provider))) {
-          throw new DelegationError('external-isolation-unavailable');
+          throw new DelegationError('external-cli-login-unavailable');
         }
         check();
-        await start(candidate.pin.version);
+        await start(this.status(provider).version!);
         check();
         released = true;
       }, limits.timeoutMs);

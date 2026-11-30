@@ -299,7 +299,7 @@ try {
   };
   let subscriptionLogin = false;
   const subscription = real ? undefined : subscriptionHelper(root, join(dirname(root), 'synthetic-subscription-profile'));
-  const helper = real ? undefined : memoryHelper(root, undefined, () => subscriptionLogin ? subscription?.isolation : undefined);
+  const helper = real ? undefined : memoryHelper(root, undefined, () => subscriptionLogin ? subscription?.launcher : undefined);
   const web = await startAdapter(root, runtime, () => {
     stopRequests++;
     stopping.resolve();
@@ -311,8 +311,8 @@ try {
     },
     createApi: (value) => new SyntheticTelegram(value, Number(value.split(':', 1)[0])),
   }, real ? undefined : { executor: helper!.executor, intakeFixture: (provider) => subscriptionLogin ? undefined : provider === 'codex_cli'
-    ? { installation: 'detected', isolation: 'verified', login: helperSignedIn ? 'signedIn' : 'signedOut', version: '1.2.3', pinnedVersion: '1.2.3' }
-    : { installation: 'unknown', isolation: 'unavailable', login: 'unknown', issue: 'setup' } }, undefined,
+    ? { installation: 'detected', login: helperSignedIn ? 'signedIn' : 'signedOut', version: '1.2.3' }
+    : { installation: 'unknown', login: 'unknown' } }, undefined,
   referenceFixtures ? async () => nativeSelection : undefined,
   real ? undefined : {
     openPreviewBrowser: async (url) => { previewLaunches.push(url); },
