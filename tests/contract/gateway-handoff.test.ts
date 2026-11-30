@@ -104,12 +104,12 @@ test('an open health route or valid handoff skips the pack', async (t) => {
     assert.equal(init?.redirect, 'manual');
     assert.equal(init?.headers, undefined);
     return new Response(null, { status: 200 });
-  }), 'detected');
+  }, {}), 'detected');
   writeFileSync(handoffPath, '\uFEFF' + JSON.stringify({ ...handoff, healthUrl: fixtureUrl + '/other-health' }));
   assert.equal(await prepareGateway(root, handoffPath, async (target) => {
     assert.equal(target, fixtureUrl + '/other-health');
     throw new Error('unavailable');
-  }), 'detected');
+  }, {}), 'detected');
 });
 
 test('loopback connection refusal reports a gateway restart without retrying the relay request', async (t) => {

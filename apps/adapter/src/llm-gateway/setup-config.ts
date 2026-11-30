@@ -1,0 +1,60 @@
+// The non-secret oep-gateway.json an administrator places next to the OEP setup file (DECISIONS 2026-11-30
+// "Port AEP's built-in LLM gateway into OEP"). It names the upstream chat service and its models, so the public
+// repository never carries them. Parsed strictly: an unknown field, a non-https address or a credential in the
+// address rejects the whole file, and setup then installs the gateway without an upstream for Settings to fill.
+
+export const gatewaySetupConfigFile = 'oep-gateway.json';
+export const defaultGatewayPort = 4000;
+
+export type GatewaySetupModel = { name: string; upstream: string };
+export type GatewaySetupConfig = {
+  upstreamUrl: string; models: GatewaySetupModel[]; defaultModel: string; port: number; allowLan?: boolean;
+};
+
+const modelName = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const fields = new Set(['formatVersion', 'upstreamUrl', 'models', 'defaultModel', 'authentication', 'port', 'allowLan']);
+
+/** An https address without user name, query or fragment; plain http only to this computer (test doubles). */
+export function gatewayUpstreamUrl(value: unknown) {
+  if (typeof value !== 'string' || !value || value.length > 2048 || /[\s"'#?\\\u0000-\u001f\u007f]/.test(value)) return;
+  const url = URL.parse(value);
+  if (!url || url.username || url.password || !url.hostname) return;
+  const loopback = url.protocol === 'http:' && (url.hostname === '127.0.0.1' || url.hostname === 'localhost') && url.port;
+  if (url.protocol !== 'https:' && !loopback) return;
+  return value.replace(/\/+$/, '');
+}
+
+function model(value: unknown): GatewaySetupModel | undefined {
+  if (typeof value === 'string') return modelName.test(value) ? { name: value, upstream: value } : undefined;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+  const { name, upstream, ...rest } = value as Record<string, unknown>;
+  if (Object.keys(rest).length || typeof name !== 'string' || !modelName.test(name)) return;
+  const target = upstream === undefined ? name : upstream;
+  return typeof target === 'string' && modelName.test(target) ? { name, upstream: target } : undefined;
+}
+
+export function parseGatewaySetupConfig(value: unknown): GatewaySetupConfig | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+  const input = value as Record<string, unknown>;
+  if (Object.keys(input).some(name => !fields.has(name)) || input.formatVersion !== 1 ||
+      input.authentication !== 'windows-integrated') return;
+  const upstreamUrl = gatewayUpstreamUrl(input.upstreamUrl);
+  if (!upstreamUrl || !Array.isArray(input.models) || !input.models.length || input.models.length > 64) return;
+  const models = input.models.map(model);
+  if (models.some(item => !item)) return;
+  const names = models.map(item => item!.name);
+  if (new Set(names).size !== names.length) return;
+  const defaultModel = input.defaultModel === undefined ? names[0] : input.defaultModel;
+  if (typeof defaultModel !== 'string' || !names.includes(defaultModel)) return;
+  const port = input.port === undefined ? defaultGatewayPort : input.port;
+  if (typeof port !== 'number' || !Number.isInteger(port) || port < 1024 || port > 65535) return;
+  if (input.allowLan !== undefined && typeof input.allowLan !== 'boolean') return;
+  return { upstreamUrl, models: models as GatewaySetupModel[], defaultModel, port,
+    ...(input.allowLan !== undefined && { allowLan: input.allowLan }) };
+}
+
+/** gateway.json values for `oep_gateway_run.py init --settings-json`. LAN access is set only after the firewall step. */
+export function gatewaySettingsJson(config: GatewaySetupConfig) {
+  return { port: config.port, upstream: config.upstreamUrl, default_model: config.defaultModel,
+    models: config.models.map(({ name, upstream }) => ({ name, upstream, note: '' })) };
+}

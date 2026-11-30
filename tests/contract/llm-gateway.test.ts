@@ -1,0 +1,355 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { join, resolve } from 'node:path';
+import { test } from 'node:test';
+import { zipSync } from 'fflate';
+import { BuiltinGateway, clipboardCommand, gatewayView, pythonGatewayCli } from '../../apps/adapter/src/llm-gateway/control.ts';
+import type { GatewayCli } from '../../apps/adapter/src/llm-gateway/control.ts';
+import { firewallElevationCommand, firewallHelperArguments, firewallQueryCommand, lanOutcome } from '../../apps/adapter/src/llm-gateway/lan.ts';
+import type { CommandRunner } from '../../apps/adapter/src/llm-gateway/lan.ts';
+import { installGatewayRuntime, wheelMemberPath } from '../../apps/adapter/src/llm-gateway/runtime.ts';
+import { gatewaySettingsJson, parseGatewaySetupConfig } from '../../apps/adapter/src/llm-gateway/setup-config.ts';
+import { gatewayCredentialNames } from '../../apps/adapter/src/opencode/gateway.ts';
+import { applyGatewayHandoff, findGateway, installBuiltinGateway } from '../../scripts/windows/gateway-handoff.ts';
+
+const scratch = () => {
+  mkdirSync(resolve('.phase0/tmp'), { recursive: true });
+  return mkdtempSync(join(resolve('.phase0/tmp'), 'lg-'));
+};
+const config = {
+  formatVersion: 1, upstreamUrl: 'https://llm.example.com/api', models: ['model-a', { name: 'model-b', upstream: 'up-b' }],
+  defaultModel: 'model-a', authentication: 'windows-integrated', port: 4000, allowLan: false,
+};
+const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+const bootstrap = resolve('workers/python/oep_gateway_run.py');
+const python = process.env.OEP_PYTHON || 'python';
+const keyPrefix = ['LITELLM_MASTER_KEY', ''].join('=');
+const keyLine = (home: string) => readFileSync(join(home, 'gateway.env'), 'utf8').split(/\r?\n/)
+  .find(line => line.startsWith(keyPrefix))!.slice(keyPrefix.length);
+
+test('oep-gateway.json is parsed strictly and carries no secret or default address', () => {
+  assert.deepEqual(parseGatewaySetupConfig(config), {
+    upstreamUrl: config.upstreamUrl, defaultModel: 'model-a', port: 4000, allowLan: false,
+    models: [{ name: 'model-a', upstream: 'model-a' }, { name: 'model-b', upstream: 'up-b' }],
+  });
+  const { port: _port, allowLan: _lan, defaultModel: _default, ...minimal } = config;
+  assert.deepEqual(parseGatewaySetupConfig(minimal), { upstreamUrl: config.upstreamUrl, defaultModel: 'model-a', port: 4000,
+    models: [{ name: 'model-a', upstream: 'model-a' }, { name: 'model-b', upstream: 'up-b' }] });
+  const { upstreamUrl: _missing, ...noUpstream } = config;
+  assert.equal(parseGatewaySetupConfig(noUpstream), undefined, 'missing upstream');
+  for (const change of [
+    { upstreamUrl: 'http://llm.example.com/api' }, { upstreamUrl: ['https://user:pw', 'llm.example.com'].join('@') },
+    { upstreamUrl: 'https://llm.example.com/api?token=x' }, { upstreamUrl: 'https://llm.example.com/a#b' }, { upstreamUrl: '' },
+    { authentication: 'basic' }, { formatVersion: 2 }, { models: [] }, { models: ['a', 'a'] }, { models: ['bad name'] },
+    { models: [{ name: 'a', key: 'x' }] }, { defaultModel: 'missing' }, { port: 80 }, { port: 4000.5 }, { allowLan: 'yes' },
+    { apiKey: 'x' },
+  ]) assert.equal(parseGatewaySetupConfig({ ...config, ...change }), undefined, JSON.stringify(change));
+  assert.ok(parseGatewaySetupConfig({ ...config, upstreamUrl: 'http://127.0.0.1:9000/v1' }));
+  assert.deepEqual(gatewaySettingsJson(parseGatewaySetupConfig(config)!), { port: 4000, upstream: config.upstreamUrl,
+    default_model: 'model-a', models: [{ name: 'model-a', upstream: 'model-a', note: '' }, { name: 'model-b', upstream: 'up-b', note: '' }] });
+  // The repository carries no upstream default: only documentation examples and the LiteLLM cost-map host appear.
+  const sources = [...readdirSync('apps/adapter/src/llm-gateway').map(name => join('apps/adapter/src/llm-gateway', name)),
+    'scripts/windows/gateway-handoff.ts', 'scripts/windows/Set-OEPGatewayFirewall.ps1',
+    ...readdirSync('workers/python/oep_gateway').filter(name => name.endsWith('.py')).map(name => join('workers/python/oep_gateway', name))];
+  for (const path of sources) {
+    for (const [url] of readFileSync(path, 'utf8').matchAll(/https:\/\/[A-Za-z0-9.-]+/g)) {
+      assert.match(url, /^https:\/\/(?:raw\.githubusercontent\.com)$/, path + ' ' + url);
+    }
+  }
+});
+
+test('gateway detection follows handoff, AEP home, OEP home, then health', async () => {
+  const root = scratch();
+  try {
+    const aep = join(root, 'aep');
+    const oep = join(root, 'oep');
+    const handoff = join(root, 'handoff.json');
+    let probes = 0;
+    const health: typeof fetch = async () => { probes++; return new Response(null, { status: 200 }); };
+    const down: typeof fetch = async () => { probes++; throw new Error('refused'); };
+    assert.deepEqual(await findGateway(handoff, { aep, oep }, down), { handoffStage: 'handoff-missing' });
+    assert.equal((await findGateway(handoff, { aep, oep }, health)).found?.source, 'health');
+    assert.equal((await findGateway(handoff, { aep, oep }, health, false)).found, undefined);
+    mkdirSync(oep, { recursive: true });
+    writeFileSync(join(oep, 'gateway.env'), '');
+    writeFileSync(join(oep, 'gateway.json'), JSON.stringify({ port: 4100, default_model: 'model-a' }));
+    probes = 0;
+    assert.deepEqual((await findGateway(handoff, { aep, oep }, health)).found, {
+      source: 'oep', baseUrl: 'http://127.0.0.1:4100', healthUrl: 'http://127.0.0.1:4100/health/liveliness',
+      keyFile: join(oep, 'gateway.env'), keyName: 'LITELLM_MASTER_KEY', defaultModel: 'model-a' });
+    assert.equal(probes, 0);
+    mkdirSync(aep, { recursive: true });
+    writeFileSync(join(aep, 'gateway.json'), JSON.stringify({ port: 'x' }));
+    assert.equal((await findGateway(handoff, { aep, oep }, health)).found?.source, 'oep', 'AEP home without its token file');
+    writeFileSync(join(aep, 'gateway.env'), '');
+    const fromAep = (await findGateway(handoff, { aep, oep }, health)).found;
+    assert.deepEqual([fromAep?.source, fromAep?.baseUrl], ['aep', 'http://127.0.0.1:4000']);
+    writeFileSync(handoff, JSON.stringify({ formatVersion: 1, baseUrl: 'http://127.0.0.1:4200', healthUrl: 'http://127.0.0.1:4200/health/liveliness',
+      keyFile: join(root, 'other.env'), keyName: 'KEY', installDir: root, version: '1' }));
+    assert.equal((await findGateway(handoff, { aep, oep }, health)).found?.source, 'handoff');
+    writeFileSync(handoff, '{');
+    assert.deepEqual(await findGateway(handoff, {}, down), { handoffStage: 'handoff-invalid' });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('LAN firewall commands elevate one helper step for Domain and Private profiles only', () => {
+  const helper = 'C:\\Program Files\\OEP\\scripts\\windows\\Set-OEPGatewayFirewall.ps1';
+  const add = firewallElevationCommand('add', 4000, helper, 'powershell.exe');
+  assert.deepEqual(add.slice(0, 6), ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command']);
+  assert.match(add[6], /Start-Process -FilePath 'powershell\.exe' -Verb RunAs -Wait -PassThru/);
+  assert.match(add[6], /-File "C:\\Program Files\\OEP\\scripts\\windows\\Set-OEPGatewayFirewall\.ps1" -Action Add -Port 4000'/);
+  assert.match(add[6], /NativeErrorCode -eq 1223\) \{ exit 1223 \}/);
+  assert.match(firewallElevationCommand('remove', 4100, helper, 'powershell.exe')[6], /-Action Remove -Port 4100/);
+  assert.equal(firewallHelperArguments('add', 4000, "C:\\it's\\x.ps1").includes("it's"), true);
+  assert.match(firewallElevationCommand('add', 4000, "C:\\it's\\x.ps1", 'powershell.exe')[6], /it''s/);
+  assert.throws(() => firewallElevationCommand('add', 80, helper));
+  assert.throws(() => firewallElevationCommand('add', 4000, 'C:\\a"b.ps1'));
+  assert.match(firewallQueryCommand('powershell.exe')[6], /Get-NetFirewallRule -Name 'OEP-LLM-Gateway-LAN'/);
+  assert.deepEqual([0, 1223, 1, null].map(lanOutcome), ['ok', 'declined', 'failed', 'failed']);
+  const script = readFileSync('scripts/windows/Set-OEPGatewayFirewall.ps1', 'utf8');
+  const rule = script.split('\n').filter(line => /New-NetFirewallRule|-Direction|-Profile|-RemoteAddress/.test(line)).join('\n');
+  assert.match(rule, /-Direction Inbound -Action Allow -Protocol TCP -LocalPort \$Port/);
+  assert.match(rule, /-Profile Domain, Private -RemoteAddress LocalSubnet/);
+  assert.doesNotMatch(rule, /Public|Any\b/);
+  assert.match(script, /Get-NetFirewallRule -Name \$name -ErrorAction SilentlyContinue \| Remove-NetFirewallRule/);
+  assert.match(script, /if \(\$Action -eq 'Add'\)/);
+  assert.match(script, /\[ValidateRange\(1024, 65535\)\]/);
+  assert.doesNotMatch(script, /netsh/i);
+});
+
+test('wheel members map into site-packages and unsafe names are refused', () => {
+  assert.equal(wheelMemberPath('litellm/__init__.py'), 'litellm/__init__.py');
+  assert.equal(wheelMemberPath('pywin32.pth'), 'pywin32.pth');
+  assert.equal(wheelMemberPath('pkg-1.0.data/purelib/pkg/x.py'), 'pkg/x.py');
+  assert.equal(wheelMemberPath('pkg-1.0.data/scripts/tool.py'), undefined);
+  assert.equal(wheelMemberPath('folder/'), undefined);
+  assert.equal(wheelMemberPath('litellm/proxy/out/__next.!KGRhc2hib2FyZCk/a b.txt'), 'litellm/proxy/out/__next.!KGRhc2hib2FyZCk/a b.txt');
+  for (const name of ['../x.py', '/x.py', 'C:/x.py', 'a\\b.py', 'a//b.py', 'a/./b.py']) assert.throws(() => wheelMemberPath(name), name);
+});
+
+function fakeRelease(root: string, wheels: Record<string, Record<string, string>>) {
+  const source = join(root, 'release');
+  mkdirSync(join(source, 'vendor', 'python', 'Lib', 'site-packages', 'oep_only'), { recursive: true });
+  writeFileSync(join(source, 'vendor', 'python', 'python.exe'), 'fake python');
+  writeFileSync(join(source, 'vendor', 'python', 'python312.zip'), 'stdlib');
+  writeFileSync(join(source, 'vendor', 'python', 'python312._pth'), 'python312.zip\r\n.\r\nLib\\site-packages\r\n');
+  writeFileSync(join(source, 'vendor', 'python', 'Lib', 'site-packages', 'oep_only', 'x.py'), '');
+  mkdirSync(join(source, 'vendor', 'llm-gateway', 'wheels'), { recursive: true });
+  const list = Object.entries(wheels).map(([filename, files]) => {
+    const bytes = zipSync(Object.fromEntries(Object.entries(files).map(([name, text]) => [name, Buffer.from(text)])));
+    writeFileSync(join(source, 'vendor', 'llm-gateway', 'wheels', filename), bytes);
+    return { name: filename.split('-')[0], version: '1.0', filename, sha256: sha256(bytes), license: 'MIT' };
+  });
+  writeFileSync(join(source, 'vendor', 'llm-gateway', 'wheels.json'), JSON.stringify({ format: 1, litellm: '1.94.1', wheels: list }));
+  mkdirSync(join(source, 'workers', 'python', 'oep_gateway'), { recursive: true });
+  for (const name of readdirSync('workers/python/oep_gateway').filter(file => file.endsWith('.py'))) {
+    writeFileSync(join(source, 'workers', 'python', 'oep_gateway', name), readFileSync(join('workers/python/oep_gateway', name)));
+  }
+  writeFileSync(join(source, 'workers', 'python', 'oep_gateway_run.py'), readFileSync(bootstrap));
+  return source;
+}
+
+test('the gateway runtime is built from the bundled Python and verified wheels', async () => {
+  const root = scratch();
+  try {
+    const source = fakeRelease(root, {
+      'alpha-1.0-py3-none-any.whl': { 'alpha/__init__.py': 'A = 1\n', 'alpha-1.0.data/scripts/alpha.exe': 'x', 'alpha.pth': 'alpha\n' },
+      'beta-1.0-py3-none-any.whl': { 'beta-1.0.data/platlib/beta.py': 'B = 2\n' },
+    });
+    const home = join(root, 'home');
+    assert.equal(await installGatewayRuntime(source, home), 'installed');
+    const runtime = join(home, 'runtime');
+    assert.equal(readFileSync(join(runtime, 'python312._pth'), 'utf8'), 'python312.zip\r\n.\r\n');
+    assert.ok(existsSync(join(runtime, 'Lib', 'site-packages', 'alpha', '__init__.py')));
+    assert.ok(existsSync(join(runtime, 'Lib', 'site-packages', 'alpha.pth')));
+    assert.ok(existsSync(join(runtime, 'Lib', 'site-packages', 'beta.py')));
+    assert.ok(!existsSync(join(runtime, 'Lib', 'site-packages', 'oep_only')), 'OEP packages stay out of the gateway runtime');
+    assert.ok(!readdirSync(runtime, { recursive: true }).some(path => String(path).includes('scripts')));
+    assert.ok(existsSync(join(runtime, 'oep_gateway', 'launcher.py')) && existsSync(join(runtime, 'oep_gateway_run.py')));
+    assert.equal(await installGatewayRuntime(source, home), 'current');
+    writeFileSync(join(source, 'vendor', 'llm-gateway', 'wheels', 'beta-1.0-py3-none-any.whl'), 'tampered');
+    const list = JSON.parse(readFileSync(join(source, 'vendor', 'llm-gateway', 'wheels.json'), 'utf8'));
+    list.litellm = 'changed';
+    writeFileSync(join(source, 'vendor', 'llm-gateway', 'wheels.json'), JSON.stringify(list));
+    await assert.rejects(installGatewayRuntime(source, home), /SHA-256 mismatch/);
+    assert.ok(existsSync(join(runtime, 'Lib', 'site-packages', 'beta.py')), 'a failed rebuild keeps the working runtime');
+    assert.ok(!existsSync(runtime + '.new'));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+/** The real Python control commands for init and set; everything that would touch Windows is faked. */
+function setupCli(home: string, calls: string[][]): GatewayCli {
+  const real = pythonGatewayCli(python, bootstrap, home);
+  return async (args) => {
+    calls.push(args);
+    if (args[0] === 'init' || args[0] === 'set') return real(args);
+    return { code: 0, json: { ok: true } };
+  };
+}
+
+test('setup installs the built-in gateway and fills OEP settings from its token file', async () => {
+  const root = scratch();
+  const marker: { key?: string } = {};
+  const server = createServer((request, response) => {
+    if (request.url === '/v1/models' && request.headers.authorization === 'Bearer ' + marker.key) {
+      return response.writeHead(200, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ object: 'list', data: [{ id: 'model-a' }, { id: 'model-b' }] }));
+    }
+    response.writeHead(404).end();
+  });
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  try {
+    const port = (server.address() as AddressInfo).port;
+    const source = fakeRelease(root, {});
+    const setupDir = join(root, 'setup');
+    mkdirSync(setupDir);
+    writeFileSync(join(setupDir, 'oep-gateway.json'), JSON.stringify({ ...config, port }));
+    const home = join(root, 'home');
+    const calls: string[][] = [];
+    const elevations: string[][] = [];
+    const stage = await installBuiltinGateway({ source, setupDir, home, version: '1.0.22', allowLan: false,
+      cli: setupCli(home, calls), installRuntime: async () => 'installed',
+      firewall: async (argv) => { elevations.push(argv); return { code: 0, stdout: '' }; } });
+    assert.equal(stage, 'builtin-installed');
+    assert.deepEqual(calls.map(args => args[0]), ['init', 'autostart', 'refresh-token', 'start']);
+    assert.deepEqual(elevations, []);
+    assert.ok(!existsSync(join(home, 'setup-settings.json')));
+    const settings = JSON.parse(readFileSync(join(home, 'gateway.json'), 'utf8'));
+    assert.deepEqual([settings.port, settings.upstream, settings.allow_lan, settings.default_model], [port, config.upstreamUrl, false, 'model-a']);
+    marker.key = keyLine(home);
+    assert.match(marker.key, /^sk-oep-[a-f0-9]{32}$/);
+
+    const values: Record<string, string | null> = {};
+    const credentials = { readCredentials: () => ({ ...values }), writeCredential: (name: string, value: string | null) => { values[name] = value; } };
+    const data = join(root, 'data');
+    const applied = await applyGatewayHandoff(data, join(home, 'handoff.json'), 'installer-ok', credentials as never, fetch, {});
+    assert.equal(applied, 'configured');
+    assert.equal(values[gatewayCredentialNames[0]], 'http://127.0.0.1:' + port + '/');
+    assert.equal(values[gatewayCredentialNames[1]], marker.key);
+
+    // A reinstall keeps the key every client already holds.
+    await installBuiltinGateway({ source, setupDir, home, version: '1.0.23', allowLan: false, cli: setupCli(home, []),
+      installRuntime: async () => 'current' });
+    assert.equal(keyLine(home), marker.key);
+    for (const name of readdirSync(home, { recursive: true }).map(String)) {
+      if (name.startsWith('gateway.env') || !existsSync(join(home, name)) || !name.includes('.')) continue;
+      assert.doesNotMatch(readFileSync(join(home, name), 'utf8'), new RegExp(marker.key), name);
+    }
+  } finally {
+    server.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a declined UAC prompt keeps the built-in gateway on loopback', async () => {
+  const root = scratch();
+  try {
+    const source = fakeRelease(root, {});
+    const setupDir = join(root, 'setup');
+    mkdirSync(setupDir);
+    writeFileSync(join(setupDir, 'oep-gateway.json'), JSON.stringify(config));
+    const home = join(root, 'home');
+    const calls: string[][] = [];
+    const elevations: string[][] = [];
+    const declined: CommandRunner = async (argv) => { elevations.push(argv); return { code: 1223, stdout: '' }; };
+    const stage = await installBuiltinGateway({ source, setupDir, home, version: '1.0.22', allowLan: true, cli: setupCli(home, calls),
+      installRuntime: async () => 'installed', firewall: declined });
+    assert.equal(stage, 'builtin-lan-declined');
+    assert.equal(elevations.length, 1);
+    assert.match(elevations[0].at(-1)!, /-Verb RunAs/);
+    assert.match(elevations[0].at(-1)!, /Set-OEPGatewayFirewall\.ps1" -Action Add -Port 4000/);
+    assert.ok(!calls.some(args => args[0] === 'set'));
+    assert.equal(JSON.parse(readFileSync(join(home, 'gateway.json'), 'utf8')).allow_lan, false);
+
+    const accepted = join(root, 'home2');
+    const stage2 = await installBuiltinGateway({ source, setupDir, home: accepted, version: '1.0.22', allowLan: true,
+      cli: setupCli(accepted, []), installRuntime: async () => 'installed', firewall: async () => ({ code: 0, stdout: '' }) });
+    assert.equal(stage2, 'builtin-installed');
+    assert.equal(JSON.parse(readFileSync(join(accepted, 'gateway.json'), 'utf8')).allow_lan, true);
+
+    rmSync(join(setupDir, 'oep-gateway.json'));
+    const bare = join(root, 'home3');
+    const bareCalls: string[][] = [];
+    assert.equal(await installBuiltinGateway({ source, setupDir, home: bare, version: '1.0.22', allowLan: false,
+      cli: setupCli(bare, bareCalls), installRuntime: async () => 'installed' }), 'builtin-needs-upstream');
+    assert.deepEqual(bareCalls.map(args => args[0]), ['init', 'autostart']);
+    assert.match(keyLine(bare), /^sk-oep-/);
+    writeFileSync(join(setupDir, 'oep-gateway.json'), JSON.stringify({ ...config, upstreamUrl: 'http://llm.example.com' }));
+    assert.equal(await installBuiltinGateway({ source, setupDir, home: join(root, 'home4'), version: '1.0.22', allowLan: false,
+      cli: setupCli(join(root, 'home4'), []), installRuntime: async () => 'installed' }), 'builtin-config-invalid');
+    assert.equal(await installBuiltinGateway({ source: join(root, 'missing'), setupDir, home: join(root, 'home5'), version: '1', allowLan: false }),
+      'builtin-unavailable');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('status maps to serving, starting, stopped and not ours without values', () => {
+  const base = { ok: true, port: 4000, managed: true, configured: true, allow_lan: false, autostart: { on: true },
+    token: { present: true, days_left: 12.7, expired: false }, last_refresh_error: 'secret-ish', last_test: null };
+  const view = (change: object, installed = true, serving = false) => gatewayView({ ...base, ...change }, 'absent', installed, serving);
+  assert.deepEqual([view({ state: 'serving', ours: true }).state, view({ state: 'serving', ours: false }).state,
+    view({ state: 'starting', ours: true }).state, view({ state: 'stopped', ours: false }).state, view({ state: 'odd' }).state],
+  ['serving', 'not-ours', 'starting', 'stopped', 'stopped']);
+  assert.equal(view({ state: 'serving' }, false, true).state, 'not-ours');
+  assert.equal(view({ state: 'serving' }, false, false).state, 'absent');
+  const shown = view({ state: 'serving', ours: true, allow_lan: true, last_refresh_error: 'no_kerberos_ticket' });
+  assert.deepEqual([shown.tokenDays, shown.allowLan, shown.refreshError, shown.autostart, shown.firewallRule], [12, true, 'no_kerberos_ticket', true, 'absent']);
+  assert.equal(view({ state: 'serving' }).refreshError, null);
+  assert.equal(gatewayView({ ok: false }, 'unknown', true).state, 'absent');
+});
+
+test('Settings actions copy the key without returning it and keep loopback when UAC is declined', async () => {
+  const root = scratch();
+  try {
+    const home = join(root, 'home');
+    mkdirSync(home);
+    writeFileSync(join(home, 'gateway.json'), '{}');
+    const key = ['sk', 'oep', 'f'.repeat(32)].join('-');
+    writeFileSync(join(home, 'gateway.env'), 'OTHER=1\nLITELLM_MASTER_KEY=' + key + '\n');
+    let state = 'serving';
+    let ours = true;
+    const calls: string[][] = [];
+    const cli: GatewayCli = async (args) => {
+      calls.push(args);
+      if (args[0] === 'status') return { code: 0, json: { ok: true, state, ours, port: 4000, managed: true, configured: true, token: {} } };
+      return { code: 0, json: { ok: true } };
+    };
+    const copied: string[] = [];
+    let firewallCode = 1223;
+    const gateway = new BuiltinGateway({ home, cli, platform: 'linux', helper: 'helper.ps1',
+      firewall: async () => ({ code: firewallCode, stdout: '' }), clipboard: async (value) => { copied.push(value); return true; } });
+    const response = await gateway.copyKey();
+    assert.deepEqual(response, { copied: true });
+    assert.deepEqual(copied, [key]);
+    assert.ok(!clipboardCommand('powershell.exe').join(' ').includes(key));
+    assert.deepEqual(clipboardCommand('powershell.exe').slice(1, 5), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass']);
+
+    const declined = await gateway.setLan(true);
+    assert.equal(declined.outcome, 'declined');
+    assert.ok(!calls.some(args => args[0] === 'set'));
+    firewallCode = 0;
+    const accepted = await gateway.setLan(true);
+    assert.equal(accepted.outcome, 'ok');
+    assert.deepEqual(calls.filter(args => args[0] !== 'status'), [['set', '--allow-lan', 'on'], ['restart']]);
+    calls.length = 0;
+    firewallCode = 1;
+    assert.equal((await gateway.setLan(false)).outcome, 'failed');
+    assert.deepEqual(calls.filter(args => args[0] !== 'status'), [['set', '--allow-lan', 'off'], ['restart']],
+      'turning LAN off stops listening on the network even when the rule removal failed');
+
+    ours = false;
+    await assert.rejects(gateway.stop(), (error: { detail?: { code?: string } }) => error.detail?.code === 'llm-gateway-not-ours');
+    state = 'starting';
+    ours = true;
+    assert.equal(await gateway.failureHint(), 'starting');
+    state = 'stopped';
+    assert.equal(await gateway.failureHint(), 'stopped');
+    await assert.rejects(gateway.setUpstream({ url: 'http://llm.example.com', models: 'a' }));
+    await assert.rejects(gateway.setUpstream({ url: 'https://llm.example.com', models: '' }));
+    calls.length = 0;
+    await gateway.setUpstream({ url: 'https://llm.example.com/api', models: 'a, b' });
+    assert.deepEqual(calls[0], ['set', '--upstream', 'https://llm.example.com/api', '--models', 'a,b']);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

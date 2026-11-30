@@ -1,4 +1,6 @@
 export const gatewayHandoffStatusFile = 'gateway-handoff.status';
+/** The built-in gateway install result (Install-OEPDesktop.ps1 writes it beside the handoff status). */
+export const gatewayBuiltinStatusFile = 'gateway-builtin.status';
 
 export const gatewayHandoffStages = [
   'detected', 'pack-absent', 'pack-invalid', 'pack-hash-mismatch', 'pack-extract-failed', 'installer-missing',
@@ -7,8 +9,18 @@ export const gatewayHandoffStages = [
   'models-failed', 'local-gateway-restarting',
 ] as const;
 
+export const gatewayBuiltinStages = [
+  'builtin-installed', 'builtin-needs-upstream', 'builtin-sign-in-pending', 'builtin-lan-declined', 'builtin-lan-failed',
+  'builtin-config-invalid', 'builtin-unavailable', 'builtin-failed',
+] as const;
+
 export type GatewayHandoffStage = typeof gatewayHandoffStages[number];
+export type GatewayBuiltinStage = typeof gatewayBuiltinStages[number];
 
 export function gatewayHandoffStage(value: string) {
   return gatewayHandoffStages.find(stage => stage === value);
+}
+
+export function gatewayBuiltinStage(value: string) {
+  return gatewayBuiltinStages.find(stage => stage === value);
 }
