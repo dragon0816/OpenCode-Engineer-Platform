@@ -11,6 +11,7 @@ import { repo } from './paths.ts';
 import { startRuntime } from './runtime.ts';
 import { gatewayCredentialValues, gatewayCredentialEnvironment } from '../../adapter/src/opencode/gateway.ts';
 import type { CredentialEnvironment } from '../../adapter/src/runs/custom-mcp-credentials.ts';
+import type { SecretStore } from '../../adapter/src/runs/secret-entry.ts';
 import type { StartupStage } from '../../../packages/contracts/src/startup.ts';
 import { StartupFailure, atStartupStage, logStartupFailure, writeStartupFailure } from './startup-failure.ts';
 
@@ -43,6 +44,17 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
     process.env.PYTHONDONTWRITEBYTECODE = '1';
   }
   const credentials = test?.credentials ?? gatewayCredentialEnvironment;
+  // The packaged desktop gate starts the real service in a separate process. Keep its project secrets in memory.
+  let projectSecretStore: SecretStore | undefined;
+  if (desktop && process.env.NODE_TEST_CONTEXT && process.env.OEP_DESKTOP_E2E === '1') {
+    const secrets = new Map<string, string>();
+    projectSecretStore = {
+      read: target => secrets.get(target),
+      write: (target, value) => { secrets.set(target, value); },
+      remove: target => { secrets.delete(target); },
+      list: prefix => [...secrets.keys()].filter(target => target.startsWith(prefix)),
+    };
+  }
   // The desktop shell loads the pairing URL in its own window instead of the default browser.
   const handoff = test?.handoff ?? desktop?.ready ?? openBrowser;
   const web = join(data, 'web');
@@ -92,7 +104,8 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
         const external = test || process.env.NODE_TEST_CONTEXT && !syntheticSupervisor() ? undefined :
           { executor: new ExternalExecutor(root, windowsExternalIsolation(dirname(root))), checkOnStart: true };
         const service = adapter = await startAdapter(root, runtime, requestStop, !test && !process.env.NODE_TEST_CONTEXT, restart.resolve,
-          undefined, external, undefined, undefined, { dataRoot: dirname(root), colleaguePreview, gatewayCredentials: credentials, gatewayCurrent: gateway, fetchGateway: test?.fetchGateway });
+          undefined, external, undefined, undefined, { dataRoot: dirname(root), colleaguePreview, gatewayCredentials: credentials,
+            gatewayCurrent: gateway, fetchGateway: test?.fetchGateway, projectSecretStore });
         stage = 'other';
         requestedReopen(root, service.pairURL);
         current = service;

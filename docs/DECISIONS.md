@@ -1,5 +1,11 @@
 # OEP 決策紀錄
 
+## 2026-11-30 Require the packaged desktop release gate
+
+- The packaged desktop test inherits `NODE_TEST_CONTEXT`. Windows Credential Manager rejects that context with `credential-access`, so the terminal open request failed before starting the helper. The desktop test injects a process-local project secret store through the adapter's existing option. The test reports open errors and the terminal helper's exit code, and launches the desktop window even if the caller inherits `ELECTRON_RUN_AS_NODE`.
+- The upgrade tests accept an older standard or bundled browser ZIP. The standard ZIP uses system Node and a PowerShell shortcut. The rollback checks the exact original shortcut, and the active-browser test reads the initial schema from the fixture database. Its row-count comparison permits only the named empty tables introduced by applicable migrations. Migration 035 adds the two host-grant tables, and 036 preserves the project-change table and its rows.
+- Set `OEP_REQUIRE_DESKTOP_E2E=1` for the release gate to fail early if either ZIP or PowerShell 7 is missing. The desktop ZIP must have a higher version than the browser ZIP to exercise the upgrade path. [Release checklist](RELEASE_CHECKLIST.md#桌面版electron)
+
 ## 2026-11-29　擁有者回報的 1.0.17 工作台修正
 
 - 從兩個版本的「⋯」移除停止服務。瀏覽器版由「設定 → 執行環境 → 停止服務」確認後停止，桌面版系統匣提供「結束 OEP」。

@@ -138,7 +138,7 @@ export class ProjectTerminals {
     child.once('close', (code) => {
       session.ended = true;
       if (session.stream) {
-        sendFrame(session.stream, { ended: true, failed: code !== 0 });
+        sendFrame(session.stream, { ended: true, failed: code !== 0, exitCode: code });
         session.stream.end();
       }
     });
@@ -190,7 +190,8 @@ export class ProjectTerminals {
     if (after < first - 1) sendFrame(response, { reset: true });
     for (const frame of session.frames) if (frame.id > after && !response.destroyed) sendFrame(response, frame);
     if (session.ended && !response.destroyed) {
-      sendFrame(response, { ended: true, failed: session.child.exitCode !== 0 });
+      const exitCode = session.child.exitCode;
+      sendFrame(response, { ended: true, failed: exitCode !== 0, exitCode });
       response.end();
     }
   }

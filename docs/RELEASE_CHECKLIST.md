@@ -12,7 +12,7 @@
 ## 桌面版（Electron）
 
 - [ ] `npm run build:desktop -- <版本>`，保留 `*.build.json` 的大小與雜湊。`OEP_TEST_DESKTOP=1 npm run test:release:determinism` 兩次建置 ZIP 相同。
-- [ ] `npm run test:desktop`；`OEP_TEST_DESKTOP_RELEASE=<desktop ZIP> OEP_TEST_BROWSER_RELEASE=<前一版 bundled ZIP> npm run test:e2e:desktop`，每次使用新的 `OEP_DATA_DIR`。
+- [ ] `npm run test:desktop`；設定 `OEP_REQUIRE_DESKTOP_E2E=1`、`OEP_TEST_DESKTOP_RELEASE=<desktop ZIP>`、`OEP_TEST_BROWSER_RELEASE=<較舊版本的 standard 或 bundled 瀏覽器 ZIP>`，執行 `npm run test:e2e:desktop`。每次使用新的 `OEP_DATA_DIR`，確認 5 個測試全部通過、0 個跳過。
 - [ ] 正式對外前設定 `OEP_SIGN_COMMAND` 以公司 Authenticode 憑證簽署 `OEP.exe` 與 `setup.exe`，用 `Get-AuthenticodeSignature` 核對。未簽署的內部版需在指南說明 SmartScreen 的「其他資訊 → 仍要執行」。
 - [ ] 乾淨 Windows 11 實機：執行 setup.exe、首次開啟、關閉視窗後由系統匣重開、「停止服務並結束」、第二次開啟聚焦既有視窗、外掛「從檔案安裝」的原生選檔視窗、實體麥克風收音、預設瀏覽器開啟外部連結、登入自動啟動（`--background`）、Windows 設定 → 應用程式的解除安裝。
 - [ ] 從 1.0.15 瀏覽器版實機升級到桌面版：資料、設定、外掛與 Telegram 保留；失敗自動回退；`Rollback-OEP.ps1` 回到瀏覽器版捷徑。
