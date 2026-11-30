@@ -851,3 +851,6 @@ B1-A（主機權限與 Office）合併到已含 B1-B 的 main。 [決策](DECISI
 - [ ] `test:install` 在本機被已安裝並執行中的 OEP 擋下（「偵測到正在執行的 OEP 或 OpenCode」），未依規定停止它；需在 OEP 停止時重跑。
 - [x] OEP 升級時更新自己的 Gateway 環境：套件檔一律更新；`wheels.json` 改變時先停止 OEP 啟動的 Gateway、重建環境再啟動（金鑰、設定與自動啟動保留；其他產品的 Gateway 不動）。
 - [ ] 解除安裝 OEP 時是否一併關閉 Gateway 的自動啟動，待擁有者決定（目前保留，因為其他電腦可能在使用）。
+- [ ] Gateway LAN choice when a gateway already exists. 1.0.22 asks only when it installs OEP's own gateway, so a PC with an existing gateway (the colleague PC) never sees the question.
+  - 1.0.23: when setup or Settings detects an OEP or AEP gateway, show the LAN choice and apply it.
+  - When it detects a hand-installed gateway, show its current exposure (loopback or all addresses) and the firewall rule state in Settings, and let the owner add or remove the rule.
