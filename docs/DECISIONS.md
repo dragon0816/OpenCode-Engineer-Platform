@@ -1942,3 +1942,23 @@ Implements the owner decision above. Gemini CLI (`gemini_cli`, 「Gemini CLI」)
 
 - Gateway Settings and desktop handoff use Windows Credential Manager. Existing Gateway user environment values remain readable when a corresponding credential is absent. A successfully saved connection tells the launcher to prefer the stored Windows credentials on its next start.
 - When the handoff has no available default model, OEP stores the connection and keeps the model selection in first-run setup. The setup form displays the address and can test its saved key without exposing the key to the page.
+
+## 2026-11-30 Port AEP's built-in LLM gateway into OEP (owner direction)
+
+- The owner pointed to AEP's `src/llm_gateway` (public AEP repo) as the reference. AEP's installer already ships its own LiteLLM gateway:
+  - a fixed home under `%LOCALAPPDATA%`;
+  - `gateway.json`, a rendered `litellm-config.yaml` and a `gateway.env` token file;
+  - a local master key generated once;
+  - Kerberos upstream token refresh;
+  - a logon autostart task;
+  - the offline LiteLLM environment and the streaming patch;
+  - LiteLLM 1.94.1 bundled without the proprietary `litellm-enterprise` extra.
+- OEP will do the same instead of calling an installer from the private gateway repo. The task that added an installer to the private repo was cancelled, and its branch there, if any, is left unpushed.
+- Setup order stays as the owner asked:
+  1. Detect a gateway, in this order: the handoff file, AEP's gateway home, OEP's own gateway home, then the health URL on port 4000.
+  2. If none is found, install OEP's built-in gateway.
+  3. Install OEP.
+  4. Fill OEP's Gateway settings from the gateway's token file. Only the master key is read, and it is stored in Credential Manager.
+  5. Open OEP.
+- The public OEP repo must not contain the company service URL. AEP's module has an internal default service URL; OEP will not copy it. The upstream URL and model list come from a non-secret `oep-gateway.json` placed next to the OEP setup file (owner's earlier "next to setup" choice), or are entered once in Settings.
+- Planned for 1.0.22, after 1.0.21 ships, so its tests don't compete with the 1.0.21 release gates.
