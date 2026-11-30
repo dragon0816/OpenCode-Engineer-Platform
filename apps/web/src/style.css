@@ -240,8 +240,7 @@ h2 { font-size: var(--text-base); margin-bottom: var(--space-2); }
 .terminal-display > .xterm { height: 100%; }
 .terminal-status { color: var(--muted); font-size: var(--text-sm); }
 .terminal-status:not(:has(#terminal-status:empty)) { margin-block-start: var(--space-1); }
-:is(.browser-handoff, .browser-approval) { margin-block: var(--space-2); padding: var(--space-2); border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }
-#chat-terminal-approval-command { margin: 0; white-space: pre-wrap; }
+.browser-handoff { margin-block: var(--space-2); padding: var(--space-2); border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }
 .browser-handoff p { margin: 0; }
 .browser-handoff button { margin-block: var(--space-1); }
 #drop { padding: var(--space-2) var(--space-3); border: 1px solid var(--line); border-radius: 12px; background: var(--drop); }
@@ -390,7 +389,6 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
 .bi-ai-user, .bi-ai-reply { max-width: 100%; padding: var(--space-2); border-radius: var(--radius-control); }
 .bi-ai-user { justify-self: end; background: var(--user); }
 .bi-ai-reply { display: grid; gap: var(--space-2); min-width: 0; background: var(--assistant); }
-.bi-ai-confirm[hidden] { display: none; }
 .bi-ai-assist ul { padding-inline-start: var(--space-5); }
 .bi-ai-assist { overflow-wrap: anywhere; }
 .bi-ai-classification[open] > :not(summary) { margin-block-start: var(--space-2); }

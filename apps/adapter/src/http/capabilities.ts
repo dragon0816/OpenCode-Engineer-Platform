@@ -168,7 +168,7 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
             (!source || store.workflowStore().grants(assistant).includes(source)));
           return { id: job.id };
         }
-        if (action === 'approve') return workflows.approve(id, preview, input.hostGrants);
+        if (action === 'approve') return workflows.approve(id, preview);
         if (action === 'revise') return workflows.revise(id);
         if (action === 'discard-revision') return workflows.discardRevision(id);
         if (action === 'suggest-revision') {

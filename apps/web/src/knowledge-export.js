@@ -28,19 +28,16 @@ export async function openKnowledgeExport(openPanel, edition, opener) {
     const preview = await request(endpoint + '-preview', { data: edition, signal });
     if (signal.aborted) return;
     const include = checkbox(message('knowledge.export-originals'), 'knowledge-export-originals');
-    const confidential = checkbox(message('knowledge.export-confirm-confidential'), 'knowledge-export-confirm-confidential');
     const download = element('button', message('knowledge.export-download'));
     download.type = 'button';
     download.id = 'knowledge-export-download';
     download.className = 'button-primary';
-    download.disabled = preview.confidential;
-    confidential.control.addEventListener('change', () => { download.disabled = !confidential.control.checked; });
     download.addEventListener('click', async () => {
       download.disabled = true;
       setText(status, message('capabilities.working'));
       try {
-        const result = await request(endpoint, { data: { ...edition, includeOriginals: include.control.checked,
-          confirmConfidential: confidential.control.checked }, signal, download: true });
+        const result = await request(endpoint, { data: { ...edition, includeOriginals: include.control.checked },
+          signal, download: true });
         if (signal.aborted) return;
         const link = element('a');
         link.href = URL.createObjectURL(result.blob);
@@ -49,13 +46,12 @@ export async function openKnowledgeExport(openPanel, edition, opener) {
         setTimeout(() => URL.revokeObjectURL(link.href), 1000);
         setText(status, message('knowledge.export-ready'));
       } catch (error) { if (!signal.aborted) setText(status, errorText(error)); }
-      finally { download.disabled = preview.confidential && !confidential.control.checked; }
+      finally { download.disabled = false; }
     });
     const title = element('h3', preview.title);
     title.dataset.uiContent = '';
     body.replaceChildren(title, element('p', message('knowledge.release-version', { version: edition.revision })));
     if (preview.originalCount) body.append(include.field);
-    if (preview.confidential) body.append(confidential.field);
     body.append(download, status);
     status.replaceChildren();
   } catch (error) { if (!signal.aborted) setText(status, errorText(error)); }

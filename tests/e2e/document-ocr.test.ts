@@ -28,8 +28,8 @@ test('Windows OCR reads a synthetic questionnaire image and scanned PDF into lin
     recognize: async () => assert.fail('no image upload') } as unknown as NonNullable<Runtime['knowledge']>['ocrVision'];
   const knowledge = { ocrVision: noVision } as Runtime['knowledge'];
   for (const [name, file, kind] of [['PNG', files.png, 'image'], ['scanned PDF', files.scanned, 'pdf']] as const) {
-    // A non-Gateway assistant keeps OCR local even when "auto" is requested (D12).
-    const result = await recognizeDocument(readFileSync(file), ocrOptions('en-US', 'auto', false), knowledge, alias, signal());
+    // `engine: "local"` keeps OCR on the computer; since 2026-11-30 "auto" may use the image model for any assistant.
+    const result = await recognizeDocument(readFileSync(file), ocrOptions('en-US', 'local'), knowledge, alias, signal());
     assert.equal(result.kind, kind, name);
     assert.equal(result.pages.length, 1);
     const [page] = result.pages;
@@ -47,7 +47,7 @@ test('Windows OCR reads a synthetic questionnaire image and scanned PDF into lin
     assert.ok(extracted.review.includes('email'), name);
   }
   // A PDF with a text layer keeps its text without OCR.
-  const layered = await recognizeDocument(readFileSync(files.text), ocrOptions('en-US', 'auto', false), knowledge, alias, signal());
+  const layered = await recognizeDocument(readFileSync(files.text), ocrOptions('en-US', 'local'), knowledge, alias, signal());
   assert.equal(layered.pages[0].status, 'text-layer');
   assert.match(layered.text, /Respondent: Alice Example/);
 });
@@ -69,10 +69,11 @@ test('the Gateway image model reads the image only for a Gateway assistant, afte
     } });
   try {
     const knowledge = { ocrVision: ocrVision(relay, new ModelSeat(), [textAlias, alias], () => textAlias) } as Runtime['knowledge'];
-    const local = await recognizeDocument(image, ocrOptions('en-US', 'model', false), knowledge, textAlias, signal()).catch(error => error);
-    assert.deepEqual(counts, { probes: 0, uploads: 0 }, 'A non-Gateway assistant never sends the image');
+    // `engine: "local"` keeps the image on the computer; the model engine applies to every assistant since 2026-11-30.
+    const local = await recognizeDocument(image, ocrOptions('en-US', 'local'), knowledge, textAlias, signal()).catch(error => error);
+    assert.deepEqual(counts, { probes: 0, uploads: 0 }, 'Local OCR never sends the image');
     if (local instanceof Error) assert.equal((local as { detail?: { code: string } }).detail?.code, 'ocr-no-text');
-    const result = await recognizeDocument(image, ocrOptions('en-US', 'model', true), knowledge, textAlias, signal());
+    const result = await recognizeDocument(image, ocrOptions('en-US', 'model', false), knowledge, textAlias, signal());
     assert.deepEqual(counts, { probes: 1, uploads: 1 });
     assert.deepEqual(result.pages.map(({ status, engine }) => ({ status, engine })), [{ status: 'model', engine: alias }]);
     // The model returns text without positions.

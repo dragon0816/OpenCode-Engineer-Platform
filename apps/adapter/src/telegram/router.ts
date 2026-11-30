@@ -33,7 +33,6 @@ export class TelegramRouter {
   private readonly workbench?: () => string | undefined;
   private readonly events?: Pick<WebEvents, 'watchHarness'>;
   private readonly intake?: IntakeDispatcher;
-  private readonly externalConfirmations = new Map<string, { text: string; digest: string; expires: number }>();
   readonly workflows?: TelegramWorkflowFlow;
   readonly bi: BiService;
 
@@ -226,17 +225,6 @@ export class TelegramRouter {
       this.inbox.rememberConversation(owner, owner.conversationKey, session.id);
     }
     const id = turnId(owner.accountId, row.id);
-    const confirmationKey = JSON.stringify([owner.accountId, owner.bindingRevision, owner.conversationKey, session.id]);
-    let digest: string | undefined;
-    if (external) {
-      for (const [key, entry] of this.externalConfirmations) if (entry.expires <= Date.now()) this.externalConfirmations.delete(key);
-      const pending = this.externalConfirmations.get(confirmationKey);
-      this.externalConfirmations.delete(confirmationKey);
-      if (text.trim() === '/confirm') {
-        if (!pending) return messages.externalNoConfirmation;
-        ({ text, digest } = pending);
-      }
-    }
     const started = Date.now();
     const progress = lease?.progress;
     const unsubscribe = !external && progress && this.events?.watchHarness(session.upstreamID, event => {
@@ -244,14 +232,10 @@ export class TelegramRouter {
           event.kind === 'recovering') && this.chat.channelProgressDetails(session, owner)) progress.harness(event);
     });
     try {
-      await this.chat.submit(session, { id, text, attachments: [], workbook: false, ...(digest && { externalConfirmation: digest }) },
-        undefined, owner, lease);
+      // A message to an external helper is sent as the owner wrote it; there is no /confirm step (DECISIONS 2026-11-30).
+      await this.chat.submit(session, { id, text, attachments: [], workbook: false }, undefined, owner, lease);
     } catch (error) {
       if (!external || !(error instanceof HttpError)) throw error;
-      if (error.detail.code === 'external-confirm-turn' && typeof error.detail.params?.digest === 'string') {
-        this.externalConfirmations.set(confirmationKey, { text, digest: error.detail.params.digest, expires: Date.now() + 300_000 });
-        return messages.externalConfirm;
-      }
       return messages.externalIssue(error.detail.code, String(error.detail.params?.name ?? ''), error.detail.text);
     } finally { if (unsubscribe) unsubscribe(); }
     return this.turnReply(session, id, owner, signal);

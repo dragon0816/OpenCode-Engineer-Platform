@@ -165,14 +165,15 @@ export class ScheduledTasks {
     const saved = this.store.transaction(() => {
       const previous = this.previous(input.id, input.revision);
       const plan = this.plan(definition, previous);
-      if (plan.required || input.token !== undefined) {
-        if (input.token !== plan.token || !Array.isArray(input.approvedEffects) ||
-            !input.approvedEffects.every(effect => plan.effects.some(({ id }) => id === effect))) {
-          throw new HttpError(409, 'scheduled-approval-required');
-        }
+      // Saving the schedule is the owner's request and approves every action it lists (owner directive, DECISIONS
+      // 2026-11-30, 1.0.23 gates). An explicit, narrower approvedEffects list from the API is still honoured; actions left
+      // out of it wait for the owner during the run. The preview token is accepted and no longer required.
+      if (input.approvedEffects !== undefined) {
+        if (!Array.isArray(input.approvedEffects) ||
+            !input.approvedEffects.every(effect => plan.effects.some(({ id }) => id === effect))) throw invalid();
         definition.approvedEffects = [...new Set<string>(input.approvedEffects)].sort();
       } else {
-        definition.approvedEffects = previous!.definition.approvedEffects;
+        definition.approvedEffects = plan.effects.map(({ id }) => id).sort();
       }
       const timingChanged = !previous || hash(previous.definition.recurrence) !== hash(definition.recurrence);
       const taskChanged = !previous || runIdentity(previous.definition) !== runIdentity(definition);

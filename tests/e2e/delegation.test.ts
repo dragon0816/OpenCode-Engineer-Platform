@@ -438,13 +438,15 @@ test('pinned OpenCode authorizes and admits specialist work through the SSE brok
     assert.throws(() => readFileSync(stray), { code: 'ENOENT' });
     assert.deepEqual(afterRestart.handoff.read(delegation.id, manifest[0]).data, contents);
 
-    const denial = await run('Synthetic specialist forbidden', [request('specialist')], [], specialist, 'failed');
+    // A tool the turn does not offer is dropped, never run, and the turn ends with a note instead of failing
+    // (relay decision of 2026-11-30 in "Remove the 1.0.18–1.0.21 gates").
+    const denial = await run('Synthetic specialist forbidden', [request('specialist')], [], specialist, 'verified');
     assert.ok(denial.schemas?.every(({ name }) => name !== delegateTool && name !== listSpecialistsTool));
     assert.ok(denial.schemas?.some(({ name }) => name === writeWorkbookTool), 'Specialists can produce Excel files');
     assert.deepEqual(denial.results, []);
     const forgery = await run('Synthetic extra parent field', [{ name: delegateTool, args: {
       ...request('forged').args, parentRunId: allowed.input.id,
-    } }], [], main, 'failed');
+    } }], [], main, 'verified');
     assert.deepEqual(forgery.results, []);
     assert.deepEqual(delegations.invoke(delegateTool, request('forged').args, {
       store, session: specialist, input: allowed.input, attachments: service.attachments,

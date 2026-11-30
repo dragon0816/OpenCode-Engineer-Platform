@@ -2,7 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { isIP } from 'node:net';
 import { documentWorker } from '../../adapter/src/bi/document-worker.ts';
 import { acceptLanguage } from '../../adapter/src/opencode/web-identity.ts';
-import { ownerWebURL, previewReadMaxText, publicAddress, publicHostname, readableMarkdown, renderedTextThreshold, WebReadError,
+import { ownerWebURL, previewReadMaxText, reachableAddress, reachableHostname, readableMarkdown, renderedTextThreshold, WebReadError,
   webReadMaxBytes, webReadMaxText, webURL, type RenderedRead, type RenderedReadOptions } from '../../adapter/src/opencode/web-read.ts';
 import { edgeViewport, handoffProbe, WebEdge, WebEdgeError, type EdgeBlock, type EdgeLease, type EdgeTab, type HandoffKind,
   type WebEdgeOptions } from './web-edge.ts';
@@ -139,7 +139,7 @@ export async function guardTab(lease: EdgeLease, tab: EdgeTab, state: TabState, 
     const host = target?.hostname.replace(/^\[|\]$/g, '') ?? '';
     if (!target || !['http:', 'https:'].includes(target.protocol) || target.username || target.password) return deny('scheme');
     if (lease.policy === 'owner') lease.grant(host);
-    else if (!(isIP(host) ? publicAddress(host) : publicHostname(host))) return deny('address');
+    else if (!(isIP(host) ? reachableAddress(host) : reachableHostname(host))) return deny('address');
     if (request.headers['Service-Worker'] || request.headers['service-worker']) return deny('resource');
     // The owner sees the page during a hand-off, so it loads in full. Requests still pass the address checks above.
     if (state.mode === 'handoff') return send('Fetch.continueRequest', { requestId });

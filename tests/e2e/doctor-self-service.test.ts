@@ -101,7 +101,6 @@ test('paired Main chat renders all proposals as owner consent cards and Doctor e
         await browser.ready("document.querySelector('#project-dialog').open && !document.querySelector('#project-create-submit').disabled");
         assert.equal(await browser.evaluate("document.querySelector('#project-create-project-name').value"), 'Synthetic project');
         assert.equal(existsSync(join(projects, 'Synthetic project')), false);
-        await click('#project-create-confirm');
         await click('#project-create-submit');
         await until(async () => existsSync(join(projects, 'Synthetic project')) ? true : undefined, 15_000);
         const report = await post<{ status: number; data: { reportId: string; files: Record<string, string> } }>(

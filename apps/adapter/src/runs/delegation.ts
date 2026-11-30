@@ -136,9 +136,7 @@ export class DelegationService {
         this.ledger.checkTarget(row.targetAgentId);
         if (store.agentModelSource(row.targetAgentId) !== 'gateway') throw new DelegationError('DELEGATION_TARGET_UNAVAILABLE');
         const project = row.targetAgentId === 'bi' ? undefined : this.central.assistantProjects?.get(row.targetAgentId);
-        if (project?.revision !== projectRevision || project?.classification === 'confidential') {
-          throw new DelegationError('DELEGATION_TARGET_UNAVAILABLE');
-        }
+        if (project?.revision !== projectRevision) throw new DelegationError('DELEGATION_TARGET_UNAVAILABLE');
       };
       const meter = (kind: 'tools' | 'requests', cap: number) => {
         check();
@@ -316,8 +314,7 @@ export class DelegationService {
         return this.ledger.specialists(Boolean(external)).flatMap<Record<string, unknown>>((item) => {
           const provider = externalProvider(item.id) ?? this.central.agentModelSource(String(item.id));
           const project = this.central.assistantProjects?.get(String(item.id));
-          if (project && item.id !== 'bi') return provider === 'gateway' && project.classification !== 'confidential'
-            ? [{ ...item, project: true, readOnly: true }] : [];
+          if (project && item.id !== 'bi') return provider === 'gateway' ? [{ ...item, project: true, readOnly: true }] : [];
           if (provider === 'gateway') return [item];
           const target = this.central.defaultWorkspace(String(item.id));
           if (!target || !external) return [];
@@ -334,7 +331,7 @@ export class DelegationService {
       if (refs.some((id) => !input.attachments.includes(id))) throw new DelegationError('DELEGATION_ATTACHMENT_UNAVAILABLE');
       const provider = externalProvider(args.specialistId) ?? this.central.agentModelSource(args.specialistId);
       const project = args.specialistId === 'bi' ? undefined : this.central.assistantProjects?.get(args.specialistId);
-      if (project && (provider !== 'gateway' || project.classification === 'confidential')) {
+      if (project && provider !== 'gateway') {
         throw new DelegationError('DELEGATION_TARGET_UNAVAILABLE');
       }
       if (provider !== 'gateway') {

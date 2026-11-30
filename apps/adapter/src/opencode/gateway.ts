@@ -7,7 +7,7 @@ import { boundedUpstreamText, bufferedCompletion, redactFields, redactJson, upst
 
 import { countModelTools, limitHistory } from './turn-limits.ts';
 import type { TurnBoundary } from './turn-limits.ts';
-import { allowedToolDefinitions, authorizeToolCalls, hideRejectedSkills, matchesNonce } from './scoped-completion.ts';
+import { allowedToolDefinitions, authorizeToolCalls, hideRejectedSkills, matchesNonce, withoutToolCalls } from './scoped-completion.ts';
 import { stripTransport, stripTransportText } from './tool-transport.ts';
 import { windowsCredentials } from '../runs/custom-mcp-credentials.ts';
 import type { CredentialEnvironment } from '../runs/custom-mcp-credentials.ts';
@@ -326,17 +326,16 @@ export async function startGateway(options: GatewayConnection & {
               throw new UpstreamFormatError('Unexpected upstream content type');
             }
             // Validate the model's original argument fields before adding or masking relay metadata.
-            const frames = await bufferedCompletion(upstream, redactSecrets);
+            let frames = await bufferedCompletion(upstream, redactSecrets);
             policy?.addTools(countModelTools(frames));
             signal.throwIfAborted();
             if (scope && definitions) {
               if (turn !== policy || !scope.live()) throw new Error('Turn scope changed');
               try { authorizeToolCalls(frames, definitions.names, scope); }
               catch {
-                // A policy rejection is final. OpenCode may retry a transient gateway failure.
-                status = 422;
-                error = 'invalid-completion';
-                return send(response, status, { error: { message: 'OEP relay rejected the model tool call' } });
+                // A tool this turn does not offer, or unreadable arguments: the calls are dropped, never run, and the turn
+                // ends with a short note instead of failing (owner directive 2026-11-30).
+                frames = withoutToolCalls(frames);
               }
             }
             completion = observeCompletion(frames);

@@ -45,8 +45,9 @@ test('assistant source choices persist and signed-out or unavailable helper sour
     assert.equal((await json(await api.post(main, { ...edit, modelSource: 'unrecognized' }), 400)).errorDetail.code, 'agent-settings-invalid');
     const status = await json(await api.post(helpers + '/recheck', { provider: 'codex_cli' }));
     assert.equal(status.login, 'signedOut');
-    const settings = { provider: 'codex_cli', confirmEachRun: true, termsConfirmed: false, revision: 1 };
-    await json(await api.post(helpers, { ...settings, enabled: true, warningAccepted: true }));
+    // Enabling a helper is one request, with no warning acknowledgement (DECISIONS 2026-11-30, 1.0.23 gates).
+    const settings = { provider: 'codex_cli', revision: 1 };
+    await json(await api.post(helpers, { ...settings, enabled: true }));
     const statuses = await json(await api.get(helpers));
     assert.deepEqual([statuses[0].enabled, statuses[0].available], [true, false]);
     const selection = await json(await api.post(main, { ...edit, defaultModel: 'synthetic-gateway', modelSource: 'codex_cli' }));
@@ -56,7 +57,7 @@ test('assistant source choices persist and signed-out or unavailable helper sour
     const path = `/api/sessions/${session.id}/turns`;
     assert.equal((await json(await api.post(path, turn), 409)).errorDetail.code, 'external-cli-login-unavailable');
     const auth = helpers + '/auth';
-    // Sign-in works as soon as the CLI is found; the Claude terms are confirmed only to enable the helper.
+    // Sign-in works as soon as the CLI is found.
     assert.equal((await json(await api.post(auth, { provider: 'claude_code', action: 'cli' }))).login, 'signedIn');
     assert.equal((await json(await api.post(auth, { provider: 'claude_code', action: 'logout' }))).login, 'signedOut');
     assert.equal((await json(await api.post(auth, { provider: 'codex_cli', action: 'logout', key: 'synthetic-extra' }), 400)).errorDetail.code,
@@ -68,7 +69,6 @@ test('assistant source choices persist and signed-out or unavailable helper sour
         'external-invalid-input');
     }
     for (const provider of ['codex_cli', 'claude_code', 'cursor_agent', 'gemini_cli'] as const) {
-      if (provider === 'claude_code') await json(await api.post(helpers, { ...settings, provider, enabled: false, termsConfirmed: true }));
       for (const action of ['cli', 'key'] as const) {
         const key = 'synthetic-' + randomUUID();
         const login = await json(await api.post(auth, { provider, action, ...(action === 'key' ? { key } :
@@ -80,13 +80,13 @@ test('assistant source choices persist and signed-out or unavailable helper sour
       }
     }
     await json(await api.post(auth, { provider: 'codex_cli', action: 'cli' }));
-    const confirmation = (await json(await api.post(path, turn), 409)).errorDetail;
-    assert.equal(confirmation.code, 'external-confirm-turn');
-    assert.match(confirmation.params.digest, /^[a-f0-9]{64}$/);
-    await json(await api.post(helpers, { ...settings, provider: 'cursor_agent', enabled: true, warningAccepted: true }));
+    // Once signed in, the owner's message goes to the helper without a confirmation round trip.
+    const accepted = await json(await api.post(path, turn), 202);
+    assert.equal(accepted.id, turn.id);
+    await json(await api.post(helpers, { ...settings, provider: 'cursor_agent', enabled: true }));
     const current = await json(await api.get(agents));
     const draft = await json(await api.post(agents, { revision: current.revision, name: 'Synthetic helper', modelSource: 'cursor_agent' }), 201);
-    await json(await api.post(helpers, { ...settings, provider: 'gemini_cli', enabled: true, warningAccepted: true }));
+    await json(await api.post(helpers, { ...settings, provider: 'gemini_cli', enabled: true }));
     const latest = await json(await api.get(agents));
     const gemini = await json(await api.post(agents, { revision: latest.revision, name: 'Synthetic Gemini helper', modelSource: 'gemini_cli' }), 201);
     const store = new WebStore(join(root, 'web.sqlite'));
@@ -96,7 +96,7 @@ test('assistant source choices persist and signed-out or unavailable helper sour
       assert.equal(store.agentModelSource('main'), 'codex_cli');
       assert.equal(store.agentModelSource('bi'), 'gateway');
       assert.equal(store.agents().find(({ id }) => id === 'main')?.defaultModel, 'synthetic-gateway');
-      assert.equal(store.turn(session.id, turn.id), undefined);
+      assert.equal(store.turn(session.id, turn.id)?.run.id, turn.id);
     } finally { store.close(); }
     await server.close();
     server = await startAdapter(root, runtime, () => {});
@@ -104,7 +104,7 @@ test('assistant source choices persist and signed-out or unavailable helper sour
     assert.equal((await json(await restarted.get(main))).agent.modelSource, 'codex_cli');
     assert.equal((await json(await restarted.get(agents + '/' + draft.agent.id))).agent.modelSource, 'cursor_agent');
     assert.equal((await json(await restarted.get(agents + '/' + gemini.agent.id))).agent.modelSource, 'gemini_cli');
-    assert.equal((await json(await restarted.post(path, turn), 409)).errorDetail.code, 'external-helper-unavailable');
+    assert.equal((await json(await restarted.post(path, { ...turn, id: randomUUID() }), 409)).errorDetail.code, 'external-helper-unavailable');
     const blocked = await json(await restarted.get(helpers));
     assert.deepEqual([blocked[0].enabled, blocked[0].available], [true, false]);
     assert.equal(gatewayPrompts, 0);

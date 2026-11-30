@@ -354,7 +354,7 @@ test('set 6 adds the Office automation Skill on for Main, and a 1.0.20 folder ga
   const upgraded = skills(path);
   assert.deepEqual(upgraded.find(item => item.name === office)?.enabledFor, ['main']);
   assert.deepEqual(upgraded.find(item => item.name === harness)?.enabledFor, []);
-  assert.match(skillSource(path, office), /Host permissions/);
+  assert.match(skillSource(path, office), /Use absolute local paths/);
   assert.equal(withStore(path, store => store.capabilityLibrary().defaultGeneration()), 6);
 });
 

@@ -103,7 +103,10 @@ export async function verifyCapabilityWorkbench(page: Awaited<ReturnType<typeof 
   await page.evaluate('window.syntheticPluginPicker = false; document.activeElement.click()');
   assert.equal(await page.evaluate('window.syntheticPluginPicker'), true, 'Recovery opens the picker with its previous selection cleared');
   await putFile('#plugin-file', plugin);
-  await page.ready("document.querySelector('#plugin-dialog[open] .settings-actions button:last-child')?.disabled");
+  // A fresh preview opens with no error. This fixture is outside the OEP range, so only its compatibility override is
+  // left to tick; there is no consent checkbox (DECISIONS 2026-11-30, 1.0.23 gates).
+  await page.ready("document.querySelector('#plugin-dialog[open] [role=alert]')?.textContent === ''");
+  assert.equal(await page.evaluate("document.querySelectorAll('#plugin-dialog[open] input[type=checkbox]').length"), 1);
   await acceptPlugin();
   await page.ready("document.querySelector('#plugins-list').textContent.includes('1.0.0')");
   await assertUiTextInThemes(page, '#plugins-list');

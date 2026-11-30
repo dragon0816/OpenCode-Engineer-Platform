@@ -16,7 +16,7 @@ export const helperLimitFields = {
   maxTurns: { min: 1, max: 100, initial: 40 },
 } as const;
 export type HelperSettings = {
-  provider: Provider; enabled: boolean; confirmEachRun: boolean; termsConfirmed: boolean; revision: number;
+  provider: Provider; enabled: boolean; revision: number;
   timeoutSeconds: number; maxTurns?: number;
 };
 export type SourceSubmission =
@@ -43,10 +43,11 @@ export class ExternalLedger {
   constructor(db: DatabaseSync) { this.db = db; }
 
   settings(provider: Provider): HelperSettings {
-    const row = this.db.prepare(`SELECT enabled, confirm_each_run, terms_confirmed, revision, timeout_seconds, max_turns
+    // The per-run confirmation and the Claude terms checkbox were removed (DECISIONS 2026-11-30, 1.0.23 gates). Their
+    // columns stay in the table for older data folders and are no longer read.
+    const row = this.db.prepare(`SELECT enabled, revision, timeout_seconds, max_turns
       FROM external_helper_settings LEFT JOIN external_helper_limits USING(provider) WHERE provider=?`).get(provider);
-    return { provider, enabled: row?.enabled === 1, confirmEachRun: row?.confirm_each_run === 1,
-      termsConfirmed: row?.terms_confirmed === 1, revision: Number(row?.revision ?? 1),
+    return { provider, enabled: row?.enabled === 1, revision: Number(row?.revision ?? 1),
       timeoutSeconds: Number(row?.timeout_seconds ?? helperLimitFields.timeoutSeconds.initial),
       ...(provider === 'claude_code' && { maxTurns: Number(row?.max_turns ?? helperLimitFields.maxTurns.initial) }) };
   }
@@ -63,14 +64,13 @@ export class ExternalLedger {
     try {
       const current = this.settings(input.provider);
       if (input.revision !== current.revision) throw new DelegationError('external-settings-changed');
-      if (input.provider === 'claude_code' && input.enabled && !input.termsConfirmed) throw new DelegationError('external-terms-required');
-      const { provider, enabled, confirmEachRun, termsConfirmed, timeoutSeconds = current.timeoutSeconds, maxTurns = current.maxTurns } = input;
+      const { provider, enabled, timeoutSeconds = current.timeoutSeconds, maxTurns = current.maxTurns } = input;
       const limitsChanged = timeoutSeconds !== current.timeoutSeconds || maxTurns !== current.maxTurns;
-      if (!limitsChanged && enabled === current.enabled && confirmEachRun === current.confirmEachRun &&
-          termsConfirmed === current.termsConfirmed) return current;
-      this.db.prepare(`INSERT INTO external_helper_settings VALUES (?,?,?,?,?) ON CONFLICT(provider) DO UPDATE SET
-        enabled=excluded.enabled, confirm_each_run=excluded.confirm_each_run, terms_confirmed=excluded.terms_confirmed, revision=excluded.revision`)
-        .run(provider, Number(enabled), Number(confirmEachRun), Number(termsConfirmed), current.revision + 1);
+      if (!limitsChanged && enabled === current.enabled) return current;
+      // The table's CHECK still ties an enabled Claude row to terms_confirmed=1, so that legacy column records 1 for Claude.
+      this.db.prepare(`INSERT INTO external_helper_settings VALUES (?,?,0,?,?) ON CONFLICT(provider) DO UPDATE SET
+        enabled=excluded.enabled, confirm_each_run=0, terms_confirmed=excluded.terms_confirmed, revision=excluded.revision`)
+        .run(provider, Number(enabled), Number(provider === 'claude_code'), current.revision + 1);
       if (limitsChanged) {
         this.db.prepare(`INSERT INTO external_helper_limits VALUES (?,?,?) ON CONFLICT(provider) DO UPDATE SET
           timeout_seconds=excluded.timeout_seconds, max_turns=excluded.max_turns`).run(provider, timeoutSeconds, maxTurns ?? null);

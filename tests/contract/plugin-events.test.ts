@@ -35,7 +35,7 @@ function fixture(t: TestContext) {
     const archive = samplePlugin({ events: [normal, important], ...options });
     const preview = registry.preview(archive, owner);
     assert.ok(preview.events?.length);
-    registry.install(preview.token, true, false, owner);
+    registry.install(preview.token, false, owner);
     return verifyPackage(archive).manifest;
   };
   return { root, file, store, registry, install, mailbox: store.pluginEvents() };

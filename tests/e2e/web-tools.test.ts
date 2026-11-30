@@ -68,7 +68,6 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
   let expiredChecked = false;
   let readerVerified = false;
   let submissions = 0;
-  let browserApproval: string | undefined;
   const server = createServer(async (request, response) => {
     const target = new URL(request.url ?? '/', 'http://localhost');
     if (target.pathname === '/submit-fixture') {
@@ -248,23 +247,14 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
           const system = messages.filter(message => message.role === 'system').map(message => message.content).join('\n');
           const offered = tools.map(tool => tool.function?.name);
           const reply = (content: string) => completion(model, [{ role: 'assistant', content }], 'stop');
-          if (prompt.includes('Request sample submission') || prompt.includes('確認送出 ')) {
+          if (prompt.includes('Request sample submission')) {
             assert.ok(offered.includes(browserTool));
             const results = messages.slice(user + 1).filter(message => message.role === 'tool');
             const call = (args: object) => completion(model, toolCall(0, 'synthetic_submit_' + results.length, browserTool, args), 'tool_calls');
-            const submit = { action: 'submit', label: 'Submit sample', kind: 'button' };
-            if (prompt.includes('Request sample submission')) {
-              if (!results.length) return call({ action: 'open', url: submitOrigin + '/submit-fixture' });
-              if (results.length === 1) return call(submit);
-              const approval = modelEvidence(results[1]);
-              assert.equal(approval.approvalRequired, true);
-              browserApproval = approval.code;
-              // The UI must show the actual code even if the model's reply omits it.
-              return reply('Waiting for approval.');
-            }
-            assert.ok(browserApproval && prompt.includes('確認送出 ' + browserApproval));
-            if (!results.length) return call({ ...submit, approval: browserApproval });
-            assert.equal(modelEvidence(results[0]).submitted, true);
+            if (!results.length) return call({ action: 'open', url: submitOrigin + '/submit-fixture' });
+            // The submit action sends at once: no approval code (DECISIONS 2026-11-30, 1.0.23 gates).
+            if (results.length === 1) return call({ action: 'submit', label: 'Submit sample', kind: 'button' });
+            assert.equal(modelEvidence(results[1]).submitted, true);
             return reply('Sample submitted.');
           }
           if (prompt.includes('Open reader fixtures')) return reply(
@@ -277,10 +267,11 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
             return reply(guidanceUnavailable + '.');
           }
           if (prompt.includes('Classified lookup')) {
-            assert.ok(!offered.includes(webSearchTool) && !offered.includes(webReadTool));
-            assert.match(system, /contains confidential material/);
+            // Labels are informational since 2026-11-30: a conversation with a confidential source keeps its web tools.
+            assert.ok(offered.includes(webSearchTool) && offered.includes(webReadTool));
+            assert.doesNotMatch(system, /contains confidential material/);
             confidentialChecked = true;
-            return reply('這個會話含有機密資料，已封鎖網路查詢。');
+            return reply('這個會話仍可使用網路查詢。');
           }
           if (prompt.includes('Check evidence expiry')) {
             assert.ok(!JSON.stringify(messages).includes(excerpts[0]));
@@ -632,7 +623,7 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
     const { sourceId, sha256 } = state.attachments.find((entry: { id: string }) => entry.id === file);
     assert.equal((await api.post(sessionPath + '/external-sources/' + sourceId, { sha256, classification: 'confidential' })).status, 200);
     await click('#open-chat');
-    await ask('Classified lookup', '已封鎖網路查詢');
+    await ask('Classified lookup', '仍可使用網路查詢');
     assert.ok(confidentialChecked);
     assert.equal(queries.length, 5);
     assert.equal(browserQueries.length, 10);
@@ -651,24 +642,12 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
     assert.ok(!JSON.stringify(entries).includes(privateExcerpt));
     assert.ok(!JSON.stringify(entries).includes(excerpts[0]));
 
-    await context.test('chat shows the submit command in both languages and sends only after owner approval', async () => {
+    await context.test('chat submits through the submit action in one turn, without an approval code', async () => {
       await newSession();
       await selectLocale(page!, 'zh-TW');
-      await ask('Request sample submission', 'Waiting for approval.');
-      assert.equal(submissions, 0);
-      assert.match(browserApproval ?? '', /^[A-Z2-9]{6}$/);
-      const command = '確認送出 ' + browserApproval;
-      const notice = '#chat-browser-approval:not([hidden])';
-      const commandVisible = `document.querySelector('${notice}')?.textContent.includes(${JSON.stringify(command)})`;
-      await page!.ready(`${commandVisible} && document.querySelector('${notice}').textContent.includes('智能體')`);
-      assert.ok(await page!.evaluate(`document.querySelector('${notice}').textContent.includes(${JSON.stringify(submitOrigin)})`));
-      await selectLocale(page!, 'en');
-      await page!.ready(`document.querySelector('${notice}')?.textContent.includes(${JSON.stringify('Confirm submit ' + browserApproval)}) &&
-        document.querySelector('${notice}').textContent.includes('To authorize this submission')`);
-      await selectLocale(page!, 'zh-TW');
-      await ask(command, 'Sample submitted.');
+      await ask('Request sample submission', 'Sample submitted.');
       assert.equal(submissions, 1);
-      await page!.ready(`!document.querySelector('${notice}')`);
+      assert.equal(await page!.evaluate("!!document.querySelector('#chat-browser-approval')"), false);
     });
   } finally {
     server.closeAllConnections();
@@ -947,7 +926,8 @@ test('the browser reader renders script pages in the dedicated Edge and denies p
     // Only the socket is replaced by the local fixture. Edge, CDP interception and the proxy checks still run.
     dial: (address, target) => {
       dials.push(`${address}:${target}`);
-      assert.equal(address, publicIP);
+      // Intranet answers are reachable since 2026-11-30 (1.0.23 gates); the fixture serves every host on loopback.
+      assert.ok(address === publicIP || address === [10, 0, 0, 1].join('.'), address);
       return connect({ host: loopback, port: target });
     },
     blocked: (kind, url) => blocked.push(`${kind} ${url}`),
@@ -987,18 +967,19 @@ test('the browser reader renders script pages in the dedicated Edge and denies p
     }
     assert.ok(dials.every(dial => dial.startsWith(publicIP + ':')));
   });
-  await t.test('private, loopback, mixed and non-HTTP requests from the page never leave the browser', async () => {
+  await t.test('loopback, localhost and non-HTTP requests from the page never leave the browser; intranet hosts are reached', async () => {
     blocked.length = visits.length = 0;
     const page = await get('/private-page');
     assert.match(page.text, /Private probes finished/);
-    assert.deepEqual(visits.filter(visit => visit.path.startsWith('/secret')), []);
+    // Names whose DNS answers are private (intranet) are reached since 2026-11-30 (DECISIONS, 1.0.23 gates).
+    assert.deepEqual(visits.filter(visit => visit.path.startsWith('/secret')).map(visit => visit.path).sort(),
+      ['/secret-mixed', '/secret-rebind']);
     const denied = blocked.join('\n');
-    // CDP denies literal private and loopback targets and local names. The proxy denies names whose DNS answers are private.
+    // CDP denies literal loopback targets and localhost: this computer stays out of reach.
     assert.match(denied, new RegExp(`address http://${loopback.replaceAll('.', '\\.')}:${port}/secret-literal`));
     assert.match(denied, /address http:\/\/\[::1\]:\d+\/secret-v6/);
     assert.match(denied, /address http:\/\/localhost:\d+\/secret-localhost/);
-    assert.match(denied, /address (?:http:\/\/)?rebind\.example\.com:\d+/);
-    assert.match(denied, /address (?:http:\/\/)?mixed\.example\.com:\d+/);
+    assert.doesNotMatch(denied, /rebind\.example\.com|mixed\.example\.com/);
     assert.match(denied, /resource http:\/\/pages\.example\.com:\d+\/secret-image\.png/);
     assert.ok(lookups.includes('rebind.example.com') && lookups.includes('mixed.example.com'));
     audits.length = 0;

@@ -55,6 +55,8 @@ import { ScheduledTasks } from './runs/scheduled-tasks.ts';
 import { gatewaySetup } from './http/gateway-setup.ts';
 import { gatewayBuiltinStage, gatewayBuiltinStatusFile, gatewayHandoffStage, gatewayHandoffStatusFile } from '../../../packages/contracts/src/gateway-handoff.ts';
 import { BuiltinGateway, useBuiltinGateway } from './llm-gateway/control.ts';
+import { findGateway, gatewayHomes, readGatewayKey, writeDetectedHandoff } from './llm-gateway/detect.ts';
+import type { GatewayHomes } from './llm-gateway/detect.ts';
 import { transcribeVoice, voiceSettingsInput, voiceStatus } from './http/voice.ts';
 import { assistantMcpPaused, customMcpTool, oauthMcpTool, oauthSettings, pinCustomRemoteMcp, validateCustomRemoteMcp, validateCustomStdioMcp } from './runs/custom-mcp.ts';
 import type { CustomMcp } from './runs/custom-mcp.ts';
@@ -248,7 +250,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   mcpCredentials?: CredentialEnvironment, referencePicker?: ReferencePicker,
   pluginOptions?: { dataRoot?: string; version?: string; fetchBiPage?: ConstructorParameters<typeof DocumentExtraction>[3];
     biScheduleClock?: () => number; agentScheduleClock?: () => number; gatewayCredentials?: CredentialEnvironment; gatewayCurrent?: { url?: string; key?: string };
-    fetchGateway?: typeof fetch; openPreviewBrowser?: typeof openBrowser; companyConnectors?: CompanyConnectors;
+    fetchGateway?: typeof fetch; gatewayDetect?: { handoffPath: string; homes: GatewayHomes }; openPreviewBrowser?: typeof openBrowser; companyConnectors?: CompanyConnectors;
     projectGit?: ProjectGit; attachmentGit?: Pick<ProjectGit, 'output'>; projectSecretStore?: SecretStore;
     builtinGateway?: BuiltinGateway | null }) {
   const root = canonicalWorkspaceDirectory(dataRoot);
@@ -443,7 +445,6 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         at: run.startedAt ?? run.dueAt, workflowRunId: run.workflowRunId }));
     },
     workflows: () => workflows.attention(),
-    submitApprovals: () => chat.pendingSubmitApprovals(),
     chatProposals: () => proposals.pending().flatMap(proposal => {
       const session = sessions.get(proposal.session);
       const owner = session && store.sessionOwner(session);
@@ -666,7 +667,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const doctorReports = new Map<string, { owner: string; expires: number; report: ReturnType<Doctor['report']> }>();
 
   let restarting = false;
-  function restartRuntime(response: ServerResponse, save?: () => void) {
+  function restartRuntime(response: ServerResponse, save?: () => void, result: Record<string, unknown> = {}) {
     if (!requestRestart) throw new HttpError(503, 'restart-unavailable');
     if (restarting || active.size > 1 || chat.busy() || dispatcher.busy() || extraction?.busy() || !telegram.pauseForRestart()) {
       throw new HttpError(409, 'restart-busy');
@@ -681,7 +682,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     };
     response.once('finish', restart);
     response.once('close', restart);
-    send(response, 202, { state: 'restarting' });
+    send(response, 202, { ...result, state: 'restarting' });
   }
   let testingMcp = false;
   let refreshingModels = false;
@@ -828,12 +829,12 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     function claimProposal(input?: Record<string, unknown>) {
       if (proposalHeader) return proposals.claim(proposalHeader, csrf, path, input);
     }
+    // Office and folder access needs no permission since 2026-11-30; 1.0.21 permissions can only be listed and removed.
     if (path === '/api/settings/host-grants') {
       if (method === 'GET') return send(response, 200, { grants: hostGrants.list() });
       if (method !== 'POST') throw new HttpError(405, 'method-not-allowed');
       const { action, ...input } = await body(request, 8192);
       if (!auth.stillPaired(csrf)) throw new HttpError(403, 'pairing-expired');
-      if (action === 'approve') return send(response, 201, hostGrants.approve(input));
       if (action === 'revoke' && Object.keys(input).length === 1) {
         hostGrants.revoke(input.id);
         return send(response, 200, { grants: hostGrants.list() });
@@ -911,7 +912,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       if (!/\.oepplugin$/i.test(artifact.name)) throw new ProposalFault('unsupported_source');
       const preview = plugins.preview(artifact.bytes, csrf);
       proposals.bindInstall(id, csrf, input.continuation, { route: '/api/plugins/install', label: artifact.name, prefill: {},
-        check: candidate => candidate.token === preview.token && candidate.consent === true });
+        check: candidate => candidate.token === preview.token });
       return send(response, 200, preview);
     }
     if (path === '/api/product-docs' && method === 'GET') {
@@ -1003,7 +1004,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         const consent = objectRecord(objectRecord(result)?.consent);
         if (consent && (consent.kind === 'plugin' || consent.kind === 'mcp')) {
           next = { route: sharePath + '/install-' + consent.kind, label: '', prefill: {}, cancel,
-            check: candidate => candidate.token === consent.token && candidate.consent === true };
+            check: candidate => candidate.token === consent.token };
         }
         const proposalContinuation = approved?.finish(true, next);
         send(response, 200, proposalContinuation ? { ...objectRecord(result), proposalContinuation } : result);
@@ -1222,12 +1223,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
     if (path === '/api/settings/external-helpers') {
       if (method === 'POST') {
-        const { settings, warningAccepted } = helperSettings(await body(request));
+        const settings = helperSettings(await body(request));
         store.delegations.atomic(() => {
           if (settings.enabled && !store.external.settings(settings.provider).enabled) external.requiresInstalled(settings.provider);
-          if (settings.enabled && !store.external.settings(settings.provider).enabled && !warningAccepted) {
-            throw new HttpError(400, 'external-warning-required');
-          }
           store.external.saveSettings(settings);
           if (settings.enabled) store.external.ensureTarget(settings.provider);
         });
@@ -1529,6 +1527,22 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const entries = store.webLookupAudit(before).map(({ target, name, ...row }) =>
         ({ ...row, target: runtime.redact(String(target)), name: name && runtime.redact(String(name)) }));
       return send(response, 200, { entries, next: entries.length === 50 ? entries.at(-1)?.id : null });
+    }
+    if (path === '/api/settings/model/gateway/detect' && method === 'POST') {
+      if (!gateway) throw new HttpError(503, 'credential-access');
+      if (setupSaved) throw new HttpError(409, 'gateway-setup-closed');
+      if (Object.keys(await body(request, 1024)).length) throw new HttpError(400, 'invalid-json');
+      // Generic local signals only; the key is read from its one env line and goes straight to Credential Manager.
+      const handoffPath = pluginOptions?.gatewayDetect?.handoffPath ??
+        (process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'oep-gateway', 'handoff.json') : '');
+      const { found } = handoffPath ? await findGateway(handoffPath, pluginOptions?.gatewayDetect?.homes ?? gatewayHomes(),
+        pluginOptions?.fetchGateway ?? fetch, false) : {};
+      if (!found?.keyFile) return send(response, 200, { result: 'not-found' });
+      const key = await readGatewayKey(found.keyFile, found.keyName).catch(() => undefined);
+      if (!key) return send(response, 200, { result: 'key-unavailable', source: found.source });
+      const { stage, save } = await gateway.prepareHandoff({ url: found.baseUrl, key, defaultModel: found.defaultModel });
+      await writeDetectedHandoff(handoffPath, found);
+      return restartRuntime(response, save, { result: stage, source: found.source });
     }
     if (['/api/settings/model/gateway/test', '/api/settings/model/gateway/save'].includes(path) && method === 'POST') {
       if (!gateway) throw new HttpError(503, 'credential-access');
@@ -2251,8 +2265,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       response.once('close', () => client.abort());
       const access = {
         signal: client.signal, live: () => sessions.has(id) && Boolean(store.executionProfile(agentID, workspaceID)),
-        confidential: (file: ReturnType<typeof references.list>[number]) => store.external.workspace(workspaceID) === 'confidential' ||
-          references.confidential(file.path, file) || store.assistantProjects?.classificationForPath(file.path) === 'confidential',
+        // Labels no longer keep a file from becoming an attachment (owner directive 2026-11-30).
+        confidential: (_file: ReturnType<typeof references.list>[number]) => false,
         audit: uploadAudit,
       };
       const selected = fields === 2 && (picker === 'file' || picker === 'folder') && (locale === 'en' || locale === 'zh-TW')
@@ -2299,9 +2313,6 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
           references.remove(id, file);
           send(response, 200, {});
         } else if (action === 'classify' && labelInput(classification)) {
-          if (classification !== 'confidential' && references.confidential(file.path, file.git ? file : undefined)) {
-            throw new HttpError(409, 'external-confidential');
-          }
           send(response, 200, referenceView(references.classify(id, file, classification)));
         } else if (action === 'reconfirm') {
           send(response, 200, referenceView(await references.reconfirm(id, file, () => sessions.has(id))));
@@ -2490,7 +2501,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       });
       send(response, 200, { ...state, attachments: [...uploads, ...references.list(id).map(referenceView)],
         workspaceClassification: store.external.workspace(workspaceID), activity: events.cards(id), delegations,
-        proposals: execution ? proposals.cards(csrf, id) : [], terminalApproval: execution ? chat.terminalApproval(id, csrf) : undefined });
+        proposals: execution ? proposals.cards(csrf, id) : [] });
     }
     else if (method === 'GET' && resource === 'events') events.add(response, session.id);
     else if (method === 'POST' && resource === 'delegation-seen') {

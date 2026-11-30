@@ -43,10 +43,10 @@ test('Chromium installs an unsigned plugin with consent and mounts the bilingual
     await page.command('DOM.setFileInputFiles', { nodeId, files: [file] });
     await page.ready('document.querySelector("#plugin-dialog").open');
     assert.match(await page.evaluate<string>('document.querySelector("#plugin-dialog").innerText'), /申請權限[\s\S]*相容範圍/u);
+    // No consent checkbox (DECISIONS 2026-11-30, 1.0.23 gates): only the compatibility override of this out-of-range plugin.
+    assert.equal(await page.evaluate('document.querySelectorAll("#plugin-dialog input").length'), 1);
     assert.equal(await page.evaluate('document.querySelector("#plugin-dialog button:last-child").disabled'), true);
-    await page.evaluate('document.querySelector("#plugin-dialog input").click()');
-    assert.equal(await page.evaluate('document.querySelector("#plugin-dialog button:last-child").disabled'), true);
-    await page.evaluate(`document.querySelectorAll('#plugin-dialog input')[1].click(); document.querySelector('#plugin-dialog button:last-child').click()`);
+    await page.evaluate(`document.querySelector('#plugin-dialog input').click(); document.querySelector('#plugin-dialog button:last-child').click()`);
     await page.ready('!document.querySelector("#plugin-dialog").open && !!document.querySelector("[data-plugin-page]") && document.activeElement.id === "install-plugin"', 25_000);
     const entry = `#rail-functions [data-plugin-page="${samplePage}"]`;
     assert.equal(await page.evaluate(`document.querySelector(${JSON.stringify(entry)}).textContent`), '合成建置工具');
@@ -169,7 +169,9 @@ test('manifest intake routes Telegram and Web to declared workers, with consent 
     await browser.ready('document.querySelector("#plugin-dialog").open');
     const consent = await browser.evaluate<string>('document.querySelector("#plugin-dialog").innerText');
     for (const text of ['收件規則', '摘要合成網址', '處理合成表格', 'telegram-main', '.csv', 'text/csv']) assert.ok(consent.includes(text));
-    await browser.evaluate('document.querySelector("#plugin-dialog input").click(); document.querySelector("#plugin-dialog button:last-child").click()');
+    // A compatible plugin installs with the Install button alone.
+    assert.equal(await browser.evaluate('document.querySelectorAll("#plugin-dialog input").length'), 0);
+    await browser.evaluate('document.querySelector("#plugin-dialog button:last-child").click()');
     await browser.ready('!document.querySelector("#plugin-dialog").open && !!document.querySelector("[data-plugin-page]")');
 
     const path = '/api/plugins/' + sampleID;
@@ -268,7 +270,7 @@ test('Chromium streams a synthetic plugin build and opens its panel and owner re
     };
     await setFile('#plugin-file', archive);
     await page.ready('document.querySelector("#plugin-dialog").open');
-    await page.evaluate('document.querySelector("#plugin-dialog input").click(); document.querySelector("#plugin-dialog button:last-child").click()');
+    await page.evaluate('document.querySelector("#plugin-dialog button:last-child").click()');
     await page.ready('!document.querySelector("#plugin-dialog").open && !!document.querySelector("[data-plugin-page]")');
     await page.evaluate('document.querySelector("[data-plugin-page]").click()');
     await page.ready('document.querySelector("#plugin-page-actions").textContent.includes("建置合成知識庫")');

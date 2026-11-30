@@ -75,7 +75,7 @@ test('Chromium reviews capability cards, runs workflows and revises local capabi
         await page.command('Page.navigate', { url: app.pairURL() });
         await page.ready("location.hash === '' && !document.querySelector('#open-capabilities').disabled");
         assert.deepEqual(await page.evaluate("import('/api.js').then(async ({ request }) => (await request('/api/settings/preview')).enabled)"),
-          ['workflows']);
+          ['externalAgents', 'workflows'], 'External helpers are on by default in a colleague preview too (DECISIONS 2026-11-30)');
         assert.equal(await page.evaluate("document.querySelector('#capability-workflows').hidden"), false);
         assert.equal(await page.evaluate("document.querySelector('#capability-share').hidden"), false);
         await page.evaluate("document.querySelector('#open-capabilities').click(); document.querySelector('#capability-share').click()");
@@ -128,10 +128,10 @@ test('Chromium imports the authoring Skill and runs the non-BI Hello plugin', { 
         await click('#open-capabilities');
         await click('#capability-plugins');
         await putBrowserFile(page, '#plugin-file', archive);
-        await page.ready("document.querySelector('#plugin-dialog[open] input[type=checkbox]')");
-        assert.equal(await page.evaluate("document.querySelectorAll('#plugin-dialog[open] input[type=checkbox]').length"), 1);
+        // The Install click grants the declared permissions; there is no consent checkbox (DECISIONS 2026-11-30, 1.0.23 gates).
+        await page.ready("document.querySelector('#plugin-dialog[open] .settings-actions button:last-child')");
+        assert.equal(await page.evaluate("document.querySelectorAll('#plugin-dialog[open] input[type=checkbox]').length"), 0);
         assert.match(await page.evaluate<string>("document.querySelector('#plugin-dialog').textContent"), /example\.hello\.greeting/);
-        await click('#plugin-dialog[open] input[type=checkbox]');
         await click('#plugin-dialog[open] .settings-actions button:last-child');
         const entry = '[data-plugin-page="example.hello.page"]';
         await page.ready(`document.querySelector('${entry}') && !document.querySelector('#plugin-dialog').open`);

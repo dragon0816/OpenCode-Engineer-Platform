@@ -210,7 +210,7 @@ test('shows per-page OCR in the installed BI plugin in zh-TW and en, then review
         await click('#open-capabilities');
         await choose('#plugin-file', resolve('dist/plugins/BI-Knowledge.oepplugin'));
         await browser.ready('document.querySelector("#plugin-dialog")?.open');
-        await click('#plugin-dialog input');
+        // No consent checkbox: the Install button grants the declared permissions (DECISIONS 2026-11-30, 1.0.23 gates).
         await click('#plugin-dialog button:last-child');
         await browser.ready(`!document.querySelector('#plugin-dialog').open && Boolean(document.querySelector(${JSON.stringify(entry)}))`, 25_000);
         await open();

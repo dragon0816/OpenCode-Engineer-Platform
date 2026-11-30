@@ -563,10 +563,11 @@ test('Web v22 preserves legacy helper rows from release schemas and the capabili
     try {
       assert.equal(store.agentModelSource('main'), 'claude_code');
       assert.equal(store.external.settings('codex_cli').revision, 7);
-      assert.equal(store.external.settings('claude_code').termsConfirmed, true);
       assert.equal(store.external.settings('cursor_agent').enabled, false);
     } finally { store.close(); }
     using db = new DatabaseSync(central);
+    // The legacy terms column is carried over unchanged, though OEP no longer reads it.
+    assert.equal(db.prepare("SELECT terms_confirmed FROM external_helper_settings WHERE provider='claude_code'").get()?.terms_confirmed, 1);
     assert.equal(db.prepare('SELECT hex(content) FROM external_snapshots').get()?.['hex(content)'], 'AB');
     assert.equal(db.prepare('SELECT snapshot_id FROM external_confirmations').get()?.snapshot_id, 'old-snapshot');
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);

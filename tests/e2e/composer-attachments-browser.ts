@@ -140,10 +140,11 @@ export async function verifyLocalReferences(page: Page, files: ReferenceFixtures
       await page.ready(check);
       await click('#close-files');
     }
+    // The file is labelled confidential above. Since 2026-11-30 a label no longer keeps a file from being uploaded.
     await attachMenu('file', ['Attach', 'File', 'Folder', 'Git repository'], [files.pasted]);
-    await expectChip('pasted-reference.json', 'reference', 'Local reference');
-    assert.equal(await page.evaluate("document.querySelectorAll('#attachments label:not(.reference-chip)').length > 0 && " +
-      "[...document.querySelectorAll('#attachments label:not(.reference-chip)')].filter(label => label.textContent === 'pasted-reference.json').length"), 1);
+    await expectChip('pasted-reference.json', 'upload', 'Uploaded');
+    assert.ok(await page.evaluate<number>("[...document.querySelectorAll('#attachments label:not(.reference-chip)')]" +
+      ".filter(label => label.textContent === 'pasted-reference.json').length") >= 1);
     await page.evaluate(prompt + ".value = ''");
   } finally {
     selectNative([]);
@@ -170,7 +171,10 @@ export async function verifyGitAttachments(page: Page, api: Awaited<ReturnType<t
   const chips = "document.querySelectorAll('#composer-attachment-chips [data-kind=git]')";
   const attach = async (locale: 'zh-TW' | 'en', count: number) => {
     await selectLocale(page, locale);
+    // An upload from the previous step can still hold the attach button; wait for it like attachMenu does.
+    await page.ready("!document.querySelector('#pick').disabled");
     await click('#pick');
+    await page.ready("document.querySelector('#pick').getAttribute('aria-expanded') === 'true'");
     await click('#attach-git');
     await page.ready("document.querySelector('#attach-git-dialog').open");
     assert.equal(await page.evaluate("document.querySelector('#attach-git-title').textContent"), locale === 'en' ? 'Git repository' : 'Git 儲存庫');

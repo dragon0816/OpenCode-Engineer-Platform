@@ -816,15 +816,16 @@ B1-A（主機權限與 Office）合併到已含 B1-B 的 main。 [決策](DECISI
 ## 1.0.22 Gateway detection gap found on the colleague PC
 
 - [ ] 1.0.21 setup only configures OEP from a handoff file or a gateway pack. A gateway that was already installed by hand (LiteLLM on 127.0.0.1:4000, no handoff file) is not detected, so OEP shows 「憑證未設定」. This was found on the colleague PC on 2026-11-30.
-- [ ] 1.0.22 must find an existing LiteLLM gateway automatically, using generic signals only:
+- [x] 1.0.22 must find an existing LiteLLM gateway automatically, using generic signals only (`apps/adapter/src/llm-gateway/detect.ts`, [decision](DECISIONS.md#2026-11-30-detect-a-hand-installed-litellm-gateway-1022)):
   - the process listening on the gateway port that was started with `--config <dir>\litellm-config.yaml`, then `<dir>\.env` for `LITELLM_MASTER_KEY`;
   - a scheduled task whose action runs a refresh script inside that folder;
   - AEP's gateway home.
-- [ ] Read only the key line, then store it in Credential Manager.
-- [ ] Re-run detection from Settings with a 「偵測本機 Gateway」 button, not only during setup.
-- [ ] Add a test with a fake process or command line and a temp folder.
+- [x] Read only the key line, then store it in Credential Manager; write a handoff file without the key for later upgrades.
+- [x] Re-run detection from Settings with a 「偵測本機 Gateway」 button (also in the first-run setup dialog), not only during setup.
+- [x] Add a test with a fake process or command line and a temp folder (`tests/contract/gateway-handoff.test.ts`, 4 new tests).
 - [x] Gateway health ping: max_tokens 16 → 512, because reasoning models returned empty text and showed as unhealthy (colleague PC: gpt-5.5, gpt-5-mini).
-- [ ] Detect a hand-installed LiteLLM gateway from the process on 127.0.0.1:<port> (`--config <dir>\litellm-config.yaml`, key in `<dir>\.env`), or from scheduled tasks that run scripts in that folder. Accept only the loopback health URL.
+- [x] Detect a hand-installed LiteLLM gateway from the process on 127.0.0.1:<port> (`--config <dir>\litellm-config.yaml`, key in `<dir>\.env`), or from scheduled tasks that run scripts in that folder. Accept only the loopback health URL.
+- [ ] Owner: on the colleague PC, press 「偵測本機 Gateway」 (or rerun setup) and confirm one chat turn.
 
 
 ## 1.0.21 chat turn 409 regression (branch `t3/fix-chat-turn-409-regression`)
@@ -847,13 +848,13 @@ B1-A（主機權限與 Office）合併到已含 B1-B 的 main。 [決策](DECISI
 - [x] 設定卡片（設定 → 模型提供者 → 內建 LLM Gateway）、Doctor 欄位、對話失敗訊息（未執行／啟動中）。
 - [x] 套件出貨：106 個固定雜湊的 wheel 隨桌面版發行（141.2 MB，解開 435.3 MB），授權逐一檢查，4 項加入允許清單待擁有者確認。
 - [x] 合約測試 `tests/contract/llm-gateway.test.ts`；瀏覽器測試 `tests/e2e/llm-gateway-browser.test.ts`（繁中與英文，加入 `test:e2e:browser`；另有 `test:e2e:llm-gateway`、`test:llm-gateway`）。
-- [ ] 擁有者確認允許清單的 4 項授權（email-validator、regex、RestrictedPython、numpy 2.5.1）。
+- [x] 擁有者確認允許清單的 4 項授權（email-validator、regex、RestrictedPython、numpy 2.5.1）：已接受，允許清單標為 owner accepted。
 - [x] 發行建置 `build:desktop`（0.0.0 測試版）打包成功：安裝程式 360.2 MiB（先前約 229 MiB），安裝後 868.3 MiB，內容與發行清單一致。
 - [x] 實機煙霧測試（假上游、連接埠 4317）：用真的 106 個 wheel 與內建 Python 建立環境 18 秒，Gateway 60 秒內開始服務；模型清單、對話、Anthropic 格式串流（含空 choices 區塊）、錯誤金鑰被拒、測試與停止都正常；紀錄不含金鑰、憑證，也沒有連到 raw.githubusercontent.com。此測試找到並修正了啟動指令參數順序的錯誤。
 - [ ] 在乾淨的公司電腦用真的 `oep-gateway.json` 走一次安裝、登入憑證更新、對話與 LAN 開關。
 - [ ] `test:install` 在本機被已安裝並執行中的 OEP 擋下（「偵測到正在執行的 OEP 或 OpenCode」），未依規定停止它；需在 OEP 停止時重跑。
 - [x] OEP 升級時更新自己的 Gateway 環境：套件檔一律更新；`wheels.json` 改變時先停止 OEP 啟動的 Gateway、重建環境再啟動（金鑰、設定與自動啟動保留；其他產品的 Gateway 不動）。
-- [ ] 解除安裝 OEP 時是否一併關閉 Gateway 的自動啟動，待擁有者決定（目前保留，因為其他電腦可能在使用）。
+- [x] 解除安裝 OEP 時保留 Gateway 的登入自動啟動（擁有者決定，其他電腦可能在使用；行為不變，見[決策](DECISIONS.md#2026-11-30-license-allowlist-and-oep-uninstall-owner-decisions)）。
 - [ ] Gateway LAN choice when a gateway already exists. 1.0.22 asks only when it installs OEP's own gateway, so a PC with an existing gateway (the colleague PC) never sees the question.
   - 1.0.23: when setup or Settings detects an OEP or AEP gateway, show the LAN choice and apply it.
   - When it detects a hand-installed gateway, show its current exposure (loopback or all addresses) and the firewall rule state in Settings, and let the owner add or remove the rule.
@@ -870,9 +871,33 @@ B1-A（主機權限與 Office）合併到已含 B1-B 的 main。 [決策](DECISI
 - [ ] 技術負責人：`test:e2e:desktop` 需發行建置，本分支未跑（測試已改為以設定路徑的假 CLI 驗證）。
 - [ ] 在同事電腦（1.0.22 → 1.0.23）安裝真的 Claude Code，從 OEP 登入並跑一次交辦，確認無需系統管理員步驟。
 
+## 1.0.22 移除 1.0.18–1.0.21 的權限與確認關卡（分支 `t3/remove-gates-detect-gateway`）
+
+擁有者指示：OEP 不加限制，資料分級由其他系統負責。逐項清單見 [決策](DECISIONS.md#2026-11-30-remove-the-1018-1021-gates-implements-the-owner-directive-above)。
+
+- [x] 主機權限：Office 與資料夾直接使用本機絕對路徑；不需在設定建立權限，安裝工作流程不再逐項勾選。1.0.21 的權限 ID 仍可用，設定頁只列出供移除。
+- [x] Office：寫回原活頁簿與 Outlook 草稿不再確認（對話與工作流程皆然，無人值守也可執行）；Outlook 仍只存草稿。
+- [x] 智能體終端機：移除確認碼；新增 `cwd: "folder"` 在專案資料夾執行一般程式；不以系統管理員執行、不允許下載後直接執行。
+- [x] 工作流程網站步驟：不再限制網站清單，送出資料的步驟不必先有檢查點；`file://` 仍擋下，試跑仍只規劃送出。
+- [x] 資料分級：標籤只顯示，不再擋模型、外部助手、OCR 模型、附件、專案與委派。
+- [x] 草稿檢查：不再擋私有 IP 與內部主機名稱；密鑰規則與 `npm run scan` 不變。
+- [x] 對話提案卡：一次點擊即可取得並匯入；Skill 安裝、wheel 安裝與建立專案不再有第二次確認；安裝來源可用內網主機。工作流程「核准」「執行」不再跳出確認視窗。
+- [x] Relay：模型呼叫未提供的工具時，丟棄該呼叫並以一句說明結束回合，不再讓整個回合失敗。
+- [x] 留給擁有者決定的同類關卡已在 1.0.23 移除（見下方「1.0.23 gate audit」與[決策](DECISIONS.md#2026-11-30-remove-the-remaining-gates-for-1023-implements-the-owner-directive-above)）。
+- [x] 內建 Skill 說明（vendored Skills）已改為描述專案資料夾終端機（1.0.23）。
+- [ ] 在已安裝的 OEP 走一次：用絕對路徑讀寫合成 Excel、存 Outlook 草稿、在專案資料夾執行 `node --version`、內網網站步驟。
+- [x] 關卡（每項各用新的 OEP_DATA_DIR，依序執行）：Lint 檢查 832 個檔案；型別檢查通過；測試 438/438；掃描 1,680 個檔案無命中；Builder 12/12；Capabilities 13/13 與 9/9；Browser 9 個測試檔 25/25 加兩支獨立腳本；Sales orders 18/18；LLM Gateway 36/36；LLM Gateway 瀏覽器 1/1；Desktop 35/35。
+- [x] Browser 關卡的 390 px 筆記按鈕失敗已查出根因：relay 改為丟棄未提供的工具呼叫後，資料夾寫入回合多一則說明訊息，改變對話高度，使「跳到最新」浮動按鈕緊貼筆記按鈕；Chromium 的觸控校正把點擊吸到該按鈕。測試改為等版面穩定、點按鈕上半部（1 px 觸控範圍），斷言不變。
+
 ## 1.0.23 gate audit (tech lead, before handing the build to the owner)
 
-- [ ] Claude Code helper: drop the 「已確認條款」 (termsConfirmed) requirement before enabling.
-- [ ] External helpers: `confirmEachRun` must default to off, with no extra prompt.
-- [ ] Search the code for approve/confirm/permission/classification/allowlist/preview/admin-setup gates, and remove every one that stands between the owner and the work. List them in DECISIONS.
+Branch `t3/integ-1023`. [Decision](DECISIONS.md#2026-11-30-remove-the-remaining-gates-for-1023-implements-the-owner-directive-above)
+
+- [x] Merge `t3/remove-gates-detect-gateway` into 1.0.23 (union of both gate removals; the helper isolation path stays removed).
+- [x] Claude Code helper: drop the 「已確認條款」 (termsConfirmed) requirement before enabling.
+- [x] External helpers: `confirmEachRun` removed, with no extra prompt; no enable warning, no project-file turn confirmation, no Telegram `/confirm`.
+- [x] Search the code for approve/confirm/permission/classification/allowlist/preview/admin-setup gates, and remove every one that stands between the owner and the work; listed in DECISIONS. Removed: plugin consent checkbox, Marketplace install confirms and MCP consent, project-folder checkboxes, BI assist confirmation, agent-browser submit codes, public-only model web reads, confidential refusals in Knowledge Git, `.oepkb` and Marketplace, the Marketplace private address and path refusal, five second confirmations and the scheduled-task action approval step; the `externalAgents` preview defaults on.
+- [x] Vendored Skill notes updated for the folder terminal, intranet browsing and Office without permission IDs.
+- [x] Gates on `t3/integ-1023` (each with a fresh OEP_DATA_DIR, run serially): lint 822 files; typecheck passed; test 437/437; scan 1,670 files, 0 hits; builder 12/12; capabilities 13/13 and 9/9; browser 9 test files 25/25 plus two standalone scripts; sales-orders 18/18; llm-gateway 36/36; e2e llm-gateway 1/1; external-helpers 15/15; delegation 4/4; bi-ocr 6/6; web-edge 12/12; plugins 21/21; knowledge 3/3; desktop 35/35. The first full run found 7 tests still expecting removed gates or pre-merge relay/OCR behavior; they were updated (see commit messages) and rerun.
+- [ ] Owner decision: knowledge model consent per edition (D7), confidential label ratchets, the 20-Skill warning and the document-preview link prompt (DECISIONS lists them as found and left).
 - [ ] Walk through a fresh-data install in the GUI: Gateway, chat, helper sign-in and use, image paste, project terminal, Workflow, marketplace install. Anything that blocks or needs an extra setting is a bug.

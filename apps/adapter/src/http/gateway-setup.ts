@@ -126,15 +126,21 @@ export function gatewaySetup(store: WebStore, credentials: CredentialEnvironment
     return gatewayInput(input);
   }
   return {
-    async applyHandoff(input: { url: string; key: string; defaultModel?: string }) {
+    /** Checks a found gateway and returns the stage with a save step that stores it (key in Credential Manager). */
+    async prepareHandoff(input: { url: string; key: string; defaultModel?: string }) {
       const connection = gatewayInput(input);
       let catalog: GatewayModelCatalog | undefined;
       let restarting = false;
       try { catalog = await checkConnection(connection, fetchGateway); }
       catch (error) { restarting = error instanceof HttpError && error.detail.code === 'local-gateway-restarting'; }
       const alias = input.defaultModel && catalog?.ids.includes(input.defaultModel) ? input.defaultModel : undefined;
-      persist(connection, () => store.saveGatewayHandoff(catalog, gatewayAliases, alias));
-      return alias ? 'configured' : catalog ? 'select-model' : restarting ? 'local-gateway-restarting' : 'models-failed';
+      const stage = alias ? 'configured' : catalog ? 'select-model' : restarting ? 'local-gateway-restarting' : 'models-failed';
+      return { stage, save: () => persist(connection, () => store.saveGatewayHandoff(catalog, gatewayAliases, alias)) } as const;
+    },
+    async applyHandoff(input: { url: string; key: string; defaultModel?: string }) {
+      const { stage, save } = await this.prepareHandoff(input);
+      save();
+      return stage;
     },
     state() {
       const { url, key } = current();

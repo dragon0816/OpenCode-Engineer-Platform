@@ -200,9 +200,9 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
       projects: server.appliesToProjects, pending: !runtime.customMcp?.some((applied) => canonical(applied) === canonical(server)),
     }));
     const externalModels = (Object.keys(helpers) as Provider[]).map((provider) => {
-      const { enabled, revision, termsConfirmed } = store.external.settings(provider);
+      const { enabled, revision } = store.external.settings(provider);
       const status = external.status(provider);
-      return { provider, name: helpers[provider].name, enabled, revision, termsConfirmed, status,
+      return { provider, name: helpers[provider].name, enabled, revision, status,
         available: enabled && helperReady(status) };
     });
     const library = store.capabilityLibrary();

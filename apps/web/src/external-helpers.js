@@ -28,14 +28,6 @@ const field = (input, text) => {
   label.append(node('span', text), input);
   return label;
 };
-const checkbox = (text, checked = false) => {
-  const input = node('input');
-  input.type = 'checkbox';
-  input.checked = checked;
-  const label = node('label');
-  label.append(input, node('span', text));
-  return { input, label };
-};
 const settingsRoute = '/api/settings/external-helpers';
 const loginLabels = {
   signedIn: message('externalHelpers.status.signedIn'), signedOut: message('externalHelpers.status.signedOut'),
@@ -419,11 +411,10 @@ export function bindExternalSettings({ list, root, status, onRender, onChange })
     copy.className = 'provider-copy';
     const meta = node('small');
     meta.append(node('span', check.installation === 'detected' ? loginLabel(check) : detected[check.installation]));
-    if (check.issue || check.installation === 'unsupported' || check.projectAccessReview) {
+    if (check.issue || check.installation === 'unsupported') {
       const warning = node('span', '⚠');
       warning.className = 'provider-warning';
-      const warningText = check.projectAccessReview ? message('server.external-project-access-review') :
-        check.issue ? joinText([detected[check.installation], checkIssues[check.issue]]) : detected[check.installation];
+      const warningText = check.issue ? joinText([detected[check.installation], checkIssues[check.issue]]) : detected[check.installation];
       setAttribute(warning, 'title', warningText);
       setAttribute(warning, 'aria-label', warningText);
       warning.setAttribute('role', 'img');
@@ -444,7 +435,7 @@ export function bindExternalSettings({ list, root, status, onRender, onChange })
     enabled.id = entry.id + '-enabled';
     enabled.className = 'provider-toggle';
     enabled.checked = setting.enabled;
-    enabled.disabled = !installed && !setting.enabled || provider === 'claude_code' && !setting.termsConfirmed;
+    enabled.disabled = !installed && !setting.enabled;
     enabled.setAttribute('role', 'switch');
     setAttribute(enabled, 'aria-label', message('providers.enable-provider', { name: setting.name }));
     const enabledLabel = node('label');
@@ -470,20 +461,14 @@ export function bindExternalSettings({ list, root, status, onRender, onChange })
     install.target = '_blank';
     install.rel = 'noopener noreferrer';
     group.append(install);
-    if (check.projectAccessReview) group.append(node('p', message('server.external-project-access-review')));
     group.append(node('p', message('providers.cli-model', { name: setting.name })));
 
-    const confirm = checkbox(message('externalHelpers.settings.confirmEachRun'), setting.confirmEachRun);
-    const terms = checkbox(message('externalHelpers.settings.termsConfirmed'), setting.termsConfirmed);
-    confirm.input.id = entry.id + '-confirm';
-    terms.input.id = entry.id + '-terms';
+    // Enabling is one click: no warning dialog, terms checkbox or per-run confirmation (DECISIONS 2026-11-30, 1.0.23 gates).
     const refresh = async (values) => {
       const wasDisabled = enabled.disabled;
       enabled.disabled = group.disabled = true;
       try {
-        await request(settingsRoute, { data: { provider, enabled: enabled.checked,
-          confirmEachRun: confirm.input.checked, termsConfirmed: provider === 'claude_code' && terms.input.checked,
-          revision: setting.revision, ...values } });
+        await request(settingsRoute, { data: { provider, enabled: enabled.checked, revision: setting.revision, ...values } });
         setText(status, message('externalHelpers.settings.saved'));
         await load();
         onChange();
@@ -497,26 +482,7 @@ export function bindExternalSettings({ list, root, status, onRender, onChange })
       catch (error) { setText(status, errorText(error)); await load(control.id); }
       if (document.activeElement === document.body) document.getElementById(control.id)?.focus({ preventScroll: true });
     };
-    enabled.addEventListener('change', () => {
-      if (!enabled.checked) { void apply(undefined, enabled); return; }
-      const view = modal(message('externalHelpers.settings.title'), enabled);
-      view.body.append(node('p', message('externalHelpers.warning', { provider: setting.name })));
-      view.dialog.addEventListener('close', () => {
-        enabled.checked = setting.enabled;
-        if (!enabled.isConnected) document.getElementById(enabled.id)?.focus({ preventScroll: true });
-      }, { once: true });
-      view.submit(message('externalHelpers.settings.enable'), () => refresh({ warningAccepted: true }));
-      view.open();
-    });
-    confirm.input.addEventListener('change', () => void apply(undefined, confirm.input));
-    if (provider === 'claude_code') {
-      terms.input.addEventListener('change', () => {
-        if (!terms.input.checked) enabled.checked = false;
-        void apply(undefined, terms.input);
-      });
-      group.append(terms.label);
-    }
-    group.append(confirm.label);
+    enabled.addEventListener('change', () => void apply(undefined, enabled));
     const limits = Object.entries(setting.limitFields).map(([key, { min, max, initial }]) => {
       const input = node('input');
       input.type = 'number';
@@ -563,15 +529,6 @@ export function bindExternalSettings({ list, root, status, onRender, onChange })
   }
 
   return { load, recheck };
-}
-
-export function confirmExternalTurn(opener) {
-  return new Promise((resolve) => {
-    const view = modal(message('server.external-confirm-turn'), opener);
-    view.dialog.addEventListener('close', () => resolve(false), { once: true });
-    view.submit(message('externalHelpers.confirm.sendTurn'), async () => resolve(true));
-    view.open();
-  });
 }
 
 export async function confirmExternal(id, name, opener, signal, onConfirmed) {

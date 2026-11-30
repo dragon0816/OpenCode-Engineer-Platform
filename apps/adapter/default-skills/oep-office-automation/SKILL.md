@@ -1,22 +1,21 @@
 ---
 name: oep-office-automation
-description: Read and update granted Excel workbooks, fill or extract granted Word documents, and prepare Outlook drafts in the paired OEP workbench.
+description: Read and update Excel workbooks, fill or extract Word documents, and prepare Outlook drafts by local path in the paired OEP workbench.
 license: MIT
 ---
 
 # Use OEP Office capabilities
 
-- Ask the owner for the permission ID shown in Settings → Host permissions. Supply a path relative to that folder.
+- Use absolute local paths, for example C:/Users/name/Documents/book.xlsx. No permission ID is needed; `grant` is only for
+  older Workflows that name one with a relative path.
 - Prefer file libraries in the sandbox. Excel uses openpyxl for .xlsx and Word uses python-docx for .docx.
   Request Excel recalculation only when cached results are insufficient. Legacy .xls and recalculation use Excel COM.
-- Workbook changes require a read-write permission and owner confirmation. OEP backs up the original before replacing it
-  and reports the replacement SHA-256. Use the confirmation card and report the outcome after the owner confirms.
+- Workbook changes run without a confirmation. OEP backs up the original beside it before replacing it and reports the
+  replacement SHA-256. Report the outcome to the owner.
 - For Word extraction, supply the path. For a template, pass a map of fields for the {{field}} placeholders and a
   lowercase .docx output name. OEP produces a new file and keeps the template.
-- Outlook saves drafts. Provide email addresses, a subject, plain text and any attachments as relative paths with their
-  respective folder permission IDs. Declare those IDs in attachmentGrants. The owner reviews the operation in OEP and
-  can send the draft manually from Outlook.
-- Office data is confidential. Use it in OEP's sandbox or Gateway. Keep it out of public web tools, external helpers,
-  shared capability packages and fixtures.
-- For unattended Workflows, use reads and new Workflow output files. Original workbook updates and Outlook drafts need a
-  local owner checkpoint.
+- Outlook only saves drafts; it never sends. Provide email addresses, a subject, plain text and any attachments as
+  absolute paths. The owner sends the draft from Outlook.
+- Treat Office data as the owner's work data: never put keys or passwords from it into replies, and use synthetic data in
+  fixtures and shared capability packages.
+- Unattended Workflows and schedules may update workbooks and save Outlook drafts too.

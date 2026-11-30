@@ -58,8 +58,8 @@
           "path": "SKILL.md",
           "upstream": "src/skills/oh-my-opencode-slim/SKILL.md",
           "upstreamSha256": "cc9586ed77a0065ffe9c08a5fef7a51bad4bc2d3fccf31e7a032511445c1fcc1",
-          "sha256": "b793c410615a62c80023f63dc8975a04849a63e034a2258f3aa39d8ce131ebf8",
-          "change": "OEP note added above the upstream text; frontmatter description: \"Skill/MCP grants\" reworded as \"Skill and tool-server grants\"; update the OEP note for paired isolated commands",
+          "sha256": "644d806945768f74309e9de4b30b3286d6360aa44dd686a5b88bbfd0da4f24fe",
+          "change": "OEP note added above the upstream text; frontmatter description: \"Skill/MCP grants\" reworded as \"Skill and tool-server grants\"; update the OEP note for paired isolated commands; 1.0.23: OEP note describes the folder terminal (`cwd: \"folder\"`) instead of the narrower isolated terminal",
           "preTerminalSha256": "ecca4cec1e687a29a077878987aa6bc6d5f004f9695620e5bbd8fe648e6dc238"
         }
       ],
@@ -103,8 +103,8 @@
           "path": "SKILL.md",
           "upstream": "src/skills/clonedeps/SKILL.md",
           "upstreamSha256": "8b958a9766572e238443a8c20f761f5dadeeb3929075e04c41d77ae348c26784",
-          "sha256": "5ffe3e38b0f57b1232b203e69e315c16936af886f74a0b0fa494a0bab6fdd05e",
-          "change": "OEP note added above the upstream text; update the OEP note for paired isolated commands",
+          "sha256": "794bffea4a684d7acddcefd8cc16594ad23a9a9e31f38bb4e61517629e8dd365",
+          "change": "OEP note added above the upstream text; update the OEP note for paired isolated commands; 1.0.23: OEP note describes the folder terminal (`cwd: \"folder\"`) instead of the narrower isolated terminal",
           "preTerminalSha256": "dc2ae5722756ce613d559a60721e35bce7334c128c358af1bb76e691404ae5a4"
         }
       ],
@@ -155,8 +155,8 @@
           "path": "SKILL.md",
           "upstream": "src/skills/codemap/SKILL.md",
           "upstreamSha256": "d03151f3243902c1624a7353cb47db93f7dc59f21122982d79539483eda5f1ee",
-          "sha256": "bf81ec055709dc4f2a1fbfea933eccf71ccbfc8013b82ce36e252c67eaa0e86b",
-          "change": "OEP note added above the upstream text; update the OEP note for paired isolated commands",
+          "sha256": "0df08aacd20cdd538a57b0fb63a94b13b68b5b6db8440158a5c26c5088bd50d9",
+          "change": "OEP note added above the upstream text; update the OEP note for paired isolated commands; 1.0.23: OEP note describes the folder terminal (`cwd: \"folder\"`) instead of the narrower isolated terminal",
           "preTerminalSha256": "024db9cd885aca22ac7f5c0f7408781232cbf1b960d75d11fb722965a7c92079"
         }
       ],
@@ -192,8 +192,8 @@
           "path": "SKILL.md",
           "upstream": "src/skills/worktrees/SKILL.md",
           "upstreamSha256": "7d1cabe9164a584c99c6aa2de96848360d9c17311bcd57cf125f5a251a53488a",
-          "sha256": "38942af53b672907fbc789b37d6ff230db265121b0b52263f14f39dcd9fce820",
-          "change": "OEP note added above the upstream text; update the OEP note for paired isolated commands",
+          "sha256": "b90c1e2565e77a3708fec1baba142872626a2cafdf2511aae61968eeae62e95c",
+          "change": "OEP note added above the upstream text; update the OEP note for paired isolated commands; 1.0.23: OEP note describes the folder terminal (`cwd: \"folder\"`) instead of the narrower isolated terminal",
           "preTerminalSha256": "117df4c4b75fad983304458425a55db9e2be8fc3e7aa49684274cda0c2e613dc"
         }
       ],
@@ -223,8 +223,8 @@
           "path": "SKILL.md",
           "upstream": "src/skills/deepwork/SKILL.md",
           "upstreamSha256": "305aa89f81c60c7868e5e38574fb7aa8403f5a189685dc2126a7819f6480b308",
-          "sha256": "2f0f1b778f700e3a44e6ab392ee0e662b71760550ce03d4070efae97bdf6530b",
-          "change": "OEP note added above the upstream text; update the OEP note for paired isolated commands",
+          "sha256": "929208fd865306435e5f14ab5f5956ab57b380a6208315e6075982437bc93af8",
+          "change": "OEP note added above the upstream text; update the OEP note for paired isolated commands; 1.0.23: OEP note describes the folder terminal (`cwd: \"folder\"`) instead of the narrower isolated terminal",
           "preTerminalSha256": "11ab8017ce76270416ee2cfe5c471fa4791c62bc1a18e52116ec9e051f77c4af"
         }
       ],
@@ -508,8 +508,8 @@
           "path": "SKILL.md",
           "upstream": "skills/planning-with-files/SKILL.md",
           "upstreamSha256": "9834c06eb49d02b8d5ab9112ec72799f9f3eefedea012179256fe1bda218583d",
-          "sha256": "9a3b3f342c9eaa72f38d6d45330be611e8ab20cfd4a82134696d24eca0f371c3",
-          "change": "OEP note added above the upstream text; frontmatter keys removed: `user-invocable`, `allowed-tools`, `hooks`; update the OEP note for paired isolated commands",
+          "sha256": "5f45707544abe30e33c456fd36d1a46d8ae61da31984fa54aab36efa9a9df8f7",
+          "change": "OEP note added above the upstream text; frontmatter keys removed: `user-invocable`, `allowed-tools`, `hooks`; update the OEP note for paired isolated commands; 1.0.23: OEP note describes the folder terminal (`cwd: \"folder\"`) instead of the narrower isolated terminal",
           "preTerminalSha256": "ad65c46fd042e766edd26f4eb931661cd4097a370fd7543cd9d93a0eb7f605b7"
         },
         {
@@ -704,8 +704,8 @@
           "path": "SKILL.md",
           "upstream": "skills/verification-before-completion/SKILL.md",
           "upstreamSha256": "2befe7fc55bcadaa3d97dd9e8efeb633d2561c0ebe74c5a8b17c4d9e7e4520b3",
-          "sha256": "4752ed485cbccd58826c269d264bd60387c1006244fc9b2ff6413fd3618eadd8",
-          "change": "OEP note added above the upstream text; update the OEP note for paired isolated commands",
+          "sha256": "74f0935a0cb67f4bc06c408dbe1d34657a8fbdbe0a32589cbe1e2baf346995b9",
+          "change": "OEP note added above the upstream text; update the OEP note for paired isolated commands; 1.0.23: OEP note describes the folder terminal (`cwd: \"folder\"`) instead of the narrower isolated terminal",
           "preTerminalSha256": "f8ddadfc8244b73901cd52b822e64ca7470fd2ec142da5f4e39a407335aa23e2"
         }
       ],
@@ -742,8 +742,8 @@
           "path": "SKILL.md",
           "upstream": "skills/requesting-code-review/SKILL.md",
           "upstreamSha256": "2180e14a448e9410bec88e6646a2d1f0ce7fdd58de27388c1e052e929679d2bc",
-          "sha256": "8a4d7b6ee07db4705753fc692e0eeee8380f7c9563e2a2c710ac9750c8e6babc",
-          "change": "OEP note added above the upstream text; update the OEP note for paired isolated commands",
+          "sha256": "a5d6e9d061cce7ae5a603c840ea117411b796ce5b32f5b8346fe36d0c9104a9b",
+          "change": "OEP note added above the upstream text; update the OEP note for paired isolated commands; 1.0.23: OEP note describes the folder terminal (`cwd: \"folder\"`) instead of the narrower isolated terminal",
           "preTerminalSha256": "b5c254039db85291ad6bf757ee61cf947c2f87df814abb250fcf48de6b2728cb"
         }
       ],
@@ -773,8 +773,8 @@
           "path": "SKILL.md",
           "upstream": "skills/receiving-code-review/SKILL.md",
           "upstreamSha256": "091df1629510af1b92fc4abd6f96732ebedb4cb2c0f3457e8f2740b0504a2438",
-          "sha256": "b11bf26e3c8dcdd3d52e1a054cab083cb104a93d2a08e6c1f0a2e25abf3789ef",
-          "change": "OEP note added above the upstream text; update the OEP note for paired isolated commands",
+          "sha256": "408c2694ef184aa4abf2f633fa1de597b487f99402961264f8cfc227421f5a47",
+          "change": "OEP note added above the upstream text; update the OEP note for paired isolated commands; 1.0.23: OEP note describes the folder terminal (`cwd: \"folder\"`) instead of the narrower isolated terminal",
           "preTerminalSha256": "e233fe400082a83f6d80842f4479efb0a12353bd44ca6c5ce7031faa8dc342f8"
         }
       ],
@@ -804,8 +804,8 @@
           "path": "SKILL.md",
           "upstream": "skills/writing-plans/SKILL.md",
           "upstreamSha256": "a6c67c1900064347c2a329990dd3c555657c51c3ec53b259a08aa01a2c26139a",
-          "sha256": "ba4695e87679f4ce3163056809a6f262dc03f67cc226471a49c3f35435191c63",
-          "change": "OEP note added above the upstream text; update the OEP note for paired isolated commands",
+          "sha256": "2338b8a650a68544c4d9f4780d09006c46019c208a74f899de38ad93bda3108f",
+          "change": "OEP note added above the upstream text; update the OEP note for paired isolated commands; 1.0.23: OEP note describes the folder terminal (`cwd: \"folder\"`) instead of the narrower isolated terminal",
           "preTerminalSha256": "2fba89c94c7e214ecb7a8ab44d76364a144ed59a97c35abbf669088dafb0afe4"
         }
       ],
@@ -849,8 +849,8 @@
           "path": "SKILL.md",
           "upstream": "skills/executing-plans/SKILL.md",
           "upstreamSha256": "deaf176fa179827e80f2ea3101db3ea90fdf562ebef340eba761e4687940f5f5",
-          "sha256": "7def07d3a5d72f2d4f8a241ba434e6ae29703af71edf6d5306a2abd242ba3e7f",
-          "change": "OEP note added above the upstream text; update the OEP note for paired isolated commands",
+          "sha256": "cb49cfe56db8f2158c5ac2571633bbc34534413f7a9dffdc7b18bf89870ed197",
+          "change": "OEP note added above the upstream text; update the OEP note for paired isolated commands; 1.0.23: OEP note describes the folder terminal (`cwd: \"folder\"`) instead of the narrower isolated terminal",
           "preTerminalSha256": "862d3b331b4310a3752064a875a81c6d3d3c984d4f66f43893d4c39871e4bb69"
         }
       ],
@@ -961,8 +961,8 @@
           "path": "SKILL.md",
           "upstream": "skills/incremental-implementation/SKILL.md",
           "upstreamSha256": "91364c5768309c0787a17f017de877cab40d199f1c2f320b007fc1f05188da72",
-          "sha256": "3ef44ab274f8cce05b94324c65c11d3a647e5a6b1b1c1546d758ae64479408f6",
-          "change": "OEP note added above the upstream text; update the OEP note for paired isolated commands",
+          "sha256": "057a425dd8ae9d78315c472191440e72a673943ffacf919c85e7bb522c10f8ae",
+          "change": "OEP note added above the upstream text; update the OEP note for paired isolated commands; 1.0.23: OEP note describes the folder terminal (`cwd: \"folder\"`) instead of the narrower isolated terminal",
           "preTerminalSha256": "7ba9aa12dde74ebbc713dad0e797792c7dc170c7997f97581ee556998cca01fe"
         }
       ],

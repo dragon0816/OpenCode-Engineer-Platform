@@ -32,7 +32,7 @@ export const portableDatasetItem = ({ asset, kind }: Pick<CatalogItem, 'asset' |
 
 function makeBody(bytes: Buffer) {
   const { manifest, raw, entries } = portableFrame(bytes);
-  if (manifest.classification === 'confidential' || entries.size !== 3) throw unsupported();
+  if (entries.size !== 3) throw unsupported();
   const cards = [];
   const counts: Record<string, number> = {};
   const pieces = new Map([['manifest', raw], ...entries]);

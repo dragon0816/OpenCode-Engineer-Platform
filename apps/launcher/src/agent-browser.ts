@@ -7,12 +7,14 @@ import { guardTab } from './rendered-read.ts';
 import { handoffProbe, WebEdgeError, type EdgeLease, type EdgeTab, type HandoffKind, type WebEdge } from './web-edge.ts';
 
 // General browsing for agents on OEP's dedicated Edge (agent-browser and web-test Skills, DECISIONS 2026-11-28).
-// - No site allowlist, but model-driven browsing reaches only public addresses through the dedicated Edge's proxy.
+// - No site allowlist: model-driven browsing reaches public and intranet hosts through the dedicated Edge's proxy, but
+//   not this computer's loopback addresses (owner directive of 2026-11-30).
 // - Clicks are native mouse events at a hit-tested point, as in oep/browser-operate. Selectors and values are JSON data;
 //   no caller JavaScript runs in the page.
 // - A control that submits data to a site (a POST form, or a button labelled buy, post, send and similar) is never
-//   pressed by click or Enter. The agent must use the submit action, which needs the owner's approval for that site and
-//   control. CAPTCHAs and sign-in walls go to the owner.
+//   pressed by click or Enter: the agent says what it does by using the submit action. Since the owner directive of
+//   2026-11-30 a submit needs no approval code; the owner's request is what started the work. CAPTCHAs and sign-in walls
+//   go to the owner.
 // - Each action has a 15 s limit. Between actions the agent's tab may not load anything.
 
 export type BrowserTarget = { ref: string } | { css: string } | { label: string; kind?: 'field' | 'button' | 'link' | 'any' };
@@ -27,7 +29,6 @@ export type TestCheck = { text?: string; absent?: string; css?: string; label?: 
   visible?: boolean; url?: string; title?: string };
 export type WebTestCall = { url: string; steps?: TestStep[]; expect?: TestCheck[]; screenshots?: 'end' | 'each' | 'none'; approval?: string };
 /** A submit the owner approved, bound to one site and one control label. */
-export type ApprovedSubmit = { origin: string; control: string };
 export type Evidence = { path: string; bytes: number; sha256: string };
 
 const actionMs = 15_000;
@@ -220,8 +221,8 @@ export class AgentBrowser {
 
   available() { return this.edge.available(); }
 
-  /** Runs one agent-browser action. A submit without a matching approval returns approvalRequired instead. */
-  async act(conversation: string, call: BrowserCall, parent: AbortSignal, authorize: () => void, approved?: ApprovedSubmit) {
+  /** Runs one agent-browser action. */
+  async act(conversation: string, call: BrowserCall, parent: AbortSignal, authorize: () => void) {
     if (call.action === 'close') {
       const session = this.sessions.get(conversation);
       this.sessions.delete(conversation);
@@ -239,7 +240,7 @@ export class AgentBrowser {
         this.sessions.set(conversation, session);
       }
       session.authorize = authorize;
-      try { return await this.perform(lease, session, call, signal, approved); }
+      try { return await this.perform(lease, session, call, signal); }
       finally {
         // Between actions the agent's tab may not load anything.
         session.authorize = () => { throw new WebReadError('web-unavailable'); };
@@ -248,7 +249,7 @@ export class AgentBrowser {
   }
 
   /** Opens a page in a fresh tab, performs the steps and evaluates the checks. Returns a pass or fail report. */
-  async test(call: WebTestCall, parent: AbortSignal, authorize: () => void, approved?: ApprovedSubmit) {
+  async test(call: WebTestCall, parent: AbortSignal, authorize: () => void) {
     const started = performance.now();
     const signal = AbortSignal.any([parent, AbortSignal.timeout(testMs)]);
     authorize();
@@ -270,8 +271,7 @@ export class AgentBrowser {
           if (step.do === 'wait') await delay(step.ms!, undefined, { signal: stepSignal });
           else {
             const { do: kind, ...rest } = step;
-            const result = await this.perform(lease, session, { ...rest, action: kind } as BrowserCall, stepSignal, approved);
-            if ('approvalRequired' in result) throw new ActionError('browser-submit-needs-approval');
+            const result = await this.perform(lease, session, { ...rest, action: kind } as BrowserCall, stepSignal);
             if ('handoff' in result) handoff = result;
           }
           steps.push({ index, do: step.do, ok: true });
@@ -325,7 +325,7 @@ export class AgentBrowser {
     return session;
   }
 
-  private async perform(lease: EdgeLease, session: Session, call: BrowserCall, signal: AbortSignal, approved?: ApprovedSubmit) {
+  private async perform(lease: EdgeLease, session: Session, call: BrowserCall, signal: AbortSignal) {
     const { tab } = session;
     switch (call.action) {
       case 'open': {
@@ -362,7 +362,7 @@ export class AgentBrowser {
         if (call.key === 'Enter') {
           const { result } = await tab.send<{ result: { value?: boolean } }>('Runtime.evaluate', { expression: enterSubmits, returnByValue: true });
           // Enter in a form that sends data is a submit.
-          if (result.value) throw new ActionError('browser-submit-needs-approval');
+          if (result.value) throw new ActionError('browser-use-submit-action');
         }
         const key = keys[call.key!];
         for (const type of ['keyDown', 'keyUp']) {
@@ -375,14 +375,8 @@ export class AgentBrowser {
       case 'click':
       case 'submit': {
         const { info } = await this.locate(tab, call);
-        if (call.action === 'click' && info.submits) throw new ActionError('browser-submit-needs-approval');
-        if (call.action === 'submit') {
-          const { origin } = new URL((await this.page(tab)).url);
-          // A web-test approval covers the submit steps on its own site; an agent approval covers one control.
-          if (!approved || approved.origin !== origin || approved.control !== '*' && approved.control !== info.label) {
-            return { approvalRequired: true as const, site: origin, control: info.label };
-          }
-        }
+        // A control that sends data is pressed only through the submit action, which needs no approval code.
+        if (call.action === 'click' && info.submits) throw new ActionError('browser-use-submit-action');
         for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
           await tab.send('Input.dispatchMouseEvent', { type, x: info.x, y: info.y, button: type === 'mouseMoved' ? 'none' : 'left',
             buttons: type === 'mousePressed' ? 1 : 0, clickCount: type === 'mouseMoved' ? 0 : 1 });

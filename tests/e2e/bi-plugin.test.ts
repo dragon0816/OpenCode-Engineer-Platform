@@ -261,8 +261,8 @@ async function install(browser: Browser, pair: string, path = archive) {
 async function consentPlugin(browser: Browser, path: string) {
   await selectFile(browser, '#plugin-file', path);
   await browser.ready('document.querySelector("#plugin-dialog").open');
-  assert.equal(await browser.evaluate('document.querySelector("#plugin-dialog button:last-child").disabled'), true);
-  await click(browser, '#plugin-dialog input');
+  // Install is enabled at once: no consent checkbox (DECISIONS 2026-11-30, 1.0.23 gates).
+  assert.equal(await browser.evaluate('document.querySelector("#plugin-dialog button:last-child").disabled'), false);
   await click(browser, '#plugin-dialog button:last-child');
   await browser.ready('!document.querySelector("#plugin-dialog").open && Boolean(document.querySelector(' + JSON.stringify(entry) + '))', 25_000);
 }
@@ -3279,8 +3279,7 @@ test('authors BI Skill, benchmark and Dashboard proposals with review, revisions
 
     const provider = 'codex_cli';
     assert.equal((await api.post('/api/settings/external-helpers/recheck', { provider })).status, 200);
-    assert.equal((await api.post('/api/settings/external-helpers', { provider, enabled: true, confirmEachRun: true,
-      termsConfirmed: false, revision: 1, warningAccepted: true })).status, 200);
+    assert.equal((await api.post('/api/settings/external-helpers', { provider, enabled: true, revision: 1 })).status, 200);
 
     const scope = { schema, domain: 'aerospace' };
     const issueStatus = {
@@ -3416,11 +3415,11 @@ test('authors BI Skill, benchmark and Dashboard proposals with review, revisions
     assert.equal(replace.after.definitions[0].code, 'SELECT name FROM cards ORDER BY name');
     assert.equal((await pluginCall('bi.assist', { ...scope, stage: 'ingest', action: 'turn',
       provider: 'gateway', instruction: 'ingest en permissions' })).issue, 'invalid-skill');
-    const askExternal = (domain: string, confirm: boolean) => pluginCall('bi.assist', { schema, domain, stage: 'ingest',
-      action: 'turn', instruction: 'Use the synthetic external helper', provider, confirm });
-    assert.equal((await askExternal('aerospace', false)).issue, 'helper-unavailable');
+    // Another provider needs no confirm flag (DECISIONS 2026-11-30, 1.0.23 gates).
+    const askExternal = (domain: string) => pluginCall('bi.assist', { schema, domain, stage: 'ingest',
+      action: 'turn', instruction: 'Use the synthetic external helper', provider });
     assert.equal(helper.launched.length, 0);
-    assert.equal((await askExternal('aerospace', true)).issue, 'invalid-output', 'The fixture reaches the helper and its non-JSON reply is refused');
+    assert.equal((await askExternal('aerospace')).issue, 'invalid-output', 'The fixture reaches the helper and its non-JSON reply is refused');
     assert.equal(helper.launched.length, 1);
     assert.match(helper.launched[0], /Baseline avionics trial was scheduled/);
     assert.doesNotMatch(helper.launched[0], /gripper controller/);
@@ -3440,19 +3439,23 @@ test('authors BI Skill, benchmark and Dashboard proposals with review, revisions
     assert.ok((await providerOptions()).includes(provider));
     await closePreview(browser);
     const classify = (domain: string) => pluginCall('bi.assist', { schema, domain, stage: 'ingest', action: 'classify', label: 'confidential' });
+    // A confidential label is shown but no longer keeps the BI assistant from another provider.
     const restricted = await classify('aerospace');
-    assert.equal(restricted.externalAllowed, false);
-    assert.equal((await askExternal('aerospace', true)).issue, 'confidential');
-    assert.equal((await askExternal('', true)).issue, 'confidential');
+    assert.equal(restricted.classification, 'confidential');
+    assert.equal('externalAllowed' in restricted, false);
+    assert.equal((await askExternal('aerospace')).issue, 'invalid-output');
     await classify('');
-    assert.equal((await askExternal('robotics', true)).issue, 'confidential');
+    assert.equal((await askExternal('robotics')).issue, 'invalid-output');
     for (const locale of ['zh-TW', 'en'] as const) {
       const zh = locale === 'zh-TW';
       await selectLocale(browser, locale, '#menu-locale');
       await openBuilder(browser);
       await browser.evaluate(`document.documentElement.dataset.theme = '${zh ? 'light' : 'dark'}'`);
       await openEditorAssistant();
-      assert.deepEqual(await providerOptions(), ['gateway']);
+      // The external helper stays offered for the confidential scope; the editor flow below uses the Gateway.
+      assert.deepEqual(await providerOptions(), ['gateway', provider]);
+      await browser.evaluate(`{ const select = document.querySelector(${JSON.stringify(skillAction('provider'))});
+        select.value = 'gateway'; select.dispatchEvent(new Event('change')); true }`);
       assert.equal(await nodeText(browser, `${activePreview} ${skillAssist} h4`), zh ? 'Skill AI 智能體' : 'Skill assistant');
       const original = await pluginCall('bi.questions', scope);
       const localDraft = '## Unsaved aerospace rules\n\nKeep existing citations.';

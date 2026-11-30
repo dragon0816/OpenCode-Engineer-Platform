@@ -60,9 +60,10 @@ test('downloads a confidential .oepkb in both Chromium locales and imports it in
   const server = await startAdapter(sender, makeRuntime(sender, senderStore), () => {});
   try {
     const api = await webAPI(server.pairURL());
-    const blocked = await api.post('/api/capabilities/knowledge/export', { vault, revision });
-    assert.equal(blocked.status, 409);
-    assert.equal((await blocked.json()).errorDetail.code, 'knowledge-export-confidential');
+    // A confidential knowledge base exports without a second confirmation (DECISIONS 2026-11-30, 1.0.23 gates).
+    const direct = await api.post('/api/capabilities/knowledge/export', { vault, revision });
+    assert.equal(direct.status, 200);
+    await direct.arrayBuffer();
     const profile = join(root, 'browser-kb');
     const browser = await chromium(profile);
     try {
@@ -84,9 +85,8 @@ test('downloads a confidential .oepkb in both Chromium locales and imports it in
         assert.equal(await browser.evaluate('document.querySelector("#knowledge-export").textContent'),
           locale === 'en' ? 'Export .oepkb' : '匯出 .oepkb');
         await browser.evaluate('document.querySelector("#knowledge-export").click()');
-        await browser.ready('document.querySelector("#knowledge-export-confirm-confidential")?.checkVisibility()');
-        assert.equal(await browser.evaluate('document.querySelector("#knowledge-export-download").disabled'), true);
-        await browser.evaluate('document.querySelector("#knowledge-export-confirm-confidential").click()');
+        await browser.ready('document.querySelector("#knowledge-export-download")?.checkVisibility()');
+        assert.equal(await browser.evaluate('!!document.querySelector("#knowledge-export-confirm-confidential")'), false);
         assert.equal(await browser.evaluate('document.querySelector("#knowledge-export-download").disabled'), false);
         if (locale === 'en') await browser.evaluate('document.querySelector("#knowledge-export-download").click()');
       });
@@ -126,7 +126,7 @@ test('downloads a confidential .oepkb in both Chromium locales and imports it in
         assert.deepEqual((await assistant()).knowledgeReads, [imported.id]);
         const update = portableFixture('portable-2', '2026-11-22T12:00:00Z').snapshot;
         assert.equal((await recipientAPI.bytes('/api/capabilities/knowledge/portable', 'update.oepkb',
-          Uint8Array.from(writePortable(update, { classification: 'confidential', confirmConfidential: true })))).status, 200);
+          Uint8Array.from(writePortable(update, { classification: 'confidential' })))).status, 200);
         assert.equal(recipientStore.snapshot(imported.id)?.publication.revision, 'portable-2');
         assert.deepEqual((await assistant()).knowledgeReads, []);
         assert.equal((await ask()).reason, 'model-disabled');
@@ -763,7 +763,8 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
         await clickLabel('#jobs-content', '新增排程');
         await ready(`document.querySelector('${previewBody} input[type=checkbox]:disabled')`);
         await selectors(preview, ['input[type=time]', 'textarea', 'select', 'fieldset legend', 'input[type=checkbox]:disabled']);
-        await labels(preview, ['檢查操作並儲存']);
+        // One Save approves the schedule's actions (DECISIONS 2026-11-30, 1.0.23 gates).
+        await labels(preview, ['儲存']);
         await inLocales(browser, async locale => {
           const summary = await browser.evaluate<string>(`document.querySelector('${previewBody}').textContent`);
           assert.ok(summary.includes(locale === 'en' ? 'Capabilities this run may use' : '這次工作可使用的能力'));

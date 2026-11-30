@@ -8,7 +8,6 @@ import type { ShareConnection } from './connection.ts';
 import { invalidReply, portalRoutes } from './transport.ts';
 import { datasetArtifact } from './portable-dataset.ts';
 import { editionInput, portableFailure, type PortableContext } from '../http/knowledge-portable.ts';
-import { packageClassification } from '../../../../packages/knowledge/src/portable.ts';
 import type { KnowledgeStore } from '../../../../packages/knowledge/src/store.ts';
 import { verifyPackage } from '../plugins/package.ts';
 import type { VerifiedPlugin } from '../plugins/package.ts';
@@ -186,15 +185,18 @@ export class SharePublishing {
     const payload = { kind: kind as Kind, change: change as Change, visibility, ...(note ? { note } : {}), manifest };
     const content = JSON.stringify(payload);
     if (Buffer.byteLength(content) > 180 * 1024) throw unsupported();
-    if (detect(content).length || /(?:[a-z]:\\\\|\\\\\\\\)[^"\s]/i.test(content) ||
-        this.connection.hasCredentialText(content)) throw new HttpError(422, 'share-publication-sensitive');
+    // The owner's own content may name intranet hosts, private addresses and local paths (owner directive, DECISIONS
+    // 2026-11-30). Keys, tokens and stored marketplace credentials are still refused.
+    if (detect(content, [], { network: false }).length || this.connection.hasCredentialText(content)) {
+      throw new HttpError(422, 'share-publication-sensitive');
+    }
     return { key, actor, origin, asset, payload, digest: sha256(JSON.stringify([origin, content])) };
   }
 
   // Reading stored marketplace credentials uses DPAPI, so build the checker once per draft.
   private sensitivity() {
     const credential = this.connection.credentialCheck();
-    return (text: string) => detect(text).length > 0 || credential(text);
+    return (text: string) => detect(text, [], { network: false }).length > 0 || credential(text);
   }
 
   private audience(input: Record<string, unknown>) {
@@ -284,9 +286,6 @@ export class SharePublishing {
     let edition: ReturnType<KnowledgeStore['portableEdition']>;
     try { edition = this.knowledge.portableEdition(vault, revision, domains); }
     catch (error) { portableFailure(error); }
-    if (packageClassification(edition.classification, edition.domains) === 'confidential') {
-      throw new HttpError(422, 'share-confidential-knowledge');
-    }
     if (input.visibility !== 'team') throw new HttpError(422, 'share-knowledge-private-unavailable');
     const credential = this.connection.credentialCheck();
     let bytes: Buffer;
@@ -361,7 +360,8 @@ export class SharePublishing {
 
   private async submitDataset(input: Record<string, unknown>) {
     const { exportedAt } = input;
-    if (input.classificationConfirmed !== true || typeof exportedAt !== 'string' ||
+    // classificationConfirmed is accepted from older pages and ignored: the label no longer gates a submission.
+    if (input.classificationConfirmed !== undefined && typeof input.classificationConfirmed !== 'boolean' || typeof exportedAt !== 'string' ||
         !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(exportedAt) || !Number.isFinite(Date.parse(exportedAt))) throw invalid();
     const { key, actor, asset, digest, contentDigest } = this.draftDataset(input, exportedAt);
     if (input.digest !== digest) throw new HttpError(409, 'share-draft-changed');

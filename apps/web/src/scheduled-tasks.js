@@ -147,11 +147,10 @@ export async function scheduleEditor(body, row, { signal, updated, openWorkflow 
     zone.value = defaultZone;
     const start = input(timing, message('scheduledTasks.start'), 'date', rule?.start);
     const end = input(timing, message('scheduledTasks.end'), 'date', rule?.end);
-    const approvals = group(form, message('scheduledTasks.effects'));
-    approvals.hidden = true;
+    // One Save approves the task's actions (DECISIONS 2026-11-30, 1.0.23 gates): no separate review step.
     const actions = element('div');
     actions.className = 'plugin-actions';
-    const save = button(message('scheduledTasks.review-and-save'), () => void submit());
+    const save = button(message('ui.save'), () => void submit());
     actions.append(save);
     form.append(actions);
     body.append(form);
@@ -161,8 +160,6 @@ export async function scheduleEditor(body, row, { signal, updated, openWorkflow 
     let readTask;
     let instruction = saved?.instruction ?? '';
     let formRevision = 0;
-    let approvalToken;
-    let effectChecks = [];
     let busy = false;
     function showTiming() {
       for (const [control, visible] of [[date, kind.value === 'once'], [time, kind.value !== 'interval'],
@@ -171,11 +168,6 @@ export async function scheduleEditor(body, row, { signal, updated, openWorkflow 
       }
       monthHelp.hidden = kind.value !== 'monthly';
       weekdayGroup.hidden = kind.value !== 'weekly';
-    }
-    function resetApproval() {
-      approvalToken = undefined;
-      approvals.hidden = true;
-      setText(save, message('scheduledTasks.review-and-save'));
     }
     function report(error) {
       if (!signal?.aborted) setText(status, errorText(error));
@@ -273,28 +265,13 @@ export async function scheduleEditor(body, row, { signal, updated, openWorkflow 
       busy = save.disabled = true;
       setText(status, message('ui.loading'));
       try {
-        if (!approvalToken) {
-          const plan = await send('preview', data, signal);
-          if (plan.required) {
-            approvalToken = plan.token;
-            approvals.replaceChildren(element('legend', message('scheduledTasks.effects')), element('p', message('scheduledTasks.approval-help')));
-            effectChecks = plan.effects.map(effect => [effect.id, checkbox(approvals, effectLabel(effect), true)]);
-            if (!effectChecks.length) approvals.append(element('p', message('scheduledTasks.no-effects')));
-            approvals.hidden = false;
-            setText(save, message('scheduledTasks.approve-and-save'));
-            setText(status, '');
-            return;
-          }
-        }
-        await send('save', { ...data, token: approvalToken, approvedEffects: effectChecks
-          .filter(([, control]) => control.checked).map(([id]) => id) }, signal);
+        await send('save', data, signal);
         form.remove();
         setText(status, message('jobs.updated'));
         await updated();
-      } catch (error) { resetApproval(); report(error); }
+      } catch (error) { report(error); }
       finally { busy = save.disabled = false; }
     }
-    form.addEventListener('input', event => { if (!approvals.contains(event.target)) resetApproval(); });
     form.addEventListener('submit', event => { event.preventDefault(); void submit(); });
     kind.addEventListener('change', showTiming);
     assistant.addEventListener('change', () => void loadAssistant());

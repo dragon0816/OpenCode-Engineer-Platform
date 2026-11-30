@@ -85,7 +85,8 @@ export function bindChatProposals(forms) {
     if (!dialog.open) dialog.showModal();
   }
 
-  async function open(offer, trigger) {
+  // `fetched` is set after the owner's one click downloaded the item; the import then follows without a second click.
+  async function open(offer, trigger, fetched = false) {
     const { prefill, action, continuation, requestId, hasArtifact } = offer;
     const decline = (token = continuation) => send(requestId, 'decline', token).catch(() => {});
     if (prefill.download && !hasArtifact) {
@@ -96,7 +97,7 @@ export function bindChatProposals(forms) {
           review = undefined;
           dialog.close();
         }
-        await open(staged, trigger);
+        await open(staged, trigger, true);
       }, trigger);
       return;
     }
@@ -129,13 +130,19 @@ export function bindChatProposals(forms) {
     if (action === 'mcp') { forms.mcp({ ...offer, decline }, trigger); return; }
     if (action === 'knowledge' && prefill.url) { await forms.git({ ...offer, decline }); return; }
     const [route, section] = imports[action];
-    prompt(offer, message('chatProposal.import'), async () => {
+    const install = async () => {
       const target = action === 'skill' ? route + (prefill.folder ? 'folder' : 'zip') : route;
       await request(target, { data: prefill.folder ? { folder: prefill.folder } : {}, proposal: continuation });
       handedOff = true;
       dialog.close();
       forms.open(section);
-    }, trigger);
+    };
+    if (fetched) {
+      review = offer;
+      await install();
+      return;
+    }
+    prompt(offer, message('chatProposal.import'), install, trigger);
   }
 
   return function cards(offers, previous) {

@@ -22,9 +22,9 @@ import { bindDoctor } from './doctor.js';
 import { bindChatProposals } from './chat-proposals.js';
 import { bindSecretEntry } from './secret-entry.js';
 import { bindLlmGateway } from './llm-gateway.js';
-import { bindGatewaySetup, bindGatewaySettings, bindGatewaySearch, bindBrowserSearch, bindWebLookupAudit, confirmGatewayApply,
+import { bindGatewayDetect, bindGatewaySetup, bindGatewaySettings, bindGatewaySearch, bindBrowserSearch, bindWebLookupAudit, confirmGatewayApply,
   searchFallbackText, searchIssueText } from './gateway-setup.js';
-import { bindExternalSettings, classificationControl, confirmExternalTurn, externalModelBlock, gatewayModelOption, groupModelOptions, modelChoice,
+import { bindExternalSettings, classificationControl, externalModelBlock, gatewayModelOption, groupModelOptions, modelChoice,
   openExternalLogin } from './external-helpers.js';
 import { pastedLocalPaths } from './local-paths.js';
 import { bindReaderLinks, htmlFile, renderHTML, standaloneHTML } from './document-preview.js';
@@ -179,7 +179,7 @@ function setControls() {
   const previous = projectInputs.dataset.session;
   if (previous !== (current?.id ?? '')) find('composer-project-files').value = '';
   projectInputs.dataset.session = current?.id ?? '';
-  projectInputs.hidden = !current || !assistant?.projectFolder || assistant.projectFolder.classification === 'confidential' ||
+  projectInputs.hidden = !current || !assistant?.projectFolder ||
     assistant.modelSource === 'gateway' || stopped || inactive;
   find('project-read').hidden = !current || !find('project-read-folder').options.length || stopped || inactive;
   find('project-read-button').disabled = uploadBusy;
@@ -312,8 +312,6 @@ const delegationResults = bindDelegationResults({ node, action, openPreview, ope
 
 function render(context) {
   const { state, id } = context;
-  renderBrowserApproval(state.browserApproval);
-  renderTerminalApproval(state.terminalApproval);
   if (state.browserHandoff && state.browserHandoff !== context.browserHandoff) {
     context.browserHandoff = state.browserHandoff;
     void showBrowserHandoff(find('chat-browser-handoff'), context.abort.signal);
@@ -961,26 +959,8 @@ function renderDiffChoices(context) {
   target.append(choice, action(message('chat.compare-versions'), () => void compare()), body);
 }
 
-function renderBrowserApproval(approval) {
-  const notice = find('chat-browser-approval');
-  const pending = approval && approval.expires > Date.now();
-  notice.hidden = !pending;
-  const text = !pending ? '' : approval.control === '*'
-    ? message('browser.approvalTest', approval) : message('browser.approval', approval);
-  if (notice.textContent !== resolveText(text)) setText(notice, text);
-}
-
-function renderTerminalApproval(approval) {
-  const pending = approval && approval.expires > Date.now();
-  find('chat-terminal-approval').hidden = !pending;
-  setText(find('chat-terminal-approval-instructions'), pending ? message('terminal.approval', approval) : '');
-  setText(find('chat-terminal-approval-command'), pending ? approval.command : '');
-}
-
 function updateProgress() {
   if (!current || stopped) return;
-  if (current.state?.browserApproval?.expires <= Date.now()) renderBrowserApproval();
-  if (current.state?.terminalApproval?.expires <= Date.now()) renderTerminalApproval();
   const latest = current.state?.runs.at(-1);
   const startedAt = current.pendingAt ?? (activeStates.has(latest?.state) ? latest.createdAt : undefined);
   const elapsed = startedAt ? Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) : undefined;
@@ -1393,7 +1373,6 @@ function select(id) {
   current?.events.close();
   current?.abort.abort();
   find('chat-browser-handoff').replaceChildren();
-  renderBrowserApproval();
   void attention?.visit('session:' + id);
   const session = knownSessions.get(id);
   const scope = sessionScopes.get(id);
@@ -3546,14 +3525,7 @@ find('composer').addEventListener('submit', async (event) => {
   setControls();
   try {
     const route = `${context.path}/turns`;
-    let result;
-    try { result = await request(route, { data: { id, ...data } }); }
-    catch (error) {
-      const digest = error instanceof RequestError && error.detail?.code === 'external-confirm-turn' && error.detail.params?.digest;
-      if (!digest) throw error;
-      if (!await confirmExternalTurn(prompt) || current !== context) return;
-      result = await request(route, { data: { id, ...data, externalConfirmation: digest } });
-    }
+    const result = await request(route, { data: { id, ...data } });
     if (result.modelFallback) {
       context.modelFallback = result.modelFallback;
       const session = knownSessions.get(context.id);
@@ -3705,6 +3677,8 @@ try {
   void voice.refresh(true);
   bindGatewaySetup(bootstrap.gatewaySetup, bootstrap.gatewayHandoffStage, bootstrap.gatewaySetupAddress);
   bindGatewaySettings(openFeaturePreview, closeTab);
+  bindGatewayDetect('detect-gateway', 'detect-gateway-status');
+  bindGatewayDetect('gateway-detect', 'gateway-status');
   plugins.connect();
   setText(connection, message('chat.connected'));
   setText(model, bootstrap.alias);

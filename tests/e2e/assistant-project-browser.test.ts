@@ -188,16 +188,15 @@ try {
   await fill('#assistant-name', '\u5408\u6210\u5c08\u6848\u52a9\u7406');
   await fill('#agent-project-path', project);
   await fill('#agent-project-default-branch', branch);
-  await click('#agent-next');
-  await page.ready("document.querySelector('#settings-status').textContent.length > 0");
-  await wait('#agent-project-confirm');
+  // The folder needs no permission checkboxes (DECISIONS 2026-11-30, 1.0.23 gates): the list only explains how OEP uses
+  // it, and 「下一步」 moves on at once.
+  assert.equal(await page.evaluate("!!document.querySelector('#agent-project-confirm, #agent-project-direct-confirm')"), false);
   if (capture) {
     const selector = "document.querySelector('#agent-project-path')";
     await page.evaluate(selector + '.value = ' + JSON.stringify('C:\\Synthetic\\Sample Project'));
     await screenshot('zh-TW-project-permissions');
     await page.evaluate(selector + '.value = ' + JSON.stringify(project));
   }
-  await click('#agent-project-confirm');
   for (let index = 2; index <= 7; index++) {
     await click('#agent-next');
     await page.ready(`document.querySelector('.agent-steps li:nth-child(${index})').getAttribute('aria-current') === 'step'`);
@@ -401,7 +400,8 @@ async function verifyChoiceGeometry() {
     const { nodeId } = await page.command<{ nodeId: number }>('DOM.querySelector', { nodeId: documentRoot.nodeId, selector: '#plugin-file' });
     await page.command('DOM.setFileInputFiles', { nodeId, files: [file] });
     await wait('#plugin-dialog[open] input');
-    await assertChoiceGeometry(page, '#plugin-dialog', 2);
+    // Only the compatibility override remains; the consent checkbox is gone (DECISIONS 2026-11-30, 1.0.23 gates).
+    await assertChoiceGeometry(page, '#plugin-dialog', 1);
     await click('#plugin-dialog .settings-actions button:first-child');
 
     await click('#capability-knowledge');
@@ -491,9 +491,7 @@ async function verifyDefaultProjects() {
   await preview(finalPath);
   assert.equal(await selected('#project-create-path'), '');
   assert.equal(existsSync(finalPath), false);
-  await click('#project-create-submit');
-  assert.equal(existsSync(finalPath), false);
-  await click('#project-create-confirm');
+  // Creating the project is one click since 2026-11-30: there is no permission checkbox to tick first.
   await click('#project-create-submit');
   await page.ready("!document.querySelector('#project-dialog').open");
   const { agents } = await result(await api.get('/api/agents'));
@@ -522,11 +520,8 @@ async function verifyDefaultProjects() {
   const second = finalPath + ' 2';
   await preview(second);
   mkdirSync(second);
-  await click('#project-create-confirm');
   await click('#project-create-submit');
   await preview(finalPath + ' 3');
-  assert.equal(await page.evaluate("document.querySelector('#project-create-confirm').checked"), false);
-  await click('#project-create-confirm');
   await click('#project-create-submit');
   await page.ready("!document.querySelector('#project-dialog').open");
   assert.ok(existsSync(finalPath + ' 3'));
@@ -542,7 +537,6 @@ async function verifyDefaultProjects() {
   await click('#project-create-clone-mode');
   await fill('#project-create-repo-url', repoUrl);
   await preview(repoFolder);
-  await click('#project-create-confirm');
   await click('#project-create-submit');
   await page.ready("!document.querySelector('#project-dialog').open");
   assert.ok(existsSync(join(repoFolder, '.git', 'config')));
@@ -561,7 +555,7 @@ async function verifyHelperDefaults() {
   const database = new WebStore(join(root, 'web.sqlite'));
   try {
     for (const provider of helperOrder) {
-      database.external.saveSettings({ ...database.external.settings(provider), enabled: true, termsConfirmed: provider === 'claude_code' });
+      database.external.saveSettings({ ...database.external.settings(provider), enabled: true });
       readyHelpers.add(provider);
     }
     for (const provider of [...helperOrder, 'gateway']) {
@@ -570,9 +564,10 @@ async function verifyHelperDefaults() {
       assert.equal(await selected('#project-create-helper'), provider);
       if (provider === 'claude_code') {
         await fill('#project-create-helper', 'cursor_agent');
+        // A confidential project keeps its chosen helper (DECISIONS 2026-11-30, 1.0.23 gates).
         await fill('#project-create-classification', 'confidential');
-        assert.equal(await selected('#project-create-helper'), 'gateway');
-        assert.equal(await page.evaluate("document.querySelector('#project-create-helper').disabled"), true);
+        assert.equal(await selected('#project-create-helper'), 'cursor_agent');
+        assert.equal(await page.evaluate("document.querySelector('#project-create-helper').disabled"), false);
         await fill('#project-create-classification', 'public');
         assert.equal(await selected('#project-create-helper'), 'cursor_agent');
       }
@@ -625,7 +620,6 @@ async function verifyExplorer(db: WebStore) {
   assert.equal(await page.evaluate("!document.querySelector('#project-create-clone').hidden && document.querySelector('#project-create-repo-url').required"), true);
   await page.evaluate("document.querySelector('input[name=repositoryMode][value=existing]').click()");
   assert.equal(await page.evaluate("document.querySelector('#project-create-clone').hidden"), true);
-  await click('#project-create-confirm');
   await click('#project-create-submit');
   const toggle = '#toggle-project-files';
   await wait(toggle);

@@ -203,6 +203,14 @@ const bundledRefreshes: readonly BundledRefresh[] = [{
     LICENSE: '01c69e7cadeefaa67db3d964fad9c844996627ad823eff1da1315d525f550075',
     'SKILL.md': '209dab08138423063df8f0c1fda77ae1a8fc95d6879eeb2a38cf9b3922249de8',
   },
+}, {
+  // The owner directive of 2026-11-30 drops Office permissions, website allowlists and the mandatory checkpoints from the
+  // builder text. Only the untouched copy from a pre-release 1.0.22 build is refreshed; 1.0.21 copies take the line above.
+  marker: 'oep-workflow-builder-no-gates-v1', name: 'oep-workflow-builder', source: 'OEP · Capability builder',
+  original: {
+    LICENSE: '01c69e7cadeefaa67db3d964fad9c844996627ad823eff1da1315d525f550075',
+    'SKILL.md': '61d80f1f59f38941e1e6e788b7a6cdc2690412475d90f81d52096d0bdd90e9c2',
+  },
 }];
 
 function terminalSkillRefreshes(): BundledRefresh[] {

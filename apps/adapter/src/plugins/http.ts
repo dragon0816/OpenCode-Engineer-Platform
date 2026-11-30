@@ -14,7 +14,6 @@ export const pluginErrors: Record<string, [number, WebMessageCode]> = {
   'invalid-package': [400, 'plugin-invalid-package'],
   'digest-mismatch': [400, 'plugin-digest-mismatch'],
   'compatibility-consent': [409, 'plugin-compatibility-consent'],
-  'consent-required': [400, 'plugin-consent-required'],
   'preview-expired': [409, 'plugin-preview-expired'],
   'version-conflict': [409, 'plugin-version-conflict'],
   'migration-unsupported': [409, 'plugin-migration-unsupported'],
@@ -70,10 +69,11 @@ export async function servePlugins(registry: PluginRegistry, runtime: PluginRunt
     }
     if (path === '/api/plugins/install' && !get) {
       const input = await body();
+      // consent is accepted from older pages and ignored.
       if (Object.keys(input).some((key) => !['token', 'consent', 'allowIncompatible'].includes(key)) ||
-        typeof input.token !== 'string' || input.token.length > 36 || typeof input.consent !== 'boolean' ||
-        input.allowIncompatible !== undefined && typeof input.allowIncompatible !== 'boolean') throw new HttpError(400, 'plugin-consent-required');
-      registry.install(input.token, input.consent, input.allowIncompatible === true, owner);
+        typeof input.token !== 'string' || input.token.length > 36 || input.consent !== undefined && typeof input.consent !== 'boolean' ||
+        input.allowIncompatible !== undefined && typeof input.allowIncompatible !== 'boolean') throw new HttpError(400, 'plugin-invalid-package');
+      registry.install(input.token, input.allowIncompatible === true, owner);
       send(response, 200, { plugins: list() });
       return;
     }

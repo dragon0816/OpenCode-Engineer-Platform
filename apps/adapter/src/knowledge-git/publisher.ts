@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { defaultWindowDays, GitEditionError, projectEdition, publishedRef, reconstructEdition, releaseAnnotation, releaseRef, signedTag, verifyTag,
   windowPolicy } from '../../../../packages/knowledge/src/git/edition.ts';
 import { fingerprint, generateSigner, signerPublicKey } from '../../../../packages/knowledge/src/git/sshsig.ts';
-import { packageClassification, PortableError } from '../../../../packages/knowledge/src/portable.ts';
+import { PortableError } from '../../../../packages/knowledge/src/portable.ts';
 import { identifier, sha256 } from '../../../../packages/knowledge/src/snapshot.ts';
 import type { KnowledgeStore } from '../../../../packages/knowledge/src/store.ts';
 import type { PortableContext } from '../http/knowledge-portable.ts';
@@ -119,11 +119,6 @@ export class KnowledgePublisher {
     return value.privateKey;
   }
 
-  private confidential(vault: string, revision: string) {
-    const edition = this.knowledge.portableEdition(vault, revision, this.context.domains(vault));
-    return packageClassification(edition.classification, edition.domains) === 'confidential';
-  }
-
   private eligible(vault: string) {
     if (!identifier.test(vault) || imported(vault)) throw new KnowledgeGitError('knowledge-git-not-eligible');
     const snapshot = this.knowledge.snapshot(vault);
@@ -139,7 +134,7 @@ export class KnowledgePublisher {
     const fields = Object.fromEntries(cardTypes.map(type => [type, [...new Set(snapshot.cards.filter(card => card.type === type)
       .flatMap(card => Object.keys(card.fields)))].sort()]));
     return {
-      available: this.git.available, revision, confidential: this.confidential(vault, revision), cardTypes, fields,
+      available: this.git.available, revision, cardTypes, fields,
       signer: this.state.signer() ? { fingerprint: fingerprint(this.state.signer()!.publicKey), publicKey: this.state.signer()!.publicKey } : null,
       settings: settings ? { remoteUrl: settings.remoteUrl, hasCredential: Boolean(settings.credentialRef), windowDays: settings.windowDays,
         dateFields: settings.dateFields, repositoryId: settings.repositoryId } : null,
@@ -148,10 +143,12 @@ export class KnowledgePublisher {
     };
   }
 
-  /** Enables or updates Git publishing for a local knowledge base. Confidential knowledge bases are refused (D6). */
+  /**
+   * Enables or updates Git publishing for a local knowledge base. A confidential label no longer refuses it (owner
+   * directive, DECISIONS 2026-11-30; replaces D6): classification is enforced outside OEP.
+   */
   configure(vault: string, input: Record<string, unknown>) {
-    const snapshot = this.eligible(vault);
-    if (this.confidential(vault, snapshot.publication.revision)) throw new KnowledgeGitError('knowledge-git-confidential');
+    this.eligible(vault);
     const remoteUrl = input.remoteUrl === undefined || input.remoteUrl === '' ? null : remoteLocation(input.remoteUrl);
     if (remoteUrl === undefined) throw new KnowledgeGitError('knowledge-git-invalid-remote');
     const windowDays = input.windowDays === undefined ? defaultWindowDays : input.windowDays;
@@ -194,7 +191,6 @@ export class KnowledgePublisher {
     const revision = snapshot.publication.revision;
     const existing = this.state.edition(vault, revision);
     if (existing) return existing;
-    if (this.confidential(vault, revision)) throw new KnowledgeGitError('knowledge-git-confidential');
     this.busy.add(vault);
     try {
       const preparedAt = this.clock().toISOString();
@@ -203,9 +199,7 @@ export class KnowledgePublisher {
           portable = this.knowledge.exportPortable(vault, revision, { domains: this.context.domains(vault), exportedAt: preparedAt,
             secret: this.context.secret, benchmarkScore: this.context.benchmarkScore?.(vault, revision) });
       } catch (error) {
-        if (error instanceof PortableError) {
-          throw new KnowledgeGitError(error.code === 'knowledge-export-confidential' ? 'knowledge-git-confidential' : error.code);
-        }
+        if (error instanceof PortableError) throw new KnowledgeGitError(error.code);
         throw error;
       }
       const previous = this.state.lastPublished(vault);
@@ -251,8 +245,6 @@ export class KnowledgePublisher {
     }
     if (!settings.remoteUrl) throw new KnowledgeGitError('knowledge-git-no-remote');
     if (this.knowledge.snapshot(vault)?.publication.revision !== revision) throw new KnowledgeGitError('knowledge-git-stale');
-    // D6: re-check the classification at publish time; a confidential knowledge base never leaves this device.
-    if (this.confidential(vault, revision)) throw new KnowledgeGitError('knowledge-git-confidential');
     if (this.busy.has(vault)) throw new KnowledgeGitError('knowledge-git-busy');
     this.busy.add(vault);
     try {

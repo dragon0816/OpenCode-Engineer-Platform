@@ -2168,3 +2168,82 @@ Implements the owner decision above. Gemini CLI (`gemini_cli`, 「Gemini CLI」)
   - The general classification labels (attachments, references, projects, vaults) are left as they are for other features.
 - **Status.** The helper status no longer has `isolation`, `pinnedVersion` or setup issues. It reports `installation`, `version`, `login` and an optional `issue` (`timeout`, `failed`).
   - Doctor reasons are `not-found`, `signed-out`, `timeout` and `failed`. With no launcher at all (tests, other platforms), the error is `external-helper-unavailable`.
+
+## 2026-11-30 Remove the 1.0.18–1.0.21 gates (implements the owner directive above)
+
+Branch `t3/remove-gates-detect-gateway`. Every item was found in code, then removed or opened. Tests were changed to the new intended behavior; each commit message names the changed expectations.
+
+**Removed or switched open**
+
+- **Host grants (B1-A).** Office steps, Office chat tools and the Sales OI report folder take any absolute local path (drive or UNC). There is no grant step, no grant creation in Settings or over HTTP, and no per-permission checkbox at Workflow install. The folder deny list (OEP, Windows and Program Files folders) no longer applies to paths. The grants table stays because 1.0.21 Workflows may name a permission ID with a relative path: those IDs still resolve, and Settings → 本機工作台 lists them for removal.
+- **Office confirmations.** Workbook writes and Outlook drafts run without a confirmation, in chat (no proposal card) and in Workflows, also unattended (chat turns and schedules). An optional `consent` of false still skips a change. Office tools are offered to every assistant with the Office Skill (not only Gateway assistants) and no longer mark the chat confidential. Office Workflows may mix Office with OCR, fields and website steps; their outputs are no longer hidden from chat callers; model steps in them no longer require the Gateway. Kept: Outlook only saves drafts; workbook writes save a backup beside the original.
+- **Agent terminal (B1-C).** No confirmation codes. A changing Python command runs on the first request; its edits follow the project setting (direct apply or review), like other project changes. New `cwd: "folder"` runs any normal program in the bound project folder as the owner, without a shell for executables (`cmd /d /s /c` only for `.cmd`/`.bat` shims), with standard Windows variables only. Kept: never elevated (`runas`, `sudo`, `gsudo`, `psexec`, `-Verb RunAs`), never Invoke-Expression style download-and-run (`iex`, encoded PowerShell, a download piped to a shell); output redacted and token shapes masked; the isolated copy stays for Python because the sandbox is what makes `-c` and unittest safe to stage as proposals.
+- **Workflow website steps (B1-B).** No origin allowlist: steps run under a new Edge policy `open` (any http/https host, intranet included, resolved by the operating system). `web.origins` is optional and only listed in the install review together with the sites of fixed `open` addresses. Submitting steps need no earlier checkpoint. Kept: `file://` and other non-HTTP schemes, credentials in URLs and service workers are refused; a preview only plans a submission.
+- **Classification.** Labels stay stored, shown and inherited but never block: web tools, browser speech, channel progress and custom MCP tools in conversations with confidential sources; confidential projects for project turns, the terminal and delegation; attachments under confidential locations; relabelling a reference; external helpers with confidential or (strict mode) unclassified sources; BI AI assist on another provider; plugin model calls, mailbox and BI extraction; the Gateway OCR image model for non-Gateway assistants (`engine: "local"` still keeps OCR local).
+- **Draft scans.** The builder's check of the owner's Workflow, Skill and SOP drafts keeps the secret rules (keys, tokens, embedded credentials, configured secret values) but no longer flags private IPv4, IPv6 unique local addresses or internal hostnames (`detect(..., { network: false })`). `npm run scan` keeps every rule.
+- **Proposal and consent cards.** The card is still the owner's click. Fetching a Skill, Workflow or knowledge base imports it in the same click; installing a built Skill and a mirrored wheel no longer open a second dialog; creating a project no longer needs the permission checkbox (`confirm` is optional on the server). Install URLs may point to intranet hosts (still HTTPS).
+- **Workflow Approve and Run** in Capabilities no longer open a second confirm dialog.
+- **Relay.** A completion that calls a tool the turn does not offer, an unenabled Skill or unreadable arguments no longer fails the turn with 422: the calls are dropped (never run) and the turn ends with a short note. The nonce, model and live-scope checks stay; compaction is already off (2026-11-30 decision above). No other relay check rejects a turn that OEP started.
+
+**Kept on purpose**
+
+- Secrets: relay redaction, `blockedExternalName` and `blockedExternalText` for helpers and the sandbox, terminal output masking, the builder's secret rules and `npm run scan`.
+- The owner's explicit click before OEP installs or runs something: chat proposal cards, Workflow preview and Approve, the plugin install dialog.
+- Outlook drafts are never sent. HTTPS for proposal downloads. Scoped relay nonce and live checks (they tie model calls to an owner turn).
+
+**Found and left for the owner (same kind, not in this change)**
+
+- Plugin install dialog permission checkboxes.
+- The assistant editor's project-folder checkboxes (`agents.js` still asks for both ticks when a folder changes; the server no longer requires them).
+- BI AI assist's `confirm` flag for another provider, and the per-run owner confirmation of external helper delegations.
+- Agent browser submission confirmation codes (`browser-tools.ts`).
+- Knowledge Git publication and `.oepkb` export refuse confidential vaults; marketplace publishing refuses private addresses and paths. Both send data off the computer.
+- Model-initiated web reads reach public addresses only (2026-11-28 dedicated Edge design).
+- Vendored Skill notes still describe the narrower terminal; the Sales OI report keeps its checkpoint (business flow); delegation to project assistants still requires them on the Gateway.
+
+## 2026-11-30 Detect a hand-installed LiteLLM gateway (1.0.22)
+
+- Setup and Settings → 模型提供者 → 「偵測本機 Gateway」 use one module, `apps/adapter/src/llm-gateway/detect.ts`. Order: handoff file, AEP's gateway home, OEP's gateway home, then local signals, then the health route alone.
+- Signals (one read-only PowerShell query, 30 s cap): a process whose command line has `--config <dir>\litellm-config.yaml` and that (or its worker or launcher) listens on the gateway port (`--port`, default 4000), or a scheduled task whose action runs a `.ps1`/`.py`/`.cmd`/`.bat`/`.vbs` script inside such a folder. The folder must also hold `.env`.
+- Only the `LITELLM_MASTER_KEY=` line is read. The key goes to Credential Manager through the existing Gateway credential path. The base URL is always `http://127.0.0.1:<port>`. A handoff file without the key is written (only when none is valid) so later upgrades find the gateway directly.
+- Settings stores the connection and restarts OEP; "not found" and "key unavailable" are shown without restarting. Tests use fake process, listener and task lists with temp folders; the setup fixture test passes homes without signals so it never reads the test computer's processes.
+
+## 2026-11-30 License allowlist and OEP uninstall (owner decisions)
+
+- The owner accepted email-validator 2.3.0 (Unlicense), regex 2026.7.19 (Apache-2.0 AND CNRI-Python), RestrictedPython 8.4 (ZPL-2.1) and numpy 2.5.1. The allowlist entries now say "owner accepted".
+- Uninstalling OEP leaves the built-in gateway's logon autostart on, because other computers may use that gateway. No code change; the current behavior stays.
+
+## 2026-11-30 Remove the remaining gates for 1.0.23 (implements the owner directive above)
+
+Branch `t3/integ-1023` (main 1.0.22 + external helpers without isolation + Sales OI from SOP + terminal colors, merged with `t3/remove-gates-detect-gateway`). It finishes the list that the "Remove the 1.0.18–1.0.21 gates" entry left for the owner. Each commit message names the tests whose expectations changed.
+
+**Removed or switched open**
+
+- **External helpers.** No per-run confirmation (`confirmEachRun` is gone from settings, ledger and page; new delegations are queued at once, and delegations queued for confirmation by an older version can still be confirmed). No Claude Code 「已確認條款」 (`termsConfirmed`) before enabling. No enable warning (`warningAccepted`). A helper chat turn with project files no longer answers `external-confirm-turn`, and Telegram has no `/confirm` step. A read grant left by the removed helper account no longer blocks status, sign-in or delegation (`external-project-access-review`). A confidential project may pick a helper in the project dialog. Old pages may still send the removed fields; they are ignored. The DB columns stay; `terms_confirmed` is written as 1 for Claude only because the table's CHECK still ties it to an enabled Claude row.
+- **External helpers preview.** `externalAgents` now defaults on in every build, colleague previews included; a saved choice is kept and the owner can still switch it off. Another branch is reworking the preview toggles; this only changes the default.
+- **Assistant editor.** The project-folder 「我同意上述資料夾權限」 and direct-write checkboxes are gone (the server stopped requiring them in 1.0.22); a read-only binding asks for write access again on every save.
+- **Plugins and Marketplace installs.** The Install click grants what a plugin declares: no consent checkbox in the review dialog and no consent flag in `PluginRegistry.install` or the routes (an old `consent` field is ignored). The Marketplace no longer asks `window.confirm` before installing or fetching, and the MCP dialog has no consent checkbox.
+- **BI and Skill assistant.** Another provider needs no "send to external helper" checkbox and is offered for confidential sources too (`externalAllowed` is gone).
+- **Agent browser.** `oep_browser` submit and `oep_web_test` submit steps need no owner approval code; `SubmitApprovals`, the confirmation-code store, the chat notice and the `browser-submit` attention item are removed. Click and Enter still refuse a control that sends data, so a send is always the explicit submit action (error renamed `browser-use-submit-action`).
+- **Model web reads.** Web read, rendered read, agent browser and web test reach public and intranet hosts (private and link-local addresses, unique local IPv6, single-label and internal names), resolved by the operating system. Rejected: allowing loopback too, because a page or model could then call OEP, the LLM Gateway or other local services (see kept).
+- **Knowledge.** `.oepkb` export needs no confidential confirmation; importing a confidential edition from the Marketplace or a Git subscription is accepted; Knowledge Git configure, prepare, publish and the edition projection no longer refuse a confidential vault (replaces D6). The label still travels in the manifest and stays sticky.
+- **Marketplace publishing.** Confidential knowledge may be submitted; the classification checkbox is gone; the owner's own content may name intranet hosts, private addresses and local paths (`detect(..., { network: false })`, no Windows path rule).
+- **Second confirmations after a click.** Workflow revision "suggest" (send the draft to the model), SOP-to-Workflow generation, Skill revision approve-and-install, trusting a custom MCP executable, and allowing a knowledge base's evidence to reach the model (knowledge page and Marketplace).
+- **Scheduled tasks.** One Save approves every action the plan lists; the preview token and the "Approve selected actions and save" step are gone. An explicit, narrower `approvedEffects` list from the API is still honoured (those actions wait for the owner during the run). Schedules saved earlier keep their recorded actions until saved again.
+- **Vendored Skill notes.** The OEP notes in 11 vendored Skills (hashes updated in `third-party-skills.json`) now describe `oep_terminal` with `cwd: "folder"`; agent-browser, web-test and oep-office-automation describe intranet reach, submits without codes and Office without permission IDs or confirmations.
+
+**Kept on purpose**
+
+- Secrets: relay redaction, `external-secret` (`blockedExternalName`, `blockedExternalText`), `knowledge-package-sensitive`, the Marketplace credential and key checks, the builder's secret rules, terminal output masking and the public-repo `npm run scan` with every rule.
+- The owner's click or request starts every install and run (chat proposal cards, Workflow preview and Approve, plugin Install, Marketplace Install, Save on a schedule).
+- Outlook only saves drafts. The relay's nonce, model and live-scope checks tie model requests to an owner turn.
+- Model web access never reaches this computer's loopback addresses or `localhost` (protects OEP's own API and the LLM Gateway).
+- Confirmations before something irreversible or outward: delete, remove, uninstall, discard, cancel, sign out, withdraw, resend, Knowledge Git publish, BI knowledge publish, and the Marketplace submission authorization and confirm.
+- The plugin compatibility override for a plugin outside its declared OEP range.
+
+**Found and left for the owner (same kind, not changed here)**
+
+- Knowledge model consent per edition: an installed or Git-followed edition is not readable by assistants until the owner allows it (D7 asks again for each new edition unless auto-follow is on), and a confidential update drops the vault from assistants' reads.
+- Classification labels cannot be lowered from confidential (attachments, references, vaults, BI scopes, Workflow sources). They no longer block work but still cannot be relabelled.
+- The 「啟用超過 20 個 Skill」 warning, the "open this link in your browser?" prompt in the document preview, and the Telegram sender allowlist (it decides who else may message the bot).
+- Scheduled runs cannot use the agent browser; delegation to project assistants and engineering Workflows still require Gateway assistants; Skill revisions must be checked and Workflows trial-run before Approve.

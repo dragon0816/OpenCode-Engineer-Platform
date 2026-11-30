@@ -8,7 +8,8 @@ import { descriptorLimit } from '../share-platform/mcp-descriptor.ts';
 import { portableLimit } from '../../../../packages/knowledge/src/portable.ts';
 import { approvedHttps, ProposalFault, type ProposalAction, type ProposalPlan, type ProposalSource } from '../runs/chat-proposals.ts';
 import { objectRecord } from '../opencode/tool-transport.ts';
-import { publicAddress, publicHostname, requestPinned, resolvePublic } from '../opencode/web-read.ts';
+import { requestPinned } from '../opencode/web-read.ts';
+import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { formatMcpConfig, serverSnippet, splitMcpImport } from '../../../web/src/mcp-config.js';
 
@@ -40,10 +41,12 @@ export async function fetchProposalFile(action: ProposalAction, source: string, 
   const active = AbortSignal.any([signal, AbortSignal.timeout(25_000)]);
   let url = initial;
   for (let hop = 0; hop <= 3; hop++) {
+    // Intranet sources are fine since the owner directive of 2026-11-30: the operating system resolves the host, and the
+    // download starts only after the owner's click on the card.
     const host = url.hostname.replace(/^\[|\]$/g, '');
-    if (!publicHostname(host)) throw new ProposalFault('source_trust_failed');
-    const matches = isIP(host) ? [host] : await resolvePublic(host, active);
-    if (!matches.length || matches.some(address => !publicAddress(address))) throw new ProposalFault('source_trust_failed');
+    const matches = isIP(host) ? [host] : (await lookup(host, { all: true }).catch(() => [])).map(entry => entry.address);
+    active.throwIfAborted();
+    if (!matches.length) throw new ProposalFault('source_offline');
     const response = await requestPinned(url, matches[0], active);
     try {
       if ([301, 302, 303, 307, 308].includes(response.statusCode ?? 0)) {

@@ -22,7 +22,7 @@ type Manifest = { format: typeof portableFormat; exportedAt: string; revision: s
   classification: Classification; vaultClassification: Classification; entries: Entry[] };
 
 export class PortableError extends Error {
-  readonly code: 'knowledge-package-invalid' | 'knowledge-package-sensitive' | 'knowledge-export-confidential' | 'knowledge-import-changed';
+  readonly code: 'knowledge-package-invalid' | 'knowledge-package-sensitive' | 'knowledge-import-changed';
 
   constructor(code: PortableError['code']) {
     super(code);
@@ -176,14 +176,15 @@ function frame(manifest: Buffer, entries: readonly Buffer[]) {
 }
 
 export function writePortable(snapshot: Snapshot, options: {
-  classification: Classification; confirmConfidential?: boolean; domains?: Domain[]; benchmarks?: BenchmarkSet[];
+  classification: Classification; domains?: Domain[]; benchmarks?: BenchmarkSet[];
   biBenchmarks?: BiBenchmark[]; pluginVersion?: string; originals?: ReadonlyMap<string, Buffer>; exportedAt?: string;
   introduction?: KnowledgeIntroduction; benchmarkScore?: number;
   secret?: (value: string) => boolean;
 }) {
   const domains = editionDomains(snapshot, options.domains);
+  // The label travels in the manifest but no longer blocks an export (owner directive, DECISIONS 2026-11-30). Possible
+  // credentials still do (knowledge-package-sensitive).
   const classification = packageClassification(options.classification, domains);
-  if (classification === 'confidential' && options.confirmConfidential !== true) throw new PortableError('knowledge-export-confidential');
   const clean = validateSnapshot(projected(snapshot));
   const included = new Set(clean.passages.map(({ id }) => id));
   const benchmarks = checkBenchmarks({
