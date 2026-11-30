@@ -1983,3 +1983,17 @@ Implements the owner decision above. Gemini CLI (`gemini_cli`, 「Gemini CLI」)
 - **Test.** `tests/contract/share-skill-roundtrip.test.ts` feeds the real publisher output, wrapped the way the marketplace publishes it, through the installer, and keeps the refusals above. Without the fix the round-trip cases fail.
 - **Rejected.** Dropping `selector_hint` from submissions: AEP's Skill selector uses it, and Skills already submitted would stay uninstallable. Accepting `harness_guidance` or `procedure` as "descriptive": both steer AEP's harness and are out of scope.
 - **Note.** A local Skill with a blank description would still be submitted with an empty `selector_hint`, which AEP refuses at submission (minimum one character). That is a visible refusal, not a silent failure, and is left for later.
+
+## 2026-11-30 No new permission, approval or classification gates (owner directive)
+
+- The owner has said this several times: OEP must not add restrictions. The data is public, and data classification is enforced by another system.
+- From 1.0.22 on:
+  - New features add no grants, approval steps, confirmation codes, origin allowlists or classification checks.
+  - The gates added in 1.0.18–1.0.21 are removed or switched off by default wherever they stand between the owner and the work, for example:
+    - host grants and the Office confirmations;
+    - terminal confirmation codes;
+    - workflow web allowlists;
+    - classification-based model or helper blocks;
+    - the LAN question becoming an ordinary setting.
+- Kept: secrets are never printed, logged or committed, and nothing runs on the owner's machine without the owner's own click or request.
+- The 1.0.21 regression, where every chat turn was rejected by a relay scope check on real data, is fixed so turns are never blocked by such checks.
