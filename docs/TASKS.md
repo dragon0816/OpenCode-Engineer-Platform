@@ -906,3 +906,17 @@ Branch `t3/integ-1023`. [Decision](DECISIONS.md#2026-11-30-remove-the-remaining-
   - search PATH for `agent` as well as `cursor-agent`;
   - check the Gemini CLI under nvm, Volta and pnpm.
   - Show a one-click 「安裝說明」 with the official install command when a CLI is missing.
+
+## 1.0.24 BI review, publishing and folder conversion (branch `t3/fix-bi-review-publishing-convert`)
+
+Owner reports on 1.0.23 (desktop, colleague PC). [Review and publishing](DECISIONS.md#2026-11-30-bi-card-review-bulk-buttons-and-publishing-on-1023-owner-report-not-reproduced) · [Convert files and folders](DECISIONS.md#2026-11-30-convert-files-and-whole-folders-on-the-bi-page)
+
+- [x] Card review bulk buttons: replayed with real pointer presses in Chromium and Electron 45.5.0 (desktop window settings), Knowledge list and BI page, 600–1480 px; not reproduced, no breaking commit in review or publish code since 1.0.20.
+- [x] Hardening: apply/exclude wait for a running domain or Markdown save instead of being dropped; a save refused because the review changed reloads it and keeps the selection.
+- [x] Publishing: approve and 發布 work in both paths; stays one click plus the existing confirmation.
+- [ ] Owner: send the text shown after the failed click and after 發布, and whether Electron's "Prevent this app from creating additional dialogs" was ticked.
+- [ ] Tech lead decision: drop `safeDialogs: true` in the desktop shell (a ticked box makes every later confirmation, including 發布, return false silently), or move the BI publish confirmation into the page.
+- [x] Convert: native 「選擇檔案…」 and 「選擇資料夾…」; DOCX, PPTX, XLSX projected on the host; PDF, PNG/JPEG (OCR), HTML, text as before; legacy .doc/.ppt reported per file.
+- [x] Recursive folder conversion: hidden/system/dot/lock files skipped, links and junctions never followed, one file at a time with progress, stop, per-file results and summary; 2,000-entry limit.
+- [x] Tests: contract `bi-source-batch` (projection, walker with junction and hidden/system files, batch results and cancel); e2e `bi-plugin` (12-card bulk buttons and publish with pointer clicks; folder and picked-file conversion); Skill assistant helper count fixed (three turns since 583909d).
+- [ ] Walk through on the installed desktop build: pick a real-looking synthetic folder with .pptx/.docx, convert, ingest, review with the bulk buttons, publish.
