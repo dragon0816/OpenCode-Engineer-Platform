@@ -907,3 +907,14 @@ Branch `t3/integ-1023`. [Decision](DECISIONS.md#2026-11-30-remove-the-remaining-
   - search PATH for `agent` as well as `cursor-agent`;
   - check the Gemini CLI under nvm, Volta and pnpm.
   - Show a one-click 「安裝說明」 with the official install command when a CLI is missing.
+
+## 1.0.24 overnight acceptance plan (owner request, 2026-12-01)
+
+- [ ] Full gates on 1.0.24 on OpenLab01 (parts 1 and 2), including the packaged desktop e2e with no skips.
+- [ ] Upgrade the colleague PC to 1.0.24, then run these GUI acceptance runs there, with real files kept on that PC only:
+  - [ ] BI Knowledge on the owner's seminar folder: convert → ingest → apply cards → testing → push → install knowledge → ask a question.
+  - [ ] SDE weekly report Workflow runs.
+  - [ ] Business-card analysis and organization chart run.
+  - [ ] SOP plus small supplements produce the Sales OI workbook. The owner copies the SOP and mapping files to `C:\Users\Chi_L\Downloads\OEP-test\`.
+  - [ ] Sales OI pivot Workflow runs.
+- [ ] Morning report in HANDOFF: results with evidence (structural only), failures with root cause and fix status.
