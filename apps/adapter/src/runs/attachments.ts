@@ -94,14 +94,20 @@ export function convertWorkbook(data: Buffer): Promise<Buffer> {
 }
 
 function convertOfficeAttachment(data: Buffer, word: boolean): Promise<Buffer> {
+  return projectOfficeText(data, word ? 'docx' : 'xlsx').catch((error: { killed?: boolean }) => {
+    throw new HttpError(422, word ? 'word-conversion-unavailable' : error.killed ? 'excel-conversion-limit' : 'excel-conversion-unavailable');
+  });
+}
+
+/** Projects an Office Open XML file to bounded UTF-8 text without opening Office: CSV rows, Word paragraphs or slides. */
+export function projectOfficeText(data: Buffer, format: 'xlsx' | 'docx' | 'pptx', timeout = 10_000, signal?: AbortSignal): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const worker = execFile(process.env.OEP_PYTHON || 'python',
-      ['-I', '-B', atRepo('workers/office/xlsx_to_text.py'), ...word ? ['--word'] : []], {
-      windowsHide: true, timeout: 10_000, maxBuffer: maxProjection + 4096, encoding: 'buffer',
+      ['-I', '-B', atRepo('workers/office/xlsx_to_text.py'), ...format === 'docx' ? ['--word'] : format === 'pptx' ? ['--pptx'] : []], {
+      windowsHide: true, timeout, maxBuffer: maxProjection + 4096, encoding: 'buffer', signal,
       env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, PATH: process.env.PATH },
     }, (error, output) => {
-      if (error) reject(new HttpError(422, word ? 'word-conversion-unavailable' : error.killed ? 'excel-conversion-limit' :
-        'excel-conversion-unavailable'));
+      if (error) reject(error);
       else resolve(output);
     });
     worker.stdin?.on('error', () => { /* The worker exit controls the result. */ });

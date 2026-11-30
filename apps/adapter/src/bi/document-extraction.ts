@@ -17,6 +17,7 @@ import { isLocalAbsoluteFolder, RepositoryFolder } from '../../../../packages/kn
 import { canonical, sha256, snapshotFormat, string } from '../../../../packages/knowledge/src/snapshot.ts';
 import type { Snapshot } from '../../../../packages/knowledge/src/snapshot.ts';
 import { stageReviewProposal } from '../http/review.ts';
+import { projectOfficeText } from '../runs/attachments.ts';
 import { defaultOcr, documentFileLimit, documentOcr, ocrLocator } from './document-ocr.ts';
 import type { OcrOptions } from './document-ocr.ts';
 import { checkProposal, consolidate, modelCandidates, readingField, verifyCandidate } from './document-validation.ts';
@@ -40,6 +41,9 @@ import { editReviewCard, reviewCardDocument } from './review-card-markdown.ts';
 
 type Knowledge = NonNullable<Runtime['knowledge']>;
 type FileKind = 'pdf' | 'html' | 'text' | 'image';
+// Office Open XML files are projected to text on the host (workers/office/xlsx_to_text.py), then cited as text passages.
+type OfficeKind = 'docx' | 'pptx' | 'xlsx';
+const officeKinds: ReadonlySet<string> = new Set<OfficeKind>(['docx', 'pptx', 'xlsx']);
 export type DocumentInput = { ref: string; bytes: Buffer } | { url: string };
 export type BiStep = 'receive' | 'read' | 'convert' | 'extract' | 'review';
 export type BiProgress = (step: BiStep) => void;
@@ -84,9 +88,9 @@ type BuildOptions = { worker: typeof documentWorker; signal: AbortSignal; title?
   scheduled?: ScheduledReview; ocr?: OcrOptions; domain?: unknown; packDomain?: unknown; reconvert?: boolean; inbox?: InboxBuild };
 
 export { documentFileLimit };
-const typeForExtension = new Map<string, FileKind>([
+const typeForExtension = new Map<string, FileKind | OfficeKind>([
   ['.pdf', 'pdf'], ['.html', 'html'], ['.htm', 'html'], ['.txt', 'text'], ['.md', 'text'], ['.markdown', 'text'], ['.csv', 'text'],
-  ['.png', 'image'], ['.jpeg', 'image'], ['.jpg', 'image'],
+  ['.png', 'image'], ['.jpeg', 'image'], ['.jpg', 'image'], ['.docx', 'docx'], ['.pptx', 'pptx'], ['.xlsx', 'xlsx'],
 ]);
 export const biDocumentFile = (name: string) => typeForExtension.get(extname(name).toLowerCase());
 const fallback = reviewSchema('document-note', '1', ['content']);
@@ -1840,7 +1844,14 @@ export class DocumentExtraction {
       if (kind === 'html' && fetched.charset.toLowerCase() !== 'utf-8') charset = fetched.charset.toLowerCase();
     } else {
       bytes = input.bytes;
-      kind = biDocumentFile(input.ref)!;
+      const type = biDocumentFile(input.ref)!;
+      if (officeKinds.has(type)) {
+        bytes = await projectOfficeText(bytes, type as OfficeKind, 60_000, signal).catch(() => {
+          signal.throwIfAborted();
+          throw new ExtractionError('invalid');
+        });
+        kind = 'text';
+      } else kind = type as FileKind;
     }
     progress?.('convert');
     if (settings.reader !== 'auto' && settings.reader !== kind) throw new ExtractionError('invalid');
