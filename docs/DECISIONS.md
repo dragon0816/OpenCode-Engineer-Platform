@@ -2036,6 +2036,7 @@ Implements the owner decision above. Gemini CLI (`gemini_cli`, 「Gemini CLI」)
   2. runs `install-builtin`: runtime, `init`, LAN, logon task, first token refresh, then start.
   3. hands `installer-ok` to the unchanged apply step. The install result goes to `gateway-builtin.status` for Doctor.
 - Every step fails soft. OEP always installs, and the most important open item is reported in this order: invalid config, LAN declined or failed, upstream needed, sign-in pending, installed.
+- On an upgrade where a gateway is detected and OEP's own runtime exists, setup runs `refresh-builtin`: it always refreshes the package files; when `wheels.json` changed it stops the gateway OEP started, rebuilds the runtime and starts it again, even when the rebuild fails. The key, settings and logon task are kept, and a gateway without an OEP runtime is left alone. The result is logged only.
 
 ## 2026-11-30 LAN option and Settings card implementation
 

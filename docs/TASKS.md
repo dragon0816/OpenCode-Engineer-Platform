@@ -814,5 +814,5 @@ B1-A（主機權限與 Office）合併到已含 B1-B 的 main。 [決策](DECISI
 - [x] 合約測試 `tests/contract/llm-gateway.test.ts`；瀏覽器測試 `tests/e2e/llm-gateway-browser.test.ts`（繁中與英文，加入 `test:e2e:browser`；另有 `test:e2e:llm-gateway`、`test:llm-gateway`）。
 - [ ] 擁有者確認允許清單的 4 項授權（email-validator、regex、RestrictedPython、numpy 2.5.1）。
 - [ ] 發行建置（`build:desktop`）實際打包 wheel 並量測安裝程式大小；在乾淨的公司電腦用真的 `oep-gateway.json` 走一次安裝、登入憑證更新、對話與 LAN 開關。
-- [ ] OEP 升級時，若 `wheels.json` 改變要更新 Gateway 環境（目前偵測到既有的 OEP Gateway 就不再更動它）。
+- [x] OEP 升級時更新自己的 Gateway 環境：套件檔一律更新；`wheels.json` 改變時先停止 OEP 啟動的 Gateway、重建環境再啟動（金鑰、設定與自動啟動保留；其他產品的 Gateway 不動）。
 - [ ] 解除安裝 OEP 時是否一併關閉 Gateway 的自動啟動，待擁有者決定（目前保留，因為其他電腦可能在使用）。
