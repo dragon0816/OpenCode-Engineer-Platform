@@ -3389,7 +3389,7 @@ export default {
   'server.office-confirmation-required': "請在已配對的 OEP 畫面確認這項 Office 操作。",
   'server.office-operation-failed': "無法完成 Office 操作。請檢查檔案、範圍與可用的 Office 環境。",
   'hostGrants.title': "本機工作台",
-  'hostGrants.help': "Office 檔案、資料夾與 Outlook 草稿不需要另外授權，在對話或工作流程中直接寫出本機路徑即可。下方列出 1.0.21 建立的權限，供仍在使用的工作流程參考，也可以移除。",
+  'hostGrants.help': "文書檔案、資料夾與 Outlook 草稿不需要另外授權，在對話或工作流程中直接寫出本機路徑即可。下方列出 1.0.21 建立的權限，供仍在使用的工作流程參考，也可以移除。",
   'hostGrants.read': "唯讀",
   'hostGrants.read-write': "讀取與寫入",
   'hostGrants.drafts-only': "僅限草稿",

@@ -200,7 +200,8 @@ test('Chromium drafts a Sales OI Workflow from a Word SOP and mapping, then prev
               await page.ready('Boolean(document.querySelector("[data-workflow-result=succeeded], [data-workflow-result=failed]"))', 60_000);
               assert.equal(await page.evaluate("document.querySelector('[data-workflow-result]').dataset.workflowResult"), 'succeeded',
                 await page.evaluate<string>("document.querySelector('[data-workflow-result]').innerText"));
-              return JSON.parse(await page.evaluate<string>("document.querySelector('[data-workflow-output]').textContent")).data;
+              // Outputs are no longer wrapped as {classification, data} since labels became informational (2026-11-30).
+              return JSON.parse(await page.evaluate<string>("document.querySelector('[data-workflow-output]').textContent"));
             };
             await chooseMapping();
             await click(action('preview'));

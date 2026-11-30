@@ -1792,9 +1792,13 @@ try {
             const note = await page.evaluate<string>("document.querySelector('.message.user > div > p').textContent.trim().slice(0, 120)");
             assert.ok(note && note !== '合成筆記');
             const useNote = async () => {
-              await page.evaluate(`document.querySelector(${JSON.stringify(userNote)}).scrollIntoView({ block: 'center', behavior: 'instant' })`);
+              // At 390 px the transcript can be under 70 px tall while a panel is open, and the floating "jump to latest"
+              // button covers its lower half. Put the note button at the top and tap only a point that reaches it.
+              await page.evaluate(`document.querySelector(${JSON.stringify(userNote)}).scrollIntoView({ block: 'start', behavior: 'instant' })`);
               if (layout === 'wide') return click(userNote);
               const point = await mousePoint(userNote);
+              await page.ready(`document.elementFromPoint(${point.x}, ${point.y})?.closest('[data-message-action]') === ` +
+                `document.querySelector(${JSON.stringify(userNote)})`);
               await page.command('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
               await page.command('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
             };
