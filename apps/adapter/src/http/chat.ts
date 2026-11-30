@@ -73,7 +73,8 @@ import { invokeBuilderTool } from '../runs/builder/build-tools.ts';
 import { ocrOptions, sandboxOcr } from '../runs/document-recognition.ts';
 import { PythonEnvironments } from '../runs/python-env.ts';
 import type { PythonSandbox } from '../runs/python-sandbox.ts';
-import { parseTerminalCommand, TerminalApprovals, terminalFingerprint, terminalTool } from '../opencode/terminal-tools.ts';
+import { parseTerminalCommand, terminalTool } from '../opencode/terminal-tools.ts';
+import { runTerminalFolder } from '../runs/terminal-folder.ts';
 import { terminalGitExecutable } from '../runs/terminal-git.ts';
 
 // Assistants get the builder tools with one of these Skills, and sandbox Python with the last two.
@@ -179,7 +180,6 @@ export class ChatService {
   private readonly notify: (sessionID: string) => void;
   private readonly stop = new AbortController();
   private readonly submitApprovals = new SubmitApprovals();
-  private readonly terminalApprovals = new TerminalApprovals();
   private readonly recovering = new Set<string>();
   // The paired owner browser that sent each web turn. `product` marks turns of Main in the default project, which get the
   // Doctor product tools; every paired web turn can submit capability builder drafts to that pairing.
@@ -631,7 +631,6 @@ export class ChatService {
 
   modelSwitchPending(id: string) { return this.switching.has(id); }
 
-  terminalApproval(session: string, owner: string) { return this.terminalApprovals.card(owner, session); }
 
   // Web conversations waiting for the owner's browser submit code. Only identifiers leave this method.
   pendingSubmitApprovals() {
@@ -1442,21 +1441,34 @@ export class ChatService {
         }
         if (name === terminalTool) {
           const command = parseTerminalCommand(args);
+          const projects = this.ledger.assistantProjects;
+          const binding = projects?.get(scope.agentID);
+          if (command?.folder) {
+            // A normal program in the bound project folder, run as the owner asked in this paired chat.
+            if (!pairing?.current() || !liveScope() || !allowedModelTool(scope.permissions, name)) {
+              return { isError: true, error: 'terminal-command-unavailable' };
+            }
+            if (!binding) return { isError: true, error: 'terminal-project-unavailable' };
+            try {
+              extendForSandbox();
+              return await runTerminalFolder(binding.path, command, toolSignal, this.runtime.redact);
+            } catch (error) {
+              toolSignal.throwIfAborted();
+              return { isError: true, error: error instanceof HttpError ? error.detail.code : 'terminal-stopped' };
+            }
+          }
           const sandbox = this.building?.sandbox;
           const environment = this.pythonEnvironment(scope.agentID, session.project);
           if (!command || !sandbox || !environment || !pairing?.current() || !liveScope() ||
               !allowedModelTool(scope.permissions, name)) return { isError: true, error: 'terminal-command-unavailable' };
-          const projects = this.ledger.assistantProjects;
-          const binding = projects?.get(scope.agentID);
           const revision = binding?.revision;
-          const useProject = Boolean(binding && binding.classification !== 'confidential');
+          const useProject = Boolean(binding);
           const current = () => {
             if (!pairing.current() || !liveScope() || projects?.get(scope.agentID)?.revision !== revision) {
               throw new HttpError(409, 'terminal-command-unavailable');
             }
             toolSignal.throwIfAborted();
           };
-          const turn = { owner: pairing.owner, conversation: session.id, id: run.id, createdAt: run.createdAt, text: input.text };
           try {
             let inputs = new Map<string, Buffer>();
             let git: { executable: string; args: string[] } | undefined;
@@ -1483,19 +1495,6 @@ export class ChatService {
               }
             }
             current();
-            if (command.highRisk) {
-              const fingerprint = terminalFingerprint(command, revision, inputs);
-              if (!command.approval) {
-                const argv = command.args.map(arg => JSON.stringify(this.runtime.redact(arg))
-                  .replace(/[\u202a-\u202e\u2066-\u2069]/g, char => '\\u' + char.charCodeAt(0).toString(16)));
-                const display = `${command.program} ${argv.join(' ')}`;
-                this.terminalApprovals.request(turn, fingerprint, display);
-                this.notify(session.id);
-                return { confirmationRequired: true, message: 'Ask the owner to enter the confirmation shown in chat. Repeat the exact invocation after the owner replies.' };
-              }
-              if (!this.terminalApprovals.consume(turn, fingerprint, command.approval)) throw new HttpError(403, 'terminal-approval-invalid');
-              this.notify(session.id);
-            } else if (command.approval) throw new HttpError(403, 'terminal-approval-invalid');
             extendForSandbox();
             return await sandbox.runTerminal(environment, command, inputs, toolSignal, current, this.runtime.redact, {
               git, ...(projects && useProject && { propose: async (id, changes, active) => {

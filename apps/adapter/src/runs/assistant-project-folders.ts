@@ -693,7 +693,7 @@ export class ProjectFolders {
           row.binding_revision !== binding.revision || row.binding_identity !== binding.identity) throw conflict();
       this.audit('project-change-staged:' + agent + ':' + id);
     });
-    if (source !== 'terminal' && binding.access === 'write' && binding.mode === 'direct' && origin === 'local') await this.apply(agent, id, 'apply', signal);
+    if (binding.access === 'write' && binding.mode === 'direct' && origin === 'local') await this.apply(agent, id, 'apply', signal);
     return this.detail(agent, id);
   }
 
