@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from gateway.support import HomeCase, fake_jwt, settings
-from oep_gateway import control, launcher, patch, secrets_file, state, token_refresh
+from oep_gateway import cli, control, launcher, patch, secrets_file, state, token_refresh
 from oep_gateway.config import TOKEN_VARIABLE, GatewaySettings, init_home, save_settings
 
 SWITCHES = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"]
@@ -63,7 +63,13 @@ class Status(HomeCase):
         result = control.start(self.paths, {}, probe=lambda _p: False, alive=lambda pid: pid == 99, spawner=spawner)
         self.assertEqual(result.state, "starting")
         self.assertEqual(spawned[0][1:3], ["-I", str(python.parent / "oep_gateway_run.py")])
-        self.assertEqual(spawned[0][3:6], ["launch", "--home", str(self.home)])
+        self.assertEqual(spawned[0][3:6], ["--home", str(self.home), "launch"])
+        # The command must parse with the real command line (the gateway exits at once otherwise).
+        parsed = cli.parser().parse_args(spawned[0][3:])
+        self.assertEqual((parsed.action, parsed.home), ("launch", str(self.home)))
+        task = control.launch_command(python, self.paths, refresh_if_due=True)
+        parsed = cli.parser().parse_args(task[3:])
+        self.assertEqual((parsed.action, parsed.refresh_if_due), ("launch", True))
 
     def test_start_refuses_unconfigured_or_unmanaged(self) -> None:
         save_settings(self.paths, GatewaySettings())
