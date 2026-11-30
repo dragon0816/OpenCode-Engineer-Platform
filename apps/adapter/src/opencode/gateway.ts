@@ -9,7 +9,7 @@ import { countModelTools, limitHistory } from './turn-limits.ts';
 import type { TurnBoundary } from './turn-limits.ts';
 import { allowedToolDefinitions, authorizeToolCalls, hideRejectedSkills, matchesNonce } from './scoped-completion.ts';
 import { stripTransport, stripTransportText } from './tool-transport.ts';
-import { readUserCredentials, writeUserCredential } from '../runs/custom-mcp-credentials.ts';
+import { windowsCredentials } from '../runs/custom-mcp-credentials.ts';
 import type { CredentialEnvironment } from '../runs/custom-mcp-credentials.ts';
 import { searchResults, searchToolName, type SearchArgs } from './web-tools.ts';
 
@@ -24,9 +24,10 @@ export type GatewayModelCatalog = {
 };
 
 export const gatewayCredentialNames = ['OEP_LITELLM_BASE_URL', 'OEP_LITELLM_API_KEY'] as const;
-export const gatewayCredentialEnvironment: CredentialEnvironment = {
-  readCredentials: readUserCredentials, writeCredential: writeUserCredential,
-};
+export const gatewayCredentialEnvironment = windowsCredentials({
+  [gatewayCredentialNames[0]]: 'OEP/Gateway/base-url',
+  [gatewayCredentialNames[1]]: 'OEP/Gateway/api-key',
+});
 
 export function gatewayCredentialValues(credentials?: CredentialEnvironment) {
   const [urlName, keyName] = gatewayCredentialNames;
