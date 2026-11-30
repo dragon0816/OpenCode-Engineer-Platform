@@ -102,7 +102,9 @@ test('Chromium sends a pasted PNG and omits a removed attachment in both locales
             await page.ready(`document.querySelector('#messages').textContent.includes('${reply}') ||
               !document.querySelector('#error').hidden`, 60_000);
             assert.equal(await page.evaluate("document.querySelector('#error').innerText"), '');
-            assert.ok(JSON.stringify(received)?.includes(source), 'The synthetic model received the exact PNG bytes');
+            assert.ok(Array.isArray(received), 'The synthetic model received a multipart message');
+            const images = received.filter(part => part.type === 'image_url').map(part => part.image_url.url);
+            assert.deepEqual(images, [source], 'The synthetic model received the exact PNG bytes as an image');
             assert.ok(!JSON.stringify(received).includes('SYNTHETIC_REMOVED_CONTENT'));
             assert.equal(await page.evaluate(counter), count(0));
             assert.equal(await page.evaluate("document.querySelector('#composer-attachment-chips').hidden"), true);

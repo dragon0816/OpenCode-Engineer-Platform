@@ -76,9 +76,12 @@ export async function verifyLocalReferences(page: Page, files: ReferenceFixtures
         ] as const) {
           const selector = chip(name, kind);
           const id = await page.evaluate<string>(element(selector) + '.dataset.attachment');
-          await click(selector + ' button:last-child');
+          const remove = selector + ' button:last-child';
+          assert.equal(await page.evaluate(element(remove) + ".getAttribute('aria-label')"),
+            locale === 'en' ? `Remove attachment: ${name}` : `移除附件：${name}`);
+          await click(remove);
           assert.equal(await page.evaluate(element(selector)), null);
-          assert.equal(await page.evaluate(element('#attachments [data-attachment="' + id + '"] input') + '.checked'), false);
+          await page.ready(element('#attachments [data-attachment="' + id + '"] input') + '?.checked === false');
         }
         assert.equal(await page.evaluate("document.querySelector('#composer-attachment-chips').hidden"), true);
       }
