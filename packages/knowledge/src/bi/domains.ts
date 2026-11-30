@@ -34,8 +34,7 @@ export function domainList(value: unknown): Domain[] {
     const terms = (raw: unknown) => (Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(/[,，;；\n]/u) : [])
       .filter(validDomainLabel).map(term => term.trim()).slice(0, 40);
     const definition: Domain = { ...previous, id: key, label: title.trim() };
-    if (previous?.classification !== 'confidential' &&
-        (classification === 'confidential' || classification === 'public' || classification === 'unclassified')) {
+    if (classification === 'confidential' || classification === 'public' || classification === 'unclassified') {
       definition.classification = classification;
     }
     if (typeof description === 'string' && description.length <= 2000 && description.isWellFormed()) definition.description = description.trim();

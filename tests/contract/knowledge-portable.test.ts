@@ -100,7 +100,7 @@ test('rejects changed cards, excerpts, manifest, incompatible versions and crede
   assert.equal(sha256(bytes).length, 64);
 });
 
-test('a confidential domain exports without a second confirmation and its label is sticky on import', () => {
+test('a confidential domain exports without a second confirmation and its imported vault label can be changed', () => {
   // The label travels with the package but no longer blocks an export (DECISIONS 2026-11-30, 1.0.23 gates).
   const { snapshot } = portableFixture();
   const domain = { id: 'calibration', label: 'Calibration', classification: 'confidential' } as const;
@@ -117,7 +117,9 @@ test('a confidential domain exports without a second confirmation and its label 
     assert.ok(store.exportPortable(snapshot.vault.id, snapshot.publication.revision, {}).length);
     const { id, revision } = store.importPortable(bytes, 'classified.oepkb');
     assert.equal(store.vaultClassification(id)?.label, 'confidential');
-    assert.equal(store.classifyVault(id, revision, 'public'), 'confidential');
+    assert.equal(store.classifyVault(id, revision, 'public'), 'saved');
+    store.importPortable(bytes, 'classified.oepkb');
+    assert.equal(store.vaultClassification(id)?.label, 'public');
     assert.ok(store.exportPortable(id, revision, {}).length);
   } finally { store.close(); }
 });

@@ -37,10 +37,10 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
     const path = sessionPath();
     const revision = models.get(vaultId)?.revision;
     if (!path || !revision || !passage.sha256) return;
-    return async () => {
+    return async (classification) => {
       const route = path + '/external-sources';
       const source = await request(route, { data: { kind: 'citation', vault: vaultId, revision, passage: passage.id, sha256: passage.sha256 } });
-      await request(route + '/' + source.id, { data: { sha256: source.sha256, classification: 'public' } });
+      await request(route + '/' + source.id, { data: { sha256: source.sha256, classification } });
     };
   });
   const quality = bindKnowledgeQuality(browser.openPassage, messages);
@@ -143,10 +143,10 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
     }
     const classification = find('vault-classification');
     classification.replaceChildren();
-    if (selected) classificationControl(classification, selected.classification, selected.title, async (label) => {
+    if (selected) classificationControl(classification, selected.classification, async (label) => {
       await request('/api/classification/vault', { data: { vault: selected.id, revision: selected.revision, classification: label } });
       selected.classification = label;
-    }, () => describe(), true);
+    }, () => describe());
     details.replaceChildren();
     technical.replaceChildren();
     find('knowledge-overview-empty').hidden = Boolean(selected);

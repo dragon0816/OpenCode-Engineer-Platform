@@ -110,8 +110,11 @@ export function bindKnowledgeBrowser(refreshVaults, openPreview, externalCitatio
     if (save) {
       const classification = node('div');
       classification.className = 'external-classification';
-      classificationControl(classification, 'unclassified', passage.id, save,
-        () => classificationControl(classification, 'public', passage.id));
+      const show = (label) => classificationControl(classification, label, async (next) => {
+        await save(next);
+        show(next);
+      });
+      show('unclassified');
       body.append(classification);
     }
   }

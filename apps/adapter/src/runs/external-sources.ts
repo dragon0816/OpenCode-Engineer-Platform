@@ -269,8 +269,7 @@ export class ExternalSources {
       const { bytes, ...origin } = citation;
       data = bytes;
       name = source.id + '.txt';
-      rootLabel = vault.label === 'public' && !this.store.external.vaultApproved(descriptor.vault, descriptor.revision, vault.revision)
-        ? 'unclassified' : vault.label;
+      rootLabel = vault.label;
       provenance = { ...origin, vault: descriptor.vault, revision: descriptor.revision, passage: descriptor.passage, vaultRevision: vault.revision };
     } else {
       data = Buffer.from(descriptor.text);

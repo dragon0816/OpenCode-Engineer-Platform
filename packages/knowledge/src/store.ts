@@ -559,9 +559,7 @@ export class KnowledgeStore {
   }
 
   private markConfidential(vault: string) {
-    this.db.prepare(`INSERT INTO vault_classifications VALUES (?,'confidential',?)
-      ON CONFLICT(vault_id) DO UPDATE SET classification='confidential',updated_at=max(excluded.updated_at,vault_classifications.updated_at+1)
-      WHERE vault_classifications.classification<>'confidential'`).run(vault, Date.now());
+    this.db.prepare("INSERT OR IGNORE INTO vault_classifications VALUES (?,'confidential',?)").run(vault, Date.now());
   }
 
   importShare(snapshot: Snapshot, input: Uint8Array, prefix: string, source: string) {
@@ -1346,7 +1344,6 @@ const schema = this.reviewSchema(vault, base);
     return this.transaction(() => {
       if (this.publication(vault)?.revision !== revision) return 'changed';
       const current = this.vaultClassification(vault);
-      if (current?.label === 'confidential' && label !== 'confidential') return 'confidential';
       if (current?.label !== label) this.db.prepare('INSERT OR REPLACE INTO vault_classifications VALUES (?,?,?)')
         .run(vault, label, Math.max(Date.now(), (current?.revision ?? 0) + 1));
       return 'saved';

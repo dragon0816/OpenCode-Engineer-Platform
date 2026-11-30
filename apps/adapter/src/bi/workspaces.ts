@@ -82,6 +82,7 @@ export class BiWorkspaces {
         if (!match) throw new Error('Unknown BI domain');
         match.label = label;
         if (confidential === true) match.classification = 'confidential';
+        if (confidential === false && match.classification === 'confidential') match.classification = 'unclassified';
       }
       db.prepare('INSERT INTO domains VALUES (?,?) ON CONFLICT(vault) DO UPDATE SET body=excluded.body')
         .run(vault, JSON.stringify(domains));
@@ -123,7 +124,7 @@ export class BiWorkspaces {
 
   classifyAssist(vault: string, domain: string, label: Classification) {
     const current = this.assistClassification(vault, domain);
-    if (label === current.label || current.label === 'confidential') return;
+    if (label === current.label) return;
     this.db().prepare(`INSERT INTO assist_classifications VALUES (?,?,?,?)
       ON CONFLICT(vault,domain) DO UPDATE SET label=excluded.label,revision=excluded.revision`)
       .run(vault, domain, label, current.revision + 1);

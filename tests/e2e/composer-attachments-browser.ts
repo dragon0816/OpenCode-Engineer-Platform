@@ -205,6 +205,11 @@ export async function verifyGitAttachments(page: Page, api: Awaited<ReturnType<t
   const second = await attach('en', 2);
   assert.equal(second.classification, 'confidential');
   assert.deepEqual(fixture.operations, ['clone', 'fetch']);
+  const relabel = await api.post(route + '/references/' + second.id, {
+    action: 'classify', revision: second.revision, classification: 'public',
+  });
+  assert.equal(relabel.status, 200);
+  assert.equal((await relabel.json()).ownClassification, 'public');
   assert.notEqual(second.location, first.location);
   assert.equal(dirname(second.location), dirname(first.location));
   assert.equal(readFileSync(join(second.location, 'README.md'), 'utf8').replaceAll('\r\n', '\n'), 'Synthetic second version\n');

@@ -1297,7 +1297,6 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       if (!identifiers(vault) || !identifiers(revision) || !labelInput(classification) || Object.keys(extra).length) throw invalidExternal();
       const outcome = knowledgeStore.classifyVault(vault, revision, classification);
       if (outcome !== 'saved') throw new DelegationError('external-' + outcome);
-      if (classification === 'public') store.external.approveVault(vault, revision, knowledgeStore.vaultClassification(vault)!.revision);
       send(response, 200, { classification });
       return;
     }
@@ -2152,9 +2151,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
     if (runtime.knowledge && path === '/api/knowledge/vaults' && method === 'GET') {
       send(response, 200, { vaults: runtime.knowledge.overview().map((vault) => {
-        const label = knowledgeStore?.vaultClassification(vault.id);
-        const classification = label?.label === 'public' && !store.external.vaultApproved(vault.id, vault.revision, label.revision)
-          ? 'unclassified' : label?.label;
+        const classification = knowledgeStore?.vaultClassification(vault.id)?.label;
         const benchmarkScore = vault.benchmarkScore ?? (vault.kind === 'bi' ? extraction?.publishedBenchmarkScore(vault.id, vault.revision) : undefined);
         return { ...vault, classification, benchmarkScore };
       }) });
@@ -2497,7 +2494,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       });
       const uploads = state.attachments.map((file) => {
         const sourceId = store.external.attachmentSource(id, file.id);
-        return { ...file, sourceId, classification: store.delegations.attachmentClassification(workspaceID, file.id, file.sha256) };
+        const source = sourceId && store.external.source(id, sourceId);
+        const ownClassification = source ? store.external.label(source, file.sha256) : undefined;
+        return { ...file, sourceId, ownClassification: ownClassification ?? 'unclassified',
+          classification: store.delegations.attachmentClassification(workspaceID, file.id, file.sha256) };
       });
       send(response, 200, { ...state, attachments: [...uploads, ...references.list(id).map(referenceView)],
         workspaceClassification: store.external.workspace(workspaceID), activity: events.cards(id), delegations,

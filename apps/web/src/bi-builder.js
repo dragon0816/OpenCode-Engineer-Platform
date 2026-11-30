@@ -280,7 +280,6 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     const selected = selectedTarget()?.domains?.find(({ id }) => id === domainPicker.value);
     domainLabel.value = selected?.label ?? '';
     domainConfidential.checked = selected?.classification === 'confidential';
-    domainConfidential.disabled = domainConfidential.checked;
   };
   domainPicker.addEventListener('change', loadDomain);
   domainManager.append(field(message('biBuilder.domain'), domainPicker),
