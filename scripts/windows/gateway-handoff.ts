@@ -48,7 +48,7 @@ export function parseGatewayManifest(value: unknown) {
 }
 
 async function readJson(path: string) {
-  return JSON.parse((await readFile(path, 'utf8')).replace(/^﻿/, '')) as unknown;
+  return JSON.parse((await readFile(path, 'utf8')).replace(/^\uFEFF/, '')) as unknown;
 }
 
 export function gatewayInstallerExit(code: number | null): GatewayHandoffStage {

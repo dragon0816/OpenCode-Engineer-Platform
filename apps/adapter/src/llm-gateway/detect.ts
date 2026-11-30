@@ -40,7 +40,7 @@ export function parseGatewayHandoff(value: unknown) {
 }
 
 async function readJson(path: string) {
-  return JSON.parse((await readFile(path, 'utf8')).replace(/^﻿/, '')) as unknown;
+  return JSON.parse((await readFile(path, 'utf8')).replace(/^\uFEFF/, '')) as unknown;
 }
 
 /** Reads only the `name=` line of an env file. Other lines are never returned. */
@@ -51,7 +51,7 @@ export async function readGatewayKey(path: string, name: string) {
   const prefix = name + '=';
   try {
     for await (const line of lines) {
-      const text = line.replace(/^﻿/, '');
+      const text = line.replace(/^\uFEFF/, '');
       if (!text.startsWith(prefix)) continue;
       const value = text.slice(prefix.length).trim();
       return /^(['"]).*\1$/.test(value) ? value.slice(1, -1) : value;
