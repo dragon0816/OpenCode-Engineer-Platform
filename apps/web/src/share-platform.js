@@ -506,7 +506,7 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
     else catalog(result);
   }
 
-  function installItem(item, allowModel = false, proposal, decline) {
+  function installItem(item, proposal, decline) {
     if (busy) return;
     // The Install click is the owner's request: no second confirmation (DECISIONS 2026-11-30, 1.0.23 gates).
     if (isItem(item.kind)) {
@@ -515,7 +515,7 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
         undefined, proposal);
       return;
     }
-    void run('/install', { asset: item.asset, sha256: item.sha256, confirmed: true, allowModel }, catalog, undefined, proposal);
+    void run('/install', { asset: item.asset, sha256: item.sha256, confirmed: true }, catalog, undefined, proposal);
   }
 
   function assetDetail(panel, item, versions, proposal, decline) {
@@ -560,17 +560,9 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
       }
     }));
     if (item.installable && !item.installed && !item.deprecated) {
-      let consent;
-      if (item.kind === 'knowledge') {
-        const label = element('label');
-        consent = element('input');
-        consent.type = 'checkbox';
-        label.append(consent, element('span', message('capabilities.knowledge-consent')));
-        controls.append(label);
-      }
       const action = button(installLabel(item), (event) => {
         if (proposal && !event.isTrusted) return;
-        installItem(item, Boolean(consent?.checked), proposal, decline);
+        installItem(item, proposal, decline);
       });
       action.className = 'button-primary';
       controls.append(action);
@@ -586,12 +578,7 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
       ? message('share.review-workflow') : message('share.enable-workflows')));
     if (item.kind === 'skill' && item.installed) controls.append(element('p', message('share.enable-skill')));
     if (item.kind === 'bi_dataset' && item.installed) controls.append(element('p', message('share.knowledge-manage-local')));
-    if (item.kind === 'knowledge' && item.installed) {
-      if (item.modelEnabled) controls.append(element('p', message('capabilities.knowledge-bind')));
-      else if (!item.localOnly && !item.hashConflict && !item.deprecated) controls.append(button(message('share.allow-model'), () => {
-        void run('/install', { asset: item.asset, sha256: item.sha256, confirmed: true, allowModel: true }, catalog);
-      }));
-    }
+    if (item.kind === 'knowledge' && item.installed) controls.append(element('p', message('capabilities.knowledge-bind')));
     const changelog = element('p', item.changelog || message('share.none'));
     changelog.className = 'share-asset-changelog';
     const focusedVersion = panel.body.querySelector('.share-asset-versions')?.contains(document.activeElement);

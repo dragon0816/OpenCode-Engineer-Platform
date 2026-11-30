@@ -1,4 +1,4 @@
-import { message, setAttribute, setText, t } from './i18n.js';
+import { message, setAttribute, setText } from './i18n.js';
 import { request } from './api.js';
 import { appendMarkdown } from './markdown.js';
 import { showBrowserHandoff } from './browser-handoff.js';
@@ -26,14 +26,13 @@ export function externalURL(value) {
   } catch { /* Relative paths and other schemes stay inactive. */ }
 }
 
-export function confirmLink(url, label, body, signal) {
+export function openBrowserLink(url, label, body, signal) {
   const button = element('button', label);
   button.type = 'button';
   button.className = 'preview-browser';
   const status = element('span');
   status.setAttribute('role', 'status');
   button.addEventListener('click', async () => {
-    if (!confirm(t('preview.confirmExternal', { url }))) return;
     try { await request('/api/preview/open', { data: { url }, signal }); }
     catch { if (!signal?.aborted) setText(status, message('preview.openFailed')); }
   });
@@ -156,7 +155,7 @@ export async function renderHTML(body, response, title, signal, { quote, locator
     const list = element('ul');
     for (const [url, label] of links) {
       const row = element('li');
-      const button = confirmLink(url, label, row, signal);
+      const button = openBrowserLink(url, label, row, signal);
       button.dataset.uiContent = '';
       list.append(row);
     }
@@ -186,7 +185,7 @@ export function openReader(openPanel, value, opener) {
   const { body, signal, setTitle } = openPanel(JSON.stringify(['web-reader', url]), message('preview.reader'), opener);
   if (body.childElementCount) return;
   const actions = element('div', undefined, 'file-actions');
-  confirmLink(url, message('chat.open-in-browser'), actions, signal);
+  openBrowserLink(url, message('chat.open-in-browser'), actions, signal);
   body.append(actions);
   const status = element('p', message('chat.loading-preview'));
   status.setAttribute('role', 'status');
@@ -227,7 +226,7 @@ export function openReader(openPanel, value, opener) {
     for (const link of text.querySelectorAll('a')) {
       const value = externalURL(link.href);
       const controls = element('span');
-      if (value) confirmLink(value, link.textContent, controls, signal);
+      if (value) openBrowserLink(value, link.textContent, controls, signal);
       else controls.textContent = link.textContent;
       link.replaceWith(controls);
     }

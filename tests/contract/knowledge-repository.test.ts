@@ -154,7 +154,7 @@ test('repository import maps evidence and versions, switches atomically, and pre
   try {
     fixture.publish('tag-a', 6, 3, { at: '2025-01-01T00:00:00Z' });
     const before = fingerprints(folder);
-    const second = importKnowledgeRepository(destination, folder, true);
+    const second = importKnowledgeRepository(destination, folder);
     assert.equal(second.tag, 'tag-a');
     assert.equal(second.active, true);
     assert.equal(second.schemaVersion, '5.0.0+synthetic');
@@ -169,7 +169,7 @@ test('repository import maps evidence and versions, switches atomically, and pre
     assert.equal(current.repository?.relationEvidence?.[0].reference_id, 'reference-1');
     assert.equal(current.repository?.evidence?.length, 2);
     const retrieved = reader.retrieve(fixture.repo, 'SYN-123 operation X')!;
-    assert.equal(retrieved.allowModel, true);
+    assert.equal(reader.overview()[0].modelEnabled, true);
     assert.deepEqual(retrieved.passages.map(({ text, locator, sourceVersion }) => ({ text, locator, sourceVersion })),
       [{ text: `SYN-123 supports operation X. ${sentinels.excerpt}`, locator: '#L2-L4', sourceVersion: '1' }]);
     const firstSnapshot = reader.snapshot(fixture.repo, first.revision);

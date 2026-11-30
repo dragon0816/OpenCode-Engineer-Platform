@@ -178,13 +178,13 @@ export class ShareInstallations {
     }) };
   }
 
-  async install(requested: unknown, expectedHash: unknown, confirmed: unknown, allowModel: unknown, owner = '',
+  async install(requested: unknown, expectedHash: unknown, confirmed: unknown, owner = '',
     holdSelection?: (undo: () => Promise<void>) => void) {
     const shown = this.catalog.find(requested);
-    if (confirmed !== true || expectedHash !== shown.sha256 || allowModel !== undefined && typeof allowModel !== 'boolean') {
+    if (confirmed !== true || expectedHash !== shown.sha256) {
       throw new HttpError(400, 'share-invalid-input');
     }
-    if (!this.installable(shown) || allowModel === true && shown.kind !== 'knowledge') throw unsupported();
+    if (!this.installable(shown)) throw unsupported();
     const connection = this.catalog.connection;
     const device = await connection.bridgeIdentity();
     await this.catalog.refresh();
@@ -202,7 +202,6 @@ export class ShareInstallations {
     if (seen !== undefined && seen !== item.sha256) throw hashMismatch();
     const receipts = this.receipts(binding);
     if (receipts.some((receipt) => assetKey(receipt.asset) === exact)) {
-      if (allowModel === true) this.knowledge!.allowModel(binding.key, item.asset);
       return this.view(true);
     }
     const previous = holdSelection && !item.selected && this.catalog.entries()
@@ -219,7 +218,7 @@ export class ShareInstallations {
     } : undefined;
     try {
       await this.select(item, device);
-      const result = await this.installSelected(item, binding.key, device, receipts, exact, family, dataset, allowModel, owner);
+      const result = await this.installSelected(item, binding.key, device, receipts, exact, family, dataset, owner);
       if (undo && 'consent' in result) holdSelection!(() => connection.operate(undo));
       return result;
     } catch (error) {
@@ -232,7 +231,7 @@ export class ShareInstallations {
   }
 
   private async installSelected(item: CatalogItem, binding: string, device: Device, receipts: Installed[],
-    exact: string, family: string, dataset: boolean, allowModel: unknown, owner: string) {
+    exact: string, family: string, dataset: boolean, owner: string) {
     const connection = this.catalog.connection;
     const library = this.store.capabilityLibrary();
     if (isItemKind(item.kind)) {
@@ -259,7 +258,7 @@ export class ShareInstallations {
     }
     const present = receipts.map((receipt) => receipt.asset);
     const bytes = syncArtifact(await connection.sync(present), item, device, new Set(present.map(assetKey)));
-    if (item.kind === 'knowledge') this.knowledge!.install(item, binding, bytes, artifactManifest(bytes), allowModel === true);
+    if (item.kind === 'knowledge') this.knowledge!.install(item, binding, bytes, artifactManifest(bytes));
     else {
       library.installShare({ binding, family, identity: exact, sha256: item.sha256 }, libraryContent(item, bytes, binding));
       this.store.capabilitiesChanged();

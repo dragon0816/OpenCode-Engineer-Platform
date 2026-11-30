@@ -2247,3 +2247,12 @@ Branch `t3/integ-1023` (main 1.0.22 + external helpers without isolation + Sales
 - Classification labels cannot be lowered from confidential (attachments, references, vaults, BI scopes, Workflow sources). They no longer block work but still cannot be relabelled.
 - The 「啟用超過 20 個 Skill」 warning, the "open this link in your browser?" prompt in the document preview, and the Telegram sender allowlist (it decides who else may message the bot).
 - Scheduled runs cannot use the agent browser; delegation to project assistants and engineering Workflows still require Gateway assistants; Skill revisions must be checked and Workflows trial-run before Approve.
+
+## 2026-11-30 Remove five more 1.0.23 gates
+
+- **Knowledge editions.** Indexed publications are available to the configured model immediately, including local and CLI imports, Marketplace assets and verified Git updates. This supersedes D7. Existing assistant bindings follow the active edition. Git signature verification, query windows and offline leases still apply. The BI draft option controls conversion and benchmark suggestions. The legacy `--allow-model` import flag is accepted for older scripts.
+- **Classification.** Owners can edit workspace, attachment, reference, knowledge-vault and BI labels in either direction. Imports can seed a vault label. An explicit owner edit persists across editions.
+- **Skills.** The assistant editor enables Skills immediately regardless of the number already enabled.
+- **Document previews.** Clicking an external HTTP or HTTPS link opens the default browser directly through the existing preview route.
+- **Scheduled runs.** Instructions can use the agent browser and web-test tools when the corresponding Skills are selected and web reading is enabled for the assistant. The run uses the same browser target checks as interactive chat.
+- The Telegram sender allowlist controls bot access. The relay binds requests to an owner turn. Model web tools block loopback, and secret protections apply. Outlook saves drafts. The owner starts installs and runs and confirms deletion, discard, uninstall and external publish.

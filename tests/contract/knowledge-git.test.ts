@@ -140,7 +140,7 @@ test('release tags bind the commit, sequence and key, and reject unsigned or for
   assert.throws(() => verifyTag(Buffer.from(resequenced), signer.publicKey), /knowledge-git-signature/);
 });
 
-test('Git editions activate by sequence, reject rollback and replay, reset model consent and keep the query window', () => {
+test('Git editions activate by sequence, reject rollback and replay, remain available to the model and keep the query window', () => {
   const store = new KnowledgeStore(':memory:');
   try {
     const first = reconstructEdition(...(() => { const p = projectEdition(exported('git-1'), identity); return [p.files, p.manifestSha256] as const; })());
@@ -148,12 +148,11 @@ test('Git editions activate by sequence, reject rollback and replay, reset model
       const p = projectEdition(exported('git-2', ' Revised.'), { ...identity, previousRevision: 'git-1' });
       return [p.files, p.manifestSha256] as const;
     })());
-    const receipt = (sequence: number, commit: string, modelConsent = false) => ({ subscription: 's1', sequence, commit, tag: 'f'.repeat(40),
-      manifestSha256: 'e'.repeat(64), publishedAt: '2026-11-21T10:00:00.000Z', policy: gitPolicy, modelConsent });
+    const receipt = (sequence: number, commit: string) => ({ subscription: 's1', sequence, commit, tag: 'f'.repeat(40),
+      manifestSha256: 'e'.repeat(64), publishedAt: '2026-11-21T10:00:00.000Z', policy: gitPolicy });
     const one = store.importGitEdition(first.portable, 'repo#1', receipt(1, '1'.repeat(40)));
     assert.equal(store.snapshot(one.id)?.publication.revision, 'git-1');
-    assert.equal(store.overview()[0].modelEnabled, false, 'a new subscription starts without model consent');
-    assert.equal(store.setModelConsent(one.id, 'git-1', true), true);
+    assert.equal(store.overview()[0].modelEnabled, true, 'the first verified edition is ready for the model');
     const found = store.retrieve(one.id, 'Synthetic tuner drifts warm-up', gitAsOf)!;
     assert.deepEqual(found.passages.map(({ id }) => id).sort(), ['passage-edge', 'passage-recent']);
     const bi = store.assistantSnapshot(one.id, 'git-1', gitAsOf)!;
@@ -167,7 +166,7 @@ test('Git editions activate by sequence, reject rollback and replay, reset model
     const two = store.importGitEdition(second.portable, 'repo#2', receipt(2, '2'.repeat(40)));
     assert.equal(two.changed, true);
     assert.equal(store.snapshot(one.id)?.publication.revision, 'git-2');
-    assert.equal(store.overview()[0].modelEnabled, false, 'every new edition asks for model consent again');
+    assert.equal(store.overview()[0].modelEnabled, true, 'the next verified edition is ready for the model');
     // An older edition can never be activated again.
     assert.throws(() => store.importGitEdition(first.portable, 'repo#1', receipt(1, '1'.repeat(40))), /knowledge-import-changed/);
     assert.equal(store.snapshot(one.id)?.publication.revision, 'git-2');
@@ -175,8 +174,8 @@ test('Git editions activate by sequence, reject rollback and replay, reset model
       const p = projectEdition(exported('git-3', ' Third.'), { ...identity, previousRevision: 'git-2' });
       return [p.files, p.manifestSha256] as const;
     })());
-    store.importGitEdition(followed.portable, 'repo#3', receipt(3, '3'.repeat(40), true));
-    assert.equal(store.overview()[0].modelEnabled, true, 'owner-approved auto-follow grants consent for the new edition');
+    store.importGitEdition(followed.portable, 'repo#3', receipt(3, '3'.repeat(40)));
+    assert.equal(store.overview()[0].modelEnabled, true);
     assert.deepEqual(store.gitEditions('s1').map(({ sequence, active }) => [sequence, active]), [[3, true], [2, false], [1, false]]);
     assert.equal(store.suspendGitVault(one.id), true);
     assert.equal(store.retrieve(one.id, 'Synthetic tuner', gitAsOf), undefined);

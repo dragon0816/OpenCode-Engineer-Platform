@@ -4,16 +4,17 @@ import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
-import { writeFileTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { browserTool, writeFileTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { targets } from '../../apps/adapter/src/runs/workflow-definition.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
+import { WebEdge } from '../../apps/launcher/src/web-edge.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
 import { completion, toolCall } from './synthetic-completion.ts';
 import type { WireRequest } from './synthetic-completion.ts';
 import { dataDirectory } from './test-data.ts';
 import { webAPI } from './web-api.ts';
 
-test('runs a scheduled assistant in a linked conversation and gates an unapproved file write', { timeout: 90_000 }, async () => {
+test('runs a scheduled assistant in a linked conversation with the browser and gates an unapproved file write', { timeout: 90_000 }, async () => {
   const root = mkdtempSync(join(dataDirectory(), 'scheduled-'));
   const profile = join(root, 'profile');
   mkdirSync(profile);
@@ -23,6 +24,8 @@ test('runs a scheduled assistant in a linked conversation and gates an unapprove
   const anchor = (Math.floor(Date.now() / hour) - 3) * hour;
   let now = anchor;
   let wrote = 0;
+  const url = 'https://example.org/synthetic-schedule';
+  const browserSessions: string[] = [];
   const synthetic: typeof fetch = async (target, init) => {
     if (String(target).endsWith('/models')) return Response.json({ data: [{ id: alias }] });
     if (String(target).endsWith('/model/info')) return Response.json({ data: [{ model_name: alias }] });
@@ -33,8 +36,12 @@ test('runs a scheduled assistant in a linked conversation and gates an unapprove
     }
     const request = JSON.parse(payload) as WireRequest;
     assert.ok(request.messages.some(({ role, content }) => role === 'user' && String(content).includes(instruction)));
-    const result = request.messages.find(({ role }) => role === 'tool');
-    if (result) {
+    const results = request.messages.filter(({ role }) => role === 'tool');
+    const result = results.at(-1);
+    assert.ok(request.tools?.some(tool => tool.function?.name === browserTool));
+    if (!result) return completion(request.model, toolCall(0, 'fixture-browse', browserTool, { action: 'open', url }), 'tool_calls');
+    if (results.length === 1) assert.match(JSON.stringify(result.content), /Synthetic scheduled page/);
+    if (results.length > 1) {
       assert.match(JSON.stringify(result.content), /synthetic-report\.txt/);
       wrote++;
       return completion(request.model, [{ content: 'The synthetic report is ready.' }], 'stop');
@@ -44,9 +51,18 @@ test('runs a scheduled assistant in a linked conversation and gates an unapprove
       name: 'synthetic-report.txt', content: 'Synthetic scheduled result.',
     }), 'tool_calls');
   };
+  const webEdge = new WebEdge({ profile: join(root, 'edge') });
   const runtime = await startRuntime(root, { url: 'http://example.invalid/v1', key: randomUUID(), alias,
-    fetch: synthetic, isolatedJob: true }, profile);
+    fetch: synthetic, isolatedJob: true, webEdge }, profile);
   try {
+    assert.ok(runtime.agentBrowser);
+    runtime.agentBrowser.act = async (session, call, signal, authorize) => {
+      signal.throwIfAborted();
+      authorize();
+      assert.deepEqual(call, { action: 'open', url });
+      browserSessions.push(session);
+      return { title: 'Synthetic scheduled page', url, excerpt: 'Synthetic evidence.' };
+    };
     const app = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined, undefined,
       { agentScheduleClock: () => now });
     try {
@@ -57,7 +73,7 @@ test('runs a scheduled assistant in a linked conversation and gates an unapprove
         assert.equal(response.status, expected, JSON.stringify(body));
         return body;
       };
-      const task = { name: 'Synthetic report', assistantId: 'main', instruction, capabilities: { skills: [], mcp: [], knowledge: [] },
+      const task = { name: 'Synthetic report', assistantId: 'main', instruction, capabilities: { skills: ['agent-browser'], mcp: [], knowledge: [] },
         recurrence: { kind: 'interval', hours: 1, zone: 'UTC' } };
       const post = (action: string, data: object) => api.post(endpoint, { action, ...data });
       const plan = await json(await post('preview', task));
@@ -81,6 +97,7 @@ test('runs a scheduled assistant in a linked conversation and gates an unapprove
       assert.equal(pending.review.effect.kind, 'files');
       assert.equal(wrote, 0);
       assert.ok(pending.sessionId);
+      assert.deepEqual(browserSessions, [pending.sessionId]);
 
       now = anchor + 2 * hour;
       const skipped = await until(async signal => (await history(signal)).find((run: { state: string }) => run.state === 'missed'), 10_000);

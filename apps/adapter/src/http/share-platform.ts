@@ -49,7 +49,7 @@ export function sharePlatformManagement(root: string, store: WebStore, knowledge
         case '/retry-enrollment': return enrollAndRefresh();
         case '/catalog': return catalog.refresh().then(() => installations.view(true));
         case '/detail': return catalog.detail(input.asset);
-        case '/install': return installations.install(input.asset, input.sha256, input.confirmed, input.allowModel, owner, holdSelection);
+        case '/install': return installations.install(input.asset, input.sha256, input.confirmed, owner, holdSelection);
         case '/install-plugin': {
           const installed = items.installPlugin(input.token, input.allowIncompatible, owner);
           return { ...installations.view(true), ...installed };

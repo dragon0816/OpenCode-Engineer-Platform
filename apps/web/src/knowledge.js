@@ -22,7 +22,6 @@ const label = (tag, value) => {
 const messages = {
   'vault-unavailable': message('knowledge.no-searchable-release-found-select-a-published'),
   'no-evidence': message('knowledge.no-relevant-information-found-try-rephrasing-the'),
-  'model-disabled': message('knowledge.model-access-is-disabled-for-this-release'),
   unsupported: message('knowledge.the-knowledge-base-has-too-little-information'),
   'invalid-citation': message('knowledge.could-not-verify-the-sources-for-this'),
   unavailable: message('knowledge.could-not-reach-the-model-try-again'),
@@ -37,10 +36,10 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
     const path = sessionPath();
     const revision = models.get(vaultId)?.revision;
     if (!path || !revision || !passage.sha256) return;
-    return async () => {
+    return async (classification) => {
       const route = path + '/external-sources';
       const source = await request(route, { data: { kind: 'citation', vault: vaultId, revision, passage: passage.id, sha256: passage.sha256 } });
-      await request(route + '/' + source.id, { data: { sha256: source.sha256, classification: 'public' } });
+      await request(route + '/' + source.id, { data: { sha256: source.sha256, classification } });
     };
   });
   const quality = bindKnowledgeQuality(browser.openPassage, messages);
@@ -88,7 +87,7 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
     demoLoad.disabled = demoRemove.disabled = true;
     const feedback = find('knowledge-demo-status');
     try {
-      const { vault: id } = await request('/api/knowledge/demo', { data: { load, allowModel: find('demo-model-consent').checked } });
+      const { vault: id } = await request('/api/knowledge/demo', { data: { load } });
       await refreshVaults(load ? id : vault.value);
       setText(feedback, load ? message('knowledge.sample-knowledge-base-loaded') : message('knowledge.sample-knowledge-base-removed'));
     } catch (error) {
@@ -101,7 +100,7 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
   function controls() {
     const selected = models.get(vault.value);
     vault.disabled = Boolean(loading || pending) || !models.size;
-    question.disabled = !selected?.ready || !selected?.modelEnabled || Boolean(loading || pending);
+    question.disabled = !selected?.ready || Boolean(loading || pending);
     ask.disabled = question.disabled;
   }
 
@@ -143,10 +142,10 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
     }
     const classification = find('vault-classification');
     classification.replaceChildren();
-    if (selected) classificationControl(classification, selected.classification, selected.title, async (label) => {
+    if (selected) classificationControl(classification, selected.classification, async (label) => {
       await request('/api/classification/vault', { data: { vault: selected.id, revision: selected.revision, classification: label } });
       selected.classification = label;
-    }, () => describe(), true);
+    }, () => describe());
     details.replaceChildren();
     technical.replaceChildren();
     find('knowledge-overview-empty').hidden = Boolean(selected);
@@ -190,8 +189,7 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
       [message('knowledge.search-index'), selected.ready ? message('chat.available') : message('knowledge.needs-attention')],
     ]) technical.append(label('dt', term), label('dd', value));
     setText(vaultStatus, '');
-    setText(status, !selected.ready ? message('knowledge.search-is-unavailable-rebuild-the-search-index') :
-      selected.modelEnabled ? '' : message('knowledge.model-access-is-disabled-for-this-release'));
+    setText(status, selected.ready ? '' : message('knowledge.search-is-unavailable-rebuild-the-search-index'));
     controls();
   }
 
@@ -223,29 +221,8 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
     const { body, signal } = openPreview('vault-access-' + selected.id, message('knowledge.access-manage'), opener);
     const status = label('p', message('ui.loading-2'));
     status.setAttribute('role', 'status');
-    const actions = label('div', '');
-    body.replaceChildren(label('h3', vaultTitle(selected)), actions, status);
+    body.replaceChildren(label('h3', vaultTitle(selected)), status);
     body.firstElementChild.dataset.uiContent = '';
-    const consent = label('button', selected.modelEnabled ? message('knowledge.access-revoke') : message('knowledge.access-allow'));
-    consent.type = 'button';
-    consent.disabled = !selected.ready || selected.marketplace && !selected.portable && !selected.modelEnabled;
-    actions.append(label('p', selected.modelEnabled ? message('capabilities.knowledge-model-access') :
-      message('capabilities.knowledge-local-access')), consent);
-    if (selected.marketplace && !selected.portable && !selected.modelEnabled) {
-      actions.append(label('p', message('knowledge.access-marketplace')));
-    }
-    consent.addEventListener('click', async () => {
-      consent.disabled = true;
-      try {
-        await request('/api/knowledge/model-consent', { data: {
-          vault: selected.id, revision: selected.revision, enabled: !selected.modelEnabled,
-        } });
-        await refreshVaults(selected.id);
-        if (!signal.aborted && models.has(selected.id)) await showAccess(models.get(selected.id), find('knowledge-access').firstElementChild);
-      } catch (error) {
-        if (!signal.aborted) { setText(status, errorText(error)); consent.disabled = false; }
-      }
-    });
 
     try {
       const { agents, vaults } = await request('/api/agents', { signal });
@@ -323,7 +300,7 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
       if (active.signal.aborted) return;
       models = new Map(vaults.map((item) => [item.id, item]));
       const hasDemo = models.has(sampleKnowledgeID);
-      demoLoad.hidden = find('demo-model-label').hidden = hasDemo;
+      demoLoad.hidden = hasDemo;
       demoRemove.hidden = !hasDemo;
       vault.replaceChildren(...vaults.map((item) =>
         optionText(item.id === sampleKnowledgeID ? vaultTitle(item) :

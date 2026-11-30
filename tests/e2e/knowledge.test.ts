@@ -111,10 +111,8 @@ test('downloads a confidential .oepkb in both Chromium locales and imports it in
         assert.deepEqual(imported.introduction, intro);
         assert.equal(imported.benchmarkScore, 83);
         assert.equal(imported.portable, true);
-        assert.equal(imported.modelEnabled, false);
+        assert.equal(imported.modelEnabled, true);
         const ask = () => recipientAPI.post('/api/knowledge/ask', { vault: imported.id, question }).then(response => response.json());
-        assert.equal((await ask()).reason, 'model-disabled');
-        assert.equal((await recipientAPI.post('/api/knowledge/model-consent', { vault: imported.id, revision, enabled: true })).status, 200);
         const answer = await ask();
         assert.equal(answer.state, 'verified');
         assert.equal(answer.citations[0].quote, '±0.8 dB');
@@ -128,8 +126,8 @@ test('downloads a confidential .oepkb in both Chromium locales and imports it in
         assert.equal((await recipientAPI.bytes('/api/capabilities/knowledge/portable', 'update.oepkb',
           Uint8Array.from(writePortable(update, { classification: 'confidential' })))).status, 200);
         assert.equal(recipientStore.snapshot(imported.id)?.publication.revision, 'portable-2');
-        assert.deepEqual((await assistant()).knowledgeReads, []);
-        assert.equal((await ask()).reason, 'model-disabled');
+        assert.deepEqual((await assistant()).knowledgeReads, [imported.id]);
+        assert.equal((await ask()).state, 'verified');
         assert.equal((await recipientAPI.post('/api/capabilities/knowledge/remove', { id: imported.id, revision: 'portable-2' })).status, 200);
         assert.equal((await ask()).reason, 'vault-unavailable');
         assert.ok(recipientStore.snapshot(imported.id, revision));
@@ -412,7 +410,7 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
         await ready("!document.querySelector('#knowledge-ask')?.disabled");
         await selectors('#knowledge-view', ['#vault', '#vault-status', '#knowledge-question', '#knowledge-ask', '#knowledge-answer']);
         await selectors('#knowledge-overview', ['#vault-details', '#vault-technical', '#knowledge-rebuild', '#knowledge-demo-load',
-          '#demo-model-consent', '#knowledge-filters [name=text]', '#knowledge-filters [name=type]', '#knowledge-filters [name=category]',
+          '#knowledge-filters [name=text]', '#knowledge-filters [name=type]', '#knowledge-filters [name=category]',
           '#knowledge-filters [name=domain]', '#knowledge-filters [name=sample]', '#knowledge-filters button',
           '#knowledge-prev', '#knowledge-next', '#knowledge-browser-status', '#knowledge-fts input', '#knowledge-fts button']);
         assert.match(await browser.evaluate<string>("document.querySelector('#vault-technical').textContent"), /tag-a@/);
@@ -1149,7 +1147,7 @@ test('publishes a knowledge base through Git and subscribes from another OEP in 
         await browser.ready('document.querySelector("#knowledge-git-check")?.checkVisibility()');
         const imported = recipientStore.overview()[0];
         assert.match(imported.id, /^oepkb\//);
-        assert.equal(imported.modelEnabled, false, 'a subscribed edition needs model consent');
+        assert.equal(imported.modelEnabled, true, 'the verified subscription is ready for the model');
         assert.equal(await browser.evaluate('document.querySelector("#vault").value'), imported.id);
         await inLocales(browser, async locale => {
           const text = await browser.evaluate<string>('document.querySelector(".knowledge-git-subscription").textContent');

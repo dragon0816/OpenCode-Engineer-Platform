@@ -76,30 +76,20 @@ export class ShareKnowledge {
     return this.knowledge.shareImportDigest(prefix(binding) + assetKey(item.asset));
   }
 
-  install(item: CatalogItem, binding: string, bytes: Buffer, envelope: Record<string, unknown>, allowModel: boolean) {
+  install(item: CatalogItem, binding: string, bytes: Buffer, envelope: Record<string, unknown>) {
     const snapshot = wikiSnapshot(envelope, item, binding);
     const scope = prefix(binding);
     const source = scope + assetKey(item.asset);
     try { this.knowledge.importShare(snapshot, bytes, scope, source); }
     catch { throw new HttpError(409, 'share-install-conflict'); }
-    this.store.removeKnowledgeRead(snapshot.vault.id);
-    if (allowModel) this.allowModel(binding, item.asset);
   }
 
   installDataset(item: CatalogItem, binding: string, artifact: Buffer) {
     const bytes = portableFromDataset(artifact, item.asset);
     const source = prefix(binding) + assetKey(item.asset);
     try {
-      const result = this.knowledge.importPortable(bytes, item.asset.name, { binding, namespace: item.asset.namespace, source, artifact });
-      if (result.changed) this.store.removeKnowledgeRead(result.id);
+      this.knowledge.importPortable(bytes, item.asset.name, { binding, namespace: item.asset.namespace, source, artifact });
     } catch { throw new HttpError(409, 'share-install-conflict'); }
-  }
-
-  allowModel(binding: string, asset: Identity) {
-    const installed = this.receipts(binding).find((item) => assetKey(item.asset) === assetKey(asset));
-    if (!installed || !this.knowledge.allowShareModel(installed.localId, asset.version, prefix(binding) + assetKey(asset))) {
-      throw new HttpError(409, 'share-install-conflict');
-    }
   }
 
   remove(binding: string, asset: Identity) {

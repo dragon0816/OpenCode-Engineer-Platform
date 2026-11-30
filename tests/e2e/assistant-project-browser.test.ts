@@ -10,6 +10,7 @@ import { delegateTool, readFileTool, workflowTool, writeFileTool, writeWorkbookT
 import { validateCustomRemoteMcp } from '../../apps/adapter/src/runs/custom-mcp.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { ProjectGit } from '../../apps/adapter/src/runs/project-repository.ts';
+import { atRepo } from '../../apps/launcher/src/paths.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
 import { samplePlugin } from '../fixtures/plugins/package.ts';
@@ -371,7 +372,7 @@ async function verifyChoiceGeometry() {
 
     await click('#open-settings');
     await click('[data-section="about"]');
-    await assertChoiceGeometry(page, '#preview-features', 3);
+    await assertChoiceGeometry(page, '#preview-features', 2);
     await click('[data-section="model"]');
     await assertChoiceGeometry(page, '#provider-list');
     await click('#close-settings');
@@ -407,7 +408,7 @@ async function verifyChoiceGeometry() {
     await click('#capability-knowledge');
     await wait('#knowledge-overview .feature-more summary');
     await click('#knowledge-overview .feature-more summary');
-    await assertChoiceGeometry(page, '#demo-model-label');
+    assert.equal(await page.evaluate("!!document.querySelector('#demo-model-consent')"), false);
 
     await page.evaluate(`import('/bi-builder.js').then(async ({ openBiBuilder }) => {
       const area = document.createElement('section');
@@ -453,7 +454,7 @@ async function verifyDefaultProjects() {
     return json;
   };
   assert.deepEqual(await result(await api.get(rootRoute)), { path: join(homedir(), 'Documents', 'OEP Projects') });
-  for (const path of [root, resolve('apps'), 'projects', '\\\\example.invalid\\projects']) {
+  for (const path of [root, atRepo('apps'), 'projects', '\\\\example.invalid\\projects']) {
     assert.equal((await result(await api.post(rootRoute, { path }), 400)).errorDetail.code, 'projects-root-invalid');
   }
   await click('#open-settings');

@@ -212,11 +212,11 @@ test('snapshots pin selected bytes, inherit provenance, ignore classification an
     const confidential = ledger.attachmentSource(session.id, second.id)!;
     sources.classify(session, confidential, second.sha256, 'confidential');
     assert.equal(prepare([confidential]).manifest.inputs[0].sha256, sha256(bytes));
-    // A label itself still cannot be lowered from confidential; it just no longer blocks the helper.
-    assert.throws(() => mark(confidential), code('confidential'));
     const restricted = sources.register(session, { kind: 'derived', text: 'Derived from confidential', sources: [derived, confidential] });
     assert.equal(sources.inspect(session, restricted).classification, 'confidential');
     assert.equal(prepare([restricted]).manifest.inputs.length, 1);
+    mark(confidential);
+    assert.equal(sources.inspect(session, confidential).classification, 'public');
     // Keys and credentials are never sent.
     assert.throws(() => sources.register(session, { kind: 'derived', text: 'key sk-ant-' + 'a'.repeat(30), sources: [file] }), code('secret'));
 
@@ -229,7 +229,6 @@ test('snapshots pin selected bytes, inherit provenance, ignore classification an
     const passage = publication.passages[0];
     const citation = sources.register(session, { kind: 'citation', vault, revision, passage: passage.id, sha256: passage.sha256 });
     assert.equal(knowledge.classifyVault(vault, revision, 'public'), 'saved');
-    ledger.approveVault(vault, revision, knowledge.vaultClassification(vault)!.revision);
     mark(citation);
     store.saveKnowledgeSettings('', false);
     assert.throws(() => prepare([citation]), code('provenance-missing'));

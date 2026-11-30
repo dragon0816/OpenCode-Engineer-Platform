@@ -99,7 +99,7 @@ export class ExternalLedger {
 
   classifyWorkspace(id: string, label: Classification) {
     const current = this.workspace(id);
-    this.assertLabel(current, label);
+    if (!current) throw new DelegationError('external-provenance-missing');
     if (current !== label) {
       this.db.prepare('UPDATE agent_workspaces SET classification=? WHERE id=?').run(label, id);
       this.db.prepare('INSERT INTO web_settings_audit(section,changed_at) VALUES (?,?)').run('external-classification:' + id, Date.now());
@@ -109,18 +109,6 @@ export class ExternalLedger {
   workspaceRevision(id: string) {
     return Number(this.db.prepare('SELECT MAX(id) AS revision FROM web_settings_audit WHERE section=?')
       .get('external-classification:' + id)?.revision ?? 0);
-  }
-
-  vaultApproved(vault: string, revision: string, labelRevision: number) {
-    return Boolean(this.db.prepare('SELECT 1 FROM web_settings_audit WHERE section=? LIMIT 1')
-      .get('external-vault:' + JSON.stringify([vault, revision, labelRevision])));
-  }
-
-  approveVault(vault: string, revision: string, labelRevision: number) {
-    if (!this.vaultApproved(vault, revision, labelRevision)) {
-      this.db.prepare('INSERT INTO web_settings_audit(section,changed_at) VALUES (?,?)')
-        .run('external-vault:' + JSON.stringify([vault, revision, labelRevision]), Date.now());
-    }
   }
 
   source(sessionId: string, id: string) {
@@ -168,7 +156,6 @@ export class ExternalLedger {
   }
 
   classify(source: ExternalSource, sha256: string, label: Classification) {
-    this.assertLabel(this.label(source, sha256) ?? 'unclassified', label);
     if (this.label(source, sha256) === label) return;
     const [kind, id] = this.labelKey(source);
     this.db.prepare('INSERT OR REPLACE INTO file_classifications VALUES (?,?,?,?,?,?)')
@@ -178,11 +165,6 @@ export class ExternalLedger {
   private labelKey({ id, descriptor }: ExternalSource): [string, string] {
     if (descriptor.kind === 'attachment') return ['attachment', descriptor.attachmentId];
     return [descriptor.kind === 'workspace' ? 'workspace' : 'artifact', id];
-  }
-
-  private assertLabel(current: Classification | undefined, label: Classification) {
-    if (!current) throw new DelegationError('external-provenance-missing');
-    if (current === 'confidential' && label !== 'confidential') throw new DelegationError('external-confidential');
   }
 
   snapshot(id: string) {

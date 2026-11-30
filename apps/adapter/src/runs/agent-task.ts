@@ -23,6 +23,7 @@ export type AgentTaskResult = { sessionId: string; state: WorkOutcome | Workflow
 export type AgentTaskEffect = { id: string; kind: 'files' | 'workbook' | 'workflow' | 'mcp'; name?: string; tool?: string; detail?: string };
 export type AgentTaskPolicy = {
   capabilities: AgentTaskCapabilities;
+  browser: boolean;
   pluginEventData?: string;
   eventSkill?: string;
   current: () => boolean;
@@ -187,7 +188,7 @@ export class AgentTaskRunner {
       finally { pending = undefined; }
     };
     const plugin = task.origin.kind === 'plugin' ? task.origin : undefined;
-    const policy: AgentTaskPolicy = { capabilities, current,
+    const policy: AgentTaskPolicy = { capabilities, current, browser: task.origin.kind === 'schedule',
       ...(plugin && task.instruction !== undefined && { pluginEventData: JSON.stringify(task.input ?? {}), eventSkill: plugin.skill }),
       waiting: () => execution.waiting?.() ?? false,
       tool: async (name, args, signal) => {

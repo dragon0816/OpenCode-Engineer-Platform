@@ -29,6 +29,13 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
   const activate = async (selector: string) => { await focus(selector); await enter(); };
   const dialog = 'dialog.external-dialog[open]';
   const accept = dialog + ' button[type=submit]';
+  const relabel = async (selector: string, value: string) => {
+    const target = 'document.querySelector(' + JSON.stringify(selector + ' select') + ')';
+    await page.ready(target + '?.checkVisibility() && !' + target + '.disabled');
+    await page.evaluate(`${target}.value = ${JSON.stringify(value)}; ${target}.dispatchEvent(new Event('change'))`);
+    await page.ready('!!document.querySelector(' + JSON.stringify(`${selector} [data-classification=${value}]`) + ')');
+    assert.equal(await page.evaluate('!!document.querySelector(' + JSON.stringify(dialog) + ')'), false);
+  };
   const closePanel = 'document.querySelector("#chat-files").hidden';
   const settings = '#provider-codex_cli-detail';
   const toggle = '#provider-codex_cli-enabled';
@@ -53,11 +60,8 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
   await reload();
   await page.evaluate('document.querySelector("#open-settings").click()');
   await selectSetting('projects');
-  await page.ready('!!document.querySelector("#project-classification button")');
-  await activate('#project-classification button');
-  await page.ready('!!document.querySelector(' + JSON.stringify(dialog) + ')');
-  await activate(accept);
-  await page.ready('!!document.querySelector("#project-classification [data-classification=public]")');
+  await relabel('#project-classification', 'confidential');
+  await relabel('#project-classification', 'public');
   // Strict mode is gone (DECISIONS 2026-11-30).
   assert.equal((await api.get('/api/settings/external-helpers/policy')).status, 404);
   // The per-run confirmation is gone (DECISIONS 2026-11-30, 1.0.23 gates).
@@ -67,7 +71,6 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
     for (const width of [1440, 390]) {
       await page.command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
       await selectLocale(page, locale);
-      const labels = locale === 'zh-TW' ? { mark: '標為公開' } : { mark: 'Mark public' };
       await page.evaluate('document.querySelector("#open-settings").click()');
       await selectSetting('model');
       await chooseProvider('codex_cli');
@@ -142,10 +145,8 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
       const fileSelector = uploadRow + ' .external-classification';
       await page.ready('document.querySelector(' + JSON.stringify(uploadRow + ' label') + ')?.textContent === ' + JSON.stringify(name) +
         ' && !!document.querySelector(' + JSON.stringify(fileSelector + ' [data-classification=unclassified]') + ')');
-      await activate(fileSelector + ' button');
-      assert.equal(await page.evaluate('document.querySelector(' + JSON.stringify(accept) + ').textContent'), labels.mark);
-      await activate(accept);
-      await page.ready('!!document.querySelector(' + JSON.stringify(fileSelector + ' [data-classification=public]') + ')');
+      await relabel(fileSelector, 'confidential');
+      await relabel(fileSelector, 'public');
       await focus(uploadRow + ' label input');
       await key(' ', 'Space', 32);
       if (!await page.evaluate(closePanel)) {

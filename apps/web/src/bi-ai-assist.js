@@ -234,7 +234,6 @@ export function biAiAssist({ stage, api, element, button, field, scope, draft, p
     fields.disabled = composer.disabled = busy || !enabled || !info;
     const external = provider.value !== 'gateway' && Boolean(provider.value);
     provider.disabled = Boolean(conversation);
-    classification.disabled = classify.disabled = info?.classification === 'confidential';
     send.disabled = !instruction.value.trim() || external && !info?.providers.includes(provider.value);
     accept.hidden = !proposal;
     reject.hidden = !conversation;

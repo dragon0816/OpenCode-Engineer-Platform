@@ -1297,7 +1297,6 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       if (!identifiers(vault) || !identifiers(revision) || !labelInput(classification) || Object.keys(extra).length) throw invalidExternal();
       const outcome = knowledgeStore.classifyVault(vault, revision, classification);
       if (outcome !== 'saved') throw new DelegationError('external-' + outcome);
-      if (classification === 'public') store.external.approveVault(vault, revision, knowledgeStore.vaultClassification(vault)!.revision);
       send(response, 200, { classification });
       return;
     }
@@ -2081,7 +2080,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const item = questions?.find((question) => question.id === id);
       const input = item && parseAsk({ vault, question: item.query });
       const active = knowledge.overview().find((entry) => entry.id === vault);
-      if (!input || !active?.modelEnabled || active.revision !== revision) {
+      if (!input || !active?.ready || active.revision !== revision) {
         throw new HttpError(409, 'quality-run-unavailable');
       }
       const client = new AbortController();
@@ -2113,13 +2112,13 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       return;
     }
     if (runtime.knowledge && path === '/api/knowledge/demo' && method === 'POST') {
-      const { load, allowModel } = await body(request);
+      const { load } = await body(request);
       if (typeof load !== 'boolean') throw new HttpError(400, 'invalid-sample-action');
       const { snapshot } = goldFixture();
       snapshot.vault = { ...snapshot.vault, id: 'oep-synthetic-demo', title: '知識庫示範（合成資料）' };
       snapshot.schema.document.synthetic = true;
       snapshot.schema.sha256 = sha256(canonical(snapshot.schema.document));
-      try { runtime.knowledge.reviewStore.setDemo(snapshot, load, allowModel === true); }
+      try { runtime.knowledge.reviewStore.setDemo(snapshot, load); }
       catch { throw new HttpError(409, 'sample-conflict'); }
       send(response, 200, { loaded: load, vault: snapshot.vault.id });
       return;
@@ -2142,19 +2141,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       send(response, 200, { rebuilt: runtime.knowledge.reviewStore.rebuild() });
       return;
     }
-    if (runtime.knowledge && path === '/api/knowledge/model-consent' && method === 'POST') {
-      const { vault, revision, enabled } = await body(request, 4096);
-      if (typeof vault !== 'string' || !identifier.test(vault) || typeof revision !== 'string' || typeof enabled !== 'boolean' ||
-          !runtime.knowledge.reviewStore.setModelConsent(vault, revision, enabled)) {
-        throw new HttpError(409, 'knowledge-import-changed');
-      }
-      return send(response, 200, { enabled });
-    }
     if (runtime.knowledge && path === '/api/knowledge/vaults' && method === 'GET') {
       send(response, 200, { vaults: runtime.knowledge.overview().map((vault) => {
-        const label = knowledgeStore?.vaultClassification(vault.id);
-        const classification = label?.label === 'public' && !store.external.vaultApproved(vault.id, vault.revision, label.revision)
-          ? 'unclassified' : label?.label;
+        const classification = knowledgeStore?.vaultClassification(vault.id)?.label;
         const benchmarkScore = vault.benchmarkScore ?? (vault.kind === 'bi' ? extraction?.publishedBenchmarkScore(vault.id, vault.revision) : undefined);
         return { ...vault, classification, benchmarkScore };
       }) });
@@ -2497,7 +2486,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       });
       const uploads = state.attachments.map((file) => {
         const sourceId = store.external.attachmentSource(id, file.id);
-        return { ...file, sourceId, classification: store.delegations.attachmentClassification(workspaceID, file.id, file.sha256) };
+        const source = sourceId && store.external.source(id, sourceId);
+        const ownClassification = source ? store.external.label(source, file.sha256) : undefined;
+        return { ...file, sourceId, ownClassification: ownClassification ?? 'unclassified',
+          classification: store.delegations.attachmentClassification(workspaceID, file.id, file.sha256) };
       });
       send(response, 200, { ...state, attachments: [...uploads, ...references.list(id).map(referenceView)],
         workspaceClassification: store.external.workspace(workspaceID), activity: events.cards(id), delegations,

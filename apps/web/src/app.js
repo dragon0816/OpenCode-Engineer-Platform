@@ -485,9 +485,9 @@ function renderPanel(context) {
     }
     addFileDetails(entry, attachment, url, context, true);
     const classification = node('div', undefined, 'external-classification');
-    classificationControl(classification, attachment.classification, attachment.name, attachment.sourceId ? (classification) =>
+    classificationControl(classification, attachment.classification, attachment.sourceId ? (classification) =>
       request(path + '/external-sources/' + attachment.sourceId, { data: { sha256: attachment.sha256, classification },
-        signal: context.abort.signal }) : null, () => refresh(context), true);
+        signal: context.abort.signal }) : null, () => refresh(context), attachment.ownClassification);
     entry.append(classification);
     addResource(attachment, url);
     attachmentList.append(entry);
@@ -499,7 +499,7 @@ function renderPanel(context) {
     const url = `${path}/artifacts/${run.id}`;
     addFileDetails(entry, artifact, url, context);
     const classification = node('div', undefined, 'external-classification');
-    classificationControl(classification, state.workspaceClassification === 'confidential' ? 'confidential' : 'unclassified', artifact.name);
+    classificationControl(classification, state.workspaceClassification === 'confidential' ? 'confidential' : 'unclassified');
     entry.append(classification);
     addResource(artifact, url);
     artifactList.append(entry);
@@ -631,8 +631,7 @@ function addReferenceDetails(entry, file, url, context) {
   const select = node('select');
   select.append(optionText(message('references.unclassified'), 'unclassified'),
     optionText(message('references.public'), 'public'), optionText(message('references.confidential'), 'confidential'));
-  select.value = file.classification;
-  select.disabled = file.classification === 'confidential';
+  select.value = file.ownClassification ?? file.classification;
   select.addEventListener('change', () => void changeReference(url, file, context, { action: 'classify', classification: select.value }));
   label.append(select);
   advanced.append(node('summary', message('ui.advanced')), label, confirmIdentity);
@@ -1813,10 +1812,10 @@ function displayProjectFolders() {
   const active = projectFolders.find((entry) => entry.id === folderProject.value);
   if (!active) return;
   setText(find('project-working-root'), message('chat.working-folder-path', { path: active.workingRoot }));
-  classificationControl(find('project-classification'), active.classification, resolveText(projectLabel(active)), async (classification) => {
+  classificationControl(find('project-classification'), active.classification, async (classification) => {
     await request('/api/classification/workspace', { data: { workspaceId: 'legacy-' + active.id, classification } });
     active.classification = classification;
-  }, () => displayProjectFolders(), true);
+  }, () => displayProjectFolders());
   find('project-folder-list').replaceChildren(...active.folders.map((folder) => {
     const row = node('li');
     row.append(node('span', folder));

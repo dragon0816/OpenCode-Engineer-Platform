@@ -329,23 +329,28 @@ export function openExternalLogin(setting, opener, onChange) {
   return view.dialog;
 }
 
-export function classificationControl(root, label, name, save, onSaved, allowConfidential = false) {
+export function classificationControl(root, label, save, onSaved, ownLabel = label) {
   const badge = node('span', classifications[label ?? 'unclassified']);
   badge.dataset.classification = label ?? 'unclassified';
   root.replaceChildren(badge);
-  const mark = (value, action, warning) => button(action, (event) => {
-    const view = modal(action, event.currentTarget);
-    view.body.append(node('p', warning));
-    view.submit(action, async () => {
-      await save(value);
-      onSaved?.();
-    });
-    view.open();
+  if (!save) return;
+  const select = node('select');
+  setAttribute(select, 'aria-label', message('references.classification'));
+  select.append(...Object.entries(classifications).map(([value, text]) => optionText(text, value)));
+  select.value = ownLabel ?? 'unclassified';
+  const status = node('span');
+  status.setAttribute('role', 'status');
+  select.addEventListener('change', async () => {
+    select.disabled = true;
+    try {
+      await save(select.value);
+      await onSaved?.();
+    } catch (error) {
+      select.value = ownLabel ?? 'unclassified';
+      setText(status, errorText(error));
+    } finally { select.disabled = false; }
   });
-  if (save && label !== 'public' && label !== 'confidential') root.append(mark('public',
-    message('externalHelpers.gate.markPublic'), message('externalHelpers.classificationWarning', { name })));
-  if (save && allowConfidential && label !== 'confidential') root.append(mark('confidential',
-    message('externalHelpers.gate.markConfidential'), message('externalHelpers.confidentialWarning', { name })));
+  root.append(select, status);
 }
 
 export function bindExternalSettings({ list, root, status, onRender, onChange }) {

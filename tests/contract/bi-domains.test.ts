@@ -25,6 +25,8 @@ test('BI auto assignment uses only verified quotes, with a reason for each outco
 test('BI domain reads preserve AEP multi-domain values and unclassified legacy cards', () => {
   const card: Card = { id: 'test', type: 'record', key: 'test', title: 'Synthetic card', version: '1', fields: {} };
   assert.deepEqual(cardDomains(card), [unclassified]);
+  assert.deepEqual(domainList([{ ...domains[0], classification: 'confidential' },
+    { ...domains[0], classification: 'unclassified' }]), [{ ...domains[0], classification: 'unclassified' }]);
   assert.deepEqual(cardDomains({ ...card, fields: { domain: ['Wireless', 'Robotics'] } }), domains.slice(0, 2));
   assert.deepEqual(cardDomains({ ...card, fields: { application_folder: 'applications/demo' } }),
     domainList('applications/demo'));

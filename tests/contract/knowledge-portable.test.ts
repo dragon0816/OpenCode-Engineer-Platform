@@ -39,7 +39,7 @@ test('portable knowledge retains checked evidence and optional originals and kee
     assert.equal(archive.editionHash, slim.editionHash);
     const { id } = receiver.importPortable(download, 'edition.oepkb');
     assert.notEqual(id, vault);
-    assert.equal(receiver.overview()[0].modelEnabled, false);
+    assert.equal(receiver.overview()[0].modelEnabled, true);
     assert.throws(() => receiver.installReviewSchema(id, 'sample', '1', ['value']), /read-only/);
     assert.throws(() => receiver.saveBenchmark(id, 'Synthetic calibration', null), /read-only/);
     assert.equal(receiver.benchmarkSets(id)?.[0].questions[0].id, 'calibration');
@@ -50,11 +50,9 @@ test('portable knowledge retains checked evidence and optional originals and kee
       assert.ok(passages.some(({ id }) => id === evidence.id));
       return { content: JSON.stringify({ state: 'answer', citations: [{ passageID: evidence.id, quote: '±0.8 dB' }] }) };
     });
-    assert.equal((await ask.ask({ vault: id, question }, new AbortController().signal)).state, 'abstain');
-    assert.equal(calls, 0);
-    assert.equal(receiver.setModelConsent(id, 'portable-1', true), true);
     const answer = await ask.ask({ vault: id, question }, new AbortController().signal);
     assert.equal(answer.state, 'verified');
+    assert.equal(calls, 1);
     if (answer.state !== 'verified') assert.fail('Expected verified citation');
     assert.equal(answer.citations[0].quote, '±0.8 dB');
     assert.equal(answer.citations[0].sha256, evidence.sha256);
@@ -64,7 +62,7 @@ test('portable knowledge retains checked evidence and optional originals and kee
     const newer = portableFixture('portable-2', '2026-11-21T12:00:00Z').snapshot;
     const next = writePortable(newer, options);
     assert.deepEqual(receiver.importPortable(next, 'new.oepkb'), { id, revision: 'portable-2', changed: true });
-    assert.equal(receiver.overview()[0].modelEnabled, false);
+    assert.equal(receiver.overview()[0].modelEnabled, true);
     assert.ok(receiver.snapshot(id, 'portable-1'));
     assert.equal(receiver.importPortable(first, 'old.oepkb').changed, false);
     assert.throws(() => receiver.importPortable(writePortable({ ...newer, cards: newer.cards.map((card, index) =>
@@ -100,7 +98,7 @@ test('rejects changed cards, excerpts, manifest, incompatible versions and crede
   assert.equal(sha256(bytes).length, 64);
 });
 
-test('a confidential domain exports without a second confirmation and its label is sticky on import', () => {
+test('a confidential domain exports without a second confirmation and its imported vault label can be changed', () => {
   // The label travels with the package but no longer blocks an export (DECISIONS 2026-11-30, 1.0.23 gates).
   const { snapshot } = portableFixture();
   const domain = { id: 'calibration', label: 'Calibration', classification: 'confidential' } as const;
@@ -117,7 +115,9 @@ test('a confidential domain exports without a second confirmation and its label 
     assert.ok(store.exportPortable(snapshot.vault.id, snapshot.publication.revision, {}).length);
     const { id, revision } = store.importPortable(bytes, 'classified.oepkb');
     assert.equal(store.vaultClassification(id)?.label, 'confidential');
-    assert.equal(store.classifyVault(id, revision, 'public'), 'confidential');
+    assert.equal(store.classifyVault(id, revision, 'public'), 'saved');
+    store.importPortable(bytes, 'classified.oepkb');
+    assert.equal(store.vaultClassification(id)?.label, 'public');
     assert.ok(store.exportPortable(id, revision, {}).length);
   } finally { store.close(); }
 });

@@ -137,11 +137,10 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
       path.setAttribute('data-ui-content', '');
       folder.append(' ', path);
       const classification = node('div', undefined, 'external-classification');
-      const name = resolveText(message('agents.managed-folder'));
-      const displayClassification = () => classificationControl(classification, workspace.classification, name, async (label) => {
+      const displayClassification = () => classificationControl(classification, workspace.classification, async (label) => {
         await request('/api/classification/workspace', { data: { workspaceId: workspace.id, classification: label } });
         workspace.classification = label;
-      }, displayClassification, true);
+      }, displayClassification);
       displayClassification();
       folder.append(classification);
       if (workspace.folders.length) {
