@@ -1,5 +1,15 @@
 # OEP 決策紀錄
 
+## 2026-11-30 Enable external helpers by default
+
+- External helpers and Workflows are enabled on all installations without a saved preview setting. An existing database with no `preview-features:` audit row uses the same defaults. A saved row is the complete selection, including an empty selection, so an owner's existing opt-out survives an upgrade.
+- Keep the external helpers checkbox in Settings → About so owners can view or reverse a saved choice. Remove the launcher channel override. Helper setup and checks continue through Model Providers.
+
+## 2026-11-30 Keep pasted images available in chat
+
+- In Chromium on Windows, changing only an uploaded PNG's last-access time advanced its NTFS change time. The stored change-time comparison rejected both preview and submission. Stored uploads on Windows still verify device, inode, creation and modification times, size, and SHA-256. Metadata checks within each read and the checks on local references retain their existing behavior.
+- The composer uses the attachment records returned by upload and selection to render thumbnails and the count immediately. The same selection supplies the turn's attachment IDs. The × button removes an item from the draft and moves keyboard focus to another attachment or the message field. Uploaded PNG, JPEG, GIF, and WebP use the verified file-preview route.
+
 ## 2026-11-30 Require the packaged desktop release gate
 
 - The packaged desktop test inherits `NODE_TEST_CONTEXT`. Windows Credential Manager rejects that context with `credential-access`, so the terminal open request failed before starting the helper. The desktop test injects a process-local project secret store through the adapter's existing option. The test reports open errors and the terminal helper's exit code, and launches the desktop window even if the caller inherits `ELECTRON_RUN_AS_NODE`.

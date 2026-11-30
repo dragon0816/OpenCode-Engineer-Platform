@@ -440,9 +440,11 @@ export async function verifyComposerAttachments(page: Page, audit: string, captu
     assert.equal(await page.evaluate(`(async () => {
       const canvas = document.createElement('canvas');
       const webp = await new Promise(resolve => canvas.toBlob(resolve, 'image/webp'));
+      const jpeg = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg'));
       const data = new DataTransfer();
       data.items.add(new File([Uint8Array.from(atob('${gif}'), char => char.charCodeAt(0))], 'paste-photo.gif', { type: 'image/gif' }));
       data.items.add(new File([webp], 'paste-photo.webp', { type: webp.type }));
+      data.items.add(new File([jpeg], 'paste-photo.jpg', { type: jpeg.type }));
       data.items.add(new File(['unsupported'], 'paste-unsupported.bin', { type: 'application/octet-stream' }));
       data.setData('text/plain', 'Mixed');
       const prompt = ${prompt};
@@ -451,15 +453,16 @@ export async function verifyComposerAttachments(page: Page, audit: string, captu
       return !prompt.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
     })()`), true);
     assert.equal(await page.evaluate(`${prompt}.value`), 'Mixed pasted text');
-    for (const name of ['paste-photo.gif', 'paste-photo.webp']) await expectSelected(name);
+    const imageNames = ['paste-photo.gif', 'paste-photo.webp', 'paste-photo.jpg'];
+    for (const name of imageNames) await expectSelected(name);
     await page.ready("!document.querySelector('#error').hidden && document.querySelector('#error').textContent.includes('不支援這種檔案類型。')");
-    assert.match(await page.evaluate<string>(`${status}.textContent`), /已上傳 2.*無法附加 1 個檔案/);
+    assert.match(await page.evaluate<string>(`${status}.textContent`), /已上傳 3.*無法附加 1 個檔案/);
     assert.equal(await page.evaluate(`Boolean(${attachment('paste-unsupported.bin')})`), false);
     await selectLocale(page, 'en');
     assert.match(await page.evaluate<string>("document.querySelector('#error').textContent"), /This file type isn’t supported/);
     assert.match(await page.evaluate<string>("document.querySelector('#error').textContent"), /image.*PDF.*Excel.*plain text.*configuration or source code/);
     assert.match(await page.evaluate<string>(`${status}.textContent`), /Could not attach files \(1\)/);
-    for (const name of ['paste-photo.gif', 'paste-photo.webp']) await preview(name);
+    for (const name of imageNames) await preview(name);
 
     const json = '{\n  "compilerOptions": { "strict": true }\n}\n';
     const python = 'def sample():\n    return "合成"\n';

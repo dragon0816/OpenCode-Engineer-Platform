@@ -33,6 +33,8 @@
 - [x] 桌面版與瀏覽器版使用 Gateway 語音聽寫，輸入設定可測試與選擇模型；瀏覽器版保留內建聽寫。 [決策紀錄](DECISIONS.md#2026-11-28-gateway-dictation-in-desktop-and-browser-mode)
 - [x] 統一對話輸入區的檔案與資料夾選取，依格式、大小與保密規則上傳或引用本機。在輸入框上方顯示可預覽與移除的附件。 [決策紀錄](DECISIONS.md#2026-11-29對話輸入區統一附件操作)
 - [x] 在「附加」提供唯讀 Git 儲存庫參照，並可從「專案與資料夾」移除資料夾參照或刪除 Git 快取。 [決策紀錄](DECISIONS.md#2026-11-29-project-root-folder-and-git-references-through-attach)
+- [x] 1.0.22 回報：所有安裝預設顯示外部幫手，升級保留已儲存的關閉選項。 [決策紀錄](DECISIONS.md#2026-11-30-enable-external-helpers-by-default)
+- [x] 1.0.22 回報：修復 Windows 貼圖預覽與送出，顯示圖片縮圖，並同步附件移除、計數與送出內容。Chromium 驗證繁中、英文、390 px 與 1440 px。 [決策紀錄](DECISIONS.md#2026-11-30-keep-pasted-images-available-in-chat)
 - [x] 移除 `dxcompiler.dll`（只有 WebGPU 用，OEP 未使用；量測與 e2e 通過）。
 - [x] `npm run build:desktop -- 1.0.16`（未簽署）。
 - [x] 修正 setup.exe 從瀏覽器版 1.0.15 升級時在比對步驟必定失敗並回退：資料工具改在自己的發行根目錄執行（原本依工作目錄找 SQL 定義檔，setup.exe 的工作目錄是暫存資料夾）；比對失敗訊息附上原因；升級與維護停止時結束這套安裝留下的舊版啟動程式與專用 Edge。已重建 1.0.16。見 [決策紀錄](DECISIONS.md#2026-11-28-upgrade-data-tools-run-from-their-own-release-root-setupexe-upgrade-failure)。
