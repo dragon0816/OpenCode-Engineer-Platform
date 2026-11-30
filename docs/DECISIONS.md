@@ -1866,3 +1866,17 @@ Implements the owner decision above. Gemini CLI (`gemini_cli`, 「Gemini CLI」)
 - The release includes the terminal worker, Office worker and OCR support. The builder and browser gates include B1-C tests, and the capability and web-edge gates retain their B1-A and B1-B tests.
 - The first `npm test` run passed 389/391. The test process inherited Electron run-as-Node mode and a module path that hid Windows PowerShell's `Get-FileHash` from Node-spawned PowerShell. A process-only environment correction brought the gate to 391/391.
 - The first browser gate passed 22/23 reported tests and both standalone scripts. The new terminal test used the mock Gateway hostname in a synthetic Office recipient, so relay redaction invalidated the Office tool call. With a distinct reserved recipient domain, the full gate passed 23/23 reported tests and both standalone scripts.
+
+## 2026-11-30 One-step setup that installs or detects the owner's LLM gateway (owner request)
+
+- Users normally run their own custom LLM gateway, which is LiteLLM-based and has a fixed install location and method. Work PCs sign in to it automatically.
+- The owner's requested flow for OEP setup:
+  1. Check whether the gateway is installed, and install it if not.
+  2. Install OEP.
+  3. A script finds the gateway's address and access token and fills OEP's Gateway settings.
+  4. Open OEP.
+- Constraints:
+  - The token goes only into OEP's existing Windows Credential Manager path. It is never written to setup logs, command lines or the repo.
+  - The OEP repo stays free of company names and internal URLs. Gateway specifics are discovered at install time from the gateway's own install location.
+  - The gateway installer is pinned and verified before it runs.
+- First step: read-only research of the gateway repo on the colleague PC (install method, detection marker, token location, refresh). Implementation follows from that report.
