@@ -2465,6 +2465,8 @@ test('runs BI stage checkpoints and benchmark thresholds, edits a working export
         await browser.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 850, deviceScaleFactor: 1, mobile: false });
         assert.equal(await browser.evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
         await fill(browser, '#bi-builder-title', 'Synthetic empty workspace');
+        // This benchmark exercises the model-backed pipeline option. Published queries are available independently.
+        await click(browser, '#bi-builder-consent');
         await click(browser, '#bi-builder-create-workspace');
         await sourceFeedback(browser, '已建立「Synthetic empty workspace」');
         assert.equal(await browser.evaluate('document.querySelector("#bi-builder-workspace-cards")'), null);
