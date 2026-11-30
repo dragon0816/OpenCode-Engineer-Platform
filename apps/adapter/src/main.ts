@@ -53,6 +53,7 @@ import { previewFeatures, projects, WebStore } from './runs/web-store.ts';
 import { AgentTaskRunner } from './runs/agent-task.ts';
 import { ScheduledTasks } from './runs/scheduled-tasks.ts';
 import { gatewaySetup } from './http/gateway-setup.ts';
+import { gatewayHandoffStage, gatewayHandoffStatusFile } from '../../../packages/contracts/src/gateway-handoff.ts';
 import { transcribeVoice, voiceSettingsInput, voiceStatus } from './http/voice.ts';
 import { assistantMcpPaused, customMcpTool, oauthMcpTool, oauthSettings, pinCustomRemoteMcp, validateCustomRemoteMcp, validateCustomStdioMcp } from './runs/custom-mcp.ts';
 import type { CustomMcp } from './runs/custom-mcp.ts';
@@ -270,7 +271,13 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   catch (error) { store.close(); throw error; }
   const gateway = pluginOptions?.gatewayCredentials
     ? gatewaySetup(store, pluginOptions.gatewayCredentials, pluginOptions.fetchGateway, pluginOptions.gatewayCurrent) : undefined;
-  const setup = !runtime.credentialsConfigured ? gateway : undefined;
+  const handoffNeedsModel = store.gatewayHandoffNeedsModel();
+  const handoffStage = (() => {
+    if (!pluginOptions?.dataRoot) return;
+    try { return gatewayHandoffStage(readFileSync(join(pluginOptions.dataRoot, gatewayHandoffStatusFile), 'utf8').trim()); }
+    catch { /* There may be no desktop setup record. */ }
+  })();
+  const setup = !runtime.credentialsConfigured || handoffNeedsModel ? gateway : undefined;
   let setupSaved = false;
   const enabledPreviews = () => store.previewSettings(pluginOptions?.colleaguePreview ? ['workflows'] : ['externalAgents', 'workflows']);
   const agentModels = <T extends { externalModels: unknown[] }>(detail: T) =>
@@ -516,7 +523,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const defaultAvailable = at === undefined ? undefined : aliases.find(entry => entry.alias === runtime.alias)?.healthy;
     return { at: at ?? null, status: !runtime.credentialsConfigured ? 'unavailable' : at === undefined ? 'unknown' : defaultAvailable ? 'ok' : 'degraded',
       reason: !runtime.credentialsConfigured ? 'unconfigured' : defaultAvailable === false ? 'check-failed' : undefined,
-      values: { configured: runtime.credentialsConfigured, approved: modelSelection().ids.length, available, defaultAvailable,
+      values: { configured: runtime.credentialsConfigured, approved: modelSelection().ids.length, available, defaultAvailable, handoffStage,
         latency: duration === undefined ? undefined : duration < 1000 ? 'under-1s' : duration < 5000 ? '1-5s' : 'over-5s' } };
   });
   doctor.readFrom('search', () => {
@@ -1125,6 +1132,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
           process.platform === 'win32' && Boolean(process.env.SystemRoot) },
         previewFeatures: enabledPreviews(), setupLocale: store.gatewaySetupLocale(), workbenchSettings: store.workbenchSettings(),
         gatewaySetup: setup ? setupSaved ? 'saved' : store.gatewaySetupSkipped() ? 'skipped' : 'required' : null,
+        ...(setup && handoffStage && { gatewayHandoffStage: handoffStage }),
+        ...(setup && handoffNeedsModel && runtime.credentialsConfigured && { gatewaySetupAddress: setup.state().url }),
         knowledge: Boolean(runtime.knowledge),
         projects, sessions: [...sessions.values()].filter((session) => sessionOwner(session, 'main', legacyWorkspace('default')))
           .map(publicSession), job: { name: 'BI review demo', state: 'awaiting_review', demo: true } });

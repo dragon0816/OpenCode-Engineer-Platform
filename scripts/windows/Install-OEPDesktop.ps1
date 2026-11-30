@@ -2,6 +2,7 @@
 param(
     [Parameter(Mandatory)][string]$Source,
     [Parameter(Mandatory)][string]$Log,
+    [string]$SetupDirectory,
     [switch]$DesktopShortcut,
     [string]$InstallRoot = "$env:LOCALAPPDATA\Programs\OEP",
     [string]$DataRoot = $(if ($env:OEP_DATA_DIR) { $env:OEP_DATA_DIR } else { "$env:LOCALAPPDATA\OEP" })
@@ -40,6 +41,25 @@ function Invoke-SetupScript($Shell, $Script, [string[]]$Arguments) {
 }
 function Read-SetupJson($Path) { [IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8) | ConvertFrom-Json }
 
+function Invoke-GatewaySetup([string]$Root, [string]$Stage, [string[]]$Arguments, [string]$Fallback) {
+    $allowed = @('detected', 'pack-absent', 'pack-invalid', 'pack-hash-mismatch', 'pack-extract-failed',
+        'installer-missing', 'installer-ok', 'sign-in-pending', 'health-failed', 'copy-failed', 'port-busy',
+        'installer-other', 'installer-timeout', 'handoff-missing', 'handoff-invalid', 'key-unavailable',
+        'settings-failed', 'configured', 'select-model', 'models-failed', 'local-gateway-restarting')
+    $result = $Fallback
+    try {
+        . "$PSScriptRoot/OEP-Maintenance.ps1"
+        $tool = Join-Path $Root 'scripts\windows\gateway-handoff.ts'
+        $output = @(Invoke-NodeOEP (Join-Path $Root 'OEP.exe') (@('--disable-warning=ExperimentalWarning', $tool, $Stage) + $Arguments) $Root |
+            Where-Object { $_ -is [string] -and $allowed -ccontains $_ })
+        if ($LASTEXITCODE -eq 0 -and $output.Count -eq 1) {
+            $result = $output[0]
+        }
+    } catch { } # Gateway helpers report fixed codes only. Never relay their output or exceptions.
+    Write-SetupLog "gateway $Stage $result"
+    $result
+}
+
 try {
     Write-SetupLog "OEP desktop setup $([DateTime]::Now.ToString('s'))"
     $manifest = Read-SetupJson (Join-Path $Source 'config\release.manifest.json')
@@ -66,11 +86,25 @@ try {
         }
         $arguments = $common
         if ([version]$current.version -eq [version]$manifest.version) { $arguments += '-AllowSameVersion' }
-        $code = Invoke-SetupScript $pwsh 'Upgrade-OEP.ps1' $arguments
+        $shell = $pwsh
+        $script = 'Upgrade-OEP.ps1'
     } else {
         $arguments = $common
         if ($DesktopShortcut) { $arguments += '-DesktopShortcut' }
-        $code = Invoke-SetupScript (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') 'Install-OEP.ps1' $arguments
+        $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $script = 'Install-OEP.ps1'
+    }
+    if ($SetupDirectory) { $prepared = Invoke-GatewaySetup $Source 'prepare' @($SetupDirectory) 'installer-other' }
+    $code = Invoke-SetupScript $shell $script $arguments
+    if ($code -eq 0 -and $SetupDirectory) {
+        try {
+            $current = Read-SetupJson $pointer
+            if ($current.version -ceq $manifest.version) {
+                $installed = Join-Path $InstallRoot $manifest.version
+                $stage = Invoke-GatewaySetup $installed 'apply' @($DataRoot, $prepared) 'settings-failed'
+                [IO.File]::WriteAllText((Join-Path $DataRoot 'gateway-handoff.status'), $stage)
+            }
+        } catch { Write-SetupLog 'gateway apply settings-failed' }
     }
     Write-SetupLog "exit $code"
     exit $code
