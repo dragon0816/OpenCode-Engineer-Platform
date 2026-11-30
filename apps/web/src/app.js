@@ -21,6 +21,7 @@ import { bindProductDocs } from './product-docs.js';
 import { bindDoctor } from './doctor.js';
 import { bindChatProposals } from './chat-proposals.js';
 import { bindSecretEntry } from './secret-entry.js';
+import { bindLlmGateway } from './llm-gateway.js';
 import { bindGatewaySetup, bindGatewaySettings, bindGatewaySearch, bindBrowserSearch, bindWebLookupAudit, confirmGatewayApply,
   searchFallbackText, searchIssueText } from './gateway-setup.js';
 import { bindExternalSettings, classificationControl, confirmExternalTurn, externalModelBlock, gatewayModelOption, groupModelOptions, modelChoice,
@@ -2925,6 +2926,7 @@ async function loadMcpSettings() {
   } catch { setText(status, message('chat.could-not-check-the-connection-refresh-the')); }
 }
 
+const loadLlmGateway = bindLlmGateway();
 const loadBrowserSearch = bindBrowserSearch();
 const loadGatewaySearch = bindGatewaySearch(loadBrowserSearch);
 bindWebLookupAudit();
@@ -2995,6 +2997,7 @@ function loadActiveSettingsSection() {
     void loadProjectsRoot();
   }
   if (activeSettingsSection === 'model') {
+    void loadLlmGateway();
     loadGatewaySearch();
     loadBrowserSearch();
     if (showExternalProviders) void externalSettings.load();

@@ -566,6 +566,8 @@ const recordedTurns = new Map<string, WebMessageCode>([
   ["OEP restarted before this turn could be verified. The message was not resent", 'turn-restarted'],
   ["The model gateway timed out. Try again when the service is available", 'turn-gateway-timeout'],
   ["The local gateway is restarting. Try again in a minute.", 'local-gateway-restarting'],
+  ["The local gateway is not running. Start it in Settings > Models > Built-in LLM gateway.", 'local-gateway-stopped'],
+  ["The local gateway is still starting. Try again in a minute, or check Settings > Models > Built-in LLM gateway.", 'local-gateway-starting'],
   ["The model returned an empty response. Try again", 'turn-empty-response'],
   ["The model request failed. Try again when the service is available", 'turn-model-failed'],
   ["The model gateway timed out. OEP requested cancellation and will check the session", 'turn-timeout-reconciling'],

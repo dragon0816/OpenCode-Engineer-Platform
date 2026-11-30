@@ -53,7 +53,8 @@ import { previewFeatures, projects, WebStore } from './runs/web-store.ts';
 import { AgentTaskRunner } from './runs/agent-task.ts';
 import { ScheduledTasks } from './runs/scheduled-tasks.ts';
 import { gatewaySetup } from './http/gateway-setup.ts';
-import { gatewayHandoffStage, gatewayHandoffStatusFile } from '../../../packages/contracts/src/gateway-handoff.ts';
+import { gatewayBuiltinStage, gatewayBuiltinStatusFile, gatewayHandoffStage, gatewayHandoffStatusFile } from '../../../packages/contracts/src/gateway-handoff.ts';
+import { BuiltinGateway, useBuiltinGateway } from './llm-gateway/control.ts';
 import { transcribeVoice, voiceSettingsInput, voiceStatus } from './http/voice.ts';
 import { assistantMcpPaused, customMcpTool, oauthMcpTool, oauthSettings, pinCustomRemoteMcp, validateCustomRemoteMcp, validateCustomStdioMcp } from './runs/custom-mcp.ts';
 import type { CustomMcp } from './runs/custom-mcp.ts';
@@ -248,7 +249,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   pluginOptions?: { dataRoot?: string; version?: string; fetchBiPage?: ConstructorParameters<typeof DocumentExtraction>[3];
     biScheduleClock?: () => number; agentScheduleClock?: () => number; colleaguePreview?: boolean; gatewayCredentials?: CredentialEnvironment; gatewayCurrent?: { url?: string; key?: string };
     fetchGateway?: typeof fetch; openPreviewBrowser?: typeof openBrowser; companyConnectors?: CompanyConnectors;
-    projectGit?: ProjectGit; attachmentGit?: Pick<ProjectGit, 'output'>; projectSecretStore?: SecretStore }) {
+    projectGit?: ProjectGit; attachmentGit?: Pick<ProjectGit, 'output'>; projectSecretStore?: SecretStore;
+    builtinGateway?: BuiltinGateway | null }) {
   const root = canonicalWorkspaceDirectory(dataRoot);
   const pluginRoot = pluginOptions?.dataRoot ? canonicalWorkspaceDirectory(pluginOptions.dataRoot) : root;
   for (const project of projects) {
@@ -516,6 +518,27 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     releaseManifest ? join(homedir(), 'Documents', 'OEP-Backups') : undefined);
   doctor.event('mcp', 'runtime-ready');
   if (runtime.toolTickets) doctor.event('mcp', 'broker-listening');
+  // OEP's built-in LLM gateway: managed only in an installed release on Windows, or when a test injects one.
+  const builtinGateway = pluginOptions?.builtinGateway !== undefined ? pluginOptions.builtinGateway
+    : releaseManifest && process.platform === 'win32' ? new BuiltinGateway() : null;
+  useBuiltinGateway(builtinGateway ?? undefined);
+  const builtinSetup = (() => {
+    if (!pluginOptions?.dataRoot) return;
+    try { return gatewayBuiltinStage(readFileSync(join(pluginOptions.dataRoot, gatewayBuiltinStatusFile), 'utf8').trim()); }
+    catch { /* No built-in gateway install record. */ }
+  })();
+  let builtinRefreshed = 0;
+  const builtinValues = () => {
+    if (!builtinGateway) return {};
+    if (Date.now() - builtinRefreshed > 60_000) {
+      builtinRefreshed = Date.now();
+      void builtinGateway.status().catch(() => undefined);
+    }
+    const view = builtinGateway.snapshot();
+    return { builtinSetup, ...(view && { builtinState: view.state, builtinOurs: view.ours,
+      ...(view.tokenDays !== null && { builtinTokenDays: view.tokenDays }), lanExposed: view.allowLan, firewallRule: view.firewallRule,
+      ...(view.refreshError && { builtinRefresh: view.refreshError }) }) };
+  };
   doctor.readFrom('gateway', () => {
     const { at, duration } = runtime.gatewayObservation();
     const aliases = runtime.aliasHealth();
@@ -523,7 +546,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const defaultAvailable = at === undefined ? undefined : aliases.find(entry => entry.alias === runtime.alias)?.healthy;
     return { at: at ?? null, status: !runtime.credentialsConfigured ? 'unavailable' : at === undefined ? 'unknown' : defaultAvailable ? 'ok' : 'degraded',
       reason: !runtime.credentialsConfigured ? 'unconfigured' : defaultAvailable === false ? 'check-failed' : undefined,
-      values: { configured: runtime.credentialsConfigured, approved: modelSelection().ids.length, available, defaultAvailable, handoffStage,
+      values: { ...builtinValues(), configured: runtime.credentialsConfigured, approved: modelSelection().ids.length, available, defaultAvailable, handoffStage,
         latency: duration === undefined ? undefined : duration < 1000 ? 'under-1s' : duration < 5000 ? '1-5s' : 'over-5s' } };
   });
   doctor.readFrom('search', () => {
@@ -1152,6 +1175,21 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       } else if (path === '/api/settings/gateway/skip') store.skipGatewaySetup();
       else throw new HttpError(404, 'route-not-found');
       return send(response, 200, {});
+    }
+    if (path === '/api/settings/llm-gateway' && method === 'GET') {
+      return send(response, 200, builtinGateway ? { available: true, ...await builtinGateway.status() } : { available: false });
+    }
+    const llmGatewayAction = /^\/api\/settings\/llm-gateway\/(start|stop|test|refresh|lan|upstream|copy-key)$/.exec(path);
+    if (llmGatewayAction && method === 'POST') {
+      if (!builtinGateway) throw new HttpError(409, 'llm-gateway-not-installed');
+      const input = await body(request, 8 * 1024);
+      const action = llmGatewayAction[1];
+      if (action !== 'lan' && action !== 'upstream' && Object.keys(input).length) throw new HttpError(400, 'invalid-json');
+      if (action === 'lan' && (Object.keys(input).join() !== 'on' || typeof input.on !== 'boolean')) throw new HttpError(400, 'invalid-json');
+      return send(response, 200, action === 'start' ? await builtinGateway.start() : action === 'stop' ? await builtinGateway.stop()
+        : action === 'test' ? await builtinGateway.test() : action === 'refresh' ? await builtinGateway.refresh()
+          : action === 'lan' ? await builtinGateway.setLan(input.on as boolean) : action === 'upstream' ? await builtinGateway.setUpstream(input)
+            : await builtinGateway.copyKey());
     }
     if (path === '/api/settings/workbench' && method === 'POST') {
       send(response, 200, store.saveWorkbenchSetting(await body(request, 512)));

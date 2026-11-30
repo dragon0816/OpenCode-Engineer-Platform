@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { strToU8, zipSync } from 'fflate';
 import { startupStages } from '../../../../packages/contracts/src/startup.ts';
-import { gatewayHandoffStages } from '../../../../packages/contracts/src/gateway-handoff.ts';
+import { gatewayBuiltinStages, gatewayHandoffStages } from '../../../../packages/contracts/src/gateway-handoff.ts';
+import { builtinGatewayStates } from '../llm-gateway/control.ts';
 
 export const doctorAreas = ['gateway', 'search', 'web-reading', 'settings', 'helpers', 'marketplace',
   'plugins', 'mcp', 'maintenance', 'backups', 'versions'] as const;
@@ -18,7 +19,11 @@ const searchSource = ['bing', 'duckduckgo', 'brave', 'google', 'yahoo', 'wikiped
 const mcpPhase = ['profile', 'skills', 'permissions', 'workspace', 'broker', 'prompt', 'model', 'tools', 'finished'];
 const rules: Record<DoctorArea, Record<string, Rule>> = {
   gateway: { configured: 'bool', approved: 'count', available: 'count', defaultAvailable: 'bool',
-    latency: ['under-1s', '1-5s', 'over-5s'], handoffStage: gatewayHandoffStages },
+    latency: ['under-1s', '1-5s', 'over-5s'], handoffStage: gatewayHandoffStages,
+    builtinSetup: gatewayBuiltinStages, builtinState: builtinGatewayStates, builtinOurs: 'bool', builtinTokenDays: 'count',
+    lanExposed: 'bool', firewallRule: ['present', 'absent', 'unknown'],
+    builtinRefresh: ['no_kerberos_ticket', 'kerberos_rejected', 'no_token_issued', 'script_failed', 'unreadable_token', 'expired_token',
+      'not_windows', 'no_upstream', 'not_managed'] },
   search: { source: searchSource, fallback: ['none', 'bing', 'duckduckgo'],
     searxngAvailable: 'bool', searxngEnabled: 'bool', searxngState: ['running', 'stopped', 'starting', 'failed', 'unavailable', 'ready', 'idle'],
     gatewayTools: 'count', gatewayDefaultAvailable: 'bool', resultCount: 'count' },

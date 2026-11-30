@@ -7,7 +7,10 @@ import type { AddressInfo } from 'node:net';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { zipSync } from 'fflate';
-import { BuiltinGateway, clipboardCommand, gatewayView, pythonGatewayCli } from '../../apps/adapter/src/llm-gateway/control.ts';
+import { BuiltinGateway, clipboardCommand, gatewayView, localGatewayFailure, localGatewayStartingMessage, localGatewayStoppedMessage,
+  pythonGatewayCli, useBuiltinGateway } from '../../apps/adapter/src/llm-gateway/control.ts';
+import { describeTurnError } from '../../apps/adapter/src/http/messages.ts';
+import { Doctor } from '../../apps/adapter/src/runs/doctor.ts';
 import type { GatewayCli } from '../../apps/adapter/src/llm-gateway/control.ts';
 import { firewallElevationCommand, firewallHelperArguments, firewallQueryCommand, lanOutcome } from '../../apps/adapter/src/llm-gateway/lan.ts';
 import type { CommandRunner } from '../../apps/adapter/src/llm-gateway/lan.ts';
@@ -424,4 +427,44 @@ else if (action === 'install-builtin') {
     server.close();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('chat failures on a refused loopback gateway say not running or still starting, with a pointer to Settings', async () => {
+  const restart = 'The local gateway is restarting. Try again in a minute.';
+  let state = 'stopped';
+  const root = scratch();
+  try {
+    mkdirSync(join(root, 'home'));
+    writeFileSync(join(root, 'home', 'gateway.json'), '{}');
+    const cli: GatewayCli = async () => ({ code: 0, json: { ok: true, state, ours: state === 'starting', managed: true, token: {} } });
+    useBuiltinGateway(undefined);
+    assert.equal(await localGatewayFailure(restart), restart);
+    useBuiltinGateway(new BuiltinGateway({ home: join(root, 'home'), cli, platform: 'linux' }));
+    assert.equal(await localGatewayFailure(restart), localGatewayStoppedMessage);
+    state = 'starting';
+    assert.equal(await localGatewayFailure(restart), localGatewayStartingMessage);
+    state = 'serving';
+    assert.equal(await localGatewayFailure(restart), restart);
+    assert.equal(describeTurnError(localGatewayStoppedMessage).code, 'local-gateway-stopped');
+    assert.equal(describeTurnError(localGatewayStartingMessage).code, 'local-gateway-starting');
+    assert.match(describeTurnError(localGatewayStoppedMessage).text, /設定 → 模型 → 內建 LLM Gateway/);
+  } finally {
+    useBuiltinGateway(undefined);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Doctor shows the built-in gateway area from bounded observations only', () => {
+  const doctor = new Doctor(() => 1_000_000);
+  doctor.readFrom('gateway', () => ({ values: { builtinState: 'not-ours', builtinOurs: false, builtinTokenDays: 21, lanExposed: true,
+    firewallRule: 'present', builtinSetup: 'builtin-lan-declined', builtinRefresh: 'no_kerberos_ticket',
+    pid: 1234, builtinKey: 'x', firewallRuleName: 'OEP-LLM-Gateway-LAN' } }));
+  const status = doctor.status('gateway');
+  assert.ok('values' in status);
+  assert.deepEqual(status.values, { builtinState: 'not-ours', builtinOurs: false, builtinTokenDays: 21, lanExposed: true,
+    firewallRule: 'present', builtinSetup: 'builtin-lan-declined', builtinRefresh: 'no_kerberos_ticket' });
+  doctor.readFrom('gateway', () => ({ values: { builtinState: 'exploded', firewallRule: 'open', builtinSetup: 'other' } }));
+  const rejected = doctor.status('gateway');
+  assert.ok('values' in rejected);
+  assert.deepEqual(rejected.values, {});
 });
