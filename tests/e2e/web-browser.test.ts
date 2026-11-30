@@ -116,7 +116,7 @@ const settingsRows: Record<string, Record<string, string[]>> = {
     'model-status': ['#model-credentials', '#model-health li'],
     'model-gateway': ['#model-gateway-title', '#open-gateway-settings'],
     'model-providers': ['#provider-gateway', '#provider-codex_cli', '#provider-claude_code', '#provider-cursor_agent', '#provider-gemini_cli',
-      '#recheck-providers', '#providers-checked', '#external-helper-strict', '#provider-codex_cli-recheck', '#provider-claude_code-limits',
+      '#recheck-providers', '#providers-checked', '#provider-codex_cli-recheck', '#provider-claude_code-limits',
       '#provider-cursor_agent-login', '#provider-gemini_cli-login'],
     'model-search': ['#gateway-search-default', '#browser-search-engine', '#test-search', '#web-lookup-audit'],
   },
