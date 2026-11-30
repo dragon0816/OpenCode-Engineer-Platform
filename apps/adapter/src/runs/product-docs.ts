@@ -26,6 +26,9 @@ const sources: readonly [string, string, Locale, Record<string, string>][] = [
   ['security', guides + '安全與權限.md', 'zh-TW', {
     approval: '擁有者確認', scope: '寫入範圍、資料與憑證', diagnostics: '診斷與匯出',
   }],
+  ['llm-gateway', guides + '內建LLM_Gateway指南.md', 'zh-TW', {
+    install: '安裝', lan: '讓區域網路的其他電腦使用', troubleshooting: '疑難排解', files: '檔案位置',
+  }],
   ['faq', guides + 'FAQ.md', 'zh-TW', {
     first: '第一次開啟無法對話', cards: '聊天的待確認卡片', backup: '備份、回報與回退',
   }],
@@ -41,6 +44,9 @@ const aliases: Record<string, string> = {
   'security/approval': 'owner consent confirmation install review approval paired 核准卡 待確認卡片',
   'security/diagnostics': 'doctor export problem report redaction 問題回報包 去識別化',
   'faq/backup': 'backup restore rollback export support bundle',
+  'llm-gateway/install': 'built-in llm gateway litellm install oep-gateway.json upstream 內建 閘道 安裝',
+  'llm-gateway/lan': 'lan local network firewall other computer key copy 區域網路 防火牆 其他電腦',
+  'llm-gateway/troubleshooting': 'kerberos domain vpn proxy port 4000 busy starting not running 登入憑證 連接埠',
 };
 
 function tokens(text: string) {
