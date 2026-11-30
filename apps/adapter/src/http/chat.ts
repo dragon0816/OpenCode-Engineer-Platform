@@ -1435,8 +1435,8 @@ export class ChatService {
           return invokeBuilderTool(name, args, { owner, model: scope.model, signal: toolSignal, ocr,
             pairing: pairing && { owner: pairing.owner, current: pairing.current },
             current: () => { if (!liveScope()) throw new Error('Tool authorization changed'); toolSignal.throwIfAborted(); },
-            readAttachment: id => {
-              const file = this.attachments.read(session.id, this.workspace(session), id, true);
+            readAttachment: (id, original) => {
+              const file = this.attachments.read(session.id, this.workspace(session), id, !original);
               return { name: file.name, data: file.data };
             } }, building.builder, building.sandbox, this.pythonEnvironment(scope.agentID, session.project));
         }

@@ -19,6 +19,7 @@ import type { PythonSandbox } from '../python-sandbox.ts';
 const sandboxChatSeconds = 75;
 import { checkWorkflow, targets, workflowDigest } from '../workflow-definition.ts';
 import { officeTargets } from '../office-input.ts';
+import { salesWorkbookTarget } from '../workflow-sales-workbook.ts';
 import type { WorkflowService } from '../workflow-service.ts';
 import type { WorkflowStore } from '../workflow-store.ts';
 import { BuildError, buildName, BuildStore, type BuildKind, type BuildOwner, type BuildRecord, type Finding,
@@ -99,7 +100,7 @@ export class Builder {
 
   private workflowTargets() {
     const allowed = new Set<string>([targets.value, targets.read, targets.write, targets.skill, targets.model, targets.python, targets.checkpoint,
-      targets.ocr, targets.fields, targets.web, ...Object.values(officeTargets)]);
+      targets.ocr, targets.fields, targets.web, salesWorkbookTarget, ...Object.values(officeTargets)]);
     return Object.entries(capabilityDescriptions).filter(([target]) => allowed.has(target))
       .map(([target, description]) => ({ target, ...description }));
   }
@@ -245,7 +246,8 @@ export class Builder {
   }
 
   async trial(context: BuilderContext, args: { build: string; case: string; parameters?: Record<string, unknown>;
-    inputs?: { name: string; content: string }[]; expect?: string }) {
+    inputs?: { name: string; content: string }[]; uploads?: Record<string, string>; expect?: string },
+    readAttachment?: (id: string) => { name: string; data: Buffer }) {
     const record = this.deps.store.get(args.build, context.owner);
     if (record.check?.digest !== record.digest || record.check.result !== 'pass') throw new BuildError('build-check-required');
     const inputs = (args.inputs ?? []).map(({ name, content }) => ({ name, data: Buffer.from(content, 'utf8') }));
@@ -254,17 +256,38 @@ export class Builder {
       if (!this.deps.workflows) throw new BuildError('workflows-disabled');
       const workflow = this.workflowFor(record);
       const saved = this.deps.library().saveWorkflowDraft(Buffer.from(JSON.stringify(workflow.definition)));
-      const job = this.deps.workflows.start(saved, 'preview', args.parameters ?? {}, undefined, {
-        assistant: context.owner.agent, model: context.model, signal: context.signal,
-        current: () => { context.current(); return true; } }, 'chat');
-      const run = await job.done;
+      const values = { ...args.parameters };
+      const uploads = this.deps.workflows.uploads;
+      const staged: string[] = [];
+      const uploadProof: { name: string; sha256: string }[] = [];
+      const files = Object.entries(args.uploads ?? {});
+      const fields = checkWorkflow(workflow).parameters;
+      let run: Awaited<ReturnType<WorkflowService['start']>['done']>;
+      try {
+        for (const [parameter, id] of files) {
+          if (Object.hasOwn(values, parameter) || !readAttachment ||
+              !fields.some(field => field.name === parameter && field.kind === 'upload' && !field.multiple)) {
+            throw new BuildError('build-trial-upload-invalid');
+          }
+          const file = readAttachment(id);
+          const picked = uploads.add(file.name, file.data);
+          staged.push(picked.id);
+          uploadProof.push({ name: parameter, sha256: sha256(file.data) });
+          values[parameter] = picked.id;
+        }
+        run = await this.deps.workflows.start(saved, 'preview', values, undefined, {
+          assistant: context.owner.agent, model: context.model, signal: context.signal,
+          current: () => { context.current(); return true; } }, 'chat').done;
+      } finally { for (const id of staged) uploads.remove(id); }
       const outputs = JSON.stringify(run.outputs ?? null);
       const passed = run.status === 'succeeded' && (!args.expect || outputs.includes(args.expect));
       trial = { case: args.case, digest: record.digest, kind: 'workflow-preview', at: Date.now(), result: passed ? 'pass' : 'fail',
-        inputs: [{ name: 'parameters', sha256: sha256(JSON.stringify(args.parameters ?? {})) }], run: run.id, status: run.status,
+        inputs: [{ name: 'parameters', sha256: sha256(JSON.stringify(args.parameters ?? {})) }, ...uploadProof],
+        run: run.id, status: run.status,
         log: run.log.map(({ step, target, state }) => ({ step, target, state })), outputs: [{ name: 'outputs', sha256: sha256(outputs), bytes: outputs.length }],
         ...(run.error && { error: run.error }), ...(args.expect && { expected: args.expect }) };
     } else {
+      if (Object.keys(args.uploads ?? {}).length) throw new BuildError('build-trial-upload-invalid');
       const files = this.deps.store.files(record.id);
       const tests = [...files.keys()].filter(path => /^tests\/test_[a-z\d_]+\.py$/.test(path)).sort();
       if (!tests.length) {
@@ -439,6 +462,9 @@ const capabilityDescriptions: Record<string, { effect: string; inputs: string; r
   [targets.web]: { effect: 'external; write when it fills or clicks (needs consent from an earlier checkpoint)',
     inputs: 'actions (fixed), values?, consent?; the Workflow declares "web": {"origins": [exact origins]}',
     returns: '{tables, pages, finalUrl, blocked}' },
+  [salesWorkbookTarget]: { effect: 'write (new XLSX), checkpoint required',
+    inputs: 'mapping (.xlsx upload), settings ({date_from, date_to, usd, twd}), browser (full browser step result), table (fixed), sample (synthetic preview rows), approved (checkpoint), grant? (fixed write folder)',
+    returns: '{written, previewSample, counts, grandTotal, currency, checks, classification, name?, sha256?}' },
   [officeTargets.excelRead]: { effect: 'read', inputs: 'fixed read folder grant and request {path, sheet, range, recalculate?}', returns: '{values, classification}' },
   [officeTargets.excelWrite]: { effect: 'write, checkpoint required',
     inputs: 'fixed read-write folder grant, consent from checkpoint, request {path, sheet, range, values, recalculate?}', returns: '{backup, sha256, classification}' },

@@ -5,7 +5,7 @@ import { extname } from 'node:path';
 import { HttpError } from '../http/errors.ts';
 
 export const workflowUploadLimit = 10 * 1024 * 1024;
-export const workflowUploadTypes = ['.png', '.jpg', '.jpeg', '.pdf', '.eml', '.msg'] as const;
+export const workflowUploadTypes = ['.png', '.jpg', '.jpeg', '.pdf', '.eml', '.msg', '.xlsx'] as const;
 const invalid = () => new HttpError(422, 'workflow-upload-invalid');
 type Upload = { name: string; bytes: Buffer; channel?: string; expires: number };
 
@@ -13,7 +13,7 @@ export class WorkflowUploads {
   private readonly items = new Map<string, Upload>();
   private bytes = 0;
 
-  private remove(id: string) {
+  remove(id: string) {
     const item = this.items.get(id);
     if (!item) return;
     this.bytes -= item.bytes.length;

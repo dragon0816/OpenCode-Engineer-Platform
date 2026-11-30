@@ -2,7 +2,7 @@
 // engineering/sap-sales-orders-report@1.0.9 Workflow, used with the rights holder's permission.
 // The rules, sheet names and columns follow the accepted AEP run. Differences are deliberate:
 // checks are evaluated, rows that cannot be summarized are flagged, and no raw export is persisted.
-import type { ReportCell, ReportSheet } from './workbook.ts';
+import { inspectStyledWorkbook, styledWorkbook, type ReportCell, type ReportSheet } from './workbook.ts';
 
 export const salesColumns = ['ID', 'ERP Order ID', 'Description', 'Account', 'Primary Contact', 'Document Date',
   'Document Type', 'Discount (%)', 'Net Value', 'Owner', 'Sales Office'] as const;
@@ -343,31 +343,50 @@ export function summaryTable(summary: Summary) {
     total: formatCents(owner.total) })), grandTotal: formatCents(summary.grand) };
 }
 
-/** Validates the fixed report settings from the owner's local profile. */
-export function salesSettings(value: Record<string, unknown>): SalesSettings & { mapping: string; output: string } {
-  const text = (item: unknown, max = 2048) => {
-    if (typeof item !== 'string' || !item.isWellFormed() || !item.trim() || item.length > max || item.includes('\0')) {
-      throw new SalesReportError('sales-profile-invalid');
-    }
-    return item;
-  };
-  const from = parseDocumentDate(text(value.dateFrom, 10));
-  const to = parseDocumentDate(text(value.dateTo, 10));
-  const days = from && to ? (Date.parse(to) - Date.parse(from)) / 86_400_000 : -1;
-  if (!from || !to || from !== value.dateFrom || to !== value.dateTo || days < 0 || days > 400) {
+export function renderSalesWorkbook(built: ReturnType<typeof buildSalesReport>) {
+  const verified = { id: 'workbook_verified', passed: true, detail: '8 sheets with the expected names and header rows', critical: true };
+  const sheets = built.sheets(verified);
+  const bytes = Buffer.from(styledWorkbook(sheets));
+  const reopened = inspectStyledWorkbook(bytes);
+  if (reopened.length !== sheets.length || reopened.some((sheet, index) => sheet.name !== sheets[index].name ||
+      sheet.rows !== sheets[index].rows.length ||
+      JSON.stringify(sheet.header) !== JSON.stringify(sheets[index].rows[0].filter(cell => typeof cell === 'string')))) {
+    throw new SalesReportError('sales-report-check-failed', 'workbook_verified');
+  }
+  const checks = Object.fromEntries([...built.checks, verified].map(check => [check.id, check.passed]));
+  return { bytes, checks };
+}
+
+function settingsText(item: unknown, max = 2048) {
+  if (typeof item !== 'string' || !item.isWellFormed() || !item.trim() || item.length > max || item.includes('\0')) {
     throw new SalesReportError('sales-profile-invalid');
   }
-  const rates = value.rates;
+  return item;
+}
+
+export function salesPeriodAndRates(dateFrom: unknown, dateTo: unknown, rates: unknown): SalesSettings {
+  const from = parseDocumentDate(settingsText(dateFrom, 10));
+  const to = parseDocumentDate(settingsText(dateTo, 10));
+  const days = from && to ? (Date.parse(to) - Date.parse(from)) / 86_400_000 : -1;
+  if (!from || !to || from !== dateFrom || to !== dateTo || days < 0 || days > 400) {
+    throw new SalesReportError('sales-profile-invalid');
+  }
   if (!rates || typeof rates !== 'object' || Array.isArray(rates) || Object.keys(rates).length > 32) {
     throw new SalesReportError('sales-profile-invalid');
   }
   const parsed = new Map(Object.entries(rates).map(([currency, rate]) => {
-    const decimal = /^[A-Z]{3}$/.test(currency) ? parseDecimal(typeof rate === 'number' ? String(rate) : text(rate, 32)) : undefined;
+    const decimal = /^[A-Z]{3}$/.test(currency) ? parseDecimal(typeof rate === 'number' ? String(rate) : settingsText(rate, 32)) : undefined;
     if (!decimal || decimal.units <= 0n) throw new SalesReportError('sales-profile-invalid');
     return [currency, decimal];
   }));
   if (parsed.get('EUR')?.units !== 10n ** BigInt(parsed.get('EUR')?.scale ?? 0)) throw new SalesReportError('sales-profile-invalid');
-  return { from, to, rates: parsed, mapping: text(value.mapping), output: text(value.output) };
+  return { from, to, rates: parsed };
+}
+
+/** Validates the fixed report settings from the owner's local profile. */
+export function salesSettings(value: Record<string, unknown>): SalesSettings & { mapping: string; output: string } {
+  return { ...salesPeriodAndRates(value.dateFrom, value.dateTo, value.rates),
+    mapping: settingsText(value.mapping), output: settingsText(value.output) };
 }
 
 /** The browser date filter values, dd.mm.yyyy like the CRM's date pickers. */

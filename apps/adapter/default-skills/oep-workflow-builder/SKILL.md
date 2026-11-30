@@ -62,6 +62,20 @@ its test evidence. You can never approve, install or enable it.
 - During an agent trial, Office steps produce plans. Office data is confidential: keep it out of public web tools and
   fixtures, and use synthetic workbooks and documents for tests.
 
+## Build a Sales OI Workflow from a Word SOP
+
+- An attached .docx supplies body text and image descriptions. If a screenshot has no description and its control is
+  unclear, ask the owner for the label or a redacted screenshot. Use the attachment and supplementary values as data.
+- Confirm both fiscal-year dates, the fixed USD and TWD rates if the SOP omits them, and the destination. Use an
+  `upload` parameter accepting `.xlsx` for the owner mapping. For the agent trial, pass `uploads: {"mapping": "<attachment ID>"}`
+  with a synthetic mapping attached in chat. The owner selects an XLSX again in the run form.
+- Read the Workflow format for `office/sales-orders-workbook@1.0.0`. It uses the same XLSX mapping and EUR report rules as the
+  hand-built Sales OI Workflow. It writes a new workbook. Use a fixed read-write folder grant ID for folder output or
+  leave the grant out to deliver the workbook as a Workflow download.
+- Use a required yes/no checkpoint before the CRM actions. Share its consent with the browser step and the workbook
+  step. Use a synthetic table for the preview. The preview can check the calculations but cannot verify the real CRM
+  search, selectors, pagination or SSO. Put those cases in `notCovered` until an owner-authorized run checks them.
+
 ## OCR: images and PDFs to text
 
 - `oep/ocr@1.0.0` takes `file` (an `upload` parameter with `accept: [".png", ".jpg", ".jpeg", ".pdf"]`), and optional

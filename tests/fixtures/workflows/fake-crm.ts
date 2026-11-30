@@ -22,6 +22,7 @@ const html = (response: ServerResponse, body: string, status = 200) => {
 };
 
 const isoFromFilter = (value: string | null) => {
+  if (value && /^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
   const match = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(value ?? '');
   return match ? `${match[3]}-${match[2]}-${match[1]}` : undefined;
 };
@@ -39,6 +40,7 @@ const app = String.raw`
   <div class="menu-items" hidden><a href="#orders" id="orders-link">Order list</a></div></nav>
 <main id="orders" hidden>
   <h2>Order list</h2>
+  ALL_ORDERS_CHOICE
   <button id="filters">Filters</button> <button id="search">Search</button>
   <p class="filter-echo"></p>
   <div id="list"></div>
@@ -87,7 +89,8 @@ const app = String.raw`
     if (lagKeys) setTimeout(() => render(rows, current, pages, false), 250);
   }
   async function load(target, lag) {
-    const query = new URLSearchParams({ from: filter.from || '', to: filter.to || '', page: String(target) });
+    const query = new URLSearchParams({ from: filter.from || '', to: filter.to || '', page: String(target),
+      all: String(document.getElementById('all-orders')?.getAttribute('aria-pressed') === 'true') });
     const response = await fetch('/api/orders?' + query);
     const data = await response.json();
     total = data.total;
@@ -100,10 +103,11 @@ const app = String.raw`
 </script>`;
 
 /** Starts the synthetic CRM, identity provider and an unrelated origin. */
-export async function startFakeCrm(orders: FakeOrder[], options: { rowsPerPage?: number; duplicatePage?: number } = {}) {
+export async function startFakeCrm(orders: FakeOrder[], options: { rowsPerPage?: number; duplicatePage?: number;
+  previewOrders?: FakeOrder[]; allOrdersChoice?: boolean } = {}) {
   const rowsPerPage = options.rowsPerPage ?? 10;
   const tickets = new Set<string>();
-  const counts = { sso: 0, app: 0, api: 0 };
+  const counts = { sso: 0, app: 0, api: 0, previews: 0 };
   const queries: { from?: string; to?: string }[] = [];
   let sso = '';
   let other = '';
@@ -125,14 +129,24 @@ export async function startFakeCrm(orders: FakeOrder[], options: { rowsPerPage?:
     }
     if (url.pathname === '/app') {
       counts.app++;
-      return html(response, app.replace('COLUMNS', JSON.stringify(fakeColumns)));
+      const choice = options.allOrdersChoice ? '<button id="all-orders" aria-pressed="false" ' +
+        'onclick="this.setAttribute(\'aria-pressed\', \'true\')">All</button> <span>My Orders</span>' : '';
+      return html(response, app.replace('COLUMNS', JSON.stringify(fakeColumns)).replace('ALL_ORDERS_CHOICE', choice));
+    }
+    if (url.pathname === '/sample' && options.previewOrders) {
+      counts.previews++;
+      const escape = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+      return html(response, '<table id="sample"><thead><tr>' + fakeColumns.map(column => '<th>' + column + '</th>').join('') +
+        '</tr></thead><tbody>' + options.previewOrders.map(order =>
+          '<tr>' + fakeColumns.map(column => '<td>' + escape(order.cells[column]) + '</td>').join('') + '</tr>').join('') + '</tbody></table>');
     }
     if (url.pathname === '/api/orders') {
       counts.api++;
       const from = isoFromFilter(url.searchParams.get('from'));
       const to = isoFromFilter(url.searchParams.get('to'));
       queries.push({ from, to });
-      const selected = orders.filter(order => (!from || order.iso >= from) && (!to || order.iso <= to));
+      const visible = options.allOrdersChoice && url.searchParams.get('all') !== 'true' ? orders.slice(0, 1) : orders;
+      const selected = visible.filter(order => (!from || order.iso >= from) && (!to || order.iso <= to));
       const total = Math.max(1, Math.ceil(selected.length / rowsPerPage));
       const page = Math.min(total, Math.max(1, Number(url.searchParams.get('page')) || 1));
       let rows = selected.slice((page - 1) * rowsPerPage, page * rowsPerPage).map(order => order.cells);

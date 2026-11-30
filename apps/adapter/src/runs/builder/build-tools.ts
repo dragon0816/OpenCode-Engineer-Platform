@@ -78,13 +78,17 @@ export const builderTools = [{
 }, {
   name: buildTrialTool, readOnly: false, required: ['build', 'case'],
   properties: { build: buildId, case: string(80, 'Short test case name'), parameters: { type: 'object', description: 'Workflow test values' },
+    uploads: { type: 'object', additionalProperties: { type: 'string' },
+      description: 'Map Workflow upload parameter names to synthetic attachments from this conversation' },
     inputs: { type: 'array', maxItems: 20, items: { type: 'object', properties: { name: string(400), content: string(contentLimit) }, required: ['name', 'content'] },
       description: 'Synthetic test files staged under input/ (Skill and plugin tests)' },
     expect: string(500, 'Text that must appear in the outputs for the case to pass') },
   description: 'Trial a checked build with synthetic or test inputs. A Workflow runs as a preview (writes are only planned). A Skill or plugin runs its tests/test_*.py in the sandbox with the build under input/build/. Results go into the proof bundle.',
-  validate: (args: Args) => only(args, ['build', 'case', 'parameters', 'inputs', 'expect']) && typeof args.build === 'string' && uuid.test(args.build) &&
+  validate: (args: Args) => only(args, ['build', 'case', 'parameters', 'uploads', 'inputs', 'expect']) && typeof args.build === 'string' && uuid.test(args.build) &&
     typeof args.case === 'string' && caseName.test(args.case) &&
     optional(args.parameters, value => !!objectRecord(value) && boundedWorkflowValue(value, 64 * 1024)) &&
+    optional(args.uploads, value => !!objectRecord(value) && Object.keys(value as Args).length <= 4 &&
+      Object.entries(value as Args).every(([name, id]) => /^[a-z][a-z\d_-]{0,63}$/.test(name) && typeof id === 'string' && uuid.test(id))) &&
     optional(args.inputs, inlineInputs) && optional(args.expect, value => str(value, 500)),
 }, {
   name: buildSubmitTool, readOnly: false, required: ['build', 'summary'],
@@ -112,7 +116,7 @@ export const pythonToolDefinition = {
 
 export const builderToolNames = new Set<string>(builderTools.map(({ name }) => name));
 
-export type BuilderInvocation = BuilderContext & { readAttachment: (id: string) => { name: string; data: Buffer };
+export type BuilderInvocation = BuilderContext & { readAttachment: (id: string, original?: boolean) => { name: string; data: Buffer };
   /** OCR for sandbox Python (documents.ocr), built for this turn's assistant and classification. */
   ocr?: () => DocumentOcr };
 
@@ -155,7 +159,7 @@ export async function invokeBuilderTool(name: string, args: Args, context: Build
       case formatTool: return { kind: args.kind, format: formatText(args.kind as string) };
       case buildWriteTool: return builder.write(context, args as Parameters<Builder['write']>[1]);
       case buildCheckTool: return builder.check(context, args.build as string);
-      case buildTrialTool: return await builder.trial(context, args as Parameters<Builder['trial']>[1]);
+      case buildTrialTool: return await builder.trial(context, args as Parameters<Builder['trial']>[1], id => context.readAttachment(id, true));
       case buildSubmitTool: return builder.submit(context, args as Parameters<Builder['submit']>[1]);
       case buildStatusTool: return builder.statuses(context.owner, args.build as string | undefined);
     }

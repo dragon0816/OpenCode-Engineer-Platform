@@ -206,3 +206,13 @@ A capped source or plan that exceeds the checkpoint’s review limit cannot be a
 ## Telegram
 
 After Web installation and profile setup, select the assistant on the Workflow card and enable **Allow this assistant to run the Workflow in chat**. In that assistant’s bound owner bot conversation, send `/run engineering/sde-weekly-report@1.0.0` or `/run` followed by another installed identity. For a write-enabled Workflow, choose **Preview only** first. Then start a new run, choose **Apply after review**, confirm the parameters, and review the checkpoint before approving or declining. For the original weekly report, use the Web form if you need the optional Outlook draft. For weekly v2, use the returned run ID to download the files from Capabilities. If Telegram directs you to Capabilities because the plan exceeds its message limit, start a fresh local run there and review the full plan.
+
+## 1.0.22 由 SOP 產生 Sales OI 工作流程的實機驗收
+
+1. 在公司測試電腦開啟本機 OEP，確認主智能體啟用工作流程建構技能，且使用公司核准的模型。到「設定 → 主機權限」為專用測試輸出資料夾建立讀寫授權。記下授權 ID。
+2. 將真實的 Word SOP 和人員對照活頁簿拖到同一個本機對話，確認兩個檔案都已成為對話附件。要求建立可重複執行的 Sales OI 工作流程。提供會計年度的起訖日（7 月 1 日至次年 6 月 30 日）、SOP 未記載的 USD/TWD 對 EUR 匯率，以及輸出資料夾授權 ID。對照檔應為 `.xlsx`，第一張工作表須包含 `Sales Name / Owner` 與 `Sub-Dept.`。試跑另外附上合成對照檔，並用同一期間的合成訂單列。
+3. 檢查草稿的 CRM 與登入來源清單，以及 Sales → Sales Order → All → Advanced Search → Document Date → OK → Go 的操作順序。確認分頁控制項、日期格式與目前畫面一致。SOP 的圖片若沒有替代文字，補充畫面上的欄位名稱或提供已去識別的截圖。實際公司網址和授權 ID 僅保存在本機草稿。若草稿檢查拒絕私有 IP 或內部主機名稱，記錄該項阻礙。
+4. 開啟對話的審核卡，檢查試跑證據後，在「能力 → 工作流程」選擇合成對照檔並執行預覽。在確認關卡選擇繼續，使用合成訂單列驗證報表規則。核對沒有送出 CRM 查詢，也沒有產生 XLSX。勾選同意的主機權限，再核准這個版本。
+5. 執行已核准的工作流程，選擇真實對照檔並核對日期與匯率。在確認關卡先選擇不同意一次，核對 CRM 查詢及輸出資料夾。再開始一次新的執行並同意。若 OEP 專用 Edge 顯示公司登入畫面，在該視窗完成 SSO，交還控制後重新執行。若出現定位或分頁錯誤，記錄錯誤代碼及動作序號，修正草稿後重新審核。
+6. 用相同日期、匯率及對照檔緊接著執行手寫的 `engineering/sap-sales-orders-report@1.0.0`。核對兩份活頁簿的 8 張工作表名稱、欄位、訂單 ID 與筆數。逐格比較 `Monthly Owner Summary` 的業務員 × 月份、各列合計、各月合計與總計，金額四捨五入至分。依訂單 ID 比較 `Enriched Detail` 的分部門與 EUR 金額，並比較 `Unmatched Owners`、`Blank Owner 待確認`、`Unsupported Currency 待確認` 和 `Checks`。未支援幣別的 EUR 欄應空白，且不計入彙總。
+7. 記下核准版本、試跑及兩次執行的結果、差異與錯誤代碼。資料內容相同時，兩種 OEP 工作流程應有相同的 8 張工作表及金額。兩者的檔名與執行參數來源不同。若有金額差異，先依訂單 ID 判斷兩次查詢之間的資料變動，再檢查日期、匯率與對照檔。

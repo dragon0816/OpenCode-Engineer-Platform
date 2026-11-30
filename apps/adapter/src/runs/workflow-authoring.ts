@@ -12,6 +12,7 @@ import { objectRecord } from '../opencode/tool-transport.ts';
 import { runPythonJob } from '../plugins/python.ts';
 import { readWorkflow, type CapabilityLibrary } from './capability-library.ts';
 import { boundedWorkflowValue, checkWorkflow, targets, workflowCatalog } from './workflow-definition.ts';
+import { salesWorkbookTarget } from './workflow-sales-workbook.ts';
 
 const converterFiles = ['document.py', 'catalog.py', 'convert.py', 'extract.py', 'recipes.py',
   'staging.py', 'worktree.py', 'raster.py', 'html_markdown.py', 'html_media.py', 'dashboard.py'];
@@ -119,7 +120,7 @@ export class WorkflowAuthoring {
     const source = segments.map(({ locator, text }) => ({ locator, text }));
     if (!boundedWorkflowValue(source, textLimit)) throw new HttpError(413, 'workflow-sop-too-long');
     const catalog = workflowCatalog.filter(({ target }) => target !== targets.python && target !== targets.coding &&
-      target !== targets.checkpoint);
+      target !== targets.checkpoint && target !== salesWorkbookTarget);
     const response = await knowledge.propose(prompt, { source, catalog }, signal, this.runtime.alias, undefined, 4096);
     if (signal.aborted || !('content' in response) || !boundedWorkflowValue(response.content, textLimit)) {
       throw new HttpError(502, 'workflow-model-failed');
