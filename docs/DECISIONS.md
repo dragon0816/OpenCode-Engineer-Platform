@@ -2269,3 +2269,12 @@ Branch `t3/integ-1023` (main 1.0.22 + external helpers without isolation + Sales
   - coding capability.
 - Real inputs stay on the test PC, named in a local `%USERPROFILE%\OEP-acceptance.json` that is never committed. Reports are structural only.
 - Any extra click, prompt or setting that blocks a run counts as a defect, per the no-gates directive.
+
+## 2026-12-01 Cursor SDK cannot be bundled; install Cursor on the owner's click instead
+
+- `@cursor/sdk` 1.5.2 (npm) is licensed "© Anysphere Inc. All rights reserved. Use is subject to Cursor's Terms of Service". OEP cannot redistribute it inside its installer. T3 Code presumably ships it under its own agreement with Cursor.
+- The SDK signs in with a Cursor API key (`CURSOR_API_KEY`), not the subscription browser login the CLI offers.
+- Decision: when the owner enables Cursor Agent or Gemini CLI and the tool is missing, OEP offers a one-click install.
+  - Cursor: the official installer, which installs the CLI so subscription sign-in works.
+  - Gemini: `npm install -g @google/gemini-cli`.
+  - The SDK route stays possible later as a per-user download with an API key entered through secure secret entry, if the owner prefers API keys.
