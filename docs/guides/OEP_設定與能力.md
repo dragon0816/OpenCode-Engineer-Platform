@@ -15,3 +15,31 @@
 ## MCP、外部幫手與預覽功能
 
 從「設定 → 外部工具」開啟 MCP 管理。連線測試、儲存、本機程式信任、授權助理和套用重啟各有獨立步驟。外部幫手在模型提供者設定中重新檢查。「設定 → 關於」顯示版本與預覽功能。
+
+## 外部幫手（Claude Code、Codex、Cursor、Gemini）
+
+外部幫手是你電腦上已安裝的命令列程式（CLI）。OEP 以你的 Windows 帳號直接執行它，就像你在終端機執行一樣。不需要系統管理員權限，也沒有額外的設定指令碼。
+
+1. 先在「設定 → 關於 → 預覽功能」開啟「外部幫手」。
+2. 用你的 Windows 帳號安裝 CLI，依供應商的安裝說明操作：
+   - Claude Code：官方安裝程式，或 `npm install -g @anthropic-ai/claude-code`
+   - Codex CLI：`npm install -g @openai/codex`
+   - Cursor Agent：Cursor 的 Windows 安裝指令
+   - Gemini CLI：`npm install -g @google/gemini-cli`
+3. 到「設定 → 模型提供者」，選該幫手，按「重新檢查」。OEP 會依序在下列位置尋找 CLI：
+   - 你設定的路徑（Windows 使用者環境變數 `OEP_CLAUDE_CODE_PATH`、`OEP_CODEX_CLI_PATH`、`OEP_CURSOR_AGENT_PATH`、`OEP_GEMINI_CLI_PATH`）
+   - 常見的安裝位置
+   - `PATH`
+4. 畫面顯示「已安裝版本」後，按「登入管理」，再按登入按鈕（例如「使用 Claude 訂閱帳號登入」）。CLI 會自己開啟瀏覽器或顯示裝置代碼，對話框也會顯示同一個連結或代碼。登入完成後，狀態會變成「已登入」。
+5. 若要用 API 金鑰：
+   - Codex：可在「登入管理 → 進階」輸入。
+   - Claude Code、Cursor、Gemini：在 Windows 使用者環境變數設定 `ANTHROPIC_API_KEY`、`CURSOR_API_KEY` 或 `GEMINI_API_KEY`，再重新啟動 OEP。
+6. 勾選「啟用」。Claude Code 需先勾選「我已確認供應商的商業條款」才能啟用。
+
+說明：
+
+- 幫手和你在終端機使用同一份登入。在 OEP 登出，終端機裡的 CLI 也會登出。
+- 你交給幫手的內容會傳送到該供應商的服務。OEP 不依資料分級擋下內容，但含有密鑰或憑證的內容不會送出，OEP 自己的設定與憑證也不會傳給幫手。
+- 幫手在這次工作的資料夾中執行，裡面有你選的專案檔案。修改會依專案資料夾的寫入規則回到專案。
+- 取消或逾時時，OEP 會結束幫手和它啟動的所有程式。
+- 「診斷（Doctor）→ 外部幫手」會顯示每個幫手是否找到、是否已登入，以及版本。

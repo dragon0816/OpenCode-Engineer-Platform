@@ -2127,3 +2127,27 @@ Implements the owner decision above. Gemini CLI (`gemini_cli`, 「Gemini CLI」)
 - Also removed: the classification text and blocks ("機密資料會被擋下", "嚴格模式僅允許公開資料").
 - Kept: secrets are never sent to the model or logged, and the owner starts each helper.
 - `Setup-OEPExternalHelper.ps1` and the isolation code may stay as an optional hardening path, but nothing depends on it.
+
+## 2026-11-30 How external helpers run directly (implementation of the owner decision above)
+
+- **Isolation path removed, not kept as an option.** `Setup-OEPExternalHelper.ps1`, `Uninstall-OEPExternalHelper.ps1`, `external-helper-job.ps1`, `external-helper-setup.ps1`, `external-helper-native.cs`, the Doctor "prepare helper setup command" screen, its HTTP endpoint and the `oep_doctor_prepare_helper_command` chat tool are gone.
+  - Reason: keeping them as an optional mode meant keeping the pinned-executable protocol, the helper account, its credential store and their tests alive with nothing depending on them. The owner asked for the simpler result.
+  - Rejected: an optional "hardened mode" switch. It would bring back a setting and a second code path that most PCs never use.
+- **How a helper starts.** `apps/adapter/src/runs/external-direct.ts` finds the CLI and runs it as a normal child process under the owner's account.
+  - Discovery order: the configured path (user environment variables `OEP_CLAUDE_CODE_PATH`, `OEP_CODEX_CLI_PATH`, `OEP_CURSOR_AGENT_PATH`, `OEP_GEMINI_CLI_PATH`), then the providers' usual install locations, then `PATH`. Tests and the packaged desktop test use the configured path only, so they never start a CLI installed on the test computer.
+  - `.cmd` launchers (npm, Cursor) start through `cmd.exe` with each argument quoted and escaped, so the fixed helper arguments arrive intact.
+  - The environment is the owner's own, minus OEP's variables (`OEP_*`, `OPENCODE_*`, `LITELLM_*`, `NODE_OPTIONS`, `NODE_TEST_CONTEXT`, `ELECTRON_RUN_AS_NODE`), so gateway credentials never reach a helper. Helpers share the owner's own CLI sign-in, as in a terminal; signing out in OEP also signs out the terminal CLI.
+- **Where it runs.** Work runs in the run's work folder under OEP's data folder, which holds the selected project files. The existing change collection and project review/apply flow is unchanged.
+  - Rejected: running in the real project folder. It would bypass the project's write-review rules and the change list the owner reviews. In direct-mode projects the changes still land in the project folder.
+- **Supervision.** Checks still run one at a time, with deadlines (20 s per probe, 170 s per sign-in, the helper's own limit per run) and a 200,000-byte output limit.
+  - Runs and sign-ins start inside a Windows Job, through `scripts/windows/helper-process-job.ps1`, that is used only for cleanup. When the CLI ends, its leftover processes are ended; when OEP stops the wrapper, the whole tree ends.
+  - Short probes start directly and are ended with `taskkill /T` on timeout, so status checks stay fast on slow PCs.
+- **Sign-in.** It uses each CLI's own login, which opens the browser or prints a device code. The dialog still shows the same link or code. The buttons are enabled as soon as the CLI is found. The Claude terms confirmation is still needed to enable the Claude helper, but no longer to sign in.
+- **API keys.** Codex keeps its key itself (`codex login --with-api-key`, key on stdin). Claude Code, Cursor and Gemini read `ANTHROPIC_API_KEY`, `CURSOR_API_KEY` or `GEMINI_API_KEY` from the owner's environment, as in a terminal. OEP no longer stores those keys.
+  - Rejected: storing them in Windows Credential Manager. The only synchronous store spawns PowerShell on every status check.
+- **Gemini status and sign-out.** Gemini CLI has no such commands, so OEP reads and removes `oauth_creds.json` and `google_accounts.json` in `.gemini` under the owner's profile (or `GEMINI_CLI_HOME`).
+- **Classification.** Helper paths no longer refuse unclassified or confidential labels, the strict mode setting, its endpoint and its UI are gone, and the helper workspace has no classification control.
+  - Content holding a key, token or credential file name is still refused, with the new code `external-secret`.
+  - The general classification labels (attachments, references, projects, vaults) are left as they are for other features.
+- **Status.** The helper status no longer has `isolation`, `pinnedVersion` or setup issues. It reports `installation`, `version`, `login` and an optional `issue` (`timeout`, `failed`).
+  - Doctor reasons are `not-found`, `signed-out`, `timeout` and `failed`. With no launcher at all (tests, other platforms), the error is `external-helper-unavailable`.
