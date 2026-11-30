@@ -32,7 +32,6 @@ const problems = {
   'knowledge-git-signature': message('knowledge.git-problem-signature'),
   'knowledge-git-invalid': message('knowledge.git-problem-invalid'),
   'knowledge-git-rollback': message('knowledge.git-problem-rollback'),
-  'knowledge-git-confidential': message('knowledge.git-problem-confidential'),
 };
 const problem = (code) => problems[code] ?? serverText({ code }, message('knowledge.git-problem-failed'));
 
@@ -116,7 +115,6 @@ export function bindKnowledgeGit(container, refreshVaults) {
     body.append(element('h3', message('knowledge.git-offline-title')), element('p', message('knowledge.git-offline-help')),
       element('h3', message('knowledge.git-section')));
     if (!view.available) { body.append(element('p', message('knowledge.git-missing'))); return; }
-    if (view.confidential) { body.append(element('p', message('knowledge.git-confidential'))); return; }
     const settings = view.settings;
     const form = element('form', undefined, 'knowledge-git-settings');
     const remote = input('text', settings?.remoteUrl ?? '', { id: 'knowledge-git-remote', maxLength: 2048, autocomplete: 'off', spellcheck: false });

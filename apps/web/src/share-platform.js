@@ -713,7 +713,6 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
   const publishForm = find('publish-form');
   const publishSource = find('publish-source');
   const authorization = find('publish-authorization');
-  const classification = find('classification-confirm');
   const submit = find('submit');
 
   function publishing(view) {
@@ -792,7 +791,6 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
     find('publish-detail').hidden = true;
     find('publish-payload').replaceChildren();
     authorization.checked = false;
-    classification.checked = false;
     submit.disabled = true;
   }
 
@@ -838,7 +836,6 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
       publishInput = { ...data, digest, exportedAt };
       const knowledge = data.kind === 'bi_dataset';
       const plugin = data.kind === 'plugin';
-      find('classification-field').hidden = !knowledge;
       setText(find('authorization-label'), knowledge ? message('share.knowledge-rights-confirm')
         : isItem(data.kind) ? message('share.item-rights-confirm') : message('share.authorize-submission'));
       const info = find('publish-info');
@@ -865,13 +862,12 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
       find('publish-preview-heading').focus();
     });
   });
-  const readyToSubmit = () => Boolean(publishInput && authorization.checked &&
-    (publishInput.kind !== 'bi_dataset' || classification.checked));
-  for (const control of [authorization, classification]) control.addEventListener('change', () => { submit.disabled = !readyToSubmit(); });
+  // A knowledge edition needs no separate classification checkbox (DECISIONS 2026-11-30, 1.0.23 gates).
+  const readyToSubmit = () => Boolean(publishInput && authorization.checked);
+  authorization.addEventListener('change', () => { submit.disabled = !readyToSubmit(); });
   submit.addEventListener('click', () => {
     if (readyToSubmit() && window.confirm(t('share.submit-confirm'))) {
-      void run('/submit', { ...publishInput, confirmed: true, authorized: true,
-        ...(publishInput.kind === 'bi_dataset' && { classificationConfirmed: true }) }, showReceipt);
+      void run('/submit', { ...publishInput, confirmed: true, authorized: true }, showReceipt);
     }
   });
 

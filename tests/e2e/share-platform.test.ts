@@ -1043,6 +1043,9 @@ test('uses the synthetic Marketplace for installation, publishing and credential
     const skillDraft = { kind: 'skill', id: 'local-review', namespace: 'synthetic', change: 'minor', note: 'Synthetic first review' };
     const workflowDraft = { kind: 'workflow', id: 'synthetic/local-flow@1.0.0', change: 'patch' };
     assert.equal((await post('publish-preview', { ...skillDraft, note: session }, 422)).errorDetail.code, 'share-publication-sensitive');
+    // The owner's own notes may name intranet hosts, private addresses and local paths (DECISIONS 2026-11-30, 1.0.23 gates).
+    const intranetNote = 'See http://' + [10, 0, 0, 1].join('.') + '/wiki and ' + ['C:', 'Shared', 'Notes'].join(String.fromCharCode(92));
+    assert.equal((await post('publish-preview', { ...skillDraft, note: intranetNote })).nextVersion, '1.0.0');
     const preview = await post('publish-preview', skillDraft);
     assert.equal(preview.nextVersion, '1.0.0');
     assert.equal(preview.origin, portal.origin);
@@ -1100,8 +1103,8 @@ test('uses the synthetic Marketplace for installation, publishing and credential
       namespace: 'synthetic', team: 'synthetic-team', visibility: 'team', note: 'Synthetic calibration edition' };
     assert.equal((await post('publish-preview', { ...dataset, visibility: 'private' }, 422)).errorDetail.code,
       'share-knowledge-private-unavailable');
-    assert.equal((await post('publish-preview', { ...dataset, id: confidential.vault.id }, 422)).errorDetail.code,
-      'share-confidential-knowledge');
+    // A confidential label no longer keeps knowledge off the marketplace (DECISIONS 2026-11-30, 1.0.23 gates).
+    assert.equal((await post('publish-preview', { ...dataset, id: confidential.vault.id })).payload.classification, 'confidential');
     assert.equal(datasetPosts, 0);
     const datasetBrowser = await chromium(join(root, 'dataset-browser'));
     try {
@@ -1127,16 +1130,16 @@ test('uses the synthetic Marketplace for installation, publishing and credential
           form.elements.visibility.dispatchEvent(new Event('input', { bubbles: true }));
           form.requestSubmit();
         })()`);
-        try { await datasetBrowser.ready('document.querySelector("#share-classification-confirm")?.checkVisibility()'); }
+        try { await datasetBrowser.ready('document.querySelector("#share-publish-detail")?.checkVisibility()'); }
         catch (error) {
           const status = await datasetBrowser.evaluate<string>('document.querySelector("#share-status").textContent');
           throw new Error('Knowledge submission preview failed: ' + status, { cause: error });
         }
         assert.equal(await datasetBrowser.evaluate('document.querySelector("#share-publish-info dd:nth-of-type(3)").textContent'),
           locale === 'zh-TW' ? '團隊' : 'Team');
+        // No classification checkbox: the authorization alone enables the submission.
+        assert.equal(await datasetBrowser.evaluate('!!document.querySelector("#share-classification-confirm")'), false);
         await datasetBrowser.evaluate('document.querySelector("#share-publish-authorization").click()');
-        assert.equal(await datasetBrowser.evaluate('document.querySelector("#share-submit").disabled'), true);
-        await datasetBrowser.evaluate('document.querySelector("#share-classification-confirm").click()');
         assert.equal(await datasetBrowser.evaluate('document.querySelector("#share-submit").disabled'), false);
         await datasetBrowser.evaluate('document.querySelector("#share-publish-form").dispatchEvent(new Event("input", { bubbles: true }))');
       });
@@ -1148,8 +1151,8 @@ test('uses the synthetic Marketplace for installation, publishing and credential
     assert.equal(datasetPreview.payload.excerpts, snapshot.passages.length);
     assert.equal(Object.hasOwn(datasetPreview.payload, 'snapshot'), false);
     const datasetSubmit = { ...dataset, digest: datasetPreview.digest, exportedAt: datasetPreview.exportedAt,
-      confirmed: true, authorized: true, classificationConfirmed: true };
-    assert.equal((await post('submit', { ...datasetSubmit, classificationConfirmed: false }, 400)).errorDetail.code, 'share-invalid-input');
+      confirmed: true, authorized: true };
+    assert.equal((await post('submit', { ...datasetSubmit, classificationConfirmed: 'yes' }, 400)).errorDetail.code, 'share-invalid-input');
     const pending = await post('submit', datasetSubmit);
     assert.equal(pending.status, 'pending');
     assert.equal((await post('submit', datasetSubmit)).id, pending.id);

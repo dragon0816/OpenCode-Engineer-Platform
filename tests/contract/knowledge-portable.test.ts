@@ -100,11 +100,11 @@ test('rejects changed cards, excerpts, manifest, incompatible versions and crede
   assert.equal(sha256(bytes).length, 64);
 });
 
-test('a confidential domain requires a second export confirmation and is sticky on import', () => {
+test('a confidential domain exports without a second confirmation and its label is sticky on import', () => {
+  // The label travels with the package but no longer blocks an export (DECISIONS 2026-11-30, 1.0.23 gates).
   const { snapshot } = portableFixture();
   const domain = { id: 'calibration', label: 'Calibration', classification: 'confidential' } as const;
-  assert.throws(() => writePortable(snapshot, { ...options, domains: [domain] }), /knowledge-export-confidential/);
-  const bytes = writePortable(snapshot, { ...options, domains: [domain], confirmConfidential: true });
+  const bytes = writePortable(snapshot, { ...options, domains: [domain] });
   const { manifest, domains } = readPortable(bytes);
   assert.equal(manifest.classification, 'confidential');
   assert.equal(manifest.vaultClassification, 'unclassified');
@@ -114,10 +114,10 @@ test('a confidential domain requires a second export confirmation and is sticky 
     const classified = { ...snapshot, biEdition: { ...snapshot.biEdition, domains: [domain] } };
     store.import(classified, Buffer.from(canonical(classified)));
     assert.equal(store.vaultClassification(snapshot.vault.id)?.label, 'confidential');
-    assert.throws(() => store.exportPortable(snapshot.vault.id, snapshot.publication.revision, {}), /knowledge-export-confidential/);
+    assert.ok(store.exportPortable(snapshot.vault.id, snapshot.publication.revision, {}).length);
     const { id, revision } = store.importPortable(bytes, 'classified.oepkb');
     assert.equal(store.vaultClassification(id)?.label, 'confidential');
     assert.equal(store.classifyVault(id, revision, 'public'), 'confidential');
-    assert.throws(() => store.exportPortable(id, revision, {}), /knowledge-export-confidential/);
+    assert.ok(store.exportPortable(id, revision, {}).length);
   } finally { store.close(); }
 });

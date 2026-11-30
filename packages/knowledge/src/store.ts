@@ -425,7 +425,7 @@ export class KnowledgeStore {
   }
 
   exportPortable(vault: string, revision: string, options: {
-    confirmConfidential?: boolean; includeOriginals?: boolean; domains?: Parameters<typeof editionDomains>[1];
+    includeOriginals?: boolean; domains?: Parameters<typeof editionDomains>[1];
     pluginVersion?: string; exportedAt?: string; secret?: (value: string) => boolean; benchmarkScore?: number;
   }) {
     const { snapshot, portable, classification, originalHashes, domains } = this.portableEdition(vault, revision, options.domains);
@@ -510,7 +510,6 @@ export class KnowledgeStore {
   private importPortableEdition(bytes: Buffer, name: string, marketplace?: { binding: string; namespace: string; source: string; artifact: Buffer },
     gitSubscription?: string) {
     const { manifest, snapshot, editionHash, domains, benchmarks, introduction, benchmarkScore } = readPortable(bytes);
-    if ((marketplace || gitSubscription) && manifest.classification === 'confidential') throw new PortableError('knowledge-export-confidential');
     const scope = marketplace ? ['marketplace', marketplace.binding, marketplace.namespace] : gitSubscription ? ['git', gitSubscription] : ['file'];
     const id = 'oepkb/' + sha256(canonical([...scope, snapshot.vault.id]));
     const prefix = marketplace ? 'marketplace:' + marketplace.binding + ':' : gitSubscription ? 'git:' + gitSubscription + ':' : 'oepkb:';

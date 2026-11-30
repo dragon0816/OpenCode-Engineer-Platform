@@ -332,7 +332,7 @@ test('reads stop after seven days offline and resume after a fresh verification'
   } finally { context.close(); }
 });
 
-test('confidential knowledge bases are never pushed and concurrent publishers cause a conflict', async () => {
+test('confidential knowledge bases publish like others and concurrent publishers cause a conflict', async () => {
   const context = await setup();
   try {
     const { publisher, publisherKnowledge, remote, git } = context;
@@ -344,11 +344,11 @@ test('confidential knowledge bases are never pushed and concurrent publishers ca
     publisherKnowledge.import(gitSnapshot('git-2', '2026-11-22T00:00:00Z', ' Second.'), Buffer.from('git-2'));
     assert.equal((await publisher.prepare(vault))?.state, 'committed');
     assert.equal(publisherKnowledge.classifyVault(vault, 'git-2', 'confidential'), 'saved');
-    const refused = (error: unknown) => error instanceof KnowledgeGitError && error.code === 'knowledge-git-confidential';
-    await assert.rejects(publisher.publish(vault, 'git-2'), refused);
-    assert.throws(() => publisher.configure(vault, { remoteUrl: remote }), refused);
-    assert.equal(await context.remoteRef('refs/heads/published'), head, 'nothing reached the remote');
-    assert.equal(await context.remoteRef(releaseRef(2)), undefined);
+    // A confidential label no longer keeps an edition off Git (DECISIONS 2026-11-30, 1.0.23 gates; replaces D6).
+    await publisher.publish(vault, 'git-2');
+    assert.notEqual(await context.remoteRef('refs/heads/published'), head);
+    assert.ok(await context.remoteRef(releaseRef(2)));
+    assert.doesNotThrow(() => publisher.configure(vault, { remoteUrl: remote, dateFields: { event: 'event_date' } }));
 
     // Someone else advanced the remote: the queued edition is held as a conflict instead of overwriting.
     const otherKnowledge = new KnowledgeStore(join(context.base, 'other-knowledge.sqlite'));

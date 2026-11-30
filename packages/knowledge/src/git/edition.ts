@@ -33,7 +33,7 @@ export type ReleaseAnnotation = {
 };
 
 export class GitEditionError extends Error {
-  readonly code: 'knowledge-git-invalid' | 'knowledge-git-signature' | 'knowledge-git-confidential';
+  readonly code: 'knowledge-git-invalid' | 'knowledge-git-signature';
   constructor(code: GitEditionError['code'], detail?: string) {
     super(detail ? `${code}: ${detail}` : code);
     this.code = code;
@@ -144,10 +144,9 @@ export function projectEdition(portable: Buffer, options: {
     if (error instanceof PortableError) throw error;
     return bad('portable edition');
   }
+  // A confidential label travels with the edition but no longer blocks Git publishing or subscribing (owner directive,
+  // DECISIONS 2026-11-30; replaces D6).
   const { manifest: source, snapshot: original, benchmarks, domains, originals, introduction, benchmarkScore } = edition;
-  if (source.classification === 'confidential' || source.vaultClassification === 'confidential') {
-    throw new GitEditionError('knowledge-git-confidential');
-  }
   if (originals.size) bad('originals are not distributed through Git');
   if (!identifier.test(options.repositoryId) || !Number.isSafeInteger(options.epoch) || options.epoch < 1) bad('repository identity');
   const policy = windowPolicy(options.policy);
@@ -283,9 +282,6 @@ export function reconstructEdition(files: ReadonlyMap<string, Buffer>, manifestS
       edition.editionHash !== manifest.payloadSha256 || edition.snapshot.publication.revision !== manifest.revision ||
       edition.snapshot.schema.sha256 !== manifest.schemaSha256 || canonical(edition.snapshot.vault) !== canonical(manifest.vault)) {
     bad('edition digests');
-  }
-  if (manifest.classification === 'confidential' || manifest.vaultClassification === 'confidential') {
-    throw new GitEditionError('knowledge-git-confidential');
   }
   return { manifest, portable, snapshot: edition.snapshot };
 }

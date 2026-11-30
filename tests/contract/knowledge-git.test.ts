@@ -114,15 +114,14 @@ test('reconstruction rejects tampered, extra, missing and renamed files', () => 
   assert.equal(reconstructEdition(relabelled, sha256(manifest)).manifest.policy.windowDays, 365);
 });
 
-test('confidential editions are never projected into Git', () => {
+test('confidential editions are projected into Git with their label', () => {
+  // The label no longer blocks Git (DECISIONS 2026-11-30, 1.0.23 gates; replaces D6); it stays in the manifest.
   const snapshot = gitSnapshot();
-  const portable = writePortable(snapshot, { classification: 'confidential', confirmConfidential: true, exportedAt: preparedAt });
-  assert.throws(() => projectEdition(portable, identity), (error: unknown) =>
-    error instanceof GitEditionError && error.code === 'knowledge-git-confidential');
-  const domains = writePortable(snapshot, { classification: 'unclassified', confirmConfidential: true, exportedAt: preparedAt,
+  const portable = writePortable(snapshot, { classification: 'confidential', exportedAt: preparedAt });
+  assert.equal(projectEdition(portable, identity).manifest.vaultClassification, 'confidential');
+  const domains = writePortable(snapshot, { classification: 'unclassified', exportedAt: preparedAt,
     domains: [{ id: 'secret-domain', label: 'Secret domain', classification: 'confidential' }] });
-  assert.throws(() => projectEdition(domains, identity), (error: unknown) =>
-    error instanceof GitEditionError && error.code === 'knowledge-git-confidential');
+  assert.equal(projectEdition(domains, identity).manifest.classification, 'confidential');
 });
 
 test('release tags bind the commit, sequence and key, and reject unsigned or foreign tags', () => {
