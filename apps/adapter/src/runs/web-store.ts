@@ -61,6 +61,7 @@ export type AgentSettings = {
 };
 type WebOwner = { agentId: string; workspaceID: string; origin?: 'delegation' };
 export const previewFeatures = ['externalAgents', 'workflows', 'selfGrowth'] as const;
+const defaultPreviewFeatures = ['externalAgents', 'workflows'] as const;
 const workbenchDefaults = { sidebarExpanded: true, sidebarOverlayOpen: false, markdownPreview: true, htmlPreview: false, wrapCommands: false };
 const workbenchSettingsPrefix = 'workbench-settings:';
 
@@ -979,9 +980,10 @@ export class WebStore extends Ledger {
     this.db.prepare('INSERT INTO web_settings_audit (section, changed_at) VALUES (?, ?)').run(section, Date.now());
   }
 
-  previewSettings(defaults: readonly string[]) {
+  previewSettings() {
     const row = this.db.prepare("SELECT section FROM web_settings_audit WHERE section LIKE 'preview-features:%' ORDER BY id DESC LIMIT 1").get();
-    return row ? String(row.section).slice('preview-features:'.length).split(',').filter(name => previewFeatures.some(feature => name === feature)) : defaults;
+    return row ? String(row.section).slice('preview-features:'.length).split(',').filter(name => previewFeatures.some(feature => name === feature))
+      : defaultPreviewFeatures;
   }
 
   savePreviewSettings(input: unknown) {

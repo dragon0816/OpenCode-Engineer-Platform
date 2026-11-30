@@ -26,7 +26,7 @@ export async function verifyGatewaySettingsInBrowser(root: string, capture: bool
   let done = false;
   let launchError: unknown;
   const opened = launch({
-    dataRoot: join(root, 'oep'), colleaguePreview: false,
+    dataRoot: join(root, 'oep'),
     credentials: {
       readCredentials: (names) => Object.fromEntries(names.map((name) => [name, values.get(name)])),
       writeCredential: (name, value) => { if (value === null) values.delete(name); else values.set(name, value); },

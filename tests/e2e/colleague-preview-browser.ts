@@ -17,7 +17,6 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
   let done = false;
   const opened = launch({
     dataRoot: join(root, 'oep'),
-    colleaguePreview: true,
     credentials: {
       readCredentials: (names) => Object.fromEntries(names.map((name) => [name, credentialValues.get(name)])),
       writeCredential: (name, value) => { if (value === null) credentialValues.delete(name); else credentialValues.set(name, value); },
@@ -108,14 +107,14 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     await page.ready(shown('[data-section=about]'));
     await click('[data-section=model]');
     await page.ready(shown('#provider-list'));
-    assert.equal(await page.evaluate(`document.querySelector(${JSON.stringify(helperProviders)}) === null`), true);
+    await page.ready(shown(helperProviders));
     assert.equal(await page.evaluate(shown('[data-section=channels]')), true);
     await click('[data-section=about]');
     assert.equal(await page.evaluate("document.querySelector('#preview-features input[value=sharePlatform]') === null"), true);
     assert.equal(await page.evaluate(shown('#preview-self-growth')), false);
     const checkedFeatures = () => page.evaluate("[...document.querySelectorAll('#preview-features input:checked')].map(input => input.value)");
-    assert.deepEqual(await checkedFeatures(), ['workflows']);
-    for (const name of ['externalAgents', 'selfGrowth']) await click(`#preview-features input[value=${name}]`);
+    assert.deepEqual(await checkedFeatures(), ['externalAgents', 'workflows']);
+    await click('#preview-features input[value=selfGrowth]');
     await click('#preview-features button');
     await page.ready("document.querySelector('#preview-status').textContent === 'Saved'");
     assert.equal(await page.evaluate("document.querySelector('#preview-share-platform') === null"), true);
@@ -156,7 +155,7 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     await click('#open-settings');
     await click('[data-section=about]');
     assert.deepEqual(await checkedFeatures(), ['externalAgents', 'workflows', 'selfGrowth']);
-    await click('#preview-features input[value=workflows]');
+    for (const name of ['externalAgents', 'workflows']) await click(`#preview-features input[value=${name}]`);
     await click('#preview-features button');
     await page.ready("document.querySelector('#preview-status').textContent === 'Saved'");
     assert.equal(await page.evaluate('document.documentElement.lang'), 'en');
@@ -167,6 +166,7 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     assert.equal(await hiddenCardReviews(), 2);
     await click('#open-settings');
     await click('[data-section=model]');
+    assert.equal(await page.evaluate(`document.querySelector(${JSON.stringify(helperProviders)}) === null`), true);
     await page.ready(`document.querySelector('#default-alias').value === ${JSON.stringify(aliases[1])}`);
     assert.equal(await page.evaluate(shown('#open-gateway-setup')), false);
     await click('#open-gateway-settings');
@@ -181,10 +181,10 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     await page.ready("window.__beforeReload !== true && document.querySelector('#connection')?.textContent === 'Connected'");
     await click('#open-settings');
     await click('[data-section=about]');
-    assert.deepEqual(await checkedFeatures(), ['externalAgents', 'selfGrowth']);
+    assert.deepEqual(await checkedFeatures(), ['selfGrowth']);
     assert.equal(await capabilityStatus('workflows'), 404);
     assert.equal(await cardReviewStatus(), 404);
-    console.log('Colleague preview Chromium setup, default Workflows, model selection, and persisted previews passed in zh-TW and en.');
+    console.log('Colleague Chromium setup, default helpers and Workflows, model selection, and persisted previews passed in zh-TW and en.');
   } finally {
     if (navigated && !done) {
       // The browser pairing is scoped to the latest OEP origin after a restart.

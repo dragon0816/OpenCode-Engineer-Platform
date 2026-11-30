@@ -40,8 +40,7 @@ test('Chromium runs the questionnaire sample and confirms a low-confidence field
         return assert.fail('Unexpected Gateway request from the OCR Workflow');
       } }, profile);
     try {
-      const app = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined, undefined,
-        { colleaguePreview: true });
+      const app = await startAdapter(root, runtime, () => {}, false);
       try {
         const page = await chromium(join(root, 'chromium'));
         try {

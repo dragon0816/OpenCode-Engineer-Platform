@@ -30,8 +30,7 @@ test('paired Chromium approves folders and checks each required grant before ins
     },
   }, profile);
   try {
-    const app = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined, undefined,
-      { colleaguePreview: true });
+    const app = await startAdapter(root, runtime, () => {}, false);
     try {
       const page = await chromium(join(root, 'chromium'));
       const click = (selector: string) => page.evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
