@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { validateHeaderValue } from 'node:http';
-import { discoverGatewayModels, gatewayAliases, gatewayCredentialNames, gatewayPing, maxSelectedModels } from '../opencode/gateway.ts';
+import { discoverGatewayModels, gatewayAliases, gatewayCredentialNames, gatewayPing, localGatewayRestarting, maxSelectedModels } from '../opencode/gateway.ts';
 import type { GatewayConnection, GatewayModelCatalog } from '../opencode/gateway.ts';
 import type { CredentialEnvironment } from '../runs/custom-mcp-credentials.ts';
 import type { WebStore } from '../runs/web-store.ts';
@@ -42,7 +42,8 @@ async function checkConnection(connection: GatewayConnection, fetchGateway: type
     } catch (error) {
       if (required) {
         const code = (error as { cause?: { code?: string } } | null)?.cause?.code ?? '';
-        issue = new HttpError(400, /CERT|TLS|SSL/.test(code) ? 'gateway-setup-tls' : 'gateway-setup-unreachable');
+        issue = new HttpError(400, localGatewayRestarting(connection.url, error) ? 'local-gateway-restarting' :
+          /CERT|TLS|SSL/.test(code) ? 'gateway-setup-tls' : 'gateway-setup-unreachable');
       }
       throw error;
     }
@@ -117,7 +118,24 @@ export function gatewaySetup(store: WebStore, credentials: CredentialEnvironment
     }
     tested.clear();
   }
+  function setupConnection(input: Record<string, unknown>) {
+    if ((input.key === '' || input.key === undefined) && store.gatewayHandoffNeedsModel()) {
+      const stored = current();
+      if (gatewayAddress(input.url) === gatewayAddress(stored.url)) return gatewayInput({ ...input, key: stored.key });
+    }
+    return gatewayInput(input);
+  }
   return {
+    async applyHandoff(input: { url: string; key: string; defaultModel?: string }) {
+      const connection = gatewayInput(input);
+      let catalog: GatewayModelCatalog | undefined;
+      let restarting = false;
+      try { catalog = await checkConnection(connection, fetchGateway); }
+      catch (error) { restarting = error instanceof HttpError && error.detail.code === 'local-gateway-restarting'; }
+      const alias = input.defaultModel && catalog?.ids.includes(input.defaultModel) ? input.defaultModel : undefined;
+      persist(connection, () => store.saveGatewayHandoff(catalog, gatewayAliases, alias));
+      return alias ? 'configured' : catalog ? 'select-model' : restarting ? 'local-gateway-restarting' : 'models-failed';
+    },
     state() {
       const { url, key } = current();
       return { url: gatewayAddress(url) ?? null, keyConfigured: Boolean(key) };
@@ -139,11 +157,11 @@ export function gatewaySetup(store: WebStore, credentials: CredentialEnvironment
       apply(() => persist(connection, () => store.saveGatewayConnection(result.catalog, builtIns, alias)));
     },
     async test(session: string, input: Record<string, unknown>) {
-      const catalog = await test(session, gatewayInput(input));
+      const catalog = await test(session, setupConnection(input));
       return { models: catalog.ids, maxSelected: maxSelectedModels };
     },
     save(session: string, input: Record<string, unknown>) {
-      const connection = gatewayInput(input);
+      const connection = setupConnection(input);
       const catalog = match(session, connection)?.catalog;
       if (!catalog) throw new HttpError(400, 'gateway-setup-retest');
       const { selected, alias, locale } = input;

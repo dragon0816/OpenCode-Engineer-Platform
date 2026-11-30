@@ -62,7 +62,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
 - 先停止 OEP，維護完成後再啟動。Backup-OEP.ps1 預設在「文件」中的 OEP-Backups 建立備份資料夾。可用 -Destination 指定完整路徑。-KeepLast 14 保留最近 14 份由本工具建立且通過清單驗證的備份。
 - 建議每天在使用者仍登入且 OEP 已關閉時備份。從安裝版本的 scripts\windows 內執行 Register-BackupTask.ps1 -At '20:00' 可登記每日排程。OEP 還在執行時，備份會拒絕開始。可在工作排程器檢查結果，並確認最新備份資料夾已建立。
 - 執行 Restore-OEP.ps1 -Backup '備份資料夾完整路徑'。若顯示「資料目錄已有檔案」，請改用空目錄，或在確認要取代時加上 -Force -ConfirmReplaceData "REPLACE OEP DATA"。強制回復先在旁邊的 oep-safety-backups 目錄留一份備份，並保留重新命名的原資料目錄。
-- 顯示「回復比對通過」後，按畫面名稱重新設定 Windows 的使用者環境變數。執行 Check-OEP-Credentials.ps1 查看各名稱的設定狀態，再開啟 OEP。備份流程沒有讀取使用者環境變數的值。請把備份放在只有自己有權讀取的位置。
+- 顯示「回復比對通過」後，執行 Check-OEP-Credentials.ps1 查看各項認證的設定狀態。需要補設時，請透過 OEP 的 Gateway 設定與各功能的設定方式重新輸入。備份只記錄所需的認證名稱，不讀取金鑰或其他認證值。請把備份放在只有自己有權讀取的位置。
 - 如果回復中斷，保持 OEP 關閉，檢查資料目錄旁的 oep-restore-original 和 oep-restore-staging 目錄。若原資料目錄消失，將 oep-restore-original 改回原本的名稱，再重新執行回復。遇到「檔案大小或 SHA-256 不符。」時請改用完整備份。
 
 ## 資料位置與預演

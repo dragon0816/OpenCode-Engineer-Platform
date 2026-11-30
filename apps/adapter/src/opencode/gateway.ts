@@ -9,7 +9,7 @@ import { countModelTools, limitHistory } from './turn-limits.ts';
 import type { TurnBoundary } from './turn-limits.ts';
 import { allowedToolDefinitions, authorizeToolCalls, hideRejectedSkills, matchesNonce } from './scoped-completion.ts';
 import { stripTransport, stripTransportText } from './tool-transport.ts';
-import { readUserCredentials, writeUserCredential } from '../runs/custom-mcp-credentials.ts';
+import { windowsCredentials } from '../runs/custom-mcp-credentials.ts';
 import type { CredentialEnvironment } from '../runs/custom-mcp-credentials.ts';
 import { searchResults, searchToolName, type SearchArgs } from './web-tools.ts';
 
@@ -24,9 +24,10 @@ export type GatewayModelCatalog = {
 };
 
 export const gatewayCredentialNames = ['OEP_LITELLM_BASE_URL', 'OEP_LITELLM_API_KEY'] as const;
-export const gatewayCredentialEnvironment: CredentialEnvironment = {
-  readCredentials: readUserCredentials, writeCredential: writeUserCredential,
-};
+export const gatewayCredentialEnvironment = windowsCredentials({
+  [gatewayCredentialNames[0]]: 'OEP/Gateway/base-url',
+  [gatewayCredentialNames[1]]: 'OEP/Gateway/api-key',
+});
 
 export function gatewayCredentialValues(credentials?: CredentialEnvironment) {
   const [urlName, keyName] = gatewayCredentialNames;
@@ -91,6 +92,18 @@ export function gatewayEndpoint(options: GatewayConnection, endpoint: string, ve
   target.pathname = `${base}${versioned ? '/v1' : ''}/${endpoint}`;
   return { target, markers: [options.key, options.url, configured.origin, configured.host, configured.hostname] };
 }
+
+export function localGatewayRestarting(url: string, error: unknown) {
+  const host = URL.parse(url)?.hostname;
+  if (!host || !(host === 'localhost' || host === 'localhost.' || host === '[::1]' || host.startsWith('127.') &&
+      /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host))) return false;
+  const failure = error as { code?: unknown; cause?: { code?: unknown; errors?: { code?: unknown }[] } } | null;
+  return failure?.code === 'ECONNREFUSED' || failure?.cause?.code === 'ECONNREFUSED' ||
+    (Array.isArray(failure?.cause?.errors) && failure.cause.errors.length > 0 &&
+      failure.cause.errors.every(issue => issue?.code === 'ECONNREFUSED'));
+}
+
+export const localGatewayRestartMessage = 'The local gateway is restarting. Try again in a minute.';
 
 export async function gatewayDiscoveryJson(target: URL, options: GatewayConnection, signal: AbortSignal) {
   signal.throwIfAborted();
@@ -346,12 +359,15 @@ export async function startGateway(options: GatewayConnection & {
       status = abort.signal.aborted ? 499 : 502;
       error = abort.signal.aborted ? 'cancelled' :
         reason instanceof DOMException && reason.name === 'TimeoutError' ? 'timeout' :
+        upstreamStatus === null && localGatewayRestarting(options.url, reason) ? 'local-gateway-restarting' :
         upstreamStatus === null ? 'transport' : 'invalid-completion';
     } finally {
       outages.delete(abort);
       options.trace({ request: id, status, upstreamStatus, elapsedMs: Date.now() - started, error, ...completion });
     }
-    if (!response.destroyed && !response.headersSent) send(response, status, { error: { message: `OEP relay status ${status}` } });
+    if (!response.destroyed && !response.headersSent) send(response, status, {
+      error: { message: error === 'local-gateway-restarting' ? localGatewayRestartMessage : `OEP relay status ${status}` },
+    });
   });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);

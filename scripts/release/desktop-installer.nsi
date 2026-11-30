@@ -111,7 +111,7 @@ Section "-Install"
   ${EndIf}
   DetailPrint "$(Installing)"
   ; The installer is a 32-bit program. Sysnative starts the 64-bit Windows PowerShell.
-  nsExec::Exec '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\release\scripts\windows\Install-OEPDesktop.ps1" -Source "$PLUGINSDIR\release" -Log "$LogPath" $1'
+  nsExec::Exec '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\release\scripts\windows\Install-OEPDesktop.ps1" -Source "$PLUGINSDIR\release" -Log "$LogPath" -SetupDirectory "$EXEDIR\." $1'
   Pop $0
   RMDir /r "$PLUGINSDIR\release"
   ${If} $0 != 0

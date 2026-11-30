@@ -1937,3 +1937,8 @@ Implements the owner decision above. Gemini CLI (`gemini_cli`, 「Gemini CLI」)
 - Work split:
   - Gateway repo, on the colleague PC, in a branch: the installer script, a logon autostart task, the handoff file, and a fix for the pack-mode restart fallback.
   - OEP: setup orchestration and detection.
+
+## 2026-11-30 Read legacy Gateway environment settings after adopting Credential Manager
+
+- Gateway Settings and desktop handoff use Windows Credential Manager. Existing Gateway user environment values remain readable when a corresponding credential is absent. A successfully saved connection tells the launcher to prefer the stored Windows credentials on its next start.
+- When the handoff has no available default model, OEP stores the connection and keeps the model selection in first-run setup. The setup form displays the address and can test its saved key without exposing the key to the page.

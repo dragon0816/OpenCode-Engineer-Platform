@@ -1,7 +1,28 @@
 import { errorText, request, RequestError } from './api.js';
-import { formatDate, getLocale, joinText, message, optionText, setLocale, setText, textNode } from './i18n.js';
+import { formatDate, getLocale, joinText, message, optionText, setAttribute, setLocale, setText, textNode } from './i18n.js';
 
-export function bindGatewaySetup(state) {
+const handoffMessages = new Map([
+  ['pack-absent', message('gateway.handoff-pack-absent')],
+  ['handoff-missing', message('gateway.handoff-missing')],
+  ['handoff-invalid', message('gateway.handoff-invalid')],
+  ['pack-invalid', message('gateway.handoff-pack-invalid')],
+  ['pack-hash-mismatch', message('gateway.handoff-pack-hash-mismatch')],
+  ['pack-extract-failed', message('gateway.handoff-pack-extract-failed')],
+  ['installer-missing', message('gateway.handoff-installer-missing')],
+  ['installer-other', message('gateway.handoff-installer-other')],
+  ['installer-timeout', message('gateway.handoff-installer-timeout')],
+  ['sign-in-pending', message('gateway.handoff-sign-in-pending')],
+  ['health-failed', message('gateway.handoff-health-failed')],
+  ['copy-failed', message('gateway.handoff-copy-failed')],
+  ['port-busy', message('gateway.handoff-port-busy')],
+  ['key-unavailable', message('gateway.handoff-key-unavailable')],
+  ['settings-failed', message('gateway.handoff-settings-failed')],
+  ['select-model', message('gateway.handoff-select-model')],
+  ['models-failed', message('gateway.handoff-models-failed')],
+  ['local-gateway-restarting', message('server.local-gateway-restarting')],
+]);
+
+export function bindGatewaySetup(state, handoffStage, storedAddress) {
   const find = (id) => document.getElementById(id);
   const dialog = find('gateway-setup');
   const address = find('gateway-url');
@@ -66,9 +87,11 @@ export function bindGatewaySetup(state) {
 
   function open() {
     resetModels();
-    address.value = key.value = '';
+    address.value = saved ? '' : storedAddress ?? '';
+    key.value = '';
+    setAttribute(key, 'placeholder', address.value ? message('gateway.masked-key') : '');
     language.value = getLocale();
-    setText(status, saved ? message('gateway.saved') : '');
+    setText(status, saved ? message('gateway.saved') : handoffMessages.get(handoffStage));
     dialog.showModal();
   }
 
@@ -95,7 +118,11 @@ export function bindGatewaySetup(state) {
     setLocale(language.value);
     find('menu-locale').value = getLocale();
   });
-  for (const field of [address, key]) field.addEventListener('input', () => { resetModels(); setText(status, ''); });
+  for (const field of [address, key]) field.addEventListener('input', () => {
+    setAttribute(key, 'placeholder', address.value.trim() === storedAddress ? message('gateway.masked-key') : '');
+    resetModels();
+    setText(status, '');
+  });
   find('gateway-setup-form').addEventListener('submit', (event) => {
     event.preventDefault();
     if (saved) return;

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { strToU8, zipSync } from 'fflate';
 import { startupStages } from '../../../../packages/contracts/src/startup.ts';
+import { gatewayHandoffStages } from '../../../../packages/contracts/src/gateway-handoff.ts';
 
 export const doctorAreas = ['gateway', 'search', 'web-reading', 'settings', 'helpers', 'marketplace',
   'plugins', 'mcp', 'maintenance', 'backups', 'versions'] as const;
@@ -17,7 +18,7 @@ const searchSource = ['bing', 'duckduckgo', 'brave', 'google', 'yahoo', 'wikiped
 const mcpPhase = ['profile', 'skills', 'permissions', 'workspace', 'broker', 'prompt', 'model', 'tools', 'finished'];
 const rules: Record<DoctorArea, Record<string, Rule>> = {
   gateway: { configured: 'bool', approved: 'count', available: 'count', defaultAvailable: 'bool',
-    latency: ['under-1s', '1-5s', 'over-5s'] },
+    latency: ['under-1s', '1-5s', 'over-5s'], handoffStage: gatewayHandoffStages },
   search: { source: searchSource, fallback: ['none', 'bing', 'duckduckgo'],
     searxngAvailable: 'bool', searxngEnabled: 'bool', searxngState: ['running', 'stopped', 'starting', 'failed', 'unavailable', 'ready', 'idle'],
     gatewayTools: 'count', gatewayDefaultAvailable: 'bool', resultCount: 'count' },

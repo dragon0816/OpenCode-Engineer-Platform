@@ -90,7 +90,9 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
         }
         finally { store.close(); }
       })();
-      const gateway = gatewayCredentialValues(preferUserCredentials ? credentials : undefined);
+      let gateway: ReturnType<typeof gatewayCredentialValues>;
+      try { gateway = gatewayCredentialValues(preferUserCredentials ? credentials : undefined); }
+      catch { gateway = { url: undefined, key: undefined }; } // Keep first-run setup available when Windows credential access fails.
       const settings = gateway.url && gateway.key ? { url: gateway.url, key: gateway.key } : undefined;
       if (!settings) preferUserCredentials = true;
       const runtime = await startRuntime(mkdtempSync(join(root, 'launch-')), undefined, profile, customMcp,

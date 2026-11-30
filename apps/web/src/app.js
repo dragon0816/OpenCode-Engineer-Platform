@@ -3672,7 +3672,7 @@ try {
   gatewayConfigured = !bootstrap.gatewaySetup;
   await voice.loadSettings();
   void voice.refresh(true);
-  bindGatewaySetup(bootstrap.gatewaySetup);
+  bindGatewaySetup(bootstrap.gatewaySetup, bootstrap.gatewayHandoffStage, bootstrap.gatewaySetupAddress);
   bindGatewaySettings(openFeaturePreview, closeTab);
   plugins.connect();
   setText(connection, message('chat.connected'));

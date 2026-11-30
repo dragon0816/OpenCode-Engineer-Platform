@@ -1,0 +1,331 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { test } from 'node:test';
+import { promisify } from 'node:util';
+import { zipSync } from 'fflate';
+import { startAdapter } from '../../apps/adapter/src/main.ts';
+import { gatewaySetup } from '../../apps/adapter/src/http/gateway-setup.ts';
+import { describeTurnError } from '../../apps/adapter/src/http/messages.ts';
+import { gatewayAliases, gatewayCredentialNames, localGatewayRestartMessage, startGateway } from '../../apps/adapter/src/opencode/gateway.ts';
+import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
+import type { Runtime } from '../../apps/launcher/src/runtime.ts';
+import { gatewayHandoffStatusFile } from '../../packages/contracts/src/gateway-handoff.ts';
+import { gatewayInstallerExit, parseGatewayHandoff, parseGatewayManifest, prepareGateway, readGatewayKey } from '../../scripts/windows/gateway-handoff.ts';
+import { webAPI } from '../e2e/web-api.ts';
+
+const exec = promisify(execFile);
+const setup = resolve('scripts/windows/Install-OEPDesktop.ps1');
+const handoffTool = new URL('../../scripts/windows/gateway-handoff.ts', import.meta.url).href;
+const gatewayTool = new URL('../../apps/adapter/src/opencode/gateway.ts', import.meta.url).href;
+const fixtureUrl = 'http://127.0.0.1:4000';
+const defaultModel = 'synthetic-default';
+const installDir = 'C:\\Gateway Fixture';
+const keyName = 'GATEWAY_KEY';
+const handoff = {
+  formatVersion: 1, baseUrl: fixtureUrl, healthUrl: fixtureUrl + '/health/liveliness',
+  keyFile: installDir + '\\.env', keyName, defaultModel, installDir, version: '1.0.0',
+};
+const manifest = {
+  formatVersion: 1, name: 'Gateway fixture', version: '1.0.0', archive: 'fixture.zip', sha256: '0'.repeat(64),
+  installer: 'setup/install.ps1', installerArgs: [], defaultInstallDir: installDir, healthUrl: handoff.healthUrl,
+};
+
+test('gateway pack manifest requires the contract fields and safe Windows paths', () => {
+  assert.deepEqual(parseGatewayManifest(manifest), {
+    archive: manifest.archive, sha256: manifest.sha256, installer: manifest.installer, installerArgs: [],
+  });
+  for (const key of Object.keys(manifest)) {
+    const value: Record<string, unknown> = { ...manifest };
+    delete value[key];
+    assert.equal(parseGatewayManifest(value), undefined, key);
+  }
+  for (const installer of ['../install.ps1', 'setup\\..\\install.ps1', 'setup/./install.ps1', '/install.ps1',
+    'C:\\install.ps1', 'C:install.ps1', '\\\\remote\\share\\install.ps1', 'setup/aux/install.ps1', 'setup/install.cmd']) {
+    assert.equal(parseGatewayManifest({ ...manifest, installer }), undefined, installer);
+  }
+  for (const archive of ['../fixture.zip', 'C:\\fixture.zip', '//remote/fixture.zip', 'folder/fixture.zip', 'fixture.zip ', 'NUL.zip']) {
+    assert.equal(parseGatewayManifest({ ...manifest, archive }), undefined, archive);
+  }
+  for (const fields of [{ formatVersion: '1' }, { sha256: 'g'.repeat(64) }, { installerArgs: 'arg' }, { installerArgs: [7] }]) {
+    assert.equal(parseGatewayManifest({ ...manifest, ...fields }), undefined);
+  }
+});
+
+test('gateway handoff requires absolute keyFile and HTTP addresses, with an optional default model', () => {
+  assert.deepEqual(parseGatewayHandoff(handoff), {
+    baseUrl: handoff.baseUrl, healthUrl: handoff.healthUrl, keyFile: handoff.keyFile, keyName, defaultModel,
+  });
+  assert.ok(parseGatewayHandoff({ ...handoff, defaultModel: undefined }));
+  for (const key of Object.keys(handoff).filter(name => name !== 'defaultModel')) {
+    const value: Record<string, unknown> = { ...handoff };
+    delete value[key];
+    assert.equal(parseGatewayHandoff(value), undefined, key);
+  }
+  for (const fields of [{ keyFile: '.env' }, { keyFile: 'C:.env' }, { keyName: 'KEY=unexpected' },
+    { baseUrl: 'http://example.test#fragment' }, { healthUrl: 'http://user@example.test' }, { defaultModel: 17 }]) {
+    assert.equal(parseGatewayHandoff({ ...handoff, ...fields }), undefined);
+  }
+});
+
+test('gateway key reader matches only the named assignment and accepts CRLF, BOM and paired quotes', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'gw-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(root, '.env');
+  const marker = randomUUID();
+  for (const quote of ["'", '"', '']) {
+    writeFileSync(path, '\uFEFFOTHER_VAR=ignored\r\n#GATEWAY_KEY=ignored\r\nGATEWAY_KEY_OTHER=ignored\r\n' +
+      keyName + '=' + quote + marker + quote + '\r\n');
+    assert.ok(await readGatewayKey(path, keyName) === marker);
+    assert.equal(await readGatewayKey(path, 'NOT_PRESENT'), undefined);
+  }
+  writeFileSync(path, '\uFEFF' + keyName + '="' + marker + '"\r\n');
+  assert.ok(await readGatewayKey(path, keyName) === marker);
+});
+
+test('gateway installer result maps documented exit codes', () => {
+  assert.deepEqual([0, 10, 20, 30, 40, 42, null].map(gatewayInstallerExit), [
+    'installer-ok', 'sign-in-pending', 'health-failed', 'copy-failed', 'port-busy', 'installer-other', 'installer-other',
+  ]);
+});
+
+test('an open health route or valid handoff skips the pack', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'gw-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const handoffPath = join(root, 'handoff.json');
+  writeFileSync(join(root, 'oep-gateway-pack.json'), 'invalid pack');
+  assert.equal(await prepareGateway(root, handoffPath, async (target, init) => {
+    assert.equal(target, handoff.healthUrl);
+    assert.equal(init?.redirect, 'manual');
+    assert.equal(init?.headers, undefined);
+    return new Response(null, { status: 200 });
+  }), 'detected');
+  writeFileSync(handoffPath, '\uFEFF' + JSON.stringify({ ...handoff, healthUrl: fixtureUrl + '/other-health' }));
+  assert.equal(await prepareGateway(root, handoffPath, async (target) => {
+    assert.equal(target, fixtureUrl + '/other-health');
+    throw new Error('unavailable');
+  }), 'detected');
+});
+
+test('loopback connection refusal reports a gateway restart without retrying the relay request', async (t) => {
+  let requests = 0;
+  const traces: unknown[] = [];
+  const alias = gatewayAliases[0];
+  const relay = await startGateway({
+    url: 'http://[::1]:4000/v1', key: randomUUID(), alias, trace: value => traces.push(value.error),
+    fetch: async () => { requests++; throw new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } }); },
+  });
+  t.after(() => relay.close());
+  const response = await fetch(relay.baseURL + '/chat/completions', { method: 'POST',
+    headers: { authorization: 'Bearer ' + relay.key, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: alias, messages: [] }) });
+  assert.equal(response.status, 502);
+  assert.deepEqual(await response.json(), { error: { message: localGatewayRestartMessage } });
+  assert.equal(describeTurnError(localGatewayRestartMessage).code, 'local-gateway-restarting');
+  assert.deepEqual(traces, ['local-gateway-restarting']);
+  assert.equal(requests, 1);
+});
+
+test('desktop setup installs OEP after each synthetic gateway pack outcome', { skip: process.platform !== 'win32' }, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'gw-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = join(root, 'src');
+  const windows = join(source, 'scripts', 'windows');
+  mkdirSync(windows, { recursive: true });
+  mkdirSync(join(source, 'config'));
+  writeFileSync(join(source, 'config', 'release.manifest.json'), JSON.stringify({ variant: 'desktop', version: '1.0.0' }));
+  copyFileSync(process.execPath, join(source, 'OEP.exe'));
+  writeFileSync(join(source, 'package.json'), '{"type":"module"}');
+  writeFileSync(join(windows, 'Install-OEP.ps1'), String.raw`
+param($Source, $InstallRoot, $DataRoot)
+$ErrorActionPreference = 'Stop'
+$target = Join-Path $InstallRoot '1.0.0'
+[void][IO.Directory]::CreateDirectory("$target\scripts\windows")
+[void][IO.Directory]::CreateDirectory($DataRoot)
+New-Item -ItemType HardLink -Path "$target\OEP.exe" -Target "$Source\OEP.exe" | Out-Null
+Copy-Item -LiteralPath "$Source\package.json" -Destination $target
+Copy-Item -LiteralPath "$Source\scripts\windows\gateway-handoff.ts" -Destination "$target\scripts\windows"
+[IO.File]::WriteAllText("$InstallRoot\current.json", '{"version":"1.0.0"}')
+Write-Output 'OEP fixture installed'
+`);
+  writeFileSync(join(windows, 'gateway-handoff.ts'), `
+import { join } from 'node:path';
+import { readFile, writeFile } from 'node:fs/promises';
+import { applyGatewayHandoff, prepareGateway } from ${JSON.stringify(handoffTool)};
+import { gatewayCredentialNames } from ${JSON.stringify(gatewayTool)};
+const [action, location, prior] = process.argv.slice(2);
+const path = join(process.env.LOCALAPPDATA, 'oep-gateway', 'handoff.json');
+if (action === 'prepare') console.log(await prepareGateway(location, path, (target, init) =>
+  fetch(target === ${JSON.stringify(handoff.healthUrl)} ? process.env.FIXTURE_GATEWAY + '/not-ready' : target, init)));
+else {
+  const values = {};
+  const stage = await applyGatewayHandoff(location, path, prior, {
+    readCredentials: () => ({ ...values }),
+    writeCredential: (name, value) => { values[name] = value; },
+  });
+  if (Object.keys(values).length) {
+    const [address, key] = gatewayCredentialNames;
+    const expected = await readFile(join(process.env.LOCALAPPDATA, 'test-key'), 'utf8');
+    await writeFile(join(location, 'credentials.json'), JSON.stringify({
+      names: Object.keys(values), url: values[address], matchingKey: values[key] === expected,
+    }));
+  }
+  console.log(stage);
+}
+`);
+  const marker = randomUUID();
+  const calls: string[] = [];
+  let modelListed = true;
+  const server = createServer((req, res) => {
+    calls.push(req.url!);
+    if (req.url === '/health/liveliness') return res.writeHead(200).end();
+    if (req.url === '/v1/models' && req.headers.authorization === 'Bearer ' + marker) {
+      const ids = ['synthetic-other', ...(modelListed ? [defaultModel] : [])];
+      return res.writeHead(200, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ object: 'list', data: ids.map(id => ({ id })) }));
+    }
+    return res.writeHead(404).end();
+  });
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  t.after(() => server.close());
+  const origin = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+  const powerShell = join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+
+  const scenarios = { ok: 'installer-ok', existing: 'detected', 'missing-default': 'installer-ok',
+    absent: 'pack-absent', hash: 'pack-hash-mismatch', traversal: 'pack-extract-failed', 'sign-in': 'sign-in-pending' } as const;
+  for (const [scenario, prepared] of Object.entries(scenarios)) {
+    await t.test(scenario, async () => {
+      calls.length = 0;
+      modelListed = scenario !== 'missing-default';
+      const folder = join(root, scenario);
+      const local = join(folder, 'local');
+      const gw = join(local, 'oep-gateway');
+      const data = join(folder, 'data');
+      const install = join(folder, 'app');
+      const log = join(folder, 'setup.log');
+      const file = join(gw, '.env');
+      const keyFile = 'OTHER=ignore\r\n' + keyName + '="' + marker + '"\r\n';
+      const json = JSON.stringify({ ...handoff, baseUrl: origin + '/v1', healthUrl: origin + '/health/liveliness',
+        keyFile: file, installDir: gw });
+      mkdirSync(local, { recursive: true });
+      writeFileSync(join(local, 'test-key'), marker);
+      if (scenario === 'existing') {
+        mkdirSync(gw);
+        writeFileSync(file, keyFile);
+        writeFileSync(join(gw, 'handoff.json'), json);
+      }
+      if (scenario !== 'absent') {
+        const packScript = String.raw`
+param([string]$Description)
+$ErrorActionPreference = 'Stop'
+if ($Description -cne 'fixture argument with spaces') { exit 77 }
+$gateway = Join-Path $env:LOCALAPPDATA 'oep-gateway'
+[void][IO.Directory]::CreateDirectory($gateway)
+[IO.File]::WriteAllText("$gateway\.env", '${keyFile.trimEnd()}' + [Environment]::NewLine)
+[IO.File]::WriteAllText("$gateway\handoff.json", '${json}')
+[Console]::Out.WriteLine('${marker}')
+[Console]::Error.WriteLine('${marker}')
+exit ${scenario === 'sign-in' ? 10 : 0}
+`;
+        const files = { [manifest.installer]: Buffer.from(packScript),
+          ...(scenario === 'traversal' && { '../escaped.txt': Buffer.from('synthetic') }) };
+        const archive = zipSync(files);
+        writeFileSync(join(folder, manifest.archive), archive);
+        writeFileSync(join(folder, 'oep-gateway-pack.json'), JSON.stringify({ ...manifest,
+          installerArgs: ['-Description', 'fixture argument with spaces'],
+          sha256: scenario === 'hash' ? manifest.sha256 : createHash('sha256').update(archive).digest('hex') }));
+      }
+      const { stdout, stderr } = await exec(powerShell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+        '-File', setup, '-Source', source, '-SetupDirectory', folder, '-Log', log, '-InstallRoot', install, '-DataRoot', data], {
+        env: { ...process.env, TEMP: root, TMP: root, LOCALAPPDATA: local, OEP_DATA_DIR: data, OEP_REPO_ROOT: resolve('.'),
+          FIXTURE_GATEWAY: origin },
+        windowsHide: true,
+      });
+      const setupLog = readFileSync(log, 'utf8');
+      assert.ok(![setupLog, stdout, stderr].some(output => output.includes(marker)), 'Gateway key escaped setup');
+      assert.ok(existsSync(join(install, 'current.json')));
+      const expected = scenario === 'ok' || scenario === 'existing' ? 'configured' : scenario === 'missing-default' ? 'select-model' : prepared;
+      assert.match(setupLog, new RegExp('gateway prepare ' + prepared + '\\r?\\n> Install-OEP.ps1\\r?\\n' +
+        'OEP fixture installed\\r?\\ngateway apply ' + expected));
+      assert.equal(readFileSync(join(data, gatewayHandoffStatusFile), 'utf8'), expected);
+      if (expected !== 'configured' && expected !== 'select-model') {
+        assert.ok(!existsSync(join(data, 'credentials.json')));
+        assert.ok(!calls.includes('/v1/models'));
+        return;
+      }
+      assert.ok(calls.includes('/v1/models'));
+      assert.ok(!calls.includes('/v1/v1/models'));
+      if (scenario === 'existing') assert.ok(calls.includes('/health/liveliness'));
+      assert.deepEqual(JSON.parse(readFileSync(join(data, 'credentials.json'), 'utf8')), {
+        names: [...gatewayCredentialNames], url: origin + '/v1', matchingKey: true,
+      });
+      const db = join(data, 'web', 'web.sqlite');
+      assert.ok(!readFileSync(db).includes(Buffer.from(marker)));
+      const store = new WebStore(db);
+      try {
+        assert.equal(store.gatewayConnectionChanged(), true);
+        if (expected === 'select-model') {
+          assert.equal(store.gatewayHandoffNeedsModel(), true);
+          assert.equal(store.defaultAlias(), undefined);
+        } else {
+          assert.equal(store.gatewayHandoffNeedsModel(), false);
+          assert.deepEqual(store.modelSelection(gatewayAliases), { ids: [defaultModel], defaultAlias: defaultModel });
+        }
+      } finally { store.close(); }
+    });
+  }
+});
+
+test('gateway first-run bootstrap reports the sign-in-pending result', async (t) => {
+  const data = mkdtempSync(join(tmpdir(), 'gw-'));
+  writeFileSync(join(data, gatewayHandoffStatusFile), 'sign-in-pending');
+  const web = join(data, 'web');
+  mkdirSync(web);
+  const runtime = {
+    root: web, version: '2.3.2', alias: gatewayAliases[0], aliases: gatewayAliases, builtInAliases: gatewayAliases,
+    credentialsConfigured: false, aliasHealth: () => [], gatewayObservation: () => ({}),
+    redact: (value: string) => value, endpoint: { request: async () => new Response(null, { status: 503 }) },
+  } as unknown as Runtime;
+  const service = await startAdapter(web, runtime, () => {}, false, () => {}, undefined, undefined, undefined, undefined,
+    { dataRoot: data, gatewayCredentials: { readCredentials: () => ({}), writeCredential: () => assert.fail('Unexpected write') } });
+  t.after(async () => { await service.close(); rmSync(data, { recursive: true, force: true }); });
+  const api = await webAPI(service.pairURL());
+  const bootstrap = await (await api.get('/api/bootstrap')).json();
+  assert.equal(bootstrap.gatewaySetup, 'required');
+  assert.equal(bootstrap.gatewayHandoffStage, 'sign-in-pending');
+  const doctor = await api.post('/api/doctor/v1/status', { area: 'gateway' });
+  assert.equal(doctor.status, 200);
+  assert.equal((await doctor.json()).values.handoffStage, 'sign-in-pending');
+  const locale = readFileSync(new URL('../../apps/web/src/i18n/zh-TW.js', import.meta.url), 'utf8');
+  assert.match(locale, /'gateway.handoff-sign-in-pending': "本機 Gateway 尚未登入公司帳號/);
+});
+
+test('first-run model selection can reuse the stored handoff key for the saved address', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'gw-'));
+  const store = new WebStore(join(root, 'web.sqlite'));
+  t.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+  const key = randomUUID();
+  const writes = new Map<string, string | null>();
+  const models = ['synthetic-a', 'synthetic-b'];
+  const setup = gatewaySetup(store, {
+    readCredentials: () => Object.fromEntries([...writes].map(([name, value]) => [name, value ?? undefined])),
+    writeCredential: (name, value) => { writes.set(name, value); },
+  }, async (target, options) => {
+    if (new URL(String(target)).pathname !== '/v1/models') return new Response(null, { status: 404 });
+    assert.ok(new Headers(options?.headers).get('authorization') === 'Bearer ' + key);
+    return Response.json({ object: 'list', data: models.map(id => ({ id })) });
+  });
+  assert.equal(await setup.applyHandoff({ url: fixtureUrl, key, defaultModel: 'not-listed' }), 'select-model');
+  assert.deepEqual(setup.state(), { url: fixtureUrl + '/', keyConfigured: true });
+  await assert.rejects(setup.test('fixture', { url: fixtureUrl + '/elsewhere', key: '' }), /Gateway 金鑰/);
+  const connection = { url: fixtureUrl + '/', key: '' };
+  assert.deepEqual((await setup.test('fixture', connection)).models, models);
+  setup.save('fixture', { ...connection, selected: models, alias: models[1], locale: 'zh-TW' });
+  assert.equal(store.gatewayHandoffNeedsModel(), false);
+  assert.equal(store.defaultAlias(), models[1]);
+});

@@ -28,6 +28,7 @@
 - [x] 自動測試：`npm run test:desktop`、`npm run test:e2e:desktop`（打包後的 App、合成 Gateway、外掛安裝、維護停止、無遺留程序）。
 - [x] 打包版測試使用記憶體內的專案憑證，驗證 PowerShell 提示字元、專案路徑及終止程序。發行關卡在缺少 ZIP 或 PowerShell 7 時直接失敗，升級測試支援 standard 與 bundled 瀏覽器 ZIP。 [決策紀錄](DECISIONS.md#2026-11-30-require-the-packaged-desktop-release-gate)
 - [x] 修正 Windows PowerShell 執行原則為 Restricted 時桌面版無法啟動。加入啟動階段代碼、雙語原則提示、Doctor 上次失敗階段，並將 OpenCode 首次版本檢查延長至 30 秒。 [決策紀錄](DECISIONS.md#2026-11-30-fix-windows-powershell-desktop-startup)
+- [x] 桌面版安裝程式依交接契約偵測或安裝本機 Gateway，設定 Windows 認證與預設模型，並在首次設定和 Doctor 顯示交接狀態。含合成 Gateway 與 Windows 套件測試。 [安裝指南](guides/OEP_同事安裝與使用指南.md#使用本機-gateway-套件)
 - [x] 整合進 1.0.15 main（含 SearXNG、專用 Edge、預設 Skill、browser-operate）；排程表單 RAG 版本與知識庫標題修正；「尚未連線」根因（升級測試資料的 MCP 缺 `name`）已修。見 [決策紀錄](DECISIONS.md#2026-11-28-desktop-app-integrated-into-1015-main-1016)。
 - [x] 桌面版與瀏覽器版使用 Gateway 語音聽寫，輸入設定可測試與選擇模型；瀏覽器版保留內建聽寫。 [決策紀錄](DECISIONS.md#2026-11-28-gateway-dictation-in-desktop-and-browser-mode)
 - [x] 統一對話輸入區的檔案與資料夾選取，依格式、大小與保密規則上傳或引用本機。在輸入框上方顯示可預覽與移除的附件。 [決策紀錄](DECISIONS.md#2026-11-29對話輸入區統一附件操作)

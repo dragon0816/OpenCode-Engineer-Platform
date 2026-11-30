@@ -12,7 +12,7 @@ import { parseBiQuery } from '../../../../packages/knowledge/src/bi/query.ts';
 import type { Runtime } from '../../../launcher/src/runtime.ts';
 import { knowledgeMcpName, knowledgeToolName } from '../opencode/knowledge-mcp.ts';
 import { call } from '../opencode/client.ts';
-import { providerID } from '../opencode/gateway.ts';
+import { localGatewayRestartMessage, providerID } from '../opencode/gateway.ts';
 import { waitForOutcome } from '../opencode/reconcile.ts';
 import { awaitBrokerReady, createSession, latestMessages, promptID, settledSubmissionCount, submitOnce, validateSessionProfile,
   withReadyPeer } from '../opencode/sessions.ts';
@@ -1596,7 +1596,8 @@ export class ChatService {
       const verified = outcome === 'succeeded' && calls.some((call) => call.status === 200 && call.output !== 'empty');
       const answer = verified && (delegation || (!input.workbook && !workbookWritten)) && await replied();
       if (!verified || (!input.workbook && !workbookWritten && !answer) || (delegation && !answer)) {
-        if (calls.some((call) => call.error === 'timeout')) error = 'The model gateway timed out. Try again when the service is available';
+        if (calls.some((call) => call.error === 'local-gateway-restarting')) error = localGatewayRestartMessage;
+        else if (calls.some((call) => call.error === 'timeout')) error = 'The model gateway timed out. Try again when the service is available';
         else if (calls.length && calls.every((call) => call.output === 'empty')) error = 'The model returned an empty response. Try again';
         else error = 'The model request failed. Try again when the service is available';
       } else {
@@ -1629,9 +1630,10 @@ export class ChatService {
       if (cancelled.aborted || exceeded) state = 'cancelled';
       else if (sent) {
         state = 'indeterminate';
-        error = this.runtime.gatewaySince(cursor).some((call) => call.error === 'timeout')
-          ? 'The model gateway timed out. OEP requested cancellation and will check the session'
-          : 'The turn could not be confirmed. OEP requested cancellation and will check the session';
+        const calls = this.runtime.gatewaySince(cursor);
+        error = calls.some((call) => call.error === 'local-gateway-restarting') ? localGatewayRestartMessage :
+          calls.some((call) => call.error === 'timeout') ? 'The model gateway timed out. OEP requested cancellation and will check the session' :
+            'The turn could not be confirmed. OEP requested cancellation and will check the session';
         try { await client.session.interrupt({ sessionID }, call()); }
         catch { /* The durable inbox and active status remain authoritative. */ }
       } else if (reason instanceof HttpError) error = reason.message;

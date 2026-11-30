@@ -11,9 +11,12 @@ function CredentialNames-OEP($Path) {
     } finally { Clear-OEPArtifact $report }
 }
 function CredentialStatus-OEP($Names) {
-    Check-OEP '讀取使用者環境變數狀態失敗。' 'web/web.sqlite'
+    $gateway = Invoke-OEPDataTool (Maintenance-Node) "$PSScriptRoot/data-snapshot.mjs" @('gateway-credential-status') '讀取 Gateway 認證狀態失敗。' 'web/web.sqlite'
+    $gateway = $gateway | ConvertFrom-Json
+    Check-OEP '讀取使用者認證狀態失敗。' 'web/web.sqlite'
     foreach ($name in $Names) {
-        $configured = ![string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name, 'User'))
+        $configured = if ($gateway.PSObject.Properties[$name]) { $gateway.$name }
+            else { ![string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name, 'User')) }
         $status = if ($configured) { '已設定' } else { '未設定' }
         Write-Output "$name $status"
     }

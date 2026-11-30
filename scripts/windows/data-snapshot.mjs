@@ -35,6 +35,7 @@ import { diagnosticPath, isOepDatabase } from './snapshot-paths.mjs';
 import { mcpOAuthFolder } from '../../apps/adapter/src/opencode/mcp-oauth-storage.ts';
 import { sharePlatformFolder } from '../../apps/adapter/src/share-platform/storage.ts';
 import { mcpOAuthCredentialName } from '../../apps/adapter/src/runs/custom-mcp-credentials.ts';
+import { gatewayCredentialEnvironment, gatewayCredentialNames } from '../../apps/adapter/src/opencode/gateway.ts';
 
 const [mode, root, destination] = process.argv.slice(2);
 const quote = (name) => '"' + name.replaceAll('"', '""') + '"';
@@ -622,6 +623,9 @@ try {
   } else if (mode === 'credentials') {
     const names = await check('web/web.sqlite', '讀取 MCP 憑證名稱失敗。', credentials);
     await check('web/web.sqlite', '寫入憑證名稱清單失敗。', () => writeFileSync(destination, JSON.stringify(names), { flag: 'wx' }));
+  } else if (mode === 'gateway-credential-status') {
+    const stored = gatewayCredentialEnvironment.readCredentials([...gatewayCredentialNames]);
+    console.log(JSON.stringify(Object.fromEntries(gatewayCredentialNames.map(name => [name, Boolean(stored[name])]))));
   } else if (mode === 'reconcile-restore') await reconcileRestore();
   else if (mode === 'reconcile-upgrade') await reconcileUpgrade();
   else if (mode === 'intent-diff') await intentDiff(process.argv[5]);

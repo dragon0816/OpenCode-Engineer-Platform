@@ -1139,7 +1139,30 @@ export class WebStore extends Ledger {
   }
 
   gatewayConnectionChanged() {
-    return Boolean(this.db.prepare("SELECT 1 FROM web_settings_audit WHERE section='gateway-connection' LIMIT 1").get());
+    return Boolean(this.db.prepare("SELECT 1 FROM web_settings_audit WHERE section IN " +
+      "('gateway-connection', 'gateway-handoff-configured', 'gateway-handoff-pending') LIMIT 1").get());
+  }
+
+  gatewayHandoffNeedsModel() {
+    return this.db.prepare("SELECT section FROM web_settings_audit WHERE section IN " +
+      "('gateway-connection', 'gateway-handoff-configured', 'gateway-handoff-pending') OR section LIKE 'gateway-setup-locale:%' " +
+      'ORDER BY id DESC LIMIT 1').get()?.section === 'gateway-handoff-pending';
+  }
+
+  saveGatewayHandoff(catalog: GatewayModelCatalog | undefined, builtIns: readonly string[], alias?: string) {
+    this.transaction(() => {
+      if (catalog && alias) {
+        this.replaceGatewayCatalog(catalog, builtIns, alias);
+        if (this.defaultAlias() !== alias) this.writeModelSelection(this.modelSelection(builtIns).ids, alias);
+        this.confirmGatewayDefault();
+      } else {
+        this.db.exec('DELETE FROM web_model_catalog');
+        this.clearGatewayModelMappings();
+        if (catalog) this.writeModelCatalog(catalog, builtIns);
+      }
+      this.db.exec('DELETE FROM gateway_search_settings');
+      this.auditSettings(alias ? 'gateway-handoff-configured' : 'gateway-handoff-pending');
+    });
   }
 
   gatewayDefaultNeedsReview() {
