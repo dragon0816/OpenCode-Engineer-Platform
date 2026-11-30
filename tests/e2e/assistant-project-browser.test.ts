@@ -372,7 +372,7 @@ async function verifyChoiceGeometry() {
 
     await click('#open-settings');
     await click('[data-section="about"]');
-    await assertChoiceGeometry(page, '#preview-features', 3);
+    await assertChoiceGeometry(page, '#preview-features', 2);
     await click('[data-section="model"]');
     await assertChoiceGeometry(page, '#provider-list');
     await click('#close-settings');
