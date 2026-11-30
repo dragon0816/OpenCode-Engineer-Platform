@@ -66,8 +66,8 @@ export const contentAttributes = [
   '.agent-row summary[aria-label], #sessions [data-agent-start][aria-label]',
 ].join(', ');
 
-const names = /\b(?:OEP|AEP|Atlas|OpenCode|Windows|Telegram|Git|SearXNG|Microsoft|LiteLLM|Bing|Edge|Wikipedia|Wikidata|Google|DuckDuckGo|Brave|Excel|Python|Markdown|JSON|CSV|PNG|JPEG|JPG|PDF|HTML|HTM|TXT|MD|XLSX|ZIP|KiB|MiB|MB|URL|MCP|HTTPS?|TLS|SSH|stdio|SQLite|Schema|WAL|UTF|SHA|BI|IANA|D03|Marketplace|UTC|GMT|Ctrl|Shift|Enter|Esc|End|Home|Tab|ms|soul\.md|light|dark|Codex|Claude Code|Cursor Agent|Cursor CLI|Cursor|Gemini CLI|Gemini|Node\.js|npm|API)\b|\bSkill(?= 即將開放)/gi;
-const fileNames = /\b[^\s<>]+\.(?:txt|md|markdown|xlsx|csv|html?|jpe?g|png|pdf|json|sqlite|exe)\b/gi;
+const names = /\b(?:OEP|AEP|Atlas|OpenCode|Windows|Telegram|Git|SearXNG|Microsoft|LiteLLM|Bing|Edge|Wikipedia|Wikidata|Google|DuckDuckGo|Brave|Excel|Word|PowerPoint|Python|Markdown|JSON|CSV|PNG|JPEG|JPG|PDF|HTML|HTM|TXT|MD|XLSX|ZIP|KiB|MiB|MB|URL|MCP|HTTPS?|TLS|SSH|stdio|SQLite|Schema|WAL|UTF|SHA|BI|IANA|D03|Marketplace|UTC|GMT|Ctrl|Shift|Enter|Esc|End|Home|Tab|ms|soul\.md|light|dark|Codex|Claude Code|Cursor Agent|Cursor CLI|Cursor|Gemini CLI|Gemini|Node\.js|npm|API)\b|\bSkill(?= 即將開放)/gi;
+const fileNames = /\b[^\s<>]+\.(?:txt|md|markdown|xlsx|docx?|pptx?|csv|html?|jpe?g|png|pdf|json|sqlite|exe)\b/gi;
 // Commands and paths are syntax or content. Aliases are the runtime model names.
 const syntax = /@google\/gemini-cli\b|(?<![\w.])\.oepkb\b|\bAsia\/Taipei\b|\bfixture-notice\b|\bSYN-[A-Z0-9]+\b|\bsynthetic-(?:browser|knowledge|mcp-browser|model-[a-d])\b|(?:^|\s)\/(?:new|stop|model|theme|attach|ask|clear-search|help)\b|\b[A-Z]:[/\\][^\r\n ·]+|\b[0-9a-f]{8,}(?:-[\da-f]+)*\b/gi;
 

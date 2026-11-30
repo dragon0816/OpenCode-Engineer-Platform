@@ -4,7 +4,7 @@ import { atRepo } from '../../../launcher/src/paths.ts';
 import { HttpError } from '../http/errors.ts';
 
 export type PickerKind = 'file' | 'folder';
-export type PickerPurpose = 'bi-export' | 'bi-schema';
+export type PickerPurpose = 'bi-export' | 'bi-schema' | 'bi-sources';
 export type ReferencePicker = (kind: PickerKind, locale: 'en' | 'zh-TW', signal: AbortSignal, purpose?: PickerPurpose) => Promise<string[]>;
 
 export const pickLocalReference: ReferencePicker = (kind, locale, signal, purpose) => new Promise((resolve, reject) => {

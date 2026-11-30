@@ -50,7 +50,7 @@ const exact = new Set([
   'tests/oracles/verify_xlsx.py', 'tests/oracles/requirements.txt', 'tests/fixtures/d08/oracle.json',
   'tests/fixtures/knowledge/gold.ts', 'tests/fixtures/knowledge/gold.v1.json', 'tests/fixtures/knowledge/gold.v2.json',
   'workers/office/xlsx_to_text.py', 'workers/files/windows_write.py', 'workers/files/windows_probe.py', 'docs/OPERATIONS.md', 'docs/validation/p2-windows-web.md', 'workers/office/reference_extractors.py', 'workers/files/windows_reference.py', 'workers/bi/worker.py',
-  'workers/files/windows_project.py', 'scripts/windows/project-folder-acl.ps1',
+  'workers/files/windows_project.py', 'workers/files/walk_sources.py', 'scripts/windows/project-folder-acl.ps1',
   'workers/python/sandbox_runner.py', 'workers/python/terminal_runner.py', 'workers/python/oep_logkit/__init__.py', 'workers/python/oep_logkit/text.py',
   'workers/python/office.py', 'scripts/windows/office-capabilities.ps1',
   'workers/python/oep_logkit/tables.py', 'workers/python/oep_logkit/outputs.py', 'workers/python/oep_ocr/__init__.py', 'workers/builder/static_check.py',
