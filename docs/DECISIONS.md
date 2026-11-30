@@ -1962,3 +1962,15 @@ Implements the owner decision above. Gemini CLI (`gemini_cli`, 「Gemini CLI」)
   5. Open OEP.
 - The public OEP repo must not contain the company service URL. AEP's module has an internal default service URL; OEP will not copy it. The upstream URL and model list come from a non-secret `oep-gateway.json` placed next to the OEP setup file (owner's earlier "next to setup" choice), or are entered once in Settings.
 - Planned for 1.0.22, after 1.0.21 ships, so its tests don't compete with the 1.0.21 release gates.
+
+## 2026-11-30 Optional LAN access for the built-in gateway (owner request, 1.0.22)
+
+- During gateway install, ask whether other computers may use this gateway. The default is no.
+- **No:** listen on `127.0.0.1:4000` only, as AEP does. No firewall change.
+- **Yes:**
+  - Listen on all addresses.
+  - Add one Windows Firewall inbound rule for TCP 4000, limited to the Domain and Private profiles and to the local subnet. Never the Public profile.
+  - Adding the rule needs administrator rights, so Windows shows its own UAC prompt for that single step only. Declining keeps the gateway loopback-only and says so.
+- The choice can be changed later in Settings. Turning it off removes the rule, which needs one more UAC prompt.
+- Other computers still need the gateway key on every request, because the health route is the only open one. Settings shows how to give another computer the key: masked, with a one-click copy.
+- Doctor shows the current exposure and whether the firewall rule exists.
