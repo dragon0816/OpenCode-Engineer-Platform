@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join, resolve } from 'node:path';
@@ -352,4 +353,75 @@ test('Settings actions copy the key without returning it and keep loopback when 
     await gateway.setUpstream({ url: 'https://llm.example.com/api', models: 'a, b' });
     assert.deepEqual(calls[0], ['set', '--upstream', 'https://llm.example.com/api', '--models', 'a,b']);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('desktop setup installs the built-in gateway when none is found and records its result', { skip: process.platform !== 'win32' }, async () => {
+  const root = scratch();
+  const server = createServer((request, response) => {
+    if (request.url === '/v1/models') {
+      return response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data: [{ id: 'model-a' }] }));
+    }
+    response.writeHead(404).end();
+  });
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  try {
+    const origin = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+    const source = join(root, 'src');
+    const windows = join(source, 'scripts', 'windows');
+    mkdirSync(windows, { recursive: true });
+    mkdirSync(join(source, 'config'));
+    mkdirSync(join(source, 'vendor', 'llm-gateway'), { recursive: true });
+    writeFileSync(join(source, 'vendor', 'llm-gateway', 'wheels.json'), '{}');
+    writeFileSync(join(source, 'config', 'release.manifest.json'), JSON.stringify({ variant: 'desktop', version: '1.0.22' }));
+    writeFileSync(join(source, 'package.json'), '{"type":"module"}');
+    copyFileSync(process.execPath, join(source, 'OEP.exe'));
+    writeFileSync(join(windows, 'Install-OEP.ps1'), String.raw`
+param($Source, $InstallRoot, $DataRoot)
+$target = Join-Path $InstallRoot '1.0.22'
+[void][IO.Directory]::CreateDirectory("$target\scripts\windows")
+[void][IO.Directory]::CreateDirectory($DataRoot)
+New-Item -ItemType HardLink -Path "$target\OEP.exe" -Target "$Source\OEP.exe" | Out-Null
+Copy-Item -LiteralPath "$Source\package.json" -Destination $target
+Copy-Item -LiteralPath "$Source\scripts\windows\gateway-handoff.ts" -Destination "$target\scripts\windows"
+[IO.File]::WriteAllText("$InstallRoot\current.json", '{"version":"1.0.22"}')
+`);
+    // A fake setup tool: the built-in install writes a key file and handoff like oep_gateway's init would.
+    writeFileSync(join(windows, 'gateway-handoff.ts'), `
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+const [action, ...args] = process.argv.slice(2);
+const home = join(process.env.LOCALAPPDATA, 'oep-gateway');
+appendFileSync(join(process.env.LOCALAPPDATA, 'calls.txt'), action + ' ' + args.slice(2).join(' ') + String.fromCharCode(10));
+if (action === 'prepare') console.log('pack-absent');
+else if (action === 'install-builtin') {
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(home, 'gateway.env'), ['LITELLM_MASTER_KEY', 'fixture'].join('='));
+  console.log('builtin-lan-declined');
+} else console.log(args[1] === 'installer-ok' ? 'configured' : 'settings-failed');
+`);
+    const local = join(root, 'local');
+    const setupDir = join(root, 'setup');
+    mkdirSync(local);
+    mkdirSync(setupDir);
+    writeFileSync(join(setupDir, 'oep-gateway.json'), JSON.stringify({ ...config, upstreamUrl: origin, allowLan: true }));
+    const data = join(root, 'data');
+    const log = join(root, 'setup.log');
+    const powerShell = join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+    await new Promise<void>((done, fail) => execFile(powerShell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+      '-File', resolve('scripts/windows/Install-OEPDesktop.ps1'), '-Source', source, '-SetupDirectory', setupDir, '-Log', log,
+      '-InstallRoot', join(root, 'app'), '-DataRoot', data, '-Silent'],
+    { env: { ...process.env, TEMP: root, TMP: root, LOCALAPPDATA: local, OEP_DATA_DIR: data }, windowsHide: true, timeout: 120_000 },
+    error => error ? fail(error) : done()));
+    const setupLog = readFileSync(log, 'utf8');
+    assert.match(setupLog, /gateway prepare pack-absent\r?\ngateway install-builtin builtin-lan-declined\r?\n> Install-OEP\.ps1/);
+    assert.match(setupLog, /gateway apply configured/);
+    const calls = readFileSync(join(local, 'calls.txt'), 'utf8').trim().split(/\r?\n/);
+    // The fake apply step answers 'configured' only when setup passed 'installer-ok' after the built-in install.
+    assert.deepEqual(calls, ['prepare ', 'install-builtin yes 1.0.22', 'apply']);
+    assert.equal(readFileSync(join(data, 'gateway-builtin.status'), 'utf8'), 'builtin-lan-declined');
+    assert.equal(readFileSync(join(data, 'gateway-handoff.status'), 'utf8'), 'configured');
+  } finally {
+    server.close();
+    rmSync(root, { recursive: true, force: true });
+  }
 });
