@@ -7,7 +7,8 @@ import { guardTab } from './rendered-read.ts';
 import { handoffProbe, WebEdgeError, type EdgeLease, type EdgeTab, type HandoffKind, type WebEdge } from './web-edge.ts';
 
 // General browsing for agents on OEP's dedicated Edge (agent-browser and web-test Skills, DECISIONS 2026-11-28).
-// - No site allowlist, but model-driven browsing reaches only public addresses through the dedicated Edge's proxy.
+// - No site allowlist: model-driven browsing reaches public and intranet hosts through the dedicated Edge's proxy, but
+//   not this computer's loopback addresses (owner directive of 2026-11-30).
 // - Clicks are native mouse events at a hit-tested point, as in oep/browser-operate. Selectors and values are JSON data;
 //   no caller JavaScript runs in the page.
 // - A control that submits data to a site (a POST form, or a button labelled buy, post, send and similar) is never

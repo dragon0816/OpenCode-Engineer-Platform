@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { brotliCompressSync, deflateRawSync, deflateSync, gzipSync } from 'node:zlib';
 import { gatewaySearch } from '../../apps/adapter/src/opencode/gateway.ts';
-import { readableMarkdown, requestPinned, WebReadError, webReader, webReadIssue, webReadMaxBytes } from '../../apps/adapter/src/opencode/web-read.ts';
+import { readableMarkdown, requestPinned, WebReadError, webReader, webReadIssue, webReadMaxBytes, webURL } from '../../apps/adapter/src/opencode/web-read.ts';
 import { hideWebEvidence, webEvidence, webGuidance } from '../../apps/adapter/src/opencode/web-tools.ts';
 import { allowedModelTool, sessionPermissions, webReadTool, webSearchTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
@@ -110,21 +110,26 @@ test('public reader validates each DNS answer and redirect, pins the address, an
       assert.deepEqual(connected, [publicIP, publicIP]);
       assert.equal(lookups, 2);
     });
-    await t.test('rejects IP literals, mixed DNS answers, and an internal redirect before connecting', async () => {
+    await t.test('accepts intranet hosts but rejects this computer, credentials, mixed DNS answers and a loopback redirect', async () => {
+      // Model reads reach intranet hosts since the owner directive of 2026-11-30 (1.0.23 gates); only loopback stays out.
+      const intranet = ['service', 'internal'].join('.');
+      const privateIP = [10, 0, 0, 1].join('.');
+      for (const url of [`http://${privateIP}/`, 'http://169.254.169.254/', `http://${intranet}/`, 'http://wiki/',
+        `http://[${['fd00', '', '1'].join(':')}]/`]) assert.ok(webURL(url), url);
       const credentialed = new URL(article);
       credentialed.username = 'user';
       credentialed.password = 'fixture';
-      const intranet = ['service', 'internal'].join('.');
-      const privateIP = [10, 0, 0, 1].join('.');
-      for (const url of [`http://${privateIP}/`, 'http://127.0.0.1/', 'http://[::1]/', 'http://[::ffff:127.0.0.1]/',
-        'http://169.254.169.254/', `http://${intranet}/`, credentialed.href]) {
+      for (const url of ['http://127.0.0.1/', 'http://[::1]/', 'http://[::ffff:127.0.0.1]/', 'http://localhost/',
+        'http://0.0.0.0/', credentialed.href]) {
         await assert.rejects(read(url, signal, () => {}), /public-url-required/);
       }
       answers = [publicIP, [192, 168, 0, 10].join('.')];
+      assert.equal((await get('/article')).title, 'Synthetic article');
+      answers = [publicIP, '127.0.0.1'];
       await assert.rejects(get('/article'), /public-url-required/);
       answers = [publicIP];
       await assert.rejects(get('/private-redirect'), /public-url-required/);
-      assert.deepEqual(visits, ['/redirect', '/article', '/private-redirect']);
+      assert.deepEqual(visits, ['/redirect', '/article', '/article', '/private-redirect']);
     });
     await t.test('uses one resolved socket address and revalidates on a fresh hop', async () => {
       let resolution = 0;

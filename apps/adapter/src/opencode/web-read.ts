@@ -32,6 +32,34 @@ export function publicAddress(address: string) {
 }
 
 const domainLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+
+// This computer's own addresses: loopback and unspecified, also as IPv4-mapped IPv6.
+const localAddresses = new BlockList();
+localAddresses.addSubnet('127.0.0.0', 8);
+localAddresses.addSubnet('0.0.0.0', 8);
+localAddresses.addAddress('::1', 'ipv6');
+localAddresses.addAddress('::', 'ipv6');
+localAddresses.addSubnet('::ffff:127.0.0.0', 104, 'ipv6');
+localAddresses.addSubnet('::ffff:0.0.0.0', 104, 'ipv6');
+
+/**
+ * Model-initiated web access (web read, rendered read, agent browser, web test) reaches public and intranet hosts since
+ * the owner directive of 2026-11-30 (DECISIONS, 1.0.23 gates). Only this computer's own addresses stay out of reach, so
+ * a page or a model cannot call OEP, the LLM Gateway or other local services.
+ */
+export function reachableAddress(address: string) {
+  const family = isIP(address);
+  return family === 4 ? !localAddresses.check(address) : family === 6 && !localAddresses.check(address, 'ipv6');
+}
+
+/** Any well-formed host name, intranet single-label names included, except localhost. */
+export function reachableHostname(host: string) {
+  const name = host.replace(/\.$/, '').toLowerCase();
+  return name.length > 0 && name.length <= 253 && name.split('.').every(label => domainLabel.test(label)) &&
+    !/(?:^|\.)localhost$/.test(name);
+}
+
+/** Public internet hosts only: still used for search engine domains and result pages. */
 export function publicHostname(host: string) {
   const name = host.replace(/\.$/, '');
   const labels = name.split('.');
@@ -47,7 +75,7 @@ export function webURL(value: string) {
     if (/^(?:access[-_]?token|api[-_]?key|authorization|cookie|credential|key|password|secret|signature|sig|token|x-amz-.+|x-goog-.+)$/i.test(name)) return;
   }
   const host = url.hostname.replace(/^\[|\]$/g, '');
-  if (!(isIP(host) ? publicAddress(host) : publicHostname(host))) return;
+  if (!(isIP(host) ? reachableAddress(host) : reachableHostname(host))) return;
   url.hash = '';
   return url;
 }
@@ -196,7 +224,8 @@ export async function resolveSystem(host: string, signal: AbortSignal) {
   } finally { signal.removeEventListener('abort', cancel); }
 }
 
-export function webReader(lookup = resolvePublic as Lookup, request = requestPinned, render?: RenderedRead,
+// Model reads resolve names with the operating system too, so intranet names and the hosts file work.
+export function webReader(lookup = resolveSystem as Lookup, request = requestPinned, render?: RenderedRead,
   ownerLookup = resolveSystem as Lookup) {
   return async (value: string, parent: AbortSignal, authorize: () => void, options: ReadOptions = {}): Promise<WebPage> => {
     const started = performance.now();
@@ -259,7 +288,7 @@ export function webReader(lookup = resolvePublic as Lookup, request = requestPin
         const host = target.hostname.replace(/^\[|\]$/g, '');
         const addresses = isIP(host) ? [host] : await (owner ? ownerLookup : lookup)(host, signal);
         if (!addresses.length) throw new WebReadError(owner ? 'web-read-unavailable' : 'web-read-public-url-required');
-        if (!owner && addresses.some(address => !publicAddress(address))) throw new WebReadError('web-read-public-url-required');
+        if (!owner && addresses.some(address => !reachableAddress(address))) throw new WebReadError('web-read-public-url-required');
         signal.throwIfAborted();
         authorize();
         // Avoid a second DNS lookup in the HTTP client (DNS rebinding).

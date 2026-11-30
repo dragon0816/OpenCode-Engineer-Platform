@@ -4,7 +4,7 @@ import { mkdirSync } from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
 import { connect as netConnect, isIP, type AddressInfo, type Socket } from 'node:net';
 import { setTimeout as pause } from 'node:timers/promises';
-import { publicAddress, publicHostname, resolvePublic } from '../../adapter/src/opencode/web-read.ts';
+import { reachableAddress, reachableHostname, resolveSystem } from '../../adapter/src/opencode/web-read.ts';
 import { connect, connection, edgeExecutable, releaseProfile } from './edge-cdp.ts';
 
 // OEP's dedicated persistent Edge (see docs/DECISIONS.md, 2026-11-28 "Dedicated persistent Edge implementation").
@@ -13,9 +13,10 @@ import { connect, connection, edgeExecutable, releaseProfile } from './edge-cdp.
 // - Edge runs headless with a 1440×900 viewport, so no window, taskbar button or focus change ever reaches the owner.
 //   For a CAPTCHA, a "verify you are human" check or a sign-in wall, the same profile is reopened as a visible window at
 //   that page and handed to the owner. OEP never solves these checks itself.
-// - Edge reaches the network only through a loopback proxy owned by this module. Model-initiated work may connect only
-//   to checked public addresses. An owner-initiated read may also reach a private host, but only a host its own tab
-//   requested, so a model tab that is open at the same time cannot borrow that permission.
+// - Edge reaches the network only through a loopback proxy owned by this module. Model-initiated work (the 'public'
+//   policy) may connect to public and intranet hosts, resolved by the operating system, but never to this computer's own
+//   loopback addresses (owner directive of 2026-11-30, 1.0.23 gates). An owner-initiated read may also reach a host its
+//   own tab requested, loopback included.
 // - Access is serialized: up to two model reads may share the browser, while owner reads and hand-offs take it alone.
 //   Edge closes with Browser.close so cookies flush, restarts after a crash, stops after an idle period and stops with OEP.
 
@@ -122,11 +123,11 @@ function policyProxy(lookup: Lookup, dial: Dial, ownerDial: (host: string, port:
     // An owner-initiated read may reach any host its own tab asked for, resolved by the operating system.
     if (current.policy === 'owner' && current.grants.has(host)) return Promise.resolve({ address: host, owner: true });
     if (current.policy === 'open') return Promise.resolve({ address: host, owner: true });
-    if (isIP(host)) return Promise.resolve(publicAddress(host) ? { address: host, owner: false } : undefined);
-    if (!publicHostname(host)) return Promise.resolve(undefined);
+    if (isIP(host)) return Promise.resolve(reachableAddress(host) ? { address: host, owner: false } : undefined);
+    if (!reachableHostname(host)) return Promise.resolve(undefined);
     let answer = current.pinned.get(host);
     if (!answer) {
-      answer = lookup(host, current.signal.signal).then(addresses => addresses.length && addresses.every(publicAddress) ?
+      answer = lookup(host, current.signal.signal).then(addresses => addresses.length && addresses.every(reachableAddress) ?
         addresses.find(entry => isIP(entry) === 4) ?? addresses[0] : undefined, () => undefined);
       current.pinned.set(host, answer);
     }
@@ -437,7 +438,7 @@ export class WebEdge {
     mkdirSync(profile, { recursive: true });
     this.profileInUse = !await releaseProfile(profile, signal);
     if (this.profileInUse) throw new WebEdgeError('web-edge-profile-in-use');
-    const proxy = policyProxy(this.options.lookup ?? resolvePublic,
+    const proxy = policyProxy(this.options.lookup ?? resolveSystem,
       this.options.dial ?? ((address, port) => netConnect({ host: address, port })),
       this.options.ownerDial ?? ((host, port) => netConnect({ host, port })),
       url => this.options.blocked?.('address', url));
@@ -588,7 +589,7 @@ export class WebEdge {
       if (policy === 'owner') instance.proxy.grant(host);
       else if (policy === 'allowlist') { if (!origins?.has(edgeOriginKey(target))) return deny('address'); }
       else if (policy === 'open') { /* Workflow website steps may reach any http or https host. */ }
-      else if (!(isIP(host) ? publicAddress(host) : publicHostname(host))) return deny('address');
+      else if (!(isIP(host) ? reachableAddress(host) : reachableHostname(host))) return deny('address');
       if (event.request.headers['Service-Worker'] || event.request.headers['service-worker']) return deny('resource');
       void tab.send('Fetch.continueRequest', { requestId: event.requestId }).catch(() => {});
     });
