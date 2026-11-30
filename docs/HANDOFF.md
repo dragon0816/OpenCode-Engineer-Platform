@@ -768,3 +768,13 @@ Branch `t3/integrate-electron-desktop` (from local main dfe1d89 plus 043f8a6). D
   5. Run live acceptance A1–A7 (`docs/validation/live-acceptance.md`).
   6. Fix and rebuild where needed.
   7. Write the morning report here.
+
+### 2026-12-01 01:20: colleague PC acceptance did not start
+
+- 1.0.24 passed every automated gate on OpenLab01:
+  - part 1: 22/22 after updating two test expectations to the removed gates;
+  - part 2: desktop e2e 5/5 with no skips; install, upgrade, backup, windows, web, excel (real Gateway) and release:bundled all pass;
+  - dry run on a copy of real data: web 34→36, reconcile OK.
+- Setup SHA-256 b5f6ae6d…, 360.2 MiB.
+- The agent sent to the colleague PC (Cursor provider) declined to start. It would not download and silently run an unsigned installer from a temporary tunnel URL, or wire credentials, SSO and a push target, on instructions relayed from another machine that claimed the owner's approval. That caution is reasonable, so the request was not repeated or reworded.
+- Next, with the owner present: the owner installs 1.0.24 on the colleague PC (double-click the setup), then starts the acceptance runs from that PC's own T3 chat, or confirms there, so the approval comes directly from the owner. The setup steps and runs are listed in `docs/validation/live-acceptance.md` and in the TASKS plan.
