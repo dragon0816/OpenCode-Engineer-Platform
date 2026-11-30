@@ -1,5 +1,12 @@
 # OEP 決策紀錄
 
+## 2026-11-30 Stream desktop installer progress
+
+- NSIS 3.11's bundled Unicode `nsExec::ExecToLog` streams setup progress into the details list. Setup passes its UI language to PowerShell. Each localized line also goes to the existing UTF-8 setup log, including with `/S`. The details list receives fixed labels and file counts. The log also keeps maintenance diagnostics and fixed gateway status codes. [NSIS 3.11 nsExec source](https://github.com/NSIS-Dev/nsis/blob/v311/Contrib/nsExec/nsexec.c)
+- The existing NSIS progress control uses its first quarter for extraction. While PowerShell runs, it advances the same control by installation phase and by file count during verification and copying. A machine that blocks PowerShell's native progress updates can still use the streamed details list. The installer uses the bundled NSIS plugin and the Windows progress control. [NSIS 3.11 progress updates](https://github.com/NSIS-Dev/nsis/blob/v311/Source/exehead/exec.c)
+- Maintenance reuses validated paths during hashing and avoids PowerShell provider and pipeline work for each file. Source and staged files still pass inventory, size and SHA-256 checks before a version is published.
+- With the same extracted 1.0.22 release and isolated roots, the instrumented Windows PowerShell install went from 86.4 s to 70.4 s. Source verification went from 19.0 s to 12.6 s, copying from 10.7 s to 8.8 s, and staged verification from 54.8 s to 47.3 s. The built-in gateway setup took 10.2 s with real offline wheels and a simulated logon task. A same-version repair on an empty data root spent 1.1 s on backup and 0.9 s on migration and reconciliation.
+
 ## 2026-11-30 Require the packaged desktop release gate
 
 - The packaged desktop test inherits `NODE_TEST_CONTEXT`. Windows Credential Manager rejects that context with `credential-access`, so the terminal open request failed before starting the helper. The desktop test injects a process-local project secret store through the adapter's existing option. The test reports open errors and the terminal helper's exit code, and launches the desktop window even if the caller inherits `ELECTRON_RUN_AS_NODE`.
