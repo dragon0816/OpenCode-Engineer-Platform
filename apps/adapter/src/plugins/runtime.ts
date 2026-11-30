@@ -8,12 +8,11 @@ import { sourceUploadLimit } from '../../../../packages/knowledge/src/ingest.ts'
 import type { Runtime } from '../../../launcher/src/runtime.ts';
 import type { AssistModel } from '../bi/assist.ts';
 import { biDocumentFile, type DocumentExtraction, type DocumentInput } from '../bi/document-extraction.ts';
-import { ocrFrameLimit, ocrMethods, parseOcr } from '../bi/document-ocr.ts';
+import { documentFileLimit, ocrFrameLimit, ocrMethods, parseOcr } from '../bi/document-ocr.ts';
 import type { DocumentOcr } from '../bi/document-ocr.ts';
 import type { BiProvenance } from '../../../../packages/knowledge/src/bi/ownership.ts';
 import { documentResult } from '../bi/document-worker.ts';
 import { SourceBatch, type PickedRoot } from '../bi/source-batch.ts';
-import { documentFileLimit } from '../bi/document-ocr.ts';
 import { workingRepositoryLimit } from '../bi/working-repository.ts';
 import { HttpError } from '../http/errors.ts';
 import { proposeReview } from '../http/review.ts';
