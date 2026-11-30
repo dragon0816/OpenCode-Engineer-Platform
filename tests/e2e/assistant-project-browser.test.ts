@@ -371,7 +371,8 @@ async function verifyChoiceGeometry() {
 
     await click('#open-settings');
     await click('[data-section="about"]');
-    await assertChoiceGeometry(page, '#preview-features', 3);
+    // Two preview choices remain since the external helper toggle was removed (a828e88).
+    await assertChoiceGeometry(page, '#preview-features', 2);
     await click('[data-section="model"]');
     await assertChoiceGeometry(page, '#provider-list');
     await click('#close-settings');
