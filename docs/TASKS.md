@@ -814,3 +814,12 @@ B1-A（主機權限與 Office）合併到已含 B1-B 的 main。 [決策](DECISI
 - [ ] Read only the key line, then store it in Credential Manager.
 - [ ] Re-run detection from Settings with a 「偵測本機 Gateway」 button, not only during setup.
 - [ ] Add a test with a fake process or command line and a temp folder.
+
+## 1.0.21 chat turn 409 regression (branch `t3/fix-chat-turn-409-regression`)
+
+- [x] Reproduce on a copy of the owner's 1.0.21 data with a fake gateway: long existing conversations failed with relay 409 because OpenCode's auto compaction sent a nonce-less summary request. [Decision](DECISIONS.md#2026-11-30-turn-off-opencode-auto-compaction-1021-chat-turns-failed-with-relay-409)
+- [x] Turn off OpenCode auto compaction in the generated config; the relay's turn limits bound history.
+- [x] Regression test `tests/e2e/long-conversation.test.ts` (in `test:e2e:browser`): fails without the fix, passes with it.
+- [x] Check other assistants (project assistants, BI) and the instrument MCP path through a fake on the copy.
+- [x] External helpers: same `issue: setup` as 1.0.20, no regression; the owner still needs the admin setup.
+- [ ] Release 1.0.22 (or 1.0.21.x) with the fix, then re-upgrade the owner's PC and run one turn in an old long conversation.
