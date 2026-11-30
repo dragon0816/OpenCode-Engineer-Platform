@@ -4,7 +4,10 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
+import { officeToolNames } from '../../apps/adapter/src/opencode/office-tools.ts';
+import { builderToolNames, pythonTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { terminalTool } from '../../apps/adapter/src/opencode/terminal-tools.ts';
+import { officeSkill } from '../../apps/adapter/src/runs/office-input.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
 import { guardedFixtureDirectory } from '../project-test-directory.ts';
@@ -14,7 +17,8 @@ import { completion, toolCall, type WireRequest } from './synthetic-completion.t
 import { dataDirectory } from './test-data.ts';
 import { waitForFixtureBroker, webAPI } from './web-api.ts';
 
-type State = { runs: { id: string; state: string }[]; terminalApproval?: { command: string; code: string }; messages: {
+type State = { runs: { id: string; state: string }[]; terminalApproval?: { command: string; code: string };
+  proposals: { action: string; requestId: string; state: string }[]; messages: {
   tools?: { name: string; output: string; python?: { env: string; run: string; files: { path: string; sha256: string }[] } }[];
 }[] };
 
@@ -28,6 +32,7 @@ test('the paired owner types the isolated terminal confirmation in Chromium in b
   const alias = 'synthetic-agent-terminal';
   const calls: string[] = [];
   const gatewayBodies: string[] = [];
+  let officeGrant: string;
   const command = { program: 'python', args: ['-c', 'from pathlib import Path\nPath("sample.txt").unlink()\n' +
     'Path("output/report.txt").write_text("confirmed result")\nprint("RISKY COMMAND RAN")'], files: ['sample.txt'] };
   const finish = (model: string, content: string) => completion(model, [{ role: 'assistant', content }], 'stop');
@@ -37,7 +42,8 @@ test('the paired owner types the isolated terminal confirmation in Chromium in b
     gatewayBodies.push(body);
     if (body.includes('Reply with exactly OEP-READY.')) return Response.json({ choices: [{ message: { content: 'OEP-READY' }, finish_reason: 'stop' }] });
     const { model, messages, tools } = JSON.parse(body) as WireRequest;
-    assert.ok(tools?.some(item => item.function?.name?.endsWith(terminalTool)));
+    const names = (tools ?? []).map(({ function: fn }) => fn?.name ?? '');
+    for (const name of [...builderToolNames, ...officeToolNames, pythonTool, terminalTool]) assert.ok(names.includes(name), name);
     const lastUser = messages.findLastIndex(message => message.role === 'user');
     const prompt = JSON.stringify(messages[lastUser]?.content);
     const results = messages.slice(lastUser + 1).filter(message => message.role === 'tool');
@@ -63,6 +69,13 @@ test('the paired owner types the isolated terminal confirmation in Chromium in b
     }
     assert.match(JSON.stringify(results[1]), /confirmationRequired/);
     assert.doesNotMatch(JSON.stringify(results[1]), /RISKY COMMAND RAN|\\"code\\":/);
+    if (results.length === 2) {
+      // The relay redacts the mock Gateway hostname inside tool arguments.
+      return completion(model, toolCall(0, 'office-' + calls.length, 'oep_office_outlook_draft', {
+        grant: officeGrant, request: { recipients: ['fixture@example.test'], subject: 'Synthetic draft', body: 'Preview only' },
+      }), 'tool_calls');
+    }
+    assert.match(JSON.stringify(results[2]), /review_required/);
     return finish(model, 'Use the confirmation shown in chat.');
   };
   const runtime = await startRuntime(root, { url: 'http://example.invalid/v1', alias, key: randomUUID(), fetch: synthetic, isolatedJob: true },
@@ -79,6 +92,12 @@ test('the paired owner types the isolated terminal confirmation in Chromium in b
       const { revision } = await json(await api.get('/api/agents'));
       const { agent } = await json(await api.post('/api/agents', { revision, name: 'Synthetic isolated terminal project',
         projectFolder: { path: fixture, classification: 'unclassified', confirm: true } }), 201);
+      for (const name of ['oep-workflow-builder', officeSkill]) {
+        await json(await api.post('/api/capabilities/skills/enable', { name, assistant: agent.id, enabled: true }));
+      }
+      ({ id: officeGrant } = await json(await api.post('/api/settings/host-grants', {
+        action: 'approve', kind: 'outlook', mode: 'drafts-only',
+      }), 201));
       const assistant = `/api/agents/${agent.id}`;
       const { agent: project } = await json(await api.get(assistant));
       const workspace = project.workspaces.find(({ isDefault }: { isDefault: boolean }) => isDefault).id;
@@ -110,6 +129,13 @@ test('the paired owner types the isolated terminal confirmation in Chromium in b
           assert.equal(before.runs[0].state, 'verified');
           assert.ok(before.terminalApproval);
           const code = before.terminalApproval.code;
+          const office = before.proposals.find(proposal => proposal.action === 'office-operation');
+          assert.ok(office);
+          assert.equal(office.state, 'review_required');
+          await json(await api.post('/api/chat-proposals/' + office.requestId + '/review', {}));
+          const reviewed = await latest(1);
+          assert.equal(reviewed.terminalApproval?.code, code);
+          assert.equal(reviewed.proposals.find(proposal => proposal.requestId === office.requestId)?.state, 'review_opened');
           assert.ok(gatewayBodies.every(body => !body.includes(code)), 'the agent has not seen the confirmation code');
           assert.equal(readFileSync(projectFile, 'utf8'), 'owner original');
           assert.deepEqual(await json(await api.get(`/api/agents/${agent.id}/project-changes`)).then((changes: unknown[]) => changes.length), locale === 'en' ? 1 : 0);
@@ -127,6 +153,7 @@ test('the paired owner types the isolated terminal confirmation in Chromium in b
           const confirmed = await latest(2);
           assert.equal(confirmed.runs.at(-1)?.state, 'verified');
           assert.equal(confirmed.terminalApproval, undefined);
+          assert.equal(confirmed.proposals.find(proposal => proposal.requestId === office.requestId)?.state, 'review_opened');
           await page.ready("document.querySelector('#chat-terminal-approval').hidden");
           const executed = confirmed.messages.flatMap(message => message.tools ?? []).filter(tool => tool.name.endsWith(terminalTool)).at(-1);
           assert.match(executed?.output ?? '', /RISKY COMMAND RAN/);

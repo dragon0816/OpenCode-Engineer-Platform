@@ -6,8 +6,10 @@ import { mkdirSync, mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
-import { builderToolNames } from '../../apps/adapter/src/opencode/permissions.ts';
+import { officeToolNames } from '../../apps/adapter/src/opencode/office-tools.ts';
+import { builderToolNames, pythonTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { proposalTools } from '../../apps/adapter/src/opencode/product-tools.ts';
+import { terminalTool } from '../../apps/adapter/src/opencode/terminal-tools.ts';
 import { targets } from '../../apps/adapter/src/runs/workflow-definition.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { sse, until } from '../../scripts/phase0/probe-http.ts';
@@ -36,7 +38,7 @@ test('a Workflow built from chat goes through draft, check, trial and submit, an
     if (body.includes('Reply with exactly OEP-READY.')) return Response.json({ choices: [{ message: { content: 'OEP-READY' }, finish_reason: 'stop' }] });
     const { model, messages, tools } = JSON.parse(body) as WireRequest & { stream: boolean };
     const names = (tools ?? []).map(({ function: fn }) => fn?.name ?? '');
-    for (const name of builderToolNames) assert.ok(names.includes(name), name);
+    for (const name of [...builderToolNames, ...officeToolNames, pythonTool, terminalTool]) assert.ok(names.includes(name), name);
     // No model tool approves, installs, enables or grants. The only names with such a word are the Doctor prepare tools,
     // which stage a card like the builder does (tests/contract/chat-proposals.test.ts: they cannot self-approve).
     assert.deepEqual(names.filter(name => name.startsWith('oep_') && /approve|install|enable|grant/.test(name) && !prepareOnly.has(name)), []);

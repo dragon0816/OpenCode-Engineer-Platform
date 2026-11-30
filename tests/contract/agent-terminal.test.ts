@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { grantsTerminal } from '../../apps/adapter/src/http/chat.ts';
 import { confirmationLifetime } from '../../apps/adapter/src/opencode/confirmation-codes.ts';
-import { allowedModelTool, sessionPermissions } from '../../apps/adapter/src/opencode/permissions.ts';
+import { officeToolNames } from '../../apps/adapter/src/opencode/office-tools.ts';
+import { allowedModelTool, builderToolNames, pythonTool, sessionPermissions } from '../../apps/adapter/src/opencode/permissions.ts';
 import { parseTerminalCommand, readOnlyGit, TerminalApprovals, terminalFingerprint, terminalTool } from '../../apps/adapter/src/opencode/terminal-tools.ts';
 
 test('terminal accepts only bounded argv for allowed Python and read-only Git commands', () => {
@@ -67,5 +68,11 @@ test('terminal is available only to paired interactive Main and project turns', 
     const scope = sessionPermissions({ agentID: context.agent, origin: context.origin, terminal: grantsTerminal(context) });
     assert.equal(allowedModelTool(scope, terminalTool), allowed, JSON.stringify(context));
   }
-  assert.equal(allowedModelTool(sessionPermissions({ origin: 'channel', agentID: 'main', terminal: true }), terminalTool), false);
+  for (const origin of ['channel', 'delegation', 'schedule'] as const) {
+    const scope = sessionPermissions({ origin, agentID: 'main', terminal: true, office: true, builder: true, python: true });
+    for (const tool of [terminalTool, ...officeToolNames, ...builderToolNames]) {
+      assert.equal(allowedModelTool(scope, tool), false, origin + '/' + tool);
+    }
+    assert.equal(allowedModelTool(scope, pythonTool), origin === 'channel', origin + '/' + pythonTool);
+  }
 });

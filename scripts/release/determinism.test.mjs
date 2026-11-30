@@ -65,6 +65,8 @@ test('兩次建置的 ZIP 完全相同，且清單涵蓋每個發行檔案', () 
       'apps/adapter/migrations/030_kb_git.sql', 'apps/adapter/migrations/031_project_repo_host.sql',
       'apps/adapter/migrations/035_host_grants.sql', 'apps/web/src/host-grants.js',
       'workers/python/office.py', 'scripts/windows/office-capabilities.ps1',
+      'apps/adapter/migrations/036_terminal_project_changes.sql', 'workers/python/terminal_runner.py',
+      'workers/python/oep_ocr/__init__.py',
       'workers/workflows/card_signatures.py', 'scripts/windows/business-card-chart.ps1',
       'workers/workflows/ncc_plan.py', 'workers/workflows/ncc_document.py', 'workers/workflows/ncc_rules.py',
       'apps/web/src/capabilities.js', 'apps/web/src/capability-cards.js',

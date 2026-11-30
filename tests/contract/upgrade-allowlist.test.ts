@@ -85,6 +85,50 @@ test('fresh stores and the 1.0.14 upgrade converge on Web 36 and knowledge 9', (
   run(snapshot, ['reconcile-upgrade', data, copy]);
 });
 
+test('a 1.0.20 data folder gains host grants and terminal proposals without losing existing changes', (t) => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'v34-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = join(root, 'data');
+  const copy = join(root, 'backup');
+  const web = join(data, 'web');
+  mkdirSync(web, { recursive: true });
+  const file = join(web, 'web.sqlite');
+  new WebStore(file).close();
+  const projectChanges = readFileSync('apps/adapter/migrations/022_assistant_project_folders.sql', 'utf8');
+  const oldProposals = projectChanges.slice(projectChanges.indexOf('CREATE TABLE assistant_project_changes'));
+  const insert = "INSERT INTO assistant_project_changes VALUES (?, 'main', 1, 'synthetic', ?, ?, 'pending', '[]', 1, ?)";
+  const proposals = [
+    ['existing-workflow', 'workflow', 'local', null],
+    ['existing-helper', 'helper', 'remote', '{"synthetic":true}'],
+  ] as const;
+  {
+    using db = new DatabaseSync(file);
+    db.exec(`DROP TABLE host_grant_uses; DROP TABLE host_grants; DROP TABLE assistant_project_changes;
+      ${oldProposals}
+      ALTER TABLE assistant_project_changes ADD COLUMN regeneration TEXT;
+      PRAGMA user_version=34;`);
+    const statement = db.prepare(insert);
+    for (const proposal of proposals) statement.run(...proposal);
+    assert.throws(() => statement.run('new-terminal', 'terminal', 'local', null), /CHECK constraint failed/);
+  }
+  backup(data, copy);
+  const { before, after } = JSON.parse(migrate(data))['web/web.sqlite'];
+  assert.deepEqual([before.userVersion, after.userVersion], [34, 36]);
+  assert.equal(after.counts.host_grants, 0);
+  assert.equal(after.counts.host_grant_uses, 0);
+  run(snapshot, ['reconcile-upgrade', data, copy]);
+  {
+    using db = new DatabaseSync(file);
+    const select = db.prepare('SELECT id, source, origin, regeneration FROM assistant_project_changes ORDER BY source DESC');
+    assert.deepEqual(select.all().map(row => Object.values(row)), proposals);
+    db.prepare(insert).run('new-terminal', 'terminal', 'local', null);
+    assert.equal(db.prepare("SELECT source FROM assistant_project_changes WHERE id='new-terminal'").get()?.source, 'terminal');
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  }
+  const repeated = JSON.parse(migrate(data))['web/web.sqlite'];
+  assert.deepEqual(repeated.before, repeated.after);
+});
+
 const v8Session = '11111111-1111-4111-8111-111111111111';
 const v10Reference = { id: '22222222-2222-4222-8222-222222222222', revision: 'synthetic-revision',
   path: 'C:\\Synthetic-OEP\\sample.txt', name: 'sample.txt', directory: false, mime: 'text/plain',
