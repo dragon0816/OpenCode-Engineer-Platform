@@ -184,8 +184,9 @@ export function gatewayPing(options: GatewayConnection) {
       const response = await (options.fetch ?? fetch)(target, {
         method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(8_000),
         headers: { 'content-type': 'application/json', authorization: `Bearer ${options.key}` },
+        // Reasoning models (gpt-5.5, gpt-5-mini) spent all 16 tokens on reasoning and returned no text; 512 answered (colleague PC).
         body: JSON.stringify({ model: alias, messages: [{ role: 'user', content: 'Reply with exactly OEP-READY.' }],
-          stream: false, max_tokens: 16 }),
+          stream: false, max_tokens: 512 }),
       });
       if (!response.ok) { await response.body?.cancel(); return false; }
       const value = upstreamJson(await boundedUpstreamText(response)) as { choices?: unknown[] } | null;

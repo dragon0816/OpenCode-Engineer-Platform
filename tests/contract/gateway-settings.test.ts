@@ -54,7 +54,7 @@ async function fixture(options: { missingDefault?: boolean; writeFailure?: boole
         if (init?.method === 'POST') {
           const body = JSON.parse(String(init.body));
           calls.push({ method: 'POST', model: body.model });
-          assert.equal(body.max_tokens, 16);
+          assert.equal(body.max_tokens, 512);
           assert.equal(body.messages[0].content, 'Reply with exactly OEP-READY.');
           return url.hostname === 'empty-reply.example' ? Response.json({ choices: [] }) :
             Response.json({ choices: [{ message: { content: key } }] });

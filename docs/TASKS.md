@@ -814,3 +814,5 @@ B1-A（主機權限與 Office）合併到已含 B1-B 的 main。 [決策](DECISI
 - [ ] Read only the key line, then store it in Credential Manager.
 - [ ] Re-run detection from Settings with a 「偵測本機 Gateway」 button, not only during setup.
 - [ ] Add a test with a fake process or command line and a temp folder.
+- [x] Gateway health ping: max_tokens 16 → 512, because reasoning models returned empty text and showed as unhealthy (colleague PC: gpt-5.5, gpt-5-mini).
+- [ ] Detect a hand-installed LiteLLM gateway from the process on 127.0.0.1:<port> (`--config <dir>\litellm-config.yaml`, key in `<dir>\.env`), or from scheduled tasks that run scripts in that folder. Accept only the loopback health URL.
