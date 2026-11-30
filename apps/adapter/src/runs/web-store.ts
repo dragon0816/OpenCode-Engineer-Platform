@@ -980,7 +980,7 @@ export class WebStore extends Ledger {
     this.db.prepare('INSERT INTO web_settings_audit (section, changed_at) VALUES (?, ?)').run(section, Date.now());
   }
 
-  previewSettings() {
+  previewSettings(): readonly string[] {
     const row = this.db.prepare("SELECT section FROM web_settings_audit WHERE section LIKE 'preview-features:%' ORDER BY id DESC LIMIT 1").get();
     return row ? String(row.section).slice('preview-features:'.length).split(',').filter(name => previewFeatures.some(feature => name === feature))
       : defaultPreviewFeatures;
