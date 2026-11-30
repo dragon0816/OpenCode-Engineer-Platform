@@ -59,14 +59,9 @@ export function biAiAssist({ stage, api, element, button, field, scope, draft, p
   const composer = el('fieldset');
   composer.className = 'bi-ai-composer';
   const provider = el('select', undefined, 'provider');
-  const confirm = el('input', undefined, 'confirm');
-  confirm.type = 'checkbox';
-  const confirmField = field(message('biAssist.confirmExternal'), confirm);
-  confirmField.className = 'bi-ai-confirm';
   const classification = el('select', undefined, 'classification');
   const classificationPanel = el('details');
   classificationPanel.className = 'bi-ai-classification';
-  const protection = el('p', message('biAssist.gatewayOnly'));
   const instruction = el('input', undefined, 'instruction');
   instruction.type = 'text';
   instruction.maxLength = 600;
@@ -97,14 +92,11 @@ export function biAiAssist({ stage, api, element, button, field, scope, draft, p
   const action = (name, text, work) => button(text, prefix + name, () => act(work));
   const edited = () => editorBase !== undefined && editorBase !== JSON.stringify(draft());
   const send = action('generate', message('biAssist.send'), async () => {
-    if (!instruction.value.trim() || provider.value !== 'gateway' && !confirm.checked) return;
+    if (!instruction.value.trim()) return;
     if (editor && edited()) { setText(status, message('biAssist.editorChanged')); return; }
-    const response = await call('turn', { provider: provider.value, ...(confirm.checked && { confirm: true }),
+    const response = await call('turn', { provider: provider.value,
       instruction: instruction.value.trim(), conversation, ...(!conversation && { draft: draft() }) });
-    if (response.conversation) {
-      instruction.value = '';
-      confirm.checked = false;
-    }
+    if (response.conversation) instruction.value = '';
     setText(status, response.issue ? failureLabels[response.issue] : message('biAssist.ready'));
     await refresh();
   });
@@ -148,10 +140,10 @@ export function biAiAssist({ stage, api, element, button, field, scope, draft, p
     }
   });
   instruction.addEventListener('input', controls);
-  for (const input of [provider, confirm]) input.addEventListener('change', controls);
+  provider.addEventListener('change', controls);
   history.append(el('summary', message('biAssist.history')), revisions, el('h4', message('biAssist.audit')), audit);
   classificationPanel.append(el('summary', message('biAssist.dataHandling')), field(message('biAssist.classification'), classification), classify);
-  fields.append(field(message('biAssist.provider'), provider), confirmField, protection, classificationPanel);
+  fields.append(field(message('biAssist.provider'), provider), classificationPanel);
   composer.append(field(message('biAssist.instruction'), instruction), send);
   const title = el('h4', editor ? message('biAssist.skillTitle') : message('biAssist.title'), 'title');
   section.setAttribute('aria-labelledby', title.id);
@@ -202,7 +194,7 @@ export function biAiAssist({ stage, api, element, button, field, scope, draft, p
     drawTranscript(info.transcript ?? []);
     classification.replaceChildren(...Object.entries(classifications).map(([value, text]) => optionText(text, value)));
     classification.value = info.classification;
-    const providers = ['gateway', ...(info.externalAllowed ? info.providers : [])];
+    const providers = ['gateway', ...info.providers];
     const choices = conversationProvider && !providers.includes(conversationProvider) ? [...providers, conversationProvider] : providers;
     provider.replaceChildren(...choices.map(value => optionText(providersById[value], value)));
     provider.value = conversationProvider ?? (providers.includes(selected) ? selected : 'gateway');
@@ -241,11 +233,9 @@ export function biAiAssist({ stage, api, element, button, field, scope, draft, p
   function controls() {
     fields.disabled = composer.disabled = busy || !enabled || !info;
     const external = provider.value !== 'gateway' && Boolean(provider.value);
-    protection.hidden = info?.externalAllowed !== false;
-    confirmField.hidden = !external;
     provider.disabled = Boolean(conversation);
     classification.disabled = classify.disabled = info?.classification === 'confidential';
-    send.disabled = !instruction.value.trim() || external && (!confirm.checked || !info?.externalAllowed || !info.providers.includes(provider.value));
+    send.disabled = !instruction.value.trim() || external && !info?.providers.includes(provider.value);
     accept.hidden = !proposal;
     reject.hidden = !conversation;
     refine.hidden = !proposal;
@@ -267,7 +257,6 @@ export function biAiAssist({ stage, api, element, button, field, scope, draft, p
         info = pendingHistory = undefined;
         setText(status, '');
         instruction.value = '';
-        confirm.checked = false;
         revisions.replaceChildren();
         audit.replaceChildren();
         conversation = conversationProvider = proposal = editorBase = undefined;

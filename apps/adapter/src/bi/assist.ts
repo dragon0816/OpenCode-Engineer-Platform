@@ -248,7 +248,7 @@ export class BiAssist {
       return { ...saved,
         ...(resumable && { active: { id, provider: chat.provider, proposal: chat.proposal?.id, editorBase: chat.editorBase } }),
         revision: this.workspaces.assistRevision(scopeKey), classification: latest.classification.label,
-        externalAllowed: latest.sourceClassification !== 'confidential', providers: models.available() };
+        providers: models.available() };
     };
     signal.throwIfAborted();
     if (action === 'history') return history();
@@ -297,7 +297,8 @@ export class BiAssist {
       if (action !== 'turn') throw new Error('Unknown BI assistance action');
       const requested = params.provider;
       if (requested !== 'gateway' && !isProvider(requested)) throw new Error('Unknown BI assistance provider');
-      if (requested !== 'gateway' && (params.confirm !== true || !models.available().includes(requested))) {
+      // Choosing another provider is the owner's request: no confirm flag, and any classification (DECISIONS 2026-11-30).
+      if (requested !== 'gateway' && !models.available().includes(requested)) {
         audit('blocked', requested, 'helper-unavailable');
         return { issue: 'helper-unavailable' };
       }

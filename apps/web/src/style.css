@@ -381,7 +381,6 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
 .bi-ai-user, .bi-ai-reply { max-width: 100%; padding: var(--space-2); border-radius: var(--radius-control); }
 .bi-ai-user { justify-self: end; background: var(--user); }
 .bi-ai-reply { display: grid; gap: var(--space-2); min-width: 0; background: var(--assistant); }
-.bi-ai-confirm[hidden] { display: none; }
 .bi-ai-assist ul { padding-inline-start: var(--space-5); }
 .bi-ai-assist { overflow-wrap: anywhere; }
 .bi-ai-classification[open] > :not(summary) { margin-block-start: var(--space-2); }
