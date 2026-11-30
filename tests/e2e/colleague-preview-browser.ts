@@ -108,14 +108,15 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     await page.ready(shown('[data-section=about]'));
     await click('[data-section=model]');
     await page.ready(shown('#provider-list'));
-    assert.equal(await page.evaluate(`document.querySelector(${JSON.stringify(helperProviders)}) === null`), true);
+    // External helpers are on by default in a colleague preview too (DECISIONS 2026-11-30, 1.0.23 gates).
+    await page.ready(shown(helperProviders));
     assert.equal(await page.evaluate(shown('[data-section=channels]')), true);
     await click('[data-section=about]');
     assert.equal(await page.evaluate("document.querySelector('#preview-features input[value=sharePlatform]') === null"), true);
     assert.equal(await page.evaluate(shown('#preview-self-growth')), false);
     const checkedFeatures = () => page.evaluate("[...document.querySelectorAll('#preview-features input:checked')].map(input => input.value)");
-    assert.deepEqual(await checkedFeatures(), ['workflows']);
-    for (const name of ['externalAgents', 'selfGrowth']) await click(`#preview-features input[value=${name}]`);
+    assert.deepEqual(await checkedFeatures(), ['externalAgents', 'workflows']);
+    await click('#preview-features input[value=selfGrowth]');
     await click('#preview-features button');
     await page.ready("document.querySelector('#preview-status').textContent === 'Saved'");
     assert.equal(await page.evaluate("document.querySelector('#preview-share-platform') === null"), true);

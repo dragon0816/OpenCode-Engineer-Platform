@@ -283,7 +283,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   })();
   const setup = !runtime.credentialsConfigured || handoffNeedsModel ? gateway : undefined;
   let setupSaved = false;
-  const enabledPreviews = () => store.previewSettings(pluginOptions?.colleaguePreview ? ['workflows'] : ['externalAgents', 'workflows']);
+  // External helpers are on by default in every build, colleague previews included (DECISIONS 2026-11-30, 1.0.23 gates).
+  // The owner can still switch the preview off in Settings → About.
+  const enabledPreviews = () => store.previewSettings(['externalAgents', 'workflows']);
   const agentModels = <T extends { externalModels: unknown[] }>(detail: T) =>
     enabledPreviews().includes('externalAgents') ? detail : { ...detail, externalModels: [] };
   const mcpOAuth = runtime.mcpOAuth ?? new McpOAuth(root, openBrowser, mcpCredentials);

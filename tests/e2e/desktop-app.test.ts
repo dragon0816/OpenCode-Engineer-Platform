@@ -826,8 +826,8 @@ test('the packaged desktop app checks external helpers one at a time and saves m
       Object.keys(versions).map((provider) => [provider, unchecked]));
     await page.evaluate(`document.querySelector('#open-settings').click(); document.querySelector('[data-section=model]').click(); true`);
     await page.ready('!document.querySelector("#settings-model").hidden');
-    // 1.0.x releases are colleague previews, where external helpers are a preview the owner switches on. Switching it on
-    // while 模型提供者 is open lists the helpers right away.
+    // External helpers are on by default since 1.0.23, colleague previews included. An owner who switched the preview off
+    // can switch it on again while 模型提供者 is open, and the helpers are listed right away.
     const preview = 'document.querySelector("#preview-features input[value=externalAgents]")';
     if (!await page.evaluate<boolean>(`${preview}.checked`)) {
       assert.equal(await page.evaluate(`document.querySelectorAll('#provider-list [data-provider]').length`), 1);
