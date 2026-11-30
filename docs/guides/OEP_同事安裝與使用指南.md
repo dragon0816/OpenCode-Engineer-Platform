@@ -11,6 +11,15 @@ OEP 會在你的 Windows 電腦上執行。桌面版有自己的 OEP 視窗，�
 
 若安裝程式被封鎖，也可以改用 `OEP-<版本>-windows-x64-desktop.zip`：解壓縮全部後，雙擊資料夾裡的 **Install OEP.cmd**。
 
+### 使用本機 Gateway 套件
+
+如果交付者另有提供 `oep-gateway-pack.json` 與 Gateway ZIP，請把兩個檔案放在桌面版 `setup.exe` 旁。OEP 公開發行檔不包含這個套件。請從同一位可信的交付者取得三個檔案。安裝程式會先檢查本機 Gateway，找不到時才核對 ZIP 的 SHA-256 並執行套件內的安裝程式，最長等候約 10 分鐘。
+
+- 套件清單使用 `formatVersion: 1`。`name`、`version`、`defaultInstallDir` 與 `healthUrl` 用來描述套件。`archive` 是同一資料夾內的 ZIP 檔名，`sha256` 是 ZIP 的 64 位十六進位雜湊。`installer` 是 ZIP 內的 `.ps1` 相對路徑，不能含有 `..`。`installerArgs` 是字串陣列，請勿放入金鑰或其他機密。
+- Gateway 安裝程式在 `%LOCALAPPDATA%\oep-gateway\handoff.json` 提供 `formatVersion: 1`、`baseUrl`、`healthUrl`、`keyFile`（環境設定檔的絕對路徑）、`keyName`（變數名稱）、`installDir`、`version`，以及選填的 `defaultModel`。此檔只記錄位置與名稱。健康檢查使用 `healthUrl`；沒有可用的交接檔時，使用 `http://127.0.0.1:4000/health/liveliness`。健康端點無須金鑰並應回傳 HTTP 200。
+- OEP 安裝完成後會讀取指定的 `keyName=…`，把網址及金鑰存入目前使用者的 Windows 認證管理員，再檢查 `/v1/models`。若清單中包含 `defaultModel`，OEP 會選為預設模型。若需要自行選擇，首次開啟時按「測試連線」即可使用已儲存的連線設定。
+- OEP 安裝紀錄會以階段代碼記錄 Gateway 安裝結果：`0` 為 `installer-ok`（成功）、`10` 為 `sign-in-pending`（待登入）、`20` 為 `health-failed`（健康檢查失敗）、`30` 為 `copy-failed`（複製失敗）、`40` 為 `port-busy`（連接埠被占用）。Gateway 探測或設定失敗時，OEP 仍會安裝，首次開啟時會顯示原因。若顯示本機 Gateway 正在重新啟動，請稍候一分鐘再試。
+
 ### 從瀏覽器版升級
 
 已安裝瀏覽器版（例如 1.0.14 或 1.0.15）時，直接執行桌面版安裝程式即可。安裝程式會先停止 OEP、備份資料、遷移並核對，再切換到桌面版；失敗時會自動回退到原本的版本。對話、智能體、知識庫、外掛、Telegram 與設定都保留在原本的資料位置（`%LOCALAPPDATA%\OEP`），桌面與開始功能表的 OEP 捷徑會改為開啟桌面版。
@@ -44,7 +53,7 @@ OEP 會在你的 Windows 電腦上執行。桌面版有自己的 OEP 視窗，�
 
 ## 連上公司 Gateway
 
-1. 第一次開啟時，在「設定公司 Gateway」填入公司提供的完整網址（http 或 https）和金鑰。保留原網址的通訊協定。金鑰輸入欄會遮住內容。
+1. 如果第一次開啟時出現「設定公司 Gateway」，請依畫面提示選擇模型，或填入公司提供的完整網址（http 或 https）及金鑰。保留原網址的通訊協定。金鑰輸入欄會遮住內容。
 2. 按「測試連線」。成功後勾選要用的模型，選一個作為預設，按「儲存並開啟 OEP」。瀏覽器版請切到 OEP 新開的分頁；桌面版會在同一個視窗繼續。
 3. 要先瀏覽工作區或設定 Telegram，可按「稍後設定」。之後從「設定 → 模型 → 設定公司 Gateway」回來。對話與其他需要模型的操作要等 Gateway 設好才能使用。
 
