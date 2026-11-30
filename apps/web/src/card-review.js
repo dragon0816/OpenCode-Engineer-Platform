@@ -289,8 +289,12 @@ export function drawCardReview(workspace, right, comparison, row, state, tab, dr
     // A domain or Markdown save on this review may still be running. Wait for it instead of dropping the click.
     if (controls.busy()) {
       setText(feedback, message('review.card-waiting'));
+      state.pendingDecision = { cards, decision };
       await controls.idle();
       if (tab.signal.aborted) return;
+      // That save produced a newer review version, so the workspace is redrawn and applies the decision itself.
+      if (controls.currentEdit() !== row.edit) return;
+      delete state.pendingDecision;
       feedback.replaceChildren();
     }
     const enabled = controls.buttons.filter(control => !control.disabled);
@@ -307,6 +311,8 @@ export function drawCardReview(workspace, right, comparison, row, state, tab, dr
         state.selected.delete(id);
       }
       cardDecisionHistory.unshift({ edit: result.edit, at: Date.now(), decision, count: cards.length });
+      // A redraw that started before this save shows the earlier decisions; load the current ones.
+      if (!toolbar.isConnected) void controls.refresh();
     } catch (error) {
       if (tab.signal.aborted) return;
       setText(feedback, errorText(error));
@@ -449,4 +455,8 @@ export function drawCardReview(workspace, right, comparison, row, state, tab, dr
   if (!itemById.has(state.active)) state.active = items[0]?.id;
   drawList();
   drawDetail();
+  // A decision clicked while the previous version was being saved.
+  const handover = state.pendingDecision;
+  delete state.pendingDecision;
+  if (handover && pending) void save(handover.cards.filter(id => itemById.has(id)), handover.decision);
 }

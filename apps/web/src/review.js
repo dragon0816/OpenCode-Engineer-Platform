@@ -254,6 +254,7 @@ export function bindReview(anchor, onPublish, openPreview, openKnowledge) {
         busy: () => mutating,
         idle: async () => { while (mutating) await settled; },
         refresh: () => refresh().catch(() => {}),
+        currentEdit: () => reviewRows.get(id)?.edit,
         cardMarkdown: (card, edit) => request(endpoint + '/card-markdown', { data: { action: 'card-markdown', id, edit, card }, signal }),
         saveMarkdown: async (card, edit, markdown) => {
           if (mutating) return;
