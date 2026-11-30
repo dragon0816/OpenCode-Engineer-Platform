@@ -2116,3 +2116,14 @@ Implements the owner decision above. Gemini CLI (`gemini_cli`, 「Gemini CLI」)
 - The general Office write step updates one range of an existing workbook. The Sales OI workbook step reuses the existing Excel mapping reader, cent reconciliation and eight-sheet writer. It can create a new file under an owner-granted folder or return a Workflow download. It keeps CRM and mapping rows out of stored step logs and checkpoint continuations.
 - Both the builder trial and the owner preview use synthetic order rows. A generated browser step that types or clicks a submit control runs only after the owner answers the checkpoint in a real run. The workbook accepts EUR, USD and TWD. Other currencies and missing owners retain the same flags and sheets as the hand-built Workflow. The two Workflows share the layout and calculations. The hand-built version reads fixed local profile values and previews the live CRM. The generated version takes run inputs and previews the synthetic calculation.
 - Real tenant controls, SSO and full-year volume still require [company PC acceptance](design/COMPANY_WORKFLOWS_LIVE_TEST.md#1022-由-sop-產生-sales-oi-工作流程的實機驗收). The generated version uses the standard Workflow row-data and time budgets. The builder's existing secret scan still rejects private IP literals and internal hostname patterns in checked drafts.
+
+## 2026-11-30 External helpers run directly as the owner, without AppContainer isolation (owner decision)
+
+- On a fresh colleague PC, 「使用 Claude 訂閱帳號登入」 was disabled until an administrator ran `Setup-OEPExternalHelper.ps1` to set up AppContainer isolation. The owner chose to drop the isolation requirement.
+- From 1.0.23, Claude Code, Codex, Cursor Agent and Gemini CLI run directly under the owner's account, like the owner running them in a terminal:
+  - in the project folder;
+  - with no admin setup step;
+  - sign-in works as soon as the CLI is installed.
+- Also removed: the classification text and blocks ("機密資料會被擋下", "嚴格模式僅允許公開資料").
+- Kept: secrets are never sent to the model or logged, and the owner starts each helper.
+- `Setup-OEPExternalHelper.ps1` and the isolation code may stay as an optional hardening path, but nothing depends on it.
