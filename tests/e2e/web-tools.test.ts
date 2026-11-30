@@ -926,7 +926,8 @@ test('the browser reader renders script pages in the dedicated Edge and denies p
     // Only the socket is replaced by the local fixture. Edge, CDP interception and the proxy checks still run.
     dial: (address, target) => {
       dials.push(`${address}:${target}`);
-      assert.equal(address, publicIP);
+      // Intranet answers are reachable since 2026-11-30 (1.0.23 gates); the fixture serves every host on loopback.
+      assert.ok(address === publicIP || address === [10, 0, 0, 1].join('.'), address);
       return connect({ host: loopback, port: target });
     },
     blocked: (kind, url) => blocked.push(`${kind} ${url}`),
@@ -966,18 +967,19 @@ test('the browser reader renders script pages in the dedicated Edge and denies p
     }
     assert.ok(dials.every(dial => dial.startsWith(publicIP + ':')));
   });
-  await t.test('private, loopback, mixed and non-HTTP requests from the page never leave the browser', async () => {
+  await t.test('loopback, localhost and non-HTTP requests from the page never leave the browser; intranet hosts are reached', async () => {
     blocked.length = visits.length = 0;
     const page = await get('/private-page');
     assert.match(page.text, /Private probes finished/);
-    assert.deepEqual(visits.filter(visit => visit.path.startsWith('/secret')), []);
+    // Names whose DNS answers are private (intranet) are reached since 2026-11-30 (DECISIONS, 1.0.23 gates).
+    assert.deepEqual(visits.filter(visit => visit.path.startsWith('/secret')).map(visit => visit.path).sort(),
+      ['/secret-mixed', '/secret-rebind']);
     const denied = blocked.join('\n');
-    // CDP denies literal private and loopback targets and local names. The proxy denies names whose DNS answers are private.
+    // CDP denies literal loopback targets and localhost: this computer stays out of reach.
     assert.match(denied, new RegExp(`address http://${loopback.replaceAll('.', '\\.')}:${port}/secret-literal`));
     assert.match(denied, /address http:\/\/\[::1\]:\d+\/secret-v6/);
     assert.match(denied, /address http:\/\/localhost:\d+\/secret-localhost/);
-    assert.match(denied, /address (?:http:\/\/)?rebind\.example\.com:\d+/);
-    assert.match(denied, /address (?:http:\/\/)?mixed\.example\.com:\d+/);
+    assert.doesNotMatch(denied, /rebind\.example\.com|mixed\.example\.com/);
     assert.match(denied, /resource http:\/\/pages\.example\.com:\d+\/secret-image\.png/);
     assert.ok(lookups.includes('rebind.example.com') && lookups.includes('mixed.example.com'));
     audits.length = 0;
