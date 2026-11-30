@@ -918,4 +918,9 @@ Branch `t3/integ-1023`. [Decision](DECISIONS.md#2026-11-30-remove-the-remaining-
   - [ ] SOP plus small supplements produce the Sales OI workbook. The owner copies the SOP and mapping files to `C:\Users\Chi_L\Downloads\OEP-test\`.
   - [ ] Sales OI pivot Workflow runs.
 - [ ] MXO AI MCP: add the owner's MXO MCP executable (in the OEP-test folder on the colleague PC) as a custom MCP in 1.0.24, list its tools, grant it to an assistant, and run help-documentation queries in chat (no instrument writes).
-- [ ] MORNING REPORT IN HANDOFF: results with evidence (structural only), failures with root cause and fix status.
+- [ ] Coding capability check on the colleague PC, in 1.0.24:
+  - An agent writes 2–3 small coding exercises with hidden acceptance tests.
+  - It creates an OEP project for each one using the default coding assistant.
+  - It asks the assistant in chat to solve each exercise, then runs the acceptance tests.
+  - Record pass or fail, turns, time, the helper or model used, and any OEP friction.
+- [ ] Morning report in HANDOFF: results with evidence (structural only), failures with root cause and fix status.
