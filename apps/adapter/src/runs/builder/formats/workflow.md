@@ -55,7 +55,12 @@ workbook; Outlook steps only save drafts. A preview plans writes and drafts; a r
 An optional `consent` binding (for example from an `oep/request-input@1.0.0` answer) skips the change when false.
 Older Workflows may still name a fixed `grant` permission ID with a path relative to its folder.
 
-For a Sales OI SOP, create the draft with `oep_build_from_template` (`kind: "sales-orders"`), then adapt it with
+For an SOP or written procedure, plan first with `oep_build_plan` (steps with capability and template step, values known or
+missing, open questions; OEP shows it to the owner as a plan card), then build it with `oep_build_assemble` (template, values,
+the plan's `operations`, check and a trial with the conversation's attachments, in one call). When the owner said to build
+directly, set `build_directly: true` and assemble without waiting.
+
+For a Sales OI SOP without a plan, create the draft with `oep_build_from_template` (`kind: "sales-orders"`), then adapt it with
 `oep_build_patch`. `oep_capability_format` with `kind: "sales-orders"` shows the same template.
 `office/sales-orders-workbook@1.0.0` uses the built-in Sales Orders XLSX reader, EUR conversion and
 eight-sheet writer. The graph is one checkpoint, an optional preview-only read-only browser step for a synthetic table,

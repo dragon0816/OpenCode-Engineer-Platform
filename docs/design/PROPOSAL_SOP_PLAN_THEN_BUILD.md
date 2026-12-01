@@ -1,6 +1,6 @@
 # 提案：從 SOP 建 Workflow 改成「先確認計畫、再建置」
 
-狀態：提案，待擁有者確認（2026-12-02）
+狀態：擁有者已核准（2026-12-02），已實作於分支 `t3/sop-plan-build-flow`（`oep_build_plan`、`oep_build_assemble`、對話中的計畫卡片）；決策見 `docs/DECISIONS.md`「2026-12-02 Plan SOP Workflows first」。待公司測試機實測。
 
 ## 問題
 

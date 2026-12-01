@@ -715,6 +715,23 @@ summary { cursor: pointer; }
 .tool-card summary { padding: var(--space-2) var(--space-2); font-size: var(--text-sm); overflow-wrap: anywhere; }
 .tool-details { border-top: 1px solid var(--line); padding: var(--space-2); min-width: 0; }
 .tool-details pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--assistant); }
+.build-plan-card, .build-result-card {
+  margin-block: var(--space-2); padding: var(--space-2) var(--space-3); border: 1px solid var(--line); border-radius: 8px;
+  background: var(--surface); min-width: 0; overflow-wrap: anywhere;
+}
+.build-plan-card h3 { margin: 0 0 var(--space-1); font-size: var(--text-base); }
+.build-plan-card h4 { margin: var(--space-2) 0 var(--space-1); font-size: var(--text-sm); }
+.build-plan-card ol, .build-plan-card ul, .build-result-card ul { margin: 0; padding-inline-start: var(--space-4); }
+.build-plan-card li { margin-block: var(--space-0-5); }
+.build-plan-card li small { display: inline; margin-inline-start: var(--space-1); }
+.build-plan-values li { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); align-items: baseline; }
+.build-plan-name::after { content: ':'; }
+.build-plan-missing { color: var(--danger); }
+.build-plan-meta, .build-plan-hint { margin-block: var(--space-1); color: var(--muted); font-size: var(--text-sm); }
+.build-plan-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; margin-block-start: var(--space-2); }
+.build-plan-actions p { margin: 0; }
+.build-result-card[data-build-result="fail"] { border-color: var(--danger); }
+.build-result-card p { margin-block: var(--space-1); }
 
 #new-session { margin: 0; color: var(--link); background: var(--surface); border-color: transparent; }
 .navigation { align-self: stretch; }

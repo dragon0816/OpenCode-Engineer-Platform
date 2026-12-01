@@ -1072,6 +1072,18 @@ Owner request: open the current session assistant's settings from the composer.
 - [x] E2E `tests/e2e/builder-template.test.ts` (in `test:e2e:builder`; pinned OpenCode, synthetic model, three turns: two cut-off calls then the exact guidance, template plus patches to a passing check, turn 1 outside the history window and its attachment used by turn 3 trials by ID and by name). E2E `tests/e2e/browser-session.test.ts` (in `test:e2e:sales-orders`; real Edge and the synthetic CRM with single sign-on: a template draft reads 500 orders, over the old 96 KB budget, in the signed-in profile and writes the workbook; a missing target fails with action, target, page and wait; a run out of time names `workflow-budget-time` and the action).
 - [ ] Live re-check A4 on the company test PC: build from the SOP and mapping in Main (expect `oep_build_from_template` and patches, no repeated cut-offs), trial with the mapping attached earlier, then run the draft as owner: the CRM read must sign in like A5 and finish within 600 s; compare the workbook with A5. If it fails, read the failed step's reason and detail in the run panel.
 
+## 2026-12-02 SOP Workflows: plan first, then OEP builds (branch `t3/sop-plan-build-flow`)
+
+[Proposal](design/PROPOSAL_SOP_PLAN_THEN_BUILD.md) (owner approved 2026-12-02) · [Decision record](DECISIONS.md#2026-12-02-plan-sop-workflows-first-then-assemble-them-on-the-server-owner-approved-proposal)
+
+- [x] `oep_build_plan`: structured plan (steps with capability and template step, values known or missing, open questions, SOP edits, `build_directly`) stored on the build with revisions; template defaults, CRM dates and the attached .xlsx filled by OEP.
+- [x] `oep_build_assemble`: template + plan values + plan edits + check + trial with the conversation's attachments in one call; failures name the patch operation, the check findings, or the trial step, action, target and page.
+- [x] Chat plan card (zh-TW/en) with 「照這個計畫建置」 (sends the sentence; not a gate) and edit-by-reply; result card with Run (from the build record) and the compare-with-an-existing-report hint.
+- [x] Builder Skill (refresh of the untouched 1.0.36 copy), format guide and template guide: plan first for SOP requests.
+- [x] Tests: `builder` contract (2 new), `default-skills` (1 new), `tests/e2e/builder-plan.test.ts` (in `test:e2e:builder`: SOP → plan with missing values and a question → owner edit by reply → 「照這個計畫建置」 → assemble and trial pass in one conversation; "build directly" in one turn), `tests/e2e/build-plan-browser.test.ts` (in `test:e2e:browser`: the card in both languages at 390 px, edit by reply, button, Run opens the run panel).
+- [x] Gates: lint (876 files), typecheck, `npm test` 538/538, scan 0 hits, `test:e2e:builder` 15/15, `test:e2e:capabilities` 22/22, `test:e2e:sales-orders` 16/17, browser tests 35/36. The two failures also fail on unchanged base `cd7f096` with isolated data: `sales-orders-report` expects 409 for a Run before approval but the owner Run now installs a draft (200); `doctor-self-service` gets 400 from `/api/settings/projects/root`.
+- [ ] Live check on the company test PC with the next build: the same SOP and mapping, no extra hints → plan card → 「照這個計畫建置」 → trial passes → owner Run signs in to the CRM like A5 → workbook matches the A5 report.
+
 ## 2026-12-01 Workbench acceptance follow-up
 
 - [x] Default custom MCP workspace assignment and verify connection test cleanup with a lingering fixture.

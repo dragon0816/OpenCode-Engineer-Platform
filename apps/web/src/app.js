@@ -30,6 +30,7 @@ import { pastedLocalPaths } from './local-paths.js';
 import { bindReaderLinks, htmlFile, renderHTML, standaloneHTML } from './document-preview.js';
 import { showBrowserHandoff } from './browser-handoff.js';
 import { bindBuilderReview } from './builder-review.js';
+import { bindBuildCards } from './build-plan.js';
 import { bindProjectTerminal } from './project-terminal.js';
 import { bindCommandBlocks } from './command-block.js';
 
@@ -319,6 +320,15 @@ function toolCard(tool, previous) {
   return card;
 }
 
+// The SOP plan card's button sends its sentence as the owner's next message, like typing it.
+const buildCards = bindBuildCards({ node, button: sessionButton, openWorkflow: (id, opener) => plugins.openWorkflow(id, opener),
+  send: (text) => {
+    if (send.disabled) return false;
+    prompt.value = text;
+    find('composer').requestSubmit(send);
+    return true;
+  } });
+
 const delegationResults = bindDelegationResults({ node, action, openPreview, openRunTab: openFeaturePreview, toolCard, showError, refresh,
   openReview: async (id, opener, signal) => {
     if (!knowledge) throw new LocalizedError(message('review.could-not-open-this-review-item-refresh'));
@@ -437,6 +447,8 @@ function render(context) {
           entry.append(notice);
         }
         entry.append(toolCard(tool, previous.get(tool.id)));
+        const buildCard = buildCards.render(tool, readOnly);
+        if (buildCard) entry.append(buildCard);
       }
       if (!readOnly) {
         entry.append(messageActions(context, item, (reference) => {

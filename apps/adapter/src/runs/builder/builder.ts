@@ -22,9 +22,10 @@ import { officeTargets } from '../office-input.ts';
 import { salesWorkbookTarget } from '../workflow-sales-workbook.ts';
 import type { WorkflowService } from '../workflow-service.ts';
 import type { WorkflowStore } from '../workflow-store.ts';
-import { BuildError, buildName, BuildStore, type BuildKind, type BuildOwner, type BuildRecord, type Finding,
+import { BuildError, buildName, BuildStore, type BuildKind, type BuildOwner, type BuildPlan, type BuildRecord, type Finding,
   type Submission, type TrialRecord } from './build-store.ts';
 import { applyPatch, workflowOutline, type PatchOperation } from './patch.ts';
+import { conversationFile, normalizePlan, trialFailure, type ConversationFile, type PlanArgs, type TemplateParameter } from './plan.ts';
 import { salesOrdersGuide, salesOrdersTemplate, type InstalledSalesScript, type SalesTemplateValues } from './sales-template.ts';
 
 export const workflowFile = 'workflow.json';
@@ -98,7 +99,8 @@ export class Builder {
     const skills = library.list([]).skills.filter(({ name }) => granted.has(name)).map(({ name, description }) => ({ name, description }));
     const capabilities = this.deps.workflowsEnabled() ? this.workflowTargets() : [];
     const builds = this.deps.store.list(owner).map(record => this.status(record));
-    const templates = this.deps.workflowsEnabled() ? [{ kind: 'sales-orders', create: 'oep_build_from_template kind "sales-orders"',
+    const templates = this.deps.workflowsEnabled() ? [{ kind: 'sales-orders', plan: 'oep_build_plan template "sales-orders", then oep_build_assemble',
+      create: 'oep_build_from_template kind "sales-orders"',
       read: 'oep_capability_format kind "sales-orders"',
       use: 'Sales OI from an SOP: the CRM sales orders read in the browser, the owner-to-department .xlsx mapping and the Owner x ' +
         'month EUR workbook. Adapt it instead of writing that Workflow from scratch.' }] : [];
@@ -134,7 +136,143 @@ export class Builder {
       ...(record.workflowId && { workflowId: record.workflowId }), ...(record.base && { revises: record.base }),
       check: record.check?.digest === record.digest ? record.check.result : 'not-run',
       trials: record.trials.filter(trial => trial.digest === record.digest).map(({ case: name, result }) => ({ case: name, result })),
-      ...(record.submission && { submission: { target: record.submission.target, review: proposal?.state ?? 'request_expired' } }) };
+      ...(record.submission && { submission: { target: record.submission.target, review: proposal?.state ?? 'request_expired' } }),
+      ...(record.plan && { plan: { revision: record.plan.revision, assembled: record.plan.assembled === record.plan.revision } }) };
+  }
+
+  /** The draft of a build when a trial at its current content passed: the owner can run it right away. */
+  runOffer(owner: BuildOwner, id: string) {
+    try {
+      const record = this.deps.store.get(id, owner);
+      const passed = record.trials.some(trial => trial.digest === record.digest && trial.result === 'pass');
+      return record.kind === 'workflow' && record.workflowId && passed && this.deps.library().workflow(record.workflowId)
+        ? { workflowId: record.workflowId } : undefined;
+    } catch { return undefined; }
+  }
+
+  /** The current plan revision of a build (a plan card of an older revision is superseded) and whether it was assembled. */
+  planState(owner: BuildOwner, id: string) {
+    try {
+      const plan = this.deps.store.get(id, owner).plan;
+      return plan && { revision: plan.revision, assembled: plan.assembled === plan.revision };
+    } catch { return undefined; }
+  }
+
+  private planTemplate(template: PlanArgs['template']) {
+    if (!template) return undefined;
+    const definition = salesOrdersTemplate(this.installedSalesScript());
+    return { parameters: definition.parameters as TemplateParameter[], steps: definition.steps.length };
+  }
+
+  /**
+   * Records the structured build plan for an SOP and returns it for the plan card. A new plan starts a Workflow build
+   * (`name`); `build` replaces the plan of an existing build with the next revision. OEP fills template defaults and the
+   * conversation's attachment, and lists what is still missing. Nothing is assembled here.
+   */
+  plan(context: BuilderContext, args: PlanArgs, files: readonly ConversationFile[]) {
+    if (!this.deps.workflowsEnabled()) throw new BuildError('workflows-disabled');
+    const previous = args.build ? this.deps.store.get(args.build, context.owner) : undefined;
+    if (previous && previous.kind !== 'workflow') throw new BuildError('build-plan-invalid', 'A plan belongs to a Workflow build.');
+    const template = this.planTemplate(args.template);
+    const normalized = normalizePlan(args, { capabilities: new Set(this.workflowTargets().map(({ target }) => target)),
+      templateParameters: template?.parameters, templateSteps: template?.steps, files,
+      revision: (previous?.plan?.revision ?? 0) + 1, now: Date.now() });
+    if ('problem' in normalized) throw new BuildError('build-plan-invalid', normalized.problem);
+    const plan = normalized.plan;
+    // A revised plan keeps the SOP edits of the previous revision unless it brings its own.
+    if (args.operations === undefined && previous?.plan) plan.operations = previous.plan.operations;
+    const content = JSON.stringify(plan);
+    if (this.deps.redact(content) !== content) throw new BuildError('build-secret');
+    const record = previous ?? this.draft(context, { kind: 'workflow', name: args.name });
+    const updated = this.deps.store.update(record.id, context.owner, current => ({ ...current, plan }));
+    const missing = plan.parameters.filter(parameter => parameter.missing).map(({ name }) => name);
+    const { operations, ...shown } = plan;
+    return { ...this.status(updated), plan: { ...shown, operations: operations.length }, missing, questions: plan.questions,
+      next: plan.buildDirectly
+        ? `The owner asked to build directly: call oep_build_assemble {"build": "${updated.id}"} now without waiting for a reply.` +
+          (missing.length ? ` Still missing: ${missing.join(', ')}; the trial needs them, so after assembling ask the owner for them.` : '')
+        : 'OEP shows this plan to the owner as a card with the button 「照這個計畫建置」 (Build from this plan). Reply with a ' +
+          'two-line summary' + (plan.questions.length || missing.length ? ' and ask the open questions and missing values' : '') +
+          '. When the owner changes the plan or answers, call oep_build_plan again with build and the whole updated plan. ' +
+          'When the owner says to build (the button sends 「照這個計畫建置」 or "Build from this plan"), call oep_build_assemble. If the owner said to build ' +
+          'directly, call oep_build_assemble now.' };
+  }
+
+  /**
+   * Assembles the Workflow from the build's plan on the server: the template with the plan's values, the plan's SOP edits,
+   * the check, and a trial with the conversation's attachments. Every failure comes back with the exact place, so the model
+   * fixes it in the same turn. A passing draft can be run by the owner right away.
+   */
+  async assemble(context: BuilderContext, args: { build: string; operations?: PatchOperation[] }, files: readonly ConversationFile[],
+    readAttachment?: (id: string) => { name: string; data: Buffer }) {
+    let record = this.deps.store.get(args.build, context.owner);
+    let plan = record.plan;
+    if (!plan) throw new BuildError('build-plan-missing');
+    if (args.operations) {
+      const next: BuildPlan = { ...plan, operations: args.operations };
+      plan = next;
+      record = this.deps.store.update(record.id, context.owner, current => ({ ...current, plan: next }));
+    }
+    if (!plan.template) throw new BuildError('build-plan-template-missing');
+    const parameterValue = (name: string) => plan.parameters.find(parameter => parameter.name === name && !parameter.missing)?.value;
+    const values: SalesTemplateValues = {};
+    for (const name of ['date_from', 'date_to', 'crm_from', 'crm_to'] as const) {
+      const given = parameterValue(name);
+      if (typeof given === 'string') values[name] = given;
+    }
+    for (const name of ['usd', 'twd'] as const) {
+      const given = parameterValue(name);
+      if (typeof given === 'number') values[name] = given;
+    }
+    this.fromTemplate(context, { kind: plan.template, build: record.id, parameters: values, folder: plan.folder, title: plan.title });
+    if (plan.operations.length) {
+      try { this.patch(context, { build: record.id, operations: plan.operations as PatchOperation[] }); }
+      catch (error) {
+        if (!(error instanceof BuildError) || error.code !== 'build-patch-invalid') throw error;
+        return { ...this.status(this.deps.store.get(record.id, context.owner)), isError: true, stage: 'patch', result: 'fail',
+          error: error.code, message: error.detail, next: 'Correct that operation: call oep_build_assemble again with the corrected ' +
+            'operations (they replace the plan\'s), or oep_build_plan with the corrected plan.' };
+      }
+    }
+    const revision = plan.revision;
+    this.deps.store.update(record.id, context.owner, current => ({ ...current, plan: current.plan && { ...current.plan, assembled: revision } }));
+    const checked = this.check(context, record.id);
+    if (checked.result === 'fail') {
+      return { ...this.status(this.deps.store.get(record.id, context.owner)), isError: true, stage: 'check', result: 'fail',
+        findings: checked.findings, next: 'Fix each finding with oep_build_patch and run oep_build_check until pass, then ' +
+          'oep_build_trial; or correct the plan\'s operations and call oep_build_assemble again.' };
+    }
+    const uploads = new Set(this.planTemplate(plan.template)!.parameters.filter(({ kind }) => kind === 'upload').map(({ name }) => name));
+    const missing = plan.parameters.filter(parameter => parameter.missing).map(({ name }) => name);
+    if (missing.length) {
+      return { ...this.status(this.deps.store.get(record.id, context.owner)), stage: 'trial', result: 'skipped', needs: missing,
+        next: `The draft passes the check. The trial needs ${missing.join(', ')}: ask the owner, then call oep_build_plan with the ` +
+          'values and oep_build_assemble again.' };
+    }
+    const parameters = Object.fromEntries(plan.parameters.filter(({ name }) => !uploads.has(name)).map(({ name, value }) => [name, value]));
+    const chosen: Record<string, string> = {};
+    for (const name of uploads) {
+      const file = conversationFile(files, String(parameterValue(name)));
+      if (!file) {
+        throw new BuildError('build-attachment-missing', files.length ? 'Attachments of this conversation: ' +
+          files.map(({ id, name: label }) => `${id} · ${JSON.stringify(label)}`).join('; ') + '.' : 'This conversation has no attachments.');
+      }
+      chosen[name] = file.id;
+    }
+    const trial = await this.trial(context, { build: record.id, case: `plan revision ${revision}`, parameters, uploads: chosen }, readAttachment);
+    const latest = this.deps.store.get(record.id, context.owner);
+    const status = this.status(latest);
+    const recorded = latest.trials.at(-1);
+    if (trial.result !== 'pass') {
+      return { ...status, isError: true, stage: 'trial', result: 'fail', failure: recorded && trialFailure(recorded), log: recorded?.log,
+        next: 'Tell the owner which step failed (step, action, target, page). Fix it with oep_build_patch and trial again, or ' +
+          'correct the plan and call oep_build_assemble again.' };
+    }
+    return { ...status, stage: 'done', result: 'pass', workflowId: record.workflowId,
+      next: 'The draft passed the check and a trial with this conversation\'s attachments (a preview: the CRM search and the ' +
+        'workbook write are only planned). OEP shows a Run button on the result card: the owner can run the draft now against ' +
+        'the real systems and compare the workbook with an existing report. Tell the owner that in two lines. ' +
+        'oep_build_submit is optional (it opens a review card).' };
   }
 
   /** Drafts of this conversation changed since `since` and not yet submitted: a stopped turn can continue them. */

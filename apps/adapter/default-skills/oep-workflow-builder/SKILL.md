@@ -15,6 +15,8 @@ its test evidence. You can never approve, install or enable it.
 | Tool | Use |
 | --- | --- |
 | `oep_capability_catalog` | Installed Workflows and Skills, the capability catalog (effects and inputs), templates, your builds. Read it first. |
+| `oep_build_plan` | For an SOP or written procedure: the build plan (steps with capability and template step, values known or missing, open questions). OEP shows it to the owner as a plan card. |
+| `oep_build_assemble` | Build the Workflow from its plan on the OEP side: template, values, the plan's edits, check and a trial with the conversation's attachments. |
 | `oep_capability_format` | `kind: "workflow"` gives the exact format and rules. `kind: "sales-orders"` gives a complete Sales OI Workflow to adapt. `kind: "python"` covers sandbox Python. |
 | `oep_build_write` | Create the draft (`kind: "workflow"`, a kebab-case `name`, `path: "workflow.json"`) and replace it. Write a large file in parts with `append: true`. |
 | `oep_build_from_template` | Create a complete draft from a template on the OEP side (`kind: "sales-orders"`, `name`, `parameters`, `folder`). You send a few values, never the whole file. |
@@ -27,6 +29,17 @@ its test evidence. You can never approve, install or enable it.
 
 ## Procedure
 
+0. **SOP or written procedure: plan first.** When the owner gives an SOP, a procedure document or step-by-step notes (with
+   or without attachments), read them and call `oep_build_plan` before writing anything: the steps in the owner's words,
+   each with its capability from the catalog and the template step it uses, the values the Workflow needs (give `value`
+   only when the SOP, an attachment or the owner states it; leave it out when unknown; write step texts and `label`s in the
+   owner's language) and the questions the SOP leaves open. OEP shows the plan as a card with 「照這個計畫建置」. Reply with a two-line summary and the open questions. The owner
+   may reply with changes: call `oep_build_plan` again with `build` and the whole updated plan. When the owner says to build
+   (the button sends 「照這個計畫建置」 or "Build from this plan"), call `oep_build_assemble`. The plan is not an approval: if the owner said "build
+   directly" (直接建), set `build_directly: true` and call `oep_build_assemble` right away without waiting.
+   `oep_build_assemble` answers with the exact problem when something fails (a patch operation, check findings, or the trial
+   step, action, target and page): fix it in the same turn and call it again. When it passes, tell the owner they can press
+   Run on the result card and compare the workbook with an existing report.
 1. **Understand the request first.** Restate in two or three lines what the Workflow will do: its inputs, what it produces,
    which values change per run, and whether it changes anything outside its own output. Ask short, concrete questions when
    file formats, encodings (UTF-8 or Big5), date formats, columns, destinations or missing-value rules are unclear. Wait for
@@ -70,7 +83,12 @@ its test evidence. You can never approve, install or enable it.
 
 ## Build a Sales OI Workflow from a Word SOP
 
-- Create the draft with `oep_build_from_template` and `kind: "sales-orders"`, a `name`, the fiscal year and rates in
+- Plan first: `oep_build_plan` with `template: "sales-orders"`, the SOP's steps (checkpoint, CRM search and read of every
+  page, owner mapping, workbook), the fiscal year (`date_from`, `date_to`), rates (`usd`, `twd`) and `folder` when the SOP
+  or the owner gives them, and the SOP-specific `operations` (for example `set_step_input` on step 1 `actions` with the
+  SOP's labels). OEP adds the template's other parameters with their defaults and picks the attached .xlsx as `mapping`.
+  Then `oep_build_assemble` writes the draft, checks it and trials it with that mapping.
+- Without a plan (for example a small change to an existing draft), create the draft with `oep_build_from_template` and `kind: "sales-orders"`, a `name`, the fiscal year and rates in
   `parameters` (`date_from`, `date_to`, `usd`, `twd`) and the output `folder`. OEP writes a complete Workflow that passes the
   check: the checkpoint, the CRM browser step that searches and reads every page of the orders, and the workbook step. When
   this OEP has the hand-built sales-orders Workflow, its working browser actions, sites and sign-in settings are already in

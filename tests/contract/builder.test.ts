@@ -9,6 +9,8 @@ import { Builder, staticPython, workflowFile } from '../../apps/adapter/src/runs
 import { builderTools, invokeBuilderTool, pythonToolDefinition } from '../../apps/adapter/src/runs/builder/build-tools.ts';
 import { BuildStore } from '../../apps/adapter/src/runs/builder/build-store.ts';
 import { installedSalesScript } from '../../apps/adapter/src/runs/builder/sales-template.ts';
+import { trialFailure } from '../../apps/adapter/src/runs/builder/plan.ts';
+import { salesSopMapping } from '../fixtures/workflows/sales-sop.ts';
 import { ChatProposals, type StagedDraft } from '../../apps/adapter/src/runs/chat-proposals.ts';
 import { checkWorkflow, targets } from '../../apps/adapter/src/runs/workflow-definition.ts';
 import { workflowLimits, WorkflowService } from '../../apps/adapter/src/runs/workflow-service.ts';
@@ -501,4 +503,122 @@ test('without a hand-built script the template CRM step still uses the signed-in
   const template = builder.salesOrdersExample().template;
   assert.deepEqual((template.steps[1].inputs as { session: { value: unknown } }).session.value,
     { profile: 'signed-in', identity_origins: [], headless: false, action_timeout_seconds: 60 });
+});
+
+// SOP plan-then-build (docs/design/PROPOSAL_SOP_PLAN_THEN_BUILD.md): the model states a plan, OEP fills what it knows and lists
+// what is missing, the owner edits it by reply, and OEP assembles, checks and trials the Workflow from it in one call.
+test('oep_build_plan lists missing values and questions, an edited plan is a new revision, and oep_build_assemble builds, ' +
+  'checks and trials it with the conversation attachment', async (t) => {
+  const { builder, builds, context } = fixture(t);
+  const mapping = { id: '6f1c2d3e-4b5a-4c6d-8e7f-90a1b2c3d4e5', name: 'owner-map.xlsx' };
+  const files = [{ id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', name: 'sop.docx' }, mapping];
+  const call = (name: string, args: Record<string, unknown>) => invokeBuilderTool(name, args, { ...context, attachments: () => files,
+    readAttachment: (id: string) => {
+      assert.equal(id, mapping.id, 'the trial reads the attached mapping');
+      return { name: mapping.name, data: Buffer.from(salesSopMapping()) };
+    } }, builder) as Promise<Record<string, unknown>>;
+  const crm = 'https://crm.synthetic.example';
+  const actions = [{ do: 'open', url: crm + '/orders' }, { do: 'fill', target: { label: 'From', kind: 'field' }, value: '{crm_from}' },
+    { do: 'fill', target: { label: 'To', kind: 'field' }, value: '{crm_to}' },
+    { do: 'click_wait_network', target: { label: 'Search', kind: 'button' } },
+    { do: 'read_table', table: '#orders', key_column: 'ID', save_as: 'sales_orders_all_pages' }];
+  const steps = [
+    { text: 'Confirm before searching the CRM', capability: targets.checkpoint, template_step: 0 },
+    { text: 'Open the CRM, filter the orders by fiscal year and read every page', capability: targets.web, template_step: 1 },
+    { text: 'Map each owner to a department and write the Owner x month EUR workbook', capability: salesWorkbookTarget, template_step: 2 },
+  ];
+  const planTool = builderTools.find(tool => tool.name === 'oep_build_plan')!;
+  assert.equal(planTool.validate({ title: 'Sales OI', steps }), false);
+  assert.match(planTool.explain({ title: 'Sales OI', steps })!, /Give name/);
+  assert.match(planTool.explain({ name: 'sales-oi', title: 'Sales OI', steps, parameters: [{ name: 'USD' }] })!, /Parameter 0/);
+
+  // 1. The SOP leaves the fiscal year and the TWD rate open: they are listed as missing, with the model's question.
+  const first = await call('oep_build_plan', { name: 'sales-oi-plan', title: 'Sales OI by owner and month', template: 'sales-orders', steps,
+    parameters: [{ name: 'usd', value: 0.92, source: 'sop' }], questions: ['Which fiscal year should the report cover?'],
+    operations: [{ op: 'set_step_input', step: 1, input: 'actions', value: fixed(actions) }, { op: 'set', path: ['web', 'origins'], value: [crm] }] });
+  const build = first.build as string;
+  const firstPlan = first.plan as { revision: number; parameters: { name: string; value?: unknown; source?: string; missing: boolean }[];
+    operations: number; buildDirectly: boolean };
+  assert.equal(firstPlan.revision, 1, JSON.stringify(first));
+  assert.deepEqual(first.missing, ['date_from', 'date_to', 'crm_from', 'crm_to', 'twd']);
+  assert.deepEqual(first.questions, ['Which fiscal year should the report cover?']);
+  assert.deepEqual(firstPlan.parameters.find(item => item.name === 'mapping'), { name: 'mapping', label: 'Owner to department mapping (.xlsx)',
+    value: 'owner-map.xlsx', source: 'attachment', missing: false }, 'the attached .xlsx is the mapping');
+  assert.equal(firstPlan.parameters.find(item => item.name === 'usd')?.value, 0.92);
+  assert.equal(firstPlan.operations, 2);
+  assert.equal(firstPlan.buildDirectly, false);
+  assert.match(String(first.next), /「照這個計畫建置」[\s\S]*ask the open questions/);
+  assert.equal(builds.files(build).size, 0, 'planning writes no Workflow');
+
+  // Assembling with values missing builds and checks the draft but cannot trial it, and says what it needs.
+  const partial = await call('oep_build_assemble', { build });
+  assert.deepEqual([partial.stage, partial.result, partial.check], ['trial', 'skipped', 'pass'], JSON.stringify(partial));
+  assert.deepEqual(partial.needs, ['date_from', 'date_to', 'crm_from', 'crm_to', 'twd']);
+
+  // 2. The owner answers by reply: the plan is revised (the SOP edits stay) and assembled again, then the trial passes.
+  const second = await call('oep_build_plan', { build, title: 'Sales OI FY2026', template: 'sales-orders', steps, parameters: [
+    { name: 'usd', value: 0.92, source: 'sop' }, { name: 'twd', value: '0.029', source: 'owner' },
+    { name: 'date_from', value: '2026-07-01', source: 'owner' }, { name: 'date_to', value: '2027-06-30', source: 'owner' }] });
+  const secondPlan = second.plan as typeof firstPlan;
+  assert.equal(secondPlan.revision, 2);
+  assert.deepEqual(second.missing, []);
+  assert.equal(secondPlan.operations, 2, 'a revised plan keeps the previous SOP edits');
+  assert.deepEqual(secondPlan.parameters.filter(item => item.name.startsWith('crm_')).map(item => [item.value, item.source]),
+    [['01.07.2026', 'template'], ['30.06.2027', 'template']]);
+  assert.deepEqual(builder.planState(context.owner, build), { revision: 2, assembled: false });
+  const done = await call('oep_build_assemble', { build });
+  assert.deepEqual([done.stage, done.result], ['done', 'pass'], JSON.stringify(done));
+  assert.equal(done.workflowId, first.workflowId);
+  assert.deepEqual(builder.planState(context.owner, build), { revision: 2, assembled: true });
+  assert.deepEqual(builder.runOffer(context.owner, build), { workflowId: first.workflowId }, 'the owner can run the draft now');
+  const draft = JSON.parse(readFileSync(join(builds.folder(build), workflowFile), 'utf8')) as { metadata: { title: string };
+    web: { origins: string[] }; parameters: { name: string; default?: unknown }[]; steps: { inputs: { actions?: { value: unknown[] } } }[] };
+  assert.equal(draft.metadata.title, 'Sales OI FY2026');
+  assert.deepEqual(draft.web.origins, [crm]);
+  assert.deepEqual(draft.steps[1].inputs.actions!.value, actions);
+  assert.deepEqual(Object.fromEntries(draft.parameters.map(item => [item.name, item.default])),
+    { date_from: '2026-07-01', date_to: '2027-06-30', crm_from: '01.07.2026', crm_to: '30.06.2027', usd: 0.92, twd: 0.029, mapping: undefined });
+
+  // A broken SOP edit and a failing check come back with the exact place, in the same call.
+  const patchFailure = await call('oep_build_assemble', { build, operations: [{ op: 'remove_step', step: 7 }] });
+  assert.deepEqual([patchFailure.stage, patchFailure.result, patchFailure.isError], ['patch', 'fail', true]);
+  assert.match(String(patchFailure.message), /Operation 0 \(remove_step\): There is no step 7/);
+  const checkFailure = await call('oep_build_assemble', { build, operations: [{ op: 'remove_step', step: 1 }] });
+  assert.deepEqual([checkFailure.stage, checkFailure.result], ['check', 'fail']);
+  assert.match((checkFailure.findings as { message: string }[])[0].message, /step_index must be the 0-based index of an earlier step/);
+  assert.equal(builder.runOffer(context.owner, build), undefined, 'a draft that no longer passes cannot be run from the card');
+
+  // Values OEP cannot use are named with what would work.
+  const unknownCapability = await call('oep_build_plan', { build, title: 'x', steps: [{ text: 'Send mail', capability: 'oep/mail@1.0.0' }] });
+  assert.equal(unknownCapability.error, 'build-plan-invalid');
+  assert.match(String(unknownCapability.message), /Step 0 uses oep\/mail@1\.0\.0, which the builder cannot use\. Use one of: /);
+  const unknownFile = await call('oep_build_plan', { build, title: 'x', template: 'sales-orders', steps,
+    parameters: [{ name: 'mapping', value: 'other.xlsx' }] });
+  assert.match(String(unknownFile.message), /no attachment of this conversation is called "other\.xlsx"\. Attachments of this conversation: .*owner-map\.xlsx/);
+  const unknownParameter = await call('oep_build_plan', { build, title: 'x', template: 'sales-orders', steps, parameters: [{ name: 'region', value: 'EU' }] });
+  assert.match(String(unknownParameter.message), /The template has no parameter region\. Its parameters are date_from, date_to/);
+  assert.deepEqual(builder.planState(context.owner, build), { revision: 2, assembled: true }, 'a rejected plan changes nothing');
+});
+
+test('a plan the owner asked to build directly tells the model to assemble at once, and a failed trial names the step', async (t) => {
+  const { builder, context } = fixture(t);
+  const direct = builder.plan(context, { name: 'direct-plan', title: 'Sales OI', template: 'sales-orders', build_directly: true,
+    steps: [{ text: 'Read the CRM orders and write the workbook', capability: salesWorkbookTarget }],
+    parameters: [{ name: 'date_from', value: '2026-07-01' }] }, []);
+  assert.equal(direct.plan.buildDirectly, true);
+  assert.match(direct.next, new RegExp(`^The owner asked to build directly: call oep_build_assemble \\{"build": "${direct.build}"\\} now`));
+  assert.deepEqual(direct.missing, ['date_to', 'crm_to', 'usd', 'twd', 'mapping']);
+  // Without a template OEP keeps the plan, but the model writes the Workflow itself.
+  const free = builder.plan(context, { name: 'free-plan', title: 'Summarize a log', steps: [{ text: 'Summarize', capability: targets.model }],
+    parameters: [{ name: 'log_name' }] }, []);
+  assert.deepEqual(free.missing, ['log_name']);
+  await assert.rejects(builder.assemble(context, { build: free.build }, []), (error: Error & { code?: string }) =>
+    error.code === 'build-plan-template-missing');
+  assert.deepEqual(trialFailure({ status: 'failed', error: 'browser-target-missing', log: [
+    { step: 1, target: targets.checkpoint, state: 'succeeded' },
+    { step: 2, target: targets.web, state: 'failed', reason: 'browser-target-missing', action: 3,
+      detail: { do: 'click', target: 'Search (button)', page: 'https://crm.synthetic.example/orders', timeoutSeconds: 60 } }] }), {
+    step: 2, target: targets.web, reason: 'browser-target-missing', action: 3,
+    detail: { do: 'click', target: 'Search (button)', page: 'https://crm.synthetic.example/orders', timeoutSeconds: 60 }, status: 'failed',
+    text: `Step 2 (${targets.web}) failed at browser action 3 (click Search (button)) on https://crm.synthetic.example/orders: browser-target-missing` });
 });

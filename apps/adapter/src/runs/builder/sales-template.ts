@@ -121,7 +121,9 @@ export function salesOrdersTemplate(installed?: InstalledSalesScript, identity =
 }
 
 export const salesOrdersGuide = `Sales OI from an SOP: adapt this template instead of writing a Workflow from scratch.
-Create the draft with oep_build_from_template {"kind":"sales-orders","name":"<kebab-case>","parameters":{...},"folder":"..."}
+Plan first: oep_build_plan {"name":"<kebab-case>","template":"sales-orders","title":"...","steps":[...],"parameters":[...],
+"questions":[...],"operations":[...]}, then oep_build_assemble {"build":"<id>"} (template, values, operations, check and a trial
+with the attached mapping in one call). Without a plan, create the draft with oep_build_from_template {"kind":"sales-orders","name":"<kebab-case>","parameters":{...},"folder":"..."}
 (OEP writes the whole file), then change it with small oep_build_patch operations. Never resend the whole file.
 
 - Keep the graph: step 0 the checkpoint, step 1 the CRM browser step (consent = the checkpoint answer), step 2

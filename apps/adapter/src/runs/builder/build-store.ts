@@ -13,14 +13,29 @@ export type BuildOwner = { agent: string; project: string; session: string };
 export type Finding = { id: string; severity: 'error' | 'warning'; file?: string; line?: number; message: string };
 export type CheckRecord = { digest: string; result: 'pass' | 'fail'; findings: Finding[]; at: number };
 export type TrialRecord = { case: string; digest: string; result: 'pass' | 'fail'; at: number; kind: 'workflow-preview' | 'python-test' | 'static-only';
-  inputs: { name: string; sha256: string }[]; run?: string; status?: string; log?: { step: number; target: string; state: string }[];
+  inputs: { name: string; sha256: string }[]; run?: string; status?: string;
+  log?: { step: number; target: string; state: string; reason?: string; action?: number;
+    detail?: { do: string; target?: string; page?: string; timeoutSeconds?: number }; limit?: unknown }[];
   outputs?: { name: string; sha256: string; bytes: number }[]; output?: string; error?: string; expected?: string };
 export type Submission = { digest: string; proofDigest: string; requestId: string; at: number;
   target: { kind: 'workflow'; id: string } | { kind: 'skill-revision'; name: string; revision: number } |
     { kind: 'skill-install'; name: string } | { kind: 'plugin-install'; id: string; packageDigest: string } };
+/** One step of a build plan: what it does in the owner's words and the OEP capability that does it. */
+export type PlanStep = { text: string; capability: string; templateStep?: number };
+/** A value the Workflow needs: known (with where it came from) or missing (the owner must give it). */
+export type PlanParameter = { name: string; label?: string; value?: string | number | boolean;
+  source?: 'sop' | 'attachment' | 'owner' | 'template'; missing: boolean };
+/**
+ * The structured build plan for an SOP (proposal SOP plan-then-build): the model reads the SOP and attachments and states
+ * the steps, parameters and open questions; OEP assembles the Workflow from it. `operations` are the SOP-specific edits
+ * (oep_build_patch operations) applied after the template. `assembled` is the plan revision the current draft came from.
+ */
+export type BuildPlan = { revision: number; at: number; title: string; template?: 'sales-orders'; steps: PlanStep[];
+  parameters: PlanParameter[]; questions: string[]; folder?: string; buildDirectly: boolean; operations: unknown[];
+  assembled?: number };
 export type BuildRecord = { format: 1; id: string; kind: BuildKind; name: string; owner: BuildOwner; base?: string;
   state: BuildState; createdAt: number; updatedAt: number; digest: string; workflowId?: string; check?: CheckRecord;
-  trials: TrialRecord[]; submission?: Submission; summary?: string; notCovered?: string[] };
+  trials: TrialRecord[]; submission?: Submission; summary?: string; notCovered?: string[]; plan?: BuildPlan };
 
 export const buildFileLimit = 2 * 1024 * 1024;
 export const buildTotalLimit = 16 * 1024 * 1024;
