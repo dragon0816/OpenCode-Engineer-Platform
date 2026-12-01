@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { countModelTools, limitHistory, parseTurnLimits, turnLimitDefaults, turnMarker } from '../../apps/adapter/src/opencode/turn-limits.ts';
+import { countModelTools, limitHistory, parseTurnLimits, turnLimitDefaults, turnLimitFields, turnMarker } from '../../apps/adapter/src/opencode/turn-limits.ts';
 
 test('web history limits retain the active turn and complete recent tool exchanges', () => {
   const marker = turnMarker('synthetic');
@@ -23,7 +23,7 @@ test('web history limits retain the active turn and complete recent tool exchang
   assert.deepEqual(limitHistory(messages, marker, { ...turnLimitDefaults, historyBytes: 1 }), active);
   assert.equal(limitHistory(messages, turnMarker('other'), turnLimitDefaults), undefined);
   assert.equal(parseTurnLimits({ ...turnLimitDefaults, toolCalls: 1.1 }), undefined);
-  assert.equal(parseTurnLimits({ ...turnLimitDefaults, timeoutSeconds: 181 }), undefined);
+  assert.equal(parseTurnLimits({ ...turnLimitDefaults, timeoutSeconds: turnLimitFields.timeoutSeconds.max + 1 }), undefined);
 });
 
 test('web tool budgets count unique streaming calls including parallel calls', () => {

@@ -154,6 +154,17 @@ function showError(error) {
   notice.hidden = !error;
 }
 
+// A turn stopped at a limit keeps the builder drafts it wrote. The owner continues them with one click; the
+// message names each draft ID so the assistant revises it instead of starting over.
+const continueBar = find('turn-continue');
+function showContinue(latest) {
+  const drafts = latest?.state === 'cancelled' ? latest.partialBuilds ?? [] : [];
+  continueBar.hidden = !drafts.length;
+  if (!drafts.length) return;
+  setText(continueBar.querySelector('p'), message('chat.continue-build-notice', { names: drafts.map(({ name }) => name).join(', ') }));
+  continueBar.dataset.drafts = drafts.map(({ name, build }) => `${name} (build ${build})`).join(', ');
+}
+
 function runningID(context) {
   const latest = context?.state?.runs.at(-1);
   return context?.pendingID ?? (activeStates.has(latest?.state) && latest.state !== 'indeterminate' ? latest.id : undefined);
@@ -432,6 +443,7 @@ function render(context) {
     const detail = state.stateErrorDetail ?? latest?.errorDetail;
     showError(detail ? limitErrors[detail.code] ?? serverText(detail) : state.stateError || latest?.error);
   }
+  showContinue(latest);
   renderPanel(context);
   updateNotes(context);
   setControls();
@@ -3602,6 +3614,13 @@ async function submitTurn(route, data, attempts = 30) {
     }
   }
 }
+
+find('turn-continue-button').addEventListener('click', () => {
+  if (send.disabled || continueBar.hidden) return;
+  prompt.value = message('chat.continue-build-text', { drafts: continueBar.dataset.drafts });
+  continueBar.hidden = true;
+  find('composer').requestSubmit();
+});
 
 async function stopTurn() {
   const context = current;

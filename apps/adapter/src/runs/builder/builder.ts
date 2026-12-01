@@ -115,6 +115,14 @@ export class Builder {
       ...(record.submission && { submission: { target: record.submission.target, review: proposal?.state ?? 'request_expired' } }) };
   }
 
+  /** Drafts of this conversation changed since `since` and not yet submitted: a stopped turn can continue them. */
+  partialBuilds(owner: BuildOwner, since: number) {
+    return this.deps.store.list(owner).filter(record => record.owner.session === owner.session && record.updatedAt >= since &&
+      (record.state === 'draft' || record.state === 'checked' || record.state === 'trialed'))
+      .slice(0, 5).map(record => ({ build: record.id, kind: record.kind, name: record.name, state: record.state,
+        files: this.deps.store.files(record.id).size }));
+  }
+
   statuses(owner: BuildOwner, id?: string) {
     return id ? this.status(this.deps.store.get(id, owner)) : { builds: this.deps.store.list(owner).map(record => this.status(record)) };
   }

@@ -157,6 +157,10 @@ h2 { font-size: var(--text-base); margin-bottom: var(--space-2); }
   background: var(--error-surface); color: var(--error-text); padding: var(--space-2) var(--space-3); margin: var(--space-3) var(--space-4) 0;
   border-radius: 7px; white-space: pre-wrap; overflow-wrap: anywhere;
 }
+#turn-continue:not([hidden]) {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: var(--space-2) var(--space-4) 0;
+}
+#turn-continue p { flex: 1 1 16rem; overflow-wrap: anywhere; }
 .shell:has(#chat-view:not([hidden])) { height: 100dvh; grid-template-rows: minmax(0, 1fr); }
 #chat-view { min-height: 0; }
 .chat-transcript {
