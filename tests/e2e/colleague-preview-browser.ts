@@ -145,13 +145,19 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     await value('#gateway-default', aliases[1]);
     assert.equal(await page.evaluate("document.querySelector('#gateway-default').value"), aliases[1]);
     assert.equal(credentialValues.size, 0);
+    const bootstrap = "fetch('/api/bootstrap').then(response => response.json())";
+    const beforeSetup = await page.evaluate<{ instance: string; csrf: string }>(bootstrap);
+    await page.evaluate('window.beforeGatewaySetup = true');
     await click('#gateway-save');
-    await status('Setup complete.');
+    await page.ready("!window.beforeGatewaySetup && document.querySelector('#new-agent')?.disabled === false", 120_000);
     assert.ok(credentialValues.get(gatewayCredentialNames[1]) === key);
     assert.ok(credentialValues.get(gatewayCredentialNames[0]) === url);
 
-    await page.command('Page.navigate', { url: await tab(1) });
-    await page.ready("!document.querySelector('#new-agent').disabled");
+    const afterSetup = await page.evaluate<{ instance: string; csrf: string }>(bootstrap);
+    assert.notEqual(afterSetup.instance, beforeSetup.instance);
+    assert.equal(afterSetup.csrf, beforeSetup.csrf);
+    assert.equal(await page.evaluate('location.origin'), new URL(first).origin);
+    assert.equal(tabs.length, 1);
     assert.equal(await page.evaluate(shown('#gateway-setup[open]')), false);
     await click('#open-settings');
     await click('[data-section=about]');
@@ -189,7 +195,7 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     console.log('Colleague Chromium setup, default helpers and Workflows, model selection, and persisted previews passed in zh-TW and en.');
   } finally {
     if (navigated && !done) {
-      // The browser pairing is scoped to the latest OEP origin after a restart.
+      // Stop the test service from the paired tab.
       await page.evaluate("document.querySelector('#open-settings').click(); document.querySelector('[data-section=runtime]').click(); document.querySelector('#stop').click(); document.querySelector('#stop-confirm').click()").catch(() => {});
     }
     if (!done) {
