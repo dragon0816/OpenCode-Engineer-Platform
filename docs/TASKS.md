@@ -977,7 +977,7 @@ Owner request: open the current session assistant's settings from the composer.
 
 [Decision record](DECISIONS.md#2026-12-01-fix-seven-1024-acceptance-findings-workflow-build-mcp-chat-helpers-contacts)
 
-- [x] A4 Workflow build from attachments: 30 min default turn limit, progress-aware limit, relay idle timeout and frame cap, kept drafts with 「繼續建置」. Tests: `turn-progress` (fake slow model and slow stream), `web-turn-limits`.
+- [x] A4 Workflow build from attachments: 30 min default turn limit, progress-aware limit, relay idle timeout and frame cap, kept drafts with 「繼續建置」. Tests: `turn-progress` (fake slow model and slow stream), `web-turn-limits`. Turn limit part superseded on 2026-12-01: OEP sets no turn limits (see the section below).
 - [x] Custom MCP: trusted on add or edit, legacy untrusted servers adopted at start, changes applied without a restart, MCP restart keeps pairing. Tests: `mcp-adopt`, `tests/e2e/custom-mcp-live.ts` (pinned OpenCode), updated `custom-mcp-browser.ts`.
 - [x] 409 `turn-pending`: next message queues behind the running turn; composer retries. Test: `chat-turn-queue`.
 - [x] Workflow draft runs on the owner's Run click and is installed by that run. Test: `workflow-run-draft`; e2e `capabilities` adjusted.
@@ -1001,3 +1001,17 @@ Owner request: open the current session assistant's settings from the composer.
 - [x] Offer local-only, LAN sharing, and remote in one English and Traditional Chinese gateway dialog. Default to the working connection, or to local-only on a fresh PC. Report a refused LAN elevation on the finish page.
 - [x] Keep the remote connection, open Gateway settings on first start when a remote connection is needed, and preserve remote credentials for reuse when switching to a verified local gateway.
 - [x] Support silent keep and sidecar mode presets. Record the mode in the setup log. Cover the dialog defaults, explicit local selection, the once-per-root handoff, and LAN changes on an installed built-in gateway. [Decision](DECISIONS.md#2026-12-01-choose-the-gateway-during-desktop-setup)
+
+## 2026-12-01 No OEP turn limits (owner decision, branch `t3/remove-chat-turn-limits`)
+
+[Decision record](DECISIONS.md#2026-12-01-oep-sets-no-turn-limits-owner-decision-supersedes-the-30-min-turn-limit)
+
+- [x] Remove the turn time limit, tool call limit, progress grace and turn extensions from every chat path (Main and other assistants, BI, builder, external helper turns, Telegram, scheduled agent instructions, plugin event turns). Saved limits are dropped silently; settings keep only 「對話歷史」.
+- [x] External helpers run without an OEP deadline or Claude `--max-turns`; the helper settings no longer show those fields.
+- [x] Relay: a model request stops only after 10 minutes without any bytes; the 10 minute total cap is gone.
+- [x] Stop keeps the partial answer and lists the drafts; 「繼續建置」 also appears after a manual stop or a failed turn.
+- [x] Tests: `turn-without-limits` (a silent fake-model turn runs past a saved 5 s limit; Stop ends a turn and keeps its partial answer and drafts; a failed turn offers its drafts; the relay arms no total deadline), `web-turn-limits`, updated e2e for delegation, external helpers, custom MCP and the browser settings and slow-turn Stop.
+- [x] Gates with isolated data under `.phase0/tmp`: lint, typecheck, `npm test` 474/474, scan 0 hits, e2e delegation 4/4, external helpers 16/16 + 4/4, Telegram 9/9, scheduled tasks 1/1, plugins 21/21, builder 12/12, MCP passed.
+- [ ] Pre-existing on this PC, same on unchanged main: e2e capabilities 10/13 (two Python Workflows report "NO TESTS RAN", one browser checkpoint wait times out) and `web-browser.test.ts` failing at the Git attachment fetch (after the changed sections had passed). Check on a clean environment.
+- [ ] Follow-up: a second Telegram message in the same conversation still expires if the running turn takes longer than the 120 s intake deadline.
+- [ ] Live check on the owner's PC: a long Workflow build runs past 30 minutes and Stop ends it with drafts kept.
