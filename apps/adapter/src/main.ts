@@ -110,6 +110,7 @@ import { servePlugins, upload as pluginUpload } from './plugins/http.ts';
 import { biPlugin, PluginRuntime } from './plugins/runtime.ts';
 import { IntakeDispatcher } from './plugins/intake.ts';
 import { PluginEvents } from './plugins/events.ts';
+import { PluginKnowledge } from './plugins/knowledge.ts';
 import { bindAgentTaskDispatch } from './plugins/dispatch-agent-task.ts';
 import { recoverPythonJobs } from './plugins/python.ts';
 import { Attention, attentionScope } from './runs/attention.ts';
@@ -273,6 +274,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     biScheduleClock?: () => number; agentScheduleClock?: () => number; gatewayCredentials?: CredentialEnvironment; gatewayCurrent?: { url?: string; key?: string };
     fetchGateway?: typeof fetch; gatewayDetect?: { handoffPath: string; homes: GatewayHomes }; openPreviewBrowser?: typeof openBrowser; companyConnectors?: CompanyConnectors;
     projectGit?: ProjectGit; attachmentGit?: Pick<ProjectGit, 'output'>; projectSecretStore?: SecretStore;
+    pluginCredentials?: CredentialEnvironment['readCredentials']; pluginNetwork?: NonNullable<ConstructorParameters<typeof PluginRuntime>[7]>['request'];
     builtinGateway?: BuiltinGateway | null; listener?: ReturnType<typeof workbenchListener> }) {
   const root = canonicalWorkspaceDirectory(dataRoot);
   const pluginRoot = pluginOptions?.dataRoot ? canonicalWorkspaceDirectory(pluginOptions.dataRoot) : root;
@@ -470,6 +472,11 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const knowledgeStore = runtime.knowledge?.reviewStore;
   const localEditions = new LocalKnowledgeEditions(root);
   const localEdition = (vault: string, revision: string) => localEditions.isLocal(vault, revision);
+  const pluginKnowledge = knowledgeStore && new PluginKnowledge(knowledgeStore, localEdition, runtime.redact);
+  const announceEdition = (vault: string, revision: string) => {
+    try { mailbox.activateEdition(() => pluginKnowledge?.activation(vault, revision)); }
+    catch { console.error('OEP could not notify plugins of a knowledge edition activation'); }
+  };
   const attention = new Attention(store.attention(), {
     knowledgeReviews: knowledgeStore && (() => (knowledgeStore.reviews() as { id: string; vault: string; status: string;
       publication: unknown; staleSource: unknown; draft: string }[])
@@ -504,7 +511,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     if (!session || store.sessionOwner(session)?.origin !== 'web') throw new HttpError(404, 'plugin-not-installed');
     return externalSources.pluginFile(session, source, hash);
   }, extraction && { extraction, picker: referencePicker ?? pickLocalReference, inbox: telegram.inboxSchedule,
-    modelNotes: (aliases) => store.modelNotes(aliases), assistModel: external.biModel(runtime.redact) }, intake, mailbox);
+    modelNotes: (aliases) => store.modelNotes(aliases), assistModel: external.biModel(runtime.redact) }, intake, mailbox,
+    { knowledge: pluginKnowledge, readCredentials: pluginOptions?.pluginCredentials, request: pluginOptions?.pluginNetwork,
+      markSecret, redact: runtime.redact });
+  mailbox.runWorker = pluginRuntime.runEvent.bind(pluginRuntime);
   plugins.onActivate = (id) => { intake.activated(id); mailbox.kick(); };
   delegations.registerWorker(store, chat, telegram.delegationBi, intake);
   delegations.registerExternal(external);
@@ -2240,7 +2250,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
             // 「在這台 OEP 使用」: the same reviewed edition as Publish, kept out of Git publishing and the marketplace.
             send(response, 200, publishReviewEdition(reviewStore, localEditions, String(input.id), true));
           } else {
-            const result = input.action === 'publish' ? publishReviewEdition(reviewStore, localEditions, String(input.id), false) :
+            const result = input.action === 'publish' ? publishReviewEdition(reviewStore, localEditions, String(input.id), false, announceEdition) :
               reviewAction(reviewStore, input);
             if (input.action === 'publish') void knowledgeGit?.afterLocalPublish();
             if (input.action === 'publish' && typeof input.id === 'string') {
@@ -2764,6 +2774,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     active.add(operation);
     void operation.finally(() => active.delete(operation));
   };
+  const stopEditionEvents = knowledgeStore?.onEditionActivation(announceEdition);
   try {
     await dispatcher.start();
     for (const plugin of plugins.list()) if (plugin.status === 'enabled') intake.activated(plugin.id);
@@ -2780,6 +2791,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     listener.handle = handleRequest;
     mailbox.start();
   } catch (error) {
+    stopEditionEvents?.();
     scheduled.close();
     await Promise.all([intake.close(), mailbox.close(), pluginRuntime.close(), workflows.close(), workflowAuthoring.close(), knowledgeGit?.stop()]);
     await dispatcher.close();
@@ -2802,6 +2814,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     /** Name → value of one project's secrets, for that project's owner terminal sessions. Never sent to a browser. */
     projectSecretEnvironment: (projectId: string) => projectEnvSecrets.environment(projectId),
     async close(keepPairing = false) {
+      stopEditionEvents?.();
       clearInterval(trustTimer);
       scheduled.close();
       mcpOAuth.close();

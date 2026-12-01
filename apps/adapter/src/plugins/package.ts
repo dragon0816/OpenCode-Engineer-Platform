@@ -79,13 +79,18 @@ const localized = (value: unknown) => {
   const labels = object(value, locales);
   return { 'zh-TW': string(labels['zh-TW'], 240), en: string(labels.en, 240) };
 };
-export const operations = ['data.read', 'data.write', 'worker.run', 'review.submit', 'publish.request', 'progress.emit'] as const;
+export const operations = ['data.read', 'data.write', 'worker.run', 'review.submit', 'publish.request', 'progress.emit',
+  'knowledge.read', 'credentials.use'] as const;
 export const categories = ['knowledge-building', 'workflow-automation', 'channels', 'dashboard', 'tools'] as const;
 export const dataScopes = ['none', 'plugin-workspace'] as const;
 export const modelBrokers = ['none', 'approved-gateway'] as const;
 export const sourceBrokers = ['none', 'approved-sources'] as const;
 export const eventImportance = ['normal', 'important'] as const;
-export const handlerKinds = ['owner', 'assistant', 'skill', 'workflow'] as const;
+export const handlerKinds = ['owner', 'assistant', 'skill', 'workflow', 'worker'] as const;
+export const knowledgeEditionActivated = 'knowledge.edition.activated';
+export const knowledgeBasePattern = /^(?:\*|[\p{L}\p{N}][\p{L}\p{N}._:@/-]{0,191}\*?)$/u;
+export const credentialName = /^(?!oep-)[a-z][a-z0-9-]{0,62}$/;
+export const networkHost = /^(?:[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?\.)+[a-z](?:[a-z\d-]{0,61}[a-z\d])?$/;
 type Operation = typeof operations[number];
 
 function choice<T extends string>(value: unknown, choices: readonly T[]): T {
@@ -93,7 +98,7 @@ function choice<T extends string>(value: unknown, choices: readonly T[]): T {
   return value as T;
 }
 
-type EventHandler = { kind: 'owner' } | { kind: 'assistant'; assistantId: string } |
+type EventHandler = { kind: 'owner' } | { kind: 'worker'; worker: string } | { kind: 'assistant'; assistantId: string } |
   { kind: 'skill'; assistantId: string; skill: string } | { kind: 'workflow'; assistantId: string; workflow: string };
 
 export function parseManifest(raw: Buffer) {
@@ -131,12 +136,17 @@ export function parseManifest(raw: Buffer) {
   };
   const events = array(manifest.events === undefined ? [] : manifest.events, (value) => {
     const event = object(value, ['type', 'description', 'importance', 'handler'], ['effects']);
-    const handler = object(event.handler, ['kind'], ['assistantId', 'skill', 'workflow']);
+    const handler = object(event.handler, ['kind'], ['assistantId', 'skill', 'workflow', 'worker']);
+    const type = event.type === knowledgeEditionActivated ? knowledgeEditionActivated : componentID(event.type);
     const kind = choice(handler.kind, handlerKinds);
     let target: EventHandler;
     if (kind === 'owner') {
       object(handler, ['kind']);
       target = { kind };
+    } else if (kind === 'worker') {
+      object(handler, ['kind', 'worker']);
+      requirePlugin(type === knowledgeEditionActivated);
+      target = { kind, worker: componentID(handler.worker) };
     } else {
       object(handler, kind === 'assistant' ? ['kind', 'assistantId'] : ['kind', 'assistantId', kind]);
       const assistantId = string(handler.assistantId, 80);
@@ -157,13 +167,24 @@ export function parseManifest(raw: Buffer) {
       return id;
     }, 32);
     unique(effects ?? []);
-    requirePlugin(!effects?.length || kind !== 'owner');
-    return { type: componentID(event.type), description: localized(event.description),
+    requirePlugin(!effects?.length || kind !== 'owner' && kind !== 'worker');
+    return { type, description: localized(event.description),
       importance: choice(event.importance, eventImportance), handler: target,
       ...(effects?.length && { effects }) };
   }, 16);
   unique(events.map(({ type }) => type));
-  const requested = object(manifest.permissions, ['operations', 'dataScope', 'workers', 'modelBroker', 'sourceBroker'], ['intakeSources']);
+  const requested = object(manifest.permissions, ['operations', 'dataScope', 'workers', 'modelBroker', 'sourceBroker'],
+    ['intakeSources', 'knowledgeBases', 'credentialNames', 'outboundHosts']);
+  const scopes = (value: unknown, limit: number, pattern: RegExp, count = 32) => {
+    const entries = array(value, item => {
+      const name = string(item, limit);
+      requirePlugin(pattern.test(name));
+      return name;
+    }, count);
+    unique(entries);
+    requirePlugin(entries.length > 0);
+    return entries;
+  };
   const permissions = {
     operations: array(requested.operations, (operation): Operation => choice(operation, operations)),
     dataScope: choice(requested.dataScope, dataScopes),
@@ -171,11 +192,18 @@ export function parseManifest(raw: Buffer) {
     modelBroker: choice(requested.modelBroker, modelBrokers),
     sourceBroker: choice(requested.sourceBroker, sourceBrokers),
     ...(requested.intakeSources !== undefined && { intakeSources: array(requested.intakeSources, value => choice(value, intakeSources), 4) }),
+    ...(requested.knowledgeBases !== undefined && { knowledgeBases: scopes(requested.knowledgeBases, 385, knowledgeBasePattern) }),
+    ...(requested.credentialNames !== undefined && { credentialNames: scopes(requested.credentialNames, 63, credentialName, 16) }),
+    ...(requested.outboundHosts !== undefined && { outboundHosts: scopes(requested.outboundHosts, 253, networkHost) }),
   };
   unique(permissions.operations);
   unique(permissions.workers);
   unique(permissions.intakeSources ?? []);
   requirePlugin(!permissions.operations.some((op) => op.startsWith('data.')) || permissions.dataScope === 'plugin-workspace');
+  requirePlugin(!permissions.knowledgeBases || permissions.operations.includes('knowledge.read'));
+  requirePlugin(permissions.operations.includes('credentials.use') === Boolean(permissions.credentialNames));
+  requirePlugin(!(permissions.credentialNames || permissions.outboundHosts) || permissions.operations.includes('worker.run'));
+  requirePlugin(events.every(({ handler }) => handler.kind !== 'worker' || permissions.workers.includes(handler.worker)));
 
   const definitions = object(manifest.components, ['skills', 'workflows', 'pythonWorkers', 'dataSchemas',
     'pages', 'panels', 'reviewTypes', 'collections'], ['intake']);
@@ -292,6 +320,7 @@ export type PluginManifest = ReturnType<typeof parseManifest>;
 export type IntakeRule = PluginManifest['components']['intake'][number];
 export type PluginEvent = PluginManifest['events'][number];
 type View = { id: string; title: Localized; paragraphs: Localized[];
+  settings?: true;
   actions?: { worker: string; label: Localized; panel?: string; reviewType?: string }[] };
 
 function readViews(manifest: PluginManifest, payload: ReadonlyMap<string, Buffer>) {
@@ -302,8 +331,11 @@ function readViews(manifest: PluginManifest, payload: ReadonlyMap<string, Buffer
     return strictJSON(bytes);
   };
   for (const component of [...manifest.components.pages, ...manifest.components.panels]) {
-    const page = object(json(component.entry), ['format', 'paragraphs'], ['actions']);
+    const page = object(json(component.entry), ['format', 'paragraphs'], ['actions', 'settings']);
     requirePlugin(page.format === 'oep.plugin.page/v1');
+    const settings = page.settings;
+    requirePlugin(settings === undefined || settings === true && manifest.components.pages.some(({ id }) => id === component.id) &&
+      manifest.permissions.operations.includes('data.read') && manifest.permissions.operations.includes('data.write'));
     const keys = array(page.paragraphs, messageKey, 16);
     const actions = array(page.actions ?? [], (value) => {
       const action = object(value, ['worker', 'labelKey'], ['panel', 'reviewType']);
@@ -320,6 +352,7 @@ function readViews(manifest: PluginManifest, payload: ReadonlyMap<string, Buffer
       [...new Set([component.titleKey, ...keys, ...actions.map(({ labelKey }) => labelKey)])]));
     const label = (key: string): Localized => ({ 'zh-TW': string(catalogs[0][key], 2000), en: string(catalogs[1][key], 2000) });
     views.push({ id: component.id, title: label(component.titleKey), paragraphs: keys.map(label),
+      ...(settings && { settings }),
       ...(actions.length ? { actions: actions.map(({ labelKey, ...action }) => ({ ...action, label: label(labelKey) })) } : {}) });
   }
   for (const component of [...manifest.components.dataSchemas, ...manifest.components.skills, ...manifest.components.workflows]) {

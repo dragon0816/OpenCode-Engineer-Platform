@@ -121,8 +121,9 @@ export async function servePlugins(registry: PluginRegistry, runtime: PluginRunt
         send(response, 201, runtime.addSource(grant, decodeURIComponent(file), bytes, false, header(request, 'x-oep-source-mime')));
       } else if (!get && page === undefined) {
         const { method, params = {}, ...rest } = await body();
-        if (typeof method !== 'string' || !/^[a-z]+\.[a-z]+$/.test(method) || Object.keys(rest).length ||
+        if (typeof method !== 'string' || !/^[a-z]+\.[a-z]+(?:\.[a-z]+)?$/.test(method) || Object.keys(rest).length ||
           !params || typeof params !== 'object' || Array.isArray(params)) throw new HttpError(400, 'plugin-runtime-input');
+        if (method.startsWith('knowledge.') || method.startsWith('settings.')) response.setHeader('Cache-Control', 'no-store');
         if (method === 'bi.inspect') {
           const client = new AbortController();
           const disconnect = () => client.abort();

@@ -29,6 +29,8 @@ const operations = {
   'review.submit': message('plugins.permission.review.submit'),
   'publish.request': message('plugins.permission.publish.request'),
   'progress.emit': message('plugins.permission.progress.emit'),
+  'knowledge.read': message('plugins.permission.knowledge.read'),
+  'credentials.use': message('plugins.permission.credentials.use'),
 };
 const categories = new Map([
   ['knowledge-building', message('plugins.category.knowledge-building')],
@@ -64,11 +66,12 @@ const mailboxFailures = {
 };
 const hasMailbox = plugin => Boolean(plugin.events?.length || plugin.mailbox);
 
-function eventHandler({ kind, assistantId, skill, workflow }) {
+function eventHandler({ kind, assistantId, skill, workflow, worker }) {
   const params = { assistant: assistantId, name: skill ?? workflow };
   const labels = {
     owner: message('plugins.event-owner'), assistant: message('plugins.event-assistant', params),
     skill: message('plugins.event-skill', params), workflow: message('plugins.event-workflow', params),
+    worker: message('plugins.worker', { id: worker }),
   };
   return labels[kind];
 }
@@ -97,12 +100,19 @@ function checkbox(text) {
 
 function permissionRows(permissions) {
   return [
-    ...permissions.operations.map((operation) => ['operation:' + operation, operations[operation]]),
+    ...permissions.operations.map(operation => {
+      const patterns = permissions.knowledgeBases;
+      if (operation === 'knowledge.read' && patterns) return ['operation:knowledge.read:' + [...patterns].sort().join(','),
+        message('plugins.permission.knowledge.scope', { ids: patterns.join(', ') })];
+      return ['operation:' + operation, operations[operation]];
+    }),
     ['scope:' + permissions.dataScope, scopes[permissions.dataScope]],
     ['model:' + permissions.modelBroker, models[permissions.modelBroker]],
     ['source:' + permissions.sourceBroker, sources[permissions.sourceBroker]],
     ...permissions.workers.map((id) => ['worker:' + id, message('plugins.worker', { id })]),
     ...(permissions.intakeSources ?? []).map((source) => ['intake:' + source, intakeSources[source]]),
+    ...(permissions.credentialNames ?? []).map(name => ['credential:' + name, message('plugins.permission.credential-name', { name })]),
+    ...(permissions.outboundHosts ?? []).map(host => ['network:' + host, message('plugins.permission.network-host', { host })]),
   ];
 }
 
@@ -206,6 +216,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
         await openBiBuilder(pageActions, api, selection.stop.signal, openBiReview, biDraft, openPanel, openKnowledge);
       } else {
         if (view.intake) pageActions.append(intakePanel(api, view.intakeKinds, selection.stop.signal));
+        if (view.settings) pageActions.append(settingsPanel(api));
         pageActions.append(...(view.actions ?? []).map((action) => jobAction(api, action, view.approvedSources, selection.stop.signal, mailbox?.refresh)));
       }
       if (mailbox && activePage === selection) pageActions.append(mailbox.panel);
@@ -420,6 +431,42 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
     }
     panel.append(button(message('plugins.intake-refresh'), () => refresh().catch(report)), status, receipts);
     void refresh().catch(report);
+    return panel;
+  }
+
+  function settingsPanel(api) {
+    const panel = element('details');
+    const title = message('plugins.settings');
+    const field = element('textarea');
+    field.rows = 10;
+    field.cols = 48;
+    field.maxLength = 128 * 1024;
+    field.spellcheck = false;
+    const label = element('label');
+    label.append(element('span', message('plugins.settings-json')), field);
+    const state = element('p');
+    state.setAttribute('role', 'status');
+    const save = button(message('plugins.settings-save'), async () => {
+      save.disabled = true;
+      try {
+        let settings;
+        try { settings = JSON.parse(field.value); }
+        catch { setText(state, message('plugins.settings-invalid')); return; }
+        const result = await api.call('settings.write', { settings });
+        field.value = JSON.stringify(result.settings, null, 2);
+        setText(state, message('plugins.settings-saved'));
+      } catch (error) { setText(state, errorText(error)); }
+      finally { save.disabled = false; }
+    });
+    field.disabled = save.disabled = true;
+    panel.append(element('summary', title), label, save, state);
+    api.call('settings.read', {}).then(({ settings }) => {
+      field.value = JSON.stringify(settings, null, 2);
+    }).catch(error => {
+      setText(state, errorText(error));
+    }).finally(() => {
+      field.disabled = save.disabled = false;
+    });
     return panel;
   }
 

@@ -3,22 +3,24 @@
   "$id": "https://example.invalid/oep-plugin-sdk/manifest.schema.json",
   "title": "OEP plugin manifest (oep.plugin/v1)",
   "description": "Structure of manifest.json for an OEP plugin. Kept equal to the OEP host parser (apps/adapter/src/plugins/package.ts). The source manifest omits files; the packer generates it. Rules that JSON Schema cannot express are listed in x-oep-rules and enforced by `oep-plugin validate`.",
-  "x-oep-contract-version": "1.0.0",
-  "x-oep-host-compatibility": ">=1.0.15 <2.0.0",
+  "x-oep-contract-version": "1.1.0",
+  "x-oep-host-compatibility": ">=1.0.37 <2.0.0",
   "x-oep-rules": [
     "All JSON keys are unique at every level, and the file is UTF-8 without a byte order mark.",
     "Versions are valid SemVer 2.0 (no leading zeros). oepCompatibility is a valid SemVer range.",
-    "Component IDs, event types and permissions.workers entries start with the plugin id followed by a dot.",
+    "Component IDs, custom event types and permissions.workers entries start with the plugin id followed by a dot. knowledge.edition.activated is a host-only event type.",
     "Entry paths name files that exist under payload/ (they are listed in the generated files list). File paths are unique ignoring case.",
     "permissions.workers lists every declared python worker exactly once; worker.run is requested exactly when that list is not empty.",
     "data.read and data.write need dataScope \"plugin-workspace\".",
     "Collections need data.read and data.write. Review types need review.submit.",
     "reviewTypes[].schema and collections[].schema name a declared data schema.",
     "Component IDs are unique across all component arrays. Python worker dependency distributions are unique after normalizing . _ - runs.",
-    "An owner event handler cannot have effects.",
+    "Owner and worker event handlers cannot have effects. Worker handlers are allowed only for knowledge.edition.activated and must name a worker in permissions.workers.",
+    "permissions.knowledgeBases requires knowledge.read. Omitting the scope grants every active base. Entries match an exact ID or a prefix followed by *, and * matches every ID.",
+    "credentials.use requires permissions.credentialNames and vice versa. credentialNames and outboundHosts both require worker.run.",
     "Intake rules need sourceBroker \"approved-sources\", worker.run, each source type in permissions.intakeSources, a handler worker in permissions.workers, and a declared page for web sources. schemes and hosts need the url kind; extensions and mimeTypes need the file kind.",
     "The intake assistant \"bi\" and the pipeline \"bi\" are reserved for oep.bi-knowledge.",
-    "Page and panel entries are oep.plugin.page/v1 JSON. Both locale catalogs contain exactly the view's title key, paragraph keys and action label keys. Only pages have actions; each action names a listed worker and optionally a declared panel and review type.",
+    "Page and panel entries are oep.plugin.page/v1 JSON. Both locale catalogs contain exactly the view's title key, paragraph keys and action label keys. Only pages have actions; each action names a listed worker and optionally a declared panel and review type. Only pages may declare settings: true, which requires data.read and data.write.",
     "Skill, workflow and data schema entries are JSON objects.",
     "Packages with Python workers ship no native, compiled or archive files (.pyd .dll .exe .com .sys .ocx .so .dylib .whl .pyc .pth .zip, or PE images)."
   ],
@@ -42,7 +44,7 @@
       "minLength": 1,
       "maxLength": 256,
       "pattern": "^(?!\\s*$)[^\\p{Cc}\\p{Cf}\\p{Cs}]*$",
-      "description": "A SemVer range of tested OEP releases, for example >=1.0.15 <2.0.0."
+      "description": "A SemVer range of tested OEP releases, for example >=1.0.37 <2.0.0."
     },
     "events": {
       "type": "array",
@@ -74,7 +76,7 @@
           "type": "array",
           "maxItems": 32,
           "uniqueItems": true,
-          "items": { "enum": ["data.read", "data.write", "worker.run", "review.submit", "publish.request", "progress.emit"] }
+          "items": { "enum": ["data.read", "data.write", "worker.run", "review.submit", "publish.request", "progress.emit", "knowledge.read", "credentials.use"] }
         },
         "dataScope": { "enum": ["none", "plugin-workspace"] },
         "workers": { "type": "array", "maxItems": 32, "uniqueItems": true, "items": { "$ref": "#/$defs/componentId" } },
@@ -85,6 +87,27 @@
           "maxItems": 4,
           "uniqueItems": true,
           "items": { "enum": ["telegram", "web", "schedule", "delegation"] }
+        },
+        "knowledgeBases": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": { "type": "string", "maxLength": 193, "pattern": "^(?:\\*|[\\p{L}\\p{N}][\\p{L}\\p{N}._:@/-]{0,191}\\*?)$" }
+        },
+        "credentialNames": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": { "type": "string", "maxLength": 63, "pattern": "^(?!oep-)[a-z][a-z0-9-]{0,62}$" }
+        },
+        "outboundHosts": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": { "type": "string", "maxLength": 253, "pattern": "^(?:[a-z\\d](?:[a-z\\d-]{0,61}[a-z\\d])?\\.)+[a-z](?:[a-z\\d-]{0,61}[a-z\\d])?$" }
         }
       }
     },
@@ -277,6 +300,11 @@
               "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}@(?=.{1,80}$)\\d+\\.\\d+\\.\\d+(?:-[\\w.-]+)?(?:\\+[\\w.-]+)?$"
             }
           }
+        },
+        {
+          "additionalProperties": false,
+          "required": ["kind", "worker"],
+          "properties": { "kind": { "const": "worker" }, "worker": { "$ref": "#/$defs/componentId" } }
         }
       ]
     },

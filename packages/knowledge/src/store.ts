@@ -126,6 +126,8 @@ export function manifest(snapshot: Snapshot, inputHash: string) {
 export class KnowledgeStore {
   private db: DatabaseSync;
   private browser?: { hash: string; view: ReturnType<typeof browseSnapshot> };
+  private editionListener?: (vault: string, revision: string) => void;
+  private editionChanges?: Map<string, number | undefined>;
   private activeFilter: string;
   private readonly ownsBi: boolean;
   private readonly hasCardDecisions: boolean;
@@ -220,6 +222,11 @@ export class KnowledgeStore {
 
   close() { this.db.close(); }
 
+  onEditionActivation(listener: (vault: string, revision: string) => void) {
+    this.editionListener = listener;
+    return () => { if (this.editionListener === listener) this.editionListener = undefined; };
+  }
+
   conversionRevision(source: string, revision?: number): ConversionRevision | undefined {
     return (revision === undefined ?
       this.db.prepare('SELECT revision,markdown,actor,at FROM bi_conversion_revisions WHERE source=? ORDER BY revision DESC LIMIT 1').get(source) :
@@ -296,14 +303,26 @@ export class KnowledgeStore {
 
   private transaction<T>(work: () => T): T {
     this.db.exec('BEGIN IMMEDIATE');
+    const listener = this.editionListener;
+    const changes = listener ? new Map<string, number | undefined>() : undefined;
+    this.editionChanges = changes;
+    let value: T;
     try {
-      const value = work();
+      value = work();
       this.db.exec('COMMIT');
-      return value;
     } catch (error) {
       this.db.exec('ROLLBACK');
       throw error;
+    } finally {
+      this.editionChanges = undefined;
     }
+    if (listener && changes) for (const [vault, previous] of changes) {
+      try {
+        const active = this.publication(vault);
+        if (active && active.id !== previous) listener(vault, active.revision);
+      } catch { console.error('OEP could not notify plugins of a knowledge edition activation'); }
+    }
+    return value;
   }
 
   private putBlob(hash: string, value: Uint8Array) {
@@ -344,8 +363,24 @@ export class KnowledgeStore {
   }
 
   private activate(vault: string, publication: number) {
+    if (this.editionChanges && !this.editionChanges.has(vault)) this.editionChanges.set(vault, this.publication(vault)?.id);
     this.db.prepare('INSERT INTO vaults VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET publication=excluded.publication').run(vault, publication);
     this.db.prepare('DELETE FROM inactive_vaults WHERE vault=?').run(vault);
+  }
+
+  /** Active snapshot bindings used for plugin edition reads. Recheck the binding for every page. */
+  activeEditionBindings(vault?: string) {
+    const rows = this.db.prepare(`SELECT p.vault, p.revision, p.manifest_hash AS hash
+      FROM vaults v JOIN publications p ON p.id=v.publication WHERE ${this.activeFilter}
+      AND p.index_hash=p.manifest_hash ${vault === undefined ? 'ORDER BY v.id' : 'AND v.id=?'}`)
+      .all(...(vault === undefined ? [] : [vault]));
+    return rows as { vault: string; revision: string; hash: string }[];
+  }
+
+  /** Offline files and published marketplace/Git editions all share the portable format. */
+  isOfflineEdition(vault: string, revision: string) {
+    return Boolean(this.db.prepare(`SELECT 1 FROM publications p JOIN published_imports i ON i.publication=p.id
+      WHERE p.vault=? AND p.revision=? AND substr(i.source,1,6)='oepkb:'`).get(vault, revision));
   }
 
   private managedVault(vault: string) {

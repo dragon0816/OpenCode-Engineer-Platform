@@ -114,14 +114,16 @@ export class PluginEventStore {
     });
   }
 
-  post(plugin: string, event: PluginEvent, payload: string, now: number) {
+  post(plugin: string, event: PluginEvent, payload: string, now: number, host = false) {
     const id = randomUUID();
     return this.transaction(() => {
       this.ensure(plugin);
-      this.db.prepare('DELETE FROM plugin_event_admissions WHERE admitted_at<=?').run(now - 60_000);
-      const admitted = Number(this.db.prepare('SELECT COUNT(*) AS total FROM plugin_event_admissions WHERE plugin_id=?').get(plugin)?.total);
-      requirePlugin(admitted < this.settings(plugin)!.eventsPerMinute, 'event-rate');
-      this.db.prepare('INSERT INTO plugin_event_admissions VALUES (?,?)').run(plugin, now);
+      if (!host) {
+        this.db.prepare('DELETE FROM plugin_event_admissions WHERE admitted_at<=?').run(now - 60_000);
+        const admitted = Number(this.db.prepare('SELECT COUNT(*) AS total FROM plugin_event_admissions WHERE plugin_id=?').get(plugin)?.total);
+        requirePlugin(admitted < this.settings(plugin)!.eventsPerMinute, 'event-rate');
+        this.db.prepare('INSERT INTO plugin_event_admissions VALUES (?,?)').run(plugin, now);
+      }
       const ready = event.importance === 'normal' && event.handler.kind !== 'owner';
       this.db.prepare(`INSERT INTO plugin_events(id,plugin_id,declaration,importance,payload,state,ready,created_at)
         VALUES (?,?,?,?,?,'pending',?,?)`).run(id, plugin, JSON.stringify(event), event.importance, payload, Number(ready), now);
