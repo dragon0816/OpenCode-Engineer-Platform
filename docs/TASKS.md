@@ -969,8 +969,9 @@ Owner request: open the current session assistant's settings from the composer.
 
 ### Office conversion, sales mapping and weekly report
 
-- [x] Convert picked Office files up to 500 MiB and report per-file results. Cover a 525-slide synthetic deck with large embedded media and an oversized XML/text projection.
+- [x] Convert picked Office files up to 500 MiB and report per-file results. Cover a 525-slide synthetic deck with large embedded media and an oversized text projection.
 - [x] Read the main stream of NTFS files with DLP and Zone.Identifier tags. Cover the sales mapping path, project preview and collected helper output with synthetic data.
 - [x] Use existing named company Workflow credentials and identify missing weekly-report settings in the step log.
 - [x] Use modern Windows folder dialogs and accept pasted BI folder paths.
+- [x] Windows worktree gates with isolated test data. Lint checked 833 files, typecheck passed, unit and contract tests passed 459/459, and the secret scan checked 1,682 files with 0 hits. The synthetic sales Workflow passed 4/4 with the tagged mapping workbook.
 - [ ] Repeat the live acceptance steps using the updated build on the owner's PC.
