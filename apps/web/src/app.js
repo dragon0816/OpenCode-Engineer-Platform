@@ -1224,6 +1224,7 @@ function openFeaturePreview(key, title, opener, onClose) {
   }
   const abort = new AbortController();
   const panel = node('div', undefined, 'knowledge feature-preview');
+  if (key === 'project-explorer' || key.startsWith('project-file:')) panel.classList.add('project-view');
   const heading = node('h2', title);
   heading.toggleAttribute('data-ui-content', typeof title === 'string');
   const body = node('div', undefined, 'preview-body');
