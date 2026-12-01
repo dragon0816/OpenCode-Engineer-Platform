@@ -6,8 +6,10 @@ import { test } from 'node:test';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { BuiltinGateway } from '../../apps/adapter/src/llm-gateway/control.ts';
 import type { GatewayCli } from '../../apps/adapter/src/llm-gateway/control.ts';
-import { gatewayCredentialNames } from '../../apps/adapter/src/opencode/gateway.ts';
+import { gatewayAliases, gatewayCredentialNames } from '../../apps/adapter/src/opencode/gateway.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
+import { launch } from '../../apps/launcher/src/web.ts';
+import { gatewayBuiltinSetupFile, gatewayHandoffStatusFile } from '../../packages/contracts/src/gateway-handoff.ts';
 import { chromium } from './chromium.ts';
 import { assertUiText } from './forbidden-shell-text.ts';
 import { selectLocale } from './gui-locales.ts';
@@ -107,7 +109,7 @@ test('saving a Gateway connection reloads the paired browser tab', { timeout: 12
   mkdirSync(join(root, 'run'));
   const alias = 'synthetic-restart';
   const previous = 'http://before.example.invalid/v1/';
-  const next = 'http://after.example.invalid/v1/';
+  const next = 'http://after.example.invalid/v1';
   const values: Record<string, string> = { [gatewayCredentialNames[0]]: previous, [gatewayCredentialNames[1]]: randomUUID() };
   const fetchGateway: typeof fetch = async (target) => String(target).endsWith('/models')
     ? Response.json({ object: 'list', data: [{ id: alias }] })
@@ -135,19 +137,128 @@ test('saving a Gateway connection reloads the paired browser tab', { timeout: 12
   await page.ready('document.querySelector("#gateway-editor-test")?.disabled === false');
   await page.evaluate(`(() => {
     const url = document.querySelector('#gateway-editor-url');
-    url.value = ${JSON.stringify(next)};
+    url.value = ${JSON.stringify('after.example.invalid\\v1')};
     url.dispatchEvent(new Event('input', { bubbles: true }));
   })()`);
-  await click('#gateway-editor-test');
+  await click('#gateway-editor-replace');
+  await page.evaluate(`(() => {
+    const key = document.querySelector('#gateway-editor-key');
+    key.value = ${JSON.stringify(values[gatewayCredentialNames[1]])};
+    key.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await click('#gateway-editor-cancel');
+  await click('#open-gateway-settings');
   await page.ready('document.querySelector("#gateway-editor-save")?.disabled === false');
+  assert.equal(await page.evaluate('document.querySelector("#gateway-editor-url").value'), 'after.example.invalid\\v1');
+  assert.ok(await page.evaluate('document.querySelector("#gateway-editor-key").value === ' + JSON.stringify(values[gatewayCredentialNames[1]])));
   await click('#gateway-editor-save');
   assert.equal(await restart.promise, true);
   const { listener } = adapter;
   await adapter.close(true);
   adapter = await start(listener);
-  await page.ready('document.querySelector("#model-settings-status")?.textContent.includes("已套用 Gateway 連線")');
+  await page.ready('document.querySelector("#gateway-saved-check")?.textContent.includes("Gateway 測試成功")');
   assert.equal(await page.evaluate('location.origin'), origin);
   assert.equal(await page.evaluate('location.hash'), '');
   assert.equal(await page.evaluate("fetch('/api/bootstrap').then(res => res.json()).then(value => value.csrf)"), before);
   assert.equal(values[gatewayCredentialNames[0]], next);
+});
+
+test('option 1 first start wires the gateway and prompts for Windows sign-in in chat and Settings', { timeout: 120_000 }, async () => {
+  const root = dataDirectory();
+  const dataRoot = join(root, 'data');
+  const home = join(root, 'gateway');
+  mkdirSync(dataRoot);
+  mkdirSync(home);
+  const key = randomUUID();
+  const [urlName, keyName] = gatewayCredentialNames;
+  const values = new Map<string, string>();
+  writeFileSync(join(home, 'gateway.json'), '{"port":4105}');
+  writeFileSync(join(home, 'gateway.env'), 'LITELLM_MASTER_KEY=' + key);
+  writeFileSync(join(dataRoot, gatewayBuiltinSetupFile), 'local');
+  writeFileSync(join(dataRoot, gatewayHandoffStatusFile), 'not-running');
+  let configured = false;
+  let serving = false;
+  let checked = 0;
+  const calls: string[][] = [];
+  const signIn = Promise.withResolvers<void>();
+  const builtinGateway = new BuiltinGateway({ home, platform: 'linux', cli: async (args) => {
+    calls.push(args);
+    if (args[0] === 'set') configured = true;
+    if (args[0] === 'refresh-token') {
+      if (!configured) return { code: 1, json: { ok: false, code: 'no_upstream' } };
+      await signIn.promise;
+      serving = true;
+      return { code: 0, json: { ok: true, code: 'renewed' } };
+    }
+    return { code: 0, json: { ok: true, configured, port: 4105, state: serving ? 'serving' : 'stopped', ours: serving,
+      token: { present: serving, expired: false, ...(serving && { days_left: 21 }) } } };
+  } });
+  const page = await chromium(join(root, 'browser'));
+  const handoff = Promise.withResolvers<string>();
+  let done = false;
+  const opened = launch({ dataRoot, builtinGateway, credentials: {
+    readCredentials: names => Object.fromEntries(names.map(name => [name, values.get(name)])),
+    writeCredential: (name, value) => { if (value === null) values.delete(name); else values.set(name, value); },
+  }, handoff: async url => { handoff.resolve(url); }, async fetchGateway(input, init) {
+    if (!serving) return new Response(null, { status: 503 });
+    const url = new URL(String(input));
+    if (url.origin !== 'http://127.0.0.1:4105' || new Headers(init?.headers).get('authorization') !== 'Bearer ' + key) {
+      return new Response(null, { status: 401 });
+    }
+    if (url.pathname === '/v1/models') return Response.json({ object: 'list', data: gatewayAliases.map(id => ({ id })) });
+    if (url.pathname === '/v1/chat/completions') {
+      checked++;
+      return Response.json({ choices: [{ message: { content: 'OEP-READY' } }] });
+    }
+    return new Response(null, { status: 404 });
+  } }).finally(() => { done = true; });
+  const click = (selector: string) => page.evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
+  const shown = (selector: string) => 'Boolean(document.querySelector(' + JSON.stringify(selector) + ')?.checkVisibility())';
+  const textIs = (selector: string, value: string) => `document.querySelector(${JSON.stringify(selector)})?.textContent === ${JSON.stringify(value)}`;
+  const chat = '#chat-gateway-sign-in';
+  const settings = '#settings-gateway-sign-in';
+  try {
+    await page.command('Page.navigate', { url: await Promise.race([handoff.promise, opened.then(() => { throw new Error('The test launcher closed'); })]) });
+    await page.ready(shown(chat) + ' && ' + textIs(chat + ' p', 'LLM Gateway 需要登入'));
+    assert.equal(await page.evaluate(shown('#gateway-setup[open]')), false);
+    assert.equal(values.get(urlName), 'http://127.0.0.1:4105/v1');
+    assert.ok(values.get(keyName) === key);
+    await click(chat + ' button');
+    await page.ready(shown(settings) + ' && ' + textIs(settings + ' p', '請先輸入上游服務網址與模型名稱。'));
+    await page.ready(shown('#llm-gateway-upstream'));
+    await selectLocale(page, 'en');
+    await page.evaluate(`document.querySelector('#llm-gateway-upstream-url').value = 'https://upstream.example.invalid';
+      document.querySelector('#llm-gateway-upstream-models').value = ${JSON.stringify(gatewayAliases.join(','))};
+      document.querySelector('#llm-gateway-upstream').requestSubmit()`);
+    await page.ready(shown(settings) + ' && ' + textIs(settings + ' button', 'Sign in'));
+    await page.ready('!' + shown('#llm-gateway-upstream'));
+    assert.equal(await page.evaluate(textIs(settings + ' p', 'LLM Gateway needs sign-in')), true);
+    assert.equal(await page.evaluate("Array.from(document.querySelector('#provider-gateway-detail .model-gateway .settings-actions').children, item => item.textContent.trim()).join()"), 'Edit connection');
+    await click('#open-gateway-settings');
+    await page.ready(textIs('#gateway-editor-key-status', 'Key set · ••••••••'));
+    assert.equal(await page.evaluate('document.querySelector("#gateway-editor-url").value'), 'http://127.0.0.1:4105/v1');
+    await click('#gateway-editor-cancel');
+    await click(settings + ' button');
+    await page.ready(textIs(settings + ' p', 'Signing in with Windows and starting the LLM Gateway…'));
+    signIn.resolve();
+    await page.ready(textIs(settings + ' p', 'Signed in. LLM Gateway is running.'));
+    await page.ready(textIs('#model-settings-status', 'Recheck complete'));
+    assert.ok(checked > 0);
+    assert.equal(await page.evaluate(shown(settings + ' button')), false);
+    assert.deepEqual(calls.filter(args => args[0] === 'refresh-token'), [
+      ['refresh-token', '--force', '--restart'], ['refresh-token', '--force', '--restart'],
+    ]);
+    assert.ok(!calls.some(args => args[0] === 'start'));
+    assert.ok(await page.evaluate('!document.documentElement.outerHTML.includes(' + JSON.stringify(key) + ')'));
+  } finally {
+    signIn.resolve();
+    if (!done) await page.evaluate(`document.querySelector('#open-settings').click();
+      document.querySelector('[data-section=runtime]').click(); document.querySelector('#stop').click();
+      document.querySelector('#stop-confirm').click()`).catch(() => {});
+    if (!done) {
+      const stopped = await Promise.race([opened.then(() => true), new Promise<boolean>(resolve => setTimeout(() => resolve(false), 3_000).unref())]);
+      if (!stopped) process.emit('SIGTERM');
+    }
+    await Promise.all([page.close(), opened]);
+  }
 });

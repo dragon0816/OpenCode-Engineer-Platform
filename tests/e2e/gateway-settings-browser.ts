@@ -110,11 +110,11 @@ export async function verifyGatewaySettingsInBrowser(root: string, capture: bool
     await screenshot('connection');
 
     await click('#gateway-editor-replace');
-    await set('gateway-editor-key', randomUUID());
+    const unsavedKey = randomUUID();
+    await set('gateway-editor-key', unsavedKey);
     await click('#gateway-editor-test');
     await status('Gateway 拒絕連線');
-    assert.equal(await disabled('gateway-editor-save'), true);
-    await page.ready(shown('#gateway-editor-force'));
+    assert.equal(await disabled('gateway-editor-save'), false);
     await page.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
     await page.ready('document.querySelector("#chat-files").getAttribute("aria-modal") === "true"');
     await screenshot('failed-test-mobile');
@@ -126,12 +126,12 @@ export async function verifyGatewaySettingsInBrowser(root: string, capture: bool
     await selectLocale(page, 'en');
     await openEditor();
     assert.equal(await page.evaluate('document.querySelector("#model-gateway-title").textContent'), 'Gateway connection');
-    await assertField('gateway-editor-key', '');
+    await assertField('gateway-editor-key', unsavedKey);
+    await set('gateway-editor-key', '');
     await set('gateway-editor-url', 'https://offline.example');
     await click('#gateway-editor-test');
     await status('Could not reach the gateway');
     await set('gateway-editor-url', 'https://tls.example');
-    await page.ready('!' + shown('#gateway-editor-force'));
     await click('#gateway-editor-test');
     await status('Could not establish a secure connection');
     await selectLocale(page, 'zh-TW');
@@ -146,6 +146,7 @@ export async function verifyGatewaySettingsInBrowser(root: string, capture: bool
     assert.ok(requests.some(({ host, path, model, currentKey }) =>
       host === 'updated-gateway.example' && path === '/v1/chat/completions' && model === originalDefault && currentKey));
     await pairedRestart('#gateway-editor-save');
+    await page.ready('document.querySelector("#gateway-saved-check").textContent.includes("Gateway 測試成功")');
     assert.ok(values.get(urlName) === newUrl && values.get(keyName) === newKey);
     assert.ok(requests.filter(({ host, path, currentKey }) => host === 'updated-gateway.example' && path === '/v1/models' && currentKey).length >= 2);
     await page.ready(shown('#settings-model'));
@@ -156,11 +157,9 @@ export async function verifyGatewaySettingsInBrowser(root: string, capture: bool
     await assertField('gateway-editor-key', '');
 
     await set('gateway-editor-url', recoveredUrl);
-    await click('#gateway-editor-test');
-    await status('目前連不到 Gateway');
-    await page.ready(shown('#gateway-editor-warning'));
-    assert.equal(await disabled('gateway-editor-save'), true);
-    await pairedRestart('#gateway-editor-force');
+    assert.equal(await disabled('gateway-editor-save'), false);
+    await pairedRestart('#gateway-editor-save');
+    await page.ready('document.querySelector("#gateway-saved-check").textContent.includes("目前連不到 Gateway")');
     assert.ok(values.get(urlName) === recoveredUrl && values.get(keyName) === newKey);
     await page.ready(shown('#settings-model'));
     await assertField('default-alias', originalDefault);
@@ -176,7 +175,7 @@ export async function verifyGatewaySettingsInBrowser(root: string, capture: bool
     await page.ready('!' + shown('#gateway-default-review'));
     await assertField('default-alias', otherDefault);
     assert.equal(await page.evaluate('document.body.innerText.includes(' + JSON.stringify(newKey) + ')'), false);
-    console.log('Gateway settings Chromium editing, failures, forced save, restart and model defaults passed in zh-TW and en.');
+    console.log('Gateway settings Chromium editing, draft retention, background tests, restart and model defaults passed in zh-TW and en.');
   } finally {
     if (!done) await page.evaluate('document.querySelector("#open-settings").click(); document.querySelector("[data-section=runtime]").click(); document.querySelector("#stop").click(); document.querySelector("#stop-confirm").click()').catch(() => {});
     if (!done) {

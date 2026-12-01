@@ -611,8 +611,8 @@ test('explicit built-in selection keeps the remote credentials available in Gate
   assert.equal(current[savedUrl], undefined);
   healthy = true;
   assert.equal(await selectLocalGateway(root, path, 'local', credentials, fetchGateway, { oep: builtin }), 'configured');
-  assert.equal(current[activeUrl], 'http://127.0.0.1:4100/');
-  assert.equal(current[activeKey], undefined);
+  assert.equal(current[activeUrl], 'http://127.0.0.1:4100/v1');
+  assert.ok(current[activeKey] === builtinKey);
   assert.equal(current[savedUrl], remote);
   assert.ok(current[savedKey] === remoteKey);
   assert.equal(readFileSync(status, 'utf8'), 'existing-kept');
@@ -860,12 +860,12 @@ test('Settings "Detect local gateway" stores the found gateway and restarts, or 
   assert.equal(restarts, 0);
   assert.ok(!existsSync(join(root, 'handoff.json')));
   acceptsKey = true;
-  response = await api.post('/api/settings/model/gateway/detect', {});
+  response = await api.post('/api/settings/model/gateway/detect', { automatic: true });
   const result = await response.json();
   assert.equal(response.status, 202);
   assert.deepEqual(result, { result: 'select-model', source: 'task', state: 'restarting', instance: result.instance });
   assert.doesNotMatch(JSON.stringify(result), new RegExp(key));
-  assert.equal(values[gatewayCredentialNames[1]], key);
+  assert.ok(values[gatewayCredentialNames[1]] === key);
   assert.equal(values[gatewayCredentialNames[0]], 'http://127.0.0.1:4000/');
   await until(async () => restarts === 1 && existsSync(join(root, 'handoff.json')) || undefined, 5_000);
   assert.equal(restarts, 1);

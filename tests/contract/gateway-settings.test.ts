@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
-import { gatewayAliases, gatewayCredentialNames } from '../../apps/adapter/src/opencode/gateway.ts';
+import { gatewayAliases, gatewayCredentialNames, savedRemoteGatewayNames } from '../../apps/adapter/src/opencode/gateway.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { webAPI } from '../e2e/web-api.ts';
@@ -14,6 +14,7 @@ import { webAPI } from '../e2e/web-api.ts';
 const endpoint = '/api/settings/model/gateway';
 const oldUrl = 'http://existing-gateway.example/v1';
 const newUrl = 'https://next-gateway.example/service';
+const normalizedUrl = newUrl + '/v1';
 const [urlName, keyName] = gatewayCredentialNames;
 
 async function fixture(options: { missingDefault?: boolean; writeFailure?: boolean } = {}) {
@@ -38,7 +39,7 @@ async function fixture(options: { missingDefault?: boolean; writeFailure?: boole
       gatewayCredentials: {
         readCredentials: (names) => Object.fromEntries(names.map((name) => [name, values.get(name)])),
         writeCredential(name, value) {
-          if (name !== urlName && name !== keyName) assert.fail('Unexpected credential name');
+          if (![...gatewayCredentialNames, ...savedRemoteGatewayNames].some(expected => expected === name)) assert.fail('Unexpected credential name');
           writes.push(name);
           if (value === null) values.delete(name); else values.set(name, value);
           if (options.writeFailure && name === keyName && value === newKey) throw new Error(oldUrl + oldKey + newKey);
@@ -46,6 +47,10 @@ async function fixture(options: { missingDefault?: boolean; writeFailure?: boole
       },
       async fetchGateway(input, init) {
         const url = new URL(String(input));
+        if (url.hostname === '127.0.0.1' && url.port === '4101') throw new TypeError('Connection refused', { cause: { code: 'ECONNREFUSED' } });
+        if (url.hostname === 'slow.example' && init?.method === 'POST') {
+          await new Promise((_, reject) => init.signal!.addEventListener('abort', () => reject(init.signal!.reason), { once: true }));
+        }
         if (url.hostname === 'offline.example') throw new TypeError(newUrl + newKey);
         if (url.hostname === 'tls.example') throw new TypeError(oldKey, { cause: { code: 'DEPTH_ZERO_SELF_SIGNED_CERT' } });
         if (url.hostname === 'redirect.example') return new Response(newKey, { status: 302, headers: { location: newUrl } });
@@ -97,7 +102,7 @@ async function fixture(options: { missingDefault?: boolean; writeFailure?: boole
 }
 
 for (const change of ['url', 'key', 'both'] as const) {
-  test('Gateway settings API tests, saves and restarts after a ' + change + ' update', async (t) => {
+  test('Gateway settings API saves a ' + change + ' update without a prerequisite test', async (t) => {
     const f = await fixture();
     t.after(() => f.close());
     const logs = (['log', 'warn', 'error'] as const).map((name) => t.mock.method(console, name, () => undefined));
@@ -107,11 +112,6 @@ for (const change of ['url', 'key', 'both'] as const) {
     assert.deepEqual(await state.json(), { url: oldUrl, keyConfigured: true });
     assert.equal((await fetch(f.api.origin + endpoint)).status, 401);
     const payload = { ...(change !== 'key' && { url: newUrl }), ...(change !== 'url' && { key: f.newKey }) };
-    await f.post('save', payload, 400, 'gateway-setup-retest');
-    assert.deepEqual(await f.post('test', payload, 200), { models: f.ids, needsDefault: false });
-    assert.deepEqual(f.calls, [{ method: 'GET' }, { method: 'POST', model: gatewayAliases[0] }]);
-    assert.deepEqual(f.writes, []);
-    assert.deepEqual(f.audit(), []);
     if (change === 'url') {
       const active = f.api.post('/api/settings/model/test', { alias: gatewayAliases[0] });
       await f.checking.promise;
@@ -122,10 +122,11 @@ for (const change of ['url', 'key', 'both'] as const) {
       assert.equal((await active).status, 200);
     }
     const restart = await f.post('save', payload, 202);
+    assert.deepEqual(f.calls, []);
     assert.equal(restart.state, 'restarting');
     assert.match(restart.instance, /^[0-9a-f-]{36}$/i);
     assert.equal(f.restarts(), 1);
-    assert.ok(f.values.get(urlName) === (change === 'key' ? oldUrl : newUrl));
+    assert.ok(f.values.get(urlName) === (change === 'key' ? oldUrl : normalizedUrl));
     assert.ok(f.values.get(keyName) === (change === 'url' ? f.oldKey : f.newKey));
     assert.deepEqual(f.writes, change === 'both' ? [...gatewayCredentialNames] : [change === 'url' ? urlName : keyName]);
     assert.deepEqual(f.audit(), ['gateway-connection']);
@@ -140,26 +141,25 @@ for (const change of ['url', 'key', 'both'] as const) {
   });
 }
 
-test('Gateway settings validate inputs and bind explicit override to a tested failure', async (t) => {
+test('Gateway settings validate inputs and can save a connection after a failed test', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
   const embeddedCredential = new URL('https://offline.example/v1');
   embeddedCredential.username = 'fixture';
   embeddedCredential.password = randomUUID();
   for (const url of ['ftp://offline.example', 'https:offline.example', embeddedCredential.href, 'https://offline.example?v=x']) {
-    await f.post('test', { url }, 400, 'gateway-setup-address');
+    await f.post('test', { url }, 400, 'gateway-settings-address');
   }
   for (const key of ['', 'has whitespace', 'bad\u0000header']) await f.post('test', { key }, 400, 'gateway-setup-key');
   await f.post('test', { extra: true }, 400, 'invalid-json');
   await f.post('test', { key: randomUUID() }, 400, 'gateway-setup-denied');
+  await f.post('test', { url: '127.0.0.1:4101' }, 400, 'gateway-setup-refused');
   for (const [host, error] of [['tls', 'tls'], ['redirect', 'redirect'], ['empty-reply', 'completion'], ['offline', 'unreachable']]) {
     await f.post('test', { url: 'https://' + host + '.example' }, 400, 'gateway-setup-' + error);
   }
-  await f.post('save', { url: 'https://offline.example' }, 400, 'gateway-setup-retest');
-  await f.post('save', { url: 'https://different.example', force: true }, 400, 'gateway-setup-retest');
   assert.deepEqual(f.writes, []);
   assert.deepEqual(f.audit(), []);
-  await f.post('save', { url: 'https://offline.example', force: true }, 202);
+  await f.post('save', { url: 'https://offline.example' }, 202);
   assert.deepEqual(f.audit(), ['gateway-connection']);
   const store = new WebStore(join(f.root, 'web.sqlite'));
   try {
@@ -172,17 +172,32 @@ test('Gateway settings validate inputs and bind explicit override to a tested fa
   } finally { store.close(); }
 });
 
-test('Gateway settings require a replacement default when the new catalog omits the previous one', async (t) => {
+test('Gateway settings accept a tested replacement default when the new catalog omits the previous one', async (t) => {
   const f = await fixture({ missingDefault: true });
   t.after(() => f.close());
   const payload = { url: newUrl };
   assert.deepEqual(await f.post('test', payload, 200), { models: f.ids, needsDefault: true });
-  await f.post('save', payload, 400, 'gateway-settings-default');
-  await f.post('save', { ...payload, alias: gatewayAliases[0], force: true }, 400, 'gateway-settings-default');
+  await f.post('save', { ...payload, alias: gatewayAliases[0] }, 400, 'gateway-settings-default');
   await f.post('save', { ...payload, alias: f.ids[1] }, 202);
   const store = new WebStore(join(f.root, 'web.sqlite'));
   try { assert.deepEqual(store.modelSelection(gatewayAliases), { ids: [f.ids[1]], defaultAlias: f.ids[1] }); }
   finally { store.close(); }
+});
+
+test('Gateway settings normalize backslashes, infer HTTP and add /v1 to a bare local address', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  assert.deepEqual(await f.post('test', { url: '127.0.0.1:4100\\v1' }, 200), { models: f.ids, needsDefault: false });
+  await f.post('save', { url: '127.0.0.1:4100' }, 202);
+  assert.equal(f.values.get(urlName), 'http://127.0.0.1:4100/v1');
+});
+
+test('Gateway settings report a timeout if the completion exceeds the connection test deadline', { timeout: 25_000 }, async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  await f.post('test', { url: 'https://slow.example' }, 400, 'gateway-setup-timeout');
+  assert.deepEqual(f.calls, [{ method: 'GET' }]);
+  assert.deepEqual(f.writes, []);
 });
 
 test('Gateway settings roll back both credential writes when the store reports a partial failure', async (t) => {

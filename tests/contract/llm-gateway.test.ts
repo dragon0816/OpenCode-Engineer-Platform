@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -20,8 +20,10 @@ import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { classify, complianceArtifacts } from '../../scripts/release/compliance.mjs';
 import { gatewayWheelFiles, pypiName } from '../../scripts/release/llm-gateway.mjs';
 import { gatewaySettingsJson, parseGatewaySetupConfig } from '../../apps/adapter/src/llm-gateway/setup-config.ts';
-import { gatewayCredentialNames } from '../../apps/adapter/src/opencode/gateway.ts';
+import { gatewayCredentialNames, savedRemoteGatewayNames } from '../../apps/adapter/src/opencode/gateway.ts';
 import { applyGatewayHandoff, findGateway, installBuiltinGateway, refreshBuiltinGateway } from '../../scripts/windows/gateway-handoff.ts';
+import { startupGatewayConnection } from '../../apps/launcher/src/gateway-connection.ts';
+import { gatewayBuiltinSetupFile, gatewayHandoffStatusFile, gatewayRemoteSetupFile } from '../../packages/contracts/src/gateway-handoff.ts';
 import { desktopSetupArchive } from '../fixtures/desktop-setup-archive.ts';
 
 const scratch = () => {
@@ -38,6 +40,76 @@ const python = process.env.OEP_PYTHON || 'python';
 const keyPrefix = ['LITELLM_MASTER_KEY', ''].join('=');
 const keyLine = (home: string) => readFileSync(join(home, 'gateway.env'), 'utf8').split(/\r?\n/)
   .find(line => line.startsWith(keyPrefix))!.slice(keyPrefix.length);
+
+test('first launch saves a stopped built-in gateway on its installed port and preserves the remote connection', async () => {
+  const root = scratch();
+  const home = join(root, 'gateway');
+  mkdirSync(home);
+  const key = randomUUID();
+  const remoteKey = randomUUID();
+  const remoteUrl = 'https://gateway.example.invalid/v1';
+  const [urlName, keyName] = gatewayCredentialNames;
+  const [savedUrl, savedKey] = savedRemoteGatewayNames;
+  const values = new Map<string, string>([[urlName, remoteUrl], [keyName, remoteKey]]);
+  const credentials = {
+    readCredentials: (names: string[]) => Object.fromEntries(names.map(name => [name, values.get(name)])),
+    writeCredential: (name: string, value: string | null) => { if (value === null) values.delete(name); else values.set(name, value); },
+  };
+  writeFileSync(join(home, 'gateway.json'), '{"port":4105}');
+  writeFileSync(join(home, 'gateway.env'), keyPrefix + key + '\n');
+  const marker = join(root, gatewayBuiltinSetupFile);
+  const remoteMarker = join(root, gatewayRemoteSetupFile);
+  const handoff = join(root, gatewayHandoffStatusFile);
+  writeFileSync(marker, 'local');
+  writeFileSync(remoteMarker, 'remote');
+  writeFileSync(handoff, 'not-running');
+  const store = new WebStore(join(root, 'web.sqlite'));
+  const connect = () => startupGatewayConnection(root, store, credentials, true, { oep: home }, async () => {
+    assert.fail('A built-in gateway handoff must not probe the network');
+  });
+  try {
+    assert.equal((await connect()).url, remoteUrl);
+    assert.equal(store.gatewayUsesBuiltin(), false);
+    assert.equal(existsSync(marker), true);
+    rmSync(remoteMarker);
+    const url = 'http://127.0.0.1:4105/v1';
+    assert.equal((await connect()).url, url);
+    assert.equal(values.get(urlName), url);
+    assert.ok(values.get(keyName) === key);
+    assert.equal(values.get(savedUrl), remoteUrl);
+    assert.ok(values.get(savedKey) === remoteKey);
+    assert.equal(store.gatewayUsesBuiltin(), true);
+    assert.equal(existsSync(marker), false);
+    assert.equal(readFileSync(handoff, 'utf8'), 'not-running');
+    const audit = store.gatewayConnectionChanged();
+    assert.equal(audit, true);
+    assert.equal((await connect()).url, url);
+  } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test('OEP launch starts only a stopped, configured built-in gateway with a current token', async () => {
+  const home = scratch();
+  writeFileSync(join(home, 'gateway.json'), '{}');
+  const calls: string[][] = [];
+  let state = 'stopped';
+  let token = { present: false, expired: false };
+  const gateway = new BuiltinGateway({ home, platform: 'linux', cli: async (args) => {
+    calls.push(args);
+    return { code: 0, json: { ok: true, state, configured: true, managed: true, token } };
+  } });
+  try {
+    await gateway.startOnLaunch();
+    token = { present: true, expired: true };
+    await gateway.startOnLaunch();
+    token = { present: true, expired: false };
+    await gateway.startOnLaunch();
+    state = 'starting';
+    await gateway.startOnLaunch();
+    state = 'serving';
+    await gateway.startOnLaunch();
+    assert.deepEqual(calls, [['status'], ['status'], ['status'], ['start', '--wait', '10'], ['status'], ['status']]);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
 
 test('oep-gateway.json is parsed strictly and carries no secret or default address', () => {
   assert.deepEqual(parseGatewaySetupConfig(config), {
@@ -261,8 +333,8 @@ test('setup leaves the foreign gateway on 4000 and hands off the built-in gatewa
     };
     const applied = await applyGatewayHandoff(data, handoff, 'installer-ok', credentials as never, fetchGateway, { oep: home }, 'local');
     assert.equal(applied, 'configured');
-    assert.equal(values[gatewayCredentialNames[0]], 'http://127.0.0.1:' + port + '/');
-    assert.ok(!values[gatewayCredentialNames[1]]);
+    assert.equal(values[gatewayCredentialNames[0]], 'http://127.0.0.1:' + port + '/v1');
+    assert.ok(values[gatewayCredentialNames[1]] === marker.key);
     const active = await builtinGatewayConnection(home);
     assert.ok(active.key === marker.key);
     assert.equal(new URL(active.url!).port, '4100');

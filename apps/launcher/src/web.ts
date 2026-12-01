@@ -11,9 +11,10 @@ import { acquireBrowserLauncher, openBrowser, requestedReopen } from './browser.
 import { desktopChannel, type DesktopChannel } from './desktop-channel.ts';
 import { repo } from './paths.ts';
 import { startRuntime } from './runtime.ts';
-import { gatewayCredentialValues, gatewayCredentialEnvironment, gatewayCredentialNames } from '../../adapter/src/opencode/gateway.ts';
-import { builtinGatewayHome } from '../../adapter/src/llm-gateway/control.ts';
-import { builtinGatewayConnection } from '../../adapter/src/llm-gateway/detect.ts';
+import { gatewayCredentialEnvironment, gatewayCredentialNames } from '../../adapter/src/opencode/gateway.ts';
+import { BuiltinGateway } from '../../adapter/src/llm-gateway/control.ts';
+import { gatewayHomes } from '../../adapter/src/llm-gateway/detect.ts';
+import { startupGatewayConnection } from './gateway-connection.ts';
 import type { CredentialEnvironment } from '../../adapter/src/runs/custom-mcp-credentials.ts';
 import { pickLocalReference, type ReferencePicker } from '../../adapter/src/runs/reference-picker.ts';
 import type { SecretStore } from '../../adapter/src/runs/secret-entry.ts';
@@ -34,7 +35,7 @@ function checkMaintenance(install: string) {
 }
 
 export async function launch(test?: { dataRoot: string; credentials: CredentialEnvironment; handoff: (url: string) => Promise<void>;
-  fetchGateway?: typeof fetch }, desktop?: DesktopChannel) {
+  fetchGateway?: typeof fetch; builtinGateway?: BuiltinGateway }, desktop?: DesktopChannel) {
   if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('Windows x64 is required');
   const data = test?.dataRoot ?? (process.env.OEP_DATA_DIR || join(process.env.LOCALAPPDATA!, 'OEP'));
   if (!isAbsolute(data)) throw new Error('The data directory must be absolute');
@@ -46,6 +47,9 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
     process.env.PYTHONDONTWRITEBYTECODE = '1';
   }
   const desktopTest = Boolean(desktop && process.env.NODE_TEST_CONTEXT && process.env.OEP_DESKTOP_E2E === '1');
+  const synthetic = Boolean(test || process.env.NODE_TEST_CONTEXT);
+  const builtinGateway = test?.builtinGateway ?? (!synthetic && install ? new BuiltinGateway() : null);
+  const homes = synthetic ? { oep: test?.builtinGateway?.home } : gatewayHomes();
   let credentials = test?.credentials ?? gatewayCredentialEnvironment;
   const picker: ReferencePicker | undefined = desktop && ((kind, locale, signal, purpose) =>
     kind === 'folder' ? desktop.pickFolder(locale, signal, purpose) : pickLocalReference(kind, locale, signal, purpose));
@@ -91,25 +95,22 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
     const profile = join(root, 'profile');
     mkdirSync(profile, { recursive: true });
     checkDirectory(profile);
+    await builtinGateway?.startOnLaunch().catch(() => undefined);
     let preferUserCredentials = Boolean(test) || desktopTest;
     while (!stopping) {
       stage = 'profile';
       const restart = Promise.withResolvers<boolean>();
       const store = new WebStore(join(root, 'web.sqlite'));
-      let useBuiltin = false;
-      const customMcp = (() => {
+      const { customMcp, gateway } = await (async () => {
         try {
           preferUserCredentials ||= store.gatewayConnectionChanged() || Boolean(store.gatewaySetupLocale());
-          useBuiltin = store.gatewayUsesBuiltin();
+          const gateway = await startupGatewayConnection(data, store, credentials, preferUserCredentials, homes, test?.fetchGateway)
+            .catch(() => ({ url: undefined, key: undefined })); // Keep setup available if credential access fails.
           adoptUntrustedLocalMcp(store.customMcpServers(), definition => store.saveCustomMcp(definition));
-          return store.customMcpServers();
+          return { customMcp: store.customMcpServers(), gateway };
         }
         finally { store.close(); }
       })();
-      let gateway: ReturnType<typeof gatewayCredentialValues>;
-      try { gateway = useBuiltin ? await builtinGatewayConnection(builtinGatewayHome())
-        : gatewayCredentialValues(preferUserCredentials ? credentials : undefined); }
-      catch { gateway = { url: undefined, key: undefined }; } // Keep first-run setup available when Windows credential access fails.
       const settings = gateway.url && gateway.key ? { url: gateway.url, key: gateway.key } : undefined;
       if (!settings) preferUserCredentials = true;
       const checkStartupStop = install && setInterval(() => { if (stoppedForMaintenance()) requestStop(); }, 1_000);
@@ -124,14 +125,14 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
         if (stopping) break;
         // Helpers run directly as the owner. Tests never look for CLIs installed on the test computer: only the
         // packaged desktop test runs helpers, and only the fake CLIs it names by their configured paths.
-        const synthetic = Boolean(process.env.NODE_TEST_CONTEXT);
         const external = test || synthetic && !desktopTest ? undefined : {
           executor: new ExternalExecutor(root, directExternalHelpers({ search: !synthetic && !desktopTest })), checkOnStart: true,
           ...(!synthetic && !desktopTest && process.platform === 'win32' && { installHelper: externalHelperInstaller() }),
         };
         const service = adapter = await startAdapter(root, runtime, requestStop, !test && !process.env.NODE_TEST_CONTEXT, restart.resolve,
           undefined, external, undefined, picker, { dataRoot: dirname(root), gatewayCredentials: credentials,
-            gatewayCurrent: gateway, fetchGateway: test?.fetchGateway, projectSecretStore, listener });
+            gatewayCurrent: gateway, fetchGateway: test?.fetchGateway, projectSecretStore, builtinGateway,
+            ...(synthetic && { gatewayDetect: { handoffPath: homes.oep ? join(homes.oep, 'handoff.json') : '', homes } }), listener });
         stage = 'other';
         requestedReopen(root, service.pairURL);
         current = service;
