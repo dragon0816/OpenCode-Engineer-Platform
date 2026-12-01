@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 import type { AgentTaskEffect } from '../runs/agent-task.ts';
 import type { bindAgentTaskDispatch } from './dispatch-agent-task.ts';
 import type { EventAction, PluginEventStore } from './event-store.ts';
-import type { PluginManifest, PluginEvent } from './package.ts';
+import type { EditionActivation } from './knowledge.ts';
+import { knowledgeEditionActivated, type PluginManifest, type PluginEvent } from './package.ts';
+import type { PluginRuntime } from './runtime.ts';
 import type { PluginRegistry } from './registry.ts';
 import { PluginError, requirePlugin } from './zip.ts';
 
@@ -57,6 +59,7 @@ export class PluginEvents {
   private readonly dispatch: ReturnType<typeof bindAgentTaskDispatch>;
   private readonly redact: (text: string) => string;
   private readonly clock: () => number;
+  runWorker?: PluginRuntime['runEvent'];
 
   constructor(store: PluginEventStore, registry: PluginRegistry, dispatch: ReturnType<typeof bindAgentTaskDispatch>,
     redact: (text: string) => string, clock = Date.now) {
@@ -88,6 +91,7 @@ export class PluginEvents {
   post(manifest: PluginManifest, params: Record<string, unknown>) {
     requirePlugin(!this.closed, 'runtime-forbidden');
     requirePlugin(Object.keys(params).length === 2 && Object.hasOwn(params, 'payload') && typeof params.type === 'string', 'event-input');
+    requirePlugin(params.type !== knowledgeEditionActivated, 'event-undeclared');
     const event = manifest.events.find(({ type }) => type === params.type);
     requirePlugin(event, 'event-undeclared');
     const json = eventPayload(params.payload);
@@ -101,6 +105,23 @@ export class PluginEvents {
     const receipt = this.store.post(manifest.id, event, json, this.clock());
     this.kick();
     return receipt;
+  }
+
+  activateEdition(readMetadata: () => EditionActivation | undefined) {
+    if (this.closed) return;
+    const subscribers = this.registry.list().filter(installed => installed.status === 'enabled' &&
+      installed.events?.some(({ type }) => type === knowledgeEditionActivated));
+    const payload = subscribers.length ? readMetadata() : undefined;
+    if (!payload) return;
+    const json = eventPayload(payload);
+    for (const installed of subscribers) {
+      try {
+        const { plugin } = this.registry.active(installed.id, installed.digest);
+        const event = plugin.manifest.events.find(({ type }) => type === knowledgeEditionActivated);
+        if (event) this.store.post(installed.id, event, json, this.clock(), true);
+      } catch { console.error('OEP could not queue a knowledge edition event'); }
+    }
+    this.kick();
   }
 
   summary(plugin: string) {
@@ -183,6 +204,12 @@ export class PluginEvents {
         requirePlugin(declared && JSON.stringify(declared) === item.declaration, 'declaration-changed');
         const handler = event.handler;
         requirePlugin(handler.kind !== 'owner', 'handler-unavailable');
+        if (handler.kind === 'worker') {
+          requirePlugin(this.runWorker, 'handler-unavailable');
+          await this.runWorker(item.plugin, handler.worker, { event: { type: event.type, payload: JSON.parse(item.payload) } }, controller.signal);
+          this.store.finish(item.plugin, item.id);
+          continue;
+        }
         let refused = false;
         const result = await this.dispatch({
           assistantId: handler.assistantId,

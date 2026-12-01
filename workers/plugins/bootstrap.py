@@ -78,10 +78,13 @@ class BrokerError(Exception):
 sequence = 0
 
 
-def call(method, **params):
+def call(rpc_method=None, /, **params):
     global sequence
+    # Keep keyword-only calls to the original API working while allowing an RPC to have a method parameter.
+    if rpc_method is None:
+        rpc_method = params.pop("method")
     sequence += 1
-    send({"jsonrpc": "2.0", "id": sequence, "method": method, "params": params})
+    send({"jsonrpc": "2.0", "id": sequence, "method": rpc_method, "params": params})
     reply = receive()
     if reply.get("id") != sequence:
         raise RuntimeError("Broker response out of order")
@@ -103,6 +106,7 @@ def main():
     probe(init["port"], init["sentinel"])
     send({"ready": True})
     start = receive()
+    os.environ.update(start.pop("environment", {}))
     runtime = runtime_path()
     package = runtime / "package"
     entry = package / start["entry"]

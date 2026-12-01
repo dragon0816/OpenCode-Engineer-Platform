@@ -11,7 +11,8 @@ import { fileURLToPath } from 'node:url';
 import semver from 'semver';
 import { packPlugin } from '../../scripts/plugins/package.mjs';
 import {
-  categories, dataScopes, eventImportance, handlerKinds, intakeByteLimit, intakeKinds, intakeSources, modelBrokers, operations, sourceBrokers,
+  categories, credentialName, dataScopes, eventImportance, handlerKinds, intakeByteLimit, intakeKinds, intakeSources,
+  knowledgeBasePattern, knowledgeEditionActivated, modelBrokers, networkHost, operations, sourceBrokers,
 } from '../../apps/adapter/src/plugins/package.ts';
 import { archiveLimit, entryLimit, fileLimit, manifestLimit } from '../../apps/adapter/src/plugins/zip.ts';
 
@@ -33,6 +34,8 @@ function hostRuleSources() {
     'apps/adapter/src/plugins/zip.ts': read('apps/adapter/src/plugins/zip.ts'),
     'apps/adapter/src/plugins/runtime.ts#call': call,
     'apps/adapter/src/plugins/events.ts#eventPayload': payload.slice(0, payload.indexOf('\n}\n') + 3),
+    'apps/adapter/src/plugins/knowledge.ts': read('apps/adapter/src/plugins/knowledge.ts'),
+    'apps/adapter/src/plugins/network.ts': read('apps/adapter/src/plugins/network.ts'),
   };
 }
 
@@ -48,11 +51,12 @@ test('the SDK contract record is complete and consistent', () => {
   assert.equal(contract.format, 'oep.plugin/v1');
   assert.equal(schema['x-oep-contract-version'], contract.contractVersion);
   assert.equal(schema['x-oep-host-compatibility'], contract.hostCompatibility);
+  assert.deepEqual(contract.hostRules.files, Object.keys(hostRuleSources()));
 });
 
 test('the host plugin rules match the fingerprint recorded with the SDK contract', () => {
   assert.equal(fingerprint(), contract.hostRules.sha256, [
-    'OEP plugin host rules changed (package.ts, zip.ts, runtime.ts call(), or events.ts eventPayload()).',
+    'OEP plugin host rules changed. Check the sources listed in contract.json under hostRules.files.',
     'If plugin acceptance, the archive format, limits or the generic RPC surface changed: update the OEP-plugin SDK',
     '(parser, schema, rpc.ts, tests), bump contractVersion/hostCompatibility/sdkVersion there, copy the schema and',
     'templates into tests/fixtures/plugin-sdk, and record it in docs/DECISIONS.md.',
@@ -82,6 +86,9 @@ test('the schema enums and limits equal the host parser', () => {
   assert.deepEqual(p.permissions.properties.modelBroker.enum, [...modelBrokers]);
   assert.deepEqual(p.permissions.properties.sourceBroker.enum, [...sourceBrokers]);
   assert.deepEqual(p.permissions.properties.intakeSources.items.enum, [...intakeSources]);
+  assert.equal(p.permissions.properties.knowledgeBases.items.pattern, knowledgeBasePattern.source);
+  assert.equal(p.permissions.properties.credentialNames.items.pattern, credentialName.source);
+  assert.equal(p.permissions.properties.outboundHosts.items.pattern, networkHost.source);
   assert.deepEqual(p.events.items.properties.importance.enum, [...eventImportance]);
   assert.deepEqual(schema.$defs.handler.oneOf.map((form: { properties: { kind: { const: string } } }) => form.properties.kind.const),
     [...handlerKinds]);
@@ -94,7 +101,7 @@ test('the schema enums and limits equal the host parser', () => {
 
 test('the SDK RPC method list equals the generic methods the runtime dispatches', () => {
   const call = hostRuleSources()['apps/adapter/src/plugins/runtime.ts#call'];
-  const methods = [...new Set([...call.matchAll(/case '([a-z]+\.[a-z]+)'/g)].map(([, method]) => method))]
+  const methods = [...new Set([...call.matchAll(/case '([a-z]+(?:\.[a-z]+)+)'/g)].map(([, method]) => method))]
     .filter((method) => !method.startsWith('bi.') && !method.startsWith('intake.')).sort();
   assert.deepEqual(methods, [...contract.rpcMethods].sort());
 });
@@ -159,6 +166,27 @@ const cases: { name: string; template?: string; edit: (manifest: Manifest) => vo
   { name: 'workflow handler', edit: m => {
     m.events[0].handler = { kind: 'workflow', assistantId: 'main', workflow: 'example/summarize@1.0.0' }; m.events[0].effects = ['files'];
   }, host: true, schema: true },
+  { name: 'dashboard permissions and activation worker', edit: m => {
+    m.permissions.operations.push('knowledge.read', 'credentials.use');
+    m.permissions.knowledgeBases = ['demo-*', 'other/synthetic'];
+    m.permissions.credentialNames = ['synthetic-deploy'];
+    m.permissions.outboundHosts = ['deploy.example.invalid'];
+    m.events[0].type = knowledgeEditionActivated;
+    m.events[0].handler = { kind: 'worker', worker: m.permissions.workers[0] };
+  }, host: true, schema: true },
+  { name: 'interior knowledge glob', edit: m => {
+    m.permissions.operations.push('knowledge.read'); m.permissions.knowledgeBases = ['demo-*-suffix'];
+  }, host: false, schema: false },
+  { name: 'wildcard network host', edit: m => { m.permissions.outboundHosts = ['*.example.invalid']; }, host: false, schema: false },
+  { name: 'host-reserved credential name', edit: m => {
+    m.permissions.operations.push('credentials.use'); m.permissions.credentialNames = ['oep-synthetic'];
+  }, host: false, schema: false },
+  { name: 'credentials without names', edit: m => { m.permissions.operations.push('credentials.use'); }, host: false, schema: true },
+  { name: 'knowledge scope without permission', edit: m => { m.permissions.knowledgeBases = ['*']; }, host: false, schema: true },
+  { name: 'activation worker missing from permissions', edit: m => {
+    m.events[0].type = knowledgeEditionActivated;
+    m.events[0].handler = { kind: 'worker', worker: 'example.hello.other' };
+  }, host: false, schema: true },
   { name: 'unknown importance', edit: m => { m.events[0].importance = 'urgent'; }, host: false, schema: false },
   { name: 'reserved device name entry', edit: m => { m.components.pythonWorkers[0].entry = 'con.py'; }, host: false, schema: false },
   // Cross-field rules are listed in the schema's x-oep-rules; only the host parser (and the SDK validator) enforce them.

@@ -9,7 +9,9 @@ export const sampleID = 'oep.synthetic';
 export const samplePage = 'oep.synthetic.page';
 
 export function samplePlugin(options: { version?: string; range?: string; body?: string; dataRead?: boolean;
-  runtime?: boolean; timeoutMs?: number; dependency?: string; namespace?: string; intake?: 'valid' | 'ungranted'; events?: unknown } = {}) {
+  runtime?: boolean; timeoutMs?: number; dependency?: string; namespace?: string; intake?: 'valid' | 'ungranted'; events?: unknown;
+  permissions?: { operations?: string[]; knowledgeBases?: string[]; credentialNames?: string[]; outboundHosts?: string[] };
+  workerSource?: Buffer; settings?: true } = {}) {
   const root = join(sampleDirectory, 'payload');
   const entries: Record<string, Buffer> = {};
   for (const file of readdirSync(root, { recursive: true, withFileTypes: true })) {
@@ -47,6 +49,16 @@ export function samplePlugin(options: { version?: string; range?: string; body?:
   if (options.dataRead && !options.runtime) {
     manifest.permissions.operations.push('data.read');
     manifest.permissions.dataScope = 'plugin-workspace';
+  }
+  if (options.permissions) {
+    const { operations = [], ...scopes } = options.permissions;
+    Object.assign(manifest.permissions, scopes);
+    manifest.permissions.operations.push(...operations);
+  }
+  if (options.workerSource) entries['payload/worker.py'] = options.workerSource;
+  if (options.settings) {
+    const page = JSON.parse(entries['payload/page.json'].toString());
+    entries['payload/page.json'] = Buffer.from(JSON.stringify({ ...page, settings: true }));
   }
   for (const locale of ['en', 'zh-TW']) {
     const path = 'payload/' + locale + '.json';

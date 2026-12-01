@@ -8,6 +8,7 @@ import { basename, isAbsolute, join, relative } from 'node:path';
 import { atRepo } from '../../../launcher/src/paths.ts';
 import { ocrMethods } from '../bi/document-ocr.ts';
 import { checkDirectory, openWorkspaceFile, scopedPath } from '../runs/workspace.ts';
+import { networkFrameLimit } from './network.ts';
 import type { PluginManifest, VerifiedPlugin } from './package.ts';
 import { PluginError, requirePlugin } from './zip.ts';
 
@@ -140,9 +141,10 @@ export async function recoverPythonJobs(root: string) {
 }
 
 export function runPython(root: string, plugin: VerifiedPlugin, worker: Worker, input: unknown, signal: AbortSignal,
-  ready: () => void, rpc: RPC, resultLimit = frameLimit, ocrFrameLimit = frameLimit) {
+  ready: () => void, rpc: RPC, resultLimit = frameLimit, ocrFrameLimit = frameLimit, workerEnvironment?: Readonly<Record<string, string>>) {
   const payload = new Map(plugin.manifest.files.map(({ path }) => ['payload/' + path, plugin.payload.get('payload/' + path)!]));
-  return runPythonJob(root, payload, worker, input, signal, ready, rpc, resultLimit, ocrFrameLimit);
+  return runPythonJob(root, payload, worker, input, signal, ready, rpc, resultLimit, ocrFrameLimit, undefined, undefined,
+    { workerEnvironment, outbound: Boolean(plugin.manifest.permissions.outboundHosts) });
 }
 
 /**
@@ -156,6 +158,8 @@ export type PythonJobOptions = {
   limits?: { memoryBytes: number; cpuMs: number; cpuRate: number };
   collect?: (workspace: string) => Promise<void> | void;
   terminal?: { writable: boolean; git?: { executable: string; args: readonly string[] } };
+  workerEnvironment?: Readonly<Record<string, string>>;
+  outbound?: boolean;
 };
 
 export const terminalCaptureLimit = 10_000;
@@ -270,7 +274,8 @@ export async function runPythonJob(root: string, payload: ReadonlyMap<string, Ui
     let sequence = 0;
     let result: unknown;
     let returned = false;
-    const bufferLimit = Math.max(resultLimit, ocrFrameLimit);
+    const outboundLimit = options.outbound ? networkFrameLimit : frameLimit;
+    const bufferLimit = Math.max(resultLimit, ocrFrameLimit, outboundLimit);
     try {
       if (git) {
         stdin.end();
@@ -299,14 +304,14 @@ export async function runPythonJob(root: string, payload: ReadonlyMap<string, Ui
             requirePlugin(frame?.ready === true && Object.keys(frame).length === 1, 'isolation-unavailable');
             started = true;
             ready();
-            send({ entry: worker.entry, input });
+            send({ entry: worker.entry, input, environment: options.workerEnvironment });
           } else if (frame && Object.hasOwn(frame, 'result') && Object.keys(frame).length === 1) {
             requirePlugin(size <= resultLimit, 'worker-protocol');
             result = frame.result;
             returned = true;
             stdin.end();
           } else {
-            const limit = ocrMethods.has(frame?.method) ? ocrFrameLimit : frameLimit;
+            const limit = frame?.method === 'network.request' ? outboundLimit : ocrMethods.has(frame?.method) ? ocrFrameLimit : frameLimit;
             requirePlugin(size <= limit && ++sequence <= maxCalls && frame?.jsonrpc === '2.0' && frame.id === sequence &&
               typeof frame.method === 'string' && frame.params && typeof frame.params === 'object' &&
               !Array.isArray(frame.params) && Object.keys(frame).length === 4, 'worker-protocol');

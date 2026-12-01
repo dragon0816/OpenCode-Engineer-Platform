@@ -5,7 +5,7 @@
   "name": { "en": "Glossary Knowledge", "zh-TW": "詞彙知識範例" },
   "publisher": "Example Publisher",
   "category": "knowledge-building",
-  "oepCompatibility": ">=1.0.15 <2.0.0",
+  "oepCompatibility": ">=1.0.37 <2.0.0",
   "events": [{
     "type": "example.glossary.proposed",
     "description": { "en": "Glossary cards are waiting for review", "zh-TW": "詞彙卡片等待審核" },
@@ -13,7 +13,7 @@
     "handler": { "kind": "owner" }
   }],
   "permissions": {
-    "operations": ["worker.run", "progress.emit", "review.submit", "publish.request"],
+    "operations": ["worker.run", "progress.emit", "review.submit", "publish.request", "knowledge.read"],
     "dataScope": "none",
     "workers": ["example.glossary.extract"],
     "modelBroker": "none",

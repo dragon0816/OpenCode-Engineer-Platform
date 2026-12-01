@@ -31,22 +31,27 @@ export class PortableError extends Error {
 }
 
 const localPath = /^(?:[a-z]:[\\/]|\\\\|\/(?!\/)|file:)/i;
-function locator(value: string) {
+export function portableLocator(value: string) {
   if (!localPath.test(value)) return value;
   const normalized = value.replaceAll('\\', '/');
   const [path, anchor] = normalized.split(/(?=#)/, 2);
   return (path.split('/').filter(Boolean).at(-1) || 'source') + (anchor ?? '');
 }
 
+export const sensitiveKnowledgeKey = /^(?:password|passphrase|secret|client[_-]?secret|api[_-]?key|authorization|credential[s]?|(?:access|refresh|session|bot)[_-]?token)$/i;
+
+export function sensitiveKnowledgeText(value: string) {
+  return /\bbearer\s+(?!\[redacted\])[a-z0-9._~+/=-]+|\bbasic\s+[a-z0-9+/]{12,}={0,2}|\b(?:password|api[_ -]?key|secret[_ -]?value|(?:access|refresh|bot)[_ -]?token)\s*[:=]\s*["']?(?!\[redacted\])\S+/i.test(value) ||
+    detect(value).some(rule => rule !== 'internal hostname' && rule !== 'private IPv4' && rule !== 'IPv6 unique local address');
+}
+
 function safeValue(value: unknown, secret?: (value: string) => boolean): void {
   if (typeof value === 'string') {
-    if (/\bbearer\s+(?!\[redacted\])[a-z0-9._~+/=-]+|\bbasic\s+[a-z0-9+/]{12,}={0,2}|\b(?:password|api[_ -]?key|secret[_ -]?value|(?:access|refresh|bot)[_ -]?token)\s*[:=]\s*["']?(?!\[redacted\])\S+/i.test(value) ||
-        detect(value).some(rule => rule !== 'internal hostname' && rule !== 'private IPv4' && rule !== 'IPv6 unique local address') ||
-        secret?.(value)) throw new PortableError('knowledge-package-sensitive');
+    if (sensitiveKnowledgeText(value) || secret?.(value)) throw new PortableError('knowledge-package-sensitive');
   } else if (Array.isArray(value)) value.forEach(item => safeValue(item, secret));
   else if (value && typeof value === 'object') {
     for (const [key, item] of Object.entries(value)) {
-      if (item != null && item !== '' && /^(?:password|passphrase|secret|client[_-]?secret|api[_-]?key|authorization|credential[s]?|(?:access|refresh|session|bot)[_-]?token)$/i.test(key)) {
+      if (item != null && item !== '' && sensitiveKnowledgeKey.test(key)) {
         throw new PortableError('knowledge-package-sensitive');
       }
       safeValue(key, secret);
@@ -144,13 +149,13 @@ function projected(snapshot: Snapshot): Snapshot {
         ...(domainAssignment.classification && { classification: domainAssignment.classification }),
         ...(domainAssignment.matches && { matches: domainAssignment.matches }),
         ...(domainAssignment.evidence && { evidence: domainAssignment.evidence.map(({ domain, term, quote, locator: at }) =>
-          ({ domain, term, quote, ...(at && { locator: locator(at) }) })) }) } }),
+          ({ domain, term, quote, ...(at && { locator: portableLocator(at) }) })) }) } }),
     })),
     sources: snapshot.sources.filter(({ id }) => cited.has(id)).map(({ id, ref, version, sha256 }) =>
-      ({ id, ref: locator(ref), version, ...(sha256 && { sha256 }) })),
+      ({ id, ref: portableLocator(ref), version, ...(sha256 && { sha256 }) })),
     relationships: relationships.map(({ from, to, kind, provenance }) => ({ from, to, kind, ...(provenance && { provenance }) })),
     passages: passages.map(({ id, sourceId, cardId, locator: at, text, sha256 }) =>
-      ({ id, sourceId, ...(cardId && { cardId }), locator: locator(at), text, sha256 })),
+      ({ id, sourceId, ...(cardId && { cardId }), locator: portableLocator(at), text, sha256 })),
     ...(biDashboard && { biDashboard }),
   };
 }

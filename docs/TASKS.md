@@ -30,6 +30,13 @@
 - [ ] 擁有者在安裝版 GUI 走一次：BI 建置 → 在這台 OEP 使用 → 助理引用；匯出離線檔 → 另一台 OEP 匯入。
 - [ ] RAG（向量）知識庫類型尚未實作；實作時沿用同一條審核與發布路徑即可取得這三個出口。
 
+### 知識庫儀表板外掛宿主（2026-12-02）
+
+- [x] 外掛可接收已啟用版本事件，依權限分頁讀取使用中的知識庫卡片，並以指定版本的卡片作為送審證據。 [決策紀錄](DECISIONS.md#2026-12-02-expose-active-knowledge-editions-to-plugins)
+- [x] 工作程序可依名稱取得憑證，並透過宿主向宣告的 HTTPS 主機發出請求。外掛頁可讓擁有者編輯自己的 `settings.json`。
+- [x] Windows 隔離驗證通過。lint 檢查 876 個檔案、typecheck 通過、`npm test` 542/542、`test:plugins` 25/25、SDK 合約 32/32、知識庫端對端 5/5，機密掃描 1,728 個檔案零命中。
+- [ ] 將宿主合約 1.1.0 移植到 OEP-plugin SDK 0.2.0，並讓儀表板改用宿主的 HTTPS、版本證據及設定介面。
+
 ### 桌面版（Electron，2026-11-28；已整合進 1.0.15 main，分支 `t3/integrate-electron-desktop`，1.0.16）
 
 設計見 [決策紀錄](DECISIONS.md#2026-11-28-desktop-application-design-electron-thin-shell-1016-track)，操作見 [OPERATIONS](OPERATIONS.md#desktop-application-electron)。

@@ -34,8 +34,8 @@ const description = (row: Package) => JSON.parse(row.description) as Description
 
 function samePermissions(a: Description['permissions'], b: Description['permissions']) {
   return a.dataScope === b.dataScope && a.modelBroker === b.modelBroker && a.sourceBroker === b.sourceBroker &&
-    [...a.operations].sort().join() === [...b.operations].sort().join() && [...a.workers].sort().join() === [...b.workers].sort().join() &&
-    [...(a.intakeSources ?? [])].sort().join() === [...(b.intakeSources ?? [])].sort().join();
+    (['operations', 'workers', 'intakeSources', 'knowledgeBases', 'credentialNames', 'outboundHosts'] as const)
+      .every(key => [...(a[key] ?? [])].sort().join() === [...(b[key] ?? [])].sort().join());
 }
 
 function ensureDirectory(path: string) {

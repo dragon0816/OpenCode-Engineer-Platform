@@ -3,8 +3,10 @@ import { existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'no
 import type { ServerResponse } from 'node:http';
 import { dirname, join } from 'node:path';
 import { gte } from 'semver';
+import { redactFields, redactJson } from '../../../../scripts/phase0/probe-redaction.ts';
 import { readApprovedLink } from '../../../../packages/knowledge/src/bi/link-intake.ts';
 import { sourceUploadLimit } from '../../../../packages/knowledge/src/ingest.ts';
+import { sensitiveKnowledgeKey, sensitiveKnowledgeText } from '../../../../packages/knowledge/src/portable.ts';
 import type { Runtime } from '../../../launcher/src/runtime.ts';
 import type { AssistModel } from '../bi/assist.ts';
 import { biDocumentFile, type DocumentExtraction, type DocumentInput } from '../bi/document-extraction.ts';
@@ -17,12 +19,15 @@ import { workingRepositoryLimit } from '../bi/working-repository.ts';
 import { HttpError } from '../http/errors.ts';
 import { proposeReview } from '../http/review.ts';
 import type { ReferencePicker } from '../runs/reference-picker.ts';
+import { windowsCredentials, type CredentialEnvironment } from '../runs/custom-mcp-credentials.ts';
 import type { WebStore } from '../runs/web-store.ts';
 import { checkDirectory, openWorkspaceFile, scopedPath } from '../runs/workspace.ts';
 import { digestPattern, sha256, strictJSON, type IntakeRule, type VerifiedPlugin } from './package.ts';
 import type { IntakeInput } from './intake-store.ts';
 import type { IntakeDispatcher } from './intake.ts';
 import type { PluginEvents } from './events.ts';
+import type { PluginKnowledge } from './knowledge.ts';
+import { pluginRequest } from './network.ts';
 import { runPython } from './python.ts';
 import type { PluginRegistry } from './registry.ts';
 import { PluginError, requirePlugin } from './zip.ts';
@@ -33,13 +38,20 @@ type BiBuilder = { extraction: DocumentExtraction; picker: ReferencePicker; mode
   inbox?: { status(): unknown; save(vault: string, zone: string, time: string): unknown;
     state(value: unknown): unknown; resume(vault: string): unknown } };
 type Source = { id: string; name: string; sha256: string; confidential: boolean; bytes: Buffer; mime?: string };
-type Proposal = { draft: string; source: string; proposal: string };
+type Proposal = { draft: string; proposal: string } & ({ source: string } | { editionId: string; cardIds: string[] });
 type State = 'starting' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'timed-out';
 type Update = { id: string; state: State; percent: number; error?: string; result?: unknown; review?: string };
 type Job = { plugin: string; owner: string; generation: string; sources: Map<string, Source>; controller: AbortController;
   dashboardRead?: true;
   update: Update; done: Promise<void>; streams: Set<ServerResponse>; proposal?: Proposal; models: number; writes: number; drafts: number;
-  progress?: (percent: number) => void; beforeRequest?: () => void; signal: AbortSignal };
+  progress?: (percent: number) => void; beforeRequest?: () => void; signal: AbortSignal; redact?: (value: string) => string };
+type DashboardServices = {
+  knowledge?: PluginKnowledge;
+  readCredentials?: CredentialEnvironment['readCredentials'];
+  markSecret?: (value: string) => void;
+  redact?: (value: string) => string;
+  request?: Parameters<typeof pluginRequest>[3];
+};
 type Draft = { id: string; title: string; reviewType: string };
 export const sourceLimit = 8 * 1024 * 1024;
 const dataLimit = 128 * 1024;
@@ -84,6 +96,14 @@ function safeWrite(root: string, name: string, bytes: Uint8Array) {
   }
 }
 
+function safeSettings(value: unknown, redact?: (value: string) => string, depth = 0): boolean {
+  if (depth > 16) return false;
+  if (typeof value === 'string') return !sensitiveKnowledgeText(value) && (!redact || redact(value) === value);
+  if (Array.isArray(value)) return value.every(item => safeSettings(item, redact, depth + 1));
+  return !value || typeof value !== 'object' || Object.entries(value).every(([key, item]) =>
+    !sensitiveKnowledgeKey.test(key) && !/^token$/i.test(key) && safeSettings(key, redact, depth + 1) && safeSettings(item, redact, depth + 1));
+}
+
 export class PluginRuntime {
   private readonly grants = new Map<string, Grant>();
   private readonly jobs = new Map<string, Job>();
@@ -98,11 +118,12 @@ export class PluginRuntime {
   private readonly bi?: BiBuilder;
   private readonly intake?: IntakeDispatcher;
   private readonly mailbox?: PluginEvents;
+  private readonly dashboard: DashboardServices;
   private readonly reference: (session: string, source: string, sha256: string) =>
     { name: string; bytes: Buffer; confidential: boolean };
 
   constructor(registry: PluginRegistry, root: string, knowledge: Runtime['knowledge'], reference: PluginRuntime['reference'],
-    bi?: BiBuilder, intake?: IntakeDispatcher, mailbox?: PluginEvents) {
+    bi?: BiBuilder, intake?: IntakeDispatcher, mailbox?: PluginEvents, dashboard: DashboardServices = {}) {
     this.registry = registry;
     this.root = root;
     this.knowledge = knowledge;
@@ -110,6 +131,7 @@ export class PluginRuntime {
     this.bi = bi;
     this.intake = intake;
     this.mailbox = mailbox;
+    this.dashboard = dashboard;
     registry.onDeactivate = (plugin) => this.deactivate(plugin);
   }
 
@@ -245,23 +267,29 @@ export class PluginRuntime {
       done: Promise.resolve(), streams: new Set(), models: 0, writes: 0, drafts: 0 };
     this.jobs.set(update.id, job);
     let timer = setTimeout(() => controller.abort('timed-out'), 30_000);
-    job.done = runPython(this.root, grant.plugin, worker, input, signal, () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => controller.abort('timed-out'), worker.timeoutMs);
-      this.emit(job, { state: 'running' });
-    }, (method, params) => {
-      if (recognize && ocrMethods.has(method)) {
-        this.active(grant);
-        signal.throwIfAborted();
-        return recognize(params, signal);
-      }
-      requirePlugin(!parent || intake || method === 'sources.read', 'runtime-forbidden');
-      return this.call(grant, method, params, job);
-    }, resultLimit ?? (parent && !intake ? 2 * 1024 * 1024 : undefined), recognize ? ocrFrameLimit : undefined).then(async (result) => {
+    const documentJob = parent && !intake && grant.owner !== 'plugin-event';
+    job.done = Promise.resolve().then(() => {
+      this.active(grant);
+      signal.throwIfAborted();
+      const environment = this.workerCredentials(grant, job);
+      return runPython(this.root, grant.plugin, worker, input, signal, () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => controller.abort('timed-out'), worker.timeoutMs);
+        this.emit(job, { state: 'running' });
+      }, (method, params) => {
+        if (recognize && ocrMethods.has(method)) {
+          this.active(grant);
+          signal.throwIfAborted();
+          return recognize(params, signal);
+        }
+        requirePlugin(!documentJob || method === 'sources.read', 'runtime-forbidden');
+        return this.call(grant, method, params, job);
+      }, resultLimit ?? (documentJob ? 2 * 1024 * 1024 : undefined), recognize ? ocrFrameLimit : undefined, environment);
+    }).then(async (result) => {
       this.active(grant);
       signal.throwIfAborted();
       const review = job.proposal && await this.propose(grant, job, job.proposal);
-      this.emit(job, { state: 'succeeded', percent: 100, result, review });
+      this.emit(job, { state: 'succeeded', percent: 100, result: job.redact ? redactJson(result, job.redact) : result, review });
     }).catch((error: unknown) => {
       const reason = signal.reason;
       this.emit(job, reason === 'cancelled' || reason === 'timed-out' ? { state: reason } :
@@ -270,9 +298,61 @@ export class PluginRuntime {
       clearTimeout(timer);
       job.sources.clear();
       job.proposal = undefined;
+      job.redact = undefined;
       if (!this.registry.current(grant.id, grant.generation)) this.jobs.delete(update.id);
     });
     return job;
+  }
+
+  private workerCredentials(grant: Grant, job: Job) {
+    const names = grant.plugin.manifest.permissions.credentialNames;
+    if (!names) return;
+    try {
+      const read = this.dashboard.readCredentials ?? (process.platform === 'win32' && !process.env.NODE_TEST_CONTEXT ?
+        windowsCredentials(Object.fromEntries(names.map(name => [name, 'OEP/PLUGIN/' + name]))).readCredentials : undefined);
+      requirePlugin(read, 'credential-unavailable');
+      const values = read(names);
+      const entries = names.flatMap(name => {
+        const value = Object.hasOwn(values, name) ? values[name] : undefined;
+        if (value === undefined || value === '') return [];
+        requirePlugin(typeof value === 'string' && value.trim() && value.length <= 4096 && !value.includes('\0'), 'credential-unavailable');
+        return [['OEP_CREDENTIAL_' + name.toUpperCase().replaceAll('-', '_'), value] as const];
+      });
+      if (!entries.length) return;
+      const markers = entries.flatMap(([, value]) => {
+        const bytes = Buffer.from(value);
+        this.dashboard.markSecret?.(value);
+        return [value, bytes.toString('base64'), bytes.toString('base64url'), bytes.toString('hex')];
+      });
+      const redact = redactFields(markers);
+      job.redact = value => {
+        const safe = redact(value);
+        if (safe !== value) return safe;
+        // A worker API may wrap arbitrary bytes, including secrets, in a base64 string.
+        if (value.length >= 4 && /^[a-z\d+/_-]+={0,2}$/i.test(value)) {
+          const decoded = Buffer.from(value, 'base64').toString('utf8');
+          if (redact(decoded) !== decoded) return '[redacted]';
+        }
+        return value;
+      };
+      return Object.fromEntries(entries);
+    } catch { throw new PluginError('credential-unavailable'); }
+  }
+
+  async runEvent(pluginId: string, workerId: string, input: Record<string, unknown>, signal: AbortSignal) {
+    const installed = this.registry.list().find(({ id }) => id === pluginId);
+    requirePlugin(installed, 'handler-unavailable');
+    const { plugin, generation } = this.registry.active(pluginId, installed.digest);
+    const worker = plugin.manifest.components.pythonWorkers.find(({ id }) => id === workerId);
+    requirePlugin(worker, 'handler-unavailable');
+    const grant: Grant = { id: pluginId, page: '', owner: 'plugin-event', plugin, generation, expires: Date.now(),
+      sources: new Map(), stop: new AbortController() };
+    const job = this.launch(grant, worker, input, grant.sources, signal);
+    try {
+      await job.done;
+      signal.throwIfAborted();
+      requirePlugin(job.update.state === 'succeeded', 'worker-failed');
+    } finally { this.jobs.delete(job.update.id); }
   }
 
   async runIntake(pluginId: string, rule: IntakeRule, input: IntakeInput, bytes: Buffer, settings: Record<string, string>,
@@ -580,6 +660,26 @@ export class PluginRuntime {
     return directory(join(directory(join(registry, 'runtime')), grant.id));
   }
 
+  private dataRoot(grant: Grant) {
+    return directory(join(directory(join(this.root, 'plugin-data')), grant.id));
+  }
+
+  private settings(grant: Grant, method: string, params: Record<string, unknown>) {
+    requirePlugin(grant.plugin.views.some(view => view.id === grant.page && view.settings), 'runtime-forbidden');
+    const root = this.dataRoot(grant);
+    const path = 'settings.json';
+    const read = method === 'settings.read';
+    requirePlugin(Object.keys(params).length === (read ? 0 : 1) && (read || Object.hasOwn(params, 'settings')), 'runtime-input');
+    const value = read ? (existsSync(join(root, path)) ? strictJSON(openWorkspaceFile(root, path, dataLimit).data) : {}) : params.settings;
+    requirePlugin(value && typeof value === 'object' && !Array.isArray(value) && safeSettings(value, this.dashboard.redact), 'runtime-input');
+    if (!read) {
+      const bytes = Buffer.from(JSON.stringify(value, null, 2) + '\n');
+      requirePlugin(bytes.length <= dataLimit, 'runtime-input');
+      safeWrite(root, path, bytes);
+    }
+    return { settings: value };
+  }
+
   private draft(grant: Grant, value: unknown) {
     return JSON.parse(openWorkspaceFile(this.metadata(grant), 'draft-' + id(value) + '.json', dataLimit).data.toString()) as Draft;
   }
@@ -604,7 +704,14 @@ export class PluginRuntime {
   private async propose(grant: Grant, job: Job, proposal: Proposal) {
     const { controller: { signal } } = job;
     const draft = this.draft(grant, proposal.draft);
-    const source = job.sources.get(proposal.source);
+    let source: { bytes: Buffer; sha256: string; ref: string } | undefined;
+    if ('source' in proposal) {
+      const selected = job.sources.get(proposal.source);
+      if (selected) source = { bytes: selected.bytes, sha256: selected.sha256, ref: 'plugin-source:' + selected.id };
+    } else {
+      const evidence = this.dashboard.knowledge?.evidence(proposal.editionId, proposal.cardIds, grant.plugin.manifest.permissions.knowledgeBases);
+      if (evidence) source = { ...evidence, sha256: sha256(evidence.bytes) };
+    }
     requirePlugin(this.knowledge && source && source.bytes.length <= sourceUploadLimit, 'runtime-forbidden');
     const store = this.knowledge.reviewStore;
     const base = store.reviewBase(draft.id);
@@ -616,7 +723,7 @@ export class PluginRuntime {
     try {
       store.uploadReviewSource(source.sha256, source.bytes);
       const result = await proposeReview(store, { id, vault: draft.id, parent: base.parent, schema: base.schema.sha256,
-        sha256: source.sha256, ref: 'plugin-source:' + source.id }, async () => {
+        sha256: source.sha256, ref: source.ref }, async () => {
         this.active(grant);
         signal.throwIfAborted();
         return { content: proposal.proposal };
@@ -638,6 +745,10 @@ export class PluginRuntime {
     this.active(grant);
     job?.signal.throwIfAborted();
     const { permissions, components } = grant.plugin.manifest;
+    if (job?.redact && method !== 'network.request') {
+      const json = JSON.stringify(params);
+      requirePlugin(job.redact(json) === json && JSON.stringify(redactJson(params, job.redact)) === json, 'runtime-forbidden');
+    }
     const allow = (operation: typeof permissions.operations[number]) =>
       requirePlugin(permissions.operations.includes(operation), 'runtime-forbidden');
     const sources = job?.sources ?? grant.sources;
@@ -648,6 +759,17 @@ export class PluginRuntime {
       return source;
     };
     switch (method) {
+      case 'knowledge.editions.list':
+        allow('knowledge.read');
+        requirePlugin(this.dashboard.knowledge, 'runtime-forbidden');
+        return this.dashboard.knowledge.list(params, permissions.knowledgeBases);
+      case 'knowledge.cards.list':
+        allow('knowledge.read');
+        requirePlugin(this.dashboard.knowledge, 'runtime-forbidden');
+        return this.dashboard.knowledge.cards(params, permissions.knowledgeBases);
+      case 'network.request':
+        requirePlugin(job && permissions.outboundHosts, 'runtime-forbidden');
+        return pluginRequest(permissions.outboundHosts, params, job.signal, this.dashboard.request);
       case 'sources.list':
         requirePlugin(permissions.sourceBroker === 'approved-sources', 'runtime-forbidden');
         return [...sources.values()].map(describeSource);
@@ -657,7 +779,7 @@ export class PluginRuntime {
       }
       case 'data.read': {
         allow('data.read');
-        const root = directory(join(directory(join(this.root, 'plugin-data')), grant.id));
+        const root = this.dataRoot(grant);
         return { base64: openWorkspaceFile(root, text(params.path, 200), dataLimit).data.toString('base64') };
       }
       case 'data.write': {
@@ -667,7 +789,7 @@ export class PluginRuntime {
         requirePlugin(typeof encoded === 'string' && encoded.length <= Math.ceil(dataLimit / 3) * 4, 'runtime-input');
         const bytes = Buffer.from(encoded, 'base64');
         requirePlugin(bytes.length <= dataLimit && bytes.toString('base64') === encoded, 'runtime-input');
-        const root = directory(join(directory(join(this.root, 'plugin-data')), grant.id));
+        const root = this.dataRoot(grant);
         safeWrite(root, text(params.path, 200), bytes);
         return { bytes: bytes.length, sha256: sha256(bytes) };
       }
@@ -709,15 +831,29 @@ export class PluginRuntime {
         }
         case 'reviews.propose':
           allow('review.submit');
-          requirePlugin(!job.proposal && sources.has(id(params.source)), 'runtime-forbidden');
+          requirePlugin(!job.proposal, 'runtime-forbidden');
           const proposal = JSON.stringify(params.proposal ?? null);
           requirePlugin(Buffer.byteLength(proposal) <= 24_000, 'runtime-input');
-          job.proposal = { draft: this.draft(grant, params.draft).id, source: id(params.source), proposal };
+          const draft = this.draft(grant, params.draft).id;
+          if (params.editionId !== undefined || params.cardIds !== undefined) {
+            allow('knowledge.read');
+            requirePlugin(params.source === undefined && typeof params.editionId === 'string' &&
+              Array.isArray(params.cardIds) && params.cardIds.every(card => typeof card === 'string'), 'runtime-input');
+            requirePlugin(this.dashboard.knowledge, 'runtime-forbidden');
+            this.dashboard.knowledge.evidence(params.editionId, params.cardIds, permissions.knowledgeBases);
+            job.proposal = { draft, editionId: params.editionId, cardIds: params.cardIds, proposal };
+          } else {
+            const source = id(params.source);
+            requirePlugin(sources.has(source), 'runtime-forbidden');
+            job.proposal = { draft, source, proposal };
+          }
           return { queued: true };
         default: throw new PluginError('runtime-forbidden');
       }
     }
     switch (method) {
+      case 'settings.read':
+      case 'settings.write': return this.settings(grant, method, params);
       case 'components.list':
         return { panels: components.panels.map(({ id }) => id), reviewTypes: components.reviewTypes,
           collections: components.collections, workers: components.pythonWorkers.map(({ id }) => id) };

@@ -15,16 +15,20 @@ function reviewId(value: unknown) {
  * Publishes an approved review as this OEP's active edition. A local edition stays out of Git publishing and is labelled
  * "local / not published"; Publish on the same review later turns it into a published edition.
  */
-export function publishReviewEdition(store: KnowledgeStore, editions: LocalKnowledgeEditions, id: string, localEdition: boolean) {
+export function publishReviewEdition(store: KnowledgeStore, editions: LocalKnowledgeEditions, id: string, localEdition: boolean,
+  onPromoted?: (vault: string, revision: string) => void) {
   const review = store.reviewStatus(id);
   if (!review) throw new Error('Review is unavailable');
   const vault = String(review.vault);
   if (localEdition) {
     if (review.publication && !editions.isLocal(vault, String(review.publication))) throw new Error('Review is already published');
     editions.markLocal(vault, 'review-' + sha256(id));
-  }
+  } else if (!review.publication) editions.clearLocal(vault, 'review-' + sha256(id));
   const result = store.publishReview(id, undefined, editions.exportedAt(id));
-  if (!localEdition) editions.clearLocal(vault, result.revision);
+  if (!localEdition && review.publication && editions.isLocal(vault, result.revision)) {
+    editions.clearLocal(vault, result.revision);
+    onPromoted?.(vault, result.revision);
+  }
   return { ...result, vault, localEdition };
 }
 

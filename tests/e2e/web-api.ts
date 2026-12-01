@@ -29,8 +29,8 @@ export async function webAPI(pairURL: string) {
     // The pairing cookie, so a browser page can act as this same paired owner session.
     cookie,
     get: (path: string, signal?: AbortSignal) => fetch(origin + path, { headers: { cookie, 'x-oep-csrf': csrf }, signal }),
-    post: (path: string, data: object, signal?: AbortSignal) => fetch(origin + path, {
-      method: 'POST', headers: { cookie, origin, 'content-type': 'application/json', 'x-oep-csrf': csrf },
+    post: (path: string, data: object, signal?: AbortSignal, headers?: Record<string, string>) => fetch(origin + path, {
+      method: 'POST', headers: { cookie, origin, 'content-type': 'application/json', 'x-oep-csrf': csrf, ...headers },
       body: JSON.stringify(data), signal,
     }),
     upload: (path: string, name: string, data: string) => fetch(origin + path, {
