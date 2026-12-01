@@ -1147,7 +1147,13 @@ for await (const line of createInterface({ input: process.stdin })) {
     toolName = customMcpName(id) + '_device_read';
     // Adding the server is the owner's action: its executable is trusted and it runs without a separate trust step.
     assert.deepEqual(created.servers[0].trust, initial);
-    assert.equal(created.servers[0].status, 'connected');
+    // A new local server may still be starting on a busy PC; OEP retries for up to two minutes while it shows 'connecting'.
+    let status = created.servers[0].status;
+    for (const deadline = Date.now() + 120_000; status === 'connecting' && Date.now() < deadline;) {
+      await new Promise(done => setTimeout(done, 500));
+      status = (await json(await api.get(endpoint))).servers.find((server: { id: string }) => server.id === id)?.status;
+    }
+    assert.equal(status, 'connected');
     assert.equal(created.restartRequired, false);
     const probe = await json(await api.post('/api/settings/mcp/test', { id }));
     assert.equal(probe.tools[0].name, 'device_read');
