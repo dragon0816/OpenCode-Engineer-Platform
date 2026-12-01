@@ -1,6 +1,6 @@
 // npm run build:desktop [-- <version> [<output folder>]]
 // Builds dist/OEP-<version>-windows-x64-desktop.zip (portable copy and upgrade source) and
-// dist/OEP-<version>-windows-x64-desktop-setup.exe (NSIS, solid LZMA), then extracts the
+// dist/OEP-<version>-windows-x64-desktop-setup.exe (NSIS), then extracts the
 // finished installer and checks every extracted file against the release manifest.
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -77,19 +77,20 @@ async function main() {
   execFileSync(process.execPath, [join(root, 'scripts/release/build-release.mjs'), version, out, '--desktop'], { stdio: 'inherit' });
   const zipName = 'OEP-' + version + '-windows-x64-desktop.zip';
   const setupName = 'OEP-' + version + '-windows-x64-desktop-setup.exe';
-  const zip = readFileSync(join(out, zipName));
+  const zipPath = join(out, zipName);
+  const zip = readFileSync(zipPath);
+  const manifestSha256 = sha256(unzipSync(zip, { filter: ({ name }) => name === 'config/release.manifest.json' })['config/release.manifest.json']);
   const scratch = mkdtempSync(join(tmpdir(), 'oep-desktop-'));
   try {
-    const payload = join(scratch, 'payload');
-    writeTree(payload, unzipSync(zip));
     const nsis = join(scratch, 'nsis');
     writeTree(nsis, unzipSync(await cached(nsisPin.source, nsisPin.sha256)));
     const makensis = join(nsis, 'nsis-' + nsisPin.version, 'makensis.exe');
     const icon = join(scratch, 'oep.ico');
     writeFileSync(icon, desktopIcon());
-    const setup = join(scratch, 'setup.exe');
+    const setup = join(scratch, setupName);
     const started = Date.now();
-    execFileSync(makensis, ['-V2', '-INPUTCHARSET', 'UTF8', '-DVERSION=' + version, '-DPAYLOAD=' + payload,
+    execFileSync(makensis, ['-V2', '-INPUTCHARSET', 'UTF8', '-DVERSION=' + version, '-DPAYLOAD=' + zipPath,
+      '-DPAYLOAD_SHA256=' + sha256(zip), '-DMANIFEST_SHA256=' + manifestSha256, '-DWINDOWS_SCRIPTS=' + join(root, 'scripts/windows'),
       '-DOUTFILE=' + setup, '-DICON=' + icon, join(root, 'scripts/release/desktop-installer.nsi')], { stdio: 'inherit' });
     const compressSeconds = Math.round((Date.now() - started) / 1000);
     const check = join(scratch, 'check');
@@ -105,7 +106,7 @@ async function main() {
     writeFileSync(sumsPath, sums.sort((a, b) => a.slice(66).localeCompare(b.slice(66))).join('\n') + '\n');
     const report = {
       version, electron: manifest.components.find(({ name }) => name === 'Electron')?.version, nsis: nsisPin.version,
-      releaseManifestSha256: sha256(readFileSync(join(check, 'config', 'release.manifest.json'))),
+      releaseManifestSha256: manifestSha256,
       installedFiles: manifest.files.length + 1, installedBytes,
       zip: { name: zipName, bytes: zip.length, sha256: sha256(zip) },
       setup: { name: setupName, bytes: installer.length, sha256: sha256(installer), signed: Boolean(process.env.OEP_SIGN_COMMAND) },

@@ -20,6 +20,7 @@ import { gatewayWheelFiles, pypiName } from '../../scripts/release/llm-gateway.m
 import { gatewaySettingsJson, parseGatewaySetupConfig } from '../../apps/adapter/src/llm-gateway/setup-config.ts';
 import { gatewayCredentialNames } from '../../apps/adapter/src/opencode/gateway.ts';
 import { applyGatewayHandoff, findGateway, installBuiltinGateway, refreshBuiltinGateway } from '../../scripts/windows/gateway-handoff.ts';
+import { desktopSetupArchive } from '../fixtures/desktop-setup-archive.ts';
 
 const scratch = () => {
   mkdirSync(resolve('.phase0/tmp'), { recursive: true });
@@ -375,14 +376,12 @@ test('desktop setup installs the built-in gateway when none is found and records
     const source = join(root, 'src');
     const windows = join(source, 'scripts', 'windows');
     mkdirSync(windows, { recursive: true });
-    mkdirSync(join(source, 'config'));
     mkdirSync(join(source, 'vendor', 'llm-gateway'), { recursive: true });
     writeFileSync(join(source, 'vendor', 'llm-gateway', 'wheels.json'), '{}');
-    writeFileSync(join(source, 'config', 'release.manifest.json'), JSON.stringify({ variant: 'desktop', version: '1.0.22' }));
     writeFileSync(join(source, 'package.json'), '{"type":"module"}');
     copyFileSync(process.execPath, join(source, 'OEP.exe'));
     writeFileSync(join(windows, 'Install-OEP.ps1'), String.raw`
-param($Source, $InstallRoot, $DataRoot, [switch]$SetupProgress)
+param($Source, $InstallRoot, $DataRoot, [switch]$SetupProgress, [switch]$VerifiedPayload)
 $target = Join-Path $InstallRoot '1.0.22'
 [void][IO.Directory]::CreateDirectory("$target\scripts\windows")
 [void][IO.Directory]::CreateDirectory($DataRoot)
@@ -405,6 +404,7 @@ else if (action === 'install-builtin') {
   console.log('builtin-lan-declined');
 } else console.log(args[1] === 'installer-ok' ? 'configured' : 'settings-failed');
 `);
+    const archiveArgs = desktopSetupArchive(root, source, '1.0.22', ['vendor/llm-gateway/wheels.json']);
     const local = join(root, 'local');
     const setupDir = join(root, 'setup');
     mkdirSync(local);
@@ -414,12 +414,12 @@ else if (action === 'install-builtin') {
     const log = join(root, 'setup.log');
     const powerShell = join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
     await new Promise<void>((done, fail) => execFile(powerShell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-      '-File', resolve('scripts/windows/Install-OEPDesktop.ps1'), '-Source', source, '-SetupDirectory', setupDir, '-Log', log,
+      '-File', resolve('scripts/windows/Install-OEPDesktop.ps1'), ...archiveArgs, '-SetupDirectory', setupDir, '-Log', log,
       '-InstallRoot', join(root, 'app'), '-DataRoot', data, '-InstallerLanguage', '1033', '-Silent'],
     { env: { ...process.env, TEMP: root, TMP: root, LOCALAPPDATA: local, OEP_DATA_DIR: data }, windowsHide: true, timeout: 120_000 },
     error => error ? fail(error) : done()));
     const setupLog = readFileSync(log, 'utf8');
-    assert.match(setupLog, /gateway prepare pack-absent\r?\nStep 2\/6: Install or update the built-in LLM gateway\r?\n/);
+    assert.match(setupLog, /gateway prepare pack-absent\r?\nStep 3\/6: Install or update the built-in LLM gateway\r?\n/);
     assert.match(setupLog, /gateway install-builtin builtin-lan-declined[\s\S]+> Install-OEP\.ps1/);
     assert.match(setupLog, /gateway apply configured/);
     const calls = readFileSync(join(local, 'calls.txt'), 'utf8').trim().split(/\r?\n/);

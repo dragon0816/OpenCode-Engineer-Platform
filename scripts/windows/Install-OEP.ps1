@@ -6,6 +6,7 @@ param(
     [switch]$DesktopShortcut,
     [switch]$AutoStart,
     [switch]$AllowDowngrade,
+    [switch]$VerifiedPayload,
     [switch]$SetupProgress
 )
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -22,11 +23,21 @@ try {
     Separate-OEP $InstallRoot $DataRoot
     $script:failureLogRoot = $InstallRoot
     $sourcePath = Root-OEP $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Source)
+    if ([IO.Directory]::Exists($sourcePath) -and !$VerifiedPayload) {
+        # The portable ZIP's Install OEP.cmd uses the archive retained next to its extracted folder.
+        $portable = Read-OEP (Root-OEP (Join-Path $sourcePath 'config/release.manifest.json'))
+        [void](Version-OEP $portable.version)
+        $suffix = if ($portable.variant -cin @('desktop','bundled')) { '-' + $portable.variant }
+        $name = "OEP-$($portable.version)-windows-x64$suffix.zip"
+        $candidate = Join-Path $sourcePath $name
+        if (![IO.File]::Exists($candidate)) { $candidate = Join-Path (Split-Path $sourcePath) $name }
+        $sourcePath = Root-OEP $candidate
+    }
     Separate-OEP $sourcePath $InstallRoot
     Separate-OEP $sourcePath $DataRoot
     Stopped-OEP $InstallRoot
     $scratch = Join-Path ([IO.Path]::GetTempPath()) ("OEP-release-" + [guid]::NewGuid())
-    $release = Read-ReleaseOEP $sourcePath $scratch -SetupPhase 'verify'
+    $release = Read-ReleaseOEP $sourcePath $scratch -SetupPhase 'verify' -VerifiedPayload:$VerifiedPayload
     Check-Prerequisites $release
     $manifest = $release.manifest
     $manifestHash = $release.hash
@@ -35,9 +46,15 @@ try {
     if (Test-Path -LiteralPath $currentPath) {
         $current = Read-OEP $currentPath
         if ($version -lt (Version-OEP $current.version) -and !$AllowDowngrade) { Fail-OEP '已安裝較新版本。若確定要降版，請加上 -AllowDowngrade。' $currentPath }
+        if ($version -eq (Version-OEP $current.version) -and $manifestHash -ceq $current.manifestSha256) {
+            Write-MaintenanceProgress 'already-installed'
+            Write-Output 'OEP is already installed, nothing to do.'
+            return
+        }
     }
     $target = Root-OEP (Join-Path $InstallRoot $manifest.version)
     if (!$PSCmdlet.ShouldProcess($target, '安裝 OEP')) { return }
+    if ([IO.Directory]::Exists($target)) { Verify-StagedRelease $release $target }
 
     Write-MaintenanceProgress 'prepare-copy'
     # Windows PowerShell 5.1 includes the staging name in its file path limit.

@@ -22,7 +22,7 @@ function Clear-InstalledPythonCache($InstallRoot, $Target, $Files) {
     if ($removed) { Log-OEP $InstallRoot "PYTHON CACHE CLEANUP $(Relative-OEP $Target $InstallRoot) ($removed entries)" }
 }
 
-function Read-InstalledRelease($InstallRoot, $Pointer, [switch]$CleanPythonCache, [switch]$PreviewPythonCache,
+function Read-InstalledRelease($InstallRoot, $Pointer, [switch]$CleanPythonCache, [switch]$PreviewPythonCache, [switch]$MetadataOnly,
     [string]$SetupPhase) {
     [void](Version-OEP $Pointer.version)
     $target = Root-OEP (Join-Path $InstallRoot $Pointer.version)
@@ -32,7 +32,7 @@ function Read-InstalledRelease($InstallRoot, $Pointer, [switch]$CleanPythonCache
         Fail-OEP '已安裝版本與發行清單不符。' (Join-Path $target 'config/release.manifest.json')
     }
     if ($CleanPythonCache) { Clear-InstalledPythonCache $InstallRoot $target $release.manifest.files }
-    Verify-OEP $target $release.manifest.files 'config/release.manifest.json' -PreviewPythonCache:$PreviewPythonCache -SetupPhase $SetupPhase
+    Verify-OEP $target $release.manifest.files 'config/release.manifest.json' -PreviewPythonCache:$PreviewPythonCache -MetadataOnly:$MetadataOnly -SetupPhase $SetupPhase
     $release
 }
 
@@ -134,28 +134,83 @@ function Read-RollbackBackup($Journal) {
     $manifest
 }
 
-function Complete-Repair($InstallRoot, $Journal, [string]$SetupPhase) {
+function Stage-RepairOEP($Release, $Target, $Ready) {
+    $manifestName = 'config/release.manifest.json'
+    $changes = @(Verify-OEP $Target $Release.manifest.files $manifestName -Repair -PreviewPythonCache -SetupPhase 'repair-check')
+    $manifestPath = Root-OEP (Entry-OEP $Target $manifestName)
+    if (![IO.File]::Exists($manifestPath) -or (Hash-OEP $manifestPath $Target) -cne $Release.hash) {
+        $changes += @{ path = $manifestName; size = $Release.manifestSize }
+    }
+    $progress = Start-MaintenanceProgress 'repair-copy' $changes.Count
+    $done = 0
+    foreach ($file in $changes) {
+        $destination = Entry-OEP $Ready $file.path
+        Check-OEP '複製修復檔案失敗。' $file.path
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
+        [IO.File]::Copy((Entry-OEP $Release.root $file.path), $destination)
+        if ([IO.FileInfo]::new($destination).Length -ne $file.size) { Fail-OEP '已複製的修復檔案大小不符。' $file.path }
+        if ($progress) { Update-MaintenanceProgress $progress 'repair-copy' (++$done) $changes.Count }
+        @{ path = $file.path; size = $file.size }
+    }
+}
+function Complete-Repair($InstallRoot, $Journal) {
     if (!$Journal.repair) { return }
     [void](Version-OEP $Journal.previous.version)
     $target = Root-OEP (Join-Path $InstallRoot $Journal.previous.version)
     $ready = Root-OEP (Join-Path $InstallRoot ".repair-ready-$($Journal.id)")
     $original = Root-OEP (Join-Path $InstallRoot ".repair-original-$($Journal.id)")
-    if ([IO.Directory]::Exists($ready)) {
-        $replacement = Read-ReleaseOEP $ready $null -SetupPhase $SetupPhase
+    if (!$Journal.Contains('repairFiles')) {
+        # Existing journals from before selective repair carry a full replacement tree.
+        if (![IO.Directory]::Exists($ready)) { return }
+        $replacement = Read-ReleaseManifestOEP $ready
         if ($replacement.hash -cne $Journal.previous.manifestSha256) {
             Fail-OEP '同版本修復的發行清單不符。' (Join-Path $ready 'config/release.manifest.json')
         }
+        Verify-OEP $ready $replacement.manifest.files 'config/release.manifest.json'
         if ([IO.Directory]::Exists($target)) {
             Clear-InstalledPythonCache $InstallRoot $target $replacement.manifest.files
         }
         Move-RestoreStage $ready $target $original
+        return
     }
+    Write-MaintenanceProgress 'repair-apply'
+    foreach ($file in $Journal.repairFiles) {
+        $source = Root-OEP (Entry-OEP $ready $file.path)
+        $destination = Root-OEP (Entry-OEP $target $file.path)
+        Check-OEP '套用修復檔案失敗。' $file.path
+        if ([IO.File]::Exists($source)) {
+            if ([IO.FileInfo]::new($source).Length -ne $file.size) { throw 'Maintenance failed' }
+            if ([IO.File]::Exists($destination)) {
+                $saved = Root-OEP (Entry-OEP $original $file.path)
+                [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($saved))
+                [IO.File]::Replace($source, $destination, $saved)
+            } else {
+                [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
+                [IO.File]::Move($source, $destination)
+            }
+        } elseif (![IO.File]::Exists($destination) -or [IO.FileInfo]::new($destination).Length -ne $file.size) {
+            throw 'Maintenance failed'
+        }
+    }
+    $release = Read-ReleaseManifestOEP $target
+    if ($release.hash -cne $Journal.previous.manifestSha256) { Fail-OEP '同版本修復的發行清單不符。' 'config/release.manifest.json' }
+    Clear-InstalledPythonCache $InstallRoot $target $release.manifest.files
+    Clear-OEPArtifact $ready -Directory
 }
 
 function Restore-Upgrade($InstallRoot, $DataRoot, $JournalPath, $Journal) {
     $backup = Root-OEP $Journal.backup
     Separate-OEP $backup $DataRoot
     $manifest = Read-RollbackBackup $Journal
+    if (!$Journal.repair -and $Journal.createdVersion -eq $false) {
+        [void](Version-OEP $Journal.next.version)
+        $target = Root-OEP (Join-Path $InstallRoot $Journal.next.version)
+        $originalVersion = Root-OEP (Join-Path $InstallRoot ".install-$($Journal.id)-original")
+        if ([IO.Directory]::Exists($originalVersion)) {
+            if (![IO.Directory]::Exists($target)) { [IO.Directory]::Move($originalVersion, $target) }
+            else { Clear-OEPArtifact $originalVersion -Directory }
+        }
+    }
     Complete-Repair $InstallRoot $Journal
     [void](Read-InstalledRelease $InstallRoot $Journal.previous -CleanPythonCache)
     $stage = Root-OEP "$DataRoot.oep-restore-staging-$($Journal.id)"
@@ -176,7 +231,7 @@ function Restore-Upgrade($InstallRoot, $DataRoot, $JournalPath, $Journal) {
         Copy-RestoreStage $backup $manifest $stage
         if ([IO.Directory]::Exists($DataRoot)) {
             try {
-                [void](Invoke-OEPDataTool (Maintenance-Node) "$PSScriptRoot/data-snapshot.mjs" @('intent-diff', $DataRoot, $backup, $report) '無法比對待處理工作。' (Relative-OEP $report))
+                [void](Invoke-OEPDataTool (Maintenance-Node) (Snapshot-ToolOEP) @('intent-diff', $DataRoot, $backup, $report) '無法比對待處理工作。' (Relative-OEP $report))
             } catch {
                 Report-OEPFailure '待處理工作比對失敗' -Warning
                 $Journal.failures = @($Journal.failures | Where-Object { $_ }) + @{
@@ -193,6 +248,9 @@ function Restore-Upgrade($InstallRoot, $DataRoot, $JournalPath, $Journal) {
     Verify-OEP $DataRoot $manifest.inventory 'backup.manifest.json'
     Select-OEPVersion $InstallRoot $DataRoot $Journal.previous
     Remove-FailedUpgradeVersion $InstallRoot $Journal
+    if (!$Journal.repair -and $Journal.createdVersion -eq $false) {
+        Clear-OEPArtifact (Root-OEP (Join-Path $InstallRoot ".install-$($Journal.id)")) -Directory
+    }
     Log-OEP $InstallRoot 'ROLLBACK OK'
     Check-OEP '移除升級執行標記失敗。' 'upgrade.active'
     [IO.File]::Delete((Root-OEP (Join-Path $InstallRoot 'upgrade.active')))
@@ -251,6 +309,7 @@ function Stop-UpgradeLauncher($InstallRoot, $Pointer) {
             Check-OEP '等候 OEP 停止失敗。' $request
             if (!$launcherProcess.WaitForExit(30000)) { Fail-OEP 'OEP 未在 30 秒內停止。請從網頁停止服務後重試。' $request }
         } finally { Clear-OEPArtifact $request; $launcherProcess.Dispose() }
+        if ($SetupProgress) { [Console]::WriteLine('OEP-RESTART') }
     }
     Wait-DesktopShellOEP $target
     Stop-OEPLeftovers $InstallRoot $DataRoot

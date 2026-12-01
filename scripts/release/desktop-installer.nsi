@@ -1,19 +1,19 @@
-; OEP desktop installer. It carries the verified desktop release tree, extracts it to a
-; temporary folder and hands over to scripts\windows\Install-OEPDesktop.ps1, which runs the
+; OEP desktop installer. It carries the desktop release ZIP and its published SHA-256.
+; Install-OEPDesktop.ps1 verifies and extracts the ZIP before running the
 ; existing Install-OEP.ps1 or Upgrade-OEP.ps1. Versions, data and rollback stay with those
 ; scripts, so there is no second installation lifecycle here.
 ;
-; Defines passed by scripts/release/build-desktop.mjs: VERSION, PAYLOAD, OUTFILE, ICON.
+; Build defines include VERSION, PAYLOAD, PAYLOAD_SHA256, MANIFEST_SHA256 and WINDOWS_SCRIPTS.
 ; "setup.exe /EXTRACT=<folder>" only extracts the release tree, for build verification.
 
 Unicode true
 ManifestDPIAware true
-SetCompressor /SOLID lzma
+SetCompressor lzma
 SetCompressorDictSize 64
 SetDatablockOptimize on
 SetDateSave off
 RequestExecutionLevel user
-CRCCheck on
+CRCCheck force
 XPStyle on
 
 !include MUI2.nsh
@@ -54,8 +54,8 @@ VIAddVersionKey /LANG=0 "ProductVersion" "${VERSION}"
 !insertmacro MUI_LANGUAGE "TradChinese"
 !insertmacro MUI_LANGUAGE "English"
 
-LangString WelcomeText ${LANG_TRADCHINESE} "這會在你的帳號安裝或升級 OEP ${VERSION} 桌面版，不需要系統管理員權限。$\r$\n$\r$\n既有的 OEP 資料與設定（%LOCALAPPDATA%\OEP）會保留。升級前會自動備份，失敗時會自動回退。$\r$\n$\r$\n若 OEP 正在執行，安裝程式會先停止它。"
-LangString WelcomeText ${LANG_ENGLISH} "This installs or upgrades the OEP ${VERSION} desktop app for your account. No administrator rights are needed.$\r$\n$\r$\nExisting OEP data and settings (%LOCALAPPDATA%\OEP) are kept. Upgrades back up first and roll back automatically on failure.$\r$\n$\r$\nIf OEP is running, setup stops it first."
+LangString WelcomeText ${LANG_TRADCHINESE} "這會在你的帳號安裝或升級 OEP ${VERSION} 桌面版，不需要系統管理員權限。$\r$\n$\r$\n既有的 OEP 資料與設定（%LOCALAPPDATA%\OEP）會保留。升級前會自動備份，失敗時會自動回退。$\r$\n$\r$\n若升級或修復時 OEP 正在執行，安裝程式會在完成後重新開啟 OEP。"
+LangString WelcomeText ${LANG_ENGLISH} "This installs or upgrades the OEP ${VERSION} desktop app for your account. No administrator rights are needed.$\r$\n$\r$\nExisting OEP data and settings (%LOCALAPPDATA%\OEP) are kept. Upgrades back up first and roll back automatically on failure.$\r$\n$\r$\nIf OEP is running during an upgrade or repair, setup reopens it when finished."
 LangString RunText ${LANG_TRADCHINESE} "開啟 OEP"
 LangString RunText ${LANG_ENGLISH} "Open OEP"
 LangString AppSection ${LANG_TRADCHINESE} "OEP 桌面版"
@@ -74,6 +74,8 @@ LangString FailedShort ${LANG_ENGLISH} "Setup did not complete."
 Var LogPath
 Var ExtractTo
 Var ProgressWindow
+Var Repair
+Var SkipLaunch
 
 Function .onInit
   ${GetParameters} $R0
@@ -83,6 +85,12 @@ Function .onInit
     StrCpy $ExtractTo ""
   ${Else}
     SetSilent silent
+  ${EndIf}
+  ClearErrors
+  ${GetOptions} $R0 "/REPAIR" $R1
+  ${IfNot} ${Errors}
+  ${AndIf} $R1 == ""
+    StrCpy $Repair "-Repair"
   ${EndIf}
 FunctionEnd
 
@@ -96,9 +104,13 @@ SectionEnd
 Section "-Install"
   InitPluginsDir
   StrCpy $LogPath "$TEMP\OEP-setup-${VERSION}.log"
-  ${If} $ExtractTo != ""
-    SetOutPath "$ExtractTo"
-  ${Else}
+  SetOutPath "$PLUGINSDIR"
+  SetDetailsPrint none
+  File "${WINDOWS_SCRIPTS}\Install-OEPDesktop.ps1"
+  File "${WINDOWS_SCRIPTS}\OEP-Maintenance.ps1"
+  SetDetailsPrint both
+  Delete "$LogPath"
+  ${If} $ExtractTo == ""
     StrCpy $ProgressWindow 0
     ${IfNot} ${Silent}
       FindWindow $2 "#32770" "" $HWNDPARENT
@@ -106,16 +118,25 @@ Section "-Install"
       ; Allocate the first quarter of the bar to NSIS extraction.
       SendMessage $ProgressWindow ${PBM_SETRANGE32} 0 ${SetupProgressMaximum}
     ${EndIf}
-    Delete "$LogPath"
-    DetailPrint "$(Extracting)"
-    SetDetailsPrint none
-    SetOutPath "$PLUGINSDIR\release"
+    ${If} $Repair == ""
+      ; A matching version needs neither extraction nor PowerShell 7.
+      nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\Install-OEPDesktop.ps1" -CheckOnly -Log "$LogPath" -InstallRoot "$INSTDIR\." -ReleaseVersion "${VERSION}" -ManifestSha256 "${MANIFEST_SHA256}" -InstallerLanguage $LANGUAGE -ProgressWindow $ProgressWindow'
+      Pop $0
+      ${If} $0 == 0
+        StrCpy $SkipLaunch 1
+        Goto done
+      ${EndIf}
+    ${EndIf}
   ${EndIf}
-  ; The only copy of the release tree in this installer.
-  File /r "${PAYLOAD}\*"
+  DetailPrint "$(Extracting)"
+  SetDetailsPrint none
+  ; The published ZIP stores files without compression. Keep the payload LZMA-compressed in setup.
+  File /oname=release.zip "${PAYLOAD}"
   SetDetailsPrint both
   ${If} $ExtractTo != ""
-    SetErrorLevel 0
+    nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\Install-OEPDesktop.ps1" -Source "$PLUGINSDIR\release.zip" -PackageSha256 "${PAYLOAD_SHA256}" -ManifestSha256 "${MANIFEST_SHA256}" -ReleaseVersion "${VERSION}" -Log "$LogPath" -ExtractTo "$ExtractTo"'
+    Pop $0
+    SetErrorLevel $0
     Quit
   ${EndIf}
   SetOutPath "$PLUGINSDIR"
@@ -129,13 +150,17 @@ Section "-Install"
   ${EndIf}
   DetailPrint "$(Installing)"
   ; The installer is a 32-bit program. Sysnative starts the 64-bit Windows PowerShell.
-  nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\release\scripts\windows\Install-OEPDesktop.ps1" -Source "$PLUGINSDIR\release" -Log "$LogPath" -SetupDirectory "$EXEDIR\." -InstallerLanguage $LANGUAGE -ProgressWindow $ProgressWindow $1'
+  nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\Install-OEPDesktop.ps1" -Source "$PLUGINSDIR\release.zip" -PackageSha256 "${PAYLOAD_SHA256}" -ReleaseVersion "${VERSION}" -ManifestSha256 "${MANIFEST_SHA256}" -Log "$LogPath" -SetupDirectory "$EXEDIR\." -InstallRoot "$INSTDIR\." -InstallerLanguage $LANGUAGE -ProgressWindow $ProgressWindow $1 $Repair'
   Pop $0
+  ${If} $0 == 11
+    StrCpy $SkipLaunch 1
+    StrCpy $0 0
+  ${EndIf}
+  done:
   ${If} $0 == 0
   ${AndIf} $ProgressWindow != 0
     SendMessage $ProgressWindow ${PBM_SETRANGE32} 0 ${NsisProgressMaximum}
   ${EndIf}
-  RMDir /r "$PLUGINSDIR\release"
   ${If} $0 != 0
     MessageBox MB_YESNO|MB_ICONSTOP "$(Failed)" /SD IDNO IDNO skip
     ExecShell "open" "$LogPath"
@@ -146,5 +171,8 @@ Section "-Install"
 SectionEnd
 
 Function LaunchOEP
-  Exec '"$LOCALAPPDATA\Programs\OEP\${VERSION}\OEP.exe"'
+  ${If} $SkipLaunch != 1
+    nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\Install-OEPDesktop.ps1" -LaunchInstalled -Log "$LogPath" -InstallRoot "$INSTDIR\."'
+    Pop $0
+  ${EndIf}
 FunctionEnd

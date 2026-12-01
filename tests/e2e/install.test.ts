@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -33,13 +34,17 @@ test('release installation and destructive-action guards', { skip: process.platf
 
     const files = unzipSync(readFileSync(source));
     const altered = join(fixture.root, 'altered.zip');
-    const check = (contents: typeof files, message: RegExp) => {
-      writeFileSync(altered, zipSync(contents, { level: 0 }));
+    const checksum = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+    const check = (contents: typeof files, message: RegExp, expected?: string) => {
+      const archive = zipSync(contents, { level: 0 });
+      writeFileSync(altered, archive);
+      writeFileSync(join(fixture.root, 'SHA256SUMS'), (expected ?? checksum(archive)) + '  altered.zip\n');
       fixture.run('Install-OEP', ['-Source', altered], message);
     };
     const license = files.LICENSE.slice();
     license[0] ^= 1;
-    check({ ...files, LICENSE: license }, /SHA-256 不符/);
+    check({ ...files, LICENSE: license }, /SHA-256 不符/, checksum(zipSync(files, { level: 0 })));
+    check({ ...files, LICENSE: license.subarray(1) }, /檔案大小/);
     check({ ...files, 'extra.txt': new Uint8Array([1]) }, /清單以外/);
     check({ ...files, 'vendor/python/Lib/__pycache__/example.cpython-312.pyc': new Uint8Array([1]) }, /清單以外/);
     check({ ...files, '../escape.txt': new Uint8Array([1]) }, /不安全的路徑/);

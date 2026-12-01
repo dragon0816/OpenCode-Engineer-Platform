@@ -98,7 +98,8 @@ test('installed bundled runtimes run the synthetic Excel campaign and web launch
     }
     assertNoBytecode(installed);
     execFileSync(fixture.powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command',
-      '. ./scripts/windows/OEP-Maintenance.ps1; [void](Read-ReleaseOEP $env:OEP_REPO_ROOT $null)'],
+      '. ./scripts/windows/OEP-Maintenance.ps1; $release = Read-ReleaseManifestOEP $env:OEP_REPO_ROOT; ' +
+        'Verify-OEP $release.root $release.manifest.files "config/release.manifest.json"'],
     { cwd: installed, env });
     writeFileSync(join(fixture.data, 'keep.txt'), 'synthetic');
     fixture.run('Uninstall-OEP', ['-All', '-WhatIf'], undefined, join(installed, 'scripts/windows'));

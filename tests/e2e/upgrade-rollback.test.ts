@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
@@ -296,10 +296,26 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
     assert.ok(!existsSync(join(fixture.install, wrongSchemaVersion)));
 
     const damaged = currentLicense;
-    appendFileSync(damaged, 'damaged');
+    const alteredLicense = Buffer.from(readFileSync(damaged));
+    alteredLicense[0] ^= 1; // Keep the size unchanged so repair has to use the installed file's hash.
+    writeFileSync(damaged, alteredLicense);
+    const missing = join(oldRoot, 'docs/OPERATIONS.md');
+    const unchanged = join(oldRoot, 'package.json');
+    const untouched = statSync(unchanged, { bigint: true });
+    unlinkSync(missing);
     putFile(oldRoot, bytecode);
-    fixture.run('Upgrade-OEP', ['-Source', v1, '-AllowSameVersion']);
+    const backupRoot = join(fixture.install, 'upgrade-backups');
+    const backupsBefore = readdirSync(backupRoot);
+    assert.match(fixture.run('Upgrade-OEP', ['-Source', v1, '-SetupProgress']), /already installed, nothing to do/);
+    assert.deepEqual(readdirSync(backupRoot), backupsBefore);
+    assert.deepEqual(readFileSync(damaged), alteredLicense);
+    assert.ok(!existsSync(missing));
+    const repair = fixture.run('Upgrade-OEP', ['-Source', v1, '-Repair', '-SetupProgress']);
+    assert.match(repair, /OEP-PROGRESS repair-copy 2 2/);
     assert.equal(sha256(readFileSync(damaged)), sha256(files.LICENSE));
+    assert.equal(sha256(readFileSync(missing)), sha256(files['docs/OPERATIONS.md']));
+    assert.equal(statSync(unchanged, { bigint: true }).ino, untouched.ino);
+    assert.equal(statSync(unchanged, { bigint: true }).mtimeNs, untouched.mtimeNs);
     assert.equal(read(pointer).version, oldVersion);
     const journal = read(journalPath);
     assert.equal(journal.state, 'committed');
@@ -307,7 +323,8 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
     assert.ok(!existsSync(join(oldRoot, cache)));
     const repairOriginal = join(fixture.install, '.repair-original-' + journal.id);
     assert.ok(!existsSync(join(repairOriginal, cache)));
-    assert.match(readFileSync(join(repairOriginal, 'LICENSE'), 'utf8'), /damaged$/);
+    assert.deepEqual(readdirSync(repairOriginal), ['LICENSE']);
+    assert.deepEqual(readFileSync(join(repairOriginal, 'LICENSE')), alteredLicense);
     const repairedKnowledge = journal.migration['web/knowledge.sqlite'];
     assert.equal(repairedKnowledge.before.userVersion, 1);
     assert.deepEqual(repairedKnowledge.after, repairedKnowledge.before);

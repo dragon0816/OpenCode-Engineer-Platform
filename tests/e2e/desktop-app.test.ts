@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -44,6 +44,14 @@ function extract(zip: string, destination: string) {
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, bytes);
   }
+}
+
+function setupArchive() {
+  const bytes = readFileSync(release);
+  const manifestPath = 'config/release.manifest.json';
+  const manifest = unzipSync(bytes, { filter: ({ name }) => name === manifestPath })[manifestPath];
+  return { version: JSON.parse(Buffer.from(manifest).toString('utf8')).version as string,
+    args: ['-Source', release, '-PackageSha256', createHash('sha256').update(bytes).digest('hex')] };
 }
 
 // A loopback stand-in for the company Gateway: the model list, the startup check and chat turns with a fixed
@@ -575,17 +583,16 @@ test('the desktop installer upgrades a browser-flavor installation, keeps its da
     };
     assert.deepEqual(sessions(), ['hidden', 'visible']);
 
-    // The same bootstrap that setup.exe runs, from the extracted desktop release. setup.exe starts it in its
-    // temporary plugins folder, which holds the release tree one level down, never in a release root.
+    // Run the setup bootstrap from a temporary working directory, as NSIS does.
     const plugins = join(fixture.root, 'nsSetup.tmp');
-    const source = join(plugins, 'release');
-    extract(release, source);
+    mkdirSync(plugins);
+    const archive = setupArchive();
     const log = join(fixture.root, 'setup.log');
     run(join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe'), ['-File',
-      join(source, 'scripts/windows/Install-OEPDesktop.ps1'), '-Source', source, '-Log', log,
+      resolve('scripts/windows/Install-OEPDesktop.ps1'), ...archive.args, '-Log', log,
       '-InstallRoot', fixture.install, '-DataRoot', fixture.data], plugins);
     const current = JSON.parse(readFileSync(join(fixture.install, 'current.json'), 'utf8'));
-    const desktopVersion = JSON.parse(readFileSync(join(source, 'config/release.manifest.json'), 'utf8')).version;
+    const desktopVersion = archive.version;
     assert.equal(current.version, desktopVersion, readFileSync(log, 'utf8'));
     assert.equal(JSON.parse(readFileSync(join(fixture.install, 'upgrade.journal.json'), 'utf8')).state, 'committed');
     assert.deepEqual(sessions(), ['hidden', 'visible']);
@@ -613,12 +620,13 @@ test('the desktop installer upgrades a browser-flavor installation, keeps its da
       await page.ready(`document.querySelector("[aria-current=true]")?.dataset.session !== ${JSON.stringify(seeded ?? null)} &&
         ["已連線", "Connected"].includes(document.querySelector("#connection").textContent)`, 60_000);
       // An upgrade or rollback stops the desktop app through the maintenance scripts.
-      const command = `$DataRoot = '${fixture.data}'; . ./OEP-Maintenance.ps1; . ./OEP-Snapshot.ps1; . ./OEP-Upgrade.ps1; ` +
+      const command = `$DataRoot = '${fixture.data}'; $SetupProgress = $true; . ./OEP-Maintenance.ps1; . ./OEP-Snapshot.ps1; . ./OEP-Upgrade.ps1; ` +
         `Stop-UpgradeLauncher '${fixture.install}' @{ version = '${desktopVersion}' }; 'stopped'`;
       const stop = spawnSync(powershell7, ['-NoProfile', '-NonInteractive', '-Command', command], {
         cwd: join(fixture.install, desktopVersion, 'scripts', 'windows'), encoding: 'utf8', timeout: 120_000, windowsHide: true, env: fixture.env,
       });
       assert.equal(stop.status, 0, stop.stderr);
+      assert.match(stop.stdout, /OEP-RESTART/);
       assert.equal(await waitForExit(app.exited, 60_000), 0);
     } finally {
       page?.close();
@@ -718,15 +726,15 @@ test('setup upgrades a current browser-flavor installation from its temporary fo
     await until(async () => leftovers(...leftoverRoots).length >= (hasEdge ? 3 : 2) || undefined, 30_000);
 
     const plugins = join(fixture.root, 'nsCurrent.tmp');
-    const source = join(plugins, 'release');
-    extract(release, source);
+    mkdirSync(plugins);
+    const archive = setupArchive();
     const log = join(fixture.root, 'setup.log');
     const setup = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
-      join(source, 'scripts/windows/Install-OEPDesktop.ps1'), '-Source', source, '-Log', log,
+      resolve('scripts/windows/Install-OEPDesktop.ps1'), ...archive.args, '-Log', log,
       '-InstallRoot', fixture.install, '-DataRoot', fixture.data], { encoding: 'utf8', timeout: 600_000, windowsHide: true, env: fixture.env, cwd: plugins });
     const setupLog = readFileSync(log, 'utf8');
     assert.equal(setup.status, 0, setupLog + setup.stderr);
-    const desktopVersion = JSON.parse(readFileSync(join(source, 'config/release.manifest.json'), 'utf8')).version as string;
+    const desktopVersion = archive.version;
     assert.ok(setupLog.includes('已升級至 ' + desktopVersion + '。資料比對通過。'), setupLog);
     assert.equal(JSON.parse(readFileSync(join(fixture.install, 'current.json'), 'utf8')).version, desktopVersion);
     const journal = JSON.parse(readFileSync(join(fixture.install, 'upgrade.journal.json'), 'utf8'));
