@@ -41,7 +41,7 @@ const keyPrefix = ['LITELLM_MASTER_KEY', ''].join('=');
 const keyLine = (home: string) => readFileSync(join(home, 'gateway.env'), 'utf8').split(/\r?\n/)
   .find(line => line.startsWith(keyPrefix))!.slice(keyPrefix.length);
 
-test('first launch saves a stopped built-in gateway on its installed port and preserves the remote connection', async () => {
+test('first launch waits for built-in health and authenticated models and can recover the saved remote connection', async () => {
   const root = scratch();
   const home = join(root, 'gateway');
   mkdirSync(home);
@@ -64,14 +64,30 @@ test('first launch saves a stopped built-in gateway on its installed port and pr
   writeFileSync(remoteMarker, 'remote');
   writeFileSync(handoff, 'not-running');
   const store = new WebStore(join(root, 'web.sqlite'));
-  const connect = () => startupGatewayConnection(root, store, credentials, true, { oep: home }, async () => {
-    assert.fail('A built-in gateway handoff must not probe the network');
+  let healthy = false;
+  let models = false;
+  const connect = () => startupGatewayConnection(root, store, credentials, true, { oep: home }, async (input, init) => {
+    const url = new URL(String(input));
+    const builtin = url.hostname === '127.0.0.1';
+    if (url.pathname === '/health/liveliness') return new Response(null, { status: healthy ? 200 : 503 });
+    const expected = builtin ? key : remoteKey;
+    if (url.pathname === '/v1/models' && (!builtin || models) && new Headers(init?.headers).get('authorization') === 'Bearer ' + expected) {
+      return Response.json({ object: 'list', data: [{ id: 'fixture-chat' }] });
+    }
+    return new Response(null, { status: 401 });
   });
   try {
     assert.equal((await connect()).url, remoteUrl);
     assert.equal(store.gatewayUsesBuiltin(), false);
     assert.equal(existsSync(marker), true);
     rmSync(remoteMarker);
+    assert.equal((await connect()).url, remoteUrl);
+    healthy = true;
+    assert.equal((await connect()).url, remoteUrl);
+    assert.equal(existsSync(marker), true);
+    assert.equal(store.gatewayUsesBuiltin(), false);
+    assert.equal(values.get(urlName), remoteUrl);
+    models = true;
     const url = 'http://127.0.0.1:4105/v1';
     assert.equal((await connect()).url, url);
     assert.equal(values.get(urlName), url);
@@ -85,7 +101,10 @@ test('first launch saves a stopped built-in gateway on its installed port and pr
     assert.equal(audit, true);
     assert.equal((await connect()).url, url);
     rmSync(join(home, 'gateway.env'));
-    assert.ok((await connect()).key === undefined, 'A missing gateway key file must not use a stale stored key');
+    assert.equal((await connect()).url, remoteUrl);
+    assert.ok(values.get(keyName) === remoteKey, 'A missing gateway key file restores the previous remote credential');
+    assert.equal(existsSync(marker), true);
+    assert.equal(store.gatewayUsesBuiltin(), false);
   } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -190,7 +209,7 @@ test('LAN firewall commands elevate one interactive helper step for Domain and P
   assert.match(firewallElevationCommand('add', 4000, "C:\\it's\\x.ps1", 'powershell.exe')[6], /it''s/);
   assert.throws(() => firewallElevationCommand('add', 80, helper));
   assert.throws(() => firewallElevationCommand('add', 4000, 'C:\\a"b.ps1'));
-  assert.match(firewallQueryCommand('powershell.exe')[6], /Get-NetFirewallRule -Name 'OEP-LLM-Gateway-LAN'/);
+  assert.match(firewallQueryCommand('powershell.exe')[6], /Get-NetFirewallRule -PolicyStore ActiveStore.*\.Name -eq 'OEP-LLM-Gateway-LAN'.*\.Enabled -eq 'True'/);
   assert.deepEqual([0, 1223, 1, null].map(lanOutcome), ['ok', 'declined', 'failed', 'failed']);
   const silent: string[][] = [];
   assert.equal(await changeFirewallRule('add', 4000, helper, async argv => {
@@ -279,6 +298,101 @@ function setupCli(home: string, calls: string[][]): GatewayCli {
     return { code: 0, json: { ok: true } };
   };
 }
+
+test('setup imports a detected LiteLLM configuration and only its referenced upstream credential', { skip: process.platform !== 'win32' }, async () => {
+  const root = scratch();
+  try {
+    const source = fakeRelease(root, {});
+    const setupDir = join(root, 'setup');
+    const foreign = join(root, 'foreign');
+    const home = join(root, 'home');
+    for (const dir of [setupDir, foreign, home]) mkdirSync(dir);
+    const upstream = 'https://chat.example.invalid/api';
+    const token = randomUUID();
+    const foreignKey = randomUUID();
+    const foreignEnv = join(foreign, '.env');
+    const localEnv = join(home, 'gateway.env');
+    const tokenName = 'FIXTURE_UPSTREAM';
+    const upstreamPrefix = 'OEP_GATEWAY_UPSTREAM_TOKEN=';
+    writeFileSync(foreignEnv, keyPrefix + foreignKey + '\n' + tokenName + '="' + token + '"\nOTHER=fixture\n');
+    writeFileSync(join(foreign, 'litellm-config.yaml'), [
+      'model_list:',
+      '  - model_name: fixture-chat',
+      '    litellm_params:',
+      '      model: hosted_vllm/upstream-chat',
+      '      api_base: ' + upstream,
+      '      api_key: os.environ/' + tokenName,
+      '  - model_name: fixture-faster',
+      '    litellm_params:',
+      '      model: hosted_vllm/fixture-faster',
+      '      api_base: ' + upstream + '/',
+      '      api_key: os.environ/' + tokenName,
+      '  - model_name: fixture-embedding',
+      '    model_info: {mode: embedding}',
+      '    litellm_params: {api_base: https://embeddings.example.invalid}',
+    ].join('\n'));
+    const baseUrl = 'http://127.0.0.1:4000';
+    const handoff = JSON.stringify({ formatVersion: 1, baseUrl, healthUrl: baseUrl + '/health/liveliness',
+      keyFile: foreignEnv, keyName: 'LITELLM_MASTER_KEY', installDir: foreign, version: 'fixture', defaultModel: 'fixture-faster' });
+    writeFileSync(join(home, 'handoff.json'), handoff);
+    const calls: string[][] = [];
+    const install = (target: string, aep?: string) => installBuiltinGateway({ source, setupDir, home: target,
+      version: '1.0.0', allowLan: false, cli: setupCli(target, calls), installRuntime: async () => 'installed',
+      portAvailable: async port => port === 4100, homes: { oep: target, aep } });
+    assert.equal(await install(home), 'builtin-installed');
+    const settings = JSON.parse(readFileSync(join(home, 'gateway.json'), 'utf8'));
+    assert.equal(settings.upstream, upstream);
+    assert.equal(settings.port, 4100);
+    assert.equal(settings.default_model, 'fixture-faster');
+    assert.deepEqual(settings.models.map(({ name, upstream }: { name: string; upstream: string }) => [name, upstream]),
+      [['fixture-chat', 'upstream-chat'], ['fixture-faster', 'fixture-faster']]);
+    const storedEnv = readFileSync(localEnv, 'utf8');
+    assert.ok(storedEnv.split(/\r?\n/).includes(upstreamPrefix + token), 'The imported credential is available');
+    assert.ok(!storedEnv.includes(foreignKey) && !storedEnv.includes('OTHER='));
+    assert.ok(!JSON.stringify(calls).includes(token), 'The upstream credential is not on the command line');
+    assert.ok(!JSON.stringify(settings).includes(token), 'The upstream credential is not in gateway settings');
+    assert.deepEqual(calls.map(args => args[0]), ['init', 'set', 'autostart', 'start']);
+    assert.equal(readFileSync(join(home, 'handoff.json'), 'utf8'), handoff);
+
+    const marker = join(root, gatewayBuiltinSetupFile);
+    writeFileSync(marker, 'local');
+    const store = new WebStore(join(root, 'web.sqlite'));
+    try {
+      const values: Record<string, string | undefined> = {};
+      const credentials = { readCredentials: () => ({ ...values }),
+        writeCredential: (name: string, value: string | null) => { values[name] = value ?? undefined; } };
+      const fetchGateway: typeof fetch = async (input, init) => {
+        const url = new URL(String(input));
+        if (url.port !== '4000') return new Response(null, { status: 503 });
+        if (url.pathname === '/health/liveliness') return new Response(null);
+        if (url.pathname === '/v1/models' && new Headers(init?.headers).get('authorization') === 'Bearer ' + foreignKey) {
+          return Response.json({ object: 'list', data: [{ id: 'fixture-faster' }] });
+        }
+        return new Response(null, { status: 401 });
+      };
+      assert.equal((await startupGatewayConnection(root, store, credentials, true, { oep: home }, fetchGateway)).url, baseUrl + '/');
+      assert.equal(store.gatewayUsesBuiltin(), false);
+      assert.equal(existsSync(marker), true);
+    } finally { store.close(); }
+
+    const aep = join(root, 'prior');
+    const aepTarget = join(root, 'from-prior');
+    mkdirSync(aep);
+    mkdirSync(aepTarget);
+    const aepUpstream = 'https://prior.example.invalid/api';
+    writeFileSync(join(aep, 'gateway.json'), JSON.stringify({ upstream: aepUpstream, models: [{ name: 'fixture-prior' }] }));
+    writeFileSync(join(aepTarget, 'handoff.json'), handoff);
+    assert.equal(await install(aepTarget, aep), 'builtin-installed');
+    assert.equal(JSON.parse(readFileSync(join(aepTarget, 'gateway.json'), 'utf8')).upstream, aepUpstream);
+
+    const sidecarTarget = join(root, 'from-sidecar');
+    mkdirSync(sidecarTarget);
+    writeFileSync(join(sidecarTarget, 'handoff.json'), handoff);
+    writeFileSync(join(setupDir, 'oep-gateway.json'), JSON.stringify({ ...config, upstreamUrl: 'https://sidecar.example.invalid' }));
+    assert.equal(await install(sidecarTarget, aep), 'builtin-installed');
+    assert.equal(JSON.parse(readFileSync(join(sidecarTarget, 'gateway.json'), 'utf8')).upstream, 'https://sidecar.example.invalid');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 test('setup leaves the foreign gateway on 4000 and hands off the built-in gateway on 4100', async () => {
   const root = scratch();
@@ -424,10 +538,13 @@ test('Settings actions copy the key without returning it and keep loopback when 
     writeFileSync(join(home, 'gateway.env'), 'OTHER=1\nLITELLM_MASTER_KEY=' + key + '\n');
     let state = 'serving';
     let ours = true;
+    let allowLan = false;
     const calls: string[][] = [];
     const cli: GatewayCli = async (args) => {
       calls.push(args);
-      if (args[0] === 'status') return { code: 0, json: { ok: true, state, ours, port: 4000, managed: true, configured: true, token: {} } };
+      if (args[0] === 'set' && args[1] === '--allow-lan') allowLan = args[2] === 'on';
+      if (args[0] === 'status') return { code: 0, json: { ok: true, state, ours, port: 4000, managed: true, configured: true,
+        allow_lan: allowLan, token: {} } };
       return { code: 0, json: { ok: true } };
     };
     const copied: string[] = [];
@@ -672,6 +789,8 @@ test('setup can change LAN exposure for an existing built-in gateway', async () 
     await installGatewayRuntime(source, home);
     writeFileSync(join(home, 'gateway.json'), '{}');
     let lan = true;
+    let rule = true;
+    let allowRemoval = false;
     const actions: string[] = [];
     const cli: GatewayCli = async (args) => {
       if (args[0] === 'set') { lan = args[2] === 'on'; actions.push(args.join(' ')); }
@@ -681,15 +800,37 @@ test('setup can change LAN exposure for an existing built-in gateway', async () 
     const firewall: CommandRunner = async argv => {
       const command = argv.at(-1)!;
       if (command.includes('-Verb RunAs')) {
-        assert.match(command, /-Action Add/);
-        actions.push('add firewall rule');
+        if (command.includes('-Action Remove')) {
+          actions.push('remove firewall rule');
+          if (!allowRemoval) return { code: 1223, stdout: '' };
+          rule = false;
+        } else {
+          assert.match(command, /-Action Add/);
+          actions.push('add firewall rule');
+          rule = true;
+        }
       }
-      return { code: 0, stdout: 'present' };
+      return { code: 0, stdout: rule ? 'present' : 'absent' };
     };
-    assert.equal(await refreshBuiltinGateway({ source, home, cli, firewall, allowLan: true }), 'builtin-current');
+    const platform = 'win32';
+    const gateway = new BuiltinGateway({ home, cli, firewall, platform });
+    if (process.platform === 'win32') {
+      assert.equal(await refreshBuiltinGateway({ source, home, cli, firewall, allowLan: true }), 'builtin-current');
+    }
     assert.deepEqual(actions, []);
-    assert.equal(await refreshBuiltinGateway({ source, home, cli, firewall, allowLan: false }), 'builtin-current');
-    assert.deepEqual(actions, ['set --allow-lan off', 'restart']);
+    if (process.platform === 'win32') {
+      assert.equal(await refreshBuiltinGateway({ source, home, cli, firewall, allowLan: false }), 'builtin-firewall-removal-pending');
+    } else assert.equal((await gateway.setLan(false)).outcome, 'declined');
+    assert.deepEqual(actions, ['set --allow-lan off', 'restart', 'remove firewall rule']);
+    const local = await gateway.status();
+    assert.equal(local.allowLan, false);
+    assert.equal(local.firewallRule, 'present');
+    allowRemoval = true;
+    actions.length = 0;
+    const removed = await gateway.setLan(false);
+    assert.equal(removed.outcome, 'ok');
+    assert.equal(removed.status.firewallRule, 'absent');
+    assert.deepEqual(actions, ['remove firewall rule']);
     actions.length = 0;
     assert.equal(await refreshBuiltinGateway({ source, home, cli, firewall, allowLan: true }), 'builtin-current');
     assert.deepEqual(actions, ['add firewall rule', 'set --allow-lan on', 'restart']);

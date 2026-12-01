@@ -2,8 +2,8 @@
 
 Ported from AEP src/llm_gateway/config.py at 861d0c0. Differences: the home is
 `%LOCALAPPDATA%\\oep-gateway` (or `OEP_GATEWAY_HOME`), there is NO default
-upstream address or model list (both come only from `oep-gateway.json` next to
-the setup file or from Settings), and `allow_lan` selects the listen address.
+upstream address or model list, and `allow_lan` selects the listen address.
+Setup can import an existing gateway's local settings.
 
 Nothing secret is ever written by `render_config`: the upstream token and the
 local key are referenced as `os.environ/<NAME>` and the launcher loads them
@@ -126,8 +126,7 @@ def check_upstream(upstream: str) -> None:
 @dataclass(frozen=True)
 class GatewaySettings:
     port: int = DEFAULT_PORT
-    #: The upstream chat service. Empty until oep-gateway.json or Settings
-    #: provides it: the repository carries no default.
+    #: The upstream chat service supplied by setup or Settings.
     upstream: str = ""
     default_model: str = ""
     models: tuple[GatewayModel, ...] = field(default=())
@@ -367,6 +366,17 @@ def write_handoff(paths: GatewayPaths, settings: GatewaySettings, version: str) 
     """The handoff file OEP setup reads (DECISIONS "Local LLM gateway handoff
     contract"): where the gateway listens and which file holds its key. No
     secret values."""
+    try:
+        previous = json.loads(paths.handoff.read_text(encoding="utf-8-sig"))
+    except (FileNotFoundError, UnicodeError, ValueError):
+        previous = None
+    if isinstance(previous, dict) and previous.get("formatVersion") == 1:
+        directory = previous.get("installDir")
+        if (isinstance(directory, str) and os.path.isabs(directory)
+                and os.path.normcase(os.path.abspath(directory)) != os.path.normcase(os.path.abspath(paths.home))
+                and all(isinstance(previous.get(field), str) and previous[field]
+                        for field in ("baseUrl", "healthUrl", "keyFile", "keyName", "version"))):
+            return  # The launcher can still discover the built-in gateway directly from gateway.json.
     base = f"http://127.0.0.1:{settings.port}"
     data = {
         "formatVersion": 1,

@@ -3780,7 +3780,7 @@ try {
   bindGatewaySetup(bootstrap.gatewaySetup, bootstrap.gatewayHandoffStage, bootstrap.gatewaySetupAddress, bootstrap.gatewayRemoteSetup,
     bootstrap.gatewayBuiltinSetup);
   bindGatewaySettings(openFeaturePreview, closeTab);
-  if (bootstrap.gatewayBuiltinActive) void loadLlmGateway();
+  if (bootstrap.gatewayBuiltinActive || bootstrap.gatewayBuiltinSetup) void loadLlmGateway();
   bindGatewayDetect('gateway-detect', 'gateway-status');
   bindGatewayDetect('llm-gateway-use', 'llm-gateway-message', { builtin: true });
   plugins.connect();
@@ -3915,8 +3915,9 @@ try {
   if (attentionLink) attention.show(attentionLink);
   showProductDocs(docsLink);
   showDoctorTarget(docsLink);
-  if (bootstrap.gatewayBuiltinSetup && !attentionLink && (!docsLink || pairedLaunch)) {
+  if (bootstrap.gatewayBuiltinSetup && bootstrap.gatewaySetup && !attentionLink && (!docsLink || pairedLaunch)) {
     switchSettingsSection('model');
+    selectProvider('gateway');
     showSettings();
   }
   window.setInterval(() => {

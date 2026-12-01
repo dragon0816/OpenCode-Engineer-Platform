@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { validateHeaderValue } from 'node:http';
-import { isLoopbackGateway } from '../llm-gateway/detect.ts';
+import { isLoopbackGateway, localGatewayHealth, readGatewayKey } from '../llm-gateway/detect.ts';
+import type { FoundGateway } from '../llm-gateway/detect.ts';
 import { discoverGatewayModels, gatewayAliases, gatewayCredentialNames, gatewayPing, localGatewayRestarting, maxSelectedModels, savedRemoteGatewayNames } from '../opencode/gateway.ts';
 import type { GatewayConnection, GatewayModelCatalog } from '../opencode/gateway.ts';
 import type { CredentialEnvironment } from '../runs/custom-mcp-credentials.ts';
@@ -179,28 +180,22 @@ export function gatewaySetup(store: WebStore, credentials: CredentialEnvironment
       } catch { return false; }
     },
     /** Only a verified candidate gets a save step. */
-    async prepareHandoff(input: { url: string; key: string; defaultModel?: string; builtin?: boolean }) {
+    async prepareHandoff(input: { url: string; key: string; defaultModel?: string; builtin?: boolean; defaultToFirst?: boolean }) {
       try {
         const connection = gatewayInput(input.builtin ? { ...input, url: editableGatewayAddress(input.url) } : input);
         const catalog = await checkConnection(connection, fetchGateway);
-        const alias = input.defaultModel && catalog.ids.includes(input.defaultModel) ? input.defaultModel : undefined;
-        return { stage: alias ? 'configured' : 'select-model',
+        const alias = input.defaultModel && catalog.ids.includes(input.defaultModel) ? input.defaultModel
+          : input.defaultToFirst ? catalog.ids[0] : undefined;
+        return { stage: alias ? 'configured' : 'select-model', connection,
           save: () => persist(connection, () => store.saveGatewayHandoff(catalog, gatewayAliases, alias, input.builtin)) } as const;
       } catch { return { stage: 'models-failed' } as const; }
-    },
-    wireBuiltin(input: GatewayConnection) {
-      const connection = gatewayInput(input);
-      persist(connection, () => {
-        if (!store.gatewayUsesBuiltin() || store.gatewayHandoffNeedsModel()) {
-          store.saveGatewayConnection(undefined, gatewayAliases, undefined, true);
-        }
-      });
     },
     state() {
       const { url, key } = current();
       return { url: gatewayAddress(url) ?? null, keyConfigured: Boolean(key) };
     },
     savedRemoteAddress() { return savedRemote()?.url; },
+    savedRemoteConnection: savedRemote,
     async testEdit(session: string, input: Record<string, unknown>, defaultAlias: string) {
       const catalog = await test('edit:' + session, edit(input), defaultAlias);
       return { models: catalog.ids, needsDefault: !catalog.ids.includes(defaultAlias) };
@@ -235,4 +230,13 @@ export function gatewaySetup(store: WebStore, credentials: CredentialEnvironment
       persist(connection, () => store.saveSetupModels(catalog, gatewayAliases, selected, alias, locale, builtin));
     },
   };
+}
+
+export async function prepareLocalGateway(setup: ReturnType<typeof gatewaySetup>, found: FoundGateway, fetchGateway: typeof fetch,
+  builtin: boolean, fallbackModel?: string) {
+  if (found.source !== 'health' && !await localGatewayHealth(found, fetchGateway)) return { stage: 'not-running', save: undefined } as const;
+  const key = found.keyFile && await readGatewayKey(found.keyFile, found.keyName).catch(() => undefined);
+  if (!key) return { stage: 'key-unavailable', save: undefined } as const;
+  return setup.prepareHandoff({ url: found.baseUrl, key, defaultModel: found.defaultModel ?? fallbackModel, builtin,
+    defaultToFirst: builtin || fallbackModel !== undefined });
 }

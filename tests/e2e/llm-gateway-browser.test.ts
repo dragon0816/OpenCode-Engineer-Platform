@@ -40,9 +40,18 @@ test('the built-in LLM gateway card shows status, copies the key without showing
       return { code: 0, json: { ok: true } };
     };
     const copied: string[] = [];
+    let firewallOpen = true;
+    let allowRemoval = false;
     const builtinGateway = new BuiltinGateway({ home, cli, platform: 'win32', helper: 'helper.ps1',
-      firewall: async (argv) => ({ code: argv.at(-1)!.includes('Start-Process') ? 1223 : 0,
-        stdout: argv.at(-1)!.includes('Get-NetFirewallRule -Name') && !argv.at(-1)!.includes('Start-Process') ? 'absent' : '' }),
+      firewall: async (argv) => {
+        const command = argv.at(-1)!;
+        if (!command.includes('-Verb RunAs')) return { code: 0, stdout: firewallOpen ? 'present' : 'absent' };
+        if (allowRemoval && command.includes('-Action Remove')) {
+          firewallOpen = false;
+          return { code: 0, stdout: '' };
+        }
+        return { code: 1223, stdout: '' };
+      },
       clipboard: async (value) => { copied.push(value); return true; } });
     const runtime = await startRuntime(join(root, 'runtime'), { alias: 'synthetic', key: randomUUID(),
       url: 'http://gateway.example.invalid/v1', fetch: async () => Response.json({ data: [{ id: 'synthetic' }] }), isolatedJob: true },
@@ -64,8 +73,8 @@ test('the built-in LLM gateway card shows status, copies the key without showing
           assert.equal(await text('#llm-gateway-title'), '內建 LLM Gateway');
           assert.equal(await text('#llm-gateway-state'), '運作中（連接埠 4000）');
           assert.equal(await text('#llm-gateway-token'), '公司登入憑證還有 21 天到期。');
-          assert.equal(await text('#llm-gateway-lan'), '只有這台電腦可以使用。');
-          assert.equal(await text('#llm-gateway-firewall'), 'Windows 防火牆：沒有對區域網路開放。');
+          assert.equal(await text('#llm-gateway-lan'), 'Gateway 只在這台電腦上監聽。');
+          assert.equal(await text('#llm-gateway-firewall'), 'Gateway 的 Windows 防火牆規則仍對同一子網路開放。');
           for (const id of ['stop', 'test', 'refresh', 'copy-key']) assert.ok(await page.evaluate(shown('#llm-gateway-' + id)), id);
           assert.equal(await page.evaluate(shown('#llm-gateway-start')), false);
           assert.equal(await page.evaluate(shown('#llm-gateway-upstream')), false);
@@ -79,6 +88,13 @@ test('the built-in LLM gateway card shows status, copies the key without showing
           await page.ready("document.querySelector('#llm-gateway-message').textContent.startsWith('你沒有同意系統管理員權限')");
           assert.equal(await page.evaluate<boolean>('document.querySelector("#llm-gateway-lan-toggle").checked'), false);
           assert.ok(!calls.some(args => args[0] === 'set'), 'a declined prompt keeps the gateway on loopback');
+          await click('#llm-gateway-firewall-remove');
+          await page.ready("document.querySelector('#llm-gateway-message').textContent.includes('防火牆設定沒有移除')");
+          assert.ok(await page.evaluate(shown('#llm-gateway-firewall-remove')));
+          allowRemoval = true;
+          await click('#llm-gateway-firewall-remove');
+          await page.ready("document.querySelector('#llm-gateway-firewall').textContent.includes('沒有對區域網路開放')");
+          assert.equal(await page.evaluate(shown('#llm-gateway-firewall-remove')), false);
 
           const card = await page.evaluate<string>('document.querySelector("#llm-gateway-card").innerText');
           assertUiText(card, 'llm gateway zh-TW');
@@ -163,7 +179,7 @@ test('saving a Gateway connection reloads the paired browser tab', { timeout: 12
   assert.equal(values[gatewayCredentialNames[0]], next);
 });
 
-test('option 1 first start wires the gateway and prompts for Windows sign-in in chat and Settings', { timeout: 120_000 }, async () => {
+test('option 1 opens upstream settings and switches only after Windows sign-in and verified model discovery', { timeout: 120_000 }, async () => {
   const root = dataDirectory();
   const dataRoot = join(root, 'data');
   const home = join(root, 'gateway');
@@ -178,10 +194,10 @@ test('option 1 first start wires the gateway and prompts for Windows sign-in in 
   writeFileSync(join(dataRoot, gatewayHandoffStatusFile), 'not-running');
   let configured = false;
   let serving = false;
-  let checked = 0;
+  let listed = 0;
   const calls: string[][] = [];
   const signIn = Promise.withResolvers<void>();
-  const builtinGateway = new BuiltinGateway({ home, platform: 'linux', cli: async (args) => {
+  const builtinGateway = new BuiltinGateway({ home, platform: 'linux', homes: {}, cli: async (args) => {
     calls.push(args);
     if (args[0] === 'set') configured = true;
     if (args[0] === 'refresh-token') {
@@ -202,12 +218,15 @@ test('option 1 first start wires the gateway and prompts for Windows sign-in in 
   }, handoff: async url => { handoff.resolve(url); }, async fetchGateway(input, init) {
     if (!serving) return new Response(null, { status: 503 });
     const url = new URL(String(input));
+    if (url.origin === 'http://127.0.0.1:4105' && url.pathname === '/health/liveliness') return new Response(null);
     if (url.origin !== 'http://127.0.0.1:4105' || new Headers(init?.headers).get('authorization') !== 'Bearer ' + key) {
       return new Response(null, { status: 401 });
     }
-    if (url.pathname === '/v1/models') return Response.json({ object: 'list', data: gatewayAliases.map(id => ({ id })) });
+    if (url.pathname === '/v1/models') {
+      listed++;
+      return Response.json({ object: 'list', data: gatewayAliases.map(id => ({ id })) });
+    }
     if (url.pathname === '/v1/chat/completions') {
-      checked++;
       return Response.json({ choices: [{ message: { content: 'OEP-READY' } }] });
     }
     return new Response(null, { status: 404 });
@@ -219,10 +238,11 @@ test('option 1 first start wires the gateway and prompts for Windows sign-in in 
   const settings = '#settings-gateway-sign-in';
   try {
     await page.command('Page.navigate', { url: await Promise.race([handoff.promise, opened.then(() => { throw new Error('The test launcher closed'); })]) });
-    await page.ready(shown(chat) + ' && ' + textIs(chat + ' p', 'LLM Gateway 需要登入'));
+    await page.ready(shown(settings) + ' && ' + textIs(settings + ' p', '設定上游服務網址與模型名稱，以啟動內建 LLM Gateway。'));
+    await click('#open-chat');
+    await page.ready(shown(chat) + ' && ' + textIs(chat + ' p', '設定上游服務網址與模型名稱，以啟動內建 LLM Gateway。'));
     assert.equal(await page.evaluate(shown('#gateway-setup[open]')), false);
-    assert.equal(values.get(urlName), 'http://127.0.0.1:4105/v1');
-    assert.ok(values.get(keyName) === key);
+    assert.equal(values.size, 0);
     await click(chat + ' button');
     await page.ready(shown(settings) + ' && ' + textIs(settings + ' p', '請先輸入上游服務網址與模型名稱。'));
     await page.ready(shown('#llm-gateway-upstream'));
@@ -235,18 +255,20 @@ test('option 1 first start wires the gateway and prompts for Windows sign-in in 
     assert.equal(await page.evaluate(textIs(settings + ' p', 'LLM Gateway needs sign-in')), true);
     assert.equal(await page.evaluate("Array.from(document.querySelector('#provider-gateway-detail .model-gateway .settings-actions').children, item => item.textContent.trim()).join()"), 'Edit connection');
     await click('#open-gateway-settings');
-    await page.ready(textIs('#gateway-editor-key-status', 'Key set · ••••••••'));
-    assert.equal(await page.evaluate('document.querySelector("#gateway-editor-url").value'), 'http://127.0.0.1:4105/v1');
+    await page.ready(shown('#gateway-editor-url'));
+    assert.equal(await page.evaluate('document.querySelector("#gateway-editor-url").value'), '');
     await click('#gateway-editor-cancel');
     await click(settings + ' button');
     await page.ready(textIs(settings + ' p', 'Signing in with Windows and starting the LLM Gateway…'));
     signIn.resolve();
-    await page.ready(textIs(settings + ' p', 'Signed in. LLM Gateway is running.'));
-    await page.ready(textIs('#model-settings-status', 'Recheck complete'));
-    assert.ok(checked > 0);
+    await page.ready("fetch('/api/bootstrap').then(res => res.json()).then(value => value.gatewayBuiltinActive === true)");
+    await page.ready('!' + shown(chat + ' button'));
+    assert.ok(listed > 0);
+    assert.equal(values.get(urlName), 'http://127.0.0.1:4105/v1');
+    assert.ok(values.get(keyName) === key);
     assert.equal(await page.evaluate(shown(settings + ' button')), false);
     assert.deepEqual(calls.filter(args => args[0] === 'refresh-token'), [
-      ['refresh-token', '--force', '--restart'], ['refresh-token', '--force', '--restart'],
+      ['refresh-token', '--force', '--restart'],
     ]);
     assert.ok(!calls.some(args => args[0] === 'start'));
     assert.ok(await page.evaluate('!document.documentElement.outerHTML.includes(' + JSON.stringify(key) + ')'));

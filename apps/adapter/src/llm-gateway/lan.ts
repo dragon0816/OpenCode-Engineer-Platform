@@ -14,7 +14,8 @@ export const elevationDeclined = 1223;
 
 export type LanAction = 'add' | 'remove';
 export type LanOutcome = 'ok' | 'declined' | 'failed';
-export type FirewallRuleState = 'present' | 'absent' | 'unknown';
+export const firewallRuleStates = ['present', 'disabled', 'absent', 'unknown'] as const;
+export type FirewallRuleState = typeof firewallRuleStates[number];
 export type CommandResult = { code: number | null; stdout: string };
 export type CommandRunner = (argv: string[]) => Promise<CommandResult>;
 
@@ -59,7 +60,7 @@ export function firewallElevationCommand(action: LanAction, port: number, helper
 /** A read-only query; no elevation is needed to list firewall rules. */
 export function firewallQueryCommand(powershell = powerShellPath()) {
   return [powershell, ...powerShellSwitches, '-Command',
-    `if (Get-NetFirewallRule -Name ${literal(firewallRuleName)} -ErrorAction SilentlyContinue) { 'present' } else { 'absent' }`];
+    `try { $rules = Get-NetFirewallRule -PolicyStore ActiveStore -ErrorAction Stop | Where-Object { $_.Name -eq ${literal(firewallRuleName)} }; if ($rules | Where-Object { $_.Enabled -eq 'True' }) { 'present' } elseif ($rules) { 'disabled' } else { 'absent' } } catch { exit 1 }`];
 }
 
 export function lanOutcome(code: number | null): LanOutcome {
@@ -81,8 +82,7 @@ export async function changeFirewallRule(action: LanAction, port: number, helper
 export async function firewallRuleState(run: CommandRunner = runCommand): Promise<FirewallRuleState> {
   try {
     const { code, stdout } = await run(firewallQueryCommand());
-    const answer = stdout.trim();
-    return code === 0 && (answer === 'present' || answer === 'absent') ? answer : 'unknown';
+    return (code === 0 ? firewallRuleStates.find(state => state === stdout.trim()) : undefined) ?? 'unknown';
   } catch { return 'unknown'; }
 }
 

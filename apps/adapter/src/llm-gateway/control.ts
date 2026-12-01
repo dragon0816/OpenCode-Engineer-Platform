@@ -7,20 +7,16 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { atRepo } from '../../../launcher/src/paths.ts';
 import { HttpError } from '../http/errors.ts';
+import { importGatewayUpstream, startConfiguredGateway } from './import-upstream.ts';
+import type { GatewayHomes } from './detect.ts';
 import type { CommandRunner, FirewallRuleState, LanOutcome } from './lan.ts';
 import { changeFirewallRule, firewallHelperScript, firewallRuleState, powerShellPath, powerShellSwitches, runCommand } from './lan.ts';
-import { gatewayUpstreamUrl } from './setup-config.ts';
+import { builtinGatewayHome, gatewayUpstreamUrl, masterKeyName } from './setup-config.ts';
 
 export const builtinGatewayStates = ['serving', 'starting', 'stopped', 'not-ours', 'absent'] as const;
 export type BuiltinGatewayState = typeof builtinGatewayStates[number];
 export type GatewayCliResult = { code: number | null; json?: Record<string, unknown> };
 export type GatewayCli = (args: string[]) => Promise<GatewayCliResult>;
-export const masterKeyName = 'LITELLM_MASTER_KEY';
-
-export function builtinGatewayHome(env: NodeJS.ProcessEnv = process.env) {
-  if (env.OEP_GATEWAY_HOME?.trim()) return env.OEP_GATEWAY_HOME.trim();
-  return env.LOCALAPPDATA ? join(env.LOCALAPPDATA, 'oep-gateway') : undefined;
-}
 
 /** Runs `oep_gateway_run.py --home <home> <args>` and parses the one JSON object it prints. */
 export function pythonGatewayCli(python: string, bootstrap: string, home: string, run: CommandRunner = runCommand): GatewayCli {
@@ -39,7 +35,7 @@ export function defaultGatewayCli(home: string) {
 }
 
 export type BuiltinGatewayView = {
-  installed: boolean; state: BuiltinGatewayState; ours: boolean; managed: boolean; configured: boolean; port: number;
+  installed: boolean; state: BuiltinGatewayState; ours: boolean; managed: boolean; configured: boolean; upstreamConfigured: boolean; port: number;
   tokenDays: number | null; tokenExpired: boolean; tokenPresent: boolean; refreshError: string | null;
   allowLan: boolean; firewallRule: FirewallRuleState; autostart: boolean; lastTest: { ok: boolean; at: string } | null;
 };
@@ -52,7 +48,7 @@ const refreshErrors = new Set(['no_kerberos_ticket', 'kerberos_rejected', 'no_to
 export function gatewayView(status: Record<string, unknown> | undefined, firewallRule: FirewallRuleState, installed: boolean,
   serving = false): BuiltinGatewayView {
   if (!installed || !status || status.ok !== true) {
-    return { installed, state: serving ? 'not-ours' : 'absent', ours: false, managed: false, configured: false, port: 4000,
+    return { installed, state: serving ? 'not-ours' : 'absent', ours: false, managed: false, configured: false, upstreamConfigured: false, port: 4000,
       tokenDays: null, tokenExpired: false, tokenPresent: false, refreshError: null, allowLan: false, firewallRule,
       autostart: false, lastTest: null };
   }
@@ -66,6 +62,7 @@ export function gatewayView(status: Record<string, unknown> | undefined, firewal
     ? status.last_refresh_error : null;
   return {
     installed, state, ours, managed: status.managed !== false, configured: status.configured === true,
+    upstreamConfigured: status.upstream_configured === true || status.configured === true,
     port: integer(status.port) ?? 4000, tokenDays: days === undefined ? null : Math.max(0, Math.floor(days)),
     tokenExpired: token.expired === true, tokenPresent: token.present === true, refreshError,
     allowLan: status.allow_lan === true, firewallRule,
@@ -95,7 +92,7 @@ export const writeClipboard: ClipboardWriter = async (value) => (await runComman
 
 export type BuiltinGatewayOptions = {
   home?: string; cli?: GatewayCli; firewall?: CommandRunner; clipboard?: ClipboardWriter; helper?: string;
-  platform?: NodeJS.Platform;
+  platform?: NodeJS.Platform; homes?: GatewayHomes;
 };
 
 export class BuiltinGateway {
@@ -154,12 +151,28 @@ export class BuiltinGateway {
     try { return await work(); } finally { this.busy = false; }
   }
 
-  start() { return this.exclusive(async () => { await this.run(['start']); return this.status(); }); }
+  private async importIfNeeded(status?: Record<string, unknown>) {
+    if (!this.home || !this.cli || status?.ok !== true || status.managed === false || status.configured === true) return;
+    return importGatewayUpstream(this.home, this.cli, undefined, this.options.homes).catch(() => undefined);
+  }
+
+  start() {
+    return this.exclusive(async () => {
+      const imported = await this.importIfNeeded(await this.run(['status']));
+      if (imported) await startConfiguredGateway(this.cli!, imported);
+      else await this.run(['start']);
+      return this.status();
+    });
+  }
 
   async startOnLaunch() {
     if (!this.installed() || !this.cli) return;
     const { json } = await this.cli(['status']);
     const view = gatewayView(json, 'unknown', true);
+    if (view.state === 'stopped') {
+      const imported = await this.importIfNeeded(json);
+      if (imported) { await startConfiguredGateway(this.cli, imported, false); return; }
+    }
     if (view.state === 'stopped' && view.managed && view.configured && view.tokenPresent && !view.tokenExpired) {
       await this.run(['start', '--wait', '10']);
     }
@@ -186,6 +199,7 @@ export class BuiltinGateway {
 
   refresh() {
     return this.exclusive(async () => {
+      if (this.installed() && this.cli) await this.importIfNeeded((await this.cli(['status'])).json);
       const result = this.installed() && this.cli ? await this.cli(['refresh-token', '--force', '--restart']) : undefined;
       if (!result) throw new HttpError(409, 'llm-gateway-not-installed');
       const code = typeof result.json?.code === 'string' ? result.json.code : 'script_failed';
@@ -208,20 +222,28 @@ export class BuiltinGateway {
     });
   }
 
-  /** Turns LAN access on or off: firewall rule first (one UAC prompt), then the listen address, then a restart. */
+  /** Open the rule before listening on LAN. Return to loopback before requesting the rule's removal. */
   setLan(on: boolean, elevate = true) {
     return this.exclusive(async () => {
       const current = await this.status();
       if (!current.installed || !this.home) throw new HttpError(409, 'llm-gateway-not-installed');
       if (!current.managed) throw new HttpError(409, 'llm-gateway-not-managed');
       const helper = this.options.helper ?? atRepo(firewallHelperScript);
-      const outcome: LanOutcome = await changeFirewallRule(on ? 'add' : 'remove', current.port, helper, this.options.firewall, elevate);
-      if (outcome !== 'ok') {
-        // Declined or failed: the gateway keeps its current address. Turning off still stops listening on the network.
-        if (on) return { outcome, status: await this.status() };
+      let outcome: LanOutcome = 'ok';
+      if (on) {
+        if (!current.allowLan || current.firewallRule !== 'present') {
+          outcome = await changeFirewallRule('add', current.port, helper, this.options.firewall, elevate);
+        }
+        if (outcome !== 'ok') return { outcome, status: current };
       }
-      await this.run(['set', '--allow-lan', on ? 'on' : 'off']);
-      if (current.ours && current.state !== 'stopped') await this.run(['restart']);
+      if (current.allowLan !== on) {
+        await this.run(['set', '--allow-lan', on ? 'on' : 'off']);
+        if (current.ours && current.state !== 'stopped') await this.run(['restart']);
+      }
+      const ruleExists = current.firewallRule === 'present' || current.firewallRule === 'disabled';
+      if (!on && (ruleExists || current.allowLan && current.firewallRule === 'unknown')) {
+        outcome = await changeFirewallRule('remove', current.port, helper, this.options.firewall, elevate);
+      }
       this.firewallCache = undefined;
       return { outcome, status: await this.status() };
     });

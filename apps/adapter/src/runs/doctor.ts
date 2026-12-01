@@ -3,6 +3,7 @@ import { strToU8, zipSync } from 'fflate';
 import { startupStages } from '../../../../packages/contracts/src/startup.ts';
 import { gatewayBuiltinStages, gatewayHandoffStages } from '../../../../packages/contracts/src/gateway-handoff.ts';
 import { builtinGatewayStates } from '../llm-gateway/control.ts';
+import { firewallRuleStates } from '../llm-gateway/lan.ts';
 
 export const doctorAreas = ['gateway', 'search', 'web-reading', 'settings', 'helpers', 'marketplace',
   'plugins', 'mcp', 'maintenance', 'backups', 'versions'] as const;
@@ -21,7 +22,7 @@ const rules: Record<DoctorArea, Record<string, Rule>> = {
   gateway: { configured: 'bool', approved: 'count', available: 'count', defaultAvailable: 'bool',
     latency: ['under-1s', '1-5s', 'over-5s'], handoffStage: gatewayHandoffStages,
     builtinSetup: gatewayBuiltinStages, builtinState: builtinGatewayStates, builtinOurs: 'bool', builtinTokenDays: 'count',
-    lanExposed: 'bool', firewallRule: ['present', 'absent', 'unknown'],
+    lanExposed: 'bool', firewallRule: firewallRuleStates,
     builtinRefresh: ['no_kerberos_ticket', 'kerberos_rejected', 'no_token_issued', 'script_failed', 'unreadable_token', 'expired_token',
       'not_windows', 'no_upstream', 'not_managed'] },
   search: { source: searchSource, fallback: ['none', 'bing', 'duckduckgo'],

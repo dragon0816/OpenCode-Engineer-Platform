@@ -8,7 +8,7 @@ import { createReadStream } from 'node:fs';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, win32 } from 'node:path';
 import { createInterface } from 'node:readline';
-import { builtinGatewayHome, masterKeyName } from './control.ts';
+import { builtinGatewayHome, masterKeyName } from './setup-config.ts';
 import type { CommandRunner } from './lan.ts';
 import { powerShellPath, powerShellSwitches, runCommand } from './lan.ts';
 
@@ -36,7 +36,7 @@ export function parseGatewayHandoff(value: unknown) {
     !nonempty(keyFile) || !/^(?:[a-z]:[\\/]|[\\/]{2}[^\\/?.][^\\/]*[\\/][^\\/]+[\\/])/i.test(keyFile) ||
     /[\u0000-\u001f]/.test(keyFile) || !nonempty(keyName) || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(keyName) ||
     (defaultModel !== undefined && !nonempty(defaultModel)) || !nonempty(installDir) || !nonempty(version)) return;
-  return { baseUrl, healthUrl, keyFile, keyName, defaultModel };
+  return { baseUrl, healthUrl, keyFile, keyName, defaultModel, installDir };
 }
 
 async function readJson(path: string) {
@@ -102,8 +102,9 @@ export type LocalGatewaySignals = {
 export type GatewayHomes = { aep?: string; oep?: string; signals?: LocalGatewaySignals };
 
 export function gatewayHomes(env: NodeJS.ProcessEnv = process.env): GatewayHomes {
-  return { aep: env.LOCALAPPDATA ? join(env.LOCALAPPDATA, 'AgenticEngineeringPlatform', 'gateway') : undefined,
-    oep: builtinGatewayHome(env), ...(process.platform === 'win32' && { signals: windowsGatewaySignals() }) };
+  const isolated = Boolean(env.NODE_TEST_CONTEXT);
+  return { aep: !isolated && env.LOCALAPPDATA ? join(env.LOCALAPPDATA, 'AgenticEngineeringPlatform', 'gateway') : undefined,
+    oep: builtinGatewayHome(env), ...(process.platform === 'win32' && !isolated && { signals: windowsGatewaySignals() }) };
 }
 
 export type FoundGateway = {

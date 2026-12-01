@@ -4,10 +4,16 @@ import { join } from 'node:path';
 // The non-secret oep-gateway.json an administrator places next to the OEP setup file (DECISIONS 2026-11-30
 // "Port AEP's built-in LLM gateway into OEP"). It names the upstream chat service and its models, so the public
 // repository never carries them. Parsed strictly: an unknown field, a non-https address or a credential in the
-// address rejects the whole file, and setup then installs the gateway without an upstream for Settings to fill.
+// address rejects the whole file so setup can try the other local sources.
 
 export const gatewaySetupConfigFile = 'oep-gateway.json';
 export const defaultGatewayPort = 4000;
+export const masterKeyName = 'LITELLM_MASTER_KEY';
+
+export function builtinGatewayHome(env: NodeJS.ProcessEnv = process.env) {
+  if (env.OEP_GATEWAY_HOME?.trim()) return env.OEP_GATEWAY_HOME.trim();
+  return env.LOCALAPPDATA ? join(env.LOCALAPPDATA, 'oep-gateway') : undefined;
+}
 
 export function gatewayInstallMode(value: unknown) {
   return value === 'local' || value === 'lan' || value === 'remote' ? value : undefined;

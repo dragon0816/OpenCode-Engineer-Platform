@@ -136,6 +136,7 @@ class GatewayStatus:
     litellm_version: str | None
     managed: bool = True
     configured: bool = False
+    upstream_configured: bool = False
     allow_lan: bool = False
     started_at: str | None = None
     autostart: dict[str, object] = field(default_factory=dict)
@@ -149,6 +150,7 @@ class GatewayStatus:
             "config_ok": not self.config_problems,
             "config_problems": self.config_problems,
             "configured": self.configured,
+            "upstream_configured": self.upstream_configured,
             "token": self.token,
             "key_present": self.key_present,
             "last_refresh_at": self.last_refresh_at,
@@ -209,6 +211,7 @@ def status(
         litellm_version=installed_litellm(gateway_python(settings, env)),
         managed=settings.managed,
         configured=settings.configured,
+        upstream_configured=bool(settings.upstream),
         allow_lan=settings.allow_lan,
         started_at=started_at if running and isinstance(started_at, str) else None,
         autostart=autostart_query() if autostart_query else {},
