@@ -34,7 +34,7 @@ function Report-OEPFailure($Operation, [switch]$Warning) {
         finally { $script:failure = $message }
     }
 }
-function Clear-OEPArtifact($Path, [switch]$Directory) {
+function Clear-OEPArtifact($Path, [switch]$Directory, [switch]$BestEffort) {
     if (!$Path) { return }
     $message = $script:failure
     try {
@@ -45,7 +45,7 @@ function Clear-OEPArtifact($Path, [switch]$Directory) {
         if ($Directory) { [IO.Directory]::Delete($target, $true) }
         else { [IO.File]::Delete($target) }
     } catch {
-        $script:cleanupFailed = $true
+        if (!$BestEffort) { $script:cleanupFailed = $true }
         Report-OEPFailure '清除維護暫存失敗' -Warning
     }
     finally { $script:failure = $message }
@@ -642,9 +642,48 @@ function Read-ReleaseManifestOEP($sourcePath) {
     @{ root = $sourcePath; manifest = $manifest; version = $version; hash = $manifestHash
         manifestSize = [IO.FileInfo]::new($manifestPath).Length }
 }
-function Stage-ReleaseOEP($Release, $target, $stage) {
+function Copy-ReleaseOEP($Release, $Source, $Destination, $CopyPhase, $VerifyPhase) {
     $manifestName = 'config/release.manifest.json'
-    $manifest = $Release.manifest
+    $paths = @($Release.manifest.files.path) + $manifestName
+    $total = $paths.Count
+    $done = 0
+    $progress = Start-MaintenanceProgress $CopyPhase $total
+    foreach ($relative in $paths) {
+        $file = Entry-OEP $Destination $relative
+        Check-OEP '複製或解除封鎖發行檔案失敗。' $file
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file))
+        [IO.File]::Copy((Entry-OEP $Source $relative), $file)
+        # Drop the download mark so the desktop executable starts from its shortcut without a security prompt.
+        if ($relative -match '\.(?:ps1|vbs|exe|dll)$') { Unblock-File -LiteralPath $file }
+        if ($progress -and (((++$done) -band 15) -eq 0 -or $done -eq $total)) {
+            Update-MaintenanceProgress $progress $CopyPhase $done $total
+        }
+    }
+    Verify-OEP $Destination $Release.manifest.files $manifestName -MetadataOnly -SetupPhase $VerifyPhase
+    if ([IO.FileInfo]::new((Entry-OEP $Destination $manifestName)).Length -ne $Release.manifestSize) {
+        Fail-OEP '已複製的發行清單大小不符。' $manifestName
+    }
+}
+
+function Move-ReleaseDirectoryOEP($Source, $Destination, [switch]$AllowCopy) {
+    foreach ($delay in @(1, 2, 4, 8, 15, 30, 0)) {
+        try {
+            [IO.Directory]::Move($Source, $Destination)
+            return $true
+        } catch [IO.IOException], [UnauthorizedAccessException] {
+            $message = $_.Exception.GetBaseException().Message -replace '[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]', ' '
+            Write-Warning "Release directory rename failed: $message"
+            if (![IO.Directory]::Exists($Source) -or (Test-Path -LiteralPath $Destination)) { throw }
+            if (!$delay) {
+                if ($AllowCopy) { return $false }
+                throw
+            }
+            Start-Sleep -Seconds $delay
+        }
+    }
+}
+
+function Stage-ReleaseOEP($Release, $target, $stage) {
     $sourcePath = $Release.root
     Check-OEP '建立發行版本的安裝目錄失敗。' $target
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
@@ -656,42 +695,33 @@ function Stage-ReleaseOEP($Release, $target, $stage) {
             [IO.Directory]::Move($sourcePath, $stage)
             $moved = $true
             if ($script:maintenanceRoot -eq $sourcePath) { $script:maintenanceRoot = $stage }
-        } catch [IO.IOException] {
+        } catch [IO.IOException], [UnauthorizedAccessException] {
             # A scanner can temporarily hold the extracted directory open. Copy into an empty stage instead.
             if (![IO.Directory]::Exists($sourcePath) -or [IO.Directory]::Exists($stage)) { throw }
         }
     }
-    if (!$moved) {
-        $paths = @($manifest.files.path) + $manifestName
-        $total = $paths.Count
-        $done = 0
-        $progress = Start-MaintenanceProgress 'copy' $total
-        foreach ($relative in $paths) {
-            $destination = Entry-OEP $stage $relative
-            Check-OEP '複製或解除封鎖發行檔案失敗。' (Join-Path $target $relative)
-            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
-            [IO.File]::Copy((Entry-OEP $sourcePath $relative), $destination)
-            # Files are verified against the release manifest; drop the download mark so the
-            # desktop executable starts from its shortcut without a security prompt.
-            if ($relative -match '\.(?:ps1|vbs|exe|dll)$') { Unblock-File -LiteralPath $destination }
-            if ($progress -and (((++$done) -band 15) -eq 0 -or $done -eq $total)) {
-                Update-MaintenanceProgress $progress 'copy' $done $total
-            }
-        }
-        Verify-OEP $stage $manifest.files $manifestName -MetadataOnly -SetupPhase 'staged'
-        if ([IO.FileInfo]::new((Entry-OEP $stage $manifestName)).Length -ne $Release.manifestSize) {
-            Fail-OEP '已複製的發行清單大小不符。' $manifestName
-        }
-    }
+    if (!$moved) { Copy-ReleaseOEP $Release $sourcePath $stage 'copy' 'staged' }
     Write-MaintenanceProgress 'publish'
     $original = Root-OEP ($stage + '-original')
+    $copy = $null
     Check-OEP '將暫存目錄移入發行版本目錄失敗。' $target
-    if ([IO.Directory]::Exists($target)) { [IO.Directory]::Move($target, $original) }
-    try { [IO.Directory]::Move($stage, $target) }
-    catch {
-        if ([IO.Directory]::Exists($original)) { [IO.Directory]::Move($original, $target) }
+    if ([IO.Directory]::Exists($target)) { [void](Move-ReleaseDirectoryOEP $target $original) }
+    try {
+        if (!(Move-ReleaseDirectoryOEP $stage $target -AllowCopy)) {
+            # A locked stage can still be readable. Verify a fresh copy before publishing it
+            # so recovery never finds a partially copied release in the version directory.
+            $copyPath = Root-OEP ($stage + '-copy')
+            if (Test-Path -LiteralPath $copyPath) { Fail-OEP '複製用暫存目錄已存在。' $copyPath }
+            $copy = $copyPath
+            Copy-ReleaseOEP $Release $stage $copy 'publish-copy' 'publish-verify'
+            Check-OEP '將複製的暫存目錄移入發行版本目錄失敗。' $target
+            [void](Move-ReleaseDirectoryOEP $copy $target)
+            Clear-OEPArtifact $stage -Directory -BestEffort
+        }
+    } catch {
+        if ([IO.Directory]::Exists($original)) { [void](Move-ReleaseDirectoryOEP $original $target) }
         throw
-    }
+    } finally { Clear-OEPArtifact $copy -Directory }
     if ($script:maintenanceRoot -eq $stage) { $script:maintenanceRoot = $target }
     Clear-OEPArtifact $original -Directory
 }

@@ -14,6 +14,7 @@ param(
 $mutex = $null
 $scratch = $null
 $stage = $null
+$published = $false
 try {
     $mutex = Lock-OEP
     $InstallRoot = Root-OEP $InstallRoot
@@ -62,6 +63,7 @@ try {
     if (Test-Path -LiteralPath $candidate) { Fail-OEP '暫存安裝目錄已存在。請重新執行。' $candidate }
     $stage = $candidate
     Stage-ReleaseOEP $release $target $stage
+    $published = $true
     Check-OEP '建立資料根目錄失敗。' $DataRoot
     [void][IO.Directory]::CreateDirectory($DataRoot)
     Publish-OEPShortcuts $target $DataRoot
@@ -75,9 +77,8 @@ try {
     Report-OEPFailure '安裝失敗'
     exit 1
 } finally {
-    foreach ($temp in @($scratch, $stage)) {
-        Clear-OEPArtifact $temp -Directory
-    }
+    Clear-OEPArtifact $scratch -Directory
+    Clear-OEPArtifact $stage -Directory -BestEffort:$published
     Unlock-OEP $mutex
     if ($script:cleanupFailed) { exit 1 }
 }

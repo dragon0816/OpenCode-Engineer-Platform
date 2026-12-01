@@ -16,6 +16,7 @@ $mutex = $null
 $marker = $null
 $scratch = $null
 $stage = $null
+$published = $false
 $repairReady = $null
 $recover = $false
 try {
@@ -100,7 +101,10 @@ try {
     $recover = $true
     Interrupt-Upgrade 'backup'
     if ($Repair) { Complete-Repair $InstallRoot $journal }
-    else { Stage-ReleaseOEP $release $target $stage }
+    else {
+        Stage-ReleaseOEP $release $target $stage
+        $published = $true
+    }
     Write-MaintenanceProgress 'migrate'
     $result = Invoke-OEPDataTool (Node-OEP $target) (Entry-OEP $target $migration) @($DataRoot) '新版資料庫遷移失敗。' $migration
     Check-OEP '解析遷移結果 JSON 失敗。' $migration
@@ -136,9 +140,8 @@ try {
     exit 1
 } finally {
     if (!$recover) { Clear-OEPArtifact $repairReady -Directory }
-    foreach ($temp in @($scratch, $stage)) {
-        Clear-OEPArtifact $temp -Directory
-    }
+    Clear-OEPArtifact $scratch -Directory
+    Clear-OEPArtifact $stage -Directory -BestEffort:$published
     Clear-OEPArtifact $marker
     Unlock-OEP $mutex
     if ($script:cleanupFailed) { exit 1 }
