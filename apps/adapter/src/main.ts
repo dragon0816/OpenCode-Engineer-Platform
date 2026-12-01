@@ -25,7 +25,7 @@ import { activeWebSearch, failedSearchFallback, publicSearchProvider, runWebSear
 import { searchEngine, searchFallbackOrder } from './opencode/search-engines.ts';
 import { McpOAuth } from './opencode/mcp-oauth.ts';
 import { probeOAuthMcp, remoteMcpProbeError } from './opencode/remote-mcp-broker.ts';
-import { parseTurnLimits, turnLimitFields } from './opencode/turn-limits.ts';
+import { historyLimitFields, parseHistoryLimits } from './opencode/turn-limits.ts';
 import { budgetFields, DelegationError, delegationPresets, isDelegationPreset, parseDelegationBudgets } from './runs/delegation-ledger.ts';
 import { DelegationService } from './runs/delegation.ts';
 import { ExternalDelegations, type ExternalWorkerOptions } from './runs/external-delegations.ts';
@@ -33,7 +33,7 @@ import { canInstallHelper } from './runs/external-install.ts';
 import { helperDoctorReason, helperDoctorState, helperReady } from './runs/external-cli.ts';
 import { LoginExchange } from './runs/external-login.ts';
 import { ExternalSources } from './runs/external-sources.ts';
-import { externalProvider, helperLimitFields, helpers, isProvider, type Provider } from './runs/external-ledger.ts';
+import { externalProvider, helpers, isProvider, type Provider } from './runs/external-ledger.ts';
 import { externalError, externalWorkspaceInput, folderChoices, hashInput, helperAuth, helperAuthPrompt, helperSettings, identifiers, invalidExternal,
   labelInput, snapshotInput, sourceInput } from './http/external-helpers.ts';
 import { maxSelectedModels } from './opencode/gateway.ts';
@@ -603,7 +603,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     return { status: restartRequired ? 'degraded' : 'ok', reason: restartRequired ? 'restart-required' : undefined,
       values: { externalHelpers: previews.includes('externalAgents'), workflows: previews.includes('workflows'),
         selfGrowth: previews.includes('selfGrowth'), knowledgeTools: store.knowledgeSettings().toolbox,
-        searxng: store.searxngFallback(), ...store.agentWebSettings('main'), timeoutSeconds: store.turnLimits().timeoutSeconds,
+        searxng: store.searxngFallback(), ...store.agentWebSettings('main'),
         schema: webLedgerVersion, restartRequired } };
   });
   const helperProviders = Object.keys(helpers) as Provider[];
@@ -1287,10 +1287,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       }
       send(response, 200, (Object.keys(helpers) as Provider[]).map((provider) => {
         const status = external.status(provider);
-        const settings = store.external.settings(provider);
+        // Saved run deadlines and turn counts of older versions stay in the store and are no longer used.
+        const { timeoutSeconds: _timeoutSeconds, maxTurns: _maxTurns, ...settings } = store.external.settings(provider);
         return { ...settings, available: settings.enabled && helperReady(status), status,
-          limitFields: { timeoutSeconds: helperLimitFields.timeoutSeconds,
-            ...(provider === 'claude_code' && { maxTurns: helperLimitFields.maxTurns }) },
           name: helpers[provider].name, targetId: helpers[provider].id };
       }));
       return;
@@ -1695,11 +1694,11 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
     if (path === '/api/settings/limits') {
       if (method === 'POST') {
-        const limits = parseTurnLimits(await body(request));
+        const limits = parseHistoryLimits(await body(request));
         if (!limits) throw new HttpError(400, 'invalid-turn-limits');
-        store.saveTurnLimits(limits);
+        store.saveHistoryLimits(limits);
       }
-      send(response, 200, { values: store.turnLimits(), fields: turnLimitFields });
+      send(response, 200, { values: store.historyLimits(), fields: historyLimitFields });
       return;
     }
     if (path === '/api/settings/projects/root') {

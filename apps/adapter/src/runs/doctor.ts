@@ -29,7 +29,7 @@ const rules: Record<DoctorArea, Record<string, Rule>> = {
     gatewayTools: 'count', gatewayDefaultAvailable: 'bool', resultCount: 'count' },
   'web-reading': { edgeDetected: 'bool', running: 'bool', controlConnected: 'bool', handingOff: 'bool', profileBusy: 'bool' },
   settings: { externalHelpers: 'bool', workflows: 'bool', selfGrowth: 'bool', searxng: 'bool', knowledgeTools: 'bool',
-    webRead: 'bool', webSearch: 'bool', timeoutSeconds: 'count', schema: 'count', restartRequired: 'bool' },
+    webRead: 'bool', webSearch: 'bool', schema: 'count', restartRequired: 'bool' },
   helpers: { total: 'count', enabled: 'count', ready: 'count', provider: ['codex_cli', 'claude_code', 'cursor_agent', 'gemini_cli'],
     preview: 'bool', active: 'bool', version: 'version', installation: ['detected', 'missing', 'unknown', 'unsupported'],
     login: ['signedIn', 'signedOut', 'unknown', 'probeFailed', 'reauthRequired'] },

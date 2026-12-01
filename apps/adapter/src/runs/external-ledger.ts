@@ -11,6 +11,8 @@ export const helpers = {
 export type Provider = keyof typeof helpers;
 export const isProvider = (value: unknown): value is Provider => typeof value === 'string' && Object.hasOwn(helpers, value);
 export const externalProvider = (id: unknown) => (Object.keys(helpers) as Provider[]).find((key) => helpers[key].id === id);
+// Run deadline and Claude turn count saved by 1.0.25 and earlier. They stay readable for older data folders and settings
+// revisions, and are no longer applied to helper runs (owner decision 2026-12-01).
 export const helperLimitFields = {
   timeoutSeconds: { min: 15, max: 1800, initial: 900 },
   maxTurns: { min: 1, max: 100, initial: 40 },

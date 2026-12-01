@@ -234,16 +234,16 @@ export function gatewaySearch(options: GatewayConnection) {
   };
 }
 
-// Model request limits in the relay: time without upstream data, and total time for one request.
-export const relayIdleMs = 35_000;
-export const relayRequestMs = 600_000;
+// The relay only detects a dead connection: a model request stops after this long without any upstream bytes. There is
+// no total time limit; the model provider decides how long a request runs (owner decision 2026-12-01).
+export const relayIdleMs = 600_000;
 
 export async function startGateway(options: GatewayConnection & {
   alias: string; trace: (value: GatewayTrace) => void; web?: boolean; aliases?: readonly string[]; managed?: boolean; scoped?: boolean;
-  /** Tests only: shorter request limits. */
-  relayLimits?: { idleMs: number; requestMs: number };
+  /** Tests only: a shorter idle limit. */
+  relayLimits?: { idleMs: number };
 }) {
-  const { idleMs, requestMs } = options.relayLimits ?? { idleMs: relayIdleMs, requestMs: relayRequestMs };
+  const { idleMs } = options.relayLimits ?? { idleMs: relayIdleMs };
   const { target, markers } = gatewayEndpoint(options, 'chat/completions');
   const key = randomBytes(32).toString('hex');
   // Secrets the owner enters in OEP during this run (secure secret entry) join the fixed markers at once.
@@ -296,17 +296,16 @@ export async function startGateway(options: GatewayConnection & {
             status = 409;
             return send(response, status, { error: { message: 'OEP relay status 409' } });
           }
-          // A model request may stream for minutes (a large Workflow file in a tool call). It stops after
-          // relayIdleMs without upstream data or after relayRequestMs in total; each received chunk is turn progress.
+          // A model request may stream for a long time (a large Workflow file in a tool call). Only a connection that
+          // sends no bytes for relayIdleMs is treated as dead.
           const idle = new AbortController();
           const silence = () => idle.abort(new DOMException('The model sent no data', 'TimeoutError'));
           idleTimer = setTimeout(silence, idleMs);
           const received = () => {
             clearTimeout(idleTimer);
             idleTimer = setTimeout(silence, idleMs);
-            policy?.progress?.();
           };
-          const signal = AbortSignal.any([abort.signal, idle.signal, AbortSignal.timeout(requestMs), ...(policy ? [policy.signal] : [])]);
+          const signal = AbortSignal.any([abort.signal, idle.signal, ...(policy ? [policy.signal] : [])]);
           signal.throwIfAborted();
           if (filtered) {
             const current = filtered.findLastIndex(message => message.role === 'user');
@@ -348,7 +347,7 @@ export async function startGateway(options: GatewayConnection & {
             }
             // Validate the model's original argument fields before adding or masking relay metadata.
             let frames = await bufferedCompletion(upstream, redactSecrets, received);
-            policy?.addTools(countModelTools(frames));
+            policy?.addTools?.(countModelTools(frames));
             signal.throwIfAborted();
             if (scope && definitions) {
               if (turn !== policy || !scope.live()) throw new Error('Turn scope changed');
@@ -367,7 +366,7 @@ export async function startGateway(options: GatewayConnection & {
           } else {
             const value = upstreamJson(await boundedUpstreamText(upstream, received)) as { choices?: unknown[]; error?: unknown } | null;
             if (!Array.isArray(value?.choices) || !value.choices.length || value.error) throw new Error('Invalid completion');
-            policy?.addTools(countModelTools([value]));
+            policy?.addTools?.(countModelTools([value]));
             signal.throwIfAborted();
             completion = observeCompletion([value]);
             status = 200;

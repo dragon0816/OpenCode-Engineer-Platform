@@ -49,7 +49,7 @@ export function projectSessionTransport(runtime: Runtime, file: string, script: 
         active.add(sessionID);
         const parts: object[] = [];
         const invoke = async (name: string, args: Record<string, unknown>) => {
-          turn.addTools(1);
+          turn.addTools?.(1);
           const id = randomUUID();
           const token = scope.issue!(name, id, args);
           const grant = runtime.toolTickets!.consume(name, { ...args, [transportField]: token });

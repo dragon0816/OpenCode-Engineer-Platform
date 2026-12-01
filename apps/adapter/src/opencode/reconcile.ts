@@ -40,7 +40,7 @@ export async function waitForOutcome(client: OpenCodeClient, sessionID: string,
       if (!found.outcome || (await client.session.active({ signal }))[sessionID]) return;
       return found.outcome;
     } catch (error) {
-      // The guard released no request on this socket. Observe again within the original turn deadline.
+      // The guard released no request on this socket. Observe again (within the deadline, when there is one).
       if (!(transportCause(error) instanceof PeerOwnershipTimeout)) throw error;
       signal.throwIfAborted();
     }

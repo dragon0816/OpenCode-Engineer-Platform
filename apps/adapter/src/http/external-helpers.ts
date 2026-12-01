@@ -1,7 +1,7 @@
 import { digestPattern, identifier, sha256 } from '../../../../packages/knowledge/src/snapshot.ts';
 import { uuid } from '../runs/attachments.ts';
 import { DelegationError, type Classification } from '../runs/delegation-ledger.ts';
-import { helperLimitFields, helpers, isProvider, type SourceSubmission } from '../runs/external-ledger.ts';
+import { helpers, isProvider, type SourceSubmission } from '../runs/external-ledger.ts';
 import { HttpError } from './errors.ts';
 import type { WebMessageCode } from './messages.ts';
 import type { HelperAuthAction } from '../runs/external-cli.ts';
@@ -23,17 +23,15 @@ const ids = (value: unknown, min: number, max: number): value is string[] => Arr
 
 export function helperSettings(input: Record<string, unknown>) {
   // confirmEachRun, termsConfirmed and warningAccepted are accepted from older pages and ignored: enabling a helper is one
-  // click, with no warning, terms checkbox or per-run confirmation (DECISIONS 2026-11-30, 1.0.23 gates).
+  // click, with no warning, terms checkbox or per-run confirmation (DECISIONS 2026-11-30, 1.0.23 gates). timeoutSeconds
+  // and maxTurns are ignored the same way: OEP sets no run deadline or turn count for a helper (owner decision 2026-12-01).
   const { provider, enabled, confirmEachRun, termsConfirmed, revision, timeoutSeconds, maxTurns, warningAccepted, ...extra } = input;
-  const inBounds = (value: unknown, { min, max }: { min: number; max: number }): value is number =>
-    typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max;
   const legacy = (value: unknown) => value === undefined || typeof value === 'boolean';
+  const legacyNumber = (value: unknown) => value === undefined || typeof value === 'number';
   if (Object.keys(extra).length || !isProvider(provider) || typeof enabled !== 'boolean' || !legacy(confirmEachRun) ||
-      !legacy(termsConfirmed) || !legacy(warningAccepted) || typeof revision !== 'number' ||
-      !Number.isSafeInteger(revision) || revision < 1 ||
-      timeoutSeconds !== undefined && !inBounds(timeoutSeconds, helperLimitFields.timeoutSeconds) ||
-      maxTurns !== undefined && (provider !== 'claude_code' || !inBounds(maxTurns, helperLimitFields.maxTurns))) throw invalidExternal();
-  return { provider, enabled, revision, timeoutSeconds, maxTurns };
+      !legacy(termsConfirmed) || !legacy(warningAccepted) || !legacyNumber(timeoutSeconds) || !legacyNumber(maxTurns) ||
+      typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1) throw invalidExternal();
+  return { provider, enabled, revision };
 }
 
 export function helperAuth(input: Record<string, unknown>) {

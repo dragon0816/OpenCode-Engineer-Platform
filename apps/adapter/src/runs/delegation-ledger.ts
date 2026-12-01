@@ -341,7 +341,8 @@ export class DelegationLedger {
     if (!row || !(resolving ? row.status === 'indeterminate' : row.status === 'queued' || row.status === 'running')) {
       throw new DelegationError('DELEGATION_LEASE_UNAVAILABLE');
     }
-    const elapsedMs = resolving ? row.elapsedMs : Math.min(row.reservedMs, this.elapsed(id));
+    // An external helper delegation reserves 0 ms: it has no deadline, so its whole elapsed time is recorded.
+    const elapsedMs = resolving ? row.elapsedMs : row.reservedMs > 0 ? Math.min(row.reservedMs, this.elapsed(id)) : this.elapsed(id);
     const { status, reasonCode } = result;
     const response = { ...result, delegationId: id };
     this.db.prepare('UPDATE delegations SET status=?,elapsed_ms=?,finished_at=?,result=? WHERE id=?')

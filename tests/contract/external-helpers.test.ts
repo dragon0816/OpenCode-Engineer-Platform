@@ -75,17 +75,24 @@ test('external helpers default off and enable in one step without a terms confir
   }
 });
 
-test('helper settings accept bounded integer limits and reject an unsupported turn limit', () => {
+test('helper settings ignore the run deadline and turn count older pages send', () => {
   const input = { provider: 'claude_code', enabled: false, revision: 1 };
-  assert.equal(helperSettings({ ...input, timeoutSeconds: 15, maxTurns: 1 }).maxTurns, 1);
-  assert.equal(helperSettings({ ...input, timeoutSeconds: 1800, maxTurns: 100 }).timeoutSeconds, 1800);
+  // OEP sets no run deadline or turn count for a helper (owner decision 2026-12-01).
+  assert.deepEqual(helperSettings({ ...input, timeoutSeconds: 15, maxTurns: 1 }), input);
+  assert.deepEqual(helperSettings({ ...input, provider: 'codex_cli', timeoutSeconds: 99_999, maxTurns: 40 }), { ...input, provider: 'codex_cli' });
   assert.equal(helperSettings({ ...input, provider: 'gemini_cli', termsConfirmed: true }).provider, 'gemini_cli');
-  for (const values of [{ timeoutSeconds: 14 }, { timeoutSeconds: 1801 }, { timeoutSeconds: 20.5 },
-    { maxTurns: 0 }, { maxTurns: 101 }, { maxTurns: '40' }, { provider: 'codex_cli', maxTurns: 40 },
-    { provider: 'cursor_agent', maxTurns: 40 }, { provider: 'gemini_cli', maxTurns: 40 }, { confirmEachRun: 'yes' }, { warningAccepted: 1 }]) {
+  for (const values of [{ timeoutSeconds: '900' }, { maxTurns: '40' }, { revision: 0 }, { unknown: 1 },
+    { confirmEachRun: 'yes' }, { warningAccepted: 1 }]) {
     assert.throws(() => helperSettings({ ...input, ...values }),
       (error) => error instanceof HttpError && error.status === 400 && error.detail.code === 'external-invalid-input');
   }
+});
+
+test('Claude Code runs without a turn count unless a caller asks for one bounded reply', () => {
+  const run = cliArgs('claude_code', 'run');
+  assert.equal(run.includes('--max-turns'), false);
+  assert.deepEqual(cliArgs('claude_code', 'run', 1).slice(-2), ['--max-turns', '1']);
+  assert.throws(() => cliArgs('claude_code', 'run', 0), code('budget-unavailable'));
 });
 
 test('Gemini CLI runs headless with excluded tools and parses only its own sign-in and result protocol', () => {

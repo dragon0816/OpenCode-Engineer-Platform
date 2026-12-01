@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { startGateway } from '../../apps/adapter/src/opencode/gateway.ts';
-import { turnLimitDefaults, turnMarker } from '../../apps/adapter/src/opencode/turn-limits.ts';
+import { historyLimitDefaults, turnMarker } from '../../apps/adapter/src/opencode/turn-limits.ts';
 import { bindAgentTaskDispatch, type AgentTask } from '../../apps/adapter/src/plugins/dispatch-agent-task.ts';
 import { mailboxDefaults } from '../../apps/adapter/src/plugins/event-store.ts';
 import { eventPayload, PluginEvents } from '../../apps/adapter/src/plugins/events.ts';
@@ -223,8 +223,7 @@ test('the Gateway forwards event data as a separate message only during the auth
     const instruction = 'Process the approved event';
     const marker = turnMarker('synthetic-event');
     const data = JSON.stringify({ text: 'Synthetic external input' });
-    relay.setTurnBoundary({ marker, limits: turnLimitDefaults, signal: new AbortController().signal,
-      addTools: () => {}, pluginEventData: data });
+    relay.setTurnBoundary({ marker, limits: historyLimitDefaults, signal: new AbortController().signal, pluginEventData: data });
     const submit = (content: string) => fetch(relay.baseURL + '/chat/completions', {
       method: 'POST', headers: { authorization: 'Bearer ' + relay.key },
       body: JSON.stringify({ model: 'synthetic-model', messages: [{ role: 'user', content }] }),

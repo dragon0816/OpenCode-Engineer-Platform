@@ -43,8 +43,7 @@ import { ProbeDeadlineError, transportCause, until } from '../../../../scripts/p
 import { PeerOwnershipTimeout } from '../../../../scripts/phase0/probe-listeners.ts';
 import { HttpError } from './errors.ts';
 import { describeTurnError, webMessage } from './messages.ts';
-import { progressGraceMs, turnMarker } from '../opencode/turn-limits.ts';
-import type { TurnLimits } from '../opencode/turn-limits.ts';
+import { turnMarker } from '../opencode/turn-limits.ts';
 import { Dispatcher } from '../runs/dispatcher.ts';
 import type { ResolvedOutcome, WorkItem, WorkLease, WorkOutcome, WorkRequest } from '../runs/work-items.ts';
 import type { DelegationService } from '../runs/delegation.ts';
@@ -77,7 +76,6 @@ import { terminalGitExecutable } from '../runs/terminal-git.ts';
 
 // Assistants get the builder tools with one of these Skills, and sandbox Python with the last two.
 const builderSkills = ['oep-workflow-builder', 'oep-skill-creator'];
-export const sandboxTurnSeconds = 75;
 // One oep_request_secret call waits for the owner at most this long, below the broker's 80 s MCP tool timeout floor.
 export const secretWaitSeconds = 70;
 /**
@@ -152,7 +150,8 @@ export function publicRun(run: RunRecord) {
   const issue = run.external?.issue;
   const errorDetail = issue ? externalError(new DelegationError(issue.code, issue.item)).detail : recorded ? describeTurnError(recorded) : undefined;
   return { id: run.id, state: run.state, createdAt: run.createdAt, error: errorDetail?.text, errorDetail, finishedAt: run.finishedAt,
-    externalFiles: run.external?.files, ...(run.state === 'cancelled' && run.partialBuilds?.length && { partialBuilds: run.partialBuilds }),
+    externalFiles: run.external?.files,
+    ...((run.state === 'cancelled' || run.state === 'failed') && run.partialBuilds?.length && { partialBuilds: run.partialBuilds }),
     artifact: run.state === 'verified' && run.artifact
       ? { name: workbookName, mime: workbookMime, bytes: run.artifact.bytes, sha256: run.artifact.sha256 } : undefined };
 }
@@ -307,16 +306,6 @@ export class ChatService {
     return this.runtime.remoteMcp?.tools.length
       ? this.runtime.remoteMcp.names(this.ledger.executionMcpGrants(agentID, workspaceID)
         .filter(({ id }) => !selected || selected.includes(id)), project) : [];
-  }
-
-  channelTurnBudget(agentID: string) {
-    const workspaceID = this.ledger.defaultWorkspace(agentID);
-    if (!workspaceID) return 0;
-    const source = this.ledger.agentModelSource(agentID);
-    if (source !== 'gateway') return this.ledger.external.settings(source).timeoutSeconds * 1000 + 15_000;
-    const tools = this.customMcpTools(agentID, workspaceID, 'default');
-    const remote = this.runtime.remoteMcp?.longExecutionBudget(tools) ?? 0;
-    return remote ? this.store.turnLimits().timeoutSeconds * 1000 + remote + 15_000 : 0;
   }
 
   private knowledgeVaults(agentID: string, workspaceID: string, disabled?: number) {
@@ -757,14 +746,11 @@ export class ChatService {
     current?: () => boolean): Promise<WorkOutcome> {
     if (run.state === 'verified') return 'succeeded';
     if (run.state === 'failed' || run.state === 'cancelled' || run.state === 'indeterminate') return run.state;
-    const savedLimits = this.store.turnLimits();
-    const limits = delegation ? { ...savedLimits, toolCalls: Math.min(savedLimits.toolCalls, delegation.toolCap) } : savedLimits;
     const stop = new AbortController();
     const waiting = AbortSignal.any([this.stop.signal, signal, stop.signal]);
-    let timedOut = false;
     const done = this.modelSeat.run(async () => {
-      timedOut = run.external ? await this.executeExternal(session, run, input, limits, waiting, start, channel, delegation) :
-        await this.execute(session, run, input, limits, waiting, start, channel, delegation, task, current);
+      if (run.external) await this.executeExternal(session, run, input, waiting, start, channel, delegation);
+      else await this.execute(session, run, input, waiting, start, channel, delegation, task, current);
       if (!run.external && this.store.get(run.id).state === 'indeterminate') await this.inspectRuntime(workId, run);
     }, waiting);
     this.executing.set(run.id, { stop, done });
@@ -779,7 +765,6 @@ export class ChatService {
     }
     const state = this.store.get(run.id).state;
     if (state === 'verified') return 'succeeded';
-    if (state === 'cancelled' && timedOut) return 'timed_out';
     if (state === 'cancelled' || state === 'indeterminate') return state;
     return 'failed';
   }
@@ -821,13 +806,10 @@ export class ChatService {
     return verifiedExternalOutput(run.external.copyDirectory, run.external.manifestSha256, index);
   }
 
-  private async executeExternal(session: WebSession, run: RunRecord, input: Turn, limits: TurnLimits, stopped: AbortSignal,
+  // The helper decides when to give up; OEP sets no run deadline or turn count (owner decision 2026-12-01).
+  private async executeExternal(session: WebSession, run: RunRecord, input: Turn, signal: AbortSignal,
     start: () => void, channel?: Destination, delegation?: DelegatedTurn) {
     const item = run.external!;
-    const { timeoutSeconds, maxTurns } = this.ledger.external.settings(item.provider);
-    const timeoutMs = timeoutSeconds * 1000;
-    const timeout = AbortSignal.timeout(timeoutMs);
-    const signal = AbortSignal.any([stopped, timeout]);
     const check = () => signal.throwIfAborted();
     const collect = async () => {
       check();
@@ -841,8 +823,7 @@ export class ChatService {
       const initial = await collect();
       const worker = this.delegations?.externalWorker();
       if (!worker) throw new DelegationError('external-helper-unavailable');
-      if (item.provider === 'claude_code' && limits.toolCalls === 0) throw new DelegationError('external-budget-unavailable');
-      const result = await worker.executeTurn(initial, run.id, { maxTurns, timeoutMs }, signal, check, async () => {
+      const result = await worker.executeTurn(initial, run.id, {}, signal, check, async () => {
         await collect();
         delegation?.beforeRequest();
         start();
@@ -865,15 +846,13 @@ export class ChatService {
         external: { ...item, reply, copyDirectory, manifestSha256: changes.manifestSha256,
           files: files.map(({ path, after }, index) => ({ index, name: path, deleted: after === null })) } });
     } catch (error) {
-      if (this.store.get(run.id).state === 'cancelled') return timeout.aborted;
+      if (this.store.get(run.id).state === 'cancelled') return;
       const state = error instanceof ExternalExecutionUnknown ? 'indeterminate' : signal.aborted ? 'cancelled' : 'failed';
       const issue = error instanceof ExternalExecutionUnknown ? { code: 'external-stop-unverified' } :
         error instanceof DelegationError ? { code: error.code, item: error.item } :
-          { code: error instanceof HttpError && error.detail.code.startsWith('project-') ? error.detail.code :
-            timeout.aborted ? 'turn-time-limit' : 'external-cli-failed' };
+          { code: error instanceof HttpError && error.detail.code.startsWith('project-') ? error.detail.code : 'external-cli-failed' };
       this.store.change(run.id, state, { finishedAt: Date.now(), external: { ...item, issue } });
     }
-    return timeout.aborted;
   }
 
   async recoverTurn(item: WorkLease) {
@@ -937,45 +916,24 @@ export class ChatService {
     return publicRun(this.store.get(id));
   }
 
-  private async execute(session: WebSession, run: RunRecord, input: Turn, limits: TurnLimits, cancelled: AbortSignal,
+  /**
+   * Runs one OpenCode turn. OEP sets no time or tool call limit (owner decision 2026-12-01): the turn ends when OpenCode
+   * reports an outcome, when the owner stops it, or when its live scope changes. A delegated turn still stops at the
+   * tool budget of its delegation.
+   */
+  private async execute(session: WebSession, run: RunRecord, input: Turn, cancelled: AbortSignal,
     start: () => void, channel?: Destination, delegation?: DelegatedTurn, task?: AgentTaskPolicy, current?: () => boolean) {
     const { client } = this.runtime;
     const { upstreamID: sessionID } = session;
     const cursor = this.runtime.gatewayCursor();
     const boundary = new AbortController();
-    let exceeded: string | undefined;
+    let stopped: string | undefined;
     let tools = 0;
-    const stopAtLimit = (message: string) => {
-      exceeded ??= message;
+    const stopTurn = (message: string) => {
+      stopped ??= message;
       boundary.abort();
     };
-    let timedOut = false;
     const startedAt = Date.now();
-    let timeoutMs = limits.timeoutSeconds * 1000;
-    // Model output and running tool calls are progress. At the limit a turn that is still progressing keeps going
-    // until it has been quiet for the grace period, and never past twice its limit.
-    let lastProgress = startedAt;
-    let toolsRunning = 0;
-    const progress = () => { lastProgress = Date.now(); };
-    let timeout: NodeJS.Timeout;
-    const expire = () => {
-      const now = Date.now();
-      const grace = progressGraceMs(timeoutMs);
-      const ceiling = startedAt + 2 * timeoutMs;
-      if (now < ceiling && (toolsRunning > 0 || now - lastProgress < grace)) {
-        timeout = setTimeout(expire, Math.max(1, Math.min(ceiling - now, toolsRunning > 0 ? grace : grace - (now - lastProgress))));
-        return;
-      }
-      timedOut = true;
-      stopAtLimit('已停止：達到回合時限。');
-    };
-    const schedule = () => {
-      clearTimeout(timeout);
-      timeout = setTimeout(expire, Math.max(0, timeoutMs - (Date.now() - startedAt)));
-    };
-    timeout = setTimeout(expire, timeoutMs);
-    let extendForSandbox = () => {};
-    let extendForSecret = () => {};
     const signal = AbortSignal.any([this.stop.signal, cancelled, boundary.signal]);
     let state: 'verified' | 'failed' | 'indeterminate' | 'cancelled' = 'failed';
     let error: string | undefined;
@@ -1010,29 +968,6 @@ export class ChatService {
       const admitted = readScope();
       const canWriteWorkbook = allowedModelTool(admitted.permissions, writeWorkbookTool);
       if (input.workbook && !canWriteWorkbook) throw new HttpError(403, 'workbook-capability-disabled');
-      const remoteBudget = delegation ? 0 : this.runtime.remoteMcp?.longExecutionBudget(
-        admitted.permissions.filter(({ effect }) => effect === 'allow').map(({ action }) => action)) ?? 0;
-      if (remoteBudget) {
-        timeoutMs += remoteBudget;
-        schedule();
-      }
-      // A sandbox run or builder trial may use up to 75 s of sandbox time per call. The turn limit grows by that
-      // budget once, when the first such call starts, so turns that never use the sandbox keep the owner's limit.
-      let sandboxExtended = remoteBudget > 0;
-      extendForSandbox = () => {
-        if (sandboxExtended || !this.building) return;
-        sandboxExtended = true;
-        timeoutMs += Math.min(this.building.sandbox.limits().timeoutSeconds, sandboxTurnSeconds) * 1000 + 15_000;
-        schedule();
-      };
-      // Each wait for the owner's secret entry adds its bounded wait to the turn limit, at most four times per turn.
-      let secretWaits = 0;
-      extendForSecret = () => {
-        if (secretWaits >= 4) return;
-        secretWaits++;
-        timeoutMs += secretWaitSeconds * 1000 + 15_000;
-        schedule();
-      };
       if (admitted.model !== run.alias || run.workspace !== this.modelWorkspace(session)) throw new Error('Dispatch scope mismatch');
       if (startup) startup.phase('skills');
       const { changed, rejected } = await workspaceTask('projectSkills', [run.workspace, admitted.skills], signal);
@@ -1071,7 +1006,7 @@ export class ChatService {
             current.conversationKey === scope.conversationKey && current.model === scope.model &&
             retainsPermissions(scope.permissions, current.permissions) && scope.vaults.every((vault) => current.vaults.includes(vault)) &&
             scope.workflows.every(id => current.workflows.includes(id))) return true;
-        stopAtLimit('Session permissions changed.');
+        stopTurn('Session permissions changed.');
         return false;
       };
       checkScope();
@@ -1133,10 +1068,11 @@ export class ChatService {
         if (delegation && files.size >= 4) throw new Error('Delegation export limit');
         return files.write(name, content);
       };
-      const addTools = (count: number) => {
+      // Only a delegated turn counts model tool calls, against the tool budget of its delegation.
+      const addTools = delegation && ((count: number) => {
         tools += count;
-        if (tools > limits.toolCalls) stopAtLimit('已停止：達到工具呼叫次數上限。');
-      };
+        if (tools > delegation.toolCap) stopTurn('已停止：達到工具呼叫次數上限。');
+      });
       const evidence = webEvidence();
       const authorizeWeb = (toolSignal: AbortSignal, ...names: string[]) => {
         toolSignal.throwIfAborted();
@@ -1182,7 +1118,6 @@ export class ChatService {
             const call = officeCall(officeTarget, args);
             if (!call) throw new HttpError(422, 'office-input-invalid');
             // Workbook updates and Outlook drafts run on the owner's request in this chat, without a second confirmation.
-            extendForSandbox();
             const receipt = await office.run(call, { run: run.id, signal: toolSignal, current });
             const file = receipt.file && office.publish(receipt.file);
             return JSON.parse(this.runtime.redact(JSON.stringify({ ...receipt.result, ...(file && { file }) })));
@@ -1208,7 +1143,6 @@ export class ChatService {
             resolved.sourceType, { key: secretDestinationKey(request.destination), label: this.runtime.redact(request.label),
               reason: this.runtime.redact(request.reason), destination: resolved.destination, target: request.destination });
           if (!('requestId' in card)) return card;
-          extendForSecret();
           return { state: await this.proposals.waitSecret(card.requestId, toolSignal, secretWaitSeconds * 1000) };
         }
         const proposal = proposalAction(name);
@@ -1355,7 +1289,7 @@ export class ChatService {
               assistant: scope.agentID, model: scope.model, signal: toolSignal, inTurn: true, pluginEvent: task?.pluginEventData !== undefined,
               skills: task?.capabilities.skills,
               current: () => checkScope() && Boolean(liveScope()?.workflows.includes(id)),
-              beforeStep: () => { addTools(1); toolSignal.throwIfAborted(); delegation?.beforeTool(); },
+              beforeStep: () => { addTools?.(1); toolSignal.throwIfAborted(); delegation?.beforeTool(); },
               beforeModel: delegation?.beforeRequest,
               read: (args, signal) => invoke(readFileTool, args, signal), write,
               workspace: id => {
@@ -1383,7 +1317,6 @@ export class ChatService {
         if ((builderToolNames as readonly string[]).includes(name) || name === pythonTool) {
           const building = this.building;
           if (!building || !liveScope() || !allowedModelTool(scope.permissions, name)) return { isError: true, error: 'builder-unavailable' };
-          if (name === pythonTool || name === 'oep_build_trial') extendForSandbox();
           const owner = { agent: scope.agentID, project: session.project, session: session.id };
           // D12: sandbox OCR may use the Gateway image model only for an assistant on the company Gateway.
           const ocr = () => sandboxOcr(ocrOptions('auto', 'auto', this.ledger.agentModelSource(scope.agentID) === 'gateway'),
@@ -1407,7 +1340,6 @@ export class ChatService {
             }
             if (!binding) return { isError: true, error: 'terminal-project-unavailable' };
             try {
-              extendForSandbox();
               return await runTerminalFolder(binding.path, command, toolSignal, this.runtime.redact);
             } catch (error) {
               toolSignal.throwIfAborted();
@@ -1452,7 +1384,6 @@ export class ChatService {
               }
             }
             current();
-            extendForSandbox();
             return await sandbox.runTerminal(environment, command, inputs, toolSignal, current, this.runtime.redact, {
               git, ...(projects && useProject && { propose: async (id, changes, active) => {
                 current();
@@ -1508,17 +1439,11 @@ export class ChatService {
         const { data, identity } = files.read(args.name as string);
         return readFileResult(args.name as string, data, identity.sha256, true);
       };
-      const tracked: typeof invoke = async (name, args, toolSignal) => {
-        toolsRunning++;
-        progress();
-        try { return await invoke(name, args, toolSignal); }
-        finally { toolsRunning--; progress(); }
-      };
-      const attempt = this.runtime.toolTickets?.begin({ sessionID, runID: run.id, scope }, signal, liveScope, tracked, delegation?.beforeTool);
+      const attempt = this.runtime.toolTickets?.begin({ sessionID, runID: run.id, scope }, signal, liveScope, invoke, delegation?.beforeTool);
       closeTickets = attempt?.close;
       const nonce = attempt?.nonce ?? randomBytes(32).toString('hex');
       const marker = turnMarker(run.id);
-      this.runtime.setTurnBoundary({ marker, limits, signal,
+      this.runtime.setTurnBoundary({ marker, limits: this.store.historyLimits(), signal,
         beforeRequest: () => {
           if (startup && !gatewayAttempted) startup.phase('model');
           gatewayAttempted = true;
@@ -1531,7 +1456,6 @@ export class ChatService {
         scope: { nonce, model: scope.model, permissions: scope.permissions, live: checkScope, rejectedSkills: rejectedNames, issue: attempt?.issue,
           brokered: this.runtime.toolTickets?.brokered },
         addTools,
-        progress,
       });
       const text = input.text + marker + additional + nonceMarker(nonce);
       start();
@@ -1542,8 +1466,8 @@ export class ChatService {
         ...(task?.eventSkill && { skills: [{ id: task.eventSkill }] }) });
       signal.throwIfAborted();
       if (admission === 'indeterminate') throw new Error('Uncertain admission');
-      // The turn timer above stops a turn; this deadline only bounds the wait if that timer cannot.
-      const outcome = await waitForOutcome(client, sessionID, update, 2 * timeoutMs + 1000, signal, run.submissionID);
+      // No deadline: the turn ends when OpenCode reports its outcome or when it is stopped.
+      const outcome = await waitForOutcome(client, sessionID, update, Infinity, signal, run.submissionID);
       closeTickets?.();
       const count = await settledSubmissionCount(client, sessionID, run.submissionID!, signal);
       if (count.inbox !== 0 || count.messages !== 1) throw new Error('Unexpected durable submission count');
@@ -1592,7 +1516,7 @@ export class ChatService {
           cause instanceof Error && cause.message === 'Session profile mismatch' ? 'invalid-profile' : 'other';
       }
       closeTickets?.();
-      if (cancelled.aborted || exceeded) state = 'cancelled';
+      if (cancelled.aborted || stopped) state = 'cancelled';
       else if (sent) {
         state = 'indeterminate';
         const calls = this.runtime.gatewaySince(cursor);
@@ -1605,12 +1529,11 @@ export class ChatService {
       else if (this.stop.signal.aborted) error = 'OEP stopped before this turn could finish';
       else error = input.workbook || workbookWritten ? 'Workbook data could not be verified. The model must write valid workbook data' : 'The turn could not be completed';
     }
-    clearTimeout(timeout);
     clearInterval(recheck);
     unsubscribe?.();
-    if (cancelled.aborted || exceeded) {
+    if (cancelled.aborted || stopped) {
       state = 'cancelled';
-      error = exceeded;
+      error = stopped;
       result = {};
       if (sent) {
         try {
@@ -1621,17 +1544,18 @@ export class ChatService {
           await until(async (signal) => (await client.session.active({ signal }))[sessionID] ? undefined : true, 5_000);
         } catch {
           state = 'indeterminate';
-          error = exceeded ? `${exceeded}正在核對上游狀態。` : '暫時無法確認這次處理是否已停止，正在核對。';
+          error = stopped ? `${stopped}正在核對上游狀態。` : '暫時無法確認這次處理是否已停止，正在核對。';
         }
       }
     }
-    // Builder drafts written before the limit stay on disk. The run lists them so the owner can continue them.
-    if (exceeded && state === 'cancelled' && this.building) {
+    // Builder drafts written before the owner stopped the turn, or before it failed, stay on disk. The run lists them so
+    // the owner can continue them with one click.
+    if ((state === 'cancelled' || state === 'failed') && this.building) {
       try {
         const owner = this.store.sessionOwner(session);
         const partialBuilds = owner && this.building.builder.partialBuilds(
           { agent: owner.agentID, project: session.project, session: session.id }, startedAt);
-        if (partialBuilds?.length) result = { partialBuilds };
+        if (partialBuilds?.length) result = { ...result, partialBuilds };
       } catch { /* The stop reason is still recorded without the draft list. */ }
     }
     const modelCalls = this.runtime.gatewaySince(cursor);
@@ -1657,7 +1581,6 @@ export class ChatService {
       this.recovering.delete(run.id);
       this.notify(session.id);
     }
-    return timedOut;
   }
 
   download(session: WebSession, id: string) {

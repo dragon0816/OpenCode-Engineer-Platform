@@ -31,7 +31,7 @@ test('an owner install request streams progress, checks for Cursor again and rep
       const [call] = calls;
       assert.equal(win32.basename(call.file), 'powershell.exe');
       assert.deepEqual(call.args, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', "irm 'https://cursor.com/install?win32=true' | iex"]);
-      assert.ok(call.job && call.timeoutMs > 0);
+      assert.ok(call.job && call.timeoutMs !== undefined && call.timeoutMs > 0);
       assert.ok(!Object.keys(call.environment).some((name) => name.startsWith('OEP_')));
     } finally { finish.resolve(); }
     const output = await updates(response);

@@ -120,7 +120,8 @@ export class DelegationService {
       this.changed(id, true);
       const stopped = new AbortController();
       this.stopped.set(id, stopped);
-      const limitMs = Math.min(row.reservedMs, store.turnLimits().timeoutSeconds * 1000);
+      // The delegation budget the owner set bounds a delegated turn; OEP adds no turn limit of its own.
+      const limitMs = row.reservedMs;
       const deadline = performance.now() + limitMs;
       let reason: string | undefined;
       const abort = (code: string) => {
@@ -165,7 +166,7 @@ export class DelegationService {
         this.ledger.bindChild(id, session.id);
         const normalizePath = (text: string) => text.toLowerCase().replaceAll('\\', '/');
         const privateRoot = normalizePath(dirname(dirname(chat.workspace(session))));
-        const toolCap = Math.min(row.reservedTools, store.turnLimits().toolCalls);
+        const toolCap = row.reservedTools;
         const classification = this.ledger.workspaceClassification(workspaceID) === 'confidential' ||
           inbound.some((file) => file.classification === 'confidential') ||
           store.executionKnowledgeReads(row.targetAgentId, workspaceID).length ? 'confidential' : 'unclassified';
