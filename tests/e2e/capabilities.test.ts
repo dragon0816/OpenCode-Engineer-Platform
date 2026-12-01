@@ -883,7 +883,9 @@ test('checks and approves a Workflow after safe preview, runs it in chat and enf
       await draft();
       await turn(api, await session(api, runtime), 'Check workflow availability.', 'No Workflow tool');
       assert.equal((await post('check')).effects.length, 3);
-      assert.equal((await post('run', { parameters: { value: 'ALDER-17' } }, 409)).errorDetail.code, 'workflow-not-approved');
+      // The owner's Run click runs and installs a draft (tests/contract/workflow-run-draft.test.ts); this test keeps
+      // the optional preview and install path, and chat still cannot run a draft that is not installed.
+      assert.equal((await post('run', { parameters: { value: 'ALDER-17' }, fromChat: true }, 404)).errorDetail.code, 'workflow-unavailable');
       assert.equal((await post('approve', { preview: randomUUID() }, 409)).errorDetail.code, 'workflow-preview-required');
       assert.equal((await post('preview', { parameters: { value: 42 } }, 422)).errorDetail.code, 'workflow-parameters-invalid');
       assert.equal((await post('preview', { parameters: { value: 'ALDER-17' }, budget: { steps: 2 } }, 422)).errorDetail.code, 'workflow-budget-exceeded');

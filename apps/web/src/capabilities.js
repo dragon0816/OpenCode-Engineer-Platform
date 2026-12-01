@@ -306,8 +306,9 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
       setText(installed, label);
       installed.dataset.tone = tone;
       save.hidden = state?.approved === true || state?.published === true || state?.builtIn === true;
+      // A draft runs on the owner's Run click, which also installs it; preview and install-without-running stay optional.
       approve.hidden = state?.approved === true;
-      run.hidden = state?.approved !== true;
+      run.hidden = !state;
       revise.hidden = !state?.approved || state.builtIn || Boolean(offer);
       discard.hidden = !state?.revisionOf || state.approved;
       suggest.hidden = !state?.revisionOf || state.approved || Boolean(offer);
@@ -319,7 +320,8 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
       approve.disabled = !preview || state?.revisionChanged === false || taskBusy || Boolean(watcher);
       for (const control of [save, check, dryRun, run, enabled, saveSettings]) control.disabled = !state || taskBusy || Boolean(watcher);
       if (state?.missingSettings?.length) dryRun.disabled = run.disabled = true;
-      const primary = state?.approved ? run : preview && state?.revisionChanged !== false ? approve : checked ? dryRun : check;
+      if (!state?.approved && state?.revisionChanged === false) run.disabled = true;
+      const primary = state?.approved || preview && state?.revisionChanged !== false ? run : checked ? dryRun : check;
       for (const button of [check, dryRun, approve, run]) button.classList.toggle('button-primary', button === primary);
       if (offer) {
         for (const element of [advanced, check, dryRun, approve, permission, settings]) element.hidden = true;
@@ -356,9 +358,14 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
       if (!await putDefinition()) return;
       const parameters = readParameters(true);
       if (!parameters) return;
+      const installing = operation === 'run' && state?.approved !== true;
       const job = await send(operation, { assistant: chooser.value, parameters, ...(fromChat && { fromChat }) });
       preview = undefined;
       showRun(job.id);
+      if (installing) {
+        await refresh();
+        void refreshSection('workflows');
+      }
     });
     const save = action(message('capabilities.workflow-save-draft'), () => void work(async () => {
       if (await putDefinition()) setText(status, message('capabilities.saved'));
