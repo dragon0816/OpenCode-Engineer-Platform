@@ -296,9 +296,11 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
   await selectSetting('model');
   await chooseProvider('claude_code');
   await activate(manage('claude_code'));
-  // Before the first check OEP has not looked for the CLI yet; it asks for a check, not an administrator setup.
+  // OEP checks for the CLI by itself; the dialog never asks for a manual check or an administrator setup.
+  await page.ready(`!${contains('Checking for the CLI')}`);
   const unchecked = await page.evaluate<string>(`document.querySelector('${dialog}').textContent`);
-  assert.match(unchecked, /Select Check again first so OEP can find this CLI\./);
+  assert.doesNotMatch(unchecked, /Check again first/);
+  assert.match(unchecked, /isn’t installed on this computer yet|Couldn’t confirm whether the CLI is installed/);
   assert.doesNotMatch(unchecked, /Setup-OEPExternalHelper|administrator|Confidential|Strict mode/);
   assert.equal(await page.evaluate(`document.querySelector('${accept}').disabled`), true);
   await escape();

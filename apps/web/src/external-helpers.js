@@ -29,7 +29,8 @@ const field = (input, text) => {
   return label;
 };
 const settingsRoute = '/api/settings/external-helpers';
-export const canInstallExternalHelper = (provider) => provider === 'cursor_agent' || provider === 'gemini_cli';
+// Every helper CLI can be installed for the current user when the owner turns it on (DECISIONS 2026-12-01).
+export const canInstallExternalHelper = (provider) => ['codex_cli', 'claude_code', 'cursor_agent', 'gemini_cli'].includes(provider);
 const loginLabels = {
   signedIn: message('externalHelpers.status.signedIn'), signedOut: message('externalHelpers.status.signedOut'),
   probeFailed: message('externalHelpers.status.probeFailed'), unknown: message('externalHelpers.status.loginUnknown'),
@@ -155,7 +156,7 @@ async function installUpdates(provider, signal, showStage) {
   return result;
 }
 
-function openExternalInstall(setting, opener, onInstalled, onAuthChange) {
+function openExternalInstall(setting, opener, onInstalled, onAuthChange, { signInAfter = false } = {}) {
   const { name, provider } = setting;
   const view = modal(message('externalHelpers.install.prompt', { name }), opener);
   view.dialog.dataset.externalInstaller = provider;
@@ -166,6 +167,12 @@ function openExternalInstall(setting, opener, onInstalled, onAuthChange) {
   nodeDownload.href = 'https://nodejs.org/en/download';
   nodeDownload.target = '_blank';
   nodeDownload.rel = 'noopener noreferrer';
+  const guide = installGuides[provider]();
+  const manual = node('a', guide.link);
+  manual.href = guide.href;
+  manual.target = '_blank';
+  manual.rel = 'noopener noreferrer';
+  manual.dataset.installGuide = '';
   const version = node('p');
   version.setAttribute('aria-live', 'polite');
   const stop = new AbortController();
@@ -183,6 +190,9 @@ function openExternalInstall(setting, opener, onInstalled, onAuthChange) {
     working: message('externalHelpers.install.working', { name }),
     'node-missing': message('externalHelpers.install.node-missing'),
     'npm-missing': message('externalHelpers.install.npm-missing'),
+    network: message('externalHelpers.install.network', { name }),
+    blocked: message('externalHelpers.install.blocked', { name }),
+    permission: message('externalHelpers.install.permission', { name }),
     failed: message('externalHelpers.install.failed', { name }),
     timeout: message('externalHelpers.install.timeout', { name }),
     'not-found': message('externalHelpers.install.not-found', { name }),
@@ -193,7 +203,7 @@ function openExternalInstall(setting, opener, onInstalled, onAuthChange) {
   async function start() {
     if (busy || installed) return;
     busy = install.disabled = true;
-    details.hidden = nodeDownload.hidden = true;
+    details.hidden = nodeDownload.hidden = manual.hidden = true;
     details.textContent = '';
     showStage('checking');
     try {
@@ -201,8 +211,11 @@ function openExternalInstall(setting, opener, onInstalled, onAuthChange) {
       if (result.issue) {
         showStage(result.issue);
         nodeDownload.hidden = !['node-missing', 'npm-missing'].includes(result.issue);
+        // Every failure links to the provider's own installation guide, so the owner can install it by hand.
+        manual.hidden = result.issue === 'busy';
         details.hidden = !result.output;
         details.textContent = result.output ?? '';
+        setText(install, message('externalHelpers.install.retry'));
         return;
       }
       installed = result.status;
@@ -211,9 +224,19 @@ function openExternalInstall(setting, opener, onInstalled, onAuthChange) {
       install.hidden = true;
       signIn.hidden = false;
       signIn.disabled = true;
-      await onInstalled();
+      await onInstalled(installed);
+      // Turning the helper on continues straight to sign-in when the new CLI is not signed in yet.
+      if (signInAfter && installed.login !== 'signedIn' && view.dialog.open) {
+        busy = false;
+        signIn.disabled = false;
+        signIn.click();
+        return;
+      }
     } catch (error) {
-      if (!stop.signal.aborted) setText(view.status, errorText(error));
+      if (!stop.signal.aborted) {
+        setText(view.status, errorText(error));
+        manual.hidden = false;
+      }
     } finally {
       busy = install.disabled = signIn.disabled = false;
       if (view.dialog.open) {
@@ -222,11 +245,14 @@ function openExternalInstall(setting, opener, onInstalled, onAuthChange) {
       }
     }
   }
-  details.hidden = nodeDownload.hidden = signIn.hidden = true;
-  view.body.append(version, nodeDownload, details);
+  details.hidden = nodeDownload.hidden = manual.hidden = signIn.hidden = true;
+  view.body.append(version, nodeDownload, manual, details);
   view.actions.prepend(install, signIn);
   view.dialog.addEventListener('close', () => stop.abort(), { once: true });
   view.open();
+  // Choosing to install (the switch, the row's or Doctor's install button) starts the installation; the dialog shows
+  // its progress. The install button stays for another try after a failure.
+  void start();
   return view.dialog;
 }
 
@@ -299,6 +325,7 @@ export function openExternalLogin(setting, opener, onChange) {
   codeEntry.append(field(code, message('externalHelpers.login.pasteCode')), submitCode);
   prompt.append(browserHelp, urlRow, codeRow, codeEntry);
   let status = setting.status;
+  let checkingCli = false;
   let busy = false;
   let exchange;
   let promptTimer;
@@ -316,8 +343,9 @@ export function openExternalLogin(setting, opener, onChange) {
     // Sign-in works as soon as OEP finds the CLI. It uses the CLI's own sign-in, as in a terminal.
     const installed = status.installation === 'detected';
     setText(live, loginLabel(status));
-    setText(setup, installed ? '' : status.installation === 'unknown' ? message('externalHelpers.login.checkFirst') :
-      message('server.external-cli-unsupported'));
+    setText(setup, installed ? '' : status.installation === 'unknown' ? message(checkingCli ? 'externalHelpers.status.checking' :
+      'externalHelpers.status.installationUnknown') : status.installation === 'missing' ?
+      message('externalHelpers.login.installFirst', { name: setting.name }) : message('server.external-cli-unsupported'));
     signIn.disabled = device.disabled = key.disabled = keyButton.disabled = busy || !installed;
     device.hidden = setting.provider !== 'codex_cli';
     cancel.hidden = !exchange;
@@ -419,6 +447,21 @@ export function openExternalLogin(setting, opener, onChange) {
     close.autofocus = false;
   }
   view.open();
+  // OEP checks for the CLI by itself; the owner never has to select 「重新檢查」 first.
+  if (status.installation !== 'detected') {
+    checkingCli = true;
+    render();
+    void request(settingsRoute + '/recheck', { data: { provider: setting.provider }, signal: stop.signal }).then((next) => {
+      if (busy || !view.dialog.open) return;
+      status = next;
+      onChange?.(status);
+    }).catch(() => {}).finally(() => {
+      checkingCli = false;
+      if (!view.dialog.open) return;
+      render();
+      if (!signIn.disabled && document.activeElement === close) signIn.focus();
+    });
+  }
   return view.dialog;
 }
 
@@ -449,13 +492,17 @@ export function classificationControl(root, label, save, onSaved, ownLabel = lab
 export function bindExternalSettings({ list, root, status, onRender, onChange }) {
   let read = 0;
   let current = new Map();
+  let poll;
 
   async function load(focusId) {
     const pending = ++read;
+    clearTimeout(poll);
     try {
       const settings = await request(settingsRoute);
       if (pending !== read) return;
       current = new Map(settings.map((setting) => [setting.provider, setting]));
+      // While OEP is still checking a helper, read the list again shortly so its row shows the result by itself.
+      if (settings.some((setting) => setting.checking)) poll = setTimeout(() => { if (list.isConnected) void load(); }, 1000);
       const focused = document.activeElement;
       const restore = [list, root].some((container) => container.contains(focused)) ? focused.id : '';
       const rows = [];
@@ -487,6 +534,18 @@ export function bindExternalSettings({ list, root, status, onRender, onChange })
     return loaded && !failure;
   }
 
+  // Opening the provider list checks every helper CLI again, so a CLI installed in a terminal meanwhile shows up and no
+  // row stays unchecked. The adapter runs the checks one at a time.
+  async function open() {
+    const loaded = await load();
+    if (!loaded) return false;
+    const checks = [...current.keys()].map((provider) => request(settingsRoute + '/recheck', { data: { provider } })
+      .then(() => load()).catch(() => {}));
+    await Promise.all(checks);
+    onChange();
+    return true;
+  }
+
   async function installHelper(provider, opener, enable = false) {
     if (!canInstallExternalHelper(provider)) return;
     if (!current.has(provider)) await load();
@@ -500,7 +559,7 @@ export function bindExternalSettings({ list, root, status, onRender, onChange })
       try {
         if (enable) await request(settingsRoute, { data: { provider, enabled: true, revision: setting.revision } });
       } finally { await changed(); }
-    }, () => void changed());
+    }, () => void changed(), { signInAfter: enable });
     dialog.addEventListener('close', () => {
       const focus = document.getElementById(opener.id) ?? document.getElementById('provider-' + provider);
       void load(focus?.id);
@@ -531,6 +590,7 @@ export function bindExternalSettings({ list, root, status, onRender, onChange })
     const copy = node('span');
     copy.className = 'provider-copy';
     const meta = node('small');
+    if (check.installation === 'unknown' && setting.checking) detected.unknown = message('externalHelpers.status.checking');
     meta.append(node('span', check.installation === 'detected' ? loginLabel(check) : detected[check.installation]));
     if (check.issue || check.installation === 'unsupported') {
       const warning = node('span', '⚠');
@@ -556,7 +616,7 @@ export function bindExternalSettings({ list, root, status, onRender, onChange })
     enabled.id = entry.id + '-enabled';
     enabled.className = 'provider-toggle';
     enabled.checked = setting.enabled;
-    enabled.disabled = !installed && !setting.enabled && (!canInstall || check.installation === 'unsupported');
+    // The switch can always be turned on: a missing CLI is installed first, a signed-out one opens sign-in.
     enabled.setAttribute('role', 'switch');
     setAttribute(enabled, 'aria-label', message('providers.enable-provider', { name: setting.name }));
     const enabledLabel = node('label');
@@ -612,40 +672,50 @@ export function bindExternalSettings({ list, root, status, onRender, onChange })
       catch (error) { setText(status, errorText(error)); await load(control.id); }
       if (document.activeElement === document.body) document.getElementById(control.id)?.focus({ preventScroll: true });
     };
+    const openLogin = (opener, next = setting.status) => {
+      const dialog = openExternalLogin({ ...setting, status: next }, opener, (changed) => {
+        setting.status = changed;
+        onChange();
+      });
+      dialog.addEventListener('close', () => {
+        if (setting.status !== check) void load(opener.id);
+      }, { once: true });
+      return dialog;
+    };
+    const turnOn = async (next) => {
+      await refresh();
+      if (next.login === 'signedIn') return;
+      // Enabled but not signed in yet: continue with the existing sign-in dialog.
+      openLogin(document.getElementById(enabled.id) ?? enabled, next);
+    };
     enabled.addEventListener('change', async () => {
-      if (!canInstall || !enabled.checked || installed) {
+      if (!enabled.checked) {
         void apply(undefined, enabled);
         return;
       }
       enabled.checked = setting.enabled;
-      if (check.installation === 'missing') {
-        void installHelper(provider, enabled, true);
-        return;
-      }
       enabled.disabled = true;
       try {
-        const next = await request(settingsRoute + '/recheck', { data: { provider } });
+        // A CLI that is not known to be installed is checked again first: it may have been installed since the list was read.
+        const next = installed ? check : await request(settingsRoute + '/recheck', { data: { provider } });
         enabled.disabled = false;
-        if (next.installation === 'missing') void installHelper(provider, enabled, true);
-        else if (next.installation === 'detected') {
+        if (next.installation === 'detected') {
           enabled.checked = true;
-          void apply(undefined, enabled);
-        } else await load(enabled.id);
+          await turnOn(next);
+        } else if (canInstall && next.installation === 'missing') void installHelper(provider, enabled, true);
+        else {
+          await load(enabled.id);
+          setText(status, next.installation === 'unsupported' ? message('server.external-cli-unsupported') :
+            joinText([message('externalHelpers.status.installationUnknown'), checkIssues[next.issue] ?? '']));
+        }
       } catch (error) {
         setText(status, errorText(error));
         enabled.disabled = false;
+        enabled.checked = setting.enabled;
       }
     });
     // OEP sets no run deadline or turn count for a helper; the helper decides when to give up (owner decision 2026-12-01).
-    const login = button(message('externalHelpers.login.manage'), () => {
-      const dialog = openExternalLogin(setting, login, (next) => {
-        setting.status = next;
-        onChange();
-      });
-      dialog.addEventListener('close', () => {
-        if (setting.status !== check) void load(login.id);
-      }, { once: true });
-    });
+    const login = button(message('externalHelpers.login.manage'), () => void openLogin(login));
     login.id = entry.id + '-login';
     login.dataset.externalLogin = provider;
     const probe = button(message('externalHelpers.settings.recheck'), async () => {
@@ -662,7 +732,7 @@ export function bindExternalSettings({ list, root, status, onRender, onChange })
     return { row, group };
   }
 
-  return { load, recheck, install: installHelper };
+  return { load, open, recheck, install: installHelper };
 }
 
 export async function confirmExternal(id, name, opener, signal, onConfirmed) {
