@@ -952,3 +952,12 @@ Owner request: open the current session assistant's settings from the composer.
 - [x] Chromium test `composer-assistant-settings` (main and project assistant sessions, zh-TW and en, 390 px and 1440 px, keyboard focus, light and dark) added to `test:e2e:browser`.
 - [x] Gates (run serially, fresh data and temp folders): lint 833 files; typecheck passed; test 447/447; scan 1,682 files, 0 hits; e2e browser 12 test files 29/29 plus two standalone scripts.
 - [ ] Walk through the button in the installed desktop build after the next upgrade.
+
+
+## 2026-12-01 Follow-up to the 1.0.24 acceptance run
+
+- [x] Keep a working Gateway during setup and manual detection. Require a healthy local listener and a key that can list models before applying a local connection.
+- [x] Cover restart with a handoff status file and preserve the paired browser session when applying Gateway settings.
+- [x] Ingest converted folder sources in one build and review. Cover the resulting undated cards through Git publish, subscribe, bind and cite.
+- [x] Distinguish Git editions in Knowledge and assistant choices. Remove the Knowledge and Git publish prompts and label unconfigured benchmark questions.
+- [x] Enlarge composer thumbnails and remove discarded draft uploads from session files.

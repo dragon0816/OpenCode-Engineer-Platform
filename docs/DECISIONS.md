@@ -2303,3 +2303,15 @@ Branch `t3/fix-bi-review-publishing-convert`.
 - **Legacy .doc and .ppt.** OEP's Office path automates Excel and Outlook only; there is no Word or PowerPoint conversion. Each file is reported as 「不支援的舊版格式」 with the advice to save it as a current Word or PowerPoint file. A COM path can be added later.
 - **Folders.** `workers/files/walk_sources.py` walks the picked folders depth first in name order: Windows hidden and system attributes, dot names and Office lock files (`~$`) are skipped, every reparse point (symbolic link or junction) is reported as skipped and never entered, so the walk cannot leave the picked folder; each file is checked again with `lstat` and `realpath` before it is read. Limits: 2,000 entries (the rest are reported), 32 levels, 10 MB per file as before.
 - **Running.** `SourceBatch` converts one supported file at a time through the normal Convert step (`mode: step`), so each file is its own source run, and polls each run to its end. The page polls progress every 0.6 s and shows a progress bar, the current file, a stop button, a result row per file (converted, skipped with reason, failed with the document issue; first 200 rows and a count) and a converted/skipped/failed summary. One batch runs at a time and survives a renewed page token. Files from a folder are named by their path inside it; re-choosing the file by name still reconverts it.
+
+## 2026-12-01 Verify Gateway handoffs and preserve the paired workbench
+
+- Desktop setup and the explicit Detect action check the current address and key first. A successful model listing keeps the current settings. Adopting a local candidate requires a loopback health response from the same origin and an authenticated model listing. An unavailable candidate leaves the saved settings intact.
+- Setup invokes handoff apply after installation when the data root has no recorded attempt. The service reads the status for display and Doctor. The first-run dialog calls Detect on a button click. In the affected build both write paths could persist a dead local candidate and the Detect path would then restart the workbench. The acceptance record does not identify what invoked the later write.
+- A Gateway restart keeps the loopback listener and its in-memory browser pairing. The existing browser tab reloads when the replacement runtime is ready. The desktop shell reloads the same origin.
+
+## 2026-12-01 Ingest folder batches together and cite undated Git cards
+
+- Successful conversions in a single selection can feed one ingest, benchmark and review. The combined build records the source conversion revisions and keeps per-file evidence references. Failed files stay in the conversion results.
+- Git retrieval uses a mapped event date when the card provides one. An undated card uses the edition's publication date. Both use the same UTC window. The Git remote name distinguishes an installed edition in Knowledge and assistant choices.
+- A benchmark with no configured questions displays as unconfigured. Knowledge and Git publishing run on the publish click. Composer thumbnails are 72 px and removing a newly uploaded draft attachment also removes it from the session.

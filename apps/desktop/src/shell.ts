@@ -71,7 +71,7 @@ export class DesktopShell {
     return notice;
   }
 
-  // Each adapter start, including a restart after settings change, has a new origin.
+  // A Gateway restart keeps the workbench origin and its paired browser session.
   onReady(url: string) {
     if (this.#quitting) return;
     this.#origin = serviceOrigin(url);

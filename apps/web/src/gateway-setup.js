@@ -1,4 +1,4 @@
-import { errorText, request, RequestError } from './api.js';
+import { errorText, request } from './api.js';
 import { formatDate, getLocale, joinText, message, optionText, setAttribute, setLocale, setText, textNode } from './i18n.js';
 
 const handoffMessages = new Map([
@@ -19,6 +19,7 @@ const handoffMessages = new Map([
   ['settings-failed', message('gateway.handoff-settings-failed')],
   ['select-model', message('gateway.handoff-select-model')],
   ['models-failed', message('gateway.handoff-models-failed')],
+  ['not-running', message('gateway.detect-not-running')],
   ['local-gateway-restarting', message('server.local-gateway-restarting')],
 ]);
 
@@ -106,9 +107,10 @@ export function bindGatewaySetup(state, handoffStage, storedAddress) {
   }
 
   async function restartOep() {
-    await request('/api/settings/model/restart', { data: {} });
+    const result = await request('/api/settings/model/restart', { data: {} });
     restarting = true;
     setText(status, message('gateway.restarting'));
+    void reloadAfterRestart(result);
   }
 
   const connection = () => ({ url: address.value.trim(), key: key.value });
@@ -151,23 +153,30 @@ export function bindGatewaySetup(state, handoffStage, storedAddress) {
 }
 
 const gatewaySettingsPath = '/api/settings/model/gateway';
-const gatewayApplyCookie = 'oep-gateway-applied';
+const gatewayApplyKey = 'oep.gateway-applied';
 const overridable = new Set(['denied', 'unreachable', 'tls', 'redirect', 'models', 'completion'].map((code) => 'gateway-setup-' + code));
 
-function gatewayApplyMarker() {
-  return document.cookie.split('; ').find((item) => item.startsWith(gatewayApplyCookie + '='))?.slice(gatewayApplyCookie.length + 1);
-}
-
-function writeGatewayApplyMarker(marker, age) {
-  document.cookie = gatewayApplyCookie + '=' + marker + '; Path=/; Max-Age=' + age + '; SameSite=Strict';
-}
-
-export function confirmGatewayApply() {
-  const [port, locale] = gatewayApplyMarker()?.split('.') ?? [];
-  if (!/^\d+$/.test(port ?? '') || port === location.port || !['zh-TW', 'en'].includes(locale)) return false;
-  writeGatewayApplyMarker('', 0);
-  setLocale(locale);
+export function confirmGatewayApply(instance) {
+  const previous = sessionStorage.getItem(gatewayApplyKey);
+  if (!previous || previous === instance) return false;
+  sessionStorage.removeItem(gatewayApplyKey);
   return true;
+}
+
+async function reloadAfterRestart({ instance }, showApplied = false) {
+  if (!instance) return;
+  if (showApplied) sessionStorage.setItem(gatewayApplyKey, instance);
+  const deadline = Date.now() + 120_000;
+  while (Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 500));
+    try {
+      const current = await request('/api/bootstrap');
+      if (current.instance !== instance) {
+        location.reload();
+        return;
+      }
+    } catch { /* The listener returns 503 while OpenCode starts. */ }
+  }
 }
 
 export function bindGatewaySettings(openPanel, closePanel) {
@@ -266,16 +275,14 @@ export function bindGatewaySettings(openPanel, closePanel) {
       busy = 'save';
       controls();
       setText(status, message('chat.saving'));
-      const marker = location.port + '.' + getLocale();
-      writeGatewayApplyMarker(marker, 120);
       try {
-        await request(gatewaySettingsPath + '/save', { data: { ...draft(), ...(override && { force: true }),
+        const result = await request(gatewaySettingsPath + '/save', { data: { ...draft(), ...(override && { force: true }),
           ...(alias.value && { alias: alias.value }) } });
+        void reloadAfterRestart(result, true);
         if (signal.aborted) return;
         key.value = '';
-        setText(status, message('tools.restarting-continue-in-the-oep-tab-that'));
+        setText(status, message('gateway.restarting'));
       } catch (error) {
-        if (error instanceof RequestError && gatewayApplyMarker() === marker) writeGatewayApplyMarker('', 0);
         if (signal.aborted) return;
         busy = undefined;
         if (error.detail?.code === 'gateway-setup-retest') resetTest();
@@ -311,19 +318,17 @@ export function bindGatewayDetect(buttonId, statusId) {
     if (button.disabled) return;
     button.disabled = true;
     setText(status, message('gateway.detecting'));
-    const marker = location.port + '.' + getLocale();
-    writeGatewayApplyMarker(marker, 120);
     try {
       const result = await request(gatewaySettingsPath + '/detect', { data: {} });
       if (result.state === 'restarting') {
         setText(status, message('gateway.detect-found'));
+        void reloadAfterRestart(result, true);
         return;
       }
-      if (gatewayApplyMarker() === marker) writeGatewayApplyMarker('', 0);
-      setText(status, result.result === 'key-unavailable' ? message('gateway.handoff-key-unavailable') : message('gateway.detect-not-found'));
+      setText(status, result.result === 'existing-kept' ? message('gateway.detect-existing-kept') :
+        handoffMessages.get(result.result) ?? message('gateway.detect-not-found'));
       button.disabled = false;
     } catch (error) {
-      if (gatewayApplyMarker() === marker) writeGatewayApplyMarker('', 0);
       setText(status, errorText(error));
       button.disabled = false;
     }

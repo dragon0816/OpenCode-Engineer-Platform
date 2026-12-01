@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gatewaySetup } from '../../apps/adapter/src/http/gateway-setup.ts';
 import { builtinGatewayHome, pythonGatewayCli } from '../../apps/adapter/src/llm-gateway/control.ts';
-import { findGateway, gatewayHomes, healthy, readGatewayKey, readHandoff, writeDetectedHandoff } from '../../apps/adapter/src/llm-gateway/detect.ts';
+import { findGateway, gatewayHomes, healthy, localGatewayHealth, readGatewayKey, readHandoff, writeDetectedHandoff } from '../../apps/adapter/src/llm-gateway/detect.ts';
 import type { GatewayHomes } from '../../apps/adapter/src/llm-gateway/detect.ts';
 import type { GatewayCli } from '../../apps/adapter/src/llm-gateway/control.ts';
 import { changeFirewallRule, firewallHelperScript } from '../../apps/adapter/src/llm-gateway/lan.ts';
@@ -13,7 +13,7 @@ import type { CommandRunner } from '../../apps/adapter/src/llm-gateway/lan.ts';
 import { installGatewayRuntime, runtimeAvailable, runtimeChanged } from '../../apps/adapter/src/llm-gateway/runtime.ts';
 import { gatewaySettingsJson, gatewaySetupConfigFile, parseGatewaySetupConfig } from '../../apps/adapter/src/llm-gateway/setup-config.ts';
 import type { GatewaySetupConfig } from '../../apps/adapter/src/llm-gateway/setup-config.ts';
-import { gatewayCredentialEnvironment } from '../../apps/adapter/src/opencode/gateway.ts';
+import { gatewayCredentialEnvironment, gatewayCredentialValues } from '../../apps/adapter/src/opencode/gateway.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import type { GatewayBuiltinStage, GatewayHandoffStage } from '../../packages/contracts/src/gateway-handoff.ts';
 import { gatewayHandoffStage } from '../../packages/contracts/src/gateway-handoff.ts';
@@ -196,26 +196,30 @@ export async function refreshBuiltinGateway(options: { source: string; home: str
 
 export async function applyGatewayHandoff(dataRoot: string, path: string, prepared: GatewayHandoffStage,
   credentials = gatewayCredentialEnvironment, fetchGateway = fetch, homes: GatewayHomes = gatewayHomes()): Promise<GatewayHandoffStage> {
-  if (prepared === 'sign-in-pending') return prepared;
-  const { found, handoffStage } = await findGateway(path, homes, fetchGateway, false);
-  if (!found?.keyFile) {
-    const stage = handoffStage ?? 'handoff-missing';
-    return stage === 'handoff-invalid' || prepared === 'detected' || prepared === 'installer-ok' ? stage : prepared;
-  }
-  let key;
-  try { key = await readGatewayKey(found.keyFile, found.keyName); }
-  catch { return 'key-unavailable'; }
-  if (!key) return 'key-unavailable';
-  // A gateway found by its process or scheduled task gets a handoff file, so later upgrades find it directly.
-  await writeDetectedHandoff(path, found);
   try {
     const web = join(dataRoot, 'web');
     await mkdir(web, { recursive: true });
     const store = new WebStore(join(web, 'web.sqlite'));
     try {
-      return await gatewaySetup(store, credentials, fetchGateway).applyHandoff({
-        url: found.baseUrl, key, defaultModel: found.defaultModel,
-      });
+      const effective = gatewayCredentialValues(credentials !== gatewayCredentialEnvironment ||
+        store.gatewayConnectionChanged() || store.gatewaySetupLocale() ? credentials : undefined);
+      const setup = gatewaySetup(store, credentials, fetchGateway, effective);
+      if (await setup.hasWorkingConnection()) return 'existing-kept';
+      if (prepared === 'sign-in-pending') return prepared;
+      const { found, handoffStage } = await findGateway(path, homes, fetchGateway, false);
+      if (!found) {
+        const stage = handoffStage ?? 'handoff-missing';
+        return stage === 'handoff-invalid' || prepared === 'detected' || prepared === 'installer-ok' ? stage : prepared;
+      }
+      if (!await localGatewayHealth(found, fetchGateway)) return 'not-running';
+      const key = found.keyFile && await readGatewayKey(found.keyFile, found.keyName).catch(() => undefined);
+      if (!key) return 'key-unavailable';
+      const result = await setup.prepareHandoff({ url: found.baseUrl, key, defaultModel: found.defaultModel });
+      if (result.save) {
+        result.save();
+        await writeDetectedHandoff(path, found);
+      }
+      return result.stage;
     } finally { store.close(); }
   } catch { return 'settings-failed'; }
 }

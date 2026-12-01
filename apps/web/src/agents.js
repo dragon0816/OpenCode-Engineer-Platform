@@ -385,7 +385,8 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
   }
 
   function knowledge(parent) {
-    selections(parent, 'knowledgeReads', snapshot.vaults.map(({ id, title }) => ({ id, name: title })),
+    selections(parent, 'knowledgeReads', snapshot.vaults.map(({ id, title, gitRemote }) => ({ id,
+      name: gitRemote === undefined ? title : resolveText(message('knowledge.git-edition-title', { title, remote: gitRemote })) })),
       message('agents.read-vaults'), message('agents.no-vaults'));
     if (entry?.writeTargets.length) {
       parent.append(node('p', message('agents.proposal-only', { vaults: entry.writeTargets.map(({ id }) =>

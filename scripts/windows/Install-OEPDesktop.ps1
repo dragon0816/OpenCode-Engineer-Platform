@@ -107,7 +107,7 @@ function Invoke-GatewaySetup([string]$Root, [string]$Stage, [string[]]$Arguments
     $allowed = @('detected', 'pack-absent', 'pack-invalid', 'pack-hash-mismatch', 'pack-extract-failed',
         'installer-missing', 'installer-ok', 'sign-in-pending', 'health-failed', 'copy-failed', 'port-busy',
         'installer-other', 'installer-timeout', 'handoff-missing', 'handoff-invalid', 'key-unavailable',
-        'settings-failed', 'configured', 'select-model', 'models-failed', 'local-gateway-restarting',
+        'settings-failed', 'configured', 'select-model', 'models-failed', 'local-gateway-restarting', 'not-running', 'existing-kept',
         'builtin-installed', 'builtin-needs-upstream', 'builtin-sign-in-pending', 'builtin-lan-declined', 'builtin-lan-failed',
         'builtin-config-invalid', 'builtin-unavailable', 'builtin-failed',
         'builtin-current', 'builtin-refreshed', 'builtin-refresh-failed', 'builtin-not-ours')
@@ -220,8 +220,14 @@ try {
             $current = Read-SetupJson $pointer
             if ($current.version -ceq $manifest.version) {
                 $installed = Join-Path $InstallRoot $manifest.version
-                $stage = Invoke-GatewaySetup $installed 'apply' @($DataRoot, $prepared) 'settings-failed'
-                [IO.File]::WriteAllText((Join-Path $DataRoot 'gateway-handoff.status'), $stage)
+                $handoffStatus = Join-Path $DataRoot 'gateway-handoff.status'
+                # A recorded attempt belongs to this data root. Later detection is an explicit workbench action.
+                if ([IO.File]::Exists($handoffStatus)) {
+                    Write-SetupLog 'gateway apply already-attempted'
+                } else {
+                    $stage = Invoke-GatewaySetup $installed 'apply' @($DataRoot, $prepared) 'settings-failed'
+                    [IO.File]::WriteAllText($handoffStatus, $stage)
+                }
                 if ($builtin) { [IO.File]::WriteAllText((Join-Path $DataRoot 'gateway-builtin.status'), $builtin) }
             }
         } catch { Write-SetupLog 'gateway apply settings-failed' }

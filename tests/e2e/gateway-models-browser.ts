@@ -89,7 +89,7 @@ export async function verifyGatewayModelsInBrowser(root: string, capture: boolea
     restart = Promise.withResolvers<void>();
     runtime = await startRuntime(mkdtempSync(join(root, 'launch-')),
       { url: gateway.url, key, alias: a, aliases: [a, b], isolatedJob: true }, profile);
-    web = await startAdapter(root, runtime, () => undefined, false, restart.resolve);
+    web = await startAdapter(root, runtime, () => undefined, false, () => restart.resolve());
     const url = web.pairURL();
     await page!.command('Page.navigate', { url });
     await page!.ready(`location.origin === ${JSON.stringify(new URL(url).origin)} &&

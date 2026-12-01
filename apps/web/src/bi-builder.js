@@ -10,7 +10,7 @@ import { highlightQuote, sourceLocation } from './bi-source-passage.js';
 import { ratingSummary } from './bi-benchmark-review.js';
 import { analysisTitle, assignmentReason, biInspection, dashboardLabels, domainName, domainOptions } from './bi-inspection.js';
 import { gatewayModelOption } from './external-helpers.js';
-import { confirmBiPublication, knowledgeLink, publishedVersion, reviewEndpoint } from './bi-publication.js';
+import { knowledgeLink, publishedVersion, reviewEndpoint } from './bi-publication.js';
 import { bindFilePicker, formatDate, getLocale, joinText, message, optionText, resolveText, setAttribute, setText } from './i18n.js';
 
 // Stage navigation and shared progress adapted from AEP aep_bi/host/bi_page.py at 861d0c0ca0813073f3944d4aff88818980beff2a.
@@ -1139,7 +1139,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   }
 
   function publishCurrentReview() {
-    if (!canPublish() || !confirmBiPublication(signal)) return;
+    if (!canPublish() || signal.aborted) return;
     return perform(async () => {
       const id = reviewId();
       try { await request(reviewEndpoint, { data: { action: 'publish', id }, signal }); }
@@ -1643,6 +1643,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
           message('biBuilder.candidateSelectionHint')) :
       state === 'needs-attention' && result.stage === 'testing' && result.benchmark?.state === 'failed' ?
         message('biBuilder.verifyFailedHint') :
+      result.benchmark?.state === 'skipped' && state === 'validated' ? benchmarkLabels.skipped() :
       result.repository && state === 'validated' ? message('biBuilder.validatedRepository') :
       result.issue ? joinText([biDocumentIssues[result.issue], message('biBuilder.retryHint')]) : result.state === 'extracting' ?
       message('biDocument.progress', { completed: result.completedChunks, total: result.totalChunks }) :
@@ -1713,7 +1714,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     controls();
   }
 
-  function sourceName(result) { return result.source.title || result.source.ref; }
+  function sourceName(result) {
+    return result.batchCount ? message('biBuilder.batchSources', { count: result.batchCount }) : result.source.title || result.source.ref;
+  }
 
   function benchmarkInScope(result) { return (result.reviewDomain ?? '') === packDomain; }
 
@@ -1814,7 +1817,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   }
 
   function drawSources() {
-    const sources = matchingRuns(true).filter(item => !item.repository && !item.sourceRemoved && sourceInScope(item));
+    const sources = matchingRuns(true).filter(item => !item.repository && !item.batchCount && !item.sourceRemoved &&
+      !(item.state === 'failed' && item.stage === 'convert' && !item.conversion) && sourceInScope(item));
     const available = new Set(sources.map(({ id }) => id));
     for (const id of selectedSources) if (!available.has(id)) selectedSources.delete(id);
     deleteSources.hidden = !sources.length;
@@ -2261,7 +2265,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   function drawHistory() {
     history.replaceChildren(...scopedRuns(true).map(item => {
       const row = element('li');
-      row.append(button(item.source.title || item.source.ref, undefined, () => perform(async () => {
+      row.append(button(sourceName(item), undefined, () => perform(async () => {
         await watch(await api.call('bi.status', { id: item.id }));
       })), element('span', states[item.reviewState] || states[item.state]));
       return row;
@@ -2286,6 +2290,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       let label = waiting;
       if (index === 0) label = selectedWorkspace() || current ? done : ready;
       else if (!current && index === sourceNextStage()) label = ready;
+      else if (index === 3 && current?.benchmark?.state === 'skipped' && current.benchmarkFresh !== false) label = benchmarkLabels.skipped();
       else if (reviewId() && index >= 4) {
         if (state === 'published') label = done;
         else if (current.staleReviewId || reviewProgress?.staleSource || reviewProgress?.staleBase) label = attention;
@@ -2433,8 +2438,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     const { runs } = await api.call('bi.catalog');
     for (const item of [...runs].reverse()) ledger.set(item.id, item);
     sourceRenderKey = undefined;
-    const last = status.items.findLast(item => item.state === 'converted' && item.run);
-    if (last) draw(await api.call('bi.status', { id: last.run }));
+    if (status.build) draw(await api.call('bi.status', { id: status.build }));
     else drawSources();
     const counts = { converted: status.converted, skipped: status.skipped, failed: status.failed };
     setText(feedback, status.state === 'cancelled' ? message('biBuilder.batchCancelled', counts) :

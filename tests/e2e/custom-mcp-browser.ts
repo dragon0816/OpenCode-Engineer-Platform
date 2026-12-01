@@ -72,7 +72,7 @@ async function openRuntime() {
     },
   }, profile, definitions);
   restart = Promise.withResolvers<void>();
-  adapter = await startAdapter(root, runtime, () => undefined, false, restart.resolve, undefined, undefined, {
+  adapter = await startAdapter(root, runtime, () => undefined, false, () => restart.resolve(), undefined, undefined, {
     readCredentials: (names) => Object.fromEntries(names.map((name) => [name, credentials.get(name)])),
     writeCredential(name, value) {
       if (value === null) credentials.delete(name);

@@ -34,7 +34,8 @@ export const gitEditionsVersion = 9;
 export const knowledgeSchemaVersion = gitEditionsVersion;
 
 type ConversionRevision = { revision: number; markdown: string | null; actor: string; at: string };
-export type ConversionDependency = { source: string; revision: number };
+type SourceRevision = { source: string; revision: number };
+export type ConversionDependency = SourceRevision | SourceRevision[];
 export type BiWorkingDeletion = { kind: 'run' | 'candidate' | 'card' | 'source'; id: string; name: string; fingerprint?: string };
 
 export function verifyPublishedImports(db: DatabaseSync) {
@@ -280,7 +281,8 @@ export class KnowledgeStore {
   }
 
   private verifyConversionDependency(dependency?: ConversionDependency) {
-    if (dependency && (this.conversionRevision(dependency.source)?.revision ?? 0) !== dependency.revision) {
+    if (dependency && (Array.isArray(dependency) ? dependency : [dependency]).some(({ source, revision }) =>
+      (this.conversionRevision(source)?.revision ?? 0) !== revision)) {
       throw new Error('BI source changed; re-ingest before submitting');
     }
   }

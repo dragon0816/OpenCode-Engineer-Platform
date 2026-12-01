@@ -126,21 +126,22 @@ export function gatewaySetup(store: WebStore, credentials: CredentialEnvironment
     return gatewayInput(input);
   }
   return {
-    /** Checks a found gateway and returns the stage with a save step that stores it (key in Credential Manager). */
-    async prepareHandoff(input: { url: string; key: string; defaultModel?: string }) {
-      const connection = gatewayInput(input);
-      let catalog: GatewayModelCatalog | undefined;
-      let restarting = false;
-      try { catalog = await checkConnection(connection, fetchGateway); }
-      catch (error) { restarting = error instanceof HttpError && error.detail.code === 'local-gateway-restarting'; }
-      const alias = input.defaultModel && catalog?.ids.includes(input.defaultModel) ? input.defaultModel : undefined;
-      const stage = alias ? 'configured' : catalog ? 'select-model' : restarting ? 'local-gateway-restarting' : 'models-failed';
-      return { stage, save: () => persist(connection, () => store.saveGatewayHandoff(catalog, gatewayAliases, alias)) } as const;
+    async hasWorkingConnection() {
+      const previous = current();
+      try {
+        await checkConnection(gatewayInput(previous), fetchGateway);
+        return true;
+      } catch { return false; }
     },
-    async applyHandoff(input: { url: string; key: string; defaultModel?: string }) {
-      const { stage, save } = await this.prepareHandoff(input);
-      save();
-      return stage;
+    /** Only a verified candidate gets a save step. */
+    async prepareHandoff(input: { url: string; key: string; defaultModel?: string }) {
+      try {
+        const connection = gatewayInput(input);
+        const catalog = await checkConnection(connection, fetchGateway);
+        const alias = input.defaultModel && catalog.ids.includes(input.defaultModel) ? input.defaultModel : undefined;
+        return { stage: alias ? 'configured' : 'select-model',
+          save: () => persist(connection, () => store.saveGatewayHandoff(catalog, gatewayAliases, alias)) } as const;
+      } catch { return { stage: 'models-failed' } as const; }
     },
     state() {
       const { url, key } = current();

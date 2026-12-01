@@ -293,7 +293,7 @@ h2 { font-size: var(--text-base); margin-bottom: var(--space-2); }
 }
 .composer-attachment-preview span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-attachment-preview img {
-  flex: none; width: 2rem; height: 2rem; object-fit: contain; border-radius: var(--radius-control);
+  flex: none; width: 72px; height: 72px; object-fit: contain; border-radius: var(--radius-control);
 }
 .composer-attachment-chip button:last-child { flex: none; min-width: 2rem; min-height: 2rem; }
 .composer-attachment-chip button:last-child:hover { background: var(--selected); }

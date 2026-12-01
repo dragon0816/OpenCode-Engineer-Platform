@@ -56,7 +56,7 @@ import { ScheduledTasks } from './runs/scheduled-tasks.ts';
 import { gatewaySetup } from './http/gateway-setup.ts';
 import { gatewayBuiltinStage, gatewayBuiltinStatusFile, gatewayHandoffStage, gatewayHandoffStatusFile } from '../../../packages/contracts/src/gateway-handoff.ts';
 import { BuiltinGateway, useBuiltinGateway } from './llm-gateway/control.ts';
-import { findGateway, gatewayHomes, readGatewayKey, writeDetectedHandoff } from './llm-gateway/detect.ts';
+import { findGateway, gatewayHomes, localGatewayHealth, readGatewayKey, writeDetectedHandoff } from './llm-gateway/detect.ts';
 import type { GatewayHomes } from './llm-gateway/detect.ts';
 import { transcribeVoice, voiceSettingsInput, voiceStatus } from './http/voice.ts';
 import { assistantMcpPaused, customMcpTool, oauthMcpTool, oauthSettings, pinCustomRemoteMcp, validateCustomRemoteMcp, validateCustomStdioMcp } from './runs/custom-mcp.ts';
@@ -246,14 +246,25 @@ function secureHeaders(response: ServerResponse, styleNonce?: string) {
   ].join('; '));
 }
 
+export function workbenchListener() {
+  const listener: { handle?: (request: IncomingMessage, response: ServerResponse) => void;
+    server: ReturnType<typeof createServer>; auth?: LocalAuth } = {
+    server: createServer({ requestTimeout: 30_000, headersTimeout: 10_000 }, (request, response) => {
+      if (listener.handle) listener.handle(request, response);
+      else response.writeHead(503, { 'Cache-Control': 'no-store' }).end();
+    }),
+  };
+  return listener;
+}
+
 export async function startAdapter(dataRoot: string, runtime: Runtime, requestStop: () => void, telegramEnabled = false,
-  requestRestart?: () => void, channelEnvironment?: TelegramEnvironment, externalOptions?: ExternalWorkerOptions,
+  requestRestart?: (keepPairing: boolean) => void, channelEnvironment?: TelegramEnvironment, externalOptions?: ExternalWorkerOptions,
   mcpCredentials?: CredentialEnvironment, referencePicker?: ReferencePicker,
   pluginOptions?: { dataRoot?: string; version?: string; fetchBiPage?: ConstructorParameters<typeof DocumentExtraction>[3];
     biScheduleClock?: () => number; agentScheduleClock?: () => number; gatewayCredentials?: CredentialEnvironment; gatewayCurrent?: { url?: string; key?: string };
     fetchGateway?: typeof fetch; gatewayDetect?: { handoffPath: string; homes: GatewayHomes }; openPreviewBrowser?: typeof openBrowser; companyConnectors?: CompanyConnectors;
     projectGit?: ProjectGit; attachmentGit?: Pick<ProjectGit, 'output'>; projectSecretStore?: SecretStore;
-    builtinGateway?: BuiltinGateway | null }) {
+    builtinGateway?: BuiltinGateway | null; listener?: ReturnType<typeof workbenchListener> }) {
   const root = canonicalWorkspaceDirectory(dataRoot);
   const pluginRoot = pluginOptions?.dataRoot ? canonicalWorkspaceDirectory(pluginOptions.dataRoot) : root;
   for (const project of projects) {
@@ -304,6 +315,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const upstreamIDs = new Map([...sessions.values()].filter((session) => store.sessionOwner(session)?.origin === 'web')
     .map((session) => [session.upstreamID, session.id]));
   const events = new WebEvents(runtime.endpoint, (id) => upstreamIDs.get(id));
+  const listener = pluginOptions?.listener ?? workbenchListener();
+  const { server } = listener;
+  const instance = randomUUID();
   let auth: LocalAuth;
   const delegations = (() => {
     try { return new DelegationService(store, root, dispatcher, (id) => events.notify(id, 'delegation')); }
@@ -473,7 +487,14 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const projectGitState = join(root, projectGitFolder);
   const projectGit = pluginOptions?.projectGit ?? new ProjectGit(projectGitState);
   const projectSecrets = dpapiStorage(projectGitState, 'credentials');
-  const management = agentManagement(root, store, runtime, telegram, external, { dataRoot: pluginRoot, git: projectGit, secrets: projectSecrets });
+  const gitRemoteNames = () => new Map((knowledgeGit?.subscriber.list() ?? []).flatMap(({ vault, url, active }) => {
+    if (!vault || !active) return [];
+    const path = URL.parse(url)?.protocol === 'https:' ? new URL(url).pathname : url;
+    const name = basename(path.replace(/[\\/]+$/, '')).replace(/\.git$/i, '');
+    return [[vault, runtime.redact(name)] as const];
+  }));
+  const management = agentManagement(root, store, runtime, telegram, external, { dataRoot: pluginRoot, git: projectGit, secrets: projectSecrets,
+    gitRemoteNames });
   const terminals = new ProjectTerminals();
   const terminalBinding = (id: string) => {
     if (!store.agents().some(agent => agent.id === id && agent.role === 'specialist' && agent.state === 'active')) return;
@@ -668,7 +689,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const doctorReports = new Map<string, { owner: string; expires: number; report: ReturnType<Doctor['report']> }>();
 
   let restarting = false;
-  function restartRuntime(response: ServerResponse, save?: () => void, result: Record<string, unknown> = {}) {
+  function restartRuntime(response: ServerResponse, save?: () => void, result: Record<string, unknown> = {}, keepPairing = false) {
     if (!requestRestart) throw new HttpError(503, 'restart-unavailable');
     if (restarting || active.size > 1 || chat.busy() || dispatcher.busy() || extraction?.busy() || !telegram.pauseForRestart()) {
       throw new HttpError(409, 'restart-busy');
@@ -679,11 +700,11 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const restart = () => {
       response.off('finish', restart);
       response.off('close', restart);
-      requestRestart();
+      requestRestart(keepPairing);
     };
     response.once('finish', restart);
     response.once('close', restart);
-    send(response, 202, { ...result, state: 'restarting' });
+    send(response, 202, { ...result, state: 'restarting', ...(keepPairing && { instance }) });
   }
   let testingMcp = false;
   let refreshingModels = false;
@@ -1134,7 +1155,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       return;
     }
     if (path === '/api/bootstrap' && method === 'GET') {
-      send(response, 200, { csrf, agents, alias: runtime.alias, version: runtime.version,
+      send(response, 200, { csrf, instance, agents, alias: runtime.alias, version: runtime.version,
         attachments: { maxBytes: maxUpload, extensions: uploadExtensions, nativePicker: Boolean(referencePicker) ||
           process.platform === 'win32' && Boolean(process.env.SystemRoot) },
         previewFeatures: enabledPreviews(), setupLocale: store.gatewaySetupLocale(), workbenchSettings: store.workbenchSettings(),
@@ -1550,17 +1571,23 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       if (!gateway) throw new HttpError(503, 'credential-access');
       if (setupSaved) throw new HttpError(409, 'gateway-setup-closed');
       if (Object.keys(await body(request, 1024)).length) throw new HttpError(400, 'invalid-json');
+      if (await gateway.hasWorkingConnection()) return send(response, 200, { result: 'existing-kept' });
       // Generic local signals only; the key is read from its one env line and goes straight to Credential Manager.
       const handoffPath = pluginOptions?.gatewayDetect?.handoffPath ??
         (process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'oep-gateway', 'handoff.json') : '');
       const { found } = handoffPath ? await findGateway(handoffPath, pluginOptions?.gatewayDetect?.homes ?? gatewayHomes(),
-        pluginOptions?.fetchGateway ?? fetch, false) : {};
-      if (!found?.keyFile) return send(response, 200, { result: 'not-found' });
-      const key = await readGatewayKey(found.keyFile, found.keyName).catch(() => undefined);
+        pluginOptions?.fetchGateway ?? fetch) : {};
+      if (!found) return send(response, 200, { result: 'not-found' });
+      if (found.source !== 'health' && !await localGatewayHealth(found, pluginOptions?.fetchGateway ?? fetch)) {
+        return send(response, 200, { result: 'not-running', source: found.source });
+      }
+      const key = found.keyFile && await readGatewayKey(found.keyFile, found.keyName).catch(() => undefined);
       if (!key) return send(response, 200, { result: 'key-unavailable', source: found.source });
       const { stage, save } = await gateway.prepareHandoff({ url: found.baseUrl, key, defaultModel: found.defaultModel });
+      if (!save) return send(response, 200, { result: stage, source: found.source });
+      restartRuntime(response, save, { result: stage, source: found.source }, true);
       await writeDetectedHandoff(handoffPath, found);
-      return restartRuntime(response, save, { result: stage, source: found.source });
+      return;
     }
     if (['/api/settings/model/gateway/test', '/api/settings/model/gateway/save'].includes(path) && method === 'POST') {
       if (!gateway) throw new HttpError(503, 'credential-access');
@@ -1568,7 +1595,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const input = await body(request, 16 * 1024);
       const { defaultAlias } = modelSelection();
       if (path.endsWith('/test')) return send(response, 200, await gateway.testEdit(csrf, input, defaultAlias));
-      gateway.saveEdit(csrf, input, runtime.builtInAliases, defaultAlias, (save) => restartRuntime(response, save));
+      gateway.saveEdit(csrf, input, runtime.builtInAliases, defaultAlias, (save) => restartRuntime(response, save, {}, true));
       return;
     }
     if (path === '/api/settings/model') {
@@ -1714,7 +1741,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     if (['/api/settings/mcp/restart', '/api/settings/model/restart'].includes(path) && method === 'POST') {
       const input = await body(request);
       if (Object.keys(input).length) throw new HttpError(400, 'restart-has-input');
-      restartRuntime(response);
+      restartRuntime(response, undefined, {}, setupSaved);
       return;
     }
     if (path === '/api/settings/mcp/oauth' && method === 'GET') {
@@ -2161,10 +2188,11 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       return;
     }
     if (runtime.knowledge && path === '/api/knowledge/vaults' && method === 'GET') {
+      const names = gitRemoteNames();
       send(response, 200, { vaults: runtime.knowledge.overview().map((vault) => {
         const classification = knowledgeStore?.vaultClassification(vault.id)?.label;
         const benchmarkScore = vault.benchmarkScore ?? (vault.kind === 'bi' ? extraction?.publishedBenchmarkScore(vault.id, vault.revision) : undefined);
-        return { ...vault, classification, benchmarkScore };
+        return { ...vault, classification, benchmarkScore, gitRemote: names.get(vault.id) };
       }) });
       return;
     }
@@ -2552,7 +2580,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     else throw new HttpError(404, 'route-not-found');
   }
 
-  const server = createServer({ requestTimeout: 30_000, headersTimeout: 10_000 }, (request, response) => {
+  const handleRequest = (request: IncomingMessage, response: ServerResponse) => {
     const operation = handle(request, response).catch((error: unknown) => {
       if (response.headersSent) { response.destroy(); return; }
       if (!request.complete) {
@@ -2576,19 +2604,21 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     });
     active.add(operation);
     void operation.finally(() => active.delete(operation));
-  });
+  };
   try {
     await dispatcher.start();
     for (const plugin of plugins.list()) if (plugin.status === 'enabled') intake.activated(plugin.id);
     scheduled.start();
-    await new Promise<void>((resolve, reject) => {
+    if (!server.listening) await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
       server.listen(0, '127.0.0.1', () => {
         server.removeListener('error', reject);
-        auth = new LocalAuth((server.address() as AddressInfo).port);
+        listener.auth = new LocalAuth((server.address() as AddressInfo).port);
         resolve();
       });
     });
+    auth = listener.auth!;
+    listener.handle = handleRequest;
     mailbox.start();
   } catch (error) {
     scheduled.close();
@@ -2607,14 +2637,17 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   trustTimer.unref();
   return {
     pairURL: () => auth.pairURL(),
+    workbenchURL: () => auth.workbenchURL(),
+    listener,
     desktopAttention: () => attention.desktop(),
     /** Name → value of one project's secrets, for that project's owner terminal sessions. Never sent to a browser. */
     projectSecretEnvironment: (projectId: string) => projectEnvSecrets.environment(projectId),
-    async close() {
+    async close(keepPairing = false) {
       clearInterval(trustTimer);
       scheduled.close();
       mcpOAuth.close();
-      const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+      listener.handle = undefined;
+      const closed = keepPairing ? undefined : new Promise<void>((resolve) => server.close(() => resolve()));
       const terminalsStopped = terminals.close();
       const stopped = chat.close();
       const pluginStopped = pluginRuntime.close();
@@ -2622,7 +2655,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const intakeStopped = intake.close();
       const workflowStopped = Promise.all([workflows.close(), workflowAuthoring.close()]);
       await events.close();
-      server.closeAllConnections();
+      if (!keepPairing) server.closeAllConnections();
       await closed;
       await dispatcher.close();
       await intakeStopped;

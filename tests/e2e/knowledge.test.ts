@@ -1111,10 +1111,10 @@ test('publishes a knowledge base through Git and subscribes from another OEP in 
         assert.equal(await browser.evaluate('document.querySelector("#knowledge-git-public-key").value'), publicKey);
       });
       await assertUiTextInThemes(browser, '#knowledge-publishing');
-      await assertNativeDialogTextInThemes(browser, '#knowledge-git-publish', 'confirm');
-      await browser.evaluate('window.confirm = () => true; document.querySelector("#knowledge-git-publish").click()');
+      await browser.evaluate('window.confirm = () => { throw new Error("Unexpected publish confirmation"); }; document.querySelector("#knowledge-git-publish").click()');
       await browser.ready('document.querySelector("#knowledge-publishing [role=status]")?.textContent.includes("1")' +
         ' && !document.querySelector("#knowledge-git-publish")');
+      await browser.evaluate('delete window.confirm');
       assert.ok((await git.text(['rev-parse', 'refs/tags/oep-release/1'], { gitDir: remote })).length >= 40);
       await browser.evaluate('document.querySelector(".knowledge-git-key").open = true');
       await inLocales(browser, async locale => {
@@ -1150,6 +1150,8 @@ test('publishes a knowledge base through Git and subscribes from another OEP in 
         assert.equal(imported.modelEnabled, true, 'the verified subscription is ready for the model');
         assert.equal(await browser.evaluate('document.querySelector("#vault").value'), imported.id);
         await inLocales(browser, async locale => {
+          const edition = await browser.evaluate<string>('document.querySelector("#vault").selectedOptions[0].textContent');
+          assert.ok(edition.includes(locale === 'en' ? '(Git: git-remote)' : '（Git：git-remote）'), edition);
           const text = await browser.evaluate<string>('document.querySelector(".knowledge-git-subscription").textContent');
           assert.ok(text.includes(locale === 'en' ? 'Up to date and verified' : '已是最新，已驗證'), text);
           assert.ok(text.includes(locale === 'en' ? 'Last 90 days' : '最近 90 天'), text);

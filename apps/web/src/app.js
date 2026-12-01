@@ -103,6 +103,7 @@ const imageExtensions = new Map([
 ]);
 const knownSessions = new Map();
 const selections = new Map();
+const draftUploads = new Map();
 const submitted = new Map();
 const drafts = new Map();
 const replies = new Map();
@@ -563,13 +564,31 @@ function updateAttachmentCount() {
       preview.append(thumbnail);
     }
     preview.append(node('span', file.name));
-    const remove = action('×', () => {
+    const remove = action('×', async () => {
+      if (sending || uploadBusy) return;
       const next = chip.nextElementSibling ?? chip.previousElementSibling;
       const nextId = next?.dataset.attachment;
+      if (context.draftUploads.has(file.id)) {
+        uploadBusy = true;
+        setControls();
+        try {
+          await request(url, { data: {} });
+          context.draftUploads.delete(file.id);
+          if (panelTabs.has(url)) closeTab(url);
+        } catch (error) {
+          if (current === context) showError(errorText(error));
+          return;
+        } finally {
+          uploadBusy = false;
+          setControls();
+        }
+      }
       context.selected.delete(file.id);
+      if (current !== context) return;
       const checkbox = attachmentList.querySelector(`[data-attachment="${CSS.escape(file.id)}"] input`);
       if (checkbox) checkbox.checked = false;
       updateAttachmentCount();
+      refresh(context);
       (attachmentChips.querySelector(`[data-attachment="${CSS.escape(nextId ?? '')}"] button:last-child`) ?? prompt).focus();
     });
     setAttribute(remove, 'aria-label', message('chat.remove-selected-attachment', { name: file.name }));
@@ -1422,9 +1441,10 @@ function select(id) {
   uploadStatus.textContent = '';
   showError();
   if (!selections.has(id)) selections.set(id, new Map());
+  if (!draftUploads.has(id)) draftUploads.set(id, new Set());
   const path = sessionPath(id);
   const events = new EventSource(`${path}/events`);
-  const context = { id, path, abort: new AbortController(), events, selected: selections.get(id) };
+  const context = { id, path, abort: new AbortController(), events, selected: selections.get(id), draftUploads: draftUploads.get(id) };
   current = context;
   updateAttachmentCount();
   updateProjectRead();
@@ -1667,6 +1687,7 @@ async function selectLocalItems(context, counts, data, { statusText, route = '/a
   setText(uploadStatus, statusText ?? '');
   const { uploads = [], references, failures = [] } = await request(context.path + route, { data, signal });
   for (const file of [...uploads, ...references]) context.selected.set(file.id, file);
+  for (const file of uploads) context.draftUploads.add(file.id);
   counts.uploads += uploads.length;
   counts.references += references.length;
   counts.failures.push(...failures.map(({ name, detail }) => joinText([name, serverText(detail)])));
@@ -1696,6 +1717,7 @@ function upload(files, folders = []) {
       try {
         const result = await uploadAttachment(context.path, file);
         context.selected.set(result.id, result);
+        context.draftUploads.add(result.id);
         counts.uploads++;
       } catch (error) {
         const failures = error instanceof RequestError && error.detail?.code === 'attachment-type' ? localFiles : counts.failures;
@@ -3281,6 +3303,7 @@ async function removeSession(session, opener) {
     drafts.delete(session.id);
     replies.delete(session.id);
     selections.delete(session.id);
+    draftUploads.delete(session.id);
     submitted.delete(session.id);
     const assistant = sessionScopes.get(session.id)?.agentId;
     sessionScopes.delete(session.id);
@@ -3545,6 +3568,7 @@ find('composer').addEventListener('submit', async (event) => {
       context.pendingID = id;
       context.pendingAt = Date.now();
     }
+    data.attachments.forEach(id => context.draftUploads.delete(id));
     context.selected.clear();
     context.fileKey = undefined;
     if (current === context) {
@@ -3754,7 +3778,7 @@ try {
   const recent = assistantSessions('main').at(-1);
   renderSessions();
   select(knownSessions.has(saved) ? saved : recent?.id);
-  if (pairedLaunch && confirmGatewayApply()) {
+  if (confirmGatewayApply(bootstrap.instance) && gatewayConfigured) {
     find('menu-locale').value = getLocale();
     switchSettingsSection('model');
     showSettings();

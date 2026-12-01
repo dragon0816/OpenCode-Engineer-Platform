@@ -132,9 +132,8 @@ export class SourceBatch {
           await delay(250, undefined, { signal });
           current = this.converter.status(started.id);
         }
-        if (current && (current.state === 'failed' || current.state === 'needs-attention')) {
-          this.settle(item, 'failed', current.issue ?? 'invalid');
-        } else this.settle(item, 'converted');
+        if (current?.state === 'converted') this.settle(item, 'converted');
+        else this.settle(item, 'failed', current?.issue ?? 'invalid');
       } catch (error) {
         if (signal.aborted) {
           item.state = 'waiting';

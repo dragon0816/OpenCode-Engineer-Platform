@@ -2,7 +2,7 @@ import { bindFilePicker, joinText, LocalizedError, message, optionText, setText 
 import { errorText, request, sampleKnowledgeID } from './api.js';
 import { drawCardReview } from './card-review.js';
 import { sourceLocation } from './bi-source-passage.js';
-import { confirmBiPublication, knowledgeLink, publishedVersion, reviewEndpoint } from './bi-publication.js';
+import { knowledgeLink, publishedVersion, reviewEndpoint } from './bi-publication.js';
 
 const element = (tag, text) => {
   const node = document.createElement(tag);
@@ -345,7 +345,7 @@ export function bindReview(anchor, onPublish, openPreview, openKnowledge) {
           const notice = element('p');
           notice.setAttribute('role', 'status');
           const publish = button(section, message('review.publish'), async () => {
-            if (confirmBiPublication(signal)) await mutate('publish', () => ({}));
+            if (!signal.aborted) await mutate('publish', () => ({}));
           }, notice);
           publish.className = 'bi-primary';
           publish.dataset.biReviewPublish = '';
