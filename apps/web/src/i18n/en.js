@@ -3181,7 +3181,7 @@ export default {
   'ui.search-term': "Search term",
   'ui.secure-connection-url': "Secure connection URL",
   'ui.select-attachments-for-this-message': "Select attachments for this message",
-  'ui.select-or-create-a-session-to-start': "Select or create a session to start.",
+  'ui.select-or-create-a-session-to-start': "Type a message to start, or pick a session on the left.",
   'ui.selected-attachments': "Selected attachments",
   'ui.send': "Send",
   'ui.session': "Sessions",

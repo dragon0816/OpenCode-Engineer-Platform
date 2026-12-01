@@ -3181,7 +3181,7 @@ export default {
   'ui.search-term': "搜尋詞",
   'ui.secure-connection-url': "安全連線網址",
   'ui.select-attachments-for-this-message': "選擇這則訊息的附件",
-  'ui.select-or-create-a-session-to-start': "選擇或新增會話即可開始。",
+  'ui.select-or-create-a-session-to-start': "直接輸入訊息即可開始，或從左側選擇會話。",
   'ui.selected-attachments': "已選附件",
   'ui.send': "送出",
   'ui.session': "會話",

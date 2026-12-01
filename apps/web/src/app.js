@@ -181,7 +181,8 @@ function setControls() {
     setAttachMenu(false);
   }
   composerAgentSettings.disabled = !assistant || stopped;
-  prompt.disabled = !current || stopped || inactive;
+  // Without a session the owner can still type: sending starts a Main session first.
+  prompt.disabled = (!current && !canStartMainSession()) || stopped || inactive;
   find('session-alias').disabled = !current || !modelSettings || Boolean(current.aliasUpdating) || stopped || inactive;
   voice.update();
   const projectInputs = find('composer-project-input');
@@ -195,9 +196,15 @@ function setControls() {
   find('project-reference-button').disabled = pick.disabled;
   attachPastedPaths.hidden = !current?.pathPaste;
   attachPastedPaths.disabled = pick.disabled;
-  send.disabled = !current || (!gatewayConfigured && (assistant?.modelSource ?? 'gateway') === 'gateway') ||
+  send.disabled = !current ? !canStartMainSession() || !gatewayConfigured || uploadBusy || sending || stopped :
+    (!gatewayConfigured && (assistant?.modelSource ?? 'gateway') === 'gateway') ||
     uploadBusy || sending || stopped || inactive || unavailableExternal || Boolean(current.pendingID || current.aliasUpdating) ||
     activeStates.has(current.state?.runs.at(-1)?.state);
+}
+
+function canStartMainSession() {
+  const main = assistantEntries.find(({ id }) => id === 'main');
+  return Boolean(main && main.state === 'active' && main.workspaces.some(({ isDefault }) => isDefault) && !projectBusy);
 }
 
 function node(tag, text, className) {
@@ -3561,6 +3568,14 @@ find('composer').addEventListener('submit', async (event) => {
   event.preventDefault();
   if (prompt.value.startsWith('/')) { await executeCommand(); return; }
   if (send.disabled || !prompt.value.trim()) return;
+  if (!current) {
+    // First message with no session open: start a Main session, then send the typed text in it.
+    const text = prompt.value;
+    if (!await createAgentSession('main')) return;
+    prompt.value = text;
+    setControls();
+    if (send.disabled) return;
+  }
   const context = current;
   const reference = replies.get(context.id);
   const projectInput = find('composer-project-files');

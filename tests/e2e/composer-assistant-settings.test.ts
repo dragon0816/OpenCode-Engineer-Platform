@@ -60,6 +60,7 @@ test('the composer gear opens settings for the current session assistant in both
       await page.command('Page.navigate', { url: adapter.pairURL() });
       await page.ready("!!document.querySelector('[data-agent=main]') && location.hash === ''");
       assert.equal(await page.evaluate(`${get(gear)}.disabled`), true, 'The gear is disabled without a session');
+      assert.equal(await page.evaluate(`${get('#prompt')}.disabled`), false, 'The prompt accepts typing without a session');
       const mainSession = await page.evaluate<string>(`(async () => {
         const { csrf } = await (await fetch('/api/bootstrap')).json();
         const response = await fetch('/api/projects/default/sessions', { method: 'POST',
