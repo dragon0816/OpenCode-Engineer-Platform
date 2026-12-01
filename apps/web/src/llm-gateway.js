@@ -85,7 +85,7 @@ export function bindLlmGateway(openUpstream, recheckModels) {
     const signInFinished = startingAfterSignIn && next.state !== 'starting';
     if (signInFinished) {
       startingAfterSignIn = false;
-      signInNote = message(next.state === 'serving' ? 'llmGateway.signed-in' : 'llmGateway.sign-in-start-failed');
+      signInNote = next.state === 'serving' ? message('llmGateway.signed-in') : message('llmGateway.sign-in-start-failed');
     }
     if (next.state === 'serving' && (signInFinished || next.active && wasStarting)) void recheckModels();
     if (next.state === 'starting' && (next.active || !card.closest('[hidden]'))) poll = setTimeout(() => void load(), 2000);
