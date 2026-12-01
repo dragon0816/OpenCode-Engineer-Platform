@@ -21,7 +21,8 @@ const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
 function executionFields(definition: ScheduleDefinition) {
   return definition.type === 'agent' ? [definition.type, definition.assistantId, definition.instruction] :
-    [definition.type, definition.workflow, Object.entries(definition.input).sort(([a], [b]) => a.localeCompare(b))];
+    [definition.type, definition.workflow, definition.legacyAssistantId ?? 'main',
+      Object.entries(definition.input).sort(([a], [b]) => a.localeCompare(b))];
 }
 
 const runIdentity = (definition: ScheduleDefinition) => hash(executionFields(definition));
@@ -100,9 +101,10 @@ export class ScheduledTasks {
     return this.store.history(task, pending).map(run => {
       const reason = run.reason ? describeTurnError(run.reason) : undefined;
       const session = run.sessionId ? this.web.taskSessionScope(run.sessionId) : undefined;
+      const workflow = run.workflowRunId ? this.web.workflowStore().run(run.workflowRunId) : undefined;
       const verification = run.state === 'indeterminate' ? this.dispatcher.items.get(run.id) : undefined;
-      return { ...run, assistantId: session?.agentId, workspaceId: session?.workspaceId, reason, taskName: this.store.get(run.taskId)?.name,
-        workflow: run.workflowRunId ? this.web.workflowStore().run(run.workflowRunId)?.workflow_id : undefined,
+      return { ...run, assistantId: session?.agentId ?? workflow?.assistant, workspaceId: session?.workspaceId, reason,
+        taskName: this.store.get(run.taskId)?.name, workflow: workflow?.workflow_id,
         verification: verification?.state === 'indeterminate' ? verification.leaseId : undefined };
     });
   }
@@ -148,6 +150,10 @@ export class ScheduledTasks {
     const now = this.clock();
     return this.store.transaction(() => {
       const previous = this.previous(input.id, input.revision);
+      const saved = previous?.definition;
+      if (definition.type === 'workflow' && saved?.type === 'workflow' && definition.workflow === saved.workflow && saved.legacyAssistantId) {
+        definition.legacyAssistantId = saved.legacyAssistantId;
+      }
       const timingChanged = !previous || hash(previous.definition.recurrence) !== hash(definition.recurrence);
       const taskChanged = !previous || runIdentity(previous.definition) !== runIdentity(definition);
       if (timingChanged && definition.recurrence.kind === 'once' && !nextOccurrence(definition.recurrence, now, now - 1)) throw invalid();
@@ -172,7 +178,8 @@ export class ScheduledTasks {
     const { definition } = task;
     const agent = definition.type === 'agent';
     this.dispatcher.items.enqueue({
-      id, agentId: agent ? definition.assistantId : 'main', source: 'schedule', sourceKey: workKey(id), effectClass: 'write',
+      id, agentId: agent ? definition.assistantId : definition.legacyAssistantId ?? 'main',
+      source: 'schedule', sourceKey: workKey(id), effectClass: 'write',
       scheduleRef: workKey(task.id), expiresAt: occurrence.at + retryWindow + scheduleMinute,
       ...(agent && { run: { store: 'web', id } }),
       payload: { kind, serialKey: workKey(task.id), task: task.id, revision: task.revision },
@@ -224,7 +231,7 @@ export class ScheduledTasks {
       if (definition.type === 'workflow') {
         this.workflows.validateScheduledInputs(definition.workflow, definition.input);
         const job = this.workflows.startOwner(this.workflows.get(definition.workflow), 'run', definition.input, undefined, {
-          assistant: 'main', defaultModel: this.defaultModel(), current, signal,
+          assistant: definition.legacyAssistantId ?? 'main', defaultModel: this.defaultModel(), current, signal,
           admit: id => { markStarted(); this.store.workflow(item.id, id); },
         });
         const result = await job.done;

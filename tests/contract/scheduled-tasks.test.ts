@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -192,21 +193,31 @@ test('old stored schedule definitions preserve timing and take the current execu
   const file = join(dir, 'web.sqlite');
   const store = new WebStore(file);
   try {
-    const recurrence = { kind: 'interval', zone: 'UTC', hours: 2 };
+    const recurrence = { zone: 'UTC', kind: 'interval', hours: 2 };
     const shared = { assistantId: 'main', recurrence, approvedEffects: [], capabilities: { skills: ['obsolete'], mcp: [], knowledge: [] } };
     const workflow = 'synthetic/legacy@1.0.0';
     const input = { enabled: false };
+    const workflowId = randomUUID();
+    const legacyAssistantId = 'synthetic-assistant';
     {
       using db = new DatabaseSync(file);
       const insert = db.prepare('INSERT INTO scheduled_agent_tasks VALUES (?,?,?,?,?,?,?)');
       insert.run('agent', 'Legacy assistant', JSON.stringify({ ...shared, instruction: 'Check a report.' }), 'active', 10, 20, 7);
-      insert.run('workflow', 'Legacy Workflow', JSON.stringify({ ...shared, workflow, input }), 'paused', 15, 25, 2);
+      insert.run(workflowId, 'Legacy Workflow', JSON.stringify({ ...shared, assistantId: legacyAssistantId, workflow, input }), 'paused', 15, 25, 2);
     }
     const schedules = store.scheduledTasks();
     assert.deepEqual(schedules.get('agent'), { id: 'agent', name: 'Legacy assistant', state: 'active', anchor: 10, nextCheck: 20, revision: 7,
       definition: { type: 'agent', assistantId: 'main', instruction: 'Check a report.', recurrence } });
-    assert.deepEqual(schedules.get('workflow'), { id: 'workflow', name: 'Legacy Workflow', state: 'paused', anchor: 15, nextCheck: 25, revision: 2,
-      definition: { type: 'workflow', workflow, input, recurrence } });
+    const definition = { type: 'workflow', workflow, input, recurrence, legacyAssistantId };
+    assert.deepEqual(schedules.get(workflowId), { id: workflowId, name: 'Legacy Workflow', state: 'paused', anchor: 15, nextCheck: 25, revision: 2,
+      definition });
+    const clock = () => at('2026-12-01T10:00:00Z');
+    const workflows = { validateScheduledInputs: () => {} } as unknown as WorkflowService;
+    const scheduled = new ScheduledTasks(store, new Dispatcher(store.workItems, clock), {} as AgentTaskRunner,
+      {} as ChatService, workflows, () => 'synthetic-model', text => text, clock);
+    scheduled.save({ id: workflowId, revision: 2, name: 'Renamed Workflow', type: 'workflow', workflow, input, recurrence });
+    assert.deepEqual(schedules.get(workflowId), { id: workflowId, name: 'Renamed Workflow', state: 'paused', anchor: 15, nextCheck: 25, revision: 2,
+      definition });
   } finally { store.close(); rmSync(dir, { recursive: true }); }
 });
 

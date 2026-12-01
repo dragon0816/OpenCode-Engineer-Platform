@@ -170,7 +170,7 @@ test('mailbox uses the agent task runner and waits for an owner on effects outsi
       return { state: 'succeeded' };
     },
   } as unknown as ChatService;
-  const runner = new AgentTaskRunner(store, { remoteMcp: undefined, toolTickets: undefined, redact: text => text },
+  const runner = new AgentTaskRunner(store, { remoteMcp: undefined, redact: text => text },
     chat, workflows, () => {});
   const dispatch = bindAgentTaskDispatch(runner, workflows);
   const signal = new AbortController().signal;
@@ -283,7 +283,7 @@ test('approved event workflows use granted parameters as data and reject dynamic
     store.createSession(session);
     return session;
   } } as unknown as ChatService;
-  const runner = new AgentTaskRunner(store, { remoteMcp: undefined, toolTickets: undefined, redact: text => text },
+  const runner = new AgentTaskRunner(store, { remoteMcp: undefined, redact: text => text },
     chat, workflows, () => {});
   const dispatch = bindAgentTaskDispatch(runner, workflows);
   const signal = new AbortController().signal;

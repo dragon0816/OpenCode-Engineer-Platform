@@ -296,8 +296,8 @@ export async function scheduleHistory(body, task, { signal, openConversation, op
           item.append(link);
         }
         if (row.workflow && row.workflowRunId) {
-          const label = row.state === 'awaiting_input' ? 'scheduledTasks.review-workflow' : 'scheduledTasks.open-workflow-run';
-          item.append(button(message(label), opener => openWorkflow(row.workflow, opener,
+          const label = row.state === 'awaiting_input' ? message('scheduledTasks.review-workflow') : message('scheduledTasks.open-workflow-run');
+          item.append(button(label, opener => openWorkflow(row.workflow, opener,
             { owner: true, assistant: row.assistantId, prefill: {}, run: row.workflowRunId })));
         }
         if (row.verification) {

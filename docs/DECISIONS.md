@@ -4,7 +4,7 @@
 
 - The active project tab uses a flex column inside the side panel. The file tree, source, Markdown and HTML preview use the remaining height. Long source files scroll on both axes with the line numbers pinned on the left. Standalone images fit the available space.
 - 「執行工作流程」 uses the installed Workflow library and its typed inputs. Scheduled runs use the same owner runner and default model context as a manual run from Capabilities. The run and its scheduled occurrence are recorded together before execution. An input checkpoint appears once in the existing attention list and can be resumed from schedule history.
-- 「交給智能體」 uses the assistant's current chat capabilities. Tools that require a paired browser still follow the chat runtime's pairing rules. The scheduler reads old definitions using their existing timing, revision and instructions, and disregards the old capability and effect lists. Older Workflow schedules use the same direct owner runner as new Workflow schedules.
+- 「交給智能體」 uses the assistant's current chat capabilities. Tools that require a paired browser still follow the chat runtime's pairing rules. The scheduler reads old definitions using their existing timing, revision and instructions, and disregards the old capability and effect lists. Older Workflow schedules retain their saved model and project context and use the direct owner runner.
 
 ## 2026-11-30 Stream desktop installer progress
 

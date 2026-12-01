@@ -6,7 +6,7 @@ import { atRepo } from '../../../launcher/src/paths.ts';
 import type { Recurrence } from './scheduled-recurrence.ts';
 
 export type ScheduleAction = { type: 'agent'; assistantId: string; instruction: string } |
-  { type: 'workflow'; workflow: string; input: Record<string, unknown> };
+  { type: 'workflow'; workflow: string; input: Record<string, unknown>; legacyAssistantId?: string };
 export type ScheduleDefinition = ScheduleAction & { recurrence: Recurrence };
 type TaskState = 'active' | 'paused' | 'removed';
 type StoredTask = { id: string; name: string; definition: string; state: TaskState; anchor: number; nextCheck: number; revision: number };
@@ -21,9 +21,10 @@ const runColumns = `id,task_id AS taskId,due_at AS dueAt,state,started_at AS sta
   session_id AS sessionId,workflow_run_id AS workflowRunId,reason`;
 const occupied = "'queued','running','awaiting_approval','awaiting_input','indeterminate'";
 function decode(row: StoredTask): ScheduledTask {
-  const { assistantId, instruction, workflow, input, recurrence } = JSON.parse(row.definition);
+  // A pre-existing Workflow may use the saved assistant's model or bound project.
+  const { assistantId, legacyAssistantId = assistantId, instruction, workflow, input, recurrence } = JSON.parse(row.definition);
   const definition: ScheduleDefinition = typeof workflow === 'string'
-    ? { type: 'workflow', workflow, input: input ?? {}, recurrence }
+    ? { type: 'workflow', workflow, input: input ?? {}, recurrence, ...(typeof legacyAssistantId === 'string' && { legacyAssistantId }) }
     : { type: 'agent', assistantId, instruction, recurrence };
   return { ...row, definition };
 }
